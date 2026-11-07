@@ -9,22 +9,22 @@ import {
   freshEditState, applyFilterPreset, renderBaseFrame,
   addBokehSpot, removeBokehSpotNear, removeBokehSpotAt, nearestBokehSpot, moveBokehSpot, resizeBokehSpot,
   setBokehMask, freshTextStyle, TEXT_FONTS, TEXT_PRESETS, applyTextPreset,
-} from "./imagefilters.js?v=phantom-live-20261106-252";
-import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261106-252";
-import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261106-252";
-import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication } from "./contentpublication.js?v=phantom-live-20261106-252";
-import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261106-252";
+} from "./imagefilters.js?v=phantom-live-20261107-253";
+import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261107-253";
+import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261107-253";
+import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication } from "./contentpublication.js?v=phantom-live-20261107-253";
+import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261107-253";
 import {
   freshComposition, compositionSnapshot, restoreComposition, addImageLayer, replaceImageLayerSource, addTextLayer, addColorLayer,
   duplicateLayer, removeSelectedLayers, moveLayerOrder, selectedLayers, selectLayer, selectAllLayers,
   loadCompositionImages, renderComposition, drawCompositionOverlay, drawDetectedSubjectOverlay, canvasPoint, hitTestLayer, hitTestResizeHandle,
   setCanvasPreset, zoomComposition, canvasPointToLayer, layerPointToCanvas,
   imageEditSnapshot, restoreImageEditSnapshot, pushEditorSnapshot,
-} from "./content-editor.js?v=phantom-live-20261106-252";
+} from "./content-editor.js?v=phantom-live-20261107-253";
 import {
   currentTenantId, currentWs, ctx, session, store, visible, workspaceStorageGetItem, workspaceStorageRemoveItem, workspaceStorageSetItem, wsName,
-} from "./store.js?v=phantom-live-20261106-252";
-import { socialConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261106-252";
+} from "./store.js?v=phantom-live-20261107-253";
+import { socialConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261107-253";
 
 const CH_KEY = "pf.contenthub.v2";
 const CH_REMOVED_KEY = "pf.contenthub.removed.v1";
@@ -1010,29 +1010,27 @@ export function kpi(label, value, sub, tone) {
   return `<div class="ch-kpi ${tone || ""}"><span class="ch-kpi-k">${label}</span><b class="ch-kpi-v">${value}</b><span class="ch-kpi-s">${sub || ""}</span></div>`;
 }
 
-const PRODUCT_ANALYTICS_SEED = [
-  { id: "termina", name: "Termina", lane: "Automation + Agents", status: "Launch QA", seller: "PhantomForce", views: 2140, clicks: 311, revenue: "$0", next: "Finish multi-CLI send reliability before public push." },
-  { id: "phantom-vocal-ai", name: "Phantom Vocal AI", lane: "Audio Engineering", status: "Plugin QA", seller: "PhantomForce", views: 1280, clicks: 146, revenue: "$0", next: "Ship prompt-first sliders and Reaper refresh path." },
-  { id: "beatforge", name: "BeatForge", lane: "Audio Engineering", status: "Product page", seller: "PhantomForce", views: 980, clicks: 119, revenue: "$0", next: "Connect accurate drum-pack mapping proof." },
-  { id: "phantombot", name: "PhantomBot", lane: "Automation + Agents", status: "Private release", seller: "PhantomForce", views: 760, clicks: 84, revenue: "$0", next: "Package stable local-only release notes." },
-  { id: "phantomplay-dev", name: "PhantomPlay Dev Mode", lane: "Game Development", status: "Dev preview", seller: "PhantomForce", views: 630, clicks: 77, revenue: "$0", next: "Finalize code editor autosave and sandbox mode." },
-];
+function recordedProductCounter(product, key) {
+  for (const value of [product?.[key], product?.analytics?.[key]]) {
+    if (!(typeof value === "number" || typeof value === "string" && value.trim())) continue;
+    const parsed = Number(value);
+    if (Number.isFinite(parsed) && parsed >= 0) return parsed;
+  }
+  return null;
+}
 
 export function productAnalyticsRows() {
   const savedProducts = Array.isArray(store?.state?.products) ? store.state.products : [];
-  const mapped = savedProducts.slice(0, 8).map((product, index) => ({
+  return savedProducts.map((product, index) => ({
     id: product.id || `workspace-product-${index}`,
     name: product.name || product.title || `Workspace product ${index + 1}`,
     lane: product.category || product.type || "Business Ops",
     status: product.status || "Configured",
     seller: wsName?.() || "Workspace",
-    views: Number(product.views || product.analytics?.views || 0),
-    clicks: Number(product.clicks || product.analytics?.clicks || 0),
-    revenue: product.revenueLabel || product.priceLabel || "$0",
+    views: recordedProductCounter(product, "views"),
+    clicks: recordedProductCounter(product, "clicks"),
     next: product.nextAction || "Add storefront analytics, reviews, and purchase tracking.",
   }));
-  const ids = new Set(mapped.map((product) => product.id));
-  return [...mapped, ...PRODUCT_ANALYTICS_SEED.filter((product) => !ids.has(product.id))];
 }
 function ideaCard(idea, esc, i) {
   return `<article class="ch-idea-card ch-removable">
@@ -3821,7 +3819,7 @@ async function saveAnalyticsOAuthAppSetup({ platform, clientId, clientSecret, re
 }
 function liveAnalyticsIsFresh(account = {}) {
   const synced = Date.parse(account?.analytics?.syncedAt || "");
-  return account.connectMode === "live-api" && Number.isFinite(synced) && Date.now() - synced < ANALYTICS_REFRESH_MS;
+  return account.connectMode === "live-api" && account?.analytics?.schemaVersion === 2 && Number.isFinite(synced) && Date.now() - synced < ANALYTICS_REFRESH_MS;
 }
 async function syncLiveAnalyticsAccount(account, accounts) {
   const response = await analyticsApi("/phantom-ai/ops/social-analytics/sync", {
@@ -3893,83 +3891,168 @@ async function refreshLiveAnalytics(el, accounts, opts, { force = false, platfor
     if (el?.isConnected) renderAnalytics(el, opts, { skipAutoRefresh: true });
   }
 }
+const ANALYTICS_METRIC_LABELS = { reach: "Reach", views: "Views", impressions: "Impressions", likes: "Likes", comments: "Comments", shares: "Shares", saves: "Saves", engagement: "Interactions", followers: "Followers" };
 function numericMetric(source = {}, keys = []) {
-  const key = keys.find((name) => Number.isFinite(Number(source?.[name])));
-  return key ? Number(source[key]) : 0;
+  const key = keys.find((name) => {
+    const value = source?.[name];
+    return (typeof value === "number" || (typeof value === "string" && value.trim() !== "")) && Number.isFinite(Number(value)) && Number(value) >= 0;
+  });
+  return key ? Number(source[key]) : null;
 }
 function analyticsFeedForAccount(account = {}) {
   const raw = account.analytics || account.insights || account.metrics || null;
   if (!raw || typeof raw !== "object") return null;
-  const reach = numericMetric(raw, ["reach", "accountsReached", "account_reach"]);
-  const impressions = numericMetric(raw, ["impressions", "views", "profileViews"]);
-  const likes = numericMetric(raw, ["likes", "likeCount"]);
-  const comments = numericMetric(raw, ["comments", "commentCount"]);
-  const shares = numericMetric(raw, ["shares", "shareCount"]);
-  const saves = numericMetric(raw, ["saves", "saveCount"]);
-  const followers = numericMetric(raw, ["followers", "followersGained", "followerCount"]);
-  const engagement = numericMetric(raw, ["engagement", "engagements"]) || likes + comments + shares + saves;
-  const hasMetrics = [reach, impressions, engagement, followers].some((value) => value > 0);
-  if (!hasMetrics) return null;
+  // Older native snapshots duplicated views into reach/impressions. Refresh them
+  // before displaying; retained reports stay available with an explicit label.
+  if (account.connectMode === "live-api" && raw.schemaVersion !== 2) return null;
+  const qualified = raw.schemaVersion === 2;
+  const metrics = {
+    reach: numericMetric(raw, ["reach", "accountsReached", "account_reach"]),
+    views: numericMetric(raw, ["views", "profileViews"]),
+    impressions: numericMetric(raw, ["impressions"]),
+    likes: numericMetric(raw, ["likes", "likeCount"]), comments: numericMetric(raw, ["comments", "commentCount"]),
+    shares: numericMetric(raw, ["shares", "shareCount"]), saves: numericMetric(raw, ["saves", "saveCount"]),
+    followers: numericMetric(raw, ["followers", "followerCount"]),
+    engagement: numericMetric(raw, ["engagement", "engagements"]),
+  };
+  if (!Object.values(metrics).some((value) => value !== null)) return null;
+  const metricDefinitions = {};
+  for (const [key, value] of Object.entries(metrics)) {
+    if (value === null) continue;
+    const definition = qualified ? raw.metricDefinitions?.[key] : null;
+    metricDefinitions[key] = definition?.comparisonKey && definition?.label && definition?.period
+      ? { ...definition }
+      : { label: !qualified && key === "impressions" ? "Views / impressions (unverified)" : !qualified && key === "likes" ? "Likes / reactions (unverified)" : ANALYTICS_METRIC_LABELS[key], sourceMetric: key, comparisonKey: `unverified:${account.id}:${key}`, period: "Saved report · definition unverified" };
+  }
   return {
-    reach, impressions, engagement, followers,
-    source: raw.source || raw.provider || "platform analytics",
+    ...metrics, schemaVersion: qualified ? 2 : 1, metricDefinitions, seriesKind: qualified ? raw.seriesKind : "none",
+    source: raw.source || raw.provider || "Saved analytics report",
     syncedAt: raw.syncedAt || raw.lastSyncedAt || raw.updatedAt || account.analyticsLastSyncAt || "",
-    series: Array.isArray(raw.series) ? raw.series.slice(-90).map((point) => ({
+    series: qualified && raw.seriesKind === "daily" && Array.isArray(raw.series) ? raw.series.slice(-90).map((point) => ({
       label: String(point?.label || ""),
-      reach: numericMetric(point, ["reach"]),
-      impressions: numericMetric(point, ["impressions"]),
-      engagement: numericMetric(point, ["engagement"]),
-      followers: numericMetric(point, ["followers"]),
-    })) : [],
+      ...Object.fromEntries(Object.keys(ANALYTICS_METRIC_LABELS).map((key) => [key, numericMetric(point, [key])])),
+    })).filter((point) => /^\d{4}-\d{2}-\d{2}$/.test(point.label)) : [],
   };
 }
-function analyticsTotals(feeds = []) {
-  return feeds.reduce((sum, row) => ({
-    reach: sum.reach + row.feed.reach,
-    impressions: sum.impressions + row.feed.impressions,
-    engagement: sum.engagement + row.feed.engagement,
-    followers: sum.followers + row.feed.followers,
-  }), { reach: 0, impressions: 0, engagement: 0, followers: 0 });
+function analyticsTotals(feeds = [], totalSources = feeds.length) {
+  const totals = Object.fromEntries(Object.keys(ANALYTICS_METRIC_LABELS).map((key) => [key, []]));
+  for (const { account, feed } of feeds) {
+    for (const key of Object.keys(totals)) {
+      if (feed[key] === null || feed[key] === undefined) continue;
+      const definition = feed.metricDefinitions[key];
+      const comparisonKey = definition?.comparisonKey || `unverified:${account.id}:${key}`;
+      let group = totals[key].find((item) => item.comparisonKey === comparisonKey);
+      if (!group) {
+        group = { ...definition, period: definition?.aggregatePeriod || definition?.period, comparisonKey, value: 0, count: 0, total: totalSources, reportedItems: 0, totalItems: 0 };
+        totals[key].push(group);
+      }
+      group.value += feed[key];
+      group.count += 1;
+      group.reportedItems += definition?.reportedItems || 0;
+      group.totalItems += definition?.totalItems || 0;
+    }
+  }
+  return totals;
 }
-function analyticsLinePath(values = [], maxValue = 1, width = 680, height = 190) {
-  const points = values.length > 1 ? values : [0, ...(values.length ? values : [0]), 0];
-  return points.map((value, index) => {
-    const x = points.length === 1 ? 0 : index / (points.length - 1) * width;
-    const y = height - 14 - (Number(value || 0) / Math.max(1, maxValue)) * (height - 30);
-    return `${index ? "L" : "M"}${x.toFixed(1)} ${y.toFixed(1)}`;
-  }).join(" ");
+function analyticsMetricKpis(totals, totalSources) {
+  const escape = (value) => String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
+  return ["reach", "views", "impressions", "likes", "engagement", "followers"].map((key) => {
+    const groups = totals[key];
+    if (!groups.length) return kpi(ANALYTICS_METRIC_LABELS[key], "—", `Not reported · 0/${totalSources} channels`);
+    if (groups.length > 1) return kpi(ANALYTICS_METRIC_LABELS[key], "Separate totals", `${groups.length} reporting scopes · ${groups.reduce((sum, group) => sum + group.count, 0)}/${totalSources} channels · details below`);
+    const group = groups[0];
+    const coverage = group.totalItems ? ` · ${group.reportedItems}/${group.totalItems} ${group.itemLabel || "items"} reported` : "";
+    return kpi(escape(group.label || ANALYTICS_METRIC_LABELS[key]), K(group.value), escape(`${group.count}/${totalSources} channels · ${group.period}${coverage}`));
+  }).join("");
+}
+function analyticsLinePath(values = [], maxValue = 1, width = 680, height = 190, dates = []) {
+  const first = dates.length ? Date.parse(dates[0]) : 0;
+  const last = dates.length ? Date.parse(dates.at(-1)) : 0;
+  let drawing = false;
+  return values.map((value, index) => {
+    if (value === null || value === undefined) { drawing = false; return ""; }
+    if (dates.length && index && Date.parse(dates[index]) - Date.parse(dates[index - 1]) > 86400_000) drawing = false;
+    const x = dates.length && last > first ? (Date.parse(dates[index]) - first) / (last - first) * width : values.length > 1 ? index / (values.length - 1) * width : width / 2;
+    const y = height - 14 - value / Math.max(1, maxValue) * (height - 30);
+    const command = drawing ? "L" : "M";
+    drawing = true;
+    return `${command}${x.toFixed(1)} ${y.toFixed(1)}`;
+  }).join(" ").trim();
 }
 function analyticsChart(feedRows = [], emptyCopy = {}) {
-  const width = 680;
-  const height = 190;
-  const rows = feedRows.map((row) => ({
-    ...row,
-    values: row.feed?.series?.length
-      ? row.feed.series.map((point) => point.reach || point.impressions || 0)
-      : [0, 0, 0, 0, 0, 0, 0],
-  }));
-  const maxValue = Math.max(1, ...rows.flatMap((row) => row.values));
-  return `
-    <div class="an-chart-wrap ${rows.some((row) => row.feed) ? "has-data" : "is-empty"}">
-      <svg class="an-chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" aria-label="Reach and views trend">
+  const width = 680, height = 190;
+  // One labelled metric per chart. Views, impressions and reach use different
+  // definitions and must never be substituted within a line.
+  const candidates = feedRows.flatMap((row) => {
+    if (row.feed?.seriesKind !== "daily") return [];
+    return ["reach", "views", "impressions"].flatMap((metric) => {
+      const definition = row.feed.metricDefinitions[metric];
+      const points = row.feed.series.filter((point) => /^\d{4}-\d{2}-\d{2}$/.test(point.label));
+      return definition && points.some((point) => point[metric] !== null)
+        ? [{ ...row, metric, definition, points }] : [];
+    });
+  });
+  if (!candidates.length) return `<div class="an-chart-wrap is-empty"><div class="an-chart-empty"><b>${emptyCopy.title || "No daily history reported"}</b><span>${emptyCopy.body || "Current totals and lifetime video counts appear below. A daily trend requires dated daily metrics."}</span></div></div>`;
+  const groups = new Map();
+  for (const row of candidates) {
+    const key = row.definition.comparisonKey;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  return [...groups.values()].map((rows) => {
+    const dates = [...new Set(rows.flatMap((row) => row.points.map((point) => point.label)))].sort();
+    const maxValue = Math.max(1, ...rows.flatMap((row) => row.points.map((point) => point[row.metric] ?? 0)));
+    const label = rows[0].definition.label;
+    const escape = (value) => String(value).replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
+    return `<div class="an-chart-wrap has-data"><p>${escape(label)} · ${escape(rows[0].definition.period)}</p>
+      <svg class="an-chart" viewBox="0 0 ${width} ${height}" preserveAspectRatio="none" role="img" aria-label="${escape(label)} daily observations">
         ${[.2, .4, .6, .8].map((fraction) => `<line class="an-grid-line" x1="0" x2="${width}" y1="${(height * fraction).toFixed(1)}" y2="${(height * fraction).toFixed(1)}"/>`).join("")}
-        ${rows.map((row) => `<path class="an-channel-line ${row.feed ? "" : "is-waiting"}" style="--channel:${row.account.color}" d="${analyticsLinePath(row.values, maxValue, width, height)}"/>`).join("")}
-      </svg>
-      ${rows.some((row) => row.feed) ? "" : `<div class="an-chart-empty"><b>${emptyCopy.title || "Waiting for live performance"}</b><span>${emptyCopy.body || "Connect one social account and this chart updates automatically."}</span></div>`}
-      <div class="an-chart-legend">${rows.map((row) => `<span><i style="background:${row.account.color}"></i>${row.account.name}${row.feed ? "" : " · waiting"}</span>`).join("")}</div>
-    </div>`;
+        ${rows.map((row) => {
+          const byDate = new Map(row.points.map((point) => [point.label, point[row.metric]]));
+          const values = dates.map((date) => byDate.get(date) ?? null);
+          const path = analyticsLinePath(values, maxValue, width, height, dates);
+          return `<path class="an-channel-line" style="--channel:${row.account.color}" d="${path}"/>${values.map((value, index) => {
+            if (value === null) return "";
+            const x = dates.length > 1 ? (Date.parse(dates[index]) - Date.parse(dates[0])) / (Date.parse(dates.at(-1)) - Date.parse(dates[0])) * width : width / 2;
+            const y = height - 14 - value / maxValue * (height - 30);
+            return `<circle cx="${x}" cy="${y}" r="3" fill="${row.account.color}"><title>${escape(row.account.name)} · ${dates[index]}: ${K(value)}</title></circle>`;
+          }).join("")}`;
+        }).join("")}
+      </svg><div class="an-chart-legend">${rows.map((row) => `<span><i style="background:${row.account.color}"></i>${escape(row.account.name)}</span>`).join("")}</div></div>`;
+  }).join("");
+}
+function analyticsInteractionComparison(feedRows = [], esc = String) {
+  const groups = new Map();
+  for (const row of feedRows) {
+    if (row.feed?.engagement === null || row.feed?.engagement === undefined) continue;
+    const definition = row.feed.metricDefinitions.engagement;
+    const key = definition.comparisonKey;
+    if (!groups.has(key)) groups.set(key, { definition, rows: [] });
+    groups.get(key).rows.push(row);
+  }
+  if (!groups.size) return `<div class="an-empty-note"><b>No interaction counts reported.</b><span>Unavailable metrics appear as unreported until a source supplies them.</span></div>`;
+  return [...groups.values()].map(({ definition, rows }) => {
+    const max = Math.max(1, ...rows.map((row) => row.feed.engagement));
+    return `<div><p>${esc(definition.label)} · ${esc(definition.period)} · ${rows.length}/${feedRows.length} channels</p>${rows.map((row) => `<div class="ch-bar-row"><span class="ch-bar-lab"><i class="ch-dot" style="background:${row.account.color}"></i>${esc(row.account.name)}</span><span class="ch-bar-track"><span class="ch-bar-fill" style="width:${Math.round(row.feed.engagement / max * 100)}%;background:${row.account.color}"></span></span><b class="ch-bar-val">${K(row.feed.engagement)}</b></div>`).join("")}</div>`;
+  }).join("");
+}
+function isCurrentlyLiveAnalytics(row) {
+  return Boolean(analyticsConnectorState.loaded && !analyticsConnectorState.loading
+    && row.account.connectMode === "live-api" && row.feed?.schemaVersion === 2
+    && connectorStatus(row.account.id)?.configured);
 }
 function analyticsCoverage(feedRows = []) {
   const count = feedRows.length || 1;
-  const live = feedRows.filter((row) => row.feed).length;
+  const live = feedRows.filter(isCurrentlyLiveAnalytics).length;
+  const reports = feedRows.filter((row) => row.feed && !isCurrentlyLiveAnalytics(row)).length;
   const stops = feedRows.map((row, index) => {
     const start = (index / count * 100).toFixed(2);
     const end = ((index + 1) / count * 100).toFixed(2);
-    return `${row.feed ? row.account.color : "rgba(140,135,165,.13)"} ${start}% ${end}%`;
+    return `${isCurrentlyLiveAnalytics(row) ? row.account.color : "rgba(140,135,165,.13)"} ${start}% ${end}%`;
   }).join(",");
   return `<div class="an-coverage">
-    <div class="an-coverage-ring" style="background:conic-gradient(${stops || "rgba(140,135,165,.13) 0 100%"})"><span><b>${live}/${feedRows.length}</b><i>reporting</i></span></div>
-    <div class="an-coverage-copy"><b>Channel coverage</b><p>${live ? `${live} verified data source${live === 1 ? "" : "s"} active.` : "Connect your channels to activate reporting."}</p></div>
+    <div class="an-coverage-ring" style="background:conic-gradient(${stops || "rgba(140,135,165,.13) 0 100%"})"><span><b>${live}/${feedRows.length}</b><i>live sources</i></span></div>
+    <div class="an-coverage-copy"><b>Channel coverage</b><p>${live ? `${live} connected platform source${live === 1 ? "" : "s"} reporting.` : "Connect your channels to activate live reporting."}${reports ? ` ${reports} saved report${reports === 1 ? "" : "s"} listed separately.` : ""}</p></div>
   </div>`;
 }
 let analyticsNotice = "";
@@ -4018,7 +4101,7 @@ function accountAnalyticsRow(row, esc) {
   const feed = row.feed;
   const saved = socialStatus(account) === "linked";
   const connector = connectorStatus(account.id);
-  const live = account.connectMode === "live-api" && !!feed;
+  const live = isCurrentlyLiveAnalytics(row);
   const canSync = !!connector?.configured;
   const oauthReady = !!connector?.oauthConfigured;
   const syncOutcome = analyticsConnectorState.sync[account.id] || null;
@@ -4045,7 +4128,7 @@ function accountAnalyticsRow(row, esc) {
   return `<article class="an-channel-row ${feed ? "is-live" : "is-missing"}">
     <div class="an-channel-id"><span class="ch-dot" style="background:${account.color}"></span><span><b>${esc(account.name)}</b><i>${esc(account.handle || account.loginIdentity || "handle saved — not connected")}</i></span></div>
     ${feed ? `<div class="an-channel-metrics">
-      <span><b>${K(feed.reach)}</b>reach</span><span><b>${K(feed.impressions)}</b>views</span><span><b>${K(feed.engagement)}</b>engagement</span><span><b>${K(feed.followers)}</b>followers</span>
+      ${Object.keys(ANALYTICS_METRIC_LABELS).filter((key) => feed[key] !== null).map((key) => `<span><b>${K(feed[key])}</b>${esc(feed.metricDefinitions[key]?.label || ANALYTICS_METRIC_LABELS[key])}<small>${esc(feed.metricDefinitions[key]?.period || "")}${feed.metricDefinitions[key]?.totalItems && feed.metricDefinitions[key].reportedItems < feed.metricDefinitions[key].totalItems ? ` · ${feed.metricDefinitions[key].reportedItems}/${feed.metricDefinitions[key].totalItems} ${esc(feed.metricDefinitions[key].itemLabel || "items")} reported` : ""}</small></span>`).join("")}<span><b>—</b>Other metrics not reported</span>
     </div><div class="an-channel-source"><b>${live ? "Live · " : "Report · "}${esc(feed.source)}</b><i>${feed.syncedAt ? `Synced ${esc(ago(feed.syncedAt))}` : "current"}</i>${syncFailed ? `<em class="an-sync-error">${esc(syncOutcome.error)}</em>` : ""}</div>`
     : `<div class="an-channel-empty${syncFailed ? " is-sync-error" : ""}"><b>${esc(sourceState)}</b><span>${esc(sourceCopy)}</span>${targetCopy ? `<em class="an-target-safe">${esc(targetCopy)}</em>` : ""}</div>`}
     <div class="an-channel-actions">
@@ -4166,19 +4249,19 @@ export function renderAnalytics(el, opts = {}, renderOptions = {}) {
   const displayAccounts = accounts.filter((account) => LIVE_ANALYTICS_PLATFORMS.has(account.id));
   const feedRows = displayAccounts.map((account) => ({ account, feed: analyticsFeedForAccount(account) }));
   const liveRows = feedRows.filter((row) => row.feed);
-  const liveApiRows = liveRows.filter((row) => row.account.connectMode === "live-api");
+  const liveApiRows = liveRows.filter(isCurrentlyLiveAnalytics);
   const configuredCount = analyticsConnectorState.connectors.filter((connector) => connector.configured).length;
   const oauthReadyCount = analyticsConnectorState.connectors.filter((connector) => connector.oauthConfigured).length;
-  const totals = analyticsTotals(liveRows);
+  const totals = analyticsTotals(liveRows, displayAccounts.length);
   const hasLiveMetrics = liveRows.length > 0;
+  const hasLiveApiMetrics = liveApiRows.length > 0;
   const chartRows = feedRows;
-  const maxEngagement = Math.max(1, ...feedRows.map((row) => row.feed?.engagement || 0));
   el.innerHTML = `
     <div class="an">
       <div class="an-visual-grid an-top-visual-grid">
         <section class="ch-card an-trend-card">
-          <div class="ch-card-h"><div><p class="ch-eyebrow">Performance trend</p><h3>Reach and views</h3></div><span class="an-live-label">${hasLiveMetrics ? "Platform data" : "Waiting for social data"}</span></div>
-          ${analyticsChart(chartRows, { title: "No social analytics connected yet", body: "Connect a social account and live platform data will fill this chart. Local uploads are not counted here." })}
+          <div class="ch-card-h"><div><p class="ch-eyebrow">Performance trend</p><h3>Daily platform history</h3></div><span class="an-live-label">${hasLiveApiMetrics ? "Platform data" : hasLiveMetrics ? "Saved reports" : "Waiting for social data"}</span></div>
+          ${analyticsChart(chartRows, { title: hasLiveMetrics ? "No daily history reported" : "No social analytics connected yet", body: hasLiveMetrics ? "Current totals and lifetime video counts appear below. A daily trend requires dated daily metrics." : "Connect a social account and live platform data will fill this chart. Local uploads are not counted here." })}
         </section>
         <section class="ch-card an-coverage-card">
           <p class="ch-eyebrow">Data coverage</p>
@@ -4187,29 +4270,29 @@ export function renderAnalytics(el, opts = {}, renderOptions = {}) {
       </div>
       <div class="ch-kpis an-kpis">
         ${hasLiveMetrics
-          ? `${kpi("Reach", K(totals.reach), "reported reach")}${kpi("Views", K(totals.impressions), "views + impressions")}${kpi("Engagement", K(totals.engagement), "likes + comments + shares")}${kpi("Followers", K(totals.followers), "latest reported total")}`
+          ? analyticsMetricKpis(totals, displayAccounts.length)
           : `${kpi("Live channels", `0/${displayAccounts.length}`, "platform reporting")}${kpi("Ready", K(oauthReadyCount), "connections available")}${kpi("Connected", K(configuredCount), "accounts reporting")}${kpi("Next step", "Connect", "choose a platform below")}`}
       </div>
       <section class="an-hero">
         <div>
           <p class="ch-eyebrow">Social media analytics</p>
-          <h3>${hasLiveMetrics ? "Official social analytics are reporting." : "Connect your social accounts to start the live feed."}</h3>
-          <p>${hasLiveMetrics ? "This page shows live platform analytics from connected social accounts. Local media files, drafts, and uploads are not counted as social performance." : "Connect YouTube, Instagram, Facebook, TikTok, X, LinkedIn, or Pinterest once. PhantomForce syncs real metrics and keeps publishing approval-gated."}</p>
+          <h3>${hasLiveApiMetrics ? "Official social analytics are reporting." : "Connect your social accounts to start the live feed."}</h3>
+          <p>${hasLiveApiMetrics ? "Connected accounts report the metrics shown below. Views, impressions, reach and likes retain their own definitions and reporting windows. Local media files, drafts, and uploads are not counted as social performance." : hasLiveMetrics ? "Saved reports are available below with their reporting limits. They do not establish a live connection. Connect an account for current platform data." : "Connect YouTube, Instagram, Facebook, TikTok, X, LinkedIn, or Pinterest once. PhantomForce syncs real metrics and keeps publishing approval-gated."}</p>
         </div>
       </section>
       <section class="an-toolbar" aria-label="Live analytics actions">
         <div class="an-hero-actions">
-          ${analyticsReadinessCopy({ hasLiveMetrics, configuredCount, oauthReadyCount, totalCount: displayAccounts.length || 1 }).action}
+          ${analyticsReadinessCopy({ hasLiveMetrics: hasLiveApiMetrics, configuredCount, oauthReadyCount, totalCount: displayAccounts.length || 1 }).action}
           <span class="an-src">${svgIc("up")} ${liveApiRows.length}/${displayAccounts.length} live · ${configuredCount}/${displayAccounts.length} connected · ${oauthReadyCount}/${displayAccounts.length} ready</span>
         </div>
       </section>
       ${analyticsNotice || analyticsConnectorState.error ? `<div class="an-flash">${esc(analyticsNotice || analyticsConnectorState.error)}</div>` : ""}
-      ${analyticsReadinessPanel({ displayAccounts, liveApiRows, configuredCount, oauthReadyCount, hasLiveMetrics, esc })}
+      ${analyticsReadinessPanel({ displayAccounts, liveApiRows, configuredCount, oauthReadyCount, hasLiveMetrics: hasLiveApiMetrics, esc })}
       <section class="ch-card an-engagement-card">
-        <div class="ch-card-h"><div><p class="ch-eyebrow">Channel comparison</p><h3>Engagement by platform</h3></div></div>
-        <div class="ch-bars">${hasLiveMetrics ? feedRows.map((row) => `<div class="ch-bar-row"><span class="ch-bar-lab"><i class="ch-dot" style="background:${row.account.color}"></i>${esc(row.account.name)}</span><span class="ch-bar-track"><span class="ch-bar-fill" style="width:${Math.round((row.feed?.engagement || 0) / maxEngagement * 100)}%;background:${row.account.color}"></span></span><b class="ch-bar-val">${K(row.feed?.engagement || 0)}</b></div>`).join("") : `<div class="an-empty-note"><b>No platform engagement yet.</b><span>Once a channel is connected, this becomes your clean cross-platform comparison.</span></div>`}</div>
+        <div class="ch-card-h"><div><p class="ch-eyebrow">Channel comparison</p><h3>Interactions by reporting scope</h3></div></div>
+        <div class="ch-bars">${analyticsInteractionComparison(feedRows, esc)}</div>
       </section>
-      <div class="an-section-head" data-an-sources><div><p class="ch-eyebrow">Sources</p><h3>Social account connections</h3></div><span>Reach and follower sync</span></div>
+      <div class="an-section-head" data-an-sources><div><p class="ch-eyebrow">Sources</p><h3>Social account connections</h3></div><span>Reported metrics and coverage</span></div>
       <section class="an-channel-list" aria-label="Social analytics channels">
         ${feedRows.map((row) => accountAnalyticsRow(row, esc)).join("")}
       </section>

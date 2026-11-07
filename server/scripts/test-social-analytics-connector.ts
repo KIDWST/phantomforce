@@ -121,14 +121,75 @@ try {
   };
 
   const snapshot = await syncSocialAnalytics("youtube", mockFetch as typeof fetch);
-  assert(snapshot.impressions === 800, "YouTube sync must aggregate real recent video views.");
+  assert(snapshot.views === 800, "YouTube sync must aggregate real recent video views.");
+  assert(snapshot.reach === null && snapshot.impressions === null, "Video views are neither unique reach nor impressions.");
+  assert(snapshot.likes === 80 && snapshot.comments === 10, "Likes and comments must remain distinct from total interactions.");
+  assert(snapshot.shares == null && snapshot.saves == null, "Unsupported video metrics must remain unavailable.");
   assert(snapshot.engagement === 90, "YouTube sync must aggregate likes and comments.");
   assert(snapshot.followers === 1200, "YouTube sync must report current subscribers.");
-  assert(snapshot.series.length === 2, "YouTube sync must return a trend series.");
+  assert(snapshot.posts === 44, "The current channel total must not be replaced with the sampled video count.");
+  assert(snapshot.series.length === 2 && snapshot.seriesKind === "content", "Lifetime video counts must be identified as content statistics, never daily history.");
+  const partialYouTube = await syncSocialAnalytics("youtube", (async (input: string | URL | Request) => {
+    const response = await mockFetch(input);
+    const payload = await response.json();
+    if (String(input).includes("/videos?")) payload.items = [
+      { snippet: { publishedAt: "2026-11-01" }, statistics: { viewCount: "0", likeCount: "0", commentCount: "0" } },
+      { snippet: { publishedAt: "2026-11-02" }, statistics: { commentCount: "0" } },
+    ];
+    return Response.json(payload);
+  }) as typeof fetch);
+  assert(partialYouTube.likes === 0 && partialYouTube.metricDefinitions.likes?.reportedItems === 1 && partialYouTube.metricDefinitions.likes?.totalItems === 2, "Partial component coverage must remain explicit and preserve a reported zero.");
+  assert(partialYouTube.engagement === 0 && partialYouTube.metricDefinitions.engagement?.reportedItems === 1, "Missing likes must not be assumed zero when deriving per-video interactions.");
 
   let rejected = false;
   try { await syncSocialAnalytics("instagram", mockFetch as typeof fetch); } catch { rejected = true; }
   assert(rejected, "Missing platform credentials must reject rather than fabricate analytics.");
+
+  process.env.FACEBOOK_PAGE_ACCESS_TOKEN = "fixture-page-token";
+  process.env.FACEBOOK_PAGE_ID = "fixture-page";
+  const facebookFetch = async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    if (url.pathname.endsWith("/insights")) {
+      assert(url.searchParams.get("metric") === "page_media_view,page_post_engagements", "Facebook must use current documented metrics and never deprecated impressions.");
+      return Response.json({ data: [
+        { name: "page_media_view", values: [{ value: 15, end_time: "2026-11-06T08:00:00+0000" }, { value: 0, end_time: "2026-11-07T08:00:00+0000" }] },
+        { name: "page_post_engagements", values: [{ value: 3, end_time: "2026-11-06T08:00:00+0000" }] },
+        { name: "page_views_total", values: [{ value: 999, end_time: "2026-11-06T08:00:00+0000" }] },
+      ] });
+    }
+    return Response.json({ followers_count: 0, fan_count: 9 });
+  };
+  const facebookSnapshot = await syncSocialAnalytics("facebook", facebookFetch as typeof fetch);
+  assert(facebookSnapshot.views === 15 && facebookSnapshot.reach === null && facebookSnapshot.impressions === null, "Facebook content views must not become reach, Page visits or impressions.");
+  assert(facebookSnapshot.engagement === 3 && facebookSnapshot.likes == null && facebookSnapshot.posts === null, "Post engagements are not post likes, and unavailable counts are not zero.");
+  assert(facebookSnapshot.followers === 0, "A reported follower zero must not fall back to Page fan count.");
+  assert(facebookSnapshot.series[0].label === "2026-11-05" && facebookSnapshot.series[1].views === 0, "Daily labels must identify the activity day before end_time and preserve zero.");
+  delete process.env.FACEBOOK_PAGE_ACCESS_TOKEN;
+  delete process.env.FACEBOOK_PAGE_ID;
+
+  process.env.INSTAGRAM_ACCESS_TOKEN = "fixture-instagram-token";
+  process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = "fixture-instagram";
+  const instagramFetch = async (input: string | URL | Request) => {
+    const url = new URL(String(input));
+    if (!url.pathname.endsWith("/insights")) return Response.json({ followers_count: 0, media_count: 0 });
+    assert(url.searchParams.get("metric_type") === "total_value" && url.searchParams.get("period") === "day", "Instagram account metrics require total_value, not an invented time series.");
+    assert(!url.searchParams.get("metric")?.includes("impressions") && url.searchParams.get("metric")?.includes("likes"), "Instagram must request supported views and actual likes.");
+    assert(Number(url.searchParams.get("until")) - Number(url.searchParams.get("since")) === 30 * 86400, "Instagram totals need an explicit reporting window.");
+    return Response.json({ data: [
+      { name: "reach", total_value: { value: 100 } }, { name: "views", total_value: { value: 500 } },
+      { name: "total_interactions", total_value: { value: 7 } }, { name: "likes", total_value: { value: 0 } },
+      { name: "comments", total_value: { value: 7 } }, { name: "shares", total_value: { value: {} } },
+    ] });
+  };
+  const instagramSnapshot = await syncSocialAnalytics("instagram", instagramFetch as typeof fetch);
+  assert(instagramSnapshot.reach === 100 && instagramSnapshot.views === 500 && instagramSnapshot.impressions === null, "Instagram must retain distinct reach and views.");
+  assert(instagramSnapshot.likes === 0 && instagramSnapshot.comments === 7 && instagramSnapshot.engagement === 7, "Actual likes must never be replaced by total interactions.");
+  assert(instagramSnapshot.saves == null && instagramSnapshot.shares === null, "Absent or structured metrics must remain unavailable.");
+  assert(instagramSnapshot.seriesKind === "none" && instagramSnapshot.series.length === 0, "Range totals must not acquire a synthetic date or trend.");
+  const emptyInstagram = await syncSocialAnalytics("instagram", (async (input: string | URL | Request) => Response.json(String(input).includes("/insights?") ? { data: [] } : { followers_count: 0 })) as typeof fetch);
+  assert(emptyInstagram.reach === null && emptyInstagram.views == null && emptyInstagram.engagement === null && emptyInstagram.followers === 0, "An empty Meta dataset is unavailable, while an explicit profile zero stays measured.");
+  delete process.env.INSTAGRAM_ACCESS_TOKEN;
+  delete process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID;
 
   process.env.X_BEARER_TOKEN = "test-x-token";
   process.env.X_USERNAME = "officialchicagoshots";
@@ -145,6 +206,27 @@ try {
   const xSnapshot = await syncSocialAnalytics("x", xFetch as typeof fetch);
   assert(xSnapshot.followers === 3210, "X sync must read official profile metrics.");
   assert(xSnapshot.posts === 88, "X sync must read official post count.");
+  assert(xSnapshot.reach === null && xSnapshot.impressions === null && xSnapshot.engagement === null && xSnapshot.series.length === 0, "Profile-only statistics must not fabricate zero performance or history.");
+
+  process.env.TIKTOK_ACCESS_TOKEN = "fixture-tiktok-token";
+  const tiktokSnapshot = await syncSocialAnalytics("tiktok", (async (input: string | URL | Request) => Response.json(String(input).includes("/user/info/")
+    ? { data: { user: { follower_count: 0, video_count: 40 } } }
+    : { data: { videos: [{ create_time: 1793577600, view_count: 12, like_count: 5, comment_count: 2, share_count: 1 }] } })) as typeof fetch);
+  assert(tiktokSnapshot.views === 12 && tiktokSnapshot.likes === 5 && tiktokSnapshot.engagement === 8, "TikTok views, likes and interaction sums must retain distinct meanings.");
+  assert(tiktokSnapshot.reach === null && tiktokSnapshot.impressions === null && tiktokSnapshot.followers === 0 && tiktokSnapshot.posts === 40, "TikTok profile totals cannot be replaced by sample size or zero-filled metrics.");
+  assert(tiktokSnapshot.seriesKind === "content" && tiktokSnapshot.saves == null, "TikTok lifetime video data is not daily history and does not report saves here.");
+  delete process.env.TIKTOK_ACCESS_TOKEN;
+  process.env.LINKEDIN_ACCESS_TOKEN = "fixture-linkedin-token";
+  process.env.LINKEDIN_ORGANIZATION_ID = "fixture-linkedin-org";
+  const linkedInSnapshot = await syncSocialAnalytics("linkedin", (async () => Response.json({ elements: [], paging: { total: 17 } })) as typeof fetch);
+  assert(linkedInSnapshot.followers === null && linkedInSnapshot.reach === null && linkedInSnapshot.series.length === 0, "LinkedIn result-record counts are not follower counts or performance history.");
+  delete process.env.LINKEDIN_ACCESS_TOKEN;
+  delete process.env.LINKEDIN_ORGANIZATION_ID;
+  process.env.PINTEREST_ACCESS_TOKEN = "fixture-pinterest-token";
+  const pinterestSnapshot = await syncSocialAnalytics("pinterest", (async () => Response.json({ monthly_views: 0, profile_views: 99, follower_count: 0, followers_count: 99 })) as typeof fetch);
+  assert(pinterestSnapshot.views === 0 && pinterestSnapshot.followers === 0 && pinterestSnapshot.impressions === null && pinterestSnapshot.reach === null, "Pinterest monthly views and follower zero must not fall back to another definition.");
+  assert(pinterestSnapshot.seriesKind === "none" && pinterestSnapshot.engagement === null, "Profile totals provide no measured interaction history.");
+  delete process.env.PINTEREST_ACCESS_TOKEN;
 
   process.env.GOOGLE_OAUTH_CLIENT_ID = "google-client";
   process.env.GOOGLE_OAUTH_CLIENT_SECRET = "google-secret";
@@ -291,7 +373,7 @@ try {
   assert(isolatedPinStatus?.configured === false, "Stored social OAuth tokens must be scoped to one workspace, not global.");
   assert(getSocialAnalyticsConnectorStatus("client-other").tokenStore.workspaceKey === "client-other", "Token store status must reveal the active workspace key without exposing tokens.");
 
-  console.log(JSON.stringify({ ok: true, provider: snapshot.provider, views: snapshot.impressions, followers: snapshot.followers, xFollowers: xSnapshot.followers, oauthCallback: true, metaPageLinked: true, pinterestCallback: true, workspaceScoped: true, credentialsExposed: false }));
+  console.log(JSON.stringify({ ok: true, provider: snapshot.provider, views: snapshot.views, followers: snapshot.followers, xFollowers: xSnapshot.followers, metricIntegrity: true, oauthCallback: true, metaPageLinked: true, pinterestCallback: true, workspaceScoped: true, credentialsExposed: false }));
 } finally {
   for (const key of keys) {
     if (original[key] === undefined) delete process.env[key];

@@ -4,10 +4,10 @@
 import {
   store, isAdmin, isOwnerOperator, session, currentTenantId, moneyView, fmtMoney,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261106-252";
-import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261106-252";
-import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261106-252";
-import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261106-252";
+} from "./store.js?v=phantom-live-20261107-253";
+import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261107-253";
+import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261107-253";
+import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261107-253";
 
 // V2 intentionally resets the old operations-first selection once so this
 // release opens on social media. After that, an explicit user choice sticks.
@@ -74,7 +74,7 @@ function domainBarChart(rows, { emptyTitle, emptyBody, ariaLabel = "Metric compa
   }
   const max = Math.max(1, ...rows.map((row) => Number(row.value) || 0));
   return `<div class="an-rank-chart" role="list" aria-label="${esc(ariaLabel)}">${rows.map((row, index) => {
-    const width = Math.max(2, Math.round((Number(row.value) || 0) / max * 100));
+    const width = Number(row.value) > 0 ? Math.max(2, Math.round(Number(row.value) / max * 100)) : 0;
     return `<button class="an-rank-row" type="button" role="listitem" data-an-insight="${esc(row.detail || `${row.label}: ${row.display ?? row.value}`)}">
       <span class="an-rank-order">${String(index + 1).padStart(2, "0")}</span>
       <span class="an-rank-label"><i class="ch-dot" style="background:${row.color}"></i>${esc(row.label)}</span>
@@ -85,17 +85,18 @@ function domainBarChart(rows, { emptyTitle, emptyBody, ariaLabel = "Metric compa
 }
 
 function domainFunnel(stages = [], { emptyTitle = "No funnel data yet" } = {}) {
-  if (!stages.length || !stages.some((stage) => Number(stage.value) > 0)) {
+  if (!stages.length) {
     return `<div class="an-chart-wrap is-empty"><div class="an-chart-empty"><b>${esc(emptyTitle)}</b></div></div>`;
   }
-  const first = Math.max(1, Number(stages[0]?.value) || 0);
+  const first = Number(stages[0]?.value) || 0;
+  const scale = Math.max(1, ...stages.map((stage) => Number(stage.value) || 0));
   return `<div class="an-funnel" aria-label="Conversion funnel">${stages.map((stage, index) => {
     const value = Number(stage.value) || 0;
     const previous = index ? Number(stages[index - 1].value) || 0 : first;
-    const rate = index ? (previous ? value / previous * 100 : 0) : 100;
+    const rate = index && previous > 0 ? value / previous * 100 : null;
     return `<div class="an-funnel-stage">
-      <div class="an-funnel-copy"><span>${esc(stage.label)}</span><b>${esc(stage.display ?? K(value))}</b><i>${index ? `${rate.toFixed(1)}% from prior stage` : "Top of funnel"}</i></div>
-      <span class="an-funnel-bar"><i style="width:${Math.max(3, value / first * 100)}%;background:${stage.color || DOMAIN_COLORS.pulse}"></i></span>
+      <div class="an-funnel-copy"><span>${esc(stage.label)}</span><b>${esc(stage.display ?? K(value))}</b><i>${index ? rate === null ? "Rate unavailable" : `${rate.toFixed(1)}% from prior stage` : "Top of funnel"}</i></div>
+      <span class="an-funnel-bar"><i style="width:${Math.max(0, Math.min(100, value / scale * 100))}%;background:${stage.color || DOMAIN_COLORS.pulse}"></i></span>
     </div>`;
   }).join("")}</div>`;
 }
@@ -198,24 +199,43 @@ function wireAnalyticsInteractions(root) {
   });
 }
 
+function recordedProductSummary(rows) {
+  const known = (key) => rows.filter((row) => typeof row[key] === "number" && Number.isFinite(row[key]) && row[key] >= 0);
+  const viewRows = known("views");
+  const clickRows = known("clicks");
+  const paired = viewRows.filter((row) => typeof row.clicks === "number" && Number.isFinite(row.clicks) && row.clicks >= 0);
+  const pairedViews = paired.reduce((sum, row) => sum + row.views, 0);
+  const pairedClicks = paired.reduce((sum, row) => sum + row.clicks, 0);
+  return {
+    views: viewRows.length ? viewRows.reduce((sum, row) => sum + row.views, 0) : null,
+    clicks: clickRows.length ? clickRows.reduce((sum, row) => sum + row.clicks, 0) : null,
+    viewCount: viewRows.length,
+    clickCount: clickRows.length,
+    pairedCount: paired.length,
+    pairedViews,
+    pairedClicks,
+    clickRate: pairedViews > 0 ? pairedClicks / pairedViews * 100 : null,
+  };
+}
+const productCount = (value) => value === null || value === undefined ? "Unavailable" : K(value);
+const productRate = (value) => value === null || value === undefined ? "Unavailable" : `${value.toFixed(1)}%`;
+
 function renderPulseDomain(root, view = "overview") {
   const productRows = productAnalyticsRows();
   const customSources = loadCustomSources();
   const customPoints = customSources.reduce((sum, source) => sum + (Array.isArray(source.points) ? source.points.length : 0), 0);
-  const totalViews = productRows.reduce((sum, row) => sum + Number(row.views || 0), 0);
-  const totalClicks = productRows.reduce((sum, row) => sum + Number(row.clicks || 0), 0);
-  const conversion = totalViews ? totalClicks / totalViews * 100 : 0;
-  const rows = productRows.map((row) => ({
+  const summary = recordedProductSummary(productRows);
+  const rows = productRows.filter((row) => row.views !== null).map((row) => ({
     label: row.name,
     value: row.views,
     display: K(row.views),
     color: DOMAIN_COLORS.store,
-    detail: `${row.name}: ${K(row.views)} views, ${K(row.clicks)} buy clicks, ${row.views ? (row.clicks / row.views * 100).toFixed(1) : "0.0"}% click rate.`,
+    detail: `${row.name}: ${productCount(row.views)} recorded views, ${productCount(row.clicks)} recorded clicks.`,
   }));
-  const funnel = domainFunnel([
-    { label: "Product views", value: totalViews, color: DOMAIN_COLORS.store },
-    { label: "Buy clicks", value: totalClicks, color: DOMAIN_COLORS.pulse },
-  ]);
+  const funnel = domainFunnel(summary.pairedCount ? [
+    { label: "Recorded views", value: summary.pairedViews, color: DOMAIN_COLORS.store },
+    { label: "Recorded clicks", value: summary.pairedClicks, color: DOMAIN_COLORS.pulse },
+  ] : [], { emptyTitle: "No paired view and click counters" });
   const noTrend = domainLineChart([], {
     emptyTitle: "Historical store events are not connected",
     emptyBody: "The current product records contain cumulative counters only. Connect dated storefront events to unlock a real trend.",
@@ -225,26 +245,24 @@ function renderPulseDomain(root, view = "overview") {
     eyebrow: "Operations overview",
     title: "Performance snapshot",
     status: "Aggregate coverage",
-    coverage: "Real cumulative product counters. No daily history is inferred from totals.",
+    coverage: "Recorded cumulative product counters. No daily history is inferred from totals.",
     chartHtml,
     secondaryHtml: view === "overview" ? funnel : "",
-    kpisHtml: `${kpi("Store views", K(totalViews), "cumulative")}${kpi("Buy clicks", K(totalClicks), "checkout intent")}${kpi("View → click", `${conversion.toFixed(1)}%`, "conversion")}${kpi("Tracked sources", String(productRows.length + customSources.length), `${customPoints} manual points`)}`,
+    kpisHtml: `${kpi("Recorded views", productCount(summary.views), `${summary.viewCount}/${productRows.length} products reporting`)}${kpi("Recorded clicks", productCount(summary.clicks), `${summary.clickCount}/${productRows.length} products reporting`)}${kpi("View → click", productRate(summary.clickRate), `${summary.pairedCount} products with both counters`)}${kpi("Saved sources", String(productRows.length + customSources.length), `${customPoints} manual points`)}`,
   });
   wireAnalyticsInteractions(root);
 }
 
 function renderStoreDomain(root, view = "overview") {
   const rows = productAnalyticsRows();
-  const bars = rows.map((row) => ({
+  const bars = rows.filter((row) => row.views !== null).map((row) => ({
     label: row.name,
     value: row.views,
     display: K(row.views),
     color: DOMAIN_COLORS.store,
-    detail: `${row.name}: ${K(row.views)} views, ${K(row.clicks)} buy clicks, ${row.views ? (row.clicks / row.views * 100).toFixed(1) : "0.0"}% click rate.`,
+    detail: `${row.name}: ${productCount(row.views)} recorded views, ${productCount(row.clicks)} recorded clicks.`,
   }));
-  const totalViews = rows.reduce((sum, row) => sum + Number(row.views || 0), 0);
-  const totalClicks = rows.reduce((sum, row) => sum + Number(row.clicks || 0), 0);
-  const clickRate = totalViews ? Math.round(totalClicks / totalViews * 1000) / 10 : 0;
+  const summary = recordedProductSummary(rows);
   const trend = domainLineChart([], {
     emptyTitle: "No dated storefront events",
     emptyBody: "Product totals are available, but a trustworthy time series requires dated view and click events.",
@@ -253,19 +271,19 @@ function renderStoreDomain(root, view = "overview") {
     eyebrow: "PhantomStore",
     title: "Product performance",
     status: `${rows.length} products`,
-    coverage: "Cumulative product telemetry",
+    coverage: "Recorded product counters; customer payments are not connected here.",
     chartHtml: view === "trend" ? trend : domainBarChart(bars, { emptyTitle: "No product views yet", ariaLabel: "Product performance ranking" }),
-    secondaryHtml: view === "overview" ? domainFunnel([
-      { label: "Product views", value: totalViews, color: DOMAIN_COLORS.store },
-      { label: "Buy clicks", value: totalClicks, color: DOMAIN_COLORS.pulse },
-    ]) : "",
-    kpisHtml: `${kpi("Store views", K(totalViews), "product page interest")}${kpi("Buy clicks", K(totalClicks), "checkout intent")}${kpi("Click rate", `${clickRate}%`, "views to buy clicks")}${kpi("Products", String(rows.length), "tracked")}`,
+    secondaryHtml: view === "overview" ? domainFunnel(summary.pairedCount ? [
+      { label: "Recorded views", value: summary.pairedViews, color: DOMAIN_COLORS.store },
+      { label: "Recorded clicks", value: summary.pairedClicks, color: DOMAIN_COLORS.pulse },
+    ] : [], { emptyTitle: "No paired view and click counters" }) : "",
+    kpisHtml: `${kpi("Recorded views", productCount(summary.views), `${summary.viewCount}/${rows.length} products reporting`)}${kpi("Recorded clicks", productCount(summary.clicks), `${summary.clickCount}/${rows.length} products reporting`)}${kpi("Click rate", productRate(summary.clickRate), `${summary.pairedCount} products with both counters`)}${kpi("Products", String(rows.length), "saved product records")}`,
     detailsHtml: `<details class="an-connections">
-      <summary><b>Product detail</b><span>${rows.length} tracked</span></summary>
+      <summary><b>Product detail</b><span>${rows.length} saved</span></summary>
       <section class="an-channel-list">
-        ${rows.map((row) => `<article class="an-channel-row is-live">
+        ${rows.map((row) => `<article class="an-channel-row">
           <div class="an-channel-id"><span class="ch-dot" style="background:${DOMAIN_COLORS.store}"></span><span><b>${esc(row.name)}</b><i>${esc(row.lane)}</i></span></div>
-          <div class="an-channel-metrics"><span><b>${K(row.views)}</b>views</span><span><b>${K(row.clicks)}</b>clicks</span><span><b>${esc(row.revenue)}</b>revenue</span></div>
+          <div class="an-channel-metrics"><span><b>${productCount(row.views)}</b>recorded views</span><span><b>${productCount(row.clicks)}</b>recorded clicks</span><span><b>Unavailable</b>verified customer revenue</span></div>
         </article>`).join("")}
       </section>
     </details>`,
@@ -373,17 +391,16 @@ function renderCustomDomain(root, sourceId, onDeleted, view = "overview", range 
 function renderMoneyDomain(root, view = "overview", range = "30") {
   const money = moneyView();
   const rows = [
-    { label: "Cash in", value: money.cashIn, display: fmtMoney(money.cashIn), color: "#63e2a9" },
-    { label: "Cash out", value: money.cashOut, display: fmtMoney(money.cashOut), color: "#ff687d" },
-    { label: "Net cash", value: Math.max(0, money.netCash), display: fmtMoney(money.netCash), color: DOMAIN_COLORS.money },
+    { label: "Recorded inflow", value: money.cashIn, display: fmtMoney(money.cashIn), color: "#63e2a9" },
+    { label: "Recorded outflow", value: money.cashOut, display: fmtMoney(money.cashOut), color: "#ff687d" },
     { label: "Pipeline", value: money.pipeline, display: fmtMoney(money.pipeline), color: "#4ea1ff" },
-    { label: "Won", value: money.wonValue, display: fmtMoney(money.wonValue), color: "#7c6cf0" },
+    { label: "Marked won", value: money.wonValue, display: fmtMoney(money.wonValue), color: "#7c6cf0" },
   ];
   const cashInSeries = datedBuckets(money.transactions, range, (transaction) => transaction.amount > 0 ? transaction.amount : 0);
   const cashOutSeries = datedBuckets(money.transactions, range, (transaction) => transaction.amount < 0 ? Math.abs(transaction.amount) : 0);
   const trend = domainLineChart([
-    { label: "Cash in", color: "#63e2a9", points: cashInSeries, format: fmtMoney },
-    { label: "Cash out", color: "#ff687d", points: cashOutSeries, format: fmtMoney },
+    { label: "Recorded inflow", color: "#63e2a9", points: cashInSeries, format: fmtMoney },
+    { label: "Recorded outflow", color: "#ff687d", points: cashOutSeries, format: fmtMoney },
   ], {
     emptyTitle: "No ledger activity in this range",
     emptyBody: "Add or import dated transactions to populate the cash trend.",
@@ -391,12 +408,12 @@ function renderMoneyDomain(root, view = "overview", range = "30") {
   });
   root.innerHTML = domainCardHtml({
     eyebrow: "Accounting",
-    title: "Cash movement",
+    title: "Recorded cashflow",
     status: `${money.transactions.length} entries`,
-    coverage: `${rangeDays(range)} day ledger window`,
+    coverage: `${rangeDays(range)} day ledger window. Entries and marked-won proposals are not verified customer payments.`,
     chartHtml: view === "compare" ? domainBarChart(rows, { emptyTitle: "No ledger activity yet", ariaLabel: "Accounting metric comparison" }) : trend,
     secondaryHtml: view === "overview" ? domainBarChart(rows.slice(0, 2), { emptyTitle: "No cash movement", ariaLabel: "Cash in and out comparison" }) : "",
-    kpisHtml: `${kpi("Net cash", fmtMoney(money.netCash), "in minus out")}${kpi("Pipeline", fmtMoney(money.pipeline), "open proposals")}${kpi("Won", fmtMoney(money.wonValue), "closed value")}${kpi("Entries", String(money.transactions.length), "ledger activity")}`,
+    kpisHtml: `${kpi("Recorded net", fmtMoney(money.netCash), "ledger inflow minus outflow")}${kpi("Pipeline", fmtMoney(money.pipeline), "open proposal value")}${kpi("Marked won", fmtMoney(money.wonValue), "proposal stage value")}${kpi("Entries", String(money.transactions.length), "ledger activity")}`,
   });
   wireAnalyticsInteractions(root);
 }

@@ -1,8 +1,26 @@
 {
   "schemaVersion": 1,
-  "lastUpdated": "2026-11-06",
+  "lastUpdated": "2026-11-07",
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
+    {
+      "id": "revenue-and-social-metric-integrity",
+      "status": "active",
+      "title": "Actual business measurements preserve source, period and unavailable values",
+      "ownerDecision": "Show real clicks and likes for the user's businesses and work toward actual collected customer payments. Preset traffic, product prices, proposal stages and manually recorded ledger entries do not prove paid revenue.",
+      "requiredPatterns": [
+        { "file": "app/js/contenthub.js", "pattern": "function recordedProductCounter[\\s\\S]*return null" },
+        { "file": "app/js/analytics-hub.js", "pattern": "function recordedProductSummary[\\s\\S]*pairedCount[\\s\\S]*Recorded cashflow[\\s\\S]*not verified customer payments" },
+        { "file": "server/src/connectors/social-analytics-connector.ts", "pattern": "schemaVersion: 2[\\s\\S]*metricDefinitions" },
+        { "file": "server/src/connectors/social-analytics-connector.ts", "pattern": "metric_type: \\\"total_value\\\"[\\s\\S]*page_media_view,page_post_engagements" },
+        { "file": "scripts/test-revenue-reporting.mjs", "pattern": "An empty business cannot receive fabricated product traffic[\\s\\S]*Click rate must use products reporting both counters" }
+      ],
+      "forbiddenPatterns": [
+        { "file": "app/js/contenthub.js", "pattern": "PRODUCT_ANALYTICS_SEED" },
+        { "file": "app/js/contenthub.js", "pattern": "product\\.priceLabel" },
+        { "file": "server/src/connectors/social-analytics-connector.ts", "pattern": "page_views_total: \\\"reach\\\"" }
+      ]
+    },
     {
       "id": "occasionally-odd-public-inquiry",
       "status": "active",

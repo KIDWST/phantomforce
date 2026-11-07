@@ -4896,7 +4896,13 @@ html[data-command-os="2040"] .phantom.command-os-enabled .decision-actions .btn 
 }
 .an-domain-shell .an-kpis .ch-kpi:last-child { border-right: 0; }
 .an-domain-shell .an-kpis .ch-kpi-v { font-size: 17px; }
-.an-domain-shell .an-kpis .ch-kpi-s { display: none; }
+.an-domain-shell .an-kpis .ch-kpi-s {
+  display: block;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.an-domain-shell .an-kpis .ch-kpi-k,
+.an-domain-shell .an-kpis .ch-kpi-v { overflow-wrap: anywhere; }
 .an-domain-shell .an-ops-report { margin-top: 0; border-radius: 6px; opacity: .72; }
 .an-domain-shell .an-ops-report > summary { min-height: 32px; padding: 6px 9px; }
 .an-domain-shell .an-ops-report > summary span { margin-left: auto; }

@@ -101,6 +101,7 @@
   explicit approval; do not interpret this candidate as live.
 
 ## Recent, merged & live (newest first)
+- **Business metric integrity (2026-11-07)** — build `phantom-live-20261107-253` separates unavailable social values from measured zero, retains views/likes/periods, and removes preset product traffic and price-as-revenue reporting. Current connector status qualifies live labels; cached values remain saved reports when a connection is unavailable. See docs/quality/SOCIAL_METRIC_INTEGRITY_20261107.md for release evidence and deployment checks. No live account connection or collected cash is implied.
 - **Website inquiries and revenue evidence (2026-11-06)** — build 252 routes Occasionally Odd storefront requests into its existing workroom as draft requests, never paid orders. Finance distinguishes recorded inflow from verified customer revenue. New social authorizations default to the working app callback while preserving registered overrides. See docs/quality/REVENUE_INTAKE_20261106.md for verification and deployment status.
 - **Script-informed gathering and formations (2026-11-06)** — Phantom Empires
   2.1.0, build `phantom-live-20261106-250`. Independently adapts the studied
@@ -581,7 +582,7 @@
   (`app/index.html`, `app/phantom.css`, `app/js/main.js`).
 - **Living Phantom character** — `app/js/character.js`: 11 painted poses, emotional
   inertia (`governMood`), hologram depth. Shared by admin + public site.
-- Current cache-bust build id: **`phantom-live-20260822-196`**.
+- Current cache-bust build id: **`phantom-live-20261107-253`**.
 
 ## Repo map
 - `app/` — the **admin console** (`admin.phantomforce.online`). `index.html`,

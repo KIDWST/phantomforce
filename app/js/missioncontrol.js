@@ -3,7 +3,7 @@
    dashboard. Termina can be wired underneath later; until then this uses
    PhantomForce-managed sessions and is explicit about that fallback. */
 
-import { currentWs, wsName, pushActivity, store, isAdmin } from "./store.js?v=phantom-live-20261106-252";
+import { currentWs, wsName, pushActivity, store, isAdmin } from "./store.js?v=phantom-live-20261107-253";
 
 const KEY = "pf.mission-control.v1";
 const WORKERS = [

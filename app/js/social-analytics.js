@@ -1,7 +1,8 @@
 const METRIC_ALIASES = Object.freeze({
   reach: ["reach", "accounts reached", "accounts_reached", "account reach", "unique viewers", "unique_viewers"],
-  impressions: ["impressions", "views", "video views", "video_views", "profile views", "profile_views"],
-  likes: ["likes", "like count", "like_count", "reactions"],
+  impressions: ["impressions"],
+  views: ["views", "video views", "video_views", "profile views", "profile_views"],
+  likes: ["likes", "like count", "like_count"],
   comments: ["comments", "comment count", "comment_count"],
   shares: ["shares", "share count", "share_count"],
   saves: ["saves", "saved", "save count", "save_count"],
@@ -15,12 +16,13 @@ function normalizedKey(value = "") {
 }
 
 function numericValue(value) {
-  if (typeof value === "number") return Number.isFinite(value) ? value : 0;
+  if (typeof value === "number") return Number.isFinite(value) && value >= 0 ? value : null;
+  if (typeof value !== "string") return null;
   const text = String(value ?? "").trim().toLowerCase();
-  if (!text) return 0;
+  if (!text) return null;
   const multiplier = text.endsWith("k") ? 1_000 : text.endsWith("m") ? 1_000_000 : 1;
   const parsed = Number(text.replace(/[%,$\s]/g, "").replace(/[km]$/, ""));
-  return Number.isFinite(parsed) ? parsed * multiplier : 0;
+  return Number.isFinite(parsed) && parsed >= 0 ? parsed * multiplier : null;
 }
 
 function parseDelimited(text, delimiter) {
@@ -72,7 +74,7 @@ function valueFor(row, aliases) {
     const match = entries.find(([key]) => normalizedKey(key) === normalizedKey(alias));
     if (match) return numericValue(match[1]);
   }
-  return 0;
+  return null;
 }
 
 function labelFor(row, index) {
@@ -98,39 +100,60 @@ export function parseAnalyticsReport(text, options = {}) {
   rows = (Array.isArray(rows) ? rows : []).filter((row) => row && typeof row === "object");
   if (!rows.length) throw new Error("No analytics rows were found in that report.");
 
-  const totals = { reach: 0, impressions: 0, likes: 0, comments: 0, shares: 0, saves: 0, followers: 0, followersGained: 0, engagement: 0 };
+  const totals = Object.fromEntries(Object.keys(METRIC_ALIASES).map((key) => [key, null]));
+  const coverage = Object.fromEntries(Object.keys(METRIC_ALIASES).map((key) => [key, 0]));
+  const parsedRows = rows.map((row) => Object.fromEntries(Object.entries(METRIC_ALIASES).map(([metric, aliases]) => [metric, valueFor(row, aliases)])));
+  const componentKeys = ["likes", "comments", "shares", "saves"];
+  const componentsFor = (values) => componentKeys.filter((key) => values[key] !== null);
+  const firstFormula = componentsFor(parsedRows[0]);
+  const derivedFormula = !parsedRows.some((values) => values.engagement !== null)
+    && firstFormula.length >= 2 && parsedRows.every((values) => componentsFor(values).join("+") === firstFormula.join("+")) ? firstFormula : [];
   const series = [];
   let recognized = 0;
   rows.forEach((row, index) => {
-    const values = Object.fromEntries(Object.entries(METRIC_ALIASES).map(([metric, aliases]) => [metric, valueFor(row, aliases)]));
-    if (Object.values(values).some((value) => value > 0)) recognized += 1;
-    totals.reach += values.reach;
-    totals.impressions += values.impressions;
-    totals.likes += values.likes;
-    totals.comments += values.comments;
-    totals.shares += values.shares;
-    totals.saves += values.saves;
-    totals.followers = Math.max(totals.followers, values.followers);
-    totals.followersGained += values.followersGained;
-    totals.engagement += values.engagement || values.likes + values.comments + values.shares + values.saves;
+    const values = parsedRows[index];
+    if (Object.values(values).some((value) => value !== null)) recognized += 1;
+    // Explicit provider totals and different component formulas cannot be
+    // merged. Derive only one consistently reported formula for this report.
+    if (derivedFormula.length) values.engagement = derivedFormula.reduce((sum, key) => sum + values[key], 0);
+    for (const [key, value] of Object.entries(values)) {
+      if (value === null) continue;
+      coverage[key] += 1;
+      // Followers are a stock: use the last reported count, including a decline.
+      totals[key] = key === "followers" ? value : (totals[key] ?? 0) + value;
+    }
     series.push({
       label: labelFor(row, index),
       reach: values.reach,
       impressions: values.impressions,
-      engagement: values.engagement || values.likes + values.comments + values.shares + values.saves,
-      followers: values.followers || values.followersGained,
+      views: values.views,
+      engagement: values.engagement,
+      followers: values.followers,
     });
   });
   if (!recognized) {
     throw new Error("No recognized metrics were found. Include reach, views, impressions, followers, likes, comments, shares, or saves.");
   }
-  if (!totals.followers) totals.followers = totals.followersGained;
+  const source = options.source || "Platform analytics export";
+  const fileName = String(options.fileName || "analytics report").slice(0, 120);
+  const period = "Imported report · reporting window unverified";
+  const labels = { reach: "Reported reach sum", impressions: "Impressions", views: "Reported views", likes: "Likes", comments: "Comments", shares: "Shares", saves: "Saves", followers: "Followers", followersGained: "Followers gained", engagement: "Reported interactions" };
+  if (derivedFormula.length) labels.engagement = derivedFormula.map((key) => key[0].toUpperCase() + key.slice(1)).join(" + ");
+  const metricDefinitions = Object.fromEntries(Object.entries(totals).filter(([, value]) => value !== null).map(([key]) => [key, {
+    label: labels[key], sourceMetric: key === "engagement" && derivedFormula.length ? derivedFormula.join(" + ") : key,
+    // Unknown reporting windows and definitions must not be merged across imports.
+    comparisonKey: `report:${source}:${fileName}:${options.syncedAt || Date.now()}:${key}`,
+    period, reportedItems: coverage[key], totalItems: rows.length, itemLabel: "rows",
+  }]));
   return {
     ...totals,
-    source: options.source || "Platform analytics export",
+    schemaVersion: 2, metricDefinitions, period,
+    // A report's publication dates do not establish daily observation history.
+    seriesKind: "report",
+    source,
     syncedAt: options.syncedAt || new Date().toISOString(),
     importedRows: rows.length,
-    fileName: String(options.fileName || "analytics report").slice(0, 120),
+    fileName,
     series: series.slice(-90),
   };
 }
