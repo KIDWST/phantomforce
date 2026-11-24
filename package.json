@@ -136,7 +136,9 @@
     "test:print-decision-lab": "node scripts/test-print-decision-lab.mjs",
     "test:print-decision-lab:browser": "node scripts/test-print-decision-lab-browser.mjs",
     "test:chicagoshots-website": "node --import tsx server/scripts/test-chicagoshots-website-metrics.ts && node scripts/test-chicagoshots-public-gateway.mjs",
-    "test:occasionally-odd-inquiries": "node --import tsx server/scripts/test-occasionally-odd-inquiries.ts"
+    "test:occasionally-odd-inquiries": "node --import tsx server/scripts/test-occasionally-odd-inquiries.ts",
+    "test:social-operations": "node scripts/test-contenthub-integrity.mjs && node scripts/test-contentpublication-client.mjs && node scripts/test-social-publish-attempt.mjs && node scripts/test-social-schedule-management.mjs && node scripts/test-social-audience-insights.mjs && node --import tsx server/scripts/test-social-native-publishing.ts && node --import tsx server/scripts/test-social-analytics-history.ts && node --import tsx server/scripts/test-social-audience-http.ts",
+    "test:social-operations:browser": "node scripts/test-social-operations-browser.mjs"
   },
   "engines": {
     "node": ">=22"

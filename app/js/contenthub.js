@@ -1,7 +1,7 @@
 /* PhantomForce — Creator Hub: ideas, drafts, publishing, and planning for
    turning Media Lab assets or local uploads into real post records.
 
-   It owns a normalized content dataset (seeded once, persisted) and exposes a
+   It owns a normalized, workspace-scoped content dataset and exposes a
    clean data API — loadContent() / analyze() — so the Analytics view (and
    anything else) can fetch the same numbers with zero coupling. */
 
@@ -9,24 +9,39 @@ import {
   freshEditState, applyFilterPreset, renderBaseFrame,
   addBokehSpot, removeBokehSpotNear, removeBokehSpotAt, nearestBokehSpot, moveBokehSpot, resizeBokehSpot,
   setBokehMask, freshTextStyle, TEXT_FONTS, TEXT_PRESETS, applyTextPreset,
-} from "./imagefilters.js?v=phantom-live-20261107-253";
-import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261107-253";
-import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261107-253";
-import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication } from "./contentpublication.js?v=phantom-live-20261107-253";
-import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261107-253";
+} from "./imagefilters.js?v=phantom-live-20261124-254";
+import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261124-254";
+import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261124-254";
+import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261124-254";
+import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261124-254";
+import { renderAudienceContentEvidence } from "./social-audience-insights.js?v=phantom-live-20261124-254";
+import { createPublishAttemptController } from "./social-publish-attempt.js?v=phantom-live-20261124-254";
 import {
   freshComposition, compositionSnapshot, restoreComposition, addImageLayer, replaceImageLayerSource, addTextLayer, addColorLayer,
   duplicateLayer, removeSelectedLayers, moveLayerOrder, selectedLayers, selectLayer, selectAllLayers,
   loadCompositionImages, renderComposition, drawCompositionOverlay, drawDetectedSubjectOverlay, canvasPoint, hitTestLayer, hitTestResizeHandle,
   setCanvasPreset, zoomComposition, canvasPointToLayer, layerPointToCanvas,
   imageEditSnapshot, restoreImageEditSnapshot, pushEditorSnapshot,
-} from "./content-editor.js?v=phantom-live-20261107-253";
+} from "./content-editor.js?v=phantom-live-20261124-254";
 import {
   currentTenantId, currentWs, ctx, session, store, visible, workspaceStorageGetItem, workspaceStorageRemoveItem, workspaceStorageSetItem, wsName,
-} from "./store.js?v=phantom-live-20261107-253";
-import { socialConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261107-253";
+} from "./store.js?v=phantom-live-20261124-254";
+import { socialConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261124-254";
 
 const CH_KEY = "pf.contenthub.v2";
+const CH_LEGACY_SEED_QUARANTINE_KEY = "pf.contenthub.legacySeedQuarantine.v1";
+const publishAttempts = createPublishAttemptController({
+  getItem: workspaceStorageGetItem, setItem: workspaceStorageSetItem, removeItem: workspaceStorageRemoveItem,
+  tenantId: currentTenantId,
+  withLock: async (scope, run) => {
+    const locks = globalThis.navigator?.locks;
+    if (!locks) return run();
+    return locks.request(`phantomforce:publish:${scope}`, { ifAvailable: true }, (lock) => {
+      if (!lock) throw new Error("This business already has a publishing check in another tab. Wait for its result.");
+      return run();
+    });
+  },
+});
 const CH_REMOVED_KEY = "pf.contenthub.removed.v1";
 const CH_ASSETS_KEY = "pf.contenthub.assets.v1";
 const CH_ASSET_RECYCLE_KEY = "pf.contenthub.assets.recycle.v1";
@@ -195,12 +210,18 @@ function loadPublishDrafts() {
   return (Array.isArray(rows) ? rows : []).filter(Boolean).slice(0, 50);
 }
 function savePublishDrafts(rows = []) {
-  const clean = rows.filter(Boolean).slice(0, 50);
+  const seen = new Set();
+  const clean = rows.filter((row) => {
+    if (!row?.id || seen.has(row.id)) return false;
+    seen.add(row.id);
+    return true;
+  }).slice(0, 50);
   try { workspaceStorageSetItem(CH_PUBLISH_DRAFTS_KEY, JSON.stringify(clean)); } catch {}
   return clean;
 }
 
-/* ---------------- seeded generation (stable across reloads) ---------------- */
+/* Legacy demo fingerprints, used only to quarantine untouched old samples.
+   Never add these reference records to a workspace or publish them. */
 function mulberry(seed) { return function () { seed |= 0; seed = (seed + 0x6D2B79F5) | 0; let t = Math.imul(seed ^ (seed >>> 15), 1 | seed); t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t; return ((t ^ (t >>> 14)) >>> 0) / 4294967296; }; }
 const CAPTIONS = [
   "Your business, running while you sleep 👻", "One prompt. A whole campaign.", "Watch PhantomForce close a lead in real time",
@@ -220,7 +241,7 @@ const COMMENTS = [
   ["mant_detail", "booked 3 jobs this week off this", "pos"], ["quiet_lurker", "commenting so i remember this", "neu"],
 ];
 const HASHTAGS = ["#AI", "#smallbusiness", "#automation", "#phantomforce", "#entrepreneur", "#marketing", "#solopreneur", "#contentcreation", "#business", "#productivity"];
-function genPosts() {
+function legacySeedReference(now = 0) {
   const rng = mulberry(20260705);
   const posts = [];
   const N = 34;
@@ -229,7 +250,7 @@ function genPosts() {
     const type = p.types[Math.floor(rng() * p.types.length)];
     const daysAgo = Math.floor(rng() * 44);
     const scheduled = i < 3;                 // a few upcoming
-    const publishedAt = new Date(Date.now() + (scheduled ? (1 + i) * DAY : -daysAgo * DAY)).toISOString();
+    const publishedAt = new Date(now + (scheduled ? (1 + i) * DAY : -daysAgo * DAY)).toISOString();
     // reach scaled by platform + type virality
     const base = { instagram: 5200, tiktok: 14000, youtube: 3800, facebook: 4200, x: 2600, linkedin: 3100, pinterest: 2200 }[p.id];
     const viral = 0.4 + rng() * (isVideo(type) ? 3.4 : 1.6);
@@ -265,11 +286,52 @@ function genPosts() {
 }
 
 /* ---------------- data API (Analytics + Hub both use this) ---------------- */
+function sameContentRecord(left, right) {
+  if (left === right) return true;
+  if (!left || !right || typeof left !== "object" || typeof right !== "object") return false;
+  if (Array.isArray(left) !== Array.isArray(right)) return false;
+  const keys = Object.keys(left).sort(), otherKeys = Object.keys(right).sort();
+  return keys.length === otherKeys.length && keys.every((key, index) => key === otherKeys[index] && sameContentRecord(left[key], right[key]));
+}
+function untouchedLegacySeed(post, references) {
+  const reference = references.find((item) => item.id === post?.id);
+  const publishedAt = Date.parse(post?.publishedAt || "");
+  if (!reference || !Number.isFinite(publishedAt) || new Date(publishedAt).toISOString() !== post.publishedAt) return false;
+  const shift = publishedAt - Date.parse(reference.publishedAt);
+  const expected = {
+    ...reference,
+    publishedAt: post.publishedAt,
+    comments: reference.comments.map((comment) => ({ ...comment, at: new Date(Date.parse(comment.at) + shift).toISOString() })),
+  };
+  // Exact fields, metrics, captions, tags and comments must still match. An
+  // edited sample, custom field or user-created record is never removed.
+  return sameContentRecord(post, expected);
+}
+function quarantineLegacyContent(data) {
+  const references = legacySeedReference();
+  const samples = data.posts.filter((post) => untouchedLegacySeed(post, references));
+  if (!samples.length) return data;
+  const clean = { ...data, posts: data.posts.filter((post) => !samples.includes(post)), updatedAt: Date.now() };
+  try {
+    const saved = JSON.parse(workspaceStorageGetItem(CH_LEGACY_SEED_QUARANTINE_KEY, { migrateGlobal: false }) || "[]");
+    if (!Array.isArray(saved)) return data;
+    const archive = [...saved];
+    for (const post of samples) {
+      if (!archive.some((entry) => sameContentRecord(entry.post, post))) archive.push({ quarantinedAt: new Date().toISOString(), post });
+    }
+    // Preserve a recoverable copy before changing the live workspace dataset.
+    const archived = JSON.stringify(archive), cleaned = JSON.stringify(clean);
+    workspaceStorageSetItem(CH_LEGACY_SEED_QUARANTINE_KEY, archived);
+    if (workspaceStorageGetItem(CH_LEGACY_SEED_QUARANTINE_KEY, { migrateGlobal: false }) !== archived) return data;
+    workspaceStorageSetItem(CH_KEY, cleaned);
+    return workspaceStorageGetItem(CH_KEY) === cleaned ? clean : data;
+  } catch { return data; }
+}
 export function loadContent() {
   let saved = null;
   try { saved = JSON.parse(workspaceStorageGetItem(CH_KEY) || "null"); } catch {}
-  if (saved && Array.isArray(saved.posts) && saved.posts.length) return saved;
-  const data = { posts: genPosts(), updatedAt: Date.now() };
+  if (saved && Array.isArray(saved.posts)) return quarantineLegacyContent(saved);
+  const data = { posts: [], updatedAt: Date.now() };
   try { workspaceStorageSetItem(CH_KEY, JSON.stringify(data)); } catch {}
   return data;
 }
@@ -776,6 +838,14 @@ function wireRemovals(body, opts, root) {
   body.querySelectorAll("[data-ch-remove]").forEach((btn) => btn.addEventListener("click", (event) => {
     event.preventDefault();
     event.stopPropagation();
+    if (btn.dataset.chRemove.startsWith("schedule:")) {
+      const post = loadContent().posts.find((row) => row.id === btn.dataset.chRemove.slice(9));
+      const linked = post?.serverPublicationId || loadPublishDrafts().find((draft) => draft.id === post?.sourceDraftId)?.serverPublicationId;
+      if (linked) {
+        opts.notify?.("Creator Hub", "This schedule is saved on the server. Use Cancel scheduled post in Publish to cancel it; hiding a local item would not stop delivery.");
+        return;
+      }
+    }
     const removed = loadRemovedContent();
     removed.add(btn.dataset.chRemove);
     saveRemovedContent(removed);
@@ -867,58 +937,80 @@ function svgIc(k) {
    Content Hub
    ========================================================================= */
 const chState = { tab: "publish", platform: "all", ctype: "all", eng: "likes" };
-const livePublishingUi = { scope: "", state: "idle", reason: "", loading: false };
-const serverPublicationUi = { scope: "", state: "idle", publications: [], loading: false, lastAt: 0, reason: "" };
+const livePublishingUi = { scope: "", state: "idle", reason: "", loading: false, supportedChannels: [], lastAt: 0 };
+const serverPublicationUi = { scope: "", identity: "", generation: 0, state: "idle", publications: [], loading: false, lastAt: 0, reason: "" };
 
 function syncLivePublishingStatus(root, opts) {
   const scope = currentTenantId();
-  if (livePublishingUi.scope !== scope) Object.assign(livePublishingUi, { scope, state: "idle", reason: "", loading: false });
-  if (livePublishingUi.loading || livePublishingUi.state !== "idle") return;
+  if (livePublishingUi.scope !== scope) Object.assign(livePublishingUi, { scope, state: "idle", reason: "", loading: false, supportedChannels: [], lastAt: 0 });
+  if (livePublishingUi.loading || (livePublishingUi.state !== "idle" && Date.now() - livePublishingUi.lastAt < 30_000)) return;
   livePublishingUi.loading = true;
   fetchContentPublishingStatus().then((status) => {
+    if (scope !== currentTenantId() || livePublishingUi.scope !== scope) return;
     livePublishingUi.state = status.state === "ready" && status.publishReady && status.trackingReady ? "ready" : "configuration_required";
+    livePublishingUi.supportedChannels = Array.isArray(status.supportedChannels) ? status.supportedChannels : [];
     livePublishingUi.reason = status.reason || "Connect and verify the social publishing executor in Connections.";
   }).catch((error) => {
+    if (scope !== currentTenantId() || livePublishingUi.scope !== scope) return;
     livePublishingUi.state = "error";
     livePublishingUi.reason = error?.message || "Publishing status could not be checked.";
   }).finally(() => {
+    if (scope !== currentTenantId() || livePublishingUi.scope !== scope) return;
     livePublishingUi.loading = false;
+    livePublishingUi.lastAt = Date.now();
     if (root?.isConnected) renderContentHub(root, opts);
   });
 }
 
+function reconcileScheduledContent(data, publications, drafts) {
+  const server = new Map(publications.map((row) => [row.id, row]));
+  const local = new Map(drafts.map((row) => [row.id, row.serverPublicationId]));
+  const posts = data.posts.flatMap((post) => {
+    const serverPublicationId = post.serverPublicationId || local.get(post.sourceDraftId);
+    const publication = server.get(serverPublicationId);
+    if (!publication || post.status !== "scheduled") return [post];
+    if (publication.status !== "scheduled") return [];
+    return [{ ...post, serverPublicationId, publishedAt: publication.scheduledFor || post.publishedAt }];
+  });
+  return { ...data, posts };
+}
+function applyServerPublicationHistory(publications) {
+  let content = saveContent(reconcileScheduledContent(loadContent(), publications, loadPublishDrafts()));
+  for (const publication of publications) {
+    const status = publication.status === "scheduled" && publication.approvalId ? "scheduled"
+      : ["published", "partial"].includes(publication.status) ? "published" : "";
+    if (!status) continue;
+    const channels = status === "scheduled" ? publication.channels
+      : (publication.channelResults || []).filter((row) => row.status === "published").map((row) => row.channel);
+    if (!channels.length) continue;
+    content = addPublishPosts(content, {
+      id: publication.id, serverPublicationId: publication.id, platforms: channels,
+      caption: publication.caption, sourceType: publication.postType, postType: publication.postType,
+      scheduledFor: publication.scheduledFor, localOnly: false, channelResults: publication.channelResults || [],
+    }, status);
+  }
+  return content;
+}
 function syncServerPublications(root, opts) {
-  const scope = currentTenantId();
-  if (serverPublicationUi.scope !== scope) Object.assign(serverPublicationUi, { scope, state: "idle", publications: [], loading: false, lastAt: 0, reason: "" });
+  const scope = currentTenantId(), identity = session.token?.() || "";
+  if (serverPublicationUi.scope !== scope || serverPublicationUi.identity !== identity) Object.assign(serverPublicationUi, { scope, identity, generation: serverPublicationUi.generation + 1, state: "idle", publications: [], loading: false, lastAt: 0, reason: "" });
   if (serverPublicationUi.loading || (serverPublicationUi.state === "ready" && Date.now() - serverPublicationUi.lastAt < 30_000)) return;
+  const generation = serverPublicationUi.generation;
+  const current = () => scope === currentTenantId() && identity === (session.token?.() || "") && generation === serverPublicationUi.generation;
   serverPublicationUi.loading = true;
   listContentPublications().then((publications) => {
+    if (!current()) return;
     serverPublicationUi.publications = publications;
     serverPublicationUi.state = "ready";
     serverPublicationUi.reason = "";
     serverPublicationUi.lastAt = Date.now();
-    let content = loadContent();
-    publications.filter((publication) => ["published", "partial"].includes(publication.status)).forEach((publication) => {
-      const publishedChannels = (publication.channelResults || []).filter((row) => row.status === "published");
-      if (!publishedChannels.length) return;
-      content = addPublishPosts(content, {
-        id: publication.id,
-        platforms: publishedChannels.map((row) => row.channel),
-        caption: publication.caption,
-        sourceType: publication.postType,
-        postType: publication.postType,
-        sourceHue: 155,
-        thumbnailUrl: "",
-        thumbnailTitle: "",
-        scheduledFor: publication.scheduledFor,
-        localOnly: false,
-        channelResults: publishedChannels,
-      }, "published");
-    });
+    applyServerPublicationHistory(publications);
   }).catch((error) => {
+    if (!current()) return;
     serverPublicationUi.state = "error";
     serverPublicationUi.reason = error?.message || "Publication history could not be loaded.";
   }).finally(() => {
+    if (!current()) return;
     serverPublicationUi.loading = false;
     if (root?.isConnected) renderContentHub(root, opts);
   });
@@ -1369,7 +1461,7 @@ function publishUnifiedPreview(platformIds, state, source, accounts, esc, thumbn
 function draftStatusLabel(status) {
   if (status === "scheduled") return "Scheduled";
   if (status === "posted") return "Posted";
-  if (status === "approval") return "Approval required";
+  if (status === "approval" || status === "approval_required") return "Approval required";
   if (status === "publishing") return "Submitted";
   if (status === "blocked") return "Connection needed";
   if (status === "published") return "Published";
@@ -1406,12 +1498,14 @@ function buildPublishDraft(state, source, status, thumbnailSource = null) {
     tone: state.tone || "clean",
     cta: state.cta || "",
     sourceKey: source?.key || state.sourceKey || "",
+    sourceRevision: source?.asset?.updatedAt || source?.asset?.createdAt || "",
     sourceTitle: source?.title || "Manual post",
     sourceKind: source?.kind || "text",
     postType: state.postType || "auto",
     sourceType: state.postType && state.postType !== "auto" ? state.postType : (source?.type || "text"),
     sourceHue: source?.hue || 155,
     thumbnailKey: thumbnailSource?.key || state.thumbnailKey || "",
+    thumbnailRevision: thumbnailSource?.asset?.updatedAt || thumbnailSource?.asset?.createdAt || "",
     thumbnailUrl,
     thumbnailTitle: thumbnailSource?.title || (thumbnailUrl ? (source?.title || "Source thumbnail") : ""),
     scheduleAt: state.scheduleAt,
@@ -1431,7 +1525,7 @@ function addPublishPosts(data, draft, status) {
   const existing = new Set(rows.map((post) => post.id));
   draft.platforms.forEach((platformId) => {
     const id = `${draft.id}-${platformId}-${status}`;
-    if (existing.has(id)) return;
+    if (existing.has(id) || draft.serverPublicationId && rows.some((row) => row.serverPublicationId === draft.serverPublicationId && row.platform === platformId && row.status === status)) return;
     const type = publishTypeFor(platformId, { type: draft.sourceType }, draft.postType || "auto");
     const channelResult = (draft.channelResults || []).find((row) => row.channel === platformId) || {};
     rows.unshift({
@@ -1453,6 +1547,7 @@ function addPublishPosts(data, draft, status) {
       publicUrl: channelResult.publicUrl || "",
       analyticsVisible: status === "published",
       sourceDraftId: draft.id,
+      serverPublicationId: draft.serverPublicationId || "",
     });
   });
   return saveContent({ ...data, posts: rows });
@@ -1463,9 +1558,11 @@ function publishQueueMarkup(drafts, esc) {
     <span class="ch-pub-status ch-pub-status-${esc(draft.status)}">${esc(draftStatusLabel(draft.status))}</span>
     <b>${esc(draft.sourceTitle || "Manual post")}</b>
     <p>${esc((draft.caption || "").slice(0, 150))}${(draft.caption || "").length > 150 ? "..." : ""}</p>
-    <i>${draft.platforms.map((id) => esc(plat(id).name)).join(" · ")} · ${draft.status === "scheduled" ? "scheduled" : draft.status === "posted" || draft.status === "manual-posted" ? "visible in local analytics" : draft.status === "publishing" ? "waiting for platform receipts" : draft.status === "blocked" ? "executor setup required" : ["published", "partial", "failed"].includes(draft.status) ? "verified server result" : "draft"}</i>
+    <i>${draft.platforms.map((id) => esc(plat(id).name)).join(" · ")} · ${draft.status === "scheduled" ? "scheduled" : draft.status === "posted" || draft.status === "manual-posted" ? "manual record · no platform metrics" : draft.status === "publishing" ? "waiting for platform receipts" : draft.status === "blocked" ? "publishing requirements need attention" : ["published", "partial", "failed"].includes(draft.status) ? "verified server result" : "draft"}</i>
     ${(draft.channelResults || []).length ? `<div class="ch-pub-result-row">${draft.channelResults.map((row) => `<span title="${esc(row.publicUrl || row.errorMessage || row.submissionReceiptId || "Awaiting provider")}">${esc(plat(row.channel).name)} · ${esc(row.status)}</span>`).join("")}</div>` : ""}
-    ${draft.blockedReason ? `<small>${esc(draft.blockedReason)} ${esc(draft.remediation || "")}</small>` : ""}
+    ${draft.serverPublicationId && (draft.channelResults || []).some((row) => row.status === "submitted" && row.provider === "meta_pages_native") ? `<button type="button" class="ch-tool" data-ch-pub-check="${esc(draft.serverPublicationId)}">Check publication</button>` : ""}
+    ${draft.serverPublicationId && (draft.status === "scheduled" || draft.serverStatus === "scheduled") ? `<button type="button" class="ch-tool" data-ch-pub-cancel="${esc(draft.serverPublicationId)}">Cancel scheduled post</button>` : ""}
+    ${draft.remediation || draft.blockedReason ? `<small>${esc(draft.remediation || "This publication needs review before another attempt.")}</small>` : ""}
   </article>`).join("");
 }
 function renderPostPublish(body, data, esc, root, opts) {
@@ -1488,7 +1585,7 @@ function renderPostPublish(body, data, esc, root, opts) {
     if (!publication) return draft;
     return {
       ...draft,
-      status: publication.status,
+      status: publication.status === "scheduled" && !publication.approvalId ? "approval" : publication.status,
       serverStatus: publication.status,
       externalSent: Boolean(publication.externalSent),
       channelResults: publication.channelResults || [],
@@ -1501,7 +1598,7 @@ function renderPostPublish(body, data, esc, root, opts) {
     drafts.push({
       id: publication.id,
       serverPublicationId: publication.id,
-      status: publication.status,
+      status: publication.status === "scheduled" && !publication.approvalId ? "approval" : publication.status,
       serverStatus: publication.status,
       platforms: publication.channels,
       caption: publication.caption,
@@ -1514,9 +1611,12 @@ function renderPostPublish(body, data, esc, root, opts) {
   });
   drafts.sort((left, right) => Number(right.createdAt || 0) - Number(left.createdAt || 0));
   const linkedCount = enabledPlatformIds(accounts).length;
-  const liveReady = livePublishingUi.state === "ready";
+  const supportedChannels = livePublishingUi.supportedChannels || [];
+  const liveReady = livePublishingUi.state === "ready" && selectedPlatforms.every((id) => supportedChannels.includes(id));
   const liveStatusText = liveReady
-    ? "Verified publishing online"
+    ? "Publishing connection configured. A platform result is still required."
+    : livePublishingUi.state === "ready"
+      ? `Publishing is configured for ${supportedChannels.map((id) => plat(id).name).join(", ") || "no reported channels"}. Other selected channels need a publishing connection.`
     : livePublishingUi.state === "idle" || livePublishingUi.loading
       ? "Checking publishing connection…"
       : livePublishingUi.reason || "Connect publishing in Connections";
@@ -1554,7 +1654,7 @@ function renderPostPublish(body, data, esc, root, opts) {
               const copy = status === "linked" ? "enabled" : status === "pending" ? "pending" : "manual";
               return `<button type="button" class="ch-pub-platform ${selectedPlatforms.includes(P.id) ? "is-on" : ""}" data-ch-pub-platform="${P.id}" style="--pc:${P.color}">
                 <span class="ch-post-plat" style="background:${P.color}">${PGLYPH[P.id] || "●"}</span>
-                <span><b>${esc(P.name)}</b><i>${esc(account.handle || account.loginIdentity || P.handle)} · ${copy}</i></span>
+                <span><b>${esc(P.name)}</b><i>${esc(account.handle || account.loginIdentity || "No account connected")} · ${copy}</i></span>
               </button>`;
             }).join("")}
           </div>
@@ -1592,11 +1692,11 @@ function renderPostPublish(body, data, esc, root, opts) {
           <div class="ch-action-row ch-pub-actions">
             <button type="button" class="ch-tool is-on" data-ch-pub-ai>${svgIc("spark")} Write caption</button>
             <button type="button" class="ch-tool" data-ch-pub-save>Save draft</button>
-            <button type="button" class="ch-tool" data-ch-pub-schedule-post>Schedule</button>
-            <button type="button" class="ch-tool" data-ch-pub-post-now>Post now</button>
-            <button type="button" class="ch-tool ${liveReady ? "is-on" : ""}" data-ch-pub-live ${liveReady ? "" : "disabled"} title="${esc(liveStatusText)}">Approve & publish everywhere</button>
+            <button type="button" class="ch-tool" data-ch-pub-schedule-post>Approve & schedule post</button>
+            <button type="button" class="ch-tool" data-ch-pub-post-now>Record manual post</button>
+            <button type="button" class="ch-tool ${liveReady ? "is-on" : ""}" data-ch-pub-live ${liveReady ? "" : "disabled"} title="${esc(liveStatusText)}">Approve & publish selected</button>
           </div>
-          <p class="ch-pub-note">${esc(liveStatusText)} · One approval submits channel-specific versions. A channel counts as published only after its platform returns a signed post receipt.</p>
+          <p class="ch-pub-note">${esc(liveStatusText)} · Approving a schedule queues it for the target time; it does not post now. Publishing requires business manager permission and a verified platform result.</p>
         </div>
       </div>
       <aside class="ch-card ch-pub-preview">
@@ -1734,6 +1834,11 @@ function wirePostPublish(body, data, assets, esc, root, opts) {
     };
   });
   body.querySelector("[data-ch-new-post]")?.addEventListener("click", () => {
+    let earlier;
+    try { earlier = publishAttempts.current(); } catch { earlier = { state: "unreadable" }; }
+    if (earlier && !["rejected", "published"].includes(earlier.state)
+      && !window.confirm("The earlier attempt may already have posted or have an approved schedule. Review its destination and publication status first. Starting a separate post can create a duplicate. Have you reviewed it and want a separate new post?")) return;
+    try { publishAttempts.clear(); } catch (error) { notify(error.message); return; }
     const current = readPublishForm(body);
     savePublishState({ ...defaultPublishState(), platforms: current.platforms, scheduleAt: localDateTimeValue() });
     notify("New post started.");
@@ -1796,33 +1901,38 @@ function wirePostPublish(body, data, assets, esc, root, opts) {
     notify(status === "scheduled"
       ? `${publication ? "Post schedule saved to this business and added to Planner." : "Post preserved locally, but the server schedule did not sync."} No external post was sent.${syncError ? ` (${syncError})` : ""}`
       : status === "posted"
-        ? `${publication ? "Manual post record saved to this business" : "Manual post record preserved locally"} and added to Analytics. Connect the publishing account in Settings to post live.${syncError ? ` (${syncError})` : ""}`
+        ? `${publication ? "Manual post record saved to this business." : "Manual post record preserved locally."} This does not publish externally or establish platform performance.${syncError ? ` (${syncError})` : ""}`
         : `${publication ? "Post draft saved to this business." : "Post draft preserved locally, but server sync failed."}${syncError ? ` (${syncError})` : ""}`);
     renderContentHub(root, opts);
   };
   body.querySelector("[data-ch-pub-save]")?.addEventListener("click", () => void saveDraft("draft"));
-  body.querySelector("[data-ch-pub-schedule-post]")?.addEventListener("click", () => void saveDraft("scheduled"));
   body.querySelector("[data-ch-pub-post-now]")?.addEventListener("click", () => void saveDraft("posted"));
-  body.querySelector("[data-ch-pub-live]")?.addEventListener("click", async () => {
+  const submitApprovedPost = async (scheduled = false) => {
+    const tenant = currentTenantId(), identity = session.token?.();
     let state = readPublishForm(body);
     const source = publishSourceFromState(data, assets, state);
     const thumbnailSource = publishThumbnailFromState(assets, state);
     if (!state.caption.trim()) state = savePublishState({ ...state, caption: suggestPublishCaption(state, source, state.platforms) });
-    const draft = buildPublishDraft(state, source, "approval", thumbnailSource);
-    const button = body.querySelector("[data-ch-pub-live]");
+    let draft = buildPublishDraft(state, source, scheduled ? "scheduled" : "approval", thumbnailSource);
+    const button = body.querySelector(scheduled ? "[data-ch-pub-schedule-post]" : "[data-ch-pub-live]");
     if (button) {
       button.disabled = true;
-      button.textContent = "Submitting…";
+      button.textContent = scheduled ? "Approving schedule…" : "Submitting…";
     }
     try {
-      const serverSourceAssetId = await ensurePublishAssetSynced(source);
-      const serverThumbnailAssetId = thumbnailSource ? await ensurePublishAssetSynced(thumbnailSource) : "";
-      const mediaFormat = ["image", "carousel", "story", "video", "reel", "short"].includes(draft.postType)
-        || ["image", "video"].includes(draft.sourceType);
-      if (mediaFormat && !serverSourceAssetId) throw new Error("Choose and upload the original media before publishing live.");
-      draft.serverSourceAssetId = serverSourceAssetId;
-      draft.serverThumbnailAssetId = serverThumbnailAssetId;
-      const result = await approveAndSubmitContentPublication(draft);
+      const completed = await publishAttempts.execute(draft, scheduled, async (frozen) => {
+        if (scheduled && (!Number.isFinite(Date.parse(frozen.scheduledFor)) || Date.parse(frozen.scheduledFor) <= Date.now())) throw new Error("Choose a future time before approving this scheduled post.");
+        const serverSourceAssetId = await ensurePublishAssetSynced(source);
+        if (tenant !== currentTenantId() || identity !== session.token?.()) throw new Error("The business changed. Refresh the composer.");
+        const serverThumbnailAssetId = thumbnailSource ? await ensurePublishAssetSynced(thumbnailSource) : "";
+        if (tenant !== currentTenantId() || identity !== session.token?.()) throw new Error("The business changed. Refresh the composer.");
+        const mediaFormat = ["image", "carousel", "story", "video", "reel", "short"].includes(frozen.postType) || ["image", "video"].includes(frozen.sourceType);
+        if (mediaFormat && !serverSourceAssetId) throw new Error("Choose and upload the original media before publishing live.");
+        return { serverSourceAssetId, serverThumbnailAssetId };
+      }, approveAndSubmitContentPublication);
+      draft = completed.draft;
+      const result = completed.result;
+      if (tenant !== currentTenantId() || identity !== session.token?.()) return;
       const publication = result.publication || {};
       draft.serverPublicationId = publication.id || "";
       draft.serverStatus = publication.status || "publishing";
@@ -1830,21 +1940,82 @@ function wirePostPublish(body, data, assets, esc, root, opts) {
       draft.localOnly = false;
       draft.externalSent = Boolean(publication.externalSent);
       draft.channelResults = publication.channelResults || [];
+      draft.blockedReason = publication.blockedReason || "";
+      draft.remediation = publication.remediation || "";
       savePublishDrafts([draft, ...loadPublishDrafts()]);
-      notify(`${result.receipts?.filter((receipt) => receipt.accepted).length || 0} channel submission${result.receipts?.filter((receipt) => receipt.accepted).length === 1 ? "" : "s"} accepted. PhantomForce is waiting for signed platform post receipts.`);
+      if (result.already_claimed) {
+        notify("This attempt was already submitted. Check its publication status; no new post was sent.");
+      } else if (publication.status === "published") {
+        notify("Publication verified by the platform.");
+      } else if (publication.status === "scheduled") {
+        addPublishPosts(data, draft, "scheduled");
+        notify("Schedule approved and saved to this business. Delivery will be attempted at the target time; no post was sent now.");
+      } else {
+        const accepted = result.receipts?.filter((receipt) => receipt.accepted || receipt.submissionId).length || 0;
+        notify(`${accepted} channel submission${accepted === 1 ? "" : "s"} accepted. PhantomForce is waiting for platform publication verification.`);
+      }
     } catch (error) {
+      if (tenant !== currentTenantId() || identity !== session.token?.()) return;
+      if (!error.frozenDraft) {
+        notify(error?.message || "The saved attempt could not be checked safely.");
+        renderContentHub(root, opts);
+        return;
+      }
+      draft = error.frozenDraft;
       const publication = error?.publication || {};
       draft.serverPublicationId = publication.id || "";
       draft.serverStatus = publication.status || "blocked";
-      draft.status = publication.status || "blocked";
+      draft.status = publication.status === "scheduled" && !publication.approvalId ? "approval" : publication.status || "blocked";
       draft.localOnly = !publication.id;
-      draft.externalSent = false;
+      draft.externalSent = Boolean(publication.externalSent);
       draft.channelResults = publication.channelResults || [];
+      draft.blockedReason = publication.blockedReason || "";
+      draft.remediation = publication.remediation || error?.message || "";
       savePublishDrafts([draft, ...loadPublishDrafts()]);
-      notify(`Live publishing is blocked safely: ${error?.message || "verify the publishing connection and retry"}`);
+      notify(`${error.attempt?.state === "uncertain" ? "Publishing result needs review" : scheduled ? "Schedule was not approved" : "Live publishing is blocked"}: ${error?.message || "check the existing attempt before retrying"}`);
     }
     renderContentHub(root, opts);
-  });
+  };
+  body.querySelector("[data-ch-pub-schedule-post]")?.addEventListener("click", () => void submitApprovedPost(true));
+  body.querySelector("[data-ch-pub-live]")?.addEventListener("click", () => void submitApprovedPost(false));
+  body.querySelectorAll("[data-ch-pub-check]").forEach((button) => button.addEventListener("click", async () => {
+    const tenant = currentTenantId();
+    button.disabled = true;
+    button.textContent = "Checking…";
+    try {
+      const publication = await reconcileContentPublication(button.dataset.chPubCheck);
+      if (tenant !== currentTenantId()) return;
+      serverPublicationUi.publications = [...serverPublicationUi.publications.filter((row) => row.id !== publication.id), publication];
+      serverPublicationUi.lastAt = Date.now();
+      applyServerPublicationHistory(serverPublicationUi.publications);
+      notify(publication.status === "published" ? "Publication verified by the platform." : "The platform has not verified this publication yet. No new post was sent.");
+    } catch (error) {
+      if (tenant !== currentTenantId()) return;
+      notify(`Publication check could not finish: ${error?.message || "retry the read-only check"}`);
+    }
+    if (root?.isConnected) renderContentHub(root, opts);
+  }));
+  body.querySelectorAll("[data-ch-pub-cancel]").forEach((button) => button.addEventListener("click", async () => {
+    const tenant = currentTenantId(), identity = session.token?.();
+    button.disabled = true;
+    button.textContent = "Cancelling…";
+    try {
+      const publication = await cancelContentPublication(button.dataset.chPubCancel);
+      if (tenant !== currentTenantId() || identity !== session.token?.()) return;
+      serverPublicationUi.generation++;
+      serverPublicationUi.loading = false;
+      serverPublicationUi.state = "ready";
+      serverPublicationUi.publications = [...serverPublicationUi.publications.filter((row) => row.id !== publication.id), publication];
+      serverPublicationUi.lastAt = Date.now();
+      applyServerPublicationHistory(serverPublicationUi.publications);
+      try { if (publishAttempts.current()?.publicationId === publication.id) publishAttempts.clear(); } catch { /* The server cancellation remains authoritative. */ }
+      notify("Scheduled post cancelled on the server. It will not be sent by this schedule.");
+    } catch (error) {
+      if (tenant !== currentTenantId() || identity !== session.token?.()) return;
+      notify(error?.message || "The server did not cancel this schedule. It has been kept for review.");
+    }
+    if (root?.isConnected) renderContentHub(root, opts);
+  }));
 }
 function renderContentLibrary(body, data, esc, root, opts) {
   const assets = loadContentAssets();
@@ -3538,7 +3709,7 @@ function platStrip(rows, esc) {
   const s = (f) => pub.reduce((a, x) => a + f(x.metrics), 0);
   const p = plat(rows[0].platform);
   return `<div class="ch-platstrip" style="--pc:${p.color}">
-    ${kpi("Reach", K(s((m) => m.reach)), p.handle)}
+    ${kpi("Reach", K(s((m) => m.reach)), loadSocialAccounts().find((account) => account.id === p.id)?.handle || "No account connected")}
     ${kpi("Likes", K(s((m) => m.likes)), "")}
     ${kpi("Comments", K(s((m) => m.comments)), "")}
     ${kpi("Shares", K(s((m) => m.shares)), "")}
@@ -3669,7 +3840,7 @@ function openPost(p, esc) {
       <button class="ch-detail-x" data-ch-x>✕</button>
       <div class="ch-detail-media" style="${thumb(p)}"><span class="ch-post-plat" style="background:${P.color}">${PGLYPH[p.platform] || "●"}</span>${isVideo(p.type) ? `<span class="ch-post-play big">▶</span>` : ""}<span class="ch-post-type">${TYPES[p.type]}</span></div>
       <div class="ch-detail-side">
-        <div class="ch-detail-h"><i class="ch-dot" style="background:${P.color}"></i><b>${P.name}</b><span>${P.handle}</span><em>${p.status === "scheduled" ? "Scheduled " + ago(p.publishedAt) : ago(p.publishedAt)}</em></div>
+        <div class="ch-detail-h"><i class="ch-dot" style="background:${P.color}"></i><b>${P.name}</b><span>${esc(loadSocialAccounts().find((account) => account.id === p.platform)?.handle || "No account connected")}</span><em>${p.status === "scheduled" ? "Scheduled " + ago(p.publishedAt) : ago(p.publishedAt)}</em></div>
         <p class="ch-detail-cap">${esc(p.caption)}</p>
         <p class="ch-detail-tags">${p.hashtags.map((h) => `<span>${esc(h)}</span>`).join("")}</p>
         <div class="ch-dstats">
@@ -3696,11 +3867,15 @@ function openPost(p, esc) {
 const LIVE_ANALYTICS_PLATFORMS = new Set(PLATFORMS.map((platform) => platform.id));
 const ANALYTICS_REFRESH_MS = 15 * 60 * 1000;
 const analyticsConnectorState = {
+  scope: "",
+  identity: "",
+  generation: 0,
   loaded: false,
   loading: false,
   connectors: [],
   preflight: null,
   error: "",
+  verificationError: "",
   /* per-platform sync outcome: { state: "synced"|"error", error, syncedAt } */
   sync: {},
 };
@@ -3710,6 +3885,7 @@ const analyticsOAuthSetupState = {
   setup: null,
   error: "",
 };
+const audienceInsightsState = { loaded: false, loading: false, requestId: 0, data: null, error: "" };
 function analyticsAuthHeaders(extra = {}) {
   const token = typeof session?.token === "function" ? session.token() : "";
   return { ...extra, "x-phantomforce-business": analyticsTenantId(), ...(token ? { Authorization: `Bearer ${token}` } : {}) };
@@ -3817,16 +3993,69 @@ async function saveAnalyticsOAuthAppSetup({ platform, clientId, clientSecret, re
   await refreshAnalyticsConnectorStatus();
   return response;
 }
-function liveAnalyticsIsFresh(account = {}) {
-  const synced = Date.parse(account?.analytics?.syncedAt || "");
-  return account.connectMode === "live-api" && account?.analytics?.schemaVersion === 2 && Number.isFinite(synced) && Date.now() - synced < ANALYTICS_REFRESH_MS;
+function syncAnalyticsTenant() {
+  const scope = analyticsTenantId(), identity = session.token?.() || "";
+  if (analyticsConnectorState.scope === scope && analyticsConnectorState.identity === identity) return;
+  Object.assign(analyticsConnectorState, {
+    scope, identity, generation: analyticsConnectorState.generation + 1,
+    loaded: false, loading: false, connectors: [], preflight: null,
+    error: "", verificationError: "", sync: {},
+  });
+  Object.assign(audienceInsightsState, { loaded: false, loading: false, data: null, error: "", requestId: audienceInsightsState.requestId + 1 });
+  analyticsNotice = "";
 }
-async function syncLiveAnalyticsAccount(account, accounts) {
+async function refreshAudienceInsights(el, opts, { force = false } = {}) {
+  if (!force && (audienceInsightsState.loaded || audienceInsightsState.loading)) return;
+  const generation = analyticsConnectorState.generation, requestId = ++audienceInsightsState.requestId;
+  audienceInsightsState.loading = true;
+  audienceInsightsState.error = "";
+  try {
+    const response = await analyticsApi(withAnalyticsTenant("/phantom-ai/ops/social-analytics/insights"));
+    if (generation !== analyticsConnectorState.generation || requestId !== audienceInsightsState.requestId) return;
+    if (response.insights?.tenantId !== analyticsTenantId()) throw new Error("The content evidence belongs to another business.");
+    audienceInsightsState.data = response.insights;
+    audienceInsightsState.loaded = true;
+  } catch (error) {
+    if (generation !== analyticsConnectorState.generation || requestId !== audienceInsightsState.requestId) return;
+    audienceInsightsState.error = error?.message || "Content evidence could not be loaded.";
+    audienceInsightsState.loaded = true;
+  } finally {
+    if (generation !== analyticsConnectorState.generation || requestId !== audienceInsightsState.requestId) return;
+    audienceInsightsState.loading = false;
+    if (el?.isConnected) renderAnalytics(el, opts, { skipAutoRefresh: true });
+  }
+}
+function analyticsConnectionRevision(connector = {}) {
+  return JSON.stringify([
+    connector.connectionUpdatedAt || connector.savedConnection?.updatedAt || connector.savedConnection?.connectedAt || "",
+    connector.targetId || connector.savedConnection?.accountId || "",
+    connector.savedConnection?.accountHandle || connector.handle || "",
+  ]);
+}
+function liveAnalyticsIsFresh(account = {}) {
+  const connector = connectorStatus(account.id);
+  const synced = Date.parse(account?.analytics?.syncedAt || "");
+  const age = Date.now() - synced;
+  return Boolean(connector?.configured && !connector.authorizationPending
+    && account.connectMode === "live-api" && account?.analytics?.schemaVersion === 2
+    && Number.isFinite(synced) && age >= 0 && age < ANALYTICS_REFRESH_MS
+    && account.analyticsConnectionRevision === analyticsConnectionRevision(connector));
+}
+async function syncLiveAnalyticsAccount(account, accounts, generation = analyticsConnectorState.generation) {
   const response = await analyticsApi("/phantom-ai/ops/social-analytics/sync", {
     method: "POST",
     body: { platform: account.id },
   });
+  if (generation !== analyticsConnectorState.generation) return null;
+  const connector = connectorStatus(account.id);
+  // A refresh may rotate the server's stored connection. Bind this snapshot to
+  // the revision returned after that rotation, rather than the previous token.
+  if (connector && response.analytics?.connectionUpdatedAt) {
+    connector.connectionUpdatedAt = response.analytics.connectionUpdatedAt;
+    if (connector.savedConnection) connector.savedConnection.updatedAt = response.analytics.connectionUpdatedAt;
+  }
   account.analytics = { ...response.analytics, live: true };
+  account.analyticsConnectionRevision = analyticsConnectionRevision(connector || {});
   account.enabled = true;
   account.connectMode = "live-api";
   account.officialConnectState = "connected";
@@ -3836,12 +4065,16 @@ async function syncLiveAnalyticsAccount(account, accounts) {
   return account.analytics;
 }
 async function refreshLiveAnalytics(el, accounts, opts, { force = false, platform = "" } = {}) {
+  syncAnalyticsTenant();
   if (analyticsConnectorState.loading) return;
+  const generation = analyticsConnectorState.generation;
   analyticsConnectorState.loading = true;
   analyticsConnectorState.error = "";
+  analyticsConnectorState.verificationError = "";
   try {
     if (!analyticsConnectorState.loaded || force) {
       const response = await analyticsApi(withAnalyticsTenant("/phantom-ai/ops/social-analytics/status"));
+      if (generation !== analyticsConnectorState.generation) return;
       analyticsConnectorState.connectors = socialConnectorsFromResponse(response);
       analyticsConnectorState.preflight = socialPreflightFromResponse(response, analyticsConnectorState.connectors);
       analyticsConnectorState.loaded = true;
@@ -3858,9 +4091,11 @@ async function refreshLiveAnalytics(el, accounts, opts, { force = false, platfor
         continue;
       }
       try {
-        await syncLiveAnalyticsAccount(account, accounts);
+        await syncLiveAnalyticsAccount(account, accounts, generation);
+        if (generation !== analyticsConnectorState.generation) return;
         syncedCount += 1;
       } catch (error) {
+        if (generation !== analyticsConnectorState.generation) return;
         /* One channel failing must never hide another channel's live data:
            record the server's exact failure per platform and keep going. */
         analyticsConnectorState.sync[connector.id] = {
@@ -3883,11 +4118,15 @@ async function refreshLiveAnalytics(el, accounts, opts, { force = false, platfor
           : "Live platform data synced.";
     }
   } catch (error) {
+    if (generation !== analyticsConnectorState.generation) return;
     const message = error?.message || "Live analytics could not be reached.";
+    analyticsConnectorState.verificationError = message;
     analyticsConnectorState.error = force ? message : "";
     if (force) analyticsNotice = message;
   } finally {
+    if (generation !== analyticsConnectorState.generation) return;
     analyticsConnectorState.loading = false;
+    if (el?.isConnected) void refreshAudienceInsights(el, opts, { force: true });
     if (el?.isConnected) renderAnalytics(el, opts, { skipAutoRefresh: true });
   }
 }
@@ -4038,8 +4277,10 @@ function analyticsInteractionComparison(feedRows = [], esc = String) {
 }
 function isCurrentlyLiveAnalytics(row) {
   return Boolean(analyticsConnectorState.loaded && !analyticsConnectorState.loading
-    && row.account.connectMode === "live-api" && row.feed?.schemaVersion === 2
-    && connectorStatus(row.account.id)?.configured);
+    && analyticsConnectorState.scope === analyticsTenantId()
+    && !analyticsConnectorState.error && !analyticsConnectorState.verificationError
+    && analyticsConnectorState.sync?.[row.account.id]?.state !== "error"
+    && row.feed?.schemaVersion === 2 && liveAnalyticsIsFresh(row.account));
 }
 function analyticsCoverage(feedRows = []) {
   const count = feedRows.length || 1;
@@ -4106,6 +4347,13 @@ function accountAnalyticsRow(row, esc) {
   const oauthReady = !!connector?.oauthConfigured;
   const syncOutcome = analyticsConnectorState.sync[account.id] || null;
   const syncFailed = syncOutcome?.state === "error";
+  const nativeCache = account.connectMode === "live-api" && !live;
+  const sourceLabel = live ? "Live" : nativeCache ? "Cached" : "Report";
+  const cacheReason = nativeCache
+    ? connector?.authorizationPending ? "Reconnect pending · refresh after sign-in."
+      : account.analyticsConnectionRevision !== analyticsConnectionRevision(connector || {}) ? "Connection changed or unverified · refresh required."
+        : "Last successful snapshot · current data is not verified."
+    : "";
   const sourceState = canSync
     ? (syncFailed ? "Live sync failed" : "Ready to sync")
     : oauthReady ? "Connect account" : "Provider setup required";
@@ -4129,7 +4377,7 @@ function accountAnalyticsRow(row, esc) {
     <div class="an-channel-id"><span class="ch-dot" style="background:${account.color}"></span><span><b>${esc(account.name)}</b><i>${esc(account.handle || account.loginIdentity || "handle saved — not connected")}</i></span></div>
     ${feed ? `<div class="an-channel-metrics">
       ${Object.keys(ANALYTICS_METRIC_LABELS).filter((key) => feed[key] !== null).map((key) => `<span><b>${K(feed[key])}</b>${esc(feed.metricDefinitions[key]?.label || ANALYTICS_METRIC_LABELS[key])}<small>${esc(feed.metricDefinitions[key]?.period || "")}${feed.metricDefinitions[key]?.totalItems && feed.metricDefinitions[key].reportedItems < feed.metricDefinitions[key].totalItems ? ` · ${feed.metricDefinitions[key].reportedItems}/${feed.metricDefinitions[key].totalItems} ${esc(feed.metricDefinitions[key].itemLabel || "items")} reported` : ""}</small></span>`).join("")}<span><b>—</b>Other metrics not reported</span>
-    </div><div class="an-channel-source"><b>${live ? "Live · " : "Report · "}${esc(feed.source)}</b><i>${feed.syncedAt ? `Synced ${esc(ago(feed.syncedAt))}` : "current"}</i>${syncFailed ? `<em class="an-sync-error">${esc(syncOutcome.error)}</em>` : ""}</div>`
+    </div><div class="an-channel-source"><b>${sourceLabel} · ${esc(feed.source)}</b><i>${feed.syncedAt ? `Synced ${esc(ago(feed.syncedAt))}` : "Sync time unavailable"}</i>${cacheReason ? `<em>${esc(cacheReason)}</em>` : ""}${syncFailed ? `<em class="an-sync-error">${esc(syncOutcome.error)}</em>` : ""}</div>`
     : `<div class="an-channel-empty${syncFailed ? " is-sync-error" : ""}"><b>${esc(sourceState)}</b><span>${esc(sourceCopy)}</span>${targetCopy ? `<em class="an-target-safe">${esc(targetCopy)}</em>` : ""}</div>`}
     <div class="an-channel-actions">
       ${primaryAction}
@@ -4236,6 +4484,7 @@ function wireAnalyticsActions(el, accounts, opts) {
   });
 }
 export function renderAnalytics(el, opts = {}, renderOptions = {}) {
+  syncAnalyticsTenant();
   analyticsMount = el;
   analyticsOpts = opts;
   ensureSocialOAuthListener();
@@ -4292,12 +4541,15 @@ export function renderAnalytics(el, opts = {}, renderOptions = {}) {
         <div class="ch-card-h"><div><p class="ch-eyebrow">Channel comparison</p><h3>Interactions by reporting scope</h3></div></div>
         <div class="ch-bars">${analyticsInteractionComparison(feedRows, esc)}</div>
       </section>
+      ${audienceInsightsState.error ? `<div class="an-flash">Content evidence unavailable: ${esc(audienceInsightsState.error)}</div>` : ""}
+      ${renderAudienceContentEvidence(audienceInsightsState.data || {})}
       <div class="an-section-head" data-an-sources><div><p class="ch-eyebrow">Sources</p><h3>Social account connections</h3></div><span>Reported metrics and coverage</span></div>
       <section class="an-channel-list" aria-label="Social analytics channels">
         ${feedRows.map((row) => accountAnalyticsRow(row, esc)).join("")}
       </section>
     </div>`;
   wireAnalyticsActions(el, accounts, opts);
+  if (!audienceInsightsState.loaded && !audienceInsightsState.loading) void refreshAudienceInsights(el, opts);
   const syncAll = el.querySelector("[data-an-sync-all]");
   if (syncAll) syncAll.onclick = () => refreshLiveAnalytics(el, accounts, opts, { force: true });
   if (!renderOptions.skipAutoRefresh && !analyticsConnectorState.loaded && !analyticsConnectorState.loading) {

@@ -1,6 +1,18 @@
 # PhantomForce Current State
 
-Updated: 2026-08-22
+Updated: 2026-11-24
+
+## Social operations repair
+
+Build `phantom-live-20261124-254` is the current social-repair candidate. It implements native Facebook Page text/image delivery, destination-bound approved scheduling, persistent dispatch and browser retry identity, verified receipts/reconciliation, server cancellation, and retained account/content performance evidence. Read `docs/quality/SOCIAL_OPERATIONS_20261124.md` for implementation, tests and exact limits. Other provider adapters and live-account acceptance are not implied.
+
+Owner sign-in was independently verified on November 24. The selected Occasionally Odd workspace showed zero connected social accounts and all seven provider apps needing setup. Credentials and business-account authorization remain an operational handoff; fixture tests do not prove live posting.
+
+Deployment must still be verified against the canonical live root/commit/build before claiming this candidate live. Preserve the unrelated dirty editing checkout; use a dedicated worktree and guarded serve/sync deployment.
+
+## Historical August 22 baseline
+
+The following section records the earlier work-graph intake, not a fresh audit of all present platform capabilities.
 
 ## Product truth
 

@@ -1,8 +1,44 @@
 {
   "schemaVersion": 1,
-  "lastUpdated": "2026-11-07",
+  "lastUpdated": "2026-11-24",
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
+    {
+      "id": "social-operations-real-delivery",
+      "status": "active",
+      "title": "Social management must deliver approved posts and retain real performance evidence",
+      "ownerDecision": "Repair PhantomForce social uploading, scheduling, management and audience reporting. Generated sample activity, saved calendar entries and provider acknowledgements cannot stand in for real social operation.",
+      "requiredPatterns": [
+        { "file": "app/js/social-publish-attempt.js", "pattern": "createPublishAttemptController[\\s\\S]*fingerprint[\\s\\S]*publish_attempt_changed" },
+        { "file": "app/js/contenthub.js", "pattern": "cancelContentPublication[\\s\\S]*Cancel scheduled post" },
+        {
+          "file": "server/src/content/content-publication-store.ts",
+          "pattern": "approvedTargets[\\s\\S]*claimContentPublicationDispatch"
+        },
+        {
+          "file": "server/src/content/social-publication-dispatcher.ts",
+          "pattern": "publication_destination_changed[\\s\\S]*markContentPublicationDispatchUncertain"
+        },
+        {
+          "file": "server/src/connectors/social-native-publisher.ts",
+          "pattern": "getAssetFile[\\s\\S]*is_published === true"
+        },
+        {
+          "file": "server/src/content/social-analytics-history.ts",
+          "pattern": "appendSocialAnalyticsObservation"
+        },
+        {
+          "file": "app/js/contenthub.js",
+          "pattern": "CH_LEGACY_SEED_QUARANTINE_KEY"
+        }
+      ],
+      "forbiddenPatterns": [
+        {
+          "file": "app/js/contenthub.js",
+          "pattern": "const data = seedContent\\(\\)"
+        }
+      ]
+    },
     {
       "id": "revenue-and-social-metric-integrity",
       "status": "active",

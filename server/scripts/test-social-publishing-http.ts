@@ -12,6 +12,8 @@ process.env.PHANTOMFORCE_SKIP_SERVER_DOTENV = "true";
 process.env.PHANTOMFORCE_SERVER_LISTEN = "false";
 process.env.PHANTOMFORCE_SERVER_LOGGER = "false";
 process.env.PHANTOMFORCE_CONTENT_PUBLICATION_DIR = root;
+process.env.PHANTOMFORCE_CONTENT_ASSET_DIR = join(root, "assets");
+process.env.PHANTOMFORCE_SOCIAL_DATA_DIR = join(root, "connections");
 process.env.PHANTOMFORCE_SOCIAL_EXECUTOR_URL = "http://127.0.0.1:8787";
 process.env.PHANTOMFORCE_SOCIAL_EXECUTOR_SECRET = secret;
 process.env.PHANTOMFORCE_SOCIAL_WEBHOOK_SECRET = secret;
@@ -32,6 +34,13 @@ globalThis.fetch = async (input, init) => {
 };
 
 const { app } = await import("../src/index.js");
+const { listAccessSessions, setAccessSessions } = await import("../src/access/session.js");
+const priorSessions = listAccessSessions({ includeHidden: true });
+setAccessSessions([...priorSessions, {
+  id: "social-owner-a-member-b", label: "Owner A, member B", role: "client", canManageAccess: false,
+  userId: "social-owner-a-member-b", orgId: "business-a", clientId: "business-a", orgRole: "owner", subscriptionActive: true,
+  memberships: [{ orgId: "business-a", orgName: "A", role: "owner" }, { orgId: "business-b", orgName: "B", role: "member" }],
+}]);
 const { signSocialProviderEventForTest } = await import("../src/connectors/social-publishing-connector.js");
 const readJson = <T>(response: { body: string }) => JSON.parse(response.body) as T;
 const tenantId = "social-http-owner";
@@ -58,7 +67,7 @@ try {
       status: "approval_required",
       channels: ["instagram", "linkedin"],
       caption: "One campaign, adapted and verified everywhere.",
-      post_type: "video",
+      post_type: "text",
       timezone: "America/Chicago",
     },
   });
@@ -83,6 +92,22 @@ try {
   assert.equal(approved.publication.status, "publishing");
   assert.equal(approved.publication.externalSent, false);
   assert.equal(approved.publication.channelResults.every((row) => row.status === "submitted" && row.submissionReceiptId), true);
+
+  const duplicateApproval = await app.inject({ method: "POST", url: `/api/content-publications/${created.id}/approve`, headers, payload: { tenant_id: tenantId, approval_id: "duplicate-approval" } });
+  assert.equal(duplicateApproval.statusCode, 409);
+  assert.equal(executorCalls, 1, "repeated approval cannot dispatch again");
+  const cancellation = await app.inject({ method: "DELETE", url: `/api/content-publications/${created.id}?tenant_id=${tenantId}`, headers });
+  assert.equal(cancellation.statusCode, 409, "submitted delivery cannot be cancelled only locally");
+
+  const otherCreate = await app.inject({ method: "POST", url: "/api/content-publications", headers, payload: { tenant_id: "business-b", idempotency_key: "other-business-post", channels: ["facebook"], caption: "B post", post_type: "text" } });
+  assert.equal(otherCreate.statusCode, 201);
+  const otherLogin = await app.inject({ method: "POST", url: "/auth/demo-login", payload: { sessionId: "social-owner-a-member-b" } });
+  assert.equal(otherLogin.statusCode, 200);
+  const memberApproval = await app.inject({ method: "POST", url: `/api/content-publications/${otherCreate.json().publication.id}/approve`, headers: { authorization: `Bearer ${otherLogin.json().token}` }, payload: { tenant_id: "business-b", approval_id: "wrong-org-owner" } });
+  assert.equal(memberApproval.statusCode, 403, memberApproval.body);
+  const memberCancellation = await app.inject({ method: "DELETE", url: `/api/content-publications/${otherCreate.json().publication.id}?tenant_id=business-b`, headers: { authorization: `Bearer ${otherLogin.json().token}` } });
+  assert.equal(memberCancellation.statusCode, 403, memberCancellation.body);
+  assert.equal(executorCalls, 1, "ownership of A cannot authorize a post for B");
 
   const event = {
     eventId: "social-http-event-1",
@@ -154,6 +179,7 @@ try {
   }, null, 2));
 } finally {
   globalThis.fetch = originalFetch;
+  setAccessSessions(priorSessions);
   await app.close();
   await rm(root, { recursive: true, force: true });
 }

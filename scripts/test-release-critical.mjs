@@ -66,6 +66,8 @@ const checks = [
   "test:media-generation-lifecycle",
   "test:content-publication-lifecycle",
   "test:social-publishing",
+  "test:social-operations",
+  "test:social-operations:browser",
   "test:social-accounts",
   "test:workspace-approvals",
   "test:work-graph",

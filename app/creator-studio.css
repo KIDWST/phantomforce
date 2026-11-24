@@ -1506,6 +1506,14 @@ html[data-org-color-mode="dark"] .ml-field-brief .ml-prompt::placeholder {
 .ch-card { border: 1px solid var(--line); border-radius: 18px; padding: 16px 18px; background: var(--glass); }
 .ch-card-h { display: flex; align-items: center; justify-content: space-between; margin-bottom: 14px; }
 .ch-card-h h3 { margin: 0; font-size: 14px; }
+.ch-audience-evidence a {
+  color: var(--accent, #76f7ce);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  overflow-wrap: anywhere;
+}
+.ch-audience-evidence a:hover { color: #d9fff0; }
+.ch-audience-evidence a:focus-visible { outline: 2px solid #76f7ce; outline-offset: 3px; border-radius: 2px; }
 
 /* Managed Growth stays visually distinct from social analytics: it reports
    tenant-scoped operational records, never modeled reach or engagement. */

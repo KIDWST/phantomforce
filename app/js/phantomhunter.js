@@ -1,4 +1,4 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261107-253";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261124-254";
 
 const states = new WeakMap();
 const terminal = new Set(["completed", "partial", "failed", "cancelled"]);

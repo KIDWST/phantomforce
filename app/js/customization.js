@@ -1,4 +1,4 @@
-import { currentTenantId, ctx, isOwnerOperator, isLocalDevHost, session } from "./store.js?v=phantom-live-20261107-253";
+import { currentTenantId, ctx, isOwnerOperator, isLocalDevHost, session } from "./store.js?v=phantom-live-20261124-254";
 
 let activeConfiguration = null;
 let activeEntitlements = null;

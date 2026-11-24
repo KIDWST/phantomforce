@@ -26,9 +26,9 @@ import { buildCustomerSocialStatus, type InternalConnectorRow } from "./social-c
 export type SocialAnalyticsPlatform = "youtube" | "instagram" | "facebook" | "tiktok" | "x" | "linkedin" | "pinterest";
 
 export type SocialMetric = "reach" | "impressions" | "views" | "likes" | "comments" | "shares" | "saves" | "engagement" | "followers" | "posts";
-type SocialMetrics = Record<"reach" | "impressions" | "engagement" | "followers", number | null>
+export type SocialMetrics = Record<"reach" | "impressions" | "engagement" | "followers", number | null>
   & Partial<Record<"views" | "likes" | "comments" | "shares" | "saves" | "posts", number | null>>;
-type SocialMetricDefinition = {
+export type SocialMetricDefinition = {
   label: string;
   sourceMetric: string;
   comparisonKey: string;
@@ -38,10 +38,19 @@ type SocialMetricDefinition = {
   totalItems?: number;
   itemLabel?: string;
 };
-export type SocialAnalyticsPoint = SocialMetrics & { label: string };
+export type SocialAnalyticsPoint = SocialMetrics & {
+  label: string;
+  contentId?: string;
+  title?: string;
+  publishedAt?: string | null;
+  url?: string | null;
+};
 
 export type SocialAnalyticsSnapshot = SocialMetrics & {
   platform: SocialAnalyticsPlatform;
+  // Absent on legacy caches; only a fresh sync can bind an observation to an account.
+  accountId?: string;
+  connectionUpdatedAt?: string;
   posts: number | null;
   schemaVersion: 2;
   seriesKind: "daily" | "content" | "none";
@@ -1065,6 +1074,7 @@ function contentSnapshot(
   platform: SocialAnalyticsPlatform, items: any[], stats: any, provider: string,
   source: string, viewField: string, interactions: Array<["likes" | "comments" | "shares", string]>,
   labelFor: (item: any) => string, statsFor: (item: any) => any,
+  metadataFor: (item: any) => Pick<SocialAnalyticsPoint, "contentId" | "title" | "publishedAt" | "url">,
 ): SocialAnalyticsSnapshot {
   const period = `Latest ${items.length} videos · lifetime counts`;
   const series: SocialAnalyticsPoint[] = items.map((item) => {
@@ -1073,7 +1083,7 @@ function contentSnapshot(
     // Interactions are comparable only when every component was reported.
     const engagement = Object.values(counts).every((value) => value !== null)
       ? sumObserved(Object.values(counts)) : null;
-    return { ...emptyMetrics(), ...counts, label: labelFor(item), views: observedNumber(values[viewField]), engagement };
+    return { ...emptyMetrics(), ...counts, label: labelFor(item), views: observedNumber(values[viewField]), engagement, ...metadataFor(item) };
   });
   const metricDefinitions: SocialAnalyticsSnapshot["metricDefinitions"] = {};
   const result: SocialAnalyticsSnapshot = {
@@ -1102,6 +1112,8 @@ function contentSnapshot(
   if (result.posts !== null) metricDefinitions.posts = metricDefinition("Posts", "video count", "posts:current", "Current total");
   return result;
 }
+// Official resource fields: https://developers.google.com/youtube/v3/docs/videos
+// Data API statistics are lifetime observations, not Analytics API range reports.
 async function syncYouTube(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIAL_WORKSPACE): Promise<SocialAnalyticsSnapshot> {
   const apiKey = workspaceEnv(workspaceKey, "YOUTUBE_API_KEY");
   const accessToken = firstStored("youtube", workspaceKey, "accessToken");
@@ -1131,9 +1143,19 @@ async function syncYouTube(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIAL_
       videos.push(...(videoPayload?.items || []));
     }
   }
-  return contentSnapshot("youtube", videos.reverse(), { followers: channel?.statistics?.subscriberCount, posts: channel?.statistics?.videoCount },
+  const snapshot = contentSnapshot("youtube", videos.reverse(), { followers: channel?.statistics?.subscriberCount, posts: channel?.statistics?.videoCount },
     "YouTube Data API", "Official YouTube channel and recent video statistics", "viewCount", [["likes", "likeCount"], ["comments", "commentCount"]],
-    (video) => text(video?.snippet?.publishedAt).slice(0, 10), (video) => video?.statistics);
+    (video) => text(video?.snippet?.publishedAt).slice(0, 10), (video) => video?.statistics,
+    (video) => ({ contentId: text(video?.id), title: text(video?.snippet?.title),
+      publishedAt: fullProviderTimestamp(video?.snippet?.publishedAt),
+      url: text(video?.id) ? `https://www.youtube.com/watch?v=${encodeURIComponent(text(video.id))}` : null }));
+  return { ...snapshot, accountId: text(channel?.id) || channelId };
+}
+function fullProviderTimestamp(value: unknown) {
+  // A date-only label cannot establish the actual publication time.
+  const candidate = text(value);
+  return /T.*(?:Z|[+-]\d{2}:?\d{2})$/i.test(candidate) && Number.isFinite(Date.parse(candidate))
+    ? new Date(candidate).toISOString() : null;
 }
 function graphAnalytics(payload: any, metricMap: Record<string, SocialMetric>, totalValueOnly = false) {
   const byDate = new Map<string, SocialAnalyticsPoint>();
@@ -1170,7 +1192,7 @@ async function syncInstagram(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIA
   const insights = await requestJson(fetcher, `https://graph.facebook.com/${version}/${encodeURIComponent(accountId)}/insights?${insightQuery}`);
   const { totals } = graphAnalytics(insights, { reach: "reach", views: "views", total_interactions: "engagement", likes: "likes", comments: "comments", shares: "shares", saves: "saves" }, true);
   return {
-    ...emptyMetrics(), ...totals, platform: "instagram", followers: observedNumber(profile?.followers_count), posts: observedNumber(profile?.media_count),
+    ...emptyMetrics(), ...totals, platform: "instagram", accountId, followers: observedNumber(profile?.followers_count), posts: observedNumber(profile?.media_count),
     schemaVersion: 2, seriesKind: "none",
     metricDefinitions: {
       reach: metricDefinition("Accounts reached", "reach", "reach:instagram_accounts:last_30_days", "Last 30 days"),
@@ -1198,7 +1220,7 @@ async function syncFacebook(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIAL
   const { totals, series } = graphAnalytics(insights, { page_post_engagements: "engagement", page_media_view: "views" });
   const followers = observedNumber(profile?.followers_count);
   const result: SocialAnalyticsSnapshot = {
-    ...emptyMetrics(), ...totals, platform: "facebook", followers, posts: null,
+    ...emptyMetrics(), ...totals, platform: "facebook", accountId: pageId, followers, posts: null,
     schemaVersion: 2, seriesKind: series.length ? "daily" : "none",
     metricDefinitions: {
       views: metricDefinition("Content views", "page_media_view", "content_views:facebook:last_30_days", "Last 30 days"),
@@ -1210,19 +1232,26 @@ async function syncFacebook(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIAL
   // Page likes (fan_count) are a separate audience metric, never followers or post likes.
   return result;
 }
+// Official fields: https://developers.tiktok.com/doc/tiktok-api-v2-video-object
+// The list endpoint reads the authorized user's public uploads, not demographics.
 async function syncTikTok(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIAL_WORKSPACE): Promise<SocialAnalyticsSnapshot> {
   const token = workspaceEnv(workspaceKey, "TIKTOK_ACCESS_TOKEN") || firstStored("tiktok", workspaceKey, "accessToken");
   if (!token) throw new Error("TikTok is not connected.");
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
-  const user = await requestJson(fetcher, "https://open.tiktokapis.com/v2/user/info/?fields=display_name,follower_count,likes_count,video_count", { headers });
-  const videos = await requestJson(fetcher, "https://open.tiktokapis.com/v2/video/list/?fields=id,create_time,view_count,like_count,comment_count,share_count", {
+  const user = await requestJson(fetcher, "https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name,follower_count,likes_count,video_count", { headers });
+  const videos = await requestJson(fetcher, "https://open.tiktokapis.com/v2/video/list/?fields=id,title,share_url,create_time,view_count,like_count,comment_count,share_count", {
     method: "POST", headers, body: JSON.stringify({ max_count: 20 }),
   });
   const items = Array.isArray(videos?.data?.videos) ? videos.data.videos : [];
   const stats = user?.data?.user || {};
-  return contentSnapshot("tiktok", items, { followers: stats.follower_count, posts: stats.video_count },
+  const snapshot = contentSnapshot("tiktok", items, { followers: stats.follower_count, posts: stats.video_count },
     "TikTok Display API", "Official TikTok profile and recent video statistics", "view_count", [["likes", "like_count"], ["comments", "comment_count"], ["shares", "share_count"]],
-    (video) => { const timestamp = observedNumber(video?.create_time); return timestamp === null ? "" : new Date(timestamp * 1000).toISOString().slice(0, 10); }, (video) => video);
+    (video) => { const timestamp = observedNumber(video?.create_time); return timestamp === null ? "" : new Date(timestamp * 1000).toISOString().slice(0, 10); }, (video) => video,
+    (video) => { const timestamp = observedNumber(video?.create_time); return {
+      contentId: text(video?.id), title: text(video?.title), url: text(video?.share_url) || null,
+      publishedAt: timestamp !== null && Number.isFinite(new Date(timestamp * 1000).getTime()) ? new Date(timestamp * 1000).toISOString() : null,
+    }; });
+  return { ...snapshot, accountId: text(stats.open_id) || firstStored("tiktok", workspaceKey, "accountId") };
 }
 async function syncX(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIAL_WORKSPACE): Promise<SocialAnalyticsSnapshot> {
   const token = workspaceEnv(workspaceKey, "X_BEARER_TOKEN", "TWITTER_BEARER_TOKEN") || firstStored("x", workspaceKey, "accessToken");
@@ -1232,7 +1261,7 @@ async function syncX(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIAL_WORKSP
   const user = await requestJson(fetcher, `https://api.x.com/2/users/by/username/${encodeURIComponent(username)}?user.fields=public_metrics`, { headers });
   const metrics = user?.data?.public_metrics || {};
   return {
-    ...emptyMetrics(), platform: "x", followers: observedNumber(metrics.followers_count), posts: observedNumber(metrics.tweet_count),
+    ...emptyMetrics(), platform: "x", accountId: text(user?.data?.id), followers: observedNumber(metrics.followers_count), posts: observedNumber(metrics.tweet_count),
     schemaVersion: 2, seriesKind: "none", series: [],
     metricDefinitions: { followers: metricDefinition("Followers", "followers_count", "followers:current", "Current total") },
     source: "Official X profile metrics", provider: "X API v2", syncedAt: new Date().toISOString(), period: "Current profile totals",
@@ -1251,7 +1280,7 @@ async function syncLinkedIn(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIAL
   // paging.total counts result records, not followers.
   const followers = firstObserved(latest?.followerCounts?.totalFollowerCounts, latest?.totalFollowerCounts);
   return {
-    ...emptyMetrics(), platform: "linkedin", followers, posts: null,
+    ...emptyMetrics(), platform: "linkedin", accountId: organizationId, followers, posts: null,
     schemaVersion: 2, seriesKind: "none", series: [],
     metricDefinitions: { followers: metricDefinition("Followers", "totalFollowerCounts", "followers:current", "Current total") },
     source: "Official LinkedIn organization follower statistics", provider: "LinkedIn Marketing API", syncedAt: new Date().toISOString(), period: "Current organization totals",
@@ -1265,7 +1294,7 @@ async function syncPinterest(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIA
   const views = firstObserved(monthlyViews, profile?.profile_views);
   const period = monthlyViews !== null ? "Provider monthly total" : "Provider profile total";
   return {
-    ...emptyMetrics(), platform: "pinterest", followers: firstObserved(profile?.follower_count, profile?.followers_count), posts: firstObserved(profile?.pin_count, profile?.pins_count),
+    ...emptyMetrics(), platform: "pinterest", accountId: text(profile?.id), followers: firstObserved(profile?.follower_count, profile?.followers_count), posts: firstObserved(profile?.pin_count, profile?.pins_count),
     ...(views !== null ? { views } : {}), schemaVersion: 2, seriesKind: "none", series: [],
     metricDefinitions: {
       ...(views !== null ? { views: metricDefinition(monthlyViews !== null ? "Monthly views" : "Profile views", monthlyViews !== null ? "monthly_views" : "profile_views", monthlyViews !== null ? "profile_views:provider_month" : "profile_views:provider_total", period) } : {}),
@@ -1280,11 +1309,23 @@ export async function syncSocialAnalytics(platform: SocialAnalyticsPlatform, fet
   const connector = CONNECTORS.find((item) => item.id === platform);
   if (!connector) throw new Error("Unsupported social analytics platform.");
   if (!connector.configured(scope)) throw new Error(`${connector.name} is not connected. Add its official API connection in Settings first.`);
-  if (platform === "youtube") return syncYouTube(fetcher, scope);
-  if (platform === "instagram") return syncInstagram(fetcher, scope);
-  if (platform === "facebook") return syncFacebook(fetcher, scope);
-  if (platform === "tiktok") return syncTikTok(fetcher, scope);
-  if (platform === "x") return syncX(fetcher, scope);
-  if (platform === "linkedin") return syncLinkedIn(fetcher, scope);
-  return syncPinterest(fetcher, scope);
+  const startedConnection = getStoredSocialConnection(platform, scope);
+  const snapshot = await (platform === "youtube" ? syncYouTube(fetcher, scope)
+    : platform === "instagram" ? syncInstagram(fetcher, scope)
+    : platform === "facebook" ? syncFacebook(fetcher, scope)
+    : platform === "tiktok" ? syncTikTok(fetcher, scope)
+    : platform === "x" ? syncX(fetcher, scope)
+    : platform === "linkedin" ? syncLinkedIn(fetcher, scope) : syncPinterest(fetcher, scope));
+  // Read the revision after provider work. There is no automatic refresh here:
+  // a concurrent authorization change must never rebind an in-flight response.
+  const current = getStoredSocialConnection(platform, scope);
+  const target = (connection: typeof current) => text(platform === "instagram" ? connection?.businessAccountId || connection?.accountId
+    : platform === "facebook" ? connection?.pageId || connection?.accountId : connection?.accountId);
+  if (startedConnection?.updatedAt !== current?.updatedAt || target(startedConnection) !== target(current)) {
+    throw new Error("The social account changed during sync. Sync the current account again.");
+  }
+  if (target(current) && snapshot.accountId && target(current) !== snapshot.accountId) {
+    throw new Error("The provider returned a different social account. Reconnect the intended account before syncing.");
+  }
+  return { ...snapshot, accountId: snapshot.accountId || target(current), connectionUpdatedAt: current?.updatedAt || "" };
 }

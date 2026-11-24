@@ -678,19 +678,16 @@ import {
 } from "./media/media-generation-store.js";
 import { defaultMediaRoute } from "./media/media-defaults.js";
 import {
-  approveContentPublication,
-  blockContentPublication,
   cancelContentPublication,
   createContentPublication,
   listContentPublications,
   recordPublicationChannelResult,
-  recordPublicationSubmission,
 } from "./content/content-publication-store.js";
 import {
-  getSocialPublishingConnectorStatus,
   parseVerifiedSocialProviderEvent,
-  submitSocialPublication,
 } from "./connectors/social-publishing-connector.js";
+import { approveAndDispatchContentPublication, getSocialPublicationReadiness, reconcileContentPublication, startSocialPublicationScheduler } from "./content/social-publication-dispatcher.js";
+import { appendSocialAnalyticsObservation, getSocialAudienceInsights } from "./content/social-analytics-history.js";
 import { PRODUCTION_CORE_ACTIONS, type ProductionRole } from "./production-core/policy.js";
 import { productionProviderAdapter } from "./production-core/provider-adapter.js";
 import {
@@ -6098,7 +6095,11 @@ app.get("/api/connections/status", async (request, reply) => {
     tenant_id: tenantId,
     connectors: customerConnectionCatalog(tenantId),
     email_execution: getEmailDeliveryConnectorStatus(),
-    social_publishing: getSocialPublishingConnectorStatus(),
+    social_publishing: (() => {
+      const readiness = getSocialPublicationReadiness(tenantId);
+      const ready = readiness.native.publishReady || readiness.executor.state === "ready";
+      return { ...readiness.executor, native: readiness.native, scheduling: readiness.scheduling, state: ready ? "ready" : "configuration_required", publishReady: ready, trackingReady: readiness.native.publishReady || readiness.executor.trackingReady, reason: ready ? null : readiness.native.reason, supportedChannels: readiness.executor.state === "ready" ? readiness.executor.supportedChannels : readiness.native.supportedChannels };
+    })(),
     customer_contract: {
       actions: ["Connect", "Connected", "Reconnect", "Manage"],
       customer_credentials_required: false,
@@ -11354,7 +11355,11 @@ app.post("/phantom-ai/ops/social-analytics/sync", async (request, reply) => {
   }
   try {
     const analytics = await syncSocialAnalytics(parsed.data.platform, fetch, tenantId);
-    return { ok: true, session, tenant_id: tenantId, read_only: true, analytics };
+    let historySaved = false;
+    try { await appendSocialAnalyticsObservation({ tenantId, snapshot: analytics }); historySaved = true; }
+    catch { /* A successful official read remains usable if local history cannot be retained. */ }
+    return { ok: true, session, tenant_id: tenantId, read_only: true, analytics, history_saved: historySaved,
+      ...(historySaved ? {} : { history_reason: "History was not retained. Check account authorization and history storage before relying on trends." }) };
   } catch (error) {
     return reply.code(502).send({
       ok: false,
@@ -11362,6 +11367,16 @@ app.post("/phantom-ai/ops/social-analytics/sync", async (request, reply) => {
       connector,
     });
   }
+});
+
+app.get("/phantom-ai/ops/social-analytics/insights", async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const query = CustomizationTenantQuerySchema.safeParse(request.query ?? {});
+  if (!query.success) return reply.code(400).send({ ok: false, error: "invalid_tenant" });
+  const tenantId = customizationTenantForSession(session, query.data.tenant_id);
+  try { return { ok: true, tenant_id: tenantId, insights: await getSocialAudienceInsights(tenantId) }; }
+  catch { return reply.code(503).send({ ok: false, error: "social_history_unavailable" }); }
 });
 
 app.get("/phantom-ai/ops/send-readiness/status", async (request, reply) => {
@@ -12182,103 +12197,39 @@ app.post("/api/content-publications", async (request, reply) => {
 app.post("/api/content-publications/:publicationId/approve", async (request, reply) => {
   const session = requireAccessSession(request, reply);
   if (!session) return reply;
-  if (!session.canManageAccess && !session.isSuperAdmin && !["owner", "admin"].includes(String(session.orgRole || ""))) {
-    return reply.code(403).send({ ok: false, error: "manager_approval_required" });
-  }
   const parsed = ContentPublicationApproveSchema.safeParse(request.body ?? {});
   if (!parsed.success) return reply.code(400).send({ ok: false, error: parsed.error.flatten() });
   const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
+  if (!canManageWorkspaceModules(session, tenantId)) return reply.code(403).send({ ok: false, error: "manager_approval_required" });
   const { publicationId } = request.params as { publicationId: string };
-  const connector = getSocialPublishingConnectorStatus();
-  if (connector.state !== "ready") {
-    try {
-      const publication = await blockContentPublication({
-        tenantId,
-        publicationId,
-        approvalId: parsed.data.approval_id,
-        reason: "No verified social publishing executor is active for this organization.",
-        remediation: connector.reason || "Connect and verify social publishing accounts, then retry this approved publication.",
-      });
-      return reply.code(503).send({
-        ok: false,
-        tenant_id: tenantId,
-        error: "social_publishing_not_configured",
-        publication,
-        connector,
-        provider_called: false,
-        outbound_action_executed: false,
-        public_exposure_changed: false,
-      });
-    } catch (error) {
-      const code = error instanceof Error ? error.message : "publication_approval_failed";
-      return reply.code(code === "publication_not_found" ? 404 : 409).send({ ok: false, error: code });
-    }
-  }
-  let providerAttempted = false;
   try {
-    const publication = await approveContentPublication({
-      tenantId,
-      publicationId,
-      approvalId: parsed.data.approval_id,
-      actor: session.id,
-    });
-    providerAttempted = true;
-    const receipts = await submitSocialPublication({
-      tenantId,
-      publicationId: publication.id,
-      idempotencyKey: publication.idempotencyKey,
-      correlationId: `content-publication:${publication.id}`,
-      channels: publication.channels,
-      caption: publication.caption,
-      sourceAssetId: publication.sourceAssetId,
-      thumbnailAssetId: publication.thumbnailAssetId,
-      postType: publication.postType,
-      scheduledFor: publication.scheduledFor,
-      timezone: publication.timezone,
-    });
-    let updated = publication;
-    for (const receipt of receipts) {
-      updated = await recordPublicationSubmission({
-        tenantId,
-        publicationId: publication.id,
-        channel: receipt.channel,
-        accepted: receipt.accepted,
-        provider: receipt.provider,
-        submissionReceiptId: receipt.submissionId || undefined,
-        submittedAt: receipt.submittedAt,
-        errorCode: receipt.errorCode || undefined,
-        errorMessage: receipt.errorMessage || undefined,
-      });
-    }
-    const accepted = receipts.filter((receipt) => receipt.accepted).length;
-    return {
-      ok: true,
-      tenant_id: tenantId,
-      publication: updated,
-      receipts,
-      provider_called: providerAttempted,
-      outbound_action_executed: accepted > 0,
-      public_exposure_changed: false,
-    };
+    const result = await approveAndDispatchContentPublication({ tenantId, publicationId, approvalId: parsed.data.approval_id, actor: session.id });
+    const status = !result.ok ? 503 : "scheduled" in result && result.scheduled ? 202 : 200;
+    return reply.code(status).send({ ...result, tenant_id: tenantId });
   } catch (error) {
     const code = error instanceof Error ? error.message : "publication_approval_failed";
-    if (code !== "publication_not_found" && code !== "publication_terminal") {
-      await blockContentPublication({
-        tenantId,
-        publicationId,
-        approvalId: parsed.data.approval_id,
-        reason: "The social publishing executor did not return a complete submission receipt.",
-        remediation: "Verify the executor and connected platform accounts, then retry this approved publication.",
-      }).catch(() => undefined);
-    }
-    return reply.code(code === "publication_not_found" ? 404 : code === "publication_terminal" ? 409 : 502).send({
-      ok: false,
-      error: code,
-      provider_called: providerAttempted,
-      outbound_action_executed: false,
-      public_exposure_changed: false,
-    });
+    return reply.code(code === "publication_not_found" ? 404 : 409).send({ ok: false, error: code, provider_called: false, outbound_action_executed: false, public_exposure_changed: false });
   }
+});
+
+app.get("/api/content-publications/connection-status", async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const tenantId = customizationTenantForSession(session, (request.query as { tenant_id?: string })?.tenant_id);
+  return { ok: true, tenant_id: tenantId, ...getSocialPublicationReadiness(tenantId) };
+});
+
+app.post("/api/content-publications/:publicationId/reconcile", async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const parsed = CustomizationTenantQuerySchema.safeParse(request.body ?? {});
+  if (!parsed.success) return reply.code(400).send({ ok: false, error: "invalid_tenant" });
+  const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
+  if (!canManageWorkspaceModules(session, tenantId)) return reply.code(403).send({ ok: false, error: "manager_permission_required" });
+  try {
+    const { publicationId } = request.params as { publicationId: string };
+    return { ok: true, tenant_id: tenantId, publication: await reconcileContentPublication(tenantId, publicationId), outbound_action_executed: false };
+  } catch { return reply.code(404).send({ ok: false, error: "publication_not_found" }); }
 });
 
 app.post("/api/content-publications/:publicationId/results", async (request, reply) => {
@@ -12363,6 +12314,11 @@ app.delete("/api/content-publications/:publicationId", async (request, reply) =>
   const tenantId = customizationTenantForSession(session, query.tenant_id);
   const { publicationId } = request.params as { publicationId: string };
   try {
+    const existing = (await listContentPublications(tenantId)).find((row) => row.id === publicationId);
+    if (!existing) return reply.code(404).send({ ok: false, error: "publication_not_found" });
+    if (!canManageWorkspaceModules(session, tenantId) && (existing.createdBy !== session.id || existing.approvalId)) {
+      return reply.code(403).send({ ok: false, error: "publication_cancel_permission_required" });
+    }
     const publication = await cancelContentPublication(tenantId, publicationId);
     return { ok: true, tenant_id: tenantId, publication };
   } catch (error) {
@@ -14890,6 +14846,7 @@ let stopAutonomousSecurityScanner: (() => void) | null = null;
 let stopAutomationEngine: (() => void) | null = null;
 let stopVacationModeEngine: (() => boolean) | null = null;
 let stopAdminProviderMonitor: (() => void) | null = null;
+let stopSocialPublicationScheduler: (() => void) | null = null;
 let bambuCollector: Awaited<ReturnType<typeof startBambuCollector>> | null = null;
 let bambuRuntime: Awaited<ReturnType<typeof startBambuRuntime>> | null = null;
 
@@ -14906,6 +14863,8 @@ app.addHook("onClose", async () => {
   stopVacationModeEngine = null;
   stopAdminProviderMonitor?.();
   stopAdminProviderMonitor = null;
+  stopSocialPublicationScheduler?.();
+  stopSocialPublicationScheduler = null;
 });
 
 if (process.env.PHANTOMFORCE_SERVER_LISTEN !== "false") {
@@ -14915,6 +14874,7 @@ if (process.env.PHANTOMFORCE_SERVER_LISTEN !== "false") {
     stopAutomationEngine = startAutomationEngine(app.log);
     stopVacationModeEngine = startVacationModeEngine(app.log);
     stopAdminProviderMonitor = startAdminProviderHealthMonitor(app.log);
+    stopSocialPublicationScheduler = startSocialPublicationScheduler(app.log);
     bambuCollector = await startBambuCollector({ log: app.log });
     try { bambuRuntime = await startBambuRuntime(); }
     catch { app.log.warn("Printer status monitoring is unavailable. Print capture and quoting remain available."); }
