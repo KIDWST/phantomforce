@@ -4,6 +4,31 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "google-grants-use-verified-workspace-bindings",
+      "status": "active",
+      "title": "Google connections require verified identities and explicit encrypted workspace bindings",
+      "ownerDecision": "Each brand needs its own authorized accounts and private data boundary; a shared Google identity or completed handoff never automatically connects another workspace.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/connectors/google-grant-vault.ts",
+          "pattern": "PHANTOMFORCE_OAUTH_VAULT_SECRET[\\s\\S]*aes-256-gcm[\\s\\S]*expectedCredentialRevision[\\s\\S]*expectedBindingRevision"
+        },
+        {
+          "file": "server/src/connectors/google-oauth-state.ts",
+          "pattern": "sessionHash[\\s\\S]*code_challenge_method: \"S256\"[\\s\\S]*consumeGoogleOAuthState[\\s\\S]*timingSafeEqual"
+        },
+        {
+          "file": "server/src/connectors/google-oauth-client.ts",
+          "pattern": "PHANTOMFORCE_GOOGLE_OAUTH_CLIENTS[\\s\\S]*pending.client.projectId !== client.projectId[\\s\\S]*verifyGoogleIdToken"
+        },
+        {
+          "file": "server/src/connectors/gmail-inbox-reader.ts",
+          "pattern": "GMAIL_READONLY_SCOPE[\\s\\S]*mailbox_mismatch[\\s\\S]*history_resync_required[\\s\\S]*cursor: coverage.complete"
+        }
+      ],
+      "forbiddenPatterns": []
+    },
+    {
       "id": "private-website-feedback-and-static-boundary",
       "status": "active",
       "title": "Website feedback stays private and static serving never exposes repository data",

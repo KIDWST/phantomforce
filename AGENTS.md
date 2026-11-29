@@ -104,6 +104,14 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **Native Google connection foundation (2026-11-29)** - server-only internal
+  components add encrypted principal/project/client credentials, explicit brand
+  bindings, one-time encrypted OAuth state/PKCE, Google identity verification,
+  code exchange/refresh transport and a bounded read-only Gmail reader. No
+  account is connected by these helpers and no routes or feeds are activated.
+  App assets retain build `phantom-live-20261129-259`. Before activation, complete
+  encrypted mailbox caching/visibility, resumable staging and project-wide
+  revocation concurrency. See `docs/quality/GOOGLE_CONNECTION_FOUNDATION_20261129.md`.
 - **Private website feedback and static containment (2026-11-29)** - build
   `phantom-live-20261129-259` connects ChicagoShots feedback to its private Inbox,
   retaining optional quote permission, retry-safe receipts and email/copy fallback.

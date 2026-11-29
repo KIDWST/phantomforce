@@ -141,6 +141,7 @@
     "test:social-operations:browser": "node scripts/test-social-operations-browser.mjs",
     "test:operations-inbox": "node --import tsx server/scripts/test-audience-business-workspaces.ts && node --import tsx server/scripts/test-operations-inbox.ts && node --import tsx server/scripts/test-social-inbox-reader.ts && node --import tsx server/scripts/test-youtube-authorization-revocation.ts && node scripts/test-operations-inbox-client.mjs",
     "test:operations-inbox:browser": "node scripts/test-operations-inbox-browser.mjs",
+    "test:google-connections": "node --import tsx server/scripts/test-google-grant-vault.ts && node --import tsx server/scripts/test-google-oauth-state.ts && node --import tsx server/scripts/test-google-oidc.ts && node --import tsx server/scripts/test-google-oauth-client.ts && node --import tsx server/scripts/test-gmail-inbox-reader.ts",
     "test:chicagoshots-feedback": "node --import tsx server/scripts/test-chicagoshots-feedback.ts && node scripts/test-chicagoshots-public-gateway.mjs",
     "test:admin-static-privacy": "node scripts/test-admin-static-privacy.mjs"
   },
