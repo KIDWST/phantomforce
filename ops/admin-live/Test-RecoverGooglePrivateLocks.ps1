@@ -125,16 +125,91 @@ try {
     [IO.File]::Delete($fixtureFile)
   }
   [IO.File]::WriteAllBytes($fixtureFile,[byte[]]@(255)); Assert-Probe ((Invoke-Probe -Delete).results[0].status -eq 'invalid_marker') 'Invalid UTF8 must be preserved.'; [IO.File]::Delete($fixtureFile)
-  $kinds = @(@('project',('gproject_' + ('a'*64) + '.lock')),@('vault',('ggc_' + ('b'*64) + '.json.lock')),@('cache',(('c'*64) + '.json.lock')),@('acl',('gpolicy_' + ('d'*64) + '.json.lock')),@('oauth-state','pending.lock'),@('oauth-master','oauth-master.bootstrap.lock'),@('operator-config','oauth-clients.encrypted.json.lock'),@('attempt',('gslot_' + ('e'*64) + '.json.lock')))
+  $kinds = @(@('project',('gproject_' + ('a'*64) + '.lock')),@('vault',('ggc_' + ('b'*64) + '.json.lock')),@('cache',(('c'*64) + '.json.lock')),@('acl',('gpolicy_' + ('d'*64) + '.json.lock')),@('oauth-state','pending.lock'),@('oauth-master','oauth-master.bootstrap.lock'),@('operator-config','oauth-clients.encrypted.json.lock'),@('attempt',('gslot_' + ('e'*64) + '.json.lock')),@('youtube-cache',('youtube_' + ('f'*64) + '.json.lock')))
   $all = @()
   foreach ($row in $kinds) { $path = Join-Path $privateRoot $row[1]; [IO.File]::WriteAllBytes($path,[byte[]]::new(0)); $all += [pscustomobject]@{root=$privateRoot;lockPath=$path;kind=$row[0]} }
   $allResult = Invoke-Probe -Delete -Json (ConvertTo-Json -InputObject $all -Compress)
-  Assert-Probe ($allResult.ready -and @($allResult.results).Count -eq 8 -and @($allResult.results | Where-Object {$_.status -ne 'recovered'}).Count -eq 0) 'Every approved lock family should use the same bounded recovery primitive.'
+  Assert-Probe ($allResult.ready -and @($allResult.results).Count -eq 9 -and @($allResult.results | Where-Object {$_.status -ne 'recovered'}).Count -eq 0) 'The eight existing lock families and exact YouTube cache family must use the same bounded recovery primitive.'
+  $pendingFile=Join-Path $privateRoot ('youtube_'+('9'*64)+'.json.pending')
+  $pendingBytes=[byte[]]::new(131089);for($n=0;$n -lt $pendingBytes.Length;$n++){$pendingBytes[$n]=[byte](($n*31)%256)}
+  function Get-ProbeSha256 {param([byte[]]$Bytes)$hash=[Security.Cryptography.SHA256]::Create();try{return [BitConverter]::ToString($hash.ComputeHash($Bytes)).Replace('-','').ToLowerInvariant()}finally{$hash.Dispose()}}
+  $pendingHash=Get-ProbeSha256 $pendingBytes
+  $pendingEntry=[ordered]@{root=$privateRoot;lockPath=$pendingFile;kind='youtube-pending';sha256=$pendingHash;byteLength=$pendingBytes.Length}
+  $pendingJson=ConvertTo-Json -InputObject @([pscustomobject]$pendingEntry) -Compress
+  [IO.File]::WriteAllBytes($pendingFile,$pendingBytes)
+  Assert-Probe ((Invoke-Probe -Delete -Json $pendingJson -Lease $null).reason -eq 'lease_invalid' -and [IO.File]::Exists($pendingFile)) 'Authenticated pending cleanup must still require startup quiescence.'
+  $pendingDry=Invoke-Probe -Json $pendingJson
+  Assert-Probe ($pendingDry.results[0].status -eq 'recoverable' -and (Get-ProbeSha256 ([IO.File]::ReadAllBytes($pendingFile))) -ceq $pendingHash) 'Pending dry-run must hash the actual bytes and preserve them.'
+  $pendingEntry.sha256='0'*64
+  Assert-Probe ((Invoke-Probe -Delete -Json (ConvertTo-Json -InputObject @([pscustomobject]$pendingEntry) -Compress)).results[0].status -eq 'invalid_pending' -and [IO.File]::Exists($pendingFile)) 'A changed pending hash must preserve the same file.'
+  $pendingEntry.sha256=$pendingHash;$pendingEntry.byteLength=$pendingBytes.Length-1
+  Assert-Probe ((Invoke-Probe -Delete -Json (ConvertTo-Json -InputObject @([pscustomobject]$pendingEntry) -Compress)).results[0].status -eq 'invalid_pending' -and [IO.File]::Exists($pendingFile)) 'A mismatched pending length must preserve the same file.'
+  $pendingEntry.byteLength=$pendingBytes.Length
+  $changedBytes=[byte[]]$pendingBytes.Clone();$changedBytes[0]=1;[IO.File]::WriteAllBytes($pendingFile,$changedBytes)
+  Assert-Probe ((Invoke-Probe -Delete -Json $pendingJson).results[0].status -eq 'invalid_pending' -and (Get-ProbeSha256 ([IO.File]::ReadAllBytes($pendingFile))) -ceq (Get-ProbeSha256 $changedBytes)) 'Bytes changed after planner authentication must fail closed even when size still matches.'
+  $resize=[IO.FileStream]::new($pendingFile,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::None);try{$resize.SetLength(12582913)}finally{$resize.Dispose()}
+  Assert-Probe ((Invoke-Probe -Delete -Json $pendingJson).results[0].status -eq 'invalid_pending' -and (Get-Item -LiteralPath $pendingFile).Length -eq 12582913) 'An oversized pending file must not be read or deleted as a marker.'
+  [IO.File]::WriteAllBytes($pendingFile,$pendingBytes)
+  $invalidPending=@(
+    $pendingJson.Replace(('"sha256":"'+$pendingHash+'",'),''),
+    $pendingJson.Replace('"sha256":',('"sha256":"'+$pendingHash+'","sha256":')),
+    $pendingJson.Replace(('"sha256":"'+$pendingHash+'"'),'"sha256":""'),
+    $pendingJson.Replace(('"sha256":"'+$pendingHash+'"'),('"sha256":"'+('A'*64)+'"')),
+    $pendingJson.Replace(('"byteLength":'+$pendingBytes.Length),'"byteLength":0'),
+    $pendingJson.Replace(('"byteLength":'+$pendingBytes.Length),'"byteLength":-1'),
+    $pendingJson.Replace(('"byteLength":'+$pendingBytes.Length),'"byteLength":1.5'),
+    $pendingJson.Replace(('"byteLength":'+$pendingBytes.Length),'"byteLength":1e5'),
+    $pendingJson.Replace(('"byteLength":'+$pendingBytes.Length),'"byteLength":12582913'),
+    $pendingJson.Replace(('"byteLength":'+$pendingBytes.Length),('"byteLength":"'+$pendingBytes.Length+'"')),
+    $pendingJson.Replace('"youtube-pending"','"youtube_pending"'),
+    $pendingJson.Replace('youtube_','unindexed_'),
+    $pendingJson.Replace('youtube_','YouTube_'),
+    $pendingJson.Replace('youtube_','nested\\youtube_'),
+    $pendingJson.Replace('"youtube-pending"','"youtube-cache"'))
+  [IO.File]::WriteAllBytes($fixtureFile,[byte[]]::new(0))
+  foreach($badPending in $invalidPending){
+    $mixed='['+$manifest.Substring(1,$manifest.Length-2)+','+$badPending.Substring(1,$badPending.Length-2)+']'
+    Assert-Probe ((Invoke-Probe -Delete -Json $mixed).reason -eq 'manifest_invalid' -and [IO.File]::Exists($pendingFile) -and [IO.File]::Exists($fixtureFile)) 'Malformed pending authority must cause no pending or legacy partial deletion.'
+  }
+  [IO.File]::Delete($fixtureFile)
+  $pendingOwner=Start-ProbeProcess $node @('-e','const fs=require("node:fs");const h=fs.openSync(process.argv[1],"r");process.stdout.write("held\n");setInterval(()=>{},1000);',$pendingFile)
+  Assert-Probe ((Read-ProbeLine $pendingOwner) -eq 'held') 'Synthetic pending owner failed to start.'
+  Assert-Probe ((Invoke-Probe -Delete -Json $pendingJson).results[0].status -eq 'busy' -and [IO.File]::Exists($pendingFile)) 'A live pending handle must block exclusive hash/delete recovery.'
+  Stop-ProbeProcess $pendingOwner
+  $script:pendingLeaseCalls=0
+  $expirePending=[Func[bool]]{$script:pendingLeaseCalls++;return $script:pendingLeaseCalls -lt 5}
+  $expiredPending=[PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverPending($privateRoot,$pendingFile,$true,$expirePending,$pendingHash,$pendingBytes.Length)
+  Assert-Probe ($expiredPending.Status -eq 'lease_invalid' -and $script:pendingLeaseCalls -eq 5 -and [IO.File]::Exists($pendingFile)) 'A lease lost after bounded hashing must prevent same-handle disposition.'
+  $script:pendingMutationBlocked=$false;$script:pendingLeaseCalls=0
+  $pendingMutation=[Func[bool]]{
+    $script:pendingLeaseCalls++
+    if($script:pendingLeaseCalls -eq 2){try{[IO.File]::WriteAllBytes($pendingFile,$changedBytes)}catch [IO.IOException]{$script:pendingMutationBlocked=$true}}
+    return $true
+  }
+  $sameHandle=[PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverPending($privateRoot,$pendingFile,$true,$pendingMutation,$pendingHash,$pendingBytes.Length)
+  Assert-Probe ($sameHandle.Status -eq 'recovered' -and $script:pendingMutationBlocked -and -not [IO.File]::Exists($pendingFile)) 'An exclusive held handle must block byte replacement throughout authenticated hash and deletion.'
+  [IO.File]::WriteAllBytes($pendingFile,$pendingBytes)
+  Assert-Probe ((Invoke-Probe -Delete -Json $pendingJson).ready -and -not [IO.File]::Exists($pendingFile)) 'An exact authenticated binary pending file must be deleted without PID interpretation.'
+  Assert-Probe ((Invoke-Probe -Delete -Json $pendingJson).results[0].status -eq 'pending_absent') 'A pending file absent after planner authentication must require another startup inventory.'
+  $pendingTarget=Join-Path $outside ([IO.Path]::GetFileName($pendingFile));[IO.File]::WriteAllBytes($pendingTarget,$pendingBytes)
+  [void](New-Item -ItemType HardLink -Path $pendingFile -Target $pendingTarget)
+  Assert-Probe ((Invoke-Probe -Delete -Json $pendingJson).results[0].status -eq 'denied_link' -and [IO.File]::Exists($pendingTarget)) 'Authenticated hashes must not authorize deleting a hardlinked pending file.'
+  [IO.File]::Delete($pendingFile);[void](New-Item -ItemType Junction -Path $pendingFile -Target $outside)
+  Assert-Probe ((Invoke-Probe -Delete -Json $pendingJson).results[0].status -eq 'denied_reparse' -and [IO.File]::Exists($pendingTarget)) 'Authenticated hashes must not authorize following a pending reparse point.'
+  [IO.Directory]::Delete($pendingFile)
   [IO.File]::WriteAllBytes($fixtureFile,[byte[]]::new(0))
   $invalidManifests = @('{}','[{"root":"x","root":"y","kind":"project"}]',('x'*131073),
     (ConvertTo-Json -InputObject @([pscustomobject]@{root=$privateRoot;lockPath=$fixtureFile;kind='project';extra='deny'}) -Compress),
     (ConvertTo-Json -InputObject @([pscustomobject]@{root=$privateRoot;lockPath=(Join-Path $outside ([IO.Path]::GetFileName($fixtureFile)));kind='project'}) -Compress),
     (ConvertTo-Json -InputObject @([pscustomobject]@{root=$privateRoot;lockPath=(Join-Path $privateRoot 'arbitrary.lock');kind='project'}) -Compress),
+    (ConvertTo-Json -InputObject @([pscustomobject]@{root=$privateRoot;lockPath=(Join-Path $privateRoot ('YouTube_'+('a'*64)+'.json.lock'));kind='youtube-cache'}) -Compress),
+    (ConvertTo-Json -InputObject @([pscustomobject]@{root=$privateRoot;lockPath=(Join-Path $privateRoot ('youtube_'+('A'*64)+'.json.lock'));kind='youtube-cache'}) -Compress),
+    (ConvertTo-Json -InputObject @([pscustomobject]@{root=$privateRoot;lockPath=(Join-Path $privateRoot ('youtube_'+('a'*63)+'.json.lock'));kind='youtube-cache'}) -Compress),
+    (ConvertTo-Json -InputObject @([pscustomobject]@{root=$privateRoot;lockPath=(Join-Path $privateRoot ('youtube_'+('a'*65)+'.json.lock'));kind='youtube-cache'}) -Compress),
+    (ConvertTo-Json -InputObject @([pscustomobject]@{root=$privateRoot;lockPath=(Join-Path $privateRoot ('nested\youtube_'+('a'*64)+'.json.lock'));kind='youtube-cache'}) -Compress),
+    (ConvertTo-Json -InputObject @([pscustomobject]@{root=$privateRoot;lockPath=(Join-Path $privateRoot ('youtube_'+('a'*64)+'.json.lock'));kind='youtube_cache'}) -Compress),
+    (ConvertTo-Json -InputObject @([pscustomobject]@{root=$privateRoot;lockPath=(Join-Path $privateRoot ('youtube_'+('a'*64)+'.json.lock'));kind='YouTube-cache'}) -Compress),
+    (ConvertTo-Json -InputObject @([pscustomobject]@{root=$privateRoot;lockPath=(Join-Path $privateRoot ('youtube_'+('a'*64)+'.json.lock'));kind='cache'}) -Compress),
     ('[' + $manifest.Substring(1,$manifest.Length-2) + ',' + $manifest.Substring(1,$manifest.Length-2) + ']'))
   foreach ($badJson in $invalidManifests) { Assert-Probe ((Invoke-Probe -Delete -Json $badJson).reason -eq 'manifest_invalid' -and [IO.File]::Exists($fixtureFile)) 'Invalid manifest must cause no partial recovery.' }
   [IO.File]::Delete($fixtureFile)

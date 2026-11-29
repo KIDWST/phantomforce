@@ -1,0 +1,31 @@
+.an-domain-shell,.an-domain-shell>*{min-width:0;max-width:100%}
+.an-custom-source .an-visual-grid,.an-custom-source [data-recorded-dates]{min-height:0}
+.an-custom-source [data-recorded-dates]{display:block}
+.an-custom-source [data-recorded-dates] .an-chart-legend{flex-wrap:wrap;align-items:flex-start;font-size:13px;line-height:1.6;gap:8px;padding-bottom:12px}
+.an-custom-source [data-recorded-dates] .an-chart-legend span{min-width:0;overflow-wrap:anywhere;text-transform:none}
+.an-custom-source [data-recorded-dates] .an-chart-legend output{flex:1 1 220px;margin-left:0;white-space:normal;overflow-wrap:anywhere}
+.an-custom-source [data-recorded-dates] svg text{font-size:14px;fill:#a7bac8}
+.an-shared-status{padding:0 20px 18px;display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between}
+.an-shared-status p{margin:0;flex:1 1 240px;color:var(--muted,#a5b4c2);overflow-wrap:anywhere}
+.an-shared-status [role=alert]{color:#ffc5b8}
+.an-source-actions{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.an-shared-form,.an-custom-log-form,.an-source-edit{display:grid!important;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;padding:20px}
+.an-shared-form[hidden]{display:none!important}
+.an-shared-form label,.an-custom-log-form label,.an-source-edit label{display:grid;gap:7px;min-width:0;font-size:13px;color:var(--muted,#a5b4c2)}
+.an-shared-form input,.an-shared-form select,.an-shared-form textarea,.an-custom-log-form input,.an-source-edit input,.an-source-edit textarea{box-sizing:border-box;width:100%;min-width:0;max-width:100%;padding:11px 12px;border:1px solid #334350;border-radius:9px;background:#111e28;color:#f3f6f8;font:inherit}
+.an-shared-form p,.an-shared-form .an-field-wide,.an-shared-form .an-source-actions,.an-source-edit p{grid-column:1/-1;margin:0;line-height:1.6;overflow-wrap:anywhere}
+.an-custom-form>p,.an-custom-form>details,.an-custom-form>[data-an-custom-archive]{margin:14px 20px}
+.an-source-note{line-height:1.65;overflow-wrap:anywhere}
+.an-browser-review{margin:0 20px 20px;padding:18px;background:#101b24;border:1px solid #334350;border-radius:12px;overflow-wrap:anywhere}
+.an-browser-review h3{margin-top:0}.an-browser-review p{color:#b4c2cd;line-height:1.65}
+.an-browser-copy{padding:14px 0;border-top:1px solid #30404d}
+.an-browser-copy>label,.an-review-consent{display:flex;gap:12px;align-items:flex-start;line-height:1.6}
+.an-browser-copy input,.an-review-consent input{flex:0 0 auto;margin-top:5px;width:18px;height:18px;accent-color:#61d7ab}
+.an-browser-copy b,.an-browser-copy small{display:block}.an-browser-copy small{color:#a5b4c2}
+.an-browser-copy details{margin:10px 0 0 30px}.an-browser-copy ol{max-height:240px;overflow:auto;padding-left:24px}
+.an-review-consent{margin:18px 0}.an-browser-review .an-source-actions{margin-top:18px}
+.an-browser-review summary,.an-archived summary,.an-source-edit summary{cursor:pointer}
+.an-archived{margin:0 20px 20px;padding:15px;border-top:1px solid #334350}
+.an-archived>div{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;margin-top:10px;overflow-wrap:anywhere}
+.an-domain-shell button:focus-visible,.an-domain-shell input:focus-visible,.an-domain-shell select:focus-visible,.an-domain-shell textarea:focus-visible,.an-domain-shell summary:focus-visible{outline:2px solid #8ae6c0;outline-offset:3px}
+@media(max-width:620px){.an-shared-form,.an-custom-log-form,.an-source-edit{grid-template-columns:minmax(0,1fr);padding:14px}.an-shared-status{padding:0 14px 14px}.an-browser-review{margin:0 14px 14px;padding:14px}.an-domain-controls{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) 34px;width:100%;min-width:0}.an-domain-controls [data-an-domain]{grid-column:1/-1}.an-domain-controls select{min-width:0!important;max-width:100%;width:100%}.an-source-actions .btn{white-space:normal;max-width:100%}.an-custom-form>p,.an-custom-form>details,.an-custom-form>[data-an-custom-archive]{margin:14px}.an-browser-copy details{margin-left:0}.an-shared-form .an-source-actions>*{flex:1 1 130px}}

@@ -1,0 +1,76 @@
+/** Typed links to already stored workspace facts. Custom source configuration
+ * can never become a URL, provider request, credential or authorization grant. */
+import { createHash } from "node:crypto";
+import { z } from "zod";
+import { listBusinessRecords, type BusinessRecord } from "./business-records.js";
+import { AnalyticsSourceDefinition, AnalyticsSourceUnit, type AnalyticsCustomSource } from "./analytics-source-store.js";
+
+type LinkedDefinition = Extract<z.infer<typeof AnalyticsSourceDefinition>, { kind: "linked" }>;
+export type AnalyticsLinkedCandidate = { id: string; label: string; description: string; unit: z.infer<typeof AnalyticsSourceUnit>; definition: LinkedDefinition };
+export type AnalyticsLinkedPoint = { date: string; value: number; provenance: "linked"; recordedAt: string };
+export type AnalyticsLinkedProjection = { points: AnalyticsLinkedPoint[]; detail: string; observedAt: string; partial: boolean };
+export type AnalyticsSourceAdapter = { id: string; candidates: (tenantId: string) => Promise<AnalyticsLinkedCandidate[]>; read: (tenantId: string, definition: LinkedDefinition) => Promise<AnalyticsLinkedProjection> };
+export type AnalyticsProjectionOptions = { adapters?: AnalyticsSourceAdapter[]; additionalAdapters?: AnalyticsSourceAdapter[]; now?: () => number; businessRecords?: (tenantId: string) => Promise<BusinessRecord[]> };
+const linkedDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/u).refine(value => { const instant = new Date(value + "T00:00:00.000Z"); return Number.isFinite(instant.getTime()) && instant.toISOString().slice(0, 10) === value; });
+const linkedPoint = z.object({ date: linkedDay, value: z.number().finite().min(-1e15).max(1e15), provenance: z.literal("linked"), recordedAt: z.string().datetime({ offset: true }) }).strict();
+const projection = z.object({ points: z.array(linkedPoint).max(1000), detail: z.string().max(2000), observedAt: z.string().datetime({ offset: true }), partial: z.boolean() }).strict();
+const candidate = z.object({ id: z.string().regex(/^acand_[a-f0-9]{40}$/u), label: z.string().min(1).max(180), description: z.string().max(2000), unit: AnalyticsSourceUnit, definition: AnalyticsSourceDefinition }).strict();
+const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
+export const analyticsCandidateId = (tenantId: string, definition: LinkedDefinition) => "acand_" + hash([tenantId, AnalyticsSourceDefinition.parse(definition)]).slice(0, 40);
+const kinds: Array<[BusinessRecord["kind"], string]> = [["project", "Projects"], ["automation", "Automation plans"], ["shoot", "Shoots"], ["edit", "Edits"], ["delivery", "Deliveries"], ["social", "Social tasks"], ["gear", "Gear records"], ["order", "Orders"], ["product", "Products"], ["campaign", "Campaigns"], ["licensing", "Licensing records"], ["template", "Templates"]];
+function defaultAdapter(tenantId: string, options: AnalyticsProjectionOptions): AnalyticsSourceAdapter {
+  const now = options.now || Date.now, readRecords = options.businessRecords || listBusinessRecords;
+  let records: Promise<BusinessRecord[]> | null = null;
+  const definition = (kind: string): LinkedDefinition => ({ kind: "linked", adapterId: "business-records", reference: kind, metric: "created-record-count", bindingVersion: "records-v1", semantics: "daily_total" });
+  return { id: "business-records", async candidates(tenant) {
+    if (tenant !== tenantId) throw new Error("wrong_workspace");
+    return kinds.map(([kind, name]) => ({ id: analyticsCandidateId(tenantId, definition(kind)), label: `${name} · saved records`, description: `Saved ${name.toLowerCase()} grouped by their creation date. This counts records, not verified publication, delivery or payment.`, unit: "count", definition: definition(kind) }));
+  }, async read(tenant, selected) {
+    if (tenant !== tenantId || !kinds.some(([kind]) => kind === selected.reference) || selected.metric !== "created-record-count" || selected.bindingVersion !== "records-v1") throw new Error("unsupported_definition");
+    const rows = await (records ||= readRecords(tenantId));
+    if (!Array.isArray(rows) || rows.length > 50000 || rows.some(row => row.tenantId !== tenantId || row.businessId !== tenantId || row.ws !== tenantId)) throw new Error("unavailable_records");
+    const byDate = new Map<string, number>(); let undated = 0;
+    for (const row of rows.filter(row => row.kind === selected.reference)) {
+      const instant = new Date(row.createdAt); if (!Number.isFinite(instant.getTime())) { undated++; continue; }
+      const day = instant.toISOString().slice(0, 10); byDate.set(day, (byDate.get(day) || 0) + 1);
+    }
+    if (byDate.size > 1000) throw new Error("projection_capacity");
+    const observedAt = new Date(now()).toISOString();
+    return { points: [...byDate].sort(([left], [right]) => left.localeCompare(right)).map(([date, value]) => ({ date, value, provenance: "linked", recordedAt: observedAt })), observedAt, partial: undated > 0,
+      detail: `Calculated from saved workspace records by creation date. No missing dates are filled with zero.${undated ? ` ${undated} record(s) have no usable creation date.` : ""}` };
+  } };
+}
+export function createAnalyticsSourceProjectors(tenantId: string, options: AnalyticsProjectionOptions = {}) {
+  // adapters is an explicit fixture/embedding replacement. Production additions
+  // preserve stored-record sources and are created for the actual request actor.
+  const adapters = [...(options.adapters || [defaultAdapter(tenantId, options)]), ...(options.additionalAdapters || [])].map(adapter => ({ id: adapter.id, candidates: adapter.candidates.bind(adapter), read: adapter.read.bind(adapter) }));
+  if (new Set(adapters.map(adapter => adapter.id)).size !== adapters.length || adapters.length > 20) throw new Error("invalid_analytics_adapters");
+  let candidates: Promise<AnalyticsLinkedCandidate[]> | null = null;
+  async function listCandidates() {
+    return candidates ||= (async () => {
+      const result: AnalyticsLinkedCandidate[] = [];
+      for (const adapter of adapters) {
+        const rows = await adapter.candidates(tenantId); if (!Array.isArray(rows) || rows.length > 200) throw new Error("invalid_analytics_candidates");
+        for (const raw of rows) { const parsed = candidate.parse(raw); if (parsed.definition.kind !== "linked" || parsed.definition.adapterId !== adapter.id || parsed.id !== analyticsCandidateId(tenantId, parsed.definition)) throw new Error("invalid_analytics_binding"); result.push(parsed as AnalyticsLinkedCandidate); }
+      }
+      if (new Set(result.map(row => row.id)).size !== result.length || result.length > 200) throw new Error("invalid_analytics_candidates"); return result;
+    })();
+  }
+  return { listCandidates, async project(sourcesInput: AnalyticsCustomSource[]) {
+    const sources = structuredClone(sourcesInput), candidates = await listCandidates();
+    return Promise.all(sources.map(async source => {
+      if (source.tenantId !== tenantId) throw new Error("wrong_workspace");
+      if (source.definition.kind === "manual") return { ...source, coverage: { state: source.archived ? "archived" : "manual", detail: source.importRef ? "Reviewed browser records. Values are manually recorded, not a live provider feed." : "Manually recorded workspace values. No live provider feed.", observedAt: source.points.at(-1)?.recordedAt || null, partial: false } };
+      if (source.archived) return { ...source, coverage: { state: "archived", detail: "This source is archived. Its link definition is retained.", observedAt: null, partial: false } };
+      const definition = source.definition;
+      const selected = candidates.find(row => row.id === analyticsCandidateId(tenantId, definition));
+      const adapter = adapters.find(row => row.id === definition.adapterId);
+      if (!selected || !adapter || selected.unit !== source.unit) return { ...source, points: [], coverage: { state: "unavailable", detail: "The saved link is unavailable or its connection changed. Review the source before relinking.", observedAt: null, partial: false } };
+      try {
+        const values = projection.parse(await adapter.read(tenantId, definition));
+        if (new Set(values.points.map(point => point.date)).size !== values.points.length || values.points.some((point, index) => index > 0 && point.date <= values.points[index - 1].date)) throw new Error("invalid_analytics_points");
+        return { ...source, points: values.points, coverage: { state: values.points.length ? "linked" : "empty", detail: values.detail, observedAt: values.observedAt, partial: values.partial } };
+      } catch { return { ...source, points: [], coverage: { state: "unavailable", detail: "This stored data source could not be verified. No values were substituted.", observedAt: null, partial: false } }; }
+    }));
+  } };
+}

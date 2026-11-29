@@ -104,6 +104,16 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **Shared workspace analytics and native Google data (2026-11-29)** - build
+  `phantom-live-20261129-261` adds durable custom analytics with reviewed browser
+  imports, tenant/member isolation, dated snapshots and typed stored-record links.
+  Bounded native Windows writer discovery replaces hanging WMI inventory while
+  preserving controlled startup recovery. Native YouTube transports, independent
+  channel token contexts, encrypted staging/metrics and shared Gmail/YouTube
+  lifecycle are tested components; account/feed activation remains off pending
+  runtime/UI, retention-policy review and real provider acceptance. No real social
+  account grant or feed was established by fixtures. See
+  `docs/quality/SHARED_ANALYTICS_GOOGLE_DATA_20261129.md`.
 - **Native workspace Gmail connection (2026-11-29)** - build
   `phantom-live-20261129-260` adds authenticated workspace mailbox APIs,
   a private popup relay, authorized mail in All activity, read-only triage,

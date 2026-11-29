@@ -105,7 +105,7 @@ export function createNativeGmailRuntime(input: NativeGmailRuntimeOptions = {}) 
     const existing = projects.get(projectId); if (existing) return existing;
     const paths = roots.projects.find(value => value.projectId === projectId); if (!paths) fail("NATIVE_GMAIL_SETUP", 503);
     const coordinator = createGoogleGrantLifecycle({ root: paths.lifecycle, env, now, vault: { root: paths.vault, env, now },
-      registry: { projectId, revision: 1, clientIds: clients.filter(client => client.projectId === projectId).map(client => client.clientId).sort(), legacyCoverage: coverage(projectId) },
+      registry: { projectId, revision: 1, clientIds: clients.filter(client => client.projectId === projectId).map(client => client.clientId).sort(), legacyCoverage: coverage(projectId) }, youtube: { root: paths.youtube },
       authorize: async ({ actor, action, tenantIds }) => {
         if (closed || configurationChanging) return false;
         if (actor.kind === "sync_worker") { if (action !== "read") return false; const current = await workerCurrent(actor.workerCapability); return current.claims.approverUserId === actor.actorId && tenantIds.length === 1 && tenantIds[0] === current.claims.tenantId; }
@@ -299,7 +299,7 @@ export function createNativeGmailRuntime(input: NativeGmailRuntimeOptions = {}) 
     const desiredRoots = affectedRoots;
     const configured = (projectId: string, values: NativeGmailPublicClientIdentity[], coverage: "complete-managed" | "unknown") => {
       const paths = desiredRoots.find(row => row.projectId === projectId); if (!paths) fail("NATIVE_GMAIL_CONFLICT");
-      return createGoogleGrantLifecycle({ root: paths.lifecycle, env, now, vault: { root: paths.vault, env, now }, registry: { projectId, revision: 1, clientIds: values.filter(client => client.projectId === projectId).map(client => client.clientId).sort(), legacyCoverage: coverage }, authorize: () => false,
+      return createGoogleGrantLifecycle({ root: paths.lifecycle, env, now, vault: { root: paths.vault, env, now }, registry: { projectId, revision: 1, clientIds: values.filter(client => client.projectId === projectId).map(client => client.clientId).sort(), legacyCoverage: coverage }, authorize: () => false, youtube: { root: paths.youtube },
         mailbox: { root: paths.cache, policyRoot: paths.policies, authorize: () => { fail("NATIVE_GMAIL_ACCESS", 403); } } });
     };
     for (const projectId of changedProjects) {
@@ -307,12 +307,12 @@ export function createNativeGmailRuntime(input: NativeGmailRuntimeOptions = {}) 
       try { await stat(coordinator.journalPath); } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error;
         const paths = desiredRoots.find(row => row.projectId === projectId)!;
-        for (const directory of [paths.root, paths.lifecycle, paths.vault, paths.cache, paths.policies]) {
+        for (const directory of [paths.root, paths.lifecycle, paths.vault, paths.cache, paths.policies, paths.youtube]) {
           let info; try { info = await lstat(directory); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
           const actual = await realpath(directory), comparable = (path: string) => process.platform === "win32" ? path.toLowerCase() : path;
           if (!info.isDirectory() || info.isSymbolicLink() || comparable(actual) !== comparable(directory)) fail("NATIVE_GMAIL_CONFLICT");
           if (directory === paths.root) {
-            const listing = await opendir(directory, { bufferSize: 1 }); try { let count = 0; while (true) { const entry = await listing.read(); if (!entry) break; if (++count > 4 || !entry.isDirectory() || !["lifecycle", "vault", "cache", "policies"].includes(entry.name)) fail("NATIVE_GMAIL_CONFLICT"); } } finally { await listing.close(); }
+            const listing = await opendir(directory, { bufferSize: 1 }); try { let count = 0; while (true) { const entry = await listing.read(); if (!entry) break; if (++count > 5 || !entry.isDirectory() || !["lifecycle", "vault", "cache", "policies", "youtube"].includes(entry.name)) fail("NATIVE_GMAIL_CONFLICT"); } } finally { await listing.close(); }
             continue;
           }
           const listing = await opendir(directory, { bufferSize: 1 }); try { if (await listing.read()) fail("NATIVE_GMAIL_CONFLICT"); } finally { await listing.close(); }

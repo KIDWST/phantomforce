@@ -40,6 +40,7 @@ export async function createNativeGmailService(options: { env?: Record<string, s
     store: () => store,
     canEdit: () => Boolean(store) && !stopped && !repairRequired,
     repairRequired: () => repairRequired,
+    maintenanceReady,
     async update(input: NativeGoogleConfigurationUpdate, authorize: () => Promise<boolean>) {
       if (!store || stopped || changing || repairRequired) throw new Error("Native Google configuration unavailable");
       const snapshot = structuredClone(input);
@@ -51,7 +52,11 @@ export async function createNativeGmailService(options: { env?: Record<string, s
         // prevent a connection being installed after the configuration check.
         await previous.prepareConfigurationChange();
         before = JSON.stringify(await store.readPrivate());
-        await store.update(snapshot, async (before, next) => await authorize() && await previous.configurationChangeAllowed(before, next));
+        let coverageVerified = false;
+        await store.update(snapshot, async (before, next) => {
+          if (!coverageVerified) { if (!await authorize() || !await previous.configurationChangeAllowed(before, next)) return false; coverageVerified = true; }
+          return await authorize();
+        });
         persisted = true;
         const replacement = build(await store.readPrivate());
         runtime = replacement; await previous.close();

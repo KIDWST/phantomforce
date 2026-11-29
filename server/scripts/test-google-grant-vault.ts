@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
@@ -291,6 +292,35 @@ if (process.argv[2] === "--refresh-fixture") {
       () => connectGoogleGrant({ ...binding, capabilities: ["gmail.readonly"] }, tokens, staleConnect),
       () => { staleConnect.expectedCredentialRevision = 3; staleConnect.expectedBindingRevision = 2; }), "GOOGLE_GRANT_CONFLICT");
     equals((await getGoogleGrantStatus(binding, queuedBase)).state, "not_connected", "Changing stale expected revisions while queued cannot resurrect a detached grant");
+    const contextRoot = join(root, "channel-contexts"), contextOptions = { ...options, root: contextRoot };
+    const channelA = "UC" + "A".repeat(22), channelB = "UC" + "B".repeat(22);
+    const identityA: GoogleGrantIdentity = { ...identity, authorizationContext: { kind: "youtube_channel", channelId: channelA } };
+    const identityB: GoogleGrantIdentity = { ...identity, authorizationContext: { kind: "youtube_channel", channelId: channelB } };
+    const contextBindingA: GoogleGrantBinding = { tenantId: "hot-flash-docs", identity: identityA, resourceType: "youtube_channel", resourceId: channelA };
+    const contextBindingB: GoogleGrantBinding = { tenantId: "gridiron-queens", identity: identityB, resourceType: "youtube_channel", resourceId: channelB };
+    const legacyId = "ggc_" + createHash("sha256").update(JSON.stringify(["google-credential-v1", identity.projectId, identity.clientId, identity.principal.issuer, identity.principal.subject])).digest("hex");
+    equals(googleGrantCredentialId(identity), legacyId, "Optional channel contexts preserve every legacy credential ID");
+    equals(new Set([legacyId, googleGrantCredentialId(identityA), googleGrantCredentialId(identityB)]).size, 3, "Gmail and two channel contexts have three independent credential bundles");
+    equals([googleGrantRevokeGroupId(identityA), googleGrantRevokeGroupId(identityB)], [googleGrantRevokeGroupId(identity), googleGrantRevokeGroupId(identity)], "Project/principal revocation still spans every channel context");
+    throws(() => googleGrantBindingId({ ...binding, identity: identityA }));
+    throws(() => googleGrantBindingId({ ...contextBindingA, resourceId: channelB }));
+    for (const authorizationContext of [null, { kind: "youtube_channel", channelId: "bad" }, { kind: "gmail_mailbox", channelId: channelA }, { kind: "youtube_channel", channelId: channelA, extra: true }]) {
+      throws(() => googleGrantCredentialId({ ...identity, authorizationContext } as GoogleGrantIdentity));
+    }
+    const channelScopes = ["openid", "https://www.googleapis.com/auth/youtube.readonly"];
+    await connectGoogleGrant({ ...binding, capabilities: ["gmail.readonly"] }, tokens, { ...contextOptions, ...mutation });
+    await connectGoogleGrant({ ...contextBindingA, capabilities: ["youtube.readonly"] }, { accessToken: "fixture-channel-a-access", refreshToken: "fixture-channel-a-refresh", expiresAt: tokens.expiresAt, scopes: channelScopes }, { ...contextOptions, ...mutation });
+    await connectGoogleGrant({ ...contextBindingB, capabilities: ["youtube.readonly"] }, { accessToken: "fixture-channel-b-access", expiresAt: tokens.expiresAt, scopes: channelScopes }, { ...contextOptions, ...mutation });
+    equals((await loadGoogleGrantTokens(binding, "gmail.readonly", contextOptions)).accessToken, tokens.accessToken, "Adding channels under the same login/client cannot replace Gmail tokens");
+    equals((await loadGoogleGrantTokens(contextBindingA, "youtube.readonly", contextOptions)).accessToken, "fixture-channel-a-access", "Connecting another channel preserves the first channel's access token");
+    equals((await loadGoogleGrantTokens(contextBindingB, "youtube.readonly", contextOptions)).refreshToken, null, "An omitted channel refresh token cannot borrow another channel's refresh token");
+    await refreshGoogleGrantTokens(contextBindingB, { accessToken: "fixture-channel-b-refreshed", refreshToken: "fixture-channel-b-refresh", expiresAt: tokens.expiresAt }, { ...contextOptions, actor, expectedCredentialRevision: 1, expectedBindingRevision: 1 });
+    equals((await loadGoogleGrantTokens(contextBindingA, "youtube.readonly", contextOptions)).refreshToken, "fixture-channel-a-refresh", "Refreshing one channel preserves the other channel's refresh token");
+    await disconnectGoogleGrantBinding(contextBindingB, { ...contextOptions, actor, expectedBindingRevision: 1 });
+    equals((await getGoogleGrantStatus(contextBindingA, contextOptions)).state, "stored", "Local channel disconnect leaves another channel active");
+    equals((await getGoogleGrantStatus(binding, contextOptions)).state, "stored", "Local channel disconnect leaves Gmail active");
+    const channelCiphertext = await readFile(googleGrantDocumentPath(identityA, contextOptions), "utf8");
+    check(!channelCiphertext.includes(channelA) && !channelCiphertext.includes("fixture-channel-a-refresh"), "Channel context and its tokens are encrypted at rest");
     console.log(`Google grant vault: ${checks} isolated checks passed (synthetic credentials; no provider calls).`);
   } finally {
     await sweepGoogleGrantInventoryCursors(Date.now() + GOOGLE_GRANT_INVENTORY_IDLE_TTL_MS + 1);

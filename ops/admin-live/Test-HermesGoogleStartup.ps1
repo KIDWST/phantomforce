@@ -35,10 +35,14 @@ try {
   Assert-Startup ((Get-PFHermesStartupMutexName $temporary) -ne (Get-PFHermesStartupMutexName ($temporary + '-other'))) 'Different deployments need separate startup mutexes.'
   $fakeRoot = 'C:\fixture root'; $loader = ([Uri](Join-Path $fakeRoot 'node_modules\tsx\dist\loader.mjs')).AbsoluteUri
   $apiCommand = 'node.exe --import ' + (ConvertTo-PFStartupArgument $loader) + ' src\index.ts'
-  Assert-Startup ((Get-PFGoogleWriterClassification $fakeRoot $apiCommand) -eq 'api') 'Canonical loader plus the exact script argument identifies the managed API.'
+  Assert-Startup ((Get-PFGoogleWriterClassification $fakeRoot $apiCommand) -eq 'requires-receipt') 'A relative API entry cannot prove its working directory and requires an exact receipt.'
   Assert-Startup ((Get-PFGoogleWriterClassification $fakeRoot ('node.exe -e "console.log(''' + $fakeRoot + '\server\src\index.ts'')"')) -ne 'api') 'An eval string mentioning the entry point cannot become a managed process to kill.'
   Assert-Startup ((Get-PFGoogleWriterClassification $fakeRoot ($apiCommand.Replace('fixture%20root','fixture%20root-sibling'))) -ne 'api') 'A sibling checkout cannot impersonate the canonical loader.'
-  Assert-Startup ((Get-PFGoogleWriterClassification $fakeRoot ('node.exe --import ' + (ConvertTo-PFStartupArgument $loader) + ' scripts\bootstrap-native-google.ts')) -eq 'bootstrap') 'The exact canonical bootstrap script is part of the closed writer inventory.'
+  Assert-Startup ((Get-PFGoogleWriterClassification $fakeRoot ('node.exe --import ' + (ConvertTo-PFStartupArgument $loader) + ' scripts\bootstrap-native-google.ts')) -eq 'potential') 'An unreceipted relative bootstrap cannot establish its working directory.'
+  Assert-Startup ((Get-PFGoogleWriterClassification $fakeRoot ('node.exe --import ' + (ConvertTo-PFStartupArgument $loader) + ' ' + (ConvertTo-PFStartupArgument (Join-Path $fakeRoot 'server\src\index.ts')))) -eq 'api') 'An absolute canonical API entry and canonical loader identify its source without relying on a working directory.'
+  Assert-Startup ((Get-PFGoogleWriterClassification $fakeRoot ('node.exe --import ' + (ConvertTo-PFStartupArgument $loader) + ' ' + (ConvertTo-PFStartupArgument (Join-Path $fakeRoot 'server\scripts\bootstrap-native-google.ts')))) -eq 'bootstrap') 'An absolute canonical bootstrap entry and loader identify the managed bootstrap.'
+  Assert-Startup ($null -eq (Get-PFStartupAbsoluteArgument 'C:server\src\index.ts')) 'A drive-relative script cannot be normalized against the launcher working directory.'
+  Assert-Startup ($null -eq (Get-PFStartupAbsoluteArgument '\server\src\index.ts')) 'A current-drive rooted script cannot be normalized against the launcher drive.'
   Assert-Startup ((Get-PFGoogleWriterClassification $fakeRoot '') -eq 'unknown') 'Uninspectable Node commands cannot prove quiescence.'
   $arguments = @('node.exe','a b','quoted"value','C:\path with space\','literal$(not-executed)')
   $command = (@($arguments | ForEach-Object {ConvertTo-PFStartupArgument $_}) -join ' ')
@@ -48,6 +52,7 @@ try {
   Assert-Startup ($sourceText.IndexOf('$startupMutex.WaitOne(5000)') -lt $sourceText.IndexOf('$writerSnapshot = Get-PFGoogleWriterSnapshot')) 'Startup mutex must be held before writer capture.'
   Assert-Startup ($sourceText.LastIndexOf('$startupMutex.ReleaseMutex()') -gt $sourceText.IndexOf('$bindDeadline =')) 'All launcher paths keep the startup mutex through API binding.'
   Assert-Startup ($sourceText.IndexOf('$contractsBuild =') -lt $sourceText.IndexOf('$stopResult = Stop-PFGoogleWriters')) 'Contracts preflight must preserve a healthy API before replacement.'
+  Assert-Startup ($sourceText.Contains("(Join-Path `$repo 'server\src\index.ts')") -and $sourceText -match '\$procArgs\s*=.*ConvertTo-PFStartupArgument') 'Future API launches must use an absolute entry and Windows argument quoting.'
   $boundedInfo=[Diagnostics.ProcessStartInfo]::new(); $boundedInfo.FileName=$node
   $boundedInfo.Arguments=(ConvertTo-PFStartupArgument '-e')+' '+(ConvertTo-PFStartupArgument 'setInterval(()=>{},1000);')
   $inventoryBudget=[Diagnostics.Stopwatch]::StartNew()
@@ -58,7 +63,52 @@ try {
   $boundedInfo.Arguments=(ConvertTo-PFStartupArgument '-e')+' '+(ConvertTo-PFStartupArgument 'process.stdout.write("fixture-metadata");')
   Assert-Startup ((Invoke-PFStartupBoundedCapture $boundedInfo 2000 1024) -ceq 'fixture-metadata') 'A bounded inventory subprocess should return exact complete output.'
   $snapshotDefinition=@($definitions | Where-Object {$_.Name -eq 'Get-PFGoogleWriterSnapshot'})[0]
-  Assert-Startup ($snapshotDefinition.Extent.Text -notmatch 'Get-CimInstance' -and $snapshotDefinition.Extent.Text -match 'Get-PFGoogleProcessInventory') 'Every quiescence snapshot must use isolated bounded WMI transport.'
+  Assert-Startup ($snapshotDefinition.Extent.Text -notmatch 'Get-CimInstance' -and $snapshotDefinition.Extent.Text -match 'Get-PFGoogleProcessInventory \$Root') 'Every quiescence snapshot must use isolated bounded native transport with an explicit authoritative root.'
+  $captureDefinition=@($definitions|Where-Object {$_.Name -eq 'Invoke-PFStartupBoundedCapture'})[0]
+  $script:fixtureIpc=''
+  function Invoke-PFStartupBoundedCapture {param([Diagnostics.ProcessStartInfo]$StartInfo,[int]$TimeoutMs,[int]$MaximumCharacters)return $script:fixtureIpc}
+  try {
+    $ipcRow=[ordered]@{ProcessId=42;CreatedTicks='638000000000000000';Image=$node;CommandLine='node.exe fixture.js'}
+    $script:fixtureIpc=ConvertTo-Json -InputObject @{complete=$true;rows=@($ipcRow)} -Depth 4 -Compress
+    $parsedInventory=Get-PFGoogleProcessInventory $sourceRoot
+    Assert-Startup ($parsedInventory.rows.Count -eq 1 -and $parsedInventory.rows[0].CreatedTicks -is [long] -and $parsedInventory.rows[0].Image -eq $node) 'Native IPC must validate the image and retain exact creation ticks.'
+    $script:fixtureIpc=ConvertTo-Json -InputObject @{complete=$true;rows=@($ipcRow,$ipcRow)} -Depth 4 -Compress
+    Assert-Startup ($null -eq (Get-PFGoogleProcessInventory $sourceRoot)) 'Duplicate native process identities must invalidate the entire inventory.'
+    $script:fixtureIpc=ConvertTo-Json -InputObject @{complete=$true;rows=@($ipcRow);extra='deny'} -Depth 4 -Compress
+    Assert-Startup ($null -eq (Get-PFGoogleProcessInventory $sourceRoot)) 'Unexpected native envelope fields must be rejected.'
+    $ipcRow.Image='C:relative\node.exe';$script:fixtureIpc=ConvertTo-Json -InputObject @{complete=$true;rows=@($ipcRow)} -Depth 4 -Compress
+    Assert-Startup ($null -eq (Get-PFGoogleProcessInventory $sourceRoot)) 'A relative native executable path must invalidate the inventory.'
+    $ipcRow.Image=$node;$ipcRow.CreatedTicks='638000000000000000.0';$script:fixtureIpc=ConvertTo-Json -InputObject @{complete=$true;rows=@($ipcRow)} -Depth 4 -Compress
+    Assert-Startup ($null -eq (Get-PFGoogleProcessInventory $sourceRoot)) 'Creation identity cannot accept rounded or fractional timestamps.'
+  }finally{. ([scriptblock]::Create($captureDefinition.Extent.Text))}
+  # Real owned child transports, with fake preload code instead of private config
+  # or the production planner. Oversized output must stop collection immediately.
+  $fakePlanRoot=Join-Path $temporary 'bounded-plan'
+  $fakePlanLoader=Join-Path $fakePlanRoot 'node_modules\tsx\dist\loader.mjs'
+  $fakePlanScript=Join-Path $fakePlanRoot 'server\scripts\native-google-startup.ts'
+  [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($fakePlanLoader));[void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($fakePlanScript))
+  [IO.File]::WriteAllText($fakePlanScript,'',[Text.UTF8Encoding]::new($false))
+  $fakePlanPid=Join-Path ([IO.Path]::GetDirectoryName($fakePlanLoader)) 'capture.pid'
+  $fakePlanPrelude='import fs from "node:fs";fs.writeFileSync(new URL("./capture.pid",import.meta.url),String(process.pid));'
+  function Test-FixturePlanChildExited {
+    $owned=$null
+    try {
+      if(-not [IO.File]::Exists($fakePlanPid)){return $false}
+      $owned=[Diagnostics.Process]::GetProcessById([int][IO.File]::ReadAllText($fakePlanPid))
+      return $owned.HasExited
+    }catch [ArgumentException]{return $true}
+    finally{if($owned){$owned.Dispose()}}
+  }
+  [IO.File]::WriteAllText($fakePlanLoader,($fakePlanPrelude+'process.stdout.write("x".repeat(196609));setTimeout(()=>process.exit(0),16000);await new Promise(()=>setInterval(()=>{},1000));'),[Text.UTF8Encoding]::new($false))
+  $planBudget=[Diagnostics.Stopwatch]::StartNew();$oversizedPlan=Read-PFNativeGoogleStartupPlan $fakePlanRoot $node $envFile
+  Assert-Startup ($null -eq $oversizedPlan -and $planBudget.ElapsedMilliseconds -lt 5000 -and (Test-FixturePlanChildExited)) 'Oversized plan stdout must stop incrementally and kill the owned child before the overall deadline.'
+  [IO.File]::WriteAllText($fakePlanLoader,($fakePlanPrelude+'await new Promise(resolve=>process.stdout.write(String.fromCharCode(937).repeat(100000),resolve));process.exit(0);'),[Text.UTF8Encoding]::new($false))
+  Assert-Startup ($null -eq (Read-PFNativeGoogleStartupPlan $fakePlanRoot $node $envFile) -and (Test-FixturePlanChildExited)) 'Plan output must satisfy the UTF8 byte cap even when its character count fits.'
+  [IO.File]::WriteAllText($fakePlanLoader,($fakePlanPrelude+'process.stderr.write("x".repeat(2097152));setTimeout(()=>process.exit(0),16000);await new Promise(()=>setInterval(()=>{},1000));'),[Text.UTF8Encoding]::new($false))
+  $planBudget=[Diagnostics.Stopwatch]::StartNew();$stalledPlan=Read-PFNativeGoogleStartupPlan $fakePlanRoot $node $envFile
+  Assert-Startup ($null -eq $stalledPlan -and $planBudget.ElapsedMilliseconds -lt 14000 -and (Test-FixturePlanChildExited)) 'Stalled plan transport and unread stderr must obey one 12-second deadline and kill the owned child.'
+  $planDefinition=@($definitions|Where-Object {$_.Name -eq 'Read-PFNativeGoogleStartupPlan'})[0]
+  Assert-Startup ($planDefinition.Extent.Text -notmatch 'ReadToEndAsync' -and $planDefinition.Extent.Text -match 'Invoke-PFStartupBoundedCapture \$info 12000 196608') 'Plan transport must use bounded incremental capture without collecting stderr.'
   $slowInfo = [Diagnostics.ProcessStartInfo]::new(); $slowInfo.FileName=$node; $slowInfo.UseShellExecute=$false; $slowInfo.CreateNoWindow=$true; $slowInfo.RedirectStandardOutput=$true
   $slowCode = 'const h=require("node:http");const s=h.createServer((q,r)=>{r.writeHead(200,{"Content-Type":"application/json"});r.write("{");const t=setInterval(()=>r.write(" "),250);r.on("close",()=>clearInterval(t));});s.listen(0,"127.0.0.1",()=>process.stdout.write(String(s.address().port)+"\n"));'
   $slowInfo.Arguments=(ConvertTo-PFStartupArgument '-e')+' '+(ConvertTo-PFStartupArgument $slowCode)
@@ -82,6 +132,34 @@ try {
   function Read-PFHermesHealth { param([int]$LocalPort) return [pscustomobject]@{ok=$true;service=$script:healthService;commit=('a'*40);contractsSourceHash=$script:hash} }
   function Test-PFHermesCommitAncestor { param([string]$Root,[string]$RunningCommit) return $script:ancestor }
   function Read-PFHermesContractsFingerprint { param([string]$Root,[string]$Node) return $script:hash }
+  $inventoryDefinition=@($definitions|Where-Object {$_.Name -eq 'Get-PFGoogleProcessInventory'})[0]
+  $snapshotState=Join-Path $temporary 'snapshot-state';[void][IO.Directory]::CreateDirectory($snapshotState)
+  $snapshotLoader=([Uri](Join-Path $deployment 'node_modules\tsx\dist\loader.mjs')).AbsoluteUri
+  $relativeCommand='node.exe --import '+(ConvertTo-PFStartupArgument $snapshotLoader)+' src\index.ts'
+  $absoluteCommand='node.exe --import '+(ConvertTo-PFStartupArgument $snapshotLoader)+' '+(ConvertTo-PFStartupArgument (Join-Path $deployment 'server\src\index.ts'))
+  $script:snapshotRow=[pscustomobject]@{ProcessId=[int]$child.Id;CreatedTicks=[long]$child.StartTime.ToUniversalTime().Ticks;Image=$node;CommandLine=$relativeCommand}
+  function Get-PFGoogleProcessInventory {param([string]$Root)return [pscustomobject]@{rows=@($script:snapshotRow)}}
+  try {
+    $snapshot=Get-PFGoogleWriterSnapshot $deployment $snapshotState $node 5190
+    Assert-Startup (-not $snapshot.complete -and $snapshot.known.Count -eq 0 -and -not $child.HasExited) 'A canonical loader with a relative API from an unproven CWD must pause and preserve that process.'
+    $script:snapshotRow.CommandLine=$absoluteCommand
+    $snapshot=Get-PFGoogleWriterSnapshot $deployment $snapshotState $node 5190
+    try{Assert-Startup ($snapshot.complete -and $snapshot.known.Count -eq 1 -and $snapshot.known[0].kind -eq 'api') 'An absolute canonical API with exact native creation/image is a verified writer.'}finally{foreach($writer in $snapshot.known){$writer.process.Dispose()}}
+    $script:snapshotRow.CreatedTicks++;$snapshot=Get-PFGoogleWriterSnapshot $deployment $snapshotState $node 5190
+    Assert-Startup (-not $snapshot.complete -and $snapshot.known.Count -eq 0 -and -not $child.HasExited) 'A one-tick native creation mismatch must pause and preserve the process.'
+    $script:snapshotRow.CreatedTicks=[long]$child.StartTime.ToUniversalTime().Ticks;$script:snapshotRow.Image='C:\other-node\node.exe'
+    $snapshot=Get-PFGoogleWriterSnapshot $deployment $snapshotState $node 5190
+    Assert-Startup (-not $snapshot.complete -and $snapshot.known.Count -eq 0 -and -not $child.HasExited) 'A native executable mismatch must never become a known writer to kill.'
+    $script:snapshotRow.Image=$node;$script:snapshotRow.CommandLine=$relativeCommand
+    Assert-Startup (Write-PFHermesIdentityReceipt $deployment $node $snapshotState 5190 $child) 'A synthetic relative API receipt should be created only in the fixture state.'
+    $snapshot=Get-PFGoogleWriterSnapshot $deployment $snapshotState $node 5190
+    try{Assert-Startup ($snapshot.complete -and $snapshot.known.Count -eq 1 -and $snapshot.known[0].identitySource -ceq 'receipt') 'An exact same-root/port/PID/start/executable receipt proves the transition relative API.'}finally{foreach($writer in $snapshot.known){$writer.process.Dispose()}}
+    $snapshot=Get-PFGoogleWriterSnapshot $deployment $snapshotState $node 5191
+    Assert-Startup (-not $snapshot.complete -and $snapshot.known.Count -eq 0) 'A receipt for another port cannot authorize a relative API writer.'
+    $script:snapshotRow.CommandLine='node.exe --import '+(ConvertTo-PFStartupArgument $snapshotLoader)+' scripts\bootstrap-native-google.ts'
+    $snapshot=Get-PFGoogleWriterSnapshot $deployment $snapshotState $node 5190
+    Assert-Startup (-not $snapshot.complete -and $snapshot.known.Count -eq 0 -and -not $child.HasExited) 'A relative bootstrap stays potential even when its PID also has an API receipt.'
+  }finally{. ([scriptblock]::Create($inventoryDefinition.Extent.Text))}
   [IO.File]::WriteAllText((Join-Path $state 'hermes.pid'),[string]$child.Id)
   $legacy = Get-PFCoreStartupIdentity $deployment $node $state 5190 $script:hash
   Assert-Startup ($legacy.writer -and $legacy.writer.id -eq $child.Id -and $legacy.writer.identitySource -eq 'legacy') 'Matching legacy evidence should pin only the sole verified fixture listener.'

@@ -274,12 +274,15 @@ public static class PFHermesStartupArgumentsV1 {
 function Get-PFStartupAbsoluteArgument {
   param([string]$Value)
   try {
+    $candidate=$Value
     if ($Value.StartsWith('file:',[StringComparison]::OrdinalIgnoreCase)) {
       $uri = [Uri]$Value
       if (-not $uri.IsFile -or $uri.Host -or $uri.Query -or $uri.Fragment) { return $null }
-      return [IO.Path]::GetFullPath($uri.LocalPath)
+      $candidate=$uri.LocalPath
     }
-    if ([IO.Path]::IsPathRooted($Value)) { return [IO.Path]::GetFullPath($Value) }
+    # IsPathRooted also accepts drive-relative C:foo and current-drive \foo.
+    # Neither identifies a process script independently of its working directory.
+    if ($candidate -match '^[A-Za-z]:[\\/]' -or $candidate -match '^\\\\[^\\]+\\[^\\]+(?:\\|$)') { return [IO.Path]::GetFullPath($candidate) }
   } catch { }
   return $null
 }
@@ -296,9 +299,10 @@ function Get-PFGoogleWriterClassification {
     if ($argument -in @('-e','--eval','-p','--print','--check','-c') -or $argument -match '^--(eval|print)=') { return 'potential' }
     if ($argument -in @('--import','--loader','--experimental-loader')) {
       if (++$index -ge $arguments.Count) { return 'unknown' }
-      if ((Get-PFStartupAbsoluteArgument $arguments[$index]) -eq $loader) { $canonicalLoader = $true }; continue
+      if ((Get-PFStartupAbsoluteArgument $arguments[$index]) -ne $loader) { return 'potential' }
+      $canonicalLoader = $true; continue
     }
-    if ($argument -match '^--(?:import|loader|experimental-loader)=(.*)$') { if ((Get-PFStartupAbsoluteArgument $Matches[1]) -eq $loader) { $canonicalLoader = $true }; continue }
+    if ($argument -match '^--(?:import|loader|experimental-loader)=(.*)$') { if ((Get-PFStartupAbsoluteArgument $Matches[1]) -ne $loader) { return 'potential' }; $canonicalLoader = $true; continue }
     if ($argument -in @('--no-warnings','--enable-source-maps','--disable-warning=ExperimentalWarning')) { continue }
     if ($argument.StartsWith('-')) { return 'potential' }
     if ((Get-PFStartupAbsoluteArgument $argument) -eq $tsx) { $canonicalLoader = $true; continue }
@@ -306,8 +310,10 @@ function Get-PFGoogleWriterClassification {
   }
   if (-not $entry) { return 'other' }
   $absolute = Get-PFStartupAbsoluteArgument $entry; $relative = $entry.Replace('\','/')
-  if ($absolute -eq (Join-Path $Root 'server\src\index.ts') -or ($canonicalLoader -and $relative -in @('src/index.ts','server/src/index.ts'))) { return 'api' }
-  if ($absolute -eq (Join-Path $Root 'server\scripts\bootstrap-native-google.ts') -or ($canonicalLoader -and $relative -in @('scripts/bootstrap-native-google.ts','server/scripts/bootstrap-native-google.ts'))) { return 'bootstrap' }
+  if ($canonicalLoader -and $absolute -eq (Join-Path $Root 'server\src\index.ts')) { return 'api' }
+  if ($canonicalLoader -and $absolute -eq (Join-Path $Root 'server\scripts\bootstrap-native-google.ts')) { return 'bootstrap' }
+  if ($canonicalLoader -and $relative -in @('src/index.ts','server/src/index.ts')) { return 'requires-receipt' }
+  if ($canonicalLoader) { return 'potential' }
   if ($entry -match '(index\.(ts|js)|google|gmail)') { return 'potential' }
   return 'other'
 }
@@ -316,7 +322,7 @@ function Invoke-PFStartupBoundedCapture {
   param([Diagnostics.ProcessStartInfo]$StartInfo,[int]$TimeoutMs=5000,[int]$MaximumCharacters=1048576)
   $probe=$null
   try {
-    if ($TimeoutMs -lt 1 -or $TimeoutMs -gt 5000 -or $MaximumCharacters -lt 1 -or $MaximumCharacters -gt 1048576) { return $null }
+    if ($TimeoutMs -lt 1 -or $TimeoutMs -gt 15000 -or $MaximumCharacters -lt 1 -or $MaximumCharacters -gt 1048576) { return $null }
     $StartInfo.UseShellExecute=$false; $StartInfo.CreateNoWindow=$true
     $StartInfo.RedirectStandardOutput=$true; $StartInfo.RedirectStandardError=$true
     $StartInfo.StandardOutputEncoding=[Text.UTF8Encoding]::new($false,$true)
@@ -345,61 +351,62 @@ function Invoke-PFStartupBoundedCapture {
 }
 
 function Get-PFGoogleProcessInventory {
-  # WMI's OperationTimeoutSec is advisory. Isolate it so an unresponsive WMI
-  # service cannot hold the startup mutex after the old API has been stopped.
-  $code=@'
-$ErrorActionPreference='Stop'
-[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)
-try {
-  $rows=@(Get-CimInstance -ClassName Win32_Process -Filter "Name = 'node.exe'" -OperationTimeoutSec 3 -ErrorAction Stop | Select-Object -First 129)
-  if ($rows.Count -gt 128) { throw 'Inventory exceeds bounds.' }
-  $result=@(foreach($row in $rows) {
-    if ($row.CreationDate -isnot [DateTime] -or ([string]$row.CommandLine).Length -gt 32768) { throw 'Inventory is incomplete.' }
-    [pscustomobject]@{ProcessId=[int]$row.ProcessId;CommandLine=[string]$row.CommandLine;CreatedTicks=[string]$row.CreationDate.ToUniversalTime().Ticks}
-  })
-  $json=ConvertTo-Json -InputObject ([pscustomobject]@{complete=$true;rows=$result}) -Depth 4 -Compress
-  if ($json.Length -gt 1048576) { throw 'Inventory exceeds bounds.' }
-  [Console]::Write($json)
-} catch { [Console]::Write('{"complete":false,"rows":[]}') }
-'@
+  param([string]$Root)
+  # Keep native calls and compilation inside the independent wall-clock budget.
+  # Root is explicit: AST-imported fixture functions have a different PSScriptRoot.
   try {
+    $helper=Join-Path $Root 'ops\admin-live\Get-GoogleWriterInventory.ps1'
+    if (-not (Test-PFStartupPlainFile $helper 131072)) { return $null }
     $executable=Join-Path $PSHOME 'powershell.exe'
     if (-not [IO.File]::Exists($executable)) { $executable=Join-Path $PSHOME 'pwsh.exe' }
     $info=[Diagnostics.ProcessStartInfo]::new(); $info.FileName=$executable
-    $info.Arguments='-NoLogo -NoProfile -NonInteractive -EncodedCommand '+[Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($code))
+    $info.Arguments='-NoLogo -NoProfile -NonInteractive -ExecutionPolicy Bypass -File '+(ConvertTo-PFStartupArgument $helper)+' -PrivateJson'
     $text=Invoke-PFStartupBoundedCapture $info 5000 1048576
     if ($null -eq $text) { return $null }
     $payload=ConvertFrom-Json $text
-    if ($payload.complete -isnot [bool] -or -not $payload.complete -or @($payload.PSObject.Properties.Name).Count -ne 2 -or $payload.rows -isnot [array] -or $payload.rows.Count -gt 128) { return $null }
+    $keys=@($payload.PSObject.Properties.Name)
+    if ($payload.complete -isnot [bool] -or -not $payload.complete -or $keys.Count -ne 2 -or @($keys|Where-Object {$_ -notin @('complete','rows')}).Count -gt 0 -or $payload.rows -isnot [array] -or $payload.rows.Count -gt 128) { return $null }
+    $ids=[Collections.Generic.HashSet[int]]::new()
     $result=@(foreach($row in $payload.rows) {
-      $ticks=0L
-      if (@($row.PSObject.Properties.Name).Count -ne 3 -or -not (Test-PFStartupInteger $row.ProcessId 1 2147483647) -or $row.CommandLine -isnot [string] -or $row.CommandLine.Length -gt 32768 -or $row.CreatedTicks -isnot [string] -or $row.CreatedTicks -notmatch '^[0-9]{1,19}$' -or -not [long]::TryParse($row.CreatedTicks,[ref]$ticks) -or $ticks -le 0 -or $ticks -gt [DateTime]::MaxValue.Ticks) { throw 'Invalid process metadata.' }
-      [pscustomobject]@{ProcessId=[int]$row.ProcessId;CommandLine=$row.CommandLine;CreationDate=[DateTime]::new($ticks,[DateTimeKind]::Utc)}
+      $ticks=0L; $keys=@($row.PSObject.Properties.Name)
+      if ($keys.Count -ne 4 -or @($keys|Where-Object {$_ -notin @('ProcessId','CommandLine','CreatedTicks','Image')}).Count -gt 0 -or -not (Test-PFStartupInteger $row.ProcessId 1 2147483647) -or -not $ids.Add([int]$row.ProcessId) -or $row.CommandLine -isnot [string] -or [string]::IsNullOrWhiteSpace($row.CommandLine) -or $row.CommandLine.Length -gt 32767 -or $row.CommandLine.Contains([char]0) -or $row.Image -isnot [string] -or $row.Image.Length -gt 32767 -or $row.Image.Contains([char]0) -or -not (Get-PFStartupAbsoluteArgument $row.Image) -or $row.CreatedTicks -isnot [string] -or $row.CreatedTicks -notmatch '^[0-9]{1,19}$' -or -not [long]::TryParse($row.CreatedTicks,[ref]$ticks) -or $ticks -le 0 -or $ticks -gt [DateTime]::MaxValue.Ticks) { throw 'Invalid process metadata.' }
+      [pscustomobject]@{ProcessId=[int]$row.ProcessId;CommandLine=$row.CommandLine;Image=[IO.Path]::GetFullPath($row.Image);CreatedTicks=$ticks}
     })
     return [pscustomobject]@{rows=$result}
   } catch { return $null }
 }
 
 function Get-PFGoogleWriterSnapshot {
-  param([string]$Root,[string]$StateDirectory)
+  param([string]$Root,[string]$StateDirectory,[string]$Node,[int]$LocalPort=5190)
   $known = @(); $unknown = $false; $rows = @(); $unverifiedWarm = $false
+  $receiptIdentity=$null; $receiptChecked=$false; $receiptTransferred=$false
   try {
-    $inventory=Get-PFGoogleProcessInventory
+    $inventory=Get-PFGoogleProcessInventory $Root
     if ($null -eq $inventory) { throw 'Process inventory unavailable.' }
     $rows=@($inventory.rows)
     foreach ($row in $rows) {
       $kind = Get-PFGoogleWriterClassification $Root ([string]$row.CommandLine)
       if ($kind -in @('unknown','potential')) { $unknown = $true; continue }
-      if ($kind -notin @('api','bootstrap')) { continue }
+      if ($kind -eq 'other') { continue }
+      if ($kind -notin @('api','bootstrap','requires-receipt') -or $row.Image -ne $Node) { $unknown=$true; continue }
+      $requiresReceipt=$kind -eq 'requires-receipt'
+      if ($requiresReceipt) {
+        if (-not $receiptChecked) {
+          $receiptChecked=$true
+          if (Test-Path -LiteralPath (Get-PFHermesIdentityPath $Root $StateDirectory $LocalPort)) { $receiptIdentity=Get-PFCoreStartupIdentity $Root $Node $StateDirectory $LocalPort '' }
+        }
+        if (-not $receiptIdentity.receiptPresent -or -not $receiptIdentity.writer -or $receiptIdentity.invalid -or $receiptIdentity.writer.identitySource -cne 'receipt' -or $receiptIdentity.writer.id -ne $row.ProcessId -or $receiptIdentity.writer.created -ne $row.CreatedTicks) { $unknown=$true; continue }
+        $kind='api'
+      }
       $process = $null
       try {
         $process = [Diagnostics.Process]::GetProcessById([int]$row.ProcessId)
         $null = $process.Handle # Pin this process object; never kill a later PID reuse.
         if ($process.HasExited) { $process.Dispose(); continue }
         $created = $process.StartTime.ToUniversalTime().Ticks
-        if ($row.CreationDate -isnot [DateTime] -or [Math]::Abs($row.CreationDate.ToUniversalTime().Ticks - $created) -gt 10000) { throw 'Process identity changed.' }
-        $known += [pscustomobject]@{ id = [int]$process.Id; kind = $kind; created = $created; process = $process }
-        $process = $null
+        if ($row.CreatedTicks -isnot [long] -or $row.CreatedTicks -ne $created -or $process.MainModule.FileName -ne $Node) { throw 'Process identity changed.' }
+        if ($requiresReceipt) { $known+= $receiptIdentity.writer; $receiptTransferred=$true }
+        else { $known += [pscustomobject]@{ id = [int]$process.Id; kind = $kind; created = $created; process = $process }; $process = $null }
       } catch { $unknown = $true } finally { if ($process) { $process.Dispose() } }
     }
     $pidFile = Join-Path $StateDirectory 'hermes.pid'
@@ -416,7 +423,8 @@ function Get-PFGoogleWriterSnapshot {
       }
     }
   } catch { $unknown = $true }
-  # Even when WMI timed out, a live PID-only warming marker must not silently
+  finally { if ($receiptIdentity -and $receiptIdentity.writer -and -not $receiptTransferred) { $receiptIdentity.writer.process.Dispose() } }
+  # Even when native inventory failed, a live PID-only warming marker must not silently
   # become permission to start a second copy of the legacy production API.
   if (-not $unverifiedWarm) {
     try {
@@ -616,7 +624,6 @@ function ConvertTo-PFStartupArgument {
 
 function Read-PFNativeGoogleStartupPlan {
   param([string]$Root,[string]$Node,[string]$ServerEnvironmentFile)
-  $probe = $null
   try {
     $loader = Join-Path $Root 'node_modules\tsx\dist\loader.mjs'
     $script = Join-Path $Root 'server\scripts\native-google-startup.ts'
@@ -624,15 +631,12 @@ function Read-PFNativeGoogleStartupPlan {
     $info = [Diagnostics.ProcessStartInfo]::new(); $info.FileName = $Node; $info.UseShellExecute = $false; $info.CreateNoWindow = $true
     $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true; $info.WorkingDirectory = Join-Path $Root 'server'
     $info.Arguments = (@($arguments | ForEach-Object { ConvertTo-PFStartupArgument $_ }) -join ' ')
-    $probe = [Diagnostics.Process]::Start($info)
-    $stdout = $probe.StandardOutput.ReadToEndAsync(); $stderr = $probe.StandardError.ReadToEndAsync()
-    if (-not $probe.WaitForExit(12000)) { $probe.Kill(); $null = $probe.WaitForExit(2000); return $null }
-    if (-not $stdout.Wait(1000) -or -not $stderr.Wait(1000) -or $probe.ExitCode -ne 0 -or [Text.Encoding]::UTF8.GetByteCount($stdout.Result) -gt 196608) { return $null }
-    $value = ConvertFrom-Json -InputObject $stdout.Result -ErrorAction Stop
+    $stdout=Invoke-PFStartupBoundedCapture $info 12000 196608
+    if ($null -eq $stdout -or [Text.Encoding]::UTF8.GetByteCount($stdout) -gt 196608) { return $null }
+    $value = ConvertFrom-Json -InputObject $stdout -ErrorAction Stop
     if ($value.version -ne 1 -or $value.complete -isnot [bool] -or @($value.manifest).Count -gt 512 -or -not (Test-PFStartupInteger $value.remainingLocks 0 512)) { return $null }
     return $value
   } catch { return $null }
-  finally { if ($probe) { try { if (-not $probe.HasExited) { $probe.Kill(); $null = $probe.WaitForExit(2000) } } catch { }; $probe.Dispose() } }
 }
 
 function Invoke-PFNativeGoogleMaintenance {
@@ -696,7 +700,7 @@ $stateDir = Join-Path $env:LOCALAPPDATA "PhantomForce\admin-live"
 New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
 
 $existing = @(Get-ListeningPids -LocalPort $Port)
-$writerSnapshot = Get-PFGoogleWriterSnapshot $repo $stateDir
+$writerSnapshot = Get-PFGoogleWriterSnapshot $repo $stateDir $node $Port
 $coreIdentity = Get-PFCoreStartupIdentity $repo $node $stateDir $Port ([string]$contractsState.sourceHash) -AllowLegacyIdentityMigration:$AllowLegacyIdentityMigration
 if ($coreIdentity.writer) {
   if (@($writerSnapshot.known | Where-Object {$_.id -eq $coreIdentity.writer.id}).Count -eq 0) {
@@ -721,20 +725,21 @@ if ($StopExisting) {
 }
 if (@(Get-ListeningPids -LocalPort $Port).Count -gt 0) { throw 'The API port remains occupied; a replacement was not started.' }
 $nativeMaintenanceReady = $false
-$quiescence = Get-PFGoogleWriterSnapshot $repo $stateDir
+$quiescence = Get-PFGoogleWriterSnapshot $repo $stateDir $node $Port
 try {
   if ($writerSnapshot.complete -and $stopResult.complete -and $quiescence.complete -and @($quiescence.known).Count -eq 0) {
     $nativeMaintenanceReady = Invoke-PFNativeGoogleMaintenance $repo $node $serverEnvPath $startupMutex @($stopResult.stoppedWriterPids)
   }
 } finally { foreach ($writer in $quiescence.known) { $writer.process.Dispose() } }
 if ($nativeMaintenanceReady) {
-  $finalWriters = Get-PFGoogleWriterSnapshot $repo $stateDir
+  $finalWriters = Get-PFGoogleWriterSnapshot $repo $stateDir $node $Port
   try { if (-not $finalWriters.complete -or @($finalWriters.known).Count -gt 0) { $nativeMaintenanceReady = $false } }
   finally { foreach ($writer in $finalWriters.known) { $writer.process.Dispose() } }
 }
 if (-not $nativeMaintenanceReady) {
   Write-Warning 'Native Google startup maintenance needs review; the core API will start with native Google paused.'
 }
+Write-Output ('Native Google startup maintenance ready: ' + $nativeMaintenanceReady.ToString().ToLowerInvariant())
 
 # Stamp the commit Hermes is running so /health reports it deterministically
 # (the sync compares this to the repo HEAD to decide when to restart).
@@ -753,7 +758,7 @@ if (!(Test-Path -LiteralPath $tsxLoader)) {
   throw "tsx loader not found. Run 'npm install' in the repo root."
 }
 $file = $node
-$procArgs = @("--import", ([System.Uri]$tsxLoader).AbsoluteUri, "src\index.ts")
+$procArgs = (@("--import", ([System.Uri]$tsxLoader).AbsoluteUri, (Join-Path $repo 'server\src\index.ts')) | ForEach-Object {ConvertTo-PFStartupArgument $_}) -join ' '
 
 $oldCommit = $env:PHANTOMFORCE_BUILD_COMMIT
 $oldPort = $env:PORT

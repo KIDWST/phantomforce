@@ -20,6 +20,7 @@ import { createBusinessRecord, listBusinessRecords, updateBusinessRecord } from 
 import { registerOccasionallyOddInquiries } from "./business-workspaces/occasionally-odd-inquiries.js";
 import { registerCommerceRoutes } from "./business-workspaces/commerce-routes.js";
 import { registerOperationsInboxRoutes } from "./business-workspaces/operations-inbox-routes.js";
+import { registerAnalyticsSourceRoutes } from "./business-workspaces/analytics-source-routes.js";
 import { registerNativeGmailRoutes } from "./business-workspaces/native-gmail-routes.js";
 import { registerNativeGoogleOperatorRoutes } from "./connectors/native-gmail-operator-routes.js";
 import { createNativeGmailService } from "./connectors/native-gmail-service.js";
@@ -1082,8 +1083,9 @@ app.addHook("preHandler", async (request, reply) => {
 app.addHook("preHandler", paywallPreHandler);
 registerCommerceRoutes(app);
 registerOperationsInboxRoutes(app);
+registerAnalyticsSourceRoutes(app);
 registerNativeGmailRoutes(app, { runtime: nativeGmailService.runtime });
-registerNativeGoogleOperatorRoutes(app, { store: nativeGmailService.store, update: nativeGmailService.update, canEdit: nativeGmailService.canEdit, repairRequired: nativeGmailService.repairRequired });
+registerNativeGoogleOperatorRoutes(app, { store: nativeGmailService.store, update: nativeGmailService.update, canEdit: nativeGmailService.canEdit, repairRequired: nativeGmailService.repairRequired, maintenanceReady: nativeGmailService.maintenanceReady });
 registerPrintRunRoutes(app);
 registerBambuConnectionRoutes(app);
 

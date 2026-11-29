@@ -10,6 +10,9 @@ param(
 # complete writer inventory; writersQuiesced is explicit trusted launcher evidence.
 # Never use this as an online/age-based sweeper: current Node close();unlink(path)
 # releases have an ABA gap. This helper never unlinks by pathname or changes data.
+# youtube-pending entries additionally require the private startup planner to
+# authenticate the known indexed family's encrypted envelope/scope/revision before
+# supplying its exact SHA256/length. This helper does not infer family authority.
 # Contracts: https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-createfilew
 # https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-setfileinformationbyhandle
 # https://learn.microsoft.com/windows/win32/fileio/symbolic-link-effects-on-file-systems-functions
@@ -28,6 +31,7 @@ using System.Collections.Generic;
 using System.Globalization;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
 using Microsoft.Win32.SafeHandles;
@@ -72,6 +76,8 @@ namespace PhantomForce.GooglePrivateLockRecoveryV1 {
         case "project": pattern="gproject_[a-f0-9]{64}\\.lock"; break;
         case "vault": pattern="ggc_[a-f0-9]{64}\\.json\\.lock"; break;
         case "cache": pattern="[a-f0-9]{64}\\.json\\.lock"; break;
+        case "youtube-cache": pattern="youtube_[a-f0-9]{64}\\.json\\.lock"; break;
+        case "youtube-pending": pattern="youtube_[a-f0-9]{64}\\.json\\.pending"; break;
         case "acl": pattern="gpolicy_[a-f0-9]{64}\\.json\\.lock"; break;
         case "oauth-state": pattern="pending\\.lock"; break;
         case "oauth-master": pattern="oauth-master\\.bootstrap\\.lock"; break;
@@ -83,6 +89,7 @@ namespace PhantomForce.GooglePrivateLockRecoveryV1 {
       try { DriveInfo drive=new DriveInfo(Path.GetPathRoot(root)); return drive.DriveType==DriveType.Fixed && Same(drive.DriveFormat,"NTFS"); } catch { return false; }
     }
     static Result Error(int code) { return new Result(code==2||code==3?"absent":code==32||code==33?"busy":"error",code); }
+    static Result RecoveryError(int code,bool pending) { return pending&&(code==2||code==3)?new Result("pending_absent",code):Error(code); }
     static bool FinalPath(SafeFileHandle handle,string expected) {
       StringBuilder buffer=new StringBuilder(4097); uint length=GetFinalPathNameByHandleW(handle,buffer,4097,0);
       if(length==0||length>=4097) return false;
@@ -90,6 +97,14 @@ namespace PhantomForce.GooglePrivateLockRecoveryV1 {
       return Same(value.Substring(4),expected);
     }
     public static Result Recover(string root,string path,bool apply,Func<bool> lease) {
+      return RecoverInternal(root,path,apply,lease,null,0);
+    }
+    public static Result RecoverPending(string root,string path,bool apply,Func<bool> lease,string sha256,long byteLength) {
+      if(sha256==null||!Regex.IsMatch(sha256,"\\A[a-f0-9]{64}\\z",RegexOptions.CultureInvariant)||byteLength<1||byteLength>12582912) return new Result("invalid_pending",0);
+      return RecoverInternal(root,path,apply,lease,sha256,byteLength);
+    }
+    static Result RecoverInternal(string root,string path,bool apply,Func<bool> lease,string expectedHash,long expectedLength) {
+      bool pending=expectedHash!=null;
       List<SafeFileHandle> pins=new List<SafeFileHandle>(); SafeFileHandle leaf=null;
       try {
         if(lease==null||!lease()) return new Result("lease_invalid",0);
@@ -100,7 +115,7 @@ namespace PhantomForce.GooglePrivateLockRecoveryV1 {
         // rename a validated ancestor or substitute a junction while it is held.
         foreach(string ancestor in ancestors) {
           SafeFileHandle pin=CreateFileW(ancestor,READ_ATTRIBUTES,SHARE_READ_WRITE,IntPtr.Zero,OPEN_EXISTING,OPEN_REPARSE_BACKUP,IntPtr.Zero);
-          if(pin.IsInvalid) { int code=Marshal.GetLastWin32Error(); pin.Dispose(); return Error(code); }
+          if(pin.IsInvalid) { int code=Marshal.GetLastWin32Error(); pin.Dispose(); return RecoveryError(code,pending); }
           pins.Add(pin); Info info;
           if(!GetFileInformationByHandle(pin,out info)) return Error(Marshal.GetLastWin32Error());
           if(GetFileType(pin)!=TYPE_DISK||(info.Attributes&DIRECTORY)==0) return new Result("denied_path",0);
@@ -108,14 +123,37 @@ namespace PhantomForce.GooglePrivateLockRecoveryV1 {
           if(!FinalPath(pin,ancestor)) return new Result("denied_path",0);
         }
         leaf=CreateFileW(path,READ_WRITE_DELETE,0,IntPtr.Zero,OPEN_EXISTING,OPEN_REPARSE_BACKUP,IntPtr.Zero);
-        if(leaf.IsInvalid) { int code=Marshal.GetLastWin32Error(); return Error(code); }
+        if(leaf.IsInvalid) { int code=Marshal.GetLastWin32Error(); return RecoveryError(code,pending); }
         Info held;
         if(!GetFileInformationByHandle(leaf,out held)) return Error(Marshal.GetLastWin32Error());
         if((held.Attributes&REPARSE)!=0) return new Result("denied_reparse",0);
         if(GetFileType(leaf)!=TYPE_DISK||(held.Attributes&DIRECTORY)!=0) return new Result("denied_path",0);
         if(held.Links!=1) return new Result("denied_link",0);
         if(!FinalPath(leaf,path)) return new Result("denied_path",0);
-        if(held.SizeHigh!=0||held.SizeLow>64) return new Result("invalid_marker",0);
+        if(pending) {
+          if(held.SizeHigh!=0||held.SizeLow!=expectedLength) return new Result("invalid_pending",0);
+          byte[] buffer=new byte[65536];
+          try {
+            using(SHA256 hash=SHA256.Create()) {
+              uint remaining=held.SizeLow;
+              while(remaining>0) {
+                if(!lease()) return new Result("lease_invalid",0);
+                uint count=Math.Min((uint)buffer.Length,remaining),read;
+                if(!ReadFile(leaf,buffer,count,out read,IntPtr.Zero)) return Error(Marshal.GetLastWin32Error());
+                if(read!=count) return new Result("invalid_pending",0);
+                hash.TransformBlock(buffer,0,(int)read,buffer,0);remaining-=read;
+              }
+              hash.TransformFinalBlock(new byte[0],0,0);
+              string actual=BitConverter.ToString(hash.Hash).Replace("-",String.Empty).ToLowerInvariant();
+              int difference=0;for(int index=0;index<actual.Length;index++) difference|=actual[index]^expectedHash[index];
+              if(difference!=0) return new Result("invalid_pending",0);
+            }
+          } finally { Array.Clear(buffer,0,buffer.Length); }
+          Info after;
+          if(!GetFileInformationByHandle(leaf,out after)) return Error(Marshal.GetLastWin32Error());
+          if(after.SizeHigh!=held.SizeHigh||after.SizeLow!=held.SizeLow||after.Links!=1||after.IndexHigh!=held.IndexHigh||after.IndexLow!=held.IndexLow||after.Volume!=held.Volume) return new Result("invalid_pending",0);
+        } else {
+          if(held.SizeHigh!=0||held.SizeLow>64) return new Result("invalid_marker",0);
         if(held.SizeLow>0) {
           byte[] bytes=new byte[held.SizeLow]; uint read;
           if(!ReadFile(leaf,bytes,held.SizeLow,out read,IntPtr.Zero)) return Error(Marshal.GetLastWin32Error());
@@ -124,6 +162,7 @@ namespace PhantomForce.GooglePrivateLockRecoveryV1 {
           Match match=Marker.Match(marker); int pid;
           if(!match.Success||!Int32.TryParse(match.Groups[1].Value,NumberStyles.None,CultureInfo.InvariantCulture,out pid)||pid<1) return new Result("invalid_marker",0);
           // PID syntax is the protocol marker, never an ownership/staleness test.
+        }
         }
         if(!lease()) return new Result("lease_invalid",0);
         if(!apply) return new Result("recoverable",0);
@@ -177,21 +216,29 @@ try {
   }
   if (-not $validateLease.Invoke()) { return (New-PFRecoverySummary 'lease_invalid') }
   if ([string]::IsNullOrWhiteSpace($ManifestJson) -or [Text.Encoding]::UTF8.GetByteCount($ManifestJson) -gt 131072) { return (New-PFRecoverySummary 'manifest_invalid') }
-  # Exact shallow JSON grammar: three literal, unique property names and string
-  # values only. Works on PS5 without accepting JSON duplicate-key ambiguity.
+  # Exact shallow JSON grammar: legacy lock entries have three string properties;
+  # authenticated pending entries have five, including one bounded integer.
+  # Validate each entry's unique literal keys before PS5 JSON decoding.
   $ws = '[ \t\r\n]*'
   $jsonString = '"(?:[^"\\\x00-\x1f]|\\(?:["\\/bfnrt]|u[0-9A-Fa-f]{4}))*"'
-  $property = '"(?<key>root|lockPath|kind)"' + $ws + ':' + $ws + $jsonString
-  $entry = '\{' + $ws + $property + $ws + ',' + $ws + $property + $ws + ',' + $ws + $property + $ws + '\}'
+  $property = '(?:"(?<key>root|lockPath|kind|sha256)"' + $ws + ':' + $ws + $jsonString + '|"(?<key>byteLength)"' + $ws + ':' + $ws + '[1-9][0-9]{0,7})'
+  $entry = '\{' + $ws + $property + '(?:' + $ws + ',' + $ws + $property + '){2}(?:(?:' + $ws + ',' + $ws + $property + '){2})?' + $ws + '\}'
   $grammar = [regex]::new('\A' + $ws + '\[' + $ws + '(?:(?<entry>' + $entry + ')' + $ws + '(?:,' + $ws + '(?<entry>' + $entry + ')' + $ws + ')*)?\]' + $ws + '\z', [Text.RegularExpressions.RegexOptions]::CultureInvariant, [TimeSpan]::FromMilliseconds(250))
+  $entryGrammar=[regex]::new('\A'+$entry+'\z',[Text.RegularExpressions.RegexOptions]::CultureInvariant,[TimeSpan]::FromMilliseconds(250))
   $matched = $grammar.Match($ManifestJson)
   if (-not $matched.Success -or $matched.Groups['entry'].Captures.Count -gt 512) { return (New-PFRecoverySummary 'manifest_invalid') }
   $entries = @(); $index = 0; $seenPaths = @{}
   foreach ($capture in $matched.Groups['entry'].Captures) {
-    $keys = @($matched.Groups['key'].Captures | Select-Object -Skip ($index * 3) -First 3 | ForEach-Object { $_.Value })
-    if (@($keys | Sort-Object -Unique).Count -ne 3) { return (New-PFRecoverySummary 'manifest_invalid') }
+    $entryMatch=$entryGrammar.Match($capture.Value)
+    $keys=@($entryMatch.Groups['key'].Captures|ForEach-Object {$_.Value})
+    if (-not $entryMatch.Success -or @($keys|Sort-Object -Unique).Count -ne $keys.Count) { return (New-PFRecoverySummary 'manifest_invalid') }
     $value = ConvertFrom-Json -InputObject $capture.Value -ErrorAction Stop
-    $entries += [pscustomobject]@{ root = [string]$value.root; lockPath = [string]$value.lockPath; kind = [string]$value.kind }
+    $hash=$null;$length=0L
+    if ($value.kind -ceq 'youtube-pending') {
+      if($keys.Count -ne 5 -or $value.sha256 -isnot [string] -or $value.sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or ($value.byteLength -isnot [int] -and $value.byteLength -isnot [long]) -or $value.byteLength -lt 1 -or $value.byteLength -gt 12582912){return (New-PFRecoverySummary 'manifest_invalid')}
+      $hash=$value.sha256;$length=[long]$value.byteLength
+    }elseif($keys.Count -ne 3 -or @($keys|Where-Object {$_ -notin @('root','lockPath','kind')}).Count -gt 0){return (New-PFRecoverySummary 'manifest_invalid')}
+    $entries += [pscustomobject]@{ root = [string]$value.root; lockPath = [string]$value.lockPath; kind = [string]$value.kind; sha256=$hash; byteLength=$length }
     $index++
   }
   if (-not ('PhantomForce.GooglePrivateLockRecoveryV1.Native' -as [type])) { Add-Type -TypeDefinition $nativeDefinition -ErrorAction Stop }
@@ -203,7 +250,8 @@ try {
   }
   $rows = @(); $index = 0; $ready = $true
   foreach ($entryValue in $entries) {
-    $outcome = [PhantomForce.GooglePrivateLockRecoveryV1.Native]::Recover($entryValue.root, $entryValue.lockPath, $Apply.IsPresent, $validateLease)
+    if($entryValue.kind -ceq 'youtube-pending'){$outcome=[PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverPending($entryValue.root,$entryValue.lockPath,$Apply.IsPresent,$validateLease,$entryValue.sha256,$entryValue.byteLength)}
+    else{$outcome = [PhantomForce.GooglePrivateLockRecoveryV1.Native]::Recover($entryValue.root, $entryValue.lockPath, $Apply.IsPresent, $validateLease)}
     $rows += [pscustomobject]@{ index = $index; kind = $entryValue.kind; status = $outcome.Status; code = $outcome.Code }
     if ($outcome.Status -notin @('absent','recovered')) { $ready = $false }
     $index++

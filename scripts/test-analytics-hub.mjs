@@ -10,10 +10,10 @@ const css = read("../app/command-os.css");
 
 assert.match(main, /shell\.dataset\.activeNav = activeNav/u, "Main navigation must publish its canonical active route.");
 assert.match(main, /document\.documentElement\.dataset\.activeNav = activeNav/u, "The active route must be available to global navigation surfaces.");
-assert.match(main, /Media library[\s\S]*Content queue[\s\S]*Social channels[\s\S]*Open pipeline/u, "The home brief must lead with the media-to-revenue loop.");
+assert.match(main, /Media library[\s\S]*Content queue[\s\S]*Social channels[\s\S]*label: "Relationships"[\s\S]*open leads · not booked revenue[\s\S]*open: "leads"/u, "The home brief must lead from media and social into real relationships without claiming booked revenue.");
 assert.match(main, /const cards = \[interactionsCard\(\), contentMomentumCard\(\), opportunityCard\(\), appointmentsCard\(\)\]/u, "The home signal deck must prioritize social and content performance.");
 assert.doesNotMatch(main, /const cards = \[[^\n]*securityCard\(\)/u, "Security diagnostics must not displace marketing signals on the home deck.");
-assert.match(index, /Media-to-revenue growth map[\s\S]*Media library[\s\S]*Content queue[\s\S]*Social channels[\s\S]*Approvals[\s\S]*Open pipeline[\s\S]*Attributed revenue/u, "The main growth map must tell the media-to-revenue story before operations diagnostics.");
+assert.match(index, /data-dashboard-brief-title[\s\S]*Checking this organization's real work[\s\S]*data-dashboard-brief-metrics[\s\S]*data-workforce-heartbeat[\s\S]*PhantomBot[\s\S]*Activity &amp; work in motion/u, "The current workspace brief must wait for real records and keep deeper activity available.");
 assert.match(commandOs, /marketingInventory\(\)[\s\S]*setNode\([\s\S]*"revenue",[\s\S]*marketing\.assets[\s\S]*setNode\("clients", marketing\.drafts/u, "The growth map must be driven by real media and content inventory.");
 assert.doesNotMatch(commandOs, /account\?\.profileUrl\s*\|\|\s*account\?\.handle/u, "A saved social profile must not be counted as a live provider connection.");
 assert.doesNotMatch(main, /status === "linked" \|\| status === "connected" \|\| account\?\.profileUrl/u, "The dashboard must require verified social connection state.");

@@ -21,7 +21,7 @@ export function nativeGoogleProjectRoots(projectIds: string[], env: Record<strin
   const local = env.LOCALAPPDATA || join(homedir(), "AppData", "Local"), base = assertNativeGooglePrivateBase(env.PHANTOMFORCE_GOOGLE_DATA_DIR || join(local, "PhantomForce", "google-native"));
   return [...new Set(projectIds)].sort().map(projectId => {
     const projectDigest = createHash("sha256").update(projectId).digest("hex"), root = join(base, "projects", "p_" + projectDigest);
-    return { projectId, projectDigest, root, lifecycle: join(root, "lifecycle"), vault: join(root, "vault"), cache: join(root, "cache"), policies: join(root, "policies") };
+    return { projectId, projectDigest, root, lifecycle: join(root, "lifecycle"), vault: join(root, "vault"), cache: join(root, "cache"), policies: join(root, "policies"), youtube: join(root, "youtube") };
   });
 }
 

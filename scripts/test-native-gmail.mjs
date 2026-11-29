@@ -8,7 +8,7 @@ for (const name of files) {
 }
 if (process.platform === "win32") {
   const shell = `${process.env.SystemRoot || "C:\\Windows"}\\System32\\WindowsPowerShell\\v1.0\\powershell.exe`;
-  for (const file of ["ops/admin-live/Test-RecoverGooglePrivateLocks.ps1", "ops/admin-live/Test-HermesGoogleStartup.ps1"]) {
+  for (const file of ["ops/admin-live/Test-RecoverGooglePrivateLocks.ps1", "ops/admin-live/Test-GoogleWriterInventory.ps1", "ops/admin-live/Test-HermesGoogleStartup.ps1"]) {
     const result = spawnSync(shell, ["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", file], { stdio: "inherit", windowsHide: true, timeout: 120_000 });
     if (result.error) throw result.error;
     if (result.status !== 0) process.exit(result.status || 1);

@@ -47,5 +47,11 @@ try {
   const second = Fastify({ logger: false }); registerNativeGoogleOperatorRoutes(second, { store: () => store, authorize: () => owner,
     isCurrentOperator: async () => ++calls === 1, update: async (input, authority) => { await store.update(input, async () => authority()); } });
   response = await second.inject({ method: "POST", url: "/api/native-google/configuration", headers, payload: { ...body, expectedRevision: 1 } }); check(response.statusCode === 403); check((await store.readPrivate()).revision === 1); await second.close();
+  let current = true;
+  const metadataRace = Fastify({ logger: false }); registerNativeGoogleOperatorRoutes(metadataRace, { store: () => ({ ...store, operatorStatus: async () => { const value = await store.operatorStatus(); current = false; return value; } }), authorize: () => owner,
+    isCurrentOperator: async () => current, maintenanceReady: () => true, update: async () => { throw new Error("not used"); } });
+  response = await metadataRace.inject({ method: "GET", url: "/api/native-google/configuration" }); check(response.statusCode === 403); check(!response.body.includes(client.projectId)); check(!response.body.includes(client.clientId)); await metadataRace.close();
+  const ready = Fastify({ logger: false }); registerNativeGoogleOperatorRoutes(ready, { store: () => store, authorize: () => owner, isCurrentOperator: async () => true, maintenanceReady: () => true, update: async () => { throw new Error("not used"); } });
+  response = await ready.inject({ method: "GET", url: "/api/native-google/configuration" }); check(response.json().maintenanceReady === true); check(!response.body.includes(secret)); await ready.close();
   console.log(JSON.stringify({ ok: true, checks, privateFixtureOnly: true, providerCalls: 0 }));
 } finally { await app.close(); assert.ok(resolve(root).startsWith(resolve(tmpdir()) + "\\") || resolve(root).startsWith(resolve(tmpdir()) + "/")); await rm(root, { recursive: true, force: true }); }

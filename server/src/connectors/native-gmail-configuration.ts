@@ -117,7 +117,13 @@ export function createNativeGoogleConfigurationStore(input: { env?: Record<strin
         const text = JSON.stringify(envelopeSchema.parse(sealed)); if (Buffer.byteLength(text) > maximumBytes) fail("GOOGLE_CONFIGURATION_INPUT", 400);
         const handle = await open(pending, "wx", 0o600);
         try { await handle.writeFile(text); await handle.sync(); } finally { await handle.close(); }
-        await assertRoot(); await rename(pending, file);
+        await assertRoot();
+        // Recheck the current owner after asynchronous fsync/root work. The
+        // service memoizes its quiescent coverage proof, never its user role.
+        let finalPermission: unknown;
+        try { finalPermission = await authorizeChange(nativeGoogleOperatorView(previous), nativeGoogleOperatorView(next)); } catch { finalPermission = false; }
+        if (finalPermission !== true) fail("GOOGLE_CONFIGURATION_AUTHORITY", 403);
+        await rename(pending, file);
         return nativeGoogleOperatorView(next);
       } catch (error) { if (error instanceof NativeGoogleConfigurationError) throw error; fail("GOOGLE_CONFIGURATION_UNAVAILABLE"); }
       finally { await unlink(pending).catch(() => undefined); await release(); }

@@ -19,6 +19,10 @@ const stamp = z.string().datetime({ offset: true });
 export const GoogleGrantIdentitySchema = z.object({
   projectId: opaque(160), clientId: z.string().max(300).regex(/^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/u),
   principal: z.object({ issuer: z.literal("https://accounts.google.com"), subject: z.string().min(1).max(255).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/u) }).strict(),
+  // A selected YouTube channel can have its own provider token context even
+  // under the same Google login/client. This locator is verified by the native
+  // channel transport; merely supplying it never proves provider authorization.
+  authorizationContext: z.object({ kind: z.literal("youtube_channel"), channelId: z.string().regex(/^UC[A-Za-z0-9_-]{22}$/u) }).strict().optional(),
 }).strict();
 export type GoogleGrantIdentity = z.infer<typeof GoogleGrantIdentitySchema>;
 const capability = z.enum(["gmail.readonly", "youtube.readonly", "youtube.analytics.readonly"]);
@@ -26,8 +30,9 @@ export type GoogleGrantCapability = z.infer<typeof capability>;
 const capabilities = z.array(capability).min(1).max(3).refine(values => new Set(values).size === values.length);
 export const GoogleGrantBindingSchema = z.object({
   tenantId: tenant, identity: GoogleGrantIdentitySchema, resourceType: z.enum(["gmail_mailbox", "youtube_channel"]), resourceId: opaque(255),
-}).strict().refine(value => value.resourceType !== "gmail_mailbox" || value.resourceId === value.identity.principal.subject)
-  .refine(value => value.resourceType !== "youtube_channel" || /^UC[A-Za-z0-9_-]{22}$/u.test(value.resourceId));
+}).strict().refine(value => value.resourceType !== "gmail_mailbox" || (value.resourceId === value.identity.principal.subject && !value.identity.authorizationContext))
+  .refine(value => value.resourceType !== "youtube_channel" || (/^UC[A-Za-z0-9_-]{22}$/u.test(value.resourceId)
+    && (!value.identity.authorizationContext || value.identity.authorizationContext.channelId === value.resourceId)));
 export type GoogleGrantBinding = z.infer<typeof GoogleGrantBindingSchema>;
 const secretToken = z.string().min(1).max(32768).refine(value => !/[\s\u0000-\u001f\u007f]/u.test(value));
 const scopes = z.array(z.string().min(1).max(300).refine(value => /^(?:openid|email|profile|https:\/\/www\.googleapis\.com\/auth\/[A-Za-z0-9._/-]+)$/u.test(value))).max(100)
@@ -69,9 +74,13 @@ function checked<T extends z.ZodTypeAny>(schema: T, input: unknown): z.output<T>
 function identityParts(identity: GoogleGrantIdentity) { return [identity.projectId, identity.clientId, identity.principal.issuer, identity.principal.subject]; }
 export function googleGrantCredentialId(identity: GoogleGrantIdentity) {
   const value = checked(GoogleGrantIdentitySchema, identity);
-  return "ggc_" + createHash("sha256").update(JSON.stringify(["google-credential-v1", ...identityParts(value)])).digest("hex");
+  // Preserve every existing uncontexted credential ID. New channel contexts
+  // receive separate bundles rather than replacing Gmail or another channel.
+  const parts: string[] = ["google-credential-v1", ...identityParts(value)];
+  if (value.authorizationContext) parts.push("authorization-context-v1", value.authorizationContext.kind, value.authorizationContext.channelId);
+  return "ggc_" + createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 }
-/** This grouping deliberately excludes OAuth client and workspace identity. */
+/** This grouping deliberately excludes OAuth client, channel context and workspace identity. */
 export function googleGrantRevokeGroupId(identity: GoogleGrantIdentity) {
   const value = checked(GoogleGrantIdentitySchema, identity);
   return "ggr_" + createHash("sha256").update(JSON.stringify(["google-project-principal-v1", value.projectId, value.principal.issuer, value.principal.subject])).digest("hex");

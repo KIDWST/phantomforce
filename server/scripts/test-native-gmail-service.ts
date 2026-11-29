@@ -14,6 +14,7 @@ const client = { key: "fixture", projectId: "fixture-project", clientId: "fixtur
 const service = await createNativeGmailService({ env, log });
 try {
   check(service.store() !== null); check(service.runtime().configurationStatus().state === "configuration_required");
+  check(service.maintenanceReady());
   const initial = service.runtime();
   await service.update({ expectedRevision: 0, enabled: true, legacyCoverage: "complete-managed", clients: [client] }, async () => true);
   check(service.runtime() !== initial); check(initial.maintenanceStatus().closed); check(service.runtime().configurationStatus().state === "ready");
@@ -31,6 +32,7 @@ try {
   const paused = await createNativeGmailService({ env: { ...env, PHANTOMFORCE_NATIVE_GOOGLE_MAINTENANCE_READY: "false" }, log });
   await paused.update({ expectedRevision: 2, enabled: true, legacyCoverage: "complete-managed", clients: [client] }, async () => true);
   check(paused.runtime().configurationStatus().state === "attention"); check(!paused.runtime().configurationStatus().canConnect); await paused.close();
+  check(!paused.maintenanceReady());
   const lostReturn = await createNativeGmailService({ env, log }), savedStore = lostReturn.store()!, savedUpdate = savedStore.update.bind(savedStore);
   savedStore.update = async (...args) => { await savedUpdate(...args); throw new Error("Synthetic post-commit finalizer failure"); };
   await assert.rejects(() => lostReturn.update({ expectedRevision: 3, enabled: true, legacyCoverage: "complete-managed", clients: [{ ...client, clientSecret: "lost-return-new-private-secret" }] }, async () => true)); checks++;

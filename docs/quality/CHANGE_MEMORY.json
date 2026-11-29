@@ -4,6 +4,47 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "shared-workspace-analytics-and-reviewed-browser-import",
+      "status": "active",
+      "title": "Custom analytics are durable per workspace and browser copies require review",
+      "ownerDecision": "Every brand needs separate analytics and extensible custom sources. Preserve measured zero, unknown dates, snapshot versus daily semantics, exact workspace access, and existing browser originals until explicitly reviewed for sharing.",
+      "requiredPatterns": [
+        { "file": "server/src/index.ts", "pattern": "registerAnalyticsSourceRoutes\\(app\\)" },
+        { "file": "server/src/business-workspaces/analytics-source-store.ts", "pattern": "expectedVersion[\\s\\S]*async function mutate[\\s\\S]*await ctx.authorize\\(\\)[\\s\\S]*await rename" },
+        { "file": "server/src/business-workspaces/analytics-source-routes.ts", "pattern": "loadCurrentGmailMailboxSession[\\s\\S]*additionalAdaptersFactory[\\s\\S]*await ctx.permission\\(false\\)" },
+        { "file": "app/js/analytics-hub.js", "pattern": "Review browser copies[\\s\\S]*Import keeps the original browser records unchanged" },
+        { "file": "scripts/test-release-critical.mjs", "pattern": "test:analytics-sources[\\s\\S]*test:analytics-sources:browser" }
+      ]
+    },
+    {
+      "id": "native-youtube-separate-context-and-complete-lifecycle",
+      "status": "active",
+      "title": "YouTube channels have independent encrypted token contexts and complete cached-data lifecycle",
+      "ownerDecision": "Connecting another brand channel must preserve existing account credentials. Channel proof and current workspace authority are separate, partial reads cannot erase committed activity, and revocation covers the full project/principal across Gmail and channels.",
+      "requiredPatterns": [
+        { "file": "server/src/connectors/google-grant-vault.ts", "pattern": "authorizationContext:[\\s\\S]*authorization-context-v1" },
+        { "file": "server/src/connectors/native-youtube-channel.ts", "pattern": "new WeakMap[\\s\\S]*userinfo.sub[\\s\\S]*mine: \"true\"" },
+        { "file": "server/src/connectors/youtube-workspace-cache.ts", "pattern": "createCipheriv[\\s\\S]*commitYouTubeWorkspaceComments[\\s\\S]*expireYouTubeWorkspaceData[\\s\\S]*purgeYouTubeWorkspaceCache" },
+        { "file": "server/src/connectors/google-grant-lifecycle.ts", "pattern": "youtubeResources[\\s\\S]*expireYouTubeDataBatch" },
+        { "file": "scripts/test-release-critical.mjs", "pattern": "test:native-youtube" }
+      ]
+    },
+    {
+      "id": "bounded-native-google-writer-inventory",
+      "status": "active",
+      "title": "Google recovery requires bounded native writer identity and proven startup quiescence",
+      "ownerDecision": "Continue native Google setup without hanging WMI discovery, while preserving unknown writers and files. Process metadata stays private and recovery remains controlled startup work under the mutex.",
+      "requiredPatterns": [
+        { "file": "ops/admin-live/Get-GoogleWriterInventory.ps1", "pattern": "IsWow64Process2[\\s\\S]*ReadProcessMemory" },
+        { "file": "ops/admin-live/Start-Hermes.ps1", "pattern": "Get-GoogleWriterInventory.ps1[\\s\\S]*Invoke-PFStartupBoundedCapture" },
+        { "file": "ops/admin-live/Recover-GooglePrivateLocks.ps1", "pattern": "youtube-cache" },
+        { "file": "scripts/test-native-gmail.mjs", "pattern": "Test-GoogleWriterInventory.ps1" }
+      ],
+      "forbiddenPatterns": [
+        { "file": "ops/admin-live/Start-Hermes.ps1", "pattern": "ReadToEndAsync" }
+      ]
+    },
+    {
       "id": "native-gmail-private-owner-and-worker-boundaries",
       "status": "active",
       "title": "Native Gmail is an explicit read connection with private owner setup and current worker authority",

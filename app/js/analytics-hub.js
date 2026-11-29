@@ -2,33 +2,26 @@
    product counters remain explicitly labelled aggregates instead of being
    expanded into invented history. */
 import {
-  store, isAdmin, isOwnerOperator, session, currentTenantId, moneyView, fmtMoney,
+  store, session, currentTenantId, moneyView, fmtMoney,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261129-260";
-import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261129-260";
-import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261129-260";
-import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261129-260";
+} from "./store.js?v=phantom-live-20261129-261";
+import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261129-261";
+import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261129-261";
+import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261129-261";
+import { createAnalyticsSourceClient, readAnalyticsBrowserSources, analyticsImportKey } from "./analytics-source-client.js?v=phantom-live-20261129-261";
 
 // V2 intentionally resets the old operations-first selection once so this
 // release opens on social media. After that, an explicit user choice sticks.
 const LAST_DOMAIN_KEY = "pf.analytics.lastDomain.v2";
-const CUSTOM_SOURCES_KEY = "pf.analytics.customSources.v1";
 const DOMAIN_COLORS = { pulse: "#63e2a9", store: "#39c98f", games: "#7c6cf0", custom: "#4ea1ff", social: "#ffb86b", money: "#f4c95d", intelligence: "#ff687d" };
 
 function esc(value = "") {
   return String(value).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 }
 
-function loadCustomSources() {
-  try { return JSON.parse(workspaceStorageGetItem(CUSTOM_SOURCES_KEY) || "[]") || []; }
-  catch { return []; }
-}
-function saveCustomSources(list) {
-  try { workspaceStorageSetItem(CUSTOM_SOURCES_KEY, JSON.stringify(list)); } catch {}
-}
-
 function fmtCustomValue(value, unit) {
-  const n = Number(value || 0);
+  if (typeof value !== "number" || !Number.isFinite(value)) return "Unavailable";
+  const n = value;
   if (unit === "dollars") return `$${n.toLocaleString()}`;
   if (unit === "percent") return `${n}%`;
   return n.toLocaleString();
@@ -49,7 +42,7 @@ async function fetchGamesAnalytics() {
   return payload;
 }
 
-function availableDomains() {
+function availableDomains(sources = []) {
   const domains = [
     { id: "social", label: "Social Media" },
     { id: "pulse", label: "Business Overview" },
@@ -58,7 +51,7 @@ function availableDomains() {
     { id: "intelligence", label: "Competitor Marketing" },
     { id: "games", label: "Game Analytics" },
   ];
-  for (const source of loadCustomSources()) domains.push({ id: `custom:${source.id}`, label: source.label });
+  for (const source of sources.filter(source => !source.archived)) domains.push({ id: `custom:${source.id}`, label: source.label });
   return domains;
 }
 
@@ -127,36 +120,37 @@ function datedBuckets(records = [], range = "30", valueFor = (record) => Number(
   return buckets;
 }
 
-function domainLineChart(series = [], { emptyTitle = "No historical data yet", emptyBody = "", range = "30" } = {}) {
-  const visibleSeries = series.filter((item) => Array.isArray(item.points) && item.points.some((point) => Number(point.value) !== 0));
+function domainLineChart(series = [], { emptyTitle = "No historical data yet", emptyBody = "", range = "30", recordedDates = false, chartWidth = 920 } = {}) {
+  const visibleSeries = series.filter((item) => Array.isArray(item.points) && item.points.some((point) => typeof point.value === "number" && Number.isFinite(point.value) && (recordedDates || point.value !== 0)));
   if (!visibleSeries.length) {
     return `<div class="an-chart-wrap is-empty"><div class="an-chart-empty"><b>${esc(emptyTitle)}</b><span>${esc(emptyBody)}</span></div></div>`;
   }
-  const width = 920;
-  const height = 300;
-  const pad = { left: 58, right: 22, top: 24, bottom: 42 };
+  const width = recordedDates ? chartWidth : 920;
+  const height = recordedDates && width < 620 ? 240 : 300;
+  const pad = recordedDates ? { left: 48, right: 16, top: 24, bottom: 46 } : { left: 58, right: 22, top: 24, bottom: 42 };
   const all = visibleSeries.flatMap((item) => item.points.map((point) => Number(point.value) || 0));
   const min = Math.min(0, ...all);
   const max = Math.max(1, ...all);
   const span = Math.max(1, max - min);
   const count = Math.max(2, ...visibleSeries.map((item) => item.points.length));
-  const x = (index) => pad.left + index / (count - 1) * (width - pad.left - pad.right);
+  const endDay = new Date().toISOString().slice(0, 10), endTime = Date.parse(endDay + "T00:00:00Z"), startTime = endTime - (rangeDays(range) - 1) * 86400000;
+  const x = (index, point) => pad.left + (recordedDates ? (Date.parse(point.date + "T00:00:00Z") - startTime) / Math.max(86400000, endTime - startTime) : index / (count - 1)) * (width - pad.left - pad.right);
   const y = (value) => pad.top + (max - Number(value || 0)) / span * (height - pad.top - pad.bottom);
   const ticks = Array.from({ length: 5 }, (_, index) => max - span * index / 4);
-  const fmtAxis = (value) => Math.abs(value) >= 1000 ? K(value) : Math.round(value).toLocaleString();
-  return `<div class="an-line-chart" data-an-line-chart>
+  const fmtAxis = (value) => Math.abs(value) >= 1000 ? K(value) : Number(value.toFixed(recordedDates && Math.abs(max) < 10 ? 2 : 0)).toLocaleString();
+  return `<div class="an-line-chart" data-an-line-chart${recordedDates ? " data-recorded-dates" : ""}>
     <div class="an-chart-legend">${visibleSeries.map((item) => `<span><i style="background:${item.color}"></i>${esc(item.label)}</span>`).join("")}<output data-an-chart-readout>Hover or focus a point</output></div>
     <svg viewBox="0 0 ${width} ${height}" role="img" aria-label="${rangeDays(range)} day analytics trend">
       ${ticks.map((tick) => `<g class="an-grid-line"><line x1="${pad.left}" y1="${y(tick)}" x2="${width - pad.right}" y2="${y(tick)}"/><text x="${pad.left - 10}" y="${y(tick) + 4}">${esc(fmtAxis(tick))}</text></g>`).join("")}
       ${visibleSeries.map((item) => {
-        const path = item.points.map((point, index) => `${index ? "L" : "M"} ${x(index).toFixed(1)} ${y(point.value).toFixed(1)}`).join(" ");
+        const path = item.points.map((point, index) => `${index && (!recordedDates || Date.parse(point.date) - Date.parse(item.points[index - 1].date) === 86400000) ? "L" : "M"} ${x(index, point).toFixed(1)} ${y(point.value).toFixed(1)}`).join(" ");
         return `<g class="an-series" style="--series:${item.color}">
           <path d="${path}"/>
-          ${item.points.map((point, index) => `<circle cx="${x(index)}" cy="${y(point.value)}" r="5" tabindex="0" data-an-point data-label="${esc(item.label)}" data-date="${esc(point.date)}" data-value="${esc(item.format ? item.format(point.value) : K(point.value))}"><title>${esc(item.label)} · ${point.date}: ${item.format ? esc(item.format(point.value)) : esc(K(point.value))}</title></circle>`).join("")}
+          ${item.points.map((point, index) => `<circle cx="${x(index, point)}" cy="${y(point.value)}" r="5" tabindex="0" data-an-point data-label="${esc(item.label)}" data-date="${esc(point.date)}" data-value="${esc(item.format ? item.format(point.value) : K(point.value))}"><title>${esc(item.label)} · ${point.date}: ${item.format ? esc(item.format(point.value)) : esc(K(point.value))}</title></circle>`).join("")}
         </g>`;
       }).join("")}
-      <text class="an-axis-start" x="${pad.left}" y="${height - 12}">${esc(visibleSeries[0].points[0]?.date || "")}</text>
-      <text class="an-axis-end" x="${width - pad.right}" y="${height - 12}">${esc(visibleSeries[0].points.at(-1)?.date || "")}</text>
+      <text class="an-axis-start" x="${pad.left}" y="${height - 12}">${esc(recordedDates ? new Date(startTime).toISOString().slice(0, 10) : visibleSeries[0].points[0]?.date || "")}</text>
+      <text class="an-axis-end" x="${width - pad.right}" y="${height - 12}">${esc(recordedDates ? endDay : visibleSeries[0].points.at(-1)?.date || "")}</text>
     </svg>
   </div>`;
 }
@@ -220,9 +214,8 @@ function recordedProductSummary(rows) {
 const productCount = (value) => value === null || value === undefined ? "Unavailable" : K(value);
 const productRate = (value) => value === null || value === undefined ? "Unavailable" : `${value.toFixed(1)}%`;
 
-function renderPulseDomain(root, view = "overview") {
+function renderPulseDomain(root, view = "overview", customSources = [], customReady = true) {
   const productRows = productAnalyticsRows();
-  const customSources = loadCustomSources();
   const customPoints = customSources.reduce((sum, source) => sum + (Array.isArray(source.points) ? source.points.length : 0), 0);
   const summary = recordedProductSummary(productRows);
   const rows = productRows.filter((row) => row.views !== null).map((row) => ({
@@ -248,7 +241,7 @@ function renderPulseDomain(root, view = "overview") {
     coverage: "Recorded cumulative product counters. No daily history is inferred from totals.",
     chartHtml,
     secondaryHtml: view === "overview" ? funnel : "",
-    kpisHtml: `${kpi("Recorded views", productCount(summary.views), `${summary.viewCount}/${productRows.length} products reporting`)}${kpi("Recorded clicks", productCount(summary.clicks), `${summary.clickCount}/${productRows.length} products reporting`)}${kpi("View → click", productRate(summary.clickRate), `${summary.pairedCount} products with both counters`)}${kpi("Saved sources", String(productRows.length + customSources.length), `${customPoints} manual points`)}`,
+    kpisHtml: `${kpi("Recorded views", productCount(summary.views), `${summary.viewCount}/${productRows.length} products reporting`)}${kpi("Recorded clicks", productCount(summary.clicks), `${summary.clickCount}/${productRows.length} products reporting`)}${kpi("View → click", productRate(summary.clickRate), `${summary.pairedCount} products with both counters`)}${kpi("Saved sources", customReady ? String(productRows.length + customSources.length) : "Unavailable", customReady ? `${customPoints} saved or linked values` : "Shared custom sources could not be verified")}`,
   });
   wireAnalyticsInteractions(root);
 }
@@ -327,65 +320,31 @@ async function renderGamesDomain(root, view = "overview") {
   }
 }
 
-function renderCustomDomain(root, sourceId, onDeleted, view = "overview", range = "30") {
-  const sources = loadCustomSources();
-  const source = sources.find((item) => item.id === sourceId);
+function renderCustomDomain(root, sourceId, state) {
+  const source = state.data?.sources.find(item => item.id === sourceId);
   if (!source) {
-    root.innerHTML = domainCardHtml({ eyebrow: "Custom source", title: "Source not found", chartHtml: `<div class="an-chart-wrap is-empty"><div class="an-chart-empty"><b>Removed</b><span>Pick another source from the dropdown.</span></div></div>` });
-    return;
+    root.innerHTML = domainCardHtml({ eyebrow: "Shared custom source", title: state.status === "ready" ? "Source not found" : "Source unavailable", chartHtml: `<div class="an-chart-wrap is-empty"><div class="an-chart-empty"><b>${state.status === "loading" ? "Checking saved sources…" : state.status === "ready" ? "Choose another saved source" : "Shared sources could not be verified"}</b><span>Browser copies remain separate and are available in the review panel.</span></div></div>` }); return;
   }
-  const points = Array.isArray(source.points) ? source.points : [];
-  const cutoff = new Date();
-  cutoff.setDate(cutoff.getDate() - rangeDays(range) + 1);
-  cutoff.setHours(0, 0, 0, 0);
-  const rangedPoints = points.filter((point) => new Date(`${point.date}T00:00:00`).getTime() >= cutoff.getTime());
-  const bars = rangedPoints.map((point) => ({ label: point.date, value: Number(point.value) || 0, display: fmtCustomValue(point.value, source.unit), color: DOMAIN_COLORS.custom }));
-  const latest = points[points.length - 1];
-  const chart = view === "compare"
-    ? domainBarChart(bars, { emptyTitle: "No data in this range", ariaLabel: `${source.label} values` })
-    : domainLineChart([{
-      label: source.label,
-      color: DOMAIN_COLORS.custom,
-      points: rangedPoints.map((point) => ({ date: point.date, value: Number(point.value) || 0 })),
-      format: (value) => fmtCustomValue(value, source.unit),
-    }], { emptyTitle: "No data in this range", emptyBody: "Log a dated value below to start the trend.", range });
-  root.innerHTML = domainCardHtml({
-    eyebrow: "Custom source",
-    title: source.label,
-    status: `${points.length} point${points.length === 1 ? "" : "s"} logged`,
-    coverage: `${rangeDays(range)} day selected range`,
-    chartHtml: chart,
-    kpisHtml: latest ? kpi("Latest", fmtCustomValue(latest.value, source.unit), latest.date) : "",
-    detailsHtml: `<section class="ch-card an-custom-form">
-      <div class="ch-card-h"><div><p class="ch-eyebrow">Log a data point</p><h3>${esc(source.label)}</h3></div></div>
-      <form data-an-custom-log class="an-custom-log-form">
-        <input type="date" name="date" value="${new Date().toISOString().slice(0, 10)}" required />
-        <input type="number" step="any" name="value" placeholder="Value" required />
-        <button class="btn btn-primary" type="submit">Log</button>
-      </form>
-      <button class="btn btn-ghost" type="button" data-an-custom-delete>Remove this source</button>
-    </section>`,
-  });
+  const points = source.points || [], today = new Date().toISOString().slice(0, 10), cutoff = new Date(Date.parse(today + "T00:00:00Z") - (rangeDays(state.range) - 1) * 86400000).toISOString().slice(0, 10);
+  const rangedPoints = points.filter(point => point.date >= cutoff && point.date <= today), latest = points.at(-1), manual = source.definition.kind === "manual", daily = source.definition.semantics === "daily_total" && source.unit !== "percent";
+  const chart = state.view === "compare" ? domainBarChart(rangedPoints.map(point => ({ label: point.date, value: point.value, display: fmtCustomValue(point.value, source.unit), color: DOMAIN_COLORS.custom })), { emptyTitle: "No recorded values in this range" })
+    : domainLineChart([{ label: source.label, color: DOMAIN_COLORS.custom, points: rangedPoints, format: value => fmtCustomValue(value, source.unit) }], { emptyTitle: "No recorded values in this range", emptyBody: "Missing dates are unavailable. No values are filled with zero.", range: state.range, recordedDates: true, chartWidth: Math.max(220, Math.round(root.clientWidth - 34)) });
+  const draft = state.pointDraft?.sourceId === source.id ? state.pointDraft : { date: today, value: points.find(point => point.date === today)?.value ?? "", note: points.find(point => point.date === today)?.note || "" };
+  const editDraft = state.editDraft?.sourceId === source.id ? state.editDraft : source;
+  root.innerHTML = domainCardHtml({ eyebrow: manual ? "Shared manual source" : "Linked workspace records", title: source.label,
+    status: source.coverage?.state === "unavailable" ? "Source unavailable" : `${points.length} recorded date${points.length === 1 ? "" : "s"}`,
+    coverage: `${source.coverage?.detail || ""} ${daily ? "Daily totals are added only for recorded dates." : "Snapshots are not added together."} Missing dates remain gaps.`, chartHtml: chart,
+    kpisHtml: `${kpi("Latest recorded", latest ? fmtCustomValue(latest.value, source.unit) : "Unavailable", latest?.date || "No recorded values")}${daily ? kpi("Total on recorded dates", rangedPoints.length ? fmtCustomValue(rangedPoints.reduce((sum, point) => sum + point.value, 0), source.unit) : "Unavailable", `${rangedPoints.length} known dates in this range`) : kpi("Series type", "Snapshots", "Observed values are never summed")}`,
+    detailsHtml: `${source.description ? `<p class="an-source-note">${esc(source.description)}</p>` : ""}${state.canManage ? `<section class="ch-card an-custom-form"><div class="ch-card-h"><h3>${manual ? "Record a dated value" : "Source settings"}</h3></div>
+      ${manual && !source.archived ? `<p>One value is saved per date. Saving that date again replaces its value after a version check.</p><form method="dialog" data-an-custom-log class="an-custom-log-form"><label>Date<input type="date" name="date" value="${esc(draft.date)}" max="${today}" required></label><label>Value<input type="number" step="any" name="value" value="${esc(draft.value)}" required></label><label>Note<input name="note" maxlength="1000" value="${esc(draft.note)}"></label><button class="btn btn-primary"${state.busy ? " disabled" : ""}>Save dated value</button></form>` : '<p>Linked values come from stored workspace records and cannot be entered manually.</p>'}
+      <details${state.editDraft?.sourceId === source.id ? " open" : ""}><summary>Edit source name and description</summary><form method="dialog" data-an-custom-edit class="an-source-edit"><label>Name<input name="label" maxlength="120" value="${esc(editDraft.label)}" required></label><label>Description<textarea name="description" maxlength="1000" rows="2">${esc(editDraft.description)}</textarea></label><p>Unit: ${esc(source.unit)}. Definition and units stay fixed so saved history keeps its meaning.</p><button class="btn"${state.busy ? " disabled" : ""}>Save source settings</button></form></details><button class="btn btn-ghost" type="button" data-an-custom-archive${state.busy ? " disabled" : ""}>Archive source</button></section>` : '<p class="an-source-note">You have read access. Current workspace owners and administrators with write access can record or change values.</p>'}` });
+  root.querySelector(".an")?.classList.add("an-custom-source");
   wireAnalyticsInteractions(root);
-  root.querySelector("[data-an-custom-log]")?.addEventListener("submit", (event) => {
-    event.preventDefault();
-    const form = event.currentTarget;
-    const date = form.date.value;
-    const value = Number(form.value.value);
-    if (!date || Number.isNaN(value)) return;
-    const list = loadCustomSources();
-    const target = list.find((item) => item.id === sourceId);
-    if (!target) return;
-    target.points = (Array.isArray(target.points) ? target.points : []).filter((point) => point.date !== date);
-    target.points.push({ date, value });
-    target.points.sort((a, b) => a.date.localeCompare(b.date));
-    saveCustomSources(list);
-    renderCustomDomain(root, sourceId, onDeleted, view, range);
-  });
-  root.querySelector("[data-an-custom-delete]")?.addEventListener("click", () => {
-    saveCustomSources(loadCustomSources().filter((item) => item.id !== sourceId));
-    onDeleted?.();
-  });
+  root.querySelector("[data-an-custom-log]")?.addEventListener("input", event => { const fields = Object.fromEntries(new FormData(event.currentTarget)); state.pointDraft = { sourceId: source.id, ...fields }; });
+  root.querySelector("[data-an-custom-log]")?.addEventListener("submit", event => { event.preventDefault(); const fields = Object.fromEntries(new FormData(event.currentTarget)); state.pointDraft = { sourceId: source.id, ...fields }; void state.run(() => state.client.putPoint(source, { date: fields.date, value: Number(fields.value), note: fields.note }), { selected: `custom:${source.id}`, clearPoint: true, notice: "Dated value saved in this workspace." }); });
+  root.querySelector("[data-an-custom-edit]")?.addEventListener("input", event => { state.editDraft = { sourceId: source.id, ...Object.fromEntries(new FormData(event.currentTarget)) }; });
+  root.querySelector("[data-an-custom-edit]")?.addEventListener("submit", event => { event.preventDefault(); const fields = Object.fromEntries(new FormData(event.currentTarget)); state.editDraft = { sourceId: source.id, ...fields }; void state.run(() => state.client.patch(source, fields), { selected: `custom:${source.id}`, clearEdit: true, notice: "Source settings saved." }); });
+  root.querySelector("[data-an-custom-archive]")?.addEventListener("click", () => void state.run(() => state.client.patch(source, { archived: true }), { selected: "social", notice: "Source archived. Its saved history is retained." }));
 }
 
 function renderMoneyDomain(root, view = "overview", range = "30") {
@@ -418,14 +377,14 @@ function renderMoneyDomain(root, view = "overview", range = "30") {
   wireAnalyticsInteractions(root);
 }
 
-function mountDomain(root, domainId, onCustomDeleted, state) {
+function mountDomain(root, domainId, state) {
   const view = state.view;
-  if (domainId === "pulse") { renderPulseDomain(root, view); return; }
+  if (domainId === "pulse") { renderPulseDomain(root, view, state.data?.sources || [], state.status === "ready"); return; }
   if (domainId === "store") { renderStoreDomain(root, view); return; }
   if (domainId === "games") { void renderGamesDomain(root, view); return; }
   if (domainId === "money") { renderMoneyDomain(root, view, state.range); return; }
   if (domainId === "intelligence") { renderCompetitorIntelligence(root, { embedded: true }); return; }
-  if (domainId?.startsWith("custom:")) { renderCustomDomain(root, domainId.slice(7), onCustomDeleted, view, state.range); return; }
+  if (domainId?.startsWith("custom:")) { renderCustomDomain(root, domainId.slice(7), state); return; }
   renderSocialAnalytics(root, mediaOptsFor(root));
 }
 
@@ -433,51 +392,62 @@ function mediaOptsFor(root) {
   return { esc };
 }
 
-function wireShell(body, opts) {
-  const select = body.querySelector("[data-an-domain]");
-  const range = body.querySelector("[data-an-range]");
-  const view = body.querySelector("[data-an-view]");
-  const root = body.querySelector("[data-analytics-domain-root]");
-  const addBtn = body.querySelector("[data-an-add-source]");
-  const addForm = body.querySelector("[data-an-add-source-form]");
-  const domains = availableDomains();
-  const saved = workspaceStorageGetItem(LAST_DOMAIN_KEY) || "";
-  const initial = preferredInitialDomain(domains, saved);
-  const state = { range: range.value, view: view.value };
-  select.innerHTML = domains.map((domain) => `<option value="${esc(domain.id)}" ${domain.id === initial ? "selected" : ""}>${esc(domain.label)}</option>`).join("");
-  select.onchange = () => {
-    workspaceStorageSetItem(LAST_DOMAIN_KEY, select.value);
-    mountDomain(root, select.value, () => wireShell(body, opts), state);
-  };
-  range.onchange = () => { state.range = range.value; mountDomain(root, select.value, () => wireShell(body, opts), state); };
-  view.onchange = () => { state.view = view.value; mountDomain(root, select.value, () => wireShell(body, opts), state); };
-  addBtn.onclick = () => { addForm.hidden = !addForm.hidden; if (!addForm.hidden) addForm.querySelector("input[name=label]")?.focus(); };
-  addForm.querySelector("[data-an-add-source-cancel]").onclick = () => { addForm.hidden = true; addForm.reset(); };
-  addForm.onsubmit = (event) => {
-    event.preventDefault();
-    const label = addForm.label.value.trim();
-    if (!label) return;
-    const unit = addForm.unit.value;
-    const id = `c${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
-    const list = loadCustomSources();
-    list.push({ id, label, unit, points: [] });
-    saveCustomSources(list);
-    addForm.reset();
-    addForm.hidden = true;
-    workspaceStorageSetItem(LAST_DOMAIN_KEY, `custom:${id}`);
-    wireShell(body, opts);
-  };
-  mountDomain(root, initial, () => wireShell(body, opts), state);
+const mounts = new WeakMap();
+function sourceCreationForm(state) {
+  const draft = state.addDraft || {}, linked = draft.kind === "linked";
+  return `<form method="dialog" class="an-add-source-form an-shared-form" data-an-add-source-form${state.addOpen ? "" : " hidden"}>
+    <label>Source name<input name="label" maxlength="120" value="${esc(draft.label || "")}" required></label>
+    <label>Source type<select name="kind"><option value="manual"${linked ? "" : " selected"}>Manual dated values</option><option value="linked"${linked ? " selected" : ""}>Link saved workspace records</option></select></label>
+    ${linked ? `<label>Stored data<select name="candidateId" required>${(state.data?.candidates || []).map(row => `<option value="${esc(row.id)}"${row.id === draft.candidateId ? " selected" : ""}>${esc(row.label)}</option>`).join("")}</select></label><p>Links count saved workspace records by creation date. They do not verify delivery, publication, payment or a live social connection.</p>` : `<label>Unit<select name="unit">${["count", "dollars", "percent"].map(unit => `<option value="${unit}"${unit === (draft.unit || "count") ? " selected" : ""}>${unit === "count" ? "Count" : unit === "dollars" ? "Dollars" : "Percent"}</option>`).join("")}</select></label><label>Value meaning<select name="semantics"><option value="snapshot"${draft.semantics !== "daily_total" || draft.unit === "percent" ? " selected" : ""}>Snapshot · never summed</option>${draft.unit === "percent" ? "" : `<option value="daily_total"${draft.semantics === "daily_total" ? " selected" : ""}>Daily total · sum recorded dates</option>`}</select></label><p>Use snapshots for balances, audience sizes and percentages. Use daily totals only for activity measured separately on each date.</p>`}
+    <label class="an-field-wide">Description<textarea name="description" rows="2" maxlength="1000">${esc(draft.description || "")}</textarea></label><p>Saved sources are shared with current members of this workspace. Units and value meaning stay fixed.</p><div class="an-source-actions"><button class="btn btn-primary"${state.busy ? " disabled" : ""}>Save shared source</button><button type="button" class="btn btn-ghost" data-an-add-source-cancel>Cancel</button></div></form>`;
 }
-
-export function renderUnifiedAnalytics(body) {
-  body.innerHTML = `
+function browserReview(state) {
+  if (!state.reviewOpen) return "";
+  const legacy = state.legacy, rows = legacy?.entries.slice(0, 64) || [];
+  return `<section class="an-browser-review" aria-label="Review browser copies"><h3>Review browser copies</h3><p>These records are private to this browser until you choose to share them. Unassigned copies have no verified workspace. Check every dated value before selecting it.</p>
+    ${(legacy?.issues || []).map(issue => `<p role="status">${esc(issue)}</p>`).join("")}${legacy?.entries.length > 64 ? '<p>Only the first 64 copies are shown. Download the originals to review the rest.</p>' : ""}
+    ${rows.length ? `<form method="dialog" data-an-browser-import>${rows.map((row, index) => `<article class="an-browser-copy"><label><input type="checkbox" data-an-import-row="${index}"${state.reviewSelection.has(index) ? " checked" : ""}${row.problem ? " disabled" : ""}><span><b>${esc(row.label)}</b><small>${row.namespace === "workspace" ? "This workspace’s browser copy" : "Unassigned browser copy"} · ${esc(row.unit)} · ${row.pointCount} dated values</small></span></label>${row.problem ? `<p>${esc(row.problem)}</p>` : `<details><summary>Inspect dated values</summary><p>Imported as snapshots; values will not be added together.</p>${row.points.length ? `<ol>${row.points.map(point => `<li>${esc(point.date)}: ${esc(fmtCustomValue(point.value, row.unit))}</li>`).join("")}</ol>` : "<p>No dated values.</p>"}</details>`}</article>`).join("")}
+    <label class="an-review-consent"><input type="checkbox" data-an-import-consent${state.reviewConsent ? " checked" : ""}><span>I reviewed the selected copies and want to share them with authorized members of <b>${esc(state.workspaceName)}</b>.</span></label><button class="btn btn-primary" data-an-import-submit${!state.canManage || state.busy || !state.reviewConsent || !state.reviewSelection.size ? " disabled" : ""}>Import reviewed copies</button></form>` : '<p>No previewable browser copies were found. Shared sources are loaded separately.</p>'}
+    ${!state.canManage ? '<p>Import requires verified current workspace owner or administrator write access. You can still inspect and back up browser originals.</p>' : ""}<div class="an-source-actions">${legacy?.originals.length ? '<button type="button" class="btn" data-an-browser-backup>Download browser originals</button>' : ""}<button type="button" class="btn btn-ghost" data-an-browser-close>Close review</button></div><p>Import keeps the original browser records unchanged.</p></section>`;
+}
+export function renderUnifiedAnalytics(body, options = {}) {
+  mounts.get(body)?.destroy();
+  const getTenant = options.getTenant || currentTenantId, getToken = options.getToken || (() => session.token()), getSessionId = options.getSessionId || (() => session.get()?.sessionId || "");
+  const tenantId = getTenant(), state = { status: "loading", data: null, error: "", notice: "", canManage: false, busy: false, range: "30", view: "overview", selected: options.initialDomain || "social", workspaceName: options.workspaceName || tenantId, addDraft: null, pointDraft: null, addOpen: false, reviewOpen: false, legacy: null, reviewSelection: new Set(), reviewConsent: false };
+  let disposed = false, generation = 0, resizeObserver;
+  const active = () => !disposed && mounts.get(body) === controller && body.isConnected;
+  function destroy() { if (disposed) return; disposed = true; generation++; resizeObserver?.disconnect(); state.data = null; state.legacy = null; state.addDraft = state.pointDraft = state.editDraft = null; state.reviewSelection.clear(); state.client?.destroy(); if (mounts.get(body) === controller) { mounts.delete(body); body.replaceChildren(); } }
+  const controller = { destroy, refresh: () => load() }; mounts.set(body, controller);
+  state.client = createAnalyticsSourceClient({ tenantId, getTenant, getToken, getSessionId, getIdentity: options.getIdentity, fetcher: options.fetcher, eventTarget: options.eventTarget, isActive: active, onInvalidate: destroy });
+  if (!options.initialDomain) state.selected = workspaceStorageGetItem(LAST_DOMAIN_KEY, { migrateGlobal: false }) || "social";
+  async function load() {
+    const request = ++generation; state.status = "loading"; state.data = null; state.canManage = false; paint();
+    try { const data = await state.client.load(); if (!active() || request !== generation) return;
+      if (!Array.isArray(data.sources) || !Array.isArray(data.candidates) || data.sources.some(source => !Number.isSafeInteger(source.version) || source.version < 1 || !Array.isArray(source.points) || source.points.some(point => typeof point.value !== "number" || !Number.isFinite(point.value)))) throw new Error("The shared analytics response could not be verified. Browser originals are unchanged.");
+      state.data = data; state.canManage = data.canManage === true; state.status = "ready"; state.error = "";
+    } catch (error) { if (!active() || request !== generation || error.name === "AbortError") return; state.status = "unavailable"; state.error = error.message; }
+    if (active() && request === generation) paint();
+  }
+  state.run = async (operation, result = {}) => {
+    if (!active() || state.busy || !state.canManage) return;
+    state.busy = true; state.error = state.notice = ""; paint();
+    try { await operation(); if (!active()) return; if (result.selected) state.selected = result.selected; if (result.clearPoint) state.pointDraft = null; if (result.clearEdit) state.editDraft = null; if (result.clearAdd) { state.addDraft = null; state.addOpen = false; } state.notice = result.notice || "Saved."; await load(); }
+    catch (error) { if (active() && error.name !== "AbortError") state.error = error.message; }
+    finally { if (active()) { state.busy = false; paint(); } }
+  };
+  function paint() {
+    if (!active()) return;
+    const domains = availableDomains(state.data?.sources || []), wanted = state.selected;
+    // Preserve a requested custom source while loading; never show stale values.
+    const selected = state.status === "ready" ? preferredInitialDomain(domains, wanted) : wanted;
+    if (state.status === "ready") state.selected = selected;
+    body.innerHTML = `
     <div class="an-domain-shell">
       <section class="ch-card an-domain-picker">
         <div class="ch-card-h">
           <div><p class="ch-eyebrow">Media &amp; marketing</p><h3>Social analytics first</h3></div>
           <div class="an-domain-controls">
-            <select data-an-domain aria-label="Analytics source"></select>
+            <select data-an-domain aria-label="Analytics source">${domains.map(domain => `<option value="${esc(domain.id)}"${domain.id === selected ? " selected" : ""}>${esc(domain.label)}</option>`).join("")}</select>
             <select data-an-range aria-label="Time range">
               <option value="7">7 days</option>
               <option value="30" selected>30 days</option>
@@ -488,19 +458,12 @@ export function renderUnifiedAnalytics(body) {
               <option value="trend">Trend</option>
               <option value="compare">Breakdown</option>
             </select>
-            <button class="an-icon-button" type="button" data-an-add-source title="Add a data source" aria-label="Add a data source">+</button>
+            ${state.canManage ? `<button class="an-icon-button" type="button" data-an-add-source title="Add a data source" aria-label="Add a data source"${state.busy ? " disabled" : ""}>+</button>` : ""}
           </div>
         </div>
-        <form class="an-add-source-form" data-an-add-source-form hidden>
-          <input type="text" name="label" placeholder="Source name (e.g. Etsy Shop)" required maxlength="60" />
-          <select name="unit">
-            <option value="count">Count</option>
-            <option value="dollars">Dollars</option>
-            <option value="percent">Percent</option>
-          </select>
-          <button class="btn btn-primary" type="submit">Add</button>
-          <button class="btn btn-ghost" type="button" data-an-add-source-cancel>Cancel</button>
-        </form>
+        <div class="an-shared-status" aria-live="polite"><p${state.error ? ' role="alert"' : ""}>${esc(state.error || state.notice || (state.status === "loading" ? "Loading shared workspace sources…" : `${state.data?.sources.filter(source => !source.archived).length ?? "Unavailable"} shared custom sources · ${state.workspaceName}`))}</p><div class="an-source-actions"><button type="button" class="btn btn-ghost" data-an-shared-refresh${state.busy ? " disabled" : ""}>Refresh shared sources</button><button type="button" class="btn btn-ghost" data-an-browser-review>Review browser copies</button></div></div>
+        ${state.canManage ? sourceCreationForm(state) : ""}${browserReview(state)}
+        ${state.data?.sources.some(source => source.archived) ? `<details class="an-archived"><summary>Archived sources</summary>${state.data.sources.filter(source => source.archived).map(source => `<div><span>${esc(source.label)} · saved history retained</span>${state.canManage ? `<button type="button" class="btn btn-ghost" data-an-restore="${esc(source.id)}"${state.busy ? " disabled" : ""}>Restore</button>` : ""}</div>`).join("")}</details>` : ""}
       </section>
       <div data-analytics-domain-root></div>
       <details class="an-connections an-ops-report">
@@ -508,7 +471,25 @@ export function renderUnifiedAnalytics(body) {
         <div data-managed-growth-report></div>
       </details>
     </div>`;
-  wireShell(body);
+    body.querySelector("[data-an-range]").value = state.range; body.querySelector("[data-an-view]").value = state.view;
+    body.querySelector("[data-an-domain]").onchange = event => { state.selected = event.currentTarget.value; if (active()) workspaceStorageSetItem(LAST_DOMAIN_KEY, state.selected); paint(); };
+    for (const [selector, key] of [["[data-an-range]", "range"], ["[data-an-view]", "view"]]) body.querySelector(selector).onchange = event => { state[key] = event.currentTarget.value; paint(); };
+    body.querySelector("[data-an-shared-refresh]").onclick = () => { if (!state.busy) void load(); };
+    body.querySelector("[data-an-add-source]")?.addEventListener("click", () => { state.addOpen = !state.addOpen; paint(); body.querySelector('[name="label"]')?.focus(); });
+    body.querySelector("[data-an-add-source-cancel]")?.addEventListener("click", () => { state.addOpen = false; state.addDraft = null; paint(); });
+    const form = body.querySelector("[data-an-add-source-form]");
+    form?.addEventListener("input", () => { state.addDraft = { ...Object.fromEntries(new FormData(form)), idempotencyKey: undefined }; });
+    form?.addEventListener("change", event => { state.addDraft = { ...Object.fromEntries(new FormData(form)), idempotencyKey: undefined }; if (["kind", "unit"].includes(event.target.name)) paint(); });
+    form?.addEventListener("submit", event => { event.preventDefault(); const fields = Object.fromEntries(new FormData(form)); const idempotencyKey = state.addDraft?.idempotencyKey || crypto.randomUUID(); state.addDraft = { ...fields, idempotencyKey }; void state.run(async () => { const result = await state.client.create({ ...fields, idempotencyKey }); state.selected = `custom:${result.source.id}`; }, { clearAdd: true, notice: "Shared workspace source saved." }); });
+    body.querySelectorAll("[data-an-restore]").forEach(button => button.onclick = () => { const source = state.data.sources.find(row => row.id === button.dataset.anRestore); void state.run(() => state.client.patch(source, { archived: false }), { selected: `custom:${source.id}`, notice: "Source restored with its saved history." }); });
+    body.querySelector("[data-an-browser-review]").onclick = () => { state.reviewOpen = true; if (!state.legacy) { try { state.legacy = readAnalyticsBrowserSources({ tenantId, storage: options.storage || globalThis.localStorage }); } catch { state.legacy = { entries: [], originals: [], issues: ["Browser storage is unavailable. Originals were not changed."] }; } } paint(); body.querySelector(".an-browser-review h3")?.scrollIntoView({ block: "nearest" }); };
+    body.querySelector("[data-an-browser-close]")?.addEventListener("click", () => { state.reviewOpen = false; paint(); body.querySelector("[data-an-browser-review]")?.focus(); });
+    const importButton = body.querySelector("[data-an-import-submit]"), updateImport = () => { if (importButton) importButton.disabled = !state.canManage || state.busy || !state.reviewConsent || !state.reviewSelection.size; };
+    body.querySelectorAll("[data-an-import-row]").forEach(input => input.onchange = () => { const index = Number(input.dataset.anImportRow); input.checked ? state.reviewSelection.add(index) : state.reviewSelection.delete(index); updateImport(); });
+    body.querySelector("[data-an-import-consent]")?.addEventListener("change", event => { state.reviewConsent = event.currentTarget.checked; updateImport(); });
+    body.querySelector("[data-an-browser-import]")?.addEventListener("submit", event => { event.preventDefault(); if (!state.reviewConsent || !state.reviewSelection.size) return; const sources = [...state.reviewSelection].sort((a,b) => a-b).map(index => { const row = state.legacy.entries[index]; return { legacyId: row.legacyId, label: row.label, unit: row.unit, points: row.points }; }); void state.run(async () => { const idempotencyKey = await analyticsImportKey(sources); if (!state.client.active()) return; await state.client.import({ reviewed: true, idempotencyKey, sources }); }, { notice: "Reviewed browser copies imported. Browser originals remain unchanged." }); });
+    body.querySelector("[data-an-browser-backup]")?.addEventListener("click", () => { if (!active()) return; const url = URL.createObjectURL(new Blob([JSON.stringify({ workspace: tenantId, originals: state.legacy.originals }, null, 2)], { type: "application/json" })); const anchor = document.createElement("a"); anchor.href = url; anchor.download = "analytics-browser-originals.json"; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); });
+    mountDomain(body.querySelector("[data-analytics-domain-root]"), selected, state);
   const opsRoot = body.querySelector("[data-managed-growth-report]");
   const opsDetails = body.querySelector(".an-ops-report");
   opsDetails.addEventListener("toggle", () => {
@@ -517,4 +498,8 @@ export function renderUnifiedAnalytics(body) {
       mountManagedGrowthReport(opsRoot);
     }
   }, { once: false });
+  }
+  let lastWidth = Math.round(body.getBoundingClientRect().width);
+  if (typeof ResizeObserver === "function") { resizeObserver = new ResizeObserver(() => { const width = Math.round(body.getBoundingClientRect().width); if (width !== lastWidth) { lastWidth = width; if (active() && state.status === "ready" && state.selected.startsWith("custom:")) paint(); } }); resizeObserver.observe(body); }
+  paint(); void load(); return controller;
 }

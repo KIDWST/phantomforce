@@ -24,6 +24,7 @@ export function registerNativeGoogleOperatorRoutes(app: FastifyInstance, options
   store: () => NativeGoogleConfigurationStore | null;
   canEdit?: () => boolean;
   repairRequired?: () => boolean;
+  maintenanceReady?: () => boolean;
   update: (input: NativeGoogleConfigurationUpdate, authorize: () => Promise<boolean>) => Promise<void>;
   authorize?: (request: FastifyRequest, reply: FastifyReply) => AccessSession | undefined;
   isCurrentOperator?: (session: AccessSession) => Promise<boolean>;
@@ -45,7 +46,7 @@ export function registerNativeGoogleOperatorRoutes(app: FastifyInstance, options
   async function status() {
     const store = options.store();
     const view = store ? await store.operatorStatus() : { revision: 0, enabled: false, legacyCoverage: "unknown", managedByEnvironment: false, clients: [] };
-    return { ok: true, ...view, encryptionReady: Boolean(store), callbackUri: NATIVE_GOOGLE_CALLBACK_URI, canEdit: Boolean(store) && !view.managedByEnvironment && (options.canEdit?.() ?? true), repairRequired: options.repairRequired?.() === true };
+    return { ok: true, ...view, encryptionReady: Boolean(store), callbackUri: NATIVE_GOOGLE_CALLBACK_URI, canEdit: Boolean(store) && !view.managedByEnvironment && (options.canEdit?.() ?? true), repairRequired: options.repairRequired?.() === true, maintenanceReady: options.maintenanceReady?.() === true };
   }
   function failure(error: unknown, reply: FastifyReply) {
     if (error instanceof z.ZodError) return reply.code(400).send({ ok: false, code: "GOOGLE_CONFIGURATION_INPUT", error: "Check the Google application configuration fields." });
@@ -53,7 +54,8 @@ export function registerNativeGoogleOperatorRoutes(app: FastifyInstance, options
     return reply.code(503).send({ ok: false, code: "GOOGLE_CONFIGURATION_UNAVAILABLE", error: "Google setup needs administrator review. Saved data was preserved." });
   }
   app.get(path, { logLevel: "silent" }, async (request, reply) => {
-    try { if (!await authority(request, reply, false)) return reply; z.object({}).strict().parse(request.query); return await status(); }
+    try { const actor = await authority(request, reply, false); if (!actor) return reply; z.object({}).strict().parse(request.query); const result = await status();
+      if (!await currentOperator(actor)) return reply.code(403).send({ ok: false, code: "GOOGLE_CONFIGURATION_AUTHORITY", error: "A current platform-owner login is required." }); return result; }
     catch (error) { return failure(error, reply); }
   });
   app.post(path, { logLevel: "silent", bodyLimit: 128 * 1024 }, async (request, reply) => {
@@ -67,7 +69,7 @@ export function registerNativeGoogleOperatorRoutes(app: FastifyInstance, options
       if (snapshot.clients.some(client => !client || client.redirectUri !== NATIVE_GOOGLE_CALLBACK_URI)) return reply.code(400).send({ ok: false, code: "GOOGLE_CONFIGURATION_CALLBACK", error: "Use the displayed application callback address." });
       if (!options.store()) return reply.code(503).send({ ok: false, code: "GOOGLE_CONFIGURATION_ENCRYPTION", error: "Private encryption needs administrator setup." });
       await options.update(snapshot, () => currentOperator(session));
-      return await status();
+      const result = await status(); if (!await currentOperator(session)) return reply.code(403).send({ ok: false, code: "GOOGLE_CONFIGURATION_AUTHORITY", error: "A current platform-owner login is required." }); return result;
     } catch (error) { return failure(error, reply); }
   });
 }

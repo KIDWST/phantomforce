@@ -12,7 +12,8 @@ import { assertNativeGooglePrivateDirectory, loadNativeGoogleEncryption } from "
 import { nativeGooglePrivateRoots } from "./native-gmail-paths.js";
 import { createNativeGmailSlotStore } from "./native-gmail-store.js";
 
-export type NativeGoogleStartupLock = { root: string; lockPath: string; kind: "project" | "vault" | "cache" | "acl" | "oauth-state" | "oauth-master" | "operator-config" | "attempt" };
+export type NativeGoogleStartupLock = { root: string; lockPath: string; kind: "project" | "vault" | "cache" | "acl" | "youtube-cache" | "oauth-state" | "oauth-master" | "operator-config" | "attempt" }
+  | { root: string; lockPath: string; kind: "youtube-pending"; sha256: string; byteLength: number };
 export type NativeGoogleStartupPlan = { version: 1; complete: boolean; reason: string; remainingLocks: number; manifest: NativeGoogleStartupLock[] };
 const maxEntries = 2048, maxLocks = 512, maxManifestBytes = 128 * 1024;
 const same = (a: string, b: string) => process.platform === "win32" ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b);
@@ -38,7 +39,7 @@ export async function readNativeGoogleStartupPlan(source: Record<string, string 
     const directory = (root: string) => { const value = resolve(root); let row = expected.get(value); if (!row) { row = { files: new Set(), directories: new Set() }; expected.set(value, row); } return row; };
     const data = (root: string, name: string) => { directory(root).files.add(name); };
     const child = (root: string, name: string) => { directory(root).directories.add(name); directory(join(root, name)); };
-    const add = (root: string, lockPath: string, kind: NativeGoogleStartupLock["kind"]) => {
+    const add = (root: string, lockPath: string, kind: Exclude<NativeGoogleStartupLock["kind"], "youtube-pending">) => {
       root = resolve(root); lockPath = resolve(lockPath);
       if (!same(dirname(lockPath), root)) fail("GOOGLE_STARTUP_INDEX_INVALID");
       const key = process.platform === "win32" ? lockPath.toLowerCase() : lockPath;
@@ -95,14 +96,14 @@ export async function readNativeGoogleStartupPlan(source: Record<string, string 
     }
     for (const project of roots.projects) {
       child(join(roots.base, "projects"), basename(project.root));
-      for (const [name, path] of [["lifecycle", project.lifecycle], ["vault", project.vault], ["cache", project.cache], ["policies", project.policies]]) {
+      for (const [name, path] of [["lifecycle", project.lifecycle], ["vault", project.vault], ["cache", project.cache], ["policies", project.policies], ["youtube", project.youtube]]) {
         child(project.root, name); await existingDirectory(path);
       }
       add(project.lifecycle, googleProjectGatePath(project.projectId, project.lifecycle), "project");
       if (!encryption.ready) continue;
       const lifecycle = createGoogleGrantLifecycle({ root: project.lifecycle, env, vault: { root: project.vault, env },
         registry: { projectId: project.projectId, revision: 1, clientIds: configuration.clients.filter(row => row.projectId === project.projectId).map(row => row.clientId).sort(), legacyCoverage: configuration.legacyCoverage },
-        authorize: async () => false, mailbox: { root: project.cache, policyRoot: project.policies, authorize: async () => { throw new Error("No mailbox authorization during startup discovery."); } } });
+        authorize: async () => false, youtube: { root: project.youtube }, mailbox: { root: project.cache, policyRoot: project.policies, authorize: async () => { throw new Error("No mailbox authorization during startup discovery."); } } });
       data(project.lifecycle, basename(lifecycle.journalPath));
       const index = await lifecycle.readStartupLeafLockIndex({ quiescent: true });
       if (index.projectId !== project.projectId) fail("GOOGLE_STARTUP_INDEX_INVALID");
@@ -110,8 +111,17 @@ export async function readNativeGoogleStartupPlan(source: Record<string, string 
         const parent = dirname(path), name = basename(path);
         const kind = same(parent, project.vault) && /^ggc_[a-f0-9]{64}\.json\.lock$/u.test(name) ? "vault"
           : same(parent, project.cache) && /^[a-f0-9]{64}\.json\.lock$/u.test(name) ? "cache"
-          : same(parent, project.policies) && /^gpolicy_[a-f0-9]{64}\.json\.lock$/u.test(name) ? "acl" : null;
+          : same(parent, project.policies) && /^gpolicy_[a-f0-9]{64}\.json\.lock$/u.test(name) ? "acl"
+          : same(parent, project.youtube) && /^youtube_[a-f0-9]{64}\.json\.lock$/u.test(name) ? "youtube-cache" : null;
         if (!kind) fail("GOOGLE_STARTUP_INDEX_INVALID"); add(parent, path, kind); data(parent, name.slice(0, -5));
+      }
+      for (const receipt of index.pending) {
+        const path = resolve(receipt.path), name = basename(path), key = process.platform === "win32" ? path.toLowerCase() : path;
+        if (!same(dirname(path), project.youtube) || !/^youtube_[a-f0-9]{64}\.json\.pending$/u.test(name)
+          || !/^[a-f0-9]{64}$/u.test(receipt.sha256) || !Number.isSafeInteger(receipt.byteLength) || receipt.byteLength < 1 || receipt.byteLength > 12 * 1024 * 1024
+          || !index.locks.some(lock => same(lock, path.slice(0, -8) + ".lock")) || paths.has(key)) fail("GOOGLE_STARTUP_INDEX_INVALID");
+        paths.add(key); manifest.push({ root: project.youtube, lockPath: path, kind: "youtube-pending", sha256: receipt.sha256, byteLength: receipt.byteLength });
+        if (manifest.length > maxLocks) fail("GOOGLE_STARTUP_CAPACITY"); data(project.youtube, name); existingLocks.add(path);
       }
     }
     for (const [root, row] of expected) await list(root, (name, isDirectory) => {

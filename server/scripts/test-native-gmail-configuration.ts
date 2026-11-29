@@ -24,6 +24,10 @@ try {
   await rejects(store.update(input, async () => false), "GOOGLE_CONFIGURATION_AUTHORITY");
   await rejects(store.update(input, async () => "false" as unknown as boolean), "GOOGLE_CONFIGURATION_AUTHORITY");
   await rejects(store.update(input, async () => { throw new Error(client.clientSecret); }), "GOOGLE_CONFIGURATION_AUTHORITY");
+  let publicationChecks = 0;
+  await rejects(store.update(input, async () => ++publicationChecks === 1), "GOOGLE_CONFIGURATION_AUTHORITY");
+  check(publicationChecks === 2 && (await store.readPrivate()).revision === 0, "A role lost after fsync cannot publish the staged configuration");
+  check((await readdir(env.PHANTOMFORCE_GOOGLE_DATA_DIR)).length === 0, "Denied publication cleans only its own temporary file and lock");
   const first = await store.update(input, async (_previous, next) => { next.clients[0].features.push("youtube-inbox"); return true; });
   check(first.revision === 1 && first.clients[0].secretConfigured && first.clients[0].features.join(",") === "gmail-inbox", "Authority callback cannot mutate the validated private configuration");
   check(!JSON.stringify(first).includes(client.clientSecret) && !Object.hasOwn(first.clients[0], "clientSecret"), "Operator responses never contain saved client secrets");
