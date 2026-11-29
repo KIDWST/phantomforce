@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { createServer, request } from "node:http";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import vm from "node:vm";
+
+const source = await readFile("ops/admin-live/admin-static-server.mjs", "utf8");
+const policy = source.match(/function safePath\(urlPath\) \{[\s\S]*?\n\}/u)?.[0];
+assert.ok(policy, "The actual server's static path policy is available for independent path fixtures.");
+const blocked = ["/server/.env", "/SERVER/.local/chicagoshots-feedback/feedback.json", "/.git/config", "/node_modules/example/package.json", "/docs/internal.md",
+  "/ops/admin-live/admin-static-server.mjs", "/scripts/private.mjs", "/package.json", "/package-lock.json", "/AGENTS.md", "/app/private/data.json",
+  "/app/runtime/data.json", "/app/config/data.json", "/app/.local/data.json", "/app/node_modules/example/index.js", "/app/js/../index.html", "/app/./index.html",
+  "/app/%2e%2e/server/.env", "/app/%252e%252e/server/.env", "/app%2fserver/.env", "/app%5cserver%5c.env", "/app\\server\\credentials.json",
+  "/app/index.html:secret", "/app/index.html%3asecret", "/app/CON", "/app/NUL.txt", "/app/index.html.", "/app/js%20/main.js", "/app/%00file.json",
+  "/app/%", "/app/%ZZ", "//server/share", "/app//index.html", "/app/.phantomforce-sync.json.bak", "/app/%2ephantomforce-sync.json",
+  "/app/games/shared/mods/phantom-strike/.private.json", "/app/games/shared/mods/phantom.strike/.enabled.json", "/app/games/elsewhere/.enabled.json"];
+const allowed = ["/", "/app", "/app/", "/app/index.html", "/app/js/main.js?v=fixture", "/app/assets/logo.svg", "/app/vendor/three.js",
+  "/app/downloads/PhantomForce.bin", "/downloads/phantomforce-demo.zip", "/downloads/phantomforce-demo/README.txt", "/downloads/PhantomForce%20Setup.exe",
+  "/support/", "/phantomstore/termina/index.html", "/assets/logo.svg", "/index.html", "/void.js", "/void.css", "/favicon.svg", "/robots.txt", "/sitemap.xml",
+  "/app/.phantomforce-sync.json", "/app/games/shared/mods/phantom-strike/.enabled.json"];
+for (const [implementation, repoRoot] of [[path.posix, "/fixture/site"], [path.win32, "C:\\fixture\\site"]]) {
+  const context = { path: implementation, repoRoot }; vm.createContext(context); vm.runInContext(policy, context);
+  for (const route of blocked) assert.equal(context.safePath(route), null, `Private or ambiguous path denied: ${route}`);
+  for (const route of allowed) assert.equal(typeof context.safePath(route), "string", `Public route remains available: ${route}`);
+}
+
+// Run the actual server against disposable synthetic files only. No real private
+// file or production endpoint is requested by these HTTP fixtures.
+const fixture = await mkdtemp(path.join(tmpdir(), "pf-static-privacy-")), outside = await mkdtemp(path.join(tmpdir(), "pf-static-outside-"));
+async function put(relative, text) { const file = path.join(fixture, relative); await mkdir(path.dirname(file), { recursive: true }); await writeFile(file, text); }
+for (const [file, text] of [["app/index.html", "PUBLIC_APP"], ["app/js/main.js", "PUBLIC_SCRIPT"], ["index.html", "PUBLIC_WEBSITE"], ["void.js", "PUBLIC_VOID"],
+  ["void.css", "PUBLIC_STYLE"], ["favicon.svg", "PUBLIC_ICON"], ["robots.txt", "PUBLIC_ROBOTS"], ["sitemap.xml", "PUBLIC_SITEMAP"], ["assets/logo.svg", "PUBLIC_ASSET"],
+  ["support/index.html", "PUBLIC_SUPPORT"], ["phantomstore/termina/index.html", "PUBLIC_STORE"], ["downloads/phantomforce-demo.zip", "PUBLIC_ZIP"],
+  ["downloads/phantomforce-demo/README.txt", "PUBLIC_DOWNLOAD_README"], ["app/downloads/PhantomForce.bin", "PUBLIC_BIN"], ["app/.phantomforce-sync.json", '{"fixture":true}'],
+  ["app/games/shared/mods/phantom-strike/.enabled.json", '{"fixture":true}'], ["server/.local/chicagoshots-feedback/feedback.json", "PRIVATE_FIXTURE"],
+  ["server/private-data.txt", "PRIVATE_FIXTURE"], ["server/index.html", "PRIVATE_FIXTURE"], [".git/config", "PRIVATE_FIXTURE"], ["docs/internal.md", "PRIVATE_FIXTURE"],
+  ["app/games/shared/mods/phantom-strike/.private.json", "PRIVATE_FIXTURE"]]) await put(file, text);
+await writeFile(path.join(outside, "visible.txt"), "OUTSIDE_PRIVATE_FIXTURE");
+await symlink(path.join(fixture, "server"), path.join(fixture, "app", "public-looking-link"), process.platform === "win32" ? "junction" : "dir");
+await symlink(outside, path.join(fixture, "app", "outside-link"), process.platform === "win32" ? "junction" : "dir");
+const reserve = createServer(); reserve.listen(0, "127.0.0.1"); await once(reserve, "listening"); const port = reserve.address().port;
+await new Promise(resolve => reserve.close(resolve));
+const api = createServer((_request, response) => { response.writeHead(200, { "content-type": "application/json" }); response.end('{"ok":true}'); });
+api.listen(0, "127.0.0.1"); await once(api, "listening");
+const child = spawn(process.execPath, ["ops/admin-live/admin-static-server.mjs", "--root", fixture, "--host", "127.0.0.1", "--port", String(port), "--api", `http://127.0.0.1:${api.address().port}`],
+  { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
+const exited = once(child, "exit"); let output = "";
+const ready = new Promise((resolve, reject) => {
+  const timer = setTimeout(() => reject(new Error("Synthetic static server did not start: " + output)), 10000);
+  child.once("error", error => { clearTimeout(timer); reject(error); });
+  child.stdout.on("data", chunk => { output += String(chunk); if (output.includes("phantomforce-admin-static serving")) { clearTimeout(timer); resolve(); } });
+  child.stderr.on("data", chunk => { output += String(chunk); });
+});
+function get(route) {
+  return new Promise((resolve, reject) => {
+    const req = request({ host: "127.0.0.1", port, path: route, method: "GET" }, response => {
+      const chunks = []; response.on("data", chunk => chunks.push(chunk)); response.on("end", () => resolve({ status: response.statusCode, body: Buffer.concat(chunks).toString("utf8") }));
+    });
+    req.setTimeout(3000, () => req.destroy(new Error("Fixture request timed out"))); req.on("error", reject); req.end();
+  });
+}
+try {
+  await ready;
+  for (const [route, marker] of [["/", "PUBLIC_APP"], ["/app/some-client-route", "PUBLIC_APP"], ["/app/js/main.js", "PUBLIC_SCRIPT"], ["/index.html", "PUBLIC_WEBSITE"],
+    ["/void.js", "PUBLIC_VOID"], ["/void.css", "PUBLIC_STYLE"], ["/favicon.svg", "PUBLIC_ICON"], ["/assets/logo.svg", "PUBLIC_ASSET"],
+    ["/support/", "PUBLIC_SUPPORT"], ["/phantomstore/termina/", "PUBLIC_STORE"], ["/downloads/phantomforce-demo.zip", "PUBLIC_ZIP"],
+    ["/downloads/phantomforce-demo/README.txt", "PUBLIC_DOWNLOAD_README"], ["/app/downloads/PhantomForce.bin", "PUBLIC_BIN"],
+    ["/app/.phantomforce-sync.json", "fixture"], ["/app/games/shared/mods/phantom-strike/.enabled.json", "fixture"]]) {
+    const response = await get(route); assert.equal(response.status, 200, route); assert.ok(response.body.includes(marker), route);
+  }
+  for (const route of [...blocked, "/app/public-looking-link/private-data.txt", "/app/public-looking-link/", "/app/outside-link/visible.txt"]) {
+    const response = await get(route); assert.equal(response.status, 403, route); assert.ok(!response.body.includes("PRIVATE_FIXTURE"), route);
+  }
+  console.log("PASS static privacy: actual HTTP server with synthetic files; public assets/downloads/mod configs preserved; private roots, Windows/encoding aliases, traversal, directory-index and outside/private junctions denied.");
+} finally { child.kill(); await exited; await new Promise(resolve => api.close(resolve)); }

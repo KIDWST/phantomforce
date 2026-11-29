@@ -4,6 +4,31 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "private-website-feedback-and-static-boundary",
+      "status": "active",
+      "title": "Website feedback stays private and static serving never exposes repository data",
+      "ownerDecision": "Centralize website feedback and reviews in the correct PhantomForce workspace, preserving optional quoting permission and existing public app/download paths.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/business-workspaces/chicagoshots-feedback-store.ts",
+          "pattern": "publicationStatus: z.literal\\(\"private\"\\)[\\s\\S]*quoteConsent"
+        },
+        {
+          "file": "server/src/business-workspaces/chicagoshots-feedback-routes.ts",
+          "pattern": "bodyLimit: 16384[\\s\\S]*chicagoshots.com[\\s\\S]*feedbackId: result.feedback.id[\\s\\S]*quotePublished: false"
+        },
+        {
+          "file": "ops/admin-live/admin-static-server.mjs",
+          "pattern": "publicDirectories[\\s\\S]*async function safePublicRealPath[\\s\\S]*realpath\\(target\\)"
+        },
+        {
+          "file": "ops/admin-live/admin-static-server.mjs",
+          "pattern": "target = await safePublicRealPath\\(target\\)[\\s\\S]*createReadStream\\(target\\)"
+        }
+      ],
+      "forbiddenPatterns": []
+    },
+    {
       "id": "multi-brand-operations-inbox",
       "status": "active",
       "title": "Brands retain separate inboxes, categories, workflows and analytics",

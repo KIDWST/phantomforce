@@ -20,6 +20,7 @@ import { createBusinessRecord, listBusinessRecords, updateBusinessRecord } from 
 import { registerOccasionallyOddInquiries } from "./business-workspaces/occasionally-odd-inquiries.js";
 import { registerCommerceRoutes } from "./business-workspaces/commerce-routes.js";
 import { registerOperationsInboxRoutes } from "./business-workspaces/operations-inbox-routes.js";
+import { registerChicagoShotsFeedbackRoutes } from "./business-workspaces/chicagoshots-feedback-routes.js";
 import { closeOperationsInboxRetentionSweep, purgeOperationsInboxSource, sweepOperationsInboxRetention } from "./business-workspaces/operations-inbox.js";
 import { registerPrintRunRoutes } from "./business-workspaces/print-run-routes.js";
 import { startBambuCollector } from "./business-workspaces/bambu-collector.js";
@@ -9057,6 +9058,7 @@ app.post("/api/email/provider/events", async (request, reply) => {
 const chicagoShotsInquiryRate = new Map<string, number[]>();
 registerOccasionallyOddInquiries(app);
 registerChicagoShotsWebsiteRoutes(app,(request,reply)=>requireClientWorkspaceView(request,reply,"client-chicagoshots"));
+registerChicagoShotsFeedbackRoutes(app);
 
 app.post("/api/public/chicagoshots/inquiries", async (request, reply) => {
   reply.header("cache-control", "no-store");

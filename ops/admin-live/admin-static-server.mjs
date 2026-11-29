@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { closeSync, createReadStream, existsSync, mkdirSync, openSync, readFileSync } from "node:fs";
-import { access, stat } from "node:fs/promises";
+import { access, realpath, stat } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
@@ -222,11 +222,41 @@ function send(res, status, body, type = "text/plain; charset=utf-8") {
 }
 
 function safePath(urlPath) {
-  const decoded = decodeURIComponent(urlPath.split("?")[0] || "/");
+  if (typeof urlPath !== "string") return null;
+  const raw = urlPath.split("?")[0] || "/";
+  if (!raw.startsWith("/") || raw.startsWith("//") || raw.length > 4096 || /%(?:2f|5c|3a)/iu.test(raw)) return null;
+  let decoded;
+  try { decoded = decodeURIComponent(raw); } catch { return null; }
+  if (/[\\:%\u0000-\u001f\u007f]/u.test(decoded) || decoded.includes("//")) return null;
+  const manifest = raw === "/app/.phantomforce-sync.json";
+  const modConfig = /^\/app\/games\/shared\/mods\/[a-z0-9][a-z0-9_-]{0,79}\/\.enabled\.json$/u.test(raw);
+  const segments = decoded.split("/").slice(1).filter(Boolean);
+  const privateNames = new Set(["server", "node_modules", "ops", "scripts", "docs", "private", "runtime", "config", "storage", "tmp", "tools", "artifacts", "agent_handoffs", "golden-path", "backups", "logs", "secrets", "credentials"]);
+  for (const segment of segments) {
+    if (segment === "." || segment === ".." || segment !== segment.trim() || segment.endsWith(".")
+      || /^(?:con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(segment)
+      || privateNames.has(segment.toLowerCase())
+      || (segment.startsWith(".") && !(manifest && segment === ".phantomforce-sync.json") && !(modConfig && segment === ".enabled.json"))) return null;
+  }
+  const rootFiles = new Set(["index.html", "404.html", "void.js", "void.css", "favicon.svg", "favicon.ico", "robots.txt", "sitemap.xml", "manifest.json", "manifest.webmanifest", "site.webmanifest"]);
+  const publicDirectories = new Set(["app", "assets", "downloads", "phantomstore", "support"]);
+  if (segments.length && !(segments.length === 1 && rootFiles.has(segments[0].toLowerCase())) && !publicDirectories.has(segments[0].toLowerCase())) return null;
   const normalized = decoded === "/" || decoded === "/app" || decoded === "/app/" ? "/app/index.html" : decoded;
   const joined = path.resolve(repoRoot, `.${normalized}`);
-  if (joined !== repoRoot && !joined.startsWith(`${repoRoot}${path.sep}`)) return null;
+  const relative = path.relative(repoRoot, joined);
+  if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) return null;
   return joined;
+}
+
+// Revalidate after directory-index/SPA resolution. A public-looking symlink or
+// junction must not expose another repository directory or anything outside it.
+async function safePublicRealPath(target) {
+  try {
+    const [actualRoot, actualTarget] = await Promise.all([realpath(repoRoot), realpath(target)]);
+    const relative = path.relative(actualRoot, actualTarget);
+    if (!relative || relative === ".." || relative.startsWith(".." + path.sep) || path.isAbsolute(relative)) return null;
+    return safePath("/" + relative.split(path.sep).join("/")) ? actualTarget : null;
+  } catch { return null; }
 }
 
 async function fileExists(filePath) {
@@ -242,6 +272,7 @@ function shouldProxy(urlPath) {
   return urlPath === "/api/public/chicagoshots/inquiries"
     || urlPath === "/api/public/occasionally-odd/inquiries"
     || urlPath === "/api/public/chicagoshots/website-events"
+    || urlPath === "/api/public/chicagoshots/feedback"
     || urlPath === "/session"
     || urlPath === "/sessions"
     || urlPath === "/orgs"
@@ -1055,6 +1086,12 @@ createServer(async (req, res) => {
     if (!info.isFile()) throw new Error("not a file");
   } catch {
     send(res, 404, "Not found");
+    return;
+  }
+
+  target = await safePublicRealPath(target);
+  if (!target) {
+    send(res, 403, "Forbidden");
     return;
   }
 

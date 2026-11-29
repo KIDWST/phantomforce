@@ -192,7 +192,7 @@ function mergeSources(doc: InboxDocument, results: OperationsInboxSourceResult[]
       const changed = existing && Object.entries(sourceFields).some(([key, value]) => existing[key as keyof OperationsInboxItem] !== value);
       const item: OperationsInboxItem = {
         ...sourceFields, id, tenantId: doc.tenantId, source, sourceId, origin: "source", readOnlySource: true,
-        status: existing?.status || "new", priority: existing?.priority || "normal", categoryId: existing?.categoryId || (raw.kind === "inquiry" ? "inquiries" : source === "email" ? "email" : "general"),
+        status: existing?.status || "new", priority: existing?.priority || "normal", categoryId: existing?.categoryId || (raw.kind === "inquiry" ? "inquiries" : raw.kind === "review" ? "reviews" : raw.kind === "question" ? "questions" : raw.kind === "concern" ? "concerns" : source === "email" ? "email" : "general"),
         assignee: existing?.assignee || "", notes: existing?.notes || "", version: existing ? existing.version + (changed ? 1 : 0) : 1,
         createdAt: existing?.createdAt || occurredAt, updatedAt: changed ? new Date().toISOString() : existing?.updatedAt || occurredAt,
         lastObservedAt: source === "youtube-comments" ? new Date(observedAt).toISOString() : null,

@@ -104,6 +104,14 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **Private website feedback and static containment (2026-11-29)** - build
+  `phantom-live-20261129-259` connects ChicagoShots feedback to its private Inbox,
+  retaining optional quote permission, retry-safe receipts and email/copy fallback.
+  Static serving is limited to intended public roots/files and validates actual
+  resolved targets after fallback; private server data cannot be streamed through
+  public-looking paths or junctions. Preserve the sync-manifest and game mod
+  metadata exceptions. See `docs/quality/PRIVATE_FEEDBACK_20261129.md` for focused
+  verification and remaining provider work. No production feedback test was sent.
 - **Multi-workspace operations inbox (2026-11-29)** - build
   `phantom-live-20261129-258` adds Hot Flash Docs and Gridiron Queens profiles,
   a durable tenant-scoped Inbox with custom categories and triage, and real

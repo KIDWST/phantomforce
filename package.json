@@ -140,7 +140,9 @@
     "test:social-operations": "node scripts/test-contenthub-integrity.mjs && node scripts/test-contentpublication-client.mjs && node scripts/test-social-publish-attempt.mjs && node scripts/test-social-schedule-management.mjs && node scripts/test-social-audience-insights.mjs && node --import tsx server/scripts/test-social-native-publishing.ts && node --import tsx server/scripts/test-social-analytics-history.ts && node --import tsx server/scripts/test-social-audience-http.ts",
     "test:social-operations:browser": "node scripts/test-social-operations-browser.mjs",
     "test:operations-inbox": "node --import tsx server/scripts/test-audience-business-workspaces.ts && node --import tsx server/scripts/test-operations-inbox.ts && node --import tsx server/scripts/test-social-inbox-reader.ts && node --import tsx server/scripts/test-youtube-authorization-revocation.ts && node scripts/test-operations-inbox-client.mjs",
-    "test:operations-inbox:browser": "node scripts/test-operations-inbox-browser.mjs"
+    "test:operations-inbox:browser": "node scripts/test-operations-inbox-browser.mjs",
+    "test:chicagoshots-feedback": "node --import tsx server/scripts/test-chicagoshots-feedback.ts && node scripts/test-chicagoshots-public-gateway.mjs",
+    "test:admin-static-privacy": "node scripts/test-admin-static-privacy.mjs"
   },
   "engines": {
     "node": ">=22"

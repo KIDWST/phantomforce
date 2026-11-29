@@ -2,6 +2,7 @@ import { getCustomerSocialConnectionStatus } from "../connectors/social-analytic
 import { getYouTubeInboxBinding, getYouTubeInboxSource, isYouTubeInboxBindingCurrent, readYouTubeInbox, type YouTubeInboxBinding } from "../connectors/social-inbox-reader.js";
 import { listChicagoShotsInquiries } from "../phantom-ai/chicagoshots-inquiry-store.js";
 import { readWorkGraphDocument, type WorkGraphDocument } from "../workforce/work-graph.js";
+import { projectChicagoShotsFeedbackForInbox } from "./chicagoshots-feedback-inbox.js";
 import type { OperationsInboxOptions, OperationsInboxProjection, OperationsInboxSource } from "./operations-inbox.js";
 
 type Source = Omit<OperationsInboxSource, "lastSyncedAt">;
@@ -34,6 +35,9 @@ export function defaultOperationsInboxSources(tenantId: string): OperationsInbox
     { ...source("website", "Website inquiries", tenantId === "client-chicagoshots"
       ? "The most recent 200 ChicagoShots website inquiries. Triage here preserves the original inquiry and CRM workflow."
       : "Connect a website intake source for this workspace.", tenantId === "client-chicagoshots" ? "ready" : "not_configured", tenantId === "client-chicagoshots"), connectionState: tenantId === "client-chicagoshots" ? "connected" : "not_connected" },
+    { ...source("website-feedback", "Website feedback", tenantId === "client-chicagoshots"
+      ? "Private feedback submitted through ChicagoShots' website, including concerns and negative experiences. Quote permission never publishes a testimonial automatically."
+      : "Connect a feedback intake source for this workspace.", tenantId === "client-chicagoshots" ? "ready" : "not_configured", tenantId === "client-chicagoshots"), connectionState: tenantId === "client-chicagoshots" ? "connected" : "not_connected" },
     source("email", "Email replies", "Verified replies to messages sent through PhantomForce only. A full mailbox reader is not connected.", "partial", true),
   ];
   try {
@@ -72,6 +76,7 @@ export function defaultOperationsInboxSources(tenantId: string): OperationsInbox
         title: `${inquiry.projectType || "Website"} inquiry: ${inquiry.name}`.slice(0, 300), body: inquiry.message,
         author: `${inquiry.name}${inquiry.email ? ` <${inquiry.email}>` : ""}`.slice(0, 300), occurredAt: inquiry.createdAt, url: "https://chicagoshots.com/" }));
     } }] : []),
+    ...(tenantId === "client-chicagoshots" ? [{ source: sources.find(row => row.id === "website-feedback")!, load: projectChicagoShotsFeedbackForInbox }] : []),
     { source: sources.find(row => row.id === "email")!, load: async () => projectVerifiedOperationsEmailReplies(tenantId, await readWorkGraphDocument(tenantId)) },
   ], syncSources: async scope => {
     if (!youtubeEnabled) return [{ source: sources.find(row => row.id === "youtube-comments")!, items: [], failed: true }];

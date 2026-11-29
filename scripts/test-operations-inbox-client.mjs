@@ -3,6 +3,9 @@ import { createOperationsInboxClient, filterOperationsInbox, operationsSourceRea
 
 let checks = 0;
 const check = (assertion) => { assertion(); checks++; };
+check(() => assert.equal(operationsSourceUrl({ source: 'website-feedback', url: 'https://chicagoshots.com/reviews/' }), 'https://chicagoshots.com/reviews/'));
+check(() => assert.equal(operationsSourceUrl({ source: 'website-feedback', url: 'https://other-business.example/reviews/' }), ''));
+check(() => assert.equal(operationsSourceUrl({ source: 'website-feedback', url: 'javascript:alert(1)' }), ''));
 const item = (id, extra = {}) => ({ id, tenantId: 'brand-a', source: 'manual', sourceLabel: 'Manual', kind: 'note', title: `Saved ${id}`, body: 'A real saved note', status: 'new', priority: 'normal', categoryId: 'general', version: 1, occurredAt: '2026-11-29T18:00:00Z', ...extra });
 const response = (payload, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => payload });
 const payload = extra => ({ ok: true, tenant_id: 'brand-a', canManage: true, items: [], categories: [{ id: 'general', name: 'General', version: 1 }], sources: [], ...extra });
