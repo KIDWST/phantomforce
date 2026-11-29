@@ -25,7 +25,8 @@ let checks = 0;
 const check = (run: () => void) => { run(); checks++; };
 
 const catalog = databaseBusinessWorkspaces(owner, await db.org.findMany());
-check(() => assert.deepEqual(catalog.map(item => item.tenantId), rows.map(row => row.id)));
+const activeRows = rows.filter((row) => row.id !== "occasionally-odd");
+check(() => assert.deepEqual(catalog.map(item => item.tenantId), activeRows.map(row => row.id), "Retired organizations are omitted even when the database row is present."));
 check(() => assert.equal(catalog.some(item => ["phantomforce", "phantomforce-owner"].includes(item.tenantId)), false, "Synthetic legacy namespaces are not database organization choices."));
 check(() => assert.equal(catalog.find(item => item.tenantId === "phantomforce-internal")?.businessId, "phantomforce"));
 check(() => assert.equal(catalog.find(item => item.tenantId === "phantomforce-internal")?.name, "Existing PhantomForce"));
@@ -41,9 +42,11 @@ for (const absent of ["phantomforce", "phantomforce-owner"]) {
 const customerCatalog = databaseBusinessWorkspaces(customer, await db.org.findMany());
 check(() => assert.deepEqual(customerCatalog.map(item => item.tenantId), ["customer-fixture"], "A customer cannot inherit other rows even if an adapter supplies them."));
 check(() => assert.equal(customerCatalog[0].canManage, true, "Business ownership remains separate from platform administration."));
-check(() => assert.equal(databaseOrganizationSwitchError(customer, "occasionally-odd", true), "not_a_member"));
+for (const session of [owner, customer]) {
+  check(() => assert.equal(databaseOrganizationSwitchError(session, "occasionally-odd", true), "org_not_found"));
+}
 check(() => assert.deepEqual(databaseBusinessWorkspaces(owner, []), [], "An empty database cannot fabricate switchable organizations."));
-check(() => assert.equal(databaseBusinessWorkspaces(owner, [...rows, rows[0]]).length, rows.length));
+check(() => assert.equal(databaseBusinessWorkspaces(owner, [...rows, rows[0]]).length, activeRows.length));
 check(() => assert.deepEqual(rows, before));
 check(() => assert.ok(authorizedBusinessWorkspaces({ id: "owner-admin", label: "Legacy owner", role: "admin", canManageAccess: true }).some(item => item.tenantId === "phantomforce-owner"), "Non-database owner compatibility keeps its existing private namespace."));
 

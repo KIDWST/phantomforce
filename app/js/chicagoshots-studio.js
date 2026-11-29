@@ -1,9 +1,15 @@
-import { session } from "./store.js?v=phantom-live-20261124-254";
+import { currentWs, session } from "./store.js?v=phantom-live-20261124-257";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261124-257";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
 const CONNECTED = new Set(["CONNECTED", "LIMITED_PERMISSIONS"]);
+const OPEN_INQUIRY = new Set(["new", "reviewing", "qualified"]);
+const INQUIRY_LABELS = { new: "New", reviewing: "Reviewing", qualified: "Qualified", booked: "Booked", closed: "Closed" };
+const chicagoDay = new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeZone: "America/Chicago" });
+const eventDay = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
 const thumbUrls = new Map();
+const inquiryCrmStates = new Map();
 let studioRoot = null;
 let studioOpts = {};
 let studioState = { status: "idle", data: null, error: "", upload: null, uploadCampaignId: "" };
@@ -51,6 +57,13 @@ function shortDate(value) {
     : "Review";
 }
 
+function calendarDay(value) {
+  const day = String(value || "").trim();
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(day)) return null;
+  const date = new Date(`${day}T00:00:00Z`);
+  return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === day ? date : null;
+}
+
 function statusClass(value) {
   return String(value || "").toLowerCase().replace(/[^a-z0-9]+/g, "-");
 }
@@ -87,17 +100,31 @@ async function copyCampaignLink(tag, name) {
 }
 
 async function loadStudio(force = false) {
-  if (studioState.status === "loading" || (studioState.status === "ready" && !force)) return;
-  studioState = { ...studioState, status: "loading", error: "" };
+  const workspace = currentWs();
+  const sameWorkspace = studioState.workspace === workspace;
+  if (sameWorkspace && (studioState.status === "loading" || (studioState.status === "ready" && !force))) return;
+  if (!sameWorkspace) inquiryCrmStates.clear();
+  const crmStatesAtLoad = new Map(inquiryCrmStates);
+  studioState = { ...studioState, workspace, status: "loading", error: "" };
   rerender();
   try {
-    const [data,website] = await Promise.all([
+    const [data, website, production] = await Promise.all([
       api("/phantom-ai/ops/chicagoshots/studio?limit=12"),
       api("/phantom-ai/ops/chicagoshots/website-metrics").catch(()=>({ok:false})),
+      api("/api/business-workspaces/records", {
+        headers: { "x-phantomforce-business": workspace },
+        signal: AbortSignal.timeout(10_000),
+      }).catch(() => null),
     ]);
-    data.website=website;
+    if (studioState.workspace !== workspace || currentWs() !== workspace) return;
+    data.website = website;
+    data.production = production;
+    for (const [id, state] of crmStatesAtLoad) {
+      if (!state.pending && inquiryCrmStates.get(id) === state) inquiryCrmStates.delete(id);
+    }
     studioState = { ...studioState, status: "ready", data, error: "" };
   } catch (error) {
+    if (studioState.workspace !== workspace || currentWs() !== workspace) return;
     studioState = { ...studioState, status: "error", error: error?.message || "ChicagoShots Studio could not load." };
   }
   rerender();
@@ -282,12 +309,21 @@ function heroMarkup(data) {
     </section>`;
 }
 
-function runwayMarkup() {
+function runwayMarkup(production, workspace) {
+  const records = production?.records;
+  const available = production?.tenant_id === workspace && Array.isArray(records)
+    && records.every((record) => (record?.businessId || record?.tenantId || record?.ws) === workspace);
+  const today = chicagoDay.format(new Date());
+  const upcoming = available
+    ? records.filter((record) => record.kind === "shoot" && record.status === "scheduled" && calendarDay(record.due) && record.due >= today)
+      .sort((a, b) => a.due.localeCompare(b.due)).slice(0, 3)
+    : [];
   return `
-    <section class="cs-runway" aria-label="Production runway">
-      <article><span>SEP 26</span><div><b>Wedding production</b><i>Capture plan · backup audio · delivery map</i></div><em>BOOKED</em></article>
-      <article><span>OCT</span><div><b>Doctor-hosted conference</b><i>Speaker coverage · interviews · expert cutdowns</i></div><em>BOOKED</em></article>
-      <article><span>ONGOING</span><div><b>Menopause podcast</b><i>Episodes · clips · thumbnails · distribution</i></div><em>CONTENT ENGINE</em></article>
+    <section class="cs-runway" aria-labelledby="cs-runway-title">
+      <header><h3 id="cs-runway-title">Upcoming shoots</h3><button class="cs-button" type="button" data-open-ws="business-bookings">Open bookings</button></header>
+      ${upcoming.length
+        ? `<div class="cs-runway-shoots">${upcoming.map((record) => `<article><time datetime="${esc(record.due)}">${esc(eventDay.format(calendarDay(record.due)))}</time><div><b>${esc(record.title)}</b>${record.customer ? `<span>${esc(record.customer)}</span>` : ""}</div></article>`).join("")}</div>`
+        : `<p class="cs-empty">${available ? "No upcoming shoots are scheduled." : "Shoot plans are unavailable. Open bookings to check the schedule."}</p>`}
     </section>`;
 }
 
@@ -405,15 +441,119 @@ function socialMarkup(data) {
     </section>`;
 }
 
+function inquiryPriority(inquiry, today) {
+  if (!OPEN_INQUIRY.has(inquiry.status)) return 3;
+  const date = calendarDay(inquiry.eventDate);
+  const days = date && today ? (date - today) / 86_400_000 : Infinity;
+  if (days >= 0 && days <= 7) return 0;
+  return inquiry.status === "new" ? 1 : 2;
+}
+
+function inquiryCrmControls(inquiry, canAdd) {
+  const state = inquiryCrmStates.get(inquiry.id);
+  if (inquiry.crm_contact_id || state?.contactId) {
+    return '<button class="cs-button" type="button" data-cs-inbox-crm>Open CRM</button>';
+  }
+  if (!canAdd || !inquiry.id || inquiry.status === "closed") return "";
+  const pending = state?.pending === true;
+  return `<button class="cs-button cs-inquiry-add" type="button" data-cs-inquiry-add="${esc(inquiry.id)}"${pending ? ' aria-disabled="true" aria-busy="true"' : ""}>${pending ? "Adding…" : state?.failed ? "Retry CRM add" : "Add to CRM"}</button>`;
+}
+
+function inquiryCrmFeedback(inquiry) {
+  const state = inquiryCrmStates.get(inquiry.id);
+  if (state?.pending) return "Adding contact to CRM.";
+  if (state?.failed) return "Couldn’t add contact. Please try again.";
+  if (state?.result === "created") return "Contact added to CRM.";
+  if (state?.result === "existing") return "Contact already in CRM.";
+  return inquiry.crm_contact_id ? "In CRM" : "";
+}
+
+function inquiryRowMarkup(inquiry, canAdd, today) {
+  const date = calendarDay(inquiry.eventDate);
+  const status = INQUIRY_LABELS[inquiry.status] || "Needs review";
+  const comingUp = inquiryPriority(inquiry, today) === 0;
+  const followup = inquiry.budget || inquiry.message;
+  return `
+    <li class="cs-inquiry-row${comingUp ? " is-upcoming" : ""}" data-cs-inquiry="${esc(inquiry.id)}">
+      <div class="cs-inquiry-project">
+        <div class="cs-inquiry-badges"><span class="cs-inquiry-status${inquiry.status === "new" ? " is-new" : ""}">${esc(status)}</span>${comingUp ? '<span class="cs-inquiry-status is-soon">Within 7 days</span>' : ""}</div>
+        <h4>${esc(inquiry.projectType || "Project inquiry")}</h4>
+        <p>${esc(inquiry.name || "Name unavailable")}</p>
+      </div>
+      <dl class="cs-inquiry-details">
+        <div><dt>Requested date</dt><dd>${date ? `<time datetime="${esc(inquiry.eventDate.trim())}">${esc(eventDay.format(date))}</time>` : esc(inquiry.eventDate || "Flexible")}</dd></div>
+        <div><dt>Location</dt><dd>${esc(inquiry.location || "To be confirmed")}</dd></div>
+      </dl>
+      <div class="cs-inquiry-action">
+        <div data-cs-inquiry-controls>${inquiryCrmControls(inquiry, canAdd)}</div>
+        <span role="status" data-cs-inquiry-feedback>${esc(inquiryCrmFeedback(inquiry))}</span>
+      </div>
+      ${followup ? `<details class="cs-inquiry-brief"><summary>Project brief</summary>${inquiry.budget ? `<p><b>Budget</b> ${esc(inquiry.budget)}</p>` : ""}${inquiry.message ? `<p>${esc(inquiry.message)}</p>` : ""}</details>` : ""}
+    </li>`;
+}
+
+function websiteInboxMarkup(data) {
+  const inbox = data.inquiries;
+  const available = Array.isArray(inbox?.recent);
+  const today = calendarDay(chicagoDay.format(new Date()));
+  const inquiries = available ? [...inbox.recent].sort((a, b) => inquiryPriority(a, today) - inquiryPriority(b, today)) : [];
+  const newCount = inbox?.new;
+  return `
+    <section class="cs-inbox" aria-labelledby="cs-inbox-title" data-cs-inbox>
+      <header class="cs-inbox-head">
+        <div><p class="cs-eyebrow">CHICAGOSHOTS.COM</p><h2 id="cs-inbox-title">Website inquiries</h2></div>
+        ${available && Number.isInteger(newCount) ? `<p class="cs-inbox-count"><b>${newCount.toLocaleString()}</b> new ${newCount === 1 ? "request" : "requests"}</p>` : ""}
+        <button class="cs-button" type="button" data-cs-inbox-crm>Open CRM</button>
+      </header>
+      ${inquiries.length
+        ? `<ol class="cs-inquiry-list">${inquiries.map((inquiry) => inquiryRowMarkup(inquiry, inbox.can_add_to_crm === true, today)).join("")}</ol>`
+        : `<p class="cs-inbox-empty">${available ? "No website inquiries yet. Requests from your contact form will appear here." : "The website inbox is unavailable. Refresh to try again."}</p>`}
+    </section>`;
+}
+
+function updateInquiryCrmRow(inquiry, canAdd) {
+  const rows = studioRoot?.querySelectorAll("[data-cs-inquiry]") || [];
+  const row = Array.from(rows).find((item) => item.dataset.csInquiry === inquiry.id);
+  if (!row) return;
+  const controls = row.querySelector("[data-cs-inquiry-controls]");
+  const focus = controls.contains(document.activeElement);
+  controls.innerHTML = inquiryCrmControls(inquiry, canAdd);
+  row.querySelector("[data-cs-inquiry-feedback]").textContent = inquiryCrmFeedback(inquiry);
+  if (focus) controls.querySelector("button")?.focus({ preventScroll: true });
+}
+
+async function addInquiryToCrm(id) {
+  const workspace = currentWs();
+  const inbox = studioState.status === "ready" && studioState.workspace === workspace ? studioState.data?.inquiries : null;
+  const inquiry = inbox?.recent?.find((item) => item.id === id);
+  const state = inquiryCrmStates.get(id);
+  if (!inquiry || inbox.can_add_to_crm !== true || inquiry.status === "closed" || inquiry.crm_contact_id || state?.pending || state?.contactId) return;
+  inquiryCrmStates.set(id, { pending: true });
+  updateInquiryCrmRow(inquiry, true);
+  try {
+    const receipt = await api(`/phantom-ai/ops/chicagoshots/inquiries/${encodeURIComponent(id)}/crm`, { method: "POST", signal: AbortSignal.timeout(20_000) });
+    if (studioState.workspace !== workspace) return;
+    if (receipt.ok !== true || !["created", "existing"].includes(receipt.result) || typeof receipt.contactId !== "string" || !receipt.contactId) {
+      throw new Error("Missing CRM receipt.");
+    }
+    inquiryCrmStates.set(id, { result: receipt.result, contactId: receipt.contactId });
+    invalidateOrgCrmCache(workspace);
+  } catch {
+    if (studioState.workspace !== workspace) return;
+    inquiryCrmStates.set(id, { failed: true });
+  }
+  const currentInbox = studioState.data?.inquiries;
+  const currentInquiry = currentInbox?.recent?.find((item) => item.id === id);
+  if (currentInquiry) updateInquiryCrmRow(currentInquiry, currentInbox.can_add_to_crm === true);
+}
+
 function crmMarkup(data) {
   const drafts = data.response_drafts || [];
   const contacts = data.crm?.contacts || [];
-  const inquiries = data.inquiries?.recent || [];
   return `
     <section class="cs-panel cs-crm-panel">
       <header><div><p class="cs-eyebrow">03 · CONVERT</p><h3>NexProspex live desk</h3></div><button class="cs-link" type="button" data-open-ws="leads">Open CRM →</button></header>
       <div class="cs-crm-proof"><span><b>${Number(data.crm?.summary?.active_sequences || 0)}</b> active sequences</span><span><b>${Number(data.crm?.summary?.responses_received || 0)}</b> responses detected</span><span><b>${Number(data.crm?.summary?.suppressed_contacts || 0)}</b> suppressed safely</span></div>
-      ${inquiries.length ? `<div class="cs-inquiries"><h4>New from ChicagoShots.com</h4>${inquiries.slice(0, 4).map((inquiry) => `<article><div><b>${esc(inquiry.name)} · ${esc(inquiry.projectType)}</b><span>${esc(inquiry.eventDate || "Date open")} · ${esc(inquiry.location || "Location open")}</span></div><em>${esc(inquiry.status)}</em></article>`).join("")}</div>` : ""}
       <div class="cs-reply-head"><div><b>Automatic response drafts</b><span>PhantomForce writes them; you approve them; nothing auto-sends.</span></div><button class="cs-button cs-button-primary" type="button" data-cs-queue-replies ${drafts.every((draft) => draft.already_queued) ? "disabled" : ""}>Queue next 8 for review</button></div>
       <div class="cs-replies">
         ${drafts.slice(0, 5).map((draft) => `<article>
@@ -446,16 +586,25 @@ function siteMarkup(data) {
 
 function renderReady(data) {
   return `<div class="cs-studio">
+    ${websiteInboxMarkup(data)}
     ${heroMarkup(data)}
-    ${runwayMarkup()}
+    ${runwayMarkup(data.production, studioState.workspace)}
     ${campaignMarkup(data)}
     ${metricsMarkup(data)}
     <div class="cs-grid">${mediaMarkup(data)}${socialMarkup(data)}${crmMarkup(data)}${siteMarkup(data)}</div>
-    <footer class="cs-footer"><b>ChicagoShots runs on PhantomForce.</b><span>CRM source is read-only · drafts require approval · external actions require provider confirmation.</span><button type="button" data-cs-refresh>Refresh all</button></footer>
+    <footer class="cs-footer"><b>ChicagoShots runs on PhantomForce.</b><span>NexProspex is read-only. Reply drafts require approval.</span><button type="button" data-cs-refresh>Refresh all</button></footer>
   </div>`;
 }
 
 function wire(root) {
+  root.querySelector("[data-cs-inbox]")?.addEventListener("click", (event) => {
+    const add = event.target.closest("[data-cs-inquiry-add]");
+    if (add?.dataset.csInquiryAdd) void addInquiryToCrm(add.dataset.csInquiryAdd);
+    if (event.target.closest("[data-cs-inbox-crm]")) {
+      invalidateOrgCrmCache(currentWs());
+      studioOpts.openWorkspace?.("leads");
+    }
+  });
   const input = root.querySelector("[data-cs-upload-input]");
   const campaignSelect = root.querySelector("[data-cs-upload-campaign]");
   campaignSelect?.addEventListener("change", () => {
@@ -540,6 +689,6 @@ function rerender() {
 export function renderChicagoShotsStudio(root, opts = {}) {
   studioRoot = root;
   studioOpts = opts;
-  rerender();
+  if (studioState.status === "loading" && studioState.workspace === currentWs()) rerender();
   void loadStudio(true);
 }

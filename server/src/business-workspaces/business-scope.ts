@@ -2,15 +2,17 @@ import type { FastifyRequest } from "fastify";
 import type { AccessSession } from "../access/session.js";
 
 export const BUSINESS_HEADER = "x-phantomforce-business";
+export const CHICAGOSHOTS_TENANT_ID = "client-chicagoshots";
+export const RETIRED_OCCASIONALLY_ODD_TENANT_ID = "occasionally-odd";
 export type BusinessProfile = {
   id: string; tenantId: string; name: string; contactEmail?: string; assistantContext: string;
 };
 export const BUSINESS_PROFILES: readonly BusinessProfile[] = [
   { id: "phantomforce", tenantId: "phantomforce", name: "PhantomForce",
     assistantContext: "AI-assisted business operations, websites, leads and approval-gated automation. External actions require verified approval and execution receipts." },
-  { id: "chicagoshots", tenantId: "client-chicagoshots", name: "ChicagoShots",
+  { id: "chicagoshots", tenantId: CHICAGOSHOTS_TENANT_ID, name: "ChicagoShots",
     assistantContext: "Media services: sports videography, leads and CRM, bookings, shoot calendar, client projects, editing and deliverables, invoices, gear checkout, marketing and analytics. Preserve client and athlete permissions. Public posts and outreach require approval. Commerce manufacturing and shop inventory belong to other workspaces." },
-  { id: "occasionallyodd", tenantId: "occasionally-odd", name: "Occasionally Odd", contactEmail: "occasionallyoddsupport@gmail.com",
+  { id: "occasionallyodd", tenantId: RETIRED_OCCASIONALLY_ODD_TENANT_ID, name: "Occasionally Odd", contactEmail: "occasionallyoddsupport@gmail.com",
     assistantContext: "Commerce and manufacturing: seasonal made-to-order decor, custom and bulk orders, products and SKU economics, one shared inventory pool across channels, material/component reservations, printer-hour capacity, production, quality checks, packing, shipping, customers and marketing. Use actual saved order and capacity evidence; printer status is locally recorded unless telemetry is connected. Sales-channel setup does not imply authorized order or inventory sync. Warn about ship-by risks, material shortages and poor contribution per printer-hour. Horror merchandise may use third-party characters only when a documented license authorizes that use. Contact: occasionallyoddsupport@gmail.com." },
 ];
 
@@ -82,7 +84,7 @@ export function authorizedBusinessWorkspaces(session: AccessSession) {
   const tenants = session.isSuperAdmin || (!Array.isArray(session.memberships) && session.canManageAccess)
     ? [...new Set([...businessProfiles().map((profile) => profile.tenantId), ...(session.memberships ?? []).map((membership) => membership.orgId), "phantomforce-owner"])]
     : session.memberships?.map((membership) => membership.orgId) ?? [session.orgId || session.clientId].filter(Boolean) as string[];
-  return tenants.map((tenantId) => {
+  return tenants.filter((tenantId) => tenantId !== RETIRED_OCCASIONALLY_ODD_TENANT_ID).map((tenantId) => {
     const profile = businessProfile(tenantId);
     return { tenantId, businessId: profile?.id || null,
       name: tenantId === "phantomforce-owner" ? "PhantomForce — legacy private records" : profile?.name || session.memberships?.find((membership) => membership.orgId === tenantId)?.orgName || "Business workspace",
@@ -94,6 +96,7 @@ export function authorizedBusinessWorkspaces(session: AccessSession) {
 
 /** Shared by the database picker and actual organization-switch target check. */
 export function databaseOrganizationSwitchError(session: Pick<AccessSession, "isSuperAdmin" | "memberships">, orgId: string, exists: boolean) {
+  if (orgId === RETIRED_OCCASIONALLY_ODD_TENANT_ID) return "org_not_found" as const;
   if (!session.isSuperAdmin && !session.memberships?.some(member => member.orgId === orgId)) return "not_a_member" as const;
   return exists ? null : "org_not_found" as const;
 }

@@ -184,3 +184,8 @@ export async function listChicagoShotsInquiries(limit = 50, root?: string) {
     .sort((left, right) => Date.parse(right.createdAt) - Date.parse(left.createdAt))
     .slice(0, safeLimit);
 }
+
+export async function getChicagoShotsInquiry(id: string) {
+  const document = await readDocument();
+  return document.inquiries.find((inquiry) => inquiry.id === id);
+}

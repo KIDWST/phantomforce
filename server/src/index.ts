@@ -286,7 +286,8 @@ import {
 } from "./phantom-ai/chicagoshots-proposal-history.js";
 import { getChicagoShotsNexProspexCrm } from "./phantom-ai/chicagoshots-nexprospex-crm.js";
 import { buildChicagoShotsReplyDrafts } from "./phantom-ai/chicagoshots-studio.js";
-import { createChicagoShotsInquiry, listChicagoShotsInquiries } from "./phantom-ai/chicagoshots-inquiry-store.js";
+import { createChicagoShotsInquiry, getChicagoShotsInquiry, listChicagoShotsInquiries } from "./phantom-ai/chicagoshots-inquiry-store.js";
+import { CHICAGOSHOTS_WORKSPACE_ID, addChicagoShotsInquiryToCrm, findChicagoShotsInquiryContacts } from "./phantom-ai/chicagoshots-inquiry-crm.js";
 import { createChicagoShotsCampaign, listChicagoShotsCampaigns, updateChicagoShotsCampaignDeliverable } from "./phantom-ai/chicagoshots-campaign-store.js";
 import { buildLiveSmokePreflightReport } from "./phantom-ai/live-smoke-preflight.js";
 import {
@@ -9341,7 +9342,40 @@ app.get("/phantom-ai/ops/chicagoshots/nexprospex-crm", async (request, reply) =>
   }
 });
 
-const CHICAGOSHOTS_WORKSPACE_ID = "client-chicagoshots";
+function chicagoShotsInquiryManager(session: AccessSession) {
+  const dbSession = asDatabaseSession(session);
+  if (dbSession?.orgId === CHICAGOSHOTS_WORKSPACE_ID && canManageOrg(dbSession, CHICAGOSHOTS_WORKSPACE_ID)) {
+    return dbSession;
+  }
+}
+
+const ChicagoShotsInquiryCrmParams = z.object({ inquiryId: z.string().uuid() });
+
+app.post("/phantom-ai/ops/chicagoshots/inquiries/:inquiryId/crm", async (request, reply) => {
+  reply.header("cache-control", "no-store");
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const manager = chicagoShotsInquiryManager(session);
+  if (!manager) {
+    return reply.code(403).send({ ok: false, error: "Select ChicagoShots and sign in with an organization owner or admin role." });
+  }
+  const params = ChicagoShotsInquiryCrmParams.safeParse(request.params);
+  if (!params.success) return reply.code(400).send({ ok: false, error: "Invalid inquiry ID." });
+  const db = crmDb(reply);
+  if (!db) return reply;
+
+  try {
+    const inquiry = await getChicagoShotsInquiry(params.data.inquiryId);
+    if (!inquiry) return reply.code(404).send({ ok: false, error: "ChicagoShots inquiry not found." });
+    if (!inquiry.email?.trim() || !inquiry.name?.trim()) {
+      return reply.code(422).send({ ok: false, error: "The inquiry needs a name and email to be added to CRM." });
+    }
+    const result = await addChicagoShotsInquiryToCrm(db, inquiry, manager.email);
+    return reply.code(result.result === "created" ? 201 : 200).send({ ok: true, ...result });
+  } catch {
+    return reply.code(503).send({ ok: false, error: "ChicagoShots CRM could not record the inquiry. Try again." });
+  }
+});
 
 app.get("/phantom-ai/ops/chicagoshots/studio", async (request, reply) => {
   const session = requireClientWorkspaceView(request, reply, CHICAGOSHOTS_WORKSPACE_ID);
@@ -9371,6 +9405,11 @@ app.get("/phantom-ai/ops/chicagoshots/studio", async (request, reply) => {
     }, {});
     const socialConnections = getCustomerSocialConnectionStatus(CHICAGOSHOTS_WORKSPACE_ID);
     const providers = Array.isArray(socialConnections.providers) ? socialConnections.providers : [];
+    const recentInquiries = inquiries.slice(0, limit);
+    const inquiryManager = chicagoShotsInquiryManager(session);
+    const inquiryContacts = inquiryManager && prisma
+      ? await findChicagoShotsInquiryContacts(prisma, recentInquiries).catch(() => undefined)
+      : undefined;
 
     return {
       ok: true,
@@ -9414,7 +9453,11 @@ app.get("/phantom-ai/ops/chicagoshots/studio", async (request, reply) => {
       inquiries: {
         total: inquiries.length,
         new: inquiries.filter((inquiry) => inquiry.status === "new").length,
-        recent: inquiries.slice(0, limit),
+        can_add_to_crm: Boolean(inquiryManager && prisma && getPaywallDecision(session).canWrite),
+        recent: recentInquiries.map((inquiry) => ({
+          ...inquiry,
+          crm_contact_id: inquiryContacts?.get(inquiry.id)?.contactId ?? null,
+        })),
       },
       campaigns: campaigns.map((campaign) => {
         const attributedInquiries = inquiries.filter((inquiry) => inquiry.attribution?.campaignId === campaign.id);

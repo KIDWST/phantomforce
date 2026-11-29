@@ -5,11 +5,17 @@ import Fastify from 'fastify';import cors from '@fastify/cors';
 import {registerOccasionallyOddInquiries} from '../src/business-workspaces/occasionally-odd-inquiries.js';
 import {createBusinessRecordOnce,listBusinessRecords,updateBusinessRecord} from '../src/business-workspaces/business-records.js';
 const root=await mkdtemp(join(tmpdir(),'odd-inquiry-'));const now=Date.now();
-const app=Fastify();await app.register(cors,{origin:['https://occasionallyodd.com','https://www.occasionallyodd.com']});registerOccasionallyOddInquiries(app,{recordsRoot:root,now:()=>now});
+const app=Fastify();await app.register(cors,{origin:['https://occasionallyodd.com','https://www.occasionallyodd.com']});registerOccasionallyOddInquiries(app,{enabled:true,recordsRoot:root,now:()=>now});
 const headers={origin:'https://occasionallyodd.com'};
 const body=()=>({idempotency_key:randomUUID(),name:'Fixture Customer',email:'fixture@example.com',message:'Please quote delivery.',started_at:now-5000,website:'',items:[{product_id:'chloe-bat',option:'product',quantity:2}]});
 const send=(payload:unknown,h=headers)=>app.inject({method:'POST',url:'/api/public/occasionally-odd/inquiries',headers:h,payload});
 try{
+ const retired=Fastify();registerOccasionallyOddInquiries(retired,{recordsRoot:root});
+ try{
+  const closed=await retired.inject({method:'POST',url:'/api/public/occasionally-odd/inquiries',headers,payload:body()});
+  assert.equal(closed.statusCode,410,'the retired storefront cannot create new inquiries');
+  assert.equal((await listBusinessRecords('occasionally-odd',root)).length,0,'retired intake writes no records');
+ }finally{await retired.close();}
  let r=await app.inject({method:'OPTIONS',url:'/api/public/occasionally-odd/inquiries',headers:{...headers,'access-control-request-method':'POST','access-control-request-headers':'content-type'}});assert.equal(r.statusCode,204);assert.equal(r.headers['access-control-allow-origin'],headers.origin);
  assert.equal((await send(body(),{origin:'https://chicagoshots.com'})).statusCode,403);
  assert.equal((await send({...body(),tenant_id:'client-chicagoshots'})).statusCode,400);
@@ -27,6 +33,6 @@ try{
  await Promise.all(Array.from({length:12},()=>createBusinessRecordOnce('occasionally-odd',args,'fixture',key,root)));assert.equal((await listBusinessRecords('occasionally-odd',root)).length,2,'concurrent retry writes once');
  for(let i=0;i<3;i++)await send(body());assert.equal((await send(body())).statusCode,429);
  await app.close();
- const failure=Fastify();registerOccasionallyOddInquiries(failure,{recordsRoot:root,now:()=>now});const [file]=await readdir(root);await writeFile(join(root,file),'corrupt');r=await failure.inject({method:'POST',url:'/api/public/occasionally-odd/inquiries',headers,payload:body()});assert.equal(r.statusCode,503);assert.equal(r.json().received,undefined);await failure.close();
+ const failure=Fastify();registerOccasionallyOddInquiries(failure,{enabled:true,recordsRoot:root,now:()=>now});const [file]=await readdir(root);await writeFile(join(root,file),'corrupt');r=await failure.inject({method:'POST',url:'/api/public/occasionally-odd/inquiries',headers,payload:body()});assert.equal(r.statusCode,503);assert.equal(r.json().received,undefined);await failure.close();
  console.log('PASS Odd inquiry origin, CORS, validation, fixed business, real draft visibility, privacy, retries/concurrency, rate and failure receipts');
 }finally{await app.close();await rm(root,{recursive:true,force:true});}

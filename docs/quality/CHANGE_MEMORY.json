@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastUpdated": "2026-11-24",
+  "lastUpdated": "2026-11-28",
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
@@ -60,9 +60,21 @@
     {
       "id": "occasionally-odd-public-inquiry",
       "status": "active",
-      "title": "Storefront requests reach the existing Odd workroom as unpaid drafts",
-      "ownerDecision": "Manage Occasionally Odd from PhantomForce and repair its path to paid work without treating inquiries as sales.",
+      "title": "Occasionally Odd is retired from active intake and workspace selection",
+      "ownerDecision": "Focus on ChicagoShots. Remove Occasionally Odd from the active workspace picker and reject new public inquiries while retaining historical order and payment distinctions.",
       "requiredPatterns": [
+        {
+          "file": "app/js/main.js",
+          "pattern": "function availableWorkspaces\\(\\)[\\s\\S]*?\\.filter\\(workspace => workspace\\.id !== \\\"occasionally-odd\\\"\\)"
+        },
+        {
+          "file": "server/src/business-workspaces/occasionally-odd-inquiries.ts",
+          "pattern": "if \\(options\\.enabled !== true\\) \\{\\s*return reply\\.code\\(410\\)"
+        },
+        {
+          "file": "server/src/business-workspaces/business-scope.ts",
+          "pattern": "if \\(orgId === RETIRED_OCCASIONALLY_ODD_TENANT_ID\\) return \\\"org_not_found\\\""
+        },
         {
           "file": "server/src/business-workspaces/occasionally-odd-inquiries.ts",
           "pattern": "createBusinessRecordOnce\\(\"occasionally-odd\"[\\s\\S]*not a confirmed order or payment"
@@ -70,6 +82,16 @@
         {
           "file": "server/src/connectors/social-analytics-connector.ts",
           "pattern": "return specific \\|\\| social \\|\\| `\\$\\{CLIENT_PUBLIC_URL\\}/phantom-ai/ops/social-oauth/callback`"
+        }
+      ],
+      "forbiddenPatterns": [
+        {
+          "file": "server/src/index.ts",
+          "pattern": "registerOccasionallyOddInquiries\\(app,"
+        },
+        {
+          "file": "app/js/workspace-access.js",
+          "pattern": "Occasionally Odd"
         }
       ]
     },

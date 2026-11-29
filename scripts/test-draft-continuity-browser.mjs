@@ -12,11 +12,6 @@ import { fileURLToPath } from "node:url";
 const root = fileURLToPath(new URL("../", import.meta.url));
 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 const runDir = path.join(root, "tmp", "draft-continuity", stamp);
-const businesses = [
-  { id: "phantomforce", name: "PhantomForce" },
-  { id: "client-chicagoshots", name: "ChicagoShots" },
-  { id: "occasionally-odd", name: "Occasionally Odd" },
-];
 const chromePath = [process.env.CHROME_PATH, "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe", "/usr/bin/google-chrome", "/usr/bin/chromium"].filter(Boolean).find(existsSync);
 assert.ok(chromePath, "Chrome is required for business workspace browser QA");
 mkdirSync(runDir, { recursive: true });
@@ -74,6 +69,17 @@ async function waitFor(cdp, expression, label) {
     await sleep(150);
   }
   throw new Error(`${label}${lastError ? `: ${lastError.message}` : ""}`);
+}
+async function switchBusiness(cdp, id) {
+  const choice = JSON.stringify(id);
+  await evaluate(cdp, `const select=document.querySelector('[data-business-select]');select.value=${choice};select.dispatchEvent(new Event('change',{bubbles:true}));`);
+  await waitFor(cdp, `(async()=>{const c=await ${coreExpression};return c.currentTenantId()===${choice} && document.querySelector('[data-business-select]')?.value===${choice} && !document.querySelector('.business-switch-curtain')})()`, `Could not switch to ${id}`);
+}
+async function openPrintTool(cdp) {
+  await evaluate(cdp, `document.querySelector('[data-workspace-access]').click()`);
+  await waitFor(cdp, `document.querySelector('[data-access-print]')`, 'Workspace panel missing');
+  await evaluate(cdp, `document.querySelector('[data-access-print]').click()`);
+  await waitFor(cdp, `document.querySelector('[data-po-files]')`, 'Local print analysis did not open');
 }
 async function stop(child) {
   if (!child || child.exitCode !== null) return;
@@ -135,7 +141,9 @@ try {
   await cdp.send("Page.navigate", { url: `${base}/app/index.html?session=admin` });
 
 
-  await waitFor(cdp, `document.querySelector('[data-business-select]')?.options.length>=3`, 'Shell did not load');
+  await waitFor(cdp, `document.querySelector('[data-business-select]')?.querySelector('[value="client-chicagoshots"]')`, 'Shell did not load the ChicagoShots workspace');
+  assert.ok(await evaluate(cdp, `!document.querySelector('[data-business-select] option[value="occasionally-odd"]')`), 'A retired workspace appeared in the picker');
+  if (await evaluate(cdp, `document.querySelector('[data-business-select]').value`) !== 'phantomforce') await switchBusiness(cdp, 'phantomforce');
   await evaluate(cdp, `(async()=>{const c=await ${coreExpression};window.qaContinuity={saves:[],forms:[]};const save=c.store.save;c.store.save=function(...args){window.qaContinuity.saves.push(new Error().stack);return save.apply(this,args)};new MutationObserver(()=>{window.qaContinuity.forms.push({hasForm:!!document.querySelector('[data-business-editor]'),at:performance.now()})}).observe(document.querySelector('[data-console]'),{childList:true,subtree:true});return true})()`);
   await evaluate(cdp, `document.querySelector('[data-nav-id="business-projects"]').click()`);
   await waitFor(cdp, `document.querySelector('[data-business-hub="phantomforce"]') && !document.querySelector('.app-main[aria-busy="true"]')`, 'Projects did not finish opening');
@@ -173,14 +181,26 @@ try {
   await evaluate(cdp, `document.querySelector('[data-new-business-work]').click();window.qaLegacyForm=document.querySelector('[data-business-editor]')`);
   await sleep(450);
   assert.ok(await evaluate(cdp, `!!window.qaLegacyForm && window.qaLegacyForm===document.querySelector('[data-business-editor]')`),'Legacy alias hash probe repeatedly remounted the editor');
-  await evaluate(cdp, `document.querySelector('[data-business-cancel]').click()`);
+  await evaluate(cdp, `window.qaLegacyForm.elements.title.value='PHANTOMFORCE ONLY unsaved fixture'`);
   console.log('PASS rapid Home/Back, page history and stable legacy workspace routes');
 
-  await evaluate(cdp, `const s=document.querySelector('[data-business-select]');s.value='occasionally-odd';s.dispatchEvent(new Event('change',{bubbles:true}));`);
-  await waitFor(cdp, `document.querySelector('[data-business-select]')?.value==='occasionally-odd' && !document.querySelector('.business-switch-curtain')`, 'Commerce switch did not finish');
-  assert.ok(!(await evaluate(cdp,`document.body.innerText`)).includes('UNSAVED continuity fixture'), 'A different business showed the prior draft');
-  await evaluate(cdp, `document.querySelector('[data-nav-id="business-production"]').click()`);
-  await waitFor(cdp, `document.querySelector('[data-po-files]')`, 'Production print analysis missing');
+  await switchBusiness(cdp, 'client-chicagoshots');
+  await evaluate(cdp, `document.querySelector('[data-nav-id="business-projects"]').click()`);
+  await waitFor(cdp, `document.querySelector('[data-business-hub="client-chicagoshots"]')`, 'ChicagoShots Projects did not open');
+  assert.ok(await evaluate(cdp, `!document.querySelector('[data-business-editor]') && !document.querySelector('[data-business-hub]').innerText.includes('UNSAVED continuity fixture')`), 'ChicagoShots inherited a PhantomForce draft');
+  await waitFor(cdp, `document.querySelector('[data-new-business-work]:not([disabled])')`, 'ChicagoShots Projects did not finish loading');
+  await evaluate(cdp, `document.querySelector('[data-new-business-work]').click()`);
+  await waitFor(cdp, `document.querySelector('[data-business-editor]')`, 'ChicagoShots project editor did not open');
+  await evaluate(cdp, `window.qaChicagoDraft=document.querySelector('[data-business-editor]');qaChicagoDraft.elements.title.value='ChicagoShots unsaved fixture';location.hash='#ws/activity'`);
+  await waitFor(cdp, `document.querySelector('.overlay[aria-label="Activity"]')`, 'Activity did not open above ChicagoShots Projects');
+  await evaluate(cdp, `document.querySelector('.overlay-x[data-overlay-close]').click()`);
+  await waitFor(cdp, `!document.querySelector('.overlay')`, 'Activity overlay did not close');
+  assert.ok(await evaluate(cdp, `window.qaChicagoDraft===document.querySelector('[data-business-editor]') && qaChicagoDraft.elements.title.value==='ChicagoShots unsaved fixture'`), 'Closing Activity discarded the ChicagoShots draft');
+  await evaluate(cdp, `document.querySelector('[data-business-cancel]').click()`);
+  console.log('PASS cross-business project draft isolation and overlay mount continuity');
+
+  await openPrintTool(cdp);
+  await evaluate(cdp, `window.qaPrintMount=document.querySelector('[data-access-print-mount]')`);
   await evaluate(cdp, `const f=document.querySelector('[data-po-costs]');f.elements.filament.value='37';f.requestSubmit();`);
   const sample=zip([['Metadata/slice_info.config','<config><plate><metadata key="index" value="1"/><metadata key="weight" value="75"/><metadata key="prediction" value="3600"/></plate></config>']]).toString('base64');
   await evaluate(cdp, `(function(){const file=new File([Uint8Array.from(atob(${JSON.stringify(sample)}),x=>x.charCodeAt(0))],'continuity-plate.3mf');const read=file.arrayBuffer.bind(file);const gate=new Promise(resolve=>window.qaReleaseFile=resolve);file.arrayBuffer=async()=>{await gate;return read()};const dt=new DataTransfer();dt.items.add(file);const input=document.querySelector('[data-po-files]');input.files=dt.files;input.dispatchEvent(new Event('change'));})()`);
@@ -190,29 +210,26 @@ try {
   await waitFor(cdp, `document.querySelector('[data-po-results]')?.innerText.includes('continuity-plate.3mf') && !document.querySelector('[data-po-export]').disabled`, 'Plate analysis failed to finish after the background update');
   await evaluate(cdp, `(async()=>{const c=await ${coreExpression};c.store.save();return true})()`);
   assert.ok(await evaluate(cdp, `document.querySelector('[data-po-results]').innerText.includes('75.00 g')`),'Background update cleared calculated results');
+  assert.ok(await evaluate(cdp, `window.qaPrintMount===document.querySelector('[data-access-print-mount]')`),'Background update remounted local print analysis');
   assert.equal(await evaluate(cdp, `document.querySelector('[data-po-costs]').elements.filament.value`),'37');
   console.log('PASS in-flight file read, calculated plate evidence and custom cost scenario survive background updates');
-  await evaluate(cdp, `window.qaUnderlyingPrint=document.querySelector('[data-po-results]');location.hash='#ws/activity'`);
-  await waitFor(cdp, `document.querySelector('.overlay[aria-label="Activity"]')`, 'Activity did not open as an overlay above commerce');
-  await evaluate(cdp, `document.querySelector('.overlay-x[data-overlay-close]').click()`);
-  await waitFor(cdp, `!document.querySelector('.overlay')`, 'Activity overlay did not close');
-  assert.ok(await evaluate(cdp, `window.qaUnderlyingPrint===document.querySelector('[data-po-results]') && document.querySelector('[data-po-results]').innerText.includes('continuity-plate.3mf')`),'Closing an overlay destroyed underlying print analysis');
-  console.log('PASS overlay close preserves the underlying print mount and evidence');
 
   await cdp.send('Emulation.setDeviceMetricsOverride',{width:390,height:900,deviceScaleFactor:1,mobile:false});
   const capture=await cdp.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});writeFileSync(path.join(runDir,'print-continuity-390.png'),Buffer.from(capture.data,'base64'));
   await evaluate(cdp, `document.querySelector('[data-po-clear]').click()`);
-  assert.ok(await evaluate(cdp, `!!document.querySelector('[data-workspace-updates-pending]') && !!document.querySelector('[data-preserve-workspace]')`),'Unsaved recalculated costs must remain protected after clearing files');
+  assert.ok(await evaluate(cdp, `!!window.qaPrintMount.querySelector('[data-preserve-workspace]')`),'Unsaved recalculated costs must remain protected after clearing files');
   await evaluate(cdp, `document.querySelector('[data-po-save]').click()`);
-  await waitFor(cdp, `!document.querySelector('[data-workspace-updates-pending]') && !document.querySelector('[data-preserve-workspace]')`, 'Saving numeric preferences did not release background updates');
-  assert.equal(await evaluate(cdp, `document.querySelector('[data-po-costs]').elements.filament.value`),'37','Saved scoped preferences did not survive the released refresh');
-  console.log('PASS clearing files keeps unsaved costs; saving preferences releases updates with costs intact');
-  await evaluate(cdp, `const s=document.querySelector('[data-business-select]');s.value='phantomforce';s.dispatchEvent(new Event('change',{bubbles:true}));`);
-  await waitFor(cdp, `document.querySelector('[data-business-select]')?.value==='phantomforce' && !document.querySelector('.business-switch-curtain')`, 'Return switch did not complete');
-  await evaluate(cdp, `document.querySelector('[data-workspace-access]').click()`);
-  await waitFor(cdp, `document.querySelector('[data-access-print]')`, 'Workspace panel missing');
-  await evaluate(cdp, `document.querySelector('[data-access-print]').click()`);
-  await waitFor(cdp, `document.querySelector('[data-po-costs]')`, 'Local tool did not open');
+  await waitFor(cdp, `!window.qaPrintMount.querySelector('[data-preserve-workspace]')`, 'Saving numeric preferences did not clear transient analysis');
+  await evaluate(cdp, `document.querySelector('[data-access-close]').click()`);
+  await openPrintTool(cdp);
+  assert.equal(await evaluate(cdp, `document.querySelector('[data-po-costs]').elements.filament.value`),'37','Saved scoped preferences did not survive reopening');
+  console.log('PASS clearing files keeps unsaved costs and re-opening keeps saved costs');
+  await evaluate(cdp, `document.querySelector('[data-access-close]').click()`);
+  await switchBusiness(cdp, 'phantomforce');
+  await evaluate(cdp, `document.querySelector('[data-nav-id="business-projects"]').click()`);
+  await waitFor(cdp, `document.querySelector('[data-business-hub="phantomforce"]')?.innerText.includes('UNSAVED continuity fixture')`, 'PhantomForce did not retain its saved project');
+  assert.ok(await evaluate(cdp, `!document.querySelector('[data-business-editor]') && !document.querySelector('[data-business-hub]').innerText.includes('PHANTOMFORCE ONLY unsaved fixture')`), 'An unsaved project crossed the workspace reload');
+  await openPrintTool(cdp);
   assert.equal(await evaluate(cdp, `document.querySelector('[data-po-costs]').elements.filament.value`),'25','Another business inherited saved cost preferences');
   assert.ok(!(await evaluate(cdp,`document.querySelector('[data-po-results]').innerText`)).includes('continuity-plate.3mf'),'Another business inherited the selected file');
   assert.deepEqual(cdp.errors,[],'Uncaught browser errors');

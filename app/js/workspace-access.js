@@ -1,5 +1,5 @@
-import { renderPrintOpportunities } from "./print-opportunity.js?v=phantom-live-20261124-254";
-import { workspaceDirectory, filterWorkspaceDirectory } from "./workspace-directory.js?v=phantom-live-20261124-254";
+import { renderPrintOpportunities } from "./print-opportunity.js?v=phantom-live-20261124-257";
+import { workspaceDirectory, filterWorkspaceDirectory } from "./workspace-directory.js?v=phantom-live-20261124-257";
 
 const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
@@ -51,7 +51,7 @@ export function workspaceAccessMessage({ account = {}, count, status }) {
   if (status === "loading") return "Checking the workspaces available to this account…";
   if (status === "error") return "Workspace access could not be refreshed. Your current workspace is unchanged. Retry when the connection is available.";
   if (count > 1) return "Choose a workspace below. Each business keeps its own records, files and conversations.";
-  if (account.localCustomer) return "This customer account has one workspace. To open PhantomForce, ChicagoShots or Occasionally Odd, sign in with an account that has access to those businesses.";
+  if (account.localCustomer) return "This customer account has one workspace. Sign in with another account to open a business it has access to.";
   return "Only one workspace is available to this account. Refresh access after an invitation, or use a different account.";
 }
 
@@ -71,7 +71,7 @@ export function createWorkspaceAccessOpener(options) {
     const button = document.querySelector("[data-workspace-access]");
     button?.setAttribute("aria-busy", "true");
     try {
-      await options.loadStyle("workspace-access", "/app/workspace-access.css?v=phantom-live-20261124-254");
+      await options.loadStyle("workspace-access", "/app/workspace-access.css?v=phantom-live-20261124-257");
     } catch {
       options.onError("Workspaces could not load. Check your connection and try the workspace button again.");
       return false;
@@ -79,7 +79,7 @@ export function createWorkspaceAccessOpener(options) {
     const current = options.getSnapshot();
     if (request !== version || snapshot.account !== current.account || snapshot.current !== current.current) return false;
     openWorkspaceAccess({ ...options, initialTool, notice,
-      preparePrintStyles: () => options.loadStyle("print-analysis", "/app/commerce-workspace.css?v=phantom-live-20261124-254"),
+      preparePrintStyles: () => options.loadStyle("print-analysis", "/app/commerce-workspace.css?v=phantom-live-20261124-257"),
     });
   };
   show.invalidate = () => { version++; };

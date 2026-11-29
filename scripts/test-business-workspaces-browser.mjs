@@ -17,6 +17,7 @@ const businesses = [
   { id: "client-chicagoshots", name: "ChicagoShots" },
   { id: "occasionally-odd", name: "Occasionally Odd" },
 ];
+const activeBusinesses = businesses.filter((business) => business.id !== "occasionally-odd");
 const chromePath = [process.env.CHROME_PATH, "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe", "/usr/bin/google-chrome", "/usr/bin/chromium"].filter(Boolean).find(existsSync);
 assert.ok(chromePath, "Chrome is required for business workspace browser QA");
 mkdirSync(runDir, { recursive: true });
@@ -116,7 +117,7 @@ try {
   await evaluate(cdp, `(async()=>{const {store}=await ${coreExpression}; for(const ws of ${JSON.stringify(businesses.map((business) => business.id))}) { store.state.leads.push({id:'qa-lead',ws,name:'PRIVATE-'+ws,company:'QA customer',status:'new'}); store.state.media.push({id:'qa-media',ws,title:'PRIVATE-ASSET-'+ws,status:'draft'}); } store.save(); return true;})()`);
   for (const width of [1440, 390, 320]) {
     await cdp.send("Emulation.setDeviceMetricsOverride", { width, height: width <= 390 ? 844 : 1000, deviceScaleFactor: 1, mobile: width <= 390 });
-    for (const business of businesses) {
+    for (const business of activeBusinesses) {
       await waitFor(cdp, `document.querySelector('[data-business-select]') && !document.querySelector('[data-business-select]').disabled`, "Switcher unavailable before transition");
       const switching = await evaluate(cdp, `(function(){const node=[...document.querySelectorAll('[data-business-select]')].find(x=>x.getBoundingClientRect().width>0); if(!node)return {visible:false}; const r=node.getBoundingClientRect(); const before=node.value; if(before!==${JSON.stringify(business.id)}) { node.value=${JSON.stringify(business.id)}; node.dispatchEvent(new Event('change',{bubbles:true})); } return {visible:true,before,rect:{x:r.x,y:r.y,width:r.width,height:r.height}};})()`);
       assert.equal(switching.visible, true, `${width}px: global business switcher must be visible`);
@@ -126,6 +127,7 @@ try {
       assert.equal(audit.business, business.id);
       assert.equal(audit.tenant, business.id);
       assert.equal(audit.selection, business.id);
+      assert.ok(!audit.options.some((option) => option.id === "occasionally-odd"), "Retired company appeared in the business switcher");
       assert.deepEqual(audit.privateRecords, [`PRIVATE-${business.id}`]);
       assert.deepEqual(audit.assets, [`PRIVATE-ASSET-${business.id}`]);
       assert.equal(audit.draft, `draft-${business.id}`);
@@ -133,11 +135,11 @@ try {
       assert.ok(audit.text.includes(business.name), `${business.name} brand missing`);
       for (const other of businesses.filter((item) => item.id !== business.id)) assert.ok(!audit.text.includes(`PRIVATE-${other.id}`), "Other company customer appeared on screen");
       await evaluate(cdp, `document.querySelector('[data-business-desk-entry]').click()`);
-      await waitFor(cdp, `document.querySelector('[data-business-focus]') || document.querySelector('[data-cw-focus]')`, "Business desk entry did not open its focused workspace");
-      const focusAttribute = business.id === "occasionally-odd" ? "data-cw-focus" : "data-business-focus";
+      await waitFor(cdp, `document.querySelector('[data-business-focus]')`, "Business desk entry did not open its focused workspace");
+      const focusAttribute = "data-business-focus";
       await evaluate(cdp, `document.querySelector('.business-focus [${focusAttribute}="overdue"]').click()`);
       assert.equal(await evaluate(cdp, `document.querySelector('.business-focus [${focusAttribute}="overdue"]').getAttribute('aria-pressed')`), "true");
-      if (business.id !== "occasionally-odd") assert.equal(await evaluate(cdp, `document.activeElement === document.querySelector('.business-focus [${focusAttribute}="overdue"]')`), true, "Focus survives filter repaint");
+      assert.equal(await evaluate(cdp, `document.activeElement === document.querySelector('.business-focus [${focusAttribute}="overdue"]')`), true, "Focus survives filter repaint");
       await evaluate(cdp, `document.querySelector('.business-focus [${focusAttribute}="all"]').click()`);
       assert.ok(await evaluate(cdp, `document.documentElement.scrollWidth <= innerWidth + 2`), "Focused business desk must fit the viewport");
       await sleep(700); // Let the shell's workspace entrance transition finish before capture.
@@ -149,19 +151,8 @@ try {
       results.push({ ...safeAudit, screenshot });
       console.log(`PASS ${business.name} ${width}px: switch, branding, customer/asset isolation, draft, layout`);
       if (width === 1440) {
-        if (business.id === "occasionally-odd") {
-          await evaluate(cdp, `document.querySelector('[data-os-menu-btn]').click();document.querySelector('[data-os-menu-nav="business-overview"]').click()`);
-          await waitFor(cdp, `document.querySelector('[data-commerce-workspace="occasionally-odd"]') || document.body.innerText.includes('empty workroom preview')`, "Focused commerce overview did not open");
-          assert.ok(await evaluate(cdp, `document.body.innerText.includes('empty workroom preview')`), "Offline commerce must explicitly identify read-only preview");
-          const disabled = await evaluate(cdp, `[...document.querySelectorAll('[data-cw-edit]')].every(button=>button.disabled)`);
-          assert.ok(disabled, "Offline commerce cannot fabricate persisted inventory or orders");
-          await evaluate(cdp, `location.hash='#page/business-campaigns'`);
-          await waitFor(cdp, `document.querySelector('[data-business-hub="occasionally-odd"]')`, "Scoped campaign planner did not open");
-        }
-        if (business.id !== "occasionally-odd") {
-          await evaluate(cdp, `document.querySelector('[data-nav-id="business-projects"]').click()`);
-          await waitFor(cdp, `document.querySelector('[data-business-hub="${business.id}"]')`, `${business.name} project hub did not open`);
-        }
+        await evaluate(cdp, `document.querySelector('[data-nav-id="business-projects"]').click()`);
+        await waitFor(cdp, `document.querySelector('[data-business-hub="${business.id}"]')`, `${business.name} project hub did not open`);
         await evaluate(cdp, `document.querySelector('[data-new-business-work]').click()`);
         await waitFor(cdp, `document.querySelector('[data-business-editor]')`, `${business.name} editor did not open`);
         await evaluate(cdp, `(function(){const form=document.querySelector('[data-business-editor]');form.elements.title.value=${JSON.stringify(`PRIVATE-WORK-${business.id}`)};form.elements.customer.value=${JSON.stringify(`CUSTOMER-${business.id}`)};form.elements.notes.value='A local browser QA draft';if(form.elements.rightsStatus)form.elements.rightsStatus.value='original';form.requestSubmit();return true;})()`);
@@ -188,7 +179,7 @@ try {
       await waitFor(cdp, `performance.timeOrigin !== ${priorDocument} && document.querySelector('[data-business-select]')?.value === ${JSON.stringify(business.id)}`, `${business.name} selection lost on reload`);
       const savedWork = await evaluate(cdp, `(async()=>{const c=await ${coreExpression};return c.visible(c.store.state.businessWorkItems).map(item=>item.title);})()`);
       assert.deepEqual(savedWork, [`PRIVATE-WORK-${business.id}`], `${business.name} work was lost or mixed after reload`);
-      if (business.id !== "occasionally-odd") {
+      {
         const focused = await evaluate(cdp, `(async()=>{
           const c=await ${coreExpression}; const {renderBusinessHub}=await import('/app/js/business-hub.js?v='+window.PHANTOM_BUILD);
           const previous=c.store.state.businessWorkItems; const ws=c.currentWs();

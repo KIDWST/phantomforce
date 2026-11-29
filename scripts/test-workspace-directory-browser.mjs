@@ -18,8 +18,8 @@ mkdirSync(runDir, { recursive: true });
 const primary = [
   { id: 'phantomforce-internal', businessId: 'phantomforce', name: 'PhantomForce' },
   { id: 'client-chicagoshots', businessId: 'client-chicagoshots', name: 'ChicagoShots' },
-  { id: 'occasionally-odd', businessId: 'occasionally-odd', name: 'Occasionally Odd' },
 ];
+const retired = { id: 'occasionally-odd', businessId: 'occasionally-odd', name: 'Occasionally Odd' };
 const duplicates = [
   { id: 'customer-one-a', businessId: null, name: 'Customer 1' },
   { id: 'customer-one-b', businessId: null, name: 'Customer 1' },
@@ -31,10 +31,11 @@ const catalog = [
   ...duplicates,
   ...Array.from({ length: 9 }, (_, index) => ({ id: `archive-workspace-${index + 1}`, businessId: null, name: `Archived planning ${index + 1}` })),
 ];
-assert.equal(catalog.length, 16);
+const staleCatalog = [...catalog, retired];
+assert.equal(staleCatalog.length, 16);
 let activeOrg = primary[0].id, customer = false;
 const requests = [], results = [];
-const available = () => customer ? duplicates : catalog;
+const available = () => customer ? duplicates : staleCatalog;
 const serverSession = () => ({ id: customer ? 'directory-customer-fixture' : 'directory-owner-fixture', label: customer ? 'Customer fixture' : 'Owner fixture', orgId: activeOrg, orgRole: customer ? 'member' : 'owner', isSuperAdmin: !customer, canManageAccess: !customer, memberships: available().map(item => ({ orgId: item.id, orgName: item.name, role: customer ? 'member' : 'owner' })) });
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const freePort = () => new Promise((resolve, reject) => { const server = net.createServer(); server.once('error', reject); server.listen(0, '127.0.0.1', () => { const port = server.address().port; server.close(() => resolve(port)); }); });
@@ -69,7 +70,7 @@ const server = createServer(async (request, response) => {
     if (request.method === 'POST' && pathname === '/auth/switch-org') {
       let raw = ''; for await (const chunk of request) raw += chunk;
       const { orgId } = JSON.parse(raw || '{}'); record.orgId = orgId;
-      if (!available().some(item => item.id === orgId)) return json(403, { ok: false, error: 'not_a_member' });
+      if (orgId === retired.id || !available().some(item => item.id === orgId)) return json(403, { ok: false, error: 'not_a_member' });
       activeOrg = orgId; return json(200, { ok: true, session: serverSession() });
     }
     return json(503, { ok: false, error: 'isolated_test_api_disabled' });
@@ -100,8 +101,8 @@ try {
   await waitFor(cdp, `document.querySelector('[data-business-select]')?.value==='phantomforce-internal'`, 'Verified owner catalog did not load');
   for (const width of [1440, 390]) {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: width === 390 ? 844 : 1000, deviceScaleFactor: 1, mobile: width === 390 });
-    await waitFor(cdp, `document.querySelector('[data-business-select]')?.options.length===4`, 'Everyday owner picker should contain only three businesses plus account options');
-    assert.deepEqual((await quickOptions()).sort(), primary.map(item => item.id).sort(), 'The sixteen-row owner catalog cannot flood the everyday picker');
+    await waitFor(cdp, `document.querySelector('[data-business-select]')?.options.length===3`, 'Everyday owner picker should contain only two active businesses plus account options');
+    assert.deepEqual((await quickOptions()).sort(), primary.map(item => item.id).sort(), 'The everyday picker must hide the retired workspace and other directory entries');
     await evaluate(cdp, `document.querySelector('[data-os-menu-btn]').click();const developer=document.querySelector('[data-os-menu-nav="developer"]');developer.scrollIntoView({block:'center',behavior:'instant'});developer.click()`);
     await waitFor(cdp, `document.querySelector('[data-workspace-page="developer"] [data-production-core-panel]')?.textContent.includes('unavailable')`, 'The real Developer route must retain Production Core with truthful unavailable status');
     assert.ok(await evaluate(cdp, `document.querySelector('[data-production-core-panel]').textContent.includes('Production Core')`), 'Production Core cannot disappear when provider reads fail');
@@ -118,6 +119,9 @@ try {
     const initialRows = await cards('[data-workspace-directory-results] [data-access-workspace]');
     assert.deepEqual(initialRows.map(item => item.id).sort(), catalog.filter(item => !primary.some(core => core.id === item.id)).map(item => item.id).sort(), 'All thirteen additional rows remain accessible');
     assert.equal(new Set(initialRows.map(item => item.id)).size, 13, 'Same-named workspaces cannot be merged');
+    assert.equal(await evaluate(cdp, `document.querySelector('.workspace-access-dialog').textContent.includes(${JSON.stringify(retired.name)})`), false, 'The retired workspace must be absent even when the server catalog still includes it');
+    await search(retired.id);
+    await waitFor(cdp, `document.querySelectorAll('[data-workspace-directory-results] [data-access-workspace]').length===0`, 'An exact ID search must not recover a retired workspace');
     await search('no-such-workspace');
     await waitFor(cdp, `document.querySelectorAll('[data-workspace-directory-results] [data-access-workspace]').length===0`, 'An unmatched search must not leave stale workspace actions');
     assert.ok(await evaluate(cdp, `document.querySelector('[data-workspace-directory-results]').textContent.includes('No matching')`), 'An empty search result needs a clear state');
@@ -147,7 +151,7 @@ try {
     await evaluate(cdp, `document.querySelector('[data-access-close]').click()`);
     await switchFromPicker(primary[0].id);
     results.push({ width, quick: primary.map(item => item.id), totalPreserved: preservedIds.length, screenshot: preview, selectedScreenshot: selectedPreview });
-    console.log(`PASS ${width}px: core-three picker, searchable sixteen-row catalog, distinct duplicate IDs and exact scope switching`);
+    console.log(`PASS ${width}px: two active shortcuts, searchable catalog with the retired workspace hidden, distinct duplicate IDs and exact scope switching`);
   }
   customer = true; activeOrg = duplicates[0].id;
   await evaluate(cdp, `(async()=>{const c=await ${coreExpression};c.session.set(c.databaseSessionFromLogin({session:${JSON.stringify(serverSession())},token:'workspace-directory-fixture-token'}));return true})()`);
@@ -160,9 +164,9 @@ try {
   await switchFromPicker(duplicates[1].id);
   assert.equal(await evaluate(cdp, `(async()=>{const c=await ${coreExpression};return c.isOwnerOperator()})()`), false, 'Duplicate names cannot grant platform authority');
   assert.ok(requests.filter(item => !['GET', 'HEAD'].includes(item.method)).every(item => item.method === 'POST' && item.path === '/auth/switch-org'), 'Directory presentation cannot mutate memberships or records');
-  assert.equal(catalog.length, 16, 'The fixture retains all original organization rows');
+  assert.equal(staleCatalog.length, 16, 'The fixture retains all original organization rows');
   assert.deepEqual(cdp.errors, [], 'Uncaught browser errors');
-  const report = { ok: true, ownerCases: results.length, customerCatalogUnchanged: true, duplicateIdsPreserved: true, productionCoreRetainedInDeveloper: true, results, requests };
+  const report = { ok: true, ownerCases: results.length, retiredWorkspaceHidden: true, customerCatalogUnchanged: true, duplicateIdsPreserved: true, productionCoreRetainedInDeveloper: true, results, requests };
   writeFileSync(path.join(runDir, 'report.json'), JSON.stringify(report, null, 2));
   console.log(JSON.stringify({ ok: true, report: path.join(runDir, 'report.json') }));
 } catch (error) { console.error(error.stack); process.exitCode = 1; }

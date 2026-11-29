@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { createContext, runInContext } from "node:vm";
 
 const main = readFileSync(new URL("../app/js/main.js", import.meta.url), "utf8");
 const studio = readFileSync(new URL("../app/js/chicagoshots-studio.js", import.meta.url), "utf8");
@@ -37,5 +38,75 @@ assert.match(storage, /video\/quicktime[\s\S]*video\/webm/u);
 assert.match(storage, /campaign_id:\s*string \| null[\s\S]*schemaVersion:\s*3/u);
 assert.doesNotMatch(studio, /external_send\s*:\s*true/u);
 assert.match(css, /\.cs-hero[\s\S]*\.cs-campaign-engine[\s\S]*\.cs-campaign-builder[\s\S]*\.cs-social-grid[\s\S]*\.cs-crm-panel[\s\S]*@media/u);
+
+let answerRequest;
+let inboxClick;
+const requests = [];
+const opened = [];
+const invalidated = [];
+const inboxRoot = {
+  querySelector: (selector) => selector === "[data-cs-inbox]"
+    ? { addEventListener: (_event, listener) => { inboxClick = listener; } }
+    : null,
+  querySelectorAll: () => [],
+};
+const environment = createContext({
+  AbortSignal,
+  inboxRoot,
+  opened,
+  currentWs: () => "chicagoshots-org-test",
+  invalidateOrgCrmCache: (scope) => invalidated.push(scope),
+  session: { token: () => "test-token", get: () => ({ sessionId: "test-session" }) },
+  fetch: (url, options) => {
+    requests.push({ url, options });
+    return new Promise((resolve) => {
+      answerRequest = (payload, ok = true) => resolve({ ok, status: ok ? 200 : 500, json: async () => payload });
+    });
+  },
+});
+const run = (script) => runInContext(script, environment);
+run(studio.replace(/^import [^\r\n]+\r?\n/gm, "").replace("export function", "function"));
+run(`
+  const unlinked = { id: "inquiry/1", projectType: "Elite <sports>", eventDate: "2026-12-05", location: "Chicago", status: "new", name: "Test customer" };
+  const linked = { ...unlinked, id: "2", crm_contact_id: "contact-2", status: "booked" };
+  const inbox = { new: 1, recent: [unlinked, linked], can_add_to_crm: true };
+  studioState = { status: "ready", workspace: currentWs(), data: { inquiries: inbox } };
+  studioOpts = { openWorkspace: (route) => opened.push(route) };
+  wire(inboxRoot);
+`);
+
+assert.match(run("websiteInboxMarkup({ inquiries: { new: 0, recent: [] } })"), /No website inquiries yet/u);
+assert.match(run("websiteInboxMarkup({})"), /website inbox is unavailable/u);
+assert.match(run("websiteInboxMarkup(studioState.data)"), /Elite &lt;sports&gt;[\s\S]*Requested date[\s\S]*Chicago[\s\S]*Add to CRM[\s\S]*In CRM/u);
+assert.doesNotMatch(run("websiteInboxMarkup({ inquiries: { ...inbox, can_add_to_crm: false } })"), /data-cs-inquiry-add/u);
+assert.equal(run('inquiryPriority(unlinked, calendarDay("2026-11-28"))'), 0);
+assert.equal(run('inquiryPriority({ ...unlinked, eventDate: "2026-02-29" }, calendarDay("2026-11-28"))'), 1);
+assert.equal(run('inquiryPriority(linked, calendarDay("2026-11-28"))'), 3);
+assert.match(run('runwayMarkup({ tenant_id: currentWs(), records: [] }, currentWs())'), /No upcoming shoots are scheduled/u);
+assert.match(run('runwayMarkup({ tenant_id: currentWs(), records: [{ ws: "unrelated", title: "Other organization" }] }, currentWs())'), /Shoot plans are unavailable/u);
+assert.match(run(`runwayMarkup({ tenant_id: currentWs(), records: [
+  { ws: currentWs(), title: "League media day", due: "2099-09-23", kind: "shoot", status: "scheduled" },
+] }, currentWs())`), /League media day/u);
+
+const first = run('addInquiryToCrm("inquiry/1")');
+await run('addInquiryToCrm("inquiry/1")');
+await run('addInquiryToCrm("2")');
+assert.equal(requests.length, 1, "A pending or already-linked inquiry cannot be submitted again.");
+assert.match(run("inquiryCrmControls(unlinked, true)"), /aria-disabled="true" aria-busy="true"/u);
+assert.equal(requests[0].url, "/phantom-ai/ops/chicagoshots/inquiries/inquiry%2F1/crm");
+assert.equal(requests[0].options.method, "POST");
+assert.equal(requests[0].options.headers.Authorization, "Bearer test-token");
+answerRequest({ ok: false }, false);
+await first;
+assert.match(run("inquiryCrmControls(unlinked, true)"), /Retry CRM add/u);
+
+const retry = run('addInquiryToCrm("inquiry/1")');
+answerRequest({ ok: true, result: "existing", contactId: "contact-1" });
+await retry;
+assert.match(run("inquiryCrmControls(unlinked, true)"), /Open CRM/u);
+assert.equal(run("inquiryCrmFeedback(unlinked)"), "Contact already in CRM.");
+inboxClick({ target: { closest: (selector) => selector === "[data-cs-inbox-crm]" ? {} : null } });
+assert.deepEqual(opened, ["leads"]);
+assert.deepEqual(invalidated, ["chicagoshots-org-test", "chicagoshots-org-test"]);
 
 console.log("ChicagoShots Studio UI checks passed.");

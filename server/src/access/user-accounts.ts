@@ -23,7 +23,7 @@ import { deliverAccountMessage, resetPasswordUrl } from "./auth-delivery.js";
 import { assignOrgPlan, getOrgEntitlements, syncPlanCatalog } from "./entitlements.js";
 import { prisma } from "./prisma-runtime.js";
 import type { AccessSession } from "./session.js";
-import { databaseOrganizationSwitchError } from "../business-workspaces/business-scope.js";
+import { CHICAGOSHOTS_TENANT_ID, RETIRED_OCCASIONALLY_ODD_TENANT_ID, databaseOrganizationSwitchError } from "../business-workspaces/business-scope.js";
 import { defaultOrganizationConfiguration } from "../customization/customization-service.js";
 import { persistConfiguration } from "../customization/customization-store.js";
 import {
@@ -273,8 +273,7 @@ export async function recordOrgAuditEvent(input: {
   targetType: string;
   targetId: string;
   payload: Record<string, unknown>;
-}) {
-  const db = requirePrisma();
+}, db: Pick<PrismaClient, "auditEvent"> = requirePrisma()) {
   const previous = await db.auditEvent.findFirst({
     where: { orgId: input.orgId },
     orderBy: { createdAt: "desc" },
@@ -336,20 +335,27 @@ async function buildSessionDetails(authSessionId: string): Promise<DatabaseSessi
   const row = await db.authSession.findUnique({
     where: { id: authSessionId },
     include: {
-      user: { include: { memberships: { include: { org: { select: { id: true, name: true } } } } } },
+      user: { include: { memberships: {
+        where: { orgId: { not: RETIRED_OCCASIONALLY_ODD_TENANT_ID } },
+        include: { org: { select: { id: true, name: true } } },
+      } } },
     },
   });
   if (!row || row.revokedAt || row.expiresAt.getTime() < Date.now()) return undefined;
 
   const memberships = row.user.memberships.map((m) => ({ orgId: m.orgId, orgName: m.org.name, role: m.role }));
-  const activeOrgId =
-    row.activeOrgId && memberships.some((m) => m.orgId === row.activeOrgId)
-      ? row.activeOrgId
-      : row.user.isSuperAdmin
-        ? row.activeOrgId
-        : memberships[0]?.orgId ?? null;
-  const orgRole = memberships.find((m) => m.orgId === activeOrgId)?.role ?? null;
   const isSuperAdmin = row.user.isSuperAdmin;
+  let activeOrgId = row.activeOrgId;
+  if (activeOrgId === RETIRED_OCCASIONALLY_ODD_TENANT_ID) {
+    const chicagoShotsMembership = memberships.some((m) => m.orgId === CHICAGOSHOTS_TENANT_ID);
+    const canOpenChicagoShots = chicagoShotsMembership || (isSuperAdmin && Boolean(await db.org.findUnique({
+      where: { id: CHICAGOSHOTS_TENANT_ID }, select: { id: true },
+    })));
+    activeOrgId = canOpenChicagoShots ? CHICAGOSHOTS_TENANT_ID : memberships[0]?.orgId ?? null;
+  } else if (!isSuperAdmin && !memberships.some((m) => m.orgId === activeOrgId)) {
+    activeOrgId = memberships[0]?.orgId ?? null;
+  }
+  const orgRole = memberships.find((m) => m.orgId === activeOrgId)?.role ?? null;
 
   /* The global write paywall reads subscriptionActive. For database sessions
      it becomes real entitlement state: the active org's plan must allow
@@ -492,9 +498,8 @@ export async function revokeAllSessionsForUser(userId: string) {
 
 export async function switchActiveOrg(session: DatabaseSessionDetails, orgId: string) {
   const db = requirePrisma();
-  if (databaseOrganizationSwitchError(session, orgId, true) === "not_a_member") {
-    return { ok: false as const, error: "not_a_member" };
-  }
+  const unavailable = databaseOrganizationSwitchError(session, orgId, true);
+  if (unavailable) return { ok: false as const, error: unavailable };
   const org = await db.org.findUnique({ where: { id: orgId }, select: { id: true } });
   const error = databaseOrganizationSwitchError(session, orgId, Boolean(org));
   if (error) return { ok: false as const, error };
@@ -707,6 +712,7 @@ export async function listOrganizationsForSession(session: DatabaseSessionDetail
   const db = requirePrisma();
   if (session.isSuperAdmin) {
     const orgs = await db.org.findMany({
+      where: { id: { not: RETIRED_OCCASIONALLY_ODD_TENANT_ID } },
       orderBy: { createdAt: "asc" },
       include: { _count: { select: { memberships: true } }, orgPlan: { select: { planKey: true, status: true } } },
     });

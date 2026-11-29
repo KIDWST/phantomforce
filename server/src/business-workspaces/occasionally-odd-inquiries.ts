@@ -11,11 +11,14 @@ const schema = z.object({
 }).strict();
 const optionNames: Record<string,string> = { product: "Product", "paint-pack": "Paint pack", "paint-basket": "Paint basket" };
 
-export function registerOccasionallyOddInquiries(app: FastifyInstance, options: { recordsRoot?: string; now?: () => number } = {}) {
+export function registerOccasionallyOddInquiries(app: FastifyInstance, options: { enabled?: boolean; recordsRoot?: string; now?: () => number } = {}) {
   const rates = new Map<string, { at: number; n: number }>();
   const now = options.now || Date.now;
   app.post("/api/public/occasionally-odd/inquiries", { bodyLimit: 16_384 }, async (request, reply) => {
     reply.header("cache-control", "no-store");
+    if (options.enabled !== true) {
+      return reply.code(410).send({ ok: false, error: "Occasionally Odd has closed." });
+    }
     if (!["https://occasionallyodd.com", "https://www.occasionallyodd.com"].includes(String(request.headers.origin || ""))) {
       return reply.code(403).send({ ok: false, error: "Please send your inquiry from Occasionally Odd's website." });
     }

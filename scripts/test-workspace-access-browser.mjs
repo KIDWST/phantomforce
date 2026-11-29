@@ -15,7 +15,6 @@ const runDir = path.join(root, "tmp", "workspace-access", stamp);
 const businesses = [
   { id: "phantomforce", name: "PhantomForce" },
   { id: "client-chicagoshots", name: "ChicagoShots" },
-  { id: "occasionally-odd", name: "Occasionally Odd" },
 ];
 const chromePath = [process.env.CHROME_PATH, "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe", "C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe", "/usr/bin/google-chrome", "/usr/bin/chromium"].filter(Boolean).find(existsSync);
 assert.ok(chromePath, "Chrome is required for business workspace browser QA");
@@ -119,7 +118,8 @@ try {
     for (const business of businesses) {
       await evaluate(cdp, `document.querySelector('[data-workspace-access]').focus();document.querySelector('[data-workspace-access]').click()`);
       await waitFor(cdp, `document.querySelector('.workspace-access-dialog[open]')`, "Workspace panel did not open");
-      assert.equal(await evaluate(cdp, `document.querySelectorAll('[data-access-workspace]').length`), 3);
+      assert.equal(await evaluate(cdp, `document.querySelectorAll('[data-access-workspace]').length`), 2);
+      assert.equal(await evaluate(cdp, `Boolean(document.querySelector('[data-access-workspace="occasionally-odd"]'))`), false);
       const old = await evaluate(cdp, `(async()=>{const c=await ${coreExpression};return c.currentTenantId()})()`);
       await evaluate(cdp, `document.querySelector('[data-access-workspace="${business.id}"]').click()`);
       await waitFor(cdp, `(async()=>{const c=await ${coreExpression};return c.currentTenantId()===${JSON.stringify(business.id)} && document.querySelector('[data-business-select]')?.value===${JSON.stringify(business.id)} && !document.querySelector('.business-switch-curtain') && !document.querySelector('.workspace-access-dialog')})()`, 'Card switch did not complete');

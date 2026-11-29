@@ -90,10 +90,11 @@ try {
   await rejects(() => updatePrintSettings("occasionally-odd", { paused: true, arbitraryPath: "C:/private" }), /settings/);
   await updatePrintSettings("occasionally-odd", { paused: true, costsConfirmed: true, costs: { ...(await getPrintRunSettings()).costs, filament: 20, machine: 1, labor: 0, minutes: 0, packaging: 1, fixedFee: 0, failure: 0, fee: 0, margin: .5, hourly: 10 } });
   await check(async () => assert.equal((await getPrintRunSettings()).paused, true));
+  const recentComparableAt = new Date(Date.now() - 86400000).toISOString();
   await updatePrintModel("occasionally-odd", first.file.sha256, { name: "Fixture original", saleableUnits: 2, completeProduct: true, extraCostPerBatch: 6, rightsStatus: "original", comparables: [
-    { url: "https://example.com/asking", observedAt: "2026-10-26T20:00:00Z", currency: "USD", price: 20, shipping: 0, quantity: 2, kind: "asking", comparable: true },
-    { url: "https://example.com/sold", observedAt: "2026-10-26T20:00:00Z", currency: "USD", price: 12, shipping: 2, quantity: 1, kind: "sold", comparable: true },
-    { url: "https://example.com/unknown-shipping", observedAt: "2026-10-26T20:00:00Z", currency: "USD", price: 99, shipping: null, quantity: 1, kind: "asking", comparable: true },
+    { url: "https://example.com/asking", observedAt: recentComparableAt, currency: "USD", price: 20, shipping: 0, quantity: 2, kind: "asking", comparable: true },
+    { url: "https://example.com/sold", observedAt: recentComparableAt, currency: "USD", price: 12, shipping: 2, quantity: 1, kind: "sold", comparable: true },
+    { url: "https://example.com/unknown-shipping", observedAt: recentComparableAt, currency: "USD", price: 99, shipping: null, quantity: 1, kind: "asking", comparable: true },
   ] });
   state = await getPrintRuns();
   check(() => assert.equal(state.collector.state, "paused"));

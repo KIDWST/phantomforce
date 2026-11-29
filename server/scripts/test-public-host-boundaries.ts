@@ -105,7 +105,7 @@ try {
   assert((await app.inject({ url: "/account", headers: ownerHeaders })).statusCode === 200, "canonical app accepts authenticated owner bearer");
   assert((await app.inject({ url: "/owner", headers: ownerHeaders })).statusCode === 200, "existing owner capability is usable on the canonical app");
   const ownerCatalog = await app.inject({ url: "/catalog", headers: ownerHeaders });
-  assert(ownerCatalog.statusCode === 200 && ownerCatalog.json().workspaces.map((item: { tenantId: string }) => item.tenantId).join(",") === "phantomforce,client-chicagoshots,occasionally-odd,phantomforce-owner", "the authenticated owner receives the existing full business catalog on the canonical app");
+  assert(ownerCatalog.statusCode === 200 && ownerCatalog.json().workspaces.map((item: { tenantId: string }) => item.tenantId).join(",") === "phantomforce,client-chicagoshots,phantomforce-owner", "the authenticated owner receives active businesses and the private namespace on the canonical app");
   const customerAccount = await app.inject({ url: "/account", headers: customerHeaders });
   assert(customerAccount.statusCode === 200 && customerAccount.json().canManageAccess === false, "customer identity remains a customer on the same app");
   const customerCatalog = await app.inject({ url: "/catalog", headers: customerHeaders });

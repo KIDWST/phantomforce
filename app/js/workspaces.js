@@ -10,26 +10,26 @@ import {
   addMemory, toggleMemoryRemember, forgetMemory, forgetChatHistory, memoryStats, memoryRetention, chatHistoryStats, chatHistoryRetention,
   session, currentTenantId,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261124-254";
+} from "./store.js?v=phantom-live-20261124-257";
 import {
   isDatabaseSession, canManageActiveOrg, fetchServerApprovals, fetchOrgRuns, decideServerRun,
   activeOrgId,
   fetchOrgAuditEvents,
   fetchOrgCrm, saveOrgCrmSettings, createOrgCrmContact, pullOrgCrmContacts, updateOrgCrmContact, deleteOrgCrmContact,
   proposeWorkGraphAction, fetchWorkGraphActions,
-} from "./orgs.js?v=phantom-live-20261124-254";
+} from "./orgs.js?v=phantom-live-20261124-257";
 import {
   proposalServerAvailable, loadProposals,
   createProposal as createServerProposal,
   updateProposal as updateServerProposal,
   deleteProposal as deleteServerProposal,
-} from "./proposalpipeline.js?v=phantom-live-20261124-254";
+} from "./proposalpipeline.js?v=phantom-live-20261124-257";
 import {
   approvalServerAvailable, loadWorkspaceApprovals,
   createWorkspaceApproval as createServerWorkspaceApproval,
   decideWorkspaceApproval as decideServerWorkspaceApproval,
   deleteWorkspaceApproval as deleteServerWorkspaceApproval,
-} from "./approvalpipeline.js?v=phantom-live-20261124-254";
+} from "./approvalpipeline.js?v=phantom-live-20261124-257";
 import {
   financeServerAvailable, loadFinanceLedger,
   createFinanceTransaction as createServerFinanceTransaction,
@@ -37,10 +37,10 @@ import {
   reconcileFinanceLedgerTransaction as reconcileServerFinanceTransaction,
   voidFinanceLedgerTransaction as voidServerFinanceTransaction,
   financeContentKey,
-} from "./financeledger.js?v=phantom-live-20261124-254";
-import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261124-254";
-import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261124-254";
-import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261124-254";
+} from "./financeledger.js?v=phantom-live-20261124-257";
+import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261124-257";
+import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261124-257";
+import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261124-257";
 
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const title = (s) => String(s || "").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -457,11 +457,23 @@ function crmPayload(lead) {
   };
 }
 
+let crmLoadRequest = null;
+
+export function invalidateOrgCrmCache(ws) {
+  if (leadsUi.loadedOrg === ws) leadsUi.loadedOrg = "";
+  if (crmLoadRequest?.workspace === ws) {
+    crmLoadRequest = null;
+    leadsUi.loadingOrg = "";
+  }
+}
+
 function syncServerCrm(ws, rerender) {
   if (!isDatabaseSession() || leadsUi.loadedOrg === ws || leadsUi.loadingOrg === ws) return;
+  const request = { workspace: ws };
+  crmLoadRequest = request;
   leadsUi.loadingOrg = ws;
   fetchOrgCrm().then((payload) => {
-    if (!payload?.ok) return;
+    if (crmLoadRequest !== request || !payload?.ok) return;
     const other = store.state.leads.filter((lead) => lead.ws !== ws);
     store.state.leads = [...(payload.contacts || []), ...other];
     store.state.crmSettings[ws] = payload.settings || workspaceCrmSettings(ws);
@@ -470,9 +482,12 @@ function syncServerCrm(ws, rerender) {
     store.save();
     rerender();
   }).catch(() => {
-    leadsUi.notice = "CRM database is offline, using local organization memory.";
+    if (crmLoadRequest === request) leadsUi.notice = "CRM database is offline, using local organization memory.";
   }).finally(() => {
-    if (leadsUi.loadingOrg === ws) leadsUi.loadingOrg = "";
+    if (crmLoadRequest === request) {
+      crmLoadRequest = null;
+      leadsUi.loadingOrg = "";
+    }
   });
 }
 
@@ -3225,7 +3240,7 @@ function renderMemory(el, rerender) {
       if (!brainPanel.open || brainPanel.dataset.mounted) return;
       brainPanel.dataset.mounted = "1";
       const mount = brainPanel.querySelector("[data-memory-brain-mount]");
-      import("./brain.js?v=phantom-live-20261124-254")
+      import("./brain.js?v=phantom-live-20261124-257")
         .then((mod) => { if (mount && mount.isConnected) mod.renderPhantomBrain(mount); })
         .catch(() => { if (mount) mount.innerHTML = `<p class="ws-note">The brain panel could not load. Check that the backend on the admin PC is running, then reopen this section.</p>`; });
     });

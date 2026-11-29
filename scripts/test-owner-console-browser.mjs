@@ -18,14 +18,16 @@ mkdirSync(runDir, { recursive: true });
 const businesses = [
   { id: 'phantomforce-internal', businessId: 'phantomforce', name: 'PhantomForce' },
   { id: 'client-chicagoshots', businessId: 'client-chicagoshots', name: 'ChicagoShots' },
-  { id: 'occasionally-odd', businessId: 'occasionally-odd', name: 'Occasionally Odd' },
 ];
+const retired = { id: 'occasionally-odd', businessId: 'occasionally-odd', name: 'Occasionally Odd' };
+const staleOwnerCatalog = [...businesses, retired];
+const customerBusiness = businesses[1];
 let activeOrg = businesses[0].id;
 let customer = false;
 let catalogReady = false;
 const requests = [];
-const ownerSession = () => ({ id: 'qa-owner', label: 'Owner fixture', orgId: activeOrg, orgRole: 'owner', isSuperAdmin: true, canManageAccess: true, memberships: businesses.map(b => ({ orgId: b.id, orgName: b.name, role: 'owner' })) });
-const customerSession = () => ({ id: 'qa-customer', label: 'Customer fixture', orgId: 'occasionally-odd', orgRole: 'member', isSuperAdmin: false, canManageAccess: false, memberships: [{ orgId: 'occasionally-odd', orgName: 'Occasionally Odd', role: 'member' }] });
+const ownerSession = () => ({ id: 'qa-owner', label: 'Owner fixture', orgId: activeOrg, orgRole: 'owner', isSuperAdmin: true, canManageAccess: true, memberships: staleOwnerCatalog.map(b => ({ orgId: b.id, orgName: b.name, role: 'owner' })) });
+const customerSession = () => ({ id: 'qa-customer', label: 'Customer fixture', orgId: customerBusiness.id, orgRole: 'member', isSuperAdmin: false, canManageAccess: false, memberships: [{ orgId: customerBusiness.id, orgName: customerBusiness.name, role: 'member' }] });
 const serverSession = () => customer ? customerSession() : ownerSession();
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const freePort = () => new Promise((resolve, reject) => { const server = net.createServer(); server.once('error', reject); server.listen(0, '127.0.0.1', () => { const port = server.address().port; server.close(() => resolve(port)); }); });
@@ -59,7 +61,7 @@ const server = createServer(async (request, response) => {
   if (!pathname.startsWith('/app/')) {
     requests.push({ path: pathname, method: request.method, business: request.headers['x-phantomforce-business'] || null });
     if (request.method === 'GET' && pathname === '/session') return json(200, { ok: true, session: serverSession() });
-    if (request.method === 'GET' && pathname === '/api/business-workspaces') return catalogReady ? json(200, { workspaces: businesses.filter(b => !customer || b.id === 'occasionally-odd').map(b => ({ ...b, tenantId: b.id, role: customer ? 'member' : 'owner' })) }) : json(503, { error: 'fixture_catalog_unavailable' });
+    if (request.method === 'GET' && pathname === '/api/business-workspaces') return catalogReady ? json(200, { workspaces: (customer ? [customerBusiness] : staleOwnerCatalog).map(b => ({ ...b, tenantId: b.id, role: customer ? 'member' : 'owner' })) }) : json(503, { error: 'fixture_catalog_unavailable' });
     if (request.method === 'POST' && pathname === '/auth/switch-org' && !customer) {
       let body = ''; for await (const chunk of request) body += chunk;
       const orgId = JSON.parse(body).orgId;
@@ -95,12 +97,14 @@ try {
   assert.equal(await evaluate(cdp, `(async()=>{const c=await ${coreExpression};return c.currentTenantId()})()`), 'phantomforce-internal', 'Presentation must preserve exact organization identity');
   assert.ok(await evaluate(cdp, `Boolean(document.querySelector('[data-workforce-heartbeat]') && document.querySelector('.dashboard-assistant [data-open-ws="phantomai"]'))`), 'Original dashboard heartbeat and PhantomBot launcher missing');
   assert.ok(requests.some(r => r.path === '/api/business-workspaces'), 'Unavailable catalog fixture must actually be exercised');
+  const retiredOption = `[data-business-select] option[value="${retired.id}"]`;
+  assert.equal(await evaluate(cdp, `Boolean(document.querySelector(${JSON.stringify(retiredOption)}))`), false, 'Stale owner memberships must not expose the retired workspace while the catalog is unavailable');
   console.log('PASS exact internal organization: original owner dashboard and PhantomBot launcher survive unavailable catalog');
 
   catalogReady = true;
-  const privateAgents = businesses.flatMap(business => [0, 1].map(index => ({ id: `colliding-agent-${index}`, ws: business.id, name: `PRIVATE-AGENT-${business.id}-${index}`, mission: `PRIVATE-MISSION-${business.id}-${index}`, status: index ? 'waiting' : 'active' })));
+  const privateAgents = staleOwnerCatalog.flatMap(business => [0, 1].map(index => ({ id: `colliding-agent-${index}`, ws: business.id, name: `PRIVATE-AGENT-${business.id}-${index}`, mission: `PRIVATE-MISSION-${business.id}-${index}`, status: index ? 'waiting' : 'active' })));
   privateAgents.push({ id: 'unassigned-agent', name: 'PRIVATE-UNASSIGNED-AGENT', mission: 'PRIVATE-UNASSIGNED-MISSION', status: 'active' });
-  const privateSecurity = businesses.map(business => ({ id: 'colliding-security', ws: business.id, posture: business.id === 'client-chicagoshots' ? 'blocked' : 'clean' }));
+  const privateSecurity = staleOwnerCatalog.map(business => ({ id: 'colliding-security', ws: business.id, posture: business.id === 'phantomforce-internal' ? 'clean' : 'blocked' }));
   privateSecurity.push({ id: 'unassigned-security', posture: 'blocked' });
   await evaluate(cdp, `(async()=>{const c=await ${coreExpression};c.store.state.agents=${JSON.stringify(privateAgents)};c.store.state.security=${JSON.stringify(privateSecurity)};c.store.save({notify:false});return true})()`);
   await cdp.send('Page.reload', { ignoreCache: true });
@@ -118,6 +122,7 @@ try {
       } else {
         await evaluate(cdp, `location.hash='#page/dashboard'`);
       }
+      assert.equal(await evaluate(cdp, `Boolean(document.querySelector(${JSON.stringify(retiredOption)}))`), false, 'The active picker must hide the retired workspace from stale server catalogs');
       await waitFor(cdp, `document.querySelector('[data-console]')?.dataset.consoleView==='dashboard'`, `${business.name}: owner home became generic business dashboard`);
       assert.ok(await evaluate(cdp, `Boolean(document.querySelector('[data-workforce-heartbeat]') && document.querySelector('.dashboard-assistant [data-open-ws="phantomai"]'))`), `${business.name}: original heartbeat and PhantomBot launcher missing`);
       // The current dashboard omits the legacy widget host. Mount a hidden
@@ -130,7 +135,7 @@ try {
         assert.ok(scopedDashboard.queue.includes(`PRIVATE-AGENT-${business.id}-${index}`), `${business.name}: own private agent missing`);
         assert.ok(scopedDashboard.queue.includes(`PRIVATE-MISSION-${business.id}-${index}`), `${business.name}: own private mission missing`);
       }
-      for (const other of businesses.filter(other => other.id !== business.id)) for (const marker of ['PRIVATE-AGENT-', 'PRIVATE-MISSION-']) assert.ok(!scopedDashboard.root.includes(`${marker}${other.id}`), `${business.name}: restored dashboard leaked ${other.name} private agent details`);
+      for (const other of staleOwnerCatalog.filter(other => other.id !== business.id)) for (const marker of ['PRIVATE-AGENT-', 'PRIVATE-MISSION-']) assert.ok(!scopedDashboard.root.includes(`${marker}${other.id}`), `${business.name}: restored dashboard leaked ${other.name} private agent details`);
       assert.ok(!scopedDashboard.root.includes('PRIVATE-UNASSIGNED-'), 'Unassigned legacy agents must not leak into selected business dashboard');
       assert.equal(scopedDashboard.status?.trim(), business.id === 'client-chicagoshots' ? 'Attention needed' : 'Systems online', `${business.name}: another business security posture changed account status`);
       await evaluate(cdp, `document.querySelector('[data-os-menu-btn]').click()`);
@@ -140,8 +145,8 @@ try {
       for (const id of required) assert.ok(menu.some(n => n.id === id), `${business.name}: restored owner menu missing ${id}`);
       assert.equal(new Set(menu.map(n => n.id)).size, menu.length, 'Restored tools must appear once');
       assert.equal(menu.find(n => n.id === 'dashboard').label, 'Command center');
-      if (business.id === 'occasionally-odd') for (const id of ['business-production', 'business-inventory', 'business-products', 'business-orders']) assert.ok(menu.some(n => n.id === id), `Commerce extra missing: ${id}`);
-      if (business.id === 'client-chicagoshots') for (const id of ['business-calendar', 'business-deliverables', 'business-gear', 'business-projects']) assert.ok(menu.some(n => n.id === id), `Studio extra missing: ${id}`);
+      for (const id of ['business-production', 'business-inventory', 'business-products', 'business-orders']) assert.ok(!menu.some(n => n.id === id), `Retired workroom route leaked into ${business.name}: ${id}`);
+      if (business.id === customerBusiness.id) for (const id of ['chicagoshots', 'business-calendar', 'business-deliverables', 'business-gear', 'business-projects']) assert.ok(menu.some(n => n.id === id), `Studio extra missing: ${id}`);
       const shot = await cdp.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
       const screenshot = path.join(runDir, `${business.id}-menu-${width}.png`); writeFileSync(screenshot, Buffer.from(shot.data, 'base64'));
       await evaluate(cdp, `document.querySelector('[data-os-menu-btn]').click()`);
@@ -173,16 +178,16 @@ try {
   await cdp.send('Page.navigate', { url: `${base}/app/index.html` });
   await waitFor(cdp, `document.querySelector('[data-console]')?.dataset.consoleView==='business-dashboard'`, 'Customer must retain its business dashboard');
   await evaluate(cdp, `document.querySelector('[data-os-menu-btn]').click()`);
-  await waitFor(cdp, `document.querySelector('[data-os-menu-nav="business-production"]')`, 'Customer business menu missing');
+  await waitFor(cdp, `document.querySelector('[data-os-menu-nav="business-calendar"]')`, 'ChicagoShots customer business menu missing');
   const customerMenu = await evaluate(cdp, `[...document.querySelectorAll('[data-os-menu-nav]')].map(n=>n.dataset.osMenuNav)`);
   for (const id of ['developer', 'adminos', 'runtime', 'workers', 'phantomplay', 'phantomstore', 'business-overview']) assert.ok(!customerMenu.includes(id), `Customer gained owner discovery: ${id}`);
   await evaluate(cdp, `document.querySelector('[data-os-menu-btn]').click();location.hash='#page/developer'`);
   await sleep(500);
   assert.equal(await evaluate(cdp, `Boolean(document.querySelector('[data-workspace-page="developer"]'))`), false, 'Customer deep link must not open owner-only developer tool');
-  assert.equal(await evaluate(cdp, `(async()=>{const c=await ${coreExpression};return c.currentTenantId()})()`), 'occasionally-odd');
+  assert.equal(await evaluate(cdp, `(async()=>{const c=await ${coreExpression};return c.currentTenantId()})()`), customerBusiness.id);
   assert.ok(requests.filter(r => r.method !== 'GET').every(r => r.method === 'POST' && r.path === '/auth/switch-org'), 'Browser QA must not invoke owner commands or other writes');
   assert.deepEqual(cdp.errors, [], 'Uncaught browser errors');
-  writeFileSync(path.join(runDir, 'report.json'), JSON.stringify({ ok: true, internalCatalogFailure: true, results, customer: true, requests }, null, 2));
+  writeFileSync(path.join(runDir, 'report.json'), JSON.stringify({ ok: true, internalCatalogFailure: true, retiredWorkspaceHidden: true, results, customer: true, requests }, null, 2));
   console.log('PASS customer fixture: business home preserved, no owner tools and owner deep link refused');
   console.log(JSON.stringify({ ok: true, report: path.join(runDir, 'report.json') }));
 } catch (error) { console.error(error.stack); process.exitCode = 1; }
