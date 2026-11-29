@@ -78,7 +78,9 @@ try {
   unlinkSync(moduleLink); symlinkSync(other, moduleLink, 'junction');
   check(() => assert.throws(() => run(), /resolve to another checkout/));
   const launcher = readFileSync(new URL('../ops/admin-live/Start-Hermes.ps1', import.meta.url), 'utf8');
-  check(() => assert.ok(launcher.indexOf('ensure-workspace-contracts.mjs') < launcher.indexOf('Stop-Process -Id $listenerPid'), 'Contracts must be ready before replacing the API listener.'));
+  const prepareContractsAt = launcher.indexOf('ensure-workspace-contracts.mjs');
+  const stopVerifiedWritersAt = launcher.indexOf('$stopResult = Stop-PFGoogleWriters @($writerSnapshot.known)');
+  check(() => assert.ok(prepareContractsAt >= 0 && stopVerifiedWritersAt >= 0 && prepareContractsAt < stopVerifiedWritersAt, 'Contracts must be ready before replacing verified API writer handles.'));
   check(() => assert.match(launcher, /PHANTOMFORCE_CONTRACTS_HASH = \[string\]\$contractsState.sourceHash/));
   const sync = readFileSync(new URL('../ops/admin-live/Sync-AdminMain.ps1', import.meta.url), 'utf8');
   check(() => assert.match(sync, /ensure-workspace-contracts\.mjs.*--repo-root \$RepoRoot --check/));

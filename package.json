@@ -144,7 +144,9 @@
     "test:google-connections": "node --import tsx server/scripts/test-google-grant-vault.ts && node --import tsx server/scripts/test-google-oauth-state.ts && node --import tsx server/scripts/test-google-oidc.ts && node --import tsx server/scripts/test-google-oauth-client.ts && node --import tsx server/scripts/test-gmail-inbox-reader.ts && npm run test:google-mailbox",
     "test:google-mailbox": "node --import tsx server/scripts/test-gmail-mailbox-access.ts && node --import tsx server/scripts/test-gmail-mailbox-cache.ts && node --import tsx server/scripts/test-gmail-mailbox-policy-store.ts && node --import tsx server/scripts/test-google-grant-lifecycle.ts && node --import tsx server/scripts/test-gmail-mailbox-integration.ts",
     "test:chicagoshots-feedback": "node --import tsx server/scripts/test-chicagoshots-feedback.ts && node scripts/test-chicagoshots-public-gateway.mjs",
-    "test:admin-static-privacy": "node scripts/test-admin-static-privacy.mjs"
+    "test:admin-static-privacy": "node scripts/test-admin-static-privacy.mjs",
+    "test:native-gmail": "node scripts/test-native-gmail.mjs",
+    "test:native-gmail:browser": "node scripts/test-gmail-mailbox-client.mjs && node scripts/test-gmail-mailbox-browser.mjs && node scripts/test-gmail-provider-setup.mjs && node scripts/test-gmail-provider-setup-browser.mjs"
   },
   "engines": {
     "node": ">=22"

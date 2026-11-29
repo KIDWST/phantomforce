@@ -23,8 +23,12 @@ if (process.env.PHANTOMFORCE_SKIP_SERVER_DOTENV !== "true") {
   // behavior this override exists for.
   const preservedNodeEnv = process.env.NODE_ENV;
   const preservedDatabaseUrl = process.env.DATABASE_URL;
+  // Quiescent startup recovery is evidence supplied by the launcher, never a
+  // durable .env preference. A direct launch without that evidence stays paused.
+  const nativeGoogleMaintenanceReady = process.env.PHANTOMFORCE_NATIVE_GOOGLE_MAINTENANCE_READY === "true" ? "true" : "false";
   config({ path: resolve(serverDir, ".env"), override: true });
   config();
   if (preservedNodeEnv !== undefined) process.env.NODE_ENV = preservedNodeEnv;
   if (preservedDatabaseUrl !== undefined) process.env.DATABASE_URL = preservedDatabaseUrl;
+  process.env.PHANTOMFORCE_NATIVE_GOOGLE_MAINTENANCE_READY = nativeGoogleMaintenanceReady;
 }

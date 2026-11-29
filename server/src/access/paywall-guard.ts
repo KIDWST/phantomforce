@@ -39,6 +39,11 @@ export function requiresWrite(method: string, url: string): boolean {
   // only records an inquiry and an approval-required response draft.
   if (path === "/api/public/chicagoshots/inquiries" || path === "/api/public/chicagoshots/website-events") return false;
   if (m === "POST" && path === "/api/public/chicagoshots/feedback") return false; // Origin-validated private feedback intake; never quote publication.
+  // Account authorization and private read synchronization have their own fresh
+  // owner/delegate checks. No send/publish route is covered by this list.
+  if (m === "POST" && path === "/api/native-google/configuration") return false;
+  if (m === "POST" && /^\/api\/business-workspaces\/mailboxes\/(?:start|complete|attempts\/[A-Za-z0-9_-]{16,180}\/(?:cancel|recover)|ggb_[a-f0-9]{40}\/(?:sync|disconnect|revocations\/preview))$/u.test(path)) return false;
+  if (m === "PATCH" && /^\/api\/business-workspaces\/mailboxes\/ggb_[a-f0-9]{40}\/settings$/u.test(path)) return false;
   if (path === "/api/public/occasionally-odd/inquiries") return false; // Scoped, validated draft intake; never payment or fulfillment.
   if (/(^|-)(preview|dry-run|preflight|contract|validate)$/.test(seg)) return false; // read-only computes
   if (path === "/phantom-ai/chat") return false; // conversational; its side effects are separately gated

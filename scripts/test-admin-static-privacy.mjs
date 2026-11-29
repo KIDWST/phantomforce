@@ -43,7 +43,7 @@ await symlink(path.join(fixture, "server"), path.join(fixture, "app", "public-lo
 await symlink(outside, path.join(fixture, "app", "outside-link"), process.platform === "win32" ? "junction" : "dir");
 const reserve = createServer(); reserve.listen(0, "127.0.0.1"); await once(reserve, "listening"); const port = reserve.address().port;
 await new Promise(resolve => reserve.close(resolve));
-const api = createServer((_request, response) => { response.writeHead(200, { "content-type": "application/json" }); response.end('{"ok":true}'); });
+const api = createServer((req, response) => { response.writeHead(200, { "content-type": "application/json" }); response.end(JSON.stringify({ ok: true, fixtureProxyPath: req.url })); });
 api.listen(0, "127.0.0.1"); await once(api, "listening");
 const child = spawn(process.execPath, ["ops/admin-live/admin-static-server.mjs", "--root", fixture, "--host", "127.0.0.1", "--port", String(port), "--api", `http://127.0.0.1:${api.address().port}`],
   { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
@@ -57,13 +57,22 @@ const ready = new Promise((resolve, reject) => {
 function get(route) {
   return new Promise((resolve, reject) => {
     const req = request({ host: "127.0.0.1", port, path: route, method: "GET" }, response => {
-      const chunks = []; response.on("data", chunk => chunks.push(chunk)); response.on("end", () => resolve({ status: response.statusCode, body: Buffer.concat(chunks).toString("utf8") }));
+      const chunks = []; response.on("data", chunk => chunks.push(chunk)); response.on("end", () => resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks).toString("utf8") }));
     });
     req.setTimeout(3000, () => req.destroy(new Error("Fixture request timed out"))); req.on("error", reject); req.end();
   });
 }
 try {
   await ready;
+  // A missing OAuth relay must never fall back into the authenticated app with
+  // a code in its URL; an installed relay carries strict privacy headers.
+  assert.equal((await get("/app/google-mailbox-callback.html?code=fixture-code&state=fixture-state")).status, 404);
+  await put("app/google-mailbox-callback.html", "PUBLIC_OAUTH_RELAY");
+  const relay = await get("/app/google-mailbox-callback.html?code=fixture-code&state=fixture-state");
+  assert.equal(relay.status, 200); assert.equal(relay.headers["referrer-policy"], "no-referrer"); assert.equal(relay.headers["cache-control"], "private, no-store");
+  assert.equal(relay.headers["x-frame-options"], "DENY"); assert.ok(relay.headers["content-security-policy"].includes("default-src 'none'"));
+  assert.ok(!output.includes("fixture-code")); assert.ok(!output.includes("fixture-state"));
+  assert.equal(JSON.parse((await get("/api/native-google/configuration")).body).fixtureProxyPath, "/api/native-google/configuration");
   for (const [route, marker] of [["/", "PUBLIC_APP"], ["/app/some-client-route", "PUBLIC_APP"], ["/app/js/main.js", "PUBLIC_SCRIPT"], ["/index.html", "PUBLIC_WEBSITE"],
     ["/void.js", "PUBLIC_VOID"], ["/void.css", "PUBLIC_STYLE"], ["/favicon.svg", "PUBLIC_ICON"], ["/assets/logo.svg", "PUBLIC_ASSET"],
     ["/support/", "PUBLIC_SUPPORT"], ["/phantomstore/termina/", "PUBLIC_STORE"], ["/downloads/phantomforce-demo.zip", "PUBLIC_ZIP"],

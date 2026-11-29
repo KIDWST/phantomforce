@@ -26,7 +26,7 @@ function session(userId: string, role: "owner" | "member"): AccessSession {
 }
 const owner = session("fixture-owner", "owner"), reader = session("fixture-reader", "member"), outsider = session("fixture-member", "member");
 const currentSessions = new Map([owner, reader, outsider].map(value => [value.authSessionId!, value]));
-const actor = (value: AccessSession): GoogleLifecycleActor => ({ actorId: value.userId!, sessionId: value.authSessionId! });
+const actor = (value: AccessSession): GoogleLifecycleActor => ({ kind: "human", actorId: value.userId!, sessionId: value.authSessionId! });
 let mailboxBinding: GmailInboxBinding, savedPolicy: ReturnType<typeof createGmailMailboxAccessPolicy>;
 const epoch = "fixture-mailbox-epoch-0000001";
 let checks = 0, providerCalls = 0;

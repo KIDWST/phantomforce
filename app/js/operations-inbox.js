@@ -1,5 +1,6 @@
 /* Durable workspace inbox. A selected business is captured for every request;
    a late response cannot enter another business or become browser-only data. */
+import { createGmailMailboxFeed, renderMailboxCoverage, renderMailboxDetail } from "./gmail-mailbox-inbox.js?v=phantom-live-20261129-260";
 const STATUS = Object.freeze({ new: "New", open: "In review", waiting: "Waiting", resolved: "Resolved" });
 const KINDS = Object.freeze({ note: "Note", inquiry: "Website inquiry", email: "Email", comment: "Comment", reply: "Reply", review: "Review", question: "Question", concern: "Concern", mention: "Mention" });
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -96,20 +97,23 @@ function optionsHtml(rows, selected) { return rows.map(([id, label]) => `<option
 export function renderOperationsInbox(root, options = {}) {
   mounted.get(root)?.destroy();
   const tenantId = options.getTenant?.();
-  const state = { items: [], categories: [], sources: [], status: "loading", error: "", notice: "", busy: false, canManage: false, selectedId: "", adding: false, compose: {}, composeKey: "", revision: 0, filters: { source: "all", status: "all", categoryId: "all", priority: "all", query: "" } };
+  const state = { items: [], categories: [], sources: [], status: "loading", error: "", notice: "", busy: false, canManage: false, selectedId: "", adding: false, compose: {}, composeKey: "", revision: 0, view: "all", filters: { source: "all", status: "all", categoryId: "all", priority: "all", query: "" } };
   const client = createOperationsInboxClient({ ...options, tenantId, isActive: () => root.isConnected && mounted.get(root) === controller });
   const host = options.eventTarget || globalThis.window;
-  const controller = { refresh, destroy() { client.destroy(); host?.removeEventListener("pf:business-switch-start", controller.destroy); if (mounted.get(root) === controller) { mounted.delete(root); root.replaceChildren?.(); } } };
+  let mailFeed;
+  const controller = { refresh: refreshAll, destroy() { client.destroy(); mailFeed?.destroy(); state.items = []; state.compose = {}; host?.removeEventListener("pf:business-switch-start", controller.destroy); if (mounted.get(root) === controller) { mounted.delete(root); root.replaceChildren?.(); } } };
   mounted.set(root, controller);
+  mailFeed = createGmailMailboxFeed({ ...options, tenantId, isActive: () => root.isConnected && mounted.get(root) === controller, eventTarget: host, onInvalidate: controller.destroy });
   host?.addEventListener("pf:business-switch-start", controller.destroy, { once: true });
   const active = () => client.active();
   const categoryOptions = selected => optionsHtml(state.categories.map(category => [category.id, category.name]), selected || "general");
-  const categoryName = id => state.categories.find(category => category.id === id)?.name || "General";
+  const categoryName = (id, mailbox = false) => [...state.categories, ...mailFeed.state.categories].find(category => category.id === id)?.name || (mailbox && id ? "Saved category (inactive)" : id === "email" ? "Email" : "General");
+  function refreshAll() { const activity = refresh(); void mailFeed.load(); return activity; }
 
   function applySnapshot(payload) {
     if (!Array.isArray(payload.items) || !Array.isArray(payload.categories) || !Array.isArray(payload.sources)) throw new Error("The inbox response was incomplete. Refresh to try again.");
     Object.assign(state, { items: payload.items, categories: payload.categories, sources: payload.sources, canManage: payload.canManage === true, status: "ready", updatedAt: payload.updatedAt });
-    if (state.selectedId && !state.items.some(item => item.id === state.selectedId)) state.selectedId = "";
+    if (state.selectedId && !state.selectedId.startsWith("mail:") && !state.items.some(item => item.id === state.selectedId)) state.selectedId = "";
   }
 
   async function refresh() {
@@ -146,6 +150,7 @@ export function renderOperationsInbox(root, options = {}) {
 
   function detailHtml(item) {
     if (!item) return '<section class="oi-detail oi-detail-empty"><h2>Choose an item</h2><p>Review its source, context, and next step here.</p></section>';
+    if (item.mailboxRef) return renderMailboxDetail(item, mailFeed.state.categories, mailFeed.state.busy);
     const url = operationsSourceUrl(item);
     return `<section class="oi-detail" aria-labelledby="oi-detail-title"><header><div><p class="oi-eyebrow">${esc(item.sourceLabel || item.source)} · ${esc(KINDS[item.kind] || "Activity")}</p><h2 id="oi-detail-title" tabindex="-1">${esc(item.title || "Untitled activity")}</h2></div><span class="oi-status">${esc(STATUS[item.status] || item.status)}</span></header>
       <p class="oi-byline">${esc(item.author || "Author not supplied")} · <time>${esc(dateLabel(item.occurredAt))}</time></p>
@@ -161,18 +166,23 @@ export function renderOperationsInbox(root, options = {}) {
 
   function paint() {
     if (!active()) return;
-    const rows = filterOperationsInbox(state.items, state.filters);
-    const current = state.items.find(item => item.id === state.selectedId);
-    const counts = { new: state.items.filter(item => item.status === "new").length, high: state.items.filter(item => item.priority === "high" && item.status !== "resolved").length, open: state.items.filter(item => item.status === "open" || item.status === "waiting").length };
+    // These descriptors exist only for this render. Private mail never enters
+    // generic Inbox storage, its mutations, global search, or outbound drafts.
+    const items = state.view === "mail" ? mailFeed.state.descriptors : [...state.items, ...mailFeed.state.descriptors];
+    const rows = filterOperationsInbox(items, state.filters);
+    const current = items.find(item => item.id === state.selectedId);
+    const counts = { new: items.filter(item => item.status === "new").length, high: items.filter(item => item.priority === "high" && item.status !== "resolved").length, open: items.filter(item => item.status === "open" || item.status === "waiting").length };
     root.innerHTML = `<div class="operations-inbox" aria-busy="${state.status === "loading"}"><header class="oi-heading"><div><p class="oi-eyebrow">${esc(options.workspaceName || "This workspace")}</p><h1>Inbox</h1><p>Messages, website inquiries, feedback, and the work that needs your attention.</p></div><div class="oi-actions">${state.canManage ? `<button class="btn btn-primary" type="button" data-oi-add${state.busy ? " disabled" : ""}>Add item</button><button class="btn" type="button" data-oi-sync${state.busy ? " disabled" : ""}>Sync inbox</button>` : ""}<button class="btn" type="button" data-oi-refresh${state.busy || state.status === "loading" ? " disabled" : ""}>${state.status === "loading" ? "Refreshing…" : "Refresh"}</button></div></header>
+      <nav class="gm-feed-tabs" aria-label="Inbox view"><button class="btn${state.view === "all" ? " is-active" : ""}" type="button" data-gm-view="all" aria-pressed="${state.view === "all"}">All activity</button><button class="btn${state.view === "mail" ? " is-active" : ""}" type="button" data-gm-view="mail" aria-pressed="${state.view === "mail"}">Mail</button></nav>
+      ${state.view === "mail" || mailFeed.state.mailboxes.length || (mailFeed.state.error && mailFeed.state.hadAuthorized) ? renderMailboxCoverage(mailFeed) : ""}
       ${state.error ? `<p class="oi-notice oi-error" role="alert">${esc(state.error)}</p>` : ""}${state.notice ? `<p class="oi-notice" role="status">${esc(state.notice)}</p>` : ""}
       ${state.status === "loading" && !state.items.length ? '<p class="oi-loading" role="status">Loading this workspace’s inbox…</p>' : ""}
-      ${state.status === "ready" || state.items.length ? `<div class="oi-summary" aria-label="Inbox counts"><span><b>${counts.new}</b> new</span><span><b>${counts.high}</b> high priority · unresolved</span><span><b>${counts.open}</b> in review or waiting</span><span><b>${state.items.length}</b> loaded items</span></div>
+      ${state.status === "ready" || items.length || state.view === "mail" ? `<div class="oi-summary" aria-label="Inbox counts"><span><b>${counts.new}</b> new</span><span><b>${counts.high}</b> high priority · unresolved</span><span><b>${counts.open}</b> in review or waiting</span><span><b>${items.length}</b> loaded items</span></div>
       <details class="oi-sources"><summary>Connected sources and coverage</summary><p>Only supported, authorized sources can bring activity into this inbox. A connected account can have analytics available before inbox sync is available.</p><ul>${state.sources.map(source => { const ready = operationsSourceReadiness(source); return `<li><div><b>${esc(source.label || source.id)}</b><span class="oi-coverage oi-coverage-${ready.state}">${esc(ready.label)}</span></div><p>${esc(source.detail || "No connection details are available.")}</p>${source.lastSyncedAt ? `<small>Last received ${esc(dateLabel(source.lastSyncedAt))}</small>` : ""}</li>`; }).join("") || '<li>Source status is unavailable.</li>'}</ul><div class="oi-actions"><button class="btn" type="button" data-oi-social>Social accounts</button><button class="btn" type="button" data-oi-connections>Email connections</button></div></details>
       ${state.canManage ? `<details class="oi-categories"><summary>Manage categories</summary><p>Categories belong to this workspace.</p><div>${state.categories.map(category => `<form data-oi-category="${esc(category.id)}"><label><span class="oi-sr-only">Category name</span><input name="name" required maxlength="80" value="${esc(category.name)}"></label><button class="btn"${state.busy ? " disabled" : ""}>Save name</button></form>`).join("")}</div><form data-oi-new-category><label><span class="oi-sr-only">New category name</span><input name="name" required maxlength="80" placeholder="New category"></label><button class="btn"${state.busy ? " disabled" : ""}>Add category</button></form></details>` : ""}
       ${state.adding ? composeHtml() : ""}
-      <form class="oi-filters" data-oi-filters role="search"><label class="oi-search">Search<input type="search" name="query" value="${esc(state.filters.query)}" placeholder="Messages, people, or notes"></label><label>Source<select name="source">${optionsHtml([["all", "All sources"], ...[...new Map([...state.sources.map(source => [source.id, source.label || source.id]), ...state.items.map(item => [item.source, item.sourceLabel || item.source])]).entries()]], state.filters.source)}</select></label><label>Status<select name="status">${optionsHtml([["all", "All statuses"], ...Object.entries(STATUS)], state.filters.status)}</select></label><label>Category<select name="categoryId">${optionsHtml([["all", "All categories"], ...state.categories.map(category => [category.id, category.name])], state.filters.categoryId)}</select></label><label>Priority<select name="priority">${optionsHtml([["all", "All priorities"], ["high", "High"], ["normal", "Normal"]], state.filters.priority)}</select></label><button class="btn" type="submit">Apply filters</button></form>
-      <p class="oi-results" role="status">${rows.length} matching item${rows.length === 1 ? "" : "s"}</p><div class="oi-workbench"><section class="oi-list" aria-label="Inbox items">${rows.map(item => `<button type="button" class="oi-item${item.id === state.selectedId ? " is-selected" : ""}" data-oi-item="${esc(item.id)}" aria-pressed="${item.id === state.selectedId}"><span class="oi-item-meta"><span>${esc(item.sourceLabel || item.source)} · ${esc(KINDS[item.kind] || "Activity")}</span><span>${esc(STATUS[item.status] || item.status)}</span></span><strong>${esc(item.title || "Untitled activity")}</strong><span class="oi-item-preview">${esc(String(item.body || "").slice(0, 160))}</span><span class="oi-item-meta"><span>${item.priority === "high" ? '<b class="oi-priority">High priority</b> · ' : ""}${esc(categoryName(item.categoryId))}</span><time>${esc(dateLabel(item.occurredAt))}</time></span></button>`).join("") || `<div class="oi-empty"><h2>${state.items.length ? "No matching items" : "Your inbox is ready for activity"}</h2><p>${state.items.length ? "Change the filters to see other saved items." : "Website inquiries and supported connected sources appear here. You can also record an item manually."}</p></div>`}</section>${detailHtml(current)}</div>` : ""}
+      <form class="oi-filters" data-oi-filters role="search"><label class="oi-search">Filter loaded items<input type="search" name="query" autocomplete="off" value="${esc(state.filters.query)}" placeholder="Messages, people, or notes"></label><label>Source<select name="source">${optionsHtml([["all", "All sources"], ...[...new Map([...state.sources.map(source => [source.id, source.label || source.id]), ...items.map(item => [item.source, item.sourceLabel || item.source])]).entries()]], state.filters.source)}</select></label><label>Status<select name="status">${optionsHtml([["all", "All statuses"], ...Object.entries(STATUS)], state.filters.status)}</select></label><label>Category<select name="categoryId">${optionsHtml([["all", "All categories"], ...[...new Map([...state.categories, ...mailFeed.state.categories].map(category => [category.id, category.name])).entries()]], state.filters.categoryId)}</select></label><label>Priority<select name="priority">${optionsHtml([["all", "All priorities"], ["high", "High"], ["normal", "Normal"]], state.filters.priority)}</select></label><button class="btn" type="submit">Apply filters</button></form>
+      <p class="oi-results" role="status">${rows.length} matching item${rows.length === 1 ? "" : "s"}</p><div class="oi-workbench"><section class="oi-list" aria-label="Inbox items">${rows.map(item => `<button type="button" class="oi-item${item.id === state.selectedId ? " is-selected" : ""}" data-oi-item="${esc(item.id)}" aria-pressed="${item.id === state.selectedId}"><span class="oi-item-meta"><span>${esc(item.sourceLabel || item.source)} · ${esc(KINDS[item.kind] || "Activity")}</span><span>${esc(STATUS[item.status] || item.status)}</span></span><strong>${esc(item.title || "Untitled activity")}</strong><span class="oi-item-preview">${esc(String(item.body || "").slice(0, 160))}</span><span class="oi-item-meta"><span>${item.priority === "high" ? '<b class="oi-priority">High priority</b> · ' : ""}${esc(categoryName(item.categoryId, Boolean(item.mailboxRef)))}</span><time>${esc(dateLabel(item.occurredAt))}</time></span></button>`).join("") || `<div class="oi-empty"><h2>${state.items.length ? "No matching items" : "Your inbox is ready for activity"}</h2><p>${state.items.length ? "Change the filters to see other saved items." : "Website inquiries and supported connected sources appear here. You can also record an item manually."}</p></div>`}</section>${detailHtml(current)}</div>` : ""}
       ${options.renderDrafts ? '<details class="oi-email-drafts"><summary>Email drafts and approved sending</summary><p>Prepare outbound messages and review delivery receipts in the existing communication queue.</p><div data-oi-email-drafts></div></details>' : ""}</div>`;
     wire();
   }
@@ -188,8 +198,13 @@ export function renderOperationsInbox(root, options = {}) {
   }
 
   function wire() {
-    root.querySelector("[data-oi-refresh]")?.addEventListener("click", () => void refresh());
-    root.querySelector("[data-oi-sync]")?.addEventListener("click", () => void mutate(() => client.sync(), "Sync finished. Review connected sources and coverage for results.", true));
+    root.querySelector("[data-oi-refresh]")?.addEventListener("click", () => void refreshAll());
+    root.querySelector("[data-oi-sync]")?.addEventListener("click", () => void mutate(async () => { const payload = await client.sync(); await mailFeed.syncAll(); return payload; }, "Sync checked. Review each source for completed or partial coverage.", true));
+    root.querySelectorAll("[data-gm-view]").forEach(button => button.onclick = () => { state.view = button.dataset.gmView; state.selectedId = ""; state.adding = false; state.filters = { source: "all", status: "all", categoryId: "all", priority: "all", query: "" }; paint(); });
+    root.querySelector("[data-gm-settings]")?.addEventListener("click", () => options.navigate?.("settings"));
+    root.querySelectorAll("[data-gm-sync]").forEach(button => button.onclick = () => { const mailbox = mailFeed.state.mailboxes.find(row => row.id === button.dataset.gmSync); if (mailbox) void mailFeed.sync(mailbox); });
+    root.querySelectorAll("[data-gm-more]").forEach(button => button.onclick = () => { const mailbox = mailFeed.state.mailboxes.find(row => row.id === button.dataset.gmMore); if (mailbox) void mailFeed.more(mailbox); });
+    root.querySelector("[data-gm-triage]")?.addEventListener("submit", async event => { event.preventDefault(); const item = mailFeed.state.descriptors.find(row => row.id === state.selectedId); if (item) { try { await mailFeed.triage(item.mailboxRef, Object.fromEntries(new FormData(event.currentTarget))); } catch (error) { if (active()) { state.error = error.message; paint(); } } if (active()) root.querySelector("#oi-detail-title")?.focus({ preventScroll: true }); } });
     root.querySelector("[data-oi-add]")?.addEventListener("click", () => { if (!active()) return; state.adding = true; state.compose = {}; state.composeKey = globalThis.crypto?.randomUUID?.() || `inbox-${Date.now()}-${Math.random().toString(36).slice(2)}`; paint(); root.querySelector('[data-oi-compose] input[name="title"]')?.focus(); });
     root.querySelector("[data-oi-cancel-add]")?.addEventListener("click", () => { state.adding = false; paint(); });
     root.querySelector("[data-oi-social]")?.addEventListener("click", () => { if (active()) options.navigate?.("business-social"); });
@@ -205,6 +220,7 @@ export function renderOperationsInbox(root, options = {}) {
     if (drafts && mount) drafts.addEventListener("toggle", () => { if (drafts.open && active()) { const rerender = () => { if (active() && drafts.open) options.renderDrafts(mount, rerender); }; rerender(); } });
   }
 
-  paint(); void refresh();
+  mailFeed.subscribe(paint);
+  paint(); void refreshAll();
   return controller;
 }

@@ -111,7 +111,7 @@ for (const [status, expected] of [[409, /changed elsewhere/], [403, /role cannot
 {
   const root = { isConnected: true, innerHTML: '', querySelector: () => null, querySelectorAll: () => [], replaceChildren() { this.innerHTML = ''; } }, events = new EventTarget();
   let current = 'brand-a', requests = [];
-  const controller = renderOperationsInbox(root, { getTenant: () => current, getToken: () => 'fixture', workspaceName: '<img src=x onerror=alert(1)>', eventTarget: events, renderDrafts() {}, fetcher: (url, options) => new Promise(resolve => requests.push({ url, options, resolve })) });
+  const controller = renderOperationsInbox(root, { getTenant: () => current, getToken: () => 'fixture', workspaceName: '<img src=x onerror=alert(1)>', eventTarget: events, renderDrafts() {}, fetcher: (url, options) => url === '/api/business-workspaces/mailboxes' ? Promise.resolve(response(payload({ mailboxes: [] }))) : new Promise(resolve => requests.push({ url, options, resolve })) });
   check(() => assert.match(root.innerHTML, /Loading this workspace/));
   requests[0].resolve(response(payload({ canManage: false, items: [item('one', { title: '<script>bad()</script>', body: '<img src=x onerror=alert(1)>' })], sources: [{ id: 'facebook', label: 'Facebook', available: false, analyticsState: 'connected', connectionState: 'connected', inboxState: 'adapter_required', detail: 'Analytics only; no comment sync.' }] })));
   await tick();
@@ -133,7 +133,7 @@ for (const [status, expected] of [[409, /changed elsewhere/], [403, /role cannot
   const syncButton = { addEventListener(name, callback) { if (name === 'click') clickSync = callback; } };
   const root = { isConnected: true, innerHTML: '', querySelector(selector) { return selector === '[data-oi-sync]' ? syncButton : null; }, querySelectorAll: () => [], replaceChildren() { this.innerHTML = ''; } };
   const requests = [];
-  const controller = renderOperationsInbox(root, { getTenant: () => 'brand-a', getToken: () => 'fixture', eventTarget: new EventTarget(), fetcher: (url, options) => new Promise(resolve => requests.push({ url, options, resolve })) });
+  const controller = renderOperationsInbox(root, { getTenant: () => 'brand-a', getToken: () => 'fixture', eventTarget: new EventTarget(), fetcher: (url, options) => url === '/api/business-workspaces/mailboxes' ? Promise.resolve(response(payload({ mailboxes: [] }))) : new Promise(resolve => requests.push({ url, options, resolve })) });
   requests[0].resolve(response(payload({ canManage: true }))); await tick();
   clickSync();
   check(() => assert.equal(requests[1].options.method, 'POST'));

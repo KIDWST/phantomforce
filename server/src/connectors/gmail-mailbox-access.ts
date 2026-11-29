@@ -170,3 +170,24 @@ export async function loadCurrentGmailMailboxSession(authSessionId: string): Pro
     fail("MAILBOX_POLICY_INVALID", 503);
   } finally { if (timer) clearTimeout(timer); }
 }
+
+/** Server-worker service only. A live execution capability and the encrypted
+ * connection approval identify this user; a browser-supplied user ID is not an
+ * authorization. No human login is borrowed for recurring read-only sync. */
+export async function loadCurrentGmailMailboxApprover(userId: string, tenantId: string) {
+  if (!reference.safeParse(userId).success || !tenant.safeParse(tenantId).success) fail();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const query = (async () => {
+      const { prisma } = await import("../access/prisma-runtime.js"); if (!prisma) fail("MAILBOX_POLICY_INVALID", 503);
+      const current = await prisma.user.findUnique({ where: { id: userId }, select: { id: true,
+        memberships: { where: { orgId: tenantId }, select: { orgId: true, role: true } } } });
+      if (!current || current.memberships.length !== 1 || !["owner", "admin"].includes(current.memberships[0].role)) return undefined;
+      return Object.freeze({ userId: current.id, tenantId: current.memberships[0].orgId, role: current.memberships[0].role as "owner" | "admin" });
+    })();
+    return await Promise.race([query, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new GmailMailboxAccessError("MAILBOX_POLICY_INVALID", 503)), 3000);
+    })]);
+  } catch (error) { if (error instanceof GmailMailboxAccessError) throw error; fail("MAILBOX_POLICY_INVALID", 503); }
+  finally { if (timer) clearTimeout(timer); }
+}

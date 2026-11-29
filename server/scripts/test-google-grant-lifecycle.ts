@@ -16,7 +16,7 @@ const projectId = "fixture-lifecycle-project", clientA = "fixture-alpha.apps.goo
 const principal = { issuer: "https://accounts.google.com" as const, subject: "109876543210123456789" };
 const b1: GoogleGrantBinding = { tenantId: "hot-flash-docs", identity: { projectId, clientId: clientA, principal }, resourceType: "gmail_mailbox", resourceId: principal.subject };
 const b2: GoogleGrantBinding = { ...b1, tenantId: "gridiron-queens", identity: { ...b1.identity, clientId: clientB } }, b3: GoogleGrantBinding = { ...b1, tenantId: "client-chicagoshots" };
-const actor = { actorId: "fixture-owner", sessionId: "fixture-current-login-session-1234" }, env = { PHANTOMFORCE_OAUTH_VAULT_SECRET: "fixture-lifecycle-master-encryption-secret-32-characters", PHANTOMFORCE_OAUTH_VAULT_KEY_ID: "fixture-v1" };
+const actor = { kind: "human" as const, actorId: "fixture-owner", sessionId: "fixture-current-login-session-1234" }, env = { PHANTOMFORCE_OAUTH_VAULT_SECRET: "fixture-lifecycle-master-encryption-secret-32-characters", PHANTOMFORCE_OAUTH_VAULT_KEY_ID: "fixture-v1" };
 const time = 1_795_980_000_000, scopes = ["openid", "https://www.googleapis.com/auth/gmail.readonly"];
 const tokens = { accessToken: "fixture-lifecycle-access", refreshToken: "fixture-lifecycle-refresh", scopes, expiresAt: new Date(time + 3600_000).toISOString() };
 const mailbox: GmailInboxBinding = { tenantId: b1.tenantId, connectionId: googleGrantBindingId(b1), principalId: principal.subject, mailboxEmail: "private@example.test", revision: "1" };

@@ -4,6 +4,39 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "native-gmail-private-owner-and-worker-boundaries",
+      "status": "active",
+      "title": "Native Gmail is an explicit read connection with private owner setup and current worker authority",
+      "ownerDecision": "The multi-workspace hub must show real authorized mail in the selected workspace, preserve separate brand accounts, and report missing configuration honestly. Read authorization never enables sending or authorizes another workspace. Private credentials and mailbox content must stay out of ordinary browser storage and generic inbox persistence.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/connectors/native-gmail-operator-routes.ts",
+          "pattern": "authSession.findUnique[\\s\\S]*current.user.isSuperAdmin === true[\\s\\S]*currentOperator\\(session\\)"
+        },
+        {
+          "file": "server/src/connectors/native-gmail-configuration.ts",
+          "pattern": "clientSecret: _secret[\\s\\S]*aes-256-gcm[\\s\\S]*permitted !== true"
+        },
+        {
+          "file": "ops/admin-live/Invoke-GoogleDataProtection.ps1",
+          "pattern": "CurrentUser"
+        },
+        {
+          "file": "server/src/connectors/native-gmail-runtime.ts",
+          "pattern": "MAILBOX_SHARED_ROUTING_REQUIRED[\\s\\S]*loadCurrentGmailMailboxApprover[\\s\\S]*withGmailSyncWorkerAuthority"
+        },
+        {
+          "file": "server/src/index.ts",
+          "pattern": "registerNativeGmailRoutes\\(app, \\{ runtime: nativeGmailService.runtime \\}\\)[\\s\\S]*nativeGmailService.start\\(\\)"
+        },
+        {
+          "file": "app/google-mailbox-callback.html",
+          "pattern": "history.replaceState[\\s\\S]*window.opener.postMessage\\(payload, origin\\)"
+        }
+      ],
+      "forbiddenPatterns": []
+    },
+    {
       "id": "google-grants-use-verified-workspace-bindings",
       "status": "active",
       "title": "Google connections require verified identities and explicit encrypted workspace bindings",
@@ -657,8 +690,8 @@
       "requiredPatterns": [
         {
           "file": "ops/admin-live/Start-Hermes.ps1",
-          "pattern": "ensure-workspace-contracts.mjs[\\s\\S]*Stop-Process -Id \\$listenerPid",
-          "description": "Prepare contracts before replacing the running API."
+          "pattern": "ensure-workspace-contracts.mjs[\\s\\S]*\\$stopResult = Stop-PFGoogleWriters @\\(\\$writerSnapshot.known\\)",
+          "description": "Prepare contracts before replacing the running API through its verified process handles."
         },
         {
           "file": "scripts/ensure-workspace-contracts.mjs",

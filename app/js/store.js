@@ -1,4 +1,4 @@
-import { operationStatusMeta } from "./product-grammar.js?v=phantom-live-20261129-259";
+import { operationStatusMeta } from "./product-grammar.js?v=phantom-live-20261129-260";
 
 /* PhantomForce Phantom — data core.
    Everything runs locally in the browser (localStorage). No sends, no posts,
@@ -668,10 +668,12 @@ export const session = {
     try { return JSON.parse(localStorage.getItem(SESSION_KEY) || "null"); } catch { return null; }
   },
   set(s) {
+    const previous = session.get(), previousToken = session.token();
     try {
       const { token, ...safeSession } = s || {};
       localStorage.setItem(SESSION_KEY, JSON.stringify(safeSession));
       if (token) sessionStorage.setItem(LIVE_TOKEN_KEY, token);
+      if (previous?.sessionId !== safeSession.sessionId || previous?.userId !== safeSession.userId || (token && token !== previousToken)) window.dispatchEvent(new Event("pf:session-change"));
     } catch {}
   },
   token() {
@@ -681,6 +683,7 @@ export const session = {
     try {
       localStorage.removeItem(SESSION_KEY);
       sessionStorage.removeItem(LIVE_TOKEN_KEY);
+      window.dispatchEvent(new Event("pf:session-change"));
     } catch {}
   },
 };

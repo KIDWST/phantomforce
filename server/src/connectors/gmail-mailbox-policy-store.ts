@@ -228,6 +228,29 @@ export async function readGmailMailboxPolicy(input: GmailMailboxPolicyScope, opt
   return gated(ctx, async () => { const stored = await readStored(ctx); if (stored) exactStored(stored, ctx, stored.payload.state === "active");
     ctx.assertCurrent(); return { ...summary(stored), policy: stored?.policy ? structuredClone(stored.policy) : null }; });
 }
+/** Coordinator-only atomic same-resource ACL rebind. Existing delegates are
+ * explicit, server-prepared policy; fresh role checks remain the caller's duty. */
+export async function rebindGmailMailboxPolicy(input: GmailMailboxPolicyScope,
+  fieldsInput: { expectedRevision: number; newBinding: GmailInboxBinding; newEpoch: string; policy: GmailMailboxAccessPolicy }, options: GmailMailboxPolicyStoreOptions) {
+  const fields = checked(z.object({ expectedRevision: integer, newBinding: bindingSchema, newEpoch: opaque, policy: z.unknown() }).strict(), fieldsInput);
+  let replacement: GmailMailboxAccessPolicy; try { replacement = validateGmailMailboxAccessPolicy(fields.policy); } catch { fail("GMAIL_POLICY_INPUT", 400); }
+  const ctx = context(input, "policy_write", options);
+  if (JSON.stringify(resource(fields.newBinding)) !== JSON.stringify(resource(ctx.binding)) || fields.newBinding.revision === ctx.binding.revision || fields.newEpoch === ctx.epoch
+    || replacement.state !== "active" || replacement.bindingRevision !== fields.newBinding.revision || replacement.epoch !== fields.newEpoch
+    || JSON.stringify(replacement.resource) !== JSON.stringify(resource(fields.newBinding))) fail("GMAIL_POLICY_INPUT", 400);
+  return gated(ctx, async () => {
+    const stored = await readStored(ctx);
+    if (stored?.payload.state === "active" && stored.payload.binding && sameBinding(stored.payload.binding, fields.newBinding)
+      && stored.payload.epoch === fields.newEpoch && stored.revision === fields.expectedRevision + 1 && stored.policy?.revision === replacement.revision) {
+      if (JSON.stringify(stored.policy) !== JSON.stringify(replacement)) fail("GMAIL_POLICY_CONFLICT"); return summary(stored);
+    }
+    if (!stored || stored.payload.state !== "active" || stored.revision !== fields.expectedRevision) fail("GMAIL_POLICY_CONFLICT");
+    exactStored(stored, ctx, true); if (replacement.revision !== stored.policy!.revision + 1) fail("GMAIL_POLICY_CONFLICT");
+    const payload: Payload = { ...stored.payload, documentRevision: nextRevision(stored), binding: fields.newBinding, epoch: fields.newEpoch,
+      policy: replacement, updatedAt: timestamp(ctx), groupEpoch: ctx.groupEpoch };
+    await writeStored(ctx, payload); ctx.assertCurrent(); return { revision: payload.documentRevision, state: "active" as const, policyRevision: replacement.revision };
+  });
+}
 export async function writeGmailMailboxPolicy(input: GmailMailboxPolicyScope, fieldsInput: { expectedRevision: number; expectedBinding: GmailInboxBinding | null; expectedEpoch: string | null; policy: GmailMailboxAccessPolicy }, options: GmailMailboxPolicyStoreOptions) {
   const fields = checked(z.object({ expectedRevision: integer, expectedBinding: bindingSchema.nullable(), expectedEpoch: opaque.nullable(), policy: z.unknown() }).strict(), fieldsInput);
   let replacement: GmailMailboxAccessPolicy;

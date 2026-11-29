@@ -74,6 +74,8 @@ const checks = [
   "test:operations-inbox",
   "test:operations-inbox:browser",
   "test:google-connections",
+  "test:native-gmail",
+  "test:native-gmail:browser",
   "test:workspace-approvals",
   "test:work-graph",
   "test:email-delivery",

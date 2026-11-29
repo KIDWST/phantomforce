@@ -2,8 +2,10 @@
    The browser never asks for developer credentials. Connect is enabled only
    when the server can create a real, signed authorization handoff. */
 
-import { renderSocialSettings } from "./social-settings.js?v=phantom-live-20261129-259";
-import { currentTenantId, session } from "./store.js?v=phantom-live-20261129-259";
+import { renderSocialSettings } from "./social-settings.js?v=phantom-live-20261129-260";
+import { currentTenantId, session } from "./store.js?v=phantom-live-20261129-260";
+import { renderGmailMailboxSettings } from "./gmail-mailbox-settings.js?v=phantom-live-20261129-260";
+import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261129-260";
 
 const emptyConnectionState = () => ({ loaded: false, loadedAt: 0, loading: false, error: "", connectors: [], emailExecution: null, notice: "", busyId: "" });
 let connectionState = emptyConnectionState();
@@ -11,6 +13,7 @@ let connectionScopeKey = "";
 let connectionRequest = null;
 let connectionMount = null;
 let connectionOpts = {};
+let mailboxController = null;
 
 function currentConnectionScopeKey() {
   // Auth identity is compared only in memory, never persisted or displayed.
@@ -20,6 +23,7 @@ function currentConnectionScopeKey() {
 function ensureConnectionScope() {
   const scope = currentConnectionScopeKey();
   if (scope !== connectionScopeKey) {
+    mailboxController?.destroy(); mailboxController = null;
     connectionScopeKey = scope;
     connectionState = emptyConnectionState();
     connectionRequest = null;
@@ -297,6 +301,9 @@ function connectionGroups(focusGroup = "", { onlyFocus = false } = {}) {
 
 export function renderConnectionCenter(el, opts = {}) {
   ensureConnectionScope();
+  const existingMailboxMount = el.querySelector("[data-gmail-mailbox-settings]");
+  const preserveMailbox = Boolean(existingMailboxMount?.childElementCount && mailboxController);
+  if (!preserveMailbox) { mailboxController?.destroy(); mailboxController = null; }
   connectionMount = el;
   connectionOpts = opts;
   const health = connectionHealth();
@@ -311,12 +318,22 @@ export function renderConnectionCenter(el, opts = {}) {
     ${focusMode ? "" : `<section class="set-connect-health" aria-label="Connection health"><span><b>${health.active}</b><i>Active</i></span><span><b>${health.ready}</b><i>Ready to connect</i></span><span class="${health.attention ? "is-attention" : "is-clear"}"><b>${health.attention}</b><i>Needs owner</i></span><span><b>${health.checking}</b><i>Checking</i></span></section>`}
     ${connectionState.notice ? `<div class="set-social-notice">${esc(connectionState.notice)}</div>` : ""}
     ${connectionState.error ? `<div class="set-social-notice">${esc(connectionState.error)}</div>` : ""}
+    <div data-gmail-mailbox-settings></div>
     ${emailAutomationOverview()}
     ${focusMode ? "" : connectionOverview()}
     <header class="set-connect-catalog-head"><p class="set-eyebrow">${focusMode ? "Choose an inbox" : "Available connectors"}</p><h3>${focusMode ? "Email account" : "Add a business account"}</h3><p>${focusMode ? "Gmail leads the list for this workspace. Other providers remain available without mixing in unrelated setup." : "Choose a provider, sign in on its secure page, and return here to confirm it is active."}</p></header>
     ${connectionGroups(focusGroup, { onlyFocus: focusMode })}
     ${focusMode ? "" : `<section class="set-connect-social"><div id="${socialMountId}"></div></section>`}
   </div>`;
+
+  if (preserveMailbox) el.querySelector("[data-gmail-mailbox-settings]").replaceWith(existingMailboxMount);
+  else mailboxController = renderGmailMailboxSettings(el.querySelector("[data-gmail-mailbox-settings]"), {
+    ...opts, getTenant: currentTenantId, getToken: () => session.token(), getSessionId: () => session.get()?.sessionId || "", getIdentity: currentConnectionScopeKey,
+    navigate: opts.openWorkspace || opts.navigate, onOpenProviderSetup: opts.onOpenProviderSetup || ((trigger) => { if (opts.isOwnerOperator) openGmailProviderSetup({ trigger,
+      getTenant: currentTenantId, getToken: () => session.token(), getSessionId: () => session.get()?.sessionId || "", getIdentity: currentConnectionScopeKey,
+      onSaved: () => void refreshConnections({ force: true }),
+    }); }),
+  });
 
   el.querySelector("[data-connections-refresh]")?.addEventListener("click", () => void refreshConnections({ force: true }));
   el.querySelector("[data-connections-diagnose]")?.addEventListener("click", () => void diagnoseConnections());

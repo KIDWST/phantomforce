@@ -55,6 +55,7 @@ const server = createServer(async (request, response) => {
   const body = raw ? JSON.parse(raw) : {}, tenant = request.headers['x-phantomforce-business'];
   requests.push({ path: url.pathname, method: request.method, tenant, body });
   if (!tenant || request.headers.authorization !== 'Bearer fixture-token-not-real') return json(401, { ok: false });
+  if (request.method === 'GET' && url.pathname === '/api/business-workspaces/mailboxes') return json(200, { ok: true, tenant_id: tenant, mailboxes: [], readiness: { state: 'configuration_required', canConnect: false } });
   const mode = modes.get(tenant), data = documentFor(tenant), prefix = '/api/business-workspaces/inbox';
   if (request.method === 'GET' && url.pathname === prefix) {
     if (mode === 'error') return json(503, { ok: false, error: 'fixture_error' });

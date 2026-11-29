@@ -226,6 +226,26 @@ function nextRevision(stored: Stored | null) { const next = (stored?.revision ||
 function summary(stored: Stored) { return { revision: stored.revision, epoch: stored.payload.epoch, state: stored.payload.state, items: stored.payload.committed?.items.length || 0, stagedItems: stored.payload.stage?.items.length || 0, stageComplete: stored.payload.stage?.complete || false }; }
 const versioned = z.object({ epoch: opaque, expectedRevision: revision }).strict();
 
+/** Coordinator-only same-mailbox reconnect. The live project gate and manager
+ * permit cover both revisions; no provider I/O occurs here. */
+export async function rebindGmailMailboxEpoch(bindingInput: GmailInboxBinding,
+  input: { epoch: string; expectedRevision: number; newBinding: GmailInboxBinding; newEpoch: string }, options: GmailMailboxCacheOptions) {
+  const fields = checked(versioned.extend({ newBinding: bindingSchema, newEpoch: opaque }).strict(), input), ctx = context(bindingInput, fields.epoch, "activate_epoch", options);
+  if (JSON.stringify(resourceOf(fields.newBinding)) !== JSON.stringify(ctx.resource) || fields.newBinding.revision === ctx.binding.revision || fields.newEpoch === fields.epoch) fail("GMAIL_CACHE_NEW_BINDING_REQUIRED", "A verified same-mailbox binding and fresh epoch are required.");
+  return gate(ctx, async () => {
+    const prior = await readStored(ctx);
+    if (prior?.payload.state === "active" && prior.payload.epoch === fields.newEpoch && prior.payload.binding && sameBinding(prior.payload.binding, fields.newBinding)
+      && prior.revision === fields.expectedRevision + 1) return summary(prior);
+    const stored = activeStored(prior, ctx, fields.epoch); expectedStored(stored, fields.expectedRevision);
+    const previousCursor = stored.payload.committed!.cursor;
+    stored.payload.binding = structuredClone(fields.newBinding); stored.payload.epoch = fields.newEpoch;
+    if (previousCursor) stored.payload.committed!.cursor = { ...fields.newBinding, historyId: previousCursor.historyId };
+    stored.payload.stage = null; stored.payload.policyRevision = ctx.policyRevision!; stored.payload.updatedBy = ctx.actorId;
+    stored.payload.updatedAt = new Date(ctx.now()).toISOString(); stored.revision = nextRevision(stored);
+    await writeStored(ctx, stored); return summary(stored);
+  });
+}
+
 export async function activateGmailMailboxEpoch(bindingInput: GmailInboxBinding, input: { expectedRevision: number; expectedEpoch: string | null; newEpoch: string }, options: GmailMailboxCacheOptions) {
   const fields = checked(z.object({ expectedRevision: revision, expectedEpoch: opaque.nullable(), newEpoch: opaque }).strict(), input);
   const ctx = context(bindingInput, fields.newEpoch, "activate_epoch", options);

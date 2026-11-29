@@ -20,6 +20,9 @@ import { createBusinessRecord, listBusinessRecords, updateBusinessRecord } from 
 import { registerOccasionallyOddInquiries } from "./business-workspaces/occasionally-odd-inquiries.js";
 import { registerCommerceRoutes } from "./business-workspaces/commerce-routes.js";
 import { registerOperationsInboxRoutes } from "./business-workspaces/operations-inbox-routes.js";
+import { registerNativeGmailRoutes } from "./business-workspaces/native-gmail-routes.js";
+import { registerNativeGoogleOperatorRoutes } from "./connectors/native-gmail-operator-routes.js";
+import { createNativeGmailService } from "./connectors/native-gmail-service.js";
 import { registerChicagoShotsFeedbackRoutes } from "./business-workspaces/chicagoshots-feedback-routes.js";
 import { closeOperationsInboxRetentionSweep, purgeOperationsInboxSource, sweepOperationsInboxRetention } from "./business-workspaces/operations-inbox.js";
 import { registerPrintRunRoutes } from "./business-workspaces/print-run-routes.js";
@@ -753,8 +756,16 @@ const runningCommit = (() => {
 })();
 
 const app = Fastify({
-  logger: process.env.PHANTOMFORCE_SERVER_LOGGER === "false" ? false : true,
+  logger: process.env.PHANTOMFORCE_SERVER_LOGGER === "false" ? false : {
+    redact: ["req.headers.authorization", "req.headers.cookie", "req.body", "clientSecret", "accessToken", "refreshToken", "code", "state"],
+    serializers: { req(request) {
+      const url = String(request.url || "");
+      return { method: request.method, url: /^\/api\/(?:native-google|business-workspaces\/mailboxes)(?:\/|\?|$)/u.test(url) ? url.split("?")[0] : url,
+        hostname: request.hostname, remoteAddress: request.ip, remotePort: request.socket?.remotePort };
+    } },
+  },
 });
+const nativeGmailService = await createNativeGmailService({ log: app.log });
 
 const CustomizationTenantQuerySchema = z.object({ tenant_id: z.string().trim().max(80).optional() });
 const CustomizationPreviewBodySchema = z.object({ tenant_id: z.string().trim().max(80).optional(), patch: z.unknown() });
@@ -1071,6 +1082,8 @@ app.addHook("preHandler", async (request, reply) => {
 app.addHook("preHandler", paywallPreHandler);
 registerCommerceRoutes(app);
 registerOperationsInboxRoutes(app);
+registerNativeGmailRoutes(app, { runtime: nativeGmailService.runtime });
+registerNativeGoogleOperatorRoutes(app, { store: nativeGmailService.store, update: nativeGmailService.update, canEdit: nativeGmailService.canEdit, repairRequired: nativeGmailService.repairRequired });
 registerPrintRunRoutes(app);
 registerBambuConnectionRoutes(app);
 
@@ -14927,6 +14940,7 @@ let bambuCollector: Awaited<ReturnType<typeof startBambuCollector>> | null = nul
 let bambuRuntime: Awaited<ReturnType<typeof startBambuRuntime>> | null = null;
 
 app.addHook("onClose", async () => {
+  await nativeGmailService.close();
   if (operationsInboxRetentionTimer) clearInterval(operationsInboxRetentionTimer);
   operationsInboxRetentionTimer = null;
   await operationsInboxRetentionRun;
@@ -14950,6 +14964,7 @@ app.addHook("onClose", async () => {
 if (process.env.PHANTOMFORCE_SERVER_LISTEN !== "false") {
   try {
     await app.listen({ host, port });
+    nativeGmailService.start();
     await maintainOperationsInboxRetention();
     operationsInboxRetentionTimer = setInterval(() => void maintainOperationsInboxRetention(), 60 * 60_000);
     operationsInboxRetentionTimer.unref();
