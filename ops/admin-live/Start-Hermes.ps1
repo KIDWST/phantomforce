@@ -567,17 +567,26 @@ function Write-PFHermesIdentityReceipt {
   param([string]$Root,[string]$Node,[string]$StateDirectory,[int]$LocalPort,[Diagnostics.Process]$Process)
   $pending = $null
   try {
+    $null=$Process.Handle
+    $Process.Refresh()
     if ($Process.HasExited -or $Process.MainModule.FileName -ne $Node) { return $false }
+    $created=$Process.StartTime.ToUniversalTime().Ticks
+    $listeners=@(Get-ListeningPids -LocalPort $LocalPort)
+    if($listeners.Count -ne 1 -or $listeners[0] -ne $Process.Id){return $false}
     $path = Get-PFHermesIdentityPath $Root $StateDirectory $LocalPort
     $current = [IO.Path]::GetFullPath($StateDirectory)
     while ($current) { if (([IO.File]::GetAttributes($current) -band [IO.FileAttributes]::ReparsePoint) -ne 0) { return $false }; $current = [IO.Path]::GetDirectoryName($current) }
     if ((Test-Path -LiteralPath $path) -and -not (Test-PFStartupPlainFile $path 4096)) { return $false }
-    $text = ConvertTo-Json -InputObject ([ordered]@{version=1;pid=[int]$Process.Id;startTimeUtcTicks=$Process.StartTime.ToUniversalTime().Ticks;root=$Root;executable=$Node;port=$LocalPort}) -Compress
+    $text = ConvertTo-Json -InputObject ([ordered]@{version=1;pid=[int]$Process.Id;startTimeUtcTicks=$created;root=$Root;executable=$Node;port=$LocalPort}) -Compress
     $bytes = [Text.Encoding]::UTF8.GetBytes($text); if ($bytes.Length -gt 4096) { return $false }
     $pending = Join-Path $StateDirectory ('hermes.identity.' + [Guid]::NewGuid().ToString('N') + '.pending')
     $handle = [IO.FileStream]::new($pending,[IO.FileMode]::CreateNew,[IO.FileAccess]::Write,[IO.FileShare]::None)
     try { $handle.Write($bytes,0,$bytes.Length); $handle.Flush($true) } finally { $handle.Dispose() }
-    if (Test-Path -LiteralPath $path) { [IO.File]::Replace($pending,$path,$null) } else { [IO.File]::Move($pending,$path) }
+    $Process.Refresh();$listeners=@(Get-ListeningPids -LocalPort $LocalPort)
+    if($Process.HasExited -or $Process.StartTime.ToUniversalTime().Ticks -ne $created -or $Process.MainModule.FileName -ne $Node -or $listeners.Count -ne 1 -or $listeners[0] -ne $Process.Id){return $false}
+    # PowerShell converts $null to an empty String for this overload; use its
+    # explicit null-string sentinel so replacement of an existing receipt works.
+    if (Test-Path -LiteralPath $path) { [IO.File]::Replace($pending,$path,[NullString]::Value) } else { [IO.File]::Move($pending,$path) }
     $pending = $null; return $true
   } catch { return $false }
   finally { if ($pending -and [IO.File]::Exists($pending)) { [IO.File]::Delete($pending) } }
@@ -783,7 +792,6 @@ try {
   }
 }
 Set-Content -LiteralPath (Join-Path $stateDir "hermes.pid") -Value ([string]$proc.Id) -Encoding ascii
-if (-not (Write-PFHermesIdentityReceipt $repo $node $stateDir $Port $proc)) { Write-Warning 'The private API identity receipt could not be updated; future replacement needs identity review.' }
 
 # Wait for the source-backed TypeScript service to actually bind before
 # reporting success. A cold database + TypeScript start routinely exceeds 15
@@ -796,9 +804,11 @@ do {
   $active = @(Get-ListeningPids -LocalPort $Port)
   if ($active -contains $proc.Id -or $proc.HasExited) { break }
 } while ((Get-Date) -lt $bindDeadline)
-if ($active -notcontains $proc.Id) {
+$proc.Refresh()
+if ($proc.HasExited -or $active.Count -ne 1 -or $active[0] -ne $proc.Id) {
   Write-Warning "Hermes did not bind port $Port yet. It may still be starting, or check $stderr"
 } else {
+  if (-not (Write-PFHermesIdentityReceipt $repo $node $stateDir $Port $proc)) { Write-Warning 'The private API identity receipt could not be updated; future replacement needs identity review.' }
   $shortCommit = $Commit.Substring(0, [Math]::Min(7, $Commit.Length))
   Write-Output "PhantomForce Hermes API started on 127.0.0.1:$Port from $serverDir (PID $($proc.Id), commit $shortCommit)"
 }

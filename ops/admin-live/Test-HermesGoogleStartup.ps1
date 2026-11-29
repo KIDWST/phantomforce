@@ -5,14 +5,14 @@ $errors = $null; $tokens = $null
 $tree = [Management.Automation.Language.Parser]::ParseFile($launcher,[ref]$tokens,[ref]$errors)
 if ($errors) { throw 'Launcher syntax is invalid.' }
 # Import only function declarations; never run launcher/database/service startup.
-$definitions = $tree.FindAll({param($entry) $entry -is [Management.Automation.Language.FunctionDefinitionAst] -and $entry.Name -match '^(Get|Read|Write|Invoke|Stop|ConvertTo|Test)-PF'},$true)
+$definitions = $tree.FindAll({param($entry) $entry -is [Management.Automation.Language.FunctionDefinitionAst] -and ($entry.Name -match '^(Get|Read|Write|Invoke|Stop|ConvertTo|Test)-PF' -or $entry.Name -eq 'Get-ListeningPids')},$true)
 foreach ($definition in $definitions) { . ([scriptblock]::Create($definition.Extent.Text)) }
 $script:checks = 0
 function Assert-Startup { param([bool]$Value,[string]$Message) if (-not $Value) { throw $Message }; $script:checks++ }
 $temporary = Join-Path ([IO.Path]::GetTempPath()) ('pf-hermes-startup-fixture-' + [Guid]::NewGuid().ToString('N'))
 [void][IO.Directory]::CreateDirectory($temporary)
 $mutex = [Threading.Mutex]::new($false,(Get-PFHermesStartupMutexName $temporary)); [void]$mutex.WaitOne(0)
-$child = $null; $slowServer = $null
+$child = $null; $slowServer = $null; $receiptOld=$null; $receiptNew=$null; $receiptWrong=$null
 try {
   $node = (Get-Command node -ErrorAction Stop).Source
   $private = Join-Path $temporary 'native'; [void][IO.Directory]::CreateDirectory($private)
@@ -53,6 +53,7 @@ try {
   Assert-Startup ($sourceText.LastIndexOf('$startupMutex.ReleaseMutex()') -gt $sourceText.IndexOf('$bindDeadline =')) 'All launcher paths keep the startup mutex through API binding.'
   Assert-Startup ($sourceText.IndexOf('$contractsBuild =') -lt $sourceText.IndexOf('$stopResult = Stop-PFGoogleWriters')) 'Contracts preflight must preserve a healthy API before replacement.'
   Assert-Startup ($sourceText.Contains("(Join-Path `$repo 'server\src\index.ts')") -and $sourceText -match '\$procArgs\s*=.*ConvertTo-PFStartupArgument') 'Future API launches must use an absolute entry and Windows argument quoting.'
+  Assert-Startup ($sourceText.LastIndexOf('Write-PFHermesIdentityReceipt $repo $node $stateDir $Port $proc') -gt $sourceText.IndexOf('$bindDeadline =')) 'A startup receipt must not be published before the actual bind-success branch.'
   $boundedInfo=[Diagnostics.ProcessStartInfo]::new(); $boundedInfo.FileName=$node
   $boundedInfo.Arguments=(ConvertTo-PFStartupArgument '-e')+' '+(ConvertTo-PFStartupArgument 'setInterval(()=>{},1000);')
   $inventoryBudget=[Diagnostics.Stopwatch]::StartNew()
@@ -117,6 +118,41 @@ try {
   $healthBudget=[Diagnostics.Stopwatch]::StartNew();$slowResult=Read-PFHermesHealth ([int]$slowReady.Result)
   Assert-Startup ($null -eq $slowResult -and $healthBudget.ElapsedMilliseconds -lt 7500) 'Slow chunked health responses must obey one total startup-proof deadline.'
   $slowServer.Kill();$null=$slowServer.WaitForExit(5000);$slowServer.Dispose();$slowServer=$null
+
+  # Real private Node restart: create an old receipt, then replace the SAME path
+  # only after the newly launched process owns the actual listening port.
+  $receiptRoot=Join-Path $temporary 'receipt-api';$receiptState=Join-Path $receiptRoot 'state'
+  [void][IO.Directory]::CreateDirectory($receiptState)
+  $reserve=[Net.Sockets.TcpListener]::new([Net.IPAddress]::Loopback,0);$reserve.Start();$receiptPort=$reserve.LocalEndpoint.Port;$reserve.Stop()
+  $receiptCode='const h=require("node:http"),r=require("node:readline");const s=h.createServer((q,a)=>a.end("fixture"));const start=()=>s.listen(Number(process.argv[1]),"127.0.0.1",()=>process.stdout.write("bound\n"));if(process.argv[2]==="wait"){process.stdout.write("warming\n");r.createInterface({input:process.stdin}).once("line",line=>{if(line==="listen")start();});}else start();'
+  function Start-FixtureReceiptNode {param([string]$Mode)
+    $info=[Diagnostics.ProcessStartInfo]::new();$info.FileName=$node;$info.UseShellExecute=$false;$info.CreateNoWindow=$true;$info.RedirectStandardInput=$true;$info.RedirectStandardOutput=$true;$info.RedirectStandardError=$true
+    $info.Arguments=(@('-e',$receiptCode,[string]$receiptPort,$Mode)|ForEach-Object {ConvertTo-PFStartupArgument $_}) -join ' '
+    $process=[Diagnostics.Process]::Start($info);$null=$process.Handle;return $process
+  }
+  $receiptOld=Start-FixtureReceiptNode 'start';$ready=$receiptOld.StandardOutput.ReadLineAsync()
+  if(-not $ready.Wait(5000) -or $ready.Result -cne 'bound'){throw 'Old synthetic receipt API did not bind.'}
+  Assert-Startup (Write-PFHermesIdentityReceipt $receiptRoot $node $receiptState $receiptPort $receiptOld) 'An actual listening owned Node should receive its initial receipt.'
+  $actualReceiptPath=Get-PFHermesIdentityPath $receiptRoot $receiptState $receiptPort
+  $oldBytes=[IO.File]::ReadAllText($actualReceiptPath);$oldPid=$receiptOld.Id;$oldStarted=$receiptOld.StartTime.ToUniversalTime().Ticks
+  $receiptOld.Kill();$null=$receiptOld.WaitForExit(5000)
+  $receiptNew=Start-FixtureReceiptNode 'wait';$ready=$receiptNew.StandardOutput.ReadLineAsync()
+  if(-not $ready.Wait(5000) -or $ready.Result -cne 'warming'){throw 'New synthetic receipt API did not warm.'}
+  Assert-Startup (-not (Write-PFHermesIdentityReceipt $receiptRoot $node $receiptState $receiptPort $receiptNew) -and [IO.File]::ReadAllText($actualReceiptPath) -ceq $oldBytes) 'A newly started process without its listening port must preserve the old receipt.'
+  $receiptNew.StandardInput.WriteLine('listen');$receiptNew.StandardInput.Flush();$ready=$receiptNew.StandardOutput.ReadLineAsync()
+  if(-not $ready.Wait(5000) -or $ready.Result -cne 'bound'){throw 'New synthetic receipt API did not bind.'}
+  $receiptWrong=Start-FixtureReceiptNode 'wait';$ready=$receiptWrong.StandardOutput.ReadLineAsync()
+  if(-not $ready.Wait(5000) -or $ready.Result -cne 'warming'){throw 'Wrong synthetic receipt process did not start.'}
+  Assert-Startup (-not (Write-PFHermesIdentityReceipt $receiptRoot $node $receiptState $receiptPort $receiptWrong) -and [IO.File]::ReadAllText($actualReceiptPath) -ceq $oldBytes) 'A different live Node may not publish a receipt for the listener it does not own.'
+  Assert-Startup (Write-PFHermesIdentityReceipt $receiptRoot $node $receiptState $receiptPort $receiptNew) 'A new bound process must atomically replace the existing receipt using an actual null-string backup argument.'
+  $newBytes=[IO.File]::ReadAllText($actualReceiptPath);$newReceipt=ConvertFrom-Json $newBytes
+  Assert-Startup ($newBytes -cne $oldBytes -and $newReceipt.pid -eq $receiptNew.Id -and $newReceipt.pid -ne $oldPid -and $newReceipt.startTimeUtcTicks -eq $receiptNew.StartTime.ToUniversalTime().Ticks -and $newReceipt.startTimeUtcTicks -ne $oldStarted) 'Replacement bytes at the same receipt path must contain the new exact PID and creation ticks.'
+  $actualIdentity=Get-PFCoreStartupIdentity $receiptRoot $node $receiptState $receiptPort ''
+  try{Assert-Startup ($actualIdentity.writer -and $actualIdentity.writer.identitySource -ceq 'receipt' -and $actualIdentity.writer.id -eq $receiptNew.Id) 'The default identity verifier must accept the newly replaced actual listener receipt.'}finally{if($actualIdentity.writer){$actualIdentity.writer.process.Dispose()}}
+  Assert-Startup (Write-PFHermesIdentityReceipt $receiptRoot $node $receiptState $receiptPort $receiptNew) 'Refreshing and replacing an existing receipt for the same live process must also succeed.'
+  $newBytes=[IO.File]::ReadAllText($actualReceiptPath);$receiptNew.Kill();$null=$receiptNew.WaitForExit(5000)
+  Assert-Startup (-not (Write-PFHermesIdentityReceipt $receiptRoot $node $receiptState $receiptPort $receiptNew) -and [IO.File]::ReadAllText($actualReceiptPath) -ceq $newBytes) 'An exited or timed-out process must never refresh a receipt.'
+  $receiptWrong.Kill();$null=$receiptWrong.WaitForExit(5000)
 
   # Synthetic pinned Node instance; fake only fixed local health/port observations.
   # No real listener, WMI query, production metadata, or service is used here.
@@ -200,6 +236,7 @@ try {
   $owned.writer.process.Dispose()
   Write-Output ('Hermes Google startup: ' + $script:checks + ' checks passed; synthetic private roots/processes only, no API restart.')
 } finally {
+  foreach($receiptProcess in @($receiptOld,$receiptNew,$receiptWrong)){if($receiptProcess){try{if(-not $receiptProcess.HasExited){$receiptProcess.Kill();$null=$receiptProcess.WaitForExit(5000)}}finally{$receiptProcess.Dispose()}}}
   if ($slowServer) { try { if(-not $slowServer.HasExited){$slowServer.Kill();$null=$slowServer.WaitForExit(5000)} } finally {$slowServer.Dispose()} }
   if ($child) { try { if (-not $child.HasExited) { $child.Kill(); $null=$child.WaitForExit(5000) } } finally { $child.Dispose() } }
   $mutex.ReleaseMutex(); $mutex.Dispose()

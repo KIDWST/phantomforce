@@ -37,6 +37,8 @@
       "requiredPatterns": [
         { "file": "ops/admin-live/Get-GoogleWriterInventory.ps1", "pattern": "IsWow64Process2[\\s\\S]*ReadProcessMemory" },
         { "file": "ops/admin-live/Start-Hermes.ps1", "pattern": "Get-GoogleWriterInventory.ps1[\\s\\S]*Invoke-PFStartupBoundedCapture" },
+        { "file": "ops/admin-live/Start-Hermes.ps1", "pattern": "\\[NullString\\]::Value" },
+        { "file": "ops/admin-live/Start-Hermes.ps1", "pattern": "\\$proc.Refresh\\(\\)[\\s\\S]*\\$active.Count -ne 1[\\s\\S]*else \\{[\\s\\S]*Write-PFHermesIdentityReceipt \\$repo" },
         { "file": "ops/admin-live/Recover-GooglePrivateLocks.ps1", "pattern": "youtube-cache" },
         { "file": "scripts/test-native-gmail.mjs", "pattern": "Test-GoogleWriterInventory.ps1" }
       ],

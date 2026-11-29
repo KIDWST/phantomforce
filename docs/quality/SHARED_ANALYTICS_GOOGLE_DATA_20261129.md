@@ -134,7 +134,7 @@ The existing seven social analytics adapters do not prove real account grants.
 
 ## Verification
 
-Candidate build `phantom-live-20261129-261` passed all **87/87 release checks**,
+Initial commit `34f735c` / build `phantom-live-20261129-261` passed all **87/87 release checks**,
 including build/typecheck, existing workspace/mail/social boundaries and the
 new suites. Focused results: shared analytics 83 server, 54 client and 88 browser
 checks; YouTube 122 transport, 70 cache and 100 lifecycle checks; Google
@@ -143,7 +143,8 @@ layouts plus desktop-to-phone resize, with root visual inspection.
 
 Windows PowerShell 5.1 and PowerShell 7 each passed 30 native-inventory, 57
 launcher and 83 recovery checks. Real owned child processes were interrupted
-after encrypted pending-file fsync for stage, triage and purge recovery tests.
+after encrypted pending-file fsync for stage and triage. Purge recovery initially
+proved cleanup of an orphaned triage write.
 All provider/login/account data in these fixtures is synthetic. A read-only
 native inventory of this workstation completed in 1,560 ms across 12 Node
 processes; the current API was verified by absolute canonical entry, executable
@@ -153,3 +154,16 @@ Change memory passed 659 checks. The required canonical preflight passed;
 the optional admin hostname did not resolve. Rollout requires normal
 main synchronization, exact app/API commit verification and the live source
 doctor. Final deployment receipts are recorded in the shared process vault.
+
+The rollout exposed an existing receipt-replacement failure: PowerShell converted
+the null backup argument to an empty string. The follow-up uses
+`[NullString]::Value`, publishes only after verified API binding, and rechecks the
+pinned executable, creation time and sole port owner before atomic replacement.
+Actual Node restart fixtures replace an existing receipt with the new PID/ticks;
+both PowerShell versions pass 66 launcher checks. The YouTube lifecycle suite now
+passes 112 checks, adding an actual crash during purge plus exact comparison of
+the planner's ciphertext hash/size with the pending file. This follow-up changes
+no app assets and retains build 261.
+Focused follow-up validation passed the full native Gmail runner (including
+startup/recovery), all three native YouTube suites, 661 change-memory checks and
+the clean canonical preflight.

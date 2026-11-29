@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { mkdtemp, readFile, writeFile, mkdir, rm, unlink, rename, rmdir, lstat } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -40,7 +41,7 @@ const config: GoogleLifecycleOptions = { root: paths.lifecycle, vault: { root: p
     context.assertLifecycle(request); const policy = await context.loadPolicy(); return { ...request, policyRevision: String(policy.revision) };
   } },
   youtube: { root: paths.youtube, authorize: async (_actor, request) => {
-    if (childMode && request.operation === (childMode === "stage" ? "sync" : "triage")) {
+    if (childMode && request.operation === (childMode === "purge" ? "purge" : childMode === "stage" ? "sync" : "triage")) {
       try { if ((await lstat(youtubeWorkspaceCachePath(request.resource, paths.youtube) + ".pending")).isFile()) process.exit(73); }
       catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     }
@@ -86,7 +87,8 @@ async function install(binding: GoogleGrantBinding, suffix: string, target = lif
 }
 if (childMode) {
   const metadata = await lifecycle.youtubeMetadata(owner, yt1), cached = await lifecycle.readYouTube(owner, yt1, metadata.familyId);
-  if (childMode !== "stage") await lifecycle.patchYouTubeTriage(owner, yt1, metadata.familyId, { expectedRevision: metadata.cacheRevision,
+  if (childMode === "purge") await lifecycle.disconnectYouTube(owner, yt1, 1);
+  else if (childMode !== "stage") await lifecycle.patchYouTubeTriage(owner, yt1, metadata.familyId, { expectedRevision: metadata.cacheRevision,
     itemId: cached.comments[0].comment.id, expectedItemVersion: cached.comments[0].version, patch: { notes: "ORPHAN_PRIVATE_TRIAGE_NOTE" } });
   else {
     const original = cached.comments[0].comment, id = "uncommitted-stage-top";
@@ -214,7 +216,7 @@ if (childMode) {
     lateProof = await verifyNativeYouTubeChannel({ ...lateTokens, identity: lateBinding.identity, credentialRevision: 1 }, channelB, { fetcher: verifier(lateBinding), now: () => clock });
   await rejects(lifecycle.connect(owner, { ...lateBinding, capabilities: ["youtube.readonly"] }, lateTokens, { credentialRevision: 0, bindingRevision: 0, authorizationFence: oldFence, channelProof: lateProof }), "GOOGLE_LIFECYCLE_CONFLICT");
   const revokedCipher = await readFile(failurePath, "utf8"); check(!revokedCipher.includes("private-note") && JSON.parse(revokedCipher).revision > 8, "Revocation leaves an authenticated newer cache tombstone, not triage content");
-  for (const mode of ["triage", "stage", "purge"]) {
+  for (const mode of ["triage", "stage", "triage-then-purge", "purge"]) {
     const savedClock = clock; clock = Date.now();
     const scenarioRoot = join(temporary, "pending-" + mode), scenarioEnv = { ...env, PHANTOMFORCE_GOOGLE_DATA_DIR: join(scenarioRoot, "private") }, scenarioPaths = nativeGooglePrivateRoots(scenarioEnv).projects[0];
     const scenarioConfig: GoogleLifecycleOptions = { ...config, root: scenarioPaths.lifecycle, env: scenarioEnv, vault: { root: scenarioPaths.vault, env: scenarioEnv, now: () => clock }, mailbox: undefined,
@@ -231,20 +233,36 @@ if (childMode) {
       let error = ""; child.stderr.on("data", chunk => { error += chunk; }); child.on("error", reject); child.on("exit", status => status === 73 ? resolveChild(status) : reject(new Error("Synthetic pending child failed: " + error.slice(0, 500))));
     });
     check(code === 73, "Actual child exits after encrypted pending fsync and before committed rename: " + mode);
-    const committedPath = youtubeWorkspaceCachePath(installed.box, scenarioPaths.youtube), pendingPath = committedPath + ".pending", beforePending = await readFile(pendingPath);
+    const committedPath = youtubeWorkspaceCachePath(installed.box, scenarioPaths.youtube), pendingPath = committedPath + ".pending", beforePending = await readFile(pendingPath),
+      actualPendingSha256 = createHash("sha256").update(beforePending).digest("hex");
     check(JSON.parse(beforePending.toString()).revision === 4 && JSON.parse(await readFile(committedPath, "utf8")).revision === 3,
       "Crashed write leaves one deterministic authenticated next-revision artifact: " + mode);
     // Isolated fixture child has exited. These two exact known writer markers
     // belong only to that verified-dead fixture, never production processes.
     await unlink(committedPath + ".lock"); await unlink(googleProjectGatePath(projectId, scenarioPaths.lifecycle));
     const index = await scenario.readStartupLeafLockIndex({ quiescent: true });
-    check(index.pending.length === 1 && index.pending[0].path === pendingPath && index.pending[0].sha256.length === 64 && index.pending[0].byteLength === beforePending.byteLength,
+    check(index.pending.length === 1 && index.pending[0].path === pendingPath && index.pending[0].sha256 === actualPendingSha256 && index.pending[0].byteLength === beforePending.byteLength,
       "Authenticated journal index emits only the exact scoped pending content receipt: " + mode);
     const startup = await readNativeGoogleStartupPlan(scenarioEnv, { quiescent: true }), pendingReceipt = startup.manifest.find(row => row.kind === "youtube-pending");
-    check(startup.complete && startup.remainingLocks === 1 && pendingReceipt?.lockPath === pendingPath && Object.keys(pendingReceipt).length === 5,
+    check(startup.complete && startup.remainingLocks === 1 && pendingReceipt?.lockPath === pendingPath && pendingReceipt.kind === "youtube-pending"
+      && pendingReceipt.sha256 === actualPendingSha256 && pendingReceipt.byteLength === beforePending.byteLength && Object.keys(pendingReceipt).length === 5,
       "Startup private manifest matches exclusive-handle pending cleanup contract: " + mode);
     check(!JSON.stringify(startup).includes("ORPHAN_") && await readFile(pendingPath).then(bytes => bytes.equals(beforePending)), "Read-only startup planning neither exposes nor mutates pending API data: " + mode);
     if (mode === "purge") {
+      const restarted = createGoogleGrantLifecycle(scenarioConfig);
+      await rejects(restarted.recoverYouTubeMutation(owner, yt1, installed.familyId), "GOOGLE_LIFECYCLE_BLOCKED");
+      const purged = await restarted.resumeYouTubeDisconnect(owner, yt1);
+      check(purged.disconnected && !purged.providerRevoked, "Fresh coordinator resumes actual fsync-before-rename purge intent without treating it as a triage transaction");
+      await assert.rejects(lstat(pendingPath), (error: unknown) => (error as NodeJS.ErrnoException).code === "ENOENT"); checks++;
+      const detached = await restarted.inspectBinding(owner, yt1);
+      check(detached.state === "not_connected" && detached.bindingRevision === 2 && JSON.parse(await readFile(committedPath, "utf8")).revision === 4,
+        "Resumed purge commits its exact tombstone and detaches the matching vault binding once");
+      await rejects(restarted.youtubeMetadata(owner, yt1), "GOOGLE_LIFECYCLE_BLOCKED");
+      check((await readNativeGoogleStartupPlan(scenarioEnv, { quiescent: true })).remainingLocks === 0,
+        "True purge crash recovery leaves no temporary payload or unresolved startup artifact");
+      clock = savedClock; continue;
+    }
+    if (mode === "triage-then-purge") {
       await scenario.recoverYouTubeMutation(owner, yt1, installed.familyId);
       const purged = await scenario.disconnectYouTube(owner, yt1, 1);
       check(purged.disconnected && !purged.providerRevoked, "Scoped purge discards authenticated uncommitted API copy before reporting local disconnect");
