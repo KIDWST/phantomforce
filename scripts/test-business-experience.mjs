@@ -29,7 +29,14 @@ const { BUSINESS_PROFILES, getBusinessProfile, businessNavigation, businessCanOp
 const { renderBusinessHub, validateBusinessWorkItem, businessRecordPatch, canManageLocalBusiness } = await import(hubUrl.href);
 const { ctx, session, store } = await importDependency("store.js");
 
-assert.deepEqual(Object.keys(BUSINESS_PROFILES), ["phantomforce", "client-chicagoshots", "occasionally-odd"]);
+assert.deepEqual(Object.keys(BUSINESS_PROFILES), ["phantomforce", "client-chicagoshots", "hot-flash-docs", "gridiron-queens", "occasionally-odd"]);
+for (const id of ["hot-flash-docs", "gridiron-queens"]) {
+  const profile = getBusinessProfile(id);
+  assert.ok(profile.primaryRoutes.includes("comms") && profile.primaryRoutes.includes("analytics"));
+  assert.equal(profile.labels.comms, "Inbox");
+  assert.equal(validateBusinessWorkItem(profile, { kind: "project", title: "Private plan", status: id === "hot-flash-docs" ? "recording" : "production" }), "");
+  assert.match(validateBusinessWorkItem(profile, { kind: "order", title: "Wrong workflow", status: "draft" }), /belonging to this business/);
+}
 for (const profile of Object.values(BUSINESS_PROFILES)) {
   assert.ok(Object.isFrozen(profile), "Built-in profile data cannot mutate across businesses.");
   assert.ok(profile.templates.length && profile.workflows.length);

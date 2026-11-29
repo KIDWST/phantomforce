@@ -100,6 +100,9 @@ Object.assign(process.env, {
   PHANTOMFORCE_SKIP_SERVER_DOTENV: "true", PHANTOMFORCE_ALLOW_UNSIGNED_SESSION_HEADER: "false",
   PHANTOMFORCE_ACCESS_REPOSITORY: "json-file", DATABASE_URL: "",
   PHANTOMFORCE_BUSINESS_RECORDS_DIR: join(root, "http-records"),
+  PHANTOMFORCE_OPERATIONS_INBOX_DIR: join(root, "http-inbox"),
+  PHANTOMFORCE_WORK_GRAPH_DIR: join(root, "http-work-graph"),
+  PHANTOMFORCE_CHICAGOSHOTS_INQUIRY_FILE: join(root, "http-inquiries.json"),
   PHANTOMFORCE_AI_CREDENTIALS_DIR: join(root, "http-credentials"),
   PHANTOMFORCE_SOCIAL_DATA_DIR: join(root, "social"), PHANTOMFORCE_DATA_DIR: join(root, "data"),
   PHANTOMFORCE_CRM_PIPELINE_DIR: join(root, "crm"), PHANTOMFORCE_WORKSPACE_APPROVAL_DIR: join(root, "approvals"),
@@ -120,9 +123,23 @@ try {
   assert.ok(String(preflight.headers["access-control-allow-headers"]).includes("x-phantomforce-business"));
   const catalog = await app.inject({ method: "GET", url: "/api/business-workspaces", headers: headers("phantomforce") });
   assert.equal(catalog.statusCode, 200, catalog.body);
-  assert.deepEqual(catalog.json().workspaces.map((item: any) => item.tenantId), [...scopes, "phantomforce-owner"]);
+  assert.deepEqual(catalog.json().workspaces.map((item: any) => item.tenantId), ["phantomforce", "client-chicagoshots", "hot-flash-docs", "gridiron-queens", "phantomforce-owner"]);
+  assert.equal(catalog.json().workspaces.some((item: any) => item.tenantId === "occasionally-odd"), false, "Retired records stay preserved without restoring the retired workspace to selection.");
   assert.equal(catalog.json().workspaces.at(-1).legacy, true);
   assert.equal(catalog.json().workspaces.at(-1).businessId, "phantomforce");
+  const inboxEntry = await app.inject({ method: "POST", url: "/api/business-workspaces/inbox/items", headers: headers("hot-flash-docs"), payload: { title: "HFD_ONLY_LISTENER_QUESTION", kind: "question", idempotencyKey: "hfd-http-question-001" } });
+  assert.equal(inboxEntry.statusCode, 201, inboxEntry.body);
+  const hfdInbox = await app.inject({ method: "GET", url: "/api/business-workspaces/inbox", headers: headers("hot-flash-docs") });
+  assert.equal(hfdInbox.statusCode, 200, hfdInbox.body);
+  assert.equal(hfdInbox.json().tenant_id, "hot-flash-docs");
+  assert.ok(hfdInbox.body.includes("HFD_ONLY_LISTENER_QUESTION"));
+  const queensInbox = await app.inject({ method: "GET", url: "/api/business-workspaces/inbox", headers: headers("gridiron-queens") });
+  assert.equal(queensInbox.statusCode, 200, queensInbox.body);
+  assert.ok(!queensInbox.body.includes("HFD_ONLY_LISTENER_QUESTION"));
+  const forgedInbox = await app.inject({ method: "POST", url: "/api/business-workspaces/inbox/items", headers: headers("gridiron-queens"), payload: { tenant_id: "hot-flash-docs", title: "Forbidden scope" } });
+  assert.equal(forgedInbox.statusCode, 403, forgedInbox.body);
+  const foreignTriage = await app.inject({ method: "PATCH", url: "/api/business-workspaces/inbox/items/" + inboxEntry.json().item.id, headers: headers("gridiron-queens"), payload: { expectedVersion: 1, status: "resolved" } });
+  assert.equal(foreignTriage.statusCode, 404, foreignTriage.body);
   const created = await app.inject({ method: "POST", url: "/api/business-workspaces/records", headers: headers("occasionally-odd"), payload: { kind: "order", title: "Private custom wreath" } });
   assert.equal(created.statusCode, 200, created.body);
   const id = created.json().record.id;

@@ -3,7 +3,7 @@
  * Apply requires an explicitly identified existing super-admin owner; existing
  * orgs, memberships, customer rows, credentials and storage are never renamed or copied.
  */
-import { businessProfiles } from "../src/business-workspaces/business-scope.js";
+import { businessProfiles, RETIRED_OCCASIONALLY_ODD_TENANT_ID } from "../src/business-workspaces/business-scope.js";
 
 const args = process.argv.slice(2);
 const value = (flag: string) => args[args.indexOf(flag) + 1];
@@ -11,7 +11,9 @@ const apply = args.includes("--apply");
 const ownerUserId = args.includes("--owner-user-id") ? value("--owner-user-id") : undefined;
 const selectedTenants = args.flatMap((arg, index) => arg === "--tenant-id" ? [args[index + 1]] : []);
 if (selectedTenants.some((tenant) => !tenant || tenant.startsWith("--"))) throw new Error("Every --tenant-id requires an exact configured tenant ID.");
-const profiles = businessProfiles().filter((profile) => !selectedTenants.length || selectedTenants.includes(profile.tenantId));
+if (selectedTenants.includes(RETIRED_OCCASIONALLY_ODD_TENANT_ID)) throw new Error("Retired workspaces cannot be bootstrapped. Historical records remain preserved.");
+const profiles = businessProfiles().filter((profile) => profile.tenantId !== RETIRED_OCCASIONALLY_ODD_TENANT_ID
+  && (!selectedTenants.length || selectedTenants.includes(profile.tenantId)));
 if (selectedTenants.some((tenant) => !profiles.some((profile) => profile.tenantId === tenant))) throw new Error("Selected tenant is not explicitly configured.");
 const plan = profiles.map((profile) => ({
   tenantId: profile.tenantId, businessId: profile.id, name: profile.name,

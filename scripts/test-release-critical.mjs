@@ -69,6 +69,8 @@ const checks = [
   "test:social-operations",
   "test:social-operations:browser",
   "test:social-accounts",
+  "test:operations-inbox",
+  "test:operations-inbox:browser",
   "test:workspace-approvals",
   "test:work-graph",
   "test:email-delivery",

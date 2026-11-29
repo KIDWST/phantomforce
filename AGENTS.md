@@ -104,6 +104,17 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **Multi-workspace operations inbox (2026-11-29)** - build
+  `phantom-live-20261129-258` adds Hot Flash Docs and Gridiron Queens profiles,
+  a durable tenant-scoped Inbox with custom categories and triage, and real
+  ChicagoShots inquiry/verified reply projections. Source capabilities stay
+  explicit; a saved authorization is not proof of a mailbox or comments feed.
+  The bounded YouTube reader is tested but production activation defaults off
+  pending complete account identity and Google project-grant revocation handling.
+  Retention expiry, source cleanup and an hourly sweep cover cached comments.
+  See `docs/quality/COMMAND_HUB_20261129.md` for verification and remaining work.
+  The owner explicitly started a new ongoing goal; this does not revive the
+  expired July evolution schedule or the retired Occasionally Odd workspace.
 - **Business metric integrity (2026-11-07)** — build `phantom-live-20261107-253` separates unavailable social values from measured zero, retains views/likes/periods, and removes preset product traffic and price-as-revenue reporting. Current connector status qualifies live labels; cached values remain saved reports when a connection is unavailable. See docs/quality/SOCIAL_METRIC_INTEGRITY_20261107.md for release evidence and deployment checks. No live account connection or collected cash is implied.
 - **Website inquiries and revenue evidence (2026-11-06)** — build 252 routes Occasionally Odd storefront requests into its existing workroom as draft requests, never paid orders. Finance distinguishes recorded inflow from verified customer revenue. New social authorizations default to the working app callback while preserving registered overrides. See docs/quality/REVENUE_INTAKE_20261106.md for verification and deployment status.
 - **Script-informed gathering and formations (2026-11-06)** — Phantom Empires

@@ -19,6 +19,8 @@ import { authorizedBusinessWorkspaces, databaseBusinessWorkspaces, bindBusinessR
 import { createBusinessRecord, listBusinessRecords, updateBusinessRecord } from "./business-workspaces/business-records.js";
 import { registerOccasionallyOddInquiries } from "./business-workspaces/occasionally-odd-inquiries.js";
 import { registerCommerceRoutes } from "./business-workspaces/commerce-routes.js";
+import { registerOperationsInboxRoutes } from "./business-workspaces/operations-inbox-routes.js";
+import { closeOperationsInboxRetentionSweep, purgeOperationsInboxSource, sweepOperationsInboxRetention } from "./business-workspaces/operations-inbox.js";
 import { registerPrintRunRoutes } from "./business-workspaces/print-run-routes.js";
 import { startBambuCollector } from "./business-workspaces/bambu-collector.js";
 import { registerBambuConnectionRoutes } from "./business-workspaces/bambu-connection-routes.js";
@@ -1067,6 +1069,7 @@ app.addHook("preHandler", async (request, reply) => {
 // Un-bypassable paywall: free/anonymous sessions may view but not mutate.
 app.addHook("preHandler", paywallPreHandler);
 registerCommerceRoutes(app);
+registerOperationsInboxRoutes(app);
 registerPrintRunRoutes(app);
 registerBambuConnectionRoutes(app);
 
@@ -11330,7 +11333,16 @@ app.post("/phantom-ai/ops/social-oauth/disconnect", async (request, reply) => {
   if (!isSocialAnalyticsPlatform(body.platform)) return reply.code(400).send({ ok: false, error: "Choose a supported social account." });
   const tenantId = customizationTenantForSession(session, typeof body.tenant_id === "string" ? body.tenant_id : undefined);
   if (!canManageWorkspaceModules(session, tenantId)) return reply.code(403).send({ ok: false, error: "Only a business administrator can disconnect social accounts." });
-  return { ok: true, ...disconnectSocialOAuth(body.platform, tenantId) };
+  const result = disconnectSocialOAuth(body.platform, tenantId);
+  if (body.platform === "youtube") {
+    try {
+      const cleanup = await purgeOperationsInboxSource(tenantId, "youtube-comments");
+      return { ok: true, ...result, cachedInboxItemsRemoved: cleanup.removed };
+    } catch {
+      return reply.code(503).send({ ok: false, ...result, error: "The connection was removed, but saved YouTube comments still need cleanup. Retry disconnect or contact support." });
+    }
+  }
+  return { ok: true, ...result };
 });
 
 app.get("/phantom-ai/ops/social-oauth/callback", async (request, reply) => {
@@ -14890,10 +14902,33 @@ let stopAutomationEngine: (() => void) | null = null;
 let stopVacationModeEngine: (() => boolean) | null = null;
 let stopAdminProviderMonitor: (() => void) | null = null;
 let stopSocialPublicationScheduler: (() => void) | null = null;
+let operationsInboxRetentionTimer: ReturnType<typeof setInterval> | null = null;
+let operationsInboxRetentionRun: Promise<void> | null = null;
+function maintainOperationsInboxRetention() {
+  if (operationsInboxRetentionRun) return operationsInboxRetentionRun;
+  operationsInboxRetentionRun = (async () => {
+    const deadline = Date.now() + 5_000;
+    let cursor: string | undefined, skipped = 0, remaining = false;
+    for (let batch = 0; batch < 20; batch += 1) {
+      const result = await sweepOperationsInboxRetention({ cursor });
+      skipped += result.skipped; remaining = result.truncated;
+      if (!result.nextCursor || Date.now() >= deadline) break;
+      cursor = result.nextCursor;
+    }
+    if (skipped) app.log.warn("Inbox retention needs administrator review; unreadable documents were preserved.");
+    if (remaining) app.log.info("Inbox retention reached its maintenance budget and will continue from its saved position next cycle.");
+  })().catch(() => { app.log.warn("Inbox retention cleanup could not complete. Administrator review is required."); })
+    .finally(() => { operationsInboxRetentionRun = null; });
+  return operationsInboxRetentionRun;
+}
 let bambuCollector: Awaited<ReturnType<typeof startBambuCollector>> | null = null;
 let bambuRuntime: Awaited<ReturnType<typeof startBambuRuntime>> | null = null;
 
 app.addHook("onClose", async () => {
+  if (operationsInboxRetentionTimer) clearInterval(operationsInboxRetentionTimer);
+  operationsInboxRetentionTimer = null;
+  await operationsInboxRetentionRun;
+  await closeOperationsInboxRetentionSweep();
   await bambuRuntime?.stop();
   bambuRuntime = null;
   await bambuCollector?.stop();
@@ -14913,6 +14948,9 @@ app.addHook("onClose", async () => {
 if (process.env.PHANTOMFORCE_SERVER_LISTEN !== "false") {
   try {
     await app.listen({ host, port });
+    await maintainOperationsInboxRetention();
+    operationsInboxRetentionTimer = setInterval(() => void maintainOperationsInboxRetention(), 60 * 60_000);
+    operationsInboxRetentionTimer.unref();
     stopAutonomousSecurityScanner = startAutonomousSecurityScanScheduler(app.log);
     stopAutomationEngine = startAutomationEngine(app.log);
     stopVacationModeEngine = startVacationModeEngine(app.log);

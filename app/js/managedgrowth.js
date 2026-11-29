@@ -1,4 +1,4 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261124-257";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261129-258";
 
 function esc(value = "") {
   return String(value)

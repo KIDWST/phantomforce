@@ -2,6 +2,15 @@
 
 Last updated: 2026-07-19
 
+November 29 focused update: the existing `#/ws/comms` route now opens a durable
+workspace Inbox with custom categories and triage; the prior outbound draft view
+remains expandable. Hot Flash Docs and Gridiron Queens profiles add production
+workflows and separate analytics navigation. `test:operations-inbox` and
+`test:operations-inbox:browser` cover tenant/role isolation, empty/error states,
+source limits, optimistic edits and 320/390/1440 layouts. Real social/mail account
+authorization remains incomplete. See `COMMAND_HUB_20261129.md`; this focused
+update does not imply the rest of this historical inventory was re-audited.
+
 Scope: static repository discovery, server route extraction from
 `server/src/index.ts`, application navigation from `app/js/main.js`, local
 runtime evidence in `run-evidence/first-real-run-20260714-153002`, Cycle 1

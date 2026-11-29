@@ -4,10 +4,10 @@
 import {
   store, isAdmin, isOwnerOperator, session, currentTenantId, moneyView, fmtMoney,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261124-257";
-import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261124-257";
-import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261124-257";
-import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261124-257";
+} from "./store.js?v=phantom-live-20261129-258";
+import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261129-258";
+import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261129-258";
+import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261129-258";
 
 // V2 intentionally resets the old operations-first selection once so this
 // release opens on social media. After that, an explicit user choice sticks.

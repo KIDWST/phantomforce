@@ -1,8 +1,37 @@
 {
   "schemaVersion": 1,
-  "lastUpdated": "2026-11-28",
+  "lastUpdated": "2026-11-29",
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
+    {
+      "id": "multi-brand-operations-inbox",
+      "status": "active",
+      "title": "Brands retain separate inboxes, categories, workflows and analytics",
+      "ownerDecision": "Build PhantomForce as the central operations hub for ChicagoShots, Hot Flash Docs, Gridiron Queens and future workspaces, with real source activity and extensible categories.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/business-profiles.js",
+          "pattern": "hot-flash-docs[\\s\\S]*gridiron-queens"
+        },
+        {
+          "file": "app/js/main.js",
+          "pattern": "comms: \\{ title: \"Inbox\"[\\s\\S]*renderOperationsInbox"
+        },
+        {
+          "file": "server/src/business-workspaces/operations-inbox.ts",
+          "pattern": "validateDocument[\\s\\S]*getOperationsInbox[\\s\\S]*syncOperationsInbox"
+        },
+        {
+          "file": "server/src/business-workspaces/operations-inbox-routes.ts",
+          "pattern": "selectedBusinessTenant[\\s\\S]*getPaywallDecision\\(session\\)\\.canWrite"
+        },
+        {
+          "file": "server/scripts/migrate-business-workspaces.ts",
+          "pattern": "Retired workspaces cannot be bootstrapped"
+        }
+      ],
+      "forbiddenPatterns": []
+    },
     {
       "id": "social-operations-real-delivery",
       "status": "active",

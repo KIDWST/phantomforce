@@ -13,6 +13,23 @@ function freeze(value) {
   return value;
 }
 
+function audienceBusiness({ id, name, initials, accent, kind, projectLabel, projectStages, description, prompts, templates, channels, context, shoot = false }) {
+  return {
+    id, name, initials, kind, accent, background: "#141820", logo: initials, supportEmail: "",
+    tagline: "Your audience. Your next step.", eyebrow: "Production and audience",
+    description, assistantName: `${name} assistant`, assistantPlaceholder: `What should we move forward for ${name}?`,
+    nouns: { customer: "Contact", customers: "Contacts", work: projectLabel, assets: "Content & brand assets" },
+    labels: { dashboard: "Overview", comms: "Inbox", leads: "Contacts", content: "Content library", analytics: "Audience analytics", media: "Creative studio", phantomai: `${name} assistant`, automation: "Approvals" },
+    primaryRoutes: ["dashboard", "comms", "business-social", "analytics", "business-projects", "business-deliverables", ...(shoot ? ["business-bookings", "business-calendar"] : []), "content", "leads"],
+    sharedRoutes: ["dashboard", "comms", "leads", "analytics", "content", "media", "sites", "money", "phantomai", "automation", "settings", "notifications", "memory"],
+    navigation: [nav("business-social", "Social accounts", "users"), nav("business-projects", projectLabel, "film"), nav("business-deliverables", "Edits & clips", "film"), ...(shoot ? [nav("business-bookings", "Coverage plans", "clock"), nav("business-calendar", "Calendar", "calendar")] : []), nav("business-campaigns", "Campaign plans", "spark"), nav("business-templates", "Templates", "grid"), nav("business-assets", "Files", "media"), nav("business-channels", "Channels", "shield")],
+    sections: [{ id: "overview", label: "Overview" }, { id: "projects", label: projectLabel }, { id: "deliverables", label: "Edits & clips" }, ...(shoot ? [{ id: "bookings", label: "Coverage plans" }, { id: "calendar", label: "Calendar" }] : []), { id: "campaigns", label: "Campaign plans" }, { id: "templates", label: "Templates" }, { id: "assets", label: "Files" }, { id: "channels", label: "Channels" }],
+    workflows: [workflow("project", projectLabel === "Episodes" ? "Episode plan" : "Coverage project", projectLabel, projectStages, "Keep the brief, production, review and delivery together."), workflow("edit", "Edit brief", "Edits", ["draft", "editing", "review", "ready", "complete"], "Prepare the cut and retain review notes."), workflow("social", "Social draft", "Social drafts", ["draft", "editing", "review", "ready"], "Prepare content for the existing approved publishing flow."), workflow("campaign", "Campaign plan", "Campaign plans", ["draft", "planning", "review", "ready", "complete"], "Plan a campaign and record its actual results."), ...(shoot ? [workflow("shoot", "Coverage plan", "Coverage plans", ["draft", "briefing", "scheduled", "captured", "complete"], "Confirm the event, participants and agreed coverage.")] : [])],
+    templates, channels, prompts,
+    assistantContext: `${context} Use only this workspace's records, accounts, credentials and history. A saved plan or draft never proves sending, publication or audience results.`,
+  };
+}
+
 export const BUSINESS_PROFILES = freeze({
   phantomforce: {
     id: "phantomforce", name: "PhantomForce", initials: "PF", kind: "Business operations",
@@ -21,8 +38,8 @@ export const BUSINESS_PROFILES = freeze({
     accent: "#a9e5bf", background: "#111716", logo: "PF", supportEmail: "",
     assistantName: "PhantomBot", assistantPlaceholder: "What should we move forward in PhantomForce?",
     nouns: { customer: "Client", customers: "Clients", work: "Projects", assets: "Brand & website assets" },
-    labels: { dashboard: "Overview", leads: "CRM", sites: "Websites & stores", automation: "Approval-gated automation", content: "Client content", media: "Creative studio", phantomai: "PhantomBot" },
-    primaryRoutes: ["dashboard", "business-social", "business-projects", "leads", "sites", "automation", "content", "money"],
+    labels: { dashboard: "Overview", comms: "Inbox", leads: "CRM", sites: "Websites & stores", automation: "Approval-gated automation", content: "Client content", media: "Creative studio", phantomai: "PhantomBot" },
+    primaryRoutes: ["dashboard", "comms", "business-social", "business-projects", "leads", "sites", "automation", "content", "money"],
     navigation: [nav("business-social", "Social accounts", "users"), nav("business-projects", "Projects", "site"), nav("business-templates", "Templates", "spark"), nav("business-assets", "Files", "media"), nav("business-channels", "Channels", "shield")],
     sections: [{ id: "overview", label: "Overview" }, { id: "projects", label: "Projects" }, { id: "templates", label: "Templates" }, { id: "assets", label: "Files" }, { id: "channels", label: "Channels" }],
     workflows: [
@@ -45,8 +62,8 @@ export const BUSINESS_PROFILES = freeze({
     accent: "#c5fb62", background: "#111c35", logo: "CS", supportEmail: "",
     assistantName: "Studio assistant", assistantPlaceholder: "Plan a shoot, organize an edit, or draft a ChicagoShots caption…",
     nouns: { customer: "Team / client", customers: "Teams & clients", work: "Productions", assets: "Footage & deliverables" },
-    labels: { dashboard: "Overview", leads: "CRM", bookings: "Shoot calendar", media: "Editing room", content: "Deliverables library", analytics: "Analytics", sites: "Portfolio & booking site", money: "Invoices", phantomai: "Studio assistant", automation: "Studio approvals", comms: "Client conversations" },
-    primaryRoutes: ["dashboard", "chicagoshots", "leads", "business-bookings", "business-calendar", "business-projects", "business-deliverables", "money", "business-gear", "business-social", "analytics"],
+    labels: { dashboard: "Overview", leads: "CRM", bookings: "Shoot calendar", media: "Editing room", content: "Deliverables library", analytics: "Analytics", sites: "Portfolio & booking site", money: "Invoices", phantomai: "Studio assistant", automation: "Studio approvals", comms: "Inbox" },
+    primaryRoutes: ["dashboard", "comms", "chicagoshots", "leads", "business-bookings", "business-calendar", "business-projects", "business-deliverables", "money", "business-gear", "business-social", "analytics"],
     sharedRoutes: ["dashboard", "leads", "money", "media", "content", "sites", "analytics", "comms", "phantomai", "automation", "settings", "notifications", "memory", "phantomhunter"],
     navigation: [nav("chicagoshots", "Studio", "spark"), nav("business-social", "Social accounts", "users"), nav("business-bookings", "Bookings", "clock"), nav("business-calendar", "Calendar", "calendar"), nav("business-projects", "Projects", "site"), nav("business-deliverables", "Deliverables", "film"), nav("business-gear", "Gear", "grid"), nav("business-templates", "Templates", "grid"), nav("business-assets", "Files", "media"), nav("business-channels", "Channels", "shield")],
     sections: [{ id: "overview", label: "Overview" }, { id: "bookings", label: "Bookings" }, { id: "calendar", label: "Calendar" }, { id: "projects", label: "Projects" }, { id: "deliverables", label: "Deliverables" }, { id: "gear", label: "Gear" }, { id: "templates", label: "Templates" }, { id: "assets", label: "Files" }, { id: "channels", label: "Channels" }],
@@ -68,6 +85,24 @@ export const BUSINESS_PROFILES = freeze({
     prompts: ["Create a media-day shot list for a team", "Help me plan an edit and client review", "Draft captions for an approved highlight reel"],
     assistantContext: "You are the ChicagoShots studio assistant. This business provides sports videography, team media-day shoots, client booking, editing, deliverables, and social content. Use production terminology, call sheets, shot lists, review rounds, and delivery formats. Confirm athlete/venue permissions and music rights where relevant. Drafts never mean a booking is confirmed or a post is published. Use only this business's clients, footage, credentials, and history.",
   },
+  "hot-flash-docs": audienceBusiness({
+    id: "hot-flash-docs", name: "Hot Flash Docs", initials: "HF", accent: "#d8b9ef", kind: "Podcast & community",
+    projectLabel: "Episodes", projectStages: ["draft", "planning", "recording", "editing", "review", "complete"],
+    description: "Bring episode plans, guests, listener questions and channel performance into one workspace.",
+    prompts: ["Plan an episode and guest brief", "Organize listener questions for review", "Review the results of our latest clips"],
+    templates: [template("episode-plan", "Episode plan", "project", "Prepare the topic, guests, recording and review.", ["Confirm the topic and guest", "Collect listener questions", "Prepare recording notes", "Review the edit and clips"], "Topic:\nGuest:\nRecording date:\nQuestions:\nClip ideas:\nReview deadline:"), template("listener-feedback", "Listener feedback review", "campaign", "Turn audience feedback into a reviewed production plan.", ["Review questions in Inbox", "Group recurring themes", "Agree on follow-up content", "Check actual channel results"], "Audience theme:\nSource items:\nProposed follow-up:\nOwner:\nReview date:")],
+    channels: [{ id: "youtube", name: "YouTube", detail: "Episodes and clips", route: "business-social" }, { id: "instagram", name: "Instagram", detail: "Podcast clips and community", route: "business-social" }, { id: "email", name: "Email", detail: "Guest and listener conversations", route: "comms" }],
+    context: "You are the Hot Flash Docs podcast operations assistant. Focus on episode production, guests, clip packages, listener feedback and measured audience performance. Treat listener information as private; draft health questions for the hosts to review.",
+  }),
+  "gridiron-queens": audienceBusiness({
+    id: "gridiron-queens", name: "Gridiron Queens", initials: "GQ", accent: "#e5c57a", kind: "Sports media & community", shoot: true,
+    projectLabel: "Coverage projects", projectStages: ["draft", "planning", "production", "editing", "review", "complete"],
+    description: "Keep coverage plans, team conversations, content and audience results together.",
+    prompts: ["Plan coverage for an upcoming event", "Organize team and audience questions", "Prepare a social rollout for approved footage"],
+    templates: [template("coverage-plan", "Event coverage", "shoot", "Prepare the event brief and agreed coverage.", ["Confirm event, location and contact", "Confirm participant permissions", "Prepare interviews and shot list", "Agree on edit and review dates"], "Event:\nLocation:\nContact:\nCoverage date:\nInterviews:\nDeliverables:"), template("team-story", "Team story", "project", "Shape a story from the brief through final review.", ["Agree on the story and participants", "Collect approved footage", "Review the edit", "Record agreed delivery"], "Team / subject:\nStory angle:\nSource footage:\nReview owner:\nDelivery date:")],
+    channels: [{ id: "instagram", name: "Instagram", detail: "Team stories and highlights", route: "business-social" }, { id: "youtube", name: "YouTube", detail: "Features and interviews", route: "business-social" }, { id: "tiktok", name: "TikTok", detail: "Short sports content", route: "business-social" }, { id: "email", name: "Email", detail: "Teams, coverage requests and community", route: "comms" }],
+    context: "You are the Gridiron Queens sports media operations assistant. Focus on coverage, interviews, teams, edits, community feedback and measured channel results. Preserve participant permissions and distinguish a requested shoot from a confirmed booking.",
+  }),
   "occasionally-odd": {
     id: "occasionally-odd", name: "Occasionally Odd", initials: "OO", kind: "Seasonal decor & custom goods",
     tagline: "A little strange. Made just for you.", eyebrow: "The maker's workroom",
@@ -113,7 +148,7 @@ export function getBusinessProfile(workspaceOrId = "phantomforce") {
     id: String(workspace.id || ""), name, initials: name.split(/\s+/).map((word) => word[0]).join("").slice(0, 2).toUpperCase(),
     kind: "Business workspace", tagline: "Your business. Your workspace.", eyebrow: "Business overview", description: "Organize the work, assets, and channels belonging to this business.",
     accent: "#c3cbd3", background: "#1a1e24", supportEmail: "", assistantName: "Business assistant", assistantPlaceholder: `What should we work on for ${name}?`,
-    nouns: { customer: "Customer", customers: "Customers", work: "Projects", assets: "Business assets" }, labels: {}, primaryRoutes: ["dashboard", "business-social", "leads", "content", "sites"],
+    nouns: { customer: "Customer", customers: "Customers", work: "Projects", assets: "Business assets" }, labels: { comms: "Inbox" }, primaryRoutes: ["dashboard", "comms", "business-social", "analytics", "leads", "content", "sites"],
     navigation: commonRoutes.map((route) => nav(route, ({ "business-templates": "Templates", "business-assets": "Assets", "business-channels": "Channels", "business-social": "Social accounts" })[route])),
     sections: [{ id: "overview", label: "Overview" }, { id: "templates", label: "Templates" }, { id: "assets", label: "Assets" }, { id: "channels", label: "Channels" }], workflows: [], templates: [], channels: [], prompts: [],
     assistantContext: `You are the assistant for ${name}. Use only this business's authorized data, assets, history, and credentials. Ask for its operating preferences before adopting another company's workflow.`,
