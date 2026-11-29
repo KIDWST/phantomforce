@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { GMAIL_READONLY_SCOPE, readGmailInbox, type GmailInboxBinding, type GmailInboxCursor, type GmailReadProof } from "../src/connectors/gmail-inbox-reader.js";
+import { GMAIL_READONLY_SCOPE, readGmailInbox, type GmailInboxBinding, type GmailInboxContinuation, type GmailInboxCursor, type GmailReadProof } from "../src/connectors/gmail-inbox-reader.js";
 
 // Read transport fixtures only. No connection store, provider grant, token
 // refresh, persistence, or real network request is used.
@@ -176,5 +176,136 @@ try {
   for (const status of [401, 403, 429, 500]) { const result = await readGmailInbox(input, { fetcher: provider(() => json({ error: privateError, token: secret }, status)) }); noSecrets(result); check(result.failed && !result.cursor, "Provider failures never create success cursors."); }
   const thrown = await readGmailInbox(input, { fetcher: provider(() => { throw new Error(`${privateError}:${secret}`); }) }); noSecrets(thrown);
   const bindingExtras = await readGmailInbox({ ...input, binding: { ...binding, accidentalSecret: secret } as GmailInboxBinding }, { fetcher: provider(url => url.pathname.endsWith("/profile") ? profile() : json({ messages: [] })) }); noSecrets(bindingExtras);
+
+  // Batches are checkpoint/delta transactions at the caller. The reader never
+  // exposes a cursor until every page and queued message has been completed.
+  let continuation: GmailInboxContinuation | null = null, finishedCursor: GmailInboxCursor | null = null, run = 0;
+  const allMessages = Array.from({ length: 123 }, (_, index) => ref(`mail-${index}`));
+  const imported = new Set<string>(), listedOffsets: number[] = [], readIds: string[] = [];
+  const pagedMailbox = provider(url => {
+    if (url.pathname.endsWith("/profile")) return profile({ historyId: run === 0 ? "100" : "150" });
+    if (url.pathname.endsWith("/messages")) {
+      const offset = Number(url.searchParams.get("pageToken")?.replace("offset-", "") || 0), size = Number(url.searchParams.get("maxResults"));
+      listedOffsets.push(offset);
+      return json({ messages: allMessages.slice(offset, offset + size), ...(offset + size < allMessages.length ? { nextPageToken: `offset-${offset + size}` } : {}) });
+    }
+    const messageId = url.pathname.split("/").at(-1)!; readIds.push(messageId); return json(message(messageId, { historyId: "150" }));
+  });
+  for (; run < 150; run++) {
+    const batch = await readGmailInbox({ ...input, continuation }, { now: () => now + run * 1000, limits: { maxMessages: 7, pageSize: 7, maxRequests: 4 }, fetcher: pagedMailbox });
+    for (const item of batch.items) imported.add(item.id);
+    if (batch.cursor) { check(batch.coverage.complete && !batch.continuation, "Only the terminal batch promotes a cursor."); finishedCursor = batch.cursor; break; }
+    check(!batch.coverage.complete && Boolean(batch.continuation), "A capped batch retains an internal continuation and cannot claim a complete mailbox.");
+    continuation = batch.continuation;
+    if (!continuation) break;
+  }
+  check(run > 1 && run < 150 && imported.size === 123 && readIds.length === 123, "Small request/message budgets eventually read every message beyond the initial 50-message window without restarting completed gets.");
+  check(listedOffsets.filter(offset => offset === 0).length === 1 && new Set(listedOffsets).size === listedOffsets.length, "Pagination advances across invocations rather than replaying the first window.");
+  check(finishedCursor?.historyId === "100", "A resumed snapshot preserves the original pre-enumeration history counter despite later profile counters.");
+  check(continuation !== null && continuation.createdAt === now && continuation.expiresAt === now + 86_400_000, "Checkpoint expiry remains fixed at run creation rather than rolling forward with each batch.");
+  check(!JSON.stringify(continuation).includes("Plain body") && !JSON.stringify(continuation).includes("A fixture subject"), "Internal continuation contains no message bodies or headers."); noSecrets(continuation);
+
+  let finalPageLists = 0;
+  const pendingProvider = provider(url => {
+    if (url.pathname.endsWith("/profile")) return profile();
+    if (url.pathname.endsWith("/messages")) { finalPageLists++; return json({ messages: [ref("pending-one"), ref("pending-two")] }); }
+    return json(message(url.pathname.split("/").at(-1)!));
+  });
+  const pendingFirst = await readGmailInbox(input, { now: () => now, limits: { maxRequests: 2 }, fetcher: pendingProvider });
+  check(pendingFirst.errorCode === "request_limit" && pendingFirst.continuation?.enumerationDone && pendingFirst.continuation.pendingMessages.length === 2 && !pendingFirst.cursor,
+    "Exhausting requests after the final list page retains all unfinished gets and no cursor.");
+  const pendingSecond = await readGmailInbox({ ...input, continuation: pendingFirst.continuation }, { now: () => now, limits: { maxRequests: 2 }, fetcher: pendingProvider });
+  const pendingLast = await readGmailInbox({ ...input, continuation: pendingSecond.continuation }, { now: () => now, limits: { maxRequests: 2 }, fetcher: pendingProvider });
+  check(pendingSecond.items.length === 1 && pendingLast.items.length === 1 && pendingLast.coverage.complete && pendingLast.cursor?.historyId === "100" && finalPageLists === 1,
+    "Pending gets drain over later batches without relisting the already final page.");
+  const checkpoint = structuredClone(pendingFirst.continuation!);
+
+  let historyContinuation: GmailInboxContinuation | null = null, historyComplete: GmailInboxCursor | null = null;
+  const historyCache = new Map<string, unknown>(), historyLabels: string[] = [], historyStarts: string[] = [];
+  const continuedHistoryProvider = provider(url => {
+    if (url.pathname.endsWith("/profile")) return profile({ historyId: "110" });
+    if (url.pathname.endsWith("/history")) {
+      historyStarts.push(url.searchParams.get("startHistoryId")!);
+      if (!url.searchParams.has("pageToken")) return json({ historyId: "110", history: [{ id: "101", messagesAdded: [{ message: ref("history-one") }] }], nextPageToken: "history-two" });
+      if (url.searchParams.get("pageToken") === "history-two") return json({ historyId: "110", history: [{ id: "102", messagesAdded: [{ message: ref("history-two") }], labelsAdded: [{ message: ref("history-one"), labelIds: ["STARRED"] }] }], nextPageToken: "history-three" });
+      return json({ historyId: "110", history: [{ id: "103", messagesDeleted: [{ message: ref("history-one") }], labelsRemoved: [{ message: ref("history-two"), labelIds: ["UNREAD"] }] }] });
+    }
+    return json(message(url.pathname.split("/").at(-1)!, { historyId: "110", labelIds: ["INBOX"] }));
+  });
+  for (let batchIndex = 0; batchIndex < 20; batchIndex++) {
+    const batch = await readGmailInbox({ ...input, cursor, continuation: historyContinuation }, { now: () => now, limits: { maxMessages: 1, maxHistoryEvents: 2, maxRequests: 3 }, fetcher: continuedHistoryProvider });
+    for (const item of batch.items) historyCache.set(item.id, item);
+    for (const messageId of batch.deletedMessageIds) historyCache.delete(messageId);
+    for (const change of batch.labelChanges) historyLabels.push(...change.added, ...change.removed);
+    check(!batch.items.some(item => batch.deletedMessageIds.includes(item.id)), "Every batch has disjoint current upserts and final deletions.");
+    if (batch.cursor) { historyComplete = batch.cursor; break; }
+    historyContinuation = batch.continuation; if (!historyContinuation) break;
+  }
+  check(historyStarts.length === 3 && historyStarts.every(start => start === "90") && historyComplete?.historyId === "110", "History resumes every page from the original start and promotes only the final response counter after queued work drains.");
+  check(historyCache.size === 1 && historyCache.has("history-two") && historyLabels.includes("STARRED") && historyLabels.includes("UNREAD"), "Cross-batch additions, labels and later deletion retain event order without resurrecting deleted mail.");
+  const finalHistoryPending = await readGmailInbox({ ...input, cursor }, { now: () => now, limits: { maxRequests: 2 }, fetcher: provider(url => url.pathname.endsWith("/profile") ? profile()
+    : json({ historyId: "110", history: [{ id: "105", messagesAdded: [{ message: ref("history-final-pending") }] }] })) });
+  check(!finalHistoryPending.cursor && finalHistoryPending.continuation?.enumerationDone && finalHistoryPending.continuation.latestHistoryId === "110", "A final history response counter is checkpointed while its final message read is still pending.");
+  const finalHistoryDrained = await readGmailInbox({ ...input, continuation: finalHistoryPending.continuation }, { now: () => now, fetcher: provider(url => url.pathname.endsWith("/profile") ? profile({ historyId: "120" })
+    : json(message("history-final-pending", { historyId: "120" }))) });
+  check(finalHistoryDrained.cursor?.historyId === "110" && finalHistoryDrained.items[0].historyId === "120", "A later profile/current message counter cannot replace the saved final history response counter.");
+
+  for (const changed of [{ tenantId: "foreign-brand" }, { connectionId: "foreign-account" }, { principalId: "foreign-principal" }, { mailboxEmail: "foreign@example.com" }, { revision: "foreign-revision" }]) {
+    const result = await readGmailInbox({ ...input, continuation: { ...checkpoint, ...changed } }, { now: () => now, fetcher: forbidden });
+    check(result.errorCode === "continuation_mismatch" && !result.continuation && !result.items.length && calls === 0, "Every continuation binding field must match before transport.");
+  }
+  const staleContinuation = await readGmailInbox({ ...input, binding: { ...binding, revision: "reconnected-revision" }, continuation: checkpoint }, { now: () => now, fetcher: forbidden });
+  check(staleContinuation.errorCode === "continuation_mismatch" && !staleContinuation.continuation && calls === 0, "Reconnect revisions cannot consume an earlier grant's checkpoint.");
+  const expiredContinuation = await readGmailInbox({ ...input, continuation: checkpoint }, { now: () => checkpoint.expiresAt, fetcher: forbidden });
+  check(expiredContinuation.errorCode === "continuation_expired" && !expiredContinuation.continuation && !expiredContinuation.cursor && calls === 0, "Expired checkpoints fail closed without a reset-loop or provider read.");
+  const noScopeResume = await readGmailInbox({ ...input, continuation: checkpoint, proof: { ...proof, scopes: [] } }, { now: () => now, fetcher: forbidden });
+  const wrongMailboxResume = await readGmailInbox({ ...input, continuation: checkpoint }, { now: () => now, fetcher: provider(() => profile({ emailAddress: "foreign@example.com" })) });
+  check(noScopeResume.errorCode === "scope_required" && !noScopeResume.continuation && wrongMailboxResume.errorCode === "mailbox_mismatch" && !wrongMailboxResume.continuation,
+    "Every resume rechecks trusted scopes and the live token's mailbox before retaining progress.");
+  for (const malformed of [
+    { ...checkpoint, version: 2 }, { ...checkpoint, baselineHistoryId: "not-history" }, { ...checkpoint, credential: secret },
+    { ...checkpoint, pendingMessages: [ref("https://evil.example/steal")] }, { ...checkpoint, pendingMessages: [ref("duplicate"), ref("duplicate")] },
+    { ...checkpoint, pendingMessages: Array.from({ length: 501 }, (_, index) => ref(`overflow-${index}`)) },
+    { ...checkpoint, pendingHistory: Array.from({ length: 2001 }, () => ({ kind: "record", historyId: "100" })) },
+    { ...checkpoint, pages: 257 }, { ...checkpoint, batches: 4097 }, { ...checkpoint, expiresAt: checkpoint.expiresAt + 1 },
+    { ...checkpoint, enumerationDone: false, nextPageToken: null }, { ...checkpoint, pageTokenDigests: ["not-a-digest"] },
+  ]) {
+    const result = await readGmailInbox({ ...input, continuation: malformed as GmailInboxContinuation }, { now: () => now, fetcher: forbidden });
+    check(result.errorCode === "invalid_continuation" && !result.continuation && !result.items.length && calls === 0, "Malformed/oversized continuation fields are rejected before transport and never echoed."); noSecrets(result);
+  }
+  const wrongModeResume = await readGmailInbox({ ...input, mode: "history", continuation: checkpoint }, { now: () => now, fetcher: forbidden });
+  check(wrongModeResume.errorCode === "continuation_mismatch" && !wrongModeResume.continuation && calls === 0, "Snapshot checkpoints cannot be reinterpreted as history checkpoints.");
+  const mutableCheckpoint = structuredClone(checkpoint), resumedIds: string[] = [];
+  const immutableResume = await readGmailInbox({ ...input, continuation: mutableCheckpoint }, { now: () => now, fetcher: provider(url => {
+    if (url.pathname.endsWith("/profile")) { mutableCheckpoint.pendingMessages[0].id = "foreign-mutated-id"; mutableCheckpoint.baselineHistoryId = "99999"; mutableCheckpoint.pageTokenDigests.push("not-a-digest"); return profile(); }
+    const messageId = url.pathname.split("/").at(-1)!; resumedIds.push(messageId); return json(message(messageId));
+  }) });
+  check(immutableResume.cursor?.historyId === "100" && resumedIds.join(",") === "pending-one,pending-two", "Nested checkpoint arrays and original baseline are copied before a pending profile request.");
+  const clockMutableCheckpoint = structuredClone(checkpoint);
+  const clockImmutableResume = await readGmailInbox({ ...input, continuation: clockMutableCheckpoint }, { now: () => {
+    clockMutableCheckpoint.baselineHistoryId = "99999"; clockMutableCheckpoint.pendingMessages[0].id = "clock-mutated-id"; return now;
+  }, fetcher: pendingProvider });
+  check(clockImmutableResume.cursor?.historyId === "100" && clockImmutableResume.items[0]?.id === "pending-one", "Checkpoint identity, nested work and baseline are copied before even an injected clock callback.");
+  const longLabels = Array.from({ length: 200 }, (_, index) => `label-${String(index).padStart(3, "0")}-${"x".repeat(190)}`);
+  const oversizedState = { ...historyContinuation!, pendingHistory: Array.from({ length: 30 }, () => ({ kind: "label", historyId: "103", id: "large-state", threadId: "thread-large-state", added: longLabels, removed: [] })) };
+  const oversizedCheckpoint = await readGmailInbox({ ...input, continuation: oversizedState as GmailInboxContinuation }, { now: () => now, fetcher: forbidden });
+  check(oversizedCheckpoint.errorCode === "invalid_continuation" && !oversizedCheckpoint.continuation && calls === 0, "The serialized checkpoint byte cap is enforced even when individual arrays fit their limits.");
+
+  const repeatedAcrossCalls = await readGmailInbox(input, { now: () => now, limits: { maxMessagePages: 1 }, fetcher: provider(url => url.pathname.endsWith("/profile") ? profile() : json({ messages: [], nextPageToken: "repeated-across-calls" })) });
+  const repeatedResume = await readGmailInbox({ ...input, continuation: repeatedAcrossCalls.continuation }, { now: () => now, fetcher: provider(url => url.pathname.endsWith("/profile") ? profile() : json({ messages: [], nextPageToken: "repeated-across-calls" })) });
+  check(repeatedResume.errorCode === "invalid_response" && !repeatedResume.continuation && !repeatedResume.cursor, "Repeated opaque page tokens are detected across calls, not only inside one batch.");
+  const historyBefore404 = await readGmailInbox({ ...input, cursor }, { now: () => now, limits: { maxHistoryPages: 1 }, fetcher: provider(url => url.pathname.endsWith("/profile") ? profile() : json({ historyId: "100", history: [], nextPageToken: "expires-later" })) });
+  const historyAfter404 = await readGmailInbox({ ...input, continuation: historyBefore404.continuation }, { now: () => now, fetcher: provider(url => url.pathname.endsWith("/profile") ? profile() : json({ error: privateError }, 404)) });
+  check(historyAfter404.resyncNeeded && historyAfter404.errorCode === "history_resync_required" && !historyAfter404.continuation && !historyAfter404.items.length,
+    "A later history-page 404 discards the checkpoint and requires a separate bounded resync."); noSecrets(historyAfter404);
+  let pausedRequests = 0;
+  const maximumPages = { ...structuredClone(repeatedAcrossCalls.continuation!), pages: 256 };
+  const paused = await readGmailInbox({ ...input, continuation: maximumPages }, { now: () => now, fetcher: provider(url => { pausedRequests++; assert.ok(url.pathname.endsWith("/profile")); return profile(); }) });
+  check(pausedRequests === 1 && paused.continuation?.paused && paused.coverage.reasons.includes("continuation_limit") && !paused.coverage.complete && !paused.cursor,
+    "The hard run-page bound pauses explicitly without restarting at page one or claiming success.");
+  const excessiveHistory = await readGmailInbox({ ...input, cursor }, { now: () => now, fetcher: provider(url => url.pathname.endsWith("/profile") ? profile({ historyId: "1000" })
+    : json({ historyId: "1000", history: Array.from({ length: 500 }, (_, index) => ({ id: String(101 + index), messagesAdded: Array.from({ length: 4 }, (_, item) => ({ message: ref(`large-${index}-${item}`) })) })), nextPageToken: "must-not-skip" })) });
+  check(excessiveHistory.errorCode === "continuation_limit" && excessiveHistory.continuation?.pages === 0 && excessiveHistory.continuation.nextPageToken === null && excessiveHistory.continuation.paused && !excessiveHistory.cursor,
+    "A single history page exceeding normalized queue capacity pauses before advancing its page token.");
   console.log(JSON.stringify({ ok: true, suite: "gmail-inbox-reader", checks, readOnly: true, noLiveCalls: true, verifiedMailbox: true, completeCursorOnly: true, boundedPreviews: true, historyDeletionAndLabels: true }));
 } finally { globalThis.fetch = originalFetch; }

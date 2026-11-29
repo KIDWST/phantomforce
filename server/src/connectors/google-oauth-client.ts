@@ -118,17 +118,22 @@ function tokenBundle(payload: Record<string, unknown>, options: GoogleOAuthTrans
  * grant mailbox visibility, or activate a reader. Resource ownership remains a
  * separate check against Gmail profile / YouTube channels.mine. */
 export async function exchangeGoogleOAuthCode(code: unknown, pending: ConsumedGoogleOAuthState, rawClient: GoogleOAuthClientConfiguration,
-  options: GoogleOAuthTransportOptions & { expectedSubject?: string } = {}): Promise<{ identity: VerifiedGoogleIdentity; tokens: GoogleOAuthTokenBundle }> {
+  options: GoogleOAuthTransportOptions & { expectedSubject?: string } = {}): Promise<{ identity: VerifiedGoogleIdentity; tokens: GoogleOAuthTokenBundle;
+    readonly authorizationFence: Readonly<ConsumedGoogleOAuthState["authorizationFence"]> }> {
   const client = parseGoogleOAuthClients([rawClient])[0];
   const runtime = { ...options, ...(options.oidc ? { oidc: { ...options.oidc } } : {}) }, expectedSubject = options.expectedSubject;
   if (expectedSubject !== undefined && (typeof expectedSubject !== "string" || !/^[\x21-\x7e]{1,255}$/u.test(expectedSubject))) fail("GOOGLE_CODE_INPUT");
   if (typeof code !== "string" || code.length > 4096 || !/^[\x21-\x7e]+$/u.test(code) || !pending || !pending.client
     || pending.client.projectId !== client.projectId || pending.client.clientId !== client.clientId || pending.client.redirectUri !== client.redirectUri
     || !client.features.includes(pending.feature) || !/^[A-Za-z0-9_-]{64}$/u.test(pending.codeVerifier)
-    || !/^[A-Za-z0-9_-]{43}$/u.test(pending.nonce)) fail("GOOGLE_CODE_INPUT");
+    || !/^[A-Za-z0-9_-]{43}$/u.test(pending.nonce) || !pending.authorizationFence
+    || pending.authorizationFence.projectId !== client.projectId || !Number.isSafeInteger(pending.authorizationFence.projectAuthEpoch)
+    || pending.authorizationFence.projectAuthEpoch < 0 || !Number.isSafeInteger(pending.authorizationFence.registryRevision)
+    || pending.authorizationFence.registryRevision < 0) fail("GOOGLE_CODE_INPUT");
   // Copy callback evidence before any await. In-place reconnect updates cannot
   // change the principal nonce or feature attached to an in-flight exchange.
   const { nonce, feature, codeVerifier, createdAt, expiresAt } = pending;
+  const authorizationFence = Object.freeze({ ...pending.authorizationFence });
   const now = (runtime.now ?? Date.now)();
   if (!Number.isSafeInteger(now) || !Number.isSafeInteger(createdAt) || !Number.isSafeInteger(expiresAt)
     || createdAt > now || expiresAt <= now || expiresAt <= createdAt) fail("GOOGLE_CODE_INPUT");
@@ -138,7 +143,7 @@ export async function exchangeGoogleOAuthCode(code: unknown, pending: ConsumedGo
   if (!bundle.scopes.includes(featureScope(feature))) fail("GOOGLE_SCOPE_REQUIRED");
   const identity = await verifyGoogleIdToken(payload.id_token, { clientId: client.clientId, nonce,
     ...(expectedSubject !== undefined ? { expectedSubject } : {}) }, { ...runtime.oidc, fetcher: runtime.fetcher, now: runtime.now });
-  return { identity, tokens: bundle };
+  return { identity, tokens: bundle, authorizationFence };
 }
 /** Trusted transport only: rawRefreshToken and prior scopes must come from the
  * encrypted credential for this EXACT configured client and verified principal.

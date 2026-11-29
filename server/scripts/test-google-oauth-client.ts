@@ -11,7 +11,8 @@ import { GOOGLE_OIDC_JWKS_URL, GoogleOidcVerificationError } from "../src/connec
 const client = { key: "fixture-native-google", projectId: "fixture-cloud-project", clientId: "fixture-client.apps.googleusercontent.com",
   clientSecret: "fixture-client-secret-not-real", redirectUri: "https://app.example.test/api/connections/google/callback", features: ["gmail-inbox"] as ["gmail-inbox"] };
 const context: GoogleOAuthStateContext = { tenantId: "hot-flash-docs", sessionId: "fixture-auth-session-1234567890", actorId: "fixture-owner", client: { projectId: client.projectId,
-  clientId: client.clientId, redirectUri: client.redirectUri }, feature: "gmail-inbox", connectionRevision: 3 };
+  clientId: client.clientId, redirectUri: client.redirectUri }, feature: "gmail-inbox", connectionRevision: 3,
+  authorizationFence: { projectId: client.projectId, projectAuthEpoch: 1, registryRevision: 1 } };
 const now = 1_795_980_000_000, requiredScope = "https://www.googleapis.com/auth/gmail.readonly";
 const pair = generateKeyPairSync("rsa", { modulusLength: 2048 }), jwk = { ...pair.publicKey.export({ format: "jwk" }), kid: "fixture-key", use: "sig", alg: "RS256" };
 let checks = 0;
@@ -58,12 +59,14 @@ try {
     if (url === GOOGLE_OAUTH_TOKEN_ENDPOINT) {
       mutablePending.nonce = "changed-nonce-1234567890-abcdefghijklmno123456";
       mutablePending.feature = "youtube-inbox";
+      mutablePending.authorizationFence.projectAuthEpoch = 999;
       mutableOptions.expectedSubject = "wrong-subject";
     }
     return fetcherFor()(url, init);
   }) as typeof fetch;
   const stable = await exchangeGoogleOAuthCode("fixture-code", mutablePending, client, mutableOptions);
   check(stable.identity.subject === "fixture-google-subject" && stable.tokens.scopes.includes(requiredScope), "In-flight exchange retains its original nonce, feature and expected principal");
+  check(stable.authorizationFence.projectAuthEpoch === 1 && Object.isFrozen(stable.authorizationFence), "A late authorization result retains its original immutable project fence for coordinator CAS");
   check(parseGoogleOAuthClients([client])[0].projectId === client.projectId, "Explicit project mapping retained");
   check(configuredGoogleOAuthClients({ GOOGLE_OAUTH_CLIENT_ID: client.clientId, GOOGLE_OAUTH_CLIENT_SECRET: client.clientSecret }).length === 0, "Legacy globals never silently enable a native client");
   check(configuredGoogleOAuthClients({ PHANTOMFORCE_GOOGLE_OAUTH_CLIENTS: JSON.stringify([client]) }).length === 1, "Only explicit registry enables native clients");

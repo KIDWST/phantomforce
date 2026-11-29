@@ -24,6 +24,18 @@
         {
           "file": "server/src/connectors/gmail-inbox-reader.ts",
           "pattern": "GMAIL_READONLY_SCOPE[\\s\\S]*mailbox_mismatch[\\s\\S]*history_resync_required[\\s\\S]*cursor: coverage.complete"
+        },
+        {
+          "file": "server/src/connectors/gmail-mailbox-cache.ts",
+          "pattern": "assertGoogleGrantCapability[\\s\\S]*createCipheriv[\\s\\S]*commitGmailMailboxStage"
+        },
+        {
+          "file": "server/src/connectors/gmail-mailbox-access.ts",
+          "pattern": "memberships.length !== 1[\\s\\S]*loadCurrentGmailMailboxSession[\\s\\S]*authSession.findUnique"
+        },
+        {
+          "file": "server/src/connectors/google-grant-lifecycle.ts",
+          "pattern": "current.revision !== resource.policyRevision[\\s\\S]*result.revision !== resource.revision"
         }
       ],
       "forbiddenPatterns": []

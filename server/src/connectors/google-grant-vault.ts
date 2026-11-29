@@ -11,6 +11,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
+import { assertGoogleGrantCapability, type GoogleGrantGateCapability, type GoogleGrantGateOperation } from "./google-grant-lifecycle-gate.js";
 
 const opaque = (maximum: number) => z.string().min(1).max(maximum).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/u);
 const tenant = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/u);
@@ -33,8 +34,9 @@ const scopes = z.array(z.string().min(1).max(300).refine(value => /^(?:openid|em
   .refine(values => new Set(values).size === values.length);
 const tokenSchema = z.object({ accessToken: secretToken, refreshToken: secretToken.nullable().default(null), expiresAt: stamp, scopes }).strict();
 export type GoogleGrantTokens = z.infer<typeof tokenSchema>;
-const connectTokenSchema = tokenSchema.omit({ refreshToken: true }).extend({ refreshToken: secretToken.nullable().optional() }).strict();
-const refreshSchema = tokenSchema.omit({ refreshToken: true, scopes: true }).extend({ refreshToken: secretToken.optional(), scopes: scopes.optional() }).strict();
+export const GoogleGrantConnectionTokensSchema = tokenSchema.omit({ refreshToken: true }).extend({ refreshToken: secretToken.nullable().optional() }).strict();
+export const GoogleGrantRefreshTokensSchema = tokenSchema.omit({ refreshToken: true, scopes: true }).extend({ refreshToken: secretToken.optional(), scopes: scopes.optional() }).strict();
+const connectTokenSchema = GoogleGrantConnectionTokensSchema, refreshSchema = GoogleGrantRefreshTokensSchema;
 const bindingRecordSchema = z.object({ id: z.string().regex(/^ggb_[a-f0-9]{40}$/u), revision: z.number().int().positive(),
   state: z.enum(["active", "disconnected"]), locator: GoogleGrantBindingSchema.nullable(), capabilities: z.array(capability).max(3), updatedAt: stamp }).strict();
 const payloadSchema = z.object({ schemaVersion: z.literal(1), identity: GoogleGrantIdentitySchema.nullable(), credentialRevision: z.number().int().nonnegative(),
@@ -45,12 +47,15 @@ const base64 = z.string().min(1).max(2 * 1024 * 1024).regex(/^[A-Za-z0-9+/]+={0,
 const envelopeSchema = z.object({ schemaVersion: z.literal(1), credentialId: z.string().regex(/^ggc_[a-f0-9]{64}$/u), documentRevision: z.number().int().positive(),
   algorithm: z.literal("aes-256-gcm"), keyId: opaque(64), iv: base64, tag: base64, ciphertext: base64 }).strict();
 type Envelope = z.infer<typeof envelopeSchema>;
-export type GoogleGrantVaultOptions = { root?: string; env?: Record<string, string | undefined>; now?: () => number };
+export type GoogleGrantVaultOptions = { root?: string; lifecycleRoot?: string; env?: Record<string, string | undefined>; now?: () => number; capability?: GoogleGrantGateCapability };
 type MutationOptions = GoogleGrantVaultOptions & { actor: string };
 type Stored = { documentRevision: number; payload: Payload };
 const byteLimit = 2 * 1024 * 1024;
 const defaultRoot = process.env.LOCALAPPDATA ? resolve(process.env.LOCALAPPDATA, "PhantomForce/credentials/google-grants")
   : resolve(dirname(fileURLToPath(import.meta.url)), "../../.local/google-grants");
+const defaultLifecycleRoot = process.env.LOCALAPPDATA ? resolve(process.env.LOCALAPPDATA, "PhantomForce/credentials/google-grant-lifecycle")
+  : resolve(dirname(fileURLToPath(import.meta.url)), "../../.local/google-grant-lifecycle");
+const lifecycleRoot = (options: GoogleGrantVaultOptions) => resolve(options.lifecycleRoot || options.env?.PHANTOMFORCE_GOOGLE_GRANT_LIFECYCLE_DIR || process.env.PHANTOMFORCE_GOOGLE_GRANT_LIFECYCLE_DIR || defaultLifecycleRoot);
 const locks = new Map<string, Promise<unknown>>();
 const scopeFor: Record<GoogleGrantCapability, string> = {
   "gmail.readonly": "https://www.googleapis.com/auth/gmail.readonly",
@@ -88,12 +93,16 @@ function encryption(options: GoogleGrantVaultOptions) {
 /** Capture the caller's storage boundary before queuing or touching the filesystem. */
 function mutationContext(options: MutationOptions): MutationOptions {
   const source = options.env || process.env;
-  const context: MutationOptions = Object.freeze({ root: rootPath(options), now: options.now || Date.now,
+  const context: MutationOptions = Object.freeze({ root: rootPath(options), lifecycleRoot: lifecycleRoot(options), now: options.now || Date.now, capability: options.capability,
     actor: checked(z.string().min(1).max(180).refine(value => value === value.trim() && !/[\u0000-\u001f\u007f]/u.test(value)), options.actor),
     env: Object.freeze({ PHANTOMFORCE_OAUTH_VAULT_SECRET: source.PHANTOMFORCE_OAUTH_VAULT_SECRET,
       PHANTOMFORCE_OAUTH_VAULT_KEY_ID: source.PHANTOMFORCE_OAUTH_VAULT_KEY_ID }) });
   encryption(context);
   return context;
+}
+function assertVaultGate(binding: GoogleGrantBinding, operation: GoogleGrantGateOperation, options: GoogleGrantVaultOptions) {
+  assertGoogleGrantCapability(options.capability, { projectId: binding.identity.projectId, gateRoot: lifecycleRoot(options), groupId: googleGrantRevokeGroupId(binding.identity),
+    resourceId: googleGrantBindingId(binding), operation, storageRoot: rootPath(options) });
 }
 function aad(envelope: Pick<Envelope, "credentialId" | "documentRevision" | "keyId">) {
   // The credential digest commits to the exact configured project/client and
@@ -149,17 +158,17 @@ async function crossProcessLock(path: string) {
     }
   }
 }
-async function mutate<T>(identity: GoogleGrantIdentity, options: MutationOptions, operation: (document: Stored) => T) {
+async function mutate<T>(identity: GoogleGrantIdentity, options: MutationOptions, assertAlive: () => void, operation: (document: Stored) => T) {
   const credentialId = googleGrantCredentialId(identity), path = googleGrantDocumentPath(identity, options), key = encryption(options);
   const actor = checked(z.string().min(1).max(180).refine(value => value === value.trim() && !/[\u0000-\u001f\u007f]/u.test(value)), options.actor);
   const prior = locks.get(path) || Promise.resolve();
   const current = prior.catch(() => undefined).then(async () => {
     await mkdir(dirname(path), { recursive: true, mode: 0o700 }); const release = await crossProcessLock(path), temporary = path + "." + randomUUID() + ".tmp";
     try {
-      const at = new Date((options.now || Date.now)()).toISOString();
+      assertAlive(); const at = new Date((options.now || Date.now)()).toISOString();
       const document = await readById(credentialId, options) || { documentRevision: 0, payload: { schemaVersion: 1, identity: null, credentialRevision: 0,
         tokens: null, bindings: [], createdAt: at, updatedAt: at, updatedBy: actor } };
-      const result = operation(document); document.documentRevision += 1; document.payload.updatedAt = at; document.payload.updatedBy = actor;
+      assertAlive(); const result = operation(document); document.documentRevision += 1; document.payload.updatedAt = at; document.payload.updatedBy = actor;
       validatePayload(payloadSchema.parse(document.payload), credentialId);
       const envelope: Envelope = { schemaVersion: 1, credentialId, documentRevision: document.documentRevision, algorithm: "aes-256-gcm", keyId: key.keyId,
         iv: randomBytes(12).toString("base64"), tag: "", ciphertext: "" };
@@ -169,7 +178,7 @@ async function mutate<T>(identity: GoogleGrantIdentity, options: MutationOptions
       if (Buffer.byteLength(serialized) > byteLimit) fail("GOOGLE_GRANT_CAPACITY", "Google credential storage reached its size limit.", 409);
       const handle = await open(temporary, "wx", 0o600);
       try { await handle.writeFile(serialized, "utf8"); await handle.sync(); } finally { await handle.close(); }
-      await rename(temporary, path); return result;
+      assertAlive(); await rename(temporary, path); return result;
     } finally { await unlink(temporary).catch(() => undefined); await release(); }
   });
   locks.set(path, current); try { return await current; } finally { if (locks.get(path) === current) locks.delete(path); }
@@ -190,7 +199,8 @@ function statusFor(binding: GoogleGrantBinding, stored: Stored | null, options: 
 }
 export async function getGoogleGrantStatus(input: GoogleGrantBinding, options: GoogleGrantVaultOptions = {}) {
   const binding = checked(GoogleGrantBindingSchema, input);
-  return statusFor(binding, await readById(googleGrantCredentialId(binding.identity), options), options);
+  assertVaultGate(binding, "status", options); const stored = await readById(googleGrantCredentialId(binding.identity), options);
+  assertVaultGate(binding, "status", options); return statusFor(binding, stored, options);
 }
 /** Fully verified OIDC/resource evidence and actor authorization are caller responsibilities.
  * An omitted refresh token preserves the exact credential's current token under CAS.
@@ -205,7 +215,8 @@ export async function connectGoogleGrant(input: GoogleGrantBinding & { capabilit
   if (caps.some(cap => (binding.resourceType === "gmail_mailbox" ? cap !== "gmail.readonly" : cap === "gmail.readonly") || !tokens.scopes.includes(scopeFor[cap]))) {
     fail("GOOGLE_GRANT_CAPABILITY_REQUIRED", "The selected resource does not have its requested read permission.", 409);
   }
-  await mutate(binding.identity, context, document => {
+  const assertAlive = () => assertVaultGate(binding, "connect", context); assertAlive();
+  await mutate(binding.identity, context, assertAlive, document => {
     const existing = document.payload.bindings.find(value => value.id === googleGrantBindingId(binding));
     if (document.payload.credentialRevision !== expectedCredentialRevision || (existing?.revision || 0) !== expectedBindingRevision) fail("GOOGLE_GRANT_CONFLICT", "This Google connection changed. Refresh before reconnecting.", 409);
     if (!existing && document.payload.bindings.length >= 512) fail("GOOGLE_GRANT_CAPACITY", "This Google credential reached its connection limit.", 409);
@@ -215,22 +226,32 @@ export async function connectGoogleGrant(input: GoogleGrantBinding & { capabilit
     const refreshToken = tokens.refreshToken === undefined ? document.payload.tokens?.refreshToken ?? null : tokens.refreshToken;
     document.payload.identity = binding.identity; document.payload.tokens = { ...tokens, refreshToken }; document.payload.credentialRevision += 1;
   });
-  return getGoogleGrantStatus(binding, context);
+  const stored = await readById(googleGrantCredentialId(binding.identity), context); assertAlive(); return statusFor(binding, stored, context);
 }
 /** Secret-bearing result for trusted server transports only. Never return it from HTTP/status handlers. */
 export async function loadGoogleGrantTokens(input: GoogleGrantBinding, requiredCapability: GoogleGrantCapability, options: GoogleGrantVaultOptions = {}) {
-  const binding = checked(GoogleGrantBindingSchema, input), required = checked(capability, requiredCapability), stored = await readById(googleGrantCredentialId(binding.identity), options);
+  const binding = checked(GoogleGrantBindingSchema, input), required = checked(capability, requiredCapability);
+  assertVaultGate(binding, "load", options); const stored = await readById(googleGrantCredentialId(binding.identity), options); assertVaultGate(binding, "load", options);
   const record = stored?.payload.bindings.find(value => value.id === googleGrantBindingId(binding));
   if (!stored || !record || !requiredScope(record, stored.payload.tokens, required)) fail("GOOGLE_GRANT_NOT_AUTHORIZED", "Connect this workspace's resource with the required read permission.", 409);
   return { ...structuredClone(stored.payload.tokens!), credentialRevision: stored.payload.credentialRevision, bindingRevision: record.revision,
     requiresRefresh: Date.parse(stored.payload.tokens!.expiresAt) <= (options.now || Date.now)() };
+}
+/** Internal revocation transport only; an absent read scope must not prevent token deletion. */
+export async function loadGoogleGrantRevocationToken(input: GoogleGrantBinding, options: GoogleGrantVaultOptions = {}) {
+  const binding = checked(GoogleGrantBindingSchema, input); assertVaultGate(binding, "purge", options);
+  const stored = await readById(googleGrantCredentialId(binding.identity), options); assertVaultGate(binding, "purge", options);
+  const record = stored?.payload.bindings.find(value => value.id === googleGrantBindingId(binding));
+  if (!stored?.payload.tokens || record?.state !== "active") return null;
+  return { token: stored.payload.tokens.refreshToken || stored.payload.tokens.accessToken, credentialRevision: stored.payload.credentialRevision, bindingRevision: record.revision };
 }
 export async function refreshGoogleGrantTokens(input: GoogleGrantBinding, patch: unknown,
   options: MutationOptions & { expectedCredentialRevision: number; expectedBindingRevision: number }) {
   const binding = checked(GoogleGrantBindingSchema, input), update = checked(refreshSchema, patch);
   const expectedCredentialRevision = checked(z.number().int().positive(), options.expectedCredentialRevision),
     expectedBindingRevision = checked(z.number().int().positive(), options.expectedBindingRevision), context = mutationContext(options);
-  await mutate(binding.identity, context, document => {
+  const assertAlive = () => assertVaultGate(binding, "refresh", context); assertAlive();
+  await mutate(binding.identity, context, assertAlive, document => {
     const record = document.payload.bindings.find(value => value.id === googleGrantBindingId(binding));
     if (!record || record.state !== "active" || !document.payload.tokens || record.revision !== expectedBindingRevision
       || document.payload.credentialRevision !== expectedCredentialRevision) fail("GOOGLE_GRANT_CONFLICT", "This Google connection changed. Refresh before retrying.", 409);
@@ -238,12 +259,13 @@ export async function refreshGoogleGrantTokens(input: GoogleGrantBinding, patch:
       refreshToken: update.refreshToken ?? document.payload.tokens.refreshToken, scopes: update.scopes ?? document.payload.tokens.scopes };
     document.payload.credentialRevision += 1;
   });
-  return getGoogleGrantStatus(binding, context);
+  const stored = await readById(googleGrantCredentialId(binding.identity), context); assertAlive(); return statusFor(binding, stored, context);
 }
 /** Local detach only. Callers must separately handle any explicitly requested project-wide provider revocation. */
 export async function disconnectGoogleGrantBinding(input: GoogleGrantBinding, options: MutationOptions & { expectedBindingRevision: number }) {
   const binding = checked(GoogleGrantBindingSchema, input), expectedBindingRevision = checked(z.number().int().positive(), options.expectedBindingRevision), context = mutationContext(options);
-  await mutate(binding.identity, context, document => {
+  const assertAlive = () => assertVaultGate(binding, "detach", context); assertAlive();
+  await mutate(binding.identity, context, assertAlive, document => {
     const record = document.payload.bindings.find(value => value.id === googleGrantBindingId(binding));
     if (!record || record.revision !== expectedBindingRevision) fail("GOOGLE_GRANT_CONFLICT", "This Google connection changed. Refresh before disconnecting.", 409);
     Object.assign(record, { state: "disconnected", locator: null, capabilities: [], revision: record.revision + 1, updatedAt: new Date((context.now || Date.now)()).toISOString() });
@@ -253,7 +275,7 @@ export async function disconnectGoogleGrantBinding(input: GoogleGrantBinding, op
       document.payload.tokens = null; document.payload.identity = null; document.payload.credentialRevision += 1;
     }
   });
-  return { ...await getGoogleGrantStatus(binding, context), providerRevoked: false };
+  const stored = await readById(googleGrantCredentialId(binding.identity), context); assertAlive(); return { ...statusFor(binding, stored, context), providerRevoked: false };
 }
 
 export const GOOGLE_GRANT_INVENTORY_IDLE_TTL_MS = 60_000;
@@ -272,7 +294,7 @@ export async function sweepGoogleGrantInventoryCursors(now = Date.now()) {
 }
 type InventoryScope = { authorizedTenantIds: string[]; internalMaintenance?: never } | { internalMaintenance: true; authorizedTenantIds?: never };
 /** Server-only inventory. Route callers must derive the tenant scope from current authorization, never client input. */
-export async function listGoogleGrantInventory(options: GoogleGrantVaultOptions & InventoryScope & { limit?: number; cursor?: string }) {
+export async function listGoogleGrantInventory(options: GoogleGrantVaultOptions & InventoryScope & { projectId?: string; limit?: number; cursor?: string }) {
   if (!options || typeof options !== "object" || Array.isArray(options)) fail("GOOGLE_GRANT_INPUT_INVALID", "Choose an explicit authorized Google inventory scope.");
   const hasMaintenance = Object.prototype.hasOwnProperty.call(options, "internalMaintenance"), hasTenants = Object.prototype.hasOwnProperty.call(options, "authorizedTenantIds");
   if (hasMaintenance === hasTenants || (hasMaintenance && options.internalMaintenance !== true)) {
@@ -286,9 +308,11 @@ export async function listGoogleGrantInventory(options: GoogleGrantVaultOptions 
     };
   // No authority means no storage/key inspection, global counts, or cursor access.
   if (allowed?.length === 0) return output;
+  const projectId = checked(GoogleGrantIdentitySchema.shape.projectId, options.projectId), gate = options.capability, root = rootPath(options);
+  const gateRoot = lifecycleRoot(options), assertAlive = () => assertGoogleGrantCapability(gate, { projectId, gateRoot, groupId: "project", operation: "inventory", resourceId: "inventory", storageRoot: root }); assertAlive();
   encryption(options);
   await sweepGoogleGrantInventoryCursors();
-  const scopeKey = JSON.stringify(allowed === null ? { mode: "maintenance" } : { mode: "tenant", ids: [...allowed].sort() }), root = rootPath(options);
+  const scopeKey = JSON.stringify(allowed === null ? { projectId, mode: "maintenance" } : { projectId, mode: "tenant", ids: [...allowed].sort() });
   const limit = Math.max(1, Math.min(100, Math.floor(options.limit || 25)));
   let cursor = options.cursor ? inventoryCursors.get(options.cursor) : undefined;
   if (options.cursor && (!/^ggscan_[a-f0-9]{32}$/u.test(options.cursor) || !cursor || cursor.root !== root || cursor.scopeKey !== scopeKey)) fail("GOOGLE_GRANT_CURSOR_INVALID", "Choose a current Google inventory cursor for this authorized scope.");
@@ -302,10 +326,10 @@ export async function listGoogleGrantInventory(options: GoogleGrantVaultOptions 
   const close = async () => { inventoryCursors.delete(cursor!.token); await cursor!.handle.close().catch(() => undefined); };
   try {
     for (let index = 0; index < limit; index += 1) {
-      const entry = await cursor.handle.read(); if (!entry) { await close(); return output; } output.visited += 1;
+      assertAlive(); const entry = await cursor.handle.read(); if (!entry) { await close(); assertAlive(); return output; } output.visited += 1;
       const match = entry.isFile() ? /^(ggc_[a-f0-9]{64})\.json$/u.exec(entry.name) : null; if (!match) continue;
       try {
-        const stored = await readById(match[1], options); if (!stored?.payload.identity) continue;
+        const stored = await readById(match[1], options); if (!stored?.payload.identity || stored.payload.identity.projectId !== projectId) continue;
         const bindings = stored.payload.bindings.filter(value => value.state === "active" && value.locator && (!allowed || allowed.includes(value.locator.tenantId)));
         if (!bindings.length) continue;
         output.items.push({ credentialId: match[1], revokeGroupId: googleGrantRevokeGroupId(stored.payload.identity), identity: stored.payload.identity,
@@ -314,7 +338,7 @@ export async function listGoogleGrantInventory(options: GoogleGrantVaultOptions 
             resourceId: value.locator!.resourceId, revision: value.revision, capabilities: [...value.capabilities] })) });
       } catch { output.unavailable += 1; }
     }
-    output.truncated = true; output.nextCursor = cursor.token; return output;
+    assertAlive(); output.truncated = true; output.nextCursor = cursor.token; return output;
   } catch (error) { await close(); throw error; }
   finally { cursor.busy = false; cursor.lastUsedAt = Date.now(); }
 }

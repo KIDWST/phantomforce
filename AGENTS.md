@@ -104,6 +104,14 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **Encrypted mailbox sync and Google lifecycle (2026-11-29)** - server-only
+  components now compose resumable Gmail batches, encrypted cache/triage/cursors,
+  canonical encrypted mailbox ACLs, fresh role checks and live project gates.
+  The lifecycle journal indexes real stores, fences pending OAuth callbacks,
+  isolates principals and supports bounded complete local purge plus explicit
+  remote outcomes. No native routes, provider grants or account feeds are activated.
+  App build remains `phantom-live-20261129-259`. See
+  `docs/quality/MAILBOX_SYNC_20261129.md` for verification and activation requirements.
 - **Native Google connection foundation (2026-11-29)** - server-only internal
   components add encrypted principal/project/client credentials, explicit brand
   bindings, one-time encrypted OAuth state/PKCE, Google identity verification,

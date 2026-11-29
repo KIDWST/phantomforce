@@ -1,14 +1,15 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawn } from "node:child_process";
 import { setTimeout as delay } from "node:timers/promises";
-import { connectGoogleGrant, disconnectGoogleGrantBinding, getGoogleGrantStatus, googleGrantBindingId, googleGrantCredentialId,
-  googleGrantDocumentPath, googleGrantRevokeGroupId, listGoogleGrantInventory, loadGoogleGrantTokens, refreshGoogleGrantTokens,
+import { connectGoogleGrant as rawConnect, disconnectGoogleGrantBinding as rawDisconnect, getGoogleGrantStatus as rawStatus, googleGrantBindingId, googleGrantCredentialId,
+  googleGrantDocumentPath, googleGrantRevokeGroupId, listGoogleGrantInventory as rawInventory, loadGoogleGrantTokens as rawLoad, refreshGoogleGrantTokens as rawRefresh,
   closeGoogleGrantInventory, sweepGoogleGrantInventoryCursors, GOOGLE_GRANT_INVENTORY_IDLE_TTL_MS,
   type GoogleGrantBinding, type GoogleGrantIdentity, type GoogleGrantVaultOptions } from "../src/connectors/google-grant-vault.js";
+import { withGoogleProjectGate, issueGoogleGrantCapability, type GoogleGrantGateOperation } from "../src/connectors/google-grant-lifecycle-gate.js";
 
 const identity: GoogleGrantIdentity = { projectId: "fixture-cloud-project", clientId: "fixture-client.apps.googleusercontent.com",
   principal: { issuer: "https://accounts.google.com", subject: "109876543210123456789" } };
@@ -21,6 +22,25 @@ const tokens = { accessToken: "fixture-access-do-not-expose", refreshToken: "fix
   scopes: ["openid", "email", "https://www.googleapis.com/auth/gmail.readonly"] };
 const actor = "fixture-authorized-owner";
 const mutation = { actor, expectedCredentialRevision: 0, expectedBindingRevision: 0 };
+async function fixtureGate<T>(binding: GoogleGrantBinding, operation: GoogleGrantGateOperation, options: GoogleGrantVaultOptions, work: (options: GoogleGrantVaultOptions) => Promise<T>) {
+  binding = { tenantId: binding.tenantId, identity: binding.identity, resourceType: binding.resourceType, resourceId: binding.resourceId };
+  const root = dirname(googleGrantDocumentPath(binding.identity, options));
+  return withGoogleProjectGate({ root: join(root, ".fixture-project-gates"), projectId: binding.identity.projectId }, async handle => work({ ...options, lifecycleRoot: join(root, ".fixture-project-gates"),
+    capability: issueGoogleGrantCapability(handle, { groupId: operation === "inventory" ? "project" : googleGrantRevokeGroupId(binding.identity), epoch: 1,
+      operation, resourceId: operation === "inventory" ? "inventory" : googleGrantBindingId(binding), storageRoot: root }) }));
+}
+const getGoogleGrantStatus = (binding: GoogleGrantBinding, options: GoogleGrantVaultOptions = {}) => fixtureGate(binding, "status", options, rawOptions => rawStatus(binding, rawOptions));
+const loadGoogleGrantTokens = (...args: Parameters<typeof rawLoad>) => fixtureGate(args[0], "load", args[2] || {}, rawOptions => rawLoad(args[0], args[1], rawOptions));
+const connectGoogleGrant = (...args: Parameters<typeof rawConnect>) => fixtureGate(args[0], "connect", args[2], rawOptions => rawConnect(args[0], args[1], { ...args[2], ...rawOptions }));
+const refreshGoogleGrantTokens = (...args: Parameters<typeof rawRefresh>) => fixtureGate(args[0], "refresh", args[2], rawOptions => rawRefresh(args[0], args[1], { ...args[2], ...rawOptions }));
+const disconnectGoogleGrantBinding = (...args: Parameters<typeof rawDisconnect>) => fixtureGate(args[0], "detach", args[1], rawOptions => rawDisconnect(args[0], { ...args[1], ...rawOptions }));
+const listGoogleGrantInventory = (options: Parameters<typeof rawInventory>[0]) => {
+  if (!options || typeof options !== "object" || Array.isArray(options)) return rawInventory(options);
+  const hasMaintenance = Object.hasOwn(options, "internalMaintenance"), hasTenants = Object.hasOwn(options, "authorizedTenantIds");
+  if (hasMaintenance === hasTenants || (hasMaintenance && options.internalMaintenance !== true) || (hasTenants && (!Array.isArray(options.authorizedTenantIds) || options.authorizedTenantIds.length === 0))) return rawInventory(options);
+  if (hasTenants && (new Set(options.authorizedTenantIds).size !== options.authorizedTenantIds!.length || !options.authorizedTenantIds!.every(value => typeof value === "string" && /^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/u.test(value)))) return rawInventory(options);
+  return fixtureGate(binding, "inventory", options, rawOptions => rawInventory({ ...options, ...rawOptions, projectId: identity.projectId }));
+};
 let checks = 0;
 function check(value: unknown, message: string) { assert.ok(value, message); checks++; }
 function equals(actual: unknown, expected: unknown, message: string) { assert.deepEqual(actual, expected, message); checks++; }
@@ -69,7 +89,9 @@ if (process.argv[2] === "--refresh-fixture") {
       { PHANTOMFORCE_OAUTH_VAULT_SECRET: "x".repeat(4097) }, { SESSION_SECRET: secret, PHANTOMFORCE_AI_VAULT_SECRET: secret, GOOGLE_ACCESS_TOKEN: "fixture-global-token" }]) {
       await rejects(getGoogleGrantStatus(binding, { ...options, env: badEnv }), "GOOGLE_GRANT_ENCRYPTION_REQUIRED");
     }
-    equals((await readdir(root)).length, 0, "Missing dedicated key writes no files");
+    equals((await readdir(root)).filter(name => name.endsWith(".json")).length, 0, "Missing dedicated key writes no credential files");
+    await rejects(rawStatus(binding, options), "GOOGLE_LIFECYCLE_GATE_REQUIRED");
+    await rejects(rawLoad(binding, "gmail.readonly", options), "GOOGLE_LIFECYCLE_GATE_REQUIRED");
     const initial = await getGoogleGrantStatus(binding, options);
     equals([initial.state, initial.credentialRevision, initial.bindingRevision], ["not_connected", 0, 0], "Absent credential is explicitly unavailable");
     const first = await connectGoogleGrant({ ...binding, capabilities: ["gmail.readonly"] }, tokens, { ...options, ...mutation });
@@ -169,7 +191,7 @@ if (process.argv[2] === "--refresh-fixture") {
     equals([reconnected.credentialRevision, reconnected.bindingRevision, reconnected.hasRefreshToken], [8, 4, false], "Explicit reconnect honors tombstones without resurrecting erased refresh token");
 
     for (let index = 0; index < 7; index++) {
-      const rowIdentity = { ...identity, projectId: "inventory-project-" + index };
+      const rowIdentity = { ...identity, clientId: "inventory-client-" + index + ".apps.googleusercontent.com" };
       await connectGoogleGrant({ ...binding, tenantId: index % 2 ? "hot-flash-docs" : "gridiron-queens", identity: rowIdentity, capabilities: ["gmail.readonly"] }, tokens,
         { ...options, ...mutation });
     }
@@ -181,13 +203,14 @@ if (process.argv[2] === "--refresh-fixture") {
     } while (cursor);
     equals(visited, (await readdir(root)).length, "Continuation visits later documents without starvation");
     equals(unavailable, 1, "Corrupt copied document is reported unavailable, never reset");
-    equals(collected.length, 7, "Authorized inventory covers only explicit workspace bindings across all batches");
+    equals(collected.length, 6, "Authorized inventory covers exact-project workspace bindings across all client batches");
     check(collected.every(row => row.bindings.every(item => item.tenantId === binding.tenantId)), "Inventory filters out other brand bindings");
     check(!JSON.stringify(collected).includes(tokens.accessToken) && !JSON.stringify(collected).includes(tokens.refreshToken) && !JSON.stringify(collected).includes("scopes"), "Inventory is secret-free metadata");
     const noScope = await listGoogleGrantInventory({ ...options, authorizedTenantIds: [], limit: 100 });
     equals(noScope, { items: [], visited: 0, unavailable: 0, truncated: false, nextCursor: null, atomicProjectRevision: false }, "Empty authority reveals no identities, counts, or cursor");
     equals(await listGoogleGrantInventory({ root: path, env: {}, authorizedTenantIds: [] }), noScope, "Empty authority does not inspect encryption configuration or attempt storage I/O");
     const partial = await listGoogleGrantInventory({ ...options, internalMaintenance: true, limit: 1 });
+    const partialEntryCount = (await readdir(root)).length;
     check(Boolean(partial.nextCursor), "Bounded inventory exposes explicit continuation");
     await rejects(listGoogleGrantInventory({ ...options, internalMaintenance: true, root: join(root, "elsewhere"), cursor: partial.nextCursor! }), "GOOGLE_GRANT_CURSOR_INVALID");
     await rejects(listGoogleGrantInventory({ ...options, authorizedTenantIds: [binding.tenantId], cursor: partial.nextCursor! }), "GOOGLE_GRANT_CURSOR_INVALID");
@@ -212,7 +235,7 @@ if (process.argv[2] === "--refresh-fixture") {
     await rejects(listGoogleGrantInventory(null as unknown as Parameters<typeof listGoogleGrantInventory>[0]), "GOOGLE_GRANT_INPUT_INVALID");
     equals(await listGoogleGrantInventory({ ...options, authorizedTenantIds: [], cursor: partial.nextCursor! }), noScope, "Empty authority cannot escalate or consume an existing maintenance cursor");
     const guardedContinuation = await listGoogleGrantInventory({ ...options, internalMaintenance: true, cursor: partial.nextCursor!, limit: 100 });
-    equals(guardedContinuation.visited, (await readdir(root)).length - partial.visited, "Invalid runtime scopes do not advance the authorized cursor");
+    equals(guardedContinuation.visited, partialEntryCount - partial.visited, "Invalid runtime scopes do not advance the authorized cursor");
     await closeGoogleGrantInventory(partial.nextCursor!);
     await rejects(listGoogleGrantInventory({ ...options, internalMaintenance: true, cursor: partial.nextCursor! }), "GOOGLE_GRANT_CURSOR_INVALID");
     const abandoned = await listGoogleGrantInventory({ ...options, internalMaintenance: true, limit: 1 });

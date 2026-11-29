@@ -10,7 +10,7 @@ import { consumeGoogleOAuthState, createGoogleOAuthStart, GOOGLE_OAUTH_STATE_TTL
 
 const fixture: GoogleOAuthStateContext = { tenantId: "hot-flash-docs", sessionId: "fixture-login-unique-session-1234", actorId: "fixture-owner",
   client: { projectId: "fixture-cloud-project", clientId: "fixture-client.apps.googleusercontent.com", redirectUri: "https://app.example.test/api/connections/google/callback" },
-  feature: "gmail-inbox", connectionRevision: 7 };
+  feature: "gmail-inbox", connectionRevision: 7, authorizationFence: { projectId: "fixture-cloud-project", projectAuthEpoch: 1, registryRevision: 1 } };
 const secret = "fixture-only-vault-secret-at-least-32-characters";
 const now = 1_795_980_000_000;
 let checks = 0;
@@ -51,14 +51,17 @@ if (process.argv[2] === "--consume-fixture") {
       { ...fixture, tenantId: "gridiron-queens" }, { ...fixture, sessionId: "another-valid-login-session-5678" }, { ...fixture, actorId: "other-owner" },
       { ...fixture, feature: "youtube-inbox" }, { ...fixture, connectionRevision: 8 },
       { ...fixture, client: { ...fixture.client, clientId: "other-client.apps.googleusercontent.com" } },
-      { ...fixture, client: { ...fixture.client, projectId: "another-cloud-project" } },
+      { ...fixture, client: { ...fixture.client, projectId: "another-cloud-project" }, authorizationFence: { ...fixture.authorizationFence, projectId: "another-cloud-project" } },
       { ...fixture, client: { ...fixture.client, redirectUri: "https://app.example.test/another/callback" } },
+      { ...fixture, authorizationFence: { ...fixture.authorizationFence, projectAuthEpoch: 2 } },
+      { ...fixture, authorizationFence: { ...fixture.authorizationFence, registryRevision: 2 } },
     ];
     for (const mismatch of mismatches) await rejectsCode(consumeGoogleOAuthState(state, mismatch, options), "OAUTH_STATE_INVALID");
     const consumed = await consumeGoogleOAuthState(state, fixture, options);
     check(consumed.nonce === url.searchParams.get("nonce"), "Verified nonce is callback-bound");
     check(createHash("sha256").update(consumed.codeVerifier).digest("base64url") === url.searchParams.get("code_challenge"), "PKCE verifier matches advertised challenge");
     check(!("sessionId" in consumed) && consumed.tenantId === fixture.tenantId && consumed.connectionRevision === 7, "Only bound context returned, no session identity");
+    check(consumed.authorizationFence.projectAuthEpoch === 1 && consumed.authorizationFence.registryRevision === 1, "The original unknown-principal authorization retains its captured project fence");
     await rejectsCode(consumeGoogleOAuthState(state, fixture, options), "OAUTH_STATE_INVALID");
     check((await readdir(root)).length === 0, "Consumed state leaves no durable nonce or verifier");
     const makeState = async (input = fixture) => new URL((await createGoogleOAuthStart(input, options)).authorizationUrl).searchParams.get("state")!;
@@ -101,6 +104,7 @@ if (process.argv[2] === "--consume-fixture") {
     const invalid: GoogleOAuthStateContext[] = [
       { ...fixture, tenantId: " hot-flash-docs" }, { ...fixture, tenantId: "../hot-flash-docs" }, { ...fixture, actorId: "owner\nsecond" },
       { ...fixture, sessionId: "reused-user-id" }, { ...fixture, connectionRevision: -1 },
+      { ...fixture, authorizationFence: { ...fixture.authorizationFence, projectId: "another-project" } },
       { ...fixture, client: { ...fixture.client, redirectUri: "https://app.example.test/callback?next=evil" } },
       { ...fixture, client: { ...fixture.client, redirectUri: "https://evil@app.example.test/callback" } },
       { ...fixture, client: { ...fixture.client, redirectUri: "http://remote.example.test/callback" } },
