@@ -75,6 +75,8 @@ const checks = [
   "test:workspace-intake",
   "test:workspace-intake:browser",
   "test:workspace-experience",
+  "test:custom-records",
+  "test:custom-records:browser",
   "test:operations-inbox",
   "test:operations-inbox:browser",
   "test:google-connections",

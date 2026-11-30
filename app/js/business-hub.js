@@ -1,7 +1,8 @@
-import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261129-263";
-import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261129-263";
-import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261129-263";
-import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261129-263";
+import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261129-264";
+import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261129-264";
+import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261129-264";
+import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261129-264";
+import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261129-264";
 
 const mounted = new WeakMap();
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -70,7 +71,7 @@ export function renderBusinessHub(root, options = {}) {
   const businessId = options.businessId || currentWs();
   const profile = getBusinessProfile(options.profile || businessId);
   const prior = mounted.get(root);
-  if (prior) { prior.disposed = true; prior.disposeIntake?.(); }
+  if (prior) { prior.disposed = true; prior.disposeChildren?.(); }
   const remote = Boolean(session.token?.() || ctx.session?.database || ctx.session?.localCustomer);
   const state = {
     businessId, disposed: false, section: String(options.section || "overview").replace(/^business-/, ""),
@@ -79,13 +80,25 @@ export function renderBusinessHub(root, options = {}) {
   };
   mounted.set(root, state);
   let intakeController = null;
-  state.disposeIntake = () => intakeController?.destroy();
+  let customSummaryController = null, customSummaryRoot = null, mountObserver = null;
+  state.disposeChildren = () => { intakeController?.destroy(); customSummaryController?.destroy(); mountObserver?.disconnect(); globalThis.window?.removeEventListener?.('pf:business-switch-failed', restoreSummary); };
   const active = () => !state.disposed && mounted.get(root) === state && currentWs() === businessId;
   const currentRecord = (id) => state.records.find((record) => record.id === id && recordScope(record) === businessId);
   const navigate = (route) => { if (active()) options.navigate?.(route); };
   const notify = (message) => { state.notice = message; options.notify?.(profile.name, message); };
+  function mountSummary(slot) {
+    customSummaryController?.destroy(); customSummaryRoot = slot;
+    customSummaryController = renderCustomRecordsSummary(slot, { getTenant: () => currentWs(), getToken: () => session.token?.() || '', getSessionId: () => ctx.session?.sessionId || '', workspaceName: profile.name, isActive: active, onOpenRecords: () => navigate('business-records') });
+  }
+  function restoreSummary() {
+    queueMicrotask(() => {
+      if (!active()) return;
+      const slot = root.querySelector('[data-custom-records-summary]');
+      if (slot && !slot.querySelector('[data-custom-record-summary]')) mountSummary(slot);
+    });
+  }
 
-  async function refresh() {
+  async function refresh({ refreshSummary = true } = {}) {
     if (!remote || !active()) return;
     if (state.section === "channels") return intakeController?.refresh();
     state.status = "loading"; state.error = ""; paint();
@@ -100,6 +113,7 @@ export function renderBusinessHub(root, options = {}) {
       state.records = []; state.status = "error"; state.error = error.message || "Workspace records could not load.";
     }
     paint();
+    if (refreshSummary) void customSummaryController?.refresh();
   }
 
   async function save(item, existingId = "", expectedVersion) {
@@ -255,15 +269,21 @@ export function renderBusinessHub(root, options = {}) {
   function paint() {
     if (!active()) return;
     intakeController?.destroy(); intakeController = null;
+    if (state.section !== "overview" || !remote) { customSummaryController?.destroy(); customSummaryController = null; customSummaryRoot = null; }
     root.innerHTML = `<div class="business-hub business-${esc(profile.id)}" data-business-hub="${esc(businessId)}" aria-busy="${state.status === "loading"}">
       ${state.error ? `<div class="business-alert" role="alert">${esc(state.error)}</div>` : ""}${state.notice ? `<div class="business-notice" role="status">${esc(state.notice)}</div>` : ""}
       ${state.section !== "channels" && state.status === "ready" && !state.canManage ? '<div class="business-notice">View-only access. Your business administrator manages records.</div>' : ""}
       ${editorView()}
-      ${state.section === "overview" ? `<div class="business-page-heading"><h1>${profile.id === "client-chicagoshots" ? "Studio desk" : profile.id === "occasionally-odd" ? "Workroom" : "Project desk"}</h1><p class="business-muted">${profile.id === "client-chicagoshots" ? "Shoots, edits, and client handoffs — in priority order." : "Deadlines, reviews, and the next steps for your saved work."}</p></div>${metrics()}${focusView()}${workList()}` : state.section === "calendar" ? calendarView() : state.section === "templates" ? templatesView() : state.section === "assets" ? assetsView() : state.section === "channels" ? channelsView() : workList()}
+      ${state.section === "overview" ? `<div class="business-page-heading"><h1>${profile.id === "client-chicagoshots" ? "Studio desk" : profile.id === "occasionally-odd" ? "Workroom" : "Project desk"}</h1><p class="business-muted">${profile.id === "client-chicagoshots" ? "Shoots, edits, and client handoffs — in priority order." : "Deadlines, reviews, and the next steps for your saved work."}</p></div>${metrics()}${focusView()}${remote ? '<div data-custom-records-summary></div>' : ''}${workList()}` : state.section === "calendar" ? calendarView() : state.section === "templates" ? templatesView() : state.section === "assets" ? assetsView() : state.section === "channels" ? channelsView() : workList()}
     </div>`;
     bind();
     const intakeRoot = root.querySelector('[data-workspace-intake-settings]');
     if (intakeRoot) intakeController = renderWorkspaceIntakeSettings(intakeRoot, { getTenant: () => currentWs(), getToken: () => session.token?.() || '', getSessionId: () => ctx.session?.sessionId || '' });
+    const summarySlot = root.querySelector('[data-custom-records-summary]');
+    if (summarySlot) {
+      if (customSummaryRoot && customSummaryController && customSummaryRoot.querySelector('[data-custom-record-summary]')) summarySlot.replaceWith(customSummaryRoot);
+      else mountSummary(summarySlot);
+    }
   }
 
   function bind() {
@@ -325,6 +345,13 @@ export function renderBusinessHub(root, options = {}) {
     });
   }
   paint();
-  if (remote && state.section !== "channels") void refresh();
-  return { dispose() { state.disposed = true; intakeController?.destroy(); }, refresh };
+  globalThis.window?.addEventListener?.('pf:business-switch-failed', restoreSummary);
+  if (globalThis.MutationObserver && root.ownerDocument?.body) {
+    mountObserver = new MutationObserver(() => {
+      if (!state.disposed && (root.isConnected === false || !root.querySelector('[data-business-hub]'))) { state.disposed = true; state.disposeChildren(); }
+    });
+    mountObserver.observe(root.ownerDocument.body, { childList: true, subtree: true });
+  }
+  if (remote && state.section !== "channels") void refresh({ refreshSummary: false });
+  return { dispose() { state.disposed = true; state.disposeChildren(); }, refresh };
 }

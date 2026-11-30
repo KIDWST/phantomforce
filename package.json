@@ -141,7 +141,7 @@
     "test:bambu-printer-setup:browser": "node scripts/test-bambu-printer-setup-browser.mjs",
     "test:print-decision-lab": "node scripts/test-print-decision-lab.mjs",
     "test:print-decision-lab:browser": "node scripts/test-print-decision-lab-browser.mjs",
-    "test:chicagoshots-website": "node --import tsx server/scripts/test-chicagoshots-website-metrics.ts && node scripts/test-chicagoshots-public-gateway.mjs",
+    "test:chicagoshots-website": "node --import tsx server/scripts/test-chicagoshots-website-metrics.ts && node scripts/test-chicagoshots-public-gateway.mjs && node --import tsx server/scripts/test-chicagoshots-website-analytics.ts",
     "test:occasionally-odd-inquiries": "node --import tsx server/scripts/test-occasionally-odd-inquiries.ts",
     "test:social-operations": "node scripts/test-contenthub-integrity.mjs && node scripts/test-contentpublication-client.mjs && node scripts/test-social-publish-attempt.mjs && node scripts/test-social-schedule-management.mjs && node scripts/test-social-audience-insights.mjs && node --import tsx server/scripts/test-social-native-publishing.ts && node --import tsx server/scripts/test-social-analytics-history.ts && node --import tsx server/scripts/test-social-audience-http.ts",
     "test:social-operations:browser": "node scripts/test-social-operations-browser.mjs",
@@ -156,7 +156,9 @@
     "test:workspace-intake": "node --import tsx server/scripts/test-workspace-intake.ts && node --import tsx server/scripts/test-workspace-intake-http.ts && node --import tsx server/scripts/test-private-inbox-adapters.ts && node scripts/test-workspace-intake-client.mjs",
     "test:workspace-intake:browser": "node scripts/test-workspace-intake-browser.mjs && node scripts/test-workspace-intake-hub.mjs",
     "test:workspace-experience": "node scripts/test-workspace-experience.mjs && node --import tsx server/scripts/test-workspace-customization-contract.ts && node scripts/test-workspace-customization-browser.mjs",
-    "test:native-meta": "node --import tsx server/scripts/test-native-meta-transport.ts && node --import tsx server/scripts/test-native-meta-foundation.ts && node --import tsx server/scripts/test-native-meta-return-authority.ts"
+    "test:native-meta": "node --import tsx server/scripts/test-native-meta-transport.ts && node --import tsx server/scripts/test-native-meta-foundation.ts && node --import tsx server/scripts/test-native-meta-return-authority.ts",
+    "test:custom-records": "node --import tsx server/scripts/test-custom-records-store.ts && node --import tsx server/scripts/test-custom-records-definition.ts && node --import tsx server/scripts/test-custom-records-http.ts && node --import tsx server/scripts/test-custom-records-publication-boundaries.ts && node --import tsx server/scripts/test-custom-records-client-http.ts && node --import tsx server/scripts/test-workspace-customization-authority.ts && node scripts/test-custom-records-client.mjs && node scripts/test-custom-records-workspace.mjs",
+    "test:custom-records:browser": "node scripts/test-custom-records-browser.mjs && node scripts/test-custom-records-dashboard.mjs"
   },
   "engines": {
     "node": ">=22"

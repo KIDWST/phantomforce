@@ -1,8 +1,9 @@
-import { currentTenantId, ctx, isOwnerOperator, isLocalDevHost, session } from "./store.js?v=phantom-live-20261129-263";
-import { WORKSPACE_FONTS, WORKSPACE_SURFACES, FIXED_WORKSPACE_MODULES, composeWorkspaceNavigation, workspaceDisplayName, workspaceModuleId, moveWorkspaceModule } from "./workspace-experience.js?v=phantom-live-20261129-263";
+import { currentTenantId, ctx, isOwnerOperator, isLocalDevHost, session } from "./store.js?v=phantom-live-20261129-264";
+import { WORKSPACE_FONTS, WORKSPACE_SURFACES, FIXED_WORKSPACE_MODULES, composeWorkspaceNavigation, workspaceDisplayName, workspaceModuleId, moveWorkspaceModule } from "./workspace-experience.js?v=phantom-live-20261129-264";
 
 let activeConfiguration = null;
 let activeEntitlements = null;
+let activeCapabilities = { canManageConfiguration: false, canManageDefinitions: false };
 let generation = 0, switching = false;
 const requests = new Set(), studios = new Map();
 const loginIdentity = () => { const actor = session.get?.() || {}; return JSON.stringify([actor.userId || actor.id || "", actor.sessionId || actor.authSessionId || "", session.token()]); };
@@ -17,7 +18,7 @@ function invalidateRequests() {
 }
 window.addEventListener("pf:business-switch-start", () => { switching = true; invalidateRequests(); });
 window.addEventListener("pf:business-switch-failed", () => { switching = false; });
-window.addEventListener("pf:session-change", () => { invalidateRequests(); activeConfiguration = null; activeEntitlements = null; });
+window.addEventListener("pf:session-change", () => { invalidateRequests(); activeConfiguration = null; activeEntitlements = null; activeCapabilities = { canManageConfiguration: false, canManageDefinitions: false }; });
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const CANONICAL_MODULES = {
@@ -89,11 +90,13 @@ async function api(path, options = {}, scope = captureScope()) {
     if (configuration && configuration.tenantId !== scope.tenantId) throw staleRequest();
   }
   if (!response.ok) {
+    if ([401, 403].includes(response.status)) activeCapabilities = { canManageConfiguration: false, canManageDefinitions: false };
     const message = typeof payload?.error === "string"
       ? payload.error
       : payload?.error?.formErrors?.join?.(" ") || payload?.error?.fieldErrors && Object.values(payload.error.fieldErrors).flat().join(" ") || `Request failed (${response.status}).`;
     throw new Error(message);
   }
+  if (typeof payload?.can_manage_configuration === "boolean" && typeof payload?.can_manage_definitions === "boolean") activeCapabilities = { canManageConfiguration: payload.can_manage_configuration, canManageDefinitions: payload.can_manage_definitions };
   return payload;
   } finally { requests.delete(controller); }
 }
@@ -146,6 +149,9 @@ function defaultConfiguration(tenantId = currentTenantId()) {
 
 export function currentCustomization() {
   return activeConfiguration?.tenantId === currentTenantId() ? activeConfiguration : null;
+}
+export function currentCustomizationCapabilities() {
+  return currentCustomization() ? { ...activeCapabilities } : { canManageConfiguration: false, canManageDefinitions: false };
 }
 
 export function renderBusinessBrand(profile, tenantId) {
@@ -283,10 +289,7 @@ function configurationPatch(configuration) {
     modules: configuration.modules,
     navigation: configuration.navigation,
     assistant: configuration.assistant,
-    dashboards: configuration.dashboards,
-    customObjects: configuration.customObjects,
-    forms: configuration.forms,
-    workflows: configuration.workflows,
+    ...(activeCapabilities.canManageDefinitions ? { dashboards: configuration.dashboards, customObjects: configuration.customObjects, forms: configuration.forms, workflows: configuration.workflows } : {}),
     extensions: configuration.extensions,
     policies: configuration.policies,
   };
@@ -313,17 +316,18 @@ function moduleCards(draft) {
 
 function objectCards(draft) {
   if (!draft.customObjects.length) return `<div class="cust-empty"><b>No custom business records yet.</b><span>Create Athletes, Properties, Applicants, Cases, Locations, or anything else your organization manages.</span></div>`;
-  return draft.customObjects.map((object) => `<article class="cust-object"><div><b>${esc(object.pluralLabel)}</b><i>${esc(object.id)} · ${object.fields.length} fields</i></div><button class="cust-icon-btn" type="button" data-cust-remove-object="${esc(object.id)}" aria-label="Remove ${esc(object.pluralLabel)}">×</button><div class="cust-field-list">${object.fields.map((field) => `<span>${esc(field.label)} · ${esc(field.type.replaceAll("_", " "))}</span>`).join("")}</div></article>`).join("");
+  return draft.customObjects.map((object) => `<article class="cust-object"><div><b>${esc(object.pluralLabel)}</b><i>${esc(object.id)} · ${object.fields.length} fields</i></div>${!currentCustomization()?.localFallback && currentCustomization()?.customObjects.some(published => published.id === object.id) ? `<button class="cust-secondary" type="button" data-cust-open-records="${esc(object.id)}">Open published records</button>` : ""}<button class="cust-icon-btn" type="button" data-cust-remove-object="${esc(object.id)}" aria-label="Remove ${esc(object.pluralLabel)}" ${activeCapabilities.canManageDefinitions ? "" : "disabled"}>×</button><div class="cust-field-list">${object.fields.map((field) => `<span>${esc(field.label)} · ${esc(field.type.replaceAll("_", " "))}</span>`).join("")}</div></article>`).join("");
 }
 
 function versionsMarkup(versions) {
   if (!versions.length) return `<p class="cust-muted">Version history will appear after the first published change.</p>`;
-  return versions.slice(0, 10).map((version) => `<article class="cust-version"><div><b>Version ${version.version}</b><i>${esc(version.summary)} · ${new Date(version.createdAt).toLocaleString()}</i></div><button class="cust-secondary" type="button" data-cust-rollback="${version.version}">Restore</button></article>`).join("");
+  return versions.slice(0, 10).map((version) => `<article class="cust-version"><div><b>Version ${version.version}</b><i>${esc(version.summary)} · ${new Date(version.createdAt).toLocaleString()}</i></div><button class="cust-secondary" type="button" data-cust-rollback="${version.version}" ${activeCapabilities.canManageDefinitions ? "" : "disabled"}>Restore</button></article>`).join("");
 }
 
 function renderStudio(el, state, opts) {
   if (!studioCurrent(el, state)) return;
   const { draft, preview, busy, message } = state;
+  if (!activeCapabilities.canManageConfiguration && !draft.localFallback) { el.innerHTML = '<section class="customization-studio"><div class="cust-message" role="status">Workspace settings are read only. A current workspace owner or administrator manages this configuration.</div></section>'; return; }
   const whiteLabelAllowed = activeEntitlements?.whiteLabel;
   el.innerHTML = `<div class="customization-studio">
     <section class="cust-hero">
@@ -334,7 +338,7 @@ function renderStudio(el, state, opts) {
     ${message ? `<div class="cust-message">${esc(message)}</div>` : ""}
     <section class="cust-ai">
       <div><p class="cust-kicker">ASK PHANTOM</p><h3>Describe the workspace you want.</h3><p>Try “Change Leads to Athletes,” “Use #4422ee,” or “Make the assistant more professional.”</p></div>
-      <form data-cust-ai-form><textarea name="message" rows="2" maxlength="1200" placeholder="Make this workspace feel like a football recruiting platform…"></textarea><button class="cust-primary" ${busy ? "disabled" : ""}>Create preview</button></form>
+      <form data-cust-ai-form><textarea name="message" rows="2" maxlength="1200" placeholder="Make this workspace feel like a football recruiting platform…"></textarea><button class="cust-primary" ${busy || !activeCapabilities.canManageConfiguration ? "disabled" : ""}>Create preview</button></form>
     </section>
     <div class="cust-grid">
       <section class="cust-panel"><div class="cust-panel-head"><div><p class="cust-kicker">BRAND + THEME</p><h3>Make it feel like yours.</h3></div><span class="cust-protected">Protected platform</span></div>
@@ -351,13 +355,13 @@ function renderStudio(el, state, opts) {
           <label>Assistant tone<select data-cust-field="assistant.tone">${["direct", "professional", "friendly", "energetic", "concise"].map((tone) => `<option ${tone === draft.assistant.tone ? "selected" : ""}>${tone}</option>`).join("")}</select></label>
         </div>
       </section>
-      <section class="cust-panel cust-modules"><div class="cust-panel-head"><div><p class="cust-kicker">NAVIGATION + MODULES</p><h3>Show only what this team needs.</h3></div><button class="cust-secondary" type="button" data-cust-defaults>Restore defaults</button></div>${moduleCards(draft)}</section>
+      <section class="cust-panel cust-modules"><div class="cust-panel-head"><div><p class="cust-kicker">NAVIGATION + MODULES</p><h3>Show only what this team needs.</h3></div><button class="cust-secondary" type="button" data-cust-defaults ${activeCapabilities.canManageDefinitions ? "" : "disabled"}>Restore defaults</button></div>${moduleCards(draft)}</section>
       <section class="cust-panel"><div class="cust-panel-head"><div><p class="cust-kicker">BUSINESS RECORDS</p><h3>Model the work your way.</h3></div></div>${objectCards(draft)}
-        <form class="cust-object-form" data-cust-object-form><input name="plural" placeholder="Athletes" maxlength="40" required/><input name="singular" placeholder="Athlete" maxlength="40" required/><input name="fields" placeholder="Name:text, Email:email, Status:status"/><button class="cust-secondary">Add record type</button></form>
+        ${activeCapabilities.canManageDefinitions ? '<form class="cust-object-form" data-cust-object-form><input name="plural" placeholder="Athletes" aria-label="Plural record type name" maxlength="40" required/><input name="singular" placeholder="Athlete" aria-label="Singular record type name" maxlength="40" required/><input name="fields" aria-label="Record fields" placeholder="Name*:text, Stage:status:draft|ready"/><button class="cust-secondary">Add record type</button></form><p class="cust-muted">Fields use Label:type. Add * to require a value; use status:draft|ready to publish choices. Publish the type, then open its records.</p>' : '<p class="cust-muted">Current workspace owner or administrator permission is required to publish record types, forms, workflows and dashboards. Cosmetic changes preserve these definitions.</p>'}
       </section>
       <section class="cust-panel"><div class="cust-panel-head"><div><p class="cust-kicker">VERSION HISTORY</p><h3>Every publish is reversible.</h3></div></div><div data-cust-versions>${versionsMarkup(state.versions)}</div></section>
     </div>
-    <section class="cust-publish"><div><p class="cust-kicker">CHANGE REVIEW</p><h3>${preview ? `Preview version ${preview.proposedVersion}` : "Preview before publishing"}</h3>${issueMarkup(preview?.issues)}</div><div class="cust-publish-actions"><button class="cust-secondary" type="button" data-cust-preview ${busy ? "disabled" : ""}>Preview changes</button><button class="cust-primary" type="button" data-cust-publish ${!preview?.valid || busy ? "disabled" : ""}>Publish workspace</button></div></section>
+    <section class="cust-publish"><div><p class="cust-kicker">CHANGE REVIEW</p><h3>${preview ? `Preview version ${preview.proposedVersion}` : "Preview before publishing"}</h3>${issueMarkup(preview?.issues)}</div><div class="cust-publish-actions"><button class="cust-secondary" type="button" data-cust-preview ${busy || !activeCapabilities.canManageConfiguration ? "disabled" : ""}>Preview changes</button><button class="cust-primary" type="button" data-cust-publish ${!preview?.valid || busy || !activeCapabilities.canManageConfiguration ? "disabled" : ""}>Publish workspace</button></div></section>
   </div>`;
   bindStudio(el, state, opts);
 }
@@ -370,12 +374,13 @@ function setPath(target, path, value) {
 }
 
 function parseObjectFields(value) {
-  const typeMap = { text: "short_text", email: "email", phone: "phone", number: "number", date: "date", status: "status", money: "currency", checkbox: "checkbox" };
+  const typeMap = { text: "short_text", notes: "long_text", email: "email", phone: "phone", number: "number", date: "date", datetime: "datetime", status: "status", select: "select", multi_select: "multi_select", url: "url", money: "currency", percentage: "percentage", checkbox: "checkbox" };
   return String(value || "").split(",").map((entry) => entry.trim()).filter(Boolean).map((entry, index) => {
-    const [labelRaw, typeRaw] = entry.split(":").map((part) => part.trim());
-    const label = labelRaw || `Field ${index + 1}`;
+    const [labelRaw, typeRaw, choices] = entry.split(":").map((part) => part.trim());
+    const required = labelRaw?.endsWith("*") || false, label = (required ? labelRaw.slice(0, -1).trim() : labelRaw) || `Field ${index + 1}`;
     const id = label.toLowerCase().replace(/[^a-z0-9]+/g, "_").replace(/^_+|_+$/g, "").slice(0, 40) || `field_${index + 1}`;
-    return { id, label, type: typeMap[typeRaw?.toLowerCase()] || "short_text", required: false, options: [], readOnly: false };
+    const type = typeMap[typeRaw?.toLowerCase()] || "short_text";
+    return { id, label, type, required, options: ["select", "multi_select", "status"].includes(type) ? String(choices || "").split("|").map(value => value.trim()).filter(Boolean) : [], readOnly: false };
   });
 }
 
@@ -396,6 +401,7 @@ async function fetchVersions(el, state) {
 }
 
 function bindStudio(el, state, opts) {
+  el.querySelectorAll("[data-cust-open-records]").forEach(button => button.addEventListener("click", () => { if (studioCurrent(el, state)) window.dispatchEvent(new CustomEvent("pf:open-custom-records", { detail: { tenantId: state.scope.tenantId, objectId: button.dataset.custOpenRecords } })); }));
   el.querySelectorAll("[data-cust-field]").forEach((input) => {
     input.onchange = () => {
       setPath(state.draft, input.dataset.custField, input.value);
@@ -412,6 +418,7 @@ function bindStudio(el, state, opts) {
   }; });
   el.querySelector("[data-cust-object-form]")?.addEventListener("submit", (event) => {
     event.preventDefault();
+    if (!activeCapabilities.canManageDefinitions) return;
     const data = new FormData(event.currentTarget);
     const plural = String(data.get("plural") || "").trim();
     const singular = String(data.get("singular") || "").trim();
@@ -421,9 +428,9 @@ function bindStudio(el, state, opts) {
     state.preview = null;
     renderStudio(el, state, opts);
   });
-  el.querySelectorAll("[data-cust-remove-object]").forEach((button) => { button.onclick = () => { state.draft.customObjects = state.draft.customObjects.filter((object) => object.id !== button.dataset.custRemoveObject); state.preview = null; renderStudio(el, state, opts); }; });
+  el.querySelectorAll("[data-cust-remove-object]").forEach((button) => { button.onclick = () => { if (!activeCapabilities.canManageDefinitions) return; state.draft.customObjects = state.draft.customObjects.filter((object) => object.id !== button.dataset.custRemoveObject); state.preview = null; renderStudio(el, state, opts); }; });
   const runPreview = async (patch = configurationPatch(state.draft)) => {
-    if (state.busy || !studioCurrent(el, state)) return;
+    if (state.busy || !studioCurrent(el, state) || !activeCapabilities.canManageConfiguration) return;
     state.busy = true; state.message = "Checking the workspace change…"; renderStudio(el, state, opts);
     try {
       const payload = await studioApi(el, state, "/phantom-ai/customization/preview", { method: "POST", body: JSON.stringify({ tenant_id: state.scope.tenantId, patch }) });
@@ -433,7 +440,7 @@ function bindStudio(el, state, opts) {
   };
   el.querySelector("[data-cust-preview]")?.addEventListener("click", () => runPreview());
   el.querySelector("[data-cust-publish]")?.addEventListener("click", async () => {
-    if (state.busy || !state.preview?.valid || !studioCurrent(el, state)) return;
+    if (state.busy || !state.preview?.valid || !studioCurrent(el, state) || !activeCapabilities.canManageConfiguration) return;
     state.busy = true; state.message = "Publishing this organization version…"; renderStudio(el, state, opts);
     try {
       const payload = await studioApi(el, state, "/phantom-ai/customization/publish", { method: "POST", body: JSON.stringify({ tenant_id: state.scope.tenantId, patch: state.pendingPatch || configurationPatch(state.draft), expected_version: state.baseVersion, summary: "Published from Workspace Studio" }) });
@@ -442,15 +449,15 @@ function bindStudio(el, state, opts) {
     state.busy = false; renderStudio(el, state, opts);
   });
   el.querySelector("[data-cust-ai-form]")?.addEventListener("submit", async (event) => {
-    event.preventDefault(); if (state.busy || !studioCurrent(el, state)) return; const message = new FormData(event.currentTarget).get("message"); if (!String(message || "").trim()) return;
+    event.preventDefault(); if (state.busy || !studioCurrent(el, state) || !activeCapabilities.canManageConfiguration) return; const message = new FormData(event.currentTarget).get("message"); if (!String(message || "").trim()) return;
     state.busy = true; state.message = "Phantom is mapping that request to safe workspace settings…"; renderStudio(el, state, opts);
-    try { const payload = await studioApi(el, state, "/phantom-ai/customization/assistant-plan", { method: "POST", body: JSON.stringify({ tenant_id: state.scope.tenantId, message }) }); state.preview = payload.preview; state.pendingPatch = payload.plan.patch; state.draft = clone(payload.preview.candidate); state.message = payload.plan.explanations.join(" "); }
+    try { const payload = await studioApi(el, state, "/phantom-ai/customization/assistant-plan", { method: "POST", body: JSON.stringify({ tenant_id: state.scope.tenantId, message }) }); if (!activeCapabilities.canManageDefinitions && ["customObjects", "forms", "workflows", "dashboards"].some(key => Object.hasOwn(payload.plan.patch, key))) throw Error("Current workspace permission is required to change record definitions."); state.preview = payload.preview; state.pendingPatch = payload.plan.patch; state.draft = clone(payload.preview.candidate); state.message = payload.plan.explanations.join(" "); }
     catch (error) { state.message = error.message; }
     state.busy = false; renderStudio(el, state, opts);
   });
-  el.querySelectorAll("[data-cust-rollback]").forEach((button) => { button.onclick = async () => { if (state.busy || !studioCurrent(el, state)) return; state.busy = true; state.message = `Restoring version ${button.dataset.custRollback}…`; renderStudio(el, state, opts); try { const payload = await studioApi(el, state, "/phantom-ai/customization/rollback", { method: "POST", body: JSON.stringify({ tenant_id: state.scope.tenantId, version: Number(button.dataset.custRollback) }) }); activeConfiguration = payload.result.configuration; state.baseVersion = activeConfiguration.version; state.draft = clone(activeConfiguration); state.preview = null; state.pendingPatch = null; applyOrganizationCustomization(activeConfiguration); state.message = `Restored as version ${activeConfiguration.version}.`; if (typeof opts.onApplied === "function") opts.onApplied(activeConfiguration); await fetchVersions(el, state).catch(() => {}); } catch (error) { state.message = error.message; } state.busy = false; renderStudio(el, state, opts); }; });
+  el.querySelectorAll("[data-cust-rollback]").forEach((button) => { button.onclick = async () => { if (state.busy || !studioCurrent(el, state) || !activeCapabilities.canManageDefinitions) return; state.busy = true; state.message = `Restoring version ${button.dataset.custRollback}…`; renderStudio(el, state, opts); try { const payload = await studioApi(el, state, "/phantom-ai/customization/rollback", { method: "POST", body: JSON.stringify({ tenant_id: state.scope.tenantId, version: Number(button.dataset.custRollback) }) }); activeConfiguration = payload.result.configuration; state.baseVersion = activeConfiguration.version; state.draft = clone(activeConfiguration); state.preview = null; state.pendingPatch = null; applyOrganizationCustomization(activeConfiguration); state.message = `Restored as version ${activeConfiguration.version}.`; if (typeof opts.onApplied === "function") opts.onApplied(activeConfiguration); await fetchVersions(el, state).catch(() => {}); } catch (error) { state.message = error.message; } state.busy = false; renderStudio(el, state, opts); }; });
   el.querySelector("[data-cust-defaults]")?.addEventListener("click", async () => {
-    if (state.busy || !studioCurrent(el, state)) return;
+    if (state.busy || !studioCurrent(el, state) || !activeCapabilities.canManageDefinitions) return;
     if (!window.confirm("Restore the PhantomForce workspace layout? Organization records and files will stay intact.")) return;
     state.busy = true; state.message = "Restoring safe defaults…"; renderStudio(el, state, opts);
     try { const payload = await studioApi(el, state, "/phantom-ai/customization/reset", { method: "POST", body: JSON.stringify({ tenant_id: state.scope.tenantId }) }); activeConfiguration = payload.result.configuration; state.baseVersion = activeConfiguration.version; state.draft = clone(activeConfiguration); state.preview = null; state.pendingPatch = null; applyOrganizationCustomization(activeConfiguration); state.message = "PhantomForce defaults restored. Organization data was not deleted."; if (typeof opts.onApplied === "function") opts.onApplied(activeConfiguration); await fetchVersions(el, state).catch(() => {}); } catch (error) { state.message = error.message; }

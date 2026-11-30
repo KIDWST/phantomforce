@@ -16,10 +16,13 @@ import {
   workspaceProfileFor,
   type WorkspaceProfileId,
 } from "./workspace-profiles.js";
+import { assertCustomRecordConfigurationChange } from "../business-workspaces/custom-records-store.js";
+import { withWorkspaceDefinitionGate, definitionFailure, definitionRoot } from "./definition-gate.js";
 
 const RESERVED_FIELD_IDS = new Set([
   "id", "tenant_id", "tenantid", "org_id", "orgid", "user_id", "userid", "permission", "permissions",
   "billing", "audit", "security_state", "owner_id", "created_at", "updated_at",
+  "constructor", "prototype", "__proto__",
 ]);
 const PROTECTED_TERMINOLOGY = new Set(["security", "billing", "approval", "error", "phantomforce", "platform_owner"]);
 
@@ -167,13 +170,16 @@ export function validateOrganizationConfiguration(configuration: OrganizationCon
   }
   const objectIds = new Set<string>();
   for (const object of configuration.customObjects) {
+    if (["constructor", "prototype"].includes(object.id)) issues.push({ path: `customObjects.${object.id}`, message: "This object ID is reserved by the platform.", severity: "error" });
     if (objectIds.has(object.id)) issues.push({ path: `customObjects.${object.id}`, message: "Custom object IDs must be unique.", severity: "error" });
     objectIds.add(object.id);
+    for (const [role, actions] of Object.entries(object.rolePermissions)) if (!["owner", "admin", "manager", "member", "client"].includes(role) || new Set(actions).size !== actions.length) issues.push({ path: `customObjects.${object.id}.rolePermissions`, message: "Use explicit supported roles and unique record actions.", severity: "error" });
     const fieldIds = new Set<string>();
     for (const field of object.fields) {
       if (RESERVED_FIELD_IDS.has(field.id.toLowerCase())) issues.push({ path: `customObjects.${object.id}.fields.${field.id}`, message: "This field name is reserved by the platform.", severity: "error" });
       if (fieldIds.has(field.id)) issues.push({ path: `customObjects.${object.id}.fields.${field.id}`, message: "Field IDs must be unique inside an object.", severity: "error" });
       fieldIds.add(field.id);
+      if (new Set(field.options).size !== field.options.length) issues.push({ path: `customObjects.${object.id}.fields.${field.id}.options`, message: "Field options must be unique.", severity: "error" });
     }
   }
   for (const form of configuration.forms) {
@@ -263,14 +269,25 @@ export async function getOrganizationConfiguration(tenantId: string, actor: stri
   if (document) return { configuration: repairStoredConfiguration(OrganizationConfigurationSchema.parse(document.current)), versions: document.versions, audit: document.audit };
   const configuration = defaultOrganizationConfiguration(tenantId, actor);
   const persisted = await persistConfiguration({ configuration, summary: "Created organization defaults", actor, eventType: "created", root });
-  return { configuration, versions: persisted.document.versions, audit: persisted.document.audit };
+  return { configuration: persisted.document.current, versions: persisted.document.versions, audit: persisted.document.audit };
 }
 
-export async function previewConfigurationChange(options: { tenantId: string; actor: string; patch: unknown; entitlements: CustomizationEntitlements; root?: string }) {
+type ConfigurationAuthority = { authorize?: () => boolean | Promise<boolean> };
+export async function previewConfigurationChange(raw: { tenantId: string; actor: string; patch: unknown; entitlements: CustomizationEntitlements; root?: string } & ConfigurationAuthority) {
+  const options = { ...raw, patch: structuredClone(raw.patch), entitlements: { ...raw.entitlements }, root: definitionRoot(raw.root) };
+  if (options.authorize && await options.authorize() !== true) definitionFailure("CUSTOM_RECORDS_AUTHORITY", 403);
   const current = (await getOrganizationConfiguration(options.tenantId, options.actor, options.root)).configuration;
   const parsedPatch = ConfigurationPatchSchema.parse(options.patch);
   const candidate = OrganizationConfigurationSchema.parse(mergeConfiguration(current, parsedPatch, options.actor));
   const issues = validateOrganizationConfiguration(candidate, options.entitlements);
+  if (!issues.some(issue => issue.severity === "error")) await withWorkspaceDefinitionGate({ tenantId: options.tenantId, root: options.root }, async gate => {
+    const latest = await readCustomizationDocument(options.tenantId, options.root);
+    if (latest?.current.version !== current.version) definitionFailure("CUSTOM_RECORDS_CONFLICT", 409);
+    const proposed = { ...candidate, customObjects: candidate.customObjects.map(object => ({ ...object, lineageId: current.customObjects.find(previous => previous.id === object.id)?.lineageId })) };
+    try { await assertCustomRecordConfigurationChange(options.tenantId, current, proposed, { root: options.root, gate }); }
+    catch { issues.push({ path: "customObjects", message: "Saved records need their existing object, fields and valid values. This definition change requires an explicit data migration.", severity: "error" }); }
+  });
+  if (options.authorize && await options.authorize() !== true) definitionFailure("CUSTOM_RECORDS_AUTHORITY", 403);
   const changedSections = Object.keys(parsedPatch);
   return {
     valid: !issues.some((issue) => issue.severity === "error"),
@@ -285,29 +302,34 @@ export async function previewConfigurationChange(options: { tenantId: string; ac
   };
 }
 
-export async function publishConfigurationChange(options: { tenantId: string; actor: string; patch: unknown; summary: string; expectedVersion?: number; entitlements: CustomizationEntitlements; root?: string }) {
+export async function publishConfigurationChange(raw: { tenantId: string; actor: string; patch: unknown; summary: string; expectedVersion?: number; entitlements: CustomizationEntitlements; root?: string } & ConfigurationAuthority) {
+  const options = { ...raw, patch: structuredClone(raw.patch), entitlements: { ...raw.entitlements }, root: definitionRoot(raw.root) };
   const preview = await previewConfigurationChange(options);
   if (!preview.valid) throw new z.ZodError(preview.issues.filter((issue) => issue.severity === "error").map((issue) => ({ code: "custom", path: issue.path.split("."), message: issue.message })));
   if (options.expectedVersion && preview.currentVersion !== options.expectedVersion) throw new Error(`Configuration changed from version ${options.expectedVersion} to ${preview.currentVersion}. Preview again before publishing.`);
-  const persisted = await persistConfiguration({ configuration: preview.candidate, summary: options.summary || "Published organization customization", actor: options.actor, eventType: "published", root: options.root });
+  const persisted = await persistConfiguration({ configuration: preview.candidate, summary: options.summary || "Published organization customization", actor: options.actor, eventType: "published", root: options.root, authorize: options.authorize, assignLineages: preview.changedSections.includes("customObjects") });
   return { ...preview, configuration: persisted.document.current, version: persisted.version, audit: persisted.document.audit.at(-1) };
 }
 
-export async function rollbackOrganizationConfiguration(options: { tenantId: string; actor: string; version: number; entitlements: CustomizationEntitlements; root?: string }) {
+export async function rollbackOrganizationConfiguration(raw: { tenantId: string; actor: string; version: number; entitlements: CustomizationEntitlements; root?: string } & ConfigurationAuthority) {
+  const options = { ...raw, entitlements: { ...raw.entitlements }, root: definitionRoot(raw.root) };
+  if (options.authorize && await options.authorize() !== true) definitionFailure("CUSTOM_RECORDS_AUTHORITY", 403);
   const state = await getOrganizationConfiguration(options.tenantId, options.actor, options.root);
   const target = state.versions.find((version) => version.version === options.version);
   if (!target) throw new Error("Configuration version not found.");
   const restored = OrganizationConfigurationSchema.parse({ ...structuredClone(target.configuration), version: state.configuration.version + 1, updatedAt: new Date().toISOString(), updatedBy: options.actor });
   const issues = validateOrganizationConfiguration(restored, options.entitlements);
   if (issues.some((issue) => issue.severity === "error")) throw new Error(`That version cannot be restored: ${issues.find((issue) => issue.severity === "error")?.message}`);
-  const persisted = await persistConfiguration({ configuration: restored, summary: `Restored version ${target.version}`, actor: options.actor, eventType: "rolled_back", root: options.root });
+  const persisted = await persistConfiguration({ configuration: restored, summary: `Restored version ${target.version}`, actor: options.actor, eventType: "rolled_back", root: options.root, authorize: options.authorize, assignLineages: true });
   return { configuration: persisted.document.current, version: persisted.version, audit: persisted.document.audit.at(-1) };
 }
 
-export async function resetOrganizationConfiguration(options: { tenantId: string; actor: string; root?: string }) {
+export async function resetOrganizationConfiguration(raw: { tenantId: string; actor: string; root?: string } & ConfigurationAuthority) {
+  const options = { ...raw, root: definitionRoot(raw.root) };
+  if (options.authorize && await options.authorize() !== true) definitionFailure("CUSTOM_RECORDS_AUTHORITY", 403);
   const state = await getOrganizationConfiguration(options.tenantId, options.actor, options.root);
   const reset = { ...defaultOrganizationConfiguration(options.tenantId, options.actor), version: state.configuration.version + 1, updatedAt: new Date().toISOString() };
-  const persisted = await persistConfiguration({ configuration: reset, summary: "Restored PhantomForce defaults without deleting organization data", actor: options.actor, eventType: "reset", root: options.root });
+  const persisted = await persistConfiguration({ configuration: reset, summary: "Restored PhantomForce defaults without deleting organization data", actor: options.actor, eventType: "reset", root: options.root, authorize: options.authorize });
   return { configuration: persisted.document.current, version: persisted.version, audit: persisted.document.audit.at(-1) };
 }
 

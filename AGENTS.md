@@ -104,6 +104,15 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **Usable custom workspace records and website analytics (2026-11-29)** - build
+  `phantom-live-20261129-264` adds typed private Records, categories, explicit
+  conflict review, archive/restore and authorized dashboard counts. Shared
+  definition/record CAS, server lineage and final publication fences preserve
+  data and permissions; cosmetic edits cannot activate legacy record types.
+  Studio distinguishes workspace definition authority from platform cosmetics.
+  ChicagoShots browser signals link into shared Analytics with sparse dates
+  and partial coverage. No real provider grant or feed is implied. See
+  `docs/quality/CUSTOM_WORKSPACE_RECORDS_20261129.md`.
 - **Native Meta custody foundation (2026-11-29)** - app build remains
   `phantom-live-20261129-263`. Internal Meta-only consumed-state and verified
   app/principal/asset proofs install encrypted revisioned grants through the

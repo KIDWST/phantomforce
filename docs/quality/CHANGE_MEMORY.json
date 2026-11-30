@@ -4,6 +4,80 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "workspace-custom-records-lineage-and-authority",
+      "status": "active",
+      "title": "Published workspace record definitions own durable scoped instances",
+      "ownerDecision": "Workspace-defined records remain separate from fixed production workflows. Exact current workspace membership and published action permissions control access; writes also require current owner/admin and plan authority. Configuration and instance writes share one tenant gate/CAS. Stable server-owned lineage prevents removal/reuse from retargeting saved data. Cosmetic publication cannot activate a legacy definition. Unsafe schema changes preserve populated/archived data and return conflicts, rather than evicting rows or silently evaluating unsupported fields.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/customization/definition-gate.ts",
+          "pattern": "withWorkspaceDefinitionGate[\\s\\S]*writeDefinitionJson[\\s\\S]*beforeCommit"
+        },
+        {
+          "file": "server/src/customization/customization-store.ts",
+          "pattern": "withLineages[\\s\\S]*assignLineages[\\s\\S]*assertCustomRecordConfigurationChange"
+        },
+        {
+          "file": "server/src/business-workspaces/custom-records-store.ts",
+          "pattern": "listCustomRecordTypes[\\s\\S]*createCustomRecord[\\s\\S]*patchCustomRecord"
+        },
+        {
+          "file": "server/src/business-workspaces/custom-records-routes.ts",
+          "pattern": "registerCustomRecordRoutes[\\s\\S]*loadCurrentSession[\\s\\S]*memberships.length !== 1"
+        },
+        {
+          "file": "server/src/customization/workspace-customization-routes.ts",
+          "pattern": "createWorkspaceCustomizationAuthority[\\s\\S]*canManageDefinitions: manager[\\s\\S]*workspaceConfigurationView[\\s\\S]*can_manage_definitions"
+        },
+        {
+          "file": "app/js/custom-records-client.js",
+          "pattern": "MAX_RESPONSE_BYTES[\\s\\S]*scope_changed[\\s\\S]*pf:business-switch-start"
+        },
+        {
+          "file": "app/js/custom-records-workspace.js",
+          "pattern": "customRecordEditableValues[\\s\\S]*renderCustomRecordsWorkspace[\\s\\S]*renderCustomRecordsSummary"
+        },
+        {
+          "file": "app/js/business-hub.js",
+          "pattern": "renderCustomRecordsSummary[\\s\\S]*restoreSummary[\\s\\S]*customSummaryRoot[\\s\\S]*summarySlot.replaceWith"
+        },
+        {
+          "file": "server/src/index.ts",
+          "pattern": "registerCustomRecordRoutes\\(app\\)[\\s\\S]*registerWorkspaceCustomizationRoutes\\(app"
+        }
+      ],
+      "forbiddenPatterns": [
+        {
+          "file": "server/src/business-workspaces/custom-records-store.ts",
+          "pattern": "\\beval\\s*\\(|new Function\\s*\\("
+        }
+      ]
+    },
+    {
+      "id": "chicagoshots-shared-browser-signal-analytics",
+      "status": "active",
+      "title": "ChicagoShots website charts show actual browser signals with partial coverage",
+      "ownerDecision": "Shared workspace analytics may link only fixed ChicagoShots browser-signal aggregates, not visitor identifiers or arbitrary URLs. Fresh current ChicagoShots membership is required. Missing/corrupt data remains unavailable and sparse dates remain gaps. Measured counts are browser reports, not verified inquiries, buyers, bookings or revenue. Exact as-of reads exclude concurrent later events without poisoning valid earlier observations.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/phantom-ai/chicagoshots-website-metrics.ts",
+          "pattern": "readChicagoShotsWebsiteSeries[\\s\\S]*partial:true"
+        },
+        {
+          "file": "server/src/business-workspaces/chicagoshots-website-analytics.ts",
+          "pattern": "createChicagoShotsWebsiteAnalytics[\\s\\S]*members.length !== 1[\\s\\S]*partial: true"
+        },
+        {
+          "file": "server/src/index.ts",
+          "pattern": "createChicagoShotsWebsiteAnalytics\\(\\)[\\s\\S]*chicagoShotsWebsiteAnalytics.analyticsAdaptersFactory"
+        },
+        {
+          "file": "server/scripts/test-chicagoshots-website-analytics.ts",
+          "pattern": "readChicagoShotsWebsiteSeries"
+        }
+      ]
+    },
+    {
       "id": "native-meta-custody-foundation",
       "status": "active",
       "title": "Native Meta custody requires exact app, principal, asset and workspace evidence",

@@ -1,6 +1,6 @@
 /* Durable workspace inbox. A selected business is captured for every request;
    a late response cannot enter another business or become browser-only data. */
-import { createGmailMailboxFeed, renderMailboxCoverage, renderMailboxDetail } from "./gmail-mailbox-inbox.js?v=phantom-live-20261129-263";
+import { createGmailMailboxFeed, renderMailboxCoverage, renderMailboxDetail } from "./gmail-mailbox-inbox.js?v=phantom-live-20261129-264";
 const STATUS = Object.freeze({ new: "New", open: "In review", waiting: "Waiting", resolved: "Resolved" });
 const KINDS = Object.freeze({ note: "Note", inquiry: "Website inquiry", email: "Email", comment: "Comment", reply: "Reply", review: "Review", question: "Question", concern: "Concern", mention: "Mention" });
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -97,6 +97,7 @@ function optionsHtml(rows, selected) { return rows.map(([id, label]) => `<option
 export function renderOperationsInbox(root, options = {}) {
   mounted.get(root)?.destroy();
   const tenantId = options.getTenant?.();
+  let initialCategory = typeof options.initialCategory === "string" && /^[a-z][a-z0-9_-]{0,59}$/u.test(options.initialCategory) ? options.initialCategory : null;
   const state = { items: [], categories: [], sources: [], status: "loading", error: "", notice: "", busy: false, canManage: false, selectedId: "", adding: false, compose: {}, composeKey: "", revision: 0, view: "all", filters: { source: "all", status: "all", categoryId: "all", priority: "all", query: "" } };
   const client = createOperationsInboxClient({ ...options, tenantId, isActive: () => root.isConnected && mounted.get(root) === controller });
   const host = options.eventTarget || globalThis.window;
@@ -113,6 +114,7 @@ export function renderOperationsInbox(root, options = {}) {
   function applySnapshot(payload) {
     if (!Array.isArray(payload.items) || !Array.isArray(payload.categories) || !Array.isArray(payload.sources)) throw new Error("The inbox response was incomplete. Refresh to try again.");
     Object.assign(state, { items: payload.items, categories: payload.categories, sources: payload.sources, canManage: payload.canManage === true, status: "ready", updatedAt: payload.updatedAt });
+    if (initialCategory) { if (state.categories.some(category => category.id === initialCategory)) state.filters.categoryId = initialCategory; else state.notice = "The requested category is unavailable in this workspace. All categories are shown."; initialCategory = null; }
     if (state.selectedId && !state.selectedId.startsWith("mail:") && !state.items.some(item => item.id === state.selectedId)) state.selectedId = "";
   }
 

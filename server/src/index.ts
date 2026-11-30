@@ -25,6 +25,9 @@ import { registerNativeGmailRoutes } from "./business-workspaces/native-gmail-ro
 import { registerNativeYouTubeRoutes } from "./business-workspaces/native-youtube-routes.js";
 import { createNativeYouTubeWorkspaceProjections } from "./business-workspaces/native-youtube-workspace-projections.js";
 import { registerWorkspaceIntakeRoutes } from "./business-workspaces/workspace-intake-routes.js";
+import { registerCustomRecordRoutes } from "./business-workspaces/custom-records-routes.js";
+import { createChicagoShotsWebsiteAnalytics } from "./business-workspaces/chicagoshots-website-analytics.js";
+import { registerWorkspaceCustomizationRoutes, createWorkspaceCustomizationAuthority, workspaceCustomizationResultView } from "./customization/workspace-customization-routes.js";
 import { createWorkspaceIntakeProjections } from "./business-workspaces/workspace-intake-projections.js";
 import { composePrivateInboxAdapters } from "./business-workspaces/private-inbox-adapters.js";
 import { registerNativeGoogleOperatorRoutes } from "./connectors/native-gmail-operator-routes.js";
@@ -774,10 +777,6 @@ const app = Fastify({
 const nativeGmailService = await createNativeGmailService({ log: app.log, categories: tenantId => listOperationsInboxCategories(tenantId) });
 
 const CustomizationTenantQuerySchema = z.object({ tenant_id: z.string().trim().max(80).optional() });
-const CustomizationPreviewBodySchema = z.object({ tenant_id: z.string().trim().max(80).optional(), patch: z.unknown() });
-const CustomizationPublishBodySchema = CustomizationPreviewBodySchema.extend({ summary: z.string().trim().max(240).optional(), expected_version: z.number().int().positive().optional() });
-const CustomizationRollbackBodySchema = z.object({ tenant_id: z.string().trim().max(80).optional(), version: z.number().int().positive() });
-const CustomizationAssistantBodySchema = z.object({ tenant_id: z.string().trim().max(80).optional(), message: z.string().trim().min(1).max(1200) });
 const WorkspaceModuleUpdateBodySchema = z.object({
   tenant_id: z.string().trim().max(80).optional(),
   module_id: z.literal("phantomplay"),
@@ -1090,11 +1089,14 @@ registerCommerceRoutes(app);
 const nativeYouTubeProjections = createNativeYouTubeWorkspaceProjections({ runtime: () => nativeGmailService.youtubeRuntime() });
 const workspaceIntakeProjections = createWorkspaceIntakeProjections({ categories: tenantId => listOperationsInboxCategories(tenantId) });
 registerWorkspaceIntakeRoutes(app);
+registerCustomRecordRoutes(app);
+registerWorkspaceCustomizationRoutes(app, { tenantForSession: customizationTenantForSession, entitlements: customizationEntitlements });
 registerOperationsInboxRoutes(app, { ephemeralFactory: actor => composePrivateInboxAdapters([
   { adapter: nativeYouTubeProjections.inboxFactory(actor), unavailable: { id: "native-youtube", label: "YouTube comments", available: false, connectionState: "unavailable", analyticsState: "not_connected", inboxState: "error", detail: "Private YouTube comments could not be verified. Other sources remain available.", lastSyncedAt: null } },
   { adapter: workspaceIntakeProjections.inboxFactory(actor), unavailable: { id: "hosted-intake", label: "Hosted contact form", available: false, connectionState: "unavailable", analyticsState: "not_connected", inboxState: "error", detail: "Private contact submissions could not be verified. Other sources remain available.", lastSyncedAt: null } },
 ]) });
-registerAnalyticsSourceRoutes(app, { additionalAdaptersFactory: actor => [...nativeYouTubeProjections.analyticsAdaptersFactory(actor), ...workspaceIntakeProjections.analyticsAdaptersFactory(actor)] });
+const chicagoShotsWebsiteAnalytics = createChicagoShotsWebsiteAnalytics();
+registerAnalyticsSourceRoutes(app, { additionalAdaptersFactory: actor => [...nativeYouTubeProjections.analyticsAdaptersFactory(actor), ...workspaceIntakeProjections.analyticsAdaptersFactory(actor), ...chicagoShotsWebsiteAnalytics.analyticsAdaptersFactory(actor)] });
 registerNativeGmailRoutes(app, { runtime: nativeGmailService.runtime });
 registerNativeYouTubeRoutes(app, { runtime: () => nativeGmailService.youtubeRuntime() });
 registerNativeGoogleOperatorRoutes(app, { store: nativeGmailService.store, update: nativeGmailService.update, canEdit: nativeGmailService.canEdit, repairRequired: nativeGmailService.repairRequired, maintenanceReady: nativeGmailService.maintenanceReady });
@@ -1495,32 +1497,17 @@ app.get("/phantom-ai/customization/modules", async (request, reply) => {
   };
 });
 
-app.get("/phantom-ai/customization/config", async (request, reply) => {
-  const session = requireAccessSession(request, reply);
-  if (!session) return reply;
-  const parsed = CustomizationTenantQuerySchema.safeParse(request.query ?? {});
-  if (!parsed.success) return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
-  const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
-  const state = await getOrganizationConfiguration(tenantId, session.id);
-  return {
-    ok: true,
-    tenant_id: tenantId,
-    configuration: publicConfiguration(state.configuration),
-    entitlements: customizationEntitlements(session, tenantId),
-    version_count: state.versions.length,
-    platform_core_editable: false,
-    provider_called: false,
-  };
-});
-
 app.get("/phantom-ai/customization/workspace-modules", async (request, reply) => {
   const session = requireAccessSession(request, reply);
   if (!session) return reply;
   const parsed = CustomizationTenantQuerySchema.safeParse(request.query ?? {});
   if (!parsed.success) return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
   const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
+  const configurationAuthority = createWorkspaceCustomizationAuthority(session, tenantId);
+  await configurationAuthority.require("read");
   const state = await getOrganizationConfiguration(tenantId, session.id);
   const phantomPlayAccess = await moduleAccessForSession(session, "phantomplay", tenantId);
+  await configurationAuthority.require("read");
   return {
     ok: true,
     tenant_id: tenantId,
@@ -1552,6 +1539,8 @@ app.patch("/phantom-ai/customization/workspace-modules", async (request, reply) 
   if (!canManageWorkspaceModules(session, tenantId)) {
     return reply.code(403).send({ ok: false, error: "Managing workspace modules requires an organization owner or administrator." });
   }
+  const configurationAuthority = createWorkspaceCustomizationAuthority(session, tenantId);
+  await configurationAuthority.require("configuration");
   const state = await getOrganizationConfiguration(tenantId, session.id);
   const patch = {
     modules: state.configuration.modules.map((module) => module.id === parsed.data.module_id
@@ -1573,11 +1562,13 @@ app.patch("/phantom-ai/customization/workspace-modules", async (request, reply) 
       summary: parsed.data.enabled ? "Updated PhantomPlay workspace module access" : "Disabled PhantomPlay workspace module",
       expectedVersion: state.configuration.version,
       entitlements: customizationEntitlements(session, tenantId),
+      authorize: configurationAuthority.authorize("configuration"),
     });
+    const configurationRights = await configurationAuthority.require("configuration");
     return {
       ok: true,
       tenant_id: tenantId,
-      result,
+      result: workspaceCustomizationResultView(result, configurationRights, tenantId),
       organization_data_deleted: false,
       notifications_sent: false,
       provider_called: false,
@@ -2183,96 +2174,6 @@ app.get("/api/managed-growth/report", async (request, reply) => {
     provider_called: false,
     outbound_action_executed: false,
   };
-});
-
-app.get("/phantom-ai/customization/versions", async (request, reply) => {
-  const session = requireAdminAccessSession(request, reply);
-  if (!session) return reply;
-  const parsed = CustomizationTenantQuerySchema.safeParse(request.query ?? {});
-  if (!parsed.success) return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
-  const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
-  const state = await getOrganizationConfiguration(tenantId, session.id);
-  return {
-    ok: true,
-    tenant_id: tenantId,
-    versions: state.versions.map(({ configuration: _configuration, ...version }) => version).reverse(),
-    audit: state.audit.slice().reverse(),
-    provider_called: false,
-  };
-});
-
-app.post("/phantom-ai/customization/preview", async (request, reply) => {
-  const session = requireAdminAccessSession(request, reply);
-  if (!session) return reply;
-  const parsed = CustomizationPreviewBodySchema.safeParse(request.body ?? {});
-  if (!parsed.success) return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
-  const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
-  try {
-    const preview = await previewConfigurationChange({ tenantId, actor: session.id, patch: parsed.data.patch, entitlements: customizationEntitlements(session, tenantId) });
-    return { ok: true, tenant_id: tenantId, preview, provider_called: false, source_code_edited: false };
-  } catch (error) {
-    if (error instanceof z.ZodError) return reply.status(400).send({ ok: false, error: error.flatten() });
-    throw error;
-  }
-});
-
-app.post("/phantom-ai/customization/publish", async (request, reply) => {
-  const session = requireAdminAccessSession(request, reply);
-  if (!session) return reply;
-  const parsed = CustomizationPublishBodySchema.safeParse(request.body ?? {});
-  if (!parsed.success) return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
-  const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
-  try {
-    const result = await publishConfigurationChange({
-      tenantId,
-      actor: session.id,
-      patch: parsed.data.patch,
-      summary: parsed.data.summary ?? "Published workspace customization",
-      expectedVersion: parsed.data.expected_version,
-      entitlements: customizationEntitlements(session, tenantId),
-    });
-    return { ok: true, tenant_id: tenantId, result, outbound_action_executed: false, protected_core_modified: false };
-  } catch (error) {
-    if (error instanceof z.ZodError) return reply.status(400).send({ ok: false, error: error.flatten() });
-    return reply.status(409).send({ ok: false, error: error instanceof Error ? error.message : "Customization could not be published." });
-  }
-});
-
-app.post("/phantom-ai/customization/rollback", async (request, reply) => {
-  const session = requireAdminAccessSession(request, reply);
-  if (!session) return reply;
-  const parsed = CustomizationRollbackBodySchema.safeParse(request.body ?? {});
-  if (!parsed.success) return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
-  const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
-  try {
-    const result = await rollbackOrganizationConfiguration({ tenantId, actor: session.id, version: parsed.data.version, entitlements: customizationEntitlements(session, tenantId) });
-    return { ok: true, tenant_id: tenantId, result, protected_core_modified: false };
-  } catch (error) {
-    return reply.status(409).send({ ok: false, error: error instanceof Error ? error.message : "Rollback failed." });
-  }
-});
-
-app.post("/phantom-ai/customization/reset", async (request, reply) => {
-  const session = requireAdminAccessSession(request, reply);
-  if (!session) return reply;
-  const parsed = CustomizationTenantQuerySchema.safeParse(request.body ?? {});
-  if (!parsed.success) return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
-  const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
-  const result = await resetOrganizationConfiguration({ tenantId, actor: session.id });
-  return { ok: true, tenant_id: tenantId, result, organization_data_deleted: false, protected_core_modified: false };
-});
-
-app.post("/phantom-ai/customization/assistant-plan", async (request, reply) => {
-  const session = requireAdminAccessSession(request, reply);
-  if (!session) return reply;
-  const parsed = CustomizationAssistantBodySchema.safeParse(request.body ?? {});
-  if (!parsed.success) return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
-  const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
-  const state = await getOrganizationConfiguration(tenantId, session.id);
-  const plan = planAssistantCustomization(parsed.data.message, state.configuration);
-  if (!plan.understood) return reply.status(422).send({ ok: false, error: "I could not map that request to a safe workspace setting yet.", plan });
-  const preview = await previewConfigurationChange({ tenantId, actor: session.id, patch: plan.patch, entitlements: customizationEntitlements(session, tenantId) });
-  return { ok: true, tenant_id: tenantId, plan, preview, provider_called: false, source_code_edited: false, requires_approval: true };
 });
 
 function requestPublicHost(request: FastifyRequest) {

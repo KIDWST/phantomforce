@@ -2,10 +2,10 @@
    The browser never asks for developer credentials. Connect is enabled only
    when the server can create a real, signed authorization handoff. */
 
-import { renderSocialSettings } from "./social-settings.js?v=phantom-live-20261129-263";
-import { currentTenantId, session } from "./store.js?v=phantom-live-20261129-263";
-import { renderGmailMailboxSettings } from "./gmail-mailbox-settings.js?v=phantom-live-20261129-263";
-import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261129-263";
+import { renderSocialSettings } from "./social-settings.js?v=phantom-live-20261129-264";
+import { currentTenantId, session } from "./store.js?v=phantom-live-20261129-264";
+import { renderGmailMailboxSettings } from "./gmail-mailbox-settings.js?v=phantom-live-20261129-264";
+import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261129-264";
 
 const emptyConnectionState = () => ({ loaded: false, loadedAt: 0, loading: false, error: "", connectors: [], emailExecution: null, notice: "", busyId: "" });
 let connectionState = emptyConnectionState();

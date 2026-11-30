@@ -78,6 +78,8 @@ export const CustomFieldSchema = z.object({
 
 export const CustomObjectSchema = z.object({
   id: z.string().regex(/^[a-z][a-z0-9_]{1,39}$/),
+  // Server-owned incarnation. Clients cannot assign or replace it on publish.
+  lineageId: z.string().regex(/^[A-Za-z0-9_-]{43}$/).optional(),
   singularLabel: SafeLabelSchema,
   pluralLabel: SafeLabelSchema,
   icon: z.string().trim().max(30).default("db"),

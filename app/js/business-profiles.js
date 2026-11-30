@@ -1,6 +1,6 @@
 /* One extensible business registry. Profiles describe experiences, never access grants.
    Membership and server authorization remain the authority for every record. */
-const commonRoutes = ["business-templates", "business-assets", "business-channels", "business-social"];
+const commonRoutes = ["business-templates", "business-assets", "business-channels", "business-social", "business-records"];
 const nav = (id, label, icon = "grid") => ({ id, label, icon, ws: id, businessRoute: true });
 const workflow = (kind, label, plural, stages, detail) => ({ kind, label, plural, stages, detail });
 const template = (id, title, kind, description, checklist, notes) => ({ id, title, kind, description, checklist, notes });
@@ -30,7 +30,14 @@ function audienceBusiness({ id, name, initials, accent, kind, projectLabel, proj
   };
 }
 
-export const BUSINESS_PROFILES = freeze({
+function withCustomRecords(profiles) {
+  return Object.fromEntries(Object.entries(profiles).map(([id, profile]) => [id, { ...profile,
+    navigation: [...profile.navigation, nav("business-records", "Records", "db")],
+    sections: [...profile.sections, { id: "records", label: "Records" }],
+  }]));
+}
+
+export const BUSINESS_PROFILES = freeze(withCustomRecords({
   phantomforce: {
     id: "phantomforce", name: "PhantomForce", initials: "PF", kind: "Business operations",
     tagline: "A clear plan. Controlled execution.", eyebrow: "Your operating command center",
@@ -132,7 +139,7 @@ export const BUSINESS_PROFILES = freeze({
     prompts: ["Help me quote a custom or bulk order", "Plan an original seasonal decor collection", "Draft a horror merchandise licensing inquiry", "Plan a small special freebie campaign"],
     assistantContext: "You are the Occasionally Odd workroom assistant. Focus on seasonal made-to-order decor, custom and bulk orders, production queues, marketplace channels, and occasional special freebie campaigns. Horror merchandise may use protected characters or brands only when written licensing authorization covers the proposed use; never assume a licensing inquiry grants permission. Support email: occasionallyoddsupport@gmail.com. Track quantities, materials, lead times, quality checks, and campaign limits. Never send, publish, purchase, or promise delivery without approval. Use only this business's customers, designs, channels, credentials, and history.",
   },
-});
+}));
 
 const aliases = Object.freeze({ chicagoshots: "client-chicagoshots", occasionallyodd: "occasionally-odd", "phantomforce-internal": "phantomforce", "phantomforce-owner": "phantomforce" });
 export const BUSINESS_IDS = Object.freeze(Object.keys(BUSINESS_PROFILES));
@@ -149,8 +156,8 @@ export function getBusinessProfile(workspaceOrId = "phantomforce") {
     kind: "Business workspace", tagline: "Your business. Your workspace.", eyebrow: "Business overview", description: "Organize the work, assets, and channels belonging to this business.",
     accent: "#c3cbd3", background: "#1a1e24", supportEmail: "", assistantName: "Business assistant", assistantPlaceholder: `What should we work on for ${name}?`,
     nouns: { customer: "Customer", customers: "Customers", work: "Projects", assets: "Business assets" }, labels: { comms: "Inbox" }, primaryRoutes: ["dashboard", "comms", "business-social", "analytics", "leads", "content", "sites"],
-    navigation: commonRoutes.map((route) => nav(route, ({ "business-templates": "Templates", "business-assets": "Assets", "business-channels": "Channels", "business-social": "Social accounts" })[route])),
-    sections: [{ id: "overview", label: "Overview" }, { id: "templates", label: "Templates" }, { id: "assets", label: "Assets" }, { id: "channels", label: "Channels" }], workflows: [], templates: [], channels: [], prompts: [],
+    navigation: commonRoutes.map((route) => nav(route, ({ "business-templates": "Templates", "business-assets": "Assets", "business-channels": "Channels", "business-social": "Social accounts", "business-records": "Records" })[route])),
+    sections: [{ id: "overview", label: "Overview" }, { id: "templates", label: "Templates" }, { id: "assets", label: "Assets" }, { id: "channels", label: "Channels" }, { id: "records", label: "Records" }], workflows: [], templates: [], channels: [], prompts: [],
     assistantContext: `You are the assistant for ${name}. Use only this business's authorized data, assets, history, and credentials. Ask for its operating preferences before adopting another company's workflow.`,
   };
 }
