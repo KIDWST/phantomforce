@@ -31,3 +31,25 @@
 .website-source-settings .business-button{max-width:100%;white-space:normal;}
 .website-source-actions{gap:12px 16px;}
 }
+
+/* Scoped channel metadata panel; loaded only with Channels. */
+.channel-readiness,.channel-readiness-grid,.channel-readiness-card{min-width:0}
+.channel-readiness-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin-top:18px}
+.channel-readiness-card{padding:18px;border:1px solid var(--business-line);border-radius:8px;background:var(--business-background)}
+.channel-readiness-card header{display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap}
+.channel-readiness-card h3{margin:0;font-size:17px}
+.channel-readiness-badge{font-size:11px;line-height:1.5;border:1px solid var(--business-line);padding:4px 8px;border-radius:5px;color:var(--business-muted)}
+.channel-readiness-badge.is-attention{color:var(--business-accent)}
+.channel-readiness-card dl{display:grid;gap:10px;font-size:12px;line-height:1.5;margin:18px 0}
+.channel-readiness-card dl>div{display:grid;grid-template-columns:minmax(75px,1fr) minmax(0,2fr);gap:10px}
+.channel-readiness-card dt{color:var(--business-muted)}
+.channel-readiness-card dd{margin:0;overflow-wrap:anywhere}
+.channel-readiness-card details{font-size:12px;line-height:1.6;margin:16px 0}
+.channel-readiness-card summary{cursor:pointer;color:var(--business-accent)}
+.channel-readiness-card ul{list-style:none;padding:0;display:grid;gap:10px}
+.channel-readiness-card li{display:grid;gap:2px;overflow-wrap:anywhere}
+.channel-readiness-card small,.channel-readiness-note,.channel-readiness-intent,.channel-readiness-progress{font-size:12px;line-height:1.6;color:var(--business-muted)}
+.channel-readiness-error{font-size:12px;line-height:1.6;color:var(--business-ink)}
+.channel-readiness-links{display:flex;flex-wrap:wrap;gap:14px 22px;margin-top:22px;padding-top:16px;border-top:1px solid var(--business-line)}
+.business-channel-shortcuts{min-width:0;margin-bottom:20px}.business-channel-shortcuts>summary{cursor:pointer;color:var(--business-muted);font-size:13px;line-height:1.6}.business-channel-shortcuts .business-channel-grid{margin-top:16px}.business-channel-shortcuts :is(h3,p){overflow-wrap:anywhere}
+@media(max-width:680px){.channel-readiness-grid{grid-template-columns:1fr}.channel-readiness-card{padding:14px}.channel-readiness-card dl>div{grid-template-columns:1fr;gap:2px}.channel-readiness-card .business-button{max-width:100%;white-space:normal}}

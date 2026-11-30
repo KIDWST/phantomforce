@@ -104,6 +104,19 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **Factual per-workspace channel status (2026-11-30)** - build
+  `phantom-live-20261130-270` replaces static verification badges with scoped
+  saved-metadata status for native Gmail/YouTube/Facebook/Instagram and generic
+  TikTok/X/LinkedIn/Pinterest. Visible accounts, setup, readable features,
+  attention peers, unfinished/expired/recovery attempts and actual sync dates
+  remain distinct. GET-only refresh preserves website/intake editors and
+  clears/fences stale scope/source responses without provider sync. Inbox
+  readiness never establishes received activity. Full release runner passes
+  107/107 groups on unchanged product and verification source. Real account
+  authorization and site installation remain separate. See
+  `docs/quality/WORKSPACE_CHANNEL_STATUS_20261130.md` and the shared vault
+  rollout receipt for exact commit/live verification and limitations.
+
 - **Workspace website signals and installation lineage (2026-11-30)** - build
   `phantom-live-20261130-269` adds independent Channels installation setup,
   sparse browser-reported page-view/contact-open counts, hosted contact links

@@ -1,6 +1,6 @@
 /* Durable workspace inbox. A selected business is captured for every request;
    a late response cannot enter another business or become browser-only data. */
-import { createGmailMailboxFeed, renderMailboxCoverage, renderMailboxDetail } from "./gmail-mailbox-inbox.js?v=phantom-live-20261130-269";
+import { createGmailMailboxFeed, renderMailboxCoverage, renderMailboxDetail } from "./gmail-mailbox-inbox.js?v=phantom-live-20261130-270";
 const STATUS = Object.freeze({ new: "New", open: "In review", waiting: "Waiting", resolved: "Resolved" });
 const KINDS = Object.freeze({ note: "Note", inquiry: "Website inquiry", email: "Email", comment: "Comment", reply: "Reply", review: "Review", question: "Question", concern: "Concern", mention: "Mention" });
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -41,11 +41,11 @@ export function operationsSourceReadiness(source = {}) {
   if (source.id === "manual") return { label: "Ready", state: "ready" };
   if (source.inboxState === "partial") return { label: "Partial inbox coverage", state: "pending" };
   if (source.inboxState === "error") return { label: "Source needs attention", state: "pending" };
-  if (["ready", "active", "connected", "available"].includes(source.inboxState) && source.available === true) return { label: "Receiving activity", state: "ready" };
+  if (["ready", "active", "connected", "available"].includes(source.inboxState) && source.available === true) return { label: "Inbox source available", state: "ready" };
   if (["authorization_required", "not_connected", "disconnected", "configuration_required", "not_configured"].includes(source.connectionState)) return { label: "Connection needed", state: "pending" };
   if (["unsupported", "adapter_required", "not_implemented", "unavailable", "not_supported"].includes(source.inboxState)) return { label: "Inbox sync not available", state: "pending" };
   if (source.available === true) return { label: "Available", state: "ready" };
-  return { label: "Not receiving activity", state: "pending" };
+  return { label: "Inbox readiness unknown", state: "pending" };
 }
 
 export function createOperationsInboxClient({ tenantId, getTenant, getToken = () => "", getSessionId = () => "", getIdentity, fetcher = (...args) => globalThis.fetch(...args), isActive = () => true }) {

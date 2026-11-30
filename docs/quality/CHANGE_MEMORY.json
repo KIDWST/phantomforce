@@ -4,6 +4,98 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "workspace-channel-status-independent-editors",
+      "status": "active",
+      "title": "Status updates preserve sibling editors and scope",
+      "ownerDecision": "The channel controller owns only its mount. Dispose it with the Hub, restore cleared panels after failed workspace switches and preserve website/intake nodes, drafts and focus on status refresh. Source changes cannot revive old in-flight readiness.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/business-hub.js",
+          "pattern": "channelController\\?\\.destroy\\(\\)"
+        },
+        {
+          "file": "app/js/business-hub.js",
+          "pattern": "channelSlot && !channelSlot.querySelector\\('\\[data-channel-readiness\\]'\\)\\) mountChannels\\(channelSlot\\)"
+        },
+        {
+          "file": "app/js/business-hub.js",
+          "pattern": "channelController\\?\\.refresh\\(\\), websiteController\\?\\.refresh\\(\\), intakeController\\?\\.refresh\\(\\)"
+        },
+        {
+          "file": "scripts/test-channel-readiness-browser.mjs",
+          "pattern": "data-channel-refresh"
+        }
+      ]
+    },
+    {
+      "id": "workspace-channel-status-visible-evidence",
+      "status": "active",
+      "title": "Connection status never invents activity or full inventory",
+      "ownerDecision": "Report returned/visible accounts, current feature coverage and actual saved sync dates. Setup and permission intent do not prove live feeds; unknown and role-hidden empty results do not prove no connections. Unfinished, expired and recovery attempts remain separate from accepted accounts.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/channel-readiness-state.js",
+          "pattern": "workspaceTotalsKnown: false"
+        },
+        {
+          "file": "app/js/channel-readiness-state.js",
+          "pattern": "freshAuthorizationRequiredVisible[\\s\\S]*recoveryRequiredVisible"
+        },
+        {
+          "file": "app/js/channel-readiness-state.js",
+          "pattern": "providerAppAvailable: configured"
+        },
+        {
+          "file": "app/js/operations-inbox.js",
+          "pattern": "label: \"Inbox source available\""
+        },
+        {
+          "file": "app/js/operations-inbox.js",
+          "pattern": "label: \"Inbox readiness unknown\""
+        }
+      ],
+      "forbiddenPatterns": [
+        {
+          "file": "app/js/operations-inbox.js",
+          "pattern": "label: \"Receiving activity\""
+        }
+      ]
+    },
+    {
+      "id": "workspace-channel-status-metadata-only",
+      "status": "active",
+      "title": "Channel status reads only scoped saved metadata",
+      "ownerDecision": "A workspace status refresh must not start provider sync, consent, recovery, publishing or message reads. Use existing native lists and only the four remaining generic providers. Keep no private identities/bodies or browser persistence in the summary.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/channel-readiness.js",
+          "pattern": "!ROUTES.has\\(path\\)[\\s\\S]*init.method \\|\\| 'GET'[\\s\\S]*init.body !== undefined"
+        },
+        {
+          "file": "app/js/channel-readiness.js",
+          "pattern": "capturedIdentity[\\s\\S]*identity\\(\\) === capturedIdentity[\\s\\S]*getTenant\\(\\) === tenantId"
+        },
+        {
+          "file": "app/js/channel-readiness.js",
+          "pattern": "GENERIC_CHANGED_EVENT[\\s\\S]*genericChanged"
+        },
+        {
+          "file": "scripts/test-release-critical.mjs",
+          "pattern": "test:channel-readiness:browser"
+        }
+      ],
+      "forbiddenPatterns": [
+        {
+          "file": "app/js/channel-readiness.js",
+          "pattern": "localStorage|sessionStorage|document\\.cookie|method:\\s*['\"]POST['\"]"
+        },
+        {
+          "file": "app/js/channel-readiness-state.js",
+          "pattern": "fetch\\(|import\\(|localStorage|sessionStorage|document\\.cookie"
+        }
+      ]
+    },
+    {
       "id": "workspace-website-bounded-retention",
       "status": "active",
       "title": "Website history is sparse, bounded and preserved through verified writes",

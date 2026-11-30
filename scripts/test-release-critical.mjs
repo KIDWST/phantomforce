@@ -83,6 +83,8 @@ const checks = [
   "test:workspace-intake:browser",
   "test:website-sources",
   "test:website-sources:browser",
+  "test:channel-readiness",
+  "test:channel-readiness:browser",
   "test:workspace-experience",
   "test:custom-records",
   "test:custom-records:browser",
