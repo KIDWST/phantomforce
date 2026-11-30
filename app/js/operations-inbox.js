@@ -1,12 +1,12 @@
 /* Durable workspace inbox. A selected business is captured for every request;
    a late response cannot enter another business or become browser-only data. */
-import { createGmailMailboxFeed, renderMailboxCoverage, renderMailboxDetail } from "./gmail-mailbox-inbox.js?v=phantom-live-20261130-266";
+import { createGmailMailboxFeed, renderMailboxCoverage, renderMailboxDetail } from "./gmail-mailbox-inbox.js?v=phantom-live-20261130-267";
 const STATUS = Object.freeze({ new: "New", open: "In review", waiting: "Waiting", resolved: "Resolved" });
 const KINDS = Object.freeze({ note: "Note", inquiry: "Website inquiry", email: "Email", comment: "Comment", reply: "Reply", review: "Review", question: "Question", concern: "Concern", mention: "Mention" });
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const sourceDomains = Object.freeze({
   "website-feedback": ["chicagoshots.com"],
-  facebook: ["facebook.com", "fb.com"], "native-facebook": ["facebook.com", "fb.com"], instagram: ["instagram.com"], youtube: ["youtube.com", "youtu.be"], "youtube-comments": ["youtube.com", "youtu.be"],
+  facebook: ["facebook.com", "fb.com"], "native-facebook": ["facebook.com", "fb.com"], instagram: ["instagram.com"], "native-instagram": ["instagram.com"], youtube: ["youtube.com", "youtu.be"], "youtube-comments": ["youtube.com", "youtu.be"],
   tiktok: ["tiktok.com"], x: ["x.com", "twitter.com"], linkedin: ["linkedin.com"], pinterest: ["pinterest.com"],
   email: ["mail.google.com", "outlook.live.com", "outlook.office.com", "outlook.office365.com"],
 });

@@ -217,6 +217,8 @@ function send(res, status, body, type = "text/plain; charset=utf-8") {
     "content-type": type,
     "cache-control": "no-store",
     ...securityHeaders(),
+    // Route-specific privacy headers also apply to errors and missing files.
+    ...res.getHeaders(),
   });
   res.end(body);
 }
@@ -1022,10 +1024,11 @@ createServer(async (req, res) => {
   const urlPath = (req.url || "/").split("?")[0];
   // The relay handles authorization material only in its own window. This
   // server has no per-request URL logging, and the page cannot load third parties.
-  if (["/app/google-mailbox-callback.html", "/app/meta-callback.html"].includes(urlPath)) {
+  if (["/app/google-mailbox-callback.html", "/app/meta-callback.html", "/app/instagram-callback.html"].includes(urlPath)) {
     res.setHeader("Cache-Control", "private, no-store");
     res.setHeader("Pragma", "no-cache");
     res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("X-Frame-Options", "DENY");
     res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
     res.setHeader("Cross-Origin-Opener-Policy", "unsafe-none");
   }
@@ -1100,7 +1103,7 @@ createServer(async (req, res) => {
     const info = await stat(target);
     if (info.isDirectory()) target = path.join(target, "index.html");
   } catch {
-    if (!["/app/google-mailbox-callback.html", "/app/meta-callback.html", "/app/intake.html"].includes(urlPath) && req.url?.startsWith("/app/") && !(await fileExists(target))) {
+    if (!["/app/google-mailbox-callback.html", "/app/meta-callback.html", "/app/instagram-callback.html", "/app/intake.html"].includes(urlPath) && req.url?.startsWith("/app/") && !(await fileExists(target))) {
       target = path.join(repoRoot, "app", "index.html");
     }
   }
@@ -1124,7 +1127,7 @@ createServer(async (req, res) => {
     "content-type": mime.get(ext) || "application/octet-stream",
     "cache-control": ext === ".html" ? "no-store" : "public, max-age=30",
     ...securityHeaders(),
-    ...(["/app/google-mailbox-callback.html", "/app/meta-callback.html"].includes(urlPath) ? { "cache-control": "private, no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY" } : {}),
+    ...(["/app/google-mailbox-callback.html", "/app/meta-callback.html", "/app/instagram-callback.html"].includes(urlPath) ? { "cache-control": "private, no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY" } : {}),
     ...(urlPath === "/app/intake.html" ? { "referrer-policy": "no-referrer", "x-frame-options": "DENY" } : {}),
   });
   createReadStream(target).pipe(res);

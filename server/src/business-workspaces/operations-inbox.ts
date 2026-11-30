@@ -246,8 +246,8 @@ export type OperationsInboxEphemeralAdapter = { read: () => Promise<OperationsIn
 export function mergeOperationsInboxEphemeral(tenantId: string, base: Awaited<ReturnType<typeof getOperationsInbox>>, privateSnapshot: OperationsInboxEphemeralSnapshot) {
   operationsInboxDocumentPath(tenantId);
   // Gmail is a separate authorized browser feed and never enters this store or
-  // snapshot. Native YouTube 1000 + Facebook 1000 + hosted intake 200 coexist.
-  if (!Array.isArray(privateSnapshot.items) || !Array.isArray(privateSnapshot.sources) || base.items.length > 10000 || privateSnapshot.items.length > 2200 || privateSnapshot.sources.length > 20) throw businessError("INBOX_CAPACITY", "The private source view reached its explicit limit.", 409);
+  // snapshot. Native YouTube 1000 + Facebook 1000 + Instagram 1000 + hosted intake 200 coexist.
+  if (!Array.isArray(privateSnapshot.items) || !Array.isArray(privateSnapshot.sources) || base.items.length > 10000 || privateSnapshot.items.length > 3200 || privateSnapshot.sources.length > 20) throw businessError("INBOX_CAPACITY", "The private source view reached its explicit limit.", 409);
   const checkedSource = z.object({ id: sourceKey, label, available: z.boolean(), connectionState: z.string().max(100),
     analyticsState: z.enum(["connected", "not_connected", "not_applicable"]), inboxState: z.enum(["ready", "partial", "adapter_required", "not_configured", "error"]),
     detail: z.string().max(2000), lastSyncedAt: timestamp.nullable() }).strict();

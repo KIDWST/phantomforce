@@ -79,6 +79,23 @@ try {
   assert.equal(metaRelay.headers["referrer-policy"], "no-referrer"); assert.equal(metaRelay.headers["cache-control"], "private, no-store");
   assert.equal(metaRelay.headers["x-frame-options"], "DENY"); assert.ok(metaRelay.headers["content-security-policy"].includes("frame-ancestors 'none'"));
   assert.ok(!output.includes("meta-fixture-code")); assert.ok(!output.includes("meta-fixture-state"));
+  const instagramCode = "instagram-fixture-code-DO-NOT-LOG", instagramState = "I".repeat(43), instagramDetail = "PRIVATE_INSTAGRAM_CALLBACK_DETAIL",
+    instagramPath = "/app/instagram-callback.html?code=" + instagramCode + "&state=" + instagramState + "&error_description=" + instagramDetail;
+  const instagramMissing = await get(instagramPath);
+  assert.equal(instagramMissing.status, 404, "A missing Instagram relay cannot boot the authenticated SPA with an authorization code in its URL.");
+  assert.ok(!instagramMissing.body.includes("PUBLIC_APP") && !instagramMissing.body.includes(instagramCode), "Missing relay response neither falls back nor reflects the code.");
+  const instagramHtml = await readFile("app/instagram-callback.html", "utf8");
+  await put("app/instagram-callback.html", instagramHtml);
+  const instagramRelay = await get(instagramPath);
+  assert.equal(instagramRelay.status, 200); assert.equal(instagramRelay.body, instagramHtml, "Actual Instagram relay is served rather than an app fallback.");
+  assert.equal(instagramRelay.headers["cache-control"], "private, no-store");
+  for (const response of [instagramMissing, instagramRelay]) {
+    assert.ok(response.headers["cache-control"].split(",").map(value => value.trim()).includes("no-store"), "Instagram callbacks remain uncacheable even when missing.");
+    assert.equal(response.headers["referrer-policy"], "no-referrer"); assert.equal(response.headers["x-frame-options"], "DENY");
+    for (const directive of ["default-src 'none'", "script-src 'unsafe-inline'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"])
+      assert.ok(response.headers["content-security-policy"].split(";").map(value => value.trim()).includes(directive), "Instagram callback CSP preserves " + directive);
+    assert.ok(!response.body.includes(instagramCode) && !response.body.includes(instagramState) && !response.body.includes(instagramDetail), "Callback query secrets never enter the HTTP response body.");
+  }
   assert.equal((await get("/app/intake.html?workspace=fixture&form=" + "F".repeat(43))).status, 404, "Missing public intake cannot boot the authenticated SPA.");
   await put("app/intake.html", "PUBLIC_INTAKE");
   const intake = await get("/app/intake.html?workspace=fixture&form=" + "F".repeat(43));
@@ -100,5 +117,6 @@ try {
   for (const route of [...blocked, "/app/public-looking-link/private-data.txt", "/app/public-looking-link/", "/app/outside-link/visible.txt"]) {
     const response = await get(route); assert.equal(response.status, 403, route); assert.ok(!response.body.includes("PRIVATE_FIXTURE"), route);
   }
-  console.log("PASS static privacy: actual HTTP server with synthetic files; public assets/downloads/mod configs preserved; private roots, Windows/encoding aliases, traversal, directory-index and outside/private junctions denied.");
+  for (const privateValue of [instagramCode, instagramState, instagramDetail]) assert.ok(!output.includes(privateValue), "Actual server stdout/stderr never logs Instagram callback code, state or provider details.");
+  console.log("PASS static privacy: actual HTTP server with synthetic files and actual Instagram relay; uncacheable/referrer-free/frame-denied callback and missing-file404 protections; public assets/downloads/mod configs preserved; private roots, Windows/encoding aliases, traversal, directory-index and outside/private junctions denied.");
 } finally { child.kill(); await exited; await new Promise(resolve => api.close(resolve)); }

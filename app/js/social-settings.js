@@ -1,11 +1,12 @@
 /* Provider-verified social accounts. Public references never imply authorization. */
-import { currentTenantId, session as accessSession } from "./store.js?v=phantom-live-20261130-266";
-import { loadSocialAccounts, saveSocialAccounts } from "./contenthub.js?v=phantom-live-20261130-266";
-import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261130-266";
-import { renderYouTubeWorkspaceSettings } from "./youtube-workspace-settings.js?v=phantom-live-20261130-266";
-import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261130-266";
-import { renderFacebookPagesSettings } from "./facebook-pages-settings.js?v=phantom-live-20261130-266";
-import { openMetaProviderSetup } from "./meta-provider-setup.js?v=phantom-live-20261130-266";
+import { currentTenantId, session as accessSession } from "./store.js?v=phantom-live-20261130-267";
+import { loadSocialAccounts, saveSocialAccounts } from "./contenthub.js?v=phantom-live-20261130-267";
+import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261130-267";
+import { renderYouTubeWorkspaceSettings } from "./youtube-workspace-settings.js?v=phantom-live-20261130-267";
+import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261130-267";
+import { renderInstagramSettings } from "./instagram-settings.js?v=phantom-live-20261130-267";
+import { renderFacebookPagesSettings } from "./facebook-pages-settings.js?v=phantom-live-20261130-267";
+import { openMetaProviderSetup } from "./meta-provider-setup.js?v=phantom-live-20261130-267";
 
 const API = "/phantom-ai/ops/social-oauth";
 const esc = (value = "") => String(value).replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -22,7 +23,7 @@ export function renderSocialSettings(el, opts = {}) {
   const tenantId = currentTenantId(), scope = scopeKey(), owner = canManageSocialProviderApps();
   const requests = new Set();
   const state = { loaded: false, loading: false, canManage: false, error: "", notice: "", connectors: [], selections: [], setup: null, setupError: "", setupOpen: "", busy: "", pending: "", handoff: null, confirmDisconnect: "" };
-  let disposed = false, poll = null, pollDeadline = 0, statusRequest = null, pendingRevision = "", youtubeController = null, facebookController = null;
+  let disposed = false, poll = null, pollDeadline = 0, statusRequest = null, pendingRevision = "", youtubeController = null, facebookController = null, instagramController = null;
   const active = () => !disposed && mounted === controller && el.isConnected && scope === scopeKey();
   const platformSetupScope = () => ({ getTenant: currentTenantId, getToken: () => accessSession.token?.() || "", getSessionId: () => accessSession.get?.()?.sessionId || "",
     getIdentity: () => JSON.stringify([accessSession.token?.() || "", accessSession.get?.()?.sessionId || "", accessSession.get?.()?.userId || ""]) });
@@ -32,6 +33,7 @@ export function renderSocialSettings(el, opts = {}) {
     requests.forEach(request => request.abort());
     youtubeController?.destroy(); youtubeController = null;
     facebookController?.destroy(); facebookController = null;
+    instagramController?.destroy(); instagramController = null;
     window.removeEventListener("message", onMessage);
     window.removeEventListener("storage", onStorage);
     window.removeEventListener("focus", onReturn);
@@ -160,6 +162,7 @@ export function renderSocialSettings(el, opts = {}) {
   }
   function card(account) {
     if (account.id === "youtube") return '<article class="social-account-card" data-social-card="youtube" data-native-youtube-settings></article>';
+    if (account.id === "instagram") return '<article class="social-account-card" data-social-card="instagram" data-native-instagram-settings></article>';
     if (account.id === "facebook") return '<article class="social-account-card" data-social-card="facebook" data-native-facebook-settings></article>';
     const connector = state.connectors.find(item => item.id === account.id), selection = state.selections.find(item => item.platform === account.id);
     const connected = Boolean(connector?.configured), capability = connector?.capabilityStatus;
@@ -182,11 +185,12 @@ export function renderSocialSettings(el, opts = {}) {
   function paint() {
     if (!active()) return;
     const previousYouTube = el.querySelector("[data-native-youtube-settings]");
+    const previousInstagram = el.querySelector("[data-native-instagram-settings]");
     const previousFacebook = el.querySelector("[data-native-facebook-settings]");
-    const accounts = loadSocialAccounts(), connected = state.connectors.filter(item => !["youtube", "facebook"].includes(item.id) && item.configured).length, heading = opts.standalone ? "h1" : "h3";
-    const connectionCount = accounts.some(item => ["youtube", "facebook"].includes(item.id)) ? `${connected} other platforms connected` : `${connected} connected`;
+    const accounts = loadSocialAccounts(), connected = state.connectors.filter(item => !["youtube", "facebook", "instagram"].includes(item.id) && item.configured).length, heading = opts.standalone ? "h1" : "h3";
+    const connectionCount = accounts.some(item => ["youtube", "facebook", "instagram"].includes(item.id)) ? `${connected} other platforms connected` : `${connected} connected`;
     el.innerHTML = `<section class="social-accounts" aria-busy="${state.loading}"><header class="social-accounts-heading"><div><${heading}>Social accounts</${heading}><span>${state.loaded ? connectionCount : state.error ? "Connection check failed" : "Checking connections"}</span></div><button class="btn" data-social-refresh ${state.loading ? "disabled" : ""}>${state.loading ? "Checking…" : "Refresh"}</button></header>${state.error ? `<p class="social-account-alert" role="alert">${esc(state.error)}</p>` : ""}${state.notice ? `<p class="social-account-notice" role="status">${esc(state.notice)}</p>` : ""}<div class="social-accounts-grid">${accounts.map(card).join("")}</div></section>`;
-    el.querySelector("[data-social-refresh]")?.addEventListener("click", () => { void refreshSocialOAuthStatus(); void refreshSetup(); void youtubeController?.refresh(); void facebookController?.refresh(); });
+    el.querySelector("[data-social-refresh]")?.addEventListener("click", () => { void refreshSocialOAuthStatus(); void refreshSetup(); void youtubeController?.refresh(); void facebookController?.refresh(); void instagramController?.refresh(); });
     const youtubeMount = el.querySelector("[data-native-youtube-settings]");
     if (youtubeMount && previousYouTube && youtubeController) youtubeMount.replaceWith(previousYouTube);
     else if (youtubeMount) youtubeController = renderYouTubeWorkspaceSettings(youtubeMount, { ...opts,
@@ -194,6 +198,10 @@ export function renderSocialSettings(el, opts = {}) {
     const facebookMount = el.querySelector("[data-native-facebook-settings]");
     if (facebookMount && previousFacebook && facebookController) facebookMount.replaceWith(previousFacebook);
     else if (facebookMount) facebookController = renderFacebookPagesSettings(facebookMount, { ...opts,
+      onOpenPlatformSetup: owner ? (opts.onOpenMetaProviderSetup || (trigger => openMetaProviderSetup({ trigger, ...platformSetupScope() }))) : undefined });
+    const instagramMount = el.querySelector("[data-native-instagram-settings]");
+    if (instagramMount && previousInstagram && instagramController) instagramMount.replaceWith(previousInstagram);
+    else if (instagramMount) instagramController = renderInstagramSettings(instagramMount, { ...opts,
       onOpenPlatformSetup: owner ? (opts.onOpenMetaProviderSetup || (trigger => openMetaProviderSetup({ trigger, ...platformSetupScope() }))) : undefined });
     el.querySelectorAll("[data-social-open]").forEach(button => button.onclick = () => { const account = accounts.find(item => item.id === button.dataset.socialOpen); if (account && active()) void requestSocialOAuthStart(account); });
     el.querySelectorAll("[data-social-setup]").forEach(button => button.onclick = () => { state.setupOpen = state.setupOpen === button.dataset.socialSetup ? "" : button.dataset.socialSetup; paint(); void refreshSetup(); });

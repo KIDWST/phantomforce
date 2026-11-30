@@ -26,6 +26,8 @@ import { registerNativeYouTubeRoutes } from "./business-workspaces/native-youtub
 import { createNativeYouTubeWorkspaceProjections } from "./business-workspaces/native-youtube-workspace-projections.js";
 import { registerNativeFacebookPagesRoutes } from "./business-workspaces/native-facebook-pages-routes.js";
 import { createNativeFacebookWorkspaceProjections } from "./business-workspaces/native-facebook-workspace-projections.js";
+import { registerNativeInstagramRoutes } from "./business-workspaces/native-instagram-routes.js";
+import { createNativeInstagramWorkspaceProjections } from "./business-workspaces/native-instagram-workspace-projections.js";
 import { registerWorkspaceIntakeRoutes } from "./business-workspaces/workspace-intake-routes.js";
 import { registerCustomRecordRoutes } from "./business-workspaces/custom-records-routes.js";
 import { createChicagoShotsWebsiteAnalytics } from "./business-workspaces/chicagoshots-website-analytics.js";
@@ -774,7 +776,7 @@ const app = Fastify({
     redact: ["req.headers.authorization", "req.headers.cookie", "req.body", "clientSecret", "accessToken", "refreshToken", "code", "state"],
     serializers: { req(request) {
       const url = String(request.url || "");
-      return { method: request.method, url: /^\/api\/(?:native-google|native-meta|business-workspaces\/(?:mailboxes|facebook-pages))(?:\/|\?|$)/u.test(url) ? url.split("?")[0] : url,
+      return { method: request.method, url: /^\/api\/(?:native-google|native-meta|business-workspaces\/(?:mailboxes|facebook-pages|instagram))(?:\/|\?|$)/u.test(url) ? url.split("?")[0] : url,
         hostname: request.hostname, remoteAddress: request.ip, remotePort: request.socket?.remotePort };
     } },
   },
@@ -1094,6 +1096,7 @@ app.addHook("preHandler", paywallPreHandler);
 registerCommerceRoutes(app);
 const nativeYouTubeProjections = createNativeYouTubeWorkspaceProjections({ runtime: () => nativeGmailService.youtubeRuntime() });
 const nativeFacebookProjections = createNativeFacebookWorkspaceProjections({ service: nativeMetaController.service, unconfiguredList: nativeMetaController.unconfiguredList });
+const nativeInstagramProjections = createNativeInstagramWorkspaceProjections({ service: nativeMetaController.instagramService, unconfiguredList: nativeMetaController.unconfiguredInstagramList });
 const workspaceIntakeProjections = createWorkspaceIntakeProjections({ categories: tenantId => listOperationsInboxCategories(tenantId) });
 registerWorkspaceIntakeRoutes(app);
 registerCustomRecordRoutes(app);
@@ -1102,13 +1105,15 @@ registerOperationsInboxRoutes(app, { ephemeralFactory: actor => composePrivateIn
   { adapter: nativeYouTubeProjections.inboxFactory(actor), unavailable: { id: "native-youtube", label: "YouTube comments", available: false, connectionState: "unavailable", analyticsState: "not_connected", inboxState: "error", detail: "Private YouTube comments could not be verified. Other sources remain available.", lastSyncedAt: null } },
   { adapter: workspaceIntakeProjections.inboxFactory(actor), unavailable: { id: "hosted-intake", label: "Hosted contact form", available: false, connectionState: "unavailable", analyticsState: "not_connected", inboxState: "error", detail: "Private contact submissions could not be verified. Other sources remain available.", lastSyncedAt: null } },
   { adapter: nativeFacebookProjections.inboxFactory(actor), unavailable: { id: "native-facebook", label: "Facebook Pages", available: false, connectionState: "unavailable", analyticsState: "not_connected", inboxState: "error", detail: "Private Facebook activity could not be verified. Other sources remain available.", lastSyncedAt: null } },
+  { adapter: nativeInstagramProjections.inboxFactory(actor), unavailable: { id: "native-instagram", label: "Instagram comments", available: false, connectionState: "unavailable", analyticsState: "not_connected", inboxState: "error", detail: "Private Instagram activity could not be verified. Other sources remain available.", lastSyncedAt: null } },
 ]) });
 const chicagoShotsWebsiteAnalytics = createChicagoShotsWebsiteAnalytics();
-registerAnalyticsSourceRoutes(app, { additionalAdaptersFactory: actor => [...nativeYouTubeProjections.analyticsAdaptersFactory(actor), ...workspaceIntakeProjections.analyticsAdaptersFactory(actor), ...chicagoShotsWebsiteAnalytics.analyticsAdaptersFactory(actor), ...nativeFacebookProjections.analyticsAdaptersFactory(actor)] });
+registerAnalyticsSourceRoutes(app, { additionalAdaptersFactory: actor => [...nativeYouTubeProjections.analyticsAdaptersFactory(actor), ...workspaceIntakeProjections.analyticsAdaptersFactory(actor), ...chicagoShotsWebsiteAnalytics.analyticsAdaptersFactory(actor), ...nativeFacebookProjections.analyticsAdaptersFactory(actor), ...nativeInstagramProjections.analyticsAdaptersFactory(actor)] });
 registerNativeGmailRoutes(app, { runtime: nativeGmailService.runtime });
 registerNativeYouTubeRoutes(app, { runtime: () => nativeGmailService.youtubeRuntime() });
 registerNativeGoogleOperatorRoutes(app, { store: nativeGmailService.store, update: nativeGmailService.update, canEdit: nativeGmailService.canEdit, repairRequired: nativeGmailService.repairRequired, maintenanceReady: nativeGmailService.maintenanceReady });
 registerNativeFacebookPagesRoutes(app, { service: nativeMetaController.service, unconfiguredList: nativeMetaController.unconfiguredList });
+registerNativeInstagramRoutes(app, { service: nativeMetaController.instagramService, unconfiguredList: nativeMetaController.unconfiguredInstagramList });
 registerNativeMetaOperatorRoutes(app, { controller: nativeMetaController, authorizePlatformOwner: nativeMetaController.authorizePlatformOwner });
 registerNativeMetaCallbackRoutes(app, { service: nativeMetaController.callbackService, publicOrigin: "https://app.phantomforce.online" });
 registerPrintRunRoutes(app);

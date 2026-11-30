@@ -1,0 +1,31 @@
+/** Real opt-in worker progress at the controller's fair thirty-second cadence. */
+import assert from "node:assert/strict";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { nativeInstagramFixture } from "./native-instagram-fixture.js";
+let checks = 0; const check = (value: unknown, label: string) => { assert.ok(value, label); checks++; }, equal = (a: unknown, b: unknown, label: string) => { assert.deepEqual(a, b, label); checks++; };
+const root = await mkdtemp(join(tmpdir(), "pf-instagram-auto-progress-"));
+const f = nativeInstagramFixture(join(root, "all-features"));
+try { await f.configure(); f.mediaCount = 110; f.parentCount = 1; f.replyCount = 0; const row = (await f.connect()).record, id = row.recordId; const enabled = await f.service.settings(f.actor, id, { expectedConnectionVersion: 1, autoSync: { enabled: true } }), version = enabled.connectionVersion;
+  f.mode = "insights-scope"; f.now += 12 * 3600_000; const began = f.now; let turns = 0, firstMediaExpiry: string | undefined, firstInsightCalls = 0, done = false;
+  for (; turns < 35; turns++) { let humanChecks = 0; f.authorityHook = () => { humanChecks++; }; const started = f.requests.length, result = await f.service.runVerificationBatch({ limit: 1 }); f.authorityHook = null; equal(humanChecks, 0, "The recurring worker never borrows or fabricates a human login session"); check(result.verified === 1 && result.unavailable === 0, "Each approved due worker turn accepts its actual source-bound provider proof");
+    const requests = f.requests.slice(started); check(requests.length <= 80, "One selected worker record performs at most two bounded chunks"); const view = await f.service.items(f.actor, id, { expectedConnectionVersion: version });
+    if (turns === 0) { const media = await f.service.media(f.actor, id, { expectedConnectionVersion: version }); equal(media.media.length, 50, "The dedicated media GET stays paginated while its hundred-row sample is independently capped"); firstMediaExpiry = media.media[0]!.expiresAt; firstInsightCalls = f.requests.filter(request => request.path.endsWith("/insights")).length; check(view.sync.comments.pending && view.sync.comments.canContinue && view.coverage.media.scanComplete === false, "Paused media capacity and denied Insights do not prevent independent comment progress"); }
+    else { equal(f.requests.filter(request => request.path.endsWith("/insights")).length, firstInsightCalls, "A comment continuation does not repeatedly poll denied Insights"); equal((await f.service.media(f.actor, id, { expectedConnectionVersion: version })).media[0]!.expiresAt, firstMediaExpiry, "Independent untouched media observations are not renewed by comment chunks"); }
+    if (view.sync.comments.paused) { check(!view.coverage.comments.scanComplete && view.coverage.comments.media === 100, "The final hundred-media bound remains paused and explicitly incomplete"); const saved = await f.service.cachedActivity(f.actor); equal(saved.records[0]!.items.length, 50, "Bounded verified rows are usable in the private activity projection"); let cursor: string | undefined, size = 0; do { const page = await f.service.items(f.actor, id, { expectedConnectionVersion: version, cursor }); size += page.items.length; cursor = page.page.nextCursor || undefined; } while (cursor); equal(size, 100, "Automatic work reaches all hundred accepted comment observations without manual Continue"); done = true; break; }
+    f.now += 30_000;
+  }
+  check(done && f.now - began < 15 * 60_000, "Fast provider work completes its bounded sample inside the original fifteen-minute checkpoint lease at fair cadence");
+} finally { await f.service.close(); await f.facebook.close(); }
+
+for (const interruption of ["approval", "optout", "abort"] as const) {
+  const g = nativeInstagramFixture(join(root, interruption));
+  try { await g.configure(); g.mediaCount = 110; g.parentCount = 1; g.replyCount = 0; const row = (await g.connect()).record, id = row.recordId; let version = (await g.service.settings(g.actor, id, { expectedConnectionVersion: 1, autoSync: { enabled: true } })).connectionVersion; g.now += 12 * 3600_000;
+    await g.service.runVerificationBatch({ limit: 1 }); check((await g.service.items(g.actor, id, { expectedConnectionVersion: version })).sync.comments.canContinue, "Interruption begins with an actual accepted pending checkpoint"); g.now += 30_000;
+    if (interruption === "approval") { const before = g.calls; g.approver = false; const stopped = await g.service.runVerificationBatch({ limit: 1 }); equal(stopped.paused, 1, "Removal of the stable approval pauses subsequent chunks"); equal(g.calls, before, "A revoked approver cannot start another provider request"); check((await g.service.list(g.actor)).records[0]!.autoSync.paused, "Current managers see truthful paused automation"); }
+    else if (interruption === "optout") { version = (await g.service.settings(g.actor, id, { expectedConnectionVersion: version, autoSync: { enabled: false } })).connectionVersion; const start = g.requests.length; await g.service.runVerificationBatch({ limit: 1 }); check(g.requests.slice(start).every(request => !/\/(?:media|comments|replies|insights)$/u.test(request.path)), "Opt-out permits identity verification only and starts no content or count continuation"); check(!(await g.service.items(g.actor, id, { expectedConnectionVersion: version })).sync.comments.pending, "Opt-out abandons the exact pending checkpoint"); }
+    else { const controller = new AbortController(); let aborted = false; g.hook = () => { if (!aborted) { aborted = true; controller.abort(); } }; const result = await g.service.runVerificationBatch({ limit: 1, signal: controller.signal }); g.hook = null; check(aborted && result.unavailable === 1, "An external worker deadline aborts the active turn"); const after = g.calls; await g.service.runVerificationBatch({ limit: 1, signal: controller.signal }); equal(g.calls, after, "An already-aborted worker cannot start a later chunk"); }
+  } finally { await g.service.close(); await g.facebook.close(); }
+}
+console.log(`PASS native Instagram auto continuation: ${checks} actual cadence/approval/opt-out/abort checks; synthetic provider only.`);

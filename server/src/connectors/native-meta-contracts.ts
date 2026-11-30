@@ -2,6 +2,7 @@
  * Tokens, Graph cursors, provider principals and callback secrets stay server-only.
  * One authenticated encrypted app document owns every provider-derived copy. */
 import type { NativeMetaActor } from "./native-meta-foundation.js";
+import type { NativeInstagramFeatures } from "./native-instagram-contracts.js";
 export type { NativeMetaActor };
 
 export const NATIVE_META_GRAPH_VERSION = "v27.0" as const;
@@ -27,11 +28,11 @@ export type NativeMetaCategory = { id: string; name: string };
 /** Optional secrets are preserve-on-omit. First setup requires both. Neither is
  * echoed by configuration reads or successful update receipts. */
 export type NativeMetaConfigurationInput = { expectedConfigRevision: number; application: { appId: string; appSecret?: string;
-  webhookVerifyToken?: string; graphVersion: typeof NATIVE_META_GRAPH_VERSION; enabled: boolean; features: NativeMetaFeatures } };
+  webhookVerifyToken?: string; graphVersion: typeof NATIVE_META_GRAPH_VERSION; enabled: boolean; features: NativeMetaFeatures; instagramFeatures?: NativeInstagramFeatures } };
 export type NativeMetaConfigurationView = { configured: boolean; configRevision: number; appId: string | null;
   authModel: "facebook_page_linked"; graphVersion: typeof NATIVE_META_GRAPH_VERSION; enabled: boolean;
   features: NativeMetaFeatures; secretConfigured: boolean; webhookVerifyTokenConfigured: boolean;
-  oauthRedirectUri: string; webhookUrl: string; deauthorizationUrl: string; deletionUrl: string;
+  oauthRedirectUri: string; instagramFeatures?: NativeInstagramFeatures; instagramOauthRedirectUri?: string; webhookUrl: string; deauthorizationUrl: string; deletionUrl: string;
   maintenanceReady: boolean; readiness: NativeMetaReadiness; privacyRepairRequired: boolean };
 
 export type NativeFacebookPageAccess = { read: boolean; manage: boolean; sync: boolean; triage: boolean };
@@ -153,7 +154,9 @@ export type NativeFacebookPagesServiceOptions = { root: string; encryption: { se
   authorizePlatformOwner: (actor: NativeMetaActor) => boolean | Promise<boolean>;
   authorizeWorkspace: (actor: NativeMetaActor, action: "read" | "manage") => boolean | Promise<boolean>;
   authorizeApprover: (userId: string, tenantId: string) => boolean | Promise<boolean>;
-  categories: (tenantId: string) => Promise<NativeMetaCategory[]> };
+  categories: (tenantId: string) => Promise<NativeMetaCategory[]>;
+  /** Internal same-controller privacy hook; never serialized or user supplied. */
+  onVerifiedPrivateMutation?: () => void };
 
 export interface NativeFacebookPagesService {
   applicationId(): string;

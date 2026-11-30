@@ -1,8 +1,132 @@
 {
   "schemaVersion": 1,
-  "lastUpdated": "2026-11-29",
+  "lastUpdated": "2026-11-30",
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
+    {
+      "id": "native-instagram-explicit-user-purpose",
+      "status": "active",
+      "title": "Instagram professional access requires its original verified Facebook USER purpose",
+      "ownerDecision": "Each workspace explicitly consents to comments, media, Insights and update intent for a Page-linked professional account. Instagram stays off on old configurations. Original long-lived USER token provenance, actual expiry, principal, linked Page/account and current tasks are verified; accepted Facebook Page grants are not upgraded or borrowed. Shared app configuration preserves active peer grants and per-network callbacks remain distinct.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/connectors/native-meta-foundation.ts",
+          "pattern": "NativeMetaInstagramSourcePurpose[\\s\\S]*longLivedExchange: true[\\s\\S]*invalidatePrivateEvidence"
+        },
+        {
+          "file": "server/src/connectors/native-meta-foundation.ts",
+          "pattern": "userPurpose[\\s\\S]*sourceExpiresAt[\\s\\S]*sourceDataAccessExpiresAt"
+        },
+        {
+          "file": "server/src/connectors/native-instagram-reader.ts",
+          "pattern": "inspected\\.type !== \"USER\"[\\s\\S]*pageTasks[\\s\\S]*parentPageId"
+        },
+        {
+          "file": "server/scripts/test-native-instagram-foundation.ts",
+          "pattern": "META_PROOF_REQUIRED"
+        },
+        {
+          "file": "app/js/meta-provider-setup.js",
+          "pattern": "instagramFeatures[\\s\\S]*instagramOauthRedirectUri"
+        }
+      ]
+    },
+    {
+      "id": "native-instagram-private-workspace-custody",
+      "status": "active",
+      "title": "Instagram activity stays encrypted and tenant scoped through the final response",
+      "ownerDecision": "Private comments, replies, media observations, Insights, notes, provider IDs and cursors stay in the encrypted Meta app document. Workspace/member roles, exact current record and cache revisions, expiry and capability loss protect every returned view. Shared Inbox and Analytics use temporary authorized projections and opaque references. No sending, DMs or publication is implied by read access.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/connectors/native-instagram-core.ts",
+          "pattern": "prepareViewFence"
+        },
+        {
+          "file": "server/src/connectors/native-instagram-state.ts",
+          "pattern": "commentsVisibleIds[\\s\\S]*commentsPause"
+        },
+        {
+          "file": "server/src/business-workspaces/native-instagram-workspace-projections.ts",
+          "pattern": "resolveCandidate[\\s\\S]*prepareViewFence"
+        },
+        {
+          "file": "server/src/index.ts",
+          "pattern": "registerNativeInstagramRoutes[\\s\\S]*nativeInstagram"
+        },
+        {
+          "file": "server/scripts/test-native-instagram-client-http.ts",
+          "pattern": "actualEncryptedService: true"
+        },
+        {
+          "file": "server/scripts/test-native-instagram-reply-visibility.ts",
+          "pattern": "META_NOT_FOUND"
+        }
+      ]
+    },
+    {
+      "id": "native-instagram-bounded-observation-integrity",
+      "status": "active",
+      "title": "Instagram counts and comments retain honest bounded coverage and original observations",
+      "ownerDecision": "A hard-bounded verified comment sample is readable with partial coverage; unseen previous rows and notes are not falsely deleted. Signed invalidation hides unseen bodies until fresh readback. Media likes are independently observed snapshots, measured zero differs from unavailable, and UTC reach points retain actual provider period boundaries. Views/likes range totals remain snapshots of the exact range and are never summed into invented daily totals. Old data expires after 29 days without timestamp renewal.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/connectors/native-instagram-contracts.ts",
+          "pattern": "cachedDataMs: 29 \\* 86400_000"
+        },
+        {
+          "file": "server/src/connectors/native-instagram-core.ts",
+          "pattern": "publishComments[\\s\\S]*commentsVisibleIds"
+        },
+        {
+          "file": "server/src/connectors/native-instagram-reader.ts",
+          "pattern": "periodEndAt[\\s\\S]*total_value"
+        },
+        {
+          "file": "server/src/business-workspaces/native-instagram-workspace-projections.ts",
+          "pattern": "reportingMode[\\s\\S]*snapshot"
+        },
+        {
+          "file": "app/js/instagram-settings.js",
+          "pattern": "UTC"
+        },
+        {
+          "file": "server/src/connectors/native-instagram-core.ts",
+          "pattern": "function continuation[\\s\\S]*nextVerificationAt"
+        },
+        {
+          "file": "server/scripts/test-native-instagram-auto-continuation.ts",
+          "pattern": "runVerificationBatch"
+        }
+      ]
+    },
+    {
+      "id": "native-meta-peer-candidate-privacy-and-honest-instagram-updates",
+      "status": "active",
+      "title": "Signed privacy and updates account for accepted candidates without invented subscription readiness",
+      "ownerDecision": "Verified signed callbacks invalidate ephemeral proofs before writes. Exact subject-owned connections and accepted candidates are removed; independent credentials and safe aggregates survive. Active peer content candidates also require an honest body privacy barrier because Instagram commenter IDs cannot establish Facebook app-scoped identity. Incoming known opted-in account updates only invalidate for fresh polling. Conflicting current provider subscription contracts cannot justify a guessed subscription write or ready label.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/connectors/native-instagram-callback-state.ts",
+          "pattern": "contentCandidates[\\s\\S]*contentPrivacyRepairRequired"
+        },
+        {
+          "file": "server/src/connectors/native-meta-callback-state.ts",
+          "pattern": "contentCandidates = state\\.attempts\\.some[\\s\\S]*contentPrivacyRepairRequired"
+        },
+        {
+          "file": "server/src/connectors/native-instagram-reader.ts",
+          "pattern": "subscription completeness is not verified"
+        },
+        {
+          "file": "server/scripts/test-native-meta-candidate-privacy.ts",
+          "pattern": "repair_required[\\s\\S]*OAuth code"
+        },
+        {
+          "file": "server/scripts/test-native-instagram-boundaries.ts",
+          "pattern": "candidate"
+        }
+      ]
+    },
     {
       "id": "facebook-post-reactions-explicit-consent",
       "status": "active",

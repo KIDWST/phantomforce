@@ -16,14 +16,18 @@ const source = (id: string): OperationsInboxSource => ({ id, label: id, availabl
 const item = (source: string, n: number): OperationsInboxItem => ({ id: "inb_" + createHash("sha256").update(source + n).digest("hex").slice(0, 40), tenantId: tenant, source, sourceId: "fixture-" + n, sourceLabel: source, kind: "comment", title: source + " comment", body: "PRIVATE_" + source, author: "Fixture", occurredAt: at, url: null, status: "new", priority: "normal", categoryId: "general", assignee: "", notes: "", version: 1, createdAt: at, updatedAt: at, origin: "source", readOnlySource: true, lastObservedAt: null, expiresAt: null });
 const adapter = (id: string, count: number): OperationsInboxEphemeralAdapter => { const read = async () => ({ items: Array.from({ length: count }, (_, n) => item(id, n)), sources: [{ ...source(id), available: true, inboxState: "ready" as const }] }); return { read, sync: read, triage: async () => null }; };
 try {
-  const yt = adapter("native-youtube", 1000), fb = adapter("native-facebook", 1000), intake = adapter("hosted-intake", 200), inputs = [{ unavailable: source("native-youtube"), adapter: yt }, { unavailable: source("native-facebook"), adapter: fb }, { unavailable: source("hosted-intake"), adapter: intake }];
+  const yt = adapter("native-youtube", 1000), fb = adapter("native-facebook", 1000), ig = adapter("native-instagram", 1000), intake = adapter("hosted-intake", 200), inputs = [{ unavailable: source("native-youtube"), adapter: yt }, { unavailable: source("native-facebook"), adapter: fb }, { unavailable: source("hosted-intake"), adapter: intake }, { unavailable: source("native-instagram"), adapter: ig }];
   const base = await getOperationsInbox(tenant, { root: join(temporary, "inbox"), sources: [], projectors: [] }), composed = composePrivateInboxAdapters(inputs), full = await composed.read();
-  equal(mergeOperationsInboxEphemeral(tenant, base, full).items.length, 2200, "Full bounded YouTube/Facebook/hosted projections coexist without dropping peers");
+  equal(mergeOperationsInboxEphemeral(tenant, base, full).items.length, 3200, "Full bounded YouTube/Facebook/Instagram/hosted projections coexist without dropping peers");
   const tooMany = await composePrivateInboxAdapters([inputs[0], { unavailable: source("native-facebook"), adapter: adapter("native-facebook", 1001) }, inputs[2]]).read();
   equal(tooMany.items.length, 1200, "Over-cap Facebook adapter fails closed without deleting YouTube/intake from this response"); equal(tooMany.sources.find(row => row.id === "native-facebook")?.available, false);
+  const igOver = await composePrivateInboxAdapters([...inputs.slice(0,3), { unavailable: source("native-instagram"), adapter: adapter("native-instagram",1001) }]).read();
+  equal(igOver.items.length,2200,"Over-cap Instagram fails independently while all existing bounded sources survive"); equal(igOver.sources.find(row=>row.id==="native-instagram")?.available,false);
+  equal(mergeOperationsInboxEphemeral(tenant,base,igOver).items.length,2200,"Safe composition remains readable after one oversized source fails");
+  assert.throws(()=>mergeOperationsInboxEphemeral(tenant,base,{items:[...full.items,item("native-instagram",1001)],sources:full.sources}),{code:"INBOX_CAPACITY"});checks++;
   assert.throws(() => mergeOperationsInboxEphemeral(tenant, base, { items: [item("gmail", 1)], sources: [source("gmail")] })); checks++;
   check(!full.sources.some(row => row.id === "gmail"), "Gmail remains a separate authorized in-memory mailbox feed and is excluded from these persistence/snapshot caps");
-  const fence = await composed.prepareView!(full); fence.assertCurrent(); equal(full.items.length, 2200); await assert.rejects(composed.prepareView!(structuredClone(full))); checks++;
+  const fence = await composed.prepareView!(full); fence.assertCurrent(); equal(full.items.length, 3200); await assert.rejects(composed.prepareView!(structuredClone(full))); checks++;
   let revoked = false, prepared = 0, asserted = 0;
   const guarded = { ...adapter("native-facebook", 1), prepareView: async () => { prepared++; return { assertCurrent() { asserted++; if (revoked) throw Error("share revoked"); } }; } };
   const mixed = composePrivateInboxAdapters([{ unavailable: source("native-youtube"), adapter: adapter("native-youtube", 1) }, { unavailable: source("native-facebook"), adapter: guarded }, { unavailable: source("hosted-intake"), adapter: adapter("hosted-intake", 1) }]);
@@ -57,5 +61,5 @@ try {
     equal((await app.inject({ method: "POST", url: "/api/business-workspaces/inbox/sync", headers: { "x-phantomforce-business": tenant, origin: "https://app.phantomforce.online" }, payload: {} })).statusCode, 403, "Shared read access does not grant generic sync or writes");
     member = false; equal((await app.inject({ method: "GET", url: "/api/business-workspaces/inbox", headers: { "x-phantomforce-business": tenant } })).statusCode, 403, "Missing current membership suppresses the whole private response");
   } finally { release?.(); await app.close(); }
-  console.log(JSON.stringify({ ok: true, suite: "private-inbox-fences", checks, aggregatePrivateCap: 2200, gmailSeparate: true, isolatedSourceFailure: true, finalSynchronousFence: true, noProviderCalls: true }));
+  console.log(JSON.stringify({ ok: true, suite: "private-inbox-fences", checks, aggregatePrivateCap: 3200, gmailSeparate: true, isolatedSourceFailure: true, finalSynchronousFence: true, noProviderCalls: true }));
 } finally { await rm(temporary, { recursive: true, force: true }); }

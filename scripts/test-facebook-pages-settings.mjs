@@ -20,13 +20,15 @@ class Root {
 }
 const source = readFileSync(new URL('../app/js/social-settings.js', import.meta.url), 'utf8'), context = {
   currentTenantId: () => tenant, accessSession: { token: () => 'fixture-login', get: () => ({ sessionId: 'fixture-session' }) },
-  loadSocialAccounts: () => [{ id: 'facebook', name: 'Facebook', color: 'red' }, { id: 'instagram', name: 'Instagram', color: 'pink' }], saveSocialAccounts() { throw new Error('Native Facebook must not write legacy catalog'); }, socialConnectorsFromResponse,
+  loadSocialAccounts: () => [{ id: 'facebook', name: 'Facebook', color: 'red' }, { id: 'instagram', name: 'Instagram', color: 'pink' }, { id: 'tiktok', name: 'TikTok', color: 'black' }], saveSocialAccounts() { throw new Error('Native Facebook must not write legacy catalog'); }, socialConnectorsFromResponse,
+  renderInstagramSettings: () => ({refresh(){},destroy(){}}),
   renderFacebookPagesSettings: () => { mounts++; return { refresh() { refreshed++; }, destroy() { destroyed++; } }; }, openMetaProviderSetup() {},
   AbortController, URL, Date, setTimeout, clearTimeout,
   window: { location: { origin: 'https://fixture.example.test' }, open() { throw new Error('No provider call permitted'); }, addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name) },
   fetch: async (url, options) => { calls.push({ url, options }); return { ok: true, json: async () => ({ ok: true, tenant_id: tenant, can_manage_accounts: true, social_connections: { providers: [
     { provider: 'facebook', name: 'Facebook', globallyAvailable: true, connectionStatus: 'CONNECTED', capabilityStatus: 'FULL', username: 'UNTRUSTED_LEGACY_FACEBOOK_IDENTITY' },
     { provider: 'instagram', name: 'Instagram', globallyAvailable: true, connectionStatus: 'AVAILABLE_TO_CONNECT', capabilityStatus: 'NOT_CONNECTED' },
+    { provider: 'tiktok', name: 'TikTok', globallyAvailable: true, connectionStatus: 'AVAILABLE_TO_CONNECT', capabilityStatus: 'NOT_CONNECTED' },
   ] } }) }; },
 };
 const render = runInNewContext(source.replace(/^import .*;\r?$/gm, '').replace(/^export /gm, '') + '\nrenderSocialSettings;', context), root = new Root(), controller = render(root, { standalone: true });
@@ -36,7 +38,7 @@ check(root.querySelectorAll('[data-social-card="facebook"]').length === 1, 'No d
 check(!root.querySelector('[data-social-open="facebook"]') && !root.querySelector('[data-social-disconnect="facebook"]'), 'Native Facebook does not retain generic OAuth or disconnect actions');
 check(!root.innerHTML.includes('UNTRUSTED_LEGACY_FACEBOOK_IDENTITY'), 'Legacy catalog cannot claim native channel identity');
 check(root.innerHTML.includes('0 other platforms connected'), 'Other-platform aggregate cannot misstate native connection count');
-check(Boolean(root.querySelector('[data-social-open="instagram"]')), 'Unrelated social provider controls remain');
+check(Boolean(root.querySelector('[data-social-open="tiktok"]')), 'Unrelated social provider controls remain');
 await controller.refresh(); await controller.refresh(); check(mounts === 1 && destroyed === 0, 'Status repaint preserves live native controller and in-memory scope');
 root.querySelector('[data-social-refresh]').onclick(); await settle(); check(refreshed === 1, 'Global manual refresh includes native saved status');
 check(calls.every(row => row.url.includes('/social-analytics/status')), 'Parent issues no legacy Facebook provider mutations');

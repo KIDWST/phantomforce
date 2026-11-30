@@ -1,0 +1,19 @@
+[data-native-instagram-settings] .social-checkbox{display:flex;gap:10px;align-items:flex-start;line-height:1.5;}
+[data-native-instagram-settings] .social-checkbox input[type=checkbox]{flex:0 0 18px;width:18px;height:18px;margin:1px 0 0;accent-color:var(--business-accent,#a9e5bf);}
+[data-native-instagram-settings] :is(.social-native-record,.ig-view-content,.ig-observation,.ig-editor){min-width:0;overflow-wrap:anywhere;}
+[data-native-instagram-settings] .social-account-actions{flex-wrap:wrap;}
+[data-native-instagram-settings] :is(h3,h4,h5){line-height:1.45;margin:12px 0;font-size:16px;}
+[data-native-instagram-settings] p{font-size:13px;line-height:1.6;color:#bcc8ce;}
+[data-native-instagram-settings] .ig-view{border-top:1px solid #ffffff1a;margin-top:18px;padding-top:16px;}
+[data-native-instagram-settings] .ig-view-content{margin-top:16px;}
+[data-native-instagram-settings] .ig-observations{display:grid;gap:12px;margin-top:16px;}
+[data-native-instagram-settings] .ig-observation{padding:14px;border:1px solid #ffffff1a;border-radius:8px;}
+[data-native-instagram-settings] .ig-comment-body{white-space:pre-wrap;color:var(--text,#eef5f7);}
+[data-native-instagram-settings] .ig-value strong{display:block;color:var(--text,#eef5f7);font-size:22px;}
+[data-native-instagram-settings] .ig-metric-values{margin:12px 0;}
+[data-native-instagram-settings] .ig-metric-values>div{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:12px;padding:12px 0;border-top:1px solid #ffffff1a;}
+[data-native-instagram-settings] .ig-metric-values dd{margin:0;display:flex;flex-direction:column;gap:8px;}
+[data-native-instagram-settings] .ig-metric-values span{font-size:12px;line-height:1.5;color:#bcc8ce;}
+[data-native-instagram-settings] .ig-editor{padding:16px;border:1px solid #93d5b8;border-radius:8px;}
+[data-native-instagram-settings] :is(button,input,select,textarea){max-width:100%;}
+@media(max-width:500px){[data-native-instagram-settings] .ig-metric-values>div{grid-template-columns:minmax(0,1fr);}}

@@ -7,6 +7,8 @@ import { createHash } from "node:crypto";
 import type { NativeMetaDocument } from "./native-meta-foundation.js";
 import { NATIVE_META_GRAPH_VERSION, NATIVE_META_LIMITS, type NativeMetaVerifiedWebhook, type NativeMetaVerifiedSignedRequest, type NativeMetaWebhookReceipt, type NativeMetaDeletionReceipt } from "./native-meta-contracts.js";
 import { NativeMetaPagesStateSchema, NativeMetaPageItemSchema, type NativeMetaPageRecord, type NativeMetaStoredPageItem } from "./native-meta-pages-state.js";
+import { NativeInstagramStateSchema, emptyNativeInstagramState } from "./native-instagram-state.js";
+import { applyNativeInstagramSignedCleanup, applyNativeInstagramWebhookInvalidation } from "./native-instagram-callback-state.js";
 
 const DAY = 86400000, idPattern = /^[1-9][0-9]{0,79}$/u, objectPattern = /^[1-9][0-9]{0,79}(?:_[1-9][0-9]{0,79})?$/u, digestPattern = /^[a-f0-9]{64}$/u;
 function fail(code: "META_INPUT" | "META_CAPACITY" = "META_INPUT"): never { throw Object.assign(new Error(code === "META_CAPACITY" ? "Callback storage needs administrator review." : "Verified callback data is unavailable."), { code, statusCode: 503 }); }
@@ -19,6 +21,7 @@ function time(at: number) { if (!Number.isSafeInteger(at) || at < 0 || at > 8640
 function draftFor(document: NativeMetaDocument, at: number, payloadDigest: string) {
   time(at); if (!digestPattern.test(payloadDigest)) fail(); const draft = structuredClone(document);
   draft.facebookPages = NativeMetaPagesStateSchema.parse(draft.facebookPages);
+  draft.instagram = NativeInstagramStateSchema.parse(draft.instagram ?? emptyNativeInstagramState());
   draft.facebookPages.eventReceipts = draft.facebookPages.eventReceipts.filter(row => row.expiresAt > at);
   draft.facebookPages.deletionReceipts = draft.facebookPages.deletionReceipts.filter(row => row.expiresAt > at).map(row => ({ ...row, requestDigest: row.digestExpiresAt > at ? row.requestDigest : null }));
   return draft;
@@ -26,7 +29,8 @@ function draftFor(document: NativeMetaDocument, at: number, payloadDigest: strin
 function commit(document: NativeMetaDocument, draft: NativeMetaDocument) {
   const state = NativeMetaPagesStateSchema.safeParse(draft.facebookPages); if (!state.success) fail();
   if (state.data.records.reduce((sum, row) => sum + row.cache.items.length, 0) > NATIVE_META_LIMITS.itemsPerApp || state.data.records.reduce((sum, row) => sum + (row.cache.stage?.items.length || 0), 0) > NATIVE_META_LIMITS.stageItemsPerApp) fail("META_CAPACITY");
-  document.grants = draft.grants; document.attempts = draft.attempts; document.retirementReceipts = draft.retirementReceipts; document.facebookPages = state.data;
+  const instagram = NativeInstagramStateSchema.safeParse(draft.instagram); if (!instagram.success) fail();
+  document.grants = draft.grants; document.attempts = draft.attempts; document.retirementReceipts = draft.retirementReceipts; document.facebookPages = state.data; document.instagram = instagram.data;
 }
 function bump(record: NativeMetaPageRecord) { if (record.cache.revision >= Number.MAX_SAFE_INTEGER) fail("META_CAPACITY"); record.cache.revision++; record.cache.stage = null; if (record.worker?.kind === "sync") record.worker = null; }
 function gap(record: NativeMetaPageRecord, origin: "feed" | "ratings", detail: string) {
@@ -83,6 +87,11 @@ function invalidate(record: NativeMetaPageRecord, value: Record<string, unknown>
 export function applyNativeMetaWebhook(document: NativeMetaDocument, verified: NativeMetaVerifiedWebhook, at: number): NativeMetaWebhookReceipt {
   const draft = draftFor(document, at, verified.payloadDigest), state = draft.facebookPages, receiptDigest = hash(["meta-webhook-v1", draft.appId, verified.payloadDigest]);
   if (state.eventReceipts.some(row => row.digest === receiptDigest)) { commit(document, draft); return { accepted: true, duplicate: true, acceptedUpdates: 0, ignoredUpdates: 0, coverageGap: false }; }
+  if (verified.payload.object === "instagram") {
+    if (state.eventReceipts.length >= 4096) fail("META_CAPACITY");
+    const result = applyNativeInstagramWebhookInvalidation(draft, verified, at); state.eventReceipts.push({ digest: receiptDigest, expiresAt: at + NATIVE_META_LIMITS.graphEventDedupMs });
+    commit(document, draft); return { accepted: true, duplicate: false, ...result };
+  }
   const payload = object(verified.payload); if (!payload || payload.object !== "page" || !Array.isArray(payload.entry) || payload.entry.length > NATIVE_META_LIMITS.webhookUpdates) fail();
   const updates: Array<{ pageId: string | null; field: string | null; value: Record<string, unknown> | null }> = [];
   for (const raw of payload.entry) { const entry = object(raw); if (!entry || !Array.isArray(entry.changes)) fail(); for (const rawChange of entry.changes) { const change = object(rawChange); if (updates.length >= NATIVE_META_LIMITS.webhookUpdates) fail("META_CAPACITY"); updates.push({ pageId: personId(entry.id), field: typeof change?.field === "string" ? change.field : null, value: object(change?.value) }); } }
@@ -127,12 +136,13 @@ export function applyNativeMetaSignedCallback(document: NativeMetaDocument, kind
   const draft = draftFor(document, at, verified.payloadDigest), state = draft.facebookPages, requestDigest = hash(["meta-signed-callback-v1", draft.appId, kind, verified.payloadDigest]), oldReceipt = state.deletionReceipts.find(row => row.requestDigest === requestDigest);
   if (kind === "data_deletion" && !oldReceipt && state.deletionReceipts.length >= 200) fail("META_CAPACITY");
   const oldEventReceipt = state.eventReceipts.find(row => row.digest === requestDigest), duplicate = !!oldReceipt || !!oldEventReceipt, subject = verified.subject.id;
-  const ownedGrants = draft.grants.filter(grant => grant.principal.kind === "facebook_user" && grant.principal.appScopedUserId === subject), grantIds = new Set(ownedGrants.map(grant => grant.id)), bindingIds = new Set(ownedGrants.flatMap(grant => grant.bindings.map(binding => binding.id))), attemptIds = new Set(ownedGrants.map(grant => grant.attemptId));
+  const instagram = applyNativeInstagramSignedCleanup(draft, verified, { at });
+  const ownedGrants = draft.grants.filter(grant => grant.principal.kind === "facebook_user" && grant.principal.appScopedUserId === subject), grantIds = new Set([...ownedGrants.map(grant => grant.id), ...instagram.ownedGrantIds]), bindingIds = new Set([...ownedGrants.flatMap(grant => grant.bindings.map(binding => binding.id)), ...instagram.ownedBindingIds]), attemptIds = new Set([...ownedGrants.map(grant => grant.attemptId), ...instagram.ownedAttemptIds]);
   const ownedRecords = state.records.filter(record => grantIds.has(record.grantId) || bindingIds.has(record.bindingId)), recordIds = new Set(ownedRecords.map(record => record.recordId));
   const ownedPageAttempts = state.attempts.filter(attempt => attempt.candidate?.principalId === subject || attemptIds.has(attempt.attemptId) || attempt.recordId !== null && recordIds.has(attempt.recordId) && attempt.candidate === null && ["completed", "failed", "cancelled"].includes(attempt.phase));
   for (const attempt of ownedPageAttempts) attemptIds.add(attempt.attemptId);
-  const hadOwnedRefs = ownedGrants.length > 0 || ownedRecords.length > 0 || ownedPageAttempts.length > 0;
-  const unknownAttempts = state.attempts.some(attempt => !attemptIds.has(attempt.attemptId) && !attempt.candidate && !["failed", "cancelled", "completed"].includes(attempt.phase)) || draft.attempts.some(attempt => !attemptIds.has(attempt.id) && !grantIds.has(attempt.grantId || "") && attempt.phase !== "installed" && !state.attempts.some(pageAttempt => pageAttempt.attemptId === attempt.id && pageAttempt.candidate));
+  const hadOwnedRefs = ownedGrants.length > 0 || ownedRecords.length > 0 || ownedPageAttempts.length > 0 || instagram.hadOwnedRefs;
+  const unknownAttempts = instagram.unknownPendingPrincipal || state.attempts.some(attempt => !attemptIds.has(attempt.attemptId) && !attempt.candidate && !["failed", "cancelled", "completed"].includes(attempt.phase)) || draft.attempts.some(attempt => !attemptIds.has(attempt.id) && !grantIds.has(attempt.grantId || "") && attempt.phase !== "installed" && !state.attempts.some(pageAttempt => pageAttempt.attemptId === attempt.id && pageAttempt.candidate) && !draft.instagram.attempts.some(instagramAttempt => instagramAttempt.attemptId === attempt.id && instagramAttempt.candidate));
   const unknownPrincipal = draft.grants.some(grant => grant.principal.kind !== "facebook_user");
   draft.grants = draft.grants.filter(grant => !grantIds.has(grant.id));
   draft.attempts = draft.attempts.filter(attempt => !attemptIds.has(attempt.id) && !grantIds.has(attempt.grantId || ""));
@@ -143,13 +153,15 @@ export function applyNativeMetaSignedCallback(document: NativeMetaDocument, kind
   // login ASID. Keep peer credentials/metrics, but block content re-import until
   // an explicit verified repair can resolve that coverage.
   const contentPeers = state.records.filter(record => record.features.comments || record.requestedFeatures.comments || (record.features.liveUpdates || record.requestedFeatures.liveUpdates) && !!actualBinding(draft, record)?.binding.capabilities.includes("facebook.reviews.read") || record.cache.items.length > 0 || (record.cache.stage?.items.length || 0) > 0), contentRecords = new Set(contentPeers);
-  if (contentPeers.length) state.contentPrivacyRepairRequired = true;
+  const contentCandidates = state.attempts.some(attempt => attempt.candidate && attempt.candidate.expiresAt > at && attempt.candidate.assets.some(asset =>
+    attempt.features.comments && asset.capabilities.includes("facebook.comments.read") || attempt.features.liveUpdates && asset.capabilities.includes("facebook.reviews.read")));
+  if (contentPeers.length || contentCandidates) state.contentPrivacyRepairRequired = true;
   if (unknownAttempts || unknownPrincipal || duplicate && hadOwnedRefs || state.eventReceipts.length >= 4096) state.callbackPrivacyRepairRequired = true;
   for (const record of state.records) {
     if (state.contentPrivacyRepairRequired && (contentRecords.has(record) || record.cache.stage !== null)) { record.cache.items = []; bump(record); gap(record, "feed", "Unmapped Page-scoped content was cleared. A verified privacy repair is required before content can be read again."); record.cache.coverage.reviews.state = "attention"; record.cache.coverage.reviews.detail = "Reviewer and login identifier namespaces cannot be assumed equivalent. Verified privacy repair is required."; }
     if (state.callbackPrivacyRepairRequired) record.worker = null;
   }
-  const privacyComplete = !state.contentPrivacyRepairRequired && !state.callbackPrivacyRepairRequired;
+  const privacyComplete = !state.contentPrivacyRepairRequired && !state.callbackPrivacyRepairRequired && instagram.privacyComplete;
   if (!privacyComplete) for (const receipt of state.deletionReceipts) if (receipt.state === "complete") { receipt.state = "repair_required"; receipt.updatedAt = new Date(at).toISOString(); }
   // Graph delivery hashes can derive deleted bodies/identifiers. Their bounded
   // lifetime is not a deletion exception, and the old schema has no provenance

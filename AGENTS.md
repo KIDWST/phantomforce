@@ -104,6 +104,17 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **Native Instagram professional workspace connections (2026-11-30)** - build
+  `phantom-live-20261130-267` adds separate professional-account consent,
+  original verified USER-token custody, encrypted comments/replies and triage,
+  observed media likes and exact-range Insights, request-local Inbox/Analytics
+  projections and final authority guards. Bounded scans expose verified partial
+  results without deleting unseen notes or restoring invalidated bodies.
+  Signed privacy callbacks cover installed records and accepted peer candidates.
+  Forward webhook setup remains attention pending a consistent provider contract;
+  approved bounded polling is separate. Full release gate passes100/100.
+  Real app/account acceptance remains separate. See
+  `docs/quality/NATIVE_INSTAGRAM_PROFESSIONAL_20261130.md`.
 - **Verified Facebook post reaction snapshots (2026-11-30)** - build
   `phantom-live-20261130-266` adds independent per-post reaction and Like/Care
   snapshots, observation/expiry integrity, encrypted bounded caches, private

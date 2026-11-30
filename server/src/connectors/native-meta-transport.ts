@@ -57,7 +57,7 @@ export function createNativeMetaTransport(appInput: { appId: string; appSecret: 
       if (!response.ok || payload.error) { const error = payload.error && typeof payload.error === "object" ? payload.error as Record<string, unknown> : {};
         // Graph's documented app/user/Page/custom limits stop this transport;
         // callers cannot continue to another field after a caught throttle.
-        if ([4, 17, 32, 613].includes(Number(error.code))) { providerStopped = "META_CAPACITY"; metaFail(providerStopped); }
+        if ([4, 17, 32, 613, 80002].includes(Number(error.code))) { providerStopped = "META_CAPACITY"; metaFail(providerStopped); }
         if (error.code === 190) { providerStopped = "META_AUTH_REQUIRED"; metaFail(providerStopped); }
         if ([10, 200, 294].includes(Number(error.code))) { providerStopped = "META_SCOPE_REQUIRED"; metaFail(providerStopped); }
         metaFail("META_UNAVAILABLE"); }
@@ -82,6 +82,21 @@ export function createNativeMetaTransport(appInput: { appId: string; appSecret: 
     pageIdentity(token: string) { return request("me", { fields: "id,name" }, token); },
     linkedInstagram(userToken: string, pageId: string) { return request(metaChecked(NativeMetaIdSchema, pageId), { fields: "id,instagram_business_account{id,username}" }, userToken); },
     instagramIdentity(token: string, accountId: string) { return request(metaChecked(NativeMetaIdSchema, accountId), { fields: "id,username" }, token); },
+    // Instagram Facebook-Login reads deliberately use their original User
+    // credential. No arbitrary path/field/query transport is exported.
+    instagramPageTasks(token: string, after?: string) { return request("me/accounts", { fields: "id,tasks", limit: "50", ...next(after) }, token); },
+    instagramMedia(token: string, accountId: string, after?: string) { return request(metaChecked(NativeMetaIdSchema, accountId) + "/media", { fields: "id,owner{id},media_type,media_product_type,timestamp,shortcode,permalink,like_count", limit: "25", ...next(after) }, token); },
+    instagramCommentMedia(token: string, accountId: string, after?: string) { return request(metaChecked(NativeMetaIdSchema, accountId) + "/media", { fields: "id,owner{id},media_type,media_product_type,timestamp,shortcode,permalink", limit: "25", ...next(after) }, token); },
+    instagramMediaIdentity(token: string, mediaId: string) { return request(metaChecked(NativeMetaIdSchema, mediaId), { fields: "id,owner{id},media_type,media_product_type,timestamp,shortcode,permalink,like_count" }, token); },
+    instagramCommentMediaIdentity(token: string, mediaId: string) { return request(metaChecked(NativeMetaIdSchema, mediaId), { fields: "id,owner{id},media_type,media_product_type,timestamp,shortcode,permalink" }, token); },
+    instagramCommentIdentity(token: string, commentId: string) { return request(metaChecked(NativeMetaIdSchema, commentId), { fields: "id,media{id},parent_id" }, token); },
+    instagramMediaComments(token: string, mediaId: string, after?: string) { return request(metaChecked(NativeMetaIdSchema, mediaId) + "/comments", { fields: "id,text,timestamp,from{id,username},parent_id,media{id}", limit: "50", ...next(after) }, token); },
+    instagramCommentReplies(token: string, commentId: string, after?: string) { return request(metaChecked(NativeMetaIdSchema, commentId) + "/replies", { fields: "id,text,timestamp,from{id,username},parent_id,media{id}", limit: "50", ...next(after) }, token); },
+    instagramAccountInsights(token: string, accountId: string, metric: "reach" | "likes" | "views", since: number, until: number) {
+      metaChecked(z.enum(["reach", "likes", "views"]), metric); metaChecked(z.number().int().positive().max(8640000000000), since); metaChecked(z.number().int().positive().max(8640000000000), until);
+      if (until < since || until - since > 7 * 86400) metaFail("META_INPUT");
+      return request(metaChecked(NativeMetaIdSchema, accountId) + "/insights", { metric, period: "day", metric_type: metric === "reach" ? "time_series" : "total_value", since: String(since), until: String(until) }, token);
+    },
     pageFeed(token: string, pageId: string, after?: string) { return request(metaChecked(NativeMetaIdSchema, pageId) + "/feed", { fields: "id,from{id},created_time,updated_time,is_published", limit: "25", ...next(after) }, token); },
     postComments(token: string, postId: string, after?: string) { return request(metaChecked(z.string().regex(/^[1-9][0-9]{0,79}_[1-9][0-9]{0,79}$/u), postId) + "/comments",
       { fields: "id,message,from{id,name},parent{id},created_time", filter: "stream", limit: "50", ...next(after) }, token); },

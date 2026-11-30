@@ -74,6 +74,8 @@ const checks = [
   "test:native-meta",
   "test:native-facebook",
   "test:native-facebook:browser",
+  "test:native-instagram",
+  "test:native-instagram:browser",
   "test:workspace-intake",
   "test:workspace-intake:browser",
   "test:workspace-experience",
