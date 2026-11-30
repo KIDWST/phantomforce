@@ -17,6 +17,8 @@ export type GoogleOAuthStateContext = {
   feature: "gmail-inbox" | "youtube-inbox" | "youtube-analytics";
   /** Server-random per-authorization attempt, never a browser value. */
   authorizationId?: string;
+  /** YouTube record selected by the authenticated server before OAuth starts. */
+  connectionRecordId?: string;
   connectionRevision: number;
   authorizationFence: { projectId: string; projectAuthEpoch: number; registryRevision: number };
 };
@@ -38,7 +40,7 @@ const clientSchema = z.object({ projectId: label, clientId: z.string().max(300).
 }).strict();
 const contextSchema = z.object({ tenantId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/u), actorId: label,
   sessionId: z.string().min(16).max(1024).regex(/^[\x21-\x7e]+$/u), client: clientSchema,
-  feature: z.enum(["gmail-inbox", "youtube-inbox", "youtube-analytics"]), authorizationId: z.string().regex(/^[A-Za-z0-9_-]{43}$/u).optional(), connectionRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  feature: z.enum(["gmail-inbox", "youtube-inbox", "youtube-analytics"]), authorizationId: z.string().regex(/^[A-Za-z0-9_-]{43}$/u).optional(), connectionRecordId: z.string().regex(/^[A-Za-z0-9_-]{43}$/u).optional(), connectionRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   authorizationFence: z.object({ projectId: label, projectAuthEpoch: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
     registryRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER) }).strict(),
 }).strict();
@@ -132,7 +134,7 @@ const currentTime = (options: GoogleOAuthStateOptions) => {
 };
 function context(input: GoogleOAuthStateContext) {
   const parsed = contextSchema.safeParse(input);
-  if (!parsed.success || parsed.data.authorizationFence.projectId !== parsed.data.client.projectId) fail("OAUTH_STATE_INPUT");
+  if (!parsed.success || parsed.data.authorizationFence.projectId !== parsed.data.client.projectId || parsed.data.feature === "gmail-inbox" && parsed.data.connectionRecordId !== undefined) fail("OAUTH_STATE_INPUT");
   return parsed.data;
 }
 export type ConsumedGoogleOAuthStateEvidence = Readonly<Omit<ConsumedGoogleOAuthState, "client" | "authorizationFence" | "requestedScopes"> & {
@@ -211,7 +213,7 @@ export async function consumeGoogleOAuthState(state: string, input: GoogleOAuthS
     if (record.createdAt > now || !timingSafeEqual(Buffer.from(hash(sessionId), "hex"), Buffer.from(sessionHash, "hex"))
       || bound.tenantId !== saved.tenantId || bound.actorId !== saved.actorId || bound.feature !== saved.feature
       || bound.connectionRevision !== saved.connectionRevision || bound.client.projectId !== saved.client.projectId
-      || bound.authorizationId !== saved.authorizationId
+      || bound.authorizationId !== saved.authorizationId || bound.connectionRecordId !== saved.connectionRecordId
       || bound.client.clientId !== saved.client.clientId || bound.client.redirectUri !== saved.client.redirectUri
       || bound.authorizationFence.projectId !== saved.authorizationFence.projectId
       || bound.authorizationFence.projectAuthEpoch !== saved.authorizationFence.projectAuthEpoch

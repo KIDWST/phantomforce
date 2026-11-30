@@ -19,9 +19,23 @@ export const NativeGmailRegistryProviderFieldsSchema = z.discriminatedUnion("com
     candidate: z.object({ binding: GoogleGrantBindingSchema, mailbox }).strict().nullable() }).strict(),
 ]);
 export type NativeGmailRegistryProviderFields = z.infer<typeof NativeGmailRegistryProviderFieldsSchema>;
-export const NativeGoogleRegistryInstanceSchema = z.object({ kind: z.literal("gmail"), projectId: GoogleGrantIdentitySchema.shape.projectId,
-  tenantId: tenant, slotDigest: digest, component: z.enum(["active", "attempt"]), instanceId: opaque, payloadDigest: digest, bindingFingerprint: digest }).strict();
+const youtubeBinding = z.object({ tenantId: tenant, connectionId: z.string().regex(/^ggb_[a-f0-9]{40}$/u), principalId: GoogleGrantIdentitySchema.shape.principal.shape.subject,
+  channelId: z.string().regex(/^UC[A-Za-z0-9_-]{22}$/u), revision: z.string().min(1).max(180).regex(/^[^\s\u0000-\u001f\u007f]+$/u) }).strict();
+export const NativeYouTubeRegistryProviderFieldsSchema = z.discriminatedUnion("component", [
+  z.object({ component: z.literal("active"), binding: GoogleGrantBindingSchema, youtube: youtubeBinding }).strict(),
+  z.object({ component: z.literal("attempt"), expectedPrincipal: GoogleGrantIdentitySchema.shape.principal.nullable(), expectedChannelId: youtubeBinding.shape.channelId.nullable(), authorizationId: opaque.optional(),
+    candidate: z.object({ binding: GoogleGrantBindingSchema, youtube: youtubeBinding }).strict().nullable() }).strict(),
+]);
+export type NativeYouTubeRegistryProviderFields = z.infer<typeof NativeYouTubeRegistryProviderFieldsSchema>;
+export const NativeGoogleRegistryProviderFieldsSchema = z.union([NativeGmailRegistryProviderFieldsSchema, NativeYouTubeRegistryProviderFieldsSchema]);
+export type NativeGoogleRegistryProviderFields = z.infer<typeof NativeGoogleRegistryProviderFieldsSchema>;
+const instanceBase = z.object({ projectId: GoogleGrantIdentitySchema.shape.projectId,
+  tenantId: tenant, slotDigest: digest, component: z.enum(["active", "attempt"]), instanceId: opaque, payloadDigest: digest, bindingFingerprint: digest });
+export const NativeGoogleRegistryInstanceSchema = z.discriminatedUnion("kind", [instanceBase.extend({ kind: z.literal("gmail") }).strict(),
+  instanceBase.extend({ kind: z.literal("youtube"), recordId: opaque }).strict()]);
 export type NativeGoogleRegistryInstance = z.infer<typeof NativeGoogleRegistryInstanceSchema>;
+export type NativeGmailRegistryInstance = Extract<NativeGoogleRegistryInstance, { kind: "gmail" }>;
+export type NativeYouTubeRegistryInstance = Extract<NativeGoogleRegistryInstance, { kind: "youtube" }>;
 export const NATIVE_REGISTRY_FORWARD_TTL_MS = 5000;
 export const NATIVE_REGISTRY_CLEANUP_TTL_MS = 5000;
 export const NATIVE_REGISTRY_RETENTION_MS = 86400_000;
@@ -31,6 +45,9 @@ const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(cano
 function denied(): never { throw Object.assign(new Error("A current exact native Google registry permit is required."), { code: "GOOGLE_NATIVE_REGISTRY_PERMIT", statusCode: 409 }); }
 function checked<T extends z.ZodTypeAny>(schema: T, input: unknown): z.output<T> { const result = schema.safeParse(input); if (!result.success) denied(); return result.data; }
 export const nativeGoogleSlotDigest = (tenantId: string) => hash(["native-gmail-slot-tenant-v1", checked(tenant, tenantId)]);
+export const nativeYouTubeSlotDigest = (tenantId: string) => hash(["native-youtube-slot-tenant-v1", checked(tenant, tenantId)]);
+export function nativeGoogleRegistryComponentKey(input: NativeGoogleRegistryInstance) { const instance = checked(NativeGoogleRegistryInstanceSchema, input); return JSON.stringify([instance.kind, instance.tenantId, instance.kind === "youtube" ? instance.recordId : null, instance.component]); }
+const slotDigestFor = (instance: NativeGoogleRegistryInstance) => instance.kind === "gmail" ? nativeGoogleSlotDigest(instance.tenantId) : nativeYouTubeSlotDigest(instance.tenantId);
 export const nativeGoogleBindingFingerprint = (binding: GoogleGrantBinding) => hash(checked(GoogleGrantBindingSchema, binding));
 /** Exact immutable provider projections. Ordinary phase/status/job changes are
  * excluded, while all Google-derived principal/mailbox/binding fields are bound. */
@@ -41,7 +58,7 @@ export function nativeGmailRegistryAttemptFields(value: { expectedPrincipal: z.i
   return checked(NativeGmailRegistryProviderFieldsSchema, { component: "attempt", expectedPrincipal: value.expectedPrincipal,
     ...(value.authorizationId === undefined ? {} : { authorizationId: value.authorizationId }), candidate: value.candidate ? { binding: value.candidate.binding, mailbox: value.candidate.mailbox } : null });
 }
-export const nativeGoogleRegistryPayloadDigest = (fields: NativeGmailRegistryProviderFields) => hash(checked(NativeGmailRegistryProviderFieldsSchema, fields));
+export const nativeGoogleRegistryPayloadDigest = (fields: NativeGoogleRegistryProviderFields) => hash(checked(NativeGoogleRegistryProviderFieldsSchema, fields));
 export const nativeGmailRegistryBindingFingerprint = (fields: NativeGmailRegistryProviderFields, binding: GoogleGrantBinding | null) => binding
   ? nativeGoogleBindingFingerprint(binding) : hash(["unbound-native-gmail-registry", checked(NativeGmailRegistryProviderFieldsSchema, fields)]);
 export function assertNativeGmailRegistryProviderBinding(bindingInput: GoogleGrantBinding, raw: NativeGmailRegistryProviderFields) {
@@ -55,10 +72,32 @@ export function assertNativeGmailRegistryProviderBinding(bindingInput: GoogleGra
     || !fields.expectedPrincipal && !fields.candidate)) denied();
   return fields;
 }
+export function nativeYouTubeRegistryActiveFields(value: { binding: GoogleGrantBinding; youtube: z.infer<typeof youtubeBinding> }): NativeYouTubeRegistryProviderFields {
+  return checked(NativeYouTubeRegistryProviderFieldsSchema, { component: "active", binding: value.binding, youtube: value.youtube });
+}
+export function nativeYouTubeRegistryAttemptFields(value: { expectedPrincipal: z.infer<typeof GoogleGrantIdentitySchema.shape.principal> | null; expectedChannelId: string | null; authorizationId?: string; candidate: { binding: GoogleGrantBinding; youtube: z.infer<typeof youtubeBinding> } | null }): NativeYouTubeRegistryProviderFields {
+  return checked(NativeYouTubeRegistryProviderFieldsSchema, { component: "attempt", expectedPrincipal: value.expectedPrincipal, expectedChannelId: value.expectedChannelId,
+    ...(value.authorizationId === undefined ? {} : { authorizationId: value.authorizationId }), candidate: value.candidate ? { binding: value.candidate.binding, youtube: value.candidate.youtube } : null });
+}
+export const nativeYouTubeRegistryBindingFingerprint = (fields: NativeYouTubeRegistryProviderFields, binding: GoogleGrantBinding | null) => binding
+  ? nativeGoogleBindingFingerprint(binding) : hash(["unbound-native-youtube-registry", checked(NativeYouTubeRegistryProviderFieldsSchema, fields)]);
+export function assertNativeYouTubeRegistryProviderBinding(bindingInput: GoogleGrantBinding, raw: NativeYouTubeRegistryProviderFields) {
+  const binding = checked(GoogleGrantBindingSchema, bindingInput), fields = checked(NativeYouTubeRegistryProviderFieldsSchema, raw);
+  if (binding.resourceType !== "youtube_channel" || binding.identity.authorizationContext?.kind !== "youtube_channel" || binding.resourceId !== binding.identity.authorizationContext.channelId) denied();
+  const selected = fields.component === "active" ? fields : fields.candidate;
+  if (selected && (nativeGoogleBindingFingerprint(selected.binding) !== nativeGoogleBindingFingerprint(binding) || selected.youtube.tenantId !== binding.tenantId
+    || selected.youtube.principalId !== binding.identity.principal.subject || selected.youtube.channelId !== binding.resourceId || selected.youtube.connectionId !== googleGrantBindingId(binding))) denied();
+  if (fields.component === "attempt" && (fields.expectedPrincipal && hash(fields.expectedPrincipal) !== hash(binding.identity.principal)
+    || fields.expectedChannelId !== null && fields.expectedChannelId !== binding.resourceId || fields.authorizationId !== binding.identity.authorizationContext.authorizationId
+    || !fields.expectedPrincipal && !fields.candidate)) denied();
+  return fields;
+}
 
+export const NativeYouTubePublicationSnapshotSchema = z.object({ acceptanceId: opaque, recordId: opaque, authorizationAttemptVersion: integer.positive(), credentialRevision: integer.positive(), bindingRevision: integer.positive(),
+  groupEpoch: integer, actorId: GoogleGrantIdentitySchema.shape.projectId, sessionHash: digest, verifiedAt: integer, preparedAt: integer, accessExpiresAt: integer, leaseExpiresAt: integer }).strict();
 export const NativeGoogleRegistryForwardScopeSchema = z.object({ projectId: GoogleGrantIdentitySchema.shape.projectId, gateRoot: path, storageRoot: path,
   groupId: z.string().regex(/^ggr_[a-f0-9]{64}$/u), groupEpoch: integer, registryEpoch: integer,
-  leaseId: opaque, writeLeaseExpiresAt: integer, expectedSlotRevision: integer, instance: NativeGoogleRegistryInstanceSchema, purpose: z.enum(["write", "adopt"]).default("write") }).strict();
+  leaseId: opaque, writeLeaseExpiresAt: integer, expectedSlotRevision: integer, instance: NativeGoogleRegistryInstanceSchema, purpose: z.enum(["write", "adopt"]).default("write"), youtubePublication: NativeYouTubePublicationSnapshotSchema.nullable().optional() }).strict();
 export type NativeGoogleRegistryForwardScope = z.infer<typeof NativeGoogleRegistryForwardScopeSchema>;
 export type NativeGoogleRegistryStoreExpected = Pick<NativeGoogleRegistryForwardScope, "projectId" | "gateRoot" | "storageRoot" | "expectedSlotRevision" | "instance" | "purpose">;
 declare const forwardBrand: unique symbol; declare const publicationBrand: unique symbol; declare const writeReceiptBrand: unique symbol;
@@ -79,7 +118,7 @@ function exactTime(clock: () => number) { const value = clock(); if (!Number.isS
 function forwardScope(input: NativeGoogleRegistryForwardScope) {
   const scope = checked(NativeGoogleRegistryForwardScopeSchema, input);
   scope.gateRoot = resolve(scope.gateRoot); scope.storageRoot = resolve(scope.storageRoot);
-  if (scope.instance.projectId !== scope.projectId || nativeGoogleSlotDigest(scope.instance.tenantId) !== scope.instance.slotDigest) denied(); return scope;
+  if (scope.instance.projectId !== scope.projectId || slotDigestFor(scope.instance) !== scope.instance.slotDigest) denied(); return scope;
 }
 function issuedUnderGate(gate: GoogleProjectGate, scope: Pick<NativeGoogleRegistryForwardScope, "groupId" | "groupEpoch" | "instance" | "storageRoot" | "gateRoot" | "projectId">) {
   const cap = issueGoogleGrantCapability(gate, { groupId: scope.groupId, epoch: scope.groupEpoch, operation: "status", resourceId: scope.instance.instanceId, storageRoot: scope.storageRoot });
@@ -88,12 +127,18 @@ function issuedUnderGate(gate: GoogleProjectGate, scope: Pick<NativeGoogleRegist
 export function issueNativeGoogleRegistryForwardPermit(gate: GoogleProjectGate, input: NativeGoogleRegistryForwardScope, clock: () => number = Date.now): NativeGoogleRegistryForwardPermit {
   const scope = forwardScope(input), at = exactTime(clock); issuedUnderGate(gate, scope);
   if (scope.writeLeaseExpiresAt <= at || scope.writeLeaseExpiresAt > at + NATIVE_REGISTRY_FORWARD_TTL_MS) denied();
+  const publication = scope.youtubePublication;
+  if (publication && (scope.instance.kind !== "youtube" || scope.instance.component !== "active" || publication.recordId !== scope.instance.recordId || publication.groupEpoch !== scope.groupEpoch
+    || publication.verifiedAt > publication.preparedAt || publication.preparedAt > at || publication.leaseExpiresAt !== scope.writeLeaseExpiresAt || publication.accessExpiresAt < publication.leaseExpiresAt
+    || publication.verifiedAt + 300_000 < publication.leaseExpiresAt)) denied();
   discardExpiredForwards(); if (outstandingForwards.size >= 1024 || outstandingForwards.has(forwardKey(scope.storageRoot, scope.instance.instanceId))) denied();
   const permit = Object.freeze({}) as NativeGoogleRegistryForwardPermit, state = { scope, now: clock, consumed: false, active: true, monotonicDeadline: performance.now() + scope.writeLeaseExpiresAt - at };
   forwards.set(permit, state); outstandingForwards.set(forwardKey(scope.storageRoot, scope.instance.instanceId), state); return permit;
 }
 function forwardMatches(state: ForwardState | undefined, expected: NativeGoogleRegistryStoreExpected) {
   if (!state?.active || performance.now() >= state.monotonicDeadline || exactTime(state.now) >= state.scope.writeLeaseExpiresAt) denied();
+  const publication = state.scope.youtubePublication, at = exactTime(state.now);
+  if (publication && (at < publication.preparedAt || at < publication.verifiedAt || at >= publication.leaseExpiresAt || at >= publication.accessExpiresAt || at > publication.verifiedAt + 300_000)) denied();
   const wanted = { ...expected, gateRoot: resolve(expected.gateRoot), storageRoot: resolve(expected.storageRoot) };
   for (const key of ["projectId", "gateRoot", "storageRoot", "expectedSlotRevision", "instance", "purpose"] as const) if (hash(wanted[key]) !== hash(state.scope[key])) denied(); return state;
 }
@@ -126,7 +171,7 @@ type CleanupState = { scope: NativeGoogleRegistryCleanupScope; now: () => number
 const cleanups = new WeakMap<object, CleanupState>(), cleaned = new WeakMap<object, { scope: NativeGoogleRegistryCleanupScope; outcome: "cleared" | "absent"; slotRevision: number; cleanedAt: number }>();
 export function issueNativeGoogleRegistryCleanupClaim(gate: GoogleProjectGate, input: NativeGoogleRegistryCleanupScope, clock: () => number = Date.now): NativeGoogleRegistryCleanupClaim {
   const scope = checked(NativeGoogleRegistryCleanupScopeSchema, input), at = exactTime(clock); scope.gateRoot = resolve(scope.gateRoot); scope.storageRoot = resolve(scope.storageRoot); issuedUnderGate(gate, scope);
-  if (scope.instance.projectId !== scope.projectId || nativeGoogleSlotDigest(scope.instance.tenantId) !== scope.instance.slotDigest || scope.expiresAt <= at || scope.expiresAt > at + NATIVE_REGISTRY_CLEANUP_TTL_MS) denied();
+  if (scope.instance.projectId !== scope.projectId || slotDigestFor(scope.instance) !== scope.instance.slotDigest || scope.expiresAt <= at || scope.expiresAt > at + NATIVE_REGISTRY_CLEANUP_TTL_MS) denied();
   assertNativeGoogleRegistryForwardQuiescent(scope.storageRoot, scope.instance.instanceId);
   const capability = Object.freeze({}) as NativeGoogleRegistryCleanupCapability; cleanups.set(capability, { scope, now: clock, active: true, monotonicDeadline: performance.now() + scope.expiresAt - at }); return { scope: structuredClone(scope), capability };
 }
@@ -146,32 +191,52 @@ export function closeNativeGoogleRegistryCleanup(capability: unknown) { if (capa
 export function inspectNativeGoogleRegistryCleanupReceipt(receipt: unknown) { const value = receipt && typeof receipt === "object" ? cleaned.get(receipt) : undefined; if (!value) denied(); return structuredClone(value); }
 
 export const NativeGoogleRegistryCoverageScopeSchema = z.object({ projectId: GoogleGrantIdentitySchema.shape.projectId, gateRoot: path, storageRoot: path,
-  registryEpoch: integer, coverageRevision: integer, claimId: opaque, notBefore: integer, expiresAt: integer }).strict();
+  registryEpoch: integer, coverageRevision: integer, claimId: opaque, notBefore: integer, expiresAt: integer, namespace: z.enum(["all", "gmail", "youtube"]).default("all") }).strict();
 export type NativeGoogleRegistryCoverageScope = z.infer<typeof NativeGoogleRegistryCoverageScopeSchema>;
 declare const coverageBrand: unique symbol; declare const coverageReceiptBrand: unique symbol;
 export type NativeGoogleRegistryCoverageCapability = { readonly [coverageBrand]: true };
 export type NativeGoogleRegistryCoverageReceipt = { readonly [coverageReceiptBrand]: true };
 export type NativeGoogleRegistryCoverageClaim = { scope: NativeGoogleRegistryCoverageScope; capability: NativeGoogleRegistryCoverageCapability };
-const coverageClaims = new WeakMap<object, { scope: NativeGoogleRegistryCoverageScope; now: () => number; active: boolean; monotonicDeadline: number }>();
-const coverageReceipts = new WeakMap<object, { scope: NativeGoogleRegistryCoverageScope; instances: NativeGoogleRegistryInstance[]; complete: boolean; unavailable: number; observedAt: number }>();
-export function issueNativeGoogleRegistryCoverageClaim(gate: GoogleProjectGate, input: NativeGoogleRegistryCoverageScope, clock: () => number = Date.now): NativeGoogleRegistryCoverageClaim {
+const coverageClaims = new WeakMap<object, { scope: NativeGoogleRegistryCoverageScope; now: () => number; active: boolean; monotonicDeadline: number; parent?: object; children?: Map<string, NativeGoogleRegistryCoverageCapability> }>();
+const coverageReceipts = new WeakMap<object, { scope: NativeGoogleRegistryCoverageScope; instances: NativeGoogleRegistryInstance[]; committedMainInstances: NativeGoogleRegistryInstance[]; complete: boolean; unavailable: number; observedAt: number; parent?: object }>();
+export function issueNativeGoogleRegistryCoverageClaim(gate: GoogleProjectGate, input: z.input<typeof NativeGoogleRegistryCoverageScopeSchema>, clock: () => number = Date.now): NativeGoogleRegistryCoverageClaim {
   const scope = checked(NativeGoogleRegistryCoverageScopeSchema, input); scope.gateRoot = resolve(scope.gateRoot); scope.storageRoot = resolve(scope.storageRoot); const at = exactTime(clock);
   const cap = issueGoogleGrantCapability(gate, { groupId: "native-registry-coverage", epoch: scope.registryEpoch, operation: "status", resourceId: scope.claimId, storageRoot: scope.storageRoot });
   assertGoogleGrantCapability(cap, { projectId: scope.projectId, gateRoot: scope.gateRoot, groupId: "native-registry-coverage", epoch: scope.registryEpoch, operation: "status", resourceId: scope.claimId, storageRoot: scope.storageRoot });
-  if (scope.notBefore > at || scope.expiresAt <= at || scope.expiresAt > at + NATIVE_REGISTRY_CLEANUP_TTL_MS) denied();
+  if (scope.namespace !== "all" || scope.notBefore > at || scope.expiresAt <= at || scope.expiresAt > at + NATIVE_REGISTRY_CLEANUP_TTL_MS) denied();
   assertNativeGoogleRegistryForwardQuiescent(scope.storageRoot);
   const capability = Object.freeze({}) as NativeGoogleRegistryCoverageCapability; coverageClaims.set(capability, { scope, now: clock, active: true, monotonicDeadline: performance.now() + scope.expiresAt - at }); return { scope: structuredClone(scope), capability };
 }
 export function assertNativeGoogleRegistryCoverage(capability: unknown, expected: NativeGoogleRegistryCoverageScope) {
   const state = capability && typeof capability === "object" ? coverageClaims.get(capability) : undefined;
-  if (!state?.active || performance.now() >= state.monotonicDeadline || exactTime(state.now) >= state.scope.expiresAt || hash(checked(NativeGoogleRegistryCoverageScopeSchema, expected)) !== hash(state.scope)) denied(); return structuredClone(state.scope);
+  if (!state?.active || state.parent && !coverageClaims.get(state.parent)?.active || performance.now() >= state.monotonicDeadline || exactTime(state.now) >= state.scope.expiresAt || hash(checked(NativeGoogleRegistryCoverageScopeSchema, expected)) !== hash(state.scope)) denied(); return structuredClone(state.scope);
 }
-export function completeNativeGoogleRegistryCoverage(capability: unknown, expected: NativeGoogleRegistryCoverageScope, input: { instances: NativeGoogleRegistryInstance[]; complete: boolean; unavailable: number }): NativeGoogleRegistryCoverageReceipt {
-  const scope = assertNativeGoogleRegistryCoverage(capability, expected), state = coverageClaims.get(capability as object)!, fields = checked(z.object({ instances: z.array(NativeGoogleRegistryInstanceSchema).max(1024), complete: z.boolean(), unavailable: integer }).strict(), input);
-  if (fields.instances.some(instance => instance.projectId !== scope.projectId)) denied(); state.active = false;
-  const receipt = Object.freeze({}) as NativeGoogleRegistryCoverageReceipt; coverageReceipts.set(receipt, { scope, ...fields, observedAt: exactTime(state.now) }); return receipt;
+export function deriveNativeGoogleRegistryCoverageClaim(parent: NativeGoogleRegistryCoverageClaim, namespace: "gmail" | "youtube"): NativeGoogleRegistryCoverageClaim {
+  const scope = assertNativeGoogleRegistryCoverage(parent.capability, parent.scope), state = coverageClaims.get(parent.capability)!;
+  if (scope.namespace !== "all" || !["gmail", "youtube"].includes(namespace)) denied(); state.children ||= new Map(); if (state.children.has(namespace)) denied();
+  const capability = Object.freeze({}) as NativeGoogleRegistryCoverageCapability, childScope = { ...scope, namespace };
+  coverageClaims.set(capability, { ...state, scope: childScope, parent: parent.capability, children: undefined }); state.children.set(namespace, capability);
+  return { scope: structuredClone(childScope), capability };
 }
-export function inspectNativeGoogleRegistryCoverageReceipt(receipt: unknown) { const value = receipt && typeof receipt === "object" ? coverageReceipts.get(receipt) : undefined; if (!value) denied(); return structuredClone(value); }
+export function completeNativeGoogleRegistryCoverage(capability: unknown, expected: NativeGoogleRegistryCoverageScope, input: { instances: NativeGoogleRegistryInstance[]; committedMainInstances?: NativeGoogleRegistryInstance[]; complete: boolean; unavailable: number }): NativeGoogleRegistryCoverageReceipt {
+  const scope = assertNativeGoogleRegistryCoverage(capability, expected), state = coverageClaims.get(capability as object)!, fields = checked(z.object({ instances: z.array(NativeGoogleRegistryInstanceSchema).max(1024),
+    committedMainInstances: z.array(NativeGoogleRegistryInstanceSchema).max(1024).default([]), complete: z.boolean(), unavailable: integer }).strict(), input);
+  if (scope.namespace === "all" || !state.parent || !coverageClaims.get(state.parent)?.active || fields.instances.some(instance => instance.projectId !== scope.projectId || instance.kind !== scope.namespace)
+    || fields.committedMainInstances.some(instance => !fields.instances.some(row => hash(row) === hash(instance)))) denied(); state.active = false;
+  const receipt = Object.freeze({}) as NativeGoogleRegistryCoverageReceipt; coverageReceipts.set(receipt, { scope, ...fields, observedAt: exactTime(state.now), parent: state.parent }); return receipt;
+}
+export function combineNativeGoogleRegistryCoverageReceipts(parent: NativeGoogleRegistryCoverageClaim, input: { gmail: NativeGoogleRegistryCoverageReceipt; youtube: NativeGoogleRegistryCoverageReceipt }): NativeGoogleRegistryCoverageReceipt {
+  const scope = assertNativeGoogleRegistryCoverage(parent.capability, parent.scope), state = coverageClaims.get(parent.capability)!;
+  if (scope.namespace !== "all") denied(); const values = [coverageReceipts.get(input.gmail), coverageReceipts.get(input.youtube)];
+  for (const [index, namespace] of ["gmail", "youtube"].entries()) {
+    const value = values[index]; if (!value || value.parent !== parent.capability || value.scope.namespace !== namespace || hash({ ...value.scope, namespace: "all" }) !== hash(scope)) denied();
+  }
+  const instances = values.flatMap(value => value!.instances), committedMainInstances = values.flatMap(value => value!.committedMainInstances);
+  if (instances.length > 1024 || new Set(instances.map(row => row.instanceId)).size !== instances.length) denied(); state.active = false;
+  const receipt = Object.freeze({}) as NativeGoogleRegistryCoverageReceipt; coverageReceipts.set(receipt, { scope, instances, committedMainInstances,
+    complete: values.every(value => value!.complete), unavailable: values.reduce((sum, value) => sum + value!.unavailable, 0), observedAt: exactTime(state.now) }); return receipt;
+}
+export function inspectNativeGoogleRegistryCoverageReceipt(receipt: unknown) { const value = receipt && typeof receipt === "object" ? coverageReceipts.get(receipt) : undefined; if (!value) denied(); const { parent: _parent, ...visible } = value; return structuredClone(visible); }
 const usedCoverageFailures = new WeakSet<object>();
 function coverageFailureKey(evidence: unknown): object {
   if (!evidence || typeof evidence !== "object") denied();
@@ -196,7 +261,7 @@ const legacyObservations = new WeakMap<object, { scope: NativeGoogleRegistryCove
  * bytes and filename-only guesses can never mint this observation. */
 export function issueNativeGoogleRegistryLegacyObservation(capability: unknown, expected: NativeGoogleRegistryCoverageScope, input: z.infer<typeof legacyObservationSchema>): NativeGoogleRegistryLegacyObservation {
   const scope = assertNativeGoogleRegistryCoverage(capability, expected), state = coverageClaims.get(capability as object)!, value = checked(legacyObservationSchema, input);
-  if (value.binding && (value.binding.tenantId !== value.tenantId || value.binding.identity.projectId !== scope.projectId)) denied();
+  if (scope.namespace !== "gmail" || !state.parent || !coverageClaims.get(state.parent)?.active || value.binding && (value.binding.tenantId !== value.tenantId || value.binding.identity.projectId !== scope.projectId)) denied();
   const observation = Object.freeze({}) as NativeGoogleRegistryLegacyObservation;
   legacyObservations.set(observation, { scope, value, now: state.now, monotonicDeadline: state.monotonicDeadline }); return observation;
 }
@@ -204,3 +269,16 @@ export function inspectNativeGoogleRegistryLegacyObservation(observation: unknow
   const current = observation && typeof observation === "object" ? legacyObservations.get(observation) : undefined;
   if (!current || performance.now() >= current.monotonicDeadline || exactTime(current.now) >= current.scope.expiresAt) denied(); return structuredClone({ scope: current.scope, value: current.value });
 }
+const youtubeLegacyObservationSchema = z.object({ tenantId: tenant, recordId: opaque, slotRevision: integer, providerFields: NativeYouTubeRegistryProviderFieldsSchema, binding: GoogleGrantBindingSchema.nullable() }).strict();
+export type NativeYouTubeRegistryLegacyObservation = { readonly [observationBrand]: true };
+const youtubeLegacyObservations = new WeakMap<object, { scope: NativeGoogleRegistryCoverageScope; value: z.infer<typeof youtubeLegacyObservationSchema>; now: () => number; monotonicDeadline: number }>();
+export function issueNativeYouTubeRegistryLegacyObservation(capability: unknown, expected: NativeGoogleRegistryCoverageScope, input: z.infer<typeof youtubeLegacyObservationSchema>): NativeYouTubeRegistryLegacyObservation {
+  const scope = assertNativeGoogleRegistryCoverage(capability, expected), state = coverageClaims.get(capability as object)!, value = checked(youtubeLegacyObservationSchema, input);
+  if (scope.namespace !== "youtube" || !state.parent || !coverageClaims.get(state.parent)?.active || value.binding && (value.binding.resourceType !== "youtube_channel" || value.binding.tenantId !== value.tenantId || value.binding.identity.projectId !== scope.projectId)) denied();
+  const observation = Object.freeze({}) as NativeYouTubeRegistryLegacyObservation; youtubeLegacyObservations.set(observation, { scope, value, now: state.now, monotonicDeadline: state.monotonicDeadline }); return observation;
+}
+export function inspectNativeYouTubeRegistryLegacyObservation(observation: unknown) {
+  const current = observation && typeof observation === "object" ? youtubeLegacyObservations.get(observation) : undefined;
+  if (!current || performance.now() >= current.monotonicDeadline || exactTime(current.now) >= current.scope.expiresAt) denied(); return structuredClone({ scope: current.scope, value: current.value });
+}
+export function nativeGoogleRegistryObservationKind(observation: unknown): "gmail" | "youtube" { if (!observation || typeof observation !== "object") denied(); if (legacyObservations.has(observation)) return "gmail"; if (youtubeLegacyObservations.has(observation)) return "youtube"; return denied(); }

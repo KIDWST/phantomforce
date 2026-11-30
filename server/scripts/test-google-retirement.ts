@@ -11,7 +11,7 @@ import { verifyNativeYouTubeChannel } from "../src/connectors/native-youtube-cha
 import { YOUTUBE_ENDPOINTS, YOUTUBE_READONLY_SCOPE, YOUTUBE_ANALYTICS_READONLY_SCOPE } from "../src/connectors/native-youtube-transport.js";
 import { youtubeWorkspaceCachePath } from "../src/connectors/youtube-workspace-cache.js";
 import { GMAIL_READONLY_SCOPE } from "../src/connectors/gmail-inbox-reader.js";
-import { nativeGoogleAuthorizationFixture } from "./native-youtube-authorization-fixture.js";
+import { nativeGoogleAuthorizationFixture, nativeYouTubeRefreshFixture } from "./native-youtube-authorization-fixture.js";
 
 // Real encrypted stores/gates/state/OIDC/receipts. Provider responses and current
 // roles are synthetic; no live provider, credentials or production data used.
@@ -35,7 +35,7 @@ function binding(tenantId: string, subject: string, resourceType: "gmail_mailbox
     ? { kind: "gmail_mailbox", authorizationId } : { kind: "youtube_channel", authorizationId, channelId: channel } }, resourceType, resourceId: resourceType === "gmail_mailbox" ? subject : channel };
 }
 const aMail = binding("hot-flash-docs", "principal-a", "gmail_mailbox"), aChannel = binding("hot-flash-docs", "principal-a", "youtube_channel"),
-  sharedChannel = { ...aChannel, tenantId: "gridiron-queens" }, bMail = binding("chicagoshots", "principal-b", "gmail_mailbox");
+  sharedChannel = binding("gridiron-queens", "principal-a", "youtube_channel"), bMail = binding("chicagoshots", "principal-b", "gmail_mailbox");
 function check(value: unknown, message: string) { assert.ok(value, message); checks++; }
 async function rejects(work: Promise<unknown>, code?: string) { await assert.rejects(work, (error: any) => typeof error.code === "string" && (!code || error.code === code)); checks++; }
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -51,11 +51,12 @@ async function install(value: GoogleGrantBinding) {
   const channelProof = value.resourceType === "youtube_channel" ? await verifyNativeYouTubeChannel({ ...authorization.tokens, identity: value.identity, credentialRevision: status.credentialRevision + 1 }, channel, { now: () => clock,
     fetcher: (async url => { const response = new Response(JSON.stringify(String(url) === YOUTUBE_ENDPOINTS.userinfo ? { sub: value.identity.principal.subject } : { items: [{ id: channel, snippet: { title: "Private fixture channel", description: "Fixture" } }] })); Object.defineProperty(response, "url", { value: String(url) }); return response; }) as typeof fetch }) : undefined;
   const result = await lifecycle.connect(actor, { ...value, capabilities: value.resourceType === "gmail_mailbox" ? ["gmail.readonly"] : ["youtube.readonly", "youtube.analytics.readonly"] }, authorization.tokens,
-    { credentialRevision: status.credentialRevision, bindingRevision: status.bindingRevision, authorizationFence: fence, authorizationReceipt: authorization.authorizationReceipt, authorizationAttemptVersion: authorization.authorizationAttemptVersion, ...(channelProof ? { channelProof } : {}) });
+    { credentialRevision: status.credentialRevision, bindingRevision: status.bindingRevision, authorizationFence: fence, authorizationReceipt: authorization.authorizationReceipt, authorizationAttemptVersion: authorization.authorizationAttemptVersion, ...(channelProof ? { channelProof, recordId: authorization.recordId } : {}) });
   const epoch = randomBytes(24).toString("base64url");
   if (value.resourceType === "youtube_channel") {
+    const context = { recordId: authorization.recordId!, authorizationAttemptVersion: authorization.authorizationAttemptVersion }, refreshed = await nativeYouTubeRefreshFixture(lifecycle, actor, value, context, clock);
     const box = { tenantId: value.tenantId, connectionId: googleGrantBindingId(value), principalId: value.identity.principal.subject, channelId: channel, revision: String(result.bindingRevision) };
-    const installed = await lifecycle.completeYouTubeInstall(actor, value, box, { epoch, expectedCredentialRevision: status.credentialRevision, expectedBindingRevision: status.bindingRevision, channelProof: channelProof! });
+    const installed = await lifecycle.completeYouTubeInstall(actor, value, box, { ...context, epoch, expectedCredentialRevision: refreshed.credentialRevision, expectedBindingRevision: refreshed.bindingRevision, channelProof: refreshed.channelProof });
     return { familyId: installed.familyId!, epoch, box };
   }
   const mailboxEmail = value.identity.principal.subject + "@example.test", box = { tenantId: value.tenantId, connectionId: googleGrantBindingId(value), principalId: value.identity.principal.subject, mailboxEmail, revision: String(result.bindingRevision) },
@@ -71,14 +72,17 @@ try {
     ytPath = youtubeWorkspaceCachePath(ytA.box as any, paths.youtube), originalChannelCredential = await readFile(googleGrantDocumentPath(aChannel.identity, { root: paths.vault }));
   await lifecycle.disconnectYouTube(actor, aChannel, 1);
   const planned = await lifecycle.runGoogleRetirementBatch({ limit: 1 });
-  check(planned.visited === 1 && planned.pending === 1 && planned.unavailable === 0, "Opaque ownership is durable before deleting a retired shared credential binding");
-  const sharedCurrent = await lifecycle.load(actor, sharedChannel, "youtube.readonly"), sharedBytes = await readFile(googleGrantDocumentPath(sharedChannel.identity, { root: paths.vault }));
+  check(planned.visited === 1 && planned.pending === 1 && planned.unavailable === 0, "Opaque ownership is durable before deleting a retired channel authorization");
+  const sharedCurrent = await lifecycle.loadYouTubeVerificationGrant(actor, sharedChannel), sharedBytes = await readFile(googleGrantDocumentPath(sharedChannel.identity, { root: paths.vault }));
   await rejects(lifecycle.refresh(actor, sharedChannel, { accessToken: "fixture-racing-shared-refresh", expiresAt: new Date(clock + 3600000).toISOString() },
-    { credentialRevision: sharedCurrent.credentialRevision, bindingRevision: sharedCurrent.bindingRevision, groupEpoch: sharedCurrent.groupEpoch, authorizationFence: sharedCurrent.authorizationFence }), "GOOGLE_LIFECYCLE_BLOCKED");
-  await rejects(lifecycle.disconnectYouTube(actor, sharedChannel, 1), "GOOGLE_LIFECYCLE_BLOCKED");
+    { credentialRevision: sharedCurrent.credentialRevision, bindingRevision: sharedCurrent.bindingRevision, groupEpoch: sharedCurrent.groupEpoch, authorizationFence: sharedCurrent.authorizationFence }), "GOOGLE_LIFECYCLE_INPUT");
+  check((await lifecycle.readYouTube(actor, sharedChannel, ytShared.familyId)).revision === 1, "Separately authorized channel peer remains readable during another nonce's retirement");
   const racingPreview = await lifecycle.previewRevocation(actor, sharedChannel.identity);
   await rejects(lifecycle.beginRevocation(actor, { previewId: racingPreview.previewId, impactDigest: racingPreview.impactDigest, idempotencyKey: "fixture-racing-retirement-revoke" }), "GOOGLE_LIFECYCLE_BLOCKED");
-  check((await readFile(googleGrantDocumentPath(sharedChannel.identity, { root: paths.vault }))).equals(sharedBytes), "Concurrent shared credential mutations preserve the retirement CAS and peer token bytes");
+  check((await readFile(googleGrantDocumentPath(sharedChannel.identity, { root: paths.vault }))).equals(sharedBytes), "Unverified refresh cannot mutate the independent peer token bundle");
+  const peerRefresh = await nativeYouTubeRefreshFixture(lifecycle, actor, sharedChannel, { recordId: sharedCurrent.recordId!, authorizationAttemptVersion: sharedCurrent.authorizationAttemptVersion! }, clock);
+  check(peerRefresh.credentialRevision === sharedCurrent.credentialRevision + 1 && (await lifecycle.readYouTube(actor, sharedChannel, ytShared.familyId)).revision === 1,
+    "Actual verified refresh remains available to the independently authorized peer while retirement progresses");
   // A real-format authenticated next journal is an interrupted save, not a new
   // ownership source. Startup may issue only its exact ciphertext receipt.
   const old = await journal(), next = { ...old, revision: old.revision + 1 }, key = createHash("sha256").update("phantomforce:google-grant-lifecycle:v1\0").update(env.PHANTOMFORCE_OAUTH_VAULT_SECRET).digest(), iv = randomBytes(12), cipher = createCipheriv("aes-256-gcm", key, iv);

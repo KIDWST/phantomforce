@@ -14,6 +14,7 @@ const OLD_ACCESS = "fixture-old-access-never-real", REFRESH = "fixture-source-re
 const scopeList = ["openid", "email", YOUTUBE_READONLY_SCOPE, YOUTUBE_ANALYTICS_READONLY_SCOPE];
 function input(): NativeYouTubeRefreshInput {
   return { actorId: "fixture-manager", sessionId: "fixture-login-session-123456789", tenantId: "chicagoshots", authorizationAttemptVersion: 8,
+    connectionRecordId: "R".repeat(43),
     feature: "youtube-analytics", client: { key: "fixture-client", projectId: "fixture-project", clientId: "fixture-client.apps.googleusercontent.com",
       clientSecret: SECRET, redirectUri: "https://example.test/oauth/google/callback", features: ["youtube-inbox", "youtube-analytics"] },
     source: { identity: { projectId: "fixture-project", clientId: "fixture-client.apps.googleusercontent.com",
@@ -52,6 +53,7 @@ function denies(work: () => unknown) { assert.throws(work, error => safe(error) 
 type Result = Awaited<ReturnType<typeof verifyNativeYouTubeRefresh>>;
 function expected(value: NativeYouTubeRefreshInput, result: Result): NativeYouTubeRefreshExpected {
   return { actorId: value.actorId, sessionId: value.sessionId, tenantId: value.tenantId, authorizationAttemptVersion: value.authorizationAttemptVersion,
+    connectionRecordId: value.connectionRecordId,
     feature: value.feature, source: structuredClone(value.source), tokens: structuredClone(result.tokens), credentialRevision: value.source.credentialRevision + 1,
     channelProof: result.channelProof };
 }
@@ -90,6 +92,8 @@ for (const mutation of [
   (e: NativeYouTubeRefreshExpected) => { e.sessionId = "other-login-session-123456789"; },
   (e: NativeYouTubeRefreshExpected) => { e.tenantId = "hotflashdocs"; },
   (e: NativeYouTubeRefreshExpected) => { e.authorizationAttemptVersion++; },
+  (e: NativeYouTubeRefreshExpected) => { e.connectionRecordId = "S".repeat(43); },
+  (e: NativeYouTubeRefreshExpected) => { delete (e as Partial<NativeYouTubeRefreshExpected>).connectionRecordId; },
   (e: NativeYouTubeRefreshExpected) => { e.feature = "youtube-inbox"; },
   (e: NativeYouTubeRefreshExpected) => { e.source.identity.projectId = "other-project"; e.source.authorizationFence.projectId = "other-project"; },
   (e: NativeYouTubeRefreshExpected) => { e.source.identity.clientId = "other-client.apps.googleusercontent.com"; },
@@ -127,6 +131,7 @@ for (const mutation of [
   (i: NativeYouTubeRefreshInput) => { i.source.bindingRevision = 0; },
   (i: NativeYouTubeRefreshInput) => { i.source.groupEpoch = -1; },
   (i: NativeYouTubeRefreshInput) => { i.authorizationAttemptVersion = 0; },
+  (i: NativeYouTubeRefreshInput) => { delete (i as Partial<NativeYouTubeRefreshInput>).connectionRecordId; },
   (i: NativeYouTubeRefreshInput) => { i.source.accessToken = "with space"; },
   (i: NativeYouTubeRefreshInput) => { i.source.expiresAt = "tomorrow"; },
 ]) { const bad = input(), network = options(); mutation(bad); await rejects(verifyNativeYouTubeRefresh(bad, network.options), "YOUTUBE_INPUT");
@@ -176,12 +181,14 @@ let release!: () => void; const held = new Promise<void>(resolve => { release = 
 const mutationTransport = options(async url => { if (url.href === GOOGLE_OAUTH_TOKEN_ENDPOINT) await held; return base(url); });
 const mutationPending = verifyNativeYouTubeRefresh(mutable, mutationTransport.options);
 mutable.actorId = "mutated-actor"; mutable.sessionId = "mutated-login-session-12345"; mutable.tenantId = "gridironqueens";
+mutable.connectionRecordId = "S".repeat(43);
 mutable.feature = "youtube-inbox"; mutable.authorizationAttemptVersion++; mutable.client.clientSecret = "mutated-secret"; mutable.client.clientId = "mutated.apps.googleusercontent.com";
 mutable.source.identity.principal.subject = "mutated-sub"; mutable.source.identity.authorizationContext!.authorizationId = "B".repeat(43);
 mutable.source.accessToken = "mutated-before-access"; mutable.source.refreshToken = "mutated-source-refresh"; mutable.source.scopes.length = 0;
 mutable.source.credentialRevision++; mutable.source.bindingRevision++; mutable.source.groupEpoch++; mutable.source.authorizationFence.registryRevision++;
 mutationTransport.options.now = () => NOW + 999_999; mutationTransport.options.fetcher = (() => { throw new Error("mutated fetcher"); }) as typeof fetch;
 release(); const mutationResult = await mutationPending; accepts(mutationResult, expected(original, mutationResult));
+denies(() => assertNativeYouTubeRefreshProof(mutationResult.refreshProof, { ...expected(original, mutationResult), connectionRecordId: mutable.connectionRecordId }, NOW));
 denies(() => assertNativeYouTubeRefreshProof(mutationResult.refreshProof, expected(mutable, mutationResult), NOW));
 check(mutationResult.channelProof.identity.principal.subject === original.source.identity.principal.subject && mutationResult.channelProof.credentialRevision === 4,
   "Input mutation cannot relabel refreshed channel identity or predicted revision");

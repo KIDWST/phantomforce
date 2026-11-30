@@ -339,6 +339,32 @@ try {
     Assert-Probe ((Invoke-Probe -Delete -Json $edgeJson).ready -and -not [IO.File]::Exists($slotFile)) 'Slot pending accepts exact minimum and 192-KiB maximum.'
   }
   [IO.File]::WriteAllBytes($fixtureFile,[byte[]]::new(0))
+  $youtubeSlotFile=Join-Path $privateRoot ('yslot_'+('8'*64)+'.json.pending')
+  $youtubeSlotBytes=[Text.Encoding]::UTF8.GetBytes('synthetic authenticated multi-channel ciphertext');$youtubeSlotHash=Get-ProbeSha256 $youtubeSlotBytes
+  $youtubeSlotEntry=[ordered]@{root=$privateRoot;lockPath=$youtubeSlotFile;kind='youtube-slot-pending';sha256=$youtubeSlotHash;byteLength=$youtubeSlotBytes.Length}
+  $youtubeSlotJson=ConvertTo-Json -InputObject @([pscustomobject]$youtubeSlotEntry) -Compress
+  [IO.File]::WriteAllBytes($youtubeSlotFile,$youtubeSlotBytes)
+  Assert-Probe ((Invoke-Probe -Json $youtubeSlotJson).results[0].status -eq 'recoverable' -and [IO.File]::Exists($youtubeSlotFile)) 'YouTube slot pending dry-run preserves authenticated bytes.'
+  Assert-Probe ((Invoke-Probe -Delete -Json $youtubeSlotJson -Lease $null).reason -eq 'lease_invalid' -and [IO.File]::Exists($youtubeSlotFile)) 'YouTube slot cleanup requires proven startup quiescence.'
+  $youtubeSlotEntry.sha256='0'*64
+  Assert-Probe ((Invoke-Probe -Delete -Json (ConvertTo-Json -InputObject @([pscustomobject]$youtubeSlotEntry) -Compress)).results[0].status -eq 'invalid_pending' -and [IO.File]::Exists($youtubeSlotFile)) 'YouTube slot hash mismatch preserves the whole multi-channel document.'
+  $youtubeSlotEntry.sha256=$youtubeSlotHash
+  foreach($invalidLength in @(0,-1,786433)){
+    $youtubeSlotEntry.byteLength=$invalidLength
+    Assert-Probe ((Invoke-Probe -Delete -Json (ConvertTo-Json -InputObject @([pscustomobject]$youtubeSlotEntry) -Compress)).reason -eq 'manifest_invalid' -and [IO.File]::Exists($youtubeSlotFile)) 'YouTube slot byte limits are checked before mutation.'
+  }
+  foreach($invalidJson in @($youtubeSlotJson.Replace('youtube-slot-pending','Youtube-slot-pending'),$youtubeSlotJson.Replace('yslot_','gslot_'),$youtubeSlotJson.Replace('.json.pending','.json.tmp'),$youtubeSlotJson.Replace('"sha256":','"extra":true,"sha256":'))){
+    Assert-Probe (-not (Invoke-Probe -Delete -Json $invalidJson).ready -and [IO.File]::Exists($youtubeSlotFile)) 'YouTube slot recovery accepts only the exact typed family and five-field schema.'
+  }
+  Assert-Probe ([PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverYouTubeSlotPending($privateRoot,$youtubeSlotFile,$true,$alwaysLease,$youtubeSlotHash,786433).Status -eq 'invalid_pending' -and [IO.File]::Exists($youtubeSlotFile)) 'Native YouTube slot dispatcher independently enforces 768 KiB.'
+  foreach($size in @(1,786432)){
+    $edgeBytes=[byte[]]::new($size);$edgeBytes[0]=31;$edgeHash=Get-ProbeSha256 $edgeBytes;[IO.File]::WriteAllBytes($youtubeSlotFile,$edgeBytes)
+    $edgeJson=ConvertTo-Json -InputObject @([pscustomobject]@{root=$privateRoot;lockPath=$youtubeSlotFile;kind='youtube-slot-pending';sha256=$edgeHash;byteLength=$size}) -Compress
+    Assert-Probe ((Invoke-Probe -Delete -Json $edgeJson).ready -and -not [IO.File]::Exists($youtubeSlotFile)) 'YouTube slot pending accepts exact minimum and 768-KiB maximum.'
+  }
+  $youtubeSlotLock=Join-Path $privateRoot ('yslot_'+('8'*64)+'.json.lock');[IO.File]::WriteAllBytes($youtubeSlotLock,[byte[]]::new(0))
+  $youtubeLockJson=ConvertTo-Json -InputObject @([pscustomobject]@{root=$privateRoot;lockPath=$youtubeSlotLock;kind='youtube-attempt'}) -Compress
+  Assert-Probe ((Invoke-Probe -Delete -Json $youtubeLockJson).ready -and -not [IO.File]::Exists($youtubeSlotLock)) 'Only the typed YouTube attempt lock is eligible under the startup lease.'
   $invalidManifests = @('{}','[{"root":"x","root":"y","kind":"project"}]',('x'*131073),
     (ConvertTo-Json -InputObject @([pscustomobject]@{root=$privateRoot;lockPath=$fixtureFile;kind='project';extra='deny'}) -Compress),
     (ConvertTo-Json -InputObject @([pscustomobject]@{root=$privateRoot;lockPath=(Join-Path $outside ([IO.Path]::GetFileName($fixtureFile)));kind='project'}) -Compress),

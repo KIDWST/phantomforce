@@ -1,4 +1,4 @@
-import { operationStatusMeta } from "./product-grammar.js?v=phantom-live-20261129-261";
+import { operationStatusMeta } from "./product-grammar.js?v=phantom-live-20261129-262";
 
 /* PhantomForce Phantom — data core.
    Everything runs locally in the browser (localStorage). No sends, no posts,

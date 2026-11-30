@@ -4,6 +4,27 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "native-youtube-workspace-connections-and-private-projections",
+      "status": "active",
+      "title": "YouTube channels remain independent per workspace and private data has one durable owner",
+      "ownerDecision": "Each workspace can connect multiple independently verified YouTube channels, read comments and separate daily analytics, and keep custom categories. Actual authorization plus refreshed subject/channel verification must precede installation. Reconnect preserves the old active channel until its replacement is proven and transfers eligible committed data and triage without extending retention. One record cannot replace another. Unified Inbox and linked analytics project the indexed encrypted native cache; generic inbox snapshots and saved linked definitions cannot duplicate Google bodies, profile data, notes, cursors or daily rows. Requested inbox-only access cannot enable analytics through broader tokens or old cached rows.",
+      "requiredPatterns": [
+        { "file": "server/src/connectors/google-oauth-state.ts", "pattern": "connectionRecordId" },
+        { "file": "server/src/connectors/google-grant-lifecycle.ts", "pattern": "acceptYouTubeRefresh[\\s\\S]*compensateYouTubeAuthorization[\\s\\S]*completeYouTubePublication[\\s\\S]*completeYouTubeInstall[\\s\\S]*finalCredentialRevision" },
+        { "file": "server/src/connectors/native-google-registry.ts", "pattern": "nativeGoogleRegistryComponentKey[\\s\\S]*deriveNativeGoogleRegistryCoverageClaim[\\s\\S]*combineNativeGoogleRegistryCoverageReceipts" },
+        { "file": "server/src/connectors/native-youtube-store.ts", "pattern": "recordId[\\s\\S]*connectionVersion[\\s\\S]*pendingVersion" },
+        { "file": "server/src/connectors/youtube-workspace-cache.ts", "pattern": "includeAnalytics[\\s\\S]*inspectYouTubeWorkspaceTransfer[\\s\\S]*transferYouTubeWorkspaceCache" },
+        { "file": "server/src/connectors/google-grant-lifecycle.ts", "pattern": "verificationDeadlineAt[\\s\\S]*claimYouTubeVerification" },
+        { "file": "server/src/connectors/native-youtube-verification-worker.ts", "pattern": "monotonicDeadline[\\s\\S]*runNativeYouTubeVerificationBatch" },
+        { "file": "server/src/connectors/native-gmail-service.ts", "pattern": "runVerificationBatch" },
+        { "file": "server/src/business-workspaces/operations-inbox-routes.ts", "pattern": "ephemeralFactory[\\s\\S]*privateView[\\s\\S]*adapter\\.triage" },
+        { "file": "server/src/business-workspaces/native-youtube-workspace-projections.ts", "pattern": "native-youtube-record-v1[\\s\\S]*analyticsAdaptersFactory" },
+        { "file": "app/js/social-settings.js", "pattern": "renderYouTubeWorkspaceSettings" },
+        { "file": "package.json", "pattern": "test-native-youtube-recovery\\.ts[\\s\\S]*test-native-youtube-workspace-projections\\.ts" },
+        { "file": "scripts/test-release-critical.mjs", "pattern": "test:native-youtube:browser" }
+      ]
+    },
+    {
       "id": "google-native-registry-lifecycle-coverage",
       "status": "active",
       "title": "Native Google account metadata is indexed before publication and cleanup remains exact and honest",
@@ -21,7 +42,7 @@
         },
         {
           "file": "server/src/connectors/native-google-registry-maintenance.ts",
-          "pattern": "cleanupNativeGmailRegistry[\\s\\S]*acknowledgeNativeRegistryCleanup[\\s\\S]*prepareNativeGmailRegistryAdoption[\\s\\S]*inspectNativeGmailRegistryCoverage",
+          "pattern": "cleanupNativeGmailRegistry[\\s\\S]*acknowledgeNativeRegistryCleanup[\\s\\S]*prepareNativeGmailRegistryAdoption[\\s\\S]*inspectNativeGoogleRegistryCoverage",
           "description": "Bounded maintenance performs typed slot work between project claims and acknowledgements."
         },
         {
@@ -64,7 +85,7 @@
       "title": "Custom analytics are durable per workspace and browser copies require review",
       "ownerDecision": "Every brand needs separate analytics and extensible custom sources. Preserve measured zero, unknown dates, snapshot versus daily semantics, exact workspace access, and existing browser originals until explicitly reviewed for sharing.",
       "requiredPatterns": [
-        { "file": "server/src/index.ts", "pattern": "registerAnalyticsSourceRoutes\\(app\\)" },
+        { "file": "server/src/index.ts", "pattern": "registerAnalyticsSourceRoutes\\(app(?:\\)|,\\s*\\{\\s*additionalAdaptersFactory:)" },
         { "file": "server/src/business-workspaces/analytics-source-store.ts", "pattern": "expectedVersion[\\s\\S]*async function mutate[\\s\\S]*await ctx.authorize\\(\\)[\\s\\S]*await rename" },
         { "file": "server/src/business-workspaces/analytics-source-routes.ts", "pattern": "loadCurrentGmailMailboxSession[\\s\\S]*additionalAdaptersFactory[\\s\\S]*await ctx.permission\\(false\\)" },
         { "file": "app/js/analytics-hub.js", "pattern": "Review browser copies[\\s\\S]*Import keeps the original browser records unchanged" },

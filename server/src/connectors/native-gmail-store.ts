@@ -89,7 +89,7 @@ export const NativeGmailSlotSchema = z.object({ schemaVersion: z.literal(1), ten
     const value = slot[component], instance = value?.registryInstance; if (!instance) continue;
     const fields = component === "active" ? nativeGmailRegistryActiveFields(slot.active!) : nativeGmailRegistryAttemptFields(slot.attempt!);
     const binding = component === "active" ? slot.active!.binding : slot.attempt!.candidate?.binding;
-    if (instance.tenantId !== slot.tenantId || instance.slotDigest !== nativeGoogleSlotDigest(slot.tenantId) || instance.component !== component
+    if (instance.kind !== "gmail" || instance.tenantId !== slot.tenantId || instance.slotDigest !== nativeGoogleSlotDigest(slot.tenantId) || instance.component !== component
       || instance.projectId !== value!.projectId || instance.payloadDigest !== nativeGoogleRegistryPayloadDigest(fields)
       || binding && instance.bindingFingerprint !== nativeGoogleBindingFingerprint(binding)
       || component === "attempt" && !slot.attempt!.expectedPrincipal && !slot.attempt!.candidate) invalid();
@@ -355,6 +355,7 @@ export function createNativeGmailSlotStore(options: NativeGmailSlotStoreOptions)
     },
     async cleanupRegistry(claimInput: NativeGoogleRegistryCleanupClaim) {
       const scope = checked(NativeGoogleRegistryCleanupScopeSchema, claimInput?.scope), capability = claimInput?.capability;
+      if (scope.instance.kind !== "gmail") fail("GMAIL_SLOT_REGISTRY");
       const project = ctx.registryProjects.find(value => value.projectId === scope.projectId); if (!project) fail("GMAIL_SLOT_REGISTRY");
       const expected = { projectId: scope.projectId, gateRoot: project.gateRoot, storageRoot: ctx.root, instance: scope.instance, claimId: scope.claimId, registryEpoch: scope.registryEpoch };
       const assert = () => assertNativeGoogleRegistryCleanup(capability, expected); assert();
@@ -397,6 +398,7 @@ export function createNativeGmailSlotStore(options: NativeGmailSlotStoreOptions)
     },
     async adoptRegistry(input: NativeGmailSlotRegistryWrite & { expectedRevision: number }) {
       const instance = checked(NativeGoogleRegistryInstanceSchema, input?.instance), expectedRevision = checked(integer, input?.expectedRevision), permit = input?.permit;
+      if (instance.kind !== "gmail") fail("GMAIL_SLOT_REGISTRY");
       const expected = registryExpected(ctx, instance, expectedRevision, "adopt"), path = join(ctx.root, "gslot_" + instance.slotDigest + ".json"), prior = queues.get(path) || Promise.resolve();
       const task = prior.catch(() => undefined).then(() => sanitized(async () => {
         await safeRoot(ctx, false); const release = await lock(ctx, path);
@@ -417,6 +419,7 @@ export function createNativeGmailSlotStore(options: NativeGmailSlotStoreOptions)
     },
     async observeLegacyRegistry(claimInput: NativeGoogleRegistryCoverageClaim) {
       const scope = checked(NativeGoogleRegistryCoverageScopeSchema, claimInput?.scope), capability = claimInput?.capability;
+      if (scope.namespace !== "gmail") fail("GMAIL_SLOT_REGISTRY");
       const project = ctx.registryProjects.find(value => value.projectId === scope.projectId);
       if (!project || comparable(scope.gateRoot) !== comparable(project.gateRoot) || comparable(scope.storageRoot) !== comparable(ctx.root)) fail("GMAIL_SLOT_REGISTRY");
       const assert = () => assertNativeGoogleRegistryCoverage(capability, scope); assert();
@@ -426,6 +429,9 @@ export function createNativeGmailSlotStore(options: NativeGmailSlotStoreOptions)
           const directory = await opendir(ctx.root, { bufferSize: 8 });
           try { let visited = 0; for await (const entry of directory) {
             assert(); if (++visited > 2048) { complete = false; unavailable++; break; }
+            // Only a typed Gmail child scan can defer this known counterpart
+            // namespace to the mandatory YouTube child of the joint inventory.
+            if (/^yslot_[a-f0-9]{64}\.json(?:\.(?:pending|lock))?$/u.test(entry.name)) continue;
             const match = /^gslot_([a-f0-9]{64})\.json$/u.exec(entry.name); if (!match) {
               const auxiliary = /^gslot_([a-f0-9]{64})\.json\.(pending|lock)$/u.exec(entry.name);
               if (!entry.isFile() || !auxiliary) { unavailable++; continue; }
@@ -465,6 +471,7 @@ export function createNativeGmailSlotStore(options: NativeGmailSlotStoreOptions)
     },
     async inspectRegistryCoverage(claimInput: NativeGoogleRegistryCoverageClaim) {
       const scope = checked(NativeGoogleRegistryCoverageScopeSchema, claimInput?.scope), capability = claimInput?.capability;
+      if (scope.namespace !== "gmail") fail("GMAIL_SLOT_REGISTRY");
       const project = ctx.registryProjects.find(value => value.projectId === scope.projectId);
       if (!project || comparable(scope.gateRoot) !== comparable(project.gateRoot) || comparable(scope.storageRoot) !== comparable(ctx.root)) fail("GMAIL_SLOT_REGISTRY");
       const assert = () => assertNativeGoogleRegistryCoverage(capability, scope); assert();
@@ -475,6 +482,7 @@ export function createNativeGmailSlotStore(options: NativeGmailSlotStoreOptions)
           const directory = await opendir(ctx.root, { bufferSize: 8 });
           try { let visited = 0; for await (const entry of directory) {
             assert(); if (++visited > 2048) { complete = false; unavailable++; break; }
+            if (/^yslot_[a-f0-9]{64}\.json(?:\.(?:pending|lock))?$/u.test(entry.name)) continue;
             const match = /^gslot_([a-f0-9]{64})\.json(?:\.(?:pending|lock))?$/u.exec(entry.name);
             if (!entry.isFile() || !match) { unavailable++; continue; }
             try { await safeLeaf(join(ctx.root, entry.name)); digests.add(match[1]); } catch { unavailable++; }

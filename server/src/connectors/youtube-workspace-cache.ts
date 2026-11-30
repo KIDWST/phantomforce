@@ -82,7 +82,7 @@ function context(bindingInput: YouTubeWorkspaceBinding, epochInput: string, opti
     const { authorityRevision: _authority, ...actual } = parsed.data; if (hash(actual) !== hash(expected)) fail("YOUTUBE_CACHE_AUTHORITY", 403);
   }
   const aad = (revision: number) => Buffer.from(JSON.stringify(["phantomforce.youtube-workspace-cache", 1, projectId, groupId, familyId, revision, keyId]));
-  return { binding, epoch, root, familyId, path, now, key, keyId, aad, assert, admit };
+  return { binding, epoch, root, familyId, path, now, key, keyId, aad, assert, admit, projectId, groupId, groupEpoch, gateRoot, actorId };
 }
 type Context = ReturnType<typeof context>;
 type StorageContext = Pick<Context, "root" | "path" | "familyId" | "keyId" | "key" | "aad" | "now">;
@@ -196,6 +196,85 @@ export async function readYouTubeWorkspaceCache(binding: YouTubeWorkspaceBinding
   const ctx = context(binding, epoch, options); await ctx.admit("read"); const stored = active(ctx, await read(ctx)); await ctx.admit("read"); const current = visible(stored.value, ctx.now());
   return { revision: stored.revision, binding: structuredClone(ctx.binding), profile: current.profile, comments: current.comments, commentsCoverage: current.commentsCoverage,
     analytics: current.analytics, analyticsCoverage: current.analyticsCoverage, stagePending: Boolean(current.stage), stagedItems: current.stage?.items.length || 0 };
+}
+export type YouTubeWorkspaceTransferEndpoint = { binding: YouTubeWorkspaceBinding; epoch: string; expectedRevision: number };
+export type YouTubeWorkspaceTransferOptions = { source: YouTubeWorkspaceCacheOptions; destination: YouTubeWorkspaceCacheOptions; includeAnalytics?: boolean };
+function transferContexts(sourceInput: YouTubeWorkspaceTransferEndpoint, destinationInput: YouTubeWorkspaceTransferEndpoint, options: YouTubeWorkspaceTransferOptions) {
+  const endpoint = z.object({ binding: YouTubeWorkspaceBindingSchema, epoch: opaque, expectedRevision: integer }).strict(),
+    sourceFields = check(endpoint, sourceInput), destinationFields = check(endpoint, destinationInput), source = context(sourceFields.binding, sourceFields.epoch, options.source),
+    destinationAuthorize = options.destination.authorize;
+  const destination = context(destinationFields.binding, destinationFields.epoch, { ...options.destination, authorize: async request => {
+    const permission = await destinationAuthorize(request);
+    // Recheck source after destination's asynchronous permission check, including
+    // the final admission after fsync and immediately before rename.
+    await source.admit("read"); return permission;
+  } });
+  const samePath = (left: string, right: string) => process.platform === "win32" ? left.toLowerCase() === right.toLowerCase() : left === right;
+  if (source.projectId !== destination.projectId || source.groupId !== destination.groupId || source.groupEpoch !== destination.groupEpoch
+    || !samePath(source.root, destination.root) || !samePath(source.gateRoot, destination.gateRoot) || source.actorId !== destination.actorId
+    || source.keyId !== destination.keyId || !source.key.equals(destination.key) || source.binding.tenantId !== destination.binding.tenantId
+    || source.binding.principalId !== destination.binding.principalId || source.binding.channelId !== destination.binding.channelId
+    || source.familyId === destination.familyId || source.binding.connectionId === destination.binding.connectionId) fail("YOUTUBE_CACHE_INPUT", 400);
+  return { source, destination, sourceFields, destinationFields, includeAnalytics: check(z.boolean().default(true), options.includeAnalytics) };
+}
+type TransferContexts = ReturnType<typeof transferContexts>;
+function transferContent(value: Payload, includeAnalytics = true) {
+  // Provider timestamps/expiry and human triage stay intact. A transport cursor
+  // or partial stage cannot migrate to a new authorization context.
+  return structuredClone({ profile: value.profile, comments: value.comments, commentsCoverage: value.commentsCoverage,
+    analytics: includeAnalytics ? value.analytics : [], analyticsCoverage: includeAnalytics ? value.analyticsCoverage : null });
+}
+function transferDigest(contexts: TransferContexts, content: ReturnType<typeof transferContent>) {
+  return hash(["youtube-workspace-transfer-v1", contexts.source.projectId, contexts.source.groupId, contexts.source.groupEpoch,
+    contexts.sourceFields, contexts.destinationFields, contexts.includeAnalytics, content]);
+}
+function emptyTransferTarget(value: Payload) {
+  return value.profile === null && value.comments.length === 0 && value.commentsCoverage === null
+    && value.analytics.length === 0 && value.analyticsCoverage === null && value.stage === null;
+}
+async function transferSource(contexts: TransferContexts) {
+  const { source, sourceFields } = contexts; await source.admit("read"); const stored = active(source, await read(source));
+  if (stored.revision !== sourceFields.expectedRevision) fail("YOUTUBE_CACHE_CONFLICT");
+  await source.admit("read"); return transferContent(visible(stored.value, source.now()), contexts.includeAnalytics);
+}
+/** Read-only transfer plan for the coordinator's durable digest intent. It never
+ * returns comment bodies or writes/initializes storage. Both resources require
+ * their own exact capability and current workspace actor permission. */
+export async function inspectYouTubeWorkspaceTransfer(sourceInput: YouTubeWorkspaceTransferEndpoint, destinationInput: YouTubeWorkspaceTransferEndpoint, options: YouTubeWorkspaceTransferOptions) {
+  const contexts = transferContexts(sourceInput, destinationInput, options), content = await transferSource(contexts), { destination, destinationFields } = contexts;
+  await destination.admit("sync"); const stored = active(destination, await read(destination));
+  if (stored.revision !== destinationFields.expectedRevision || !emptyTransferTarget(stored.value)) fail("YOUTUBE_CACHE_CONFLICT");
+  await destination.admit("sync"); await contexts.source.admit("read");
+  return { sourceRevision: contexts.sourceFields.expectedRevision, destinationRevision: stored.revision, transferDigest: transferDigest(contexts, content),
+    comments: content.comments.length, dailyRows: content.analytics.length };
+}
+/** Copy only an accepted plan into a newly installed empty cache. The caller
+ * journals the digest before invoking this helper and freezes source mutations
+ * until publication/compensation. Exact +1 destination bytes acknowledge a lost
+ * write response without repeating or extending observed-data retention. */
+export async function transferYouTubeWorkspaceCache(sourceInput: YouTubeWorkspaceTransferEndpoint, destinationInput: YouTubeWorkspaceTransferEndpoint,
+  input: { expectedTransferDigest: string }, options: YouTubeWorkspaceTransferOptions) {
+  const fields = check(z.object({ expectedTransferDigest: digest }).strict(), input), contexts = transferContexts(sourceInput, destinationInput, options), { source, destination, destinationFields } = contexts;
+  await source.admit("read"); await destination.admit("sync");
+  const receipt = (stored: Stored) => {
+    if (!contexts.includeAnalytics && (stored.value.analytics.length || stored.value.analyticsCoverage !== null)) return undefined;
+    const content = transferContent(active(destination, stored).value);
+    if (transferDigest(contexts, content) !== fields.expectedTransferDigest) return undefined;
+    return { sourceRevision: contexts.sourceFields.expectedRevision, transferDigest: fields.expectedTransferDigest, comments: content.comments.length, dailyRows: content.analytics.length };
+  };
+  const current = await read(destination);
+  if (current?.revision === destinationFields.expectedRevision + 1) {
+    const accepted = receipt(current); if (!accepted) fail("YOUTUBE_CACHE_CONFLICT");
+    await source.admit("read"); await destination.admit("sync"); return { revision: current.revision, ...accepted };
+  }
+  const content = await transferSource(contexts);
+  if (transferDigest(contexts, content) !== fields.expectedTransferDigest) fail("YOUTUBE_CACHE_CONFLICT");
+  const result = await mutate(destination, "sync", destinationFields.expectedRevision, (stored, at) => {
+    if (!emptyTransferTarget(active(destination, stored).value)) fail("YOUTUBE_CACHE_CONFLICT");
+    return { value: { ...empty(destination, at), ...content }, result: { sourceRevision: contexts.sourceFields.expectedRevision,
+      transferDigest: fields.expectedTransferDigest, comments: content.comments.length, dailyRows: content.analytics.length } };
+  }, receipt);
+  await source.admit("read"); return result;
 }
 /** Status projection for workspace readers. No comment body, triage, daily row
  * or provider checkpoint is copied into the returned object. */

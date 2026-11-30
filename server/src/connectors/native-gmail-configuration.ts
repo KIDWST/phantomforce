@@ -10,8 +10,8 @@ import { nativeGooglePrivateRoots } from "./native-gmail-paths.js";
 import { assertNativeGooglePrivateDirectory, type NativeGoogleEncryption } from "./native-gmail-encryption.js";
 
 const revision = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
-const schema = z.object({ version: z.literal(1), revision, enabled: z.boolean(), legacyCoverage: z.enum(["unknown", "complete-managed"]), clients: z.array(z.unknown()).max(20) }).strict();
-export type NativeGoogleOperatorConfiguration = { version: 1; revision: number; enabled: boolean; legacyCoverage: "unknown" | "complete-managed"; clients: GoogleOAuthClientConfiguration[] };
+const schema = z.object({ version: z.literal(1), revision, enabled: z.boolean(), youtubeEnabled: z.boolean().default(false), legacyCoverage: z.enum(["unknown", "complete-managed"]), clients: z.array(z.unknown()).max(20) }).strict();
+export type NativeGoogleOperatorConfiguration = { version: 1; revision: number; enabled: boolean; youtubeEnabled: boolean; legacyCoverage: "unknown" | "complete-managed"; clients: GoogleOAuthClientConfiguration[] };
 export type NativeGoogleClientInput = Omit<GoogleOAuthClientConfiguration, "clientSecret"> & { clientSecret?: string };
 const envelopeSchema = z.object({ version: z.literal(1), revision: revision.refine(value => value > 0), keyId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/u),
   iv: z.string().regex(/^[a-f0-9]{24}$/u), tag: z.string().regex(/^[a-f0-9]{32}$/u), ciphertext: z.string().min(2).max(512 * 1024).regex(/^(?:[a-f0-9]{2})+$/u) }).strict();
@@ -32,7 +32,7 @@ function checked(input: unknown): NativeGoogleOperatorConfiguration {
   catch { return fail("GOOGLE_CONFIGURATION_UNAVAILABLE"); }
 }
 export function nativeGoogleOperatorView(value: NativeGoogleOperatorConfiguration, managedByEnvironment = false) {
-  return { revision: value.revision, enabled: value.enabled, legacyCoverage: value.legacyCoverage, managedByEnvironment,
+  return { revision: value.revision, enabled: value.enabled, youtubeEnabled: value.youtubeEnabled, legacyCoverage: value.legacyCoverage, managedByEnvironment,
     clients: value.clients.map(({ clientSecret: _secret, ...client }) => ({ ...client, features: [...client.features], secretConfigured: true })) };
 }
 export function createNativeGoogleConfigurationStore(input: { env?: Record<string, string | undefined>; encryption: NativeGoogleEncryption }) {
@@ -43,6 +43,7 @@ export function createNativeGoogleConfigurationStore(input: { env?: Record<strin
   const keyId = encryption.keyId, key = createHash("sha256").update("phantomforce:native-google-operator-config:v1\0").update(encryption.secret).digest();
   const external = Boolean(env.PHANTOMFORCE_GOOGLE_OAUTH_CLIENTS), externalClients = configuredGoogleOAuthClients(env);
   const initial = (): NativeGoogleOperatorConfiguration => ({ version: 1, revision: 0, enabled: env.PHANTOMFORCE_NATIVE_GMAIL_ENABLED === "true",
+    youtubeEnabled: env.PHANTOMFORCE_NATIVE_YOUTUBE_ENABLED === "true",
     legacyCoverage: env.PHANTOMFORCE_GOOGLE_LEGACY_COVERAGE === "complete-managed" ? "complete-managed" : "unknown", clients: externalClients });
   const aad = (version: number) => Buffer.from(JSON.stringify(["phantomforce.native-google.operator-config", 1, version, keyId]));
   async function assertRoot(create = false) {
@@ -83,11 +84,11 @@ export function createNativeGoogleConfigurationStore(input: { env?: Record<strin
   return {
     async readPrivate() { return read(); },
     async operatorStatus() { return nativeGoogleOperatorView(await read(), external); },
-    async update(raw: { expectedRevision: number; enabled: boolean; legacyCoverage: "unknown" | "complete-managed"; clients: NativeGoogleClientInput[] },
+    async update(raw: { expectedRevision: number; enabled: boolean; youtubeEnabled?: boolean; legacyCoverage: "unknown" | "complete-managed"; clients: NativeGoogleClientInput[] },
       authorizeChange: (previous: ReturnType<typeof nativeGoogleOperatorView>, next: ReturnType<typeof nativeGoogleOperatorView>) => Promise<boolean>) {
       let fields: typeof raw;
       try {
-        fields = z.object({ expectedRevision: revision, enabled: z.boolean(), legacyCoverage: z.enum(["unknown", "complete-managed"]),
+        fields = z.object({ expectedRevision: revision, enabled: z.boolean(), youtubeEnabled: z.boolean().optional(), legacyCoverage: z.enum(["unknown", "complete-managed"]),
           clients: z.array(z.unknown()).max(20) }).strict().parse(raw) as typeof raw;
         fields = structuredClone(fields);
       } catch { return fail("GOOGLE_CONFIGURATION_INPUT", 400); }
@@ -106,7 +107,7 @@ export function createNativeGoogleConfigurationStore(input: { env?: Record<strin
           });
           clients = parseGoogleOAuthClients(complete);
         } catch { return fail("GOOGLE_CONFIGURATION_INPUT", 400); }
-        const next = checked({ version: 1, revision: previous.revision + 1, enabled: fields.enabled, legacyCoverage: fields.legacyCoverage, clients });
+        const next = checked({ version: 1, revision: previous.revision + 1, enabled: fields.enabled, youtubeEnabled: fields.youtubeEnabled ?? previous.youtubeEnabled, legacyCoverage: fields.legacyCoverage, clients });
         let permitted: unknown;
         try { permitted = await authorizeChange(nativeGoogleOperatorView(previous), nativeGoogleOperatorView(next)); } catch { permitted = false; }
         if (permitted !== true) fail("GOOGLE_CONFIGURATION_AUTHORITY", 403);

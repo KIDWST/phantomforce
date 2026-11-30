@@ -13,6 +13,7 @@ import { createGoogleOAuthStart, consumeGoogleOAuthState } from "./google-oauth-
 import { nativeGooglePrivateRoots, nativeGoogleProjectRoots } from "./native-gmail-paths.js";
 import { createNativeGmailSlotStore, nativeGmailSlotRegistryWriteReceipts, type NativeGmailActive, type NativeGmailAttempt, type NativeGmailSlot } from "./native-gmail-store.js";
 import { nativeGmailRegistryActiveFields, nativeGmailRegistryAttemptFields, inspectNativeGoogleRegistryWriteReceipt } from "./native-google-registry.js";
+import { createNativeYouTubeSlotStore } from "./native-youtube-store.js";
 import { runNativeGoogleRegistryMaintenance } from "./native-google-registry-maintenance.js";
 import { verifyNativeGmailProfile } from "./native-gmail-profile.js";
 import { readGmailInbox, type GmailInboxContinuation, type GmailInboxLimits } from "./gmail-inbox-reader.js";
@@ -327,9 +328,14 @@ export function createNativeGmailRuntime(input: NativeGmailRuntimeOptions = {}) 
       try { await lstat(paths.root); return false; } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
     }
     let entries; try { entries = await opendir(roots.attempts, { bufferSize: 16 }); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-    if (entries) try { let count = 0; while (true) { const entry = await entries.read(); if (!entry) break; if (++count > 512 || !entry.isFile() || !/^gslot_[a-f0-9]{64}\.json$/u.test(entry.name)) fail("NATIVE_GMAIL_CONFLICT"); } } finally { await entries.close(); }
+    if (entries) try { let count = 0; while (true) { const entry = await entries.read(); if (!entry) break; if (++count > 2048 || !entry.isFile() || !/^[gy]slot_[a-f0-9]{64}\.json$/u.test(entry.name)) fail("NATIVE_GMAIL_CONFLICT"); } } finally { await entries.close(); }
+    // The namespace is shared. A filename alone cannot attest a YouTube slot;
+    // authenticate that complete inventory before any registry reconciliation.
+    const youtubeStore = createNativeYouTubeSlotStore({ root: roots.attempts, env, now, registryProjects: roots.projects.map(value => ({ projectId: value.projectId, gateRoot: value.lifecycle })) });
+    let youtubeInventory; try { youtubeInventory = await youtubeStore.scanConfiguration(); } finally { await youtubeStore.close(); }
+    if (!youtubeInventory.complete || youtubeInventory.items.some(row => changedProjects.includes(row.projectId))) return false;
     let cursor: string | undefined, visited = 0; const slots: NativeGmailSlot[] = [];
-    try { do { const batch = await slotStore().scan({ limit: 20, cursor }); cursor = batch.nextCursor || undefined; visited += batch.visited; if (visited > 512 || batch.unavailable) fail("NATIVE_GMAIL_CONFLICT"); slots.push(...batch.items); } while (cursor); }
+    try { do { const batch = await slotStore().scan({ limit: 20, cursor }); cursor = batch.nextCursor || undefined; visited += batch.visited; if (visited > 2048 || batch.unavailable) fail("NATIVE_GMAIL_CONFLICT"); slots.push(...batch.items); } while (cursor); }
     finally { if (cursor) await slotStore().close(cursor); }
     if (slots.some(slot => slot.active && changedProjects.includes(slot.active.projectId) || slot.attempt?.candidate && changedProjects.includes(slot.attempt.projectId) && slot.attempt.phase === "installing")) return false;
     for (const slot of slots) if (slot.attempt && ["pending", "preparing"].includes(slot.attempt.phase)) await slotStore().update(slot.tenantId, { expectedRevision: slot.revision }, draft => { draft.attempt!.phase = "cancelled"; draft.attempt!.authorizationUrl = null; });

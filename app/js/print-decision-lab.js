@@ -1,4 +1,4 @@
-import { buildPrintDecisionLab } from "./print-decision-lab-core.js?v=phantom-live-20261129-261";
+import { buildPrintDecisionLab } from "./print-decision-lab-core.js?v=phantom-live-20261129-262";
 
 const esc = value => String(value ?? "").replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
 const finite = value => typeof value === "number" && Number.isFinite(value);

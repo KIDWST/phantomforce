@@ -8,6 +8,7 @@ import { googleGrantBindingId, type GoogleGrantBinding } from "../src/connectors
 import { nativeGoogleAuthorizationFixture } from "./native-youtube-authorization-fixture.js";
 import { createNativeGmailSlotStore, nativeGmailSlotRegistryWriteReceipts, type NativeGmailActive } from "../src/connectors/native-gmail-store.js";
 import { nativeGmailRegistryActiveFields, nativeGoogleSlotDigest, consumeNativeGoogleRegistryForwardPermit, closeNativeGoogleRegistryPublication } from "../src/connectors/native-google-registry.js";
+import { inspectNativeGoogleRegistryCoverage, observeLegacyNativeGoogleRegistry } from "../src/connectors/native-google-registry-inventory.js";
 
 const root = await mkdtemp(join(tmpdir(), "pf-native-registry-lifecycle-")), projectId = "fixture-registry-lifecycle", clientId = "fixture.apps.googleusercontent.com", gateRoot = join(root, "lifecycle"), slotsRoot = join(root, "slots");
 const env = { PHANTOMFORCE_OAUTH_VAULT_SECRET: "fixture-native-registry-lifecycle-key-0123456789", PHANTOMFORCE_OAUTH_VAULT_KEY_ID: "fixture-v1" };
@@ -48,7 +49,7 @@ async function publish(active: NativeGmailActive) {
 }
 async function coverage() {
   const offered = await coordinator.claimNativeRegistryCoverage(); check(Boolean(offered.claim), "Coverage claim is available after forward leases");
-  return coordinator.attestNativeRegistryCoverage(await store.inspectRegistryCoverage(offered.claim!));
+  return coordinator.attestNativeRegistryCoverage(await inspectNativeGoogleRegistryCoverage(offered.claim!, { root: slotsRoot, env, now: () => clock, registryProjects: [{ projectId, gateRoot }] }));
 }
 async function cleanupOne() {
   const offered = await coordinator.claimNativeRegistryCleanup(); check(Boolean(offered.claim), "Exact-instance cleanup claim is available");
@@ -61,7 +62,7 @@ try {
   await coverage();
   check(!(await coordinator.recordNativeRegistryCoverageFailure(staleCoverage, "scan_failed")).recorded && (await coordinator.nativeRegistryCleanupStatus()).coverage === "managed", "An old failed scan cannot downgrade newer successful coverage");
   const expiredCoverage = (await coordinator.claimNativeRegistryCoverage()).claim!; clock += 5001;
-  await rejected(store.inspectRegistryCoverage(expiredCoverage), "GOOGLE_NATIVE_REGISTRY_PERMIT");
+  await rejected(inspectNativeGoogleRegistryCoverage(expiredCoverage, { root: slotsRoot, env, now: () => clock, registryProjects: [{ projectId, gateRoot }] }), "GOOGLE_NATIVE_REGISTRY_PERMIT");
   check((await coordinator.recordNativeRegistryCoverageFailure(expiredCoverage, "scan_expired")).recorded && (await coordinator.nativeRegistryCleanupStatus()).coverage === "unverified", "Expired issued scan evidence can invalidate its matching old coverage only");
   await coverage();
   const first = grant("hot-flash-docs", "principal-a"), peer = grant("gridiron-queens", "principal-b"), activeA = await install(first), activeB = await install(peer);
@@ -119,7 +120,7 @@ try {
   const cipher = createCipheriv("aes-256-gcm", key, iv); cipher.setAAD(Buffer.from(JSON.stringify(["phantomforce.native-gmail-slot.v1", envelope.tenantDigest, legacy.revision, envelope.keyId])));
   const sealed = Buffer.concat([cipher.update(JSON.stringify(legacy)), cipher.final()]);
   await writeFile(peerPath, JSON.stringify({ ...envelope, iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), ciphertext: sealed.toString("base64") }));
-  const observationClaim = (await coordinator.claimNativeRegistryCoverage()).claim!, observed = await store.observeLegacyRegistry(observationClaim);
+  const observationClaim = (await coordinator.claimNativeRegistryCoverage()).claim!, observed = await observeLegacyNativeGoogleRegistry(observationClaim, { root: slotsRoot, env, now: () => clock, registryProjects: [{ projectId, gateRoot }] });
   check(observed.observations.length === 1 && observed.unavailable === 0, "Only authenticated legacy MAIN candidate supplies migration evidence");
   const adoption = await coordinator.prepareNativeGmailRegistryAdoption(observed.observations[0]);
   check(adoption.cleanupOnly && (await coordinator.nativeRegistryCleanupStatus()).coverage === "unverified", "Ambiguous candidate adoption is cleanup-only and atomically invalidates managed coverage");
@@ -129,7 +130,7 @@ try {
   check((await store.read(peer.tenantId)).attempt === null && (await coordinator.load(actor, peer, "gmail.readonly")).accessToken === beforeAmbiguous.accessToken
     && !(await coordinator.nativeRegistryCleanupStatus()).privacyComplete, "Metadata cleanup preserves the active peer grant and keeps privacy completion false pending owner recovery");
   const unknown = join(slotsRoot, "unknown-private-copy.bin"), unknownBytes = Buffer.from("fixture unknown data preserved"); await writeFile(unknown, unknownBytes);
-  const scan = (await coordinator.claimNativeRegistryCoverage()).claim!, bad = await store.inspectRegistryCoverage(scan);
+  const scan = (await coordinator.claimNativeRegistryCoverage()).claim!, bad = await inspectNativeGoogleRegistryCoverage(scan, { root: slotsRoot, env, now: () => clock, registryProjects: [{ projectId, gateRoot }] });
   await rejected(coordinator.attestNativeRegistryCoverage(bad), "GOOGLE_LIFECYCLE_COVERAGE");
   check((await coordinator.recordNativeRegistryCoverageFailure(bad, "unknown_entry")).recorded && !(await coordinator.nativeRegistryCleanupStatus()).privacyComplete,
     "Authenticated bad scan invalidates coverage instead of retaining earlier completion");

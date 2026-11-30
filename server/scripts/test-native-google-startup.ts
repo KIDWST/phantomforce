@@ -10,6 +10,8 @@ import { nativeGooglePrivateRoots } from "../src/connectors/native-gmail-paths.j
 import { loadNativeGoogleEncryption } from "../src/connectors/native-gmail-encryption.js";
 import { createNativeGoogleConfigurationStore } from "../src/connectors/native-gmail-configuration.js";
 import { createNativeGmailSlotStore } from "../src/connectors/native-gmail-store.js";
+import { createNativeYouTubeSlotStore } from "../src/connectors/native-youtube-store.js";
+import { nativeYouTubeSlotDigest } from "../src/connectors/native-google-registry.js";
 import { createGoogleGrantLifecycle } from "../src/connectors/google-grant-lifecycle.js";
 import { googleGrantDocumentPath } from "../src/connectors/google-grant-vault.js";
 import { nativeGoogleAuthorizationFixture } from "./native-youtube-authorization-fixture.js";
@@ -91,6 +93,26 @@ try {
   await writeFile(slotPath, firstSlot); await unlink(slotPath + ".pending");
   const wrongSlotPending = join(roots.attempts, "gslot_" + "f".repeat(64) + ".json.pending"); await writeFile(wrongSlotPending, nextSlot);
   check(!(await readNativeGoogleStartupPlan(env, { quiescent: true })).complete && (await readFile(wrongSlotPending)).equals(nextSlot), "A correctly shaped slot filename is insufficient when its encrypted tenant digest differs."); await unlink(wrongSlotPending);
+  const youtubeStore = createNativeYouTubeSlotStore({ root: roots.attempts, env }), youtubeTenant = "gridiron-queens";
+  await youtubeStore.createRecord(youtubeTenant, { expectedRevision: 0 });
+  const youtubePath = join(roots.attempts, "yslot_" + nativeYouTubeSlotDigest(youtubeTenant) + ".json"), youtubeFirst = await readFile(youtubePath);
+  await youtubeStore.createRecord(youtubeTenant, { expectedRevision: 1 }); const youtubeNext = await readFile(youtubePath); await youtubeStore.close();
+  await writeFile(youtubePath, youtubeFirst); await writeFile(youtubePath + ".pending", youtubeNext);
+  const youtubePlan = await readNativeGoogleStartupPlan(env, { quiescent: true }), youtubeReceipt = youtubePlan.manifest.find(row => row.kind === "youtube-slot-pending");
+  check(youtubePlan.complete && youtubeReceipt?.kind === "youtube-slot-pending" && youtubeReceipt.sha256 === createHash("sha256").update(youtubeNext).digest("hex")
+    && youtubeReceipt.byteLength === youtubeNext.length && Object.keys(youtubeReceipt).length === 5 && youtubePlan.manifest.some(row => row.kind === "youtube-attempt" && row.lockPath === youtubePath + ".lock"), "YouTube startup authenticates exact main and pending bytes with separate typed recovery kinds.");
+  check((await readFile(youtubePath)).equals(youtubeFirst) && (await readFile(youtubePath + ".pending")).equals(youtubeNext), "Startup never promotes pending multi-channel records or modifies main data.");
+  await writeFile(youtubePath + ".pending", "partial-youtube-slot");
+  check(!(await readNativeGoogleStartupPlan(env, { quiescent: true })).complete && await readFile(youtubePath + ".pending", "utf8") === "partial-youtube-slot", "Corrupt YouTube pending data stays preserved without a recovery receipt.");
+  await unlink(youtubePath); await writeFile(youtubePath + ".pending", youtubeFirst);
+  check((await readNativeGoogleStartupPlan(env, { quiescent: true })).complete, "First-revision pending YouTube slots can prove technical recovery ownership without establishing a channel.");
+  await writeFile(youtubePath + ".pending", youtubeNext);
+  check(!(await readNativeGoogleStartupPlan(env, { quiescent: true })).complete, "Missing YouTube heads cannot accept a later pending revision gap.");
+  await writeFile(youtubePath, youtubeFirst); await unlink(youtubePath + ".pending");
+  const wrongYouTubePending = join(roots.attempts, "yslot_" + "f".repeat(64) + ".json.pending"); await writeFile(wrongYouTubePending, youtubeNext);
+  check(!(await readNativeGoogleStartupPlan(env, { quiescent: true })).complete && (await readFile(wrongYouTubePending)).equals(youtubeNext), "YouTube pending recovery rejects a valid ciphertext under another tenant digest."); await unlink(wrongYouTubePending);
+  const unprovenYouTube = join(roots.attempts, "yslot_" + "f".repeat(64) + ".json.lock"); await writeFile(unprovenYouTube, "");
+  check((await readNativeGoogleStartupPlan(env, { quiescent: true })).reason === "GOOGLE_STARTUP_UNPROVEN_LOCK", "A YouTube slot-shaped lock still needs authenticated ownership."); await unlink(unprovenYouTube);
   const unindexed = join(roots.attempts, "gslot_" + "f".repeat(64) + ".json.lock"); await writeFile(unindexed, "");
   check((await readNativeGoogleStartupPlan(env, { quiescent: true })).reason === "GOOGLE_STARTUP_UNPROVEN_LOCK", "A correctly shaped but unproven slot lock still pauses."); await unlink(unindexed);
   const orphan = join(project.cache, "a".repeat(64) + ".json.lock"); await mkdir(project.cache, { recursive: true }); await writeFile(orphan, "");

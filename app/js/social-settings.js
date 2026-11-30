@@ -1,7 +1,9 @@
 /* Provider-verified social accounts. Public references never imply authorization. */
-import { currentTenantId, session as accessSession } from "./store.js?v=phantom-live-20261129-261";
-import { loadSocialAccounts, saveSocialAccounts } from "./contenthub.js?v=phantom-live-20261129-261";
-import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261129-261";
+import { currentTenantId, session as accessSession } from "./store.js?v=phantom-live-20261129-262";
+import { loadSocialAccounts, saveSocialAccounts } from "./contenthub.js?v=phantom-live-20261129-262";
+import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261129-262";
+import { renderYouTubeWorkspaceSettings } from "./youtube-workspace-settings.js?v=phantom-live-20261129-262";
+import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261129-262";
 
 const API = "/phantom-ai/ops/social-oauth";
 const esc = (value = "") => String(value).replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -18,12 +20,13 @@ export function renderSocialSettings(el, opts = {}) {
   const tenantId = currentTenantId(), scope = scopeKey(), owner = canManageSocialProviderApps();
   const requests = new Set();
   const state = { loaded: false, loading: false, canManage: false, error: "", notice: "", connectors: [], selections: [], setup: null, setupError: "", setupOpen: "", busy: "", pending: "", handoff: null, confirmDisconnect: "" };
-  let disposed = false, poll = null, pollDeadline = 0, statusRequest = null, pendingRevision = "";
+  let disposed = false, poll = null, pollDeadline = 0, statusRequest = null, pendingRevision = "", youtubeController = null;
   const active = () => !disposed && mounted === controller && el.isConnected && scope === scopeKey();
   const controller = { refresh: refreshSocialOAuthStatus, destroy() {
     disposed = true;
     if (poll) clearTimeout(poll);
     requests.forEach(request => request.abort());
+    youtubeController?.destroy(); youtubeController = null;
     window.removeEventListener("message", onMessage);
     window.removeEventListener("storage", onStorage);
     window.removeEventListener("focus", onReturn);
@@ -151,6 +154,7 @@ export function renderSocialSettings(el, opts = {}) {
       <button class="btn btn-primary" type="submit" ${state.busy ? "disabled" : ""}>Save provider app</button></form>`;
   }
   function card(account) {
+    if (account.id === "youtube") return '<article class="social-account-card" data-social-card="youtube" data-native-youtube-settings></article>';
     const connector = state.connectors.find(item => item.id === account.id), selection = state.selections.find(item => item.platform === account.id);
     const connected = Boolean(connector?.configured), capability = connector?.capabilityStatus;
     const status = selection ? "Choose account" : state.pending === account.id ? "Waiting for sign-in" : state.loading && !state.loaded ? "Checking…" : state.error && !state.loaded ? "Not verified" : connector?.connectionStatus === "REAUTH_REQUIRED" ? "Reconnect needed" : connected ? (connector.connectionStatus === "LIMITED_PERMISSIONS" ? "Limited permissions" : "Connected") : connector?.oauthConfigured ? "Ready to connect" : "Provider setup required";
@@ -171,9 +175,15 @@ export function renderSocialSettings(el, opts = {}) {
   }
   function paint() {
     if (!active()) return;
-    const accounts = loadSocialAccounts(), connected = state.connectors.filter(item => item.configured).length, heading = opts.standalone ? "h1" : "h3";
-    el.innerHTML = `<section class="social-accounts" aria-busy="${state.loading}"><header class="social-accounts-heading"><div><${heading}>Social accounts</${heading}><span>${state.loaded ? `${connected} connected` : state.error ? "Connection check failed" : "Checking connections"}</span></div><button class="btn" data-social-refresh ${state.loading ? "disabled" : ""}>${state.loading ? "Checking…" : "Refresh"}</button></header>${state.error ? `<p class="social-account-alert" role="alert">${esc(state.error)}</p>` : ""}${state.notice ? `<p class="social-account-notice" role="status">${esc(state.notice)}</p>` : ""}<div class="social-accounts-grid">${accounts.map(card).join("")}</div></section>`;
-    el.querySelector("[data-social-refresh]")?.addEventListener("click", () => { void refreshSocialOAuthStatus(); void refreshSetup(); });
+    const previousYouTube = el.querySelector("[data-native-youtube-settings]");
+    const accounts = loadSocialAccounts(), connected = state.connectors.filter(item => item.id !== "youtube" && item.configured).length, heading = opts.standalone ? "h1" : "h3";
+    const connectionCount = accounts.some(item => item.id === "youtube") ? `${connected} other platforms connected` : `${connected} connected`;
+    el.innerHTML = `<section class="social-accounts" aria-busy="${state.loading}"><header class="social-accounts-heading"><div><${heading}>Social accounts</${heading}><span>${state.loaded ? connectionCount : state.error ? "Connection check failed" : "Checking connections"}</span></div><button class="btn" data-social-refresh ${state.loading ? "disabled" : ""}>${state.loading ? "Checking…" : "Refresh"}</button></header>${state.error ? `<p class="social-account-alert" role="alert">${esc(state.error)}</p>` : ""}${state.notice ? `<p class="social-account-notice" role="status">${esc(state.notice)}</p>` : ""}<div class="social-accounts-grid">${accounts.map(card).join("")}</div></section>`;
+    el.querySelector("[data-social-refresh]")?.addEventListener("click", () => { void refreshSocialOAuthStatus(); void refreshSetup(); void youtubeController?.refresh(); });
+    const youtubeMount = el.querySelector("[data-native-youtube-settings]");
+    if (youtubeMount && previousYouTube && youtubeController) youtubeMount.replaceWith(previousYouTube);
+    else if (youtubeMount) youtubeController = renderYouTubeWorkspaceSettings(youtubeMount, { ...opts,
+      onOpenProviderSetup: owner ? (opts.onOpenProviderSetup || (trigger => openGmailProviderSetup({ trigger }))) : undefined });
     el.querySelectorAll("[data-social-open]").forEach(button => button.onclick = () => { const account = accounts.find(item => item.id === button.dataset.socialOpen); if (account && active()) void requestSocialOAuthStart(account); });
     el.querySelectorAll("[data-social-setup]").forEach(button => button.onclick = () => { state.setupOpen = state.setupOpen === button.dataset.socialSetup ? "" : button.dataset.socialSetup; paint(); void refreshSetup(); });
     el.querySelectorAll("[data-social-selection]").forEach(form => form.onsubmit = event => { event.preventDefault(); const platform = form.dataset.socialSelection, selection = state.selections.find(item => item.platform === platform); if (selection) void mutate(platform, "select-asset", { selectionId: selection.selectionId, pageId: new FormData(form).get("pageId") }, "Account selected."); });

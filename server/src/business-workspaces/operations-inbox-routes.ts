@@ -3,22 +3,62 @@ import { requireAccessSession, type AccessSession } from "../access/session.js";
 import { getPaywallDecision } from "../access/paywall.js";
 import { bindBusinessRequest, businessCanManage, selectedBusinessTenant } from "./business-scope.js";
 import { createOperationsInboxCategory, createOperationsInboxItem, getOperationsInbox, syncOperationsInbox,
-  updateOperationsInboxCategory, updateOperationsInboxItem, type OperationsInboxOptions } from "./operations-inbox.js";
+  updateOperationsInboxCategory, updateOperationsInboxItem, mergeOperationsInboxEphemeral,
+  type OperationsInboxEphemeralAdapter, type OperationsInboxEphemeralSnapshot, type OperationsInboxRequestActor, type OperationsInboxOptions } from "./operations-inbox.js";
 import { defaultOperationsInboxSources } from "./operations-inbox-sources.js";
+import { loadCurrentGmailMailboxSession } from "../connectors/gmail-mailbox-access.js";
+import { businessError } from "./business-scope.js";
 
 export type OperationsInboxRouteOptions = OperationsInboxOptions & {
   authorize?: (request: FastifyRequest, reply: FastifyReply) => AccessSession | undefined;
   canWrite?: (session: AccessSession, tenantId: string) => boolean;
+  loadCurrentSession?: typeof loadCurrentGmailMailboxSession;
+  ephemeralFactory?: (actor: OperationsInboxRequestActor) => OperationsInboxEphemeralAdapter | Promise<OperationsInboxEphemeralAdapter>;
+  allowedOrigins?: string[];
 };
 export function registerOperationsInboxRoutes(app: FastifyInstance, options: OperationsInboxRouteOptions = {}) {
+  const loadSession = options.loadCurrentSession || loadCurrentGmailMailboxSession, factory = options.ephemeralFactory,
+    origins = [...(options.allowedOrigins || ["https://app.phantomforce.online", "https://admin.phantomforce.online"])];
   function context(request: FastifyRequest, reply: FastifyReply, write = false) {
     const original = (options.authorize || requireAccessSession)(request, reply); if (!original) return null;
-    const session = bindBusinessRequest(request, original);
+    const session = bindBusinessRequest(request, structuredClone(original));
     const tenantId = selectedBusinessTenant(session, write ? (request.body as { tenant_id?: unknown })?.tenant_id : (request.query as { tenant_id?: unknown })?.tenant_id);
     const canManage = businessCanManage(session, tenantId) && (options.canWrite ? options.canWrite(session, tenantId) : getPaywallDecision(session).canWrite);
     if (write && !canManage) { reply.code(403).send({ ok: false, error: "Business owner or administrator write access is required." }); return null; }
     const configured = options.projectors || options.sources || options.syncSources ? options : { ...defaultOperationsInboxSources(tenantId), root: options.root };
-    return { tenantId, canManage, configured };
+    const actor = session.userId && session.authSessionId && session.id === "db:" + session.authSessionId
+      ? Object.freeze({ tenantId, userId: session.userId, authSessionId: session.authSessionId }) : null;
+    return { tenantId, canManage, configured, actor };
+  }
+  type Context = NonNullable<ReturnType<typeof context>>;
+  async function privateAdapter(ctx: Context) {
+    if (!factory || !ctx.actor) return null; const actor = ctx.actor;
+    const permission = async () => {
+      try { const fresh = await loadSession(actor.authSessionId), members = fresh?.memberships?.filter(row => row.orgId === actor.tenantId) || [];
+        return Boolean(fresh && fresh.id === "db:" + actor.authSessionId && fresh.authSessionId === actor.authSessionId && fresh.userId === actor.userId
+          && members.length === 1 && ["owner", "admin"].includes(members[0].role));
+      } catch { return false; }
+    };
+    const denied: OperationsInboxEphemeralAdapter = { read: async () => unavailable(), sync: async () => unavailable(), triage: async () => { throw businessError("INBOX_PRIVATE_AUTHORITY", "Current signed-in workspace manager access is required.", 403); } };
+    if (!await permission()) return { adapter: denied, permission };
+    try { const adapter = await factory(actor); return { adapter: await permission() ? adapter : denied, permission }; }
+    catch { return { adapter: { ...denied, triage: async () => { throw businessError("INBOX_PRIVATE_UNAVAILABLE", "Private source data could not be verified.", 503); } }, permission }; }
+  }
+  function privateOrigin(request: FastifyRequest) {
+    if (typeof request.headers.origin !== "string" || !origins.includes(request.headers.origin) || request.headers["sec-fetch-site"] === "cross-site"
+      || !/^application\/json(?:\s*;|$)/u.test(String(request.headers["content-type"] || "").toLowerCase())) throw businessError("INBOX_PRIVATE_ORIGIN", "Use the signed-in workspace inbox to update private sources.", 403);
+  }
+  const unavailable = (): OperationsInboxEphemeralSnapshot => ({ items: [], sources: [{ id: "native-youtube", label: "YouTube comments", available: false,
+    connectionState: "unavailable", analyticsState: "not_connected", inboxState: "error", detail: "Private YouTube comments could not be verified. Other inbox sources remain available.", lastSyncedAt: null }] });
+  async function privateView(ctx: Context, selected: Awaited<ReturnType<typeof privateAdapter>>, sync = false) {
+    if (!selected) return null;
+    try { const value = await (sync ? selected.adapter.sync() : selected.adapter.read()); return await selected.permission() ? value : unavailable(); }
+    catch { return unavailable(); }
+  }
+  function merged(ctx: Context, base: Awaited<ReturnType<typeof getOperationsInbox>>, extra: OperationsInboxEphemeralSnapshot | null) {
+    if (!extra) return base;
+    try { return mergeOperationsInboxEphemeral(ctx.tenantId, base, extra); }
+    catch { return mergeOperationsInboxEphemeral(ctx.tenantId, base, unavailable()); }
   }
   function failure(error: unknown, reply: FastifyReply) {
     const value = error as { statusCode?: number; code?: string; message?: string };
@@ -27,16 +67,19 @@ export function registerOperationsInboxRoutes(app: FastifyInstance, options: Ope
   }
   const prefix = "/api/business-workspaces/inbox";
   app.get(prefix, async (request, reply) => {
-    reply.header("cache-control", "no-store");
+    reply.header("cache-control", "private, no-store").header("pragma", "no-cache").header("x-content-type-options", "nosniff");
     try { const ctx = context(request, reply); if (!ctx) return reply;
-      return { ok: true, tenant_id: ctx.tenantId, canManage: ctx.canManage, ...await getOperationsInbox(ctx.tenantId, ctx.configured) };
+      const base = await getOperationsInbox(ctx.tenantId, ctx.configured), selected = await privateAdapter(ctx), extra = await privateView(ctx, selected);
+      return { ok: true, tenant_id: ctx.tenantId, canManage: ctx.canManage, ...merged(ctx, base, extra) };
     } catch (error) { return failure(error, reply); }
   });
   app.post(prefix + "/sync", async (request, reply) => {
     try { const ctx = context(request, reply, true); if (!ctx) return reply;
       const body = { ...((request.body || {}) as Record<string, unknown>) }; delete body.tenant_id;
       if (Object.keys(body).length) return reply.code(400).send({ ok: false, error: "Source sync takes no editable provider fields." });
-      return { ok: true, tenant_id: ctx.tenantId, canManage: ctx.canManage, ...await syncOperationsInbox(ctx.tenantId, ctx.configured) };
+      const selected = await privateAdapter(ctx); if (selected) privateOrigin(request);
+      const base = await syncOperationsInbox(ctx.tenantId, ctx.configured), extra = await privateView(ctx, selected, true);
+      return { ok: true, tenant_id: ctx.tenantId, canManage: ctx.canManage, ...merged(ctx, base, extra) };
     } catch (error) { return failure(error, reply); }
   });
   app.post(prefix + "/items", async (request, reply) => {
@@ -49,7 +92,16 @@ export function registerOperationsInboxRoutes(app: FastifyInstance, options: Ope
   app.patch(prefix + "/items/:id", async (request, reply) => {
     try { const ctx = context(request, reply, true); if (!ctx) return reply;
       const { tenant_id: _tenant, ...input } = (request.body || {}) as Record<string, unknown>;
-      return { ok: true, tenant_id: ctx.tenantId, item: await updateOperationsInboxItem(ctx.tenantId, (request.params as { id: string }).id, input, ctx.configured) };
+      const id = (request.params as { id: string }).id, base = await getOperationsInbox(ctx.tenantId, ctx.configured);
+      if (!base.items.some(item => item.id === id)) {
+        const selected = await privateAdapter(ctx);
+        if (selected) {
+          privateOrigin(request); const item = await selected.adapter.triage(id, input);
+          if (!await selected.permission()) throw businessError("INBOX_PRIVATE_AUTHORITY", "Current workspace access is required.", 403);
+          if (item) return { ok: true, tenant_id: ctx.tenantId, item };
+        }
+      }
+      return { ok: true, tenant_id: ctx.tenantId, item: await updateOperationsInboxItem(ctx.tenantId, id, input, ctx.configured) };
     } catch (error) { return failure(error, reply); }
   });
   app.post(prefix + "/categories", async (request, reply) => {

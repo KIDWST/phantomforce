@@ -18,7 +18,7 @@ async function rejects(work: Promise<unknown>, code: string) {
 try {
   const store = createNativeGoogleConfigurationStore({ env, encryption });
   const initial = await store.operatorStatus();
-  check(initial.revision === 0 && !initial.enabled && initial.clients.length === 0 && initial.legacyCoverage === "unknown", "Unconfigured provider remains disabled and unverified");
+  check(initial.revision === 0 && !initial.enabled && !initial.youtubeEnabled && initial.clients.length === 0 && initial.legacyCoverage === "unknown", "Unconfigured providers remain independently disabled and unverified");
   await assert.rejects(readdir(env.PHANTOMFORCE_GOOGLE_DATA_DIR), { code: "ENOENT" }); checks++;
   const input = { expectedRevision: 0, enabled: true, legacyCoverage: "complete-managed" as const, clients: [client] };
   await rejects(store.update(input, async () => false), "GOOGLE_CONFIGURATION_AUTHORITY");
@@ -55,6 +55,12 @@ try {
   const fourth = await store.update(mutable, async () => { mutable.clients[0].clientSecret = "mutated-unvalidated-secret"; return true; });
   check(fourth.revision === 4 && (await store.readPrivate()).clients[0].clientSecret === client.clientSecret, "Caller mutation after validation cannot change a queued secret");
   check((await readdir(env.PHANTOMFORCE_GOOGLE_DATA_DIR)).join(",") === "oauth-clients.encrypted.json", "Settled writes leave no plaintext or pending/lock artifacts");
+  const youtube = await store.update({ ...input, expectedRevision: 4, enabled: false, youtubeEnabled: true }, async () => true);
+  check(youtube.youtubeEnabled && !youtube.enabled, "YouTube can be allowed independently while the Gmail switch stays disabled");
+  const legacySave = await store.update({ ...input, expectedRevision: 5, enabled: false }, async () => true);
+  check(legacySave.youtubeEnabled && !legacySave.enabled, "An older configuration client omitting YouTube cannot silently change its independent switch");
+  const youtubeOff = await store.update({ ...input, expectedRevision: 6, enabled: true, youtubeEnabled: false }, async () => true);
+  check(!youtubeOff.youtubeEnabled && youtubeOff.enabled, "YouTube remains off when explicitly disabled without changing Gmail behavior");
   const managedEnv = { ...env, PHANTOMFORCE_GOOGLE_DATA_DIR: join(root, "managed"), PHANTOMFORCE_GOOGLE_OAUTH_CLIENTS: JSON.stringify([client]), PHANTOMFORCE_NATIVE_GMAIL_ENABLED: "true" };
   const managed = createNativeGoogleConfigurationStore({ env: managedEnv, encryption });
   check((await managed.operatorStatus()).managedByEnvironment && (await managed.readPrivate()).clients[0].clientSecret === client.clientSecret, "Existing explicit server registry is read without copying it to a file");

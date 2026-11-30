@@ -8,7 +8,8 @@ import { nativeGmailFixture, fixtureClient } from "./native-gmail-fixture.js";
 import { createGoogleGrantLifecycle } from "../src/connectors/google-grant-lifecycle.js";
 import { createGmailMailboxAuthorizer } from "../src/connectors/gmail-mailbox-access.js";
 import { nativeGmailRegistryActiveFields, inspectNativeGoogleRegistryCleanupReceipt, consumeNativeGoogleRegistryForwardPermit, closeNativeGoogleRegistryPublication } from "../src/connectors/native-google-registry.js";
-import { nativeGmailSlotRegistryWriteReceipts, cleanupNativeGmailRegistry, inspectNativeGmailRegistryCoverage, observeLegacyNativeGmailRegistry, adoptNativeGmailRegistry } from "../src/connectors/native-gmail-store.js";
+import { nativeGmailSlotRegistryWriteReceipts, cleanupNativeGmailRegistry, adoptNativeGmailRegistry } from "../src/connectors/native-gmail-store.js";
+import { inspectNativeGoogleRegistryCoverage as inspectNativeGmailRegistryCoverage, observeLegacyNativeGoogleRegistry as observeLegacyNativeGmailRegistry } from "../src/connectors/native-google-registry-inventory.js";
 
 const fixture = await nativeGmailFixture(), paths = fixture.runtime.roots.projects[0], actor = { kind: "human" as const, actorId: fixture.ctx.userId, sessionId: fixture.ctx.authSessionId };
 const storeOptions = { root: fixture.runtime.roots.attempts, env: fixture.env, now: fixture.options.now,

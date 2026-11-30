@@ -21,6 +21,7 @@ export type NativeYouTubeRefreshSource = {
 };
 export type NativeYouTubeRefreshInput = {
   actorId: string; sessionId: string; tenantId: string; authorizationAttemptVersion: number;
+  connectionRecordId: string;
   feature: NativeYouTubeRefreshFeature; client: GoogleOAuthClientConfiguration; source: NativeYouTubeRefreshSource;
 };
 export type NativeYouTubeRefreshOptions = NativeYouTubeChannelOptions & { refreshTimeoutMs?: number };
@@ -43,13 +44,14 @@ const sourceSchema = z.object({ identity: GoogleGrantIdentitySchema, credentialR
   authorizationFence: z.object({ projectId: label, projectAuthEpoch: integer, registryRevision: integer }).strict() });
 const contextSchema = z.object({ actorId: label, sessionId: z.string().regex(/^[\x21-\x7e]{16,1024}$/u),
   tenantId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/u), authorizationAttemptVersion: integer.positive(),
+  connectionRecordId: z.string().regex(/^[A-Za-z0-9_-]{43}$/u),
   feature: z.enum(["youtube-inbox", "youtube-analytics"]), source: sourceSchema });
 const tokenSchema = z.object({ accessToken: token, refreshToken: token.nullable().optional(), expiresAt: z.string().datetime(), scopes }).strict();
 const hash = (value: string) => createHash("sha256").update(value).digest("hex");
 const equal = (left: string, right: string) => timingSafeEqual(Buffer.from(left, "hex"), Buffer.from(right, "hex"));
 type Snapshot = z.infer<typeof contextSchema>;
 type ProofRecord = { contextFingerprint: string; tokenFingerprint: string; issuedAt: number; expiresAt: number;
-  credentialRevision: number; channelProof: VerifiedNativeYouTubeChannel };
+  credentialRevision: number; channelProof: VerifiedNativeYouTubeChannel; monotonicDeadline: number };
 const proofs = new WeakMap<object, Readonly<ProofRecord>>();
 function requiredScopes(values: readonly string[], feature: NativeYouTubeRefreshFeature) {
   if (!values.includes("openid") || !values.includes(YOUTUBE_READONLY_SCOPE)
@@ -67,7 +69,7 @@ function snapshot(input: unknown): Snapshot {
 }
 function contextFingerprint(value: Snapshot) {
   return hash(JSON.stringify(["phantomforce.native-youtube-refresh-source", 1, value.actorId, hash(value.sessionId), value.tenantId,
-    value.authorizationAttemptVersion, value.feature, googleGrantRevokeGroupId(value.source.identity), value.source]));
+    value.authorizationAttemptVersion, value.connectionRecordId, value.feature, googleGrantRevokeGroupId(value.source.identity), value.source]));
 }
 function tokenSnapshot(value: unknown) {
   const parsed = tokenSchema.safeParse(value); if (!parsed.success || !Number.isFinite(Date.parse(parsed.data.expiresAt))) youtubeFail("YOUTUBE_PROOF_REQUIRED");
@@ -132,7 +134,7 @@ export async function verifyNativeYouTubeRefresh(input: NativeYouTubeRefreshInpu
       if (expiresAt <= issuedAt) youtubeFail("YOUTUBE_PROOF_REQUIRED");
       const refreshProof = Object.freeze(Object.create(null)) as NativeYouTubeRefreshProof;
       proofs.set(refreshProof, Object.freeze({ contextFingerprint: contextFingerprint(captured), tokenFingerprint: tokenFingerprint(tokenSnapshot(tokens)),
-        issuedAt, expiresAt, credentialRevision, channelProof }));
+        issuedAt, expiresAt, credentialRevision, channelProof, monotonicDeadline: performance.now() + expiresAt - issuedAt }));
       return Object.freeze({ tokens, channelProof, refreshProof });
     })();
     return await Promise.race([work, new Promise<never>((_, reject) => {
@@ -155,7 +157,7 @@ export async function verifyNativeYouTubeRefresh(input: NativeYouTubeRefreshInpu
 export function assertNativeYouTubeRefreshProof(proof: unknown, expected: NativeYouTubeRefreshExpected, now: number = Date.now()): void {
   try {
     const saved = proof && typeof proof === "object" ? proofs.get(proof) : undefined;
-    if (!saved || !Number.isSafeInteger(now) || now < saved.issuedAt || now >= saved.expiresAt) youtubeFail("YOUTUBE_PROOF_REQUIRED");
+    if (!saved || performance.now() >= saved.monotonicDeadline || !Number.isSafeInteger(now) || now < saved.issuedAt || now >= saved.expiresAt) youtubeFail("YOUTUBE_PROOF_REQUIRED");
     const captured = snapshot(expected), tokens = tokenSnapshot(expected.tokens);
     if (expected.channelProof !== saved.channelProof || expected.credentialRevision !== saved.credentialRevision
       || expected.credentialRevision !== captured.source.credentialRevision + 1

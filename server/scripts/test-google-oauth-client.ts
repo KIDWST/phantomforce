@@ -116,7 +116,7 @@ try {
   const youtubeClient = { ...client, features: ["youtube-inbox", "youtube-analytics"] as ["youtube-inbox", "youtube-analytics"] };
   const youtubeScope = "https://www.googleapis.com/auth/youtube.readonly", analyticsScope = "https://www.googleapis.com/auth/yt-analytics.readonly";
   async function youtubePending(changes: Partial<GoogleOAuthStateContext> = {}) {
-    const actualContext: GoogleOAuthStateContext = { ...context, feature: "youtube-analytics", authorizationId: randomBytes(32).toString("base64url"), connectionRevision: 17, ...changes };
+    const actualContext: GoogleOAuthStateContext = { ...context, feature: "youtube-analytics", authorizationId: randomBytes(32).toString("base64url"), connectionRecordId: "R".repeat(43), connectionRevision: 17, ...changes };
     const start = await createGoogleOAuthStart(actualContext, stateOptions);
     return { context: actualContext, pending: await consumeGoogleOAuthState(new URL(start.authorizationUrl).searchParams.get("state")!, actualContext, stateOptions) };
   }
@@ -130,10 +130,10 @@ try {
   const youtubeConnected = await exchangeGoogleOAuthCode("fixture-code", actualYoutube.pending, youtubeClient, { ...options, fetcher: fetcherFor(grantedYoutube(actualYoutube.pending)) });
   const receipt = youtubeConnected.authorizationReceipt;
   check(receipt && Object.isFrozen(receipt) && Reflect.ownKeys(receipt).length === 0 && JSON.stringify(receipt) === "{}", "Only a successful actual consumed reference issues a sealed secret-free receipt");
-  const expected: GoogleOAuthAuthorizationReceiptExpected = { actorId: context.actorId, sessionId: context.sessionId, tenantId: context.tenantId, feature: "youtube-analytics",
+  const expected = { actorId: context.actorId, sessionId: context.sessionId, tenantId: context.tenantId, feature: "youtube-analytics", connectionRecordId: "R".repeat(43),
     identity: { projectId: client.projectId, clientId: client.clientId, principal: { issuer: "https://accounts.google.com", subject: youtubeConnected.identity.subject },
       authorizationContext: { kind: "youtube_channel", channelId: "UCabcdefghijklmnopqrstuv", authorizationId: actualYoutube.context.authorizationId } },
-    tokens: youtubeConnected.tokens, authorizationFence: { ...context.authorizationFence }, connectionRevision: 17 };
+    tokens: youtubeConnected.tokens, authorizationFence: { ...context.authorizationFence }, connectionRevision: 17 } satisfies GoogleOAuthAuthorizationReceiptExpected;
   const accepts = (value: unknown = receipt, change: Partial<GoogleOAuthAuthorizationReceiptExpected> = {}, at = now) => {
     assertGoogleOAuthAuthorizationReceipt(value, { ...expected, ...change }, at); checks++;
   };
@@ -149,6 +149,8 @@ try {
   rejectsReceipt(receipt, { tenantId: "gridiron-queens" });
   rejectsReceipt(receipt, { connectionRevision: 3 });
   rejectsReceipt(receipt, { feature: "youtube-inbox" });
+  rejectsReceipt(receipt, { connectionRecordId: "S".repeat(43) });
+  rejectsReceipt(receipt, { connectionRecordId: undefined });
   rejectsReceipt(receipt, { authorizationFence: { ...expected.authorizationFence, projectId: "another-project" } });
   rejectsReceipt(receipt, { authorizationFence: { ...expected.authorizationFence, projectAuthEpoch: 2 } });
   rejectsReceipt(receipt, { authorizationFence: { ...expected.authorizationFence, registryRevision: 2 } });
@@ -189,6 +191,7 @@ try {
   const mutableFetch = (async (url, init) => {
     if (url === GOOGLE_OAUTH_TOKEN_ENDPOINT) {
       mutableYoutube.pending.authorizationId = randomBytes(32).toString("base64url"); mutableYoutube.pending.tenantId = "gridiron-queens";
+      mutableYoutube.pending.connectionRecordId = "S".repeat(43);
       mutableYoutube.pending.nonce = randomBytes(32).toString("base64url"); mutableYoutube.pending.actorId = "wrong-owner";
       mutableYoutube.pending.client.clientId = "wrong.apps.googleusercontent.com"; mutableYoutube.pending.authorizationFence.projectAuthEpoch = 99;
     }
@@ -197,6 +200,8 @@ try {
   const mutationConnected = await exchangeGoogleOAuthCode("fixture-code", mutableYoutube.pending, youtubeClient, { ...options, fetcher: mutableFetch });
   accepts(mutationConnected.authorizationReceipt, { identity: { ...expected.identity, authorizationContext: { ...expected.identity.authorizationContext!, authorizationId: originalAuthorizationId } }, tokens: mutationConnected.tokens });
   rejectsReceipt(mutationConnected.authorizationReceipt, { identity: { ...expected.identity, authorizationContext: { ...expected.identity.authorizationContext!, authorizationId: mutableYoutube.pending.authorizationId } }, tokens: mutationConnected.tokens });
+  rejectsReceipt(mutationConnected.authorizationReceipt, { connectionRecordId: mutableYoutube.pending.connectionRecordId,
+    identity: { ...expected.identity, authorizationContext: { ...expected.identity.authorizationContext!, authorizationId: originalAuthorizationId } }, tokens: mutationConnected.tokens });
   const almostExpired = await youtubePending(), late = now + 10 * 60000 - 1000;
   const lateConnected = await exchangeGoogleOAuthCode("fixture-code", almostExpired.pending, youtubeClient, { ...options, now: () => late, fetcher: fetcherFor(grantedYoutube(almostExpired.pending)) });
   const lateExpected = { identity: { ...expected.identity, authorizationContext: { ...expected.identity.authorizationContext!, authorizationId: almostExpired.context.authorizationId } }, tokens: lateConnected.tokens };
@@ -236,12 +241,13 @@ try {
   check(calls.length === beforeGmailClone, "A cloned nonced Gmail state cannot borrow the actual consumed-reference proof");
   const gmailConnected = await exchangeGoogleOAuthCode("fixture-code", gmailAttempt.pending, client, { ...options, fetcher: fetcherFor({ ...successfulPayload, id_token: jwt(gmailAttempt.pending.nonce) }) });
   const gmailExpected: GoogleOAuthAuthorizationReceiptExpected = { actorId: context.actorId, sessionId: context.sessionId, tenantId: context.tenantId,
-    feature: "gmail-inbox", connectionRevision: gmailAttempt.context.connectionRevision, authorizationFence: { ...context.authorizationFence }, tokens: gmailConnected.tokens,
+    feature: "gmail-inbox", connectionRecordId: undefined, connectionRevision: gmailAttempt.context.connectionRevision, authorizationFence: { ...context.authorizationFence }, tokens: gmailConnected.tokens,
     identity: { projectId: client.projectId, clientId: client.clientId, principal: { issuer: "https://accounts.google.com", subject: gmailConnected.identity.subject },
       authorizationContext: { kind: "gmail_mailbox", authorizationId: gmailAttempt.context.authorizationId! } } };
   check(gmailConnected.authorizationReceipt && Object.isFrozen(gmailConnected.authorizationReceipt) && JSON.stringify(gmailConnected.authorizationReceipt) === "{}", "An actual nonced Gmail exchange issues the same opaque secret-free receipt");
   accepts(gmailConnected.authorizationReceipt, gmailExpected);
   accepts(gmailConnected.authorizationReceipt, { ...gmailExpected, feature: undefined });
+  rejectsReceipt(gmailConnected.authorizationReceipt, { ...gmailExpected, connectionRecordId: "R".repeat(43) });
   rejectsReceipt(structuredClone(gmailConnected.authorizationReceipt), gmailExpected);
   rejectsReceipt(gmailConnected.authorizationReceipt, { ...gmailExpected, feature: "youtube-inbox" });
   rejectsReceipt(gmailConnected.authorizationReceipt, { ...gmailExpected, identity: { ...gmailExpected.identity, authorizationContext: undefined } });

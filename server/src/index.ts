@@ -22,10 +22,12 @@ import { registerCommerceRoutes } from "./business-workspaces/commerce-routes.js
 import { registerOperationsInboxRoutes } from "./business-workspaces/operations-inbox-routes.js";
 import { registerAnalyticsSourceRoutes } from "./business-workspaces/analytics-source-routes.js";
 import { registerNativeGmailRoutes } from "./business-workspaces/native-gmail-routes.js";
+import { registerNativeYouTubeRoutes } from "./business-workspaces/native-youtube-routes.js";
+import { createNativeYouTubeWorkspaceProjections } from "./business-workspaces/native-youtube-workspace-projections.js";
 import { registerNativeGoogleOperatorRoutes } from "./connectors/native-gmail-operator-routes.js";
 import { createNativeGmailService } from "./connectors/native-gmail-service.js";
 import { registerChicagoShotsFeedbackRoutes } from "./business-workspaces/chicagoshots-feedback-routes.js";
-import { closeOperationsInboxRetentionSweep, purgeOperationsInboxSource, sweepOperationsInboxRetention } from "./business-workspaces/operations-inbox.js";
+import { closeOperationsInboxRetentionSweep, purgeOperationsInboxSource, sweepOperationsInboxRetention, listOperationsInboxCategories } from "./business-workspaces/operations-inbox.js";
 import { registerPrintRunRoutes } from "./business-workspaces/print-run-routes.js";
 import { startBambuCollector } from "./business-workspaces/bambu-collector.js";
 import { registerBambuConnectionRoutes } from "./business-workspaces/bambu-connection-routes.js";
@@ -766,7 +768,7 @@ const app = Fastify({
     } },
   },
 });
-const nativeGmailService = await createNativeGmailService({ log: app.log });
+const nativeGmailService = await createNativeGmailService({ log: app.log, categories: tenantId => listOperationsInboxCategories(tenantId) });
 
 const CustomizationTenantQuerySchema = z.object({ tenant_id: z.string().trim().max(80).optional() });
 const CustomizationPreviewBodySchema = z.object({ tenant_id: z.string().trim().max(80).optional(), patch: z.unknown() });
@@ -1082,9 +1084,11 @@ app.addHook("preHandler", async (request, reply) => {
 // Un-bypassable paywall: free/anonymous sessions may view but not mutate.
 app.addHook("preHandler", paywallPreHandler);
 registerCommerceRoutes(app);
-registerOperationsInboxRoutes(app);
-registerAnalyticsSourceRoutes(app);
+const nativeYouTubeProjections = createNativeYouTubeWorkspaceProjections({ runtime: () => nativeGmailService.youtubeRuntime() });
+registerOperationsInboxRoutes(app, { ephemeralFactory: nativeYouTubeProjections.inboxFactory });
+registerAnalyticsSourceRoutes(app, { additionalAdaptersFactory: nativeYouTubeProjections.analyticsAdaptersFactory });
 registerNativeGmailRoutes(app, { runtime: nativeGmailService.runtime });
+registerNativeYouTubeRoutes(app, { runtime: () => nativeGmailService.youtubeRuntime() });
 registerNativeGoogleOperatorRoutes(app, { store: nativeGmailService.store, update: nativeGmailService.update, canEdit: nativeGmailService.canEdit, repairRequired: nativeGmailService.repairRequired, maintenanceReady: nativeGmailService.maintenanceReady });
 registerPrintRunRoutes(app);
 registerBambuConnectionRoutes(app);

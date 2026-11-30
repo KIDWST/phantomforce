@@ -7,7 +7,7 @@ import { NativeGoogleConfigurationError, type createNativeGoogleConfigurationSto
 
 export const NATIVE_GOOGLE_CALLBACK_URI = "https://app.phantomforce.online/app/google-mailbox-callback.html";
 export type NativeGoogleConfigurationStore = ReturnType<typeof createNativeGoogleConfigurationStore>;
-export type NativeGoogleConfigurationUpdate = { expectedRevision: number; enabled: boolean; legacyCoverage: "unknown" | "complete-managed"; clients: NativeGoogleClientInput[] };
+export type NativeGoogleConfigurationUpdate = { expectedRevision: number; enabled: boolean; youtubeEnabled?: boolean; legacyCoverage: "unknown" | "complete-managed"; clients: NativeGoogleClientInput[] };
 export async function isCurrentNativeGoogleOperator(session: AccessSession): Promise<boolean> {
   if (!session.userId || !session.authSessionId || session.id !== "db:" + session.authSessionId) return false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -45,7 +45,7 @@ export function registerNativeGoogleOperatorRoutes(app: FastifyInstance, options
   }
   async function status() {
     const store = options.store();
-    const view = store ? await store.operatorStatus() : { revision: 0, enabled: false, legacyCoverage: "unknown", managedByEnvironment: false, clients: [] };
+    const view = store ? await store.operatorStatus() : { revision: 0, enabled: false, youtubeEnabled: false, legacyCoverage: "unknown", managedByEnvironment: false, clients: [] };
     return { ok: true, ...view, encryptionReady: Boolean(store), callbackUri: NATIVE_GOOGLE_CALLBACK_URI, canEdit: Boolean(store) && !view.managedByEnvironment && (options.canEdit?.() ?? true), repairRequired: options.repairRequired?.() === true, maintenanceReady: options.maintenanceReady?.() === true };
   }
   function failure(error: unknown, reply: FastifyReply) {
@@ -62,7 +62,7 @@ export function registerNativeGoogleOperatorRoutes(app: FastifyInstance, options
     try {
       const session = await authority(request, reply, true); if (!session) return reply;
       z.object({}).strict().parse(request.query);
-      const body = z.object({ expectedRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), enabled: z.boolean(), legacyCoverage: z.enum(["unknown", "complete-managed"]), clients: z.array(z.unknown()).max(20) }).strict().parse(request.body);
+      const body = z.object({ expectedRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), enabled: z.boolean(), youtubeEnabled: z.boolean().optional(), legacyCoverage: z.enum(["unknown", "complete-managed"]), clients: z.array(z.unknown()).max(20) }).strict().parse(request.body);
       const snapshot = structuredClone(body) as NativeGoogleConfigurationUpdate;
       // This slice only supports its static relay and Gmail. Existing additional
       // features remain server validated; no redirect supplied by a browser wins.

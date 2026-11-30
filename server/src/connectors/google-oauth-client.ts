@@ -70,11 +70,13 @@ export type GoogleOAuthAuthorizationReceiptExpected = {
   authorizationFence: ConsumedGoogleOAuthState["authorizationFence"];
   /** Exact OAuth attempt.version, not a credential or resource binding revision. */
   connectionRevision: number;
+  connectionRecordId?: string;
 };
 type AuthorizationReceiptRecord = {
   actorId: string; sessionHash: string; tenantId: string; authorizationId: string;
   projectId: string; clientId: string; issuer: string; subject: string; feature: ConsumedGoogleOAuthState["feature"];
   authorizationFence: Readonly<ConsumedGoogleOAuthState["authorizationFence"]>; connectionRevision: number;
+  connectionRecordId?: string;
   tokenFingerprint: string; issuedAt: number; expiresAt: number;
 };
 const authorizationReceipts = new WeakMap<object, AuthorizationReceiptRecord>();
@@ -99,6 +101,7 @@ function issueAuthorizationReceipt(evidence: ConsumedGoogleOAuthStateEvidence, i
   authorizationReceipts.set(receipt, Object.freeze({ actorId: evidence.actorId, sessionHash: evidence.sessionHash, tenantId: evidence.tenantId,
     authorizationId: evidence.authorizationId, projectId: evidence.client.projectId, clientId: identity.clientId, issuer: identity.issuer, subject: identity.subject,
     feature: evidence.feature, authorizationFence: Object.freeze({ ...evidence.authorizationFence }), connectionRevision: evidence.connectionRevision,
+    ...(evidence.connectionRecordId === undefined ? {} : { connectionRecordId: evidence.connectionRecordId }),
     tokenFingerprint: tokenFingerprint(tokens), issuedAt: now, expiresAt }));
   return receipt;
 }
@@ -110,7 +113,7 @@ export function assertGoogleOAuthAuthorizationReceipt(receipt: unknown, expected
     const saved = receipt && typeof receipt === "object" ? authorizationReceipts.get(receipt) : undefined;
     if (!saved || !Number.isSafeInteger(now) || now < saved.issuedAt || now >= saved.expiresAt || !expected
       || typeof expected.sessionId !== "string" || !/^[\x21-\x7e]{16,1024}$/u.test(expected.sessionId)
-      || expected.actorId !== saved.actorId || expected.tenantId !== saved.tenantId || expected.connectionRevision !== saved.connectionRevision
+      || expected.actorId !== saved.actorId || expected.tenantId !== saved.tenantId || expected.connectionRevision !== saved.connectionRevision || expected.connectionRecordId !== saved.connectionRecordId
       || (expected.feature !== undefined && expected.feature !== saved.feature)
       || !sameDigest(digest(expected.sessionId), saved.sessionHash)) fail("GOOGLE_AUTHORIZATION_RECEIPT_INVALID");
     const identity = GoogleGrantIdentitySchema.safeParse(expected.identity), fence = expected.authorizationFence;

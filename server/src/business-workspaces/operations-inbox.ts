@@ -99,6 +99,7 @@ function validateDocument(value: unknown, tenantId: string): InboxDocument {
   if (doc.tenantId !== tenantId || categoryIds.size !== doc.categories.length || !categoryIds.has("general")
     || new Set(doc.categories.map(row => row.name.toLowerCase())).size !== doc.categories.length
     || doc.items.some(row => row.tenantId !== tenantId || row.id !== identity(tenantId, row.source, row.sourceId)
+      || row.source.startsWith("native-")
       || ids.has(row.id) || !ids.add(row.id) || !categoryIds.has(row.categoryId)
       || row.readOnlySource !== (row.origin === "source") || (row.origin === "manual") !== (row.source === "manual")
       || ((row.lastObservedAt === null) !== (row.expiresAt === null))
@@ -177,10 +178,10 @@ function removeExpiredSourceItems(doc: InboxDocument, now: number) {
 function mergeSources(doc: InboxDocument, results: OperationsInboxSourceResult[], observedAt = Date.now()) {
   for (const result of results) {
     if (result.failed) continue;
+    const source = sourceKey.parse(result.source.id);
+    if (source === "manual" || source.startsWith("native-")) throw invalidInput();
     const seen = new Set<string>();
     for (const raw of result.items) {
-      const source = sourceKey.parse(result.source.id);
-      if (source === "manual") throw invalidInput();
       const sourceId = z.string().min(1).max(500).parse(raw.sourceId), id = identity(doc.tenantId, source, sourceId);
       if (seen.has(id)) continue; seen.add(id);
       const existing = doc.items.find(item => item.id === id);
@@ -227,6 +228,44 @@ export async function getOperationsInbox(tenantId: string, options: OperationsIn
   removeExpiredSourceItems(doc, (options.now || Date.now)());
   return result(mergeSources(doc, results, (options.now || Date.now)()), results, options);
 }
+/** Request-local private source data is never passed to the persistent inbox
+ * mutators. Its source cache owns retention, triage and account removal. */
+export type OperationsInboxEphemeralSnapshot = { items: OperationsInboxItem[]; sources: OperationsInboxSource[] };
+export type OperationsInboxRequestActor = { tenantId: string; userId: string; authSessionId: string };
+export type OperationsInboxEphemeralAdapter = { read: () => Promise<OperationsInboxEphemeralSnapshot>; sync: () => Promise<OperationsInboxEphemeralSnapshot>;
+  triage: (id: string, input: unknown) => Promise<OperationsInboxItem | null> };
+export function mergeOperationsInboxEphemeral(tenantId: string, base: Awaited<ReturnType<typeof getOperationsInbox>>, privateSnapshot: OperationsInboxEphemeralSnapshot) {
+  operationsInboxDocumentPath(tenantId);
+  if (!Array.isArray(privateSnapshot.items) || !Array.isArray(privateSnapshot.sources) || base.items.length > 10000 || privateSnapshot.items.length > 1000 || privateSnapshot.sources.length > 20) throw businessError("INBOX_CAPACITY", "The private source view reached its explicit limit.", 409);
+  const checkedSource = z.object({ id: sourceKey, label, available: z.boolean(), connectionState: z.string().max(100),
+    analyticsState: z.enum(["connected", "not_connected", "not_applicable"]), inboxState: z.enum(["ready", "partial", "adapter_required", "not_configured", "error"]),
+    detail: z.string().max(2000), lastSyncedAt: timestamp.nullable() }).strict();
+  const sourceIds = new Set<string>(), privateSources: OperationsInboxSource[] = [], ids = new Set(base.items.map(item => item.id));
+  for (const raw of privateSnapshot.sources) {
+    const source = checkedSource.parse(raw);
+    if (!sourceKey.safeParse(source.id).success || !source.id.startsWith("native-") || sourceIds.has(source.id)
+      || base.sources.some(row => row.id === source.id)) throw invalidInput();
+    sourceIds.add(source.id); label.parse(source.label);
+    if (source.lastSyncedAt !== null) timestamp.parse(source.lastSyncedAt);
+    privateSources.push(source);
+  }
+  const extra = privateSnapshot.items.map(raw => {
+    const item = itemSchema.parse(raw);
+    if (item.tenantId !== tenantId || !sourceIds.has(item.source) || ids.has(item.id) || item.origin !== "source" || !item.readOnlySource) throw invalidInput();
+    ids.add(item.id); return { ...item, url: safeUrl(item.url) };
+  });
+  // The disabled legacy reader is superseded only in this response. Saved
+  // legacy items and their triage remain owned by the original inbox store.
+  const baseSources = sourceIds.has("native-youtube") ? base.sources.filter(row => row.id !== "youtube-comments" || row.available)
+    .map(row => row.id === "youtube-comments" ? { ...row, label: "YouTube comments (legacy connection)",
+      detail: row.detail + " This separate legacy connection is not imported into the native YouTube cache." } : row) : base.sources;
+  const sources = [...baseSources, ...privateSources], items = [...base.items, ...extra];
+  return result({ schemaVersion: 1, tenantId, items, categories: structuredClone(base.categories), sourceSync: Object.fromEntries(sources.filter(row => row.lastSyncedAt).map(row => [row.id, row.lastSyncedAt!])),
+    updatedAt: base.updatedAt }, [], { sources });
+}
+/** Categories are workspace metadata; loading them never projects private data
+ * or calls a provider. Native adapters use these same IDs for encrypted triage. */
+export async function listOperationsInboxCategories(tenantId: string, options: { root?: string } = {}) { return structuredClone((await readDocument(tenantId, options.root)).categories); }
 /** Explicit manager action retains source snapshots, so a later source outage cannot erase them. */
 export async function syncOperationsInbox(tenantId: string, options: OperationsInboxOptions = {}) {
   const results = [...await collectOperationsInboxSources(tenantId, options.projectors), ...await options.syncSources?.(tenantId) || []];

@@ -78,6 +78,7 @@ namespace PhantomForce.GooglePrivateLockRecoveryV1 {
         case "vault-pending": pattern="ggc_[a-f0-9]{64}\\.json\\.pending"; break;
         case "lifecycle-pending": pattern="gproject_[a-f0-9]{64}\\.json\\.pending"; break;
         case "slot-pending": pattern="gslot_[a-f0-9]{64}\\.json\\.pending"; break;
+        case "youtube-slot-pending": pattern="yslot_[a-f0-9]{64}\\.json\\.pending"; break;
         case "cache": pattern="[a-f0-9]{64}\\.json\\.lock"; break;
         case "youtube-cache": pattern="youtube_[a-f0-9]{64}\\.json\\.lock"; break;
         case "youtube-pending": pattern="youtube_[a-f0-9]{64}\\.json\\.pending"; break;
@@ -86,6 +87,7 @@ namespace PhantomForce.GooglePrivateLockRecoveryV1 {
         case "oauth-master": pattern="oauth-master\\.bootstrap\\.lock"; break;
         case "operator-config": pattern="oauth-clients\\.encrypted\\.json\\.lock"; break;
         case "attempt": pattern="gslot_[a-f0-9]{64}\\.json\\.lock"; break;
+        case "youtube-attempt": pattern="yslot_[a-f0-9]{64}\\.json\\.lock"; break;
         default: return false;
       }
       if(!Regex.IsMatch(Path.GetFileName(path),"\\A(?:"+pattern+")\\z",RegexOptions.CultureInvariant)) return false;
@@ -113,6 +115,9 @@ namespace PhantomForce.GooglePrivateLockRecoveryV1 {
     }
     public static Result RecoverSlotPending(string root,string path,bool apply,Func<bool> lease,string sha256,long byteLength) {
       return RecoverAuthenticatedPending(root,path,apply,lease,sha256,byteLength,196608);
+    }
+    public static Result RecoverYouTubeSlotPending(string root,string path,bool apply,Func<bool> lease,string sha256,long byteLength) {
+      return RecoverAuthenticatedPending(root,path,apply,lease,sha256,byteLength,786432);
     }
     static Result RecoverAuthenticatedPending(string root,string path,bool apply,Func<bool> lease,string sha256,long byteLength,long maximumBytes) {
       if(sha256==null||!Regex.IsMatch(sha256,"\\A[a-f0-9]{64}\\z",RegexOptions.CultureInvariant)||byteLength<1||byteLength>maximumBytes) return new Result("invalid_pending",0);
@@ -249,8 +254,8 @@ try {
     if (-not $entryMatch.Success -or @($keys|Sort-Object -Unique).Count -ne $keys.Count) { return (New-PFRecoverySummary 'manifest_invalid') }
     $value = ConvertFrom-Json -InputObject $capture.Value -ErrorAction Stop
     $hash=$null;$length=0L
-    if ($value.kind -ceq 'youtube-pending' -or $value.kind -ceq 'vault-pending' -or $value.kind -ceq 'lifecycle-pending' -or $value.kind -ceq 'slot-pending') {
-      $maximumPendingBytes=if($value.kind -ceq 'slot-pending'){196608}elseif($value.kind -ceq 'vault-pending'){2097152}elseif($value.kind -ceq 'lifecycle-pending'){4194304}else{12582912}
+    if ($value.kind -ceq 'youtube-pending' -or $value.kind -ceq 'vault-pending' -or $value.kind -ceq 'lifecycle-pending' -or $value.kind -ceq 'slot-pending' -or $value.kind -ceq 'youtube-slot-pending') {
+      $maximumPendingBytes=if($value.kind -ceq 'slot-pending'){196608}elseif($value.kind -ceq 'youtube-slot-pending'){786432}elseif($value.kind -ceq 'vault-pending'){2097152}elseif($value.kind -ceq 'lifecycle-pending'){4194304}else{12582912}
       if($keys.Count -ne 5 -or $value.sha256 -isnot [string] -or $value.sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or ($value.byteLength -isnot [int] -and $value.byteLength -isnot [long]) -or $value.byteLength -lt 1 -or $value.byteLength -gt $maximumPendingBytes){return (New-PFRecoverySummary 'manifest_invalid')}
       $hash=$value.sha256;$length=[long]$value.byteLength
     }elseif($keys.Count -ne 3 -or @($keys|Where-Object {$_ -notin @('root','lockPath','kind')}).Count -gt 0){return (New-PFRecoverySummary 'manifest_invalid')}
@@ -270,6 +275,7 @@ try {
     elseif($entryValue.kind -ceq 'vault-pending'){$outcome=[PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverVaultPending($entryValue.root,$entryValue.lockPath,$Apply.IsPresent,$validateLease,$entryValue.sha256,$entryValue.byteLength)}
     elseif($entryValue.kind -ceq 'lifecycle-pending'){$outcome=[PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverLifecyclePending($entryValue.root,$entryValue.lockPath,$Apply.IsPresent,$validateLease,$entryValue.sha256,$entryValue.byteLength)}
     elseif($entryValue.kind -ceq 'slot-pending'){$outcome=[PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverSlotPending($entryValue.root,$entryValue.lockPath,$Apply.IsPresent,$validateLease,$entryValue.sha256,$entryValue.byteLength)}
+    elseif($entryValue.kind -ceq 'youtube-slot-pending'){$outcome=[PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverYouTubeSlotPending($entryValue.root,$entryValue.lockPath,$Apply.IsPresent,$validateLease,$entryValue.sha256,$entryValue.byteLength)}
     else{$outcome = [PhantomForce.GooglePrivateLockRecoveryV1.Native]::Recover($entryValue.root, $entryValue.lockPath, $Apply.IsPresent, $validateLease)}
     $rows += [pscustomobject]@{ index = $index; kind = $entryValue.kind; status = $outcome.Status; code = $outcome.Code }
     if ($outcome.Status -notin @('absent','recovered')) { $ready = $false }

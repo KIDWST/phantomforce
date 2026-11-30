@@ -1,0 +1,142 @@
+import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
+import { createNativeYouTubeRuntime } from "../src/connectors/native-youtube-runtime.js";
+import { createNativeGmailRuntime } from "../src/connectors/native-gmail-runtime.js";
+import { createNativeGmailSlotStore } from "../src/connectors/native-gmail-store.js";
+import { googleGrantBindingId } from "../src/connectors/google-grant-vault.js";
+import { nativeYouTubeRuntimeFixture } from "./native-youtube-runtime-fixture.js";
+let checks = 0;
+const check = (value: unknown, message: string) => { assert.ok(value, message); checks++; }, equal = (actual: unknown, expected: unknown, message: string) => { assert.deepEqual(actual, expected, message); checks++; };
+async function rejects(work: Promise<unknown>, code?: string) { await assert.rejects(work, error => !code || (error as { code?: string }).code === code); checks++; }
+const fixture = await nativeYouTubeRuntimeFixture();
+try {
+  const { runtime, ctx, memberCtx, client } = fixture;
+  const off = createNativeYouTubeRuntime({ ...fixture.options, enabled: false }); equal((await off.list(ctx)).readiness.canConnect, false, "YouTube switch is independently off"); await off.close();
+  equal((await runtime.list(ctx)).records, [], "New workspace has no generated channel data");
+  const hidden = await runtime.list(memberCtx); check(!hidden.canManage && !hidden.records.length && !("clients" in hidden), "Member has no native identities, counts or client inventory");
+  const startFields = { clientKey: client.key, intent: "connect", expectedConnectionVersion: 0 };
+  await rejects(runtime.start(memberCtx, startFields), "NATIVE_YOUTUBE_MANAGER");
+  const start = await runtime.start(ctx, startFields), lost = await runtime.start(ctx, startFields);
+  equal([lost.recordId, lost.attemptId, lost.authorizationUrl], [start.recordId, start.attemptId, start.authorizationUrl], "Lost start safely reuses exact record/attempt URL");
+  check(/^[A-Za-z0-9_-]{43}$/u.test(start.recordId), "Record ID is random opaque server identity");
+  const code = fixture.authorize(start), beforeDenied = fixture.calls.length, completeFields = { recordId: start.recordId, attemptId: start.attemptId, attemptVersion: start.attemptVersion, expectedConnectionVersion: 0, ...code };
+  await rejects(runtime.complete({ ...ctx, tenantId: "hot-flash-docs" }, completeFields));
+  await rejects(runtime.complete({ ...ctx, authSessionId: "different-youtube-session-123456" }, completeFields), "NATIVE_YOUTUBE_ACCESS");
+  equal(fixture.calls.length, beforeDenied, "Cross-workspace/session cannot exchange authorization code");
+  const connected = await runtime.complete(ctx, completeFields);
+  check("received" in connected && connected.received && connected.connection.readReady, "Actual state/OIDC/channel/refresh/cache/registry pipeline installs channel");
+  if (!("received" in connected)) throw new Error("Missing real install fixture");
+  equal([connected.connectionVersion, connected.connection.sendReady, connected.connection.analyticsReady], [1, false, true], "Installed receipt distinguishes read analytics from send");
+  const slot = await fixture.store.read(ctx.tenantId), active = slot.records[0].active!;
+  equal(active.verifiedCredentialRevision, 2, "Final actual refresh credential CAS is installed, never guessed baseline+1");
+  equal(fixture.calls.filter(value => value.grantType === "authorization_code").length, 1, "Authorization exchanges once");
+  equal(fixture.calls.filter(value => value.grantType === "refresh_token").length, 1, "Initial actual refresh verification is mandatory");
+  const replay = await runtime.complete(ctx, completeFields); check("received" in replay && replay.received, "Completed callback returns existing receipt"); equal(fixture.calls.filter(value => value.grantType === "authorization_code").length, 1, "Callback replay never re-exchanges code");
+  const cachedCalls = fixture.calls.length;
+  await runtime.list(ctx); await runtime.comments(ctx, start.recordId); await runtime.analytics(ctx, start.recordId); await runtime.cachedActivity(ctx); await runtime.cachedAnalytics(ctx);
+  equal(fixture.calls.length, cachedCalls, "All status/feed/analytics GETs are cache-only");
+  await rejects(runtime.comments(memberCtx, start.recordId), "NATIVE_YOUTUBE_MANAGER");
+  await runtime.sync(ctx, start.recordId, { expectedConnectionVersion: 1 });
+  const comments = await runtime.comments(ctx, start.recordId), analytics = await runtime.analytics(ctx, start.recordId);
+  equal(comments.items.length, 1, "Explicit sync commits published comments");
+  equal(analytics.observations.length, 1, "Missing analytics days remain absent"); equal(analytics.observations[0].metrics.views, 0, "Measured zero remains valid");
+  check(!JSON.stringify(comments).includes("accessToken") && !JSON.stringify(comments).includes("refreshToken") && !JSON.stringify(comments).includes("serializedContinuation"), "No private credentials or provider continuations escape");
+  const triaged = await runtime.triage(ctx, start.recordId, comments.items[0].id, { expectedConnectionVersion: 1, expectedCacheRevision: comments.cacheRevision, expectedItemVersion: comments.items[0].version, patch: { categoryId: "concerns", notes: "Private retained triage", status: "waiting" } });
+  equal([triaged.item.triage.categoryId, triaged.item.triage.notes], ["concerns", "Private retained triage"], "Native custom category/notes use encrypted triage path");
+  await rejects(runtime.triage(ctx, start.recordId, comments.items[0].id, { expectedConnectionVersion: 1, expectedCacheRevision: comments.cacheRevision, expectedItemVersion: comments.items[0].version, patch: { notes: "stale" } }));
+  check((await runtime.comments(ctx, start.recordId)).items[0].triage.notes === "Private retained triage", "Stale CAS does not wedge current cache");
+  const oldBinding = googleGrantBindingId(active.binding), reconnect = await runtime.start(ctx, { recordId: start.recordId, clientKey: client.key, intent: "reconnect", expectedConnectionVersion: 1 });
+  const pendingSlot = await fixture.store.read(ctx.tenantId), pending = pendingSlot.records[0].attempt!;
+  check(pending.authorizationId !== active.binding.identity.authorizationContext?.authorizationId, "Every reconnect uses a fresh nonce shadow");
+  equal((await runtime.comments(ctx, start.recordId)).items[0].triage.notes, "Private retained triage", "Old cache remains readable during reconnect");
+  const reconnected = await runtime.complete(ctx, { recordId: start.recordId, attemptId: reconnect.attemptId, attemptVersion: reconnect.attemptVersion, expectedConnectionVersion: 1, ...fixture.authorize(reconnect) });
+  check("received" in reconnected && reconnected.connectionVersion === 2, "Shadow is published only after verified refresh and transfer");
+  equal((await runtime.comments(ctx, start.recordId)).items[0].triage.notes, "Private retained triage", "Reconnect preserves private triage and observed comments");
+  check(googleGrantBindingId((await fixture.store.read(ctx.tenantId)).records[0].active!.binding) !== oldBinding, "Fresh nonce cannot reuse old credential family");
+  const duplicate = await runtime.start(ctx, startFields), codeDuplicate = fixture.authorize(duplicate);
+  await rejects(runtime.complete(ctx, { recordId: duplicate.recordId, attemptId: duplicate.attemptId, attemptVersion: duplicate.attemptVersion, expectedConnectionVersion: 0, ...codeDuplicate }), "NATIVE_YOUTUBE_DUPLICATE");
+  const missing = await runtime.start(ctx, startFields);
+  await rejects(runtime.complete(ctx, { recordId: missing.recordId, attemptId: missing.attemptId, attemptVersion: missing.attemptVersion, expectedConnectionVersion: 0, ...fixture.authorize(missing, { channelId: "UC" + "b".repeat(22), omitRefresh: true }) }), "NATIVE_YOUTUBE_REFRESH_REQUIRED");
+  const drift = await runtime.start(ctx, startFields); fixture.setRefreshDrift(true);
+  await rejects(runtime.complete(ctx, { recordId: drift.recordId, attemptId: drift.attemptId, attemptVersion: drift.attemptVersion, expectedConnectionVersion: 0, ...fixture.authorize(drift, { channelId: "UC" + "b".repeat(22) }) })); fixture.setRefreshDrift(false);
+  equal((await runtime.comments(ctx, start.recordId)).items[0].triage.notes, "Private retained triage", "Drift compensation preserves installed peer record and data");
+  await runtime.prepareConfigurationChange();
+  equal(await runtime.configurationChangeAllowed({ clients: [client], legacyCoverage: "complete-managed" }, { clients: [], legacyCoverage: "complete-managed" }), false, "Typed inventory blocks removing a referenced client");
+  await runtime.finishConfigurationChange(false);
+  fixture.setPartial(true);
+  const staged = await runtime.sync(ctx, start.recordId, { expectedConnectionVersion: 2 }); check(staged.sync.stage.pending, "Bounded comments retain a resumable private stage");
+  equal((await runtime.comments(ctx, start.recordId)).items.length, 1, "Partial stage preserves last committed feed");
+  const disconnected = await runtime.disconnect(ctx, start.recordId, { expectedConnectionVersion: 2 }); equal([disconnected.connectionVersion, disconnected.providerRevoked], [3, false], "Partial-stage local disconnect purges exact record without broad revoke");
+  await rejects(runtime.comments(ctx, start.recordId)); await rejects(runtime.disconnect(ctx, start.recordId, { expectedConnectionVersion: 2 }), "NATIVE_YOUTUBE_CONFLICT");
+  const final = await fixture.store.read(ctx.tenantId); check(!final.records.find(value => value.recordId === start.recordId)?.active, "Successful unlink clears indexed active slot");
+  await rejects(runtime.start(ctx, { recordId: start.recordId, clientKey: client.key, intent: "connect", expectedConnectionVersion: 3 }), "NATIVE_YOUTUBE_CONFLICT");
+  const another = await runtime.start(ctx, startFields); check(another.recordId !== start.recordId, "New channel authorization cannot retarget a previously published analytics record ID");
+  await runtime.cancelAttempt(ctx, another.recordId, another.attemptId, another.attemptVersion);
+  fixture.setLogin(false); await rejects(runtime.list(ctx), "NATIVE_YOUTUBE_ACCESS"); fixture.setLogin(true);
+} finally { await fixture.close(); }
+const inbox = await nativeYouTubeRuntimeFixture({ inboxOnly: true });
+try {
+  const start = await inbox.runtime.start(inbox.ctx, { clientKey: inbox.client.key, intent: "connect", expectedConnectionVersion: 0 });
+  const connected = await inbox.runtime.complete(inbox.ctx, { recordId: start.recordId, attemptId: start.attemptId, attemptVersion: start.attemptVersion, expectedConnectionVersion: 0, ...inbox.authorize(start) });
+  check("received" in connected && connected.received && connected.connection.analyticsReady === false, "Inbox-only configured client connects comments without claiming analytics");
+  await inbox.runtime.sync(inbox.ctx, start.recordId, { expectedConnectionVersion: 1 });
+  check(!inbox.calls.some(value => value.url.startsWith("https://youtubeanalytics.googleapis.com")), "Inbox-only consent never invokes analytics transport");
+  await rejects(inbox.runtime.analytics(inbox.ctx, start.recordId), "NATIVE_YOUTUBE_ACCESS"); equal((await inbox.runtime.cachedAnalytics(inbox.ctx)).records, [], "Inbox-only cache does not become analytics candidates");
+} finally { await inbox.close(); }
+const invalid = await nativeYouTubeRuntimeFixture();
+try {
+  const records: string[] = [];
+  for (const channelId of ["UC" + "a".repeat(22), "UC" + "b".repeat(22)]) {
+    const start = await invalid.runtime.start(invalid.ctx, { clientKey: invalid.client.key, intent: "connect", expectedConnectionVersion: 0 });
+    await invalid.runtime.complete(invalid.ctx, { recordId: start.recordId, attemptId: start.attemptId, attemptVersion: start.attemptVersion, expectedConnectionVersion: 0, ...invalid.authorize(start, { channelId }) });
+    await invalid.runtime.sync(invalid.ctx, start.recordId, { expectedConnectionVersion: 1 }); records.push(start.recordId);
+  }
+  const eligible = await invalid.runtime.comments(invalid.ctx, records[0]);
+  await invalid.runtime.triage(invalid.ctx, records[0], eligible.items[0].id, { expectedConnectionVersion: 1, expectedCacheRevision: eligible.cacheRevision, expectedItemVersion: eligible.items[0].version, patch: { notes: "Manual-loss grace note" } });
+  invalid.advance(3601_000); invalid.setInvalidRefreshChannel("UC" + "a".repeat(22), true);
+  await rejects(invalid.runtime.sync(invalid.ctx, records[0], { expectedConnectionVersion: 1 }), "YOUTUBE_AUTHENTICATION_REQUIRED");
+  const rows = (await invalid.runtime.list(invalid.ctx)).records, failed = rows.find(row => row.recordId === records[0])!, peer = rows.find(row => row.recordId === records[1])!;
+  equal([failed.status, failed.syncReady], ["needs_reauthorization", false], "Actual invalid_grant disables only failed record sync and requests reconnect");
+  check(peer.status === "connected" && peer.syncReady, "Other authorized channel remains available after one refresh fails");
+  equal([failed.readReady, failed.channelId, failed.title], [false, null, null], "Actual manual permanent loss immediately hides cached identifiers and title");
+  await rejects(invalid.runtime.comments(invalid.ctx, records[0]));
+  const beforeRetry = invalid.calls.length; await rejects(invalid.runtime.sync(invalid.ctx, records[0], { expectedConnectionVersion: 1 }), "NATIVE_YOUTUBE_REFRESH_REQUIRED"); equal(invalid.calls.length, beforeRetry, "Reauthorization-required state blocks automatic/manual refresh retry loop");
+  await invalid.runtime.sync(invalid.ctx, records[1], { expectedConnectionVersion: 1 }); equal((await invalid.runtime.comments(invalid.ctx, records[1])).items.length, 1, "Peer refresh/sync still succeeds with its own stored grant");
+  invalid.setInvalidRefreshChannel("UC" + "a".repeat(22), false);
+  const consent = await invalid.runtime.start(invalid.ctx, { recordId: records[0], clientKey: invalid.client.key, intent: "reconnect", expectedConnectionVersion: 1 });
+  await invalid.runtime.complete(invalid.ctx, { recordId: records[0], attemptId: consent.attemptId, attemptVersion: consent.attemptVersion, expectedConnectionVersion: 1, ...invalid.authorize(consent) });
+  const restored = (await invalid.runtime.comments(invalid.ctx, records[0])).items[0];
+  equal([restored.triage.notes, restored.expiresAt], ["Manual-loss grace note", eligible.items[0].expiresAt], "Fresh same-channel consent restores eligible manual-loss notes with unchanged expiry");
+  invalid.setCommentsMissing("UC" + "b".repeat(22), true);
+  await rejects(invalid.runtime.sync(invalid.ctx, records[1], { expectedConnectionVersion: 1 }), "NATIVE_YOUTUBE_SYNC");
+  const contentMissing = (await invalid.runtime.list(invalid.ctx)).records.find(row => row.recordId === records[1])!;
+  check(contentMissing.status === "attention" && contentMissing.readReady && contentMissing.syncReady && contentMissing.channelId !== null, "A comments404 after real channel verification preserves valid channel access");
+  equal((await invalid.runtime.comments(invalid.ctx, records[1])).items.length, 1, "Content404 preserves committed feed without recording channel loss");
+  invalid.setCommentsMissing("UC" + "b".repeat(22), false); invalid.setChannelMissing("UC" + "b".repeat(22), true);
+  await rejects(invalid.runtime.sync(invalid.ctx, records[1], { expectedConnectionVersion: 1 }), "YOUTUBE_NOT_FOUND");
+  const channelMissing = (await invalid.runtime.list(invalid.ctx)).records.find(row => row.recordId === records[1])!;
+  check(channelMissing.status === "needs_reauthorization" && !channelMissing.readReady && channelMissing.channelId === null, "Actual fixed channels.mine404 records permanent channel loss");
+  equal((await invalid.runtime.comments(invalid.ctx, records[0])).items[0].triage.notes, "Manual-loss grace note", "Missing-channel loss leaves separately reconsented peer untouched");
+} finally { await invalid.close(); }
+const cross = await nativeYouTubeRuntimeFixture({ features: ["gmail-inbox", "youtube-analytics"] }), gmail = createNativeGmailRuntime({ ...cross.options, enabled: true }), gmailStore = createNativeGmailSlotStore({ root: cross.runtime.roots.attempts, env: cross.env, now: cross.options.now, registryProjects: cross.runtime.roots.projects.map(row => ({ projectId: row.projectId, gateRoot: row.lifecycle })) });
+try {
+  const yt = await cross.runtime.start(cross.ctx, { clientKey: cross.client.key, intent: "connect", expectedConnectionVersion: 0 });
+  const mail = await gmail.start(cross.ctx, { clientKey: cross.client.key, intent: "connect", expectedConnectionVersion: 0, routing: { mode: "dedicated" }, autoSync: { enabled: false } });
+  const mailBefore = await gmailStore.read(cross.ctx.tenantId), before = cross.calls.length;
+  await rejects(cross.runtime.complete(cross.ctx, { recordId: yt.recordId, attemptId: yt.attemptId, attemptVersion: yt.attemptVersion, expectedConnectionVersion: 0, ...cross.authorize(mail) }), "NATIVE_YOUTUBE_ATTEMPT");
+  await rejects(gmail.complete(cross.ctx, { attemptId: mail.attemptId, attemptVersion: mail.attemptVersion, expectedConnectionVersion: 0, ...cross.authorize(yt) }), "NATIVE_GMAIL_ATTEMPT");
+  equal(cross.calls.length, before, "Cross-feature state cannot exchange either Gmail or YouTube code");
+  // Even a synthetic broad-scope token response from the Gmail popup cannot
+  // borrow the YouTube nonce or its consumed state/record authorization.
+  const broad = new URL(mail.authorizationUrl); broad.searchParams.set("scope", new URL(yt.authorizationUrl).searchParams.get("scope")!);
+  const wrong = cross.authorize({ authorizationUrl: broad.href }); wrong.state = new URL(yt.authorizationUrl).searchParams.get("state")!;
+  await rejects(cross.runtime.complete(cross.ctx, { recordId: yt.recordId, attemptId: yt.attemptId, attemptVersion: yt.attemptVersion, expectedConnectionVersion: 0, ...wrong }));
+  const native = (await cross.store.read(cross.ctx.tenantId)).records.find(row => row.recordId === yt.recordId)!;
+  check(!native.active && !native.attempt?.candidate && native.attempt?.phase === "failed", "Actual OIDC nonce rejection leaves no candidate/grant/cache installed");
+  check(!cross.calls.some(row => row.url.includes("/youtube/v3/") || row.grantType === "refresh_token"), "Cross-feature authorization never reaches channel/refresh transport");
+  const stillPending = await gmail.attemptStatus(cross.ctx, mail.attemptId, mail.attemptVersion);
+  check("phase" in stillPending && stillPending.phase === "pending", "Rejected YouTube completion leaves unrelated Gmail callback generation pending");
+  equal(await gmailStore.read(cross.ctx.tenantId), mailBefore, "Rejected cross-feature code preserves every encrypted Gmail slot field and generation");
+} finally { await gmail.close(); await gmailStore.close(); await cross.close(); }
+const source = await readFile(new URL("../src/connectors/native-youtube-runtime.ts", import.meta.url), "utf8"); check(!source.includes("localStorage") && !source.includes("createOperationsInboxStore"), "Native runtime has no generic plaintext inbox persistence");
+console.log(JSON.stringify({ ok: true, checks, realPrivateStores: true, syntheticTransportOnly: true }));

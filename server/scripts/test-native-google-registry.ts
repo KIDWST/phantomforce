@@ -28,7 +28,7 @@ async function cleanup(overrides: Partial<registry.NativeGoogleRegistryCleanupSc
 }
 try {
   check(registry.assertNativeGmailRegistryProviderBinding(binding, projection).component === "active", "Exact provider projection binds verified mailbox");
-  denied(() => registry.assertNativeGmailRegistryProviderBinding(binding, { ...projection, mailbox: { ...mailbox, connectionId: "ggb_" + "a".repeat(40) } }));
+  denied(() => registry.assertNativeGmailRegistryProviderBinding(binding, { component: "active", binding, mailbox: { ...mailbox, connectionId: "ggb_" + "a".repeat(40) } }));
   denied(() => registry.assertNativeGmailRegistryProviderBinding(binding, { component: "attempt", expectedPrincipal: null, candidate: null, authorizationId: binding.identity.authorizationContext!.authorizationId }));
   const scope = structuredClone(forward()), permit = await withGoogleProjectGate({ projectId, root: gateRoot }, gate => Promise.resolve(registry.issueNativeGoogleRegistryForwardPermit(gate, scope, () => clock)));
   scope.instance.payloadDigest = "a".repeat(64); // Caller mutation must not relabel the saved capability.
@@ -69,16 +69,21 @@ try {
 
   const coverage = await withGoogleProjectGate({ projectId, root: gateRoot }, gate => Promise.resolve(registry.issueNativeGoogleRegistryCoverageClaim(gate,
     { projectId, gateRoot, storageRoot, registryEpoch: 1, coverageRevision: 1, claimId: randomBytes(32).toString("base64url"), notBefore: clock, expiresAt: clock + 5000 }, () => clock)));
+  const gmailCoverage = registry.deriveNativeGoogleRegistryCoverageClaim(coverage, "gmail"), youtubeCoverage = registry.deriveNativeGoogleRegistryCoverageClaim(coverage, "youtube");
   const observedInput = { tenantId: binding.tenantId, slotRevision: 8, providerFields: structuredClone(projection), binding: structuredClone(binding) };
-  const legacy = registry.issueNativeGoogleRegistryLegacyObservation(coverage.capability, coverage.scope, observedInput);
+  const legacy = registry.issueNativeGoogleRegistryLegacyObservation(gmailCoverage.capability, gmailCoverage.scope, observedInput);
   observedInput.slotRevision = 99;
   check(registry.inspectNativeGoogleRegistryLegacyObservation(legacy).value.slotRevision === 8, "Legacy observation snapshots authenticated main metadata");
   denied(() => registry.inspectNativeGoogleRegistryLegacyObservation(structuredClone(legacy)));
-  denied(() => registry.issueNativeGoogleRegistryLegacyObservation(structuredClone(coverage.capability), coverage.scope, observedInput));
-  const observed = registry.completeNativeGoogleRegistryCoverage(coverage.capability, coverage.scope, { instances: [instance], complete: true, unavailable: 0 });
+  denied(() => registry.issueNativeGoogleRegistryLegacyObservation(structuredClone(gmailCoverage.capability), gmailCoverage.scope, observedInput));
+  denied(() => registry.completeNativeGoogleRegistryCoverage(coverage.capability, coverage.scope, { instances: [instance], complete: true, unavailable: 0 }));
+  denied(() => registry.completeNativeGoogleRegistryCoverage(youtubeCoverage.capability, youtubeCoverage.scope, { instances: [instance], complete: true, unavailable: 0 }));
+  const gmailObserved = registry.completeNativeGoogleRegistryCoverage(gmailCoverage.capability, gmailCoverage.scope, { instances: [instance], committedMainInstances: [instance], complete: true, unavailable: 0 });
+  const youtubeObserved = registry.completeNativeGoogleRegistryCoverage(youtubeCoverage.capability, youtubeCoverage.scope, { instances: [], complete: true, unavailable: 0 });
+  const observed = registry.combineNativeGoogleRegistryCoverageReceipts(coverage, { gmail: gmailObserved, youtube: youtubeObserved });
   check(registry.inspectNativeGoogleRegistryLegacyObservation(legacy).value.providerFields.component === "active", "Observation remains usable within its own lease after scan closes, without granting reads");
   check(registry.inspectNativeGoogleRegistryCoverageReceipt(observed).instances.length === 1, "Coverage receipt carries only typed reference metadata");
-  denied(() => registry.completeNativeGoogleRegistryCoverage(coverage.capability, coverage.scope, { instances: [], complete: true, unavailable: 0 }));
+  denied(() => registry.combineNativeGoogleRegistryCoverageReceipts(coverage, { gmail: gmailObserved, youtube: youtubeObserved }));
   denied(() => registry.inspectNativeGoogleRegistryCoverageReceipt(structuredClone(observed)));
   console.log(`Native Google registry permits: ${checks} isolated checks passed.`);
 } finally { assert.ok(resolve(temporary).startsWith(resolve(tmpdir()) + sep)); await rm(temporary, { recursive: true, force: true }); }

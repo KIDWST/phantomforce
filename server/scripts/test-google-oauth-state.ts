@@ -90,6 +90,13 @@ if (process.argv[2] === "--consume-fixture") {
     const yt = await consumeGoogleOAuthState(youtube, { ...fixture, feature: "youtube-inbox" }, options);
     check(yt.requestedScopes.includes("https://www.googleapis.com/auth/youtube.readonly") && !yt.requestedScopes.some(value => value.includes("gmail")), "YouTube authorization remains a distinct explicit feature");
     check(yt.authorizationId === undefined, "Existing YouTube state without an authorization ID remains consumable");
+    const recordContext: GoogleOAuthStateContext = { ...fixture, feature: "youtube-inbox", connectionRecordId: "R".repeat(43) };
+    const recordState = await makeState(recordContext);
+    await rejectsCode(consumeGoogleOAuthState(recordState, { ...recordContext, connectionRecordId: "S".repeat(43) }, options), "OAUTH_STATE_INVALID");
+    await rejectsCode(consumeGoogleOAuthState(recordState, { ...recordContext, connectionRecordId: undefined }, options), "OAUTH_STATE_INVALID");
+    check((await consumeGoogleOAuthState(recordState, recordContext, options)).connectionRecordId === recordContext.connectionRecordId,
+      "Wrong or missing record context cannot consume the original record-bound YouTube state");
+    await rejectsCode(createGoogleOAuthStart({ ...fixture, connectionRecordId: "R".repeat(43) }, options), "OAUTH_STATE_INPUT");
     const authorizationId = randomBytes(32).toString("base64url"), ytAnalyticsContext: GoogleOAuthStateContext = { ...fixture, feature: "youtube-analytics", authorizationId };
     const ytAnalyticsStart = await createGoogleOAuthStart(ytAnalyticsContext, options), ytAnalyticsUrl = new URL(ytAnalyticsStart.authorizationUrl);
     check(ytAnalyticsUrl.searchParams.get("scope") === "openid email https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/yt-analytics.readonly", "Explicit YouTube analytics requests both documented read scopes with identity scopes");

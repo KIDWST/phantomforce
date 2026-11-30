@@ -1,6 +1,6 @@
-import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261129-261";
-import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261129-261";
-import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261129-261";
+import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261129-262";
+import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261129-262";
+import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261129-262";
 
 const mounted = new WeakMap();
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);

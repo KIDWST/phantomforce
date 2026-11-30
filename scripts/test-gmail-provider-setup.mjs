@@ -12,6 +12,9 @@ function fixture() { const scope = { tenant: 'fixture-brand', token: 'fixture-to
   const value = view(); value.clients[0].clientSecret = 'fixture-secret-should-never-render';
   const safe = providerConfigurationView(value); check(!JSON.stringify(safe).includes('fixture-secret'), 'Even an invalid secret-bearing GET cannot enter the UI view.'); assert.deepEqual(safe.clients[0].features, ['gmail-inbox', 'youtube-inbox']); checks++;
   check(providerConfigurationView(view({ repairRequired: true, canEdit: false })).repairRequired, 'Saved configuration recovery remains distinct from an owner permission failure.');
+  const analytics = view(); analytics.clients[0].features.push('youtube-analytics');
+  assert.deepEqual(providerConfigurationView(analytics).clients[0].features, ['gmail-inbox', 'youtube-inbox', 'youtube-analytics']); checks++;
+  const youtube = providerConfigurationView(view({ youtubeEnabled: true })); check(youtube.youtubeEnabled && !youtube.enabled, 'Independent YouTube enablement preserves the Gmail switch.');
 }
 for (const invalid of [{}, view({ clients: Array.from({ length: 21 }, () => view().clients[0]) }), view({ revision: -1 }), view({ legacyCoverage: 'assumed' })]) { assert.throws(() => providerConfigurationView(invalid)); checks++; }
 {
