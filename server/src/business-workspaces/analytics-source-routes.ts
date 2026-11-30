@@ -62,10 +62,18 @@ export function registerAnalyticsSourceRoutes(app: FastifyInstance, options: Ana
   app.post(prefix, { logLevel: "silent", bodyLimit: 8192 }, async (request, reply) => {
     try { const ctx = await context(request, reply, true); if (!ctx) return reply;
       const fields = z.object({ label: z.string(), description: z.string().optional(), unit: AnalyticsSourceUnit.optional(), kind: z.enum(["manual", "linked"]).default("manual"), semantics: z.enum(["snapshot", "daily_total"]).default("snapshot"), candidateId: z.string().optional(), idempotencyKey: z.string().optional() }).strict().parse(cleanScope(request.body));
-      let definition: Parameters<typeof createAnalyticsSource>[1], unit = fields.unit || "count";
-      if (fields.kind === "linked") { const candidate = (await ctx.projectors.listCandidates()).find(row => row.id === fields.candidateId); if (!candidate) throw businessError("ANALYTICS_SOURCE_LINK", "Choose a linked source available to this workspace.", 400); definition = candidate.definition; unit = candidate.unit; }
+      let definition: Parameters<typeof createAnalyticsSource>[1], unit = fields.unit || "count", store = ctx.store, assertLinkedCurrent: (() => void) | undefined;
+      if (fields.kind === "linked") {
+        const candidate = await ctx.projectors.resolveCandidate(fields.candidateId || ""); if (!candidate) throw businessError("ANALYTICS_SOURCE_LINK", "Choose a linked source available to this workspace.", 400);
+        definition = candidate.definition; unit = candidate.unit;
+        const fence = await ctx.projectors.prepareView();
+        assertLinkedCurrent = () => { if (!fence.applyCurrent([], [candidate], ctx.viewAccess()).candidates.some(row => row.id === candidate.id)) throw businessError("ANALYTICS_SOURCE_LINK", "This linked source changed or is unavailable. Refresh before linking it.", 409); };
+        // Keep the actual selected source current at every durable writer
+        // admission, after its fresh DB authority await, and before the receipt.
+        store = { ...ctx.store, authorize: async () => { await ctx.permission(true); assertLinkedCurrent!(); return true as const; } };
+      }
       else { if (fields.candidateId) throw businessError("ANALYTICS_SOURCE_INPUT", "Manual sources do not take a data connection.", 400); definition = { kind: "manual", semantics: fields.semantics }; }
-      const result = await createAnalyticsSource(ctx.tenantId, { label: fields.label, description: fields.description, unit, definition, idempotencyKey: fields.idempotencyKey }, ctx.actor, ctx.store); await ctx.permission(true);
+      const result = await createAnalyticsSource(ctx.tenantId, { label: fields.label, description: fields.description, unit, definition, idempotencyKey: fields.idempotencyKey }, ctx.actor, store); await ctx.permission(true); assertLinkedCurrent?.();
       return reply.code(result.created ? 201 : 200).send({ ok: true, tenant_id: ctx.tenantId, ...result });
     } catch (error) { if (error instanceof z.ZodError) return reply.code(400).send({ ok: false, code: "ANALYTICS_SOURCE_INPUT", error: "Check the analytics source fields." }); return failure(error, reply); }
   });

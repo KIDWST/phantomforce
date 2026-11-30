@@ -26,8 +26,8 @@ export function createNativeMetaTransport(appInput: { appId: string; appSecret: 
     total = bound(settings.totalTimeoutMs, 15000, 20000), perRequest = bound(settings.requestTimeoutMs, 4000, 10000), maximum = bound(settings.maximumBytes, 524288, 2097152), requests = bound(settings.maximumRequests, 80, 100),
     started = performance.now();
   if (typeof fetcher !== "function" || typeof now !== "function" || callerSignal !== undefined && !(callerSignal instanceof AbortSignal)) metaFail("META_INPUT");
-  const issuedAt = metaTime(now); let used = 0, highWater = issuedAt;
-  function check() { const at = metaTime(now); if (at < highWater) metaFail("META_INPUT"); highWater = at; if (callerSignal?.aborted) metaFail("META_CANCELLED"); if (performance.now() - started >= total) metaFail("META_TIMEOUT"); }
+  const issuedAt = metaTime(now); let used = 0, highWater = issuedAt, providerStopped: NativeMetaErrorCode | null = null;
+  function check() { const at = metaTime(now); if (at < highWater) metaFail("META_INPUT"); highWater = at; if (callerSignal?.aborted) metaFail("META_CANCELLED"); if (providerStopped) metaFail(providerStopped); if (performance.now() - started >= total) metaFail("META_TIMEOUT"); }
   async function request(path: string, params: Record<string, string>, accessToken?: string, method: "GET" | "POST" = "GET"): Promise<Record<string, unknown>> {
     check(); if (++used > requests) metaFail("META_CAPACITY");
     const url = new URL(`https://graph.facebook.com/${app.graphVersion}/${path}`);
@@ -39,6 +39,13 @@ export function createNativeMetaTransport(appInput: { appId: string; appSecret: 
       const response = await fetcher(url.href, { method, headers, redirect: "error", cache: "no-store", signal: controller.signal });
       if (controller.signal.aborted) { void response.body?.cancel().catch(() => undefined); check(); metaFail(timedOut ? "META_TIMEOUT" : "META_CANCELLED"); }
       if (response.status >= 300 && response.status < 400 || response.redirected) { void response.body?.cancel().catch(() => undefined); metaFail("META_RESPONSE"); }
+      // These terminal statuses are meaningful even when an upstream returns
+      // HTML, invalid JSON or no body. Never continue to the next field.
+      if ([401, 403, 429].includes(response.status)) {
+        void response.body?.cancel().catch(() => undefined);
+        providerStopped = response.status === 429 ? "META_CAPACITY" : response.status === 401 ? "META_AUTH_REQUIRED" : "META_SCOPE_REQUIRED";
+        metaFail(providerStopped);
+      }
       const servedVersion = response.headers.get("facebook-api-version"); if (servedVersion !== null && servedVersion !== app.graphVersion) { void response.body?.cancel().catch(() => undefined); metaFail("META_RESPONSE"); }
       if (response.url) { const final = new URL(response.url); if (final.origin !== url.origin || final.pathname !== url.pathname || final.username || final.password) { void response.body?.cancel().catch(() => undefined); metaFail("META_RESPONSE"); } }
       const length = response.headers.get("content-length"); if (length && (!/^[0-9]+$/u.test(length) || Number(length) > maximum)) { void response.body?.cancel().catch(() => undefined); metaFail("META_CAPACITY"); }
@@ -48,7 +55,12 @@ export function createNativeMetaTransport(appInput: { appId: string; appSecret: 
       check(); const all = new Uint8Array(bytes); let offset = 0; for (const part of chunks) { all.set(part, offset); offset += part.byteLength; }
       let payload; try { payload = metaObject(JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(all))); } catch { return metaFail("META_RESPONSE"); }
       if (!response.ok || payload.error) { const error = payload.error && typeof payload.error === "object" ? payload.error as Record<string, unknown> : {};
-        if (error.code === 190 || response.status === 401) metaFail("META_AUTH_REQUIRED"); if ([10, 200, 294].includes(Number(error.code)) || response.status === 403) metaFail("META_SCOPE_REQUIRED"); metaFail("META_UNAVAILABLE"); }
+        // Graph's documented app/user/Page/custom limits stop this transport;
+        // callers cannot continue to another field after a caught throttle.
+        if ([4, 17, 32, 613].includes(Number(error.code))) { providerStopped = "META_CAPACITY"; metaFail(providerStopped); }
+        if (error.code === 190) { providerStopped = "META_AUTH_REQUIRED"; metaFail(providerStopped); }
+        if ([10, 200, 294].includes(Number(error.code))) { providerStopped = "META_SCOPE_REQUIRED"; metaFail(providerStopped); }
+        metaFail("META_UNAVAILABLE"); }
       return payload;
     })();
     try { return await Promise.race([work, new Promise<never>((_resolve, reject) => {
@@ -73,6 +85,11 @@ export function createNativeMetaTransport(appInput: { appId: string; appSecret: 
     pageFeed(token: string, pageId: string, after?: string) { return request(metaChecked(NativeMetaIdSchema, pageId) + "/feed", { fields: "id,from{id},created_time,updated_time,is_published", limit: "25", ...next(after) }, token); },
     postComments(token: string, postId: string, after?: string) { return request(metaChecked(z.string().regex(/^[1-9][0-9]{0,79}_[1-9][0-9]{0,79}$/u), postId) + "/comments",
       { fields: "id,message,from{id,name},parent{id},created_time", filter: "stream", limit: "50", ...next(after) }, token); },
+    postReactionSnapshot(token: string, postId: string, kind: "total" | "like") {
+      metaChecked(z.enum(["total", "like"]), kind);
+      return request(metaChecked(z.string().regex(/^[1-9][0-9]{0,79}_[1-9][0-9]{0,79}$/u), postId),
+        { fields: "id,from{id},is_published,created_time," + (kind === "like" ? "reactions.type(LIKE).limit(0).summary(total_count)" : "reactions.limit(0).summary(total_count)") }, token);
+    },
     pageInsights(token: string, pageId: string, metric: "page_follows" | "page_media_view" | "page_post_engagements", since: number, until: number) {
       metaChecked(z.enum(["page_follows", "page_media_view", "page_post_engagements"]), metric);
       metaChecked(z.number().int().positive(), since); metaChecked(z.number().int().positive(), until); if (until <= since || until - since > 90 * 86400) metaFail("META_INPUT");

@@ -10,6 +10,7 @@ export const NATIVE_META_POPUP_PROTOCOL = "phantomforce.facebook-oauth.v1";
 export const NATIVE_META_HTTP_PREFIX = "/api/business-workspaces/facebook-pages";
 export const NATIVE_META_LIMITS = Object.freeze({ recordsPerWorkspace: 20, activeBindingsPerApp: 100, attemptsPerApp: 100,
   itemsPerBinding: 1000, itemsPerApp: 5000, stageItemsPerApp: 2000, metricPointsPerBinding: 1000,
+  reactionPostsPerBinding: 100, reactionPostsPerApp: 1000,
   encodedAppBytes: 32 * 1024 * 1024, rawWebhookBytes: 8 * 1024 * 1024, webhookUpdates: 1000,
   stateMs: 600_000, candidateMs: 300_000, verificationIntervalMs: 12 * 3600_000, verificationFreshMs: 24 * 3600_000,
   cachedDataMs: 29 * 86400_000, graphEventDedupMs: 48 * 3600_000, workerLeaseMs: 60_000 });
@@ -87,6 +88,23 @@ export type NativeMetaMetric = { id: NativeMetaMetricId; label: string; unit: "c
   reason: string | null; points: NativeMetaMetricPoint[] };
 export type NativeFacebookAnalyticsReceipt = { ok: true; tenant_id: string; recordId: string; connectionVersion: number;
   cacheRevision: number; metrics: NativeMetaMetric[]; coverage: NativeFacebookPageCoverage };
+/** Independent lifetime snapshots. LIKE includes Care; neither count is a daily
+ * flow, unique-person list, or an atomic part of the other count. */
+export type NativeFacebookReactionCount = { state: "ready" | "unavailable" | "not_synced"; value: number | null;
+  observedAt: string | null; expiresAt: string | null; reason: string | null };
+export type NativeFacebookPostReaction = { postRef: string; version: number; publishedAt: string; sourceUrl: string;
+  /** Observation of the post identity. Each count has its own timestamps. */
+  observedAt: string; expiresAt: string; totalReactions: NativeFacebookReactionCount; likesIncludingCare: NativeFacebookReactionCount };
+export type NativeFacebookReactionCoverage = { state: "not_requested" | "not_synced" | "partial" | "unavailable";
+  observedAt: string | null; windowStart: string | null; windowEnd: string | null; postsObserved: number; postsUnavailable: number;
+  scanComplete: boolean; bounded: true; completePageHistory: false; detail: string };
+export type NativeFacebookReactionSyncState = { pending: boolean; canContinue: boolean; paused: boolean; reason: string | null; processedPosts: number };
+export type NativeFacebookPostReactionsReceipt = { ok: true; tenant_id: string; recordId: string; connectionVersion: number;
+  cacheRevision: number; posts: NativeFacebookPostReaction[]; page: { nextCursor: string | null; truncated: boolean };
+  coverage: NativeFacebookReactionCoverage; sync: NativeFacebookReactionSyncState };
+export type NativeFacebookPostReactionsSyncReceipt = { ok: true; tenant_id: string; recordId: string; connectionVersion: number;
+  cacheRevision: number; coverage: NativeFacebookReactionCoverage; sync: NativeFacebookReactionSyncState };
+export type NativeMetaPostReactionsBatch = { ok: true; tenant_id: string; records: NativeFacebookPostReactionsReceipt[]; unavailable: string[] };
 export type NativeMetaTriageInput = { expectedConnectionVersion: number; expectedCacheRevision: number; expectedItemVersion: number;
   patch: Partial<NativeMetaTriage> };
 export type NativeMetaTriageReceipt = { ok: true; tenant_id: string; recordId: string; connectionVersion: number; cacheRevision: number; item: NativeFacebookPageItem };
@@ -150,13 +168,16 @@ export interface NativeFacebookPagesService {
   recover(actor: NativeMetaActor, attemptId: string, input: { attemptVersion: number }): Promise<NativeMetaAttemptReceipt>;
   items(actor: NativeMetaActor, recordId: string, input: { expectedConnectionVersion: number; limit?: number; cursor?: string }): Promise<NativeFacebookItemsReceipt>;
   analytics(actor: NativeMetaActor, recordId: string, input: { expectedConnectionVersion: number }): Promise<NativeFacebookAnalyticsReceipt>;
+  postReactions(actor: NativeMetaActor, recordId: string, input: { expectedConnectionVersion: number; limit?: number; cursor?: string }): Promise<NativeFacebookPostReactionsReceipt>;
+  syncPostReactions(actor: NativeMetaActor, recordId: string, input: { expectedConnectionVersion: number }): Promise<NativeFacebookPostReactionsSyncReceipt>;
+  cachedPostReactions(actor: NativeMetaActor): Promise<NativeMetaPostReactionsBatch>;
   sync(actor: NativeMetaActor, recordId: string, input: { expectedConnectionVersion: number }): Promise<NativeFacebookSyncReceipt>;
   triage(actor: NativeMetaActor, recordId: string, itemId: string, input: NativeMetaTriageInput): Promise<NativeMetaTriageReceipt>;
   settings(actor: NativeMetaActor, recordId: string, input: NativeMetaSettingsInput): Promise<NativeMetaRecordReceipt>;
   disconnect(actor: NativeMetaActor, recordId: string, input: { expectedConnectionVersion: number }): Promise<NativeMetaRecordReceipt>;
   cachedActivity(actor: NativeMetaActor): Promise<NativeMetaActivityBatch>;
   cachedAnalytics(actor: NativeMetaActor): Promise<NativeMetaAnalyticsBatch>;
-  prepareViewFence(actor: NativeMetaActor, view: NativeMetaActivityBatch | NativeMetaAnalyticsBatch | NativeMetaTriageReceipt | NativeFacebookItemsReceipt): Promise<NativeMetaViewFence>;
+  prepareViewFence(actor: NativeMetaActor, view: NativeMetaActivityBatch | NativeMetaAnalyticsBatch | NativeMetaTriageReceipt | NativeFacebookItemsReceipt | NativeFacebookPostReactionsReceipt | NativeFacebookPostReactionsSyncReceipt | NativeMetaPostReactionsBatch): Promise<NativeMetaViewFence>;
   verifyWebhookChallenge(input: { mode: string; challenge: string; verifyToken: string }): Promise<string>;
   acceptWebhook(input: NativeMetaWebhookInput): Promise<NativeMetaWebhookReceipt>;
   acceptDeauthorization(input: NativeMetaSignedRequestInput): Promise<{ accepted: true; privacyComplete: boolean }>;

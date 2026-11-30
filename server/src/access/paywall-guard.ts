@@ -47,7 +47,7 @@ export function requiresWrite(method: string, url: string): boolean {
   // they carry no dashboard session. Exact native account/read-sync routes use
   // fresh workspace authority and never publish or send to Facebook.
   if (m === "POST" && /^\/api\/native-meta\/callbacks\/[1-9][0-9]{0,79}\/(?:webhook|deauthorization|data-deletion)$/u.test(path)) return false;
-  if (m === "POST" && /^\/api\/business-workspaces\/facebook-pages\/(?:start|complete|attempts\/[A-Za-z0-9_-]{43}\/(?:select|cancel|recover)|[A-Za-z0-9_-]{43}\/(?:sync|disconnect))$/u.test(path)) return false;
+  if (m === "POST" && /^\/api\/business-workspaces\/facebook-pages\/(?:start|complete|attempts\/[A-Za-z0-9_-]{43}\/(?:select|cancel|recover)|[A-Za-z0-9_-]{43}\/(?:sync|disconnect|post-reactions\/sync))$/u.test(path)) return false;
   if (m === "PATCH" && /^\/api\/business-workspaces\/facebook-pages\/[A-Za-z0-9_-]{43}\/settings$/u.test(path)) return false;
   if (m === "POST" && /^\/api\/business-workspaces\/mailboxes\/(?:start|complete|attempts\/[A-Za-z0-9_-]{16,180}\/(?:cancel|recover)|ggb_[a-f0-9]{40}\/(?:sync|disconnect|revocations\/preview))$/u.test(path)) return false;
   if (m === "PATCH" && /^\/api\/business-workspaces\/mailboxes\/ggb_[a-f0-9]{40}\/settings$/u.test(path)) return false;

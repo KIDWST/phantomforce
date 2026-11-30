@@ -104,6 +104,15 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **Verified Facebook post reaction snapshots (2026-11-30)** - build
+  `phantom-live-20261130-266` adds independent per-post reaction and Like/Care
+  snapshots, observation/expiry integrity, encrypted bounded caches, private
+  saved-post views and typed Analytics links. Fresh explicit consent establishes
+  a distinct capability; broad old grants and generic verification cannot upgrade
+  it. Endpoint denial stays blocked until actual proof or fresh consent. Exact
+  source resolution works beyond the bounded picker and preserves independent
+  sources. Full release gate passes 98/98; real app/account acceptance remains
+  separate. See `docs/quality/FACEBOOK_POST_REACTIONS_20261130.md`.
 - **Native Facebook Pages and final private response guards (2026-11-29)** - build
   `phantom-live-20261129-265` adds private Meta app setup, real OAuth and Page
   selection, encrypted comments/metrics/triage, opt-in recurring verification,

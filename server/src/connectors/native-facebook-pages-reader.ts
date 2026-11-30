@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { z } from "zod";
 import { createNativeMetaTransport, freezeMeta, metaChecked, metaFail as providerFail, metaObject, metaTime, type NativeMetaTransportOptions } from "./native-meta-transport.js";
-import { NATIVE_META_GRAPH_VERSION, NATIVE_META_LIMITS, type NativeMetaFeatures, type NativeFacebookPageCoverage, type NativeMetaMetric } from "./native-meta-contracts.js";
+import { NATIVE_META_GRAPH_VERSION, NATIVE_META_LIMITS, type NativeMetaFeatures, type NativeFacebookPageCoverage, type NativeMetaMetric, type NativeFacebookReactionCount } from "./native-meta-contracts.js";
 import { NativeMetaPageItemSchema, type NativeMetaStoredPageItem } from "./native-meta-pages-state.js";
 
 export type NativeFacebookPageSource = { root: string; appId: string; appEpoch: number; configRevision: number; tenantId: string;
@@ -12,14 +12,18 @@ export type NativeFacebookPageSource = { root: string; appId: string; appEpoch: 
   principalId: string; pageId: string; appSecret: string; accessToken: string; expiresAt: number | null; dataAccessExpiresAt: number | null; features: NativeMetaFeatures; tasks: string[] };
 const integer = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), positive = integer.positive(), id = z.string().regex(/^[1-9][0-9]{0,79}$/u), opaque = z.string().regex(/^[A-Za-z0-9_-]{43}$/u), token = z.string().min(1).max(262144).regex(/^[\x21-\x7e]+$/u), objectId = z.string().regex(/^[1-9][0-9]{0,79}(?:_[1-9][0-9]{0,79})?$/u), cursor = z.string().max(8192).regex(/^[\x21-\x7e]+$/u);
 const sourceSchema = z.object({ root: z.string().min(1).max(32768), appId: id, appEpoch: positive, configRevision: positive, tenantId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/u), recordId: opaque, connectionVersion: positive, epoch: opaque, bindingId: opaque, bindingRevision: positive, cacheRevision: positive, principalId: id, pageId: id, appSecret: z.string().min(16).max(4096).regex(/^[\x21-\x7e]+$/u), accessToken: token, expiresAt: positive.nullable(), dataAccessExpiresAt: positive.nullable(), features: z.object({ comments: z.boolean(), analytics: z.boolean(), liveUpdates: z.boolean() }).strict(), tasks: z.array(z.string().regex(/^[A-Z_]{1,100}$/u)).max(100) }).strict();
-type Operation = "verify" | "comments" | "analytics" | "subscriptions";
+type Operation = "verify" | "comments" | "analytics" | "subscriptions" | "post_reactions";
 declare const proofBrand: unique symbol;
 export type NativeFacebookPageProof = Readonly<{ [proofBrand]: true }>;
-export type NativeFacebookPageVerification = { verifiedAt: number; displayName: string; expiresAt: number | null; dataAccessExpiresAt: number | null; capabilities: NativeMetaFeatures };
+export type NativeFacebookPageVerification = { verifiedAt: number; displayName: string; expiresAt: number | null; dataAccessExpiresAt: number | null; capabilities: NativeMetaFeatures; postReactionsAvailable: boolean };
 export type NativeFacebookCommentsRead = { verifiedAt: number; items: NativeMetaStoredPageItem[]; checkpoint: string | null; complete: boolean; coverage: NativeFacebookPageCoverage["comments"]; pausedReason: string | null };
 export type NativeFacebookAnalyticsRead = { verifiedAt: number; metrics: NativeMetaMetric[] };
 export type NativeFacebookSubscriptionRead = { verifiedAt: number; coverage: Pick<NativeFacebookPageCoverage, "reviews" | "liveUpdates"> };
-type Payload = NativeFacebookPageVerification | NativeFacebookCommentsRead | NativeFacebookAnalyticsRead | NativeFacebookSubscriptionRead;
+export type NativeFacebookPostReactionsRead = { verification: NativeFacebookPageVerification; posts: Array<{ providerPostId: string;
+  publishedAt: string; sourceUrl: string; observedAt: string; expiresAt: string;
+  totalReactions: NativeFacebookReactionCount; likesIncludingCare: NativeFacebookReactionCount }>;
+  checkpoint: string | null; complete: boolean; pausedReason: string | null; windowStart: string; windowEnd: string; processedPosts: number };
+type Payload = NativeFacebookPageVerification | NativeFacebookCommentsRead | NativeFacebookAnalyticsRead | NativeFacebookSubscriptionRead | NativeFacebookPostReactionsRead;
 type Evidence = { source: string; operation: Operation; payload: Payload; payloadDigest: string; issuedAt: number; highWater: number; expiresAt: number; deadline: number };
 const proofs = new WeakMap<object, Evidence>();
 function metaFail(code: Parameters<typeof providerFail>[0]): never { return providerFail(code); }
@@ -35,6 +39,7 @@ export function assertNativeFacebookPageProof(proof: NativeFacebookPageProof, ex
 export function assertNativeFacebookPageProof(proof: NativeFacebookPageProof, expected: NativeFacebookPageSource, operation: "comments", now?: () => number): NativeFacebookCommentsRead;
 export function assertNativeFacebookPageProof(proof: NativeFacebookPageProof, expected: NativeFacebookPageSource, operation: "analytics", now?: () => number): NativeFacebookAnalyticsRead;
 export function assertNativeFacebookPageProof(proof: NativeFacebookPageProof, expected: NativeFacebookPageSource, operation: "subscriptions", now?: () => number): NativeFacebookSubscriptionRead;
+export function assertNativeFacebookPageProof(proof: NativeFacebookPageProof, expected: NativeFacebookPageSource, operation: "post_reactions", now?: () => number): NativeFacebookPostReactionsRead;
 export function assertNativeFacebookPageProof(proof: NativeFacebookPageProof, expected: NativeFacebookPageSource, operation: Operation, now: () => number = Date.now): Payload {
   const saved = proof && typeof proof === "object" ? proofs.get(proof) : undefined, at = metaTime(now);
   if (!saved || saved.source !== hash(source(expected)) || saved.operation !== operation || at < saved.issuedAt || at < saved.highWater || at >= saved.expiresAt || performance.now() >= saved.deadline || saved.payloadDigest !== hash(saved.payload)) metaFail("META_INPUT");
@@ -52,7 +57,7 @@ function context(input: NativeFacebookPageSource, options: NativeMetaTransportOp
   const scope = source(input), now = options.now || Date.now, transport = createNativeMetaTransport({ appId: scope.appId, appSecret: scope.appSecret, graphVersion: NATIVE_META_GRAPH_VERSION }, options), secrets = [scope.appSecret, scope.accessToken];
   return { scope, now, transport, secrets };
 }
-async function verify(ctx: ReturnType<typeof context>): Promise<NativeFacebookPageVerification> {
+async function verify(ctx: ReturnType<typeof context>, requirePostReactions = false): Promise<NativeFacebookPageVerification> {
   const { scope, now, transport, secrets } = ctx, at = metaTime(now); if ([scope.expiresAt, scope.dataAccessExpiresAt].some(value => value !== null && value <= at)) metaFail("META_AUTH_REQUIRED");
   const inspected = metaObject(metaObject(await transport.inspectToken(scope.accessToken)).data);
   if (inspected.app_id !== scope.appId || inspected.is_valid !== true || inspected.user_id !== scope.principalId || inspected.profile_id !== undefined && inspected.profile_id !== scope.pageId || !Array.isArray(inspected.scopes) || inspected.scopes.length > 100 || inspected.scopes.some(value => typeof value !== "string" || !/^[a-z][a-z0-9_]{0,99}$/u.test(value)) || new Set(inspected.scopes).size !== inspected.scopes.length) metaFail("META_AUTH_REQUIRED");
@@ -64,7 +69,12 @@ async function verify(ctx: ReturnType<typeof context>): Promise<NativeFacebookPa
   const grantedScopes = inspected.scopes as string[];
   const permitted = (names: string[]) => names.every(name => grantedScopes.includes(name) && (!granular.has(name) || granular.get(name) === null || granular.get(name)!.includes(scope.pageId)));
   const me = metaObject(await transport.pageIdentity(scope.accessToken)); if (me.id !== scope.pageId) metaFail("META_AUTH_REQUIRED"); transport.check();
-  return { verifiedAt: metaTime(now), displayName: text(me.name, 300, secrets), expiresAt, dataAccessExpiresAt, capabilities: {
+  // Feed access is independent of the comments checkbox and is stricter than
+  // Page insights access. NPE task aliases are an explicit product mapping;
+  // successful current fixed Graph reads remain required for every observation.
+  const postReactionsAvailable = scope.features.analytics && hasTask(scope.tasks, ["CREATE_CONTENT", "MANAGE", "MODERATE", "PROFILE_PLUS_CREATE_CONTENT", "PROFILE_PLUS_MANAGE", "PROFILE_PLUS_MODERATE", "PROFILE_PLUS_FULL_CONTROL"]) && permitted(["pages_read_engagement", "pages_read_user_content"]);
+  if (requirePostReactions && !postReactionsAvailable) metaFail("META_SCOPE_REQUIRED");
+  return { verifiedAt: metaTime(now), displayName: text(me.name, 300, secrets), expiresAt, dataAccessExpiresAt, postReactionsAvailable, capabilities: {
     comments: scope.features.comments && hasTask(scope.tasks, ["MODERATE", "PROFILE_PLUS_MODERATE", "PROFILE_PLUS_FULL_CONTROL"]) && permitted(["pages_read_engagement", "pages_read_user_content"]),
     analytics: scope.features.analytics && hasTask(scope.tasks, ["ANALYZE", "PROFILE_PLUS_ANALYZE", "PROFILE_PLUS_FULL_CONTROL"]) && permitted(["pages_read_engagement", "read_insights"]),
     liveUpdates: scope.features.liveUpdates && hasTask(scope.tasks, ["MODERATE", "MANAGE", "PROFILE_PLUS_MODERATE", "PROFILE_PLUS_MANAGE", "PROFILE_PLUS_FULL_CONTROL"]) && permitted(["pages_show_list", "pages_manage_metadata", "pages_read_user_content"]),
@@ -124,6 +134,69 @@ export async function readNativeFacebookAnalytics(input: NativeFacebookPageSourc
     } catch (error) { if (["META_AUTH_REQUIRED", "META_TIMEOUT", "META_CANCELLED"].includes(String((error as { code?: unknown }).code))) throw error; metrics.push({ ...base, state: "unavailable", reason: "This current metric could not be verified. No zero or retired metric was substituted.", points: [] }); }
   }
   transport.check(); return seal(scope, "analytics", { verifiedAt: metaTime(now), metrics }, now, verified);
+}
+
+const reactionCheckpointSchema = z.object({ version: z.literal(1), sourceDigest: z.string().regex(/^[a-f0-9]{64}$/u), startedAt: positive,
+  lastReadAt: positive, expiresAt: positive, windowStart: z.string().datetime(), windowEnd: z.string().datetime(), feedAfter: cursor.nullable(),
+  feedDone: z.boolean(), posts: z.array(z.object({ id: objectId, createdAt: z.string().datetime(), observedAt: z.string().datetime(), expiresAt: z.string().datetime() }).strict()).max(25),
+  postIndex: integer.max(25), feedCursors: z.array(cursor).max(100), seenPosts: z.array(objectId).max(1000), processedPosts: integer.max(NATIVE_META_LIMITS.reactionPostsPerBinding) }).strict();
+
+export async function readNativeFacebookPostReactions(input: NativeFacebookPageSource, options: NativeMetaTransportOptions & { checkpoint?: string } = {}) {
+  const { checkpoint, ...transportOptions } = options, ctx = context(input, transportOptions), { scope, now, transport, secrets } = ctx;
+  const at = metaTime(now), sourceDigest = hash(scope), state = checkpoint === undefined ? reactionCheckpointSchema.parse({ version: 1, sourceDigest,
+    startedAt: at, lastReadAt: at, expiresAt: at + 15 * 60000, windowStart: new Date(at - NATIVE_META_LIMITS.cachedDataMs).toISOString(),
+    windowEnd: new Date(at).toISOString(), feedAfter: null, feedDone: false, posts: [], postIndex: 0, feedCursors: [], seenPosts: [], processedPosts: 0 }) : (() => {
+      if (Buffer.byteLength(checkpoint) > 1024 * 1024) metaFail("META_INPUT"); try { return reactionCheckpointSchema.parse(JSON.parse(checkpoint)); } catch { return metaFail("META_INPUT"); }
+    })();
+  if (state.sourceDigest !== sourceDigest || state.startedAt > at || state.lastReadAt > at || state.lastReadAt < state.startedAt || state.expiresAt !== state.startedAt + 15 * 60000 || state.expiresAt <= at ||
+    Date.parse(state.windowEnd) !== state.startedAt || Date.parse(state.windowStart) !== state.startedAt - NATIVE_META_LIMITS.cachedDataMs || state.postIndex > state.posts.length ||
+    new Set(state.seenPosts).size !== state.seenPosts.length || new Set(state.feedCursors).size !== state.feedCursors.length || state.posts.some(post => !post.id.startsWith(scope.pageId + "_") ||
+      Date.parse(post.createdAt) < Date.parse(state.windowStart) || Date.parse(post.createdAt) > Date.parse(state.windowEnd) || Date.parse(post.observedAt) > state.lastReadAt ||
+      Date.parse(post.expiresAt) - Date.parse(post.observedAt) !== NATIVE_META_LIMITS.cachedDataMs)) metaFail("META_INPUT");
+  const verification = await verify(ctx, true), posts: NativeFacebookPostReactionsRead["posts"] = [];
+  let complete = false, pausedReason: string | null = null;
+  while (transport.requests < 12) {
+    if (state.postIndex >= state.posts.length) {
+      if (state.feedDone) { complete = true; break; }
+      if (state.processedPosts >= NATIVE_META_LIMITS.reactionPostsPerBinding || state.feedCursors.length >= 100 || state.seenPosts.length >= 1000) { pausedReason = "The accessible post sample reached its saved scan limit. Coverage remains partial."; break; }
+      const page = list(await transport.pageFeed(scope.accessToken, scope.pageId, state.feedAfter ?? undefined), 25, secrets), observedMs = metaTime(now);
+      state.posts = []; state.postIndex = 0;
+      for (const raw of page.rows) {
+        const value = metaObject(raw), providerPostId = metaChecked(objectId, value.id);
+        if (!providerPostId.startsWith(scope.pageId + "_") || value.from === undefined || metaObject(value.from).id !== scope.pageId || value.is_published !== true) continue;
+        const createdAt = iso(value.created_time);
+        if (Date.parse(createdAt) < Date.parse(state.windowStart) || Date.parse(createdAt) > Date.parse(state.windowEnd) || state.seenPosts.includes(providerPostId)) continue;
+        state.seenPosts.push(providerPostId); state.posts.push({ id: providerPostId, createdAt, observedAt: new Date(observedMs).toISOString(), expiresAt: new Date(observedMs + NATIVE_META_LIMITS.cachedDataMs).toISOString() });
+      }
+      if (page.after) { if (state.feedCursors.includes(page.after)) metaFail("META_RESPONSE"); state.feedCursors.push(page.after); state.feedAfter = page.after; } else state.feedDone = true;
+      continue;
+    }
+    if (state.processedPosts >= NATIVE_META_LIMITS.reactionPostsPerBinding) { pausedReason = `The accessible post sample reached ${NATIVE_META_LIMITS.reactionPostsPerBinding} posts. Coverage remains partial.`; break; }
+    if (transport.requests + 2 > 12) break;
+    const post = state.posts[state.postIndex]; let observedAt = post.observedAt, expiresAt = post.expiresAt;
+    const readCount = async (kind: "total" | "like"): Promise<NativeFacebookReactionCount> => {
+      try {
+        const row = metaObject(await transport.postReactionSnapshot(scope.accessToken, post.id, kind));
+        if (row.id !== post.id || !row.from || metaObject(row.from).id !== scope.pageId || row.is_published !== true || iso(row.created_time) !== post.createdAt) metaFail("META_RESPONSE");
+        const identityAt = metaTime(now); observedAt = new Date(identityAt).toISOString(); expiresAt = new Date(identityAt + NATIVE_META_LIMITS.cachedDataMs).toISOString();
+        const reactions = metaObject(row.reactions), summary = metaObject(reactions.summary), value = summary.total_count;
+        if (!Number.isInteger(value) || typeof value !== "number" || value < 0 || value > 4294967295 || reactions.data !== undefined && (!Array.isArray(reactions.data) || reactions.data.length !== 0) || reactions.paging !== undefined) metaFail("META_RESPONSE");
+        const countAt = identityAt;
+        return { state: "ready", value, observedAt: new Date(countAt).toISOString(), expiresAt: new Date(countAt + NATIVE_META_LIMITS.cachedDataMs).toISOString(), reason: null };
+      } catch (error) {
+        if (["META_AUTH_REQUIRED", "META_SCOPE_REQUIRED", "META_TIMEOUT", "META_CANCELLED", "META_CAPACITY"].includes(String((error as { code?: unknown }).code))) throw error;
+        return { state: "unavailable", value: null, observedAt: null, expiresAt: null, reason: "This post count could not be verified. No zero was substituted." };
+      }
+    };
+    const totalReactions = await readCount("total"), likesIncludingCare = await readCount("like"), sourceUrl = new URL("https://www.facebook.com/permalink.php");
+    sourceUrl.searchParams.set("story_fbid", post.id.split("_")[1]); sourceUrl.searchParams.set("id", scope.pageId);
+    posts.push({ providerPostId: post.id, publishedAt: post.createdAt, sourceUrl: sourceUrl.href, observedAt, expiresAt, totalReactions, likesIncludingCare });
+    state.postIndex++; state.processedPosts++;
+  }
+  if (state.feedDone && state.postIndex >= state.posts.length) complete = true;
+  state.lastReadAt = metaTime(now); const encoded = complete ? null : JSON.stringify(reactionCheckpointSchema.parse(state));
+  if (encoded !== null && Buffer.byteLength(encoded) > 1024 * 1024) metaFail("META_CAPACITY"); transport.check();
+  return seal(scope, "post_reactions", { verification, posts, checkpoint: encoded, complete, pausedReason, windowStart: state.windowStart, windowEnd: state.windowEnd, processedPosts: state.processedPosts }, now, verification);
 }
 export async function ensureNativeFacebookPageSubscriptions(input: NativeFacebookPageSource, options: NativeMetaTransportOptions & { callbackUrl: string; includeRatings: boolean }) {
   const { callbackUrl, includeRatings, ...transportOptions } = options, ctx = context(input, transportOptions), { scope, now, transport, secrets } = ctx, verified = await verify(ctx); if (!verified.capabilities.liveUpdates) metaFail("META_SCOPE_REQUIRED");

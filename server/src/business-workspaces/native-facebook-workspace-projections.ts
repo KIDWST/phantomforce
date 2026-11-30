@@ -3,12 +3,12 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { loadCurrentGmailMailboxSession } from "../connectors/gmail-mailbox-access.js";
-import type { NativeFacebookPagesService, NativeFacebookPagesIndex, NativeMetaActor, NativeMetaActivityBatch, NativeMetaAnalyticsBatch, NativeMetaTriageReceipt } from "../connectors/native-meta-contracts.js";
+import type { NativeFacebookPagesService, NativeFacebookPagesIndex, NativeMetaActor, NativeMetaActivityBatch, NativeMetaAnalyticsBatch, NativeMetaTriageReceipt, NativeMetaPostReactionsBatch } from "../connectors/native-meta-contracts.js";
 import { analyticsCandidateId, type AnalyticsSourceAdapter, type AnalyticsLinkedCandidate } from "./analytics-source-projections.js";
 import { OperationsInboxTriageInput, type OperationsInboxEphemeralAdapter, type OperationsInboxEphemeralSnapshot, type OperationsInboxItem, type OperationsInboxRequestActor, type OperationsInboxSource } from "./operations-inbox.js";
 import { businessError } from "./business-scope.js";
 
-type Service = Pick<NativeFacebookPagesService, "list" | "cachedActivity" | "cachedAnalytics" | "sync" | "triage" | "prepareViewFence">;
+type Service = Pick<NativeFacebookPagesService, "list" | "cachedActivity" | "cachedAnalytics" | "cachedPostReactions" | "sync" | "triage" | "prepareViewFence">;
 export type NativeFacebookWorkspaceProjectionOptions = { service: () => Service | null; unconfiguredList?: (actor: NativeMetaActor) => Promise<NativeFacebookPagesIndex>;
   loadCurrentSession?: typeof loadCurrentGmailMailboxSession; now?: () => number; maxSyncRecords?: number; syncStartBudgetMs?: number };
 const integer = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), positive = integer.refine(value => value > 0), stamp = z.string().datetime({ offset: true });
@@ -31,8 +31,20 @@ const metricSchema = z.object({ id: z.enum(metricIds), label: z.string().max(200
   points: z.array(z.object({ reportingDate: day, periodEndAt: stamp, value: z.number().finite().nonnegative().max(1e15), observedAt: stamp, expiresAt: stamp })).max(1000) });
 const analyticsRecord = z.object({ ok: z.literal(true), tenant_id: actorSchema.shape.tenantId, recordId, connectionVersion: positive, cacheRevision: integer, metrics: z.array(metricSchema).max(3), coverage: coverageSchema });
 const analyticsSchema = z.object({ ok: z.literal(true), tenant_id: actorSchema.shape.tenantId, records: z.array(analyticsRecord).max(20), unavailable: z.array(z.string().max(200)).max(20) });
+const reactionCount = z.object({ state: z.enum(["ready", "unavailable", "not_synced"]), value: integer.max(4294967295).nullable(), observedAt: stamp.nullable(), expiresAt: stamp.nullable(), reason: z.string().max(2000).nullable() })
+  .refine(value => value.value === null ? value.observedAt === null && value.expiresAt === null && value.state !== "ready" : value.state !== "not_synced" && value.observedAt !== null && value.expiresAt !== null && Date.parse(value.expiresAt) > Date.parse(value.observedAt));
+const reactionPost = z.object({ postRef: recordId, version: positive, publishedAt: stamp, sourceUrl: z.string().max(2048), observedAt: stamp, expiresAt: stamp, totalReactions: reactionCount, likesIncludingCare: reactionCount })
+  .refine(value => Date.parse(value.expiresAt) > Date.parse(value.observedAt) && Date.parse(value.publishedAt) <= Date.parse(value.observedAt));
+const reactionCoverage = z.object({ state: z.enum(["not_requested", "not_synced", "partial", "unavailable"]), observedAt: stamp.nullable(), windowStart: stamp.nullable(), windowEnd: stamp.nullable(), postsObserved: integer, postsUnavailable: integer, scanComplete: z.boolean(), bounded: z.literal(true), completePageHistory: z.literal(false), detail: z.string().max(4000) });
+const reactionsSchema = z.object({ ok: z.literal(true), tenant_id: actorSchema.shape.tenantId, records: z.array(z.object({ ok: z.literal(true), tenant_id: actorSchema.shape.tenantId, recordId, connectionVersion: positive, cacheRevision: integer,
+  posts: z.array(reactionPost).max(100), page: z.object({ nextCursor: z.string().max(4096).nullable(), truncated: z.boolean() }), coverage: reactionCoverage,
+  sync: z.object({ pending: z.boolean(), canContinue: z.boolean(), paused: z.boolean(), reason: z.string().max(2000).nullable(), processedPosts: integer }) })).max(20), unavailable: z.array(z.string().max(200)).max(20) });
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(value)).digest("hex"), sourceId = "native-facebook", adapterId = "native-facebook-cache", bindingVersion = "native-facebook-record-v1";
 const labels = { page_follows: "Page follows", page_media_view: "Page media views", page_post_engagements: "Page post engagements" } as const;
+const reactionAdapterId = "native-facebook-post-cache", reactionBindingVersion = "native-facebook-post-v1", reactionMetrics = ["total_reactions", "likes_including_care"] as const;
+type ReactionMetric = typeof reactionMetrics[number];
+const reactionLabels: Record<ReactionMetric, string> = { total_reactions: "Total reactions", likes_including_care: "Likes including Care" };
+const reactionField = (metric: ReactionMetric) => metric === "total_reactions" ? "totalReactions" as const : "likesIncludingCare" as const;
 const semantics = (id: typeof metricIds[number]) => id === "page_follows" ? "snapshot" as const : "daily_total" as const;
 function fail(code = "INBOX_NATIVE_UNAVAILABLE", status = 503): never { throw businessError(code, code === "INBOX_CONFLICT" ? "This private item changed. Refresh before saving." : "Current Facebook Page data or access could not be verified.", status); }
 function source(available: boolean, state: OperationsInboxSource["inboxState"], detail: string, lastSyncedAt: string | null = null): OperationsInboxSource {
@@ -100,7 +112,7 @@ export function createNativeFacebookWorkspaceProjections(options: NativeFacebook
     const batch = () => pending ||= (async () => { await current(actor); if (!service) fail(); actual = await service.cachedAnalytics(native(actor)); const data = analyticsSchema.parse(actual); valid(data, actor);
       if (data.records.some(row => new Set(row.metrics.map(metric => metric.id)).size !== row.metrics.length)) fail(); await current(actor); return data; })();
     const definition = (reference: string, metric: typeof metricIds[number]) => ({ kind: "linked" as const, adapterId, reference, metric, bindingVersion, semantics: semantics(metric) });
-    return [{ id: adapterId, async candidates(tenant) { if (tenant !== actor.tenantId) fail(); let data; try { data = await batch(); } catch { return []; }
+    const pageAdapter: AnalyticsSourceAdapter = { id: adapterId, async candidates(tenant) { if (tenant !== actor.tenantId) fail(); let data; try { data = await batch(); } catch { return []; }
       return data.records.flatMap(row => row.metrics.filter(metric => metric.state === "ready").map(metric => { const selected = definition(row.recordId, metric.id);
         if ((metric.semantics === "snapshot") !== (selected.semantics === "snapshot")) fail();
         return { id: analyticsCandidateId(tenant, selected), label: `Facebook ${labels[metric.id]} · ${row.recordId.slice(0, 8)}`, unit: "count", description: "Cached Page metric, labeled by the provider's period-ending calendar date. Missing observations remain unavailable.", definition: selected } satisfies AnalyticsLinkedCandidate; }));
@@ -109,7 +121,26 @@ export function createNativeFacebookWorkspaceProjections(options: NativeFacebook
       const observed = metric.points.filter(point => Date.parse(point.expiresAt) > now()).sort((a, b) => a.reportingDate.localeCompare(b.reportingDate)); if (!observed.length || new Set(observed.map(point => point.reportingDate)).size !== observed.length) fail();
       return { points: observed.map(point => ({ date: point.reportingDate, value: point.value, provenance: "linked" as const, recordedAt: point.observedAt })), observedAt: observed.map(point => point.observedAt).sort((a, b) => Date.parse(a) - Date.parse(b)).at(-1)!, partial: data.unavailable.length > 0 || row!.coverage.analytics.state !== "ready",
         detail: "Read from the current encrypted Facebook cache. Period ending uses the provider's reported calendar date; absent dates stay unavailable. Snapshot values are never summed across dates." };
-    }, async prepareView() { if (!service || !actual) fail(); return service.prepareViewFence(native(actor), actual); } }];
+    }, async prepareView() { if (!service || !actual) fail(); return service.prepareViewFence(native(actor), actual); } };
+    let reactionActual: NativeMetaPostReactionsBatch | null = null, reactionPending: Promise<z.infer<typeof reactionsSchema>> | null = null;
+    const reactionBatch = () => reactionPending ||= (async () => { await current(actor); if (!service) fail(); reactionActual = await service.cachedPostReactions(native(actor)); const data = reactionsSchema.parse(reactionActual); valid(data, actor);
+      const posts = data.records.flatMap(row => row.posts); if (posts.length > 1000 || new Set(posts.map(post => post.postRef)).size !== posts.length) fail(); await current(actor); return data; })();
+    const postDefinition = (postRef: string, metric: ReactionMetric) => ({ kind: "linked" as const, adapterId: reactionAdapterId, reference: postRef, metric, bindingVersion: reactionBindingVersion, semantics: "snapshot" as const });
+    const savedCount = (post: z.infer<typeof reactionPost>, metric: ReactionMetric) => { const count = post[reactionField(metric)]; return Date.parse(post.expiresAt) > now() && count.value !== null && count.observedAt !== null && count.expiresAt !== null && Date.parse(count.expiresAt) > now() ? count : null; };
+    const candidate = (post: z.infer<typeof reactionPost>, metric: ReactionMetric): AnalyticsLinkedCandidate | null => { if (!savedCount(post, metric)) return null; const selected = postDefinition(post.postRef, metric);
+      return { id: analyticsCandidateId(actor.tenantId, selected), label: `Facebook post ${post.postRef.slice(0, 8)} - ${reactionLabels[metric]}`, description: "Latest saved lifetime count for one accessible owned post. Independent observation times; no Page or daily total. Likes including Care already includes Care.", unit: "count", definition: selected }; };
+    const postAdapter: AnalyticsSourceAdapter = { id: reactionAdapterId, async candidates(tenant) { if (tenant !== actor.tenantId) fail(); let data; try { data = await reactionBatch(); } catch { return []; }
+      // The picker samples at most 100 recent posts. Exact resolution below
+      // keeps any other authorized post selectable without raising global caps.
+      return data.records.flatMap(row => row.posts).filter(post => Date.parse(post.expiresAt) > now()).sort((a, b) => Date.parse(b.publishedAt) - Date.parse(a.publishedAt) || a.postRef.localeCompare(b.postRef)).slice(0, 100).flatMap(post => reactionMetrics.flatMap(metric => { const value = candidate(post, metric); return value ? [value] : []; }));
+    }, async resolveCandidate(tenant, candidateId) { if (tenant !== actor.tenantId || !/^acand_[a-f0-9]{40}$/u.test(candidateId)) return null; let data; try { data = await reactionBatch(); } catch { return null; }
+      for (const row of data.records) for (const post of row.posts) for (const metric of reactionMetrics) { const value = candidate(post, metric); if (value?.id === candidateId) return value; } return null;
+    }, async read(tenant, selected) { if (tenant !== actor.tenantId || selected.adapterId !== reactionAdapterId || selected.bindingVersion !== reactionBindingVersion || selected.semantics !== "snapshot" || !recordId.safeParse(selected.reference).success || !reactionMetrics.includes(selected.metric as ReactionMetric)) fail();
+      const data = await reactionBatch(), post = data.records.flatMap(row => row.posts).find(post => post.postRef === selected.reference), count = post ? savedCount(post, selected.metric as ReactionMetric) : null; if (!count) fail();
+      return { points: [{ date: new Date(count.observedAt!).toISOString().slice(0, 10), value: count.value!, provenance: "linked", recordedAt: count.observedAt! }], observedAt: count.observedAt!, partial: true,
+        detail: `${count.state === "unavailable" ? "The latest check was unavailable; this is the older saved observation with its original time. " : ""}Latest saved lifetime snapshot of one post, labeled by observation date (UTC). Counts may decrease; independent reaction and Like observations are not atomic. Likes including Care already includes Care. The accessible feed is bounded and does not represent complete Page history.` };
+    }, async prepareView() { if (!service || !reactionActual) fail(); return service.prepareViewFence(native(actor), reactionActual); } };
+    return [pageAdapter, postAdapter];
   }
   return { inboxFactory, analyticsAdaptersFactory };
 }

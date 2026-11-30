@@ -4,6 +4,96 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "facebook-post-reactions-explicit-consent",
+      "status": "active",
+      "title": "Facebook post reactions require distinct verified consent and independent permission",
+      "ownerDecision": "Reaction access is separate from Page Insights. Existing broad-scoped grants are not upgraded by profile verification. Only fresh explicit consent can establish the new capability, including through the bounded legacy app-catalog compatibility path. Endpoint scope denial remains blocked until actual successful endpoint proof or fresh consent; independent comments and metrics retain their own authority.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/connectors/native-meta-foundation.ts",
+          "pattern": "facebook\\.post_reactions\\.read[\\s\\S]*explicitPostConsent"
+        },
+        {
+          "file": "server/src/connectors/native-meta-pages-core.ts",
+          "pattern": "binding\\.capabilities\\.includes\\(\"facebook\\.post_reactions\\.read\"\\)"
+        },
+        {
+          "file": "server/src/connectors/native-meta-pages-state.ts",
+          "pattern": "endpointScopeBlocked"
+        },
+        {
+          "file": "server/scripts/test-native-facebook-post-reactions-legacy.ts",
+          "pattern": "syncPostReactions"
+        },
+        {
+          "file": "server/scripts/test-native-facebook-post-reactions-authorization.ts",
+          "pattern": "Partial consent[\\s\\S]*old binding"
+        }
+      ]
+    },
+    {
+      "id": "facebook-post-reactions-observation-integrity",
+      "status": "active",
+      "title": "Post reaction snapshots retain exact observations and bounded encrypted custody",
+      "ownerDecision": "Show measured total reactions and Likes including Care per accessible owned post, with separate observation times, expiry and zero versus unavailable values. Keep only actual saved snapshots; do not invent daily/Page totals or people who liked a post. Provider reads are explicit, bounded and fixed-origin; auth, scope and throttle failures stop the transport even when the response is not JSON. Private IDs and cursors stay in the encrypted native app document.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/connectors/native-meta-contracts.ts",
+          "pattern": "reactionPostsPerBinding: 100, reactionPostsPerApp: 1000"
+        },
+        {
+          "file": "server/src/connectors/native-facebook-pages-reader.ts",
+          "pattern": "readNativeFacebookPostReactions[\\s\\S]*4294967295[\\s\\S]*post_reactions"
+        },
+        {
+          "file": "server/src/connectors/native-meta-transport.ts",
+          "pattern": "providerStopped[\\s\\S]*401, 403, 429[\\s\\S]*postReactionSnapshot"
+        },
+        {
+          "file": "server/src/connectors/native-facebook-post-reactions-reader.ts",
+          "pattern": "assertNativeFacebookPostReactionsProof[\\s\\S]*post_reactions"
+        },
+        {
+          "file": "server/scripts/test-native-facebook-reactions-http.ts",
+          "pattern": "actualEncryptedService: true"
+        },
+        {
+          "file": "app/js/facebook-pages-settings.js",
+          "pattern": "Likes including Care[\\s\\S]*Track snapshot"
+        }
+      ],
+      "forbiddenPatterns": [
+        {
+          "file": "server/src/connectors/native-meta-transport.ts",
+          "pattern": "[\"']/likes[\"']"
+        }
+      ]
+    },
+    {
+      "id": "analytics-exact-candidate-resolution",
+      "status": "active",
+      "title": "Saved native sources resolve exact authorized references beyond a bounded picker",
+      "ownerDecision": "The Analytics picker remains bounded. Exact resolution validates the current tenant, issuing adapter, typed reference and candidate ID. Creation and saved projection use the same actual private batch and final resource/role fences. A purged post cannot retarget an old source, and native observations are never persisted in the generic registry.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/business-workspaces/analytics-source-projections.ts",
+          "pattern": "resolveCandidate[\\s\\S]*analyticsCandidateId"
+        },
+        {
+          "file": "server/src/business-workspaces/analytics-source-routes.ts",
+          "pattern": "resolveCandidate[\\s\\S]*assertLinkedCurrent[\\s\\S]*applyCurrent"
+        },
+        {
+          "file": "server/src/business-workspaces/native-facebook-workspace-projections.ts",
+          "pattern": "native-facebook-post-cache[\\s\\S]*resolveCandidate"
+        },
+        {
+          "file": "server/scripts/test-analytics-candidate-resolver.ts",
+          "pattern": "resolveCandidate"
+        }
+      ]
+    },
+    {
       "id": "native-facebook-private-workspace-custody",
       "status": "active",
       "title": "Facebook Pages use verified encrypted workspace connections and current authority",

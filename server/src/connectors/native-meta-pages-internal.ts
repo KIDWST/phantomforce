@@ -10,7 +10,7 @@ export type NativeMetaAuthorizationEvidence = { app: NativeMetaApplication; atte
   sourceDataAccessExpiresAt: number | null; principal: { kind: "facebook_user"; appScopedUserId: string } | { kind: "business_integration_system_user"; systemUserId: string; clientBusinessId: string };
   scopes: string[]; assets: NativeMetaPrivateAsset[]; verifiedAt: number }; selectionDigest?: string };
 export type NativeMetaBaseAuthorization = {
-  startAuthorization(actor: NativeMetaActor, features: NativeMetaFeature[], input?: { receiveUpdates?: boolean }): Promise<{ attemptId: string; attemptVersion: number; authorizationUrl: string; expiresAt: number; appEpoch: number; configRevision: number }>;
+  startAuthorization(actor: NativeMetaActor, features: NativeMetaFeature[], input?: { receiveUpdates?: boolean; receivePostReactions?: boolean }): Promise<{ attemptId: string; attemptVersion: number; authorizationUrl: string; expiresAt: number; appEpoch: number; configRevision: number }>;
   consumeAuthorization(actor: NativeMetaActor, state: string): Promise<ConsumedNativeMetaAuthorization>;
   exchangeAuthorization(actor: NativeMetaActor, reference: ConsumedNativeMetaAuthorization, code: string, options?: NativeMetaTransportOptions): Promise<{ authorization: VerifiedNativeMetaAuthorization }>;
   verifySelection(actor: NativeMetaActor, reference: VerifiedNativeMetaAuthorization, selected: Array<{ kind: "facebook_page" | "instagram_professional"; id: string }>, options?: NativeMetaTransportOptions): Promise<VerifiedNativeMetaSelection>;

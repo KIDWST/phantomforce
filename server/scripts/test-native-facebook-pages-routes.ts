@@ -25,6 +25,8 @@ try {
   for (const action of ["cancel", "recover"]) { result = await invoke("POST", `/attempts/${attemptId}/${action}`, { attemptVersion: 1 }); equal(result.statusCode, action === "recover" ? 202 : 200); equal(calls.at(-1)?.arguments, [attemptId, { attemptVersion: 1 }]); }
   result = await invoke("GET", `/${recordId}/items?expectedConnectionVersion=3&limit=50&cursor=opaque.cursor`); equal(result.statusCode, 200); equal(calls.at(-1)?.arguments, [recordId, { expectedConnectionVersion: 3, limit: 50, cursor: "opaque.cursor" }]);
   result = await invoke("GET", `/${recordId}/analytics?expectedConnectionVersion=3`); equal(result.statusCode, 200); equal(calls.at(-1)?.arguments, [recordId, { expectedConnectionVersion: 3 }]);
+  result = await invoke("GET", `/${recordId}/post-reactions?expectedConnectionVersion=3&limit=50&cursor=opaque-saved-page`); equal(result.statusCode, 200); equal(calls.at(-1)?.method, "postReactions"); equal(calls.at(-1)?.arguments, [recordId, { expectedConnectionVersion: 3, limit: 50, cursor: "opaque-saved-page" }]);
+  result = await invoke("POST", `/${recordId}/post-reactions/sync`, { expectedConnectionVersion: 3 }); equal(result.statusCode, 200); equal(calls.at(-1)?.method, "syncPostReactions"); equal(calls.at(-1)?.arguments, [recordId, { expectedConnectionVersion: 3 }]);
   result = await invoke("POST", `/${recordId}/sync`, { expectedConnectionVersion: 3 }); equal(result.statusCode, 200); equal(calls.at(-1)?.method, "sync");
   const triage = { expectedConnectionVersion: 3, expectedCacheRevision: 5, expectedItemVersion: 7, patch: { notes: "Manual triage\nkept private", categoryId: "questions" } };
   result = await invoke("PATCH", `/${recordId}/items/page_comment-1/triage`, triage); equal(result.statusCode, 200); equal(calls.at(-1)?.arguments, [recordId, "page_comment-1", triage]);
@@ -36,6 +38,9 @@ try {
   equal((await invoke("POST", `/attempts/${attemptId}/select`, { attemptVersion: 1, selectionKey: "unverified-page-id", expectedConnectionVersion: 0 })).statusCode, 400);
   equal((await invoke("GET", `/${recordId}/items?expectedConnectionVersion=3&limit=51`)).statusCode, 400);
   equal((await invoke("GET", `/${recordId}/items`)).statusCode, 400);
+  equal((await invoke("GET", `/${recordId}/post-reactions?expectedConnectionVersion=3&limit=51`)).statusCode, 400);
+  equal((await invoke("GET", `/${recordId}/post-reactions?expectedConnectionVersion=3&postId=provider-post`)).statusCode, 400);
+  equal((await invoke("POST", `/${recordId}/post-reactions/sync`, { expectedConnectionVersion: 3, sourceUrl: "https://attacker.test" })).statusCode, 400);
   equal((await invoke("PATCH", `/${recordId}/items/comment-1/triage`, { ...triage, patch: { body: "Source overwrite" } })).statusCode, 400);
   equal((await invoke("PATCH", `/${recordId}/settings`, { expectedConnectionVersion: 3 })).statusCode, 400);
   equal(calls.length, beforeBad, "Malformed fields/URLs/scopes never reach the service");

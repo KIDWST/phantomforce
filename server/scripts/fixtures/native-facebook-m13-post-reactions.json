@@ -1,0 +1,203 @@
+{
+  "version": 1,
+  "appId": "123456",
+  "revision": 8,
+  "configRevision": 1,
+  "appEpoch": 2,
+  "app": {
+    "appId": "123456",
+    "authModel": "facebook_page_linked",
+    "configId": null,
+    "appSecret": "fixture-meta-app-secret-never-real",
+    "graphVersion": "v27.0",
+    "redirectUri": "https://app.phantomforce.online/app/meta-callback.html",
+    "enabled": true,
+    "permittedFeatures": [
+      "facebook.comments.read",
+      "facebook.insights.read",
+      "facebook.reviews.read"
+    ]
+  },
+  "attempts": [
+    {
+      "id": "iCIG4vEymVjVJXwpbWhk4wSR4sonIbOCzVlJex1ZDa8",
+      "authorizationId": "27WecwG55GXlItVdVPzXwKS_ERZbaqxEx6qnDD57Tno",
+      "stateDigest": "ecea9670d81dcf21458a7722b4e562da35b2f1ae2558c985a5ea359999fcc3d8",
+      "actor": {
+        "actorId": "fixture-owner",
+        "sessionHash": "94b290c18617000933f28276479c8e9985c79535d78a4e47153d44d52e8db8dc",
+        "tenantId": "hot-flash-docs"
+      },
+      "appEpoch": 2,
+      "configRevision": 1,
+      "requestedFeatures": [
+        "facebook.comments.read",
+        "facebook.insights.read"
+      ],
+      "createdAt": 1795975200000,
+      "expiresAt": 1795975800000,
+      "phase": "installed",
+      "grantId": "3tUfm10DRA1Wzq1H8Qo0ruDPEKn3LQwbJJlImusKCbg",
+      "selectionDigest": "41162717c2687d8894b21159c35a0246e5b89c024e528d7a460872250f3e0455"
+    }
+  ],
+  "grants": [
+    {
+      "id": "3tUfm10DRA1Wzq1H8Qo0ruDPEKn3LQwbJJlImusKCbg",
+      "authorizationId": "27WecwG55GXlItVdVPzXwKS_ERZbaqxEx6qnDD57Tno",
+      "attemptId": "iCIG4vEymVjVJXwpbWhk4wSR4sonIbOCzVlJex1ZDa8",
+      "tenantId": "hot-flash-docs",
+      "authModel": "facebook_page_linked",
+      "principal": {
+        "kind": "facebook_user",
+        "appScopedUserId": "777"
+      },
+      "scopes": [
+        "pages_show_list",
+        "pages_read_engagement",
+        "pages_read_user_content",
+        "read_insights",
+        "pages_manage_metadata"
+      ],
+      "verifiedAt": 1795975200000,
+      "verifiedDataExpiresAt": 1798480800000,
+      "bindings": [
+        {
+          "id": "RA9QyZB-NZB7wNNRYkvkyTlSwsS9vHipeFf5wL50jFI",
+          "recordId": "_uZbnTovW8r4nISXIaakupNdjVGoA2WgcVYjSByci3s",
+          "revision": 1,
+          "asset": {
+            "kind": "facebook_page",
+            "id": "555",
+            "parentPageId": null,
+            "name": "Fixture Page A"
+          },
+          "capabilities": [
+            "facebook.comments.read",
+            "facebook.insights.read"
+          ],
+          "accessToken": "fixture-page-555",
+          "expiresAt": null,
+          "dataAccessExpiresAt": null
+        }
+      ]
+    }
+  ],
+  "retirementReceipts": [],
+  "facebookPages": {
+    "version": 1,
+    "features": {
+      "comments": true,
+      "analytics": true,
+      "liveUpdates": true
+    },
+    "webhookVerifyToken": "fixture-meta-webhook-token-never-real",
+    "records": [
+      {
+        "recordId": "_uZbnTovW8r4nISXIaakupNdjVGoA2WgcVYjSByci3s",
+        "tenantId": "hot-flash-docs",
+        "version": 1,
+        "epoch": "y2OJWP8vWjDECPvVj-yYQFvQZfn5DYATgIRPi5ptBFM",
+        "grantId": "3tUfm10DRA1Wzq1H8Qo0ruDPEKn3LQwbJJlImusKCbg",
+        "bindingId": "RA9QyZB-NZB7wNNRYkvkyTlSwsS9vHipeFf5wL50jFI",
+        "features": {
+          "comments": true,
+          "analytics": true,
+          "liveUpdates": false
+        },
+        "requestedFeatures": {
+          "comments": true,
+          "analytics": true,
+          "liveUpdates": false
+        },
+        "tasks": [
+          "MODERATE",
+          "ANALYZE",
+          "MANAGE"
+        ],
+        "shareWithWorkspace": false,
+        "approverUserId": "fixture-owner",
+        "approvalVersion": 1,
+        "autoSync": {
+          "enabled": true,
+          "paused": false,
+          "reason": null
+        },
+        "verifiedAt": 1795975200000,
+        "verificationDeadlineAt": 1796061600000,
+        "nextVerificationAt": 1796018400000,
+        "verificationLostAt": null,
+        "verificationPaused": false,
+        "cache": {
+          "revision": 1,
+          "committedAt": null,
+          "items": [],
+          "metrics": [],
+          "coverage": {
+            "comments": {
+              "state": "not_synced",
+              "committedAt": null,
+              "windowStart": null,
+              "windowEnd": null,
+              "posts": 0,
+              "comments": 0,
+              "replies": 0,
+              "bounded": true,
+              "detail": "Only accessible Page posts and comments within the saved sync coverage are shown."
+            },
+            "reviews": {
+              "state": "historical_unavailable",
+              "historicalBackfill": false,
+              "eventsSince": null,
+              "detail": "Historical recommendations are unavailable through current Graph API versions. Future signed events require a confirmed subscription."
+            },
+            "analytics": {
+              "state": "not_synced",
+              "committedAt": null,
+              "detail": "Provider daily periods are shown when available; missing values stay missing."
+            },
+            "liveUpdates": {
+              "state": "not_requested",
+              "confirmedAt": null,
+              "detail": "Push readiness requires confirmed app and Page subscriptions."
+            }
+          },
+          "stage": null
+        },
+        "worker": null
+      }
+    ],
+    "attempts": [
+      {
+        "attemptId": "iCIG4vEymVjVJXwpbWhk4wSR4sonIbOCzVlJex1ZDa8",
+        "attemptVersion": 1,
+        "tenantId": "hot-flash-docs",
+        "actorId": "fixture-owner",
+        "sessionHash": "94b290c18617000933f28276479c8e9985c79535d78a4e47153d44d52e8db8dc",
+        "recordId": "_uZbnTovW8r4nISXIaakupNdjVGoA2WgcVYjSByci3s",
+        "expectedConnectionVersion": 0,
+        "intent": "connect",
+        "features": {
+          "comments": true,
+          "analytics": true,
+          "liveUpdates": false
+        },
+        "autoSync": true,
+        "shareWithWorkspace": false,
+        "createdAt": 1795975200000,
+        "expiresAt": 1795975800000,
+        "appEpoch": 2,
+        "configRevision": 1,
+        "phase": "completed",
+        "executionId": null,
+        "message": "Page access verified. Sync accessible comments and metrics to populate the Hub.",
+        "candidate": null
+      }
+    ],
+    "contentPrivacyRepairRequired": false,
+    "callbackPrivacyRepairRequired": false,
+    "eventReceipts": [],
+    "deletionReceipts": [],
+    "disconnectReceipts": []
+  }
+}

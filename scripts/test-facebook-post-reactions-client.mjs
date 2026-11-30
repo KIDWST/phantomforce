@@ -1,0 +1,28 @@
+import assert from 'node:assert/strict';
+import {createHash} from 'node:crypto';
+import {createFacebookPagesClient,facebookPostReactionCandidateId} from '../app/js/facebook-pages-client.js';
+let checks=0;const equal=(a,b,message)=>{assert.deepEqual(a,b,message);checks++;},check=(value,message)=>{assert.ok(value,message);checks++;},rejects=async value=>{await assert.rejects(value);checks++;};
+const tenantId='gridiron-queens',record={recordId:'R'.repeat(43),version:3},postRef='P'.repeat(43),at='2026-11-30T00:00:00Z',expires='2026-12-20T00:00:00Z';
+const ready=value=>({state:'ready',value,observedAt:at,expiresAt:expires,reason:null}),post={postRef,version:1,publishedAt:'2026-11-29T12:00:00Z',sourceUrl:'https://www.facebook.com/example/posts/1',observedAt:at,expiresAt:expires,totalReactions:ready(0),likesIncludingCare:{...ready(7),state:'unavailable',observedAt:'2026-11-29T23:00:00Z',reason:'Latest check unavailable.'}};
+const coverage={state:'partial',observedAt:at,windowStart:'2026-11-01T00:00:00Z',windowEnd:at,postsObserved:1,postsUnavailable:1,scanComplete:false,bounded:true,completePageHistory:false,detail:'Bounded accessible owned posts only.'},sync={pending:true,canContinue:true,paused:false,reason:null,processedPosts:1};
+const receipt={ok:true,tenant_id:tenantId,recordId:record.recordId,connectionVersion:record.version,cacheRevision:5,posts:[post],page:{nextCursor:'opaque-saved-page',truncated:true},coverage,sync};
+function fixture(value=receipt){let tenant=tenantId;const calls=[],events=new EventTarget(),client=createFacebookPagesClient({tenantId,getTenant:()=>tenant,getToken:()=> 'fixture-token',getSessionId:()=> 'fixture-session',eventTarget:events,fetcher:async(url,options)=>{calls.push({url,options});return{ok:true,status:200,json:async()=>structuredClone(value)};}});return{client,calls,events,switch(){tenant='hot-flash-docs';events.dispatchEvent(new Event('pf:business-switch-start'));}};}
+{
+ const f=fixture();equal(await f.client.postReactions(record),receipt,'Independent zero and older Likes count survive without atomic-total constraints');const call=f.calls[0];check(call.url.endsWith(`/facebook-pages/${record.recordId}/post-reactions?expectedConnectionVersion=3&limit=50`),'Fixed cached read endpoint');equal(call.options.method,'GET');equal(call.options.cache,'no-store');equal(call.options.headers['x-phantomforce-business'],tenantId);check(!call.options.body,'Read requests carry no provider IDs or credentials');await f.client.postReactions(record,'next-page');check(f.calls[1].url.endsWith('&cursor=next-page'),'Opaque saved cursor forwarded only to fixed server route');f.client.destroy();
+}
+{
+ const {posts:_posts,page:_page,...synced}=receipt,f=fixture(synced);equal(await f.client.syncPostReactions(record),synced);equal(JSON.parse(f.calls[0].options.body),{expectedConnectionVersion:3});equal(f.calls[0].options.method,'POST');check(f.calls[0].url.endsWith(`/${record.recordId}/post-reactions/sync`),'Only explicit sync uses provider-capable route');f.client.destroy();
+}
+for(const count of [{...ready(0),value:-1},{...ready(1),value:1.5},{...ready(1),value:4294967296},{...ready(1),value:null},{...ready(1),state:'not_synced'},{state:'unavailable',value:null,observedAt:at,expiresAt:null,reason:'Unavailable'},{...ready(1),expiresAt:at}]){const f=fixture({...receipt,posts:[{...post,totalReactions:count}]});await rejects(f.client.postReactions(record));f.client.destroy();}
+for(const extra of [{tenant_id:'hot-flash-docs'},{connectionVersion:4},{recordId:'X'.repeat(43)},{posts:[post,post]},{posts:[{...post,postRef:'raw-provider-id'}]},{coverage:{...coverage,completePageHistory:true}},{posts:Array.from({length:51},(_,n)=>({...post,postRef:n.toString().padStart(43,'x')}))}]){const f=fixture({...receipt,...extra});await rejects(f.client.postReactions(record));f.client.destroy();}
+{
+ const none={state:'not_synced',value:null,observedAt:null,expiresAt:null,reason:null},f=fixture({...receipt,posts:[{...post,totalReactions:none,likesIncludingCare:{...none,state:'unavailable',reason:'Not permitted.'}}]});equal((await f.client.postReactions(record)).posts[0].totalReactions.value,null,'Absent measurement stays null, never fabricated zero');f.client.destroy();
+}
+{
+ let resolve,tenant=tenantId;const events=new EventTarget(),client=createFacebookPagesClient({tenantId,getTenant:()=>tenant,eventTarget:events,fetcher:async()=>new Promise(done=>{resolve=done;})});const pending=client.postReactions(record);await Promise.resolve();tenant='chicagoshots';events.dispatchEvent(new Event('pf:business-switch-start'));resolve({ok:true,status:200,json:async()=>receipt});await assert.rejects(pending,{name:'AbortError'});checks++;client.destroy();
+}
+{
+ const definition={kind:'linked',adapterId:'native-facebook-post-cache',reference:postRef,metric:'total_reactions',bindingVersion:'native-facebook-post-v1',semantics:'snapshot'},expected='acand_'+createHash('sha256').update(JSON.stringify([tenantId,definition])).digest('hex').slice(0,40);
+ equal(await facebookPostReactionCandidateId(tenantId,postRef,'total_reactions'),expected,'Candidate selects opaque post snapshot using canonical typed definition');check(await facebookPostReactionCandidateId('hot-flash-docs',postRef,'total_reactions')!==expected,'Candidate cannot cross workspace');check(await facebookPostReactionCandidateId(tenantId,postRef,'likes_including_care')!==expected,'Independent counts have different links');await rejects(facebookPostReactionCandidateId(tenantId,postRef,'daily_total'));await rejects(facebookPostReactionCandidateId(tenantId,'provider-post-id','total_reactions'));
+}
+console.log(JSON.stringify({ok:true,suite:'facebook-post-reactions-client',checks,scopeBound:true,noProviderCalls:true}));

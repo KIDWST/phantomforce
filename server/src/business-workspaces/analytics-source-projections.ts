@@ -11,6 +11,9 @@ export type AnalyticsLinkedPoint = { date: string; value: number; provenance: "l
 export type AnalyticsLinkedProjection = { points: AnalyticsLinkedPoint[]; detail: string; observedAt: string; partial: boolean };
 export type AnalyticsViewAccess = { canManage: boolean };
 export type AnalyticsSourceAdapter = { id: string; candidates: (tenantId: string) => Promise<AnalyticsLinkedCandidate[]>; read: (tenantId: string, definition: LinkedDefinition) => Promise<AnalyticsLinkedProjection>;
+  /** Exact authorized lookup can reach beyond the bounded picker sample. It
+   * must reuse request-local stored data and never fetch a provider or URL. */
+  resolveCandidate?: (tenantId: string, candidateId: string) => Promise<AnalyticsLinkedCandidate | null>;
   requiresManagement?: boolean;
   /** Request-local private sources may fence their actual issued cache after
    * every other source finishes. Never serialize or accept this hook from HTTP. */
@@ -48,22 +51,51 @@ function defaultAdapter(tenantId: string, options: AnalyticsProjectionOptions): 
 export function createAnalyticsSourceProjectors(tenantId: string, options: AnalyticsProjectionOptions = {}) {
   // adapters is an explicit fixture/embedding replacement. Production additions
   // preserve stored-record sources and are created for the actual request actor.
-  const adapters = [...(options.adapters || [defaultAdapter(tenantId, options)]), ...(options.additionalAdapters || [])].map(adapter => ({ id: adapter.id, candidates: adapter.candidates.bind(adapter), read: adapter.read.bind(adapter), requiresManagement: adapter.requiresManagement === true, ...(adapter.prepareView ? { prepareView: adapter.prepareView.bind(adapter) } : {}) }));
+  const adapters = [...(options.adapters || [defaultAdapter(tenantId, options)]), ...(options.additionalAdapters || [])].map(adapter => ({ id: adapter.id, candidates: adapter.candidates.bind(adapter), read: adapter.read.bind(adapter), requiresManagement: adapter.requiresManagement === true, ...(adapter.resolveCandidate ? { resolveCandidate: adapter.resolveCandidate.bind(adapter) } : {}), ...(adapter.prepareView ? { prepareView: adapter.prepareView.bind(adapter) } : {}) }));
   if (new Set(adapters.map(adapter => adapter.id)).size !== adapters.length || adapters.length > 20) throw new Error("invalid_analytics_adapters");
   let candidates: Promise<AnalyticsLinkedCandidate[]> | null = null;
+  function checkedCandidate(adapterId: string, raw: unknown, expectedId?: string): AnalyticsLinkedCandidate {
+    const parsed = candidate.parse(raw);
+    if (parsed.definition.kind !== "linked" || parsed.definition.adapterId !== adapterId || parsed.id !== analyticsCandidateId(tenantId, parsed.definition) || expectedId !== undefined && parsed.id !== expectedId) throw new Error("invalid_analytics_binding");
+    return parsed as AnalyticsLinkedCandidate;
+  }
+  const adapterCandidates = new Map<string, Promise<AnalyticsLinkedCandidate[]>>();
+  function listAdapterCandidates(adapter: typeof adapters[number]) {
+    const existing = adapterCandidates.get(adapter.id); if (existing) return existing;
+    const pending = (async () => {
+      const rows = await adapter.candidates(tenantId); if (!Array.isArray(rows) || rows.length > 200) throw new Error("invalid_analytics_candidates");
+      const checked = rows.map(row => checkedCandidate(adapter.id, row));
+      if (new Set(checked.map(row => row.id)).size !== checked.length) throw new Error("invalid_analytics_candidates");
+      return checked;
+    })(); adapterCandidates.set(adapter.id, pending); return pending;
+  }
   async function listCandidates() {
     return candidates ||= (async () => {
       const result: AnalyticsLinkedCandidate[] = [];
-      for (const adapter of adapters) {
-        const rows = await adapter.candidates(tenantId); if (!Array.isArray(rows) || rows.length > 200) throw new Error("invalid_analytics_candidates");
-        for (const raw of rows) { const parsed = candidate.parse(raw); if (parsed.definition.kind !== "linked" || parsed.definition.adapterId !== adapter.id || parsed.id !== analyticsCandidateId(tenantId, parsed.definition)) throw new Error("invalid_analytics_binding"); result.push(parsed as AnalyticsLinkedCandidate); }
-      }
+      for (const adapter of adapters) result.push(...await listAdapterCandidates(adapter));
       // Default records, 20 YouTube channels, 20 Facebook Pages, website and
       // hosted forms can exceed 200 together. Each adapter retains its 200 cap.
       if (new Set(result.map(row => row.id)).size !== result.length || result.length > 500) throw new Error("invalid_analytics_candidates"); return result;
     })();
   }
-  return { listCandidates, async prepareView() {
+  const resolutions = new Map<string, Promise<AnalyticsLinkedCandidate | null>>();
+  function resolveForAdapter(adapter: typeof adapters[number], candidateId: string): Promise<AnalyticsLinkedCandidate | null> {
+    const key = JSON.stringify([adapter.id, candidateId]), existing = resolutions.get(key); if (existing) return existing;
+    const result = (async () => {
+      // A resolver's null is authoritative even if an older picker snapshot
+      // contained the row. Sampled candidates cannot restore revoked access.
+      const raw = adapter.resolveCandidate ? await adapter.resolveCandidate(tenantId, candidateId) : (await listAdapterCandidates(adapter)).find(row => row.id === candidateId) ?? null;
+      return raw === null ? null : checkedCandidate(adapter.id, raw, candidateId);
+    })(); resolutions.set(key, result); return result;
+  }
+  async function resolveCandidate(candidateId: string): Promise<AnalyticsLinkedCandidate | null> {
+    if (!candidate.shape.id.safeParse(candidateId).success) return null;
+    // HTTP carries only an opaque candidate ID. At most twenty configured
+    // adapters can resolve it; no browser-supplied adapter/definition is used.
+    for (const adapter of adapters) try { const selected = await resolveForAdapter(adapter, candidateId); if (selected) return selected; } catch { /* A failed adapter cannot authorize a link or hide another adapter. */ }
+    return null;
+  }
+  return { listCandidates, resolveCandidate, async prepareView() {
     const failed = new Set<string>(), fences: Array<{ id: string; assertCurrent: (access?: AnalyticsViewAccess) => void }> = [];
     for (const adapter of adapters) if (adapter.prepareView) {
       try { const fence = await adapter.prepareView(); if (!fence || typeof fence.assertCurrent !== "function") throw new Error("invalid_view_fence"); fences.push({ id: adapter.id, assertCurrent: fence.assertCurrent.bind(fence) }); }
@@ -77,16 +109,17 @@ export function createAnalyticsSourceProjectors(tenantId: string, options: Analy
       return { sources: sources.map(source => source.definition.kind === "linked" && failed.has(source.definition.adapterId) ? { ...source, points: [], coverage: { state: "unavailable", detail: "This private source changed or is unavailable. Refresh to check current access.", observedAt: null, partial: false } } : source), candidates: candidates.filter(row => !failed.has(row.definition.adapterId)) };
     } };
   }, async project(sourcesInput: AnalyticsCustomSource[]) {
-    const sources = structuredClone(sourcesInput), candidates = await listCandidates();
+    const sources = structuredClone(sourcesInput);
     return Promise.all(sources.map(async source => {
       if (source.tenantId !== tenantId) throw new Error("wrong_workspace");
       if (source.definition.kind === "manual") return { ...source, coverage: { state: source.archived ? "archived" : "manual", detail: source.importRef ? "Reviewed browser records. Values are manually recorded, not a live provider feed." : "Manually recorded workspace values. No live provider feed.", observedAt: source.points.at(-1)?.recordedAt || null, partial: false } };
       if (source.archived) return { ...source, coverage: { state: "archived", detail: "This source is archived. Its link definition is retained.", observedAt: null, partial: false } };
       const definition = source.definition;
-      const selected = candidates.find(row => row.id === analyticsCandidateId(tenantId, definition));
       const adapter = adapters.find(row => row.id === definition.adapterId);
-      if (!selected || !adapter || selected.unit !== source.unit) return { ...source, points: [], coverage: { state: "unavailable", detail: "The saved link is unavailable or its connection changed. Review the source before relinking.", observedAt: null, partial: false } };
+      if (!adapter) return { ...source, points: [], coverage: { state: "unavailable", detail: "The saved link is unavailable or its connection changed. Review the source before relinking.", observedAt: null, partial: false } };
       try {
+        const selected = await resolveForAdapter(adapter, analyticsCandidateId(tenantId, definition));
+        if (!selected || selected.unit !== source.unit) return { ...source, points: [], coverage: { state: "unavailable", detail: "The saved link is unavailable or its connection changed. Review the source before relinking.", observedAt: null, partial: false } };
         const values = projection.parse(await adapter.read(tenantId, definition));
         if (new Set(values.points.map(point => point.date)).size !== values.points.length || values.points.some((point, index) => index > 0 && point.date <= values.points[index - 1].date)) throw new Error("invalid_analytics_points");
         return { ...source, points: values.points, coverage: { state: values.points.length ? "linked" : "empty", detail: values.detail, observedAt: values.observedAt, partial: values.partial } };
