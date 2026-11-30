@@ -327,6 +327,9 @@ async function proxyToApi(req, res) {
   const target = `${apiOrigin}${req.url || "/"}`;
   const apiPath = (req.url || "/").split("?")[0];
   const metaApi = apiPath.startsWith("/api/native-meta/");
+  const publicWebsiteSignals = /^\/api\/public\/workspace-websites\/[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\/[A-Za-z0-9_-]{43}\/(?:install\.js|events)$/u.test(apiPath);
+  // Keep the collector's privacy policy on successful responses and errors.
+  if (publicWebsiteSignals) res.setHeader("referrer-policy", "no-referrer");
   const genericSocialCallback = apiPath.split("?")[0] === "/phantom-ai/ops/social-oauth/callback";
   if (genericSocialCallback) {
     // Set before body reads/upstream work so transport errors keep callback

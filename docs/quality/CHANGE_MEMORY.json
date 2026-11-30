@@ -56,6 +56,10 @@
         {
           "file": "scripts/test-website-source-public-browser.mjs",
           "pattern": "makePaywallPreHandler|website-source-public-browser-fixture"
+        },
+        {
+          "file": "ops/admin-live/admin-static-server.mjs",
+          "pattern": "if \\(publicWebsiteSignals\\) res.setHeader\\(\"referrer-policy\", \"no-referrer\"\\)[\\s\\S]*const bodyLimit"
         }
       ],
       "forbiddenPatterns": [

@@ -2,7 +2,9 @@
 
 Status: **validated release source**, app build `phantom-live-20261130-269`.
 One full `npm run test:release-critical` runner passed **105/105** groups with
-terminal exit0 on unchanged product source. The prior production baseline was
+terminal exit0 on unchanged base product source, commit `2699c68`. The later
+proxy privacy correction below has separate focused verification; the full
+runner was not repeated after that gateway-only runtime change. The prior production baseline was
 `51ba11a`, build268. Exact release commit, canonical Sync, SourceDoctor and
 live-probe results are recorded separately in the shared process vault after
 rollout. This source validation does not establish a real website installation,
@@ -236,7 +238,7 @@ are under `tmp/website-source-public-browser/2026-11-30T19-12-35-970Z/`.
 
 - Backend storage/adverse/physical maintenance: **145 checks passed**.
 - Actual external-origin public-browser composition: **45 checks passed**.
-- Full release gate: **105/105 groups, one uninterrupted runner, exit0**, `tmp/m17-release-final.log`. A 667-file source fingerprint remained unchanged throughout validation: `64e97c559d5fda3c4fd392db0c147067522d190cd414e0209ea96461c6d66f9f`.
+- Base release gate at `2699c68`: **105/105 groups, one uninterrupted runner, exit0**, `tmp/m17-release-final.log`. Its 667-file source fingerprint remained unchanged throughout that validation: `64e97c559d5fda3c4fd392db0c147067522d190cd414e0209ea96461c6d66f9f`. The final gateway follow-up is separately covered below.
 - Release build: **phantom-live-20261130-269**. Exact landed commit is in the rollout receipt.
 - Canonical Sync, startup/proxy verification, SourceDoctor and public/private live results: recorded in the shared process vault after rollout; they are not inferred from fixtures.
 - Real website code installation, received production signals and connected account inventory: **not established by isolated fixtures**.
@@ -246,3 +248,18 @@ website-only styles to the existing Channels lazy loader brought initial CSS to
 1,118,308 bytes under the unchanged 1,120,000-byte limit. Focused layout and
 actual lazy-style checks passed before the final uninterrupted full run. Earlier
 failed logs are retained; no test budget was increased.
+
+## Gateway privacy follow-up
+
+Actual local and public probes found the static proxy was replacing the public
+website API's `no-referrer` header with its default policy. The response statuses,
+Origin/CORS refusals and private access checks passed. The proxy now presets
+`no-referrer` for the exact existing website install/event paths before body reads
+or upstream work, preserving it on successful responses and errors without
+changing route admission.
+
+The actual HTTP static-privacy fixture reproduced the original failure, then
+passed after the fix: 16 combinations of install/event suffix, GET/OPTIONS and
+upstream403/404/503 or transport502, plus five denied neighboring paths. Existing
+private-path, relay, missing-file and traversal checks remain covered. This is
+focused follow-up evidence, not a claim of another final-source full105 runner.

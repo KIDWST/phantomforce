@@ -110,8 +110,9 @@
   and immutable per-workspace Analytics references. New installations start
   paused; code rotation preserves history and resets current-code receipt state.
   Exact Origin/public route boundaries, current DB authority, final response
-  fences and bounded physical retention preserve private data. One full release
-  runner passes105/105 groups. Real site installation and provider acceptance
+  fences and bounded physical retention preserve private data. The base release
+  passes105/105 groups; its later proxy privacy-header correction passes focused
+  actual HTTP/static gateway checks. Real site installation/provider acceptance
   remain separate. See `docs/quality/WORKSPACE_WEBSITE_SIGNALS_20261130.md`;
   exact rollout evidence is maintained in the shared process vault.
 

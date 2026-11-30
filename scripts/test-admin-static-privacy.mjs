@@ -44,7 +44,8 @@ await symlink(outside, path.join(fixture, "app", "outside-link"), process.platfo
 const reserve = createServer(); reserve.listen(0, "127.0.0.1"); await once(reserve, "listening"); const port = reserve.address().port;
 await new Promise(resolve => reserve.close(resolve));
 const genericRelayHtml = await readFile("app/social-callback.html", "utf8"), callbackCsp = "default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-let genericCallbackMode = "relay"; const genericProxyPaths = [];
+let genericCallbackMode = "relay", websiteMode = 404; const genericProxyPaths = [], websiteProxyRequests = [];
+const websiteBase = "/api/public/workspace-websites/Fixture_brand-1/" + "W".repeat(43);
 const api = createServer((req, response) => {
   if (req.url.split("?")[0] === "/phantom-ai/ops/social-oauth/callback") {
     genericProxyPaths.push(req.url);
@@ -52,6 +53,14 @@ const api = createServer((req, response) => {
     if (genericCallbackMode === "transport-error") { req.socket.destroy(); return; }
     response.writeHead(genericCallbackMode === "missing" ? 503 : 200, { "content-type": "text/html; charset=utf-8", "cache-control": "private, no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY", "content-security-policy": callbackCsp });
     response.end(genericCallbackMode === "missing" ? "Secure sign-in relay is temporarily unavailable." : genericRelayHtml); return;
+  }
+  if ([websiteBase + "/install.js", websiteBase + "/events"].includes(req.url)) {
+    websiteProxyRequests.push({ method: req.method, path: req.url });
+    // Only these synthetic endpoints fail. Health stays 200, so transport-error
+    // coverage cannot invoke an actual service launcher or production API.
+    if (websiteMode === "transport-error") { req.socket.destroy(); return; }
+    response.writeHead(websiteMode, { "content-type": "application/json", "cache-control": "public, max-age=3600", "referrer-policy": "no-referrer" });
+    response.end(JSON.stringify({ ok: false, code: "WEBSITE_FIXTURE_UNAVAILABLE" })); return;
   }
   response.writeHead(200, { "content-type": "application/json" }); response.end(JSON.stringify({ ok: true, fixtureProxyPath: req.url }));
 });
@@ -65,9 +74,9 @@ const ready = new Promise((resolve, reject) => {
   child.stdout.on("data", chunk => { output += String(chunk); if (output.includes("phantomforce-admin-static serving")) { clearTimeout(timer); resolve(); } });
   child.stderr.on("data", chunk => { output += String(chunk); });
 });
-function get(route) {
+function get(route, { method = "GET", headers } = {}) {
   return new Promise((resolve, reject) => {
-    const req = request({ host: "127.0.0.1", port, path: route, method: "GET" }, response => {
+    const req = request({ host: "127.0.0.1", port, path: route, method, headers }, response => {
       const chunks = []; response.on("data", chunk => chunks.push(chunk)); response.on("end", () => resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks).toString("utf8") }));
     });
     req.setTimeout(3000, () => req.destroy(new Error("Fixture request timed out"))); req.on("error", reject); req.end();
@@ -135,6 +144,30 @@ try {
   const intakeApi = "/api/public/workspace-intake/Fixture_brand-1/" + "F".repeat(43);
   assert.equal(JSON.parse((await get(intakeApi)).body).fixtureProxyPath, intakeApi);
   assert.equal(JSON.parse((await get(intakeApi + "/submissions")).body).fixtureProxyPath, intakeApi + "/submissions");
+  const websiteOrigin = "https://website-fixture.invalid";
+  let websitePrivacyCases = 0;
+  for (const mode of [403, 404, 503, "transport-error"]) {
+    websiteMode = mode;
+    for (const suffix of ["/install.js", "/events"]) for (const method of ["GET", "OPTIONS"]) {
+      const headers = { origin: websiteOrigin, ...(method === "OPTIONS" ? { "access-control-request-method": suffix === "/install.js" ? "GET" : "POST", "access-control-request-headers": "content-type" } : {}) };
+      const result = await get(websiteBase + suffix, { method, headers });
+      const label = `Website ${method} ${suffix} ${mode}`;
+      assert.equal(result.status, mode === "transport-error" ? 502 : mode, label + " preserves the actual upstream/error status");
+      assert.equal(result.headers["referrer-policy"], "no-referrer", label + " keeps the public installation URL out of referrers");
+      assert.ok(result.headers["cache-control"]?.split(",").map(value => value.trim()).includes("no-store"), label + " cannot cache an installation/error response");
+      assert.equal(result.headers["access-control-allow-origin"], undefined, label + " does not invent CORS approval");
+      assert.equal(result.headers["access-control-allow-credentials"], undefined, label + " does not grant browser credentials");
+      assert.ok(!result.body.includes(websiteOrigin) && !result.body.includes("W".repeat(43)), label + " does not reflect origin or the synthetic installation ID");
+      assert.deepEqual(websiteProxyRequests.at(-1), { method, path: websiteBase + suffix }, label + " reaches only the exact existing proxy route");
+      websitePrivacyCases++;
+    }
+  }
+  const beforeDeniedWebsitePaths = websiteProxyRequests.length;
+  for (const route of [websiteBase + "/arbitrary", websiteBase + "/events/extra", websiteBase + "/install.js.bak", websiteBase + "/INSTALL.JS",
+    "/api/public/workspace-websites/Fixture_brand-1/" + "W".repeat(42) + "/events"]) {
+    assert.equal((await get(route)).status, 403, "Website privacy headers must not widen public proxy admission: " + route);
+  }
+  assert.equal(websiteProxyRequests.length, beforeDeniedWebsitePaths, "Non-admitted website paths never reach the upstream");
   assert.equal(JSON.parse((await get("/api/native-google/configuration")).body).fixtureProxyPath, "/api/native-google/configuration");
   for (const route of ["/api/native-meta/configuration", "/api/native-meta/callbacks/123456/webhook", "/api/native-meta/callbacks/123456/deauthorization", "/api/native-meta/callbacks/123456/data-deletion", "/api/native-meta/deletion-status/" + "A".repeat(43)]) assert.equal(JSON.parse((await get(route)).body).fixtureProxyPath, route);
   for (const route of ["/api/native-meta/arbitrary", "/api/native-meta/callbacks/not-an-app/webhook", "/api/native-meta/deletion-status/not-a-code"]) assert.equal((await get(route)).status, 403);
@@ -149,5 +182,5 @@ try {
     const response = await get(route); assert.equal(response.status, 403, route); assert.ok(!response.body.includes("PRIVATE_FIXTURE"), route);
   }
   for (const privateValue of [instagramCode, instagramState, instagramDetail]) assert.ok(!output.includes(privateValue), "Actual server stdout/stderr never logs Instagram callback code, state or provider details.");
-  console.log("PASS static privacy: actual HTTP server with synthetic files and actual Instagram/generic-social relays plus canonical API alias; uncacheable/referrer-free/frame-denied callback and missing-file404 protections; public assets/downloads/mod configs preserved; private roots, Windows/encoding aliases, traversal, directory-index and outside/private junctions denied.");
+  console.log("PASS static privacy: actual HTTP server with synthetic files and actual Instagram/generic-social relays plus canonical API alias; " + websitePrivacyCases + " website GET/OPTIONS upstream403/404/503/transport502 cases preserve no-referrer/no-store without route widening; uncacheable/referrer-free/frame-denied callback and missing-file404 protections; public assets/downloads/mod configs preserved; private roots, Windows/encoding aliases, traversal, directory-index and outside/private junctions denied.");
 } finally { child.kill(); await exited; await new Promise(resolve => api.close(resolve)); }
