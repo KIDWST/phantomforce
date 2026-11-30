@@ -197,6 +197,119 @@ try {
   [IO.File]::Delete($pendingFile);[void](New-Item -ItemType Junction -Path $pendingFile -Target $outside)
   Assert-Probe ((Invoke-Probe -Delete -Json $pendingJson).results[0].status -eq 'denied_reparse' -and [IO.File]::Exists($pendingTarget)) 'Authenticated hashes must not authorize following a pending reparse point.'
   [IO.Directory]::Delete($pendingFile)
+
+  # Vault payloads use the same authenticated held-handle primitive with a
+  # separate 2 MiB limit and an exact ggc_ family; no generic pending wildcard.
+  $vaultFile=Join-Path $privateRoot ('ggc_'+('8'*64)+'.json.pending')
+  $vaultBytes=[byte[]]$pendingBytes.Clone();$vaultBytes[0]=113;$vaultHash=Get-ProbeSha256 $vaultBytes
+  $vaultEntry=[ordered]@{root=$privateRoot;lockPath=$vaultFile;kind='vault-pending';sha256=$vaultHash;byteLength=$vaultBytes.Length}
+  $vaultJson=ConvertTo-Json -InputObject @([pscustomobject]$vaultEntry) -Compress
+  [IO.File]::WriteAllBytes($vaultFile,$vaultBytes)
+  Assert-Probe ((Invoke-Probe -Delete -Json $vaultJson -Lease $null).reason -eq 'lease_invalid' -and (Get-ProbeSha256 ([IO.File]::ReadAllBytes($vaultFile))) -ceq $vaultHash) 'Vault pending recovery must require the startup lease and preserve bytes when absent.'
+  $vaultDry=Invoke-Probe -Json $vaultJson
+  Assert-Probe ($vaultDry.results[0].status -eq 'recoverable' -and (Get-ProbeSha256 ([IO.File]::ReadAllBytes($vaultFile))) -ceq $vaultHash) 'Vault pending dry-run authenticates multiple hash chunks without deleting them.'
+  $vaultEntry.sha256='0'*64
+  Assert-Probe ((Invoke-Probe -Delete -Json (ConvertTo-Json -InputObject @([pscustomobject]$vaultEntry) -Compress)).results[0].status -eq 'invalid_pending' -and [IO.File]::Exists($vaultFile)) 'A mismatched vault hash must preserve its payload.'
+  $vaultEntry.sha256=$vaultHash;$vaultEntry.byteLength=$vaultBytes.Length-1
+  Assert-Probe ((Invoke-Probe -Delete -Json (ConvertTo-Json -InputObject @([pscustomobject]$vaultEntry) -Compress)).results[0].status -eq 'invalid_pending' -and [IO.File]::Exists($vaultFile)) 'A mismatched vault byte length must preserve its payload.'
+  $vaultEntry.byteLength=$vaultBytes.Length
+  $vaultChanged=[byte[]]$vaultBytes.Clone();$vaultChanged[1]=7;[IO.File]::WriteAllBytes($vaultFile,$vaultChanged)
+  Assert-Probe ((Invoke-Probe -Delete -Json $vaultJson).results[0].status -eq 'invalid_pending' -and (Get-ProbeSha256 ([IO.File]::ReadAllBytes($vaultFile))) -ceq (Get-ProbeSha256 $vaultChanged)) 'A same-size vault replacement after planning must not be deleted.'
+  $resize=[IO.FileStream]::new($vaultFile,[IO.FileMode]::Open,[IO.FileAccess]::Write,[IO.FileShare]::None);try{$resize.SetLength(2097153)}finally{$resize.Dispose()}
+  Assert-Probe ((Invoke-Probe -Delete -Json $vaultJson).results[0].status -eq 'invalid_pending' -and (Get-Item -LiteralPath $vaultFile).Length -eq 2097153) 'A vault file exceeding its 2 MiB limit is preserved before hashing.'
+  $alwaysLease=[Func[bool]]{return $true}
+  Assert-Probe ([PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverVaultPending($privateRoot,$vaultFile,$true,$alwaysLease,$vaultHash,2097153).Status -eq 'invalid_pending' -and [IO.File]::Exists($vaultFile)) 'The native vault entry also enforces its bound independently of the manifest parser.'
+  [IO.File]::WriteAllBytes($vaultFile,$vaultBytes)
+  $invalidVault=@(
+    $vaultJson.Replace(('"sha256":"'+$vaultHash+'",'),''),
+    $vaultJson.Replace('"sha256":',('"sha256":"'+$vaultHash+'","sha256":')),
+    $vaultJson.Replace(('"sha256":"'+$vaultHash+'"'),'"sha256":""'),
+    $vaultJson.Replace(('"sha256":"'+$vaultHash+'"'),('"sha256":"'+('A'*64)+'"')),
+    $vaultJson.Replace(('"byteLength":'+$vaultBytes.Length),'"byteLength":0'),
+    $vaultJson.Replace(('"byteLength":'+$vaultBytes.Length),'"byteLength":-1'),
+    $vaultJson.Replace(('"byteLength":'+$vaultBytes.Length),'"byteLength":1.5'),
+    $vaultJson.Replace(('"byteLength":'+$vaultBytes.Length),'"byteLength":1e5'),
+    $vaultJson.Replace(('"byteLength":'+$vaultBytes.Length),'"byteLength":2097153'),
+    $vaultJson.Replace(('"byteLength":'+$vaultBytes.Length),('"byteLength":"'+$vaultBytes.Length+'"')),
+    $vaultJson.Replace('"vault-pending"','"Vault-pending"'),
+    $vaultJson.Replace('"vault-pending"','"vault_pending"'),
+    $vaultJson.Replace('"vault-pending"','"vault"'),
+    $vaultJson.Replace('ggc_','youtube_'),
+    $vaultJson.Replace('ggc_','GGC_'),
+    $vaultJson.Replace(('8'*64),('A'*64)),
+    $vaultJson.Replace(('8'*64),('8'*63)),
+    $vaultJson.Replace(('8'*64),('8'*65)),
+    $vaultJson.Replace('.json.pending','.json.fixture.pending'),
+    $vaultJson.Replace('ggc_','nested\\ggc_'),
+    $vaultJson.Replace('"byteLength":',('"extra":"deny","byteLength":')))
+  [IO.File]::WriteAllBytes($fixtureFile,[byte[]]::new(0))
+  foreach($badVault in $invalidVault){
+    $mixed='['+$manifest.Substring(1,$manifest.Length-2)+','+$badVault.Substring(1,$badVault.Length-2)+']'
+    Assert-Probe ((Invoke-Probe -Delete -Json $mixed).reason -eq 'manifest_invalid' -and [IO.File]::Exists($vaultFile) -and [IO.File]::Exists($fixtureFile)) 'Malformed vault pending authority must cause no vault or legacy partial deletion.'
+  }
+  [IO.File]::Delete($fixtureFile)
+  $heldVault=[IO.FileStream]::new($vaultFile,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::None)
+  try{Assert-Probe ((Invoke-Probe -Delete -Json $vaultJson).results[0].status -eq 'busy' -and [IO.File]::Exists($vaultFile)) 'A live vault payload handle must block exclusive hash/delete.'}finally{$heldVault.Dispose()}
+  $script:vaultLeaseCalls=0
+  $expiredVaultLease=[Func[bool]]{$script:vaultLeaseCalls++;return $script:vaultLeaseCalls -lt 5}
+  $expiredVault=[PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverVaultPending($privateRoot,$vaultFile,$true,$expiredVaultLease,$vaultHash,$vaultBytes.Length)
+  Assert-Probe ($expiredVault.Status -eq 'lease_invalid' -and $script:vaultLeaseCalls -eq 5 -and [IO.File]::Exists($vaultFile)) 'A vault lease lost after bounded hashing must prevent disposition.'
+  $script:vaultMutationBlocked=$false;$script:vaultLeaseCalls=0
+  $mutatingVaultLease=[Func[bool]]{
+    $script:vaultLeaseCalls++
+    if($script:vaultLeaseCalls -eq 2){try{[IO.File]::WriteAllBytes($vaultFile,$vaultChanged)}catch [IO.IOException]{$script:vaultMutationBlocked=$true}}
+    return $true
+  }
+  $vaultSameHandle=[PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverVaultPending($privateRoot,$vaultFile,$true,$mutatingVaultLease,$vaultHash,$vaultBytes.Length)
+  Assert-Probe ($vaultSameHandle.Status -eq 'recovered' -and $script:vaultMutationBlocked -and -not [IO.File]::Exists($vaultFile)) 'The same exclusive vault handle must block byte replacement through hash and deletion.'
+  [IO.File]::WriteAllBytes($vaultFile,$vaultBytes)
+  $vaultTarget=Join-Path $outside ([IO.Path]::GetFileName($vaultFile));[IO.File]::Move($vaultFile,$vaultTarget)
+  [void](New-Item -ItemType HardLink -Path $vaultFile -Target $vaultTarget)
+  Assert-Probe ((Invoke-Probe -Delete -Json $vaultJson).results[0].status -eq 'denied_link' -and (Get-ProbeSha256 ([IO.File]::ReadAllBytes($vaultTarget))) -ceq $vaultHash) 'A valid vault hash must not authorize hardlink deletion.'
+  [IO.File]::Delete($vaultFile);[void](New-Item -ItemType Junction -Path $vaultFile -Target $outside)
+  Assert-Probe ((Invoke-Probe -Delete -Json $vaultJson).results[0].status -eq 'denied_reparse' -and [IO.File]::Exists($vaultTarget)) 'A valid vault hash must not authorize following a leaf reparse point.'
+  [IO.Directory]::Delete($vaultFile)
+  foreach($size in @(1,2097152)){
+    $edgeBytes=[byte[]]::new($size);$edgeBytes[0]=73;$edgeHash=Get-ProbeSha256 $edgeBytes;[IO.File]::WriteAllBytes($vaultFile,$edgeBytes)
+    $edgeJson=ConvertTo-Json -InputObject @([pscustomobject]@{root=$privateRoot;lockPath=$vaultFile;kind='vault-pending';sha256=$edgeHash;byteLength=$size}) -Compress
+    Assert-Probe ((Invoke-Probe -Delete -Json $edgeJson).ready -and -not [IO.File]::Exists($vaultFile)) 'Vault pending protocol accepts its exact minimum and maximum authenticated byte bounds.'
+  }
+  Assert-Probe ((Invoke-Probe -Delete -Json $vaultJson).results[0].status -eq 'pending_absent') 'A vault payload disappearing after authentication requires a fresh startup inventory.'
+  [IO.File]::WriteAllBytes($vaultFile,$vaultBytes)
+  $largeYouTube=[byte[]]::new(2097153);$largeYouTube[0]=19;[IO.File]::WriteAllBytes($pendingFile,$largeYouTube)
+  $mixedPending=ConvertTo-Json -InputObject @([pscustomobject]$vaultEntry,[pscustomobject]@{root=$privateRoot;lockPath=$pendingFile;kind='youtube-pending';sha256=(Get-ProbeSha256 $largeYouTube);byteLength=$largeYouTube.Length}) -Compress
+  $mixedResult=Invoke-Probe -Delete -Json $mixedPending
+  Assert-Probe ($mixedResult.ready -and @($mixedResult.results).Count -eq 2 -and -not [IO.File]::Exists($vaultFile) -and -not [IO.File]::Exists($pendingFile)) 'Mixed authenticated vault and YouTube payloads preserve independent limits and dispatch through the same recovery primitive.'
+  Assert-Probe (($mixedResult|ConvertTo-Json -Depth 8 -Compress) -notmatch ([regex]::Escape($vaultFile)+'|'+$vaultHash)) 'Vault recovery receipts must not log private paths or authenticated hashes.'
+  $lifecycleFile=Join-Path $privateRoot ('gproject_'+('4'*64)+'.json.pending')
+  $lifecycleBytes=[Text.Encoding]::UTF8.GetBytes('synthetic authenticated lifecycle ciphertext')
+  $lifecycleHash=Get-ProbeSha256 $lifecycleBytes
+  $lifecycleEntry=[ordered]@{root=$privateRoot;lockPath=$lifecycleFile;kind='lifecycle-pending';sha256=$lifecycleHash;byteLength=$lifecycleBytes.Length}
+  $lifecycleJson=ConvertTo-Json -InputObject @([pscustomobject]$lifecycleEntry) -Compress
+  [IO.File]::WriteAllBytes($lifecycleFile,$lifecycleBytes)
+  Assert-Probe ((Invoke-Probe -Json $lifecycleJson).results[0].status -eq 'recoverable' -and [IO.File]::Exists($lifecycleFile)) 'Journal pending dry-run preserves the exact authenticated file.'
+  Assert-Probe ((Invoke-Probe -Delete -Json $lifecycleJson -Lease $null).reason -eq 'lease_invalid' -and [IO.File]::Exists($lifecycleFile)) 'Journal pending cleanup requires proven startup quiescence.'
+  $lifecycleEntry.sha256='0'*64
+  Assert-Probe ((Invoke-Probe -Delete -Json (ConvertTo-Json -InputObject @([pscustomobject]$lifecycleEntry) -Compress)).results[0].status -eq 'invalid_pending' -and [IO.File]::Exists($lifecycleFile)) 'A journal hash mismatch preserves its bytes.'
+  $lifecycleEntry.sha256=$lifecycleHash
+  foreach($invalidLength in @(0,-1,4194305)){
+    $lifecycleEntry.byteLength=$invalidLength
+    Assert-Probe ((Invoke-Probe -Delete -Json (ConvertTo-Json -InputObject @([pscustomobject]$lifecycleEntry) -Compress)).reason -eq 'manifest_invalid' -and [IO.File]::Exists($lifecycleFile)) 'Journal byte bounds must be checked before deletion.'
+  }
+  $lifecycleEntry.byteLength=$lifecycleBytes.Length
+  foreach($invalidJson in @($lifecycleJson.Replace('"lifecycle-pending"','"Lifecycle-pending"'),$lifecycleJson.Replace('gproject_','ggc_'),$lifecycleJson.Replace('.json.pending','.json.tmp'),$lifecycleJson.Replace('"sha256":','"extra":true,"sha256":'))){
+    Assert-Probe (-not (Invoke-Probe -Delete -Json $invalidJson).ready -and [IO.File]::Exists($lifecycleFile)) 'Only the exact indexed journal family and five-field shape are accepted.'
+  }
+  [IO.File]::WriteAllBytes($vaultFile,$vaultBytes);$lifecycleEntry.byteLength=4194305
+  $mixedInvalid=ConvertTo-Json -InputObject @([pscustomobject]$vaultEntry,[pscustomobject]$lifecycleEntry) -Compress
+  Assert-Probe ((Invoke-Probe -Delete -Json $mixedInvalid).reason -eq 'manifest_invalid' -and [IO.File]::Exists($vaultFile) -and [IO.File]::Exists($lifecycleFile)) 'Malformed journal entries must not partially delete a valid vault entry.'
+  [IO.File]::Delete($vaultFile)
+  Assert-Probe ([PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverLifecyclePending($privateRoot,$lifecycleFile,$true,$alwaysLease,$lifecycleHash,4194305).Status -eq 'invalid_pending' -and [IO.File]::Exists($lifecycleFile)) 'The native journal dispatcher independently enforces four MiB.'
+  foreach($size in @(1,2097153,4194304)){
+    $edgeBytes=[byte[]]::new($size);$edgeBytes[0]=81;$edgeHash=Get-ProbeSha256 $edgeBytes;[IO.File]::WriteAllBytes($lifecycleFile,$edgeBytes)
+    $edgeJson=ConvertTo-Json -InputObject @([pscustomobject]@{root=$privateRoot;lockPath=$lifecycleFile;kind='lifecycle-pending';sha256=$edgeHash;byteLength=$size}) -Compress
+    Assert-Probe ((Invoke-Probe -Delete -Json $edgeJson).ready -and -not [IO.File]::Exists($lifecycleFile)) 'Journal pending accepts exact minimum, cross-vault bound and four-MiB maximum.'
+  }
   [IO.File]::WriteAllBytes($fixtureFile,[byte[]]::new(0))
   $invalidManifests = @('{}','[{"root":"x","root":"y","kind":"project"}]',('x'*131073),
     (ConvertTo-Json -InputObject @([pscustomobject]@{root=$privateRoot;lockPath=$fixtureFile;kind='project';extra='deny'}) -Compress),

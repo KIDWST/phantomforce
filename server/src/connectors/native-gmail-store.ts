@@ -53,6 +53,8 @@ export const NativeGmailAttemptSchema = z.object({ id: opaque, version: integer,
   intent: z.enum(["connect", "reconnect"]), actorId: reference, sessionHash: digest, clientKey: label, projectId: label,
   clientConfigDigest: digest, createdAt: stamp, expiresAt: stamp, expectedConnectionVersion: integer,
   expectedCredentialRevision: integer, expectedBindingRevision: integer, expectedPrincipal: principal.nullable(),
+  // Omitted only for existing legacy attempts/bindings; never synthesized on read.
+  authorizationId: z.string().regex(/^[A-Za-z0-9_-]{43}$/u).optional(),
   authorizationFence: fence.nullable(), stateDigest: digest.nullable(), authorizationUrl: authorizationUrl.nullable(),
   autoSync: z.boolean(), errorCode: code.nullable(), candidate: NativeGmailInstallIntentSchema.nullable() }).strict();
 export type NativeGmailAttempt = z.infer<typeof NativeGmailAttemptSchema>;
@@ -64,6 +66,9 @@ function linked(binding: z.infer<typeof GoogleGrantBindingSchema>, box: z.infer<
   return GoogleGrantBindingSchema.safeParse(binding).success && binding.resourceType === "gmail_mailbox" && binding.tenantId === tenantId && box.tenantId === tenantId
     && binding.identity.projectId === projectId && binding.resourceId === binding.identity.principal.subject
     && box.principalId === binding.identity.principal.subject && box.connectionId === googleGrantBindingId(binding);
+}
+function bindingAuthorizationId(binding: z.infer<typeof GoogleGrantBindingSchema>) {
+  return binding.identity.authorizationContext?.kind === "gmail_mailbox" ? binding.identity.authorizationContext.authorizationId : undefined;
 }
 export const NativeGmailSlotSchema = z.object({ schemaVersion: z.literal(1), tenantId: tenant, revision: integer,
   version: integer, pendingVersion: integer, active: NativeGmailActiveSchema.nullable(),
@@ -83,11 +88,13 @@ export const NativeGmailSlotSchema = z.object({ schemaVersion: z.literal(1), ten
       catch { invalid(); }
     }
     if (attempt.candidate && (!linked(attempt.candidate.binding, attempt.candidate.mailbox, slot.tenantId, attempt.projectId)
+      || bindingAuthorizationId(attempt.candidate.binding) !== attempt.authorizationId
       || (attempt.expectedPrincipal && (attempt.candidate.binding.identity.principal.issuer !== attempt.expectedPrincipal.issuer
         || attempt.candidate.binding.identity.principal.subject !== attempt.expectedPrincipal.subject)))) invalid();
     if (active && attempt.intent === "reconnect" && !["completed", "failed", "cancelled"].includes(attempt.phase)
       && (attempt.projectId !== active.projectId || attempt.clientKey !== active.clientKey || !attempt.expectedPrincipal
-        || attempt.expectedPrincipal.subject !== active.binding.identity.principal.subject)) invalid();
+        || attempt.expectedPrincipal.subject !== active.binding.identity.principal.subject
+        || attempt.authorizationId !== bindingAuthorizationId(active.binding))) invalid();
   }
   if (slot.job && (!active || !approval || slot.job.connectionVersion !== slot.version || slot.job.approvalId !== approval.id
     || Date.parse(slot.job.expiresAt) <= Date.parse(slot.job.startedAt))) invalid();

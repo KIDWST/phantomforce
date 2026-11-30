@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { mkdtemp, mkdir, readFile, readdir, rm, symlink, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,6 +12,7 @@ import { createNativeGoogleConfigurationStore } from "../src/connectors/native-g
 import { createNativeGmailSlotStore } from "../src/connectors/native-gmail-store.js";
 import { createGoogleGrantLifecycle } from "../src/connectors/google-grant-lifecycle.js";
 import { googleGrantDocumentPath } from "../src/connectors/google-grant-vault.js";
+import { nativeGoogleAuthorizationFixture } from "./native-youtube-authorization-fixture.js";
 
 const temporary = await mkdtemp(join(tmpdir(), "pf-google-startup-fixture-"));
 const secret = "fixture-oauth-master-private-DO-NOT-USE-IN-PRODUCTION-0123456789", clientSecret = "fixture-private-client-secret-never-print";
@@ -60,11 +61,12 @@ try {
     registry: { projectId: client.projectId, revision: 1, clientIds: [client.clientId], legacyCoverage: "complete-managed" },
     authorize: async () => true, mailbox: { root: project.cache, policyRoot: project.policies, authorize: async () => { throw new Error("No mailbox access in this fixture."); } } });
   const fence = await lifecycle.initialize();
-  const identity = { projectId: client.projectId, clientId: client.clientId, principal: { issuer: "https://accounts.google.com" as const, subject: "fixture-principal" } };
+  const identity = { projectId: client.projectId, clientId: client.clientId, principal: { issuer: "https://accounts.google.com" as const, subject: "fixture-principal" }, authorizationContext: { kind: "gmail_mailbox" as const, authorizationId: randomBytes(32).toString("base64url") } };
   const binding = { tenantId: "hot-flash-docs", identity, resourceType: "gmail_mailbox" as const, resourceId: identity.principal.subject };
-  await lifecycle.connect({ kind: "human", actorId: "fixture-owner", sessionId: "fixture-auth-session-1234567890" }, { ...binding, capabilities: ["gmail.readonly"] },
-    { accessToken: "fixture-access-token", expiresAt: new Date(Date.now() + 3600000).toISOString(), scopes: ["https://www.googleapis.com/auth/gmail.readonly"] },
-    { credentialRevision: 0, bindingRevision: 0, authorizationFence: fence });
+  const actor = { kind: "human" as const, actorId: "fixture-owner", sessionId: "fixture-auth-session-1234567890" }, authorization = await nativeGoogleAuthorizationFixture({ binding, actor, feature: "gmail-inbox", authorizationFence: fence,
+    root: join(temporary, "fixture-state"), now: Date.now(), tokens: { accessToken: "fixture-access-token", expiresAt: new Date(Date.now() + 3600000).toISOString(), scopes: ["https://www.googleapis.com/auth/gmail.readonly"] } });
+  await lifecycle.connect(actor, { ...binding, capabilities: ["gmail.readonly"] }, authorization.tokens,
+    { credentialRevision: 0, bindingRevision: 0, authorizationFence: fence, authorizationReceipt: authorization.authorizationReceipt, authorizationAttemptVersion: authorization.authorizationAttemptVersion });
   const vaultLock = googleGrantDocumentPath(identity, { root: project.vault }) + ".lock"; await writeFile(vaultLock, '{"pid":12345}');
   const indexed = await readNativeGoogleStartupPlan(env, { quiescent: true });
   check(indexed.complete && indexed.manifest.some(row => row.kind === "vault" && row.lockPath === vaultLock), "Authenticated coordinator index proves the exact credential lock, even while its abandoned marker exists."); safe(indexed);

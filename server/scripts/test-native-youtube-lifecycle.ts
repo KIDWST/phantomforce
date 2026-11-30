@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdtemp, readFile, writeFile, mkdir, rm, unlink, rename, rmdir, lstat } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -16,6 +16,7 @@ import { youtubeWorkspaceCachePath, type YouTubeWorkspaceCacheRequest } from "..
 import { gmailMailboxFamilyId } from "../src/connectors/gmail-mailbox-cache.js";
 import { withGmailSyncWorkerAuthority } from "../src/connectors/gmail-runtime-authority.js";
 import { withGoogleProjectGate, googleProjectGatePath } from "../src/connectors/google-grant-lifecycle-gate.js";
+import { nativeYouTubeAuthorizationFixture } from "./native-youtube-authorization-fixture.js";
 
 // Actual encrypted native stores/gates, synthetic verified Google endpoints and
 // injected current-role sources only. No live accounts/provider/config I/O.
@@ -57,10 +58,10 @@ const config: GoogleLifecycleOptions = { root: paths.lifecycle, vault: { root: p
 const lifecycle = createGoogleGrantLifecycle(config);
 const channelA = "UCabcdefghijklmnopqrstuv", channelB = "UCABCDEFGHIJKLMNOPQRSTUV", channelC = "UC0123456789012345678901", channelD = "UCzyxwvutsrqponmlkjihgfe";
 const grantBinding = (tenantId: string, clientId: string, channelId: string, subject = principal.subject): GoogleGrantBinding => ({ tenantId,
-  identity: { projectId, clientId, principal: { ...principal, subject }, authorizationContext: { kind: "youtube_channel", channelId } }, resourceType: "youtube_channel", resourceId: channelId });
-const yt1 = grantBinding("hot-flash-docs", clientA, channelA), yt2 = grantBinding("gridiron-queens", clientB, channelB), yt3 = grantBinding("chicagoshots", clientA, channelC),
+  identity: { projectId, clientId, principal: { ...principal, subject }, authorizationContext: { kind: "youtube_channel", channelId, authorizationId: randomBytes(32).toString("base64url") } }, resourceType: "youtube_channel", resourceId: channelId });
+const yt1: GoogleGrantBinding = childMode ? JSON.parse(process.argv[6]) : grantBinding("hot-flash-docs", clientA, channelA), yt2 = grantBinding("gridiron-queens", clientB, channelB), yt3 = grantBinding("chicagoshots", clientA, channelC),
   otherPrincipal = grantBinding("chicagoshots", clientB, channelD, "fixture-other-google-principal");
-const gm: GoogleGrantBinding = { tenantId: yt1.tenantId, identity: { projectId, clientId: clientA, principal }, resourceType: "gmail_mailbox", resourceId: principal.subject };
+const gm: GoogleGrantBinding = { tenantId: yt1.tenantId, identity: { projectId, clientId: clientA, principal, authorizationContext: { kind: "gmail_mailbox", authorizationId: randomBytes(32).toString("base64url") } }, resourceType: "gmail_mailbox", resourceId: principal.subject };
 let checks = 0;
 function check(value: unknown, message: string) { assert.ok(value, message); checks++; }
 async function rejects(work: Promise<unknown>, code?: string) { await assert.rejects(work, (error: unknown) => {
@@ -75,10 +76,12 @@ function verifier(binding: GoogleGrantBinding): typeof fetch {
 type Installed = { binding: GoogleGrantBinding; box: NativeYouTubeInboxBinding; familyId: string; epoch: string; cacheRevision: number };
 async function install(binding: GoogleGrantBinding, suffix: string, target = lifecycle): Promise<Installed> {
   const status = await target.inspectBinding(owner, binding), authorizationFence = await target.captureAuthorizationFence(owner, { tenantId: binding.tenantId, clientId: binding.identity.clientId });
-  const tokens = token(suffix), channelProof = await verifyNativeYouTubeChannel({ ...tokens, identity: binding.identity, credentialRevision: status.credentialRevision + 1 }, binding.resourceId,
+  const authorization = await nativeYouTubeAuthorizationFixture({ binding, actor: owner, authorizationFence, root: join(temporary, "authorization-fixtures"), now: clock, tokens: token(suffix) });
+  const tokens = authorization.tokens, channelProof = await verifyNativeYouTubeChannel({ ...tokens, identity: binding.identity, credentialRevision: status.credentialRevision + 1 }, binding.resourceId,
     { fetcher: verifier(binding), now: () => clock });
   const connected = await target.connect(owner, { ...binding, capabilities: ["youtube.readonly", "youtube.analytics.readonly"] }, tokens,
-    { credentialRevision: status.credentialRevision, bindingRevision: status.bindingRevision, authorizationFence, channelProof });
+    { credentialRevision: status.credentialRevision, bindingRevision: status.bindingRevision, authorizationFence, channelProof,
+      authorizationReceipt: authorization.authorizationReceipt, authorizationAttemptVersion: authorization.authorizationAttemptVersion });
   const box = { tenantId: binding.tenantId, connectionId: googleGrantBindingId(binding), principalId: binding.identity.principal.subject, channelId: binding.resourceId, revision: String(connected.bindingRevision) },
     epoch = "fixture_youtube_epoch_" + suffix;
   const installed = await target.completeYouTubeInstall(owner, binding, box, { epoch, channelProof, expectedCredentialRevision: status.credentialRevision, expectedBindingRevision: status.bindingRevision });
@@ -104,15 +107,19 @@ if (childMode) {
   check((await twentyLife.initialize()).projectAuthEpoch === 1, "Twenty configured clients are usable at the lifecycle boundary");
   assert.throws(() => createGoogleGrantLifecycle({ ...config, registry: { ...config.registry, clientIds: [...twenty, "twentyone.apps.googleusercontent.com"] } }), (error: any) => error.code === "GOOGLE_LIFECYCLE_INPUT"); checks++;
   const fence = await lifecycle.captureAuthorizationFence(owner, { tenantId: gm.tenantId, clientId: clientA });
-  const connectedGmail = await lifecycle.connect(owner, { ...gm, capabilities: ["gmail.readonly"] }, token("gmail"), { credentialRevision: 0, bindingRevision: 0, authorizationFence: fence });
+  const gmailAuthorization = await nativeYouTubeAuthorizationFixture({ binding: gm, actor: owner, feature: "gmail-inbox", authorizationFence: fence, root: join(temporary, "authorization-fixtures"), now: clock, tokens: token("gmail") });
+  const connectedGmail = await lifecycle.connect(owner, { ...gm, capabilities: ["gmail.readonly"] }, gmailAuthorization.tokens, { credentialRevision: 0, bindingRevision: 0, authorizationFence: fence,
+    authorizationReceipt: gmailAuthorization.authorizationReceipt, authorizationAttemptVersion: gmailAuthorization.authorizationAttemptVersion });
   const mail = { tenantId: gm.tenantId, connectionId: googleGrantBindingId(gm), principalId: principal.subject, mailboxEmail: "dedicated@example.test", revision: String(connectedGmail.bindingRevision) }, mailResource = { tenantId: mail.tenantId, connectionId: mail.connectionId, principalId: mail.principalId, mailboxEmail: mail.mailboxEmail };
   const mailEpoch = "fixture_gmail_epoch_123456789";
   await lifecycle.completeNativeInstall(owner, gm, mail, { epoch: mailEpoch, expectedCredentialRevision: 0, expectedBindingRevision: 0,
     policy: { version: 1, resource: mailResource, bindingRevision: mail.revision, epoch: mailEpoch, revision: 1, state: "active", delegates: [] } });
   const one = await install(yt1, "one"), two = await install(yt2, "two"), three = await install(yt3, "three"), other = await install(otherPrincipal, "other");
   const duplicateContext = { ...yt1, tenantId: "gridiron-queens" }, narrowTokens = { ...token("scope-drop"), scopes: ["openid", YOUTUBE_READONLY_SCOPE] }, beforeScopeFailure = await readFile(lifecycle.journalPath, "utf8");
+  const narrowAuthorization = await nativeYouTubeAuthorizationFixture({ binding: duplicateContext, actor: owner, authorizationFence: fence, feature: "youtube-inbox", root: join(temporary, "authorization-fixtures"), now: clock, tokens: narrowTokens });
   const narrowProof = await verifyNativeYouTubeChannel({ ...narrowTokens, identity: yt1.identity, credentialRevision: 2 }, channelA, { fetcher: verifier(yt1), now: () => clock });
-  await rejects(lifecycle.connect(owner, { ...duplicateContext, capabilities: ["youtube.readonly"] }, narrowTokens, { credentialRevision: 1, bindingRevision: 0, authorizationFence: fence, channelProof: narrowProof }), "GOOGLE_LIFECYCLE_INPUT");
+  await rejects(lifecycle.connect(owner, { ...duplicateContext, capabilities: ["youtube.readonly"] }, narrowTokens, { credentialRevision: 1, bindingRevision: 0, authorizationFence: fence, channelProof: narrowProof,
+    authorizationReceipt: narrowAuthorization.authorizationReceipt, authorizationAttemptVersion: narrowAuthorization.authorizationAttemptVersion }), "GOOGLE_LIFECYCLE_INPUT");
   check(await readFile(lifecycle.journalPath, "utf8") === beforeScopeFailure && (await lifecycle.load(owner, yt1, "youtube.readonly")).accessToken === token("one").accessToken,
     "Same channel authorization context cannot silently drop another workspace's active analytics permission");
   check((await lifecycle.load(owner, gm, "gmail.readonly")).accessToken === token("gmail").accessToken
@@ -214,7 +221,9 @@ if (childMode) {
   check(newStart.projectAuthEpoch > oldFence.projectAuthEpoch, "Pre-revoke unknown-principal starts are fenced while new unrelated starts work");
   const lateBinding = grantBinding("gridiron-queens", clientB, channelB, "third-principal"), lateTokens = token("late"),
     lateProof = await verifyNativeYouTubeChannel({ ...lateTokens, identity: lateBinding.identity, credentialRevision: 1 }, channelB, { fetcher: verifier(lateBinding), now: () => clock });
-  await rejects(lifecycle.connect(owner, { ...lateBinding, capabilities: ["youtube.readonly"] }, lateTokens, { credentialRevision: 0, bindingRevision: 0, authorizationFence: oldFence, channelProof: lateProof }), "GOOGLE_LIFECYCLE_CONFLICT");
+  const lateAuthorization = await nativeYouTubeAuthorizationFixture({ binding: lateBinding, actor: owner, authorizationFence: oldFence, feature: "youtube-inbox", root: join(temporary, "authorization-fixtures"), now: clock, tokens: lateTokens });
+  await rejects(lifecycle.connect(owner, { ...lateBinding, capabilities: ["youtube.readonly"] }, lateTokens, { credentialRevision: 0, bindingRevision: 0, authorizationFence: oldFence, channelProof: lateProof,
+    authorizationReceipt: lateAuthorization.authorizationReceipt, authorizationAttemptVersion: lateAuthorization.authorizationAttemptVersion }), "GOOGLE_LIFECYCLE_CONFLICT");
   const revokedCipher = await readFile(failurePath, "utf8"); check(!revokedCipher.includes("private-note") && JSON.parse(revokedCipher).revision > 8, "Revocation leaves an authenticated newer cache tombstone, not triage content");
   for (const mode of ["triage", "stage", "triage-then-purge", "purge"]) {
     const savedClock = clock; clock = Date.now();
@@ -229,7 +238,7 @@ if (childMode) {
     const staged = await scenario.stageYouTubeComments(owner, yt1, installed.familyId, { expectedRevision: 1, syncId: "fixture_pending_base_sync123", batchId: "fixture_pending_base_batch123", windowStart: new Date(clock - 2 * 86400_000).toISOString(), observedAt: new Date(clock).toISOString(), items: [cacheComment], continuation: null, complete: true });
     await scenario.commitYouTubeComments(owner, yt1, installed.familyId, { expectedRevision: staged.revision, syncId: "fixture_pending_base_sync123" });
     const code = await new Promise<number | null>((resolveChild, reject) => {
-      const child = spawn(process.execPath, ["--import", "tsx", fileURLToPath(import.meta.url), "--pending-crash", scenarioRoot, mode, String(clock)], { stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(process.execPath, ["--import", "tsx", fileURLToPath(import.meta.url), "--pending-crash", scenarioRoot, mode, String(clock), JSON.stringify(yt1)], { stdio: ["ignore", "pipe", "pipe"] });
       let error = ""; child.stderr.on("data", chunk => { error += chunk; }); child.on("error", reject); child.on("exit", status => status === 73 ? resolveChild(status) : reject(new Error("Synthetic pending child failed: " + error.slice(0, 500))));
     });
     check(code === 73, "Actual child exits after encrypted pending fsync and before committed rename: " + mode);
@@ -299,8 +308,10 @@ if (childMode) {
   check(await readFile(join(temporary, "unindexed-youtube", "youtube_" + "a".repeat(64) + ".json"), "utf8") === "preserve-unknown", "Unknown YouTube data cannot be silently adopted or erased during initialization");
   const recoveryBinding = grantBinding("gridiron-queens", clientB, channelC, "fixture-install-recovery"), recoveryTokens = token("install-recovery");
   const recoveryStart = await lifecycle.captureAuthorizationFence(owner, { tenantId: recoveryBinding.tenantId, clientId: clientB });
+  const recoveryAuthorization = await nativeYouTubeAuthorizationFixture({ binding: recoveryBinding, actor: owner, authorizationFence: recoveryStart, feature: "youtube-inbox", root: join(temporary, "authorization-fixtures"), now: clock, tokens: recoveryTokens });
   const recoveryProof = await verifyNativeYouTubeChannel({ ...recoveryTokens, identity: recoveryBinding.identity, credentialRevision: 1 }, channelC, { fetcher: verifier(recoveryBinding), now: () => clock });
-  await lifecycle.connect(owner, { ...recoveryBinding, capabilities: ["youtube.readonly"] }, recoveryTokens, { credentialRevision: 0, bindingRevision: 0, authorizationFence: recoveryStart, channelProof: recoveryProof });
+  await lifecycle.connect(owner, { ...recoveryBinding, capabilities: ["youtube.readonly"] }, recoveryTokens, { credentialRevision: 0, bindingRevision: 0, authorizationFence: recoveryStart, channelProof: recoveryProof,
+    authorizationReceipt: recoveryAuthorization.authorizationReceipt, authorizationAttemptVersion: recoveryAuthorization.authorizationAttemptVersion });
   const recoveryBox = { tenantId: recoveryBinding.tenantId, connectionId: googleGrantBindingId(recoveryBinding), principalId: recoveryBinding.identity.principal.subject, channelId: channelC, revision: "1" }, recoveryEpoch = "fixture_recovery_epoch_1234";
   failurePath = youtubeWorkspaceCachePath({ tenantId: recoveryBox.tenantId, connectionId: recoveryBox.connectionId, principalId: recoveryBox.principalId, channelId: recoveryBox.channelId }, paths.youtube); failRecoveryAfterRevision = 1;
   await rejects(lifecycle.completeYouTubeInstall(owner, recoveryBinding, recoveryBox, { epoch: recoveryEpoch, expectedCredentialRevision: 0, expectedBindingRevision: 0, channelProof: recoveryProof }), "YOUTUBE_CACHE_AUTHORITY");

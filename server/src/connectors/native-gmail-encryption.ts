@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { nativeGooglePrivateRoots, assertNativeGooglePrivateBase } from "./native-gmail-paths.js";
+import { assertNativeGooglePrivateDirectory as privateBase } from "./google-private-storage.js";
 
 const secretSchema = z.string().min(32).max(4096).refine(value => value === value.trim() && !/[\u0000-\u001f\u007f]/u.test(value));
 const keyIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/u);
@@ -59,24 +60,6 @@ async function dataProtection(mode: "Protect" | "Unprotect", bytes: Buffer): Pro
     });
     child.stdin.end(bytes.toString("base64"));
   });
-}
-async function privateBase(base: string) {
-  assertNativeGooglePrivateBase(base);
-  if (!isAbsolute(base)) fail("GOOGLE_KEY_STORAGE");
-  // Validate every existing ancestor so a reparse alias cannot move the key
-  // into app/code/public storage under a different lexical name.
-  let target = resolve(base);
-  while (true) {
-    try {
-      const stats = await lstat(target);
-      if (!stats.isDirectory() || stats.isSymbolicLink()) fail("GOOGLE_KEY_STORAGE");
-      const actual = await realpath(target);
-      if (!samePath(actual, target)) fail("GOOGLE_KEY_STORAGE");
-      assertNativeGooglePrivateBase(actual);
-      break;
-    } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
-    const parent = dirname(target); if (parent === target) fail("GOOGLE_KEY_STORAGE"); target = parent;
-  }
 }
 /** Shared pre-create guard for native private configuration directories. */
 export const assertNativeGooglePrivateDirectory = privateBase;

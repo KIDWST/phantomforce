@@ -13,7 +13,7 @@ import { nativeGooglePrivateRoots } from "./native-gmail-paths.js";
 import { createNativeGmailSlotStore } from "./native-gmail-store.js";
 
 export type NativeGoogleStartupLock = { root: string; lockPath: string; kind: "project" | "vault" | "cache" | "acl" | "youtube-cache" | "oauth-state" | "oauth-master" | "operator-config" | "attempt" }
-  | { root: string; lockPath: string; kind: "youtube-pending"; sha256: string; byteLength: number };
+  | { root: string; lockPath: string; kind: "youtube-pending" | "vault-pending" | "lifecycle-pending"; sha256: string; byteLength: number };
 export type NativeGoogleStartupPlan = { version: 1; complete: boolean; reason: string; remainingLocks: number; manifest: NativeGoogleStartupLock[] };
 const maxEntries = 2048, maxLocks = 512, maxManifestBytes = 128 * 1024;
 const same = (a: string, b: string) => process.platform === "win32" ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b);
@@ -39,7 +39,7 @@ export async function readNativeGoogleStartupPlan(source: Record<string, string 
     const directory = (root: string) => { const value = resolve(root); let row = expected.get(value); if (!row) { row = { files: new Set(), directories: new Set() }; expected.set(value, row); } return row; };
     const data = (root: string, name: string) => { directory(root).files.add(name); };
     const child = (root: string, name: string) => { directory(root).directories.add(name); directory(join(root, name)); };
-    const add = (root: string, lockPath: string, kind: Exclude<NativeGoogleStartupLock["kind"], "youtube-pending">) => {
+    const add = (root: string, lockPath: string, kind: Exclude<NativeGoogleStartupLock["kind"], "youtube-pending" | "vault-pending" | "lifecycle-pending">) => {
       root = resolve(root); lockPath = resolve(lockPath);
       if (!same(dirname(lockPath), root)) fail("GOOGLE_STARTUP_INDEX_INVALID");
       const key = process.platform === "win32" ? lockPath.toLowerCase() : lockPath;
@@ -116,12 +116,20 @@ export async function readNativeGoogleStartupPlan(source: Record<string, string 
         if (!kind) fail("GOOGLE_STARTUP_INDEX_INVALID"); add(parent, path, kind); data(parent, name.slice(0, -5));
       }
       for (const receipt of index.pending) {
-        const path = resolve(receipt.path), name = basename(path), key = process.platform === "win32" ? path.toLowerCase() : path;
-        if (!same(dirname(path), project.youtube) || !/^youtube_[a-f0-9]{64}\.json\.pending$/u.test(name)
-          || !/^[a-f0-9]{64}$/u.test(receipt.sha256) || !Number.isSafeInteger(receipt.byteLength) || receipt.byteLength < 1 || receipt.byteLength > 12 * 1024 * 1024
+        const path = resolve(receipt.path), name = basename(path), key = process.platform === "win32" ? path.toLowerCase() : path, kind: "vault-pending" | "youtube-pending" = "kind" in receipt && receipt.kind === "vault-pending" ? "vault-pending" : "youtube-pending",
+          storageRoot = kind === "vault-pending" ? project.vault : project.youtube, maximum = kind === "vault-pending" ? 2 * 1024 * 1024 : 12 * 1024 * 1024;
+        if (!same(dirname(path), storageRoot) || !(kind === "vault-pending" ? /^ggc_[a-f0-9]{64}\.json\.pending$/u : /^youtube_[a-f0-9]{64}\.json\.pending$/u).test(name)
+          || !/^[a-f0-9]{64}$/u.test(receipt.sha256) || !Number.isSafeInteger(receipt.byteLength) || receipt.byteLength < 1 || receipt.byteLength > maximum
           || !index.locks.some(lock => same(lock, path.slice(0, -8) + ".lock")) || paths.has(key)) fail("GOOGLE_STARTUP_INDEX_INVALID");
-        paths.add(key); manifest.push({ root: project.youtube, lockPath: path, kind: "youtube-pending", sha256: receipt.sha256, byteLength: receipt.byteLength });
-        if (manifest.length > maxLocks) fail("GOOGLE_STARTUP_CAPACITY"); data(project.youtube, name); existingLocks.add(path);
+        paths.add(key); manifest.push({ root: storageRoot, lockPath: path, kind, sha256: receipt.sha256, byteLength: receipt.byteLength });
+        if (manifest.length > maxLocks) fail("GOOGLE_STARTUP_CAPACITY"); data(storageRoot, name); existingLocks.add(path);
+      }
+      if (index.journalPending) {
+        const receipt = index.journalPending, path = resolve(receipt.path), name = basename(path), key = process.platform === "win32" ? path.toLowerCase() : path;
+        if (!same(path, lifecycle.journalPath + ".pending") || !same(dirname(path), project.lifecycle) || !/^gproject_[a-f0-9]{64}\.json\.pending$/u.test(name)
+          || !/^[a-f0-9]{64}$/u.test(receipt.sha256) || !Number.isSafeInteger(receipt.byteLength) || receipt.byteLength < 1 || receipt.byteLength > 4 * 1024 * 1024 || paths.has(key)) fail("GOOGLE_STARTUP_INDEX_INVALID");
+        paths.add(key); manifest.push({ root: project.lifecycle, lockPath: path, kind: "lifecycle-pending", sha256: receipt.sha256, byteLength: receipt.byteLength });
+        if (manifest.length > maxLocks) fail("GOOGLE_STARTUP_CAPACITY"); data(project.lifecycle, name); existingLocks.add(path);
       }
     }
     for (const [root, row] of expected) await list(root, (name, isDirectory) => {

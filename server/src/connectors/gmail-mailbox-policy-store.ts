@@ -6,8 +6,9 @@
  * AEAD authenticates files; complete offline rollback of a valid old envelope
  * requires a separate authoritative coordinator fence/private filesystem trust. */
 import { createCipheriv, createDecipheriv, createHash, randomBytes } from "node:crypto";
-import { constants } from "node:fs";
+import { constants, type Stats } from "node:fs";
 import { lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
 import { isAbsolute, join, parse, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
@@ -59,6 +60,11 @@ const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(valu
 const resource = (binding: GmailInboxBinding) => ({ tenantId: binding.tenantId, connectionId: binding.connectionId, principalId: binding.principalId, mailboxEmail: binding.mailboxEmail });
 const bindingDigest = (binding: GmailInboxBinding) => hash(["gmail-mailbox-policy-binding-v1", binding]);
 const sameBinding = (left: GmailInboxBinding, right: GmailInboxBinding) => bindingDigest(left) === bindingDigest(right);
+function encryption(source: Record<string, string | undefined>) {
+  const secret = source.PHANTOMFORCE_OAUTH_VAULT_SECRET, keyId = source.PHANTOMFORCE_OAUTH_VAULT_KEY_ID || "oauth-v1";
+  if (typeof secret !== "string" || secret.length < 32 || secret.length > 4096 || secret !== secret.trim() || /[\u0000-\u001f\u007f]/u.test(secret) || !envelopeSchema.shape.keyId.safeParse(keyId).success) fail("GMAIL_POLICY_ENCRYPTION", 503);
+  return { keyId, key: createHash("sha256").update("phantomforce:gmail-mailbox-policy:v1\0").update(secret).digest() };
+}
 function scope(input: GmailMailboxPolicyScope) {
   const value = checked(scopeSchema, input);
   // The canonical project/principal group deliberately excludes the client.
@@ -80,10 +86,8 @@ function context(input: GmailMailboxPolicyScope, operation: GoogleGrantGateOpera
   if (!options || typeof options !== "object") fail("GMAIL_POLICY_INPUT", 400);
   const value = scope(input), root = rootPath(options.root), gateRoot = rootPath(options.gateRoot), capability = options.capability;
   const familyId = gmailMailboxFamilyId(resource(value.binding)), documentId = hash(["gmail-mailbox-policy-document-v1", value.projectId, familyId]);
-  const source = options.env || process.env, secret = source.PHANTOMFORCE_OAUTH_VAULT_SECRET, keyId = source.PHANTOMFORCE_OAUTH_VAULT_KEY_ID || "oauth-v1", now = options.now ?? Date.now;
-  if (typeof secret !== "string" || secret.length < 32 || secret.length > 4096 || secret !== secret.trim() || /[\u0000-\u001f\u007f]/u.test(secret)
-    || !envelopeSchema.shape.keyId.safeParse(keyId).success || typeof now !== "function") fail("GMAIL_POLICY_ENCRYPTION", 503);
-  const key = createHash("sha256").update("phantomforce:gmail-mailbox-policy:v1\0").update(secret).digest();
+  const now = options.now ?? Date.now; if (typeof now !== "function") fail("GMAIL_POLICY_ENCRYPTION", 503);
+  const { keyId, key } = encryption(options.env || process.env);
   function assertCurrent() {
     try { assertGoogleGrantCapability(capability, { projectId: value.projectId, gateRoot, groupId: value.groupId, epoch: value.groupEpoch, operation, resourceId: familyId, storageRoot: root }); }
     catch { fail("GMAIL_POLICY_GATE"); }
@@ -92,8 +96,9 @@ function context(input: GmailMailboxPolicyScope, operation: GoogleGrantGateOpera
   return { ...value, root, gateRoot, gateRootDigest: hash(gateRoot), familyId, documentId, path: join(root, "gpolicy_" + documentId + ".json"), keyId, key, now, assertCurrent };
 }
 type Context = ReturnType<typeof context>;
+type StorageContext = Omit<Context, "binding">;
 const comparablePath = (value: string) => process.platform === "win32" ? resolve(value).toLowerCase() : resolve(value);
-async function safeRoot(ctx: Context, create: boolean): Promise<boolean> {
+async function safeRoot(ctx: StorageContext, create: boolean): Promise<boolean> {
   const parsed = parse(ctx.root); let current = parsed.root;
   for (const segment of ctx.root.slice(parsed.root.length).split(sep).filter(Boolean)) {
     current = join(current, segment); ctx.assertCurrent();
@@ -110,7 +115,7 @@ async function safeRoot(ctx: Context, create: boolean): Promise<boolean> {
   }
   return true;
 }
-async function safeLeaf(ctx: Context, path: string, absent = false) {
+async function safeLeaf(ctx: StorageContext, path: string, absent = false) {
   ctx.assertCurrent();
   try {
     const info = await lstat(path); ctx.assertCurrent();
@@ -121,7 +126,7 @@ async function safeLeaf(ctx: Context, path: string, absent = false) {
 }
 function decoded(value: string) { const bytes = Buffer.from(value, "base64"); if (bytes.toString("base64") !== value) fail("GMAIL_POLICY_STORAGE", 503); return bytes; }
 const aad = (envelope: Envelope) => Buffer.from(JSON.stringify(["phantomforce.gmail-mailbox-policy.v1", envelope.documentId, envelope.familyId, envelope.bindingDigest, envelope.documentRevision, envelope.keyId]));
-function validatedPayload(payload: Payload, envelope: Envelope, ctx: Context): Stored {
+function validatedPayload(payload: Payload, envelope: Envelope, ctx: StorageContext): Stored {
   if (payload.documentId !== ctx.documentId || payload.familyId !== ctx.familyId || payload.documentRevision !== envelope.documentRevision
     || payload.projectId !== ctx.projectId || payload.groupId !== ctx.groupId || payload.gateRootDigest !== ctx.gateRootDigest || payload.groupEpoch > ctx.groupEpoch) fail("GMAIL_POLICY_STORAGE", 503);
   let policy: GmailMailboxAccessPolicy | null = null;
@@ -133,7 +138,7 @@ function validatedPayload(payload: Payload, envelope: Envelope, ctx: Context): S
   } else if (payload.binding !== null || payload.policy !== null || !payload.retiredBindingDigest || payload.retiredBindingDigest !== envelope.bindingDigest) fail("GMAIL_POLICY_STORAGE", 503);
   return { revision: envelope.documentRevision, payload, policy };
 }
-async function readStored(ctx: Context): Promise<Stored | null> {
+async function readStored(ctx: StorageContext): Promise<Stored | null> {
   let handle;
   try {
     if (!await safeRoot(ctx, false)) return null;
@@ -157,7 +162,7 @@ async function readStored(ctx: Context): Promise<Stored | null> {
     return validatedPayload(payloadSchema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(plain))), envelope, ctx);
   } finally { await handle?.close(); }
 }
-async function leafLock(ctx: Context) {
+async function leafLock(ctx: StorageContext) {
   const path = ctx.path + ".lock", deadline = performance.now() + 3000;
   while (true) {
     await safeLeaf(ctx, path, true); ctx.assertCurrent();
@@ -172,7 +177,7 @@ async function leafLock(ctx: Context) {
     }
   }
 }
-async function gated<T>(ctx: Context, work: () => Promise<T>): Promise<T> {
+async function gated<T>(ctx: StorageContext, work: () => Promise<T>): Promise<T> {
   ctx.assertCurrent(); const prior = queues.get(ctx.path) || Promise.resolve();
   const task = prior.catch(() => undefined).then(async () => {
     ctx.assertCurrent(); await safeRoot(ctx, true); const release = await leafLock(ctx);
@@ -183,7 +188,7 @@ async function gated<T>(ctx: Context, work: () => Promise<T>): Promise<T> {
   catch (error) { if (error instanceof GmailMailboxPolicyStoreError) throw error; return fail("GMAIL_POLICY_STORAGE", 503); }
   finally { if (queues.get(ctx.path) === task) queues.delete(ctx.path); }
 }
-async function syncDirectory(ctx: Context) {
+async function syncDirectory(ctx: StorageContext) {
   let handle;
   try { ctx.assertCurrent(); handle = await open(ctx.root, constants.O_RDONLY); ctx.assertCurrent(); await handle.sync(); ctx.assertCurrent(); }
   // Windows may not expose a syncable directory descriptor. The pending file
@@ -191,7 +196,7 @@ async function syncDirectory(ctx: Context) {
   catch (error) { if (process.platform !== "win32" || !["EPERM", "EACCES", "EISDIR", "EINVAL", "ENOTSUP"].includes(String((error as NodeJS.ErrnoException).code))) throw error; }
   finally { await handle?.close(); }
 }
-async function clearPending(ctx: Context) {
+async function clearPending(ctx: StorageContext) {
   await safeRoot(ctx, false);
   const pending = ctx.path + ".pending", prior = await safeLeaf(ctx, pending, true);
   if (prior) { ctx.assertCurrent(); await unlink(pending); ctx.assertCurrent(); await syncDirectory(ctx); }
@@ -291,5 +296,62 @@ export async function purgeGmailMailboxPolicy(input: GmailMailboxPolicyScope, fi
       groupId: ctx.groupId, groupEpoch: ctx.groupEpoch, gateRootDigest: ctx.gateRootDigest, state: "revoked", binding: null, retiredBindingDigest: bindingDigest(ctx.binding),
       epoch: ctx.epoch, policy: null, updatedAt: timestamp(ctx) };
     await writeStored(ctx, payload); ctx.assertCurrent(); return { revision: payload.documentRevision, state: "revoked" as const, policyRevision: null };
+  });
+}
+
+/** Coordinator-only removal of an already-revoked, empty policy document.
+ * Opaque refs come from its encrypted deleting-phase retirement record. A live
+ * exact purge capability is mandatory; no actor or HTTP assertion is accepted. */
+const retiredPolicySchema = z.object({ familyId: digest, documentId: digest, epoch: opaque, revision: integer.refine(value => value > 0), retiredBindingDigest: digest }).strict();
+export type RetiredGmailPolicyRef = z.infer<typeof retiredPolicySchema>;
+export type RetiredGmailPolicyOptions = GmailMailboxPolicyStoreOptions & { projectId: string; groupId: string; groupEpoch: number };
+export function makeRetiredGmailPolicyRef(input: GmailMailboxPolicyScope, revision: number): RetiredGmailPolicyRef {
+  const value = scope(input), familyId = gmailMailboxFamilyId(resource(value.binding));
+  return checked(retiredPolicySchema, { familyId, documentId: hash(["gmail-mailbox-policy-document-v1", value.projectId, familyId]), epoch: value.epoch, revision, retiredBindingDigest: bindingDigest(value.binding) });
+}
+export function retiredGmailPolicyPath(input: RetiredGmailPolicyRef, root: string) { const ref = checked(retiredPolicySchema, input); return join(rootPath(root), "gpolicy_" + ref.documentId + ".json"); }
+function retiredPolicyContext(input: RetiredGmailPolicyRef, options: RetiredGmailPolicyOptions) {
+  const ref = checked(retiredPolicySchema, input), root = rootPath(options.root), gateRoot = rootPath(options.gateRoot), projectId = checked(scopeSchema.shape.projectId, options.projectId), groupId = checked(scopeSchema.shape.groupId, options.groupId), groupEpoch = checked(integer, options.groupEpoch), capability = options.capability, now = options.now || Date.now;
+  if (ref.documentId !== hash(["gmail-mailbox-policy-document-v1", projectId, ref.familyId])) fail("GMAIL_POLICY_INPUT", 400);
+  const assertCurrent = () => { try { assertGoogleGrantCapability(capability, { projectId, gateRoot, groupId, epoch: groupEpoch, operation: "purge", resourceId: ref.familyId, storageRoot: root }); } catch { fail("GMAIL_POLICY_GATE"); } };
+  assertCurrent(); const { keyId, key } = encryption({ ...(options.env || process.env) });
+  return { ref, root, gateRoot, projectId, groupId, groupEpoch, now, keyId, key, gateRootDigest: hash(gateRoot), familyId: ref.familyId, documentId: ref.documentId, epoch: ref.epoch, path: retiredGmailPolicyPath(ref, root), assertCurrent };
+}
+type RetiredPolicyContext = ReturnType<typeof retiredPolicyContext>;
+type RetiredPolicyPin = { path: string; handle: FileHandle; info: Stats; stored: Stored };
+const sameRetiredPolicyFile = (left: Stats, right: Stats) => right.isFile() && !right.isSymbolicLink() && right.nlink === 1 && left.dev === right.dev && left.ino === right.ino && left.size === right.size && left.mtimeMs === right.mtimeMs && left.ctimeMs === right.ctimeMs;
+async function pinRetiredPolicy(ctx: RetiredPolicyContext, path: string, pending = false): Promise<RetiredPolicyPin | null> {
+  let handle: FileHandle | undefined;
+  try {
+    const info = await safeLeaf(ctx, path, true); if (!info) return null;
+    ctx.assertCurrent(); if (info.nlink !== 1 || info.size > maxEnvelopeBytes) fail("GMAIL_POLICY_STORAGE", 503);
+    handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW || 0)); ctx.assertCurrent(); if (!sameRetiredPolicyFile(info, await handle.stat())) fail("GMAIL_POLICY_STORAGE", 503);
+    const stored = await readStored({ ...ctx, path }); ctx.assertCurrent(); const after = await safeLeaf(ctx, path);
+    if (!stored || !after || !sameRetiredPolicyFile(info, await handle.stat()) || !sameRetiredPolicyFile(info, after)) fail("GMAIL_POLICY_STORAGE", 503);
+    const value = stored.payload;
+    if (value.state !== "revoked" || value.binding || value.policy || value.epoch !== ctx.ref.epoch || value.retiredBindingDigest !== ctx.ref.retiredBindingDigest
+      || (pending ? stored.revision !== ctx.ref.revision && stored.revision !== ctx.ref.revision + 1 : stored.revision !== ctx.ref.revision)) fail("GMAIL_POLICY_CONFLICT");
+    const result = { path, handle, info, stored }; handle = undefined; return result;
+  } finally { await handle?.close(); }
+}
+async function removeRetiredPolicyPin(ctx: RetiredPolicyContext, pin: RetiredPolicyPin) {
+  ctx.assertCurrent(); await safeRoot(ctx, false); const leaf = await safeLeaf(ctx, pin.path);
+  if (!leaf || !sameRetiredPolicyFile(pin.info, await pin.handle.stat()) || !sameRetiredPolicyFile(pin.info, leaf)) fail("GMAIL_POLICY_STORAGE", 503);
+  ctx.assertCurrent(); await unlink(pin.path); ctx.assertCurrent(); await syncDirectory(ctx); ctx.assertCurrent();
+}
+export async function inspectRetiredGmailPolicy(input: RetiredGmailPolicyRef, options: RetiredGmailPolicyOptions) {
+  const ctx = retiredPolicyContext(input, options);
+  return gated(ctx, async () => { let main: RetiredPolicyPin | null = null, pending: RetiredPolicyPin | null = null;
+    try { main = await pinRetiredPolicy(ctx, ctx.path); pending = await pinRetiredPolicy(ctx, ctx.path + ".pending", true); ctx.assertCurrent(); return { state: main ? "revoked" as const : "missing" as const, revision: main?.stored.revision || 0, pending: Boolean(pending) }; }
+    finally { await pending?.handle.close(); await main?.handle.close(); }
+  });
+}
+export async function deleteRetiredGmailPolicy(input: RetiredGmailPolicyRef, fields: { allowMissing: boolean }, options: RetiredGmailPolicyOptions) {
+  const selected = checked(z.object({ allowMissing: z.boolean() }).strict(), fields), ctx = retiredPolicyContext(input, options);
+  return gated(ctx, async () => { let main: RetiredPolicyPin | null = null, pending: RetiredPolicyPin | null = null;
+    try { main = await pinRetiredPolicy(ctx, ctx.path); pending = await pinRetiredPolicy(ctx, ctx.path + ".pending", true);
+      if (!main && !selected.allowMissing) fail("GMAIL_POLICY_CONFLICT");
+      if (pending) await removeRetiredPolicyPin(ctx, pending); if (main) await removeRetiredPolicyPin(ctx, main); ctx.assertCurrent(); return { deleted: true as const };
+    } finally { await pending?.handle.close(); await main?.handle.close(); }
   });
 }

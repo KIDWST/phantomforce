@@ -85,12 +85,13 @@ function context(bindingInput: YouTubeWorkspaceBinding, epochInput: string, opti
   return { binding, epoch, root, familyId, path, now, key, keyId, aad, assert, admit };
 }
 type Context = ReturnType<typeof context>;
-async function safeRoot(ctx: Context, create = false) {
+type StorageContext = Pick<Context, "root" | "path" | "familyId" | "keyId" | "key" | "aad" | "now">;
+async function safeRoot(ctx: StorageContext, create = false) {
   await assertNativeGooglePrivateDirectory(ctx.root); if (create) await mkdir(ctx.root, { recursive: true, mode: 0o700 });
   try { const info = await lstat(ctx.root), actual = resolve(await realpath(ctx.root)); if (!info.isDirectory() || info.isSymbolicLink() || (process.platform === "win32" ? actual.toLowerCase() !== ctx.root.toLowerCase() : actual !== ctx.root)) fail("YOUTUBE_CACHE_UNAVAILABLE", 503); }
   catch (error) { if (!create && (error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
 }
-async function read(ctx: Context, path = ctx.path): Promise<Stored | null> {
+async function read(ctx: StorageContext, path = ctx.path): Promise<Stored | null> {
   let handle;
   try {
     if (path !== ctx.path && path !== ctx.path + ".pending") fail("YOUTUBE_CACHE_UNAVAILABLE", 503);
@@ -281,4 +282,51 @@ export async function purgeYouTubeWorkspaceCache(binding: YouTubeWorkspaceBindin
 export async function inspectYouTubeWorkspaceCache(binding: YouTubeWorkspaceBinding, epoch: string, options: YouTubeWorkspaceCacheOptions) {
   const ctx = context(binding, epoch, options); await ctx.admit("recover"); const stored = await read(ctx); await ctx.admit("recover");
   return { revision: stored?.revision || 0, state: stored?.value.state || "missing", binding: stored?.value.binding || null, epoch: stored?.value.epoch || null };
+}
+const retiredRefSchema = z.object({ familyId: digest, epoch: opaque, revision: integer.refine(value => value > 0), retiredBindingDigest: digest }).strict();
+export type RetiredYouTubeFamilyRef = z.infer<typeof retiredRefSchema>;
+export type RetiredYouTubeFamilyOptions = Pick<YouTubeWorkspaceCacheOptions, "root" | "projectId" | "groupId" | "groupEpoch" | "gateRoot" | "capability" | "env" | "now">;
+function retiredContext(input: RetiredYouTubeFamilyRef, options: Omit<RetiredYouTubeFamilyOptions, "capability"> & { capability?: GoogleGrantGateCapability }, startupQuiescent = false) {
+  const ref = check(retiredRefSchema, input), root = resolve(options.root), gateRoot = resolve(options.gateRoot), projectId = check(reference(160), options.projectId), groupId = check(reference(), options.groupId), groupEpoch = check(integer, options.groupEpoch);
+  const source = options.env || process.env, secret = source.PHANTOMFORCE_OAUTH_VAULT_SECRET, keyId = source.PHANTOMFORCE_OAUTH_VAULT_KEY_ID || "oauth-v1", capability = options.capability, clock = options.now || Date.now;
+  if (typeof secret !== "string" || secret.length < 32 || secret.length > 4096 || secret !== secret.trim() || /[\u0000-\u001f\u007f]/u.test(secret) || !envelope.shape.keyId.safeParse(keyId).success) fail("YOUTUBE_CACHE_UNAVAILABLE", 503);
+  const assert = () => { if (startupQuiescent) return; try { assertGoogleGrantCapability(capability, { projectId, gateRoot, groupId, epoch: groupEpoch, operation: "purge", resourceId: ref.familyId, storageRoot: root }); } catch { fail("YOUTUBE_CACHE_AUTHORITY", 403); } };
+  assert(); const key = createHash("sha256").update("phantomforce:youtube-workspace-cache:v1\0").update(secret).digest();
+  return { ref, root, familyId: ref.familyId, path: join(root, "youtube_" + ref.familyId + ".json"), key, keyId, now: () => check(integer, clock()), assert,
+    aad: (revision: number) => Buffer.from(JSON.stringify(["phantomforce.youtube-workspace-cache", 1, projectId, groupId, ref.familyId, revision, keyId])) };
+}
+type RetiredContext = ReturnType<typeof retiredContext>;
+async function retiredState(ctx: RetiredContext) {
+  ctx.assert(); const stored = await read(ctx); ctx.assert();
+  if (stored && (stored.revision !== ctx.ref.revision || stored.value.state !== "purged" || stored.value.epoch !== ctx.ref.epoch || stored.value.retiredBindingDigest !== ctx.ref.retiredBindingDigest)) fail("YOUTUBE_CACHE_CONFLICT");
+  const pending = await read(ctx, ctx.path + ".pending"); ctx.assert();
+  if (pending && (!stored || pending.revision !== ctx.ref.revision && pending.revision !== ctx.ref.revision + 1 || pending.value.epoch !== ctx.ref.epoch
+    || (pending.value.state === "purged" ? pending.value.retiredBindingDigest : hash(pending.value.binding)) !== ctx.ref.retiredBindingDigest)) fail("YOUTUBE_CACHE_CONFLICT");
+  return { stored, pending };
+}
+/** Metadata only, using an opaque reference from the authenticated retirement
+ * journal. No channel, principal, comment, note, profile or cursor is returned. */
+export async function inspectRetiredYouTubeFamily(ref: RetiredYouTubeFamilyRef, options: RetiredYouTubeFamilyOptions) {
+  const ctx = retiredContext(ref, options), state = await retiredState(ctx);
+  return { state: state.stored ? "purged" as const : "missing" as const, revision: state.stored?.revision || 0, pending: Boolean(state.pending) };
+}
+export async function inspectRetiredYouTubePending(ref: RetiredYouTubeFamilyRef, options: Omit<RetiredYouTubeFamilyOptions, "capability"> & { quiescent: true }) {
+  if (options.quiescent !== true) fail("YOUTUBE_CACHE_AUTHORITY", 403); const ctx = retiredContext(ref, options, true), { pending } = await retiredState(ctx);
+  return pending ? { path: ctx.path + ".pending", sha256: pending.sha256, byteLength: pending.byteLength } : null;
+}
+/** Typed deletion of a previously purged family only. allowMissing is admitted
+ * solely after the coordinator persists its deleting phase. Active or changed
+ * payloads are never deleted, even with a valid project gate. */
+export async function deleteRetiredYouTubeFamily(ref: RetiredYouTubeFamilyRef, input: { allowMissing: boolean }, options: RetiredYouTubeFamilyOptions) {
+  const fields = check(z.object({ allowMissing: z.boolean() }).strict(), input), ctx = retiredContext(ref, options), prior = queues.get(ctx.path) || Promise.resolve();
+  const task = prior.catch(() => undefined).then(async () => {
+    ctx.assert(); await safeRoot(ctx, true); const lockPath = ctx.path + ".lock", deadline = performance.now() + 5000; let lock;
+    while (!lock) { try { ctx.assert(); lock = await open(lockPath, "wx", 0o600); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; if (performance.now() >= deadline) fail("YOUTUBE_CACHE_BUSY", 503); await wait(20); } }
+    try { await lock.writeFile(JSON.stringify({ pid: process.pid })); const state = await retiredState(ctx);
+      if (!state.stored && !fields.allowMissing) fail("YOUTUBE_CACHE_CONFLICT");
+      if (state.pending) { ctx.assert(); await unlink(ctx.path + ".pending"); }
+      if (state.stored) { ctx.assert(); await unlink(ctx.path); }
+      ctx.assert(); return { deleted: true as const };
+    } finally { await lock.close(); await unlink(lockPath); }
+  }); queues.set(ctx.path, task); try { return await task; } finally { if (queues.get(ctx.path) === task) queues.delete(ctx.path); }
 }

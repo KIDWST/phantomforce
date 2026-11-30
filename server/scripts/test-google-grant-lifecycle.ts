@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile, unlink } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, resolve, sep } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { createGoogleGrantLifecycle, type GoogleLifecycleOptions } from "../src/connectors/google-grant-lifecycle.js";
-import { getGoogleGrantStatus, connectGoogleGrant, googleGrantBindingId, googleGrantDocumentPath, googleGrantRevokeGroupId, type GoogleGrantBinding } from "../src/connectors/google-grant-vault.js";
+import { getGoogleGrantStatus, connectGoogleGrant, googleGrantBindingId, googleGrantDocumentPath, googleGrantRevokeGroupId, type GoogleGrantBinding, type GoogleGrantCapability } from "../src/connectors/google-grant-vault.js";
+import { nativeGoogleAuthorizationFixture } from "./native-youtube-authorization-fixture.js";
 import { withGoogleProjectGate, issueGoogleGrantCapability, assertGoogleGrantCapability, type GoogleGrantGateCapability } from "../src/connectors/google-grant-lifecycle-gate.js";
 import { gmailMailboxFamilyId, purgeGmailMailboxCache, type GmailMailboxAuthorizationRequest } from "../src/connectors/gmail-mailbox-cache.js";
 import { readGmailMailboxPolicy, gmailMailboxPolicyDocumentPath } from "../src/connectors/gmail-mailbox-policy-store.js";
@@ -14,13 +15,19 @@ import type { GmailInboxBinding, GmailInboxItem } from "../src/connectors/gmail-
 
 const projectId = "fixture-lifecycle-project", clientA = "fixture-alpha.apps.googleusercontent.com", clientB = "fixture-beta.apps.googleusercontent.com";
 const principal = { issuer: "https://accounts.google.com" as const, subject: "109876543210123456789" };
-const b1: GoogleGrantBinding = { tenantId: "hot-flash-docs", identity: { projectId, clientId: clientA, principal }, resourceType: "gmail_mailbox", resourceId: principal.subject };
+const b1: GoogleGrantBinding = { tenantId: "hot-flash-docs", identity: { projectId, clientId: clientA, principal, authorizationContext: { kind: "gmail_mailbox", authorizationId: "a".repeat(43) } }, resourceType: "gmail_mailbox", resourceId: principal.subject };
 const b2: GoogleGrantBinding = { ...b1, tenantId: "gridiron-queens", identity: { ...b1.identity, clientId: clientB } }, b3: GoogleGrantBinding = { ...b1, tenantId: "client-chicagoshots" };
 const actor = { kind: "human" as const, actorId: "fixture-owner", sessionId: "fixture-current-login-session-1234" }, env = { PHANTOMFORCE_OAUTH_VAULT_SECRET: "fixture-lifecycle-master-encryption-secret-32-characters", PHANTOMFORCE_OAUTH_VAULT_KEY_ID: "fixture-v1" };
 const time = 1_795_980_000_000, scopes = ["openid", "https://www.googleapis.com/auth/gmail.readonly"];
 const tokens = { accessToken: "fixture-lifecycle-access", refreshToken: "fixture-lifecycle-refresh", scopes, expiresAt: new Date(time + 3600_000).toISOString() };
 const mailbox: GmailInboxBinding = { tenantId: b1.tenantId, connectionId: googleGrantBindingId(b1), principalId: principal.subject, mailboxEmail: "private@example.test", revision: "1" };
 const resource = { tenantId: mailbox.tenantId, connectionId: mailbox.connectionId, principalId: mailbox.principalId, mailboxEmail: mailbox.mailboxEmail }, familyId = gmailMailboxFamilyId(resource);
+async function verifiedConnect(target: ReturnType<typeof createGoogleGrantLifecycle>, binding: GoogleGrantBinding & { capabilities: GoogleGrantCapability[] }, input: { accessToken: string; refreshToken?: string; expiresAt: string; scopes: string[] },
+  expected: Parameters<ReturnType<typeof createGoogleGrantLifecycle>["connect"]>[3]) {
+  const { capabilities: _caps, ...locator } = binding, authorization = await nativeGoogleAuthorizationFixture({ binding: locator, actor, feature: "gmail-inbox", authorizationFence: expected.authorizationFence,
+    root: join(dirname(target.journalPath), "../fixture-oauth"), now: time, tokens: input });
+  return target.connect(actor, binding, authorization.tokens, { ...expected, authorizationReceipt: authorization.authorizationReceipt, authorizationAttemptVersion: authorization.authorizationAttemptVersion });
+}
 let checks = 0;
 const equal = (actual: unknown, expected: unknown, message: string) => { assert.deepEqual(actual, expected, message); checks++; };
 const check = (value: unknown, message: string) => { assert.ok(value, message); checks++; };
@@ -65,10 +72,10 @@ if (process.argv[2]?.startsWith("--child-")) {
       await rejects(malformedAuthority.captureAuthorizationFence(actor, { tenantId: b1.tenantId, clientId: clientA }), "GOOGLE_LIFECYCLE_AUTHORITY");
     }
     const unknownPrincipalFence = await lifecycle.captureAuthorizationFence(actor, { tenantId: b1.tenantId, clientId: clientA });
-    const first = await lifecycle.connect(actor, { ...b1, capabilities: ["gmail.readonly"] }, tokens, { credentialRevision: 0, bindingRevision: 0, authorizationFence: unknownPrincipalFence });
+    const first = await verifiedConnect(lifecycle, { ...b1, capabilities: ["gmail.readonly"] }, tokens, { credentialRevision: 0, bindingRevision: 0, authorizationFence: unknownPrincipalFence });
     equal([first.credentialRevision, first.bindingRevision, first.groupEpoch], [1, 1, 1], "Real vault connection is created through project gate and journal");
-    await lifecycle.connect(actor, { ...b2, capabilities: ["gmail.readonly"] }, { ...tokens, accessToken: "fixture-second-client-access" }, { credentialRevision: 0, bindingRevision: 0, authorizationFence: initialFence });
-    await lifecycle.connect(actor, { ...b3, capabilities: ["gmail.readonly"] }, { accessToken: "fixture-third-brand-access", expiresAt: tokens.expiresAt, scopes }, { credentialRevision: 1, bindingRevision: 0, authorizationFence: initialFence });
+    await verifiedConnect(lifecycle, { ...b2, capabilities: ["gmail.readonly"] }, { ...tokens, accessToken: "fixture-second-client-access" }, { credentialRevision: 0, bindingRevision: 0, authorizationFence: initialFence });
+    await verifiedConnect(lifecycle, { ...b3, capabilities: ["gmail.readonly"] }, { accessToken: "fixture-third-brand-access", expiresAt: tokens.expiresAt, scopes }, { credentialRevision: 1, bindingRevision: 0, authorizationFence: initialFence });
     const loaded = await lifecycle.load(actor, b1, "gmail.readonly"); equal(loaded.refreshToken, tokens.refreshToken, "Shared-client brand binding preserves the actual encrypted refresh token");
     equal(loaded.credentialRevision, 2, "Separate clients keep independent credential revisions");
     const refreshed = await lifecycle.refresh(actor, b1, { accessToken: "fixture-refreshed-through-coordinator", expiresAt: tokens.expiresAt },
@@ -132,7 +139,7 @@ if (process.argv[2]?.startsWith("--child-")) {
     await rejects(lifecycle.prepareMailboxPolicy(actor, b3, detachedMailbox, { epoch: "fixture_detached_mail_epoch", expectedRevision: 0, expectedBinding: null, expectedEpoch: null, policy: { version: 1, resource: { tenantId: detachedMailbox.tenantId, connectionId: detachedMailbox.connectionId, principalId: detachedMailbox.principalId, mailboxEmail: detachedMailbox.mailboxEmail }, bindingRevision: "2", epoch: "fixture_detached_mail_epoch", revision: 1, state: "active", delegates: [] } }), "GOOGLE_LIFECYCLE_BLOCKED");
     await rejects(lifecycle.beginRevocation(actor, { previewId: stalePreview.previewId, impactDigest: stalePreview.impactDigest, idempotencyKey: "fixture-stale-preview" }), "GOOGLE_LIFECYCLE_CONFLICT");
     const freshFence = await lifecycle.captureAuthorizationFence(actor, { tenantId: b3.tenantId, clientId: clientA });
-    await lifecycle.connect(actor, { ...b3, capabilities: ["gmail.readonly"] }, tokens, { credentialRevision: 3, bindingRevision: 2, authorizationFence: freshFence });
+    await verifiedConnect(lifecycle, { ...b3, capabilities: ["gmail.readonly"] }, tokens, { credentialRevision: 3, bindingRevision: 2, authorizationFence: freshFence });
     const preview = await lifecycle.previewRevocation(actor, b1.identity); equal(new Set(preview.affected.map(row => row.tenantId)).size, 3, "Preview includes all three tenants across both clients"); equal(preview.resourceFamilies, 1, "Preview includes the separately indexed mailbox family");
     const processResults = await Promise.all([child(root, "--child-begin", [preview.previewId, preview.impactDigest, "fixture-process-a"]), child(root, "--child-begin", [preview.previewId, preview.impactDigest, "fixture-process-b"])]);
     equal(processResults.sort(), ["begun", "blocked"], "Independent processes serialize the preview CAS under the same project lock");
@@ -144,8 +151,8 @@ if (process.argv[2]?.startsWith("--child-")) {
     check(operation.blocked && !operation.complete, "Initial durable block precedes all provider and purge work");
     await rejects(lifecycle.load(actor, b1, "gmail.readonly"), "GOOGLE_LIFECYCLE_BLOCKED"); equal(await child(root, "--child-load"), "blocked", "Another process observes the same durable visibility block");
     const afterBlockFence = await lifecycle.captureAuthorizationFence(actor, { tenantId: b1.tenantId, clientId: clientA }); check(afterBlockFence.projectAuthEpoch > initialFence.projectAuthEpoch, "New unknown-principal starts capture the advanced project fence");
-    await rejects(lifecycle.connect(actor, { ...b1, capabilities: ["gmail.readonly"] }, tokens, { credentialRevision: 4, bindingRevision: 1, authorizationFence: afterBlockFence }), "GOOGLE_LIFECYCLE_BLOCKED");
-    await rejects(lifecycle.connect(actor, { ...b2, capabilities: ["gmail.readonly"] }, tokens, { credentialRevision: 1, bindingRevision: 1, authorizationFence: unknownPrincipalFence }), "GOOGLE_LIFECYCLE_CONFLICT");
+    await rejects(verifiedConnect(lifecycle, { ...b1, capabilities: ["gmail.readonly"] }, tokens, { credentialRevision: 4, bindingRevision: 1, authorizationFence: afterBlockFence }), "GOOGLE_LIFECYCLE_BLOCKED");
+    await rejects(verifiedConnect(lifecycle, { ...b2, capabilities: ["gmail.readonly"] }, tokens, { credentialRevision: 1, bindingRevision: 1, authorizationFence: unknownPrincipalFence }), "GOOGLE_LIFECYCLE_CONFLICT");
     await rejects(lifecycle.refresh(actor, b1, { accessToken: "fixture-late-provider-result", expiresAt: tokens.expiresAt }, { credentialRevision: 4, bindingRevision: 1, groupEpoch: 1, authorizationFence: initialFence }), "GOOGLE_LIFECYCLE_BLOCKED");
     await rejects(lifecycle.readMailbox(actor, b1, familyId), "GOOGLE_LIFECYCLE_BLOCKED");
     // Simulate a leaf purge succeeding just before the journal progress receipt was lost.
@@ -173,7 +180,7 @@ if (process.argv[2]?.startsWith("--child-")) {
     equal(unknown.remote, "unknown", "A timed-out provider request is not represented as successful revoke");
     const principalB = { ...principal, subject: "209876543210123456789" }, independent: GoogleGrantBinding = { ...b2, identity: { ...b2.identity, principal: principalB }, resourceId: principalB.subject };
     const independentFence = await reopened.captureAuthorizationFence(actor, { tenantId: independent.tenantId, clientId: independent.identity.clientId });
-    const independentConnect = await reopened.connect(actor, { ...independent, capabilities: ["gmail.readonly"] }, { ...tokens, accessToken: "fixture-independent-principal-access", refreshToken: "fixture-independent-principal-refresh" }, { credentialRevision: 0, bindingRevision: 0, authorizationFence: independentFence });
+    const independentConnect = await verifiedConnect(reopened, { ...independent, capabilities: ["gmail.readonly"] }, { ...tokens, accessToken: "fixture-independent-principal-access", refreshToken: "fixture-independent-principal-refresh" }, { credentialRevision: 0, bindingRevision: 0, authorizationFence: independentFence });
     equal(independentConnect.state, "stored", "An unknown revoke for principal A does not block a fresh principal B authorization");
     const independentLoad = await reopened.load(actor, independent, "gmail.readonly");
     const independentRefresh = await reopened.refresh(actor, independent, { accessToken: "fixture-independent-refreshed", expiresAt: tokens.expiresAt }, { credentialRevision: independentLoad.credentialRevision, bindingRevision: independentLoad.bindingRevision, groupEpoch: independentLoad.groupEpoch, authorizationFence: independentLoad.authorizationFence });
@@ -189,8 +196,8 @@ if (process.argv[2]?.startsWith("--child-")) {
     const journal = await readFile(lifecycle.journalPath, "utf8");
     for (const secretValue of [tokens.accessToken, tokens.refreshToken, principal.subject, b1.tenantId, mailbox.mailboxEmail, actor.actorId, actor.sessionId, item.subject, item.body, "Private fixture triage concern"]) check(!journal.includes(secretValue), "All sensitive journal identity/token/impact data remains encrypted");
     const postFence = await reopened.captureAuthorizationFence(actor, { tenantId: b1.tenantId, clientId: clientA }); check(postFence.projectAuthEpoch > unknownPrincipalFence.projectAuthEpoch, "Finalization leaves a newer project-wide authorization fence");
-    await rejects(reopened.connect(actor, { ...b1, capabilities: ["gmail.readonly"] }, tokens, { credentialRevision: 5, bindingRevision: 2, authorizationFence: initialFence }), "GOOGLE_LIFECYCLE_CONFLICT");
-    const post = await reopened.connect(actor, { ...b1, capabilities: ["gmail.readonly"] }, tokens, { credentialRevision: 5, bindingRevision: 2, authorizationFence: postFence }); check(post.groupEpoch > operation.groupEpoch, "Only a fresh explicit post-revocation authorization opens a new group epoch");
+    await rejects(verifiedConnect(reopened, { ...b1, capabilities: ["gmail.readonly"] }, tokens, { credentialRevision: 5, bindingRevision: 2, authorizationFence: initialFence }), "GOOGLE_LIFECYCLE_CONFLICT");
+    const post = await verifiedConnect(reopened, { ...b1, capabilities: ["gmail.readonly"] }, tokens, { credentialRevision: 5, bindingRevision: 2, authorizationFence: postFence }); check(post.groupEpoch > operation.groupEpoch, "Only a fresh explicit post-revocation authorization opens a new group epoch");
     const unknownCoverage = fixture(join(root, "unknown-coverage"), { coverage: "unknown" }).lifecycle; await rejects(unknownCoverage.initialize(), "GOOGLE_LIFECYCLE_COVERAGE");
     const unindexedRoot = join(root, "unindexed-cache"), unindexed = fixture(unindexedRoot);
     await mkdir(unindexed.config.mailbox!.root, { recursive: true }); await writeFile(join(unindexed.config.mailbox!.root, "a".repeat(64) + ".json"), "synthetic-unindexed-encrypted-leaf-placeholder");

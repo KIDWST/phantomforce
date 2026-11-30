@@ -5,24 +5,30 @@
  * and resource before calling it. A stored credential never auto-connects a tenant.
  */
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdir, open, opendir, readFile, rename, stat, unlink } from "node:fs/promises";
-import type { Dir } from "node:fs";
+import { lstat, mkdir, open, opendir, realpath, rename, unlink } from "node:fs/promises";
+import type { Dir, Stats } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { assertGoogleGrantCapability, type GoogleGrantGateCapability, type GoogleGrantGateOperation } from "./google-grant-lifecycle-gate.js";
+import { assertNativeGooglePrivateDirectory } from "./google-private-storage.js";
 
 const opaque = (maximum: number) => z.string().min(1).max(maximum).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/u);
 const tenant = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/u);
 const stamp = z.string().datetime({ offset: true });
+const authorizationId = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
+export const GoogleGrantAuthorizationContextSchema = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("youtube_channel"), channelId: z.string().regex(/^UC[A-Za-z0-9_-]{22}$/u), authorizationId: authorizationId.optional() }).strict(),
+  z.object({ kind: z.literal("gmail_mailbox"), authorizationId }).strict(),
+]);
 export const GoogleGrantIdentitySchema = z.object({
   projectId: opaque(160), clientId: z.string().max(300).regex(/^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/u),
   principal: z.object({ issuer: z.literal("https://accounts.google.com"), subject: z.string().min(1).max(255).regex(/^[A-Za-z0-9][A-Za-z0-9._-]*$/u) }).strict(),
   // A selected YouTube channel can have its own provider token context even
   // under the same Google login/client. This locator is verified by the native
   // channel transport; merely supplying it never proves provider authorization.
-  authorizationContext: z.object({ kind: z.literal("youtube_channel"), channelId: z.string().regex(/^UC[A-Za-z0-9_-]{22}$/u) }).strict().optional(),
+  authorizationContext: GoogleGrantAuthorizationContextSchema.optional(),
 }).strict();
 export type GoogleGrantIdentity = z.infer<typeof GoogleGrantIdentitySchema>;
 const capability = z.enum(["gmail.readonly", "youtube.readonly", "youtube.analytics.readonly"]);
@@ -30,9 +36,10 @@ export type GoogleGrantCapability = z.infer<typeof capability>;
 const capabilities = z.array(capability).min(1).max(3).refine(values => new Set(values).size === values.length);
 export const GoogleGrantBindingSchema = z.object({
   tenantId: tenant, identity: GoogleGrantIdentitySchema, resourceType: z.enum(["gmail_mailbox", "youtube_channel"]), resourceId: opaque(255),
-}).strict().refine(value => value.resourceType !== "gmail_mailbox" || (value.resourceId === value.identity.principal.subject && !value.identity.authorizationContext))
+}).strict().refine(value => value.resourceType !== "gmail_mailbox" || (value.resourceId === value.identity.principal.subject
+    && (!value.identity.authorizationContext || value.identity.authorizationContext.kind === "gmail_mailbox")))
   .refine(value => value.resourceType !== "youtube_channel" || (/^UC[A-Za-z0-9_-]{22}$/u.test(value.resourceId)
-    && (!value.identity.authorizationContext || value.identity.authorizationContext.channelId === value.resourceId)));
+    && (!value.identity.authorizationContext || value.identity.authorizationContext.kind === "youtube_channel" && value.identity.authorizationContext.channelId === value.resourceId)));
 export type GoogleGrantBinding = z.infer<typeof GoogleGrantBindingSchema>;
 const secretToken = z.string().min(1).max(32768).refine(value => !/[\s\u0000-\u001f\u007f]/u.test(value));
 const scopes = z.array(z.string().min(1).max(300).refine(value => /^(?:openid|email|profile|https:\/\/www\.googleapis\.com\/auth\/[A-Za-z0-9._/-]+)$/u.test(value))).max(100)
@@ -54,7 +61,7 @@ const envelopeSchema = z.object({ schemaVersion: z.literal(1), credentialId: z.s
 type Envelope = z.infer<typeof envelopeSchema>;
 export type GoogleGrantVaultOptions = { root?: string; lifecycleRoot?: string; env?: Record<string, string | undefined>; now?: () => number; capability?: GoogleGrantGateCapability };
 type MutationOptions = GoogleGrantVaultOptions & { actor: string };
-type Stored = { documentRevision: number; payload: Payload };
+type Stored = { documentRevision: number; payload: Payload; fingerprint?: string; byteLength?: number };
 const byteLimit = 2 * 1024 * 1024;
 const defaultRoot = process.env.LOCALAPPDATA ? resolve(process.env.LOCALAPPDATA, "PhantomForce/credentials/google-grants")
   : resolve(dirname(fileURLToPath(import.meta.url)), "../../.local/google-grants");
@@ -77,7 +84,11 @@ export function googleGrantCredentialId(identity: GoogleGrantIdentity) {
   // Preserve every existing uncontexted credential ID. New channel contexts
   // receive separate bundles rather than replacing Gmail or another channel.
   const parts: string[] = ["google-credential-v1", ...identityParts(value)];
-  if (value.authorizationContext) parts.push("authorization-context-v1", value.authorizationContext.kind, value.authorizationContext.channelId);
+  if (value.authorizationContext) {
+    parts.push("authorization-context-v1", value.authorizationContext.kind);
+    if (value.authorizationContext.kind === "youtube_channel") parts.push(value.authorizationContext.channelId);
+  }
+  if (value.authorizationContext?.authorizationId) parts.push("authorization-id-v1", value.authorizationContext.authorizationId);
   return "ggc_" + createHash("sha256").update(JSON.stringify(parts)).digest("hex");
 }
 /** This grouping deliberately excludes OAuth client, channel context and workspace identity. */
@@ -91,6 +102,10 @@ export function googleGrantBindingId(binding: GoogleGrantBinding) {
 }
 function rootPath(options: GoogleGrantVaultOptions) { return resolve(options.root || options.env?.PHANTOMFORCE_GOOGLE_GRANT_VAULT_DIR || process.env.PHANTOMFORCE_GOOGLE_GRANT_VAULT_DIR || defaultRoot); }
 export function googleGrantDocumentPath(identity: GoogleGrantIdentity, options: GoogleGrantVaultOptions = {}) { return resolve(rootPath(options), googleGrantCredentialId(identity) + ".json"); }
+export function googleGrantCredentialDocumentPath(credentialId: string, options: GoogleGrantVaultOptions = {}) {
+  if (!/^ggc_[a-f0-9]{64}$/u.test(credentialId)) fail("GOOGLE_GRANT_INPUT_INVALID", "Choose a valid Google credential.");
+  return resolve(rootPath(options), credentialId + ".json");
+}
 function encryption(options: GoogleGrantVaultOptions) {
   const env = options.env || process.env, secret = env.PHANTOMFORCE_OAUTH_VAULT_SECRET;
   if (!secret || secret.length < 32 || secret.length > 4096 || secret !== secret.trim() || /[\u0000-\u001f\u007f]/u.test(secret)) {
@@ -132,12 +147,31 @@ function validatePayload(payload: Payload, credentialId: string) {
     } else if (record.locator || record.capabilities.length) fail("GOOGLE_GRANT_STORAGE_INVALID", "Disconnected binding data could not be verified.", 503);
   }
 }
-async function readById(credentialId: string, options: GoogleGrantVaultOptions): Promise<Stored | null> {
-  if (!/^ggc_[a-f0-9]{64}$/u.test(credentialId)) fail("GOOGLE_GRANT_INPUT_INVALID", "Choose a valid Google credential.");
-  const path = resolve(rootPath(options), credentialId + ".json"), key = encryption(options);
+const sameFile = (before: Stats, after: Stats) => after.isFile() && !after.isSymbolicLink() && after.nlink === 1 && before.dev === after.dev && before.ino === after.ino
+  && before.size === after.size && before.mtimeMs === after.mtimeMs && before.ctimeMs === after.ctimeMs;
+async function safeVaultRoot(options: GoogleGrantVaultOptions, create = false) {
+  const root = rootPath(options);
   try {
-    if ((await stat(path)).size > byteLimit) fail("GOOGLE_GRANT_STORAGE_INVALID", "Google credential storage needs administrator review.", 503);
-    const raw = await readFile(path, "utf8"); if (Buffer.byteLength(raw) > byteLimit) fail("GOOGLE_GRANT_STORAGE_INVALID", "Google credential storage needs administrator review.", 503);
+    await assertNativeGooglePrivateDirectory(root);
+    if (create) await mkdir(root, { recursive: true, mode: 0o700 });
+    try { const info = await lstat(root), actual = resolve(await realpath(root));
+      if (!info.isDirectory() || info.isSymbolicLink() || (process.platform === "win32" ? actual.toLowerCase() !== root.toLowerCase() : actual !== root)) throw new Error();
+    } catch (error) { if (create || (error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  } catch { fail("GOOGLE_GRANT_STORAGE_INVALID", "Google credential storage needs administrator review.", 503); }
+}
+async function readById(credentialId: string, options: GoogleGrantVaultOptions, pending = false): Promise<Stored | null> {
+  if (!/^ggc_[a-f0-9]{64}$/u.test(credentialId)) fail("GOOGLE_GRANT_INPUT_INVALID", "Choose a valid Google credential.");
+  const path = resolve(rootPath(options), credentialId + ".json" + (pending ? ".pending" : "")), key = encryption(options);
+  let handle, existed = false;
+  try {
+    await safeVaultRoot(options); const before = await lstat(path); existed = true;
+    if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || before.size > byteLimit) throw new Error();
+    handle = await open(path, "r"); if (!sameFile(before, await handle.stat())) throw new Error();
+    const chunks: Buffer[] = []; let length = 0;
+    while (true) { const buffer = Buffer.alloc(65536), part = await handle.read(buffer, 0, buffer.length, null); if (!part.bytesRead) break;
+      length += part.bytesRead; if (length > byteLimit) throw new Error(); chunks.push(buffer.subarray(0, part.bytesRead)); }
+    if (!sameFile(before, await handle.stat()) || !sameFile(before, await lstat(path))) throw new Error(); await safeVaultRoot(options);
+    const bytes = Buffer.concat(chunks), raw = new TextDecoder("utf8", { fatal: true }).decode(bytes);
     const parsed = envelopeSchema.safeParse(JSON.parse(raw));
     if (!parsed.success || parsed.data.credentialId !== credentialId || parsed.data.keyId !== key.keyId) fail("GOOGLE_GRANT_STORAGE_INVALID", "Google credential storage could not be unlocked.", 503);
     const envelope = parsed.data;
@@ -145,12 +179,12 @@ async function readById(credentialId: string, options: GoogleGrantVaultOptions):
     const decipher = createDecipheriv("aes-256-gcm", key.key, Buffer.from(envelope.iv, "base64"));
     decipher.setAAD(aad(envelope)); decipher.setAuthTag(Buffer.from(envelope.tag, "base64"));
     const payload = payloadSchema.parse(JSON.parse(Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext, "base64")), decipher.final()]).toString("utf8")));
-    validatePayload(payload, credentialId); return { documentRevision: envelope.documentRevision, payload };
+    validatePayload(payload, credentialId); return { documentRevision: envelope.documentRevision, payload, fingerprint: createHash("sha256").update(bytes).digest("hex"), byteLength: bytes.length };
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
+    if (!existed && (error as NodeJS.ErrnoException).code === "ENOENT") return null;
     if ((error as { code?: string }).code === "GOOGLE_GRANT_STORAGE_INVALID") throw error;
-    fail("GOOGLE_GRANT_STORAGE_INVALID", "Google credential storage could not be unlocked. Saved data was preserved.", 503);
-  }
+    return fail("GOOGLE_GRANT_STORAGE_INVALID", "Google credential storage could not be unlocked. Saved data was preserved.", 503);
+  } finally { await handle?.close(); }
 }
 async function crossProcessLock(path: string) {
   const lock = path + ".lock", deadline = Date.now() + 5000;
@@ -167,28 +201,65 @@ async function crossProcessLock(path: string) {
     }
   }
 }
+function pendingMatches(pending: Stored, current: Stored | null, projectId: string, groupId: string) {
+  const revision = current?.documentRevision || 0;
+  if (pending.documentRevision !== revision + 1 && !(current && pending.documentRevision === revision && pending.fingerprint === current.fingerprint)) {
+    fail("GOOGLE_GRANT_STORAGE_INVALID", "An interrupted Google credential write needs administrator review.", 503);
+  }
+  for (const identity of [current?.payload.identity, pending.payload.identity]) {
+    if (identity && (identity.projectId !== projectId || googleGrantRevokeGroupId(identity) !== groupId)) {
+      fail("GOOGLE_GRANT_STORAGE_INVALID", "An interrupted Google credential write could not be verified.", 503);
+    }
+  }
+}
+async function clearPending(credentialId: string, projectId: string, groupId: string, stored: Stored | null, options: GoogleGrantVaultOptions, assertAlive: () => void) {
+  const pending = await readById(credentialId, options, true); if (!pending) return;
+  pendingMatches(pending, stored, projectId, groupId); assertAlive();
+  const verified = await readById(credentialId, options, true);
+  if (!verified || verified.fingerprint !== pending.fingerprint || verified.byteLength !== pending.byteLength) fail("GOOGLE_GRANT_STORAGE_INVALID", "The interrupted Google credential write changed.", 503);
+  assertAlive(); await unlink(googleGrantCredentialDocumentPath(credentialId, options) + ".pending");
+}
+/** Only the controlled, independently quiescent startup inventory calls this.
+ * It returns ciphertext metadata for an exact journal-indexed credential; no
+ * token, principal, binding or decrypted payload leaves this helper. */
+export async function inspectGoogleGrantPending(input: { credentialId: string; projectId: string; groupId: string }, options: GoogleGrantVaultOptions & { quiescent: true }) {
+  const ref = checked(z.object({ credentialId: envelopeSchema.shape.credentialId, projectId: opaque(160), groupId: z.string().regex(/^ggr_[a-f0-9]{64}$/u) }).strict(), input);
+  if (options.quiescent !== true) fail("GOOGLE_GRANT_INPUT_INVALID", "Proven startup quiescence is required.");
+  const context = mutationContext({ ...options, actor: "system-google-startup" }), current = await readById(ref.credentialId, context), pending = await readById(ref.credentialId, context, true);
+  if (!pending) return null; pendingMatches(pending, current, ref.projectId, ref.groupId);
+  return { path: googleGrantCredentialDocumentPath(ref.credentialId, context) + ".pending", sha256: pending.fingerprint!, byteLength: pending.byteLength! };
+}
+async function publishById(credentialId: string, document: Stored, options: MutationOptions, assertAlive: () => void) {
+  const path = googleGrantCredentialDocumentPath(credentialId, options), temporary = path + ".pending", key = encryption(options);
+  validatePayload(payloadSchema.parse(document.payload), credentialId);
+  const envelope: Envelope = { schemaVersion: 1, credentialId, documentRevision: document.documentRevision, algorithm: "aes-256-gcm", keyId: key.keyId,
+    iv: randomBytes(12).toString("base64"), tag: "", ciphertext: "" };
+  const cipher = createCipheriv("aes-256-gcm", key.key, Buffer.from(envelope.iv, "base64")); cipher.setAAD(aad(envelope));
+  envelope.ciphertext = Buffer.concat([cipher.update(JSON.stringify(document.payload), "utf8"), cipher.final()]).toString("base64"); envelope.tag = cipher.getAuthTag().toString("base64");
+  const serialized = JSON.stringify(envelopeSchema.parse(envelope), null, 2) + "\n";
+  if (Buffer.byteLength(serialized) > byteLimit) fail("GOOGLE_GRANT_CAPACITY", "Google credential storage reached its size limit.", 409);
+  let owned = false;
+  try {
+    const handle = await open(temporary, "wx", 0o600); owned = true;
+    try { await handle.writeFile(serialized, "utf8"); await handle.sync(); } finally { await handle.close(); }
+    await safeVaultRoot(options); assertAlive(); await rename(temporary, path); owned = false;
+  } finally { if (owned) await unlink(temporary).catch(() => undefined); }
+}
 async function mutate<T>(identity: GoogleGrantIdentity, options: MutationOptions, assertAlive: () => void, operation: (document: Stored) => T) {
-  const credentialId = googleGrantCredentialId(identity), path = googleGrantDocumentPath(identity, options), key = encryption(options);
+  const credentialId = googleGrantCredentialId(identity), path = googleGrantDocumentPath(identity, options);
   const actor = checked(z.string().min(1).max(180).refine(value => value === value.trim() && !/[\u0000-\u001f\u007f]/u.test(value)), options.actor);
   const prior = locks.get(path) || Promise.resolve();
   const current = prior.catch(() => undefined).then(async () => {
-    await mkdir(dirname(path), { recursive: true, mode: 0o700 }); const release = await crossProcessLock(path), temporary = path + "." + randomUUID() + ".tmp";
+    await safeVaultRoot(options, true); const release = await crossProcessLock(path);
     try {
       assertAlive(); const at = new Date((options.now || Date.now)()).toISOString();
-      const document = await readById(credentialId, options) || { documentRevision: 0, payload: { schemaVersion: 1, identity: null, credentialRevision: 0,
+      const existing = await readById(credentialId, options);
+      await clearPending(credentialId, identity.projectId, googleGrantRevokeGroupId(identity), existing, options, assertAlive);
+      const document = existing || { documentRevision: 0, payload: { schemaVersion: 1, identity: null, credentialRevision: 0,
         tokens: null, bindings: [], createdAt: at, updatedAt: at, updatedBy: actor } };
       assertAlive(); const result = operation(document); document.documentRevision += 1; document.payload.updatedAt = at; document.payload.updatedBy = actor;
-      validatePayload(payloadSchema.parse(document.payload), credentialId);
-      const envelope: Envelope = { schemaVersion: 1, credentialId, documentRevision: document.documentRevision, algorithm: "aes-256-gcm", keyId: key.keyId,
-        iv: randomBytes(12).toString("base64"), tag: "", ciphertext: "" };
-      const cipher = createCipheriv("aes-256-gcm", key.key, Buffer.from(envelope.iv, "base64")); cipher.setAAD(aad(envelope));
-      envelope.ciphertext = Buffer.concat([cipher.update(JSON.stringify(document.payload), "utf8"), cipher.final()]).toString("base64"); envelope.tag = cipher.getAuthTag().toString("base64");
-      const serialized = JSON.stringify(envelopeSchema.parse(envelope), null, 2) + "\n";
-      if (Buffer.byteLength(serialized) > byteLimit) fail("GOOGLE_GRANT_CAPACITY", "Google credential storage reached its size limit.", 409);
-      const handle = await open(temporary, "wx", 0o600);
-      try { await handle.writeFile(serialized, "utf8"); await handle.sync(); } finally { await handle.close(); }
-      assertAlive(); await rename(temporary, path); return result;
-    } finally { await unlink(temporary).catch(() => undefined); await release(); }
+      await publishById(credentialId, document, options, assertAlive); return result;
+    } finally { await release(); }
   });
   locks.set(path, current); try { return await current; } finally { if (locks.get(path) === current) locks.delete(path); }
 }
@@ -285,6 +356,76 @@ export async function disconnectGoogleGrantBinding(input: GoogleGrantBinding, op
     }
   });
   const stored = await readById(googleGrantCredentialId(binding.identity), context); assertAlive(); return { ...statusFor(binding, stored, context), providerRevoked: false };
+}
+
+const retirementRefSchema = z.object({ credentialId: envelopeSchema.shape.credentialId, bindingId: bindingRecordSchema.shape.id,
+  expectedBindingRevision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER) }).strict();
+export type GoogleGrantRetirementRef = z.infer<typeof retirementRefSchema>;
+export type GoogleGrantRetirementOptions = GoogleGrantVaultOptions & { projectId: string; groupId: string; groupEpoch: number };
+function retirementContext(input: GoogleGrantRetirementRef, options: GoogleGrantRetirementOptions) {
+  const ref = checked(retirementRefSchema, input), projectId = checked(opaque(160), options.projectId),
+    groupId = checked(z.string().regex(/^ggr_[a-f0-9]{64}$/u), options.groupId), groupEpoch = checked(z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), options.groupEpoch);
+  const context = mutationContext({ ...options, actor: "system-google-retirement" });
+  const assertAlive = () => assertGoogleGrantCapability(context.capability, { projectId, groupId, epoch: groupEpoch, gateRoot: lifecycleRoot(context),
+    operation: "purge", resourceId: ref.bindingId, storageRoot: rootPath(context) });
+  assertAlive(); return { ref, projectId, groupId, context, assertAlive };
+}
+function retirementMetadata(ctx: ReturnType<typeof retirementContext>, stored: Stored | null) {
+  if (!stored) return { state: "missing" as const, documentRevision: 0, credentialRevision: 0, bindingRevision: null, activeBindings: 0, canDeleteCredential: false, ciphertextDigest: null };
+  const identity = stored.payload.identity, row = stored.payload.bindings.find(value => value.id === ctx.ref.bindingId), activeBindings = stored.payload.bindings.filter(value => value.state === "active").length;
+  if (identity && (identity.projectId !== ctx.projectId || googleGrantRevokeGroupId(identity) !== ctx.groupId)) fail("GOOGLE_GRANT_STORAGE_INVALID", "Credential retirement scope could not be verified.", 503);
+  if (row?.state === "disconnected" && row.revision !== ctx.ref.expectedBindingRevision) fail("GOOGLE_GRANT_CONFLICT", "The retired credential changed. Review its current state.", 409);
+  return { state: !row ? "pruned" as const : row.state === "active" ? "active" as const : "detached" as const,
+    documentRevision: stored.documentRevision, credentialRevision: stored.payload.credentialRevision, bindingRevision: row?.revision ?? null, activeBindings,
+    canDeleteCredential: Boolean(row && row.state === "disconnected" && activeBindings === 0 && !stored.payload.identity && !stored.payload.tokens), ciphertextDigest: stored.fingerprint! };
+}
+/** Opaque indexed retirement metadata only. A capability is separate from
+ * current actor authority, which the coordinator must establish before issuance. */
+export async function inspectGoogleGrantRetirement(input: GoogleGrantRetirementRef, options: GoogleGrantRetirementOptions) {
+  const ctx = retirementContext(input, options), stored = await readById(ctx.ref.credentialId, ctx.context), result = retirementMetadata(ctx, stored);
+  ctx.assertAlive(); return result;
+}
+/** Parent must durably record the exact opaque ref/deleting phase before this
+ * call. Missing data is completion only under that explicit allowMissing flag;
+ * filenames alone never establish ownership. Active peers retain their complete
+ * token/identity/scope bundle. New YT authorizations use fresh context nonces. */
+export async function retireGoogleGrantBinding(input: GoogleGrantRetirementRef,
+  raw: { expectedDocumentRevision: number; allowMissing: boolean }, options: GoogleGrantRetirementOptions) {
+  const fields = checked(z.object({ expectedDocumentRevision: z.number().int().positive().max(Number.MAX_SAFE_INTEGER - 1), allowMissing: z.boolean() }).strict(), raw),
+    ctx = retirementContext(input, options), path = googleGrantCredentialDocumentPath(ctx.ref.credentialId, ctx.context), previous = locks.get(path) || Promise.resolve();
+  const pending = previous.catch(() => undefined).then(async () => {
+    await safeVaultRoot(ctx.context, true); const release = await crossProcessLock(path);
+    try {
+      ctx.assertAlive(); const stored = await readById(ctx.ref.credentialId, ctx.context);
+      await clearPending(ctx.ref.credentialId, ctx.projectId, ctx.groupId, stored, ctx.context, ctx.assertAlive);
+      if (!stored) {
+        if (!fields.allowMissing) fail("GOOGLE_GRANT_CONFLICT", "The retired credential is missing without a deletion receipt.", 409);
+        ctx.assertAlive(); return { retired: true as const, credentialDeleted: true, documentRevision: fields.expectedDocumentRevision + 1, credentialRevision: null };
+      }
+      const head = retirementMetadata(ctx, stored);
+      // A peer can legitimately advance this shared document after our prune
+      // committed but before the parent persisted its acknowledgement. Only a
+      // durable deleting intent (allowMissing) may acknowledge that later head.
+      if (head.state === "pruned" && (stored.documentRevision === fields.expectedDocumentRevision + 1 && head.activeBindings > 0
+        || fields.allowMissing && stored.documentRevision > fields.expectedDocumentRevision)) {
+        ctx.assertAlive(); return { retired: true as const, credentialDeleted: false, documentRevision: stored.documentRevision, credentialRevision: stored.payload.credentialRevision };
+      }
+      if (head.state !== "detached" || stored.documentRevision !== fields.expectedDocumentRevision) fail("GOOGLE_GRANT_CONFLICT", "The credential retirement changed. Review its current state.", 409);
+      const final = await readById(ctx.ref.credentialId, ctx.context);
+      if (!final || final.fingerprint !== stored.fingerprint) fail("GOOGLE_GRANT_CONFLICT", "The credential changed before retirement.", 409);
+      ctx.assertAlive();
+      if (head.activeBindings === 0) {
+        if (!head.canDeleteCredential) fail("GOOGLE_GRANT_STORAGE_INVALID", "Credential retirement could not verify an empty credential.", 503);
+        await safeVaultRoot(ctx.context); ctx.assertAlive(); await unlink(path);
+        return { retired: true as const, credentialDeleted: true, documentRevision: stored.documentRevision + 1, credentialRevision: stored.payload.credentialRevision };
+      }
+      stored.payload.bindings = stored.payload.bindings.filter(row => row.id !== ctx.ref.bindingId);
+      stored.documentRevision++; stored.payload.updatedAt = new Date((ctx.context.now || Date.now)()).toISOString(); stored.payload.updatedBy = ctx.context.actor;
+      await publishById(ctx.ref.credentialId, stored, ctx.context, ctx.assertAlive); ctx.assertAlive();
+      return { retired: true as const, credentialDeleted: false, documentRevision: stored.documentRevision, credentialRevision: stored.payload.credentialRevision };
+    } finally { await release(); }
+  });
+  locks.set(path, pending); try { return await pending; } finally { if (locks.get(path) === pending) locks.delete(path); }
 }
 
 export const GOOGLE_GRANT_INVENTORY_IDLE_TTL_MS = 60_000;

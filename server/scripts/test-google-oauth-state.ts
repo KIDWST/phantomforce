@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -89,6 +89,26 @@ if (process.argv[2] === "--consume-fixture") {
     const youtube = await makeState({ ...fixture, feature: "youtube-inbox" });
     const yt = await consumeGoogleOAuthState(youtube, { ...fixture, feature: "youtube-inbox" }, options);
     check(yt.requestedScopes.includes("https://www.googleapis.com/auth/youtube.readonly") && !yt.requestedScopes.some(value => value.includes("gmail")), "YouTube authorization remains a distinct explicit feature");
+    check(yt.authorizationId === undefined, "Existing YouTube state without an authorization ID remains consumable");
+    const authorizationId = randomBytes(32).toString("base64url"), ytAnalyticsContext: GoogleOAuthStateContext = { ...fixture, feature: "youtube-analytics", authorizationId };
+    const ytAnalyticsStart = await createGoogleOAuthStart(ytAnalyticsContext, options), ytAnalyticsUrl = new URL(ytAnalyticsStart.authorizationUrl);
+    check(ytAnalyticsUrl.searchParams.get("scope") === "openid email https://www.googleapis.com/auth/youtube.readonly https://www.googleapis.com/auth/yt-analytics.readonly", "Explicit YouTube analytics requests both documented read scopes with identity scopes");
+    check(!ytAnalyticsUrl.href.includes(authorizationId), "The internal authorization ID is not sent as a URL or OAuth scope parameter");
+    const ytAnalyticsState = ytAnalyticsUrl.searchParams.get("state")!, ytAnalyticsFile = join(root, createHash("sha256").update(ytAnalyticsState).digest("hex") + ".json");
+    check(!(await readFile(ytAnalyticsFile, "utf8")).includes(authorizationId), "Authorization ID is encrypted with the complete state context");
+    await rejectsCode(consumeGoogleOAuthState(ytAnalyticsState, { ...ytAnalyticsContext, authorizationId: randomBytes(32).toString("base64url") }, options), "OAUTH_STATE_INVALID");
+    await rejectsCode(consumeGoogleOAuthState(ytAnalyticsState, { ...ytAnalyticsContext, authorizationId: undefined }, options), "OAUTH_STATE_INVALID");
+    const ytAnalytics = await consumeGoogleOAuthState(ytAnalyticsState, ytAnalyticsContext, options);
+    check(ytAnalytics.authorizationId === authorizationId && ytAnalytics.requestedScopes.length === 4 && !ytAnalytics.requestedScopes.some(value => value.includes("gmail")), "Analytics consumes only its exact attempt ID and four requested scopes");
+    const gmailContext = { ...fixture, authorizationId: randomBytes(32).toString("base64url") };
+    const gmailStart = await createGoogleOAuthStart(gmailContext, options), gmailUrl = new URL(gmailStart.authorizationUrl), gmailState = gmailUrl.searchParams.get("state")!;
+    check(gmailUrl.searchParams.get("scope") === "openid email https://www.googleapis.com/auth/gmail.readonly" && !gmailUrl.href.includes(gmailContext.authorizationId), "Universal Gmail nonce keeps its original narrow scopes and stays off the provider URL");
+    const gmailFile = join(root, createHash("sha256").update(gmailState).digest("hex") + ".json");
+    check(!(await readFile(gmailFile, "utf8")).includes(gmailContext.authorizationId), "Gmail per-attempt identity is encrypted with the pending context");
+    await rejectsCode(consumeGoogleOAuthState(gmailState, { ...gmailContext, authorizationId: randomBytes(32).toString("base64url") }, options), "OAUTH_STATE_INVALID");
+    await rejectsCode(consumeGoogleOAuthState(gmailState, { ...gmailContext, authorizationId: undefined }, options), "OAUTH_STATE_INVALID");
+    const gmailConsumed = await consumeGoogleOAuthState(gmailState, gmailContext, options);
+    check(gmailConsumed.authorizationId === gmailContext.authorizationId && gmailConsumed.requestedScopes.length === 3, "A nonced Gmail callback consumes only the same fresh authorization attempt");
     const tampered = await makeState(), file = join(root, createHash("sha256").update(tampered).digest("hex") + ".json"), before = await readFile(file, "utf8");
     const envelope = JSON.parse(before); envelope.expiresAt++;
     await writeFile(file, JSON.stringify(envelope));
@@ -104,6 +124,7 @@ if (process.argv[2] === "--consume-fixture") {
     const invalid: GoogleOAuthStateContext[] = [
       { ...fixture, tenantId: " hot-flash-docs" }, { ...fixture, tenantId: "../hot-flash-docs" }, { ...fixture, actorId: "owner\nsecond" },
       { ...fixture, sessionId: "reused-user-id" }, { ...fixture, connectionRevision: -1 },
+      { ...fixture, authorizationId: "invalid" }, { ...fixture, feature: "youtube-inbox", authorizationId: "invalid" },
       { ...fixture, authorizationFence: { ...fixture.authorizationFence, projectId: "another-project" } },
       { ...fixture, client: { ...fixture.client, redirectUri: "https://app.example.test/callback?next=evil" } },
       { ...fixture, client: { ...fixture.client, redirectUri: "https://evil@app.example.test/callback" } },

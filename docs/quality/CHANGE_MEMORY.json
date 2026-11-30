@@ -4,6 +4,23 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "google-fresh-authorization-and-bounded-retirement",
+      "status": "active",
+      "title": "Fresh authorizations cannot replay retired files and cleanup preserves independent accounts",
+      "ownerDecision": "Every brand needs its own verified connection and data boundary. Reconnecting after full removal must use a fresh server authorization identity, while current reconnects preserve accepted mail and delegates. Cleanup must remove known provider data, keep independent active accounts usable, retain shared-action authority, and state its exact scope honestly.",
+      "requiredPatterns": [
+        { "file": "server/src/connectors/google-grant-vault.ts", "pattern": "GoogleGrantAuthorizationContextSchema[\\s\\S]*gmail_mailbox[\\s\\S]*authorization-id-v1" },
+        { "file": "server/src/connectors/google-oauth-state.ts", "pattern": "new WeakMap[\\s\\S]*takeConsumedGoogleOAuthStateEvidence" },
+        { "file": "server/src/connectors/google-oauth-client.ts", "pattern": "refreshIntent[\\s\\S]*preserve[\\s\\S]*clear[\\s\\S]*expected.feature !== saved.feature" },
+        { "file": "server/src/connectors/native-gmail-runtime.ts", "pattern": "randomBytes\\(32\\).toString\\(\"base64url\"\\)[\\s\\S]*authorizationReceipt[\\s\\S]*runGoogleRetirementBatch[\\s\\S]*expireYouTubeDataBatch" },
+        { "file": "server/src/connectors/google-grant-lifecycle.ts", "pattern": "authorityTenantIds[\\s\\S]*projectRepairRequired[\\s\\S]*scope: \"indexed_google_stores\"[\\s\\S]*runtimeRegistryCleanupRequired: true" },
+        { "file": "server/src/connectors/google-grant-vault.ts", "pattern": "inspectGoogleGrantRetirement[\\s\\S]*retireGoogleGrantBinding" },
+        { "file": "ops/admin-live/Recover-GooglePrivateLocks.ps1", "pattern": "vault-pending[\\s\\S]*lifecycle-pending[\\s\\S]*RecoverLifecyclePending" },
+        { "file": "scripts/test-native-gmail.mjs", "pattern": "\"authorization\"" },
+        { "file": "scripts/test-release-critical.mjs", "pattern": "test:google-retirement" }
+      ]
+    },
+    {
       "id": "shared-workspace-analytics-and-reviewed-browser-import",
       "status": "active",
       "title": "Custom analytics are durable per workspace and browser copies require review",

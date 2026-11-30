@@ -9,8 +9,8 @@ param(
 # the replacement API binds. Mutex availability and dead PIDs do not establish a
 # complete writer inventory; writersQuiesced is explicit trusted launcher evidence.
 # Never use this as an online/age-based sweeper: current Node close();unlink(path)
-# releases have an ABA gap. This helper never unlinks by pathname or changes data.
-# youtube-pending entries additionally require the private startup planner to
+# releases have an ABA gap. This helper never unlinks by pathname or changes committed data.
+# youtube-pending, vault-pending and lifecycle-pending require the private startup planner to
 # authenticate the known indexed family's encrypted envelope/scope/revision before
 # supplying its exact SHA256/length. This helper does not infer family authority.
 # Contracts: https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-createfilew
@@ -75,6 +75,8 @@ namespace PhantomForce.GooglePrivateLockRecoveryV1 {
       switch(kind) {
         case "project": pattern="gproject_[a-f0-9]{64}\\.lock"; break;
         case "vault": pattern="ggc_[a-f0-9]{64}\\.json\\.lock"; break;
+        case "vault-pending": pattern="ggc_[a-f0-9]{64}\\.json\\.pending"; break;
+        case "lifecycle-pending": pattern="gproject_[a-f0-9]{64}\\.json\\.pending"; break;
         case "cache": pattern="[a-f0-9]{64}\\.json\\.lock"; break;
         case "youtube-cache": pattern="youtube_[a-f0-9]{64}\\.json\\.lock"; break;
         case "youtube-pending": pattern="youtube_[a-f0-9]{64}\\.json\\.pending"; break;
@@ -100,7 +102,16 @@ namespace PhantomForce.GooglePrivateLockRecoveryV1 {
       return RecoverInternal(root,path,apply,lease,null,0);
     }
     public static Result RecoverPending(string root,string path,bool apply,Func<bool> lease,string sha256,long byteLength) {
-      if(sha256==null||!Regex.IsMatch(sha256,"\\A[a-f0-9]{64}\\z",RegexOptions.CultureInvariant)||byteLength<1||byteLength>12582912) return new Result("invalid_pending",0);
+      return RecoverAuthenticatedPending(root,path,apply,lease,sha256,byteLength,12582912);
+    }
+    public static Result RecoverVaultPending(string root,string path,bool apply,Func<bool> lease,string sha256,long byteLength) {
+      return RecoverAuthenticatedPending(root,path,apply,lease,sha256,byteLength,2097152);
+    }
+    public static Result RecoverLifecyclePending(string root,string path,bool apply,Func<bool> lease,string sha256,long byteLength) {
+      return RecoverAuthenticatedPending(root,path,apply,lease,sha256,byteLength,4194304);
+    }
+    static Result RecoverAuthenticatedPending(string root,string path,bool apply,Func<bool> lease,string sha256,long byteLength,long maximumBytes) {
+      if(sha256==null||!Regex.IsMatch(sha256,"\\A[a-f0-9]{64}\\z",RegexOptions.CultureInvariant)||byteLength<1||byteLength>maximumBytes) return new Result("invalid_pending",0);
       return RecoverInternal(root,path,apply,lease,sha256,byteLength);
     }
     static Result RecoverInternal(string root,string path,bool apply,Func<bool> lease,string expectedHash,long expectedLength) {
@@ -234,8 +245,9 @@ try {
     if (-not $entryMatch.Success -or @($keys|Sort-Object -Unique).Count -ne $keys.Count) { return (New-PFRecoverySummary 'manifest_invalid') }
     $value = ConvertFrom-Json -InputObject $capture.Value -ErrorAction Stop
     $hash=$null;$length=0L
-    if ($value.kind -ceq 'youtube-pending') {
-      if($keys.Count -ne 5 -or $value.sha256 -isnot [string] -or $value.sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or ($value.byteLength -isnot [int] -and $value.byteLength -isnot [long]) -or $value.byteLength -lt 1 -or $value.byteLength -gt 12582912){return (New-PFRecoverySummary 'manifest_invalid')}
+    if ($value.kind -ceq 'youtube-pending' -or $value.kind -ceq 'vault-pending' -or $value.kind -ceq 'lifecycle-pending') {
+      $maximumPendingBytes=if($value.kind -ceq 'vault-pending'){2097152}elseif($value.kind -ceq 'lifecycle-pending'){4194304}else{12582912}
+      if($keys.Count -ne 5 -or $value.sha256 -isnot [string] -or $value.sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or ($value.byteLength -isnot [int] -and $value.byteLength -isnot [long]) -or $value.byteLength -lt 1 -or $value.byteLength -gt $maximumPendingBytes){return (New-PFRecoverySummary 'manifest_invalid')}
       $hash=$value.sha256;$length=[long]$value.byteLength
     }elseif($keys.Count -ne 3 -or @($keys|Where-Object {$_ -notin @('root','lockPath','kind')}).Count -gt 0){return (New-PFRecoverySummary 'manifest_invalid')}
     $entries += [pscustomobject]@{ root = [string]$value.root; lockPath = [string]$value.lockPath; kind = [string]$value.kind; sha256=$hash; byteLength=$length }
@@ -251,6 +263,8 @@ try {
   $rows = @(); $index = 0; $ready = $true
   foreach ($entryValue in $entries) {
     if($entryValue.kind -ceq 'youtube-pending'){$outcome=[PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverPending($entryValue.root,$entryValue.lockPath,$Apply.IsPresent,$validateLease,$entryValue.sha256,$entryValue.byteLength)}
+    elseif($entryValue.kind -ceq 'vault-pending'){$outcome=[PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverVaultPending($entryValue.root,$entryValue.lockPath,$Apply.IsPresent,$validateLease,$entryValue.sha256,$entryValue.byteLength)}
+    elseif($entryValue.kind -ceq 'lifecycle-pending'){$outcome=[PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverLifecyclePending($entryValue.root,$entryValue.lockPath,$Apply.IsPresent,$validateLease,$entryValue.sha256,$entryValue.byteLength)}
     else{$outcome = [PhantomForce.GooglePrivateLockRecoveryV1.Native]::Recover($entryValue.root, $entryValue.lockPath, $Apply.IsPresent, $validateLease)}
     $rows += [pscustomobject]@{ index = $index; kind = $entryValue.kind; status = $outcome.Status; code = $outcome.Code }
     if ($outcome.Status -notin @('absent','recovered')) { $ready = $false }

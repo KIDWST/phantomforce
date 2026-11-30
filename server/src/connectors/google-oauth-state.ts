@@ -14,7 +14,9 @@ export type GoogleOAuthStateContext = {
   sessionId: string;
   actorId: string;
   client: { projectId: string; clientId: string; redirectUri: string };
-  feature: "gmail-inbox" | "youtube-inbox";
+  feature: "gmail-inbox" | "youtube-inbox" | "youtube-analytics";
+  /** Server-random per-authorization attempt, never a browser value. */
+  authorizationId?: string;
   connectionRevision: number;
   authorizationFence: { projectId: string; projectAuthEpoch: number; registryRevision: number };
 };
@@ -36,7 +38,7 @@ const clientSchema = z.object({ projectId: label, clientId: z.string().max(300).
 }).strict();
 const contextSchema = z.object({ tenantId: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/u), actorId: label,
   sessionId: z.string().min(16).max(1024).regex(/^[\x21-\x7e]+$/u), client: clientSchema,
-  feature: z.enum(["gmail-inbox", "youtube-inbox"]), connectionRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
+  feature: z.enum(["gmail-inbox", "youtube-inbox", "youtube-analytics"]), authorizationId: z.string().regex(/^[A-Za-z0-9_-]{43}$/u).optional(), connectionRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
   authorizationFence: z.object({ projectId: label, projectAuthEpoch: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER),
     registryRevision: z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER) }).strict(),
 }).strict();
@@ -71,7 +73,10 @@ function settings(options: GoogleOAuthStateOptions) {
   return { root, keyId, key: createHash("sha256").update("phantomforce/google/oauth-state/v1\0").update(secret).digest() };
 }
 function scopes(feature: GoogleOAuthStateContext["feature"]) {
-  return ["openid", "email", feature === "gmail-inbox" ? "https://www.googleapis.com/auth/gmail.readonly" : "https://www.googleapis.com/auth/youtube.readonly"];
+  // Reports query requires the Data API read scope as well as explicit analytics
+  // read consent: https://developers.google.com/youtube/analytics/reference/reports/query
+  return ["openid", "email", feature === "gmail-inbox" ? "https://www.googleapis.com/auth/gmail.readonly" : "https://www.googleapis.com/auth/youtube.readonly",
+    ...(feature === "youtube-analytics" ? ["https://www.googleapis.com/auth/yt-analytics.readonly"] : [])];
 }
 function aad(digest: string, expiresAt: number, keyId: string) {
   return Buffer.from(JSON.stringify(["phantomforce.google-oauth-state", 1, digest, expiresAt, keyId]));
@@ -129,6 +134,23 @@ function context(input: GoogleOAuthStateContext) {
   const parsed = contextSchema.safeParse(input);
   if (!parsed.success || parsed.data.authorizationFence.projectId !== parsed.data.client.projectId) fail("OAUTH_STATE_INPUT");
   return parsed.data;
+}
+export type ConsumedGoogleOAuthStateEvidence = Readonly<Omit<ConsumedGoogleOAuthState, "client" | "authorizationFence" | "requestedScopes"> & {
+  client: Readonly<ConsumedGoogleOAuthState["client"]>; authorizationFence: Readonly<ConsumedGoogleOAuthState["authorizationFence"]>;
+  requestedScopes: readonly string[]; sessionHash: string; consumedAt: number;
+}>;
+const consumedEvidence = new WeakMap<object, { fingerprint: string; evidence: ConsumedGoogleOAuthStateEvidence }>();
+/** Internal one-use handoff to code exchange. A copied/serialized/reconstructed
+ * consumed value is never evidence that this process consumed encrypted state. */
+export function takeConsumedGoogleOAuthStateEvidence(input: unknown, now: number): ConsumedGoogleOAuthStateEvidence | null {
+  if (!input || typeof input !== "object") return null;
+  const saved = consumedEvidence.get(input); if (!saved) return null;
+  consumedEvidence.delete(input);
+  try {
+    if (!Number.isSafeInteger(now) || now < saved.evidence.consumedAt || now >= saved.evidence.expiresAt
+      || !timingSafeEqual(Buffer.from(hash(JSON.stringify(structuredClone(input))), "hex"), Buffer.from(saved.fingerprint, "hex"))) return null;
+    return saved.evidence;
+  } catch { return null; }
 }
 async function sweep(config: ReturnType<typeof settings>, now: number) {
   const names: string[] = [], directory = await opendir(config.root, { bufferSize: 16 });
@@ -189,12 +211,19 @@ export async function consumeGoogleOAuthState(state: string, input: GoogleOAuthS
     if (record.createdAt > now || !timingSafeEqual(Buffer.from(hash(sessionId), "hex"), Buffer.from(sessionHash, "hex"))
       || bound.tenantId !== saved.tenantId || bound.actorId !== saved.actorId || bound.feature !== saved.feature
       || bound.connectionRevision !== saved.connectionRevision || bound.client.projectId !== saved.client.projectId
+      || bound.authorizationId !== saved.authorizationId
       || bound.client.clientId !== saved.client.clientId || bound.client.redirectUri !== saved.client.redirectUri
       || bound.authorizationFence.projectId !== saved.authorizationFence.projectId
       || bound.authorizationFence.projectAuthEpoch !== saved.authorizationFence.projectAuthEpoch
       || bound.authorizationFence.registryRevision !== saved.authorizationFence.registryRevision) fail("OAUTH_STATE_INVALID");
     await unlink(file);
-    return { ...saved, nonce, codeVerifier, requestedScopes, createdAt, expiresAt };
+    const consumedAt = currentTime(options);
+    if (consumedAt >= expiresAt || consumedAt < now) fail("OAUTH_STATE_INVALID");
+    const result = { ...saved, nonce, codeVerifier, requestedScopes, createdAt, expiresAt };
+    const evidence = Object.freeze({ ...result, client: Object.freeze({ ...saved.client }), authorizationFence: Object.freeze({ ...saved.authorizationFence }),
+      requestedScopes: Object.freeze([...requestedScopes]), sessionHash, consumedAt });
+    consumedEvidence.set(result, { fingerprint: hash(JSON.stringify(result)), evidence });
+    return result;
   });
 }
 /** Bounded pending-state cleanup; never deletes corrupt or unauthenticated records. */

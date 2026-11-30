@@ -1,14 +1,16 @@
 import assert from "node:assert/strict";
+import { randomBytes } from "node:crypto";
 import { mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import type { AccessSession } from "../src/access/session.js";
-import { createGoogleGrantLifecycle, type GoogleLifecycleActor } from "../src/connectors/google-grant-lifecycle.js";
+import { createGoogleGrantLifecycle, type GoogleLifecycleHumanActor } from "../src/connectors/google-grant-lifecycle.js";
 import { googleGrantBindingId, type GoogleGrantBinding } from "../src/connectors/google-grant-vault.js";
 import { readGmailInbox, GMAIL_READONLY_SCOPE, type GmailInboxBinding, type GmailInboxContinuation } from "../src/connectors/gmail-inbox-reader.js";
 import { createGmailMailboxAccessPolicy, createGmailMailboxAuthorizer, replaceGmailMailboxDelegates } from "../src/connectors/gmail-mailbox-access.js";
 import { gmailMailboxFamilyId, type GmailMailboxBatch } from "../src/connectors/gmail-mailbox-cache.js";
 import { createGoogleOAuthStart, consumeGoogleOAuthState, type GoogleOAuthStateContext } from "../src/connectors/google-oauth-state.js";
+import { nativeGoogleAuthorizationFixture } from "./native-youtube-authorization-fixture.js";
 
 // Actual coordinator, credential vault, encrypted cache, authorizer and reader.
 // Only Google transport and current-session sources are synthetic fixtures.
@@ -16,7 +18,8 @@ import { createGoogleOAuthStart, consumeGoogleOAuthState, type GoogleOAuthStateC
 const root = await mkdtemp(join(tmpdir(), "phantomforce-mailbox-integration-"));
 const env = { PHANTOMFORCE_OAUTH_VAULT_SECRET: "fixture-integration-master-secret-32-or-more-characters" };
 const projectId = "fixture-mailbox-integration", clientId = "fixture-integration.apps.googleusercontent.com";
-const grant: GoogleGrantBinding = { tenantId: "hot-flash-docs", identity: { projectId, clientId, principal: { issuer: "https://accounts.google.com", subject: "fixture-subject" } },
+const grant: GoogleGrantBinding = { tenantId: "hot-flash-docs", identity: { projectId, clientId, principal: { issuer: "https://accounts.google.com", subject: "fixture-subject" },
+  authorizationContext: { kind: "gmail_mailbox", authorizationId: randomBytes(32).toString("base64url") } },
   resourceType: "gmail_mailbox", resourceId: "fixture-subject" };
 function session(userId: string, role: "owner" | "member"): AccessSession {
   const authSessionId = "fixture-login-session-" + userId;
@@ -26,7 +29,7 @@ function session(userId: string, role: "owner" | "member"): AccessSession {
 }
 const owner = session("fixture-owner", "owner"), reader = session("fixture-reader", "member"), outsider = session("fixture-member", "member");
 const currentSessions = new Map([owner, reader, outsider].map(value => [value.authSessionId!, value]));
-const actor = (value: AccessSession): GoogleLifecycleActor => ({ kind: "human", actorId: value.userId!, sessionId: value.authSessionId! });
+const actor = (value: AccessSession): GoogleLifecycleHumanActor => ({ kind: "human", actorId: value.userId!, sessionId: value.authSessionId! });
 let mailboxBinding: GmailInboxBinding, savedPolicy: ReturnType<typeof createGmailMailboxAccessPolicy>;
 const epoch = "fixture-mailbox-epoch-0000001";
 let checks = 0, providerCalls = 0;
@@ -40,11 +43,13 @@ async function rejects(promise: Promise<unknown>, code?: string) {
 const lifecycle = createGoogleGrantLifecycle({ root: join(root, "journal"), vault: { root: join(root, "vault"), env }, env,
   registry: { projectId, revision: 1, clientIds: [clientId], legacyCoverage: "complete-managed" },
   authorize: async ({ actor: caller, action, tenantIds }) => {
+    if (caller.kind !== "human") return false;
     const current = currentSessions.get(caller.sessionId);
     return Boolean(current && current.userId === caller.actorId && tenantIds.every(tenantId => current.memberships?.some(value => value.orgId === tenantId
       && (action === "read" || value.role === "owner" || value.role === "admin"))));
   },
   mailbox: { root: join(root, "cache"), policyRoot: join(root, "policies"), authorize: async (caller, request, policyContext) => {
+    if (caller.kind !== "human") throw new Error("fixture-session-unavailable");
     const current = currentSessions.get(caller.sessionId);
     if (!current || current.userId !== caller.actorId) throw new Error("fixture-session-unavailable");
     const authorize = createGmailMailboxAuthorizer({ ...current, businessTenantId: request.resource.tenantId, orgId: request.resource.tenantId }, {
@@ -84,9 +89,12 @@ const provider = (async (resource: URL | RequestInfo, init?: RequestInit) => {
 try {
   await lifecycle.initialize();
   const fence = await lifecycle.captureAuthorizationFence(actor(owner), { tenantId: grant.tenantId, clientId });
-  const connected = await lifecycle.connect(actor(owner), { ...grant, capabilities: ["gmail.readonly"] }, {
-    accessToken: "fixture-integration-access", refreshToken: "fixture-integration-refresh", scopes: [GMAIL_READONLY_SCOPE], expiresAt: new Date(Date.now() + 3600000).toISOString(),
-  }, { credentialRevision: 0, bindingRevision: 0, authorizationFence: fence });
+  const authorization = await nativeGoogleAuthorizationFixture({ binding: grant, actor: actor(owner), authorizationFence: fence, feature: "gmail-inbox",
+    root: join(root, "authorization-proof"), now: Date.now(), tokens: { accessToken: "fixture-integration-access", refreshToken: "fixture-integration-refresh",
+      scopes: ["openid", "email", GMAIL_READONLY_SCOPE], expiresAt: new Date(Date.now() + 3600000).toISOString() } });
+  const connected = await lifecycle.connect(actor(owner), { ...grant, capabilities: ["gmail.readonly"] }, authorization.tokens,
+    { credentialRevision: 0, bindingRevision: 0, authorizationFence: fence, authorizationReceipt: authorization.authorizationReceipt,
+      authorizationAttemptVersion: authorization.authorizationAttemptVersion });
   mailboxBinding = { tenantId: grant.tenantId, connectionId: googleGrantBindingId(grant), principalId: grant.identity.principal.subject,
     mailboxEmail: "fixture@example.test", revision: String(connected.bindingRevision) };
   savedPolicy = createGmailMailboxAccessPolicy(owner, mailboxBinding, { epoch });
@@ -147,7 +155,7 @@ try {
   const beforeRevokeFence = await lifecycle.captureAuthorizationFence(actor(owner), { tenantId: grant.tenantId, clientId });
   const pendingContext: GoogleOAuthStateContext = { tenantId: grant.tenantId, sessionId: owner.authSessionId!, actorId: owner.userId!,
     client: { projectId, clientId, redirectUri: "https://app.example.test/api/google/callback" }, feature: "gmail-inbox",
-    connectionRevision: connected.bindingRevision, authorizationFence: beforeRevokeFence };
+    authorizationId: grant.identity.authorizationContext!.authorizationId, connectionRevision: connected.bindingRevision, authorizationFence: beforeRevokeFence };
   const stateOptions = { root: join(root, "pending-oauth"), secret: env.PHANTOMFORCE_OAUTH_VAULT_SECRET };
   const pendingStart = await createGoogleOAuthStart(pendingContext, stateOptions), opaqueState = new URL(pendingStart.authorizationUrl).searchParams.get("state")!;
   const preview = await lifecycle.previewRevocation(actor(owner), grant.identity);

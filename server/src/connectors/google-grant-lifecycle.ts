@@ -2,27 +2,34 @@
  * Every leaf access holds project -> resource -> leaf gates. Provider adapters run outside gates.
  */
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
-import { open, opendir, rename, unlink } from "node:fs/promises";
-import { join, resolve, dirname } from "node:path";
+import { open, opendir, rename, unlink, lstat, realpath } from "node:fs/promises";
+import { join, resolve, dirname, basename } from "node:path";
 import { z } from "zod";
 import { GoogleGrantBindingSchema, GoogleGrantIdentitySchema, GoogleGrantConnectionTokensSchema, GoogleGrantRefreshTokensSchema, connectGoogleGrant, disconnectGoogleGrantBinding, getGoogleGrantStatus,
   googleGrantBindingId, googleGrantCredentialId, googleGrantDocumentPath, googleGrantRevokeGroupId, listGoogleGrantInventory,
+  googleGrantCredentialDocumentPath, inspectGoogleGrantRetirement, retireGoogleGrantBinding, inspectGoogleGrantPending,
   closeGoogleGrantInventory, loadGoogleGrantRevocationToken, loadGoogleGrantTokens, refreshGoogleGrantTokens, type GoogleGrantBinding, type GoogleGrantCapability, type GoogleGrantIdentity,
   type GoogleGrantVaultOptions } from "./google-grant-vault.js";
-import { withGoogleProjectGate, issueGoogleGrantCapability, assertGoogleGrantCapability, type GoogleProjectGate, type GoogleGrantGateOperation } from "./google-grant-lifecycle-gate.js";
+import { withGoogleProjectGate, googleProjectGatePath, issueGoogleGrantCapability, assertGoogleGrantCapability, type GoogleProjectGate, type GoogleGrantGateOperation } from "./google-grant-lifecycle-gate.js";
+import { assertNativeGooglePrivateDirectory } from "./google-private-storage.js";
 import { activateGmailMailboxEpoch, rebindGmailMailboxEpoch, gmailMailboxFamilyId, purgeGmailMailboxCache, readGmailMailboxCache, readGmailMailboxSyncStage, stageGmailMailboxBatch,
   commitGmailMailboxStage, patchGmailMailboxTriage, abandonGmailMailboxStage, type GmailMailboxOperation, type GmailMailboxAuthorizationRequest,
+  makeRetiredGmailMailboxRef, retiredGmailMailboxPath, inspectRetiredGmailMailbox, deleteRetiredGmailMailbox,
   type GmailMailboxPermit, type GmailMailboxCacheOptions } from "./gmail-mailbox-cache.js";
 import type { GmailInboxBinding } from "./gmail-inbox-reader.js";
-import { readGmailMailboxPolicy, writeGmailMailboxPolicy, rebindGmailMailboxPolicy, purgeGmailMailboxPolicy, gmailMailboxPolicyDocumentPath, type GmailMailboxPolicyScope, type GmailMailboxPolicyStoreOptions } from "./gmail-mailbox-policy-store.js";
+import { readGmailMailboxPolicy, writeGmailMailboxPolicy, rebindGmailMailboxPolicy, purgeGmailMailboxPolicy, gmailMailboxPolicyDocumentPath,
+  makeRetiredGmailPolicyRef, retiredGmailPolicyPath, inspectRetiredGmailPolicy, deleteRetiredGmailPolicy,
+  type GmailMailboxPolicyScope, type GmailMailboxPolicyStoreOptions } from "./gmail-mailbox-policy-store.js";
 import { validateGmailMailboxAccessPolicy, type GmailMailboxAccessPolicy } from "./gmail-mailbox-access.js";
 import { assertGmailSyncWorkerCapability, isLiveGmailSyncWorkerCapability, type GmailSyncWorkerCapability } from "./gmail-runtime-authority.js";
 import { YouTubeWorkspaceBindingSchema, youtubeWorkspaceFamilyId, youtubeWorkspaceCachePath, activateYouTubeWorkspaceCache, readYouTubeWorkspaceCache,
   readYouTubeWorkspaceStage, readYouTubeWorkspaceMetadata, stageYouTubeWorkspaceComments, commitYouTubeWorkspaceComments, writeYouTubeWorkspaceAnalytics, updateYouTubeWorkspaceProfile,
   patchYouTubeWorkspaceTriage, abandonYouTubeWorkspaceStage, expireYouTubeWorkspaceData, purgeYouTubeWorkspaceCache, inspectYouTubeWorkspaceCache, inspectYouTubeWorkspacePending,
+  inspectRetiredYouTubeFamily, inspectRetiredYouTubePending, deleteRetiredYouTubeFamily,
   type YouTubeWorkspaceBinding, type YouTubeWorkspaceCacheOptions, type YouTubeWorkspaceCacheRequest, type YouTubeWorkspaceCachePermit } from "./youtube-workspace-cache.js";
 import { assertNativeYouTubeChannel, type VerifiedNativeYouTubeChannel } from "./native-youtube-channel.js";
 import { createYouTubeContext } from "./native-youtube-transport.js";
+import { assertGoogleOAuthAuthorizationReceipt } from "./google-oauth-client.js";
 
 const label = z.string().min(1).max(180).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/u), integer = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const tenant = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/u), opaque = z.string().min(16).max(180).regex(/^[A-Za-z0-9_-]+$/u);
@@ -36,7 +43,7 @@ const registrySchema = z.object({ projectId: GoogleGrantIdentitySchema.shape.pro
   legacyCoverage: z.enum(["complete-managed", "unknown"]) }).strict();
 export type GoogleLifecycleRegistry = z.infer<typeof registrySchema>;
 const capabilitySchema = z.enum(["gmail.readonly", "youtube.readonly", "youtube.analytics.readonly"]);
-const managedBindingSchema = z.object({ binding: GoogleGrantBindingSchema, capabilities: z.array(capabilitySchema).min(1).max(3), state: z.enum(["active", "detached"]) }).strict();
+const managedBindingSchema = z.object({ binding: GoogleGrantBindingSchema, capabilities: z.array(capabilitySchema).min(1).max(3), state: z.enum(["active", "detached"]), detachedAt: integer.nullable().default(null) }).strict();
 const mailboxSchema = z.object({ tenantId: tenant, connectionId: z.string().min(1).max(180).regex(/^[^\s\u0000-\u001f\u007f]+$/u),
   principalId: z.string().min(1).max(256).regex(/^[^\s\u0000-\u001f\u007f]+$/u), mailboxEmail: z.string().max(254).regex(/^[a-z0-9.!#$%&'*+/=?^_`{|}~-]+@[a-z0-9](?:[a-z0-9.-]*[a-z0-9])?\.[a-z]{2,63}$/u), revision: label }).strict();
 const resourceSchema = z.object({ familyId: z.string().regex(/^[a-f0-9]{64}$/u), bindingId: z.string().regex(/^ggb_[a-f0-9]{40}$/u),
@@ -49,7 +56,7 @@ const youtubeDisconnectSchema = z.object({ id: label, bindingId: label, expected
 const reconnectSchema = z.object({ id: label, phase: z.enum(["vault", "policy", "cache", "publish"]), expectedCredentialRevision: integer, expectedBindingRevision: integer,
   previous: resourceSchema, target: resourceSchema, policy: z.unknown() }).strict();
 const localDisconnectSchema = z.object({ id: label, bindingId: label, expectedBindingRevision: integer, resources: z.array(resourceSchema.shape.familyId).max(128) }).strict();
-const groupSchema = z.object({ id: z.string().regex(/^ggr_[a-f0-9]{64}$/u), principal: GoogleGrantIdentitySchema.shape.principal,
+const groupSchema = z.object({ id: z.string().regex(/^ggr_[a-f0-9]{64}$/u), principal: GoogleGrantIdentitySchema.shape.principal.nullable(),
   epoch: integer, inventoryRevision: integer, state: z.enum(["active", "blocked", "revoked"]),
   pendingMutation: z.object({ id: label, kind: z.enum(["connect", "refresh", "detach", "cache", "policy", "reconnect", "local_disconnect", "native_install", "youtube_cache", "youtube_install", "youtube_disconnect"]), familyId: z.string().optional(),
     bindingId: label.optional(), beforeRevision: integer.optional(), beforeFingerprint: z.string().nullable().optional(), previousResource: resourceSchema.nullable().optional(),
@@ -66,10 +73,22 @@ const operationSchema = z.object({ id: label, groupId: label, groupEpoch: intege
   attemptId: label.nullable(), attemptDeadlineAt: integer, attempts: integer, escrowToken: z.string().min(1).max(32768).nullable(),
   bindings: z.array(z.object({ id: label, done: z.boolean() }).strict()).max(128), resources: z.array(z.object({ id: label, done: z.boolean() }).strict()).max(128),
   youtubeResources: z.array(z.object({ id: label, done: z.boolean() }).strict()).max(128).default([]),
+  authorityTenantIds: z.array(tenant).max(128).default([]),
   localComplete: z.boolean(), complete: z.boolean() }).strict();
 type Operation = z.infer<typeof operationSchema>;
+const retiredCacheSchema = z.object({ kind: z.enum(["youtube", "gmail", "gmail-policy"]), familyId: z.string().regex(/^[a-f0-9]{64}$/u), epoch: opaque,
+  revision: integer.refine(value => value > 0), retiredBindingDigest: z.string().regex(/^[a-f0-9]{64}$/u), documentId: z.string().regex(/^[a-f0-9]{64}$/u).optional(), deleted: z.boolean() }).strict();
+const retirementSchema = z.object({ id: opaque, groupId: z.string().regex(/^ggr_[a-f0-9]{64}$/u), groupEpoch: integer, tenantId: tenant,
+  credentialId: z.string().regex(/^ggc_[a-f0-9]{64}$/u), bindingId: z.string().regex(/^ggb_[a-f0-9]{40}$/u), bindingRevision: integer,
+  expectedDocumentRevision: integer, credentialRevision: integer, vaultDone: z.boolean(), phase: z.enum(["planned", "deleting"]), createdAt: integer, expiresAt: integer,
+  caches: z.array(retiredCacheSchema).max(256) }).strict();
+type Retirement = z.infer<typeof retirementSchema>;
+const retirementReceiptSchema = z.object({ id: opaque, bindingId: z.string().regex(/^ggb_[a-f0-9]{40}$/u), bindingRevision: integer,
+  tenantId: tenant, completedAt: integer, expiresAt: integer }).strict();
 const documentSchema = z.object({ version: z.literal(1), projectId: GoogleGrantIdentitySchema.shape.projectId, revision: integer,
-  registry: registrySchema, projectAuthEpoch: integer, groups: z.array(groupSchema).max(64), previews: z.array(previewSchema).max(20), operations: z.array(operationSchema).max(64), youtubeMaintenanceCursor: integer.default(0) }).strict();
+  registry: registrySchema, projectAuthEpoch: integer, groups: z.array(groupSchema).max(64), previews: z.array(previewSchema).max(20), operations: z.array(operationSchema).max(64), youtubeMaintenanceCursor: integer.default(0),
+  retirements: z.array(retirementSchema).max(256).default([]), retirementReceipts: z.array(retirementReceiptSchema).max(256).default([]), retirementCursor: integer.default(0),
+  projectRepairRequired: z.object({ reason: z.literal("unknown_google_revocation"), since: integer }).strict().nullable().default(null) }).strict();
 type Document = z.infer<typeof documentSchema>;
 const envelopeSchema = z.object({ version: z.literal(1), projectDigest: z.string().regex(/^[a-f0-9]{64}$/u), revision: integer,
   keyId: label.max(64), iv: z.string().regex(/^[a-f0-9]{24}$/u), tag: z.string().regex(/^[a-f0-9]{32}$/u), ciphertext: z.string().max(8 * 1024 * 1024).regex(/^(?:[a-f0-9]{2})+$/u) }).strict();
@@ -85,6 +104,7 @@ export type GoogleLifecycleMailboxPolicyContext = {
   assertLifecycle: (request: GmailMailboxAuthorizationRequest) => void;
 };
 function fail(code: string, statusCode = 409): never { throw Object.assign(new Error({ GOOGLE_LIFECYCLE_INPUT: "Check the Google lifecycle fields.", GOOGLE_LIFECYCLE_BLOCKED: "This Google grant is blocked pending lifecycle recovery.",
+  GOOGLE_LIFECYCLE_REPAIR_REQUIRED: "This Google project requires verified repair before starting a new authorization.",
   GOOGLE_LIFECYCLE_CONFLICT: "Google grant impact changed. Preview again.", GOOGLE_LIFECYCLE_AUTHORITY: "Current authority over every affected resource is required.",
   GOOGLE_LIFECYCLE_COVERAGE: "Google project coverage is incomplete. Reconcile legacy credentials first.", GOOGLE_LIFECYCLE_STORAGE: "Encrypted Google lifecycle storage needs administrator review.",
   GOOGLE_LIFECYCLE_CONFIG: "Google lifecycle encryption or configuration is unavailable.", GOOGLE_LIFECYCLE_CAPACITY: "Google lifecycle reached its explicit capacity.",
@@ -112,10 +132,20 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
   const remoteTimeoutMs = Math.max(1, Math.min(20_000, Math.floor(input.remoteTimeoutMs || 20_000)));
   const now = () => checked(integer, nowFn());
   const aad = (revision: number) => Buffer.from(JSON.stringify(["phantomforce.google-lifecycle", 1, projectDigest, revision, keyId]));
-  async function read(required = true, allowRegistryMismatch = false): Promise<Document | null> {
+  const journalMetadata = new WeakMap<Document, { sha256: string; byteLength: number }>();
+  async function journalInventory() {
+    await assertNativeGooglePrivateDirectory(root); const allowed = new Set([basename(path), basename(path + ".pending"), basename(googleProjectGatePath(registry.projectId, root))]);
+    let directory; try { directory = await opendir(root, { bufferSize: 4 }); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return; throw error; }
+    try { let count = 0; for await (const entry of directory) if (++count > 3 || !entry.isFile() || !allowed.has(entry.name)) fail("GOOGLE_LIFECYCLE_COVERAGE"); }
+    finally { await directory.close().catch(() => undefined); }
+  }
+  async function read(required = true, allowRegistryMismatch = false, pending = false): Promise<Document | null> {
     let handle;
     try {
-      handle = await open(path, "r"); if ((await handle.stat()).size > 4 * 1024 * 1024) fail("GOOGLE_LIFECYCLE_STORAGE", 503);
+      const selected = path + (pending ? ".pending" : ""); await assertNativeGooglePrivateDirectory(root);
+      const before = await lstat(selected), actual = resolve(await realpath(selected)), expected = resolve(selected);
+      if (!before.isFile() || before.isSymbolicLink() || before.nlink !== 1 || (process.platform === "win32" ? actual.toLowerCase() !== expected.toLowerCase() : actual !== expected)) fail("GOOGLE_LIFECYCLE_STORAGE", 503);
+      handle = await open(selected, "r"); const opened = await handle.stat(); if (!opened.isFile() || opened.nlink !== 1 || opened.ino !== before.ino || opened.dev !== before.dev || opened.size > 4 * 1024 * 1024) fail("GOOGLE_LIFECYCLE_STORAGE", 503);
       const text = await handle.readFile("utf8"); if (Buffer.byteLength(text) > 4 * 1024 * 1024) fail("GOOGLE_LIFECYCLE_STORAGE", 503);
       const envelope = envelopeSchema.parse(JSON.parse(text)); if (envelope.projectDigest !== projectDigest || envelope.keyId !== keyId) fail("GOOGLE_LIFECYCLE_STORAGE", 503);
       const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(envelope.iv, "hex")); decipher.setAAD(aad(envelope.revision)); decipher.setAuthTag(Buffer.from(envelope.tag, "hex"));
@@ -124,7 +154,8 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
         (document.registry.revision < registry.revision || hash({ ...document.registry, revision: registry.revision }) !== hash(registry)))) fail("GOOGLE_LIFECYCLE_COVERAGE");
       const seen = new Set<string>();
       for (const group of document.groups) {
-        if (seen.has(group.id) || googleGrantRevokeGroupId({ projectId: registry.projectId, clientId: registry.clientIds[0], principal: group.principal }) !== group.id) fail("GOOGLE_LIFECYCLE_STORAGE", 503); seen.add(group.id);
+        if (seen.has(group.id) || (group.principal ? googleGrantRevokeGroupId({ projectId: registry.projectId, clientId: registry.clientIds[0], principal: group.principal }) !== group.id
+          : group.bindings.length > 0 || group.resources.length > 0 || group.youtubeResources.length > 0 || group.pendingMutation !== null)) fail("GOOGLE_LIFECYCLE_STORAGE", 503); seen.add(group.id);
         for (const row of group.bindings) if (row.binding.identity.projectId !== registry.projectId || (row.state === "active" && !(allowRegistryMismatch ? document.registry.clientIds : registry.clientIds).includes(row.binding.identity.clientId)) || googleGrantRevokeGroupId(row.binding.identity) !== group.id) fail("GOOGLE_LIFECYCLE_STORAGE", 503);
         for (const resource of group.resources) if (!group.bindings.some(row => googleGrantBindingId(row.binding) === resource.bindingId && row.binding.tenantId === resource.binding.tenantId && row.binding.identity.principal.subject === resource.binding.principalId) || gmailMailboxFamilyId(mailboxResource(resource.binding)) !== resource.familyId) fail("GOOGLE_LIFECYCLE_STORAGE", 503);
         if (group.youtubeResources.length && !youtube) fail("GOOGLE_LIFECYCLE_COVERAGE");
@@ -137,12 +168,27 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
           youtubeIds.add(resource.familyId);
         }
       }
-      return document;
+      for (const row of document.retirements) {
+        if (row.expiresAt !== row.createdAt + 86400_000 || (!row.vaultDone && (row.bindingRevision < 1 || row.expectedDocumentRevision < 1))
+          || row.caches.some(cache => cache.kind === "youtube" ? !youtube : cache.kind === "gmail-policy" ? !mailbox?.policyRoot || !cache.documentId : !mailbox)) fail("GOOGLE_LIFECYCLE_COVERAGE");
+      }
+      journalMetadata.set(document, { sha256: createHash("sha256").update(text).digest("hex"), byteLength: Buffer.byteLength(text) }); return document;
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code === "ENOENT" && !required) return null;
       if (String((error as { code?: string }).code).startsWith("GOOGLE_LIFECYCLE_")) throw error;
       return fail("GOOGLE_LIFECYCLE_STORAGE", 503);
     } finally { await handle?.close(); }
+  }
+  async function journalPendingReceipt() {
+    const current = await read(false, true), pending = await read(false, true, true); if (!pending) return null;
+    const metadata = journalMetadata.get(pending)!;
+    if (pending.revision !== (current?.revision || 0) + 1 && !(current && pending.revision === current.revision && metadata.sha256 === journalMetadata.get(current)?.sha256)) fail("GOOGLE_LIFECYCLE_STORAGE", 503);
+    return { path: path + ".pending", ...metadata };
+  }
+  async function clearJournalPending() {
+    const receipt = await journalPendingReceipt(); if (!receipt) return;
+    const repeated = await journalPendingReceipt(); if (!repeated || repeated.sha256 !== receipt.sha256 || repeated.byteLength !== receipt.byteLength) fail("GOOGLE_LIFECYCLE_STORAGE", 503);
+    await unlink(receipt.path);
   }
   async function save(document: Document) {
     document.revision++; documentSchema.parse(document);
@@ -150,20 +196,33 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
     const ciphertext = Buffer.concat([cipher.update(JSON.stringify(document)), cipher.final()]);
     const text = JSON.stringify({ version: 1, projectDigest, revision: document.revision, keyId, iv: iv.toString("hex"), tag: cipher.getAuthTag().toString("hex"), ciphertext: ciphertext.toString("hex") });
     if (Buffer.byteLength(text) > 4 * 1024 * 1024) fail("GOOGLE_LIFECYCLE_CAPACITY");
-    const temporary = path + "." + randomUUID() + ".tmp";
-    try { const handle = await open(temporary, "wx", 0o600); try { await handle.writeFile(text); await handle.sync(); } finally { await handle.close(); } await rename(temporary, path); }
-    finally { await unlink(temporary).catch(() => undefined); }
+    const temporary = path + ".pending"; let owned = false;
+    try { const handle = await open(temporary, "wx", 0o600); owned = true; try { await handle.writeFile(text); await handle.sync(); } finally { await handle.close(); } await rename(temporary, path); }
+    finally { if (owned) await unlink(temporary).catch(() => undefined); }
   }
-  const locked = <T>(work: (gate: GoogleProjectGate, document: Document) => Promise<T>) => withGoogleProjectGate({ root, projectId: registry.projectId }, async gate => work(gate, (await read())!));
+  const locked = <T>(work: (gate: GoogleProjectGate, document: Document) => Promise<T>) => withGoogleProjectGate({ root, projectId: registry.projectId }, async gate => { await journalInventory(); await clearJournalPending(); return work(gate, (await read())!); });
   const scope = (gate: GoogleProjectGate, group: Group, binding: GoogleGrantBinding, operation: GoogleGrantGateOperation) => ({ ...vault,
     capability: issueGoogleGrantCapability(gate, { groupId: group.id, epoch: group.epoch, operation, resourceId: googleGrantBindingId(binding), storageRoot: vaultRoot }) });
   const exactBinding = (value: GoogleGrantBinding) => { const binding = checked(GoogleGrantBindingSchema, value); if (binding.identity.projectId !== registry.projectId || !registry.clientIds.includes(binding.identity.clientId)) fail("GOOGLE_LIFECYCLE_COVERAGE"); return binding; };
   function nativeYouTubeBinding(binding: GoogleGrantBinding) {
-    const context = z.object({ kind: z.literal("youtube_channel"), channelId: z.string().regex(/^UC[A-Za-z0-9_-]{22}$/u) }).strict()
+    const context = z.object({ kind: z.literal("youtube_channel"), channelId: z.string().regex(/^UC[A-Za-z0-9_-]{22}$/u), authorizationId: z.string().regex(/^[A-Za-z0-9_-]{43}$/u) }).strict()
       .safeParse((binding.identity as GoogleGrantIdentity & { authorizationContext?: unknown }).authorizationContext);
     if (binding.resourceType !== "youtube_channel" || !context.success || context.data.channelId !== binding.resourceId) fail("GOOGLE_LIFECYCLE_INPUT", 400);
   }
+  function nativeGmailBinding(binding: GoogleGrantBinding) {
+    if (binding.resourceType !== "gmail_mailbox" || !z.object({ kind: z.literal("gmail_mailbox"), authorizationId: z.string().regex(/^[A-Za-z0-9_-]{43}$/u) }).strict()
+      .safeParse(binding.identity.authorizationContext).success) fail("GOOGLE_LIFECYCLE_INPUT", 400);
+  }
   const findGroup = (document: Document, binding: GoogleGrantBinding) => document.groups.find(group => group.id === googleGrantRevokeGroupId(binding.identity));
+  const newAuthorizationAllowed = (document: Document) => { if (document.projectRepairRequired) fail("GOOGLE_LIFECYCLE_REPAIR_REQUIRED", 503); };
+  function credentialWritable(document: Document, binding: GoogleGrantBinding) {
+    if (document.retirements.some(row => row.credentialId === googleGrantCredentialId(binding.identity) && !row.vaultDone)) fail("GOOGLE_LIFECYCLE_BLOCKED");
+  }
+  async function completedDetachReceipt(actor: GoogleLifecycleHumanActor, document: Document, binding: GoogleGrantBinding) {
+    const receipt = document.retirementReceipts.find(row => row.bindingId === googleGrantBindingId(binding) && row.tenantId === binding.tenantId && row.expiresAt > now());
+    if (!receipt) return null; await authority(actor, "manage", [], [receipt.tenantId]);
+    return { disconnected: true as const, providerRevoked: false as const, state: "not_connected" as const, retirementId: receipt.id, bindingRevision: receipt.bindingRevision };
+  }
   const active = (group: Group | undefined): Group => { if (!group || group.state !== "active" || group.pendingMutation) fail("GOOGLE_LIFECYCLE_BLOCKED"); return group; };
   const authority = async (actor: GoogleLifecycleActor, action: "read" | "manage", bindings: GoogleGrantBinding[], tenantIds = bindings.map(row => row.tenantId)) => {
     if (actor.kind === "sync_worker") {
@@ -181,6 +240,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
     return grant;
   }
   const coverage = () => { if (registry.legacyCoverage !== "complete-managed") fail("GOOGLE_LIFECYCLE_COVERAGE"); };
+  const operationTenants = (operation: Operation, group: Group) => operation.authorityTenantIds.length ? operation.authorityTenantIds : [...new Set(group.bindings.map(row => row.binding.tenantId))];
   function preserveCredentialScopes(group: Group, binding: GoogleGrantBinding, scopes: string[]) {
     const required: Record<GoogleGrantCapability, string> = { "gmail.readonly": "https://www.googleapis.com/auth/gmail.readonly", "youtube.readonly": "https://www.googleapis.com/auth/youtube.readonly", "youtube.analytics.readonly": "https://www.googleapis.com/auth/yt-analytics.readonly" };
     const sameCredential = googleGrantCredentialId(binding.identity);
@@ -213,12 +273,15 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
     }
     if (mailbox) {
       const resources = document.groups.flatMap(group => group.resources.map(resource => ({ group, resource })));
-      await indexedLeaves(mailbox.root, new Set(resources.map(({ resource }) => resource.familyId + ".json")));
-      if (mailbox.policyRoot) await indexedLeaves(mailbox.policyRoot, new Set(resources.map(({ group, resource }) => gmailMailboxPolicyDocumentPath(policyScope(group, resource), { root: mailbox.policyRoot! }).split(/[\\/]/u).at(-1)!)));
+      await indexedLeaves(mailbox.root, new Set([...resources.map(({ resource }) => resource.familyId + ".json"), ...document.retirements.flatMap(row => row.caches.filter(cache => cache.kind === "gmail").map(cache => cache.familyId + ".json"))]));
+      if (mailbox.policyRoot) await indexedLeaves(mailbox.policyRoot, new Set([...resources.map(({ group, resource }) => gmailMailboxPolicyDocumentPath(policyScope(group, resource), { root: mailbox.policyRoot! }).split(/[\\/]/u).at(-1)!),
+        ...document.retirements.flatMap(row => row.caches.filter(cache => cache.kind === "gmail-policy").map(cache => "gpolicy_" + cache.documentId + ".json"))]));
     }
     const youtubeResources = document.groups.flatMap(group => group.youtubeResources);
     if (youtubeResources.length && !youtube) fail("GOOGLE_LIFECYCLE_COVERAGE");
-    if (youtube) await indexedLeaves(youtube.root, new Set(youtubeResources.map(resource => "youtube_" + resource.familyId + ".json")));
+    if (youtube) await indexedLeaves(youtube.root, new Set([...youtubeResources.map(resource => "youtube_" + resource.familyId + ".json"),
+      ...document.retirements.flatMap(row => row.caches.filter(cache => cache.kind === "youtube").map(cache => "youtube_" + cache.familyId + ".json"))]));
+    await indexedLeaves(vaultRoot, new Set([...document.groups.flatMap(group => group.bindings.map(row => googleGrantCredentialId(row.binding.identity) + ".json")), ...document.retirements.map(row => row.credentialId + ".json")]));
   }
   function operationReceipt(operation: Operation) { return { operationId: operation.id, groupEpoch: operation.groupEpoch, remote: operation.remote, attempts: operation.attempts,
     localComplete: operation.localComplete, complete: operation.complete, blocked: !operation.complete, remainingBindings: operation.bindings.filter(row => !row.done).length,
@@ -297,7 +360,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
   type YouTubeOperation = YouTubeWorkspaceCacheRequest["operation"];
   function youtubeOptions(gate: GoogleProjectGate, group: Group, resource: YouTubeResource, actor: GoogleLifecycleHumanActor | null,
     allowedOperation: YouTubeOperation, purgeOperation?: Operation): YouTubeWorkspaceCacheOptions {
-    if (!youtube || (!actor && !["expire", "recover"].includes(allowedOperation))) fail("GOOGLE_LIFECYCLE_COVERAGE");
+    if (!youtube || (!actor && !["expire", "recover"].includes(allowedOperation) && !(allowedOperation === "purge" && purgeOperation))) fail("GOOGLE_LIFECYCLE_COVERAGE");
     const operation = allowedOperation === "purge" ? "purge" : "cache", actorId = actor?.actorId || "system-youtube-retention";
     const capability = issueGoogleGrantCapability(gate, { groupId: group.id, epoch: group.epoch, operation, resourceId: resource.familyId, storageRoot: youtube.root });
     return { root: youtube.root, env, now: nowFn, actorId, projectId: registry.projectId, groupId: group.id, groupEpoch: group.epoch, gateRoot: root, capability,
@@ -306,9 +369,9 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
         if (request.actorId !== actorId || request.operation !== allowedOperation || request.bindingRevision !== resource.binding.revision
           || request.epoch !== resource.epoch || youtubeWorkspaceFamilyId(request.resource) !== resource.familyId) fail("GOOGLE_LIFECYCLE_AUTHORITY", 403);
         if (purgeOperation) {
-          if (!actor || allowedOperation !== "purge" || group.state !== "blocked" || purgeOperation.groupEpoch !== group.epoch
+          if (allowedOperation !== "purge" || group.state !== "blocked" || purgeOperation.groupEpoch !== group.epoch
             || !purgeOperation.youtubeResources.some(row => row.id === resource.familyId)) fail("GOOGLE_LIFECYCLE_BLOCKED");
-          await authority(actor, "manage", group.bindings.map(row => row.binding)); return { ...request, authorityRevision: "revocation:" + purgeOperation.id };
+          if (actor) await authority(actor, "manage", group.bindings.map(row => row.binding), operationTenants(purgeOperation, group)); return { ...request, authorityRevision: "revocation:" + purgeOperation.id };
         }
         if (!actor) return { ...request, authorityRevision: "retention:" + group.epoch };
         const managed = group.bindings.find(row => googleGrantBindingId(row.binding) === resource.bindingId); if (!managed) fail("GOOGLE_LIFECYCLE_COVERAGE");
@@ -384,7 +447,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
     }
     await authority(actor, "manage", [binding]);
     const result = current.state === "stored" ? await disconnectGoogleGrantBinding(binding, { ...scope(gate, group, binding, "detach"), actor: actor.actorId, expectedBindingRevision: intent.expectedBindingRevision }) : { ...current, providerRevoked: false };
-    const managed = group.bindings.find(row => googleGrantBindingId(row.binding) === intent.bindingId); if (managed) managed.state = "detached";
+    const managed = group.bindings.find(row => googleGrantBindingId(row.binding) === intent.bindingId); if (managed) { managed.state = "detached"; managed.detachedAt = now(); }
     group.youtubeDisconnect = null; group.pendingMutation = null; group.state = "active"; group.inventoryRevision++; await save(document);
     return { ...result, disconnected: true as const, providerRevoked: false as const };
   }
@@ -446,9 +509,121 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
     }
     await authority(actor, "manage", [binding]);
     const result = current.state === "stored" ? await disconnectGoogleGrantBinding(binding, { ...scope(gate, group, binding, "detach"), actor: actor.actorId, expectedBindingRevision: intent.expectedBindingRevision }) : { ...current, providerRevoked: false };
-    const managed = group.bindings.find(row => googleGrantBindingId(row.binding) === intent.bindingId); if (managed) managed.state = "detached";
+    const managed = group.bindings.find(row => googleGrantBindingId(row.binding) === intent.bindingId); if (managed) { managed.state = "detached"; managed.detachedAt = now(); }
     group.localDisconnect = null; group.pendingMutation = null; group.state = "active"; group.inventoryRevision++; await save(document);
     return { ...result, disconnected: true as const, providerRevoked: false as const };
+  }
+  const cacheRef = (row: Retirement["caches"][number]) => ({ familyId: row.familyId, epoch: row.epoch, revision: row.revision, retiredBindingDigest: row.retiredBindingDigest });
+  function retirementOptions(gate: GoogleProjectGate, row: Retirement, storageRoot: string, resourceId: string) {
+    return { root: storageRoot, lifecycleRoot: root, gateRoot: root, env, now: nowFn, projectId: registry.projectId, groupId: row.groupId, groupEpoch: row.groupEpoch,
+      capability: issueGoogleGrantCapability(gate, { groupId: row.groupId, epoch: row.groupEpoch, operation: "purge", resourceId, storageRoot }) };
+  }
+  async function planRetirement(gate: GoogleProjectGate, document: Document, group: Group, managed: Group["bindings"][number]) {
+    const bindingId = googleGrantBindingId(managed.binding);
+    if (managed.state !== "detached" || group.pendingMutation || document.operations.some(row => row.groupId === group.id && !row.localComplete)
+      || document.retirements.some(row => row.bindingId === bindingId)) fail("GOOGLE_LIFECYCLE_BLOCKED");
+    const mail = group.resources.filter(row => row.bindingId === bindingId), channels = group.youtubeResources.filter(row => row.bindingId === bindingId);
+    if (mail.some(row => !row.purged || !row.policyPurged) || channels.some(row => !row.purged)) fail("GOOGLE_LIFECYCLE_BLOCKED");
+    const status = await getGoogleGrantStatus(managed.binding, scope(gate, group, managed.binding, "status"));
+    if (status.state !== "not_connected" || (status.bindingRevision === 0 && status.documentRevision !== 0)) fail("GOOGLE_LIFECYCLE_CONFLICT");
+    const caches: Retirement["caches"] = channels.map(row => ({ kind: "youtube", familyId: row.familyId, epoch: row.epoch, revision: row.revision, retiredBindingDigest: hash(row.binding), deleted: false }));
+    for (const resource of mail) {
+      caches.push({ kind: "gmail", ...makeRetiredGmailMailboxRef(resource.binding, resource.epoch, resource.revision), deleted: false });
+      caches.push({ kind: "gmail-policy", ...makeRetiredGmailPolicyRef(policyScope(group, resource), resource.policyRevision), deleted: false });
+    }
+    if (document.retirements.length >= 256) fail("GOOGLE_LIFECYCLE_CAPACITY");
+    const retiredAt = managed.detachedAt ?? (status.updatedAt ? Date.parse(status.updatedAt) : now());
+    const row: Retirement = { id: id("retirement_"), groupId: group.id, groupEpoch: group.epoch, tenantId: managed.binding.tenantId,
+      credentialId: googleGrantCredentialId(managed.binding.identity), bindingId, bindingRevision: status.bindingRevision, expectedDocumentRevision: status.documentRevision,
+      credentialRevision: status.credentialRevision, vaultDone: status.documentRevision === 0, phase: "planned", createdAt: retiredAt, expiresAt: retiredAt + 86400_000, caches };
+    // Retain the complete PF authority scope before raw binding rows disappear.
+    // The opaque ownership record is durable before any leaf deletion begins.
+    for (const operation of document.operations.filter(op => op.groupId === group.id)) if (!operation.authorityTenantIds.length) operation.authorityTenantIds = [...new Set(group.bindings.map(value => value.binding.tenantId))];
+    document.retirements.push(row); group.bindings = group.bindings.filter(value => value !== managed); group.resources = group.resources.filter(value => value.bindingId !== bindingId);
+    group.youtubeResources = group.youtubeResources.filter(value => value.bindingId !== bindingId); group.inventoryRevision++;
+    if (!group.bindings.length && !group.resources.length && !group.youtubeResources.length) group.principal = null;
+    document.previews = document.previews.filter(preview => preview.groupId !== group.id); document.projectAuthEpoch++; await save(document); return row;
+  }
+  async function retirementStep(gate: GoogleProjectGate, document: Document, row: Retirement) {
+    if (row.phase === "planned") { row.phase = "deleting"; await save(document); }
+    const pending = row.caches.find(value => !value.deleted);
+    if (pending) {
+      const ref = cacheRef(pending);
+      if (pending.kind === "youtube") { if (!youtube) fail("GOOGLE_LIFECYCLE_COVERAGE"); await deleteRetiredYouTubeFamily(ref, { allowMissing: true }, retirementOptions(gate, row, youtube.root, pending.familyId)); }
+      else if (pending.kind === "gmail") { if (!mailbox) fail("GOOGLE_LIFECYCLE_COVERAGE"); await deleteRetiredGmailMailbox(ref, { allowMissing: true }, retirementOptions(gate, row, mailbox.root, pending.familyId)); }
+      else { if (!mailbox?.policyRoot || !pending.documentId) fail("GOOGLE_LIFECYCLE_COVERAGE"); await deleteRetiredGmailPolicy({ ...ref, documentId: pending.documentId }, { allowMissing: true }, retirementOptions(gate, row, mailbox.policyRoot, pending.familyId)); }
+      pending.deleted = true; await save(document); return;
+    }
+    if (!row.vaultDone) {
+      const ref = { credentialId: row.credentialId, bindingId: row.bindingId, expectedBindingRevision: row.bindingRevision }, options = retirementOptions(gate, row, vaultRoot, row.bindingId);
+      const metadata = await inspectGoogleGrantRetirement(ref, options);
+      // Other already-journaled retirements may prune another inactive row of
+      // this same shared credential. They never change its token revision.
+      if (metadata.state === "detached" && metadata.documentRevision !== row.expectedDocumentRevision) {
+        if (metadata.documentRevision < row.expectedDocumentRevision || metadata.credentialRevision !== row.credentialRevision) fail("GOOGLE_LIFECYCLE_CONFLICT");
+        row.expectedDocumentRevision = metadata.documentRevision; await save(document);
+      }
+      await retireGoogleGrantBinding(ref, { expectedDocumentRevision: row.expectedDocumentRevision, allowMissing: true }, options);
+      row.vaultDone = true; await save(document); return;
+    }
+    document.retirementReceipts = document.retirementReceipts.filter(receipt => receipt.expiresAt > now());
+    if (document.retirementReceipts.length >= 256) fail("GOOGLE_LIFECYCLE_CAPACITY");
+    if (row.expiresAt > now()) document.retirementReceipts.push({ id: row.id, bindingId: row.bindingId, bindingRevision: row.bindingRevision, tenantId: row.tenantId, completedAt: now(), expiresAt: row.expiresAt });
+    document.retirements = document.retirements.filter(value => value !== row); await save(document);
+  }
+  function maintenanceMailPurge(gate: GoogleProjectGate, group: Group, resource: Resource, operation: Operation): GmailMailboxCacheOptions {
+    if (!mailbox) fail("GOOGLE_LIFECYCLE_COVERAGE"); const capability = issueGoogleGrantCapability(gate, { groupId: group.id, epoch: group.epoch, operation: "purge", resourceId: resource.familyId, storageRoot: mailbox.root });
+    return { root: mailbox.root, env, now: nowFn, actorId: "system-google-privacy", projectId: registry.projectId, groupId: group.id, groupEpoch: group.epoch, gateRoot: root, capability,
+      authorize: async request => {
+        assertGoogleGrantCapability(capability, { projectId: registry.projectId, gateRoot: root, groupId: group.id, epoch: group.epoch, operation: "purge", resourceId: resource.familyId, storageRoot: mailbox.root });
+        if (group.state !== "blocked" || operation.groupEpoch !== group.epoch || request.actorId !== "system-google-privacy" || request.operation !== "purge"
+          || request.epoch !== resource.epoch || request.bindingRevision !== resource.binding.revision || gmailMailboxFamilyId(request.resource) !== resource.familyId) fail("GOOGLE_LIFECYCLE_BLOCKED");
+        return { ...request, policyRevision: "privacy-purge:" + operation.id };
+      } };
+  }
+  async function localPrivacyStep(gate: GoogleProjectGate, document: Document, operation: Operation, group: Group) {
+    if (operation.groupEpoch !== group.epoch || group.state !== "blocked" || group.pendingMutation) fail("GOOGLE_LIFECYCLE_BLOCKED");
+    if (!operation.authorityTenantIds.length) { operation.authorityTenantIds = [...new Set(group.bindings.map(row => row.binding.tenantId))]; await save(document); }
+    const mail = operation.resources.find(row => !row.done);
+    if (mail) {
+      const resource = group.resources.find(row => row.familyId === mail.id); if (!resource) fail("GOOGLE_LIFECYCLE_COVERAGE");
+      const cache = await purgeGmailMailboxCache(resource.binding, { epoch: resource.epoch, expectedRevision: resource.revision }, maintenanceMailPurge(gate, group, resource, operation));
+      resource.revision = cache.revision; resource.purged = true; resource.cacheActivated = false; await save(document);
+      const policy = await purgeGmailMailboxPolicy(policyScope(group, resource), { expectedRevision: resource.policyRevision }, policyOptions(gate, group, resource, "purge"));
+      resource.policyRevision = policy.revision; resource.policyPurged = true; mail.done = true;
+    } else {
+      const channel = operation.youtubeResources.find(row => !row.done);
+      if (channel) {
+        const resource = group.youtubeResources.find(row => row.familyId === channel.id); if (!resource) fail("GOOGLE_LIFECYCLE_COVERAGE");
+        const cache = await purgeYouTubeWorkspaceCache(resource.binding, { epoch: resource.epoch, expectedRevision: resource.revision }, youtubeOptions(gate, group, resource, null, "purge", operation));
+        resource.revision = cache.revision; resource.purged = true; resource.activated = false; channel.done = true;
+      } else {
+        const row = operation.bindings.find(row => !row.done);
+        if (row) {
+          const managed = group.bindings.find(value => googleGrantBindingId(value.binding) === row.id); if (!managed) fail("GOOGLE_LIFECYCLE_COVERAGE");
+          const status = await getGoogleGrantStatus(managed.binding, scope(gate, group, managed.binding, "status"));
+          if (status.state === "stored") await disconnectGoogleGrantBinding(managed.binding, { ...scope(gate, group, managed.binding, "detach"), actor: "system-google-privacy", expectedBindingRevision: status.bindingRevision });
+          managed.state = "detached"; managed.detachedAt = now(); row.done = true;
+        }
+      }
+    }
+    finishIfComplete(document, operation, group); await save(document);
+  }
+  async function finishPrivacyFences(document: Document) {
+    let changed = false;
+    document.retirementReceipts = document.retirementReceipts.filter(row => { if (row.expiresAt <= now()) { changed = true; return false; } return true; });
+    for (const operation of [...document.operations]) {
+      const group = document.groups.find(row => row.id === operation.groupId);
+      if (!group || !operation.localComplete || group.bindings.length || group.resources.length || group.youtubeResources.length || document.retirements.some(row => row.groupId === group.id)) continue;
+      if (now() < operation.createdAt + 86400_000) continue;
+      if (operation.remote !== "confirmed") { if (!document.projectRepairRequired) document.projectRepairRequired = { reason: "unknown_google_revocation", since: now() }; document.projectAuthEpoch++; }
+      const bindingIds = new Set(operation.bindings.map(row => row.id)); document.retirementReceipts = document.retirementReceipts.filter(row => !bindingIds.has(row.bindingId));
+      document.operations = document.operations.filter(row => row.groupId !== group.id); document.previews = document.previews.filter(row => row.groupId !== group.id);
+      document.groups = document.groups.filter(row => row !== group); changed = true;
+    }
+    document.groups = document.groups.filter(group => { if (!group.principal && !group.bindings.length && !group.resources.length && !group.youtubeResources.length
+      && !document.operations.some(op => op.groupId === group.id) && !document.retirements.some(row => row.groupId === group.id)) { changed = true; return false; } return true; });
+    if (changed) await save(document);
   }
   return {
     journalPath: path,
@@ -456,10 +631,12 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
      * mutex and has stopped all writers; this deliberately acquires no project gate. */
     async readStartupLeafLockIndex(input: { quiescent: true }) {
       checked(z.object({ quiescent: z.literal(true) }).strict(), input);
-      const document = await read(false); if (!document) return { projectId: registry.projectId, locks: [] as string[], pending: [] as Array<{ path: string; sha256: string; byteLength: number }>, journalPresent: false };
+      await journalInventory(); const journalPending = await journalPendingReceipt();
+      const document = await read(false); if (!document) return { projectId: registry.projectId, locks: [] as string[], pending: [] as Array<{ path: string; sha256: string; byteLength: number; kind?: "vault-pending" }>, journalPending, journalPresent: false };
       const locks = new Set<string>(), pending: Array<{ path: string; sha256: string; byteLength: number }> = [];
+      const vaultRefs = new Map<string, { credentialId: string; projectId: string; groupId: string }>();
       for (const group of document.groups) {
-        for (const row of group.bindings) locks.add(googleGrantDocumentPath(row.binding.identity, vault) + ".lock");
+        for (const row of group.bindings) { const credentialId = googleGrantCredentialId(row.binding.identity); locks.add(googleGrantDocumentPath(row.binding.identity, vault) + ".lock"); vaultRefs.set(credentialId, { credentialId, projectId: registry.projectId, groupId: group.id }); }
         for (const resource of group.resources) {
           if (!mailbox?.policyRoot) fail("GOOGLE_LIFECYCLE_COVERAGE");
           locks.add(join(mailbox.root, resource.familyId + ".json.lock"));
@@ -472,12 +649,25 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
           if (receipt) pending.push(receipt);
         }
       }
-      return { projectId: registry.projectId, locks: [...locks].sort(), pending, journalPresent: true };
+      for (const row of document.retirements) {
+        locks.add(googleGrantCredentialDocumentPath(row.credentialId, vault) + ".lock"); vaultRefs.set(row.credentialId, { credentialId: row.credentialId, projectId: registry.projectId, groupId: row.groupId });
+        for (const cache of row.caches) {
+          if (cache.kind === "youtube") { if (!youtube) fail("GOOGLE_LIFECYCLE_COVERAGE"); locks.add(join(youtube.root, "youtube_" + cache.familyId + ".json.lock"));
+            const receipt = await inspectRetiredYouTubePending(cacheRef(cache), { root: youtube.root, gateRoot: root, env, now: nowFn, projectId: registry.projectId, groupId: row.groupId, groupEpoch: row.groupEpoch, quiescent: true }); if (receipt) pending.push(receipt); }
+          else if (cache.kind === "gmail") { if (!mailbox) fail("GOOGLE_LIFECYCLE_COVERAGE"); locks.add(retiredGmailMailboxPath(cacheRef(cache), mailbox.root) + ".lock"); }
+          else { if (!mailbox?.policyRoot || !cache.documentId) fail("GOOGLE_LIFECYCLE_COVERAGE"); locks.add(retiredGmailPolicyPath({ ...cacheRef(cache), documentId: cache.documentId }, mailbox.policyRoot) + ".lock"); }
+        }
+      }
+      const vaultPending: Array<{ path: string; sha256: string; byteLength: number; kind: "vault-pending" }> = [];
+      for (const ref of vaultRefs.values()) { const receipt = await inspectGoogleGrantPending(ref, { ...vault, quiescent: true }); if (receipt) vaultPending.push({ ...receipt, kind: "vault-pending" }); }
+      return { projectId: registry.projectId, locks: [...locks].sort(), pending: [...pending, ...vaultPending], journalPending, journalPresent: true };
     },
     async initialize() {
       return withGoogleProjectGate({ root, projectId: registry.projectId }, async gate => {
+        await journalInventory(); await clearJournalPending();
         const prior = await read(false); if (prior) return fence(prior);
-        const document: Document = { version: 1, projectId: registry.projectId, revision: 0, registry, projectAuthEpoch: 1, groups: [], previews: [], operations: [], youtubeMaintenanceCursor: 0 };
+        const document: Document = { version: 1, projectId: registry.projectId, revision: 0, registry, projectAuthEpoch: 1, groups: [], previews: [], operations: [], youtubeMaintenanceCursor: 0,
+          retirements: [], retirementReceipts: [], retirementCursor: 0, projectRepairRequired: null };
         await inventory(gate, document); await save(document); return fence(document);
       });
     },
@@ -486,8 +676,10 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
     async reconcileEmptyRegistry(input: { nativeRefsAbsent: true; forceFence?: boolean }) {
       const fields = checked(z.object({ nativeRefsAbsent: z.literal(true), forceFence: z.boolean().optional() }).strict(), input);
       return withGoogleProjectGate({ root, projectId: registry.projectId }, async gate => {
+        await journalInventory(); await clearJournalPending();
         const document = await read(true, true);
-        if (!document || document.groups.some(group => group.pendingMutation || group.reconnect || group.localDisconnect || group.youtubeDisconnect || group.bindings.some(row => row.state === "active") || group.resources.some(row => !row.purged || !row.policyPurged) || group.youtubeResources.some(row => !row.purged)) || document.operations.some(operation => !operation.complete)) fail("GOOGLE_LIFECYCLE_COVERAGE");
+        if (document) newAuthorizationAllowed(document);
+        if (!document || document.retirements.length || document.retirementReceipts.length || document.operations.length || document.groups.some(group => group.pendingMutation || group.reconnect || group.localDisconnect || group.youtubeDisconnect || group.bindings.some(row => row.state === "active") || group.resources.some(row => !row.purged || !row.policyPurged) || group.youtubeResources.some(row => !row.purged))) fail("GOOGLE_LIFECYCLE_COVERAGE");
         await inventory(gate, document);
         if (!fields.forceFence && hash({ ...document.registry, revision: registry.revision }) === hash(registry)) return fence(document);
         const nextRevision = document.registry.revision + 1; if (!Number.isSafeInteger(nextRevision)) fail("GOOGLE_LIFECYCLE_CAPACITY");
@@ -497,11 +689,12 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
     async captureAuthorizationFence(actorInput: GoogleLifecycleActor, startInput: { tenantId: string; clientId: string }) {
       const actor = humanActor(actorInput), start = checked(z.object({ tenantId: tenant, clientId: GoogleGrantIdentitySchema.shape.clientId }).strict(), startInput);
       if (!registry.clientIds.includes(start.clientId)) fail("GOOGLE_LIFECYCLE_COVERAGE");
-      return locked(async (_gate, document) => { coverage(); await authority(actor, "manage", [], [start.tenantId]); return fence(document); });
+      return locked(async (_gate, document) => { coverage(); newAuthorizationAllowed(document); await authority(actor, "manage", [], [start.tenantId]); return fence(document); });
     },
     async connect(actorInput: GoogleLifecycleActor, bindingInput: GoogleGrantBinding & { capabilities: GoogleGrantCapability[] }, tokensInput: unknown,
-      expected: { credentialRevision: number; bindingRevision: number; authorizationFence: GoogleProjectAuthorizationFence; channelProof?: VerifiedNativeYouTubeChannel }) {
-      const { channelProof, ...expectedFields } = expected;
+      expected: { credentialRevision: number; bindingRevision: number; authorizationFence: GoogleProjectAuthorizationFence; channelProof?: VerifiedNativeYouTubeChannel;
+        authorizationReceipt?: unknown; authorizationAttemptVersion?: number }) {
+      const { channelProof, authorizationReceipt, authorizationAttemptVersion, ...expectedFields } = expected;
       const actor = humanActor(actorInput), { capabilities, ...rawBinding } = bindingInput, binding = exactBinding(rawBinding), tokens = checked(GoogleGrantConnectionTokensSchema, tokensInput),
         fields = checked(z.object({ credentialRevision: integer, bindingRevision: integer, authorizationFence: fenceSchema }).strict(), expectedFields), caps = checked(z.array(capabilitySchema).min(1).max(3).refine(values => new Set(values).size === values.length), capabilities);
       const googleScopes: Record<GoogleGrantCapability, string> = { "gmail.readonly": "https://www.googleapis.com/auth/gmail.readonly", "youtube.readonly": "https://www.googleapis.com/auth/youtube.readonly", "youtube.analytics.readonly": "https://www.googleapis.com/auth/yt-analytics.readonly" };
@@ -509,10 +702,17 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
       if (binding.resourceType === "youtube_channel") {
         nativeYouTubeBinding(binding);
         if (!channelProof || channelProof.channelId !== binding.resourceId) fail("GOOGLE_LIFECYCLE_INPUT", 400);
+        if (!Number.isSafeInteger(authorizationAttemptVersion) || authorizationAttemptVersion! < 1) fail("GOOGLE_LIFECYCLE_INPUT", 400);
+        assertGoogleOAuthAuthorizationReceipt(authorizationReceipt, { actorId: actor.actorId, sessionId: actor.sessionId, tenantId: binding.tenantId, identity: binding.identity,
+          tokens, authorizationFence: fields.authorizationFence, connectionRevision: authorizationAttemptVersion!, feature: caps.includes("youtube.analytics.readonly") ? "youtube-analytics" : "youtube-inbox" }, now());
         assertNativeYouTubeChannel(createYouTubeContext({ ...tokens, identity: binding.identity, credentialRevision: fields.credentialRevision + 1 }, { now: nowFn }), channelProof);
-      } else if (channelProof !== undefined) fail("GOOGLE_LIFECYCLE_INPUT", 400);
+      } else {
+        nativeGmailBinding(binding); if (channelProof !== undefined || !Number.isSafeInteger(authorizationAttemptVersion) || authorizationAttemptVersion! < 1) fail("GOOGLE_LIFECYCLE_INPUT", 400);
+        assertGoogleOAuthAuthorizationReceipt(authorizationReceipt, { actorId: actor.actorId, sessionId: actor.sessionId, tenantId: binding.tenantId, identity: binding.identity,
+          tokens, authorizationFence: fields.authorizationFence, connectionRevision: authorizationAttemptVersion!, feature: "gmail-inbox" }, now());
+      }
       return locked(async (gate, document) => {
-        coverage(); checkFence(document, fields.authorizationFence); await authority(actor, "manage", [binding]); await inventory(gate, document);
+        coverage(); newAuthorizationAllowed(document); credentialWritable(document, binding); checkFence(document, fields.authorizationFence); await authority(actor, "manage", [binding]); await inventory(gate, document);
         let group = findGroup(document, binding);
         if (!group) { if (document.groups.length >= 64) fail("GOOGLE_LIFECYCLE_CAPACITY"); group = { id: googleGrantRevokeGroupId(binding.identity), principal: binding.identity.principal, epoch: 1, inventoryRevision: 0, state: "active", pendingMutation: null, reconnect: null, localDisconnect: null, youtubeDisconnect: null, bindings: [], resources: [], youtubeResources: [] }; document.groups.push(group); }
         if (group.state === "blocked" || group.pendingMutation) fail("GOOGLE_LIFECYCLE_BLOCKED");
@@ -521,10 +721,16 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
         preserveCredentialScopes(group, binding, tokens.scopes);
         const current = await getGoogleGrantStatus(binding, scope(gate, group, binding, "status"));
         if (current.credentialRevision !== fields.credentialRevision || current.bindingRevision !== fields.bindingRevision) fail("GOOGLE_LIFECYCLE_CONFLICT");
-        if (binding.resourceType === "youtube_channel") assertNativeYouTubeChannel(createYouTubeContext({ ...tokens, identity: binding.identity, credentialRevision: fields.credentialRevision + 1 }, { now: nowFn }), channelProof!);
+        if (binding.resourceType === "youtube_channel") {
+          assertGoogleOAuthAuthorizationReceipt(authorizationReceipt, { actorId: actor.actorId, sessionId: actor.sessionId, tenantId: binding.tenantId, identity: binding.identity,
+            tokens, authorizationFence: fields.authorizationFence, connectionRevision: authorizationAttemptVersion!, feature: caps.includes("youtube.analytics.readonly") ? "youtube-analytics" : "youtube-inbox" }, now());
+          assertNativeYouTubeChannel(createYouTubeContext({ ...tokens, identity: binding.identity, credentialRevision: fields.credentialRevision + 1 }, { now: nowFn }), channelProof!);
+        } else assertGoogleOAuthAuthorizationReceipt(authorizationReceipt, { actorId: actor.actorId, sessionId: actor.sessionId, tenantId: binding.tenantId, identity: binding.identity,
+          tokens, authorizationFence: fields.authorizationFence, connectionRevision: authorizationAttemptVersion!, feature: "gmail-inbox" }, now());
         if (group.state === "revoked") { group.epoch++; group.state = "active"; }
         const existing = group.bindings.find(row => googleGrantBindingId(row.binding) === googleGrantBindingId(binding));
-        if (!existing) { if (group.bindings.length >= 128) fail("GOOGLE_LIFECYCLE_CAPACITY"); group.bindings.push({ binding, capabilities: caps, state: "active" }); } else Object.assign(existing, { binding, capabilities: caps, state: "active" });
+        group.principal = binding.identity.principal;
+        if (!existing) { if (group.bindings.length >= 128) fail("GOOGLE_LIFECYCLE_CAPACITY"); group.bindings.push({ binding, capabilities: caps, state: "active", detachedAt: null }); } else Object.assign(existing, { binding, capabilities: caps, state: "active", detachedAt: null });
         group.pendingMutation = { id: id("txn_"), kind: "connect", bindingId: googleGrantBindingId(binding) }; group.state = "blocked"; group.inventoryRevision++; await save(document);
         const result = await connectGoogleGrant({ ...binding, capabilities: caps }, tokens, { ...scope(gate, group, binding, "connect"), actor: actor.actorId, expectedCredentialRevision: fields.credentialRevision, expectedBindingRevision: fields.bindingRevision });
         group.pendingMutation = null; group.state = "active"; await save(document); return { ...result, groupEpoch: group.epoch };
@@ -570,7 +776,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
       expected: { credentialRevision: number; bindingRevision: number; groupEpoch: number; authorizationFence: GoogleProjectAuthorizationFence }) {
       const actor = checked(actorSchema, actorInput), binding = exactBinding(bindingInput), patch = checked(GoogleGrantRefreshTokensSchema, patchInput), fields = checked(z.object({ credentialRevision: integer, bindingRevision: integer, groupEpoch: integer, authorizationFence: fenceSchema }).strict(), expected);
       return locked(async (gate, document) => {
-        const group = active(findGroup(document, binding)); checkFence(document, fields.authorizationFence); if (group.epoch !== fields.groupEpoch) fail("GOOGLE_LIFECYCLE_CONFLICT"); await authority(actor, "read", [binding]);
+        const group = active(findGroup(document, binding)); credentialWritable(document, binding); checkFence(document, fields.authorizationFence); if (group.epoch !== fields.groupEpoch) fail("GOOGLE_LIFECYCLE_CONFLICT"); await authority(actor, "read", [binding]);
         if (actor.kind === "sync_worker") assertGmailSyncWorkerCapability(actor.workerCapability, { groupEpoch: group.epoch, bindingRevision: String(fields.bindingRevision) });
         const prior = await getGoogleGrantStatus(binding, scope(gate, group, binding, "status")); if (prior.credentialRevision !== fields.credentialRevision || prior.bindingRevision !== fields.bindingRevision) fail("GOOGLE_LIFECYCLE_CONFLICT");
         group.pendingMutation = { id: id("txn_"), kind: "refresh" }; group.state = "blocked"; await save(document);
@@ -581,22 +787,23 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
     async localDetach(actorInput: GoogleLifecycleActor, bindingInput: GoogleGrantBinding, expectedBindingRevision: number) {
       const actor = humanActor(actorInput), binding = exactBinding(bindingInput), expected = checked(integer, expectedBindingRevision);
       return locked(async (gate, document) => {
-        const group = active(findGroup(document, binding)); await authority(actor, "manage", [binding]);
+        const group = active(findGroup(document, binding)); credentialWritable(document, binding); await authority(actor, "manage", [binding]);
         if (group.resources.some(row => row.bindingId === googleGrantBindingId(binding) && (!row.purged || !row.policyPurged))) fail("GOOGLE_LIFECYCLE_BLOCKED");
         if (group.youtubeResources.some(row => row.bindingId === googleGrantBindingId(binding) && !row.purged)) fail("GOOGLE_LIFECYCLE_BLOCKED");
         const prior = await getGoogleGrantStatus(binding, scope(gate, group, binding, "status")); if (prior.bindingRevision !== expected) fail("GOOGLE_LIFECYCLE_CONFLICT");
         group.pendingMutation = { id: id("txn_"), kind: "detach" }; group.state = "blocked"; group.inventoryRevision++; document.projectAuthEpoch++; await save(document);
         const result = await disconnectGoogleGrantBinding(binding, { ...scope(gate, group, binding, "detach"), actor: actor.actorId, expectedBindingRevision: expected });
-        const row = group.bindings.find(row => googleGrantBindingId(row.binding) === googleGrantBindingId(binding)); if (row) row.state = "detached";
+        const row = group.bindings.find(row => googleGrantBindingId(row.binding) === googleGrantBindingId(binding)); if (row) { row.state = "detached"; row.detachedAt = now(); }
         group.pendingMutation = null; group.state = "active"; await save(document); return result;
       });
     },
     async disconnectMailbox(actorInput: GoogleLifecycleActor, bindingInput: GoogleGrantBinding, expectedBindingRevision: number) {
       const actor = humanActor(actorInput), binding = exactBinding(bindingInput), expected = checked(integer, expectedBindingRevision);
       return locked(async (gate, document) => {
+        const receipt = await completedDetachReceipt(actor, document, binding); if (receipt) return receipt;
         const group = findGroup(document, binding); if (!group) fail("GOOGLE_LIFECYCLE_CONFLICT");
         if (group.localDisconnect) return finishLocalDisconnect(gate, document, group, binding, actor);
-        active(group); await authority(actor, "manage", [binding]);
+        active(group); credentialWritable(document, binding); await authority(actor, "manage", [binding]);
         const current = await getGoogleGrantStatus(binding, scope(gate, group, binding, "status")); if (current.state !== "stored" || current.bindingRevision !== expected) fail("GOOGLE_LIFECYCLE_CONFLICT");
         const intent = { id: id("disconnect_"), bindingId: googleGrantBindingId(binding), expectedBindingRevision: expected, resources: group.resources.filter(row => row.bindingId === googleGrantBindingId(binding) && (!row.purged || !row.policyPurged)).map(row => row.familyId) };
         group.localDisconnect = intent; group.pendingMutation = { id: intent.id, kind: "local_disconnect" }; group.state = "blocked"; document.projectAuthEpoch++; await save(document);
@@ -604,12 +811,22 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
       });
     },
     async installReconnect(actorInput: GoogleLifecycleActor, bindingInput: GoogleGrantBinding, tokensInput: unknown,
-      input: { credentialRevision: number; bindingRevision: number; authorizationFence: GoogleProjectAuthorizationFence; newEpoch: string; verifiedMailboxEmail: string }) {
+      input: { credentialRevision: number; bindingRevision: number; authorizationFence: GoogleProjectAuthorizationFence; newEpoch: string; verifiedMailboxEmail: string;
+        authorizationReceipt?: unknown; authorizationAttemptVersion?: number }) {
+      const { authorizationReceipt, authorizationAttemptVersion, ...rawFields } = input;
       const actor = humanActor(actorInput), binding = exactBinding(bindingInput), tokens = checked(GoogleGrantConnectionTokensSchema, tokensInput),
-        fields = checked(z.object({ credentialRevision: integer, bindingRevision: integer, authorizationFence: fenceSchema, newEpoch: opaque, verifiedMailboxEmail: mailboxSchema.shape.mailboxEmail }).strict(), input);
+        fields = checked(z.object({ credentialRevision: integer, bindingRevision: integer, authorizationFence: fenceSchema, newEpoch: opaque, verifiedMailboxEmail: mailboxSchema.shape.mailboxEmail }).strict(), rawFields);
       if (binding.resourceType !== "gmail_mailbox" || !tokens.scopes.includes("https://www.googleapis.com/auth/gmail.readonly")) fail("GOOGLE_LIFECYCLE_INPUT", 400);
+      if (fields.credentialRevision < 1 || fields.bindingRevision < 1) fail("GOOGLE_LIFECYCLE_CONFLICT");
+      const assertReconnectReceipt = () => {
+        if (!binding.identity.authorizationContext) { if (authorizationReceipt !== undefined || authorizationAttemptVersion !== undefined) fail("GOOGLE_LIFECYCLE_INPUT", 400); return; }
+        nativeGmailBinding(binding); if (!Number.isSafeInteger(authorizationAttemptVersion) || authorizationAttemptVersion! < 1) fail("GOOGLE_LIFECYCLE_INPUT", 400);
+        assertGoogleOAuthAuthorizationReceipt(authorizationReceipt, { actorId: actor.actorId, sessionId: actor.sessionId, tenantId: binding.tenantId, identity: binding.identity, tokens,
+          authorizationFence: fields.authorizationFence, connectionRevision: authorizationAttemptVersion!, feature: "gmail-inbox" }, now());
+      };
+      assertReconnectReceipt();
       return locked(async (gate, document) => {
-        const group = active(findGroup(document, binding)); checkFence(document, fields.authorizationFence); await authority(actor, "manage", [binding]);
+        const group = active(findGroup(document, binding)); newAuthorizationAllowed(document); credentialWritable(document, binding); checkFence(document, fields.authorizationFence); await authority(actor, "manage", [binding]);
         preserveCredentialScopes(group, binding, tokens.scopes);
         const current = await getGoogleGrantStatus(binding, scope(gate, group, binding, "status"));
         if (current.credentialRevision !== fields.credentialRevision || current.bindingRevision !== fields.bindingRevision || current.state !== "stored") fail("GOOGLE_LIFECYCLE_CONFLICT");
@@ -621,6 +838,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
         if (!currentPolicy.policy || currentPolicy.state !== "active" || currentPolicy.revision !== previous.policyRevision) fail("GOOGLE_LIFECYCLE_CONFLICT");
         const target: Resource = { ...structuredClone(previous), epoch: fields.newEpoch, binding: { ...previous.binding, revision: String(fields.bindingRevision + 1) } };
         const replacement = validateGmailMailboxAccessPolicy({ ...currentPolicy.policy, bindingRevision: target.binding.revision, epoch: target.epoch, revision: currentPolicy.policy.revision + 1 });
+        assertReconnectReceipt();
         const intent = { id: id("reconnect_"), phase: "vault" as const, expectedCredentialRevision: fields.credentialRevision, expectedBindingRevision: fields.bindingRevision, previous: structuredClone(previous), target, policy: replacement };
         const beforeFingerprint = await leafFingerprint(googleGrantDocumentPath(binding.identity, vault), 2 * 1024 * 1024);
         group.reconnect = intent; group.pendingMutation = { id: intent.id, kind: "reconnect", familyId: previous.familyId }; group.state = "blocked"; await save(document);
@@ -646,6 +864,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
       return locked(async (gate, document) => {
         const group = active(findGroup(document, binding)); await authority(actor, "manage", [binding]); await verifiedMailbox(gate, group, binding, mailboxBinding); if (!mailbox?.policyRoot) fail("GOOGLE_LIFECYCLE_COVERAGE");
         const familyId = gmailMailboxFamilyId(mailboxResource(mailboxBinding)), prior = group.resources.find(row => row.familyId === familyId), previousResource = prior ? structuredClone(prior) : null;
+        if (document.projectRepairRequired && (!prior || prior.purged || !prior.cacheActivated)) newAuthorizationAllowed(document);
         if (prior && !prior.policyPurged && (prior.epoch !== fields.epoch || JSON.stringify(prior.binding) !== JSON.stringify(mailboxBinding))) fail("GOOGLE_LIFECYCLE_CONFLICT");
         const same = prior && prior.epoch === fields.epoch && JSON.stringify(prior.binding) === JSON.stringify(mailboxBinding);
         const resource: Resource = same ? prior : { familyId, bindingId: googleGrantBindingId(binding), kind: "gmail-cache", binding: mailboxBinding, epoch: fields.epoch,
@@ -670,7 +889,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
         fields = checked(z.object({ epoch: opaque, expectedCredentialRevision: integer, expectedBindingRevision: integer, policy: z.unknown() }).strict(), input), policy = validateGmailMailboxAccessPolicy(fields.policy);
       if (box.connectionId !== googleGrantBindingId(binding) || box.tenantId !== binding.tenantId || box.principalId !== binding.identity.principal.subject || box.revision !== String(fields.expectedBindingRevision + 1)) fail("GOOGLE_LIFECYCLE_INPUT", 400);
       return locked(async (gate, document) => {
-        const group = findGroup(document, binding); if (!group || group.reconnect || group.localDisconnect || group.state === "revoked" || document.operations.some(operation => operation.groupId === group.id && !operation.complete)) fail("GOOGLE_LIFECYCLE_BLOCKED");
+        newAuthorizationAllowed(document); const group = findGroup(document, binding); if (!group || group.reconnect || group.localDisconnect || group.state === "revoked" || document.operations.some(operation => operation.groupId === group.id && !operation.complete)) fail("GOOGLE_LIFECYCLE_BLOCKED");
         await authority(actor, "manage", [binding]);
         const grant = await getGoogleGrantStatus(binding, scope(gate, group, binding, "status"));
         if (group.pendingMutation?.kind === "connect" && group.pendingMutation.bindingId === googleGrantBindingId(binding) && grant.state === "not_connected"
@@ -715,6 +934,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
       const actor = humanActor(actorInput), binding = exactBinding(bindingInput), mailboxBinding = checked(mailboxSchema, mailboxInput), fields = checked(z.object({ expectedRevision: integer, expectedEpoch: opaque.nullable(), newEpoch: opaque }).strict(), activation);
       if (binding.resourceType !== "gmail_mailbox" || mailboxBinding.tenantId !== binding.tenantId || mailboxBinding.principalId !== binding.identity.principal.subject) fail("GOOGLE_LIFECYCLE_INPUT", 400);
       return locked(async (gate, document) => {
+        newAuthorizationAllowed(document);
         const group = active(findGroup(document, binding)); await authority(actor, "manage", [binding]); await verifiedMailbox(gate, group, binding, mailboxBinding); if (!mailbox) fail("GOOGLE_LIFECYCLE_COVERAGE");
         const familyId = gmailMailboxFamilyId(mailboxResource(mailboxBinding)), resource = group.resources.find(row => row.familyId === familyId);
         if (!resource || resource.cacheActivated || resource.policyPurged || !resource.policyRevision || resource.epoch !== fields.newEpoch || JSON.stringify(resource.binding) !== JSON.stringify(mailboxBinding)) fail("GOOGLE_LIFECYCLE_CONFLICT");
@@ -783,7 +1003,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
       if (binding.resourceType !== "youtube_channel" || box.tenantId !== binding.tenantId || box.channelId !== binding.resourceId || box.principalId !== binding.identity.principal.subject
         || box.connectionId !== googleGrantBindingId(binding)) fail("GOOGLE_LIFECYCLE_INPUT", 400);
       return locked(async (gate, document) => {
-        const group = findGroup(document, binding); if (!group || !youtube || group.state === "revoked" || document.operations.some(row => row.groupId === group.id && !row.complete)) fail("GOOGLE_LIFECYCLE_BLOCKED");
+        newAuthorizationAllowed(document); const group = findGroup(document, binding); if (!group || !youtube || group.state === "revoked" || document.operations.some(row => row.groupId === group.id && !row.complete)) fail("GOOGLE_LIFECYCLE_BLOCKED");
         await authority(actor, "manage", [binding]);
         const status = await getGoogleGrantStatus(binding, scope(gate, group, binding, "status"));
         if (group.pendingMutation?.kind === "connect" && group.pendingMutation.bindingId === googleGrantBindingId(binding) && status.state === "not_connected"
@@ -875,9 +1095,10 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
       const actor = humanActor(actorInput), binding = exactBinding(bindingInput), expected = checked(integer, expectedBindingRevision);
       if (binding.resourceType !== "youtube_channel") fail("GOOGLE_LIFECYCLE_INPUT", 400);
       return locked(async (gate, document) => {
+        const receipt = await completedDetachReceipt(actor, document, binding); if (receipt) return receipt;
         const group = findGroup(document, binding); if (!group || !youtube) fail("GOOGLE_LIFECYCLE_BLOCKED");
         if (group.youtubeDisconnect) return finishYouTubeDisconnect(gate, document, group, binding, actor);
-        active(group); await authority(actor, "manage", [binding]); const status = await getGoogleGrantStatus(binding, scope(gate, group, binding, "status"));
+        active(group); credentialWritable(document, binding); await authority(actor, "manage", [binding]); const status = await getGoogleGrantStatus(binding, scope(gate, group, binding, "status"));
         if (status.state !== "stored" || status.bindingRevision !== expected) fail("GOOGLE_LIFECYCLE_CONFLICT");
         const intent = { id: id("ydisconnect_"), bindingId: googleGrantBindingId(binding), expectedBindingRevision: expected, resources: group.youtubeResources.filter(row => row.bindingId === googleGrantBindingId(binding) && !row.purged).map(row => row.familyId) };
         group.youtubeDisconnect = intent; group.pendingMutation = { id: intent.id, kind: "youtube_disconnect", bindingId: intent.bindingId }; group.state = "blocked"; document.projectAuthEpoch++; await save(document);
@@ -886,7 +1107,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
     },
     async resumeYouTubeDisconnect(actorInput: GoogleLifecycleActor, bindingInput: GoogleGrantBinding) {
       const actor = humanActor(actorInput), binding = exactBinding(bindingInput);
-      return locked(async (gate, document) => { const group = findGroup(document, binding); if (!group) fail("GOOGLE_LIFECYCLE_BLOCKED"); return finishYouTubeDisconnect(gate, document, group, binding, actor); });
+      return locked(async (gate, document) => { const receipt = await completedDetachReceipt(actor, document, binding); if (receipt) return receipt; const group = findGroup(document, binding); if (!group) fail("GOOGLE_LIFECYCLE_BLOCKED"); return finishYouTubeDisconnect(gate, document, group, binding, actor); });
     },
     /** Internal bounded product-data maintenance. No serialized actor, human JWT,
      * provider call, token load, or API content is accepted/returned. Its private
@@ -933,11 +1154,12 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
       const actor = humanActor(actorInput), fields = checked(z.object({ previewId: label, impactDigest: z.string().regex(/^[a-f0-9]{64}$/u), idempotencyKey: label }).strict(), input);
       return locked(async (gate, document) => {
         coverage(); const prior = document.operations.find(row => row.idempotencyKey === fields.idempotencyKey);
-        if (prior) { if (prior.actorId !== actor.actorId || prior.impactDigest !== fields.impactDigest) fail("GOOGLE_LIFECYCLE_CONFLICT"); const group = document.groups.find(row => row.id === prior.groupId)!; await authority(actor, "manage", group.bindings.map(row => row.binding)); return operationReceipt(prior); }
+        if (prior) { if (prior.actorId !== actor.actorId || prior.impactDigest !== fields.impactDigest) fail("GOOGLE_LIFECYCLE_CONFLICT"); const group = document.groups.find(row => row.id === prior.groupId)!; await authority(actor, "manage", group.bindings.map(row => row.binding), operationTenants(prior, group)); return operationReceipt(prior); }
         const preview = document.previews.find(row => row.id === fields.previewId), group = preview && document.groups.find(row => row.id === preview.groupId);
         if (!preview || !group || preview.actorId !== actor.actorId || preview.sessionHash !== hash(actor.sessionId) || preview.expiresAt <= now() || preview.impactDigest !== fields.impactDigest
           || preview.impactDigest !== impact(group) || preview.inventoryRevision !== group.inventoryRevision || preview.groupEpoch !== group.epoch || preview.projectAuthEpoch !== document.projectAuthEpoch || preview.registryRevision !== document.registry.revision) fail("GOOGLE_LIFECYCLE_CONFLICT");
-        await inventory(gate, document); await authority(actor, "manage", group.bindings.map(row => row.binding)); if (document.operations.some(row => row.groupId === group.id && !row.complete)) fail("GOOGLE_LIFECYCLE_BLOCKED");
+        await inventory(gate, document); await authority(actor, "manage", group.bindings.map(row => row.binding)); if (document.operations.some(row => row.groupId === group.id && !row.complete)
+          || document.retirements.some(row => row.groupId === group.id && !row.vaultDone)) fail("GOOGLE_LIFECYCLE_BLOCKED");
         if (group.pendingMutation && ["cache", "policy", "reconnect", "local_disconnect", "native_install", "youtube_cache", "youtube_install", "youtube_disconnect"].includes(group.pendingMutation.kind)) fail("GOOGLE_LIFECYCLE_BLOCKED");
         let escrowToken: string | null = null;
         for (const row of group.bindings.filter(row => row.state === "active")) {
@@ -947,7 +1169,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
         if (!escrowToken) fail("GOOGLE_LIFECYCLE_COVERAGE");
         group.epoch++; group.state = "blocked"; document.projectAuthEpoch++;
         const operation: Operation = { id: id("revoke_"), groupId: group.id, groupEpoch: group.epoch, actorId: actor.actorId, idempotencyKey: fields.idempotencyKey, impactDigest: fields.impactDigest,
-          createdAt: now(), deadlineAt: now() + 900_000, remote: "pending", attemptId: null, attemptDeadlineAt: 0, attempts: 0, escrowToken,
+          createdAt: now(), deadlineAt: now() + 900_000, remote: "pending", attemptId: null, attemptDeadlineAt: 0, attempts: 0, escrowToken, authorityTenantIds: [...new Set(group.bindings.map(row => row.binding.tenantId))],
           bindings: group.bindings.map(row => ({ id: googleGrantBindingId(row.binding), done: false })), resources: group.resources.map(row => ({ id: row.familyId, done: row.purged && row.policyPurged })), youtubeResources: group.youtubeResources.map(row => ({ id: row.familyId, done: row.purged })), localComplete: false, complete: false };
         if (document.operations.length >= 64) fail("GOOGLE_LIFECYCLE_CAPACITY"); document.operations.push(operation); await save(document); return operationReceipt(operation);
       });
@@ -956,7 +1178,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
       const actor = humanActor(actorInput), operationId = checked(label, operationIdInput), limit = checked(z.number().int().min(1).max(50), limitInput);
       return locked(async (gate, document) => {
         const operation = document.operations.find(row => row.id === operationId), group = operation && document.groups.find(row => row.id === operation.groupId); if (!operation || !group || group.epoch !== operation.groupEpoch) fail("GOOGLE_LIFECYCLE_CONFLICT");
-        await authority(actor, "manage", group.bindings.map(row => row.binding)); let remaining = limit;
+        await authority(actor, "manage", group.bindings.map(row => row.binding), operationTenants(operation, group)); let remaining = limit;
         for (const row of operation.resources.filter(row => !row.done)) {
           if (remaining <= 0) break; remaining--; const resource = group.resources.find(value => value.familyId === row.id)!;
           const result = await purgeGmailMailboxCache(resource.binding, { epoch: resource.epoch, expectedRevision: resource.revision }, cacheOptions(gate, group, resource, actor, "purge", operation));
@@ -973,7 +1195,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
           if (remaining <= 0) break; remaining--; const managed = group.bindings.find(value => googleGrantBindingId(value.binding) === row.id)!;
           const status = await getGoogleGrantStatus(managed.binding, scope(gate, group, managed.binding, "status"));
           if (status.state === "stored") await disconnectGoogleGrantBinding(managed.binding, { ...scope(gate, group, managed.binding, "detach"), actor: actor.actorId, expectedBindingRevision: status.bindingRevision });
-          managed.state = "detached"; row.done = true; await save(document);
+          managed.state = "detached"; managed.detachedAt = now(); row.done = true; await save(document);
         }
         finishIfComplete(document, operation, group); await save(document); return operationReceipt(operation);
       });
@@ -983,7 +1205,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
       const actor = humanActor(actorInput), operationId = checked(label, operationIdInput); if (typeof adapter !== "function") fail("GOOGLE_LIFECYCLE_INPUT", 400);
       const claimed = await locked(async (_gate, document) => {
         const operation = document.operations.find(row => row.id === operationId), group = operation && document.groups.find(row => row.id === operation.groupId); if (!operation || !group || operation.groupEpoch !== group.epoch) fail("GOOGLE_LIFECYCLE_CONFLICT");
-        await authority(actor, "manage", group.bindings.map(row => row.binding));
+        await authority(actor, "manage", group.bindings.map(row => row.binding), operationTenants(operation, group));
         if (operation.remote === "confirmed") return null;
         if (!operation.escrowToken || operation.attempts >= 3 || operation.deadlineAt <= now()) { operation.remote = "unknown"; operation.escrowToken = null; await save(document); fail("GOOGLE_LIFECYCLE_ATTEMPT"); }
         if (operation.remote === "attempting" && operation.attemptDeadlineAt > now()) fail("GOOGLE_LIFECYCLE_ATTEMPT");
@@ -1004,7 +1226,46 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
     },
     async operationStatus(actorInput: GoogleLifecycleActor, operationIdInput: string) {
       const actor = humanActor(actorInput), operationId = checked(label, operationIdInput);
-      return locked(async (_gate, document) => { const operation = document.operations.find(row => row.id === operationId), group = operation && document.groups.find(row => row.id === operation.groupId); if (!operation || !group) fail("GOOGLE_LIFECYCLE_CONFLICT"); await authority(actor, "manage", group.bindings.map(row => row.binding)); return operationReceipt(operation); });
+      return locked(async (_gate, document) => { const operation = document.operations.find(row => row.id === operationId), group = operation && document.groups.find(row => row.id === operation.groupId); if (!operation || !group) fail("GOOGLE_LIFECYCLE_CONFLICT"); await authority(actor, "manage", group.bindings.map(row => row.binding), operationTenants(operation, group)); return operationReceipt(operation); });
+    },
+    /** Bounded local privacy maintenance, never provider revocation or mailbox
+     * access. Native account/attempt registries remain a separate adapter and
+     * activation precondition; this reports indexed stores only. */
+    async runGoogleRetirementBatch(input: { limit?: number; budgetMs?: number } = {}) {
+      const fields = checked(z.object({ limit: z.number().int().min(1).max(20).default(5), budgetMs: z.number().int().min(1).max(5000).default(5000) }).strict(), input), started = performance.now();
+      return locked(async (gate, document) => {
+        await inventory(gate, document);
+        const tasks: Array<{ key: string; kind: "privacy" | "retirement" | "binding"; id: string; groupId: string }> = [];
+        for (const operation of document.operations.filter(row => !row.localComplete)) tasks.push({ key: "privacy:" + operation.id, kind: "privacy", id: operation.id, groupId: operation.groupId });
+        for (const row of document.retirements) tasks.push({ key: "retirement:" + row.id, kind: "retirement", id: row.id, groupId: row.groupId });
+        for (const group of document.groups) if (!group.pendingMutation && !document.operations.some(row => row.groupId === group.id && !row.localComplete)) for (const row of group.bindings.filter(value => value.state === "detached")) {
+          if (!document.retirements.some(value => value.bindingId === googleGrantBindingId(row.binding))) tasks.push({ key: "binding:" + googleGrantBindingId(row.binding), kind: "binding", id: googleGrantBindingId(row.binding), groupId: group.id });
+        }
+        tasks.sort((a, b) => a.key.localeCompare(b.key)); let visited = 0, unavailable = 0;
+        const offset = tasks.length ? document.retirementCursor % tasks.length : 0;
+        for (let index = 0; index < Math.min(fields.limit, tasks.length) && performance.now() - started < fields.budgetMs; index++) {
+          const task = tasks[(offset + index) % tasks.length]; document.retirementCursor = (offset + index + 1) % tasks.length; await save(document); visited++;
+          try {
+            if (task.kind === "retirement") { const row = document.retirements.find(value => value.id === task.id); if (row) await retirementStep(gate, document, row); }
+            else {
+              const group = document.groups.find(row => row.id === task.groupId); if (!group) continue;
+              if (task.kind === "privacy") { const operation = document.operations.find(row => row.id === task.id); if (operation) await localPrivacyStep(gate, document, operation, group); }
+              else { const managed = group.bindings.find(row => googleGrantBindingId(row.binding) === task.id); if (managed) await planRetirement(gate, document, group, managed); }
+            }
+          } catch { unavailable++; }
+        }
+        await finishPrivacyFences(document);
+        return { scope: "indexed_google_stores" as const, visited, unavailable, pending: document.retirements.length, projectRepairRequired: Boolean(document.projectRepairRequired), runtimeRegistryCleanupRequired: true as const };
+      });
+    },
+    async retirementStatus(actorInput: GoogleLifecycleActor, retirementIdInput: string) {
+      const actor = humanActor(actorInput), retirementId = checked(opaque, retirementIdInput);
+      return locked(async (_gate, document) => {
+        const pending = document.retirements.find(row => row.id === retirementId), receipt = document.retirementReceipts.find(row => row.id === retirementId && row.expiresAt > now()), tenantId = pending?.tenantId || receipt?.tenantId;
+        if (!tenantId) fail("GOOGLE_LIFECYCLE_CONFLICT"); await authority(actor, "manage", [], [tenantId]);
+        return { retirementId, state: pending ? "deleting" as const : "indexed_store_retired" as const, expiresAt: pending?.expiresAt || receipt!.expiresAt,
+          scope: "indexed_google_stores" as const, runtimeRegistryCleanupRequired: true as const };
+      });
     },
     /** Trusted bounded maintenance; schedule before activation. Never reopens a blocked grant. */
     async expireRevocationEscrows() {

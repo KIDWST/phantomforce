@@ -104,6 +104,16 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **Verified Google authorization and indexed retirement (2026-11-29)** -
+  server changes retain app build `phantom-live-20261129-261`. Fresh Gmail and
+  YouTube authorizations use server nonces and sealed consumed-state exchange
+  receipts; active legacy reconnects preserve accepted mail and delegates. Typed
+  retirement removes known empty leaves and raw indexed locators, preserves active
+  peers and shared-action authority, and keeps unknown revocations behind a
+  project repair barrier. Existing bounded maintenance advances cleanup; runtime
+  registry cleanup and real provider acceptance remain YouTube activation gates.
+  No real grant or feed is established by fixtures. See
+  `docs/quality/GOOGLE_AUTHORIZATION_RETIREMENT_20261129.md`.
 - **Shared workspace analytics and native Google data (2026-11-29)** - build
   `phantom-live-20261129-261` adds durable custom analytics with reviewed browser
   imports, tenant/member isolation, dated snapshots and typed stored-record links.

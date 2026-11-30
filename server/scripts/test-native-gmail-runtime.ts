@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdir, readFile, readdir, rmdir, writeFile, unlink } from "node:fs/promises";
-import { setTimeout as wait } from "node:timers/promises";
+import fs, { mkdir, readFile, readdir, writeFile } from "node:fs/promises";
+import { createDecipheriv, createHash } from "node:crypto";
+import { syncBuiltinESMExports } from "node:module";
 import { join } from "node:path";
 import { nativeGmailFixture, fixtureClient } from "./native-gmail-fixture.js";
 import { createNativeGmailRuntime } from "../src/connectors/native-gmail-runtime.js";
-import { googleGrantDocumentPath, type GoogleGrantBinding } from "../src/connectors/google-grant-vault.js";
+import { googleGrantBindingId, googleGrantDocumentPath, type GoogleGrantBinding } from "../src/connectors/google-grant-vault.js";
 
 let checks = 0;
 const check = (value: unknown, message: string) => { assert.ok(value, message); checks++; };
@@ -129,15 +130,30 @@ try {
   const interrupted = await nativeGmailFixture();
   try {
     const start = await interrupted.runtime.start(interrupted.ctx, startBody), code = interrupted.authorize(start), paths = interrupted.runtime.roots.projects[0];
-    const binding: GoogleGrantBinding = { tenantId: interrupted.ctx.tenantId, identity: { projectId: fixtureClient.projectId, clientId: fixtureClient.clientId, principal: { issuer: "https://accounts.google.com", subject: "109876543210123456789" } }, resourceType: "gmail_mailbox", resourceId: "109876543210123456789" };
-    await mkdir(paths.vault, { recursive: true }); const leaf = googleGrantDocumentPath(binding.identity, { root: paths.vault }); await writeFile(leaf + ".lock", "synthetic held vault lock");
-    const completion = interrupted.runtime.complete(interrupted.ctx, { attemptId: start.attemptId, attemptVersion: start.attemptVersion, expectedConnectionVersion: 0, ...code }); void completion.catch(() => undefined);
+    const attempt = (await interrupted.store.read(interrupted.ctx.tenantId)).attempt!;
+    const binding: GoogleGrantBinding = { tenantId: interrupted.ctx.tenantId, identity: { projectId: fixtureClient.projectId, clientId: fixtureClient.clientId, principal: { issuer: "https://accounts.google.com", subject: "109876543210123456789" }, authorizationContext: { kind: "gmail_mailbox", authorizationId: attempt.authorizationId! } }, resourceType: "gmail_mailbox", resourceId: "109876543210123456789" };
+    const leaf = googleGrantDocumentPath(binding.identity, { root: paths.vault }), originalOpen = fs.open;
     let intentSeen = false;
-    for (let count = 0; count < 200; count++) { const slot = await interrupted.store.read(interrupted.ctx.tenantId), files = await readdir(paths.lifecycle), journal = files.find(name => name.endsWith(".json"));
-      if (slot.attempt?.phase === "installing" && journal && JSON.parse(await readFile(join(paths.lifecycle, journal), "utf8")).revision >= 2) { intentSeen = true; break; } await wait(10); }
-    check(intentSeen, "Initial install journals its exact binding before any vault write");
-    await mkdir(leaf); await unlink(leaf + ".lock"); await rejects(completion, "GOOGLE_GRANT_STORAGE_INVALID");
-    assert.ok(leaf.startsWith(interrupted.root)); await rmdir(leaf);
+    // Fault exactly the first attempted vault write. Pre-creating an unindexed
+    // lock is now correctly rejected by managed-root inventory before the WAL.
+    fs.open = (async (...args: Parameters<typeof fs.open>) => {
+      if (String(args[0]) === leaf + ".pending" && args[1] === "wx") {
+        const slot = await interrupted.store.read(interrupted.ctx.tenantId), file = (await readdir(paths.lifecycle)).find(name => /^gproject_[a-f0-9]{64}\.json$/u.test(name))!;
+        const envelope = JSON.parse(await readFile(join(paths.lifecycle, file), "utf8"));
+        const key = createHash("sha256").update("phantomforce:google-grant-lifecycle:v1\0").update(interrupted.env.PHANTOMFORCE_OAUTH_VAULT_SECRET).digest();
+        const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(envelope.iv, "hex"));
+        decipher.setAAD(Buffer.from(JSON.stringify(["phantomforce.google-lifecycle", 1, envelope.projectDigest, envelope.revision, envelope.keyId]))); decipher.setAuthTag(Buffer.from(envelope.tag, "hex"));
+        const journal = JSON.parse(Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext, "hex")), decipher.final()]).toString("utf8"));
+        intentSeen = slot.attempt?.phase === "installing" && googleGrantBindingId(slot.attempt.candidate!.binding) === googleGrantBindingId(binding)
+          && journal.groups.some((group: { state: string; pendingMutation: { kind: string; bindingId: string } | null }) => group.state === "blocked" && group.pendingMutation?.kind === "connect" && group.pendingMutation.bindingId === googleGrantBindingId(binding));
+        throw Object.assign(new Error("Synthetic exact vault write interruption"), { code: "EACCES" });
+      }
+      return originalOpen(...args);
+    }) as typeof fs.open;
+    syncBuiltinESMExports();
+    try { await rejects(interrupted.runtime.complete(interrupted.ctx, { attemptId: start.attemptId, attemptVersion: start.attemptVersion, expectedConnectionVersion: 0, ...code }), "EACCES"); }
+    finally { fs.open = originalOpen; syncBuiltinESMExports(); }
+    check(intentSeen, "Authenticated initial-install WAL names the exact candidate before its first vault write");
     const beforeRepair = interrupted.calls.length, recovered = await interrupted.runtime.recoverAttempt(interrupted.ctx, start.attemptId, start.attemptVersion);
     check("errorCode" in recovered && recovered.errorCode === "FRESH_AUTHORIZATION_REQUIRED", "Pre-vault install interruption safely clears only its exact uncommitted intent");
     equal(interrupted.calls.length, beforeRepair, "Initial-install recovery never replays the consumed code");

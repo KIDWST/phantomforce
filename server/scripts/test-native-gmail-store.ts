@@ -64,7 +64,7 @@ function badFactory(options: Parameters<typeof createNativeGmailSlotStore>[0], c
   assert.throws(() => createNativeGmailSlotStore(options), (error: unknown) => error instanceof NativeGmailSlotStoreError && error.code === code); checks++;
 }
 function seal(slot: unknown, source: Record<string, unknown>) {
-  const envelope = { ...source, iv: randomBytes(12).toString("base64"), tag: "", ciphertext: "" };
+  const envelope: Record<string, unknown> & { iv: string; tag: string; ciphertext: string } = { ...source, iv: randomBytes(12).toString("base64"), tag: "", ciphertext: "" };
   const key = createHash("sha256").update("phantomforce:native-gmail-slot:v1\0").update(master).digest();
   const cipher = createCipheriv("aes-256-gcm", key, Buffer.from(envelope.iv, "base64"));
   cipher.setAAD(Buffer.from(JSON.stringify(["phantomforce.native-gmail-slot.v1", envelope.tenantDigest, envelope.documentRevision, envelope.keyId])));
@@ -101,6 +101,27 @@ try {
     check(!canonical.includes(value), "Tenant/account/attempt/approval identity remains encrypted at rest");
   }
   assert.deepEqual(await store.read(tenantId), installed); checks++;
+  check(!("authorizationId" in installed.attempt!) && !installed.active!.binding.identity.authorizationContext,
+    "Existing legacy journals retain their omitted authorization context without migration");
+  const nonced = structuredClone(installed), authorizationId = randomBytes(32).toString("base64url");
+  nonced.attempt!.authorizationId = authorizationId;
+  for (const target of [nonced.active!.binding, nonced.attempt!.candidate!.binding]) target.identity.authorizationContext = { kind: "gmail_mailbox", authorizationId };
+  const noncedId = googleGrantBindingId(nonced.active!.binding);
+  nonced.active!.id = nonced.active!.mailbox.connectionId = nonced.attempt!.candidate!.mailbox.connectionId = noncedId;
+  check(NativeGmailSlotSchema.safeParse(nonced).success, "Nonced Gmail binding and exact attempt identity are accepted");
+  await writeFile(path, seal(nonced, envelope));
+  check((await store.read(tenantId)).attempt!.authorizationId === authorizationId, "Authorization identity survives authenticated encrypted journal reads");
+  for (const mutate of [
+    (draft: NativeGmailSlot) => { draft.attempt!.authorizationId = "short"; },
+    (draft: NativeGmailSlot) => { delete draft.attempt!.authorizationId; },
+    (draft: NativeGmailSlot) => { draft.attempt!.authorizationId = randomBytes(32).toString("base64url"); },
+    (draft: NativeGmailSlot) => { draft.attempt!.intent = "reconnect"; draft.attempt!.expectedPrincipal = draft.active!.binding.identity.principal; draft.attempt!.candidate = null; draft.attempt!.authorizationId = randomBytes(32).toString("base64url"); },
+  ]) {
+    const invalid = structuredClone(nonced); mutate(invalid);
+    check(!NativeGmailSlotSchema.safeParse(invalid).success, "Malformed or changed attempt authorization cannot alias a candidate or installed reconnect");
+    await writeFile(path, seal(invalid, envelope)); await denied(store.read(tenantId), "GMAIL_SLOT_STORAGE");
+  }
+  await writeFile(path, canonical);
   const mutableRead = await store.read(tenantId); mutableRead.active!.mailbox.mailboxEmail = "changed@example.test";
   check((await store.read(tenantId)).active?.mailbox.mailboxEmail === "private-brand@example.test", "Returned objects cannot mutate persisted state");
   check((await store.read("fixture-private-brand-b")).active === null, "A second tenant never inherits a connection");

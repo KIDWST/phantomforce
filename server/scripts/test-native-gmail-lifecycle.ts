@@ -10,6 +10,7 @@ import { gmailMailboxFamilyId } from "../src/connectors/gmail-mailbox-cache.js";
 import { validateGmailMailboxAccessPolicy, type GmailMailboxAccessPolicy } from "../src/connectors/gmail-mailbox-access.js";
 import { gmailMailboxPolicyDocumentPath, readGmailMailboxPolicy } from "../src/connectors/gmail-mailbox-policy-store.js";
 import { issueGoogleGrantCapability, withGoogleProjectGate } from "../src/connectors/google-grant-lifecycle-gate.js";
+import { nativeGoogleAuthorizationFixture } from "./native-youtube-authorization-fixture.js";
 import { assertGmailSyncWorkerCapability, isLiveGmailSyncWorkerCapability, withGmailSyncWorkerAuthority,
   type GmailSyncWorkerCapability, type GmailSyncWorkerScope } from "../src/connectors/gmail-runtime-authority.js";
 
@@ -29,7 +30,8 @@ const seenPolicies = new Map<string, GmailMailboxAccessPolicy>();
 const tokens = (suffix: string) => ({ accessToken: "fixture-access-" + suffix, refreshToken: "fixture-refresh-" + suffix,
   scopes: [GMAIL_READONLY_SCOPE], expiresAt: new Date(now + 3600000).toISOString() });
 function grant(tenantId: string, subject: string, client = clientId): GoogleGrantBinding {
-  return { tenantId, identity: { projectId, clientId: client, principal: { issuer: "https://accounts.google.com", subject } }, resourceType: "gmail_mailbox", resourceId: subject };
+  return { tenantId, identity: { projectId, clientId: client, principal: { issuer: "https://accounts.google.com", subject },
+    authorizationContext: { kind: "gmail_mailbox", authorizationId: createHash("sha256").update(JSON.stringify([projectId, client, subject])).digest("base64url") } }, resourceType: "gmail_mailbox", resourceId: subject };
 }
 const primary = grant("hot-flash-docs", "fixture-subject-a"), otherPrincipal = grant("hot-flash-docs", "fixture-subject-b"),
   sharedClient = grant("hot-flash-docs", "fixture-subject-a", otherClient), sharedTenant = grant("gridiron-queens", "fixture-subject-a");
@@ -81,8 +83,10 @@ function item(mailbox: GmailInboxBinding, id = "message-a", historyId = "100"): 
 }
 async function install(binding: GoogleGrantBinding, email: string, epochSuffix: string): Promise<Installed> {
   const before = await lifecycle.inspectBinding(human, binding), authorizationFence = await lifecycle.captureAuthorizationFence(human, { tenantId: binding.tenantId, clientId: binding.identity.clientId });
-  const connected = await lifecycle.connect(human, { ...binding, capabilities: ["gmail.readonly"] }, tokens(epochSuffix), {
-    credentialRevision: before.credentialRevision, bindingRevision: before.bindingRevision, authorizationFence });
+  const authorization = await proof(binding, tokens(epochSuffix), authorizationFence);
+  const connected = await lifecycle.connect(human, { ...binding, capabilities: ["gmail.readonly"] }, authorization.tokens, {
+    credentialRevision: before.credentialRevision, bindingRevision: before.bindingRevision, authorizationFence,
+    authorizationReceipt: authorization.authorizationReceipt, authorizationAttemptVersion: authorization.authorizationAttemptVersion });
   const mailbox: GmailInboxBinding = { tenantId: binding.tenantId, connectionId: googleGrantBindingId(binding), principalId: binding.identity.principal.subject,
     mailboxEmail: email, revision: String(connected.bindingRevision) }, epoch = "fixture-mailbox-epoch-" + epochSuffix;
   const { revision, ...resource } = mailbox;
@@ -105,6 +109,15 @@ async function workerScope(installed: Installed): Promise<GmailSyncWorkerScope> 
 async function reconnectFields(binding: GoogleGrantBinding, newEpoch: string, verifiedMailboxEmail: string) {
   const current = await lifecycle.load(human, binding, "gmail.readonly");
   return { credentialRevision: current.credentialRevision, bindingRevision: current.bindingRevision, authorizationFence: current.authorizationFence, newEpoch, verifiedMailboxEmail };
+}
+async function proof(binding: GoogleGrantBinding, input: ReturnType<typeof tokens>, authorizationFence: Awaited<ReturnType<typeof lifecycle.captureAuthorizationFence>>) {
+  return nativeGoogleAuthorizationFixture({ binding, actor: human as Extract<GoogleLifecycleActor, { kind: "human" }>, tokens: input,
+    root: join(root, "oauth-fixture"), now, authorizationFence, feature: "gmail-inbox" });
+}
+async function reconnect(binding: GoogleGrantBinding, input: ReturnType<typeof tokens>, fields: Awaited<ReturnType<typeof reconnectFields>>) {
+  const authorization = await proof(binding, input, fields.authorizationFence);
+  return lifecycle.installReconnect(human, binding, authorization.tokens, { ...fields,
+    authorizationReceipt: authorization.authorizationReceipt, authorizationAttemptVersion: authorization.authorizationAttemptVersion });
 }
 function decryptCache(raw: string) {
   const envelope = JSON.parse(raw), key = createHash("sha256").update("phantomforce:gmail-mailbox-cache:v1\0").update(env.PHANTOMFORCE_OAUTH_VAULT_SECRET).digest();
@@ -181,12 +194,12 @@ try {
   check(committed.committed.cursor?.historyId === "101" && committed.stage?.complete, "Denied worker commit retains the previous committed cursor and staging for authorized recovery");
 
   const newEpoch = "fixture-reconnected-mailbox-epoch-0002", fields = await reconnectFields(primary, newEpoch, installed.mailbox.mailboxEmail);
-  await rejects(lifecycle.installReconnect(human, primary, tokens("wrong-email"), { ...fields, verifiedMailboxEmail: "different@example.test" }), "GOOGLE_LIFECYCLE_CONFLICT");
-  await rejects(lifecycle.installReconnect(human, primary, tokens("stale-cas"), { ...fields, credentialRevision: fields.credentialRevision - 1 }), "GOOGLE_LIFECYCLE_CONFLICT");
+  await rejects(reconnect(primary, tokens("wrong-email"), { ...fields, verifiedMailboxEmail: "different@example.test" }), "GOOGLE_LIFECYCLE_CONFLICT");
+  await rejects(reconnect(primary, tokens("stale-cas"), { ...fields, credentialRevision: fields.credentialRevision - 1 }), "GOOGLE_LIFECYCLE_CONFLICT");
   check((await lifecycle.readMailbox(human, primary, installed.familyId)).committed.cursor?.historyId === "101", "Wrong mailbox and stale reconnect CAS preserve old authorized reads");
   const oldDelegates = structuredClone(seenPolicies.get(installed.mailbox.connectionId)!.delegates);
-  const reconnect = await lifecycle.installReconnect(human, primary, tokens("reconnected"), fields);
-  check(reconnect.installed && reconnect.mailbox.revision === "2", "Verified reconnect publishes a new exact binding revision");
+  const reconnected = await reconnect(primary, tokens("reconnected"), fields);
+  check(reconnected.installed && reconnected.mailbox.revision === "2", "Verified reconnect publishes a new exact binding revision");
   committed = await lifecycle.readMailbox(human, primary, installed.familyId);
   check(committed.stage === null && committed.committed.items.length === 1 && committed.committed.items[0].message.body === "private fixture body"
     && committed.committed.items[0].triage.notes === "private fixture triage", "Reconnect preserves committed bodies/private triage and discards unpublished staging");
@@ -194,13 +207,13 @@ try {
   const newPolicy = seenPolicies.get(installed.mailbox.connectionId)!;
   check(newPolicy.revision === 2 && newPolicy.epoch === newEpoch && newPolicy.bindingRevision === "2"
     && JSON.stringify(newPolicy.delegates) === JSON.stringify(oldDelegates), "Canonical ACL advances once and preserves approved delegates");
-  installed.mailbox = reconnect.mailbox; installed.epoch = newEpoch;
+  installed.mailbox = reconnected.mailbox; installed.epoch = newEpoch;
   const metadata = await lifecycle.mailboxMetadata(human, primary);
   const policyPath = gmailMailboxPolicyDocumentPath({ projectId, groupId: googleGrantRevokeGroupId(primary.identity), groupEpoch: metadata.groupEpoch,
     binding: installed.mailbox, epoch: installed.epoch }, { root: join(root, "policies") });
   roleDropAfterPolicy = { path: policyPath, previousRevision: JSON.parse(await readFile(policyPath, "utf8")).documentRevision };
   const interruptedFields = await reconnectFields(primary, "fixture-reconnected-mailbox-epoch-0003", installed.mailbox.mailboxEmail);
-  await rejects(lifecycle.installReconnect(human, primary, tokens("interrupted-policy"), interruptedFields), "GOOGLE_LIFECYCLE_AUTHORITY");
+  await rejects(reconnect(primary, tokens("interrupted-policy"), interruptedFields), "GOOGLE_LIFECYCLE_AUTHORITY");
   check(!humanCurrentOwner && !roleDropAfterPolicy, "Fixture removes manager authority immediately after durable policy rebind");
   humanCurrentOwner = true;
   await rejects(lifecycle.readMailbox(human, primary, installed.familyId), "GOOGLE_LIFECYCLE_BLOCKED");
@@ -212,7 +225,7 @@ try {
     "Resuming reconnect neither drops private triage nor increments the ACL twice");
   roleDropAfterCache = { path: cachePath, previousRevision: committed.revision };
   const cacheInterruptedFields = await reconnectFields(primary, "fixture-reconnected-mailbox-epoch-0004", installed.mailbox.mailboxEmail);
-  await rejects(lifecycle.installReconnect(human, primary, tokens("interrupted-cache"), cacheInterruptedFields), "GMAIL_CACHE_ACCESS_DENIED");
+  await rejects(reconnect(primary, tokens("interrupted-cache"), cacheInterruptedFields), "GMAIL_CACHE_ACCESS_DENIED");
   check(!humanCurrentOwner && !roleDropAfterCache, "Fixture removes manager authority after the durable cache rebind before publication");
   humanCurrentOwner = true;
   const cacheResumed = await lifecycle.resumeReconnect(human, primary);
