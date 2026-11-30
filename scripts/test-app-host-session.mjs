@@ -117,14 +117,22 @@ test('verified platform owner customization stays available on the canonical app
   const customizationPath = storeImport.slice(2).replace(/^store\.js/, 'customization.js');
   const customization = await import(new URL(`../app/js/${customizationPath}`, import.meta.url));
   globalThis.document = { documentElement: { style: { setProperty() {} }, dataset: {} }, body: { dataset: {} }, querySelector: () => null, querySelectorAll: () => [] };
-  customization.applyOrganizationCustomization({ theme: {}, brand: {}, modules: [{ id: 'analytics', label: 'Analytics', enabled: false, roles: ['owner'] }] });
+  // Compare platform and customer authority within one exact workspace. An
+  // unscoped configuration or another tenant's configuration is never usable.
+  const scopedOwner = { ...owner, orgId: customer.orgId, memberships: customer.memberships };
+  session.set(mirror(scopedOwner)); ctx.session = mirror(scopedOwner);
+  customization.applyOrganizationCustomization({ tenantId: customer.orgId, theme: {}, brand: {}, modules: [{ id: 'analytics', label: 'Analytics', enabled: false, roles: ['owner'] }] });
   const navigation = [{ id: 'analytics', label: 'Analytics' }];
-  session.set(mirror(owner)); ctx.session = mirror(owner);
   assert.deepEqual(customization.customizeNavigation(navigation), navigation);
   // Persisted owner-looking metadata cannot override the live, server-derived
   // customer context used to decide whether platform customization is forced on.
   ctx.session = mirror(customer);
   assert.deepEqual(customization.customizeNavigation(navigation), []);
+  for (const tenantId of [undefined, 'unrelated-workspace']) {
+    customization.applyOrganizationCustomization({ ...(tenantId === undefined ? {} : { tenantId }), theme: {}, brand: {}, modules: [{ id: 'analytics', label: 'Wrong workspace', enabled: true, roles: ['owner'] }] });
+    assert.equal(customization.currentCustomization().tenantId, customer.orgId);
+    assert.deepEqual(customization.customizeNavigation(navigation), [], 'Unscoped or wrong-tenant configuration cannot replace this workspace module policy.');
+  }
 });
 
 for (const { name, check } of tests) {

@@ -1,0 +1,25 @@
+import assert from "node:assert/strict";
+import { composePrivateInboxAdapters } from "../src/business-workspaces/private-inbox-adapters.js";
+import type { OperationsInboxEphemeralAdapter, OperationsInboxItem, OperationsInboxSource } from "../src/business-workspaces/operations-inbox.js";
+let checks = 0; const check = (value: unknown, message: string) => { assert.ok(value, message); checks++; };
+const failure = (id: string): OperationsInboxSource => ({ id, label: id, available: false, connectionState: "unavailable", inboxState: "error", analyticsState: "not_connected", detail: "Source unavailable", lastSyncedAt: null });
+const row = { id: "inb_" + "a".repeat(40), source: "hosted-intake", body: "private hosted body" } as OperationsInboxItem;
+const outage = Object.assign(new Error("Provider cache unavailable"), { statusCode: 503 });
+let hostedSyncs = 0, nativeReads = 0;
+const native: OperationsInboxEphemeralAdapter = { read: async () => { nativeReads++; throw outage; }, sync: async () => { throw outage; }, triage: async () => { throw outage; } };
+const hosted: OperationsInboxEphemeralAdapter = { read: async () => ({ sources: [{ ...failure("hosted-intake"), available: true, inboxState: "ready" }], items: [row] }), sync: async () => { hostedSyncs++; return hosted.read(); }, triage: async id => id === row.id ? row : null };
+const fallback = failure("native-youtube"), composed = composePrivateInboxAdapters([{ unavailable: fallback, adapter: native }, { unavailable: failure("hosted-intake"), adapter: hosted }]);
+fallback.detail = "caller changed";
+const read = await composed.read(); check(read.items[0] === row && read.sources.length === 2, "A native outage preserves the independent private hosted response.");
+check(read.sources[0]?.detail === "Source unavailable" && !read.sources[0]?.available, "Fallback is captured before asynchronous work and remains explicitly unavailable.");
+check(nativeReads === 1 && hostedSyncs === 0, "GET composition performs no implicit sync.");
+check((await composed.sync()).items[0] === row && hostedSyncs === 1, "Sync includes available sources despite an unrelated provider failure.");
+check(await composed.triage(row.id, {}) === row, "Unrelated source failure does not prevent exact hosted triage.");
+await assert.rejects(composed.triage("missing", {}), error => error === outage); checks++;
+const empty: OperationsInboxEphemeralAdapter = { read: async () => ({ items: [], sources: [failure("native-youtube")] }), sync: async () => ({ items: [], sources: [failure("native-youtube")] }), triage: async () => null };
+const clean = composePrivateInboxAdapters([{ unavailable: failure("native-youtube"), adapter: empty }]); check(await clean.triage("missing", {}) === null, "Unknown items remain unknown when sources are healthy.");
+const wrong: OperationsInboxEphemeralAdapter = { ...empty, read: async () => ({ sources: [failure("hosted-intake")], items: [row] }) };
+const isolated = await composePrivateInboxAdapters([{ unavailable: failure("native-youtube"), adapter: wrong }, { unavailable: failure("hosted-intake"), adapter: hosted }]).read();
+check(isolated.items.length === 1 && isolated.items[0] === row && isolated.sources[0]?.id === "native-youtube", "One adapter cannot replace another source through an unexpected snapshot.");
+for (const bad of [[], [{ unavailable: failure("same"), adapter: empty }, { unavailable: failure("same"), adapter: hosted }]]) { assert.throws(() => composePrivateInboxAdapters(bad)); checks++; }
+console.log(JSON.stringify({ ok: true, suite: "private-inbox-adapters", checks, sourceFailureIsolation: true, noProviderCalls: true }));

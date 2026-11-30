@@ -1,8 +1,23 @@
-import { currentTenantId, ctx, isOwnerOperator, isLocalDevHost, session } from "./store.js?v=phantom-live-20261129-262";
+import { currentTenantId, ctx, isOwnerOperator, isLocalDevHost, session } from "./store.js?v=phantom-live-20261129-263";
+import { WORKSPACE_FONTS, WORKSPACE_SURFACES, FIXED_WORKSPACE_MODULES, composeWorkspaceNavigation, workspaceDisplayName, workspaceModuleId, moveWorkspaceModule } from "./workspace-experience.js?v=phantom-live-20261129-263";
 
 let activeConfiguration = null;
 let activeEntitlements = null;
-let activeVersions = [];
+let generation = 0, switching = false;
+const requests = new Set(), studios = new Map();
+const loginIdentity = () => { const actor = session.get?.() || {}; return JSON.stringify([actor.userId || actor.id || "", actor.sessionId || actor.authSessionId || "", session.token()]); };
+const captureScope = () => ({ tenantId: currentTenantId(), login: loginIdentity(), generation });
+const isCurrent = (scope) => !switching && scope.generation === generation && scope.tenantId === currentTenantId() && scope.login === loginIdentity();
+const staleRequest = () => new DOMException("The workspace changed. Reopen Workspace Studio.", "AbortError");
+function invalidateRequests() {
+  generation++;
+  for (const request of requests) request.abort();
+  for (const [element] of studios) element.replaceChildren();
+  studios.clear();
+}
+window.addEventListener("pf:business-switch-start", () => { switching = true; invalidateRequests(); });
+window.addEventListener("pf:business-switch-failed", () => { switching = false; });
+window.addEventListener("pf:session-change", () => { invalidateRequests(); activeConfiguration = null; activeEntitlements = null; });
 
 const clone = (value) => JSON.parse(JSON.stringify(value));
 const CANONICAL_MODULES = {
@@ -33,24 +48,27 @@ function normalizedModuleState(module, moduleId) {
 
 const PLATFORM_MODULES = [
   ["dashboard", "Dashboard", true, ["owner", "admin", "manager", "member", "client"]],
-  ["intelligence", "Competitor Intelligence", true, ["owner", "admin", "manager"]],
+  ["crm", "Clients", true, ["owner", "admin", "manager", "member"]],
+  ["media", "Media Lab", true, ["owner", "admin", "manager", "member"]],
   ["sites", "Websites", true, ["owner", "admin", "manager", "member"]],
   ["money", "Accounting", true, ["owner", "admin", "manager"]],
+  ["planner", "Planner", true, ["owner", "admin", "manager", "member"]],
   ["phantomplay", "PhantomPlay", true, ["owner", "admin", "manager", "member", "client"]],
   ["phantomstore", "PhantomStore", false, ["owner", "admin", "manager", "member", "client"]],
-  ["crm", "Clients", true, ["owner", "admin"]],
-  ["analytics", "Analytics", true, ["owner", "admin", "manager"]],
+  ["intelligence", "Competitor Intelligence", true, ["owner", "admin", "manager"]],
   ["memory", "Memory", true, ["owner", "admin", "manager"]],
   ["automation", "Automations", true, ["owner", "admin", "manager"]],
   ["approvals", "Approvals", false, ["owner", "admin", "manager", "member"]],
   ["workers", "Workforce", true, ["owner", "admin", "manager"]],
+  ["analytics", "Analytics", true, ["owner", "admin", "manager"]],
   ["vacation", "Away Mode", true, ["owner", "admin"]],
   ["customize", "Workspace Studio", false, ["owner", "admin"]],
   ["settings", "Settings", false, ["owner", "admin", "manager", "member", "client"]],
   ["developer", "Developer", false, ["owner"]],
 ];
+const DEFAULT_ENTITLEMENTS = { coBranded: false, whiteLabel: false, internalPhantomForce: false, localFallback: true };
 const STRUCTURAL_NAV_MODULES = new Set(["memory", "settings", "developer", "vacation"]);
-const DEFAULT_ENTITLEMENTS = { coBranded: false, whiteLabel: false, internalPhantomForce: true, localFallback: true };
+let moduleDefinitions = PLATFORM_MODULES.map(([id, displayName, customerConfigurable]) => ({ id, displayName, customerConfigurable }));
 const internalAdminSurface = () => {
   return isOwnerOperator() || (isLocalDevHost() && ctx.session?.role === "admin");
 };
@@ -59,9 +77,17 @@ const authHeaders = (json = false) => {
   return { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(json ? { "Content-Type": "application/json" } : {}) };
 };
 
-async function api(path, options = {}) {
-  const response = await fetch(path, { ...options, headers: { ...authHeaders(Boolean(options.body)), ...(options.headers || {}) } });
+async function api(path, options = {}, scope = captureScope()) {
+  if (!isCurrent(scope)) throw staleRequest();
+  const controller = new AbortController(); requests.add(controller);
+  try {
+  const response = await fetch(path, { ...options, signal: controller.signal, cache: "no-store", headers: { ...authHeaders(Boolean(options.body)), ...(options.headers || {}) } });
   const payload = await response.json().catch(() => null);
+  if (!isCurrent(scope)) throw staleRequest();
+  if (payload?.tenant_id !== undefined && payload.tenant_id !== scope.tenantId) throw staleRequest();
+  for (const configuration of [payload?.configuration, payload?.result?.configuration, payload?.preview?.candidate]) {
+    if (configuration && configuration.tenantId !== scope.tenantId) throw staleRequest();
+  }
   if (!response.ok) {
     const message = typeof payload?.error === "string"
       ? payload.error
@@ -69,10 +95,7 @@ async function api(path, options = {}) {
     throw new Error(message);
   }
   return payload;
-}
-
-function tenantQuery() {
-  return `tenant_id=${encodeURIComponent(currentTenantId())}`;
+  } finally { requests.delete(controller); }
 }
 
 function defaultConfiguration(tenantId = currentTenantId()) {
@@ -93,10 +116,10 @@ function defaultConfiguration(tenantId = currentTenantId()) {
       secondary: "#814af7",
       accent: "#ffd166",
       radius: 14,
-      font: "Instrument Sans",
+      font: "Space Grotesk",
       colorMode: "dark",
       density: "comfortable",
-      surfaceStyle: "terminal",
+      surfaceStyle: "glass",
     },
     terminology: {},
     modules: PLATFORM_MODULES.map(([id, label, customerConfigurable, roles], order) => ({
@@ -122,19 +145,21 @@ function defaultConfiguration(tenantId = currentTenantId()) {
 }
 
 export function currentCustomization() {
-  return activeConfiguration;
+  return activeConfiguration?.tenantId === currentTenantId() ? activeConfiguration : null;
 }
 
 export function renderBusinessBrand(profile, tenantId) {
+  const name = workspaceDisplayName(profile, activeConfiguration, tenantId);
   document.documentElement.dataset.business = profile.id;
   document.documentElement.style.setProperty("--business-accent", profile.accent);
   document.documentElement.style.setProperty("--business-background", profile.background);
-  document.title = `${profile.name} — Workspace`;
+  document.title = `${name} — Workspace`;
   const set = (selector, value) => document.querySelectorAll(selector).forEach((element) => { if (element.textContent !== value) element.textContent = value; });
   set("[data-business-mark]", profile.initials);
-  set(".os-identity-name, .side-brand-text b", profile.name.toUpperCase());
+  set(".os-identity-name, .side-brand-text b", name.toUpperCase());
   set(".os-identity-sub, .side-brand-text i, .mobile-admin-brand i", profile.kind);
-  set(".mobile-admin-brand b", profile.name);
+  set(".mobile-admin-brand b", name);
+  set("[data-organization-name]", name);
   const configured = activeConfiguration?.tenantId === tenantId ? activeConfiguration.brand?.logoUrl : "";
   const source = configured || (profile.id === "phantomforce" ? "/app/assets/brand-phantom.png" : "");
   const logo = document.querySelector("[data-business-logo]");
@@ -143,7 +168,7 @@ export function renderBusinessBrand(profile, tenantId) {
   const usable = Boolean(source) && logo.dataset.failedSource !== source;
   logo.hidden = !usable;
   if (mark) mark.hidden = usable;
-  logo.alt = `${profile.name} logo`;
+  logo.alt = `${name} logo`;
   logo.onerror = () => {
     logo.dataset.failedSource = logo.getAttribute("src");
     logo.hidden = true;
@@ -168,7 +193,8 @@ function roleForCustomization(role = "owner") {
 }
 
 export function canAccessConfiguredModule(moduleId, role = "owner") {
-  if (!activeConfiguration) return true;
+  moduleId = workspaceModuleId(moduleId);
+  if (!currentCustomization() || activeConfiguration.localFallback) return true;
   if (moduleId === "phantomplay") return true;
   const module = normalizedModuleState(activeConfiguration.modules.find((item) => item.id === moduleId), moduleId);
   if (!module) return true;
@@ -187,7 +213,7 @@ export function canAccessConfiguredModule(moduleId, role = "owner") {
 }
 
 export function applyOrganizationCustomization(configuration = activeConfiguration) {
-  if (!configuration) return;
+  if (!configuration || switching || configuration.tenantId !== currentTenantId()) return;
   activeConfiguration = configuration;
   const root = document.documentElement;
   root.style.setProperty("--neon", configuration.theme.primary);
@@ -208,47 +234,37 @@ export function applyOrganizationCustomization(configuration = activeConfigurati
 }
 
 export function customizeNavigation(baseItems, role = "owner") {
-  if (internalAdminSurface()) return baseItems;
-  // Keep built-in modules visible until an organization configuration arrives.
-  // Hiding optional modules here made PhantomPlay disappear whenever auth or
-  // customization loading was delayed, even though its route was available.
-  if (!activeConfiguration) return baseItems;
-  const states = new Map(activeConfiguration.modules.map((module) => [module.id, module]));
-  return baseItems
-    .filter((item) => {
-      if (STRUCTURAL_NAV_MODULES.has(item.id)) return true;
-      const state = normalizedModuleState(states.get(item.id), item.id);
-      if (!state) return true;
-      return canAccessConfiguredModule(item.id, role);
-    })
-    .map((item) => {
-      const state = normalizedModuleState(states.get(item.id), item.id);
-      if (STRUCTURAL_NAV_MODULES.has(item.id)) {
-        return { ...item, label: item.label, customizationOrder: undefined, navZone: "bottom" };
-      }
-      /* Dashboard is the platform home. Older org customizations may still
-         carry "Business HQ"; keep the new product language stable here. */
-      if (item.id === "dashboard") return { ...item, label: item.label, customizationOrder: state?.order };
-      return state ? { ...item, label: state.label, customizationOrder: state.order } : item;
-    })
-    .sort((left, right) => (left.customizationOrder ?? 999) - (right.customizationOrder ?? 999));
+  const navigation = baseItems.map((item) => STRUCTURAL_NAV_MODULES.has(item.id) ? { ...item, navZone: "bottom" } : item);
+  return composeWorkspaceNavigation(navigation, currentCustomization(), moduleDefinitions, {
+    tenantId: currentTenantId(), operator: internalAdminSurface(), canAccess: (id) => canAccessConfiguredModule(id, role),
+  });
 }
 
 export async function loadOrganizationCustomization({ onApplied } = {}) {
-  const tenant = currentTenantId();
+  const scope = captureScope();
   try {
-    const payload = await api(`/phantom-ai/customization/config?${tenantQuery()}`);
-    if (tenant !== currentTenantId()) return null;
+    const [configurationResult, modulesResult] = await Promise.allSettled([
+      api(`/phantom-ai/customization/config?tenant_id=${encodeURIComponent(scope.tenantId)}`, {}, scope),
+      api("/phantom-ai/customization/modules", {}, scope),
+    ]);
+    if (!isCurrent(scope)) return null;
+    if (modulesResult.status === "fulfilled" && Array.isArray(modulesResult.value?.modules)) {
+      const known = new Set(PLATFORM_MODULES.map(([id]) => id));
+      moduleDefinitions = modulesResult.value.modules.filter((item) => known.has(item.id) && typeof item.displayName === "string" && typeof item.customerConfigurable === "boolean");
+    }
+    if (configurationResult.status === "rejected") throw configurationResult.reason;
+    const payload = configurationResult.value;
+    if (!payload?.configuration) throw new Error("Workspace settings are unavailable.");
     activeConfiguration = payload.configuration;
     activeEntitlements = payload.entitlements;
     applyOrganizationCustomization(activeConfiguration);
     if (typeof onApplied === "function") onApplied(activeConfiguration);
     return activeConfiguration;
   } catch (error) {
-    if (tenant !== currentTenantId() || error?.name === "AbortError") return null;
-    console.warn("Workspace customization is unavailable; using PhantomForce defaults.", error);
+    if (!isCurrent(scope) || error?.name === "AbortError") return null;
+    console.warn("Workspace customization is unavailable; using PhantomForce defaults.");
     activeConfiguration = defaultConfiguration();
-    activeEntitlements = DEFAULT_ENTITLEMENTS;
+    activeEntitlements = { ...DEFAULT_ENTITLEMENTS, internalPhantomForce: ["phantomforce", "phantomforce-owner"].includes(scope.tenantId) };
     applyOrganizationCustomization(activeConfiguration);
     if (typeof onApplied === "function") onApplied(activeConfiguration);
     return activeConfiguration;
@@ -282,13 +298,15 @@ function issueMarkup(issues = []) {
 }
 
 function moduleCards(draft) {
+  const editable = draft.modules.filter((module) => moduleDefinitions.find((definition) => definition.id === module.id)?.customerConfigurable && !FIXED_WORKSPACE_MODULES.has(module.id)).sort((a, b) => a.order - b.order);
   return draft.modules.filter((module) => module.id !== "developer").sort((a, b) => a.order - b.order).map((module) => {
-    const protectedModule = ["dashboard", "approvals", "customize", "settings"].includes(module.id);
+    const protectedModule = !moduleDefinitions.find((definition) => definition.id === module.id)?.customerConfigurable || FIXED_WORKSPACE_MODULES.has(module.id);
+    const index = editable.findIndex((item) => item.id === module.id);
     return `<article class="cust-module" data-cust-module="${esc(module.id)}">
-      <span class="cust-module-grip">⋮⋮</span>
-      <div><b>${esc(module.label)}</b><i>${esc(module.id)}${protectedModule ? " · required" : ""}</i></div>
+      <span class="cust-module-grip" style="display:grid;gap:4px">${protectedModule ? "·" : `<button class="cust-icon-btn" style="width:22px;height:26px;padding:0" type="button" data-cust-move="${esc(module.id)}" data-direction="-1" aria-label="Move ${esc(module.label)} up" ${index === 0 ? "disabled" : ""}>↑</button><button class="cust-icon-btn" style="width:22px;height:26px;padding:0" type="button" data-cust-move="${esc(module.id)}" data-direction="1" aria-label="Move ${esc(module.label)} down" ${index === editable.length - 1 ? "disabled" : ""}>↓</button>`}</span>
+      <div><b>${esc(module.label)}</b><i>${esc(module.id)}${protectedModule ? " · fixed" : ""}</i></div>
       <input data-cust-module-label="${esc(module.id)}" value="${esc(module.label)}" maxlength="40" ${protectedModule ? "disabled" : ""} aria-label="${esc(module.label)} label" />
-      <label class="cust-switch"><input type="checkbox" data-cust-module-enabled="${esc(module.id)}" ${module.enabled ? "checked" : ""} ${protectedModule ? "disabled" : ""}/><span></span></label>
+      <label class="cust-switch"><input type="checkbox" style="opacity:0" data-cust-module-enabled="${esc(module.id)}" aria-label="Show ${esc(module.label)}" ${module.enabled ? "checked" : ""} ${protectedModule ? "disabled" : ""}/><span></span></label>
     </article>`;
   }).join("");
 }
@@ -298,12 +316,13 @@ function objectCards(draft) {
   return draft.customObjects.map((object) => `<article class="cust-object"><div><b>${esc(object.pluralLabel)}</b><i>${esc(object.id)} · ${object.fields.length} fields</i></div><button class="cust-icon-btn" type="button" data-cust-remove-object="${esc(object.id)}" aria-label="Remove ${esc(object.pluralLabel)}">×</button><div class="cust-field-list">${object.fields.map((field) => `<span>${esc(field.label)} · ${esc(field.type.replaceAll("_", " "))}</span>`).join("")}</div></article>`).join("");
 }
 
-function versionsMarkup() {
-  if (!activeVersions.length) return `<p class="cust-muted">Version history will appear after the first published change.</p>`;
-  return activeVersions.slice(0, 10).map((version) => `<article class="cust-version"><div><b>Version ${version.version}</b><i>${esc(version.summary)} · ${new Date(version.createdAt).toLocaleString()}</i></div><button class="cust-secondary" type="button" data-cust-rollback="${version.version}">Restore</button></article>`).join("");
+function versionsMarkup(versions) {
+  if (!versions.length) return `<p class="cust-muted">Version history will appear after the first published change.</p>`;
+  return versions.slice(0, 10).map((version) => `<article class="cust-version"><div><b>Version ${version.version}</b><i>${esc(version.summary)} · ${new Date(version.createdAt).toLocaleString()}</i></div><button class="cust-secondary" type="button" data-cust-rollback="${version.version}">Restore</button></article>`).join("");
 }
 
 function renderStudio(el, state, opts) {
+  if (!studioCurrent(el, state)) return;
   const { draft, preview, busy, message } = state;
   const whiteLabelAllowed = activeEntitlements?.whiteLabel;
   el.innerHTML = `<div class="customization-studio">
@@ -323,11 +342,12 @@ function renderStudio(el, state, opts) {
           <label>Business name<input data-cust-field="brand.organizationName" value="${esc(draft.brand.organizationName)}" maxlength="40"/></label>
           <label>Workspace name<input data-cust-field="brand.workspaceName" value="${esc(draft.brand.workspaceName)}" maxlength="40"/></label>
           <label>Brand mode<select data-cust-field="brand.mode"><option value="standard" ${draft.brand.mode === "standard" ? "selected" : ""}>Standard</option><option value="co_branded" ${draft.brand.mode === "co_branded" ? "selected" : ""}>Co-branded</option><option value="white_label" ${draft.brand.mode === "white_label" ? "selected" : ""} ${whiteLabelAllowed ? "" : "disabled"}>White-label · enterprise</option><option value="internal_phantomforce" ${draft.brand.mode === "internal_phantomforce" ? "selected" : ""} ${activeEntitlements?.internalPhantomForce ? "" : "disabled"}>Internal PhantomForce</option></select></label>
-          <label>Font<select data-cust-field="theme.font">${["Instrument Sans", "Inter", "DM Sans", "IBM Plex Sans", "Source Sans 3"].map((font) => `<option ${font === draft.theme.font ? "selected" : ""}>${font}</option>`).join("")}</select></label>
+          <label>Font<select data-cust-field="theme.font">${WORKSPACE_FONTS.map((font) => `<option ${font === draft.theme.font ? "selected" : ""}>${font}</option>`).join("")}</select></label>
           <label>Primary color<input type="color" data-cust-field="theme.primary" value="${esc(draft.theme.primary)}"/></label>
           <label>Accent color<input type="color" data-cust-field="theme.accent" value="${esc(draft.theme.accent)}"/></label>
           <label>Appearance<select data-cust-field="theme.colorMode"><option value="dark" ${draft.theme.colorMode === "dark" ? "selected" : ""}>Dark</option><option value="light" ${draft.theme.colorMode === "light" ? "selected" : ""}>Light</option></select></label>
           <label>Density<select data-cust-field="theme.density"><option value="comfortable" ${draft.theme.density === "comfortable" ? "selected" : ""}>Comfortable</option><option value="compact" ${draft.theme.density === "compact" ? "selected" : ""}>Compact</option></select></label>
+          <label>Surface<select data-cust-field="theme.surfaceStyle">${WORKSPACE_SURFACES.map((surface) => `<option value="${surface}" ${surface === draft.theme.surfaceStyle ? "selected" : ""}>${surface[0].toUpperCase() + surface.slice(1)}</option>`).join("")}</select></label>
           <label>Assistant tone<select data-cust-field="assistant.tone">${["direct", "professional", "friendly", "energetic", "concise"].map((tone) => `<option ${tone === draft.assistant.tone ? "selected" : ""}>${tone}</option>`).join("")}</select></label>
         </div>
       </section>
@@ -335,7 +355,7 @@ function renderStudio(el, state, opts) {
       <section class="cust-panel"><div class="cust-panel-head"><div><p class="cust-kicker">BUSINESS RECORDS</p><h3>Model the work your way.</h3></div></div>${objectCards(draft)}
         <form class="cust-object-form" data-cust-object-form><input name="plural" placeholder="Athletes" maxlength="40" required/><input name="singular" placeholder="Athlete" maxlength="40" required/><input name="fields" placeholder="Name:text, Email:email, Status:status"/><button class="cust-secondary">Add record type</button></form>
       </section>
-      <section class="cust-panel"><div class="cust-panel-head"><div><p class="cust-kicker">VERSION HISTORY</p><h3>Every publish is reversible.</h3></div></div><div data-cust-versions>${versionsMarkup()}</div></section>
+      <section class="cust-panel"><div class="cust-panel-head"><div><p class="cust-kicker">VERSION HISTORY</p><h3>Every publish is reversible.</h3></div></div><div data-cust-versions>${versionsMarkup(state.versions)}</div></section>
     </div>
     <section class="cust-publish"><div><p class="cust-kicker">CHANGE REVIEW</p><h3>${preview ? `Preview version ${preview.proposedVersion}` : "Preview before publishing"}</h3>${issueMarkup(preview?.issues)}</div><div class="cust-publish-actions"><button class="cust-secondary" type="button" data-cust-preview ${busy ? "disabled" : ""}>Preview changes</button><button class="cust-primary" type="button" data-cust-publish ${!preview?.valid || busy ? "disabled" : ""}>Publish workspace</button></div></section>
   </div>`;
@@ -359,9 +379,20 @@ function parseObjectFields(value) {
   });
 }
 
-async function fetchVersions() {
-  const payload = await api(`/phantom-ai/customization/versions?${tenantQuery()}`);
-  activeVersions = payload.versions || [];
+function studioCurrent(el, state) {
+  return studios.get(el) === state && el.isConnected && isCurrent(state.scope);
+}
+
+async function studioApi(el, state, path, options = {}) {
+  if (!studioCurrent(el, state)) throw staleRequest();
+  const payload = await api(path, options, state.scope);
+  if (!studioCurrent(el, state)) throw staleRequest();
+  return payload;
+}
+
+async function fetchVersions(el, state) {
+  const payload = await studioApi(el, state, `/phantom-ai/customization/versions?tenant_id=${encodeURIComponent(state.scope.tenantId)}`);
+  state.versions = payload.versions || [];
 }
 
 function bindStudio(el, state, opts) {
@@ -369,11 +400,16 @@ function bindStudio(el, state, opts) {
     input.onchange = () => {
       setPath(state.draft, input.dataset.custField, input.value);
       state.preview = null;
-      if (input.type === "color") applyOrganizationCustomization(state.draft);
     };
   });
   el.querySelectorAll("[data-cust-module-label]").forEach((input) => { input.onchange = () => { const module = state.draft.modules.find((item) => item.id === input.dataset.custModuleLabel); if (module) module.label = input.value; state.preview = null; }; });
   el.querySelectorAll("[data-cust-module-enabled]").forEach((input) => { input.onchange = () => { const module = state.draft.modules.find((item) => item.id === input.dataset.custModuleEnabled); if (module) module.enabled = input.checked; state.preview = null; }; });
+  el.querySelectorAll("[data-cust-move]").forEach((button) => { button.onclick = () => {
+    state.draft.modules = moveWorkspaceModule(state.draft.modules, button.dataset.custMove, Number(button.dataset.direction), moduleDefinitions);
+    state.preview = null; renderStudio(el, state, opts);
+    const next = el.querySelector(`[data-cust-move="${button.dataset.custMove}"][data-direction="${button.dataset.direction}"]`);
+    (next && !next.disabled ? next : el.querySelector(`[data-cust-move="${button.dataset.custMove}"]:not(:disabled)`))?.focus();
+  }; });
   el.querySelector("[data-cust-object-form]")?.addEventListener("submit", (event) => {
     event.preventDefault();
     const data = new FormData(event.currentTarget);
@@ -387,43 +423,50 @@ function bindStudio(el, state, opts) {
   });
   el.querySelectorAll("[data-cust-remove-object]").forEach((button) => { button.onclick = () => { state.draft.customObjects = state.draft.customObjects.filter((object) => object.id !== button.dataset.custRemoveObject); state.preview = null; renderStudio(el, state, opts); }; });
   const runPreview = async (patch = configurationPatch(state.draft)) => {
+    if (state.busy || !studioCurrent(el, state)) return;
     state.busy = true; state.message = "Checking the workspace change…"; renderStudio(el, state, opts);
     try {
-      const payload = await api("/phantom-ai/customization/preview", { method: "POST", body: JSON.stringify({ tenant_id: currentTenantId(), patch }) });
+      const payload = await studioApi(el, state, "/phantom-ai/customization/preview", { method: "POST", body: JSON.stringify({ tenant_id: state.scope.tenantId, patch }) });
       state.preview = payload.preview; state.pendingPatch = patch; state.draft = clone(payload.preview.candidate); state.message = payload.preview.valid ? "Preview ready. Nothing has changed for the organization yet." : "Fix the highlighted items before publishing.";
     } catch (error) { state.preview = null; state.message = error.message; }
     state.busy = false; renderStudio(el, state, opts);
   };
   el.querySelector("[data-cust-preview]")?.addEventListener("click", () => runPreview());
   el.querySelector("[data-cust-publish]")?.addEventListener("click", async () => {
-    if (!state.preview?.valid) return;
+    if (state.busy || !state.preview?.valid || !studioCurrent(el, state)) return;
     state.busy = true; state.message = "Publishing this organization version…"; renderStudio(el, state, opts);
     try {
-      const payload = await api("/phantom-ai/customization/publish", { method: "POST", body: JSON.stringify({ tenant_id: currentTenantId(), patch: state.pendingPatch || configurationPatch(state.draft), expected_version: activeConfiguration.version, summary: "Published from Workspace Studio" }) });
-      activeConfiguration = payload.result.configuration; state.draft = clone(activeConfiguration); state.preview = null; state.pendingPatch = null; state.message = `Version ${activeConfiguration.version} is live for this organization.`; applyOrganizationCustomization(activeConfiguration); await fetchVersions(); if (typeof opts.onApplied === "function") opts.onApplied(activeConfiguration);
+      const payload = await studioApi(el, state, "/phantom-ai/customization/publish", { method: "POST", body: JSON.stringify({ tenant_id: state.scope.tenantId, patch: state.pendingPatch || configurationPatch(state.draft), expected_version: state.baseVersion, summary: "Published from Workspace Studio" }) });
+      activeConfiguration = payload.result.configuration; state.baseVersion = activeConfiguration.version; state.draft = clone(activeConfiguration); state.preview = null; state.pendingPatch = null; state.message = `Version ${activeConfiguration.version} is live for this organization.`; applyOrganizationCustomization(activeConfiguration); if (typeof opts.onApplied === "function") opts.onApplied(activeConfiguration); await fetchVersions(el, state).catch(() => {});
     } catch (error) { state.message = error.message; }
     state.busy = false; renderStudio(el, state, opts);
   });
   el.querySelector("[data-cust-ai-form]")?.addEventListener("submit", async (event) => {
-    event.preventDefault(); const message = new FormData(event.currentTarget).get("message"); if (!String(message || "").trim()) return;
+    event.preventDefault(); if (state.busy || !studioCurrent(el, state)) return; const message = new FormData(event.currentTarget).get("message"); if (!String(message || "").trim()) return;
     state.busy = true; state.message = "Phantom is mapping that request to safe workspace settings…"; renderStudio(el, state, opts);
-    try { const payload = await api("/phantom-ai/customization/assistant-plan", { method: "POST", body: JSON.stringify({ tenant_id: currentTenantId(), message }) }); state.preview = payload.preview; state.pendingPatch = payload.plan.patch; state.draft = clone(payload.preview.candidate); state.message = payload.plan.explanations.join(" "); }
+    try { const payload = await studioApi(el, state, "/phantom-ai/customization/assistant-plan", { method: "POST", body: JSON.stringify({ tenant_id: state.scope.tenantId, message }) }); state.preview = payload.preview; state.pendingPatch = payload.plan.patch; state.draft = clone(payload.preview.candidate); state.message = payload.plan.explanations.join(" "); }
     catch (error) { state.message = error.message; }
     state.busy = false; renderStudio(el, state, opts);
   });
-  el.querySelectorAll("[data-cust-rollback]").forEach((button) => { button.onclick = async () => { state.busy = true; state.message = `Restoring version ${button.dataset.custRollback}…`; renderStudio(el, state, opts); try { const payload = await api("/phantom-ai/customization/rollback", { method: "POST", body: JSON.stringify({ tenant_id: currentTenantId(), version: Number(button.dataset.custRollback) }) }); activeConfiguration = payload.result.configuration; state.draft = clone(activeConfiguration); state.preview = null; applyOrganizationCustomization(activeConfiguration); await fetchVersions(); state.message = `Restored as version ${activeConfiguration.version}.`; if (typeof opts.onApplied === "function") opts.onApplied(activeConfiguration); } catch (error) { state.message = error.message; } state.busy = false; renderStudio(el, state, opts); }; });
+  el.querySelectorAll("[data-cust-rollback]").forEach((button) => { button.onclick = async () => { if (state.busy || !studioCurrent(el, state)) return; state.busy = true; state.message = `Restoring version ${button.dataset.custRollback}…`; renderStudio(el, state, opts); try { const payload = await studioApi(el, state, "/phantom-ai/customization/rollback", { method: "POST", body: JSON.stringify({ tenant_id: state.scope.tenantId, version: Number(button.dataset.custRollback) }) }); activeConfiguration = payload.result.configuration; state.baseVersion = activeConfiguration.version; state.draft = clone(activeConfiguration); state.preview = null; state.pendingPatch = null; applyOrganizationCustomization(activeConfiguration); state.message = `Restored as version ${activeConfiguration.version}.`; if (typeof opts.onApplied === "function") opts.onApplied(activeConfiguration); await fetchVersions(el, state).catch(() => {}); } catch (error) { state.message = error.message; } state.busy = false; renderStudio(el, state, opts); }; });
   el.querySelector("[data-cust-defaults]")?.addEventListener("click", async () => {
+    if (state.busy || !studioCurrent(el, state)) return;
     if (!window.confirm("Restore the PhantomForce workspace layout? Organization records and files will stay intact.")) return;
     state.busy = true; state.message = "Restoring safe defaults…"; renderStudio(el, state, opts);
-    try { const payload = await api("/phantom-ai/customization/reset", { method: "POST", body: JSON.stringify({ tenant_id: currentTenantId() }) }); activeConfiguration = payload.result.configuration; state.draft = clone(activeConfiguration); state.preview = null; applyOrganizationCustomization(activeConfiguration); await fetchVersions(); state.message = "PhantomForce defaults restored. Organization data was not deleted."; if (typeof opts.onApplied === "function") opts.onApplied(activeConfiguration); } catch (error) { state.message = error.message; }
+    try { const payload = await studioApi(el, state, "/phantom-ai/customization/reset", { method: "POST", body: JSON.stringify({ tenant_id: state.scope.tenantId }) }); activeConfiguration = payload.result.configuration; state.baseVersion = activeConfiguration.version; state.draft = clone(activeConfiguration); state.preview = null; state.pendingPatch = null; applyOrganizationCustomization(activeConfiguration); state.message = "PhantomForce defaults restored. Organization data was not deleted."; if (typeof opts.onApplied === "function") opts.onApplied(activeConfiguration); await fetchVersions(el, state).catch(() => {}); } catch (error) { state.message = error.message; }
     state.busy = false; renderStudio(el, state, opts);
   });
 }
 
 export async function renderCustomizationStudio(el, opts = {}) {
+  for (const [element] of studios) if (!element.isConnected) studios.delete(element);
+  const state = { scope: captureScope(), draft: null, baseVersion: null, versions: [], preview: null, pendingPatch: null, busy: false, message: "" };
+  studios.set(el, state);
   el.innerHTML = `<div class="cust-loading">Loading this organization’s workspace settings…</div>`;
   if (!activeConfiguration || activeConfiguration.tenantId !== currentTenantId()) await loadOrganizationCustomization();
-  if (!activeConfiguration) activeConfiguration = defaultConfiguration();
-  try { await fetchVersions(); } catch { activeVersions = []; }
-  renderStudio(el, { draft: clone(activeConfiguration), preview: null, pendingPatch: null, busy: false, message: "" }, opts);
+  if (!studioCurrent(el, state)) return;
+  if (!activeConfiguration || activeConfiguration.tenantId !== state.scope.tenantId) activeConfiguration = defaultConfiguration();
+  state.draft = clone(activeConfiguration); state.baseVersion = activeConfiguration.version;
+  try { await fetchVersions(el, state); } catch { state.versions = []; }
+  renderStudio(el, state, opts);
 }

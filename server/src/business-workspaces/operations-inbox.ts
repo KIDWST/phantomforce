@@ -99,7 +99,7 @@ function validateDocument(value: unknown, tenantId: string): InboxDocument {
   if (doc.tenantId !== tenantId || categoryIds.size !== doc.categories.length || !categoryIds.has("general")
     || new Set(doc.categories.map(row => row.name.toLowerCase())).size !== doc.categories.length
     || doc.items.some(row => row.tenantId !== tenantId || row.id !== identity(tenantId, row.source, row.sourceId)
-      || row.source.startsWith("native-")
+      || row.source.startsWith("native-") || row.source === "hosted-intake"
       || ids.has(row.id) || !ids.add(row.id) || !categoryIds.has(row.categoryId)
       || row.readOnlySource !== (row.origin === "source") || (row.origin === "manual") !== (row.source === "manual")
       || ((row.lastObservedAt === null) !== (row.expiresAt === null))
@@ -156,6 +156,7 @@ function assertCategory(doc: InboxDocument, id: string) { if (!doc.categories.so
 
 export async function collectOperationsInboxSources(tenantId: string, projectors: OperationsInboxProjector[] = []): Promise<OperationsInboxSourceResult[]> {
   operationsInboxDocumentPath(tenantId);
+  if (projectors.some(row => row.source.id.startsWith("native-") || row.source.id === "hosted-intake")) throw invalidInput();
   return Promise.all(projectors.map(async projector => {
     try {
       const items = await projector.load(tenantId);
@@ -179,7 +180,7 @@ function mergeSources(doc: InboxDocument, results: OperationsInboxSourceResult[]
   for (const result of results) {
     if (result.failed) continue;
     const source = sourceKey.parse(result.source.id);
-    if (source === "manual" || source.startsWith("native-")) throw invalidInput();
+    if (source === "manual" || source.startsWith("native-") || source === "hosted-intake") throw invalidInput();
     const seen = new Set<string>();
     for (const raw of result.items) {
       const sourceId = z.string().min(1).max(500).parse(raw.sourceId), id = identity(doc.tenantId, source, sourceId);
@@ -236,22 +237,25 @@ export type OperationsInboxEphemeralAdapter = { read: () => Promise<OperationsIn
   triage: (id: string, input: unknown) => Promise<OperationsInboxItem | null> };
 export function mergeOperationsInboxEphemeral(tenantId: string, base: Awaited<ReturnType<typeof getOperationsInbox>>, privateSnapshot: OperationsInboxEphemeralSnapshot) {
   operationsInboxDocumentPath(tenantId);
-  if (!Array.isArray(privateSnapshot.items) || !Array.isArray(privateSnapshot.sources) || base.items.length > 10000 || privateSnapshot.items.length > 1000 || privateSnapshot.sources.length > 20) throw businessError("INBOX_CAPACITY", "The private source view reached its explicit limit.", 409);
+  if (!Array.isArray(privateSnapshot.items) || !Array.isArray(privateSnapshot.sources) || base.items.length > 10000 || privateSnapshot.items.length > 2000 || privateSnapshot.sources.length > 20) throw businessError("INBOX_CAPACITY", "The private source view reached its explicit limit.", 409);
   const checkedSource = z.object({ id: sourceKey, label, available: z.boolean(), connectionState: z.string().max(100),
     analyticsState: z.enum(["connected", "not_connected", "not_applicable"]), inboxState: z.enum(["ready", "partial", "adapter_required", "not_configured", "error"]),
     detail: z.string().max(2000), lastSyncedAt: timestamp.nullable() }).strict();
   const sourceIds = new Set<string>(), privateSources: OperationsInboxSource[] = [], ids = new Set(base.items.map(item => item.id));
   for (const raw of privateSnapshot.sources) {
     const source = checkedSource.parse(raw);
-    if (!sourceKey.safeParse(source.id).success || !source.id.startsWith("native-") || sourceIds.has(source.id)
+    if (!sourceKey.safeParse(source.id).success || !(source.id.startsWith("native-") || source.id === "hosted-intake") || sourceIds.has(source.id)
       || base.sources.some(row => row.id === source.id)) throw invalidInput();
     sourceIds.add(source.id); label.parse(source.label);
     if (source.lastSyncedAt !== null) timestamp.parse(source.lastSyncedAt);
     privateSources.push(source);
   }
+  const sourceCounts = new Map<string, number>();
   const extra = privateSnapshot.items.map(raw => {
     const item = itemSchema.parse(raw);
     if (item.tenantId !== tenantId || !sourceIds.has(item.source) || ids.has(item.id) || item.origin !== "source" || !item.readOnlySource) throw invalidInput();
+    const count = (sourceCounts.get(item.source) || 0) + 1; sourceCounts.set(item.source, count);
+    if (count > (item.source === "hosted-intake" ? 200 : 1000)) throw businessError("INBOX_CAPACITY", "The private source view reached its explicit limit.", 409);
     ids.add(item.id); return { ...item, url: safeUrl(item.url) };
   });
   // The disabled legacy reader is superseded only in this response. Saved

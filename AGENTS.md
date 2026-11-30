@@ -104,6 +104,15 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **Private workspace intake and effective customization (2026-11-29)** - build
+  `phantom-live-20261129-263` adds hosted private question/review/concern forms
+  for authorized workspaces, paused creation, content-bound retry receipts and
+  canonical Inbox triage with separate fixed submission analytics. Existing
+  published brand names, labels/order, fonts and surfaces apply after profile
+  defaults. Failed switches restore only the original tenant/login; Studio
+  drafts and protected utility access remain isolated. No external account
+  grant, website mapping, message or testimonial publication is implied. See
+  `docs/quality/WORKSPACE_INTAKE_CUSTOMIZATION_20261129.md`.
 - **Native YouTube workspace connections (2026-11-29)** - build
   `phantom-live-20261129-262` adds independent multi-channel connections, actual
   OAuth/refresh/channel verification, bounded recurring verification and expiry,

@@ -1,9 +1,9 @@
 /* Provider-verified social accounts. Public references never imply authorization. */
-import { currentTenantId, session as accessSession } from "./store.js?v=phantom-live-20261129-262";
-import { loadSocialAccounts, saveSocialAccounts } from "./contenthub.js?v=phantom-live-20261129-262";
-import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261129-262";
-import { renderYouTubeWorkspaceSettings } from "./youtube-workspace-settings.js?v=phantom-live-20261129-262";
-import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261129-262";
+import { currentTenantId, session as accessSession } from "./store.js?v=phantom-live-20261129-263";
+import { loadSocialAccounts, saveSocialAccounts } from "./contenthub.js?v=phantom-live-20261129-263";
+import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261129-263";
+import { renderYouTubeWorkspaceSettings } from "./youtube-workspace-settings.js?v=phantom-live-20261129-263";
+import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261129-263";
 
 const API = "/phantom-ai/ops/social-oauth";
 const esc = (value = "") => String(value).replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);

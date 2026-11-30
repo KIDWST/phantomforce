@@ -4,6 +4,84 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "effective-published-workspace-customization",
+      "status": "active",
+      "title": "Published workspace cosmetics remain effective without changing access",
+      "ownerDecision": "Keep distinct ChicagoShots, Hot Flash Docs and Gridiron Queens defaults while applying explicit published names, navigation labels/order, canonical fonts and surfaces for the selected tenant. Preserve protected utility placement and permission flags. Draft edits cannot become published configuration. Failed switches restore only the same tenant and login after reopening its request boundary.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/workspace-experience.js",
+          "pattern": "WORKSPACE_FONTS[\\s\\S]*WORKSPACE_SURFACES[\\s\\S]*workspaceDisplayName[\\s\\S]*configuration.tenantId !== tenantId[\\s\\S]*permission flags"
+        },
+        {
+          "file": "app/js/main.js",
+          "pattern": "originalTenant === currentTenantId\\(\\)[\\s\\S]*originalLogin === session.token\\(\\)[\\s\\S]*renderConsole\\(\\)"
+        },
+        {
+          "file": "app/js/customization.js",
+          "pattern": "STRUCTURAL_NAV_MODULES[\\s\\S]*workspaceDisplayName[\\s\\S]*navZone: \"bottom\"[\\s\\S]*composeWorkspaceNavigation"
+        },
+        {
+          "file": "app/index.html",
+          "pattern": "family=DM\\+Sans[\\s\\S]*family=IBM\\+Plex\\+Sans[\\s\\S]*family=Source\\+Sans\\+3[\\s\\S]*family=Space\\+Grotesk"
+        }
+      ]
+    },
+    {
+      "id": "workspace-private-hosted-intake",
+      "status": "active",
+      "title": "Workspace contact forms keep private committed receipts and independent analytics",
+      "ownerDecision": "Every authorized workspace can collect private questions, reviews and concerns through its own immutable hosted form. New forms start paused. Public input cannot select a tenant, status, consent or publication. Exact committed retries retain stable content-bound receipts; unknown files and corrupt data remain preserved. Unified Inbox and linked analytics read the canonical private intake owner without saving duplicate bodies. No actual social connection, outbound response or testimonial publication is implied.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/business-workspaces/workspace-intake-store.ts",
+          "pattern": "quoteConsent: z.literal\\(false\\)[\\s\\S]*createWorkspaceIntake[\\s\\S]*enabled: false[\\s\\S]*submitWorkspaceIntake[\\s\\S]*contentHash"
+        },
+        {
+          "file": "server/src/business-workspaces/workspace-intake-routes.ts",
+          "pattern": "loadCurrentSession[\\s\\S]*membership.length !== 1[\\s\\S]*request.ip[\\s\\S]*beforeCreate"
+        },
+        {
+          "file": "server/src/business-workspaces/workspace-intake-projections.ts",
+          "pattern": "readWorkspaceIntakeSubmissions[\\s\\S]*hosted-intake[\\s\\S]*analyticsAdaptersFactory"
+        },
+        {
+          "file": "server/src/business-workspaces/private-inbox-adapters.ts",
+          "pattern": "composePrivateInboxAdapters[\\s\\S]*adapter\\[method\\][\\s\\S]*triage"
+        },
+        {
+          "file": "server/src/index.ts",
+          "pattern": "registerWorkspaceIntakeRoutes\\(app\\)[\\s\\S]*composePrivateInboxAdapters[\\s\\S]*workspaceIntakeProjections.analyticsAdaptersFactory"
+        },
+        {
+          "file": "app/js/workspace-intake-public.js",
+          "pattern": "credentials: 'omit'[\\s\\S]*payload.received !== true[\\s\\S]*Object.freeze"
+        },
+        {
+          "file": "app/js/workspace-intake-settings.js",
+          "pattern": "verifiedIntakeShareUrl[\\s\\S]*pf:business-switch-start[\\s\\S]*payload, tenant"
+        },
+        {
+          "file": "ops/admin-live/admin-static-server.mjs",
+          "pattern": "workspace-intake[\\s\\S]*app/intake.html[\\s\\S]*frame-ancestors"
+        },
+        {
+          "file": "app/js/business-hub.js",
+          "pattern": "renderWorkspaceIntakeSettings[\\s\\S]*data-workspace-intake-settings"
+        }
+      ],
+      "forbiddenPatterns": [
+        {
+          "file": "app/js/workspace-intake-public.js",
+          "pattern": "(?:localStorage|sessionStorage|indexedDB)\\."
+        },
+        {
+          "file": "app/js/workspace-intake-settings.js",
+          "pattern": "(?:localStorage|sessionStorage|indexedDB)\\."
+        }
+      ]
+    },
+    {
       "id": "native-youtube-workspace-connections-and-private-projections",
       "status": "active",
       "title": "YouTube channels remain independent per workspace and private data has one durable owner",

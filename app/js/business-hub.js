@@ -1,6 +1,7 @@
-import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261129-262";
-import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261129-262";
-import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261129-262";
+import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261129-263";
+import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261129-263";
+import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261129-263";
+import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261129-263";
 
 const mounted = new WeakMap();
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -69,14 +70,16 @@ export function renderBusinessHub(root, options = {}) {
   const businessId = options.businessId || currentWs();
   const profile = getBusinessProfile(options.profile || businessId);
   const prior = mounted.get(root);
-  if (prior) prior.disposed = true;
+  if (prior) { prior.disposed = true; prior.disposeIntake?.(); }
   const remote = Boolean(session.token?.() || ctx.session?.database || ctx.session?.localCustomer);
   const state = {
     businessId, disposed: false, section: String(options.section || "overview").replace(/^business-/, ""),
-    status: remote ? "loading" : "ready", records: remote ? [] : scoped(store.state.businessWorkItems, businessId),
+    status: remote && String(options.section || "overview").replace(/^business-/, "") !== "channels" ? "loading" : "ready", records: remote ? [] : scoped(store.state.businessWorkItems, businessId),
     canManage: !remote && canManageLocalBusiness(ctx.session), search: "", filter: "all", focus: "all", error: "", notice: "", busy: false, editor: null,
   };
   mounted.set(root, state);
+  let intakeController = null;
+  state.disposeIntake = () => intakeController?.destroy();
   const active = () => !state.disposed && mounted.get(root) === state && currentWs() === businessId;
   const currentRecord = (id) => state.records.find((record) => record.id === id && recordScope(record) === businessId);
   const navigate = (route) => { if (active()) options.navigate?.(route); };
@@ -84,6 +87,7 @@ export function renderBusinessHub(root, options = {}) {
 
   async function refresh() {
     if (!remote || !active()) return;
+    if (state.section === "channels") return intakeController?.refresh();
     state.status = "loading"; state.error = ""; paint();
     try {
       const payload = await request(businessId);
@@ -227,7 +231,7 @@ export function renderBusinessHub(root, options = {}) {
   }
 
   function channelsView() {
-    return `<section class="business-panel"><div class="business-panel-heading"><h1>Channels</h1><button type="button" class="business-button" data-business-route="settings">Manage connections →</button></div><div class="business-channel-grid">${profile.channels.map((channel) => `<article class="business-channel-card"><span class="business-channel-icon" aria-hidden="true">${esc(channel.name.slice(0, 1))}</span><div><h3>${esc(channel.name)}</h3><p>${esc(channel.detail)}</p><span class="business-connection-state">Verify in connections</span></div><button type="button" class="business-button business-button-small" data-business-route="${esc(channel.route)}">Open →</button></article>`).join("")}</div>${profile.supportEmail ? `<div class="business-support"><span>Customer contact</span><a href="mailto:${esc(profile.supportEmail)}">${esc(profile.supportEmail)}</a></div>` : ""}</section>`;
+    return `<section class="business-panel"><div class="business-panel-heading"><h1>Channels</h1><button type="button" class="business-button" data-business-route="settings">Manage connections →</button></div><div class="business-channel-grid">${profile.channels.map((channel) => `<article class="business-channel-card"><span class="business-channel-icon" aria-hidden="true">${esc(channel.name.slice(0, 1))}</span><div><h3>${esc(channel.name)}</h3><p>${esc(channel.detail)}</p><span class="business-connection-state">Verify in connections</span></div><button type="button" class="business-button business-button-small" data-business-route="${esc(channel.route)}">Open →</button></article>`).join("")}</div>${profile.supportEmail ? `<div class="business-support"><span>Customer contact</span><a href="mailto:${esc(profile.supportEmail)}">${esc(profile.supportEmail)}</a></div>` : ""}</section>${remote ? '<div data-workspace-intake-settings></div>' : '<p class="business-muted">Sign in to manage this workspace’s hosted contact form.</p>'}`;
   }
 
   function editorView() {
@@ -250,13 +254,16 @@ export function renderBusinessHub(root, options = {}) {
 
   function paint() {
     if (!active()) return;
+    intakeController?.destroy(); intakeController = null;
     root.innerHTML = `<div class="business-hub business-${esc(profile.id)}" data-business-hub="${esc(businessId)}" aria-busy="${state.status === "loading"}">
       ${state.error ? `<div class="business-alert" role="alert">${esc(state.error)}</div>` : ""}${state.notice ? `<div class="business-notice" role="status">${esc(state.notice)}</div>` : ""}
-      ${state.status === "ready" && !state.canManage ? '<div class="business-notice">View-only access. Your business administrator manages records.</div>' : ""}
+      ${state.section !== "channels" && state.status === "ready" && !state.canManage ? '<div class="business-notice">View-only access. Your business administrator manages records.</div>' : ""}
       ${editorView()}
       ${state.section === "overview" ? `<div class="business-page-heading"><h1>${profile.id === "client-chicagoshots" ? "Studio desk" : profile.id === "occasionally-odd" ? "Workroom" : "Project desk"}</h1><p class="business-muted">${profile.id === "client-chicagoshots" ? "Shoots, edits, and client handoffs — in priority order." : "Deadlines, reviews, and the next steps for your saved work."}</p></div>${metrics()}${focusView()}${workList()}` : state.section === "calendar" ? calendarView() : state.section === "templates" ? templatesView() : state.section === "assets" ? assetsView() : state.section === "channels" ? channelsView() : workList()}
     </div>`;
     bind();
+    const intakeRoot = root.querySelector('[data-workspace-intake-settings]');
+    if (intakeRoot) intakeController = renderWorkspaceIntakeSettings(intakeRoot, { getTenant: () => currentWs(), getToken: () => session.token?.() || '', getSessionId: () => ctx.session?.sessionId || '' });
   }
 
   function bind() {
@@ -318,6 +325,6 @@ export function renderBusinessHub(root, options = {}) {
     });
   }
   paint();
-  if (remote) void refresh();
-  return { dispose() { state.disposed = true; }, refresh };
+  if (remote && state.section !== "channels") void refresh();
+  return { dispose() { state.disposed = true; intakeController?.destroy(); }, refresh };
 }

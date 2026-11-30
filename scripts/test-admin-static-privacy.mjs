@@ -72,6 +72,14 @@ try {
   assert.equal(relay.status, 200); assert.equal(relay.headers["referrer-policy"], "no-referrer"); assert.equal(relay.headers["cache-control"], "private, no-store");
   assert.equal(relay.headers["x-frame-options"], "DENY"); assert.ok(relay.headers["content-security-policy"].includes("default-src 'none'"));
   assert.ok(!output.includes("fixture-code")); assert.ok(!output.includes("fixture-state"));
+  assert.equal((await get("/app/intake.html?workspace=fixture&form=" + "F".repeat(43))).status, 404, "Missing public intake cannot boot the authenticated SPA.");
+  await put("app/intake.html", "PUBLIC_INTAKE");
+  const intake = await get("/app/intake.html?workspace=fixture&form=" + "F".repeat(43));
+  assert.equal(intake.status, 200); assert.equal(intake.body, "PUBLIC_INTAKE"); assert.equal(intake.headers["referrer-policy"], "no-referrer");
+  assert.equal(intake.headers["x-frame-options"], "DENY"); assert.ok(intake.headers["content-security-policy"].includes("connect-src 'self'"));
+  const intakeApi = "/api/public/workspace-intake/Fixture_brand-1/" + "F".repeat(43);
+  assert.equal(JSON.parse((await get(intakeApi)).body).fixtureProxyPath, intakeApi);
+  assert.equal(JSON.parse((await get(intakeApi + "/submissions")).body).fixtureProxyPath, intakeApi + "/submissions");
   assert.equal(JSON.parse((await get("/api/native-google/configuration")).body).fixtureProxyPath, "/api/native-google/configuration");
   for (const [route, marker] of [["/", "PUBLIC_APP"], ["/app/some-client-route", "PUBLIC_APP"], ["/app/js/main.js", "PUBLIC_SCRIPT"], ["/index.html", "PUBLIC_WEBSITE"],
     ["/void.js", "PUBLIC_VOID"], ["/void.css", "PUBLIC_STYLE"], ["/favicon.svg", "PUBLIC_ICON"], ["/assets/logo.svg", "PUBLIC_ASSET"],

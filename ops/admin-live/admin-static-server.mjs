@@ -273,6 +273,7 @@ function shouldProxy(urlPath) {
     || urlPath === "/api/public/occasionally-odd/inquiries"
     || urlPath === "/api/public/chicagoshots/website-events"
     || urlPath === "/api/public/chicagoshots/feedback"
+    || /^\/api\/public\/workspace-intake\/[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\/[A-Za-z0-9_-]{43}(?:\/submissions)?$/u.test(urlPath)
     || urlPath === "/session"
     || urlPath === "/sessions"
     || urlPath === "/orgs"
@@ -1021,6 +1022,12 @@ createServer(async (req, res) => {
     res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
     res.setHeader("Cross-Origin-Opener-Policy", "unsafe-none");
   }
+  if (urlPath === "/app/intake.html") {
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("X-Frame-Options", "DENY");
+  }
   if (urlPath === "/generate" || urlPath.startsWith("/generate/job/") || urlPath === "/api/creative-engine/status") {
     try { ownerMediaScope(req.headers); }
     catch (error) { sendJson(res, error.statusCode, { error: error.code, message: error.message, status: "not_configured" }); return; }
@@ -1086,7 +1093,7 @@ createServer(async (req, res) => {
     const info = await stat(target);
     if (info.isDirectory()) target = path.join(target, "index.html");
   } catch {
-    if (urlPath !== "/app/google-mailbox-callback.html" && req.url?.startsWith("/app/") && !(await fileExists(target))) {
+    if (!["/app/google-mailbox-callback.html", "/app/intake.html"].includes(urlPath) && req.url?.startsWith("/app/") && !(await fileExists(target))) {
       target = path.join(repoRoot, "app", "index.html");
     }
   }
@@ -1111,6 +1118,7 @@ createServer(async (req, res) => {
     "cache-control": ext === ".html" ? "no-store" : "public, max-age=30",
     ...securityHeaders(),
     ...(urlPath === "/app/google-mailbox-callback.html" ? { "cache-control": "private, no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY" } : {}),
+    ...(urlPath === "/app/intake.html" ? { "referrer-policy": "no-referrer", "x-frame-options": "DENY" } : {}),
   });
   createReadStream(target).pipe(res);
 }).listen(port, host, () => {

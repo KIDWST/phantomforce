@@ -24,6 +24,9 @@ import { registerAnalyticsSourceRoutes } from "./business-workspaces/analytics-s
 import { registerNativeGmailRoutes } from "./business-workspaces/native-gmail-routes.js";
 import { registerNativeYouTubeRoutes } from "./business-workspaces/native-youtube-routes.js";
 import { createNativeYouTubeWorkspaceProjections } from "./business-workspaces/native-youtube-workspace-projections.js";
+import { registerWorkspaceIntakeRoutes } from "./business-workspaces/workspace-intake-routes.js";
+import { createWorkspaceIntakeProjections } from "./business-workspaces/workspace-intake-projections.js";
+import { composePrivateInboxAdapters } from "./business-workspaces/private-inbox-adapters.js";
 import { registerNativeGoogleOperatorRoutes } from "./connectors/native-gmail-operator-routes.js";
 import { createNativeGmailService } from "./connectors/native-gmail-service.js";
 import { registerChicagoShotsFeedbackRoutes } from "./business-workspaces/chicagoshots-feedback-routes.js";
@@ -1085,8 +1088,13 @@ app.addHook("preHandler", async (request, reply) => {
 app.addHook("preHandler", paywallPreHandler);
 registerCommerceRoutes(app);
 const nativeYouTubeProjections = createNativeYouTubeWorkspaceProjections({ runtime: () => nativeGmailService.youtubeRuntime() });
-registerOperationsInboxRoutes(app, { ephemeralFactory: nativeYouTubeProjections.inboxFactory });
-registerAnalyticsSourceRoutes(app, { additionalAdaptersFactory: nativeYouTubeProjections.analyticsAdaptersFactory });
+const workspaceIntakeProjections = createWorkspaceIntakeProjections({ categories: tenantId => listOperationsInboxCategories(tenantId) });
+registerWorkspaceIntakeRoutes(app);
+registerOperationsInboxRoutes(app, { ephemeralFactory: actor => composePrivateInboxAdapters([
+  { adapter: nativeYouTubeProjections.inboxFactory(actor), unavailable: { id: "native-youtube", label: "YouTube comments", available: false, connectionState: "unavailable", analyticsState: "not_connected", inboxState: "error", detail: "Private YouTube comments could not be verified. Other sources remain available.", lastSyncedAt: null } },
+  { adapter: workspaceIntakeProjections.inboxFactory(actor), unavailable: { id: "hosted-intake", label: "Hosted contact form", available: false, connectionState: "unavailable", analyticsState: "not_connected", inboxState: "error", detail: "Private contact submissions could not be verified. Other sources remain available.", lastSyncedAt: null } },
+]) });
+registerAnalyticsSourceRoutes(app, { additionalAdaptersFactory: actor => [...nativeYouTubeProjections.analyticsAdaptersFactory(actor), ...workspaceIntakeProjections.analyticsAdaptersFactory(actor)] });
 registerNativeGmailRoutes(app, { runtime: nativeGmailService.runtime });
 registerNativeYouTubeRoutes(app, { runtime: () => nativeGmailService.youtubeRuntime() });
 registerNativeGoogleOperatorRoutes(app, { store: nativeGmailService.store, update: nativeGmailService.update, canEdit: nativeGmailService.canEdit, repairRequired: nativeGmailService.repairRequired, maintenanceReady: nativeGmailService.maintenanceReady });

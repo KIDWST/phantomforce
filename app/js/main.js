@@ -7,61 +7,62 @@ import {
   loadPhantomLoop, savePhantomLoop, loopProviderName, LOOP_PROVIDERS, TOOL_SPINE,
   loadPhantomLaneConfig, savePhantomLaneConfig, PHANTOM_LANES, PHANTOM_LANE_TARGETS, phantomLaneTargetName,
   workspaceStorageGetItem, databaseSessionFromLogin,
-} from "./store.js?v=phantom-live-20261129-262";
+} from "./store.js?v=phantom-live-20261129-263";
 import {
   loadOrganizationPulse, loadBrainContract, pulseAttentionItems, brainContractAttentionItems, cachedOrganizationPulse,
-} from "./organizationpulse.js?v=phantom-live-20261129-262";
-import { handleCommand, handleSmartCommand } from "./command.js?v=phantom-live-20261129-262";
-import { WORKSPACE_DEFS, missionWidgets, esc, selectAccountingTab } from "./workspaces.js?v=phantom-live-20261129-262";
-import { renderOrganizationPanel } from "./organization.js?v=phantom-live-20261129-262";
-import { createPhantomCharacter } from "./character.js?v=phantom-live-20261129-262";
-import { renderUnifiedAnalytics } from "./analytics-hub.js?v=phantom-live-20261129-262";
-import { renderMediaStudio } from "./medialab.js?v=phantom-live-20261129-262";
-import { createPhantomStage3D } from "./phantom-3d.js?v=phantom-live-20261129-262";
-import { renderFlowMap, flowSummary } from "./flowmap.js?v=phantom-live-20261129-262";
-import { mountPhantomWire, mountAgentConsole } from "./agentops.js?v=phantom-live-20261129-262";
-import { activatePhantomAiTab, mountPhantomAI, queuePhantomAiPrompt } from "./phantomai.js?v=phantom-live-20261129-262";
-import { renderPhantomHunter } from "./phantomhunter.js?v=phantom-live-20261129-262";
-import { renderAutomation, renderDeveloperAutopilotPanel, renderDeveloperAgentRunsPanel, selectAutomationSection } from "./brandops.js?v=phantom-live-20261129-262";
-import { renderPlanner } from "./planner.js?v=phantom-live-20261129-262";
-import { renderVacationMode, cachedVacationStatus } from "./vacation.js?v=phantom-live-20261129-262";
-import { renderSiteStudio } from "./sitestudio.js?v=phantom-live-20261129-262";
-import { renderPromptLibrary } from "./promptlibrary.js?v=phantom-live-20261129-262";
-import { setCompanionState, setCompanionMode, companionMode, refreshCompanionCore } from "./companion.js?v=phantom-live-20261129-262";
-import { mountDesktopContextWidget } from "./desktop-context.js?v=phantom-live-20261129-262";
-import { getOperatorInfrastructureStatus, getOperatorSettings, hydrateOperatorRuntimeSettings, renderOperatorMiniSettings, renderOperatorSettings } from "./settings.js?v=phantom-live-20261129-262";
-import { getRembgStatus, getMediaEngineHealth } from "./mediabackend.js?v=phantom-live-20261129-262";
-import { mountAmbient } from "./ambient.js?v=phantom-live-20261129-262";
-import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261129-262";
-import { registerContentAsset, renderContentHub } from "./contenthub.js?v=phantom-live-20261129-262";
-import { renderChicagoShotsStudio } from "./chicagoshots-studio.js?v=phantom-live-20261129-262";
-import { renderOperationsInbox } from "./operations-inbox.js?v=phantom-live-20261129-262";
+} from "./organizationpulse.js?v=phantom-live-20261129-263";
+import { handleCommand, handleSmartCommand } from "./command.js?v=phantom-live-20261129-263";
+import { WORKSPACE_DEFS, missionWidgets, esc, selectAccountingTab } from "./workspaces.js?v=phantom-live-20261129-263";
+import { renderOrganizationPanel } from "./organization.js?v=phantom-live-20261129-263";
+import { createPhantomCharacter } from "./character.js?v=phantom-live-20261129-263";
+import { renderUnifiedAnalytics } from "./analytics-hub.js?v=phantom-live-20261129-263";
+import { renderMediaStudio } from "./medialab.js?v=phantom-live-20261129-263";
+import { createPhantomStage3D } from "./phantom-3d.js?v=phantom-live-20261129-263";
+import { renderFlowMap, flowSummary } from "./flowmap.js?v=phantom-live-20261129-263";
+import { mountPhantomWire, mountAgentConsole } from "./agentops.js?v=phantom-live-20261129-263";
+import { activatePhantomAiTab, mountPhantomAI, queuePhantomAiPrompt } from "./phantomai.js?v=phantom-live-20261129-263";
+import { renderPhantomHunter } from "./phantomhunter.js?v=phantom-live-20261129-263";
+import { renderAutomation, renderDeveloperAutopilotPanel, renderDeveloperAgentRunsPanel, selectAutomationSection } from "./brandops.js?v=phantom-live-20261129-263";
+import { renderPlanner } from "./planner.js?v=phantom-live-20261129-263";
+import { renderVacationMode, cachedVacationStatus } from "./vacation.js?v=phantom-live-20261129-263";
+import { renderSiteStudio } from "./sitestudio.js?v=phantom-live-20261129-263";
+import { renderPromptLibrary } from "./promptlibrary.js?v=phantom-live-20261129-263";
+import { setCompanionState, setCompanionMode, companionMode, refreshCompanionCore } from "./companion.js?v=phantom-live-20261129-263";
+import { mountDesktopContextWidget } from "./desktop-context.js?v=phantom-live-20261129-263";
+import { getOperatorInfrastructureStatus, getOperatorSettings, hydrateOperatorRuntimeSettings, renderOperatorMiniSettings, renderOperatorSettings } from "./settings.js?v=phantom-live-20261129-263";
+import { getRembgStatus, getMediaEngineHealth } from "./mediabackend.js?v=phantom-live-20261129-263";
+import { mountAmbient } from "./ambient.js?v=phantom-live-20261129-263";
+import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261129-263";
+import { registerContentAsset, renderContentHub } from "./contenthub.js?v=phantom-live-20261129-263";
+import { renderChicagoShotsStudio } from "./chicagoshots-studio.js?v=phantom-live-20261129-263";
+import { renderOperationsInbox } from "./operations-inbox.js?v=phantom-live-20261129-263";
 import {
   databaseLogout, databaseStart2faSetup, databaseConfirm2fa, databaseRegenerate2faBackupCodes, databaseDisable2fa,
   switchOrg, fetchAuthMe, fetchEntitlementsSummary,
-} from "./orgs.js?v=phantom-live-20261129-262";
-import { renderPhantomStore } from "./phantomstore.js?v=phantom-live-20261129-262";
-import { renderPhantomPlay } from "./phantomplay.js?v=phantom-live-20261129-262";
+} from "./orgs.js?v=phantom-live-20261129-263";
+import { renderPhantomStore } from "./phantomstore.js?v=phantom-live-20261129-263";
+import { renderPhantomPlay } from "./phantomplay.js?v=phantom-live-20261129-263";
 // PhantomPlay V2 platform shell (Home/Solo/Friends/Workspace/Dev Hub) - opt-in
 // while it hardens: set localStorage "pf.phantomplay.v2" = "1" (the V2 shell has
 // a "Classic view" button to switch back). Classic stays the default experience.
-import { renderPhantomPlay as renderPhantomPlayV2 } from "./phantomplay-v2.js?v=phantom-live-20261129-262";
+import { renderPhantomPlay as renderPhantomPlayV2 } from "./phantomplay-v2.js?v=phantom-live-20261129-263";
 const phantomPlayV2Opted = () => { try { return localStorage.getItem("pf.phantomplay.v2") === "1"; } catch { return false; } };
 import {
   customizeNavigation,
   loadOrganizationCustomization,
   renderBusinessBrand,
-} from "./customization.js?v=phantom-live-20261129-262";
-import { mountMissionControl } from "./missioncontrol.js?v=phantom-live-20261129-262";
-import { initCommandOS, applyCommandExecutionMode } from "./command-os.js?v=phantom-live-20261129-262";
-import { createRouteRegistry } from "./product-grammar.js?v=phantom-live-20261129-262";
-import { BUSINESS_PROFILES, getBusinessProfile, businessNavigation, businessCanOpenRoute } from "./business-profiles.js?v=phantom-live-20261129-262";
-import { renderBusinessHub } from "./business-hub.js?v=phantom-live-20261129-262";
-import { renderCommerceWorkspace } from "./commerce-workspace.js?v=phantom-live-20261129-262";
-import { installBusinessRequestBoundary } from "./business-boundary.js?v=phantom-live-20261129-262";
-import { workspaceChoices, createWorkspaceCatalog, workspaceOptionMarkup, createWorkspaceAccessOpener, closeWorkspaceAccess, setDatabaseOrganizationSwitching } from "./workspace-access.js?v=phantom-live-20261129-262";
+} from "./customization.js?v=phantom-live-20261129-263";
+import { mountMissionControl } from "./missioncontrol.js?v=phantom-live-20261129-263";
+import { initCommandOS, applyCommandExecutionMode } from "./command-os.js?v=phantom-live-20261129-263";
+import { createRouteRegistry } from "./product-grammar.js?v=phantom-live-20261129-263";
+import { BUSINESS_PROFILES, getBusinessProfile, businessNavigation, businessCanOpenRoute } from "./business-profiles.js?v=phantom-live-20261129-263";
+import { renderBusinessHub } from "./business-hub.js?v=phantom-live-20261129-263";
+import { renderCommerceWorkspace } from "./commerce-workspace.js?v=phantom-live-20261129-263";
+import { installBusinessRequestBoundary } from "./business-boundary.js?v=phantom-live-20261129-263";
+import { workspaceChoices, createWorkspaceCatalog, workspaceOptionMarkup, createWorkspaceAccessOpener, closeWorkspaceAccess, setDatabaseOrganizationSwitching } from "./workspace-access.js?v=phantom-live-20261129-263";
 
-import { bindWorkspaceRoutes, createWorkspaceContinuity } from "./workspace-continuity.js?v=phantom-live-20261129-262";
+import { bindWorkspaceRoutes, createWorkspaceContinuity } from "./workspace-continuity.js?v=phantom-live-20261129-263";
+import { workspaceNavigationLabel } from "./workspace-experience.js?v=phantom-live-20261129-263";
 
 installBusinessRequestBoundary();
 const workspaceContinuity = createWorkspaceContinuity({ getRoot: () => document.querySelector("[data-console]"), getTenant: currentTenantId,
@@ -104,26 +105,26 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").match
 const isPhoneView = () => window.matchMedia("(max-width: 720px)").matches;
 const isMobileView = () => window.matchMedia("(max-width: 900px)").matches;
 const WORKSPACE_STYLE_BUNDLES = Object.freeze({
-  analytics: ["/app/analytics-sources.css?v=phantom-live-20261129-262"],
-  intelligence: ["/app/competitor-intelligence.css?v=phantom-live-20261129-262"],
+  analytics: ["/app/analytics-sources.css?v=phantom-live-20261129-263"],
+  intelligence: ["/app/competitor-intelligence.css?v=phantom-live-20261129-263"],
   phantomplay: [
-    "/app/phantomplay.css?v=phantom-live-20261129-262",
-    "/app/phantomplay-v2.css?v=phantom-live-20261129-262",
+    "/app/phantomplay.css?v=phantom-live-20261129-263",
+    "/app/phantomplay-v2.css?v=phantom-live-20261129-263",
   ],
-  phantomstore: ["/app/phantomstore.css?v=phantom-live-20261129-262"],
+  phantomstore: ["/app/phantomstore.css?v=phantom-live-20261129-263"],
   phantomai: [
-    "/app/creator-studio.css?v=phantom-live-20261129-262",
-    "/app/automation-next.css?v=phantom-live-20261129-262",
+    "/app/creator-studio.css?v=phantom-live-20261129-263",
+    "/app/automation-next.css?v=phantom-live-20261129-263",
   ],
   phantomhunter: [
-    "/app/phantomhunter.css?v=phantom-live-20261129-262",
-    "/app/phantomhunter-connect.css?v=phantom-live-20261129-262",
+    "/app/phantomhunter.css?v=phantom-live-20261129-263",
+    "/app/phantomhunter-connect.css?v=phantom-live-20261129-263",
   ],
-  media: ["/app/creator-studio.css?v=phantom-live-20261129-262"],
-  content: ["/app/creator-studio.css?v=phantom-live-20261129-262"],
-  chicagoshots: ["/app/chicagoshots-studio.css?v=phantom-live-20261129-262"],
-  comms: ["/app/operations-inbox.css?v=phantom-live-20261129-262", "/app/gmail-mailboxes.css?v=phantom-live-20261129-262"],
-  settings: ["/app/gmail-mailboxes.css?v=phantom-live-20261129-262"],
+  media: ["/app/creator-studio.css?v=phantom-live-20261129-263"],
+  content: ["/app/creator-studio.css?v=phantom-live-20261129-263"],
+  chicagoshots: ["/app/chicagoshots-studio.css?v=phantom-live-20261129-263"],
+  comms: ["/app/operations-inbox.css?v=phantom-live-20261129-263", "/app/gmail-mailboxes.css?v=phantom-live-20261129-263"],
+  settings: ["/app/gmail-mailboxes.css?v=phantom-live-20261129-263"],
 });
 
 const workspaceStylePromises = new Map();
@@ -210,7 +211,7 @@ function showWorkspaceTransition(transition, phase = "loading") {
   transition.node.setAttribute("role", phase === "error" ? "alert" : "status");
   transition.node.setAttribute("aria-live", phase === "error" ? "assertive" : "polite");
   transition.node.innerHTML = `<div class="workspace-transition-card">
-    <div class="workspace-transition-mark" aria-hidden="true"><img src="/app/assets/brand-phantom.png?v=phantom-live-20261129-262" alt=""><i></i><i></i></div>
+    <div class="workspace-transition-mark" aria-hidden="true"><img src="/app/assets/brand-phantom.png?v=phantom-live-20261129-263" alt=""><i></i><i></i></div>
     <p>${phase === "error" ? "PHANTOM RECOVERY" : "PHANTOM ROUTING"}</p>
     <h2>${phase === "error" ? "This workspace needs another moment." : `Preparing ${esc(transition.title)}`}</h2>
     <span>${phase === "error" ? "Nothing unfinished was shown. Try the transition again." : "Assembling your workspace."}</span>
@@ -551,7 +552,7 @@ function renderCustomerAuthBlocked(card, message = "Account sign-in is temporari
 }
 
 function maybeUpgradeGateToDatabaseLogin(card, options = {}) {
-  void import("./account-access-gate.js?v=phantom-live-20261129-262").then(({ mountAccountAccessGate }) => {
+  void import("./account-access-gate.js?v=phantom-live-20261129-263").then(({ mountAccountAccessGate }) => {
     if (!gate.hidden) mountAccountAccessGate({ card, gate, onEnter: enterPhantom, workspaceProfileChoices, normalizeWorkspaceProfile, saveWorkspaceProfile, ...options });
   }).catch(() => renderCustomerAuthBlocked(card, "Sign-in could not load. Refresh this page to retry."));
 }
@@ -673,7 +674,7 @@ const MOBILE_LABEL_OVERRIDES = {
 const MOBILE_DOCK_IDS = ["dashboard", "media", "content", "analytics", "leads"];
 let MOBILE_NAV = NAV.map((n) => ({
   id: n.id,
-  label: MOBILE_LABEL_OVERRIDES[n.id] || n.label,
+  label: workspaceNavigationLabel(n, MOBILE_LABEL_OVERRIDES),
   icon: n.icon,
   route: "nav",
   target: n.id,
@@ -707,7 +708,7 @@ function orderedNavItems({ includeDashboardWidgets = false } = {}) {
 function mobileItemsFromNav(items = orderedNavItems()) {
   return items.map((n) => ({
     id: n.id,
-    label: MOBILE_LABEL_OVERRIDES[n.id] || n.label,
+    label: workspaceNavigationLabel(n, MOBILE_LABEL_OVERRIDES),
     icon: n.icon,
     route: "nav",
     target: n.id,
@@ -722,13 +723,14 @@ function mobileItemsFromNav(items = orderedNavItems()) {
 
 function refreshCustomizedNavigation() {
   const profile = activeWorkspaceProfileId();
-  NAV = customizeNavigation(BASE_NAV, isAdmin() ? "owner" : "client").map((item) => {
+  NAV = BASE_NAV.map((item) => {
     if (profile === "athlete" && item.id === "leads") return { ...item, label: "Athletes" };
     if (profile === "athlete" && item.id === "content") return { ...item, label: "Highlights" };
     if (profile === "developer" && item.id === "sites") return { ...item, label: "Projects" };
     return item;
   });
   NAV = businessNavigation(activeBusinessProfile(), NAV, { operator: isOwnerOperator() });
+  NAV = customizeNavigation(NAV, isAdmin() ? "owner" : "client");
   MOBILE_NAV = mobileItemsFromNav();
 }
 
@@ -1146,6 +1148,8 @@ async function switchWorkspace(id) {
     return false;
   }
   if (id === currentTenantId()) return true;
+  const originalTenant = currentTenantId(), originalLogin = session.token();
+  const originalActor = session.get?.();
   closeWorkspaceAccess();
   businessSwitchPending = true;
   setDatabaseOrganizationSwitching(true);
@@ -1177,6 +1181,12 @@ async function switchWorkspace(id) {
     curtain.remove();
     window.dispatchEvent(new CustomEvent("pf:business-switch-failed"));
     setDatabaseOrganizationSwitching(false);
+    // Source controllers deliberately clear private data at switch start. If
+    // the switch failed, remount the current route only for that same login.
+    // An unforced render also preserves any surviving unsaved form.
+    const actor = session.get?.();
+    if (ctx.session && originalTenant === currentTenantId() && originalLogin === session.token()
+      && actor?.userId === originalActor?.userId && actor?.sessionId === originalActor?.sessionId) renderConsole();
     renderBusinessIdentity();
     speak(error?.message || "The business could not be opened. Your current workspace is still selected.", "", "alert");
     showWorkspaceAccess(false, error?.message || "The workspace could not be opened. Refresh access and retry.");
@@ -1707,7 +1717,7 @@ const MODES = {
   admin:   { label: "Ops",     icon: "cog",   placeholder: "", open: "adminos" },
 };
 let activeMode = "ask";
-const POSE_VERSION = "phantom-live-20261129-262";
+const POSE_VERSION = "phantom-live-20261129-263";
 let phantom3d = null;
 let phantomBootSettled = false;
 let stageReactionTimer = 0;
@@ -4123,7 +4133,7 @@ function renderDeveloperContent(body, { workforce, workforceError, rembg, mediaH
   wireDeveloperSection(body, opts, localModels);
   const productionCoreMount = body.querySelector("[data-production-core-panel]");
   const canMountCore = () => body.isConnected && currentTenantId() === developerTenant && session.token() === developerToken && isOwnerOperator();
-  if (productionCoreMount) void import("./production-core.js?v=phantom-live-20261129-262").then(({ mountProductionCorePanel }) => {
+  if (productionCoreMount) void import("./production-core.js?v=phantom-live-20261129-263").then(({ mountProductionCorePanel }) => {
     if (canMountCore()) return mountProductionCorePanel(productionCoreMount);
   }).catch(() => { if (canMountCore()) productionCoreMount.textContent = "Production Core could not load. Reopen Developer to retry."; });
   const autopilotMount = body.querySelector("[data-dev-autopilot]");
@@ -4232,7 +4242,7 @@ const COMMERCE_SECTIONS = new Set(["overview", "orders", "products", "production
 function renderActiveBusinessWorkspace(body, section) {
   const options = { businessId: currentTenantId(), workspace: { id: currentTenantId() }, profile: activeBusinessProfile(), section, initialSection: section, getActiveBusinessId: currentTenantId, navigate: routeWorkspace, onSectionChange: (nextSection) => routeWorkspace(`business-${nextSection}`), onAsk: (prompt) => { queuePhantomAiPrompt(prompt); routeWorkspace("phantomai"); } };
   if (options.profile.id === "occasionally-odd" && COMMERCE_SECTIONS.has(section)) return renderCommerceWorkspace(body, options);
-  if (section === "social") return import("./social-settings.js?v=phantom-live-20261129-262").then(({ renderSocialSettings }) => {
+  if (section === "social") return import("./social-settings.js?v=phantom-live-20261129-263").then(({ renderSocialSettings }) => {
     if (body.isConnected && currentTenantId() === options.businessId) renderSocialSettings(body, { standalone: true });
   }).catch(() => { if (body.isConnected) body.textContent = "Social accounts could not load. Refresh to try again."; });
   return renderBusinessHub(body, options);

@@ -152,7 +152,10 @@
     "test:chicagoshots-feedback": "node --import tsx server/scripts/test-chicagoshots-feedback.ts && node scripts/test-chicagoshots-public-gateway.mjs",
     "test:admin-static-privacy": "node scripts/test-admin-static-privacy.mjs",
     "test:native-gmail": "node scripts/test-native-gmail.mjs",
-    "test:native-gmail:browser": "node scripts/test-gmail-mailbox-client.mjs && node scripts/test-gmail-mailbox-browser.mjs && node scripts/test-gmail-provider-setup.mjs && node scripts/test-gmail-provider-setup-browser.mjs"
+    "test:native-gmail:browser": "node scripts/test-gmail-mailbox-client.mjs && node scripts/test-gmail-mailbox-browser.mjs && node scripts/test-gmail-provider-setup.mjs && node scripts/test-gmail-provider-setup-browser.mjs",
+    "test:workspace-intake": "node --import tsx server/scripts/test-workspace-intake.ts && node --import tsx server/scripts/test-workspace-intake-http.ts && node --import tsx server/scripts/test-private-inbox-adapters.ts && node scripts/test-workspace-intake-client.mjs",
+    "test:workspace-intake:browser": "node scripts/test-workspace-intake-browser.mjs && node scripts/test-workspace-intake-hub.mjs",
+    "test:workspace-experience": "node scripts/test-workspace-experience.mjs && node --import tsx server/scripts/test-workspace-customization-contract.ts && node scripts/test-workspace-customization-browser.mjs"
   },
   "engines": {
     "node": ">=22"

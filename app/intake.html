@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <meta name="referrer" content="no-referrer">
+  <meta name="color-scheme" content="light">
+  <title>Contact this workspace · PhantomForce</title>
+  <link rel="stylesheet" href="/app/intake.css?v=phantom-live-20261129-263">
+  <script type="module" src="/app/js/workspace-intake-public.js?v=phantom-live-20261129-263"></script>
+</head>
+<body>
+  <main class="intake-shell" data-workspace-intake>
+    <header><a class="intake-wordmark" href="https://phantomforce.online/" aria-label="PhantomForce home"><span aria-hidden="true">P</span> PHANTOMFORCE</a><p class="intake-eyebrow">A direct line to the team</p><h1 data-intake-title>Contact this workspace</h1><p class="intake-intro" data-intake-intro>Loading the private contact form…</p></header>
+    <section class="intake-card" aria-label="Send a message">
+      <p role="status" data-intake-status>Checking availability…</p>
+      <form data-intake-form hidden method="dialog">
+        <label>What would you like to share?<select name="kind"><option value="question">A question</option><option value="review">A review</option><option value="concern">A concern</option></select></label>
+        <div class="intake-pair"><label>Name <span>(optional)</span><input name="name" autocomplete="name" maxlength="120"></label><label>Email <span>(optional)</span><input name="email" type="email" autocomplete="email" maxlength="254"></label></div>
+        <label>Your message<textarea name="message" rows="7" required maxlength="2000" placeholder="Tell the team what’s on your mind."></textarea></label>
+        <div class="intake-honeypot" aria-hidden="true"><label>Leave this field empty<input name="website" tabindex="-1" autocomplete="off"></label></div>
+        <p class="intake-privacy" data-intake-privacy></p>
+        <button type="submit">Send privately <span aria-hidden="true">↗</span></button>
+        <p class="intake-receipt" data-intake-receipt hidden></p>
+      </form>
+      <div class="intake-complete" data-intake-complete hidden><span class="intake-check" aria-hidden="true">✓</span><h2>Received by the team</h2><p>Your message is saved in this workspace’s private inbox.</p><p class="intake-receipt" data-intake-saved-receipt></p></div>
+    </section>
+    <footer>Delivered through PhantomForce. Reviews are sent privately; this form does not publish them.</footer>
+  </main>
+</body>
+</html>
