@@ -43,6 +43,8 @@ export function requiresWrite(method: string, url: string): boolean {
   // owner/delegate checks. No send/publish route is covered by this list.
   if (m === "POST" && path === "/api/native-google/configuration") return false;
   if (m === "POST" && path === "/api/native-meta/configuration") return false;
+  if (m === "POST" && /^\/phantom-ai\/ops\/social-oauth\/(?:setup|start|complete|disconnect|attempts\/[A-Za-z0-9_-]{43}\/cancel)$/u.test(path)) return false;
+  if (m === "POST" && path === "/phantom-ai/ops/social-analytics/sync") return false;
   // Meta callbacks authenticate original bytes with the configured app secret;
   // they carry no dashboard session. Exact native account/read-sync routes use
   // fresh workspace authority and never publish or send to Facebook.

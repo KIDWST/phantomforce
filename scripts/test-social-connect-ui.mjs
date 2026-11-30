@@ -65,7 +65,11 @@ assert.equal(connected.handle, "@officialchicagoshots");
 const main = read("app/js/main.js");
 const contentHub = read("app/js/contenthub.js");
 const socialSettings = read("app/js/social-settings.js");
+const socialOAuth = read("app/js/social-oauth-client.js");
 const server = read("server/src/index.ts");
+const socialRoutes = read("server/src/connectors/legacy-social-routes.ts");
+const socialService = read("server/src/connectors/legacy-social-service.ts");
+const socialConnector = read("server/src/connectors/social-analytics-connector.ts");
 const accountSources = [main, contentHub, socialSettings, read("app/js/workspaces.js")].join("\n");
 
 assert.match(main, /id: "adminos"[\s\S]{0,140}adminOnly: true/u,
@@ -98,10 +102,16 @@ assert.match(socialSettings, /\/phantom-ai\/ops\/social-oauth\/setup/u,
   "Owners must have a real provider setup endpoint.");
 assert.match(socialSettings, /data-social-provider-form/u,
   "Owners must have a usable provider configuration form.");
-assert.match(socialSettings, /json\?\.oauth\?\.authorizationUrl/u,
+assert.match(socialOAuth, /typeof oauth\.authorizationUrl/u,
   "Social connection success requires a real authorization URL.");
-assert.match(server, /reply\.code\(409\)\.send\(\{[\s\S]{0,220}state: "setup_required"/u,
-  "Missing social provider setup must return an honest configuration error.");
+assert.match(server, /registerLegacySocialRoutes\(app,\s*\{service:legacySocialService\}\)/u,
+  "The live application must register the current generic social routes and service.");
+assert.match(socialConnector, /!connector\.oauthConfigured\(\)[\s\S]{0,220}code: "SOCIAL_CONFIGURATION", statusCode: 409/u,
+  "Missing social provider setup must raise the actual connector's honest 409 configuration error.");
+assert.match(socialRoutes, /SOCIAL_CONFIGURATION:"Secure provider application setup is required before sign-in\."/u,
+  "The route must return a sanitized actionable configuration message.");
+assert.match(socialService, /fresh\(actor,"platform"\)[\s\S]{0,130}saveSocialOAuthSetup\(input\)/u,
+  "Only fresh platform authority may write provider app configuration.");
 assert.doesNotMatch(accountSources, /Setup requested|Owner setup needed|Waiting on platform setup|Connection pending/iu,
   "Public account surfaces must not display false setup-request states.");
 assert.doesNotMatch(accountSources, /Nothing else is needed from you/iu,

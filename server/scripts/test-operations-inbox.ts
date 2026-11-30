@@ -8,9 +8,10 @@ import { registerOperationsInboxRoutes } from "../src/business-workspaces/operat
 import { closeOperationsInboxRetentionSweep, createOperationsInboxItem, getOperationsInbox, operationsInboxDocumentPath, purgeOperationsInboxSource, sweepOperationsInboxRetention,
   syncOperationsInbox, YOUTUBE_INBOX_CACHE_MAX_AGE_MS, type OperationsInboxProjector } from "../src/business-workspaces/operations-inbox.js";
 import { defaultOperationsInboxSources, projectVerifiedOperationsEmailReplies } from "../src/business-workspaces/operations-inbox-sources.js";
-import { saveStoredSocialConnection } from "../src/connectors/social-connection-store.js";
+import { legacySocialFixture } from "./legacy-social-fixture.js";
 
 const root = await mkdtemp(join(tmpdir(), "pf-operations-inbox-"));
+const socialFixture = await legacySocialFixture({ root: join(root, "encrypted-social-fixture") });
 const tenantA = "client-chicagoshots", tenantB = "hot-flash-docs";
 const member = (tenantId: string, role: string) => ({ orgId: tenantId, orgName: tenantId, role });
 const owner: AccessSession = { id: "paid-owner", userId: "inbox-owner", role: "client", canManageAccess: false, subscriptionActive: true,
@@ -210,7 +211,7 @@ try {
   try {
     process.env.PHANTOMFORCE_SOCIAL_DATA_DIR = join(root, "isolated-social-grants"); delete process.env.PHANTOMFORCE_YOUTUBE_INBOX_ENABLED;
     const channelId = "UC" + "A".repeat(22);
-    saveStoredSocialConnection("youtube", { provider: "google", accountId: channelId, accessToken: "isolated-inbox-test-grant-no-live-service",
+    await socialFixture.importLegacy("youtube", { provider: "google", accountId: channelId, accessToken: "isolated-inbox-test-grant-no-live-service",
       expiresAt: "2099-01-01T00:00:00.000Z", scopes: ["https://www.googleapis.com/auth/youtube.readonly"] }, tenantA);
     let providerCalls = 0; globalThis.fetch = (async () => { providerCalls += 1; throw new Error("Unexpected external call"); }) as typeof fetch;
     const gated = defaultOperationsInboxSources(tenantA), gate = gated.sources!.find(row => row.id === "youtube-comments")!;
@@ -236,4 +237,4 @@ try {
   assert.equal(await readFile(path, "utf8"), "{broken json");
   assert.ok(loads > 0);
   console.log("Operations inbox: tenant/role isolation, truthful sources, read-only GET, retries, categories, triage, source failures, concurrent writes, verified replies, explicit sync, reconnect-race guard, safe links, observed-data retention/renewal/purge, bounded fair cursor sweeps, disconnect cleanup, and corrupt storage passed.");
-} finally { await app.close(); }
+} finally { await app.close(); socialFixture.close(); }

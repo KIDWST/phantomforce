@@ -1,5 +1,5 @@
-import { createGmailMailboxClient, createGmailPopupFlow } from "./gmail-mailbox-client.js?v=phantom-live-20261130-267";
-import { mailboxEscape as esc } from "./gmail-mailbox-inbox.js?v=phantom-live-20261130-267";
+import { createGmailMailboxClient, createGmailPopupFlow } from "./gmail-mailbox-client.js?v=phantom-live-20261130-268";
+import { mailboxEscape as esc } from "./gmail-mailbox-inbox.js?v=phantom-live-20261130-268";
 const mounted = new WeakMap();
 export function renderGmailMailboxSettings(root, options = {}) {
   mounted.get(root)?.destroy();

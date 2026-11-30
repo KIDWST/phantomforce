@@ -1,12 +1,15 @@
+import { legacySocialFixture } from "./legacy-social-fixture.js";
+import type { SocialAnalyticsPlatform } from "../src/connectors/social-analytics-connector.js";
 import assert from "node:assert/strict";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AccessSession } from "../src/access/session.js";
+import type { InjectOptions } from "fastify";
 
 const root = mkdtempSync(join(tmpdir(), "pf-social-lifecycle-"));
 const tenant = "client-chicagoshots";
-const otherTenant = "occasionally-odd";
+const otherTenant = "hot-flash-docs";
 Object.assign(process.env, {
   NODE_ENV: "development", PHANTOMFORCE_SERVER_LISTEN: "false", PHANTOMFORCE_SERVER_LOGGER: "false",
   PHANTOMFORCE_AUTH_PROVIDER: "demo", PHANTOMFORCE_ENABLE_DEMO_AUTH: "true", PHANTOMFORCE_SKIP_SERVER_DOTENV: "true",
@@ -22,7 +25,15 @@ Object.assign(process.env, {
   SOCIAL_OAUTH_REDIRECT_URI: "https://admin.phantomforce.online/phantom-ai/ops/social-oauth/callback",
 });
 for (const key of ["SOCIAL_CONNECT_V2", "SOCIAL_CONNECT_V2_DISABLED", "YOUTUBE_OAUTH_CLIENT_ID", "YOUTUBE_OAUTH_CLIENT_SECRET", "YOUTUBE_OAUTH_REDIRECT_URI", "FACEBOOK_OAUTH_REDIRECT_URI", "INSTAGRAM_OAUTH_REDIRECT_URI"]) delete process.env[key];
-const social = await import("../src/connectors/social-analytics-connector.js");
+const connector = await import("../src/connectors/social-analytics-connector.js");
+const fixture = await legacySocialFixture({root,now:()=>Date.now(),application:connector.getLegacySocialApplicationSnapshot});
+const attempts=new Map<string,{attemptId:string,tenant:string}>();
+const social={...connector,
+ async createSocialOAuthStart(platform:SocialAnalyticsPlatform,scope=tenant){const value=await connector.createSocialOAuthStart(platform,scope,fixture.operation(scope));attempts.set(value.state,{attemptId:value.attemptId,tenant:scope});return value;},
+ async completeSocialOAuthCallback(query:Record<string,unknown>,fetcher:typeof fetch){const row=attempts.get(String(query.state));if(!row)throw Error("Fixture state missing");return connector.completeSocialOAuthCallback({...query,attemptId:row.attemptId},fixture.operation(row.tenant),fetcher);},
+ async selectSocialOAuthAsset(platform:SocialAnalyticsPlatform,id:string,page:string,scope:string){return connector.selectSocialOAuthAsset(platform,id,page,scope,fixture.operation(scope));},
+ disconnectSocialOAuth(platform:SocialAnalyticsPlatform,scope:string){return connector.disconnectSocialOAuth(platform,scope,fixture.operation(scope));}
+};
 const store = await import("../src/connectors/social-connection-store.js");
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 const forbiddenFetch = async () => { throw new Error("Unmocked external network is forbidden."); };
@@ -41,13 +52,18 @@ const metaFixture = (pages: unknown[], options: { secondPage?: unknown[]; grants
   throw new Error("Unexpected fixture request.");
 }) as typeof fetch;
 async function metaStart(platform: "facebook" | "instagram", pages: unknown[], scope = tenant, options = {}) {
-  const start = social.createSocialOAuthStart(platform, scope);
+  const start = await social.createSocialOAuthStart(platform, scope);
   return social.completeSocialOAuthCallback({ state: start.state, code: "fixture-code" }, metaFixture(pages, options));
 }
 
 // Preserve the redirect actually authorized; record only provider-granted scopes.
-const google = social.createSocialOAuthStart("youtube", tenant);
+const staleConfig = await social.createSocialOAuthStart("youtube", tenant);
 process.env.SOCIAL_OAUTH_REDIRECT_URI = "https://admin.phantomforce.online/new-callback";
+let staleConfigurationCalls=0;
+await assert.rejects(social.completeSocialOAuthCallback({state:staleConfig.state,code:"fixture-old-app"},(async()=>{staleConfigurationCalls++;throw Error("Changed app cannot call provider");}) as typeof fetch));
+assert.equal(staleConfigurationCalls,0,"Changed immutable app configuration is rejected before exchange");
+process.env.SOCIAL_OAUTH_REDIRECT_URI = "https://admin.phantomforce.online/phantom-ai/ops/social-oauth/callback";
+const google = await social.createSocialOAuthStart("youtube", tenant);
 const googleFixture: typeof fetch = (async (input, init) => {
   if (String(input).includes("oauth2.googleapis.com/token")) {
     assert.equal(new URLSearchParams(String(init?.body)).get("redirect_uri"), google.redirectUri);
@@ -65,7 +81,7 @@ await assert.rejects(social.completeSocialOAuthCallback({ state: google.state, c
 assert.equal(customer("youtube", otherTenant).connectionStatus, "AVAILABLE_TO_CONNECT");
 
 // Reconnect remains pending while the token exchange is in flight, and Disconnect wins.
-const reconnect = social.createSocialOAuthStart("youtube", tenant);
+const reconnect = await social.createSocialOAuthStart("youtube", tenant);
 assert.equal(customer("youtube").authorizationPending, true);
 const baselineRevision = customer("youtube").connectionUpdatedAt;
 let releaseExchange!: () => void;
@@ -76,7 +92,7 @@ const reconnectWork = social.completeSocialOAuthCallback({ state: reconnect.stat
 }) as typeof fetch);
 assert.equal(customer("youtube").authorizationPending, true, "Consuming state must not end in-flight reconnect status.");
 assert.equal(customer("youtube").connectionUpdatedAt, baselineRevision);
-social.disconnectSocialOAuth("youtube", tenant);
+await social.disconnectSocialOAuth("youtube", tenant);
 releaseExchange();
 await assert.rejects(reconnectWork);
 assert.equal(store.getStoredSocialConnection("youtube", tenant), null, "An in-flight callback cannot resurrect a disconnected account.");
@@ -92,15 +108,15 @@ assert.equal(customer("facebook").connectionStatus, "ASSET_SELECTION_REQUIRED");
 assert.equal(customer("facebook").authorizationPending, true);
 assert.equal(store.getStoredSocialConnection("facebook", tenant), null);
 assert.equal(JSON.stringify(social.getCustomerSocialConnectionStatus(tenant)).includes("fixture-page-token"), false);
-assert.throws(() => social.selectSocialOAuthAsset("facebook", selection.selectionId, "two", otherTenant));
-assert.throws(() => social.selectSocialOAuthAsset("facebook", selection.selectionId, "unknown", tenant));
+await assert.rejects(social.selectSocialOAuthAsset("facebook", selection.selectionId, "two", otherTenant));
+await assert.rejects(social.selectSocialOAuthAsset("facebook", selection.selectionId, "unknown", tenant));
 assert.equal(store.listPendingSocialAssetSelections(tenant).length, 1, "Rejected scope/choice must not consume the valid selection.");
-const selected = social.selectSocialOAuthAsset("facebook", selection.selectionId, "two", tenant);
+const selected = await social.selectSocialOAuthAsset("facebook", selection.selectionId, "two", tenant);
 assert.equal(selected.connected?.pageId, "two");
 assert.equal(selected.connected?.scopes.includes("pages_manage_posts"), false, "Declined permissions stay ungranted.");
 assert.equal(customer("facebook").capabilityStatus, "ANALYTICS_READY");
 assert.equal(customer("facebook").authorizationPending, false);
-assert.throws(() => social.selectSocialOAuthAsset("facebook", selection.selectionId, "two", tenant), "Selections are single use.");
+await assert.rejects(social.selectSocialOAuthAsset("facebook", selection.selectionId, "two", tenant), "Selections are single use.");
 assert.equal(store.getStoredSocialConnection("instagram", tenant), null, "Choosing Facebook cannot change Instagram.");
 
 // Instagram cannot report a Facebook-only Page as an Instagram account.
@@ -114,42 +130,42 @@ assert.equal(store.getStoredSocialConnection("facebook", tenant)?.pageId, "two")
 // Later Connect and Disconnect invalidate earlier selections; expired candidates cannot be applied.
 await metaStart("facebook", [page("three"), page("four")]);
 const superseded = store.listPendingSocialAssetSelections(tenant)[0];
-social.createSocialOAuthStart("facebook", tenant);
-assert.throws(() => social.selectSocialOAuthAsset("facebook", superseded.selectionId, "three", tenant));
+await social.createSocialOAuthStart("facebook", tenant);
+await assert.rejects(social.selectSocialOAuthAsset("facebook", superseded.selectionId, "three", tenant));
 await metaStart("facebook", [page("five"), page("six")]);
 const expiring = store.listPendingSocialAssetSelections(tenant)[0];
 const originalNow = Date.now;
 Date.now = () => originalNow() + 20 * 60_000 + 1;
 try {
   assert.equal(store.listPendingSocialAssetSelections(tenant).length, 0);
-  assert.throws(() => social.selectSocialOAuthAsset("facebook", expiring.selectionId, "five", tenant));
+  await assert.rejects(social.selectSocialOAuthAsset("facebook", expiring.selectionId, "five", tenant));
 } finally { Date.now = originalNow; }
 await metaStart("facebook", [page("seven"), page("eight")]);
-social.disconnectSocialOAuth("facebook", tenant);
+await social.disconnectSocialOAuth("facebook", tenant);
 assert.equal(store.listPendingSocialAssetSelections(tenant).length, 0);
 assert.equal(customer("instagram").connectionStatus, "CONNECTED", "Disconnect changes only the named provider.");
 
 // Missing scopes never inherit requested permissions; unverified identities fail before persistence.
-const scopeMissing = social.createSocialOAuthStart("youtube", tenant);
+const scopeMissing = await social.createSocialOAuthStart("youtube", tenant);
 await social.completeSocialOAuthCallback({ state: scopeMissing.state, code: "fixture" }, (async input => String(input).includes("oauth2.googleapis.com/token") ? json({ access_token: "fixture-no-scopes", expires_in: 3600 }) : json({ items: [{ id: "verified-id" }] })) as typeof fetch);
 assert.equal(customer("youtube").capabilityStatus, "IDENTITY_ONLY");
 for (const platform of ["youtube", "tiktok", "x"] as const) {
   const previous = store.getStoredSocialConnection(platform, tenant)?.updatedAt;
-  const start = social.createSocialOAuthStart(platform, tenant);
+  const start = await social.createSocialOAuthStart(platform, tenant);
   await assert.rejects(social.completeSocialOAuthCallback({ state: start.state, code: "fixture" }, (async input => /token/.test(String(input)) ? json({ access_token: "fixture-no-identity", expires_in: 3600 }) : json({ items: [], data: { user: {} } })) as typeof fetch));
   assert.equal(store.getStoredSocialConnection(platform, tenant)?.updatedAt, previous);
 }
 for (const granted of ["user.info.basic", "user.info.basic,user.info.profile", "user.info.basic,user.info.stats,video.list"]) {
-  const start = social.createSocialOAuthStart("tiktok", tenant);
+  const start = await social.createSocialOAuthStart("tiktok", tenant);
   await social.completeSocialOAuthCallback({ state: start.state, code: "fixture" }, (async input => {
     const url = new URL(String(input));
-    if (url.pathname.includes("/oauth/token")) return json({ access_token: "fixture-tiktok", scope: granted });
+    if (url.pathname.includes("/oauth/token")) return json({ access_token: "fixture-tiktok",token_type:"Bearer",open_id:"fixture-tiktok-id",expires_in:3600, scope: granted });
     assert.equal(url.searchParams.get("fields")?.includes("username"), granted.includes("user.info.profile"), "TikTok identity requests only fields covered by granted scopes.");
-    return json({ data: { user: { open_id: "fixture-tiktok-id", display_name: "Fixture business" } } });
+    return json({ error:{code:"ok"}, data: { user: { open_id: "fixture-tiktok-id", display_name: "Fixture business" } } });
   }) as typeof fetch);
   assert.equal(customer("tiktok").capabilityStatus, granted.includes("user.info.stats") ? "ANALYTICS_READY" : "IDENTITY_ONLY");
 }
-const linkedin = social.createSocialOAuthStart("linkedin", tenant);
+const linkedin = await social.createSocialOAuthStart("linkedin", tenant);
 await assert.rejects(social.completeSocialOAuthCallback({ state: linkedin.state, code: "fixture" }, (async (input, init) => {
   if (String(input).includes("accessToken")) return json({ access_token: "fixture-linkedin" });
   assert.equal(new Headers(init?.headers).get("LinkedIn-Version"), "202609", "LinkedIn uses a supported API version.");
@@ -157,75 +173,34 @@ await assert.rejects(social.completeSocialOAuthCallback({ state: linkedin.state,
 }) as typeof fetch));
 assert.equal(store.getStoredSocialConnection("linkedin", tenant), null);
 
-// Actual signed-session routes: tenant/role isolation, callback HTML and error redaction.
-const { app } = await import("../src/index.js");
-const { listAccessSessions, setAccessSessions } = await import("../src/access/session.js");
-const priorSessions = listAccessSessions({ includeHidden: true });
-const member = (id: string, role: "admin" | "member"): AccessSession => ({ id, label: id, role: "client", canManageAccess: false, userId: id, orgId: tenant, clientId: tenant, orgRole: role, subscriptionActive: true, memberships: [{ orgId: tenant, orgName: "Fixture studio", role }] });
-setAccessSessions([...priorSessions, member("social-fixture-admin", "admin"), member("social-fixture-viewer", "member")]);
-let requests = 0;
-const inject = async (options: Parameters<typeof app.inject>[0]) => { requests += 1; return app.inject(options); };
-const prefix = "/phantom-ai/ops/social-oauth";
-const headers = (token: string, scope = tenant) => ({ authorization: `Bearer ${token}`, "x-phantomforce-business": scope });
-const login = async (sessionId: string) => { const reply = await inject({ method: "POST", url: "/auth/demo-login", payload: { sessionId } }); assert.equal(reply.statusCode, 200, reply.body); return reply.json().token as string; };
+// The previous anonymous GET exchange/demo-role path is intentionally retired.
+// Exercise the actual new route+service boundary with a synthetic current DB.
+const Fastify=(await import("fastify")).default;
+const {createLegacySocialService}=await import("../src/connectors/legacy-social-service.js");
+const {createLegacySocialAuthority}=await import("../src/connectors/legacy-social-authority.js");
+const {registerLegacySocialRoutes}=await import("../src/connectors/legacy-social-routes.js");
+const actor=fixture.actor(tenant),viewerSession="fixture-viewer-current-login",otherSession="fixture-second-current-login";
+const authority=createLegacySocialAuthority({loadLogin:async id=>({id,userId:id===viewerSession?"fixture-viewer":actor.actorId,expiresAt:new Date(Date.now()+60000),revokedAt:null,isPlatformOwner:false,memberships:[{orgId:tenant,role:id===viewerSession?"member":"owner"}]})});
+const service=createLegacySocialService({authority,fetcher:globalThis.fetch}),app=Fastify({logger:false});
+registerLegacySocialRoutes(app,{service,authorize(request,reply){const id=String(request.headers.authorization||"").replace(/^Bearer /u,"");if(![actor.sessionId,viewerSession,otherSession].includes(id)){reply.code(401).send({ok:false});return undefined;}const role=id===viewerSession?"member":"owner";return {id:"db:"+id,authSessionId:id,userId:id===viewerSession?"fixture-viewer":actor.actorId,label:"Fixture",role:"client",canManageAccess:false,clientId:tenant,orgId:tenant,orgRole:role,memberships:[{orgId:tenant,orgName:"Fixture",role}],subscriptionActive:true} as AccessSession;}});
+let requests=0;const inject=async(options:InjectOptions)=>{requests++;return app.inject(options);};
+const prefix="/phantom-ai/ops/social-oauth",headers=(id:string,scope=tenant)=>({authorization:"Bearer "+id,"x-phantomforce-business":scope,origin:"https://app.phantomforce.online","content-type":"application/json"});
 try {
-  const owner = await login("admin-jordan");
-  const admin = await login("social-fixture-admin");
-  const viewer = await login("social-fixture-viewer");
-  for (const route of ["start", "select-asset", "disconnect"]) {
-    const payload = { platform: "facebook", selectionId: "fixture", pageId: "one" };
-    const denied = await inject({ method: "POST", url: `${prefix}/${route}`, payload });
-    assert.equal(denied.statusCode, 401);
-    const readonly = await inject({ method: "POST", url: `${prefix}/${route}`, payload, headers: headers(viewer) });
-    assert.equal(readonly.statusCode, 403, readonly.body);
-  }
-  const startReply = await inject({ method: "POST", url: `${prefix}/start`, headers: headers(admin), payload: { platform: "facebook" } });
-  assert.equal(startReply.statusCode, 200, startReply.body);
-  providerFixture = metaFixture([page("route-a"), page("route-b")]);
-  const callback = await inject({ method: "GET", url: `${prefix}/callback?state=${encodeURIComponent(startReply.json().oauth.state)}&code=fixture` });
-  assert.equal(callback.statusCode, 200, callback.body);
-  assert.match(callback.body, /asset_selection_required/);
-  assert.match(callback.body, /tenant_id: "client-chicagoshots"/);
-  assert.equal(callback.body.includes("fixture-page-token"), false);
-  let routeSelection = "";
-  for (const token of [owner, admin]) {
-    const status = await inject({ method: "GET", url: "/phantom-ai/ops/social-analytics/status", headers: headers(token) });
-    assert.equal(status.statusCode, 200, status.body);
-    assert.equal(status.json().can_manage_accounts, true);
-    routeSelection = status.json().asset_selections[0].selectionId;
-    assert.equal(status.json().asset_selections[0].pages.length, 2);
-    assert.equal(status.body.includes("fixture-page-token"), false);
-    const provider = status.json().social_connections.providers.find((p: any) => p.provider === "facebook");
-    assert.equal(provider.authorizationPending, true);
-    assert.equal(typeof provider.connectionUpdatedAt, "string");
-  }
-  const readerStatus = await inject({ method: "GET", url: "/phantom-ai/ops/social-analytics/status", headers: headers(viewer) });
-  assert.equal(readerStatus.statusCode, 200);
-  assert.equal(readerStatus.json().can_manage_accounts, false);
-  assert.deepEqual(readerStatus.json().asset_selections, []);
-  assert.deepEqual(readerStatus.json().social_connections.asset_selections, []);
-  assert.equal(readerStatus.body.includes("route-a"), false, "Read-only business members cannot inspect the owner's other Page candidates.");
-  const wrongScope = await inject({ method: "POST", url: `${prefix}/select-asset`, headers: headers(owner, otherTenant), payload: { platform: "facebook", selectionId: routeSelection, pageId: "route-b" } });
-  assert.equal(wrongScope.statusCode, 409);
-  const mismatch = await inject({ method: "POST", url: `${prefix}/disconnect`, headers: headers(admin), payload: { platform: "instagram", tenant_id: otherTenant } });
-  assert.equal(mismatch.statusCode, 403);
-  const selectionReply = await inject({ method: "POST", url: `${prefix}/select-asset`, headers: headers(admin), payload: { platform: "facebook", selectionId: routeSelection, pageId: "route-b" } });
-  assert.equal(selectionReply.statusCode, 200, selectionReply.body);
-  assert.equal(selectionReply.json().tenant_id, tenant);
-  assert.equal(store.getStoredSocialConnection("facebook", tenant)?.pageId, "route-b");
-  const replay = await inject({ method: "POST", url: `${prefix}/select-asset`, headers: headers(admin), payload: { platform: "facebook", selectionId: routeSelection, pageId: "route-a" } });
-  assert.equal(replay.statusCode, 409);
-  const disconnect = await inject({ method: "POST", url: `${prefix}/disconnect`, headers: headers(admin), payload: { platform: "facebook" } });
-  assert.equal(disconnect.statusCode, 200, disconnect.body);
-  assert.equal(store.getStoredSocialConnection("facebook", tenant), null);
-  const errorStart = social.createSocialOAuthStart("youtube", tenant);
-  providerFixture = (async () => json({ error_description: "fixture-secret-token-leak <script>unsafe</script>" }, 400)) as typeof fetch;
-  const errorReply = await inject({ method: "GET", url: `${prefix}/callback?state=${encodeURIComponent(errorStart.state)}&code=fixture` });
-  assert.equal(errorReply.statusCode, 400);
-  assert.equal(errorReply.body.includes("fixture-secret-token-leak"), false);
-  assert.equal(errorReply.body.includes("<script>unsafe"), false);
-  assert.equal(customer("youtube").authorizationPending, false);
-  console.log(JSON.stringify({ ok: true, suite: "social-oauth-lifecycle", requests, fixtureProviderRequests: calls,
-    explicitMetaSelection: true, tenantAndRoleIsolation: true, grantedScopesOnly: true, callbackReplayDenied: true,
-    staleSelectionDenied: true, expiresIn20Minutes: true, disconnectWinsInFlight: true, redirectCaptured: true, callbackSecretsRedacted: true }));
-} finally { setAccessSessions(priorSessions); await app.close(); }
+ for(const route of ["start","select-asset","disconnect"]){const payload={platform:"tiktok"};assert.equal((await inject({method:"POST",url:prefix+"/"+route,payload,headers:{origin:"https://app.phantomforce.online"}})).statusCode,401);assert.equal((await inject({method:"POST",url:prefix+"/"+route,payload,headers:headers(viewerSession)})).statusCode,403);}
+ for(const platform of ["facebook","instagram","youtube"]){const result=await inject({method:"POST",url:prefix+"/start",headers:headers(actor.sessionId),payload:{platform}});assert.equal(result.statusCode,409,result.body);}
+ let exchanged=0;providerFixture=(async(input)=>{exchanged++;return json({unexpected:true});}) as typeof fetch;
+ const relay=await inject({method:"GET",url:prefix+"/callback?state=untrusted&code=private-test-code"});assert.equal(relay.statusCode,200);assert.match(relay.body,/phantomforce.generic-social-oauth.v1/u);assert.equal(relay.body.includes("private-test-code"),false);assert.equal(exchanged,0,"Public GET relay performs no provider calls or consumption");
+ const started=await inject({method:"POST",url:prefix+"/start",headers:headers(actor.sessionId),payload:{platform:"tiktok"}});assert.equal(started.statusCode,200,started.body);const oauth=started.json().oauth;
+ const response={attemptId:oauth.attemptId,attemptVersion:1,state:oauth.state,code:"fixture-route-code"};
+ const wrongLogin=await inject({method:"POST",url:prefix+"/complete",headers:headers(otherSession),payload:response});assert.equal(wrongLogin.statusCode,404,wrongLogin.body);assert.equal(exchanged,0);
+ const wrongTenant=await inject({method:"POST",url:prefix+"/complete",headers:headers(actor.sessionId,otherTenant),payload:response});assert.equal(wrongTenant.statusCode,403,wrongTenant.body);assert.equal(exchanged,0);
+ providerFixture=(async(input)=>{exchanged++;return String(input).includes("/oauth/token/")?json({access_token:"fixture-route-token",token_type:"Bearer",open_id:"route-open-id",expires_in:3600,scope:"user.info.basic"}):json({error:{code:"ok"},data:{user:{open_id:"route-open-id",display_name:"Fixture account"}}});}) as typeof fetch;
+ const done=await inject({method:"POST",url:prefix+"/complete",headers:headers(actor.sessionId),payload:response});assert.equal(done.statusCode,200,done.body);assert.equal(done.json().attempt.phase,"completed");assert.equal(exchanged,2);assert.equal(done.body.includes("fixture-route-token"),false);
+ const repeated=await inject({method:"POST",url:prefix+"/complete",headers:headers(actor.sessionId),payload:response});assert.equal(repeated.statusCode,200,repeated.body);assert.equal(exchanged,2,"A repeated complete never exchanges an accepted code again");
+ const readonly=await inject({method:"GET",url:"/phantom-ai/ops/social-analytics/status",headers:headers(viewerSession)});assert.equal(readonly.statusCode,200,readonly.body);assert.equal(readonly.json().can_manage_accounts,false);assert.deepEqual(readonly.json().asset_selections,[]);
+ const removed=await inject({method:"POST",url:prefix+"/disconnect",headers:headers(actor.sessionId),payload:{platform:"tiktok"}});assert.equal(removed.statusCode,200,removed.body);assert.equal(store.getStoredSocialConnection("tiktok",tenant),null);assert.equal(customer("instagram").connectionStatus,"CONNECTED","Generic disconnect preserves an independent installed legacy provider");
+ const failedStart=await inject({method:"POST",url:prefix+"/start",headers:headers(actor.sessionId),payload:{platform:"tiktok"}}),failed=failedStart.json().oauth;
+ providerFixture=(async()=>json({error_description:"fixture-secret-token-leak <script>unsafe</script>"},400)) as typeof fetch;
+ const errorReply=await inject({method:"POST",url:prefix+"/complete",headers:headers(actor.sessionId),payload:{attemptId:failed.attemptId,attemptVersion:1,state:failed.state,code:"fixture-error"}});assert.equal(errorReply.statusCode,502,errorReply.body);assert.equal(errorReply.body.includes("fixture-secret-token-leak"),false);assert.equal(errorReply.body.includes("<script>unsafe"),false);assert.equal(customer("tiktok").authorizationPending,false);
+ console.log(JSON.stringify({ok:true,suite:"social-oauth-lifecycle",requests,fixtureProviderRequests:calls,explicitMetaSelection:true,tenantAndRoleIsolation:true,grantedScopesOnly:true,callbackReplayDenied:true,staleSelectionDenied:true,expiresIn20Minutes:true,disconnectWinsInFlight:true,immutableAppSnapshot:true,anonymousGetIsRelayOnly:true,authenticatedPostOnly:true,callbackSecretsRedacted:true}));
+} finally {await app.close();fixture.close();}

@@ -1,3 +1,4 @@
+import { legacySocialFixture } from "./legacy-social-fixture.js";
 import assert from "node:assert/strict";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -6,6 +7,7 @@ import { join } from "node:path";
 const fixtureRoot = mkdtempSync(join(tmpdir(), "pf-youtube-inbox-"));
 process.env.PHANTOMFORCE_SOCIAL_DATA_DIR = fixtureRoot;
 const store = await import("../src/connectors/social-connection-store.js");
+const fixture = await legacySocialFixture({ root: fixtureRoot });
 const { readYouTubeInbox, getYouTubeInboxSource, getYouTubeInboxBinding, isYouTubeInboxBindingCurrent } = await import("../src/connectors/social-inbox-reader.js");
 const originalFetch = globalThis.fetch;
 globalThis.fetch = (async () => { throw new Error("Unmocked network forbidden in YouTube inbox tests."); }) as typeof fetch;
@@ -34,8 +36,8 @@ function provider(fixture: Fixture): typeof fetch {
   }) as typeof fetch;
 }
 const channelResponse = () => json({ items: [{ id: channelA }] });
-function connect(overrides: Record<string, any> = {}, workspace = tenant) {
-  store.saveStoredSocialConnection("youtube", { provider: "YouTube Data API", accessToken: token, refreshToken,
+async function connect(overrides: Record<string, any> = {}, workspace = tenant) {
+  await fixture.importLegacy("youtube", { provider: "YouTube Data API", accessToken: token, refreshToken,
     accountId: channelA, scopes: [scope], expiresAt: new Date(Date.now() + 3600000).toISOString(), ...overrides }, workspace);
 }
 function comment(id: string, text = "How did you film this?", extra: Record<string, any> = {}) {
@@ -55,28 +57,28 @@ try {
   const forbidden = (async () => { called += 1; throw new Error("Must not fetch."); }) as typeof fetch;
   const missing = await readYouTubeInbox(tenant, { fetcher: forbidden });
   check(missing.failed && !missing.binding && !missing.items.length && missing.source.connectionState === "not_connected", "Missing grants must have explicit source coverage.");
-  check(called === 0 && !existsSync(join(fixtureRoot, "social-connections.json")), "A missing-account read must neither call the network nor write a store.");
-  connect({}, "phantomforce-owner");
+  check(called === 0 && !existsSync(fixture.roots.store), "A missing-account read must neither call the network nor write a store.");
+  await connect({}, "phantomforce-owner");
   const invalid = await readYouTubeInbox("", { fetcher: forbidden });
   const alias = await readYouTubeInbox("Client-ChicagoShots", { fetcher: forbidden });
   check(invalid.failed && alias.failed && called === 0, "Invalid/mixed-case tenants must not fall back or alias into credential buckets.");
   const foreign = await readYouTubeInbox(otherTenant, { fetcher: forbidden });
   check(foreign.failed && called === 0, "Another tenant's valid authorization must not provide a fallback.");
-  connect({ scopes: ["https://www.googleapis.com/auth/yt-analytics.readonly"] });
+  await connect({ scopes: ["https://www.googleapis.com/auth/yt-analytics.readonly"] });
   const missingScope = await readYouTubeInbox(tenant, { fetcher: forbidden });
   check(missingScope.failed && missingScope.source.connectionState === "scope_required" && called === 0, "Analytics-only grants do not authorize comment reading.");
-  connect({ expiresAt: new Date(Date.now() - 1000).toISOString() });
+  await connect({ expiresAt: new Date(Date.now() - 1000).toISOString() });
   const expired = await readYouTubeInbox(tenant, { fetcher: forbidden });
   check(expired.failed && expired.source.connectionState === "reconnect_required" && called === 0, "Expired tokens explicitly require reconnect; refresh credentials are not sent anywhere.");
 
-  connect();
-  const beforeMetadata = readFileSync(join(fixtureRoot, "social-connections.json"), "utf8");
+  await connect();
+  const beforeMetadata = readFileSync(fixture.roots.store, "utf8");
   const metadata = getYouTubeInboxSource(tenant);
   check(metadata.available && metadata.inboxState === "ready" && metadata.analyticsState === "not_applicable" && called === 0, "GET metadata is local; comment authorization never asserts analytics readiness.");
   const safeBinding = getYouTubeInboxBinding(tenant);
   check(safeBinding?.tenantId === tenant && safeBinding.accountId === channelA && Boolean(safeBinding.revision), "Local binding metadata contains only the tenant, selected channel and revision.");
   noSecrets(safeBinding);
-  assert.equal(readFileSync(join(fixtureRoot, "social-connections.json"), "utf8"), beforeMetadata);
+  assert.equal(readFileSync(fixture.roots.store, "utf8"), beforeMetadata);
 
   // Thread pages and every reply page are read independently; included IDs and
   // provider URLs never redirect requests or manufacture extra identities.
@@ -97,7 +99,7 @@ try {
   check(complete.items.every(item => item.sourceId.startsWith(`youtube:${channelA}:`)), "Stable identity includes the selected channel.");
   check(complete.items.every(item => item.url?.startsWith(`https://www.youtube.com/watch?v=${video}&lc=`)), "Comment URLs are constructed from validated IDs and a canonical fixed origin.");
   check(complete.binding && isYouTubeInboxBindingCurrent(complete.binding), "The completed read returns a current persistence guard.");
-  check(readFileSync(join(fixtureRoot, "social-connections.json"), "utf8") === beforeMetadata, "The reader never writes credentials or refreshes authorization state.");
+  check(readFileSync(fixture.roots.store, "utf8") === beforeMetadata, "The reader never writes credentials or refreshes authorization state.");
   noSecrets(complete);
 
   const wrongTokenChannel = await readYouTubeInbox(tenant, { fetcher: provider(() => json({ items: [{ id: channelB }] })) });
@@ -162,7 +164,7 @@ try {
   // Another workspace changing is harmless; changes to this selected account,
   // same-account revisions, pending reconnects and disconnects invalidate work.
   for (const action of ["replace", "same-account", "pending", "disconnect", "other-tenant"] as const) {
-    connect();
+    await connect();
     let entered!: () => void, release!: () => void;
     const waiting = new Promise<void>(resolve => { entered = resolve; });
     const held = new Promise<void>(resolve => { release = resolve; });
@@ -171,23 +173,23 @@ try {
       entered(); await held; return json({ items: [thread("race-content")] });
     }) });
     await waiting;
-    if (action === "replace") connect({ accountId: channelB });
-    else if (action === "same-account") connect();
-    else if (action === "pending") store.savePendingSocialOAuthState("fixture-pending-only", "youtube", { workspaceKey: tenant });
-    else if (action === "disconnect") store.disconnectStoredSocialConnection("youtube", tenant);
-    else connect({ accountId: channelB }, otherTenant);
+    if (action === "replace") await connect({ accountId: channelB });
+    else if (action === "same-account") await connect();
+    else if (action === "pending") await fixture.start("youtube", tenant);
+    else if (action === "disconnect") await fixture.disconnect("youtube", tenant);
+    else await connect({ accountId: channelB }, otherTenant);
     release(); const result = await reading;
     if (action === "other-tenant") check(!result.failed && result.items.length === 1, "Another workspace's reconnect does not interfere with this channel.");
     else check(result.failed && result.binding === null && result.items.length === 0, `${action} wins over an in-flight provider response; no stale data leaks.`);
     noSecrets(result);
   }
-  connect();
+  await connect();
   const guarded = await readYouTubeInbox(tenant, { fetcher: emptyProvider });
   check(isYouTubeInboxBindingCurrent(guarded.binding), "Current guard is accepted before persistence.");
-  connect();
+  await connect();
   check(!isYouTubeInboxBindingCurrent(guarded.binding), "A same-account reauthorization after reading fails the final persistence guard.");
   const expiredGuard = await readYouTubeInbox(tenant, { fetcher: emptyProvider });
-  connect({ expiresAt: new Date(Date.now() - 1000).toISOString() });
+  await connect({ expiresAt: new Date(Date.now() - 1000).toISOString() });
   check(!isYouTubeInboxBindingCurrent(expiredGuard.binding), "Expired current grants cannot be used at persistence time.");
   check(!isYouTubeInboxBindingCurrent(null), "Missing binding cannot authorize persistence.");
   noSecrets(getYouTubeInboxSource(tenant));

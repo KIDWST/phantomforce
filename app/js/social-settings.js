@@ -1,17 +1,18 @@
 /* Provider-verified social accounts. Public references never imply authorization. */
-import { currentTenantId, session as accessSession } from "./store.js?v=phantom-live-20261130-267";
-import { loadSocialAccounts, saveSocialAccounts } from "./contenthub.js?v=phantom-live-20261130-267";
-import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261130-267";
-import { renderYouTubeWorkspaceSettings } from "./youtube-workspace-settings.js?v=phantom-live-20261130-267";
-import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261130-267";
-import { renderInstagramSettings } from "./instagram-settings.js?v=phantom-live-20261130-267";
-import { renderFacebookPagesSettings } from "./facebook-pages-settings.js?v=phantom-live-20261130-267";
-import { openMetaProviderSetup } from "./meta-provider-setup.js?v=phantom-live-20261130-267";
+import { createGenericSocialOAuthClient, createGenericSocialPopupFlow, GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261130-268";
+import { currentTenantId, session as accessSession } from "./store.js?v=phantom-live-20261130-268";
+import { loadSocialAccounts, saveSocialAccounts } from "./contenthub.js?v=phantom-live-20261130-268";
+import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261130-268";
+import { renderYouTubeWorkspaceSettings } from "./youtube-workspace-settings.js?v=phantom-live-20261130-268";
+import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261130-268";
+import { renderInstagramSettings } from "./instagram-settings.js?v=phantom-live-20261130-268";
+import { renderFacebookPagesSettings } from "./facebook-pages-settings.js?v=phantom-live-20261130-268";
+import { openMetaProviderSetup } from "./meta-provider-setup.js?v=phantom-live-20261130-268";
 
 const API = "/phantom-ai/ops/social-oauth";
 const esc = (value = "") => String(value).replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
-const scopeKey = () => JSON.stringify([currentTenantId(), accessSession.token?.() || accessSession.get?.()?.sessionId || ""]);
-const providerHosts = new Set(["accounts.google.com", "www.facebook.com", "www.tiktok.com", "x.com", "twitter.com", "www.linkedin.com", "www.pinterest.com"]);
+const scopeKey = () => JSON.stringify([currentTenantId(), accessSession.token?.() || "", accessSession.get?.()?.sessionId || "", accessSession.get?.()?.userId || ""]);
+const genericProviders = new Set(["tiktok", "x", "linkedin", "pinterest"]);
 let mounted = null;
 function canManageSocialProviderApps() {
   const user = accessSession.get?.();
@@ -23,21 +24,23 @@ export function renderSocialSettings(el, opts = {}) {
   const tenantId = currentTenantId(), scope = scopeKey(), owner = canManageSocialProviderApps();
   const requests = new Set();
   const state = { loaded: false, loading: false, canManage: false, error: "", notice: "", connectors: [], selections: [], setup: null, setupError: "", setupOpen: "", busy: "", pending: "", handoff: null, confirmDisconnect: "" };
-  let disposed = false, poll = null, pollDeadline = 0, statusRequest = null, pendingRevision = "", youtubeController = null, facebookController = null, instagramController = null;
+  let disposed = false, oauthClient = null, oauthFlow = null, statusRequest = null, youtubeController = null, facebookController = null, instagramController = null;
   const active = () => !disposed && mounted === controller && el.isConnected && scope === scopeKey();
   const platformSetupScope = () => ({ getTenant: currentTenantId, getToken: () => accessSession.token?.() || "", getSessionId: () => accessSession.get?.()?.sessionId || "",
     getIdentity: () => JSON.stringify([accessSession.token?.() || "", accessSession.get?.()?.sessionId || "", accessSession.get?.()?.userId || ""]) });
   const controller = { refresh: refreshSocialOAuthStatus, destroy() {
-    disposed = true;
-    if (poll) clearTimeout(poll);
+    if (disposed) return; disposed = true;
+    oauthFlow?.destroy(); oauthClient?.destroy();
     requests.forEach(request => request.abort());
     youtubeController?.destroy(); youtubeController = null;
     facebookController?.destroy(); facebookController = null;
     instagramController?.destroy(); instagramController = null;
-    window.removeEventListener("message", onMessage);
-    window.removeEventListener("storage", onStorage);
+    window.removeEventListener(GENERIC_SOCIAL_CHANGED_EVENT, onConnectionChange);
     window.removeEventListener("focus", onReturn);
     window.removeEventListener("pf:business-switch-start", controller.destroy);
+    window.removeEventListener("pf:session-change", controller.destroy);
+    window.removeEventListener("pagehide", controller.destroy);
+    state.connectors = []; state.selections = []; state.handoff = null; el.innerHTML = "";
   } };
   mounted = controller;
 
@@ -69,15 +72,8 @@ export function renderSocialSettings(el, opts = {}) {
         if (!active()) return;
         state.connectors = socialConnectorsFromResponse(json);
         state.canManage = json.can_manage_accounts === true;
-        state.selections = Array.isArray(json.asset_selections) ? json.asset_selections : [];
+        state.selections = [];
         state.loaded = true;
-        const connected = state.connectors.find(item => item.id === state.pending && item.configured && !item.authorizationPending && item.connectionUpdatedAt && item.connectionUpdatedAt !== pendingRevision);
-        const selection = state.selections.find(item => item.platform === state.pending);
-        if (connected || selection) {
-          state.notice = selection ? "Choose the account to use for this business." : `${connected.name} connected.`;
-          state.pending = ""; state.handoff = null;
-          if (poll) clearTimeout(poll);
-        }
       } catch (error) {
         if (!active()) return;
         state.connectors = []; state.selections = []; state.loaded = false;
@@ -93,30 +89,11 @@ export function renderSocialSettings(el, opts = {}) {
     catch (error) { if (active()) state.setupError = error.message; }
     if (active()) paint();
   }
-  function schedulePoll() {
-    if (poll) clearTimeout(poll);
-    if (!active() || !state.pending) return;
-    if (Date.now() > pollDeadline) { state.notice = "Sign-in is still pending. Finish provider approval, then refresh."; paint(); return; }
-    poll = setTimeout(async () => { await refreshSocialOAuthStatus(); schedulePoll(); }, 3000);
-  }
   async function requestSocialOAuthStart(account) {
-    if (!state.canManage) return;
-    let popup = null;
-    try { popup = window.open("about:blank", `phantomforce-social-${account.id}`, "popup,width=760,height=800"); } catch {}
-    pendingRevision = state.connectors.find(item => item.id === account.id)?.connectionUpdatedAt || "";
-    try { if (popup) { popup.document.title = `Connect ${account.name}`; popup.document.body.textContent = "Opening secure sign-in…"; } } catch {}
+    if (!state.canManage || !genericProviders.has(account.id) || state.busy) return;
     state.busy = account.id; state.error = ""; state.notice = ""; paint();
-    try {
-      const json = await api("/phantom-ai/ops/social-oauth/start", { platform: account.id });
-      if (!json?.oauth?.authorizationUrl) throw new Error("The provider did not return a sign-in link.");
-      const authorization = new URL(json.oauth.authorizationUrl);
-      if (authorization.protocol !== "https:" || !providerHosts.has(authorization.hostname)) throw new Error("The provider sign-in address could not be verified.");
-      state.pending = account.id; state.handoff = { id: account.id, url: authorization.href };
-      let opened = false;
-      try { if (popup && !popup.closed) { popup.opener = null; popup.location.href = authorization.href; opened = true; } } catch {}
-      state.notice = opened ? `Finish ${account.name} sign-in in the opened window. This page will update automatically.` : "Your browser blocked the sign-in window. Use Continue sign-in below.";
-      pollDeadline = Date.now() + 10 * 60_000; schedulePoll();
-    } catch (error) { try { popup?.close(); } catch {} if (active()) state.error = error.message; }
+    try { await oauthFlow.connect(account.id); }
+    catch (error) { if (active()) state.error = error.message; }
     finally { if (active()) { state.busy = ""; paint(); } }
   }
   async function mutate(platform, path, body, notice) {
@@ -136,23 +113,29 @@ export function renderSocialSettings(el, opts = {}) {
     } catch (error) { if (active()) state.error = error.message; }
     finally { if (active()) { state.busy = ""; paint(); } }
   }
-  function callback(payload) {
-    if (!active() || payload?.protocol !== "phantomforce.social-oauth.v1" || payload.tenant_id !== tenantId) return;
-    if (["connected", "asset_selection_required"].includes(payload.type)) void refreshSocialOAuthStatus();
-  }
-  function onMessage(event) { if (event.origin === window.location.origin) callback(event.data); }
-  function onStorage(event) { if (event.key === "pf.social.oauth.last") { try { callback(JSON.parse(event.newValue)); } catch {} } }
-  function onReturn() { if (active()) void refreshSocialOAuthStatus(); }
-  window.addEventListener("message", onMessage);
-  window.addEventListener("storage", onStorage);
+  function onConnectionChange(event) { if (active() && event.detail?.tenant_id === tenantId && genericProviders.has(event.detail.platform)) void refreshSocialOAuthStatus(); }
+  function onReturn() { if (active()) { void refreshSocialOAuthStatus(); void oauthFlow?.check(); } }
+  oauthClient = createGenericSocialOAuthClient({ tenantId, getTenant: currentTenantId, getToken: () => accessSession.token?.() || "", getSessionId: () => accessSession.get?.()?.sessionId || "", getIdentity: platformSetupScope().getIdentity,
+    isActive: active, onInvalidate: () => controller.destroy() });
+  oauthFlow = createGenericSocialPopupFlow({ client: oauthClient,
+    onState: pending => { if (!active()) return; state.pending = pending?.platform || ""; state.handoff = pending; if (pending) state.notice = pending.canContinue ? "Your browser blocked the sign-in window. Use Continue sign-in below." : pending.canCheck ? "Sign-in is still processing. Check its saved status; the code will not be sent again." : "Finish approval in the opened sign-in window."; paint(); },
+    onReceipt: receipt => { if (!active()) return; const attempt = receipt.attempt;
+      state.notice = attempt.phase === "completed" ? "Social account connected." : attempt.phase === "failed" ? "Start a fresh sign-in. The earlier code will not be replayed." : attempt.phase === "cancelled" ? "Sign-in cancelled. Existing connections were preserved." : "Sign-in is still processing. Check its saved status before starting another attempt.";
+      if (attempt.phase === "completed") window.dispatchEvent(new CustomEvent(GENERIC_SOCIAL_CHANGED_EVENT, { detail: { tenant_id: tenantId, platform: attempt.platform } }));
+      else void refreshSocialOAuthStatus(); paint(); },
+    onError: error => { if (active()) { state.error = error.message; paint(); } },
+  });
+  window.addEventListener(GENERIC_SOCIAL_CHANGED_EVENT, onConnectionChange);
   window.addEventListener("focus", onReturn);
   window.addEventListener("pf:business-switch-start", controller.destroy);
+  window.addEventListener("pf:session-change", controller.destroy);
+  window.addEventListener("pagehide", controller.destroy);
 
   function providerSetup(account) {
     if (!owner || state.setupOpen !== account.id) return "";
     const provider = state.setup?.providers?.find(item => item.id === account.id || (account.id === "facebook" && item.id === "instagram"));
     if (!provider) return `<p class="social-account-note">${esc(state.setupError || "Checking provider setup…")}</p>`;
-    return `<form class="social-app-form" data-social-provider-form><input type="hidden" name="platform" value="${esc(provider.id)}">
+    return `<form class="social-app-form" data-social-provider-form method="dialog"><input type="hidden" name="platform" value="${esc(provider.id)}">
       <p>Register the provider app once, then each business can sign in separately. Secrets stay on the server and are never returned to this page.</p>
       <a href="${esc(provider.consoleUrl)}" target="_blank" rel="noopener noreferrer">Open ${esc(provider.name)} app setup ↗</a>
       <label>${esc(provider.idLabel)}<input name="clientId" required autocomplete="off"></label>
@@ -164,9 +147,9 @@ export function renderSocialSettings(el, opts = {}) {
     if (account.id === "youtube") return '<article class="social-account-card" data-social-card="youtube" data-native-youtube-settings></article>';
     if (account.id === "instagram") return '<article class="social-account-card" data-social-card="instagram" data-native-instagram-settings></article>';
     if (account.id === "facebook") return '<article class="social-account-card" data-social-card="facebook" data-native-facebook-settings></article>';
-    const connector = state.connectors.find(item => item.id === account.id), selection = state.selections.find(item => item.platform === account.id);
+    const connector = state.connectors.find(item => item.id === account.id);
     const connected = Boolean(connector?.configured), capability = connector?.capabilityStatus;
-    const status = selection ? "Choose account" : state.pending === account.id ? "Waiting for sign-in" : state.loading && !state.loaded ? "Checking…" : state.error && !state.loaded ? "Not verified" : connector?.connectionStatus === "REAUTH_REQUIRED" ? "Reconnect needed" : connected ? (connector.connectionStatus === "LIMITED_PERMISSIONS" ? "Limited permissions" : "Connected") : connector?.oauthConfigured ? "Ready to connect" : "Provider setup required";
+    const status = state.pending === account.id ? "Waiting for sign-in" : state.loading && !state.loaded ? "Checking…" : state.error && !state.loaded ? "Not verified" : connector?.connectionStatus === "REAUTH_REQUIRED" ? "Reconnect needed" : connected ? (connector.connectionStatus === "LIMITED_PERMISSIONS" ? "Limited permissions" : "Connected") : connector?.oauthConfigured ? "Ready to connect" : "Provider setup required";
     const identity = connector?.savedConnection?.selectedAssetName || connector?.savedConnection?.accountHandle || connector?.savedConnection?.accountName || "";
     const analytics = connected && ["FULL", "ANALYTICS_READY"].includes(capability), publishing = connected && ["FULL", "PUBLISH_READY"].includes(capability);
     const label = connected || connector?.connectionStatus === "REAUTH_REQUIRED" ? `Reconnect ${account.name}` : `Connect ${account.name}`;
@@ -175,9 +158,8 @@ export function renderSocialSettings(el, opts = {}) {
       ${identity && connected ? `<p class="social-account-identity">${esc(identity)}</p>` : ""}
       ${connected ? `<div class="social-capabilities"><span>${analytics ? "Analytics authorized" : "Analytics permission needed"}</span><span>${publishing ? "Publishing permission granted" : "Publishing permission needed"}</span></div><p class="social-account-note">Publishing also requires a configured delivery service and approval.</p>` : `<p class="social-account-note">${esc(connector?.oauthConfigured ? "OAuth app ready. Click connect and approve once." : owner ? "Enable the provider app below to open secure sign-in." : "The platform owner must enable this provider before you can sign in.")}</p>`}
       ${state.loaded && !state.canManage ? '<p class="social-account-note">A business administrator must manage this connection.</p>' : ""}${hint ? `<p class="social-account-note">${esc(hint)}</p>` : ""}
-      ${selection && state.canManage ? `<form class="social-selection" data-social-selection="${esc(account.id)}"><label>Account for this business<select name="pageId" required><option value="">Choose an account…</option>${selection.pages.map(page => `<option value="${esc(page.id)}">${esc(page.name)}${page.instagramUsername ? ` · @${esc(page.instagramUsername)}` : ""}</option>`).join("")}</select></label><button class="btn btn-primary" ${state.busy ? "disabled" : ""}>Use this account</button></form>` : ""}
-      <div class="social-account-actions">${connector?.oauthConfigured ? `<button class="btn btn-primary" data-social-open="${esc(account.id)}" ${state.busy || !state.loaded || !state.canManage ? "disabled" : ""}>${esc(label)}</button>` : owner ? `<button class="btn" data-social-setup="${esc(account.id)}" ${state.loading && !state.loaded ? "disabled" : ""}>${state.setupOpen === account.id ? "Close setup" : "Set up provider"}</button>` : '<span class="social-account-note">Provider not available yet</span>'}${state.canManage && (connected || selection) ? `<button class="btn btn-quiet" data-social-disconnect="${esc(account.id)}" ${state.busy ? "disabled" : ""}>Disconnect</button>` : ""}</div>
-      ${state.handoff?.id === account.id ? `<a class="social-continue" href="${esc(state.handoff.url)}" target="_blank" rel="noopener noreferrer">Continue sign-in ↗</a>` : ""}
+      <div class="social-account-actions">${connector?.oauthConfigured ? `<button class="btn btn-primary" data-social-open="${esc(account.id)}" ${state.busy || state.pending || !state.loaded || !state.canManage ? "disabled" : ""}>${esc(label)}</button>` : owner ? `<button class="btn" data-social-setup="${esc(account.id)}" ${state.loading && !state.loaded ? "disabled" : ""}>${state.setupOpen === account.id ? "Close setup" : "Set up provider"}</button>` : '<span class="social-account-note">Provider not available yet</span>'}${state.canManage && connected ? `<button class="btn btn-quiet" data-social-disconnect="${esc(account.id)}" ${state.busy ? "disabled" : ""}>Disconnect</button>` : ""}</div>
+      ${state.handoff?.platform === account.id ? `<div class="social-account-actions">${state.handoff.canContinue ? '<button class="btn" type="button" data-social-continue>Continue sign-in</button>' : '<span class="social-account-note">Finish approval in the opened sign-in window.</span>'}${state.handoff.canCheck ? '<button class="btn" type="button" data-social-check>Check sign-in status</button>' : '<button class="btn" type="button" data-social-cancel>Cancel sign-in</button>'}</div>` : ""}
       ${state.confirmDisconnect === account.id ? `<div class="social-disconnect-confirm"><p>Remove this connection from this business? Your posts and other businesses stay unchanged.</p><button class="btn" data-confirm-disconnect="${esc(account.id)}">Disconnect account</button><button class="btn btn-quiet" data-cancel-disconnect>Keep connected</button></div>` : ""}
       ${providerSetup(account)}
       <details class="social-profile-reference"><summary>Public profile reference</summary><form data-social-confirm-form="${esc(account.id)}"><label>Editable handle or profile URL<input name="handle" placeholder="@yourbusiness or https://…" value="${esc(account.enabled || account.lastConnectAt ? account.handle || account.url || "" : "")}"></label><button class="btn" type="submit">Save handle</button></form><p>Saving a reference does not connect an account.</p></details></article>`;
@@ -203,9 +185,11 @@ export function renderSocialSettings(el, opts = {}) {
     if (instagramMount && previousInstagram && instagramController) instagramMount.replaceWith(previousInstagram);
     else if (instagramMount) instagramController = renderInstagramSettings(instagramMount, { ...opts,
       onOpenPlatformSetup: owner ? (opts.onOpenMetaProviderSetup || (trigger => openMetaProviderSetup({ trigger, ...platformSetupScope() }))) : undefined });
+    el.querySelector("[data-social-continue]")?.addEventListener("click", () => oauthFlow.continue());
+    el.querySelector("[data-social-check]")?.addEventListener("click", () => { void oauthFlow.check(); });
+    el.querySelector("[data-social-cancel]")?.addEventListener("click", () => { void oauthFlow.cancel(); });
     el.querySelectorAll("[data-social-open]").forEach(button => button.onclick = () => { const account = accounts.find(item => item.id === button.dataset.socialOpen); if (account && active()) void requestSocialOAuthStart(account); });
     el.querySelectorAll("[data-social-setup]").forEach(button => button.onclick = () => { state.setupOpen = state.setupOpen === button.dataset.socialSetup ? "" : button.dataset.socialSetup; paint(); void refreshSetup(); });
-    el.querySelectorAll("[data-social-selection]").forEach(form => form.onsubmit = event => { event.preventDefault(); const platform = form.dataset.socialSelection, selection = state.selections.find(item => item.platform === platform); if (selection) void mutate(platform, "select-asset", { selectionId: selection.selectionId, pageId: new FormData(form).get("pageId") }, "Account selected."); });
     el.querySelectorAll("[data-social-disconnect]").forEach(button => button.onclick = () => { state.confirmDisconnect = button.dataset.socialDisconnect; paint(); });
     el.querySelectorAll("[data-confirm-disconnect]").forEach(button => button.onclick = () => void mutate(button.dataset.confirmDisconnect, "disconnect", {}, "Connection removed from this business."));
     el.querySelector("[data-cancel-disconnect]")?.addEventListener("click", () => { state.confirmDisconnect = ""; paint(); });

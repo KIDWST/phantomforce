@@ -104,6 +104,17 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **Workspace social sign-in and legacy credential custody (2026-11-30)** - build
+  `phantom-live-20261130-268` adds independent AES/DPAPI custody and controlled
+  quiescent import, original-login/workspace/app one-use generic callbacks,
+  bounded provider reads and connection-bound analytics history. Native Facebook,
+  Instagram and YouTube flows remain separate. Paused legacy publishing does
+  not disable the independent executor or permit native-target fallback.
+  Combined validation covers all103 critical groups on unchanged product source.
+  Real provider acceptance remains separate. See
+  `docs/quality/LEGACY_SOCIAL_CUSTODY_20261130.md`; actual rollout receipts are
+  maintained in the shared process vault.
+
 - **Native Instagram professional workspace connections (2026-11-30)** - build
   `phantom-live-20261130-267` adds separate professional-account consent,
   original verified USER-token custody, encrypted comments/replies and triage,

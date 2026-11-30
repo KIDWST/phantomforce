@@ -1,3 +1,4 @@
+import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261130-268";
 /* PhantomForce — Creator Hub: ideas, drafts, publishing, and planning for
    turning Media Lab assets or local uploads into real post records.
 
@@ -9,24 +10,24 @@ import {
   freshEditState, applyFilterPreset, renderBaseFrame,
   addBokehSpot, removeBokehSpotNear, removeBokehSpotAt, nearestBokehSpot, moveBokehSpot, resizeBokehSpot,
   setBokehMask, freshTextStyle, TEXT_FONTS, TEXT_PRESETS, applyTextPreset,
-} from "./imagefilters.js?v=phantom-live-20261130-267";
-import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261130-267";
-import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261130-267";
-import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261130-267";
-import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261130-267";
-import { renderAudienceContentEvidence } from "./social-audience-insights.js?v=phantom-live-20261130-267";
-import { createPublishAttemptController } from "./social-publish-attempt.js?v=phantom-live-20261130-267";
+} from "./imagefilters.js?v=phantom-live-20261130-268";
+import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261130-268";
+import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261130-268";
+import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261130-268";
+import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261130-268";
+import { renderAudienceContentEvidence } from "./social-audience-insights.js?v=phantom-live-20261130-268";
+import { createPublishAttemptController } from "./social-publish-attempt.js?v=phantom-live-20261130-268";
 import {
   freshComposition, compositionSnapshot, restoreComposition, addImageLayer, replaceImageLayerSource, addTextLayer, addColorLayer,
   duplicateLayer, removeSelectedLayers, moveLayerOrder, selectedLayers, selectLayer, selectAllLayers,
   loadCompositionImages, renderComposition, drawCompositionOverlay, drawDetectedSubjectOverlay, canvasPoint, hitTestLayer, hitTestResizeHandle,
   setCanvasPreset, zoomComposition, canvasPointToLayer, layerPointToCanvas,
   imageEditSnapshot, restoreImageEditSnapshot, pushEditorSnapshot,
-} from "./content-editor.js?v=phantom-live-20261130-267";
+} from "./content-editor.js?v=phantom-live-20261130-268";
 import {
   currentTenantId, currentWs, ctx, session, store, visible, workspaceStorageGetItem, workspaceStorageRemoveItem, workspaceStorageSetItem, wsName,
-} from "./store.js?v=phantom-live-20261130-267";
-import { socialConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261130-267";
+} from "./store.js?v=phantom-live-20261130-268";
+import { socialConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261130-268";
 
 const CH_KEY = "pf.contenthub.v2";
 const CH_LEGACY_SEED_QUARANTINE_KEY = "pf.contenthub.legacySeedQuarantine.v1";
@@ -4303,29 +4304,17 @@ let socialOAuthListenerReady = false;
 async function handleSocialOAuthComplete(payload = {}) {
   if (payload.tenant_id !== analyticsTenantId() || !analyticsMount?.isConnected) return;
   const platform = String(payload.platform || "").toLowerCase();
-  if (!platform) return;
-  // A popup is only a refresh signal. Verified server status owns connection state.
+  if (!["tiktok", "x", "linkedin", "pinterest"].includes(platform)) return;
+  // A verified completion is only a refresh signal. Verified server status owns connection state.
   analyticsConnectorState.loaded = false;
   const accounts = loadSocialAccounts();
   await refreshLiveAnalytics(analyticsMount, accounts, analyticsOpts, { force: true, platform });
 }
-function parseSocialOAuthPayload(value) {
-  if (!value) return null;
-  if (typeof value === "object") return value;
-  try { return JSON.parse(String(value)); } catch { return null; }
-}
 function ensureSocialOAuthListener() {
   if (socialOAuthListenerReady || typeof window === "undefined") return;
   socialOAuthListenerReady = true;
-  window.addEventListener("message", (event) => {
-    if (event.origin !== window.location.origin) return;
-    const data = parseSocialOAuthPayload(event.data);
-    if (data?.protocol === "phantomforce.social-oauth.v1" && data.type === "connected") handleSocialOAuthComplete(data);
-  });
-  window.addEventListener("storage", (event) => {
-    if (event.key !== "pf.social.oauth.last") return;
-    const data = parseSocialOAuthPayload(event.newValue);
-    if (data?.protocol === "phantomforce.social-oauth.v1" && data.type === "connected") handleSocialOAuthComplete(data);
+  window.addEventListener(GENERIC_SOCIAL_CHANGED_EVENT, event => {
+    if (event.detail?.tenant_id === analyticsTenantId()) void handleSocialOAuthComplete(event.detail);
   });
   const refreshWhenReturned = () => {
     if (!analyticsMount?.isConnected) return;

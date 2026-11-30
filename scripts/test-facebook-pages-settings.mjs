@@ -19,6 +19,7 @@ class Root {
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
 }
 const source = readFileSync(new URL('../app/js/social-settings.js', import.meta.url), 'utf8'), context = {
+  GENERIC_SOCIAL_CHANGED_EVENT: 'pf:social-connection-change', createGenericSocialOAuthClient: () => ({ destroy() {} }), createGenericSocialPopupFlow: () => ({ destroy() {}, check() {}, cancel() {}, continue() {}, connect() {} }),
   currentTenantId: () => tenant, accessSession: { token: () => 'fixture-login', get: () => ({ sessionId: 'fixture-session' }) },
   loadSocialAccounts: () => [{ id: 'facebook', name: 'Facebook', color: 'red' }, { id: 'instagram', name: 'Instagram', color: 'pink' }, { id: 'tiktok', name: 'TikTok', color: 'black' }], saveSocialAccounts() { throw new Error('Native Facebook must not write legacy catalog'); }, socialConnectorsFromResponse,
   renderInstagramSettings: () => ({refresh(){},destroy(){}}),

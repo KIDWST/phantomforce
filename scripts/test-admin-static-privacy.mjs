@@ -43,7 +43,18 @@ await symlink(path.join(fixture, "server"), path.join(fixture, "app", "public-lo
 await symlink(outside, path.join(fixture, "app", "outside-link"), process.platform === "win32" ? "junction" : "dir");
 const reserve = createServer(); reserve.listen(0, "127.0.0.1"); await once(reserve, "listening"); const port = reserve.address().port;
 await new Promise(resolve => reserve.close(resolve));
-const api = createServer((req, response) => { response.writeHead(200, { "content-type": "application/json" }); response.end(JSON.stringify({ ok: true, fixtureProxyPath: req.url })); });
+const genericRelayHtml = await readFile("app/social-callback.html", "utf8"), callbackCsp = "default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+let genericCallbackMode = "relay"; const genericProxyPaths = [];
+const api = createServer((req, response) => {
+  if (req.url.split("?")[0] === "/phantom-ai/ops/social-oauth/callback") {
+    genericProxyPaths.push(req.url);
+    // Health remains available so the fixture cannot trigger a real launcher.
+    if (genericCallbackMode === "transport-error") { req.socket.destroy(); return; }
+    response.writeHead(genericCallbackMode === "missing" ? 503 : 200, { "content-type": "text/html; charset=utf-8", "cache-control": "private, no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY", "content-security-policy": callbackCsp });
+    response.end(genericCallbackMode === "missing" ? "Secure sign-in relay is temporarily unavailable." : genericRelayHtml); return;
+  }
+  response.writeHead(200, { "content-type": "application/json" }); response.end(JSON.stringify({ ok: true, fixtureProxyPath: req.url }));
+});
 api.listen(0, "127.0.0.1"); await once(api, "listening");
 const child = spawn(process.execPath, ["ops/admin-live/admin-static-server.mjs", "--root", fixture, "--host", "127.0.0.1", "--port", String(port), "--api", `http://127.0.0.1:${api.address().port}`],
   { stdio: ["ignore", "pipe", "pipe"], windowsHide: true });
@@ -96,6 +107,26 @@ try {
       assert.ok(response.headers["content-security-policy"].split(";").map(value => value.trim()).includes(directive), "Instagram callback CSP preserves " + directive);
     assert.ok(!response.body.includes(instagramCode) && !response.body.includes(instagramState) && !response.body.includes(instagramDetail), "Callback query secrets never enter the HTTP response body.");
   }
+  const socialCode = "social-fixture-code-DO-NOT-LOG", socialState = "S".repeat(43), socialDetail = "PRIVATE_SOCIAL_CALLBACK_DETAIL",
+    socialQuery = "?code=" + socialCode + "&state=" + socialState + "&error_description=" + socialDetail,
+    socialAlias = "/phantom-ai/ops/social-oauth/callback" + socialQuery;
+  function socialPrivacy(response, label) {
+    assert.ok(response.headers["cache-control"].split(",").map(value => value.trim()).includes("no-store"), label + " is never cacheable");
+    assert.equal(response.headers["referrer-policy"], "no-referrer", label + " cannot leak the callback URL as a referrer");
+    assert.equal(response.headers["x-frame-options"], "DENY", label + " cannot be embedded");
+    for (const directive of ["default-src 'none'", "script-src 'unsafe-inline'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"])
+      assert.ok(response.headers["content-security-policy"]?.split(";").map(value => value.trim()).includes(directive), label + " retains " + directive);
+    for (const secret of [socialCode, socialState, socialDetail]) assert.ok(!response.body.includes(secret), label + " never reflects code/state/provider details");
+    assert.ok(!response.body.includes("PUBLIC_APP"), label + " never falls back into the authenticated SPA");
+  }
+  const socialMissing = await get("/app/social-callback.html" + socialQuery); assert.equal(socialMissing.status, 404); socialPrivacy(socialMissing, "Missing generic relay");
+  await put("app/social-callback.html", genericRelayHtml);
+  const socialRelay = await get("/app/social-callback.html" + socialQuery); assert.equal(socialRelay.status, 200); assert.equal(socialRelay.body, genericRelayHtml); socialPrivacy(socialRelay, "Actual generic relay");
+  const socialProxy = await get(socialAlias); assert.equal(socialProxy.status, 200); assert.equal(socialProxy.body, genericRelayHtml); socialPrivacy(socialProxy, "Canonical API callback proxy");
+  assert.equal(genericProxyPaths.at(-1), socialAlias, "The registered callback's exact query reaches only its API relay, not an SPA rewrite");
+  genericCallbackMode = "missing"; const proxyMissing = await get(socialAlias); assert.equal(proxyMissing.status, 503); socialPrivacy(proxyMissing, "API relay unavailable");
+  genericCallbackMode = "transport-error"; const proxyUnavailable = await get(socialAlias); assert.equal(proxyUnavailable.status, 502); socialPrivacy(proxyUnavailable, "API callback transport error"); genericCallbackMode = "relay";
+  for (const secret of [socialCode, socialState, socialDetail]) assert.ok(!output.includes(secret), "Actual gateway stdout/stderr never logs generic callback query material");
   assert.equal((await get("/app/intake.html?workspace=fixture&form=" + "F".repeat(43))).status, 404, "Missing public intake cannot boot the authenticated SPA.");
   await put("app/intake.html", "PUBLIC_INTAKE");
   const intake = await get("/app/intake.html?workspace=fixture&form=" + "F".repeat(43));
@@ -118,5 +149,5 @@ try {
     const response = await get(route); assert.equal(response.status, 403, route); assert.ok(!response.body.includes("PRIVATE_FIXTURE"), route);
   }
   for (const privateValue of [instagramCode, instagramState, instagramDetail]) assert.ok(!output.includes(privateValue), "Actual server stdout/stderr never logs Instagram callback code, state or provider details.");
-  console.log("PASS static privacy: actual HTTP server with synthetic files and actual Instagram relay; uncacheable/referrer-free/frame-denied callback and missing-file404 protections; public assets/downloads/mod configs preserved; private roots, Windows/encoding aliases, traversal, directory-index and outside/private junctions denied.");
+  console.log("PASS static privacy: actual HTTP server with synthetic files and actual Instagram/generic-social relays plus canonical API alias; uncacheable/referrer-free/frame-denied callback and missing-file404 protections; public assets/downloads/mod configs preserved; private roots, Windows/encoding aliases, traversal, directory-index and outside/private junctions denied.");
 } finally { child.kill(); await exited; await new Promise(resolve => api.close(resolve)); }

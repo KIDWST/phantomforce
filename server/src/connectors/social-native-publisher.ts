@@ -1,4 +1,4 @@
-import { getStoredSocialConnection } from "./social-connection-store.js";
+import { getStoredSocialConnection, LegacySocialStorageError } from "./social-connection-store.js";
 import { getContentAssetStorageProvider, type ContentAssetStorageProvider } from "../phantom-ai/content-asset-storage.js";
 import type { ContentPublication } from "../content/content-publication-store.js";
 
@@ -20,8 +20,10 @@ function facebookConnection(tenantId: string, dependencies: NativeDependencies) 
 }
 
 export function getNativeSocialPublishingStatus(tenantId: string, dependencies: NativeDependencies = {}) {
-  const connection = facebookConnection(tenantId, dependencies);
-  const missingScopes = FACEBOOK_SCOPES.filter((scope) => !connection?.scopes?.includes(scope));
+  let connection: StoredConnection | null, custodyUnavailable = false;
+  try { connection = facebookConnection(tenantId, dependencies); }
+  catch (error) { if (!(error instanceof LegacySocialStorageError)) throw error; connection = null; custodyUnavailable = true; }
+  const missingScopes = custodyUnavailable ? [] : FACEBOOK_SCOPES.filter((scope) => !connection?.scopes?.includes(scope));
   const expiry = connection?.expiresAt ? Date.parse(connection.expiresAt) : null;
   const expired = expiry !== null && (!Number.isFinite(expiry) || expiry <= (dependencies.now || new Date()).getTime());
   const accountReady = Boolean(connection?.accessToken && /^\d+$/.test(connection.pageId || "") && !expired);
@@ -31,10 +33,11 @@ export function getNativeSocialPublishingStatus(tenantId: string, dependencies: 
     supportedChannels: ["facebook"],
     supportedPostTypes: ["text", "image"],
     publishReady: ready,
-    state: ready ? "ready" : "connection_required",
+    state: custodyUnavailable ? "unavailable" : ready ? "ready" : "connection_required",
     accountName: connection?.pageName || connection?.accountName || null,
     missingScopes,
-    reason: !connection?.accessToken || !connection.pageId
+    reason: custodyUnavailable ? "Private social custody is paused. Complete controlled custody review before native Facebook publishing."
+      : !connection?.accessToken || !connection.pageId
       ? "Connect and select this business's Facebook Page in Social accounts."
       : expired ? "Reconnect this business's Facebook Page; its authorization expired."
         : missingScopes.length ? "Reconnect the Facebook Page with permission to publish posts and read Page engagement."

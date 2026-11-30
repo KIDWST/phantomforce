@@ -17,7 +17,8 @@ assert.match(studio, /outcomes\?\.assets_total[\s\S]*attributed inquiries/u);
 assert.match(studio, /copyCampaignLink[\s\S]*pf_campaign[\s\S]*data-cs-copy-campaign/u);
 assert.match(studio, /Attribution shows real matched inquiries only\./u);
 assert.match(studio, /reply-drafts\/queue[\s\S]*Nothing was sent/u);
-assert.match(studio, /social-oauth\/start[\s\S]*authorizationUrl/u);
+assert.match(studio, /beginSocialConnection[\s\S]{0,320}openWorkspace\?\.\("business-social"\)/u);
+assert.doesNotMatch(studio, /popup\.opener = null|social-oauth\/start/u, "Studio must route to the one authenticated Social account flow.");
 assert.match(studio, /content\/assets\/\$\{encodeURIComponent\(id\)\}\/thumbnail/u);
 assert.match(studio, /local-assets\/refresh[\s\S]*Rescan camera folder/u);
 assert.match(studio, /GROWTH CAMPAIGNS[\s\S]*Every shoot becomes a revenue system/u);
@@ -77,6 +78,8 @@ run(`
 
 assert.match(run("websiteInboxMarkup({ inquiries: { new: 0, recent: [] } })"), /No website inquiries yet/u);
 assert.match(run("websiteInboxMarkup({})"), /website inbox is unavailable/u);
+assert.match(run("socialMarkup({ socials: { available: false, connected: null, total: null, providers: [] } })"), /Unavailable/u);
+assert.doesNotMatch(run("socialMarkup({ socials: { available: false, connected: null, total: null, providers: [] } })"), /<b>0 \/ 0<\/b>/u, "Unavailable social custody is never displayed as a verified zero connections.");
 assert.match(run("websiteInboxMarkup(studioState.data)"), /Elite &lt;sports&gt;[\s\S]*Requested date[\s\S]*Chicago[\s\S]*Add to CRM[\s\S]*In CRM/u);
 assert.doesNotMatch(run("websiteInboxMarkup({ inquiries: { ...inbox, can_add_to_crm: false } })"), /data-cs-inquiry-add/u);
 assert.equal(run('inquiryPriority(unlinked, calendarDay("2026-11-28"))'), 0);
@@ -109,4 +112,8 @@ inboxClick({ target: { closest: (selector) => selector === "[data-cs-inbox-crm]"
 assert.deepEqual(opened, ["leads"]);
 assert.deepEqual(invalidated, ["chicagoshots-org-test", "chicagoshots-org-test"]);
 
+const requestsBeforeSocial = requests.length;
+await run('beginSocialConnection("tiktok", "TikTok")'); await run('beginSocialConnection("instagram", "Instagram")');
+assert.deepEqual(opened, ["leads", "business-social", "business-social"], "Generic and native provider entries retain one workspace connection surface.");
+assert.equal(requests.length, requestsBeforeSocial, "Studio entry cannot exchange or open a detached provider authorization itself.");
 console.log("ChicagoShots Studio UI checks passed.");

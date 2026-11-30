@@ -1,12 +1,12 @@
 /* PhantomForce admin settings. Payment credential entry always stays in the
    Stripe-hosted Checkout/Portal; this app only requests a server-created URL. */
 
-import { renderConnectionCenter } from "./connection-center.js?v=phantom-live-20261130-267";
-import { renderCustomizationStudio } from "./customization.js?v=phantom-live-20261130-267";
-import { renderClientSetupConsole } from "./clientsetup.js?v=phantom-live-20261130-267";
-import { renderOrganizationPanel } from "./organization.js?v=phantom-live-20261130-267";
-import { canManageActiveOrg, createStripeBillingPortal, createStripeCheckout, fetchCustomerPlanPreview, fetchEntitlementsSummary, fetchStripeBillingSummary, switchCustomerPlan } from "./orgs.js?v=phantom-live-20261130-267";
-import { currentTenantId, ctx, isOwnerOperator, isLocalDevHost, loadPhantomLoop, savePhantomLoop, LOOP_PROVIDERS, modelDisplayLabel, session, workspaceStorageGetItem, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261130-267";
+import { renderConnectionCenter } from "./connection-center.js?v=phantom-live-20261130-268";
+import { renderCustomizationStudio } from "./customization.js?v=phantom-live-20261130-268";
+import { renderClientSetupConsole } from "./clientsetup.js?v=phantom-live-20261130-268";
+import { renderOrganizationPanel } from "./organization.js?v=phantom-live-20261130-268";
+import { canManageActiveOrg, createStripeBillingPortal, createStripeCheckout, fetchCustomerPlanPreview, fetchEntitlementsSummary, fetchStripeBillingSummary, switchCustomerPlan } from "./orgs.js?v=phantom-live-20261130-268";
+import { currentTenantId, ctx, isOwnerOperator, isLocalDevHost, loadPhantomLoop, savePhantomLoop, LOOP_PROVIDERS, modelDisplayLabel, session, workspaceStorageGetItem, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261130-268";
 import {
   AI_BACKEND_TO_PUBLIC,
   getAiRuntimeState,
@@ -22,7 +22,7 @@ import {
   refreshAiRuntimeProviders,
   saveAiProviderCredential,
   settingsFromAiRuntimeConfig,
-} from "./ai-runtime.js?v=phantom-live-20261130-267";
+} from "./ai-runtime.js?v=phantom-live-20261130-268";
 
 const AI_SETTINGS_KEY = "pf.operator.settings.v1";
 const SETTINGS_TAB_KEY = "pf.settings.tab.v1";

@@ -46,9 +46,15 @@ assert.equal(parseAnalyticsReport('Likes\n5').engagement, null, "A likes-only ex
 
 assert.throws(() => parseAnalyticsReport("Name,Title\nA,B"), /No recognized metrics/);
 const contentHubSource = readFileSync(new URL("../app/js/contenthub.js", import.meta.url), "utf8");
+const socialOAuthSource = readFileSync(new URL("../app/js/social-oauth-client.js", import.meta.url), "utf8");
 const socialSettingsSource = readFileSync(new URL("../app/js/social-settings.js", import.meta.url), "utf8");
 const mainSource = readFileSync(new URL("../app/js/main.js", import.meta.url), "utf8");
 const serverSource = readFileSync(new URL("../server/src/index.ts", import.meta.url), "utf8");
+const socialRoutesSource = readFileSync(new URL("../server/src/connectors/legacy-social-routes.ts", import.meta.url), "utf8");
+const socialServiceSource = readFileSync(new URL("../server/src/connectors/legacy-social-service.ts", import.meta.url), "utf8");
+const socialConnectorSource = readFileSync(new URL("../server/src/connectors/social-analytics-connector.ts", import.meta.url), "utf8");
+const socialStoreSource = readFileSync(new URL("../server/src/connectors/social-connection-store.ts", import.meta.url), "utf8");
+const socialRelaySource = readFileSync(new URL("../app/social-callback.html", import.meta.url), "utf8");
 const phantomCss = readFileSync(new URL("../app/phantom.css", import.meta.url), "utf8");
 const helpers = contentHubSource.slice(contentHubSource.indexOf('const ANALYTICS_METRIC_LABELS'), contentHubSource.indexOf('function analyticsCoverage'));
 const metricApi = runInNewContext(helpers + '\n({ numericMetric, analyticsFeedForAccount, analyticsTotals, analyticsMetricKpis, analyticsChart, analyticsLinePath, analyticsInteractionComparison });', {
@@ -192,8 +198,8 @@ assert.doesNotMatch(contentHubSource, /data-an-oauth-launchpad/, "Analytics must
 assert.match(mainSource, /pf\.settings\.tab\.v1/, "Settings shortcuts must be able to open the Media & social tab directly.");
 assert.match(mainSource, /analytics:\s*\{[\s\S]{0,260}renderUnifiedAnalytics\(body\)/u,
   "Analytics must use the unified reporting workspace.");
-assert.match(contentHubSource, /phantomforce\.social-oauth\.v1/, "Analytics must listen for OAuth callback completion.");
-assert.match(contentHubSource, /pf\.social\.oauth\.last/, "Analytics must support the isolated popup storage completion path.");
+assert.match(contentHubSource, /GENERIC_SOCIAL_CHANGED_EVENT/, "Analytics listens for a sanitized verified-completion refresh event.");
+assert.doesNotMatch(contentHubSource, /pf\.social\.oauth\.last/, "OAuth completion must not use browser storage as a cross-window authority.");
 assert.doesNotMatch(contentHubSource, /Workspace analytics are live\. Platform APIs are optional/, "Analytics must not present local workspace activity as social analytics.");
 assert.doesNotMatch(contentHubSource, /Optional live social APIs/, "Social APIs must be the core analytics source, not optional enrichment.");
 assert.doesNotMatch(contentHubSource, /<h3>PhantomForce workspace<\/h3>/, "Analytics must not show a local workspace analytics card.");
@@ -207,16 +213,27 @@ assert.match(socialSettingsSource, /data-social-provider-form/u, "Owner social s
 assert.match(socialSettingsSource, /type="password" autocomplete="new-password"/u, "Provider secrets must use a protected password field.");
 assert.match(socialSettingsSource, /Secrets stay on the server and are never returned/u, "Provider setup must explain server-side secret handling.");
 assert.match(socialSettingsSource, /requestSocialOAuthStart/, "Social connection buttons must use the backend OAuth-start route.");
-assert.match(socialSettingsSource, /\/phantom-ai\/ops\/social-oauth\/start/, "OAuth login should not be a hard-coded provider guess in the browser.");
-assert.match(socialSettingsSource, /phantomforce\.social-oauth\.v1/, "Media settings must refresh when OAuth callback completes.");
-assert.match(socialSettingsSource, /pf\.social\.oauth\.last/, "Media settings must support the isolated popup storage completion path.");
+assert.match(socialOAuthSource, /request\("\/start", "POST"/, "The shared client obtains the provider URL from authenticated server start.");
+assert.match(socialSettingsSource, /GENERIC_SOCIAL_CHANGED_EVENT/, "Media settings refresh only after a verified completion event.");
+assert.doesNotMatch(socialSettingsSource, /pf\.social\.oauth\.last|popup\.opener = null/, "The captured popup keeps its exact opener and never writes callback storage.");
+assert.match(socialOAuthSource, /event\.source !== value\.popup[\s\S]{0,90}event\.origin !== value\.origin/, "Raw callback acceptance requires exact popup and origin.");
 assert.doesNotMatch(socialSettingsSource, /Opened normal login only/, "Failed OAuth start must not fall back to a normal browser login.");
-assert.match(serverSource, /social-oauth\/setup/, "Server must expose an owner-gated OAuth app setup route.");
-assert.match(serverSource, /state: "setup_required"/, "Unavailable OAuth infrastructure must return a truthful setup-required state.");
-assert.match(serverSource, /reply\.code\(409\)/, "Unavailable OAuth infrastructure must not report a successful connection request.");
-assert.match(serverSource, /saveSocialOAuthSetup/, "Server must write OAuth app setup through the connector boundary.");
-assert.match(serverSource, /window\.opener.*postMessage/, "OAuth callback should notify the opener when available.");
-assert.match(serverSource, /pf\.social\.oauth\.last/, "OAuth callback should write a same-origin completion marker for noopener popups.");
+assert.match(serverSource, /registerLegacySocialRoutes\(app,\s*\{service:legacySocialService\}\)/u, "The application must use the actual modular social route/service boundary.");
+assert.match(socialRoutesSource, /app\.post\(prefix\+"\/setup"[\s\S]{0,130}options\.service\.saveSetup/u, "The owner configuration POST must reach the real service.");
+assert.match(socialServiceSource, /fresh\(actor,"platform"\)[\s\S]{0,130}saveSocialOAuthSetup\(input\)/u, "Provider configuration writes require fresh platform authority before the connector write.");
+assert.match(socialConnectorSource, /!connector\.oauthConfigured\(\)[\s\S]{0,220}code: "SOCIAL_CONFIGURATION", statusCode: 409/u, "Unavailable provider setup remains an honest 409, never a successful connection receipt.");
+assert.match(socialRoutesSource, /app\.post\(prefix\+"\/complete"[\s\S]{0,100}route\(true[\s\S]{0,100}options\.service\.complete\(actor,complete\.parse\(request\.body\)\)/u, "Code exchange must enter through an authenticated strict completion POST.");
+assert.match(socialServiceSource, /before\.attempt\.phase!=="pending"\)return before/u, "An inflight/completed duplicate returns saved status without another code exchange.");
+assert.match(socialStoreSource, /row\.phase !== "pending" \|\| !sameActor\(row, who\) \|\| row\.appDigest !== context\.appDigest/u, "One-use consumption must bind the original actor/session, app and pending phase.");
+const callbackStart = socialRoutesSource.indexOf('app.get(prefix+"/callback"');
+assert.ok(callbackStart >= 0, "The canonical registered callback alias must exist.");
+const callbackRoute = socialRoutesSource.slice(callbackStart);
+assert.match(callbackRoute, /readFileSync\(new URL\("\.\.\/\.\.\/\.\.\/app\/social-callback\.html"/u, "Unauthenticated GET must serve the same minimal static relay.");
+assert.doesNotMatch(callbackRoute, /completeSocialOAuthCallback|options\.service\.complete|fetch\(/u, "The public callback cannot exchange an authorization code.");
+assert.match(socialRelaySource, /window\.opener\.postMessage\(payload, origin\)/u, "The relay must notify the exact controlled opener.");
+assert.ok(socialRelaySource.indexOf('history.replaceState') < socialRelaySource.indexOf('postMessage'), "Callback query/hash must be scrubbed before the code is relayed.");
+assert.doesNotMatch([socialRelaySource, socialOAuthSource, socialSettingsSource, contentHubSource].join('\n'), /pf\.social\.oauth\.last/u, "Legacy callback storage markers are forbidden across the relay and consumers.");
+assert.doesNotMatch(socialRelaySource, /localStorage|sessionStorage|\bfetch\(/u, "The static relay cannot persist OAuth material or exchange it itself.");
 assert.match(phantomCss, /Mobile shell cleanup: bottom dock only\./, "Old horizontal mobile sidebar rules must stay disabled.");
 assert.match(contentHubSource, /data-an-provider-setup/u, "Analytics must route missing provider setup to Connection Settings.");
 console.log("Social analytics live OAuth checks passed.");

@@ -1,31 +1,38 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
 import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
   appendSocialAnalyticsObservation, getSocialAudienceInsights, listSocialAnalyticsObservations,
 } from "../src/content/social-analytics-history.js";
-import { disconnectStoredSocialConnection, getStoredSocialConnection, saveStoredSocialConnection } from "../src/connectors/social-connection-store.js";
-import { syncSocialAnalytics, type SocialAnalyticsSnapshot } from "../src/connectors/social-analytics-connector.js";
+import { getStoredSocialConnection } from "../src/connectors/social-connection-store.js";
+import { legacySocialFixture } from "./legacy-social-fixture.js";
+import { createLegacySocialAuthority } from "../src/connectors/legacy-social-authority.js";
+import { createLegacySocialOperation } from "../src/connectors/legacy-social-operation.js";
+import { getLegacySocialApplicationSnapshot, syncSocialAnalytics as rawSyncSocialAnalytics, type SocialAnalyticsPlatform, type SocialAnalyticsSnapshot } from "../src/connectors/social-analytics-connector.js";
 
+const isolatedAppEnv = { YOUTUBE_OAUTH_CLIENT_ID: "fixture-history-youtube", YOUTUBE_OAUTH_CLIENT_SECRET: "fixture-history-secret", TIKTOK_CLIENT_KEY: "fixture-history-tiktok", TIKTOK_CLIENT_SECRET: "fixture-history-tiktok-secret", SOCIAL_OAUTH_REDIRECT_URI: "https://app.phantomforce.online/app/social-callback.html" };
+const oldAppEnv = Object.fromEntries(Object.keys(isolatedAppEnv).map(key => [key, process.env[key]])); Object.assign(process.env, isolatedAppEnv);
 const root = await mkdtemp(join(tmpdir(), "phantomforce-social-history-"));
 const originalDataDir = process.env.PHANTOMFORCE_SOCIAL_DATA_DIR;
 process.env.PHANTOMFORCE_SOCIAL_DATA_DIR = join(root, "connections");
 const historyRoot = join(root, "history");
 const tenant = "history-tenant-a";
-const options = { root: historyRoot };
+const fixture = await legacySocialFixture({ root, application: getLegacySocialApplicationSnapshot });
+const options = { root: historyRoot, admit: async () => {} };
+const syncSocialAnalytics = (platform: SocialAnalyticsPlatform, fetcher: typeof fetch, workspace: string) => { const actor = fixture.actor(workspace); const authority = createLegacySocialAuthority({ loadLogin: async () => ({ id: actor.sessionId, userId: actor.actorId, expiresAt: new Date(Date.now() + 60000), revokedAt: null, isPlatformOwner: false, memberships: [{ orgId: workspace, role: "owner" }] }) }); return rawSyncSocialAnalytics(platform, fetcher, workspace, createLegacySocialOperation(actor, authority)); };
 const observedBase = Date.now() - 2 * 60 * 60_000;
 let checks = 0;
 function check(condition: unknown, message: string) { assert.ok(condition, message); checks++; }
-function connect(accountId: string, platform: "youtube" | "tiktok" = "youtube", workspace = tenant) {
-  saveStoredSocialConnection(platform, { provider: "test-provider", accountId, accessToken: "test-only-token-never-persist-history" }, workspace);
+async function connect(accountId: string, platform: "youtube" | "tiktok" = "youtube", workspace = tenant) {
+  await fixture.connect(platform, { provider: "test-provider", accountId, accessToken: "test-only-token-never-persist-history" }, workspace);
   return getStoredSocialConnection(platform, workspace)!;
 }
 function snapshot(index = 0, overrides: Partial<SocialAnalyticsSnapshot> = {}): SocialAnalyticsSnapshot {
   return {
     schemaVersion: 2, platform: "youtube", accountId: "channel-a",
     connectionUpdatedAt: getStoredSocialConnection("youtube", tenant)!.updatedAt,
+    connectionIncarnation: getStoredSocialConnection("youtube", tenant)!.incarnation, connectionRevision: getStoredSocialConnection("youtube", tenant)!.revision,
     syncedAt: new Date(observedBase + index * 60_000).toISOString(),
     source: "Official YouTube channel and recent video statistics", provider: "YouTube Data API",
     period: "Latest 2 videos · lifetime counts", seriesKind: "content",
@@ -42,7 +49,7 @@ function snapshot(index = 0, overrides: Partial<SocialAnalyticsSnapshot> = {}): 
 }
 try {
   check((await getSocialAudienceInsights(tenant, options)).accounts.length === 0, "No snapshot means no invented audience/rankings.");
-  connect("channel-a");
+  await connect("channel-a");
   const input = snapshot();
   const first = await appendSocialAnalyticsObservation({ tenantId: tenant, snapshot: input, ...options });
   check(first.created && first.observation.content[0].metrics.views === 0 && first.observation.metrics.reach === null, "Measured zero and unavailable metrics survive persistence.");
@@ -59,7 +66,7 @@ try {
   await assert.rejects(appendSocialAnalyticsObservation({ tenantId: tenant, snapshot: { ...input, syncedAt: new Date(Date.now() + 60 * 60_000).toISOString() }, ...options }), /future_social_analytics/); checks++;
 
   // A token refresh changes authorization revision, not the channel's historical identity.
-  connect("channel-a");
+  await connect("channel-a");
   const afterRefresh = await getSocialAudienceInsights(tenant, options);
   check(!afterRefresh.accounts[0].fresh && afterRefresh.accounts[0].history.length === 1 && !afterRefresh.accounts[0].topContent.length, "Same-account history survives revision changes, while current rankings require a fresh sync.");
   await assert.rejects(appendSocialAnalyticsObservation({ tenantId: tenant, snapshot: input, ...options }), /stale_social_analytics/); checks++;
@@ -77,12 +84,12 @@ try {
   const documentPath = join(historyRoot, (await readdir(historyRoot)).find((name) => name.endsWith(".json"))!);
   check(!(await readFile(documentPath, "utf8")).includes("do-not-store") && !(await readFile(documentPath, "utf8")).includes("test-only-token"), "History allowlists aggregate/content fields and never serializes token/private-comment properties.");
 
-  disconnectStoredSocialConnection("youtube", tenant);
+  await fixture.disconnect("youtube", tenant);
   check(!(await getSocialAudienceInsights(tenant, options)).accounts.length, "Disconnect removes audience insight visibility.");
-  connect("channel-b");
+  await connect("channel-b");
   check(!(await getSocialAudienceInsights(tenant, options)).accounts.length, "A replacement account cannot inherit another account's insights.");
   check((await listSocialAnalyticsObservations(tenant, options)).length === 10, "Disconnect does not erase durable history.");
-  connect("channel-a");
+  await connect("channel-a");
   const daily = await appendSocialAnalyticsObservation({ tenantId: tenant, snapshot: snapshot(11, { seriesKind: "daily" }), ...options });
   check(daily.observation.content.length === 0 && !(await getSocialAudienceInsights(tenant, options)).accounts[0].topContent.length, "Daily aggregate points cannot be misrepresented as ranked content.");
 
@@ -96,14 +103,14 @@ try {
   const native = await syncSocialAnalytics("youtube", nativeFetch, tenant);
   check(native.accountId === "channel-a" && native.connectionUpdatedAt === getStoredSocialConnection("youtube", tenant)!.updatedAt && native.series[0].title === "Native title" && native.series[0].publishedAt === "2026-11-24T01:02:03.000Z", "YouTube snapshot is account/revision bound and includes official content metadata.");
   await assert.rejects(syncSocialAnalytics("youtube", (async (url) => {
-    if (String(url).includes("/channels?")) connect("channel-a");
+    if (String(url).includes("/channels?")) await connect("channel-a");
     return nativeFetch(url);
-  }) as typeof fetch, tenant), /changed during sync/); checks++;
+  }) as typeof fetch, tenant), /changed during sync|saved social connection changed/i); checks++;
   await assert.rejects(syncSocialAnalytics("youtube", (async (url) => {
-    if (String(url).includes("/channels?")) disconnectStoredSocialConnection("youtube", tenant);
+    if (String(url).includes("/channels?")) await fixture.disconnect("youtube", tenant);
     return nativeFetch(url);
-  }) as typeof fetch, tenant), /changed during sync/); checks++;
-  connect("channel-a");
+  }) as typeof fetch, tenant), /changed during sync|saved social connection changed/i); checks++;
+  await connect("channel-a");
   await assert.rejects(syncSocialAnalytics("youtube", (async (url) => {
     const response = await nativeFetch(url);
     if (!String(url).includes("/channels?")) return response;
@@ -111,24 +118,24 @@ try {
     payload.items[0].id = "another-provider-channel";
     return Response.json(payload);
   }) as typeof fetch, tenant), /different social account/); checks++;
-  connect("open-user", "tiktok");
+  check(!(await getSocialAudienceInsights(tenant, options)).accounts.length, "Disconnect/recreate of the same public channel does not inherit old-incarnation observations.");
+  await appendSocialAnalyticsObservation({ tenantId: tenant, snapshot: await syncSocialAnalytics("youtube", nativeFetch, tenant), ...options });
+  await connect("open-user", "tiktok");
   const tikTok = await syncSocialAnalytics("tiktok", (async (url) => {
-    if (String(url).includes("/user/info/")) return Response.json({ data: { user: { open_id: "open-user", follower_count: 0, video_count: 1 } } });
+    if (String(url).includes("/user/info/")) return Response.json({ error: { code: "ok" }, data: { user: { open_id: "open-user", follower_count: 0, video_count: 1 } } });
     check(String(url).includes("title,share_url"), "TikTok requests the official title/share URL fields.");
-    return Response.json({ data: { videos: [{ id: "12345", title: "Official TikTok", share_url: "https://www.tiktok.com/@creator/video/12345?share=discard", create_time: 1795478400, view_count: 0, like_count: 0, comment_count: 0, share_count: 0 }] } });
+    return Response.json({ error: { code: "ok" }, data: { videos: [{ id: "12345", title: "Official TikTok", share_url: "https://www.tiktok.com/@creator/video/12345?share=discard", create_time: 1795478400, view_count: 0, like_count: 0, comment_count: 0, share_count: 0 }] } });
   }) as typeof fetch, tenant);
   const tikObservation = await appendSocialAnalyticsObservation({ tenantId: tenant, snapshot: tikTok, ...options });
   check(tikObservation.observation.content[0].url === "https://www.tiktok.com/@creator/video/12345" && tikObservation.observation.content[0].publishedAt === new Date(1795478400 * 1000).toISOString(), "TikTok uses provider epoch seconds and sanitized official public URL.");
   const multi = await getSocialAudienceInsights(tenant, options);
   check(multi.accounts.length === 2 && multi.accounts.every((row) => row.topContent.every((item) => item.observationId === row.latestObservationId)), "Platforms remain separate and every ranking comes from that account's latest snapshot.");
 
-  const departed = spawnSync(process.execPath, ["-e", "process.stdout.write(String(process.pid))"], { encoding: "utf8" });
-  assert.equal(departed.status, 0);
-  const departedPid = Number(departed.stdout);
-  assert.ok(Number.isInteger(departedPid) && departedPid > 0);
-  await writeFile(`${documentPath}.lock`, JSON.stringify({ pid: departedPid }));
-  check((await appendSocialAnalyticsObservation({ tenantId: tenant, snapshot: snapshot(12), ...options })).created,
-    "A confirmed exited writer's lock is recovered without losing history.");
+  await writeFile(`${documentPath}.lock`, JSON.stringify({ pid: 999999999 }));
+  const locked = await readFile(documentPath);
+  await assert.rejects(appendSocialAnalyticsObservation({ tenantId: tenant, snapshot: snapshot(12), ...options }), /social_analytics_history_busy/); checks++;
+  check((await readFile(documentPath)).equals(locked) && (await readFile(`${documentPath}.lock`, "utf8")).includes("999999999"), "An unverified old writer lock is preserved; PID reuse is never treated as deletion authority.");
+  await rm(`${documentPath}.lock`); // Fixture-owned cleanup only; production never reaps it.
 
   const json = JSON.parse(await readFile(documentPath, "utf8"));
   json.observations.push({ ...json.observations.at(-1), id: "f".repeat(64), observedAt: new Date(Date.now() + 60 * 60_000).toISOString() });
@@ -142,6 +149,8 @@ try {
   check(JSON.parse(await readFile(documentPath, "utf8")).tenantId === "another-tenant", "Mismatched/corrupt tenant documents fail closed instead of being overwritten.");
   console.log(`Social analytics history: ${checks} checks passed (mock providers; isolated temporary state).`);
 } finally {
+  fixture.close();
+  for (const [key,value] of Object.entries(oldAppEnv)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
   if (originalDataDir === undefined) delete process.env.PHANTOMFORCE_SOCIAL_DATA_DIR;
   else process.env.PHANTOMFORCE_SOCIAL_DATA_DIR = originalDataDir;
   await rm(root, { recursive: true, force: true });

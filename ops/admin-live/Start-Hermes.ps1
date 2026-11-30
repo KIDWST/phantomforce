@@ -312,6 +312,7 @@ function Get-PFGoogleWriterClassification {
   $absolute = Get-PFStartupAbsoluteArgument $entry; $relative = $entry.Replace('\','/')
   if ($canonicalLoader -and $absolute -eq (Join-Path $Root 'server\src\index.ts')) { return 'api' }
   if ($canonicalLoader -and $absolute -eq (Join-Path $Root 'server\scripts\bootstrap-native-google.ts')) { return 'bootstrap' }
+  if ($canonicalLoader -and $absolute -eq (Join-Path $Root 'server\scripts\legacy-social-startup.ts')) { return 'bootstrap' }
   if ($canonicalLoader -and $relative -in @('src/index.ts','server/src/index.ts')) { return 'requires-receipt' }
   if ($canonicalLoader) { return 'potential' }
   if ($entry -match '(index\.(ts|js)|google|gmail)') { return 'potential' }
@@ -319,14 +320,27 @@ function Get-PFGoogleWriterClassification {
 }
 
 function Invoke-PFStartupBoundedCapture {
-  param([Diagnostics.ProcessStartInfo]$StartInfo,[int]$TimeoutMs=5000,[int]$MaximumCharacters=1048576)
+  param([Diagnostics.ProcessStartInfo]$StartInfo,[int]$TimeoutMs=5000,[int]$MaximumCharacters=1048576,[string]$PrivateInput=$null,[object]$StartupBroker=$null)
   $probe=$null
   try {
     if ($TimeoutMs -lt 1 -or $TimeoutMs -gt 15000 -or $MaximumCharacters -lt 1 -or $MaximumCharacters -gt 1048576) { return $null }
     $StartInfo.UseShellExecute=$false; $StartInfo.CreateNoWindow=$true
     $StartInfo.RedirectStandardOutput=$true; $StartInfo.RedirectStandardError=$true
+    if($StartupBroker -and [string]::IsNullOrEmpty($PrivateInput)){return $null}
+    if(-not [string]::IsNullOrEmpty($PrivateInput)){
+      if([Text.Encoding]::UTF8.GetByteCount($PrivateInput) -gt 16384){return $null}
+      $StartInfo.RedirectStandardInput=$true
+    }
     $StartInfo.StandardOutputEncoding=[Text.UTF8Encoding]::new($false,$true)
     $budget=[Diagnostics.Stopwatch]::StartNew(); $probe=[Diagnostics.Process]::Start($StartInfo)
+    if($StartupBroker){$StartupBroker.BindChild($probe)}
+    if(-not [string]::IsNullOrEmpty($PrivateInput)){
+      $remaining=$TimeoutMs-[int]$budget.ElapsedMilliseconds
+      if($remaining -le 0){return $null}
+      $write=$probe.StandardInput.WriteAsync($PrivateInput+[Environment]::NewLine)
+      if(-not $write.Wait($remaining)){return $null}
+      $probe.StandardInput.Close()
+    }
     $result=[Text.StringBuilder]::new(); $buffer=[char[]]::new(4096)
     while ($true) {
       $remaining=$TimeoutMs-[int]$budget.ElapsedMilliseconds
@@ -714,6 +728,150 @@ function Get-PFNativeMetaStartupEnvironment {
     generation = $(if ($MaintenanceReady) { [Guid]::NewGuid().ToString('D') } else { 'native-meta-paused' }) }
 }
 
+function Get-PFLegacySocialStartupEnvironment {
+  param([bool]$MaintenanceReady)
+  [pscustomobject]@{ready=$(if($MaintenanceReady){'true'}else{'false'});
+    generation=$(if($MaintenanceReady){[Guid]::NewGuid().ToString('D')}else{'legacy-social-paused'})}
+}
+
+function Initialize-PFLegacySocialStartupNative {
+  param([string]$Root)
+  try {
+    $helper=Join-Path $Root 'ops\admin-live\Recover-LegacySocialPrivateFiles.ps1'
+    if(-not (Test-PFStartupPlainFile $helper 65536)){return $false}
+    if(-not ('PhantomForce.LegacySocialPrivateRecoveryV1.StartupBroker' -as [type])){
+      $receipt=& $helper -InspectParentPid $PID
+      $value=ConvertFrom-Json -InputObject $receipt -ErrorAction Stop
+      if($value.version -ne 1 -or $value.pid -ne $PID -or $value.startTimeUtcTicks -isnot [string]){return $false}
+    }
+    return ($null -ne ('PhantomForce.LegacySocialPrivateRecoveryV1.StartupBroker' -as [type]))
+  }catch{return $false}
+}
+
+function Test-PFLegacySocialStartupLease {
+  param([object]$Lease)
+  try {
+    if(-not $Lease -or $Lease.version -cne 1 -or $Lease.phase -cne 'startup-maintenance' -or $Lease.ownerPid -cne $PID -or
+      $Lease.ownerThreadId -cne [Threading.Thread]::CurrentThread.ManagedThreadId -or $Lease.mutex -isnot [Threading.Mutex] -or
+      $Lease.writersQuiesced -isnot [bool] -or -not $Lease.writersQuiesced -or $Lease.createdAtUtcTicks -isnot [long] -or
+      $Lease.expiresAtUtcTicks -isnot [long] -or $Lease.expiresAtUtcTicks -le $Lease.createdAtUtcTicks -or
+      ($Lease.expiresAtUtcTicks-$Lease.createdAtUtcTicks) -gt [TimeSpan]::FromMinutes(2).Ticks -or @($Lease.stoppedWriterPids).Count -gt 64){return $false}
+    $current=[Diagnostics.Process]::GetCurrentProcess()
+    try{if($current.StartTime.ToUniversalTime().Ticks -cne $Lease.ownerStartTimeUtcTicks){return $false}}finally{$current.Dispose()}
+    $at=[DateTime]::UtcNow.Ticks
+    if($at -lt $Lease.createdAtUtcTicks -or $at -ge $Lease.expiresAtUtcTicks){return $false}
+    $seen=@{}
+    foreach($writerPid in @($Lease.stoppedWriterPids)){
+      if($writerPid -isnot [int] -or $writerPid -lt 1 -or $writerPid -eq $PID -or $seen.ContainsKey($writerPid)){return $false};$seen[$writerPid]=$true
+      try{$writer=[Diagnostics.Process]::GetProcessById($writerPid);try{if(-not $writer.HasExited){return $false}}finally{$writer.Dispose()}}catch [ArgumentException]{}
+    }
+    $acquired=$false
+    try{$acquired=$Lease.mutex.WaitOne(0);return $acquired}catch [Threading.AbandonedMutexException]{$acquired=$true;return $false}finally{if($acquired){$Lease.mutex.ReleaseMutex()}}
+  }catch{return $false}
+}
+
+function Invoke-PFLegacySocialStartupChild {
+  param([string]$Root,[string]$Node,[string]$ServerEnvironmentFile,[string]$Operation='read',[string]$PlanRaw='',
+    [object]$StartupLease=$null,[int]$TimeoutMs=12000)
+  $broker=$null;$random=$null
+  try {
+    $capturedLease=if($StartupLease){[pscustomobject]@{version=$StartupLease.version;phase=$StartupLease.phase;ownerPid=$StartupLease.ownerPid;
+      ownerStartTimeUtcTicks=$StartupLease.ownerStartTimeUtcTicks;ownerThreadId=$StartupLease.ownerThreadId;createdAtUtcTicks=$StartupLease.createdAtUtcTicks;
+      expiresAtUtcTicks=$StartupLease.expiresAtUtcTicks;writersQuiesced=$StartupLease.writersQuiesced;stoppedWriterPids=@($StartupLease.stoppedWriterPids);mutex=$StartupLease.mutex}}else{$null}
+    if($Operation -cnotmatch '\A(?:read|bootstrap|prepare|finalize)\z' -or $TimeoutMs -lt 1 -or $TimeoutMs -gt 12000){return $null}
+    $script=Join-Path $Root 'server\scripts\legacy-social-startup.ts';$loader=Join-Path $Root 'node_modules\tsx\dist\loader.mjs'
+    if(-not (Test-PFStartupPlainFile $script 65536) -or -not (Test-PFStartupPlainFile $loader 1048576)){return $null}
+    $arguments=@('--import',([Uri]$loader).AbsoluteUri,$script,'--env-file',$ServerEnvironmentFile,'--quiescent')
+    $info=[Diagnostics.ProcessStartInfo]::new();$info.FileName=$Node;$info.WorkingDirectory=Join-Path $Root 'server'
+    $privateInput=$null
+    if($Operation -cne 'read'){
+      if(-not (Test-PFLegacySocialStartupLease $capturedLease) -or -not (Initialize-PFLegacySocialStartupNative $Root) -or
+        [string]::IsNullOrEmpty($PlanRaw) -or [Text.Encoding]::UTF8.GetByteCount($PlanRaw) -gt 196608){return $null}
+      $flag=if($Operation -ceq 'bootstrap'){'--bootstrap-key'}elseif($Operation -ceq 'prepare'){'--prepare-migration'}else{'--finalize-migration'};$arguments+=$flag
+      $sha=[Security.Cryptography.SHA256]::Create()
+      try{$digest=([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($PlanRaw)))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
+      $random=[Security.Cryptography.RandomNumberGenerator]::Create();$nonceBytes=[byte[]]::new(32);$keyBytes=[byte[]]::new(32);$pipeBytes=[byte[]]::new(32)
+      $random.GetBytes($nonceBytes);$random.GetBytes($keyBytes);$random.GetBytes($pipeBytes)
+      $nonce=[Convert]::ToBase64String($nonceBytes).TrimEnd('=').Replace('+','-').Replace('/','_')
+      $handshakeKey=[Convert]::ToBase64String($keyBytes).TrimEnd('=').Replace('+','-').Replace('/','_')
+      $pipeName='pf-social-startup-'+[Convert]::ToBase64String($pipeBytes).TrimEnd('=').Replace('+','-').Replace('/','_')
+      [Array]::Clear($nonceBytes,0,32);[Array]::Clear($keyBytes,0,32);[Array]::Clear($pipeBytes,0,32)
+      $issued=[PhantomForce.LegacySocialPrivateRecoveryV1.StartupBroker]::UtcMilliseconds();$expires=$issued+30000
+      $ticks=[PhantomForce.LegacySocialPrivateRecoveryV1.Native]::ProcessStartTicks($PID).ToString([Globalization.CultureInfo]::InvariantCulture)
+      $identity=[Security.Principal.WindowsIdentity]::GetCurrent();try{$sid=$identity.User.Value}finally{$identity.Dispose()}
+      $broker=[PhantomForce.LegacySocialPrivateRecoveryV1.StartupBroker]::new($Operation,$Root,$PID,$ticks,$nonce,$digest,$issued,$expires,$pipeName,$handshakeKey,$sid)
+      $privateInput=ConvertTo-Json -InputObject ([ordered]@{version=1;purpose='legacy-social-startup';operation=$Operation;repoRoot=$Root;parentPid=$PID;parentStartTimeUtcTicks=$ticks;startupNonce=$nonce;issuedAt=$issued;expiresAt=$expires;planDigest=$digest;pipeName=$pipeName;handshakeKey=$handshakeKey}) -Compress
+    }
+    $info.Arguments=(@($arguments|ForEach-Object{ConvertTo-PFStartupArgument $_}) -join ' ')
+    $raw=Invoke-PFStartupBoundedCapture $info $TimeoutMs 196608 $privateInput $broker
+    if($null -eq $raw -or [Text.Encoding]::UTF8.GetByteCount($raw) -gt 196608 -or ($broker -and (-not $broker.Authenticated -or -not (Test-PFLegacySocialStartupLease $capturedLease)))){return $null}
+    return $raw.TrimEnd([char[]]@([char]13,[char]10))
+  }catch{return $null}
+  finally{if($broker){$broker.Dispose()};if($random){$random.Dispose()}}
+}
+
+function Read-PFLegacySocialStartupPlan {
+  param([string]$Root,[string]$Node,[string]$ServerEnvironmentFile,[int]$TimeoutMs=12000)
+  try{
+    $raw=Invoke-PFLegacySocialStartupChild $Root $Node $ServerEnvironmentFile 'read' '' $null $TimeoutMs
+    if([string]::IsNullOrEmpty($raw)){return $null}
+    $value=ConvertFrom-Json -InputObject $raw -ErrorAction Stop
+    if((@($value.PSObject.Properties.Name|Sort-Object) -join ',') -cne 'bootstrapEligible,complete,encryptionReady,manifest,migration,reason,remainingLocks,roots,version' -or
+      $value.version -ne 1 -or $value.complete -isnot [bool] -or $value.encryptionReady -isnot [bool] -or $value.bootstrapEligible -isnot [bool] -or
+      $value.reason -isnot [string] -or $value.reason -cnotmatch '\ASOCIAL_[A-Z0-9_]{1,80}\z' -or $value.migration -cnotin @('none','required','prepared','finalize_required','complete') -or
+      -not (Test-PFStartupInteger $value.remainingLocks 0 5) -or $value.manifest -isnot [array] -or $value.remainingLocks -ne $value.manifest.Count -or
+      (@($value.roots.PSObject.Properties.Name|Sort-Object) -join ',') -cne 'base,sourceRoot'){return $null}
+    foreach($path in @($value.roots.base,$value.roots.sourceRoot)){
+      if($path -isnot [string] -or $path.Length -gt 4096 -or $path.Contains([char]0) -or $path -notmatch '\A[A-Za-z]:\\' -or [IO.Path]::GetFullPath($path) -ine $path){return $null}
+    }
+    if($value.complete -and (-not $value.encryptionReady -or $value.remainingLocks -ne 0 -or $value.bootstrapEligible -or $value.migration -notin @('none','complete') -or $value.reason -cne 'SOCIAL_STARTUP_READY')){return $null}
+    return [pscustomobject]@{plan=$value;raw=$raw}
+  }catch{return $null}
+}
+
+function Invoke-PFLegacySocialMaintenance {
+  param([string]$Root,[string]$Node,[string]$ServerEnvironmentFile,[Threading.Mutex]$Mutex,[int[]]$StoppedWriterPids=@())
+  try{
+    $owner=[Diagnostics.Process]::GetCurrentProcess();try{$started=$owner.StartTime.ToUniversalTime().Ticks}finally{$owner.Dispose()}
+    $created=[DateTime]::UtcNow
+    # This object is made ONLY by the trusted launcher after its full closed-world
+    # writer checks. A flag, dead PID or an available mutex alone is not that proof.
+    $lease=[pscustomobject]@{version=1;phase='startup-maintenance';ownerPid=[int]$PID;ownerStartTimeUtcTicks=$started;ownerThreadId=[Threading.Thread]::CurrentThread.ManagedThreadId;
+      createdAtUtcTicks=$created.Ticks;expiresAtUtcTicks=$created.AddMinutes(2).Ticks;writersQuiesced=$true;stoppedWriterPids=@($StoppedWriterPids);mutex=$Mutex}
+    $budget=[Diagnostics.Stopwatch]::StartNew()
+    for($pass=0;$pass -lt 8;$pass++){
+      $remaining=60000-[int]$budget.ElapsedMilliseconds
+      if($remaining -le 0 -or -not (Test-PFLegacySocialStartupLease $lease)){return $false}
+      $snapshot=Read-PFLegacySocialStartupPlan $Root $Node $ServerEnvironmentFile ([Math]::Min(12000,$remaining))
+      if(-not $snapshot){return $false};$plan=$snapshot.plan
+      if($plan.complete){return $true}
+      if($plan.manifest.Count -gt 0){
+        if($plan.reason -cne 'SOCIAL_STARTUP_RECOVERY_REQUIRED'){return $false}
+        foreach($entry in @($plan.manifest)){
+          if($entry.kind -ceq 'legacy-social-source' -and ($plan.migration -cne 'prepared' -or -not $plan.encryptionReady)){return $false}
+          if($entry.kind -ceq 'legacy-social-pending' -and -not $plan.encryptionReady){return $false}
+        }
+        $manifest=ConvertTo-Json -InputObject @($plan.manifest) -Depth 6 -Compress
+        $outcome=& (Join-Path $Root 'ops\admin-live\Recover-LegacySocialPrivateFiles.ps1') -ManifestJson $manifest -StartupLease $lease -PrivateRoot $plan.roots.base -LegacySourceRoot $plan.roots.sourceRoot -Apply
+        if($outcome.ready -ne $true){return $false}
+        continue
+      }
+      $operation=if($plan.bootstrapEligible -and -not $plan.encryptionReady -and $plan.reason -ceq 'SOCIAL_KEY_REQUIRED'){'bootstrap'}
+        elseif($plan.encryptionReady -and $plan.migration -ceq 'required' -and $plan.reason -ceq 'SOCIAL_MIGRATION_REQUIRED'){'prepare'}
+        elseif($plan.encryptionReady -and $plan.migration -ceq 'finalize_required' -and $plan.reason -ceq 'SOCIAL_MIGRATION_FINALIZE_REQUIRED'){'finalize'}
+        else{''}
+      $remaining=60000-[int]$budget.ElapsedMilliseconds
+      if(-not $operation -or $remaining -le 0){return $false}
+      $result=Invoke-PFLegacySocialStartupChild $Root $Node $ServerEnvironmentFile $operation $snapshot.raw $lease ([Math]::Min(12000,$remaining))
+      if([string]::IsNullOrEmpty($result)){return $false}
+      # Never return readiness on the mutation response alone: authenticate a new
+      # independent readonly inventory after every phase, then the caller takes
+      # the final global writer snapshot before starting/binding the API.
+    }
+    return $false
+  }catch{return $false}
+}
+
 $repo = (Resolve-Path $RepoRoot).Path
 if ($Port -eq 5190 -and [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
   $canonicalLiveRoot = (Resolve-Path -LiteralPath "G:\Codex\Documents\Codex\deployments\phantomforce-live").Path
@@ -736,6 +894,8 @@ $writerSnapshot = $null
 $oldNativeReadiness = [Environment]::GetEnvironmentVariable('PHANTOMFORCE_NATIVE_GOOGLE_MAINTENANCE_READY','Process')
 $oldMetaReadiness = [Environment]::GetEnvironmentVariable('PHANTOMFORCE_NATIVE_META_MAINTENANCE_READY','Process')
 $oldMetaGeneration = [Environment]::GetEnvironmentVariable('PHANTOMFORCE_NATIVE_META_MAINTENANCE_GENERATION','Process')
+$oldLegacySocialReadiness = [Environment]::GetEnvironmentVariable('PHANTOMFORCE_LEGACY_SOCIAL_MAINTENANCE_READY','Process')
+$oldLegacySocialGeneration = [Environment]::GetEnvironmentVariable('PHANTOMFORCE_LEGACY_SOCIAL_MAINTENANCE_GENERATION','Process')
 try {
   try { $startupMutexHeld = $startupMutex.WaitOne(5000) }
   catch [Threading.AbandonedMutexException] { $startupMutexHeld = $true }
@@ -743,6 +903,8 @@ try {
   $env:PHANTOMFORCE_NATIVE_GOOGLE_MAINTENANCE_READY = 'false'
   $env:PHANTOMFORCE_NATIVE_META_MAINTENANCE_READY = 'false'
   $env:PHANTOMFORCE_NATIVE_META_MAINTENANCE_GENERATION = 'native-meta-paused'
+  $env:PHANTOMFORCE_LEGACY_SOCIAL_MAINTENANCE_READY = 'false'
+  $env:PHANTOMFORCE_LEGACY_SOCIAL_MAINTENANCE_GENERATION = 'legacy-social-paused'
   # Pin the exact private environment snapshot through recovery and bind. Google
   # bootstrap writes DPAPI storage, never this file. Node probes may still read it.
   if (Test-Path -LiteralPath $serverEnvPath) { $environmentHandle = [IO.FileStream]::new($serverEnvPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read) }
@@ -786,16 +948,18 @@ if ($StopExisting) {
 if (@(Get-ListeningPids -LocalPort $Port).Count -gt 0) { throw 'The API port remains occupied; a replacement was not started.' }
 $nativeMaintenanceReady = $false
 $nativeMetaMaintenanceReady = $false
+$legacySocialMaintenanceReady = $false
 $quiescence = Get-PFGoogleWriterSnapshot $repo $stateDir $node $Port
 try {
   if ($writerSnapshot.complete -and $stopResult.complete -and $quiescence.complete -and @($quiescence.known).Count -eq 0) {
     $nativeMaintenanceReady = Invoke-PFNativeGoogleMaintenance $repo $node $serverEnvPath $startupMutex @($stopResult.stoppedWriterPids)
     $nativeMetaMaintenanceReady = Invoke-PFNativeMetaMaintenance $repo $node $serverEnvPath $startupMutex @($stopResult.stoppedWriterPids)
+    $legacySocialMaintenanceReady = Invoke-PFLegacySocialMaintenance $repo $node $serverEnvPath $startupMutex @($stopResult.stoppedWriterPids)
   }
 } finally { foreach ($writer in $quiescence.known) { $writer.process.Dispose() } }
-if ($nativeMaintenanceReady -or $nativeMetaMaintenanceReady) {
+if ($nativeMaintenanceReady -or $nativeMetaMaintenanceReady -or $legacySocialMaintenanceReady) {
   $finalWriters = Get-PFGoogleWriterSnapshot $repo $stateDir $node $Port
-  try { if (-not $finalWriters.complete -or @($finalWriters.known).Count -gt 0) { $nativeMaintenanceReady = $false; $nativeMetaMaintenanceReady = $false } }
+  try { if (-not $finalWriters.complete -or @($finalWriters.known).Count -gt 0) { $nativeMaintenanceReady = $false; $nativeMetaMaintenanceReady = $false; $legacySocialMaintenanceReady = $false } }
   finally { foreach ($writer in $finalWriters.known) { $writer.process.Dispose() } }
 }
 if (-not $nativeMaintenanceReady) {
@@ -804,6 +968,8 @@ if (-not $nativeMaintenanceReady) {
 Write-Output ('Native Google startup maintenance ready: ' + $nativeMaintenanceReady.ToString().ToLowerInvariant())
 if (-not $nativeMetaMaintenanceReady) { Write-Warning 'Native Meta startup maintenance needs review; the core API will start with native Meta paused.' }
 Write-Output ('Native Meta startup maintenance ready: ' + $nativeMetaMaintenanceReady.ToString().ToLowerInvariant())
+if (-not $legacySocialMaintenanceReady) { Write-Warning 'Legacy social startup maintenance needs review; the core API will start with legacy social paused.' }
+Write-Output ('Legacy social startup maintenance ready: ' + $legacySocialMaintenanceReady.ToString().ToLowerInvariant())
 
 # Stamp the commit Hermes is running so /health reports it deterministically
 # (the sync compares this to the repo HEAD to decide when to restart).
@@ -839,6 +1005,9 @@ $env:PHANTOMFORCE_NATIVE_GOOGLE_MAINTENANCE_READY = $(if ($nativeMaintenanceRead
 $metaStartupEnvironment = Get-PFNativeMetaStartupEnvironment $nativeMetaMaintenanceReady
 $env:PHANTOMFORCE_NATIVE_META_MAINTENANCE_READY = $metaStartupEnvironment.ready
 $env:PHANTOMFORCE_NATIVE_META_MAINTENANCE_GENERATION = $metaStartupEnvironment.generation
+$legacySocialStartupEnvironment = Get-PFLegacySocialStartupEnvironment $legacySocialMaintenanceReady
+$env:PHANTOMFORCE_LEGACY_SOCIAL_MAINTENANCE_READY = $legacySocialStartupEnvironment.ready
+$env:PHANTOMFORCE_LEGACY_SOCIAL_MAINTENANCE_GENERATION = $legacySocialStartupEnvironment.generation
 try {
   $proc = Start-Process -FilePath $file -ArgumentList $procArgs -WorkingDirectory $serverDir -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
 } finally {
@@ -876,6 +1045,8 @@ if ($proc.HasExited -or $active.Count -ne 1 -or $active[0] -ne $proc.Id) {
   [Environment]::SetEnvironmentVariable('PHANTOMFORCE_NATIVE_GOOGLE_MAINTENANCE_READY',$oldNativeReadiness,'Process')
   [Environment]::SetEnvironmentVariable('PHANTOMFORCE_NATIVE_META_MAINTENANCE_READY',$oldMetaReadiness,'Process')
   [Environment]::SetEnvironmentVariable('PHANTOMFORCE_NATIVE_META_MAINTENANCE_GENERATION',$oldMetaGeneration,'Process')
+  [Environment]::SetEnvironmentVariable('PHANTOMFORCE_LEGACY_SOCIAL_MAINTENANCE_READY',$(if($null -eq $oldLegacySocialReadiness){[NullString]::Value}else{$oldLegacySocialReadiness}),'Process')
+  [Environment]::SetEnvironmentVariable('PHANTOMFORCE_LEGACY_SOCIAL_MAINTENANCE_GENERATION',$(if($null -eq $oldLegacySocialGeneration){[NullString]::Value}else{$oldLegacySocialGeneration}),'Process')
   if ($startupMutexHeld) { $startupMutex.ReleaseMutex() }
   $startupMutex.Dispose()
 }

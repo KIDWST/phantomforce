@@ -1,11 +1,14 @@
+import { legacySocialFixture } from "./legacy-social-fixture.js";
+import type { SocialAnalyticsPlatform } from "../src/connectors/social-analytics-connector.js";
 import {
-  completeSocialOAuthCallback,
-  createSocialOAuthStart,
+  completeSocialOAuthCallback as rawComplete,
+  createSocialOAuthStart as rawStart,
   getSocialAnalyticsConnectorStatus,
   getSocialOAuthSetupStatus,
   getSuperAdminSocialDiagnostics,
   saveSocialOAuthSetup,
-  syncSocialAnalytics,
+  syncSocialAnalytics as rawSync,
+  getLegacySocialApplicationSnapshot,
 } from "../src/connectors/social-analytics-connector.js";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
@@ -36,6 +39,13 @@ const originalDataDir = process.env.PHANTOMFORCE_SOCIAL_DATA_DIR;
 const originalEnvFile = process.env.PHANTOMFORCE_ENV_FILE;
 const tempSocialDir = mkdtempSync(join(tmpdir(), "phantom-social-test-"));
 const tempEnvDir = mkdtempSync(join(tmpdir(), "phantom-social-env-test-"));
+const fixture = await legacySocialFixture({ root: tempSocialDir, application: getLegacySocialApplicationSnapshot });
+const attempts = new Map<string,{ attemptId:string; tenant:string }>();
+async function createSocialOAuthStart(platform: SocialAnalyticsPlatform, tenant = "phantomforce-owner") { const value = await rawStart(platform,tenant,fixture.operation(tenant)); attempts.set(value.state,{attemptId:value.attemptId,tenant}); return value; }
+async function completeSocialOAuthCallback(query:Record<string,unknown>,fetcher:typeof fetch) { const row=attempts.get(String(query.state)); if(!row)throw Error("Fixture state missing"); return rawComplete({...query,attemptId:row.attemptId},fixture.operation(row.tenant),fetcher); }
+const syncSocialAnalytics = (platform:SocialAnalyticsPlatform,fetcher:typeof fetch,tenant="phantomforce-owner") => rawSync(platform,fetcher,tenant,fixture.operation(tenant));
+async function install(platform:SocialAnalyticsPlatform,accountId:string,extra={}) { return fixture.connect(platform,{provider:"Fixture official API",accountId,accessToken:"fixture-access-"+platform,scopes:getLegacySocialApplicationSnapshot(platform).scopes,...extra}); }
+
 
 try {
   process.env.PHANTOMFORCE_SOCIAL_DATA_DIR = tempSocialDir;
@@ -68,19 +78,19 @@ try {
   assert(setupEmpty.providers.every((provider) => /^https:\/\//.test(provider.consoleUrl)), "Every provider setup row should include a safe console URL.");
   assert(setupEmpty.providers.find((provider) => provider.id === "instagram")?.scopes.includes("instagram_content_publish"), "Meta setup row must show posting-capable Instagram scope.");
 
-  const canonicalCallback = "https://app.phantomforce.online/phantom-ai/ops/social-oauth/callback";
+  const canonicalCallback = "https://app.phantomforce.online/app/social-callback.html";
   assert(setupEmpty.redirectUri === canonicalCallback, "Default OAuth callbacks must use the reachable canonical app host.");
   assert(setupEmpty.recommendedRedirectUri === canonicalCallback, "Setup must recommend the same app-host callback.");
   assert(empty.oauthPreflight.platforms.every((provider) => provider.callbackUrl === canonicalCallback), "Every provider default must use the canonical app callback.");
   assert(getSuperAdminSocialDiagnostics().canonicalCallbackBase === canonicalCallback, "Diagnostics must report the canonical app callback.");
   process.env.GOOGLE_OAUTH_CLIENT_ID = "fixture-default-client";
   process.env.GOOGLE_OAUTH_CLIENT_SECRET = "fixture-default-secret";
-  const defaultStart = createSocialOAuthStart("youtube", "client-chicagoshots");
+  const defaultStart = await createSocialOAuthStart("youtube", "client-chicagoshots");
   assert(new URL(defaultStart.authorizationUrl).searchParams.get("redirect_uri") === canonicalCallback, "Real authorization URLs must use the app callback by default.");
   process.env.SOCIAL_OAUTH_REDIRECT_URI = "https://shared-fixture.example/callback";
-  assert(createSocialOAuthStart("youtube", "client-chicagoshots").redirectUri === process.env.SOCIAL_OAUTH_REDIRECT_URI, "Explicit shared registered callbacks must be preserved.");
+  assert((await createSocialOAuthStart("youtube", "client-chicagoshots")).redirectUri === process.env.SOCIAL_OAUTH_REDIRECT_URI, "Explicit shared registered callbacks must be preserved.");
   process.env.YOUTUBE_OAUTH_REDIRECT_URI = "https://provider-fixture.example/callback";
-  assert(createSocialOAuthStart("youtube", "client-chicagoshots").redirectUri === process.env.YOUTUBE_OAUTH_REDIRECT_URI, "Provider-specific registered callbacks must win over shared settings.");
+  assert((await createSocialOAuthStart("youtube", "client-chicagoshots")).redirectUri === process.env.YOUTUBE_OAUTH_REDIRECT_URI, "Provider-specific registered callbacks must win over shared settings.");
   delete process.env.YOUTUBE_OAUTH_REDIRECT_URI;
   delete process.env.SOCIAL_OAUTH_REDIRECT_URI;
   delete process.env.GOOGLE_OAUTH_CLIENT_ID;
@@ -97,6 +107,8 @@ try {
 
   process.env.YOUTUBE_API_KEY = "test-only-key";
   process.env.YOUTUBE_CHANNEL_ID = "channel-1";
+  assert(getSocialAnalyticsConnectorStatus().connectors.find(item=>item.id==="youtube")?.configured === false,"Environment API tokens are not workspace authorization.");
+  await install("youtube","channel-1");
   const configured = getSocialAnalyticsConnectorStatus();
   assert(configured.connectors.find((item) => item.id === "youtube")?.live === true, "YouTube should be ready when both server references exist.");
   assert(!JSON.stringify(configured).includes("test-only-key"), "Status must never expose credentials.");
@@ -106,7 +118,7 @@ try {
     const url = String(input);
     let payload: unknown;
     if (url.includes("/channels?")) {
-      payload = { items: [{ statistics: { subscriberCount: "1200", videoCount: "44" }, contentDetails: { relatedPlaylists: { uploads: "uploads-1" } } }] };
+      payload = { items: [{ id: "channel-1", statistics: { subscriberCount: "1200", videoCount: "44" }, contentDetails: { relatedPlaylists: { uploads: "uploads-1" } } }] };
     } else if (url.includes("/playlistItems?")) {
       payload = { items: [{ contentDetails: { videoId: "v1" } }, { contentDetails: { videoId: "v2" } }] };
     } else if (url.includes("/videos?")) {
@@ -145,8 +157,10 @@ try {
   try { await syncSocialAnalytics("instagram", mockFetch as typeof fetch); } catch { rejected = true; }
   assert(rejected, "Missing platform credentials must reject rather than fabricate analytics.");
 
+  process.env.META_APP_ID = "fixture-meta-app"; process.env.META_APP_SECRET = "fixture-meta-secret";
   process.env.FACEBOOK_PAGE_ACCESS_TOKEN = "fixture-page-token";
   process.env.FACEBOOK_PAGE_ID = "fixture-page";
+  await install("facebook","fixture-page",{pageId:"fixture-page"});
   const facebookFetch = async (input: string | URL | Request) => {
     const url = new URL(String(input));
     if (url.pathname.endsWith("/insights")) {
@@ -157,7 +171,7 @@ try {
         { name: "page_views_total", values: [{ value: 999, end_time: "2026-11-06T08:00:00+0000" }] },
       ] });
     }
-    return Response.json({ followers_count: 0, fan_count: 9 });
+    return Response.json({ id:"fixture-page",followers_count: 0, fan_count: 9 });
   };
   const facebookSnapshot = await syncSocialAnalytics("facebook", facebookFetch as typeof fetch);
   assert(facebookSnapshot.views === 15 && facebookSnapshot.reach === null && facebookSnapshot.impressions === null, "Facebook content views must not become reach, Page visits or impressions.");
@@ -169,6 +183,7 @@ try {
 
   process.env.INSTAGRAM_ACCESS_TOKEN = "fixture-instagram-token";
   process.env.INSTAGRAM_BUSINESS_ACCOUNT_ID = "fixture-instagram";
+  await install("instagram","fixture-instagram",{businessAccountId:"fixture-instagram"});
   const instagramFetch = async (input: string | URL | Request) => {
     const url = new URL(String(input));
     if (!url.pathname.endsWith("/insights")) return Response.json({ followers_count: 0, media_count: 0 });
@@ -193,12 +208,14 @@ try {
 
   process.env.X_BEARER_TOKEN = "test-x-token";
   process.env.X_USERNAME = "officialchicagoshots";
+  process.env.X_CLIENT_ID="fixture-x-app"; process.env.X_CLIENT_SECRET="fixture-x-secret";
+  await install("x","fixture-x-user",{accountHandle:"officialchicagoshots"});
   const xFetch = async (input: string | URL | Request) => {
     const url = String(input);
-    assert(url.includes("/2/users/by/username/officialchicagoshots"), "X sync must use the configured handle.");
+    assert(url.includes("/2/users/me?"), "X sync verifies the token's current identity instead of an environment handle lookup.");
     return new Response(JSON.stringify({
       data: {
-        username: "officialchicagoshots",
+        id: "fixture-x-user", username: "officialchicagoshots",
         public_metrics: { followers_count: 3210, tweet_count: 88 },
       },
     }), { status: 200, headers: { "Content-Type": "application/json" } });
@@ -209,20 +226,26 @@ try {
   assert(xSnapshot.reach === null && xSnapshot.impressions === null && xSnapshot.engagement === null && xSnapshot.series.length === 0, "Profile-only statistics must not fabricate zero performance or history.");
 
   process.env.TIKTOK_ACCESS_TOKEN = "fixture-tiktok-token";
+  process.env.TIKTOK_CLIENT_KEY="fixture-tt-app"; process.env.TIKTOK_CLIENT_SECRET="fixture-tt-secret";
+  await install("tiktok","fixture-tiktok-user");
   const tiktokSnapshot = await syncSocialAnalytics("tiktok", (async (input: string | URL | Request) => Response.json(String(input).includes("/user/info/")
-    ? { data: { user: { follower_count: 0, video_count: 40 } } }
-    : { data: { videos: [{ create_time: 1793577600, view_count: 12, like_count: 5, comment_count: 2, share_count: 1 }] } })) as typeof fetch);
+    ? { error: { code: "ok" }, data: { user: { open_id:"fixture-tiktok-user", follower_count: 0, video_count: 40 } } }
+    : { error: { code: "ok" }, data: { videos: [{ create_time: 1793577600, view_count: 12, like_count: 5, comment_count: 2, share_count: 1 }] } })) as typeof fetch);
   assert(tiktokSnapshot.views === 12 && tiktokSnapshot.likes === 5 && tiktokSnapshot.engagement === 8, "TikTok views, likes and interaction sums must retain distinct meanings.");
   assert(tiktokSnapshot.reach === null && tiktokSnapshot.impressions === null && tiktokSnapshot.followers === 0 && tiktokSnapshot.posts === 40, "TikTok profile totals cannot be replaced by sample size or zero-filled metrics.");
   assert(tiktokSnapshot.seriesKind === "content" && tiktokSnapshot.saves == null, "TikTok lifetime video data is not daily history and does not report saves here.");
   delete process.env.TIKTOK_ACCESS_TOKEN;
   process.env.LINKEDIN_ACCESS_TOKEN = "fixture-linkedin-token";
   process.env.LINKEDIN_ORGANIZATION_ID = "fixture-linkedin-org";
+  process.env.LINKEDIN_CLIENT_ID="fixture-li-app"; process.env.LINKEDIN_CLIENT_SECRET="fixture-li-secret";
+  await install("linkedin","fixture-linkedin-org");
   const linkedInSnapshot = await syncSocialAnalytics("linkedin", (async () => Response.json({ elements: [], paging: { total: 17 } })) as typeof fetch);
   assert(linkedInSnapshot.followers === null && linkedInSnapshot.reach === null && linkedInSnapshot.series.length === 0, "LinkedIn result-record counts are not follower counts or performance history.");
   delete process.env.LINKEDIN_ACCESS_TOKEN;
   delete process.env.LINKEDIN_ORGANIZATION_ID;
   process.env.PINTEREST_ACCESS_TOKEN = "fixture-pinterest-token";
+  process.env.PINTEREST_CLIENT_ID="fixture-pin-app"; process.env.PINTEREST_CLIENT_SECRET="fixture-pin-secret";
+  await install("pinterest","fixture-pin-user");
   const pinterestSnapshot = await syncSocialAnalytics("pinterest", (async () => Response.json({ monthly_views: 0, profile_views: 99, follower_count: 0, followers_count: 99 })) as typeof fetch);
   assert(pinterestSnapshot.views === 0 && pinterestSnapshot.followers === 0 && pinterestSnapshot.impressions === null && pinterestSnapshot.reach === null, "Pinterest monthly views and follower zero must not fall back to another definition.");
   assert(pinterestSnapshot.seriesKind === "none" && pinterestSnapshot.engagement === null, "Profile totals provide no measured interaction history.");
@@ -231,7 +254,7 @@ try {
   process.env.GOOGLE_OAUTH_CLIENT_ID = "google-client";
   process.env.GOOGLE_OAUTH_CLIENT_SECRET = "google-secret";
   process.env.SOCIAL_OAUTH_REDIRECT_URI = "http://127.0.0.1:5190/phantom-ai/ops/social-oauth/callback";
-  const oauth = createSocialOAuthStart("youtube");
+  const oauth = await createSocialOAuthStart("youtube");
   assert(oauth.authorizationUrl.startsWith("https://accounts.google.com/o/oauth2/v2/auth?"), "YouTube OAuth must use Google's official authorization endpoint.");
   assert(oauth.authorizationUrl.includes("client_id=google-client"), "OAuth URL must include the client id.");
   assert(!oauth.authorizationUrl.includes("google-secret"), "OAuth URL must never expose a client secret.");
@@ -256,7 +279,8 @@ try {
   process.env.META_APP_ID = "meta-app";
   process.env.META_APP_SECRET = "meta-secret";
   process.env.SOCIAL_OAUTH_REDIRECT_URI = "http://127.0.0.1:5190/phantom-ai/ops/social-oauth/callback";
-  const metaOauth = createSocialOAuthStart("facebook");
+  const metaOauth = await createSocialOAuthStart("facebook");
+  const previousInstagram = JSON.stringify(getSocialAnalyticsConnectorStatus().connectors.find(item => item.id === "instagram")?.savedConnection);
   const metaFetch = async (input: string | URL | Request) => {
     const url = String(input);
     if (url.includes("/oauth/access_token?")) {
@@ -277,23 +301,23 @@ try {
   };
   const metaConnected = await completeSocialOAuthCallback({ state: metaOauth.state, code: "meta-code" }, metaFetch as typeof fetch);
   assert(metaConnected.connected?.pageId === "page-1", "Meta callback must save the requested Facebook Page, not a user profile.");
-  assert(!getSocialAnalyticsConnectorStatus().connectors.find(item => item.id === "instagram")?.savedConnection, "Facebook authorization cannot silently overwrite an Instagram connection.");
-  const igOauth = createSocialOAuthStart("instagram");
+  assert(JSON.stringify(getSocialAnalyticsConnectorStatus().connectors.find(item => item.id === "instagram")?.savedConnection) === previousInstagram, "Facebook authorization cannot silently overwrite an existing Instagram connection.");
+  const igOauth = await createSocialOAuthStart("instagram");
   const igConnected = await completeSocialOAuthCallback({ state: igOauth.state, code: "ig-code" }, metaFetch as typeof fetch);
   assert(igConnected.connected?.businessAccountId === "ig-1", "Instagram authorization saves its linked professional account.");
   assert(!JSON.stringify(metaConnected).includes("page-token"), "Meta callback response must not expose page tokens.");
 
   process.env.TIKTOK_CLIENT_KEY = "tiktok-client";
   process.env.TIKTOK_CLIENT_SECRET = "tiktok-secret";
-  const tiktokOauth = createSocialOAuthStart("tiktok");
+  const tiktokOauth = await createSocialOAuthStart("tiktok");
   assert(tiktokOauth.authorizationUrl.startsWith("https://www.tiktok.com/v2/auth/authorize/?"), "TikTok OAuth must use the official authorization endpoint.");
   const tiktokFetch = async (input: string | URL | Request) => {
     const url = String(input);
     if (url === "https://open.tiktokapis.com/v2/oauth/token/") {
-      return new Response(JSON.stringify({ access_token: "stored-tiktok-token", refresh_token: "tt-refresh", expires_in: 3600, open_id: "tt-open-id" }), { status: 200, headers: { "Content-Type": "application/json" } });
+      return new Response(JSON.stringify({ access_token: "stored-tiktok-token", refresh_token: "tt-refresh", expires_in: 3600,refresh_expires_in:7200,token_type:"Bearer",scope:"user.info.basic,user.info.profile,user.info.stats,video.list", open_id: "tt-open-id" }), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     if (url.includes("open.tiktokapis.com/v2/user/info/")) {
-      return new Response(JSON.stringify({ data: { user: { open_id: "tt-open-id", display_name: "ChicagoShots", username: "officialchicagoshots" } } }), { status: 200, headers: { "Content-Type": "application/json" } });
+      return new Response(JSON.stringify({ error: { code: "ok" }, data: { user: { open_id: "tt-open-id", display_name: "ChicagoShots", username: "officialchicagoshots" } } }), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     throw new Error(`Unexpected TikTok URL ${url}`);
   };
@@ -304,7 +328,7 @@ try {
 
   process.env.X_CLIENT_ID = "x-client";
   process.env.X_CLIENT_SECRET = "x-secret";
-  const xOauth2 = createSocialOAuthStart("x");
+  const xOauth2 = await createSocialOAuthStart("x");
   assert(xOauth2.authorizationUrl.startsWith("https://x.com/i/oauth2/authorize?"), "X OAuth must use the official OAuth 2 authorization endpoint.");
   assert(!xOauth2.authorizationUrl.includes("configure-server-generated-pkce"), "X OAuth must use a real server-generated PKCE challenge.");
   const xCallbackFetch = async (input: string | URL | Request, init?: RequestInit) => {
@@ -325,7 +349,7 @@ try {
 
   process.env.LINKEDIN_CLIENT_ID = "li-client";
   process.env.LINKEDIN_CLIENT_SECRET = "li-secret";
-  const linkedinOauth = createSocialOAuthStart("linkedin");
+  const linkedinOauth = await createSocialOAuthStart("linkedin");
   assert(linkedinOauth.authorizationUrl.startsWith("https://www.linkedin.com/oauth/v2/authorization?"), "LinkedIn OAuth must use the official authorization endpoint.");
   assert(linkedinOauth.authorizationUrl.includes("openid+profile"), "LinkedIn OAuth must request profile identity so Phantom can label the connection.");
   const linkedinFetch = async (input: string | URL | Request) => {
@@ -347,7 +371,7 @@ try {
 
   process.env.PINTEREST_CLIENT_ID = "pin-client";
   process.env.PINTEREST_CLIENT_SECRET = "pin-secret";
-  const pinOauth = createSocialOAuthStart("pinterest");
+  const pinOauth = await createSocialOAuthStart("pinterest");
   assert(pinOauth.authorizationUrl.startsWith("https://www.pinterest.com/oauth/?"), "Pinterest OAuth must use the official authorization endpoint.");
   const pinFetch = async (input: string | URL | Request, init?: RequestInit) => {
     const url = String(input);
@@ -383,6 +407,7 @@ try {
   else process.env.PHANTOMFORCE_SOCIAL_DATA_DIR = originalDataDir;
   if (originalEnvFile === undefined) delete process.env.PHANTOMFORCE_ENV_FILE;
   else process.env.PHANTOMFORCE_ENV_FILE = originalEnvFile;
+  fixture.close();
   rmSync(tempSocialDir, { recursive: true, force: true });
   rmSync(tempEnvDir, { recursive: true, force: true });
 }

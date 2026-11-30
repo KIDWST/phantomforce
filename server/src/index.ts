@@ -28,6 +28,11 @@ import { registerNativeFacebookPagesRoutes } from "./business-workspaces/native-
 import { createNativeFacebookWorkspaceProjections } from "./business-workspaces/native-facebook-workspace-projections.js";
 import { registerNativeInstagramRoutes } from "./business-workspaces/native-instagram-routes.js";
 import { createNativeInstagramWorkspaceProjections } from "./business-workspaces/native-instagram-workspace-projections.js";
+import { initializeSocialConnectionStore, closeSocialConnectionStore, expireSocialConnectionAttempts } from "./connectors/social-connection-store.js";
+import { createLegacySocialService } from "./connectors/legacy-social-service.js";
+import { registerLegacySocialRoutes, finalizeLegacySocialResponse, type LegacySocialResponseFence } from "./connectors/legacy-social-routes.js";
+import { createLegacySocialAuthority, legacySocialActorFromSession, LegacySocialAuthorityError, type LegacySocialAuthorityLease } from "./connectors/legacy-social-authority.js";
+import { LegacySocialStorageError } from "./connectors/legacy-social-storage.js";
 import { registerWorkspaceIntakeRoutes } from "./business-workspaces/workspace-intake-routes.js";
 import { registerCustomRecordRoutes } from "./business-workspaces/custom-records-routes.js";
 import { createChicagoShotsWebsiteAnalytics } from "./business-workspaces/chicagoshots-website-analytics.js";
@@ -271,20 +276,7 @@ import { customerConnectionCatalog, startCustomerConnection } from "./connectors
 import { getEmailDeliveryConnectorStatus, parseVerifiedEmailProviderEvent } from "./connectors/email-delivery-connector.js";
 import { parseExpenseText, parseReceiptImage } from "./connectors/finance-smart-entry.js";
 import { getReceiptAssetStorageProvider } from "./connectors/receipt-asset-storage.js";
-import {
-  completeSocialOAuthCallback,
-  createSocialOAuthStart,
-  getSocialAnalyticsConnectorStatus,
-  getSocialOAuthSetupStatus,
-  getCustomerSocialConnectionStatus,
-  getSuperAdminSocialDiagnostics,
-  socialConnectV2Enabled,
-  isSocialAnalyticsPlatform,
-  saveSocialOAuthSetup,
-  syncSocialAnalytics,
-  selectSocialOAuthAsset,
-  disconnectSocialOAuth,
-} from "./connectors/social-analytics-connector.js";
+import { getCustomerSocialConnectionStatus } from "./connectors/social-analytics-connector.js";
 import {
   getHermesInteractionMemoryStoreStatus,
   normalizeHermesInteractionMemoryStoreLimit,
@@ -710,7 +702,6 @@ import {
   parseVerifiedSocialProviderEvent,
 } from "./connectors/social-publishing-connector.js";
 import { approveAndDispatchContentPublication, getSocialPublicationReadiness, reconcileContentPublication, startSocialPublicationScheduler } from "./content/social-publication-dispatcher.js";
-import { appendSocialAnalyticsObservation, getSocialAudienceInsights } from "./content/social-analytics-history.js";
 import { PRODUCTION_CORE_ACTIONS, type ProductionRole } from "./production-core/policy.js";
 import { productionProviderAdapter } from "./production-core/provider-adapter.js";
 import {
@@ -776,13 +767,22 @@ const app = Fastify({
     redact: ["req.headers.authorization", "req.headers.cookie", "req.body", "clientSecret", "accessToken", "refreshToken", "code", "state"],
     serializers: { req(request) {
       const url = String(request.url || "");
-      return { method: request.method, url: /^\/api\/(?:native-google|native-meta|business-workspaces\/(?:mailboxes|facebook-pages|instagram))(?:\/|\?|$)/u.test(url) ? url.split("?")[0] : url,
+      return { method: request.method, url: /^(?:\/api\/(?:native-google|native-meta|business-workspaces\/(?:mailboxes|facebook-pages|instagram))|\/phantom-ai\/ops\/social-(?:oauth|analytics))(?:\/|\?|$)/u.test(url) ? url.split("?")[0] : url,
         hostname: request.hostname, remoteAddress: request.ip, remotePort: request.socket?.remotePort };
     } },
   },
 });
 const nativeGmailService = await createNativeGmailService({ log: app.log, categories: tenantId => listOperationsInboxCategories(tenantId) });
 const nativeMetaController = await createNativeMetaController({ log: app.log, categories: tenantId => listOperationsInboxCategories(tenantId) });
+const legacySocialGeneration = process.env.PHANTOMFORCE_LEGACY_SOCIAL_MAINTENANCE_GENERATION;
+const legacySocialMaintenanceReady = () => process.env.PHANTOMFORCE_LEGACY_SOCIAL_MAINTENANCE_READY === "true"
+  && typeof legacySocialGeneration === "string" && /^(?:[A-Za-z0-9_-]{43}|[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/u.test(legacySocialGeneration)
+  && process.env.PHANTOMFORCE_LEGACY_SOCIAL_MAINTENANCE_GENERATION === legacySocialGeneration;
+try { await initializeSocialConnectionStore({maintenanceReady:legacySocialMaintenanceReady}); }
+catch {closeSocialConnectionStore();app.log.warn("Legacy social custody is paused pending controlled startup review. Other native integrations remain independent.");}
+const legacySocialService = createLegacySocialService({purgeLegacyYouTube:tenantId=>purgeOperationsInboxSource(tenantId,"youtube-comments")});
+const legacySocialAuthority = createLegacySocialAuthority();
+const studioSocialResponseFences = new WeakMap<FastifyRequest,LegacySocialResponseFence>();
 
 const CustomizationTenantQuerySchema = z.object({ tenant_id: z.string().trim().max(80).optional() });
 const WorkspaceModuleUpdateBodySchema = z.object({
@@ -9326,14 +9326,16 @@ app.post("/phantom-ai/ops/chicagoshots/inquiries/:inquiryId/crm", async (request
   }
 });
 
-app.get("/phantom-ai/ops/chicagoshots/studio", async (request, reply) => {
+app.get("/phantom-ai/ops/chicagoshots/studio", {onSend:async(request,reply,payload)=>finalizeLegacySocialResponse(studioSocialResponseFences.get(request),reply,payload)}, async (request, reply) => {
   const session = requireClientWorkspaceView(request, reply, CHICAGOSHOTS_WORKSPACE_ID);
   if (!session) return reply;
+  reply.header("cache-control","private, no-store");
   const query = request.query as { limit?: string } | undefined;
   const requestedLimit = Number.parseInt(String(query?.limit ?? "12"), 10);
   const limit = Number.isFinite(requestedLimit) ? Math.max(1, Math.min(25, requestedLimit)) : 12;
 
   try {
+    const studioActor=legacySocialActorFromSession(session,CHICAGOSHOTS_WORKSPACE_ID),studioLease=await legacySocialAuthority.requireCurrent(studioActor,"read");
     const provider = getContentAssetStorageProvider();
     const ownerScope = contentAssetOwnerScope(session, CHICAGOSHOTS_WORKSPACE_ID);
     const [crm, assets, publications, approvalDocument, inquiries, localAssetIndex, campaigns] = await Promise.all([
@@ -9352,13 +9354,21 @@ app.get("/phantom-ai/ops/chicagoshots/studio", async (request, reply) => {
       counts[publication.status] = (counts[publication.status] || 0) + 1;
       return counts;
     }, {});
-    const socialConnections = getCustomerSocialConnectionStatus(CHICAGOSHOTS_WORKSPACE_ID);
-    const providers = Array.isArray(socialConnections.providers) ? socialConnections.providers : [];
+    let providers:ReturnType<typeof getCustomerSocialConnectionStatus>["providers"]=[],socialFence:LegacySocialResponseFence|undefined;
+    let socialAvailable=true;
+    try {const social=await legacySocialService.status(studioActor);providers=social.social_connections.providers;socialFence=legacySocialService.prepareViewFence(studioActor,social);}
+    catch(error){if(!(error instanceof LegacySocialStorageError))throw error;socialAvailable=false;}
     const recentInquiries = inquiries.slice(0, limit);
-    const inquiryManager = chicagoShotsInquiryManager(session);
+    const inquiryManager = studioLease.canManage ? chicagoShotsInquiryManager(session) : null;
     const inquiryContacts = inquiryManager && prisma
       ? await findChicagoShotsInquiryContacts(prisma, recentInquiries).catch(() => undefined)
       : undefined;
+
+    let finalStudioLease:LegacySocialAuthorityLease|null=null;
+    studioSocialResponseFences.set(request,{async authorize(){if(socialFence)await socialFence.authorize();finalStudioLease=await legacySocialAuthority.requireCurrent(studioActor,"read");},assertCurrent(){
+      if(!finalStudioLease||finalStudioLease.canManage!==studioLease.canManage)throw new LegacySocialAuthorityError();
+      legacySocialAuthority.assertCurrent(finalStudioLease,studioActor,"read");socialFence?.assertCurrent();
+    }});
 
     return {
       ok: true,
@@ -9387,9 +9397,10 @@ app.get("/phantom-ai/ops/chicagoshots/studio", async (request, reply) => {
         recent: publications.slice(0, limit),
       },
       socials: {
+        available:socialAvailable,
         providers,
-        connected: providers.filter((provider) => ["CONNECTED", "LIMITED_PERMISSIONS"].includes(String(provider.connectionStatus))).length,
-        total: providers.length,
+        connected: socialAvailable ? providers.filter((provider) => ["CONNECTED", "LIMITED_PERMISSIONS"].includes(String(provider.connectionStatus))).length : null,
+        total: socialAvailable ? providers.length : null,
       },
       response_drafts: responseDrafts.map((draft) => ({
         ...draft,
@@ -9432,7 +9443,7 @@ app.get("/phantom-ai/ops/chicagoshots/studio", async (request, reply) => {
   } catch (error) {
     return reply.code(503).send({
       ok: false,
-      error: error instanceof Error ? error.message : "ChicagoShots Studio is unavailable.",
+      error: "ChicagoShots Studio is unavailable. Refresh your current workspace access.",
       external_send: false,
       external_publish: false,
       source_crm_mutated: false,
@@ -11138,247 +11149,7 @@ app.get("/phantom-ai/ops/finance/receipt/:id", async (request, reply) => {
   return { ok: true, session, image: result.dataUrl, asset: result.asset };
 });
 
-app.get("/phantom-ai/ops/social-oauth/setup", async (request, reply) => {
-  const session = requireAdminAccessSession(request, reply);
-  if (!session) return reply;
-  return {
-    ok: true,
-    session,
-    setup: getSocialOAuthSetupStatus(),
-    social_analytics: getSocialAnalyticsConnectorStatus(customizationTenantForSession(session)),
-  };
-});
-
-app.post("/phantom-ai/ops/social-oauth/setup", async (request, reply) => {
-  const session = requireAdminAccessSession(request, reply);
-  if (!session) return reply;
-  const parsed = SocialOAuthSetupSchema.safeParse(request.body ?? {});
-  if (!parsed.success) return reply.code(400).send({ ok: false, error: parsed.error.flatten() });
-  try {
-    const setup = saveSocialOAuthSetup(parsed.data);
-    return {
-      ok: true,
-      session,
-      setup,
-      social_analytics: getSocialAnalyticsConnectorStatus(customizationTenantForSession(session)),
-      secretsExposed: false,
-    };
-  } catch (error) {
-    return reply.code(400).send({
-      ok: false,
-      error: error instanceof Error ? error.message.slice(0, 400) : "OAuth setup could not be saved.",
-      secretsExposed: false,
-    });
-  }
-});
-
-app.get("/phantom-ai/ops/social-analytics/status", async (request, reply) => {
-  const session = requireAccessSession(request, reply);
-  if (!session) return reply;
-  const tenantId = customizationTenantForSession(session, (request.query as { tenant_id?: string } | undefined)?.tenant_id);
-  // Super-admins / access managers may still receive the operational status
-  // (redirect URIs, configured booleans) for the diagnostics panel. Ordinary
-  // workspace users receive ONLY the sanitized customer projection — no
-  // callback URLs, console URLs, env-var names, or redirect URIs.
-  const canManage = Boolean((session as { canManageAccess?: boolean; isSuperAdmin?: boolean }).canManageAccess
-    || (session as { isSuperAdmin?: boolean }).isSuperAdmin);
-  const canManageAccounts = canManageWorkspaceModules(session, tenantId);
-  const customer = getCustomerSocialConnectionStatus(tenantId);
-  if (!canManageAccounts) customer.asset_selections = [];
-  if (socialConnectV2Enabled() && !canManage) {
-    return {
-      ok: true,
-      session,
-      tenant_id: tenantId,
-      read_only: true,
-      social_connect_v2: true,
-      social_connections: customer, // sanitized, credential-free
-      asset_selections: customer.asset_selections,
-      can_manage_accounts: canManageAccounts,
-    };
-  }
-  return {
-    ok: true,
-    session,
-    tenant_id: tenantId,
-    read_only: true,
-    social_connect_v2: socialConnectV2Enabled(),
-    social_connections: customer,
-    asset_selections: customer.asset_selections,
-    can_manage_accounts: canManageAccounts,
-    social_analytics: getSocialAnalyticsConnectorStatus(tenantId),
-  };
-});
-
-// Super-admin-only diagnostics. Returns configured/not-configured, redirect
-// URIs, and required env NAMES — never the secret values themselves.
-app.get("/phantom-ai/ops/social-oauth/diagnostics", async (request, reply) => {
-  const session = requireAdminAccessSession(request, reply);
-  if (!session) return reply;
-  return { ok: true, session, diagnostics: getSuperAdminSocialDiagnostics() };
-});
-
-app.post("/phantom-ai/ops/social-oauth/start", async (request, reply) => {
-  const session = requireAccessSession(request, reply);
-  if (!session) return reply;
-  const body = (request.body ?? {}) as { platform?: unknown; tenant_id?: unknown };
-  if (!isSocialAnalyticsPlatform(body.platform)) {
-    return reply.code(400).send({ ok: false, error: "Unsupported social platform." });
-  }
-  const tenantId = customizationTenantForSession(session, typeof body.tenant_id === "string" ? body.tenant_id : undefined);
-  if (!canManageWorkspaceModules(session, tenantId)) return reply.code(403).send({ ok: false, error: "Only a business administrator can connect social accounts." });
-  try {
-    return {
-      ok: true,
-      session,
-      tenant_id: tenantId,
-      external_send: false,
-      approval_executed: false,
-      oauth: createSocialOAuthStart(body.platform, tenantId),
-    };
-  } catch (error) {
-    const socialAnalytics = getSocialAnalyticsConnectorStatus(tenantId);
-    const connector = socialAnalytics.connectors.find((item) => item.id === body.platform);
-    return reply.code(409).send({
-      ok: false,
-      tenant_id: tenantId,
-      state: "setup_required",
-      oauth: null,
-      error: error instanceof Error
-        ? error.message.slice(0, 400)
-        : `${connector?.name || "That account"} needs one-time provider setup before authorization can open.`,
-      connector,
-      setup_required: true,
-      external_send: false,
-      approval_executed: false,
-      secrets_exposed: false,
-    });
-  }
-});
-
-app.post("/phantom-ai/ops/social-oauth/select-asset", async (request, reply) => {
-  const session = requireAccessSession(request, reply);
-  if (!session) return reply;
-  const body = (request.body ?? {}) as { platform?: unknown; selectionId?: unknown; pageId?: unknown; tenant_id?: unknown };
-  if (!isSocialAnalyticsPlatform(body.platform) || typeof body.selectionId !== "string" || typeof body.pageId !== "string"
-    || body.selectionId.length > 100 || body.pageId.length > 200) return reply.code(400).send({ ok: false, error: "Choose an account from the available list." });
-  const tenantId = customizationTenantForSession(session, typeof body.tenant_id === "string" ? body.tenant_id : undefined);
-  if (!canManageWorkspaceModules(session, tenantId)) return reply.code(403).send({ ok: false, error: "Only a business administrator can choose social accounts." });
-  try {
-    const result = selectSocialOAuthAsset(body.platform, body.selectionId, body.pageId, tenantId);
-    return { ok: true, tenant_id: tenantId, platform: result.platform, type: result.type };
-  } catch {
-    return reply.code(409).send({ ok: false, tenant_id: tenantId, error: "This selection is unavailable or expired. Reconnect and choose the intended business account." });
-  }
-});
-
-app.post("/phantom-ai/ops/social-oauth/disconnect", async (request, reply) => {
-  const session = requireAccessSession(request, reply);
-  if (!session) return reply;
-  const body = (request.body ?? {}) as { platform?: unknown; tenant_id?: unknown };
-  if (!isSocialAnalyticsPlatform(body.platform)) return reply.code(400).send({ ok: false, error: "Choose a supported social account." });
-  const tenantId = customizationTenantForSession(session, typeof body.tenant_id === "string" ? body.tenant_id : undefined);
-  if (!canManageWorkspaceModules(session, tenantId)) return reply.code(403).send({ ok: false, error: "Only a business administrator can disconnect social accounts." });
-  const result = disconnectSocialOAuth(body.platform, tenantId);
-  if (body.platform === "youtube") {
-    try {
-      const cleanup = await purgeOperationsInboxSource(tenantId, "youtube-comments");
-      return { ok: true, ...result, cachedInboxItemsRemoved: cleanup.removed };
-    } catch {
-      return reply.code(503).send({ ok: false, ...result, error: "The connection was removed, but saved YouTube comments still need cleanup. Retry disconnect or contact support." });
-    }
-  }
-  return { ok: true, ...result };
-});
-
-app.get("/phantom-ai/ops/social-oauth/callback", async (request, reply) => {
-  try {
-    const result = await completeSocialOAuthCallback((request.query ?? {}) as Record<string, unknown>);
-    return reply.type("text/html; charset=utf-8").send(`<!doctype html>
-<html lang="en">
-  <head>
-    <meta charset="utf-8" />
-    <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>PhantomForce Social Connected</title>
-    <style>
-      body { margin: 0; min-height: 100vh; display: grid; place-items: center; background: #020807; color: #e9fff4; font-family: Inter, Arial, sans-serif; }
-      main { max-width: 520px; border: 1px solid rgba(44, 255, 164, .35); border-radius: 28px; padding: 32px; background: rgba(3, 25, 17, .82); box-shadow: 0 24px 80px rgba(0, 255, 130, .12); }
-      p { color: #a7c7b9; line-height: 1.55; }
-      code { color: #45ffad; }
-    </style>
-  </head>
-  <body>
-    <main>
-      <p style="letter-spacing:.24em;text-transform:uppercase;color:#45ffad;font-weight:800;">${result.type === "asset_selection_required" ? "Choose your business account" : "Connection saved"}</p>
-      <h1>${result.type === "asset_selection_required" ? "Return to PhantomForce to choose a Page." : "Your social account is connected."}</h1>
-      <p>${result.type === "asset_selection_required" ? "Your account has more than one eligible Page. Choose the correct business Page to finish connecting." : "Return to your business workspace to review the connected account and its permissions."}</p>
-      <script>
-        const payload = {
-          protocol: "phantomforce.social-oauth.v1",
-          type: ${JSON.stringify(result.type)},
-          platform: ${JSON.stringify(result.platform)},
-          tenant_id: ${JSON.stringify(result.tenant_id).replace(/</g, "\\u003c")},
-          connectedAt: new Date().toISOString()
-        };
-        try { localStorage.setItem("pf.social.oauth.last", JSON.stringify(payload)); } catch {}
-        try { if (window.opener) { window.opener.postMessage(payload, "https://admin.phantomforce.online"); window.opener.postMessage(payload, "https://app.phantomforce.online"); } } catch {}
-        setTimeout(() => { try { window.close(); } catch {} }, 1800);
-      </script>
-    </main>
-  </body>
-</html>`);
-  } catch {
-    return reply.code(400).type("text/html; charset=utf-8").send(`<!doctype html>
-<html lang="en"><body style="margin:0;min-height:100vh;display:grid;place-items:center;background:#090202;color:#ffe8e8;font-family:Arial,sans-serif;">
-  <main style="max-width:560px;border:1px solid rgba(255,80,110,.4);border-radius:24px;padding:28px;background:rgba(30,4,8,.85);">
-    <p style="letter-spacing:.22em;text-transform:uppercase;color:#ff8095;font-weight:800;">Connection blocked</p>
-    <h1>PhantomForce could not save this social connection.</h1>
-    <p>Account authorization could not be completed. Return to your business workspace, reconnect, and choose the intended account.</p>
-  </main>
-</body></html>`);
-  }
-});
-
-app.post("/phantom-ai/ops/social-analytics/sync", async (request, reply) => {
-  const session = requireAccessSession(request, reply);
-  if (!session) return reply;
-  const parsed = SocialAnalyticsSyncSchema.safeParse(request.body ?? {});
-  if (!parsed.success) return reply.code(400).send({ ok: false, error: parsed.error.flatten() });
-  const tenantId = customizationTenantForSession(session, (request.body as { tenant_id?: string } | undefined)?.tenant_id);
-  const status = getSocialAnalyticsConnectorStatus(tenantId);
-  const connector = status.connectors.find((item) => item.id === parsed.data.platform);
-  if (!connector?.configured) {
-    return reply.code(409).send({
-      ok: false,
-      error: `${connector?.name || "That channel"} is not connected. Add the official API connection in Settings first.`,
-      connector,
-    });
-  }
-  try {
-    const analytics = await syncSocialAnalytics(parsed.data.platform, fetch, tenantId);
-    let historySaved = false;
-    try { await appendSocialAnalyticsObservation({ tenantId, snapshot: analytics }); historySaved = true; }
-    catch { /* A successful official read remains usable if local history cannot be retained. */ }
-    return { ok: true, session, tenant_id: tenantId, read_only: true, analytics, history_saved: historySaved,
-      ...(historySaved ? {} : { history_reason: "History was not retained. Check account authorization and history storage before relying on trends." }) };
-  } catch (error) {
-    return reply.code(502).send({
-      ok: false,
-      error: error instanceof Error ? error.message.slice(0, 400) : "The platform analytics sync failed.",
-      connector,
-    });
-  }
-});
-
-app.get("/phantom-ai/ops/social-analytics/insights", async (request, reply) => {
-  const session = requireAccessSession(request, reply);
-  if (!session) return reply;
-  const query = CustomizationTenantQuerySchema.safeParse(request.query ?? {});
-  if (!query.success) return reply.code(400).send({ ok: false, error: "invalid_tenant" });
-  const tenantId = customizationTenantForSession(session, query.data.tenant_id);
-  try { return { ok: true, tenant_id: tenantId, insights: await getSocialAudienceInsights(tenantId) }; }
-  catch { return reply.code(503).send({ ok: false, error: "social_history_unavailable" }); }
-});
+registerLegacySocialRoutes(app, {service:legacySocialService});
 
 app.get("/phantom-ai/ops/send-readiness/status", async (request, reply) => {
   // Admin-only checkpoint for the future approved-send architecture. This is
@@ -14850,6 +14621,15 @@ let stopAdminProviderMonitor: (() => void) | null = null;
 let stopSocialPublicationScheduler: (() => void) | null = null;
 let operationsInboxRetentionTimer: ReturnType<typeof setInterval> | null = null;
 let operationsInboxRetentionRun: Promise<void> | null = null;
+let legacySocialCleanupTimer: ReturnType<typeof setInterval> | null = null;
+let legacySocialCleanupRun: Promise<void> | null = null;
+function maintainLegacySocialAttempts() {
+  if (!legacySocialMaintenanceReady() || legacySocialCleanupRun) return legacySocialCleanupRun;
+  legacySocialCleanupRun = expireSocialConnectionAttempts().then(() => undefined)
+    .catch(() => { app.log.warn("Legacy social authorization cleanup needs controlled review. Existing grants were preserved."); })
+    .finally(() => { legacySocialCleanupRun = null; });
+  return legacySocialCleanupRun;
+}
 function maintainOperationsInboxRetention() {
   if (operationsInboxRetentionRun) return operationsInboxRetentionRun;
   operationsInboxRetentionRun = (async () => {
@@ -14873,6 +14653,9 @@ let bambuRuntime: Awaited<ReturnType<typeof startBambuRuntime>> | null = null;
 app.addHook("onClose", async () => {
   await nativeGmailService.close();
   await nativeMetaController.close();
+  if (legacySocialCleanupTimer) clearInterval(legacySocialCleanupTimer);
+  legacySocialCleanupTimer = null;
+  await legacySocialCleanupRun;
   if (operationsInboxRetentionTimer) clearInterval(operationsInboxRetentionTimer);
   operationsInboxRetentionTimer = null;
   await operationsInboxRetentionRun;
@@ -14891,6 +14674,7 @@ app.addHook("onClose", async () => {
   stopAdminProviderMonitor = null;
   stopSocialPublicationScheduler?.();
   stopSocialPublicationScheduler = null;
+  closeSocialConnectionStore();
 });
 
 if (process.env.PHANTOMFORCE_SERVER_LISTEN !== "false") {
@@ -14898,6 +14682,9 @@ if (process.env.PHANTOMFORCE_SERVER_LISTEN !== "false") {
     await app.listen({ host, port });
     nativeGmailService.start();
     nativeMetaController.start();
+    await maintainLegacySocialAttempts();
+    legacySocialCleanupTimer = setInterval(() => void maintainLegacySocialAttempts(), 60_000);
+    legacySocialCleanupTimer.unref();
     await maintainOperationsInboxRetention();
     operationsInboxRetentionTimer = setInterval(() => void maintainOperationsInboxRetention(), 60 * 60_000);
     operationsInboxRetentionTimer.unref();

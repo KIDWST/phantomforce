@@ -6,27 +6,28 @@
  * instead of sending people out to another product.
  */
 
-import { currentTenantId, ctx, session as accessSession, workspaceStorageGetItem, workspaceStorageRemoveItem, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261130-267";
+import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261130-268";
+import { currentTenantId, ctx, session as accessSession, workspaceStorageGetItem, workspaceStorageRemoveItem, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261130-268";
 import {
   PLATFORMS, registerContentAsset, loadSocialAccounts, saveSocialAccounts, socialStatus,
   loadContentAssets, saveContentAssets, contentAssetDisplayUrl, hydrateContentAssetUrl,
   loadRecycledContentAssets, recycleContentAssets, restoreRecycledContentAssets, purgeRecycledContentAssets,
-} from "./contenthub.js?v=phantom-live-20261130-267";
-import { freshEditState, applyFilterPreset, paintEdit, heuristicAiEdit, addBokehSpot, removeBokehSpotNear, estimateSubjectPoint } from "./imagefilters.js?v=phantom-live-20261130-267";
+} from "./contenthub.js?v=phantom-live-20261130-268";
+import { freshEditState, applyFilterPreset, paintEdit, heuristicAiEdit, addBokehSpot, removeBokehSpotNear, estimateSubjectPoint } from "./imagefilters.js?v=phantom-live-20261130-268";
 import {
   addImageLayer, addTextLayer, alignSelectedLayers, applyLayerDragWithSnap, cloneImageEditState, compositionSnapshot, distributeSelectedLayers, duplicateLayer,
   canvasPoint, drawCompositionOverlay, freshComposition, hitTestLayer, hitTestResizeHandle,
   loadCompositionImages, moveLayerOrder, moveLayerToIndex, pushEditorSnapshot, removeSelectedLayers,
   renderComposition, restoreComposition, selectAllLayers, selectLayer, selectedLayers,
-} from "./content-editor.js?v=phantom-live-20261130-267";
-import { loadImageForEditing, exportCanvas, requestAiEdit, requestRemoveBackground } from "./mediabackend.js?v=phantom-live-20261130-267";
-import { createMediaJob, listMediaJobs, retryMediaJob, transitionMediaJob } from "./mediageneration.js?v=phantom-live-20261130-267";
-import { mountVideoEditor } from "./videocut.js?v=phantom-live-20261130-267";
+} from "./content-editor.js?v=phantom-live-20261130-268";
+import { loadImageForEditing, exportCanvas, requestAiEdit, requestRemoveBackground } from "./mediabackend.js?v=phantom-live-20261130-268";
+import { createMediaJob, listMediaJobs, retryMediaJob, transitionMediaJob } from "./mediageneration.js?v=phantom-live-20261130-268";
+import { mountVideoEditor } from "./videocut.js?v=phantom-live-20261130-268";
 import {
   assetsAvailable, assetBlobUrl, listAssets, recordAssetUsage, saveToAssetCloud,
   uploadAsset, patchAsset, assetLifecycle,
   listLocalAssets, refreshLocalAssets, localAssetBlobUrl, localAssetThumbnailBlobUrl,
-} from "./orgs.js?v=phantom-live-20261130-267";
+} from "./orgs.js?v=phantom-live-20261130-268";
 
 const CFG_KEY = "pf.medialab.v1";
 const EDIT_INTENT_KEY = "pf.medialab.editIntent.v1";
@@ -214,7 +215,8 @@ let mediaSettingsOpts = {};
 let hermesExtensionListenerReady = false;
 let socialOAuthListenerReady = false;
 let socialBridgePollTimer = 0;
-let socialOAuthPollTimer = 0;
+let mediaSettingsScope = "";
+const currentSocialScope = () => JSON.stringify([currentTenantId(), accessSession.token?.() || "", accessSession.get?.()?.sessionId || ""]);
 let socialOAuthState = {
   loaded: false,
   loading: false,
@@ -266,64 +268,21 @@ function canManageSocialProviderApps() {
   const active = typeof accessSession?.get === "function" ? accessSession.get() : null;
   return Boolean(active?.canManageAccess || active?.isSuperAdmin);
 }
-async function requestSocialOAuthStart(platform) {
-  const response = await fetch("/phantom-ai/ops/social-oauth/start", {
-    method: "POST",
-    headers: socialAuthHeaders({ "Content-Type": "application/json" }),
-    body: JSON.stringify({ platform }),
-  });
-  const json = await response.json().catch(() => ({}));
-  if (!response.ok) throw new Error(String(json?.error || `Account connection failed (${response.status}).`));
-  if (json?.oauth?.authorizationUrl) return { mode: "oauth", oauth: json.oauth, message: "" };
-  throw new Error("The secure account connection could not start.");
-}
-function openSocialAuthWindow(accountName = "account") {
-  const safeName = String(accountName || "account").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "") || "account";
-  const popup = window.open("about:blank", `phantomforce-social-${safeName}-${Date.now()}`, "popup,width=820,height=860");
-  if (!popup) return null;
-  try {
-    popup.document.title = `Connecting ${accountName}`;
-    popup.document.body.style.cssText = "margin:0;display:grid;place-items:center;min-height:100vh;background:#05070d;color:#e9fff4;font:16px system-ui,sans-serif;";
-    popup.document.body.innerHTML = `<main style="text-align:center;max-width:420px;padding:28px;"><b>Opening ${accountName} sign-in...</b><p style="color:#9fb7aa;line-height:1.45;">Use the account you are already signed into and approve PhantomForce when the provider asks.</p></main>`;
-  } catch {}
-  return popup;
-}
-function routeSocialAuthWindow(popup, url) {
-  if (!url) return false;
-  if (popup && !popup.closed) {
-    try {
-      popup.opener = null;
-      popup.location.href = url;
-      return true;
-    } catch {}
-  }
-  const fallback = window.open(url, "_blank", "noopener,noreferrer");
-  return Boolean(fallback);
-}
-async function beginSocialAccountConnection(account, popup = null) {
-  const start = await requestSocialOAuthStart(account.id);
-  if (start.mode === "oauth") {
-    const opened = routeSocialAuthWindow(popup, start.oauth.authorizationUrl);
-    account.connectMode = "oauth-started";
-    account.lastConnectAt = new Date().toISOString();
-    socialNotice = opened
-      ? `${account.name} authorization opened. Approve it once; PhantomForce refreshes this panel when the callback returns.`
-      : `${account.name} authorization is ready, but the browser blocked the popup. Allow popups for PhantomForce and click again.`;
-    startSocialOAuthAuthorizationPolling(account.id);
-    return { mode: "oauth", opened };
-  }
-  try { popup?.close(); } catch {}
-  throw new Error("The secure account connection could not start.");
+async function beginSocialAccountConnection(account) {
+  if (!["facebook", "instagram", "youtube", "tiktok", "x", "linkedin", "pinterest"].includes(account?.id)) return;
+  mediaSettingsOpts.openWorkspace?.("business-social");
 }
 async function refreshSocialOAuthStatus({ force = false } = {}) {
   if (socialOAuthState.loading || (socialOAuthState.loaded && !force)) return socialOAuthState;
+  const capturedScope = mediaSettingsScope, tenantId = currentTenantId();
   socialOAuthState = { ...socialOAuthState, loading: true, error: "" };
   try {
     const response = await fetch("/phantom-ai/ops/social-analytics/status", {
-      headers: socialAuthHeaders(),
+      cache: "no-store", headers: socialAuthHeaders({ "x-phantomforce-business": tenantId }),
     });
     const json = await response.json().catch(() => ({}));
-    if (!response.ok) throw new Error(String(json?.error || `OAuth status failed (${response.status}).`));
+    if (capturedScope !== currentSocialScope() || capturedScope !== mediaSettingsScope || !mediaSettingsMount?.isConnected) return socialOAuthState;
+    if (!response.ok || json.tenant_id !== tenantId) throw new Error("Account connection status is unavailable. Open Social accounts and refresh.");
     socialOAuthState = {
       loaded: true,
       loading: false,
@@ -332,6 +291,7 @@ async function refreshSocialOAuthStatus({ force = false } = {}) {
       preflight: json?.social_analytics?.oauthPreflight || null,
     };
   } catch (error) {
+    if (capturedScope !== currentSocialScope() || capturedScope !== mediaSettingsScope || !mediaSettingsMount?.isConnected) return socialOAuthState;
     socialOAuthState = {
       ...socialOAuthState,
       loaded: true,
@@ -345,84 +305,17 @@ async function refreshSocialOAuthStatus({ force = false } = {}) {
 function socialConnectorFor(platform) {
   return socialOAuthState.connectors.find((connector) => connector.id === platform) || null;
 }
-function parseSocialOAuthPayload(value) {
-  if (!value) return null;
-  if (typeof value === "object") return value;
-  try { return JSON.parse(String(value)); } catch { return null; }
-}
-function handleSocialOAuthComplete(payload = {}) {
-  const platform = String(payload.platform || "").toLowerCase();
-  if (!platform) return;
-  stopSocialOAuthAuthorizationPolling();
-  const accounts = loadSocialAccounts();
-  const account = accounts.find((row) => row.id === platform);
-  if (account) {
-    account.enabled = true;
-    account.connectMode = "oauth-connected";
-    account.lastConnectAt = payload.connectedAt || new Date().toISOString();
-    saveSocialAccounts(accounts);
-  }
-  socialNotice = `${socialAccountName(platform)} connected. Refreshing live authorization state…`;
-  socialOAuthState.loaded = false;
-  void refreshSocialOAuthStatus({ force: true });
-}
-function stopSocialOAuthAuthorizationPolling() {
-  if (socialOAuthPollTimer) clearInterval(socialOAuthPollTimer);
-  socialOAuthPollTimer = 0;
-}
-function startSocialOAuthAuthorizationPolling(platform = "") {
-  if (typeof window === "undefined" || !platform) return;
-  stopSocialOAuthAuthorizationPolling();
-  let attempts = 0;
-  const tick = async () => {
-    attempts += 1;
-    if (!mediaSettingsMount?.isConnected || attempts > 45) {
-      stopSocialOAuthAuthorizationPolling();
-      return;
-    }
-    await refreshSocialOAuthStatus({ force: true });
-    const connector = socialConnectorFor(platform);
-    if (connector?.configured) {
-      const accounts = loadSocialAccounts();
-      const account = accounts.find((row) => row.id === platform);
-      if (account) {
-        account.enabled = true;
-        account.connectMode = "oauth-connected";
-        account.lastConnectAt = new Date().toISOString();
-        saveSocialAccounts(accounts);
-      }
-      socialNotice = `${connector.name || socialAccountName(platform)} connected. Live analytics can sync now. Posting still stays approval-gated.`;
-      stopSocialOAuthAuthorizationPolling();
-      rerenderMediaSettings();
-    } else if (attempts === 45) {
-      socialNotice = `${connector?.name || socialAccountName(platform)} sign-in is still pending. Finish provider approval, then return here.`;
-      rerenderMediaSettings();
-    }
-  };
-  setTimeout(tick, 1400);
-  socialOAuthPollTimer = setInterval(tick, 3500);
-}
 function ensureSocialOAuthCompletionListener() {
   if (socialOAuthListenerReady || typeof window === "undefined") return;
   socialOAuthListenerReady = true;
-  window.addEventListener("message", (event) => {
-    if (event.origin !== window.location.origin) return;
-    const data = parseSocialOAuthPayload(event.data);
-    if (data?.protocol === "phantomforce.social-oauth.v1" && data.type === "connected") handleSocialOAuthComplete(data);
-  });
-  window.addEventListener("storage", (event) => {
-    if (event.key !== "pf.social.oauth.last") return;
-    const data = parseSocialOAuthPayload(event.newValue);
-    if (data?.protocol === "phantomforce.social-oauth.v1" && data.type === "connected") handleSocialOAuthComplete(data);
-  });
   const refreshWhenReturned = () => {
-    if (!mediaSettingsMount?.isConnected) return;
-    void refreshSocialOAuthStatus({ force: true });
+    if (mediaSettingsMount?.isConnected && mediaSettingsScope === currentSocialScope()) void refreshSocialOAuthStatus({ force: true });
   };
-  window.addEventListener("focus", refreshWhenReturned);
-  document.addEventListener("visibilitychange", () => {
-    if (!document.hidden) refreshWhenReturned();
+  window.addEventListener(GENERIC_SOCIAL_CHANGED_EVENT, event => {
+    if (event.detail?.tenant_id === currentTenantId() && ["tiktok", "x", "linkedin", "pinterest"].includes(event.detail?.platform)) refreshWhenReturned();
   });
+  window.addEventListener("focus", refreshWhenReturned);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) refreshWhenReturned(); });
 }
 function socialStatusLabel(account) {
   const connector = socialConnectorFor(account.id);
@@ -5139,14 +5032,17 @@ function socialOAuthManagedPanel(esc) {
       <b>${esc(String(authorizedCount))}/${esc(String(totalCount))} live connections</b>
       <p>${esc(nextLabel)} · ${esc(nextDetail)}</p>
     </div>
-    <button class="set-social-bolt" data-social-quick-connect type="button" title="Connect every unconnected account">
+    <button class="set-social-bolt" data-social-quick-connect type="button" title="Open workspace Social accounts">
       ${svgIc("spark")}
-      <span>Quick connect</span>
+      <span>Connect accounts</span>
     </button>
   </div>`;
 }
 
 export function renderMediaSettings(el, opts = {}) {
+  const nextScope = currentSocialScope();
+  if (nextScope !== mediaSettingsScope) { socialOAuthState = { loaded: false, loading: false, error: "", connectors: [], preflight: null }; socialNotice = ""; }
+  mediaSettingsScope = nextScope;
   mediaSettingsMount = el;
   mediaSettingsOpts = opts;
   ensureHermesExtensionListener();
@@ -5206,44 +5102,7 @@ export function renderMediaSettings(el, opts = {}) {
   el.querySelectorAll("[data-set-quality] button").forEach((b) => b.onclick = () => { genState.quality = b.dataset.v || "standard"; renderMediaSettings(el, opts); });
   const ap = el.querySelector("[data-set-approval]"); ap.onchange = () => { cfg.requireApproval = ap.checked; saveCfg(cfg); };
   const quickConnect = el.querySelector("[data-social-quick-connect]");
-  if (quickConnect) quickConnect.onclick = async () => {
-    quickConnect.disabled = true;
-    let readyAccounts = socialAccounts.filter((account) => {
-      const connector = socialConnectorFor(account.id);
-      return connector?.oauthConfigured && !connector.configured;
-    });
-    if (!readyAccounts.length && !socialOAuthState.loading) {
-      await refreshSocialOAuthStatus({ force: true });
-      readyAccounts = socialAccounts.filter((account) => {
-        const connector = socialConnectorFor(account.id);
-        return connector?.oauthConfigured && !connector.configured;
-      });
-    }
-    if (!readyAccounts.length) {
-      const missingSetup = socialAccounts.some((account) => !socialConnectorFor(account.id)?.oauthConfigured);
-      socialNotice = missingSetup
-        ? (canManageSocialProviderApps() ? "Set up the provider apps in Connection Settings before connecting their accounts." : "An organization owner must enable the provider apps before these accounts can connect.")
-        : "Every listed account is already connected.";
-      renderMediaSettings(el, opts);
-      return;
-    }
-    const popups = readyAccounts.map((account) => ({ account, popup: openSocialAuthWindow(account.name) }));
-    const blocked = popups.filter((item) => !item.popup).length;
-    let opened = 0;
-    for (const item of popups) {
-      try {
-        const result = await beginSocialAccountConnection(item.account, item.popup);
-        if (result.opened) opened += 1;
-      } catch (error) {
-        item.account.connectMode = item.account.handle ? "manual-confirmed" : "manual";
-      }
-    }
-    saveSocialAccounts(socialAccounts);
-    socialNotice = opened
-      ? `Quick connect opened ${opened} secure sign-in ${opened === 1 ? "window" : "windows"}.${blocked ? ` ${blocked} popup ${blocked === 1 ? "was" : "were"} blocked by the browser.` : ""}`
-      : "The secure sign-in windows could not be opened.";
-    renderMediaSettings(el, opts);
-  };
+  if (quickConnect) quickConnect.onclick = () => { opts.openWorkspace?.("business-social"); };
 
   // social account linking stays local and never reads browser cookies/tokens.
   // OAuth/API tokens must stay server-side; this UI only captures editable public identity.
@@ -5263,22 +5122,10 @@ export function renderMediaSettings(el, opts = {}) {
       saveAndRender();
     };
     const open = card.querySelector("[data-social-open]");
-    if (open) open.onclick = async () => {
-      open.disabled = true;
-      const popup = openSocialAuthWindow(account.name);
-      try {
-        await beginSocialAccountConnection(account, popup);
-      } catch (error) {
-        try { popup?.close(); } catch {}
-        account.connectMode = account.handle ? "manual-confirmed" : "manual";
-        socialNotice = error?.message || `${account.name} connection could not start.`;
-      }
-      saveAndRender();
-    };
+    if (open) open.onclick = () => { void beginSocialAccountConnection(account); };
     const setup = card.querySelector("[data-social-setup]");
     if (setup) setup.onclick = () => {
-      try { localStorage.setItem("pf.settings.tab.v1", "media"); } catch {}
-      opts.openWorkspace?.("settings");
+      opts.openWorkspace?.("business-social");
     };
     const confirmForm = card.querySelector("[data-social-confirm-form]");
     if (confirmForm) confirmForm.onsubmit = (event) => {

@@ -1,5 +1,5 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261130-267";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261130-267";
+import { currentWs, session } from "./store.js?v=phantom-live-20261130-268";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261130-268";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -265,26 +265,9 @@ async function createCampaign(form) {
 }
 
 async function beginSocialConnection(providerId, providerName) {
-  const popup = window.open("about:blank", `phantomforce-social-${providerId}-${Date.now()}`, "popup,width=820,height=860");
-  try {
-    const payload = await api("/phantom-ai/ops/social-oauth/start", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ platform: providerId, tenant_id: TENANT_ID }),
-    });
-    const url = payload?.oauth?.authorizationUrl;
-    if (!url) throw new Error(`${providerName} needs its provider app configured first.`);
-    if (popup && !popup.closed) {
-      popup.opener = null;
-      popup.location.href = url;
-    } else {
-      window.open(url, "_blank", "noopener,noreferrer");
-    }
-    notify(`${providerName} sign-in opened. Approve the account once, then refresh Studio.`);
-  } catch (error) {
-    try { popup?.close(); } catch {}
-    notify(error?.message || `${providerName} could not start connecting.`);
-  }
+  if (!["youtube", "facebook", "instagram", "tiktok", "x", "linkedin", "pinterest"].includes(providerId)) return;
+  studioOpts.openWorkspace?.("business-social");
+  notify(`Connect ${providerName} in this workspace's Social accounts. Its verified account flow will guide authorization.`);
 }
 
 function heroMarkup(data) {
@@ -304,7 +287,7 @@ function heroMarkup(data) {
       <div class="cs-command-score" aria-label="ChicagoShots command score">
         <span>ACTIVE PIPELINE</span>
         <b>${money(crm.open_pipeline_value)}</b>
-        <i>${Number(crm.contacts_total || 0).toLocaleString()} tracked contacts · ${Number(data.socials?.connected || 0)} socials live</i>
+        <i>${Number(crm.contacts_total || 0).toLocaleString()} tracked contacts · ${data.socials?.available === false ? "social status unavailable" : `${Number(data.socials?.connected || 0)} socials live`}</i>
       </div>
     </section>`;
 }
@@ -427,7 +410,7 @@ function socialMarkup(data) {
   return `
     <section class="cs-panel">
       <header><div><p class="cs-eyebrow">02 · DISTRIBUTE</p><h3>One post, every connected channel</h3></div><button class="cs-link" type="button" data-open-ws="content">Open publisher →</button></header>
-      <div class="cs-social-summary"><b>${data.socials?.connected || 0} / ${data.socials?.total || providers.length}</b><span>provider connections live for ChicagoShots</span></div>
+      <div class="cs-social-summary"><b>${data.socials?.available === false ? "Unavailable" : `${data.socials?.connected || 0} / ${data.socials?.total || providers.length}`}</b><span>provider connections live for ChicagoShots</span></div>
       <div class="cs-social-grid">
         ${providers.map((provider) => {
           const connected = CONNECTED.has(provider.connectionStatus);

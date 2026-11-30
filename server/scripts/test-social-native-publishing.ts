@@ -1,3 +1,4 @@
+import { legacySocialFixture } from "./legacy-social-fixture.js";
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -11,7 +12,8 @@ delete process.env.PHANTOMFORCE_SOCIAL_EXECUTOR_URL;
 delete process.env.PHANTOMFORCE_SOCIAL_EXECUTOR_SECRET;
 delete process.env.PHANTOMFORCE_SOCIAL_WEBHOOK_SECRET;
 
-const { saveStoredSocialConnection } = await import("../src/connectors/social-connection-store.js");
+const fixture = await legacySocialFixture({ root });
+const saveStoredSocialConnection = fixture.importLegacy;
 const { getContentAssetStorageProvider } = await import("../src/phantom-ai/content-asset-storage.js");
 const { createContentPublication, listContentPublications, cancelContentPublication } = await import("../src/content/content-publication-store.js");
 const { approveAndDispatchContentPublication, dispatchDueSocialPublications, reconcileContentPublication } = await import("../src/content/social-publication-dispatcher.js");
@@ -58,7 +60,7 @@ try {
   assert.equal(blocked.publication.status, "blocked");
   assert.equal(posts, 0);
 
-  saveStoredSocialConnection("facebook", { provider: "meta", pageId: "111", accountId: "111", pageName: "Authorized Page", accessToken: token, scopes: ["pages_manage_posts", "pages_read_engagement", "pages_show_list"], expiresAt: new Date(Date.now() + 86_400_000).toISOString() }, tenantId);
+  await saveStoredSocialConnection("facebook", { provider: "meta", pageId: "111", accountId: "111", pageName: "Authorized Page", accessToken: token, scopes: ["pages_manage_posts", "pages_read_engagement", "pages_show_list"], expiresAt: new Date(Date.now() + 86_400_000).toISOString() }, tenantId);
   assert.equal(getNativeSocialPublishingStatus(tenantId).publishReady, true);
   assert.doesNotMatch(JSON.stringify(getNativeSocialPublishingStatus(tenantId)), new RegExp(token));
 
@@ -107,13 +109,13 @@ try {
   assert.equal(posts, 3, "future approval must never post early");
   await cancelContentPublication(tenantId, future.id);
 
-  saveStoredSocialConnection("facebook", { provider: "meta", pageId: "111", accountId: "111", accessToken: token, scopes: ["pages_manage_posts", "pages_read_engagement", "pages_show_list"], expiresAt: new Date(Date.now() + 300_000).toISOString() }, tenantId);
+  await saveStoredSocialConnection("facebook", { provider: "meta", pageId: "111", accountId: "111", accessToken: token, scopes: ["pages_manage_posts", "pages_read_engagement", "pages_show_list"], expiresAt: new Date(Date.now() + 300_000).toISOString() }, tenantId);
   const expiresEarly = await draft("authorization-expires-early", { status: "scheduled", scheduledFor: new Date(Date.now() + 3_600_000).toISOString() });
   const expiryResult = await approve(expiresEarly.id);
   assert.equal(expiryResult.ok, false);
   assert.equal(expiryResult.publication.blockedReason, "facebook_authorization_expires_before_schedule");
   assert.equal(posts, 3);
-  saveStoredSocialConnection("facebook", { provider: "meta", pageId: "111", accountId: "111", accessToken: token, scopes: ["pages_manage_posts", "pages_read_engagement", "pages_show_list"], expiresAt: new Date(Date.now() + 86_400_000).toISOString() }, tenantId);
+  await saveStoredSocialConnection("facebook", { provider: "meta", pageId: "111", accountId: "111", accessToken: token, scopes: ["pages_manage_posts", "pages_read_engagement", "pages_show_list"], expiresAt: new Date(Date.now() + 86_400_000).toISOString() }, tenantId);
 
   const due = await draft("due-after-restart", { status: "scheduled", scheduledFor: new Date(Date.now() - 1_000).toISOString() });
   // Approve at an earlier clock value to model a durable scheduled approval.
@@ -127,7 +129,7 @@ try {
   assert.equal((await listContentPublications(tenantId)).find((row) => row.id === due.id)?.status, "published");
   const changed = await draft("destination-changed", { status: "scheduled", scheduledFor: new Date(Date.now() - 1_000).toISOString() });
   await approveContentPublication({ tenantId, publicationId: changed.id, actor: "manager", approvalId: "approved-page-a", approvedTargets: { facebook: "facebook_page:111" }, now: new Date(Date.now() - 3_600_000).toISOString() });
-  saveStoredSocialConnection("facebook", { provider: "meta", pageId: "444", accountId: "444", pageName: "Different Page", accessToken: token, scopes: ["pages_manage_posts", "pages_read_engagement", "pages_show_list"] }, tenantId);
+  await saveStoredSocialConnection("facebook", { provider: "meta", pageId: "444", accountId: "444", pageName: "Different Page", accessToken: token, scopes: ["pages_manage_posts", "pages_read_engagement", "pages_show_list"] }, tenantId);
   await dispatchDueSocialPublications();
   assert.equal(posts, 4, "a scheduled approval cannot silently move to another Page");
   assert.equal((await listContentPublications(tenantId)).find((row) => row.id === changed.id)?.blockedReason, "publication_destination_changed");

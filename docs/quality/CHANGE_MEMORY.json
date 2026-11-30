@@ -4,6 +4,102 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "legacy-social-quiescent-startup",
+      "status": "active",
+      "title": "Private social cutover requires a live quiescent startup lease",
+      "ownerDecision": "Unknown files and missing original keys stay preserved. A flag, stale PID or copied plan cannot authorize retirement, and a failed social cutover leaves other families independent.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/connectors/legacy-social-startup.ts",
+          "pattern": "assertLegacySocialStartupLease[\\s\\S]*legacySocialPlanDigest"
+        },
+        {
+          "file": "ops/admin-live/Start-Hermes.ps1",
+          "pattern": "Invoke-PFLegacySocialMaintenance[\\s\\S]*PHANTOMFORCE_LEGACY_SOCIAL_MAINTENANCE_GENERATION"
+        },
+        {
+          "file": "server/src/load-env.ts",
+          "pattern": "legacySocialMaintenanceReady === \"true\" \\? socialGeneration : \"legacy-social-paused\""
+        },
+        {
+          "file": "scripts/test-release-critical.mjs",
+          "pattern": "test:legacy-social:startup"
+        }
+      ]
+    },
+    {
+      "id": "legacy-social-observed-history-lineage",
+      "status": "active",
+      "title": "Measured history follows exact connection lineage",
+      "ownerDecision": "Missing values and unavailable storage are not zero. Preserve history evidence while holding current source and authority through final response. Explicit bounded retention must report drops; old observations cannot follow a recreated account.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/connectors/legacy-social-service.ts",
+          "pattern": "overflowPolicy:\"drop_oldest\"[\\s\\S]*history_dropped:dropped"
+        },
+        {
+          "file": "server/src/content/social-analytics-history.ts",
+          "pattern": "connectionIncarnation[\\s\\S]*connectionRevision"
+        },
+        {
+          "file": "server/src/connectors/legacy-social-routes.ts",
+          "pattern": "finalizeLegacySocialResponse[\\s\\S]*frame.authorize\\(\\);frame.assertCurrent\\(\\)"
+        },
+        {
+          "file": "server/src/connectors/social-analytics-connector.ts",
+          "pattern": "tokenExchangeStarts[\\s\\S]*TikTok video statistics could not be verified"
+        }
+      ]
+    },
+    {
+      "id": "legacy-social-authenticated-opener",
+      "status": "active",
+      "title": "Generic callbacks relay into their original authenticated opener",
+      "ownerDecision": "Public GET never exchanges a code. New generic starts are TikTok, X, LinkedIn and Pinterest; native Facebook, Instagram and YouTube remain separate. Retry checks saved status without replaying an accepted code.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/connectors/legacy-social-routes.ts",
+          "pattern": "app\\.get\\(prefix\\+\"/callback\""
+        },
+        {
+          "file": "server/src/connectors/legacy-social-service.ts",
+          "pattern": "GENERIC_SOCIAL_PROVIDERS[\\s\\S]*SOCIAL_NATIVE_CONNECTION_REQUIRED"
+        },
+        {
+          "file": "app/js/social-oauth-client.js",
+          "pattern": "phantomforce.generic-social-oauth.v1"
+        },
+        {
+          "file": "server/src/connectors/legacy-social-authority.ts",
+          "pattern": "login.userId !== actor.actorId[\\s\\S]*login.revokedAt !== null"
+        }
+      ]
+    },
+    {
+      "id": "legacy-social-independent-encrypted-custody",
+      "status": "active",
+      "title": "Installed legacy grants retain purpose in independent encrypted custody",
+      "ownerDecision": "Preserve installed grants and exact tenants without inferring issuer from current configuration. New authorization binds the actual app, login and revision. Raw environment access tokens never establish workspace ownership.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/connectors/legacy-social-storage.ts",
+          "pattern": "aes-256-gcm[\\s\\S]*setAAD"
+        },
+        {
+          "file": "server/src/connectors/legacy-social-migration.ts",
+          "pattern": "issuerState: \"legacy_unverified\"[\\s\\S]*appDigest: null"
+        },
+        {
+          "file": "server/src/connectors/social-connection-store.ts",
+          "pattern": "expectedAttemptId[\\s\\S]*SOCIAL_ATTEMPT_UNAVAILABLE"
+        },
+        {
+          "file": "server/src/connectors/legacy-social-paths.ts",
+          "pattern": "Social custody requires its own private root"
+        }
+      ]
+    },
+    {
       "id": "native-instagram-explicit-user-purpose",
       "status": "active",
       "title": "Instagram professional access requires its original verified Facebook USER purpose",
@@ -535,19 +631,58 @@
       "title": "YouTube channels remain independent per workspace and private data has one durable owner",
       "ownerDecision": "Each workspace can connect multiple independently verified YouTube channels, read comments and separate daily analytics, and keep custom categories. Actual authorization plus refreshed subject/channel verification must precede installation. Reconnect preserves the old active channel until its replacement is proven and transfers eligible committed data and triage without extending retention. One record cannot replace another. Unified Inbox and linked analytics project the indexed encrypted native cache; generic inbox snapshots and saved linked definitions cannot duplicate Google bodies, profile data, notes, cursors or daily rows. Requested inbox-only access cannot enable analytics through broader tokens or old cached rows.",
       "requiredPatterns": [
-        { "file": "server/src/connectors/google-oauth-state.ts", "pattern": "connectionRecordId" },
-        { "file": "server/src/connectors/google-grant-lifecycle.ts", "pattern": "acceptYouTubeRefresh[\\s\\S]*compensateYouTubeAuthorization[\\s\\S]*completeYouTubePublication[\\s\\S]*completeYouTubeInstall[\\s\\S]*finalCredentialRevision" },
-        { "file": "server/src/connectors/native-google-registry.ts", "pattern": "nativeGoogleRegistryComponentKey[\\s\\S]*deriveNativeGoogleRegistryCoverageClaim[\\s\\S]*combineNativeGoogleRegistryCoverageReceipts" },
-        { "file": "server/src/connectors/native-youtube-store.ts", "pattern": "recordId[\\s\\S]*connectionVersion[\\s\\S]*pendingVersion" },
-        { "file": "server/src/connectors/youtube-workspace-cache.ts", "pattern": "includeAnalytics[\\s\\S]*inspectYouTubeWorkspaceTransfer[\\s\\S]*transferYouTubeWorkspaceCache" },
-        { "file": "server/src/connectors/google-grant-lifecycle.ts", "pattern": "verificationDeadlineAt[\\s\\S]*claimYouTubeVerification" },
-        { "file": "server/src/connectors/native-youtube-verification-worker.ts", "pattern": "monotonicDeadline[\\s\\S]*runNativeYouTubeVerificationBatch" },
-        { "file": "server/src/connectors/native-gmail-service.ts", "pattern": "runVerificationBatch" },
-        { "file": "server/src/business-workspaces/operations-inbox-routes.ts", "pattern": "ephemeralFactory[\\s\\S]*privateView[\\s\\S]*adapter\\.triage" },
-        { "file": "server/src/business-workspaces/native-youtube-workspace-projections.ts", "pattern": "native-youtube-record-v1[\\s\\S]*analyticsAdaptersFactory" },
-        { "file": "app/js/social-settings.js", "pattern": "renderYouTubeWorkspaceSettings" },
-        { "file": "package.json", "pattern": "test-native-youtube-recovery\\.ts[\\s\\S]*test-native-youtube-workspace-projections\\.ts" },
-        { "file": "scripts/test-release-critical.mjs", "pattern": "test:native-youtube:browser" }
+        {
+          "file": "server/src/connectors/google-oauth-state.ts",
+          "pattern": "connectionRecordId"
+        },
+        {
+          "file": "server/src/connectors/google-grant-lifecycle.ts",
+          "pattern": "acceptYouTubeRefresh[\\s\\S]*compensateYouTubeAuthorization[\\s\\S]*completeYouTubePublication[\\s\\S]*completeYouTubeInstall[\\s\\S]*finalCredentialRevision"
+        },
+        {
+          "file": "server/src/connectors/native-google-registry.ts",
+          "pattern": "nativeGoogleRegistryComponentKey[\\s\\S]*deriveNativeGoogleRegistryCoverageClaim[\\s\\S]*combineNativeGoogleRegistryCoverageReceipts"
+        },
+        {
+          "file": "server/src/connectors/native-youtube-store.ts",
+          "pattern": "recordId[\\s\\S]*connectionVersion[\\s\\S]*pendingVersion"
+        },
+        {
+          "file": "server/src/connectors/youtube-workspace-cache.ts",
+          "pattern": "includeAnalytics[\\s\\S]*inspectYouTubeWorkspaceTransfer[\\s\\S]*transferYouTubeWorkspaceCache"
+        },
+        {
+          "file": "server/src/connectors/google-grant-lifecycle.ts",
+          "pattern": "verificationDeadlineAt[\\s\\S]*claimYouTubeVerification"
+        },
+        {
+          "file": "server/src/connectors/native-youtube-verification-worker.ts",
+          "pattern": "monotonicDeadline[\\s\\S]*runNativeYouTubeVerificationBatch"
+        },
+        {
+          "file": "server/src/connectors/native-gmail-service.ts",
+          "pattern": "runVerificationBatch"
+        },
+        {
+          "file": "server/src/business-workspaces/operations-inbox-routes.ts",
+          "pattern": "ephemeralFactory[\\s\\S]*privateView[\\s\\S]*adapter\\.triage"
+        },
+        {
+          "file": "server/src/business-workspaces/native-youtube-workspace-projections.ts",
+          "pattern": "native-youtube-record-v1[\\s\\S]*analyticsAdaptersFactory"
+        },
+        {
+          "file": "app/js/social-settings.js",
+          "pattern": "renderYouTubeWorkspaceSettings"
+        },
+        {
+          "file": "package.json",
+          "pattern": "test-native-youtube-recovery\\.ts[\\s\\S]*test-native-youtube-workspace-projections\\.ts"
+        },
+        {
+          "file": "scripts/test-release-critical.mjs",
+          "pattern": "test:native-youtube:browser"
+        }
       ]
     },
     {
@@ -594,15 +729,42 @@
       "title": "Fresh authorizations cannot replay retired files and cleanup preserves independent accounts",
       "ownerDecision": "Every brand needs its own verified connection and data boundary. Reconnecting after full removal must use a fresh server authorization identity, while current reconnects preserve accepted mail and delegates. Cleanup must remove known provider data, keep independent active accounts usable, retain shared-action authority, and state its exact scope honestly.",
       "requiredPatterns": [
-        { "file": "server/src/connectors/google-grant-vault.ts", "pattern": "GoogleGrantAuthorizationContextSchema[\\s\\S]*gmail_mailbox[\\s\\S]*authorization-id-v1" },
-        { "file": "server/src/connectors/google-oauth-state.ts", "pattern": "new WeakMap[\\s\\S]*takeConsumedGoogleOAuthStateEvidence" },
-        { "file": "server/src/connectors/google-oauth-client.ts", "pattern": "refreshIntent[\\s\\S]*preserve[\\s\\S]*clear[\\s\\S]*expected.feature !== saved.feature" },
-        { "file": "server/src/connectors/native-gmail-runtime.ts", "pattern": "randomBytes\\(32\\).toString\\(\"base64url\"\\)[\\s\\S]*authorizationReceipt[\\s\\S]*runGoogleRetirementBatch[\\s\\S]*expireYouTubeDataBatch" },
-        { "file": "server/src/connectors/google-grant-lifecycle.ts", "pattern": "authorityTenantIds[\\s\\S]*projectRepairRequired[\\s\\S]*scope: \"indexed_google_stores_and_native_registries\"[\\s\\S]*runtimeRegistryCleanupRequired: registryCleanupRequired\\(document\\)" },
-        { "file": "server/src/connectors/google-grant-vault.ts", "pattern": "inspectGoogleGrantRetirement[\\s\\S]*retireGoogleGrantBinding" },
-        { "file": "ops/admin-live/Recover-GooglePrivateLocks.ps1", "pattern": "vault-pending[\\s\\S]*lifecycle-pending[\\s\\S]*RecoverLifecyclePending" },
-        { "file": "scripts/test-native-gmail.mjs", "pattern": "\"authorization\"" },
-        { "file": "scripts/test-release-critical.mjs", "pattern": "test:google-retirement" }
+        {
+          "file": "server/src/connectors/google-grant-vault.ts",
+          "pattern": "GoogleGrantAuthorizationContextSchema[\\s\\S]*gmail_mailbox[\\s\\S]*authorization-id-v1"
+        },
+        {
+          "file": "server/src/connectors/google-oauth-state.ts",
+          "pattern": "new WeakMap[\\s\\S]*takeConsumedGoogleOAuthStateEvidence"
+        },
+        {
+          "file": "server/src/connectors/google-oauth-client.ts",
+          "pattern": "refreshIntent[\\s\\S]*preserve[\\s\\S]*clear[\\s\\S]*expected.feature !== saved.feature"
+        },
+        {
+          "file": "server/src/connectors/native-gmail-runtime.ts",
+          "pattern": "randomBytes\\(32\\).toString\\(\"base64url\"\\)[\\s\\S]*authorizationReceipt[\\s\\S]*runGoogleRetirementBatch[\\s\\S]*expireYouTubeDataBatch"
+        },
+        {
+          "file": "server/src/connectors/google-grant-lifecycle.ts",
+          "pattern": "authorityTenantIds[\\s\\S]*projectRepairRequired[\\s\\S]*scope: \"indexed_google_stores_and_native_registries\"[\\s\\S]*runtimeRegistryCleanupRequired: registryCleanupRequired\\(document\\)"
+        },
+        {
+          "file": "server/src/connectors/google-grant-vault.ts",
+          "pattern": "inspectGoogleGrantRetirement[\\s\\S]*retireGoogleGrantBinding"
+        },
+        {
+          "file": "ops/admin-live/Recover-GooglePrivateLocks.ps1",
+          "pattern": "vault-pending[\\s\\S]*lifecycle-pending[\\s\\S]*RecoverLifecyclePending"
+        },
+        {
+          "file": "scripts/test-native-gmail.mjs",
+          "pattern": "\"authorization\""
+        },
+        {
+          "file": "scripts/test-release-critical.mjs",
+          "pattern": "test:google-retirement"
+        }
       ]
     },
     {
@@ -611,11 +773,26 @@
       "title": "Custom analytics are durable per workspace and browser copies require review",
       "ownerDecision": "Every brand needs separate analytics and extensible custom sources. Preserve measured zero, unknown dates, snapshot versus daily semantics, exact workspace access, and existing browser originals until explicitly reviewed for sharing.",
       "requiredPatterns": [
-        { "file": "server/src/index.ts", "pattern": "registerAnalyticsSourceRoutes\\(app(?:\\)|,\\s*\\{\\s*additionalAdaptersFactory:)" },
-        { "file": "server/src/business-workspaces/analytics-source-store.ts", "pattern": "expectedVersion[\\s\\S]*async function mutate[\\s\\S]*await ctx.authorize\\(\\)[\\s\\S]*await rename" },
-        { "file": "server/src/business-workspaces/analytics-source-routes.ts", "pattern": "loadCurrentGmailMailboxSession[\\s\\S]*additionalAdaptersFactory[\\s\\S]*await ctx.permission\\(false\\)" },
-        { "file": "app/js/analytics-hub.js", "pattern": "Review browser copies[\\s\\S]*Import keeps the original browser records unchanged" },
-        { "file": "scripts/test-release-critical.mjs", "pattern": "test:analytics-sources[\\s\\S]*test:analytics-sources:browser" }
+        {
+          "file": "server/src/index.ts",
+          "pattern": "registerAnalyticsSourceRoutes\\(app(?:\\)|,\\s*\\{\\s*additionalAdaptersFactory:)"
+        },
+        {
+          "file": "server/src/business-workspaces/analytics-source-store.ts",
+          "pattern": "expectedVersion[\\s\\S]*async function mutate[\\s\\S]*await ctx.authorize\\(\\)[\\s\\S]*await rename"
+        },
+        {
+          "file": "server/src/business-workspaces/analytics-source-routes.ts",
+          "pattern": "loadCurrentGmailMailboxSession[\\s\\S]*additionalAdaptersFactory[\\s\\S]*await ctx.permission\\(false\\)"
+        },
+        {
+          "file": "app/js/analytics-hub.js",
+          "pattern": "Review browser copies[\\s\\S]*Import keeps the original browser records unchanged"
+        },
+        {
+          "file": "scripts/test-release-critical.mjs",
+          "pattern": "test:analytics-sources[\\s\\S]*test:analytics-sources:browser"
+        }
       ]
     },
     {
@@ -624,11 +801,26 @@
       "title": "YouTube channels have independent encrypted token contexts and complete cached-data lifecycle",
       "ownerDecision": "Connecting another brand channel must preserve existing account credentials. Channel proof and current workspace authority are separate, partial reads cannot erase committed activity, and revocation covers the full project/principal across Gmail and channels.",
       "requiredPatterns": [
-        { "file": "server/src/connectors/google-grant-vault.ts", "pattern": "authorizationContext:[\\s\\S]*authorization-context-v1" },
-        { "file": "server/src/connectors/native-youtube-channel.ts", "pattern": "new WeakMap[\\s\\S]*userinfo.sub[\\s\\S]*mine: \"true\"" },
-        { "file": "server/src/connectors/youtube-workspace-cache.ts", "pattern": "createCipheriv[\\s\\S]*commitYouTubeWorkspaceComments[\\s\\S]*expireYouTubeWorkspaceData[\\s\\S]*purgeYouTubeWorkspaceCache" },
-        { "file": "server/src/connectors/google-grant-lifecycle.ts", "pattern": "youtubeResources[\\s\\S]*expireYouTubeDataBatch" },
-        { "file": "scripts/test-release-critical.mjs", "pattern": "test:native-youtube" }
+        {
+          "file": "server/src/connectors/google-grant-vault.ts",
+          "pattern": "authorizationContext:[\\s\\S]*authorization-context-v1"
+        },
+        {
+          "file": "server/src/connectors/native-youtube-channel.ts",
+          "pattern": "new WeakMap[\\s\\S]*userinfo.sub[\\s\\S]*mine: \"true\""
+        },
+        {
+          "file": "server/src/connectors/youtube-workspace-cache.ts",
+          "pattern": "createCipheriv[\\s\\S]*commitYouTubeWorkspaceComments[\\s\\S]*expireYouTubeWorkspaceData[\\s\\S]*purgeYouTubeWorkspaceCache"
+        },
+        {
+          "file": "server/src/connectors/google-grant-lifecycle.ts",
+          "pattern": "youtubeResources[\\s\\S]*expireYouTubeDataBatch"
+        },
+        {
+          "file": "scripts/test-release-critical.mjs",
+          "pattern": "test:native-youtube"
+        }
       ]
     },
     {
@@ -637,15 +829,36 @@
       "title": "Google recovery requires bounded native writer identity and proven startup quiescence",
       "ownerDecision": "Continue native Google setup without hanging WMI discovery, while preserving unknown writers and files. Process metadata stays private and recovery remains controlled startup work under the mutex.",
       "requiredPatterns": [
-        { "file": "ops/admin-live/Get-GoogleWriterInventory.ps1", "pattern": "IsWow64Process2[\\s\\S]*ReadProcessMemory" },
-        { "file": "ops/admin-live/Start-Hermes.ps1", "pattern": "Get-GoogleWriterInventory.ps1[\\s\\S]*Invoke-PFStartupBoundedCapture" },
-        { "file": "ops/admin-live/Start-Hermes.ps1", "pattern": "\\[NullString\\]::Value" },
-        { "file": "ops/admin-live/Start-Hermes.ps1", "pattern": "\\$proc.Refresh\\(\\)[\\s\\S]*\\$active.Count -ne 1[\\s\\S]*else \\{[\\s\\S]*Write-PFHermesIdentityReceipt \\$repo" },
-        { "file": "ops/admin-live/Recover-GooglePrivateLocks.ps1", "pattern": "youtube-cache" },
-        { "file": "scripts/test-native-gmail.mjs", "pattern": "Test-GoogleWriterInventory.ps1" }
+        {
+          "file": "ops/admin-live/Get-GoogleWriterInventory.ps1",
+          "pattern": "IsWow64Process2[\\s\\S]*ReadProcessMemory"
+        },
+        {
+          "file": "ops/admin-live/Start-Hermes.ps1",
+          "pattern": "Get-GoogleWriterInventory.ps1[\\s\\S]*Invoke-PFStartupBoundedCapture"
+        },
+        {
+          "file": "ops/admin-live/Start-Hermes.ps1",
+          "pattern": "\\[NullString\\]::Value"
+        },
+        {
+          "file": "ops/admin-live/Start-Hermes.ps1",
+          "pattern": "\\$proc.Refresh\\(\\)[\\s\\S]*\\$active.Count -ne 1[\\s\\S]*else \\{[\\s\\S]*Write-PFHermesIdentityReceipt \\$repo"
+        },
+        {
+          "file": "ops/admin-live/Recover-GooglePrivateLocks.ps1",
+          "pattern": "youtube-cache"
+        },
+        {
+          "file": "scripts/test-native-gmail.mjs",
+          "pattern": "Test-GoogleWriterInventory.ps1"
+        }
       ],
       "forbiddenPatterns": [
-        { "file": "ops/admin-live/Start-Hermes.ps1", "pattern": "ReadToEndAsync" }
+        {
+          "file": "ops/admin-live/Start-Hermes.ps1",
+          "pattern": "ReadToEndAsync"
+        }
       ]
     },
     {
@@ -778,8 +991,14 @@
       "title": "Social management must deliver approved posts and retain real performance evidence",
       "ownerDecision": "Repair PhantomForce social uploading, scheduling, management and audience reporting. Generated sample activity, saved calendar entries and provider acknowledgements cannot stand in for real social operation.",
       "requiredPatterns": [
-        { "file": "app/js/social-publish-attempt.js", "pattern": "createPublishAttemptController[\\s\\S]*fingerprint[\\s\\S]*publish_attempt_changed" },
-        { "file": "app/js/contenthub.js", "pattern": "cancelContentPublication[\\s\\S]*Cancel scheduled post" },
+        {
+          "file": "app/js/social-publish-attempt.js",
+          "pattern": "createPublishAttemptController[\\s\\S]*fingerprint[\\s\\S]*publish_attempt_changed"
+        },
+        {
+          "file": "app/js/contenthub.js",
+          "pattern": "cancelContentPublication[\\s\\S]*Cancel scheduled post"
+        },
         {
           "file": "server/src/content/content-publication-store.ts",
           "pattern": "approvedTargets[\\s\\S]*claimContentPublicationDispatch"
@@ -814,16 +1033,40 @@
       "title": "Actual business measurements preserve source, period and unavailable values",
       "ownerDecision": "Show real clicks and likes for the user's businesses and work toward actual collected customer payments. Preset traffic, product prices, proposal stages and manually recorded ledger entries do not prove paid revenue.",
       "requiredPatterns": [
-        { "file": "app/js/contenthub.js", "pattern": "function recordedProductCounter[\\s\\S]*return null" },
-        { "file": "app/js/analytics-hub.js", "pattern": "function recordedProductSummary[\\s\\S]*pairedCount[\\s\\S]*Recorded cashflow[\\s\\S]*not verified customer payments" },
-        { "file": "server/src/connectors/social-analytics-connector.ts", "pattern": "schemaVersion: 2[\\s\\S]*metricDefinitions" },
-        { "file": "server/src/connectors/social-analytics-connector.ts", "pattern": "metric_type: \\\"total_value\\\"[\\s\\S]*page_media_view,page_post_engagements" },
-        { "file": "scripts/test-revenue-reporting.mjs", "pattern": "An empty business cannot receive fabricated product traffic[\\s\\S]*Click rate must use products reporting both counters" }
+        {
+          "file": "app/js/contenthub.js",
+          "pattern": "function recordedProductCounter[\\s\\S]*return null"
+        },
+        {
+          "file": "app/js/analytics-hub.js",
+          "pattern": "function recordedProductSummary[\\s\\S]*pairedCount[\\s\\S]*Recorded cashflow[\\s\\S]*not verified customer payments"
+        },
+        {
+          "file": "server/src/connectors/social-analytics-connector.ts",
+          "pattern": "schemaVersion: 2[\\s\\S]*metricDefinitions"
+        },
+        {
+          "file": "server/src/connectors/social-analytics-connector.ts",
+          "pattern": "metric_type: \\\"total_value\\\"[\\s\\S]*page_media_view,page_post_engagements"
+        },
+        {
+          "file": "scripts/test-revenue-reporting.mjs",
+          "pattern": "An empty business cannot receive fabricated product traffic[\\s\\S]*Click rate must use products reporting both counters"
+        }
       ],
       "forbiddenPatterns": [
-        { "file": "app/js/contenthub.js", "pattern": "PRODUCT_ANALYTICS_SEED" },
-        { "file": "app/js/contenthub.js", "pattern": "product\\.priceLabel" },
-        { "file": "server/src/connectors/social-analytics-connector.ts", "pattern": "page_views_total: \\\"reach\\\"" }
+        {
+          "file": "app/js/contenthub.js",
+          "pattern": "PRODUCT_ANALYTICS_SEED"
+        },
+        {
+          "file": "app/js/contenthub.js",
+          "pattern": "product\\.priceLabel"
+        },
+        {
+          "file": "server/src/connectors/social-analytics-connector.ts",
+          "pattern": "page_views_total: \\\"reach\\\""
+        }
       ]
     },
     {
@@ -850,7 +1093,7 @@
         },
         {
           "file": "server/src/connectors/social-analytics-connector.ts",
-          "pattern": "return specific \\|\\| social \\|\\| `\\$\\{CLIENT_PUBLIC_URL\\}/phantom-ai/ops/social-oauth/callback`"
+          "pattern": "return specific \\|\\| social \\|\\| `\\$\\{CLIENT_PUBLIC_URL\\}/app/social-callback\\.html`"
         }
       ],
       "forbiddenPatterns": [
@@ -1430,7 +1673,7 @@
       "id": "organization-social-account-authorization",
       "status": "active",
       "title": "Social accounts use one direct, verified, organization-scoped connection flow",
-      "ownerDecision": "October 3, 2026: Make socials connect through a clear Social accounts destination in each organization. Provider app configuration and account authorization are separate. Never imply a saved public handle is authorization. Account selection, reconnect and disconnect must affect only the selected business. Preserve the single top navigation and direct work screens.",
+      "ownerDecision": "October 3, 2026: Make socials connect through a clear Social accounts destination in each organization. Provider app configuration and account authorization are separate. Never imply a saved public handle is authorization. Account selection, reconnect and disconnect must affect only the selected business. Preserve the single top navigation and direct work screens. November 30, 2026: Generic four-provider callbacks use an original-login authenticated one-use attempt and static relay; native Page/professional/channel selection stays in its native flow. Timestamps and popup signals cannot finish a reconnect.",
       "requiredPatterns": [
         {
           "file": "app/js/business-profiles.js",
@@ -1444,28 +1687,28 @@
         },
         {
           "file": "app/js/social-settings.js",
-          "pattern": "connectionUpdatedAt !== pendingRevision",
-          "description": "Reconnecting cannot mistake an existing token for a new authorization."
+          "pattern": "createGenericSocialPopupFlow[\\s\\S]*attempt.phase === \"completed\"",
+          "description": "Only the authenticated completed attempt can finish a generic reconnect."
         },
         {
           "file": "app/js/social-settings.js",
-          "pattern": "select-asset[\\s\\S]*data-confirm-disconnect",
-          "description": "Selection and disconnect use real scoped server actions."
+          "pattern": "renderFacebookPagesSettings[\\s\\S]*data-confirm-disconnect",
+          "description": "Native account selection and confirmed workspace disconnect retain their verified server flows."
         },
         {
           "file": "app/js/contenthub.js",
-          "pattern": "payload.tenant_id !== analyticsTenantId\\(\\)[\\s\\S]*event.origin !== window.location.origin",
-          "description": "Popup completion only refreshes verified state in the matching business."
+          "pattern": "payload.tenant_id !== analyticsTenantId\\(\\)[\\s\\S]*window.addEventListener\\(GENERIC_SOCIAL_CHANGED_EVENT",
+          "description": "A sanitized same-window signal refreshes server status only in its matching mounted business."
         },
         {
-          "file": "server/src/index.ts",
-          "pattern": "social-oauth/select-asset[\\s\\S]*social-oauth/disconnect",
-          "description": "Selection and disconnect remain implemented server routes."
+          "file": "server/src/connectors/legacy-social-routes.ts",
+          "pattern": "service.disconnect\\(actor[\\s\\S]*service.rejectAssetSelection\\(actor",
+          "description": "Exact authenticated disconnect remains implemented; generic asset selection cannot bypass native account consent."
         },
         {
           "file": "scripts/test-social-accounts-flow.mjs",
-          "pattern": "Other-business or foreign-origin callback[\\s\\S]*Failed server disconnect[\\s\\S]*Late responses cannot repaint",
-          "description": "Regression fixtures prove authority, failed mutations and stale business responses."
+          "pattern": "Foreign origin/source/state/tenant signals[\\s\\S]*Connection service unavailable[\\s\\S]*Scope switch clears private parent content",
+          "description": "Actual parent/client fixtures prove callback authority, failed disconnect preservation and late response isolation."
         }
       ],
       "forbiddenPatterns": [

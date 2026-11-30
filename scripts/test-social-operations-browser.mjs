@@ -151,9 +151,14 @@ try {
   const profile = path.join(runDir, 'chrome-profile'); mkdirSync(profile, { recursive: true });
   chrome = spawn(chromePath, ['--headless=new', '--remote-debugging-port=0', '--remote-allow-origins=*', `--user-data-dir=${profile}`, '--disable-gpu', '--disable-extensions', '--disable-background-networking', '--disable-component-update', '--no-first-run', '--no-default-browser-check', 'about:blank'], { windowsHide: true, stdio: 'ignore' });
   const portFile = path.join(profile, 'DevToolsActivePort');
-  for (let index = 0; index < 100 && !existsSync(portFile); index++) await sleep(100);
-  assert.ok(existsSync(portFile), 'Disposable Chrome did not expose its debugging port');
-  const debugOrigin = `http://127.0.0.1:${readFileSync(portFile, 'utf8').split('\n')[0]}`;
+  let debugPort = '';
+  for (let index = 0; index < 100 && !debugPort; index++) {
+    try { const value = readFileSync(portFile, 'utf8').split('\n')[0].trim(); if (/^[1-9][0-9]{0,4}$/u.test(value) && Number(value) <= 65535) debugPort = value; }
+    catch (error) { if (!['ENOENT', 'EBUSY'].includes(error.code)) throw error; }
+    if (!debugPort) await sleep(100);
+  }
+  assert.ok(debugPort, 'Disposable Chrome did not expose a readable debugging port');
+  const debugOrigin = `http://127.0.0.1:${debugPort}`;
   const target = await fetch(`${debugOrigin}/json/new?about:blank`, { method: 'PUT' }).then(response => response.json());
   cdp = connect(target.webSocketDebuggerUrl);
   await cdp.send('Page.enable'); await cdp.send('Runtime.enable'); await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }, { urlPattern: '*/api/content-publications/*/approve', requestStage: 'Response' }] });

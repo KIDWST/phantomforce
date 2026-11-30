@@ -1,0 +1,15 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="referrer" content="no-referrer"><title>Return to PhantomForce</title>
+<script>
+(() => {
+  const query = new URLSearchParams(location.search), one = name => { const values = query.getAll(name); return values.length === 1 ? values[0] : ""; };
+  const state = one("state"), code = one("code"), error = one("error");
+  history.replaceState(null, "", location.pathname);
+  if (!window.opener || !/^[A-Za-z0-9_-]{43}$/.test(state) || Boolean(code) === Boolean(error)
+    || code && !/^[\x21-\x7e]{1,8192}$/.test(code) || error && !/^[A-Za-z0-9_.:-]{1,128}$/.test(error)) return;
+  const payload = { protocol: "phantomforce.generic-social-oauth.v1", type: "authorization_response", state, ...(code ? { code } : { error }) };
+  const targets = new Set(["https://app.phantomforce.online", "https://admin.phantomforce.online"]);
+  if (["127.0.0.1", "localhost"].includes(location.hostname)) targets.add(location.origin);
+  for (const origin of targets) { try { window.opener.postMessage(payload, origin); } catch {} }
+})();
+</script></head><body><main><h1>Return to PhantomForce</h1><p>Finish connecting your social account in the original window. You can close this window.</p></main></body></html>

@@ -20,7 +20,9 @@ process.env.PHANTOMFORCE_SOCIAL_WEBHOOK_SECRET = secret;
 
 const originalFetch = globalThis.fetch;
 let executorCalls = 0;
+let externalRequestAttempts = 0;
 globalThis.fetch = async (input, init) => {
+  externalRequestAttempts += 1;
   assert.equal(String(input), "http://127.0.0.1:8787/v1/social/publish");
   assert.equal(new Headers(init?.headers).get("x-idempotency-key"), "social-http-draft-1");
   executorCalls += 1;
@@ -34,6 +36,11 @@ globalThis.fetch = async (input, init) => {
 };
 
 const { app } = await import("../src/index.js");
+const { closeSocialConnectionStore } = await import("../src/connectors/social-connection-store.js");
+const { getNativeSocialPublishingStatus, prepareNativeSocialPublication, SocialDeliveryError } = await import("../src/connectors/social-native-publisher.js");
+const { createContentPublication, approveContentPublication } = await import("../src/content/content-publication-store.js");
+const { dispatchApprovedContentPublication } = await import("../src/content/social-publication-dispatcher.js");
+closeSocialConnectionStore(); // Explicitly exercise paused custody, never absent credentials.
 const { listAccessSessions, setAccessSessions } = await import("../src/access/session.js");
 const priorSessions = listAccessSessions({ includeHidden: true });
 setAccessSessions([...priorSessions, {
@@ -52,10 +59,17 @@ try {
 
   const statusResponse = await app.inject({ method: "GET", url: `/api/connections/status?tenant_id=${tenantId}`, headers });
   assert.equal(statusResponse.statusCode, 200);
-  const connection = readJson<{ social_publishing: { state: string; supportedChannels: string[]; secretsExposed: boolean } }>(statusResponse).social_publishing;
+  const connection = readJson<{ social_publishing: { state: string; supportedChannels: string[]; secretsExposed: boolean; native: { state: string; publishReady: boolean; storedAuthorizationReady: boolean; accountName: string | null; reason: string } } }>(statusResponse).social_publishing;
   assert.equal(connection.state, "ready");
   assert.equal(connection.supportedChannels.includes("instagram"), true);
   assert.equal(connection.secretsExposed, false);
+  assert.equal(connection.native.state, "unavailable");
+  assert.equal(connection.native.publishReady, false);
+  assert.equal(connection.native.storedAuthorizationReady, false);
+  assert.equal(connection.native.accountName, null);
+  assert.match(connection.native.reason, /custody.*review/u);
+  const unknownFailure = new Error("synthetic unknown private failure");
+  assert.throws(() => getNativeSocialPublishingStatus(tenantId, { get connection(): never { throw unknownFailure; } }), error => error === unknownFailure, "Unknown failures are not disguised as paused or absent custody");
 
   const createResponse = await app.inject({
     method: "POST",
@@ -169,6 +183,18 @@ try {
   assert.equal(readJson<{ applied: boolean; replayed: boolean }>(replay).applied, false);
   assert.equal(readJson<{ replayed: boolean }>(replay).replayed, true);
 
+  const native = (await createContentPublication({ tenantId, actor: "fixture-manager", idempotencyKey: "paused-native-target", input: { status: "approval_required", channels: ["facebook"], caption: "Keep this exact approved native destination", postType: "text" } })).publication;
+  await approveContentPublication({ tenantId, publicationId: native.id, actor: "fixture-manager", approvalId: "native-only-approval", approvedTargets: { facebook: "facebook_page:12345" } });
+  await assert.rejects(prepareNativeSocialPublication(native), error => error instanceof SocialDeliveryError && error.code === "facebook_publishing_connection_required", "Native preparation remains blocked while its custody is unavailable");
+  const attemptsBeforeNative = externalRequestAttempts;
+  const nativeBlocked = await dispatchApprovedContentPublication({ tenantId, publicationId: native.id, actor: "fixture-manager" });
+  assert.equal(nativeBlocked.ok, false);
+  assert.equal(nativeBlocked.provider_called, false);
+  assert.equal(nativeBlocked.publication.status, "blocked");
+  assert.equal(nativeBlocked.publication.blockedReason, "publication_destination_changed");
+  assert.equal(externalRequestAttempts, attemptsBeforeNative, "A paused approved native target never falls back to the unrelated executor");
+  assert.equal(executorCalls, 1, "The independent previously approved executor delivery remains exactly once");
+
   console.log(JSON.stringify({
     ok: true,
     suite: "social-publishing-http",
@@ -176,6 +202,8 @@ try {
     executorCalledOnce: true,
     platformReceiptRecorded: true,
     webhookReplaySafe: true,
+    pausedNativeCustodyIsolated: true,
+    nativeTargetNeverFallsBack: true,
   }, null, 2));
 } finally {
   globalThis.fetch = originalFetch;

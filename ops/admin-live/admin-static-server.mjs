@@ -326,6 +326,12 @@ async function proxyToApi(req, res) {
   const target = `${apiOrigin}${req.url || "/"}`;
   const apiPath = (req.url || "/").split("?")[0];
   const metaApi = apiPath.startsWith("/api/native-meta/");
+  const genericSocialCallback = apiPath.split("?")[0] === "/phantom-ai/ops/social-oauth/callback";
+  if (genericSocialCallback) {
+    // Set before body reads/upstream work so transport errors keep callback
+    // privacy, including when the API is unavailable.
+    for (const [name,value] of Object.entries({"cache-control":"private, no-store","referrer-policy":"no-referrer","x-frame-options":"DENY","content-security-policy":"default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"})) res.setHeader(name,value);
+  }
   const bodyLimit = req.method === "POST" && /^\/api\/native-meta\/callbacks\/[1-9][0-9]{0,79}\/webhook$/u.test(apiPath) ? 8 * 1024 * 1024 : 6_000_000;
   const headers = { ...req.headers };
   const originalHost = req.headers.host;
@@ -348,9 +354,10 @@ async function proxyToApi(req, res) {
     body,
   });
   const relay = async (upstream) => {
-    const responseHeaders = { ...Object.fromEntries(upstream.headers), ...securityHeaders() };
+    const responseHeaders = { ...Object.fromEntries(upstream.headers), ...securityHeaders(), ...res.getHeaders() };
     responseHeaders["cache-control"] = "no-store";
     if (metaApi) responseHeaders["referrer-policy"] = "no-referrer";
+    if (genericSocialCallback) { responseHeaders["referrer-policy"] = "no-referrer"; responseHeaders["x-frame-options"] = "DENY"; }
     res.writeHead(upstream.status, responseHeaders);
     if (req.method === "HEAD") {
       res.end();
@@ -1024,7 +1031,7 @@ createServer(async (req, res) => {
   const urlPath = (req.url || "/").split("?")[0];
   // The relay handles authorization material only in its own window. This
   // server has no per-request URL logging, and the page cannot load third parties.
-  if (["/app/google-mailbox-callback.html", "/app/meta-callback.html", "/app/instagram-callback.html"].includes(urlPath)) {
+  if (["/app/google-mailbox-callback.html", "/app/meta-callback.html", "/app/instagram-callback.html", "/app/social-callback.html"].includes(urlPath)) {
     res.setHeader("Cache-Control", "private, no-store");
     res.setHeader("Pragma", "no-cache");
     res.setHeader("Referrer-Policy", "no-referrer");
@@ -1103,7 +1110,7 @@ createServer(async (req, res) => {
     const info = await stat(target);
     if (info.isDirectory()) target = path.join(target, "index.html");
   } catch {
-    if (!["/app/google-mailbox-callback.html", "/app/meta-callback.html", "/app/instagram-callback.html", "/app/intake.html"].includes(urlPath) && req.url?.startsWith("/app/") && !(await fileExists(target))) {
+    if (!["/app/google-mailbox-callback.html", "/app/meta-callback.html", "/app/instagram-callback.html", "/app/social-callback.html", "/app/intake.html"].includes(urlPath) && req.url?.startsWith("/app/") && !(await fileExists(target))) {
       target = path.join(repoRoot, "app", "index.html");
     }
   }
@@ -1127,7 +1134,7 @@ createServer(async (req, res) => {
     "content-type": mime.get(ext) || "application/octet-stream",
     "cache-control": ext === ".html" ? "no-store" : "public, max-age=30",
     ...securityHeaders(),
-    ...(["/app/google-mailbox-callback.html", "/app/meta-callback.html", "/app/instagram-callback.html"].includes(urlPath) ? { "cache-control": "private, no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY" } : {}),
+    ...(["/app/google-mailbox-callback.html", "/app/meta-callback.html", "/app/instagram-callback.html", "/app/social-callback.html"].includes(urlPath) ? { "cache-control": "private, no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY" } : {}),
     ...(urlPath === "/app/intake.html" ? { "referrer-policy": "no-referrer", "x-frame-options": "DENY" } : {}),
   });
   createReadStream(target).pipe(res);
