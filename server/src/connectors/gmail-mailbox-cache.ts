@@ -169,11 +169,11 @@ function validate(payload: Payload, ctx: Pick<Context, "familyId">) {
     if (stage.mode === "history" && payload.committed.cursor?.historyId !== stage.anchorHistoryId) fail("GMAIL_CACHE_STORAGE_INVALID", "Mailbox stage no longer starts at its committed checkpoint.", 503);
   }
 }
-async function readStored(ctx: StorageContext): Promise<Stored | null> {
+async function readStored(ctx: StorageContext, pinnedHandle?: FileHandle): Promise<Stored | null> {
   ctx.assertLifecycle();
   let handle;
   try {
-    handle = await open(ctx.path, "r"); const info = await handle.stat(); if (!info.isFile() || info.size > maxEnvelopeBytes) fail("GMAIL_CACHE_STORAGE_INVALID", "Mailbox cache storage exceeded its bounded format.", 503);
+    handle = pinnedHandle || await open(ctx.path, "r"); const info = await handle.stat(); if (!info.isFile() || info.size > maxEnvelopeBytes) fail("GMAIL_CACHE_STORAGE_INVALID", "Mailbox cache storage exceeded its bounded format.", 503);
     const chunks: Buffer[] = []; let count = 0;
     while (true) { const chunk = Buffer.alloc(65536), read = await handle.read(chunk, 0, chunk.length, null); if (!read.bytesRead) break; count += read.bytesRead; if (count > maxEnvelopeBytes) fail("GMAIL_CACHE_STORAGE_INVALID", "Mailbox cache storage exceeded its bounded format.", 503); chunks.push(chunk.subarray(0, read.bytesRead)); }
     const envelope = envelopeSchema.parse(JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(Buffer.concat(chunks))));
@@ -189,7 +189,7 @@ async function readStored(ctx: StorageContext): Promise<Stored | null> {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     if (["GMAIL_CACHE_STORAGE_INVALID", "GOOGLE_LIFECYCLE_GATE_REQUIRED"].includes((error as { code?: string }).code || "")) throw error;
     return fail("GMAIL_CACHE_STORAGE_INVALID", "Mailbox cache could not be unlocked. Saved data was preserved.", 503);
-  } finally { await handle?.close(); }
+  } finally { if (!pinnedHandle) await handle?.close(); }
 }
 async function lock(path: string) {
   const deadline = performance.now() + 5000;
@@ -368,41 +368,81 @@ export async function purgeGmailMailboxCache(bindingInput: GmailInboxBinding, in
 const retiredRefSchema = z.object({ familyId: digest, epoch: opaque, revision: revision.refine(value => value > 0), retiredBindingDigest: digest }).strict();
 export type RetiredGmailCacheRef = z.infer<typeof retiredRefSchema>;
 export type RetiredGmailCacheOptions = Pick<GmailMailboxCacheOptions, "projectId" | "groupId" | "groupEpoch" | "gateRoot" | "capability" | "env" | "now"> & { root: string };
+export type GmailMailboxRegistryOptions = RetiredGmailCacheOptions;
+export type GmailMailboxRegistryMetadata = { revision: number; state: "active" | "purged" | "missing"; bindingDigest: string | null; epoch: string | null };
 export function makeRetiredGmailMailboxRef(bindingInput: GmailInboxBinding, epochInput: string, revisionInput: number): RetiredGmailCacheRef {
   const binding = checked(bindingSchema, bindingInput); return checked(retiredRefSchema, { familyId: gmailMailboxFamilyId(resourceOf(binding)), epoch: epochInput, revision: revisionInput, retiredBindingDigest: bindingDigest(binding) });
 }
 export function retiredGmailMailboxPath(input: RetiredGmailCacheRef, root: string) { const ref = checked(retiredRefSchema, input); return resolve(root, ref.familyId + ".json"); }
-function retiredContext(input: RetiredGmailCacheRef, options: RetiredGmailCacheOptions) {
-  const ref = checked(retiredRefSchema, input), root = checked(z.string().min(1).max(4096), options.root), resolvedRoot = resolve(root), path = retiredGmailMailboxPath(ref, resolvedRoot);
+function privateStorageContext(familyInput: string, operation: "cache" | "purge", options: RetiredGmailCacheOptions) {
+  const familyId = checked(digest, familyInput), root = checked(z.string().min(1).max(4096), options.root), resolvedRoot = resolve(root), path = resolve(resolvedRoot, familyId + ".json");
   const projectId = checked(safeReference(160), options.projectId), groupId = checked(safeReference(180), options.groupId), groupEpoch = checked(revision, options.groupEpoch), gateRoot = resolve(checked(z.string().min(1).max(4096), options.gateRoot)), capability = options.capability;
-  const assertLifecycle = () => assertGoogleGrantCapability(capability, { projectId, groupId, epoch: groupEpoch, gateRoot, operation: "purge", resourceId: ref.familyId, storageRoot: resolvedRoot });
+  const assertLifecycle = () => assertGoogleGrantCapability(capability, { projectId, groupId, epoch: groupEpoch, gateRoot, operation, resourceId: familyId, storageRoot: resolvedRoot });
   assertLifecycle(); const { keyId, key } = encryption({ ...(options.env || process.env) });
-  return { ref, root: resolvedRoot, path, familyId: ref.familyId, keyId, key, assertLifecycle };
+  return { root: resolvedRoot, path, familyId, keyId, key, assertLifecycle };
+}
+function retiredContext(input: RetiredGmailCacheRef, options: RetiredGmailCacheOptions) {
+  const ref = checked(retiredRefSchema, input); return { ...privateStorageContext(ref.familyId, "purge", options), ref };
 }
 type RetiredContext = ReturnType<typeof retiredContext>;
 const sameRetiredFile = (left: Stats, right: Stats) => right.isFile() && !right.isSymbolicLink() && right.nlink === 1 && left.dev === right.dev && left.ino === right.ino && left.size === right.size && left.mtimeMs === right.mtimeMs && left.ctimeMs === right.ctimeMs;
-async function retiredRoot(ctx: RetiredContext) {
-  ctx.assertLifecycle(); await assertNativeGooglePrivateDirectory(ctx.root); ctx.assertLifecycle(); await mkdir(ctx.root, { recursive: true, mode: 0o700 }); ctx.assertLifecycle();
-  const info = await lstat(ctx.root), actual = resolve(await realpath(ctx.root)); ctx.assertLifecycle();
-  if (!info.isDirectory() || info.isSymbolicLink() || (process.platform === "win32" ? actual.toLowerCase() !== ctx.root.toLowerCase() : actual !== ctx.root)) fail("GMAIL_CACHE_STORAGE_INVALID", "Retired mailbox storage needs administrator review.", 503);
+async function privateRoot(ctx: StorageContext, create: boolean): Promise<boolean> {
+  ctx.assertLifecycle(); await assertNativeGooglePrivateDirectory(ctx.root); ctx.assertLifecycle();
+  if (create) { await mkdir(ctx.root, { recursive: true, mode: 0o700 }); ctx.assertLifecycle(); }
+  let info: Stats;
+  try { info = await lstat(ctx.root); } catch (error) { ctx.assertLifecycle(); if (!create && (error as NodeJS.ErrnoException).code === "ENOENT") return false; throw error; }
+  const actual = resolve(await realpath(ctx.root)); ctx.assertLifecycle();
+  if (!info.isDirectory() || info.isSymbolicLink() || (process.platform === "win32" ? actual.toLowerCase() !== ctx.root.toLowerCase() : actual !== ctx.root)) fail("GMAIL_CACHE_STORAGE_INVALID", "Private mailbox storage needs administrator review.", 503);
+  return true;
 }
+async function retiredRoot(ctx: RetiredContext) { await privateRoot(ctx, true); }
 type RetiredPin = { path: string; handle: FileHandle; info: Stats; stored: Stored };
-async function pinRetired(ctx: RetiredContext, path: string, pending = false): Promise<RetiredPin | null> {
+async function pinPrivateStored(ctx: StorageContext, path: string): Promise<RetiredPin | null> {
   let handle: FileHandle | undefined;
   try {
     ctx.assertLifecycle(); let info: Stats; try { info = await lstat(path); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return null; throw error; }
     ctx.assertLifecycle(); if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.size > maxEnvelopeBytes) fail("GMAIL_CACHE_STORAGE_INVALID", "Retired mailbox storage needs administrator review.", 503);
     handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW || 0)); ctx.assertLifecycle(); if (!sameRetiredFile(info, await handle.stat())) fail("GMAIL_CACHE_STORAGE_INVALID", "Retired mailbox storage changed.", 503);
-    const stored = await readStored({ ...ctx, path }); ctx.assertLifecycle();
+    const stored = await readStored({ ...ctx, path }, handle); ctx.assertLifecycle();
     if (!stored || !sameRetiredFile(info, await handle.stat()) || !sameRetiredFile(info, await lstat(path))) fail("GMAIL_CACHE_STORAGE_INVALID", "Retired mailbox storage changed.", 503);
-    const value = stored.payload;
-    if (value.state !== "purged" || value.binding || value.committed || value.stage || value.policyRevision || value.updatedBy || value.epoch !== ctx.ref.epoch || value.retiredBindingDigest !== ctx.ref.retiredBindingDigest
-      || (pending ? stored.revision !== ctx.ref.revision && stored.revision !== ctx.ref.revision + 1 : stored.revision !== ctx.ref.revision)) fail("GMAIL_CACHE_CONFLICT", "The retired mailbox reference no longer matches its empty tombstone.");
+    if (!await privateRoot(ctx, false)) fail("GMAIL_CACHE_STORAGE_INVALID", "Private mailbox storage changed.", 503);
+    ctx.assertLifecycle();
     const result = { path, handle, info, stored }; handle = undefined; return result;
   } catch (error) {
     if (String((error as { code?: string }).code).startsWith("GMAIL_CACHE_") || (error as { code?: string }).code === "GOOGLE_LIFECYCLE_GATE_REQUIRED") throw error;
     return fail("GMAIL_CACHE_STORAGE_INVALID", "Retired mailbox storage needs administrator review.", 503);
   } finally { await handle?.close(); }
+}
+async function pinRetired(ctx: RetiredContext, path: string, pending = false): Promise<RetiredPin | null> {
+  const pin = await pinPrivateStored(ctx, path); if (!pin) return null;
+  try {
+    const value = pin.stored.payload;
+    if (value.state !== "purged" || value.binding || value.committed || value.stage || value.policyRevision || value.updatedBy || value.epoch !== ctx.ref.epoch || value.retiredBindingDigest !== ctx.ref.retiredBindingDigest
+      || (pending ? pin.stored.revision !== ctx.ref.revision && pin.stored.revision !== ctx.ref.revision + 1 : pin.stored.revision !== ctx.ref.revision)) fail("GMAIL_CACHE_CONFLICT", "The retired mailbox reference no longer matches its empty tombstone.");
+    return pin;
+  } catch (error) { await pin.handle.close(); throw error; }
+}
+/** Coordinator-only registry adoption metadata. No actor/read authorization,
+ * message, cursor, policy, stage or provider data is returned. An exact LIVE
+ * cache capability and dedicated key are required even for a missing family.
+ * Does not create a directory, lock, pending file or tombstone. */
+export async function inspectGmailMailboxRegistryBinding(bindingInput: GmailInboxBinding, epochInput: string,
+  options: GmailMailboxRegistryOptions): Promise<GmailMailboxRegistryMetadata> {
+  const binding = checked(bindingSchema, bindingInput), epoch = checked(opaque, epochInput), expectedDigest = bindingDigest(binding),
+    ctx = privateStorageContext(gmailMailboxFamilyId(resourceOf(binding)), "cache", options);
+  const missing: GmailMailboxRegistryMetadata = { revision: 0, state: "missing", bindingDigest: null, epoch: null };
+  if (!await privateRoot(ctx, false)) { ctx.assertLifecycle(); return missing; }
+  let pin: RetiredPin | null = null, result: GmailMailboxRegistryMetadata;
+  try {
+    pin = await pinPrivateStored(ctx, ctx.path); ctx.assertLifecycle();
+    if (!pin) result = missing;
+    else {
+      const value = pin.stored.payload, actualDigest = encryptedBindingDigest(value);
+      if (value.state === "active" && (actualDigest !== expectedDigest || value.epoch !== epoch)) fail("GMAIL_CACHE_STALE_BINDING", "The mailbox registry belongs to another verified binding or epoch.");
+      result = { revision: pin.stored.revision, state: value.state, bindingDigest: actualDigest, epoch: value.epoch };
+    }
+  } finally { await pin?.handle.close(); }
+  ctx.assertLifecycle(); return result;
 }
 async function withRetiredGmail<T>(ctx: RetiredContext, work: () => Promise<T>) {
   ctx.assertLifecycle(); const prior = localGates.get(ctx.path) || Promise.resolve();

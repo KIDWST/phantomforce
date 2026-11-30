@@ -73,6 +73,24 @@ try {
   const slot = createNativeGmailSlotStore({ root: roots.attempts, env }); await slot.update("hot-flash-docs", { expectedRevision: 0 }, () => undefined);
   const withSlot = await readNativeGoogleStartupPlan(env, { quiescent: true });
   check(withSlot.complete && withSlot.manifest.some(row => row.kind === "attempt"), "Only validated encrypted slot records authorize per-tenant slot lock names."); await slot.close();
+  const slotDigest = createHash("sha256").update(JSON.stringify(["native-gmail-slot-tenant-v1", "hot-flash-docs"])).digest("hex"), slotPath = join(roots.attempts, "gslot_" + slotDigest + ".json"),
+    firstSlot = await readFile(slotPath), again = createNativeGmailSlotStore({ root: roots.attempts, env });
+  await again.update("hot-flash-docs", { expectedRevision: 1 }, draft => { draft.pendingVersion++; }); await again.close();
+  const nextSlot = await readFile(slotPath); await writeFile(slotPath, firstSlot); await writeFile(slotPath + ".pending", nextSlot);
+  const slotPendingPlan = await readNativeGoogleStartupPlan(env, { quiescent: true }), slotReceipt = slotPendingPlan.manifest.find(row => row.kind === "slot-pending");
+  check(slotPendingPlan.complete && slotReceipt?.kind === "slot-pending" && slotReceipt.sha256 === createHash("sha256").update(nextSlot).digest("hex") && slotReceipt.byteLength === nextSlot.length
+    && slotReceipt.lockPath === slotPath + ".pending" && Object.keys(slotReceipt).length === 5, "Slot pending manifests bind exact authenticated ciphertext bytes, path and five-field schema.");
+  check((await readFile(slotPath)).equals(firstSlot) && (await readFile(slotPath + ".pending")).equals(nextSlot), "Startup slot discovery cannot promote or remove pending data.");
+  await writeFile(slotPath + ".pending", "partial-slot-ciphertext");
+  check(!(await readNativeGoogleStartupPlan(env, { quiescent: true })).complete && await readFile(slotPath + ".pending", "utf8") === "partial-slot-ciphertext", "Partial slot payloads stay preserved and cannot yield recovery receipts.");
+  await unlink(slotPath); await writeFile(slotPath + ".pending", firstSlot);
+  const initialSlotPlan = await readNativeGoogleStartupPlan(env, { quiescent: true });
+  check(initialSlotPlan.complete && initialSlotPlan.manifest.some(row => row.kind === "slot-pending") && initialSlotPlan.manifest.some(row => row.kind === "attempt" && row.lockPath === slotPath + ".lock"), "Authenticated first-revision pending slots prove only their pending and lock recovery names, without adopting a connection.");
+  await writeFile(slotPath + ".pending", nextSlot);
+  check(!(await readNativeGoogleStartupPlan(env, { quiescent: true })).complete, "Missing slot heads cannot accept a later pending revision gap.");
+  await writeFile(slotPath, firstSlot); await unlink(slotPath + ".pending");
+  const wrongSlotPending = join(roots.attempts, "gslot_" + "f".repeat(64) + ".json.pending"); await writeFile(wrongSlotPending, nextSlot);
+  check(!(await readNativeGoogleStartupPlan(env, { quiescent: true })).complete && (await readFile(wrongSlotPending)).equals(nextSlot), "A correctly shaped slot filename is insufficient when its encrypted tenant digest differs."); await unlink(wrongSlotPending);
   const unindexed = join(roots.attempts, "gslot_" + "f".repeat(64) + ".json.lock"); await writeFile(unindexed, "");
   check((await readNativeGoogleStartupPlan(env, { quiescent: true })).reason === "GOOGLE_STARTUP_UNPROVEN_LOCK", "A correctly shaped but unproven slot lock still pauses."); await unlink(unindexed);
   const orphan = join(project.cache, "a".repeat(64) + ".json.lock"); await mkdir(project.cache, { recursive: true }); await writeFile(orphan, "");

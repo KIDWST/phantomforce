@@ -1,12 +1,14 @@
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, createDecipheriv, randomBytes } from "node:crypto";
+import fs from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { mkdtemp, readFile, writeFile, mkdir, rm, unlink, rename, rmdir, lstat } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
 import { createGoogleGrantLifecycle, type GoogleLifecycleActor, type GoogleLifecycleOptions } from "../src/connectors/google-grant-lifecycle.js";
-import { googleGrantBindingId, googleGrantRevokeGroupId, type GoogleGrantBinding } from "../src/connectors/google-grant-vault.js";
+import { googleGrantBindingId, googleGrantRevokeGroupId, googleGrantDocumentPath, type GoogleGrantBinding } from "../src/connectors/google-grant-vault.js";
 import { nativeGooglePrivateRoots } from "../src/connectors/native-gmail-paths.js";
 import { readNativeGoogleStartupPlan } from "../src/connectors/native-google-startup.js";
 import { verifyNativeYouTubeChannel } from "../src/connectors/native-youtube-channel.js";
@@ -88,6 +90,31 @@ async function install(binding: GoogleGrantBinding, suffix: string, target = lif
   check(installed.installed && installed.cacheRevision === 1, "Actual native vault and encrypted cache install under verified channel proof");
   return { binding, box, familyId: installed.familyId!, epoch, cacheRevision: installed.cacheRevision! };
 }
+async function journalSnapshot() {
+  const envelope = JSON.parse(await readFile(lifecycle.journalPath, "utf8")), key = createHash("sha256").update("phantomforce:google-grant-lifecycle:v1\0").update(env.PHANTOMFORCE_OAUTH_VAULT_SECRET).digest();
+  const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(envelope.iv, "hex"));
+  decipher.setAAD(Buffer.from(JSON.stringify(["phantomforce.google-lifecycle", 1, envelope.projectDigest, envelope.revision, env.PHANTOMFORCE_OAUTH_VAULT_KEY_ID]))); decipher.setAuthTag(Buffer.from(envelope.tag, "hex"));
+  return JSON.parse(Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext, "hex")), decipher.final()]).toString());
+}
+async function failedFreshInstall(binding: GoogleGrantBinding, preservePeer: boolean) {
+  const authorizationFence = await lifecycle.captureAuthorizationFence(owner, { tenantId: binding.tenantId, clientId: binding.identity.clientId });
+  const authorization = await nativeYouTubeAuthorizationFixture({ binding, actor: owner, authorizationFence, root: join(temporary, "authorization-fixtures"), now: clock, tokens: token("pre-vault-failure") });
+  const channelProof = await verifyNativeYouTubeChannel({ ...authorization.tokens, identity: binding.identity, credentialRevision: 1 }, binding.resourceId, { fetcher: verifier(binding), now: () => clock });
+  const originalOpen = fs.open, pending = googleGrantDocumentPath(binding.identity, config.vault) + ".pending";
+  fs.open = (async (...args: Parameters<typeof fs.open>) => { if (String(args[0]) === pending && args[1] === "wx") throw Object.assign(new Error("fixture pre-vault failure"), { code: "EACCES" }); return originalOpen(...args); }) as typeof fs.open;
+  syncBuiltinESMExports();
+  try { await rejects(lifecycle.connect(owner, { ...binding, capabilities: ["youtube.readonly", "youtube.analytics.readonly"] }, authorization.tokens,
+    { credentialRevision: 0, bindingRevision: 0, authorizationFence, channelProof, authorizationReceipt: authorization.authorizationReceipt, authorizationAttemptVersion: authorization.authorizationAttemptVersion })); }
+  finally { fs.open = originalOpen; syncBuiltinESMExports(); }
+  check((await journalSnapshot()).groups.some((group: any) => group.pendingMutation?.kind === "connect" && group.bindings.some((row: any) => googleGrantBindingId(row.binding) === googleGrantBindingId(binding))), "Actual pre-vault fault occurs after authenticated YouTube connect WAL");
+  const result = await lifecycle.completeYouTubeInstall(owner, binding, { tenantId: binding.tenantId, connectionId: googleGrantBindingId(binding), principalId: binding.identity.principal.subject, channelId: binding.resourceId, revision: "1" },
+    { epoch: "fixture_failed_youtube_epoch", expectedCredentialRevision: 0, expectedBindingRevision: 0, channelProof });
+  check(!result.installed && result.requiresFreshAuthorization, "Unstored YouTube recovery requires fresh authorization without replaying code");
+  const snapshot = await journalSnapshot(), group = snapshot.groups.find((value: any) => value.id === googleGrantRevokeGroupId(binding.identity));
+  check(!snapshot.groups.flatMap((value: any) => value.bindings).some((row: any) => googleGrantBindingId(row.binding) === googleGrantBindingId(binding)), "Failed YouTube binding is removed rather than left falsely active");
+  check(preservePeer ? group?.principal?.subject === binding.identity.principal.subject && group.bindings.some((row: any) => googleGrantBindingId(row.binding) === googleGrantBindingId(gm))
+    : !JSON.stringify(snapshot).includes(binding.identity.principal.subject), preservePeer ? "Rollback preserves the real shared Gmail principal and binding" : "An empty failed YouTube group cannot retain its raw Google principal");
+}
 if (childMode) {
   const metadata = await lifecycle.youtubeMetadata(owner, yt1), cached = await lifecycle.readYouTube(owner, yt1, metadata.familyId);
   if (childMode === "purge") await lifecycle.disconnectYouTube(owner, yt1, 1);
@@ -106,6 +133,7 @@ if (childMode) {
   const twentyLife = createGoogleGrantLifecycle({ ...config, root: join(temporary, "registry20"), vault: { ...config.vault, root: join(temporary, "vault20") }, youtube: { root: join(temporary, "yt20") }, registry: { ...config.registry, clientIds: twenty } });
   check((await twentyLife.initialize()).projectAuthEpoch === 1, "Twenty configured clients are usable at the lifecycle boundary");
   assert.throws(() => createGoogleGrantLifecycle({ ...config, registry: { ...config.registry, clientIds: [...twenty, "twentyone.apps.googleusercontent.com"] } }), (error: any) => error.code === "GOOGLE_LIFECYCLE_INPUT"); checks++;
+  await failedFreshInstall(grantBinding("hot-flash-docs", clientA, channelD, "fixture-uninstalled-principal-only"), false);
   const fence = await lifecycle.captureAuthorizationFence(owner, { tenantId: gm.tenantId, clientId: clientA });
   const gmailAuthorization = await nativeYouTubeAuthorizationFixture({ binding: gm, actor: owner, feature: "gmail-inbox", authorizationFence: fence, root: join(temporary, "authorization-fixtures"), now: clock, tokens: token("gmail") });
   const connectedGmail = await lifecycle.connect(owner, { ...gm, capabilities: ["gmail.readonly"] }, gmailAuthorization.tokens, { credentialRevision: 0, bindingRevision: 0, authorizationFence: fence,
@@ -114,6 +142,9 @@ if (childMode) {
   const mailEpoch = "fixture_gmail_epoch_123456789";
   await lifecycle.completeNativeInstall(owner, gm, mail, { epoch: mailEpoch, expectedCredentialRevision: 0, expectedBindingRevision: 0,
     policy: { version: 1, resource: mailResource, bindingRevision: mail.revision, epoch: mailEpoch, revision: 1, state: "active", delegates: [] } });
+  const peerVault = await readFile(googleGrantDocumentPath(gm.identity, config.vault));
+  await failedFreshInstall(grantBinding("hot-flash-docs", clientA, channelD), true);
+  check((await readFile(googleGrantDocumentPath(gm.identity, config.vault))).equals(peerVault) && (await lifecycle.readMailbox(owner, gm, gmailMailboxFamilyId(mailResource))).revision === 1, "Failed social install preserves the Gmail peer's exact credential bytes and readable cache/ACL");
   const one = await install(yt1, "one"), two = await install(yt2, "two"), three = await install(yt3, "three"), other = await install(otherPrincipal, "other");
   const duplicateContext = { ...yt1, tenantId: "gridiron-queens" }, narrowTokens = { ...token("scope-drop"), scopes: ["openid", YOUTUBE_READONLY_SCOPE] }, beforeScopeFailure = await readFile(lifecycle.journalPath, "utf8");
   const narrowAuthorization = await nativeYouTubeAuthorizationFixture({ binding: duplicateContext, actor: owner, authorizationFence: fence, feature: "youtube-inbox", root: join(temporary, "authorization-fixtures"), now: clock, tokens: narrowTokens });

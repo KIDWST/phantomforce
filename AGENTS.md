@@ -104,6 +104,14 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **Native Google registry lifecycle (2026-11-29)** - server changes retain
+  app build `phantom-live-20261129-261`. Connection and attempt metadata is indexed
+  before publication. Exact-instance cleanup, verified legacy metadata adoption,
+  bounded maintenance and stale-safe coverage invalidation preserve newer account
+  data; ambiguous uninstalled grants retain a repair barrier. Deterministic slot
+  pending recovery requires startup quiescence. Standalone YouTube refresh proofs
+  bind actual refreshed subject/channel, but native YouTube activation remains
+  pending. See `docs/quality/NATIVE_GOOGLE_REGISTRY_20261129.md`.
 - **Verified Google authorization and indexed retirement (2026-11-29)** -
   server changes retain app build `phantom-live-20261129-261`. Fresh Gmail and
   YouTube authorizations use server nonces and sealed consumed-state exchange

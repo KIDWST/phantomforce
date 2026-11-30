@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-const files = ["encryption", "configuration", "operator-routes", "profile", "store", "lifecycle", "runtime", "authorization", "http", "service"];
+const files = ["encryption", "configuration", "operator-routes", "profile", "store", "slot-pending", "registry", "lifecycle", "runtime", "authorization", "http", "service"];
 for (const name of files) {
   console.log(`Native Gmail fixture: ${name}`);
   const result = spawnSync(process.execPath, ["--import", "tsx", `server/scripts/test-native-gmail-${name}.ts`], { stdio: "inherit", windowsHide: true, timeout: 120_000 });

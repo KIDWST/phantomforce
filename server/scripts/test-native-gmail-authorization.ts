@@ -14,6 +14,7 @@ import { createGmailMailboxAccessPolicy, createGmailMailboxAuthorizer } from "..
 import { gmailMailboxFamilyId } from "../src/connectors/gmail-mailbox-cache.js";
 import { gmailMailboxPolicyDocumentPath } from "../src/connectors/gmail-mailbox-policy-store.js";
 import type { NativeGmailActive } from "../src/connectors/native-gmail-store.js";
+import { runNativeGoogleRegistryMaintenance } from "../src/connectors/native-google-registry-maintenance.js";
 
 type Fixture = Awaited<ReturnType<typeof nativeGmailFixture>>;
 const startBody = { clientKey: fixtureClient.key, intent: "connect" as const, expectedConnectionVersion: 0,
@@ -73,7 +74,7 @@ async function seedLegacy(fixture: Fixture) {
   const start = await fixture.runtime.start(fixture.ctx, startBody), code = fixture.authorize(start);
   await fixture.runtime.cancelAttempt(fixture.ctx, start.attemptId, start.attemptVersion);
   const grant = binding(fixture), id = googleGrantBindingId(grant), groupId = googleGrantRevokeGroupId(grant.identity), paths = fixture.runtime.roots.projects[0];
-  const coordinator = createGoogleGrantLifecycle({ root: paths.lifecycle, vault: { root: paths.vault, env: fixture.env }, env: fixture.env, now: fixture.options.now,
+  const coordinator = createGoogleGrantLifecycle({ root: paths.lifecycle, vault: { root: paths.vault, env: fixture.env }, env: fixture.env, now: fixture.options.now, nativeRegistry: { gmailRoot: fixture.runtime.roots.attempts },
     registry: { projectId: fixtureClient.projectId, revision: 1, clientIds: [fixtureClient.clientId], legacyCoverage: "complete-managed" },
     authorize: async ({ actor, action, tenantIds }) => {
       if (actor.kind !== "human") return false;
@@ -107,10 +108,22 @@ async function seedLegacy(fixture: Fixture) {
   const installed = await coordinator.completeNativeInstall(actor, grant, box, { epoch, expectedCredentialRevision: 0, expectedBindingRevision: 0, policy });
   check(installed.installed, "Real coordinator installs the already accepted legacy snapshot cache and ACL");
   const slot = await fixture.store.read(fixture.ctx.tenantId);
-  await fixture.store.update(fixture.ctx.tenantId, { expectedRevision: slot.revision }, draft => {
-    draft.version = 1; draft.attempt = null; draft.active = { id, clientKey: fixtureClient.key, projectId: fixtureClient.projectId, binding: grant, mailbox: box, groupEpoch: 1, epoch,
-      status: "connected", committedRevision: installed.cacheRevision!, committedAt: null, lastSyncedAt: null, lastErrorCode: null, autoSync: { enabled: false, approval: null } };
-  });
+  const legacySlot = structuredClone(slot); legacySlot.revision++; legacySlot.version = 1; legacySlot.attempt = null;
+  legacySlot.active = { id, clientKey: fixtureClient.key, projectId: fixtureClient.projectId, binding: grant, mailbox: box, groupEpoch: 1, epoch,
+    status: "connected", committedRevision: installed.cacheRevision!, committedAt: null, lastSyncedAt: null, lastErrorCode: null, autoSync: { enabled: false, approval: null } };
+  // Captured pre-M8 slot, never introduced through the new ordinary write API.
+  const slotPath = join(fixture.runtime.roots.attempts, "gslot_" + sha(JSON.stringify(["native-gmail-slot-tenant-v1", fixture.ctx.tenantId])) + ".json"), envelope = JSON.parse(await readFile(slotPath, "utf8"));
+  const key = createHash("sha256").update("phantomforce:native-gmail-slot:v1\0").update(fixture.env.PHANTOMFORCE_OAUTH_VAULT_SECRET).digest(), iv = randomBytes(12), cipher = createCipheriv("aes-256-gcm", key, iv);
+  cipher.setAAD(Buffer.from(JSON.stringify(["phantomforce.native-gmail-slot.v1", envelope.tenantDigest, legacySlot.revision, envelope.keyId])));
+  const ciphertext = Buffer.concat([cipher.update(JSON.stringify(legacySlot)), cipher.final()]);
+  await writeFile(slotPath, JSON.stringify({ ...envelope, documentRevision: legacySlot.revision, iv: iv.toString("base64"), tag: cipher.getAuthTag().toString("base64"), ciphertext: ciphertext.toString("base64") }));
+  for (let tick = 0; tick < 4; tick++) {
+    const registry = await runNativeGoogleRegistryMaintenance(coordinator, { root: fixture.runtime.roots.attempts, env: fixture.env, now: fixture.options.now,
+      registryProjects: fixture.runtime.roots.projects.map(value => ({ projectId: value.projectId, gateRoot: value.lifecycle })), forceCoverage: true });
+    if (registry.coverageReady && !registry.unavailable) break;
+    if (tick === 3) throw new Error("Synthetic legacy registry migration exceeded its bound");
+    fixture.advance(5001);
+  }
   return grant;
 }
 

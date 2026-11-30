@@ -78,6 +78,7 @@ const checks = [
   "test:native-gmail:browser",
   "test:native-youtube",
   "test:google-retirement",
+  "test:google-registry",
   "test:analytics-sources",
   "test:analytics-sources:browser",
   "test:workspace-approvals",

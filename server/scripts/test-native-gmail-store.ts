@@ -92,9 +92,14 @@ try {
   badFactory({ root: "relative-path", env }, "GMAIL_SLOT_INPUT");
   badFactory({ root, env, now: () => NaN }, "GMAIL_SLOT_INPUT");
   await denied(store.read("../outside"), "GMAIL_SLOT_INPUT");
-  const installed = await store.update(tenantId, { expectedRevision: 0 }, draft => { Object.assign(draft, populated()); });
-  check(installed.revision === 1 && installed.active?.id === id && installed.attempt?.phase === "installing", "First CAS stores the bounded coordination journal");
-  const path = documentPath(root, tenantId), canonical = await readFile(path, "utf8"), envelope = JSON.parse(canonical);
+  await denied(store.update(tenantId, { expectedRevision: 0 }, draft => { Object.assign(draft, populated()); }), "GMAIL_SLOT_REGISTRY");
+  // A captured pre-registry encrypted snapshot remains readable without making
+  // an ordinary write API a way to introduce unindexed provider identities.
+  const path = documentPath(root, tenantId), legacy = { ...populated(), revision: 1 };
+  await writeFile(path, seal(legacy, { schemaVersion: 1, algorithm: "aes-256-gcm", tenantDigest: createHash("sha256").update(JSON.stringify(["native-gmail-slot-tenant-v1", tenantId])).digest("hex"), documentRevision: 1, keyId: env.PHANTOMFORCE_OAUTH_VAULT_KEY_ID }));
+  const installed = await store.read(tenantId);
+  check(installed.revision === 1 && installed.active?.id === id && installed.attempt?.phase === "installing", "Authenticated pre-update snapshot retains its bounded legacy coordination journal");
+  const canonical = await readFile(path, "utf8"), envelope = JSON.parse(canonical);
   check(/^gslot_[a-f0-9]{64}\.json$/u.test(basename(path)), "Canonical filename reveals only a tenant digest");
   for (const value of [master, tenantId, binding.identity.projectId, binding.identity.clientId, binding.identity.principal.subject,
     installed.active!.mailbox.mailboxEmail, installed.attempt!.authorizationUrl!, "fixture-private-owner", '"active"', '"sessionHash"']) {

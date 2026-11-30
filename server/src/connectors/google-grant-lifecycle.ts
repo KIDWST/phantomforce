@@ -15,6 +15,7 @@ import { assertNativeGooglePrivateDirectory } from "./google-private-storage.js"
 import { activateGmailMailboxEpoch, rebindGmailMailboxEpoch, gmailMailboxFamilyId, purgeGmailMailboxCache, readGmailMailboxCache, readGmailMailboxSyncStage, stageGmailMailboxBatch,
   commitGmailMailboxStage, patchGmailMailboxTriage, abandonGmailMailboxStage, type GmailMailboxOperation, type GmailMailboxAuthorizationRequest,
   makeRetiredGmailMailboxRef, retiredGmailMailboxPath, inspectRetiredGmailMailbox, deleteRetiredGmailMailbox,
+  inspectGmailMailboxRegistryBinding,
   type GmailMailboxPermit, type GmailMailboxCacheOptions } from "./gmail-mailbox-cache.js";
 import type { GmailInboxBinding } from "./gmail-inbox-reader.js";
 import { readGmailMailboxPolicy, writeGmailMailboxPolicy, rebindGmailMailboxPolicy, purgeGmailMailboxPolicy, gmailMailboxPolicyDocumentPath,
@@ -30,6 +31,12 @@ import { YouTubeWorkspaceBindingSchema, youtubeWorkspaceFamilyId, youtubeWorkspa
 import { assertNativeYouTubeChannel, type VerifiedNativeYouTubeChannel } from "./native-youtube-channel.js";
 import { createYouTubeContext } from "./native-youtube-transport.js";
 import { assertGoogleOAuthAuthorizationReceipt } from "./google-oauth-client.js";
+import { NativeGoogleRegistryInstanceSchema, NativeGmailRegistryProviderFieldsSchema, nativeGoogleSlotDigest, nativeGoogleBindingFingerprint,
+  nativeGoogleRegistryPayloadDigest, assertNativeGmailRegistryProviderBinding, issueNativeGoogleRegistryForwardPermit, inspectNativeGoogleRegistryWriteReceipt,
+  issueNativeGoogleRegistryCleanupClaim, inspectNativeGoogleRegistryCleanupReceipt, NATIVE_REGISTRY_FORWARD_TTL_MS, NATIVE_REGISTRY_CLEANUP_TTL_MS, NATIVE_REGISTRY_RETENTION_MS,
+  issueNativeGoogleRegistryCoverageClaim, inspectNativeGoogleRegistryCoverageReceipt, inspectNativeGoogleRegistryLegacyObservation, nativeGmailRegistryBindingFingerprint,
+  inspectNativeGoogleRegistryCoverageFailureEvidence, consumeNativeGoogleRegistryCoverageFailureEvidence,
+  type NativeGmailRegistryProviderFields, type NativeGoogleRegistryCleanupClaim, type NativeGoogleRegistryCoverageClaim } from "./native-google-registry.js";
 
 const label = z.string().min(1).max(180).regex(/^[A-Za-z0-9][A-Za-z0-9._:-]*$/u), integer = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const tenant = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/u), opaque = z.string().min(16).max(180).regex(/^[A-Za-z0-9_-]+$/u);
@@ -85,10 +92,20 @@ const retirementSchema = z.object({ id: opaque, groupId: z.string().regex(/^ggr_
 type Retirement = z.infer<typeof retirementSchema>;
 const retirementReceiptSchema = z.object({ id: opaque, bindingId: z.string().regex(/^ggb_[a-f0-9]{40}$/u), bindingRevision: integer,
   tenantId: tenant, completedAt: integer, expiresAt: integer }).strict();
+const registryOpaque = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
+const nativeRegistryEntrySchema = z.object({ instance: NativeGoogleRegistryInstanceSchema, groupId: z.string().regex(/^ggr_[a-f0-9]{64}$/u), groupEpoch: integer,
+  bindingId: z.string().regex(/^ggb_[a-f0-9]{40}$/u), leaseId: registryOpaque, writeLeaseExpiresAt: integer, expectedSlotRevision: integer,
+  createdAt: integer, publishedAt: integer.nullable(), state: z.enum(["current", "retiring"]), retiredAt: integer.nullable(),
+  claimId: registryOpaque.nullable(), claimExpiresAt: integer, cleanupOnly: z.boolean().default(false) }).strict();
+type NativeRegistryEntry = z.infer<typeof nativeRegistryEntrySchema>;
+const nativeRegistrySchema = z.object({ epoch: integer, coverageRevision: integer, coverage: z.enum(["unverified", "managed"]), repairRequired: z.boolean(),
+  entries: z.array(nativeRegistryEntrySchema).max(1024), receipts: z.array(z.object({ instanceId: registryOpaque, claimId: registryOpaque, completedAt: integer, expiresAt: integer }).strict()).max(256),
+  cursor: registryOpaque.nullable() }).strict();
 const documentSchema = z.object({ version: z.literal(1), projectId: GoogleGrantIdentitySchema.shape.projectId, revision: integer,
   registry: registrySchema, projectAuthEpoch: integer, groups: z.array(groupSchema).max(64), previews: z.array(previewSchema).max(20), operations: z.array(operationSchema).max(64), youtubeMaintenanceCursor: integer.default(0),
   retirements: z.array(retirementSchema).max(256).default([]), retirementReceipts: z.array(retirementReceiptSchema).max(256).default([]), retirementCursor: integer.default(0),
-  projectRepairRequired: z.object({ reason: z.literal("unknown_google_revocation"), since: integer }).strict().nullable().default(null) }).strict();
+  projectRepairRequired: z.object({ reason: z.enum(["unknown_google_revocation", "native_registry_cleanup"]), since: integer }).strict().nullable().default(null),
+  nativeRegistry: nativeRegistrySchema.default(() => ({ epoch: 1, coverageRevision: 0, coverage: "unverified" as const, repairRequired: false, entries: [], receipts: [], cursor: null })) }).strict();
 type Document = z.infer<typeof documentSchema>;
 const envelopeSchema = z.object({ version: z.literal(1), projectDigest: z.string().regex(/^[a-f0-9]{64}$/u), revision: integer,
   keyId: label.max(64), iv: z.string().regex(/^[a-f0-9]{24}$/u), tag: z.string().regex(/^[a-f0-9]{32}$/u), ciphertext: z.string().max(8 * 1024 * 1024).regex(/^(?:[a-f0-9]{2})+$/u) }).strict();
@@ -97,6 +114,7 @@ export type GoogleLifecycleOptions = {
   authorize: (input: { actor: GoogleLifecycleActor; action: "read" | "manage"; bindings: GoogleGrantBinding[]; tenantIds: string[] }) => boolean | Promise<boolean>;
   mailbox?: { root: string; policyRoot?: string; authorize: (actor: GoogleLifecycleActor, request: GmailMailboxAuthorizationRequest, context: GoogleLifecycleMailboxPolicyContext) => GmailMailboxPermit | Promise<GmailMailboxPermit> };
   youtube?: { root: string; authorize?: (actor: GoogleLifecycleHumanActor, request: YouTubeWorkspaceCacheRequest) => YouTubeWorkspaceCachePermit | Promise<YouTubeWorkspaceCachePermit> };
+  nativeRegistry?: { gmailRoot: string };
   remoteTimeoutMs?: number;
 };
 export type GoogleLifecycleMailboxPolicyContext = {
@@ -129,6 +147,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
   const vault: GoogleGrantVaultOptions = Object.freeze({ root: vaultRoot, lifecycleRoot: root, env: Object.freeze({ ...(input.vault.env || env) }), now: input.vault.now || nowFn });
   const mailbox = input.mailbox ? { root: resolve(input.mailbox.root), policyRoot: input.mailbox.policyRoot ? resolve(input.mailbox.policyRoot) : null, authorize: input.mailbox.authorize } : null;
   const youtube = input.youtube ? { root: resolve(input.youtube.root), authorize: input.youtube.authorize } : null;
+  const nativeRegistryRoot = input.nativeRegistry ? resolve(input.nativeRegistry.gmailRoot) : null;
   const remoteTimeoutMs = Math.max(1, Math.min(20_000, Math.floor(input.remoteTimeoutMs || 20_000)));
   const now = () => checked(integer, nowFn());
   const aad = (revision: number) => Buffer.from(JSON.stringify(["phantomforce.google-lifecycle", 1, projectDigest, revision, keyId]));
@@ -171,6 +190,13 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
       for (const row of document.retirements) {
         if (row.expiresAt !== row.createdAt + 86400_000 || (!row.vaultDone && (row.bindingRevision < 1 || row.expectedDocumentRevision < 1))
           || row.caches.some(cache => cache.kind === "youtube" ? !youtube : cache.kind === "gmail-policy" ? !mailbox?.policyRoot || !cache.documentId : !mailbox)) fail("GOOGLE_LIFECYCLE_COVERAGE");
+      }
+      const nativeIds = new Set<string>();
+      for (const row of document.nativeRegistry.entries) {
+        if (!nativeRegistryRoot || row.instance.projectId !== registry.projectId || row.instance.slotDigest !== nativeGoogleSlotDigest(row.instance.tenantId)
+          || nativeIds.has(row.instance.instanceId) || row.writeLeaseExpiresAt > row.createdAt + NATIVE_REGISTRY_FORWARD_TTL_MS
+          || (row.state === "retiring") !== (row.retiredAt !== null)) fail("GOOGLE_LIFECYCLE_COVERAGE");
+        nativeIds.add(row.instance.instanceId);
       }
       journalMetadata.set(document, { sha256: createHash("sha256").update(text).digest("hex"), byteLength: Buffer.byteLength(text) }); return document;
     } catch (error) {
@@ -241,6 +267,37 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
   }
   const coverage = () => { if (registry.legacyCoverage !== "complete-managed") fail("GOOGLE_LIFECYCLE_COVERAGE"); };
   const operationTenants = (operation: Operation, group: Group) => operation.authorityTenantIds.length ? operation.authorityTenantIds : [...new Set(group.bindings.map(row => row.binding.tenantId))];
+  const nativeTenants = (document: Document, group: Group) => [...new Set([...group.bindings.map(row => row.binding.tenantId), ...document.nativeRegistry.entries.filter(row => row.groupId === group.id).map(row => row.instance.tenantId)])];
+  const registryCleanupRequired = (document: Document) => document.nativeRegistry.coverage !== "managed" || document.nativeRegistry.repairRequired || document.nativeRegistry.entries.some(row => row.state === "retiring");
+  const privacyComplete = (document: Document) => !registryCleanupRequired(document) && !document.projectRepairRequired && !document.retirements.length
+    && !document.groups.some(group => group.bindings.some(row => row.state === "detached")) && !document.operations.some(row => !row.complete);
+  function retireNativeRegistry(document: Document, groupId: string, bindingId?: string) {
+    for (const row of document.nativeRegistry.entries) if (row.groupId === groupId && (!bindingId || row.bindingId === bindingId) && row.state === "current") {
+      row.state = "retiring"; row.retiredAt = now(); row.claimId = null; row.claimExpiresAt = 0; document.nativeRegistry.coverageRevision++;
+    }
+  }
+  function rollbackUnstoredConnection(document: Document, group: Group, binding: GoogleGrantBinding, bindingRevision: number) {
+    const record = group.bindings.find(row => googleGrantBindingId(row.binding) === googleGrantBindingId(binding));
+    if (record) { if (bindingRevision === 0) group.bindings.splice(group.bindings.indexOf(record), 1); else record.state = "detached"; }
+    group.pendingMutation = null; group.state = "active";
+    if (!group.bindings.length && !group.resources.length && !group.youtubeResources.length && !group.reconnect && !group.localDisconnect && !group.youtubeDisconnect
+      && !document.operations.some(operation => operation.groupId === group.id)) {
+      // No authorization/resource exists to retire. Keep only bounded opaque
+      // cleanup ownership; an actual peer prevents removal of its principal.
+      group.principal = null; document.previews = document.previews.filter(preview => preview.groupId !== group.id);
+      if (!document.retirements.some(row => row.groupId === group.id) && !document.nativeRegistry.entries.some(row => row.groupId === group.id)) document.groups = document.groups.filter(row => row !== group);
+    }
+  }
+  async function expireNativeRegistry(document: Document) {
+    const expired = document.nativeRegistry.entries.filter(row => row.retiredAt !== null && row.retiredAt + NATIVE_REGISTRY_RETENTION_MS <= now());
+    const receipts = document.nativeRegistry.receipts.filter(row => row.expiresAt > now());
+    if (expired.length) {
+      const ids = new Set(expired.map(row => row.instance.instanceId)); document.nativeRegistry.entries = document.nativeRegistry.entries.filter(row => !ids.has(row.instance.instanceId));
+      document.nativeRegistry.repairRequired = true; document.nativeRegistry.coverage = "unverified"; document.nativeRegistry.epoch++; document.nativeRegistry.coverageRevision++; document.projectAuthEpoch++;
+      if (!document.projectRepairRequired) document.projectRepairRequired = { reason: "native_registry_cleanup", since: now() };
+    }
+    if (expired.length || receipts.length !== document.nativeRegistry.receipts.length) { document.nativeRegistry.receipts = receipts; await save(document); }
+  }
   function preserveCredentialScopes(group: Group, binding: GoogleGrantBinding, scopes: string[]) {
     const required: Record<GoogleGrantCapability, string> = { "gmail.readonly": "https://www.googleapis.com/auth/gmail.readonly", "youtube.readonly": "https://www.googleapis.com/auth/youtube.readonly", "youtube.analytics.readonly": "https://www.googleapis.com/auth/yt-analytics.readonly" };
     const sameCredential = googleGrantCredentialId(binding.identity);
@@ -539,6 +596,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
     // Retain the complete PF authority scope before raw binding rows disappear.
     // The opaque ownership record is durable before any leaf deletion begins.
     for (const operation of document.operations.filter(op => op.groupId === group.id)) if (!operation.authorityTenantIds.length) operation.authorityTenantIds = [...new Set(group.bindings.map(value => value.binding.tenantId))];
+    retireNativeRegistry(document, group.id, bindingId);
     document.retirements.push(row); group.bindings = group.bindings.filter(value => value !== managed); group.resources = group.resources.filter(value => value.bindingId !== bindingId);
     group.youtubeResources = group.youtubeResources.filter(value => value.bindingId !== bindingId); group.inventoryRevision++;
     if (!group.bindings.length && !group.resources.length && !group.youtubeResources.length) group.principal = null;
@@ -610,11 +668,13 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
     finishIfComplete(document, operation, group); await save(document);
   }
   async function finishPrivacyFences(document: Document) {
+    await expireNativeRegistry(document);
     let changed = false;
     document.retirementReceipts = document.retirementReceipts.filter(row => { if (row.expiresAt <= now()) { changed = true; return false; } return true; });
     for (const operation of [...document.operations]) {
       const group = document.groups.find(row => row.id === operation.groupId);
-      if (!group || !operation.localComplete || group.bindings.length || group.resources.length || group.youtubeResources.length || document.retirements.some(row => row.groupId === group.id)) continue;
+      if (!group || !operation.localComplete || group.bindings.length || group.resources.length || group.youtubeResources.length || document.retirements.some(row => row.groupId === group.id)
+        || document.nativeRegistry.entries.some(row => row.groupId === group.id)) continue;
       if (now() < operation.createdAt + 86400_000) continue;
       if (operation.remote !== "confirmed") { if (!document.projectRepairRequired) document.projectRepairRequired = { reason: "unknown_google_revocation", since: now() }; document.projectAuthEpoch++; }
       const bindingIds = new Set(operation.bindings.map(row => row.id)); document.retirementReceipts = document.retirementReceipts.filter(row => !bindingIds.has(row.bindingId));
@@ -622,7 +682,8 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
       document.groups = document.groups.filter(row => row !== group); changed = true;
     }
     document.groups = document.groups.filter(group => { if (!group.principal && !group.bindings.length && !group.resources.length && !group.youtubeResources.length
-      && !document.operations.some(op => op.groupId === group.id) && !document.retirements.some(row => row.groupId === group.id)) { changed = true; return false; } return true; });
+      && !document.operations.some(op => op.groupId === group.id) && !document.retirements.some(row => row.groupId === group.id)
+      && !document.nativeRegistry.entries.some(row => row.groupId === group.id)) { changed = true; return false; } return true; });
     if (changed) await save(document);
   }
   return {
@@ -667,7 +728,8 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
         await journalInventory(); await clearJournalPending();
         const prior = await read(false); if (prior) return fence(prior);
         const document: Document = { version: 1, projectId: registry.projectId, revision: 0, registry, projectAuthEpoch: 1, groups: [], previews: [], operations: [], youtubeMaintenanceCursor: 0,
-          retirements: [], retirementReceipts: [], retirementCursor: 0, projectRepairRequired: null };
+          retirements: [], retirementReceipts: [], retirementCursor: 0, projectRepairRequired: null,
+          nativeRegistry: { epoch: 1, coverageRevision: 0, coverage: "unverified", repairRequired: false, entries: [], receipts: [], cursor: null } };
         await inventory(gate, document); await save(document); return fence(document);
       });
     },
@@ -679,7 +741,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
         await journalInventory(); await clearJournalPending();
         const document = await read(true, true);
         if (document) newAuthorizationAllowed(document);
-        if (!document || document.retirements.length || document.retirementReceipts.length || document.operations.length || document.groups.some(group => group.pendingMutation || group.reconnect || group.localDisconnect || group.youtubeDisconnect || group.bindings.some(row => row.state === "active") || group.resources.some(row => !row.purged || !row.policyPurged) || group.youtubeResources.some(row => !row.purged))) fail("GOOGLE_LIFECYCLE_COVERAGE");
+        if (!document || document.nativeRegistry.repairRequired || document.nativeRegistry.entries.length || document.nativeRegistry.receipts.length || document.retirements.length || document.retirementReceipts.length || document.operations.length || document.groups.some(group => group.pendingMutation || group.reconnect || group.localDisconnect || group.youtubeDisconnect || group.bindings.some(row => row.state === "active") || group.resources.some(row => !row.purged || !row.policyPurged) || group.youtubeResources.some(row => !row.purged))) fail("GOOGLE_LIFECYCLE_COVERAGE");
         await inventory(gate, document);
         if (!fields.forceFence && hash({ ...document.registry, revision: registry.revision }) === hash(registry)) return fence(document);
         const nextRevision = document.registry.revision + 1; if (!Number.isSafeInteger(nextRevision)) fail("GOOGLE_LIFECYCLE_CAPACITY");
@@ -690,6 +752,208 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
       const actor = humanActor(actorInput), start = checked(z.object({ tenantId: tenant, clientId: GoogleGrantIdentitySchema.shape.clientId }).strict(), startInput);
       if (!registry.clientIds.includes(start.clientId)) fail("GOOGLE_LIFECYCLE_COVERAGE");
       return locked(async (_gate, document) => { coverage(); newAuthorizationAllowed(document); await authority(actor, "manage", [], [start.tenantId]); return fence(document); });
+    },
+    /** Index first. The caller performs the exact slot write only after this
+     * project gate is released. A new instance is mandatory for each projection. */
+    async prepareNativeGmailRegistryWrite(actorInput: GoogleLifecycleActor, bindingInput: GoogleGrantBinding, input: {
+      providerFields: NativeGmailRegistryProviderFields; instanceId: string; expectedSlotRevision: number; authorizationFence: GoogleProjectAuthorizationFence;
+      authorizationReceipt?: unknown; tokens?: unknown; authorizationAttemptVersion?: number;
+    }) {
+      const actor = humanActor(actorInput), binding = exactBinding(bindingInput), { authorizationReceipt, tokens: tokensInput, authorizationAttemptVersion, ...raw } = input;
+      const fields = checked(z.object({ providerFields: NativeGmailRegistryProviderFieldsSchema, instanceId: registryOpaque, expectedSlotRevision: integer, authorizationFence: fenceSchema }).strict(), raw);
+      const provider = assertNativeGmailRegistryProviderBinding(binding, fields.providerFields), tokens = tokensInput === undefined ? undefined : checked(GoogleGrantConnectionTokensSchema, tokensInput);
+      return locked(async (gate, document) => {
+        if (!nativeRegistryRoot) fail("GOOGLE_LIFECYCLE_CONFIG", 503); coverage(); newAuthorizationAllowed(document); checkFence(document, fields.authorizationFence);
+        await authority(actor, "manage", [binding]); const group = findGroup(document, binding);
+        if (group && (group.state !== "active" || group.pendingMutation || document.operations.some(row => row.groupId === group.id && !row.complete))) fail("GOOGLE_LIFECYCLE_BLOCKED");
+        if (document.nativeRegistry.entries.some(row => row.instance.instanceId === fields.instanceId)) fail("GOOGLE_LIFECYCLE_CONFLICT");
+        const installed = group?.resources.find(row => row.bindingId === googleGrantBindingId(binding) && row.cacheActivated && !row.purged && !row.policyPurged);
+        if (provider.component === "active" || provider.component === "attempt" && provider.candidate === null) {
+          if (!group || !installed) fail("GOOGLE_LIFECYCLE_BLOCKED"); await verifiedMailbox(gate, group, binding, installed.binding);
+          if (provider.component === "active" && hash(provider.mailbox) !== hash(installed.binding)) fail("GOOGLE_LIFECYCLE_CONFLICT");
+        } else if (group && installed && hash(provider.candidate!.mailbox) === hash(installed.binding)) {
+          // Adoption of an already installed completed candidate grants no new
+          // account authority; both the vault and exact resource are current.
+          await verifiedMailbox(gate, group, binding, installed.binding);
+        } else if (binding.identity.authorizationContext === undefined && group && installed) {
+          // Legacy active reconnect changes only the known binding revision; it
+          // cannot introduce another principal, mailbox or authorization.
+          const current = await verifiedMailbox(gate, group, binding, installed.binding), candidate = provider.candidate!;
+          if (candidate.mailbox.revision !== String(current.bindingRevision + 1) || hash({ ...candidate.mailbox, revision: installed.binding.revision }) !== hash(installed.binding)) fail("GOOGLE_LIFECYCLE_CONFLICT");
+        } else {
+          if (!tokens || !Number.isSafeInteger(authorizationAttemptVersion) || authorizationAttemptVersion! < 1) fail("GOOGLE_LIFECYCLE_INPUT", 400);
+          nativeGmailBinding(binding); assertGoogleOAuthAuthorizationReceipt(authorizationReceipt, { actorId: actor.actorId, sessionId: actor.sessionId, tenantId: binding.tenantId,
+            identity: binding.identity, tokens, authorizationFence: fields.authorizationFence, connectionRevision: authorizationAttemptVersion!, feature: "gmail-inbox" }, now());
+        }
+        if (document.nativeRegistry.entries.length >= 1024) fail("GOOGLE_LIFECYCLE_CAPACITY");
+        const at = now(), instance = checked(NativeGoogleRegistryInstanceSchema, { kind: "gmail", projectId: registry.projectId, tenantId: binding.tenantId, slotDigest: nativeGoogleSlotDigest(binding.tenantId),
+          component: provider.component, instanceId: fields.instanceId, payloadDigest: nativeGoogleRegistryPayloadDigest(provider), bindingFingerprint: nativeGoogleBindingFingerprint(binding) });
+        const entry: NativeRegistryEntry = { instance, groupId: googleGrantRevokeGroupId(binding.identity), groupEpoch: group?.epoch || 1, bindingId: googleGrantBindingId(binding),
+          leaseId: randomBytes(32).toString("base64url"), writeLeaseExpiresAt: at + NATIVE_REGISTRY_FORWARD_TTL_MS, expectedSlotRevision: fields.expectedSlotRevision,
+          createdAt: at, publishedAt: null, state: "current", retiredAt: null, claimId: null, claimExpiresAt: 0, cleanupOnly: false };
+        document.nativeRegistry.entries.push(entry); document.nativeRegistry.coverageRevision++; if (group) group.inventoryRevision++; await save(document);
+        const permit = issueNativeGoogleRegistryForwardPermit(gate, { projectId: registry.projectId, gateRoot: root, storageRoot: nativeRegistryRoot,
+          groupId: entry.groupId, groupEpoch: entry.groupEpoch, registryEpoch: document.nativeRegistry.epoch, leaseId: entry.leaseId,
+          writeLeaseExpiresAt: entry.writeLeaseExpiresAt, expectedSlotRevision: entry.expectedSlotRevision, instance, purpose: "write" }, nowFn);
+        return { instance: structuredClone(instance), permit, writeLeaseExpiresAt: entry.writeLeaseExpiresAt };
+      });
+    },
+    async acknowledgeNativeGmailRegistryWrite(receiptInput: unknown) {
+      const receipt = inspectNativeGoogleRegistryWriteReceipt(receiptInput);
+      return locked(async (_gate, document) => {
+        if (!nativeRegistryRoot || receipt.scope.projectId !== registry.projectId || receipt.scope.gateRoot !== root || receipt.scope.storageRoot !== nativeRegistryRoot) fail("GOOGLE_LIFECYCLE_CONFLICT");
+        const row = document.nativeRegistry.entries.find(value => value.instance.instanceId === receipt.scope.instance.instanceId);
+        if (!row || hash(row.instance) !== hash(receipt.scope.instance) || row.leaseId !== receipt.scope.leaseId || row.expectedSlotRevision + 1 !== receipt.slotRevision) fail("GOOGLE_LIFECYCLE_CONFLICT");
+        if ((row.state !== "current" && !(receipt.scope.purpose === "adopt" && row.cleanupOnly)) || receipt.scope.registryEpoch !== document.nativeRegistry.epoch) fail("GOOGLE_LIFECYCLE_BLOCKED");
+        if (row.publishedAt !== null) return { acknowledged: true as const };
+        row.publishedAt = receipt.publishedAt;
+        for (const previous of document.nativeRegistry.entries) if (previous !== row && previous.instance.tenantId === row.instance.tenantId && previous.instance.component === row.instance.component && previous.state === "current"
+          && previous.expectedSlotRevision < row.expectedSlotRevision) {
+          previous.state = "retiring"; previous.retiredAt = now(); previous.claimId = null; previous.claimExpiresAt = 0;
+        }
+        document.nativeRegistry.coverageRevision++; await save(document); return { acknowledged: true as const };
+      });
+    },
+    /** No human session is borrowed: these entries were durably admitted before
+     * the accepted local deletion/revocation. Never calls a slot adapter here. */
+    async claimNativeRegistryCleanup(): Promise<{ claim: NativeGoogleRegistryCleanupClaim | null; waiting: number; unavailable: number }> {
+      return locked(async (gate, document) => {
+        await expireNativeRegistry(document);
+        const rows = document.nativeRegistry.entries.filter(row => row.state === "retiring").sort((a, b) => a.instance.instanceId.localeCompare(b.instance.instanceId));
+        const eligible = rows.filter(row => row.writeLeaseExpiresAt <= now() && row.claimExpiresAt <= now());
+        const selected = eligible.find(row => !document.nativeRegistry.cursor || row.instance.instanceId > document.nativeRegistry.cursor) || eligible[0];
+        if (!selected) return { claim: null, waiting: rows.length, unavailable: document.nativeRegistry.repairRequired ? 1 : 0 };
+        if (!nativeRegistryRoot) fail("GOOGLE_LIFECYCLE_COVERAGE");
+        const at = now(), expiresAt = Math.min(at + NATIVE_REGISTRY_CLEANUP_TTL_MS, selected.retiredAt! + NATIVE_REGISTRY_RETENTION_MS);
+        selected.claimId = randomBytes(32).toString("base64url"); selected.claimExpiresAt = expiresAt; document.nativeRegistry.cursor = selected.instance.instanceId; await save(document);
+        const claim = issueNativeGoogleRegistryCleanupClaim(gate, { projectId: registry.projectId, gateRoot: root, storageRoot: nativeRegistryRoot, groupId: selected.groupId,
+          groupEpoch: selected.groupEpoch, registryEpoch: document.nativeRegistry.epoch, claimId: selected.claimId, instance: selected.instance, notBefore: selected.writeLeaseExpiresAt, expiresAt }, nowFn);
+        return { claim, waiting: rows.length - 1, unavailable: document.nativeRegistry.repairRequired ? 1 : 0 };
+      });
+    },
+    /** Server-only metadata migration. The observation came from authenticated
+     * committed MAIN bytes, never a filename or a pending candidate. */
+    async prepareNativeGmailRegistryAdoption(observationInput: unknown) {
+      const observation = inspectNativeGoogleRegistryLegacyObservation(observationInput), { value } = observation;
+      return locked(async (gate, document) => {
+        if (hash(inspectNativeGoogleRegistryLegacyObservation(observationInput)) !== hash(observation)) fail("GOOGLE_LIFECYCLE_CONFLICT");
+        if (!nativeRegistryRoot || observation.scope.projectId !== registry.projectId || observation.scope.gateRoot !== root || observation.scope.storageRoot !== nativeRegistryRoot
+          || observation.scope.registryEpoch !== document.nativeRegistry.epoch || observation.scope.coverageRevision !== document.nativeRegistry.coverageRevision) fail("GOOGLE_LIFECYCLE_CONFLICT");
+        const binding = value.binding, group = binding ? findGroup(document, binding) : undefined;
+        const selected = value.providerFields.component === "active" ? value.providerFields : value.providerFields.candidate;
+        const resource = binding && selected && group?.state === "active" && !group.pendingMutation ? group.resources.find(row => row.bindingId === googleGrantBindingId(binding)
+          && row.cacheActivated && !row.purged && !row.policyPurged && hash(row.binding) === hash(selected.mailbox)) : undefined;
+        let cleanupOnly = true;
+        if (binding && group && resource && mailbox?.policyRoot) {
+          assertNativeGmailRegistryProviderBinding(binding, value.providerFields);
+          const current = await getGoogleGrantStatus(binding, scope(gate, group, binding, "status"));
+          const policy = await readGmailMailboxPolicy(policyScope(group, resource), policyOptions(gate, group, resource, "policy_read"));
+          const metadata = await inspectGmailMailboxRegistryBinding(resource.binding, resource.epoch, { root: mailbox.root, gateRoot: root, projectId: registry.projectId, groupId: group.id, groupEpoch: group.epoch, env, now: nowFn,
+            capability: issueGoogleGrantCapability(gate, { groupId: group.id, epoch: group.epoch, operation: "cache", resourceId: resource.familyId, storageRoot: mailbox.root }) });
+          if (current.state === "stored" && String(current.bindingRevision) === resource.binding.revision && policy.state === "active" && policy.revision === resource.policyRevision && policy.policy
+            && metadata.state === "active" && metadata.revision === resource.revision && metadata.epoch === resource.epoch && metadata.bindingDigest === makeRetiredGmailMailboxRef(resource.binding, resource.epoch, 1).retiredBindingDigest) cleanupOnly = false;
+        } else if (binding && value.providerFields.component === "attempt" && value.providerFields.candidate === null && group?.state === "active" && !group.pendingMutation) {
+          // A reconnect's expected principal can be covered only by its exact
+          // already-installed active resource, not by guessing an account.
+          const installed = group.resources.find(row => row.bindingId === googleGrantBindingId(binding) && row.cacheActivated && !row.purged && !row.policyPurged);
+          if (installed && mailbox?.policyRoot) {
+            assertNativeGmailRegistryProviderBinding(binding, value.providerFields); const current = await getGoogleGrantStatus(binding, scope(gate, group, binding, "status"));
+            const policy = await readGmailMailboxPolicy(policyScope(group, installed), policyOptions(gate, group, installed, "policy_read"));
+            const metadata = await inspectGmailMailboxRegistryBinding(installed.binding, installed.epoch, { root: mailbox.root, gateRoot: root, projectId: registry.projectId, groupId: group.id, groupEpoch: group.epoch, env, now: nowFn,
+              capability: issueGoogleGrantCapability(gate, { groupId: group.id, epoch: group.epoch, operation: "cache", resourceId: installed.familyId, storageRoot: mailbox.root }) });
+            if (current.state === "stored" && String(current.bindingRevision) === installed.binding.revision && policy.state === "active" && policy.revision === installed.policyRevision && policy.policy
+              && metadata.state === "active" && metadata.revision === installed.revision && metadata.epoch === installed.epoch && metadata.bindingDigest === makeRetiredGmailMailboxRef(installed.binding, installed.epoch, 1).retiredBindingDigest) cleanupOnly = false;
+          }
+        }
+        if (cleanupOnly && binding) {
+          const status = await getGoogleGrantStatus(binding, { ...vault, capability: issueGoogleGrantCapability(gate, { groupId: googleGrantRevokeGroupId(binding.identity), epoch: group?.epoch || 1,
+            operation: "status", resourceId: googleGrantBindingId(binding), storageRoot: vaultRoot }) });
+          if (status.state === "stored" || group?.pendingMutation || group?.resources.some(row => row.bindingId === googleGrantBindingId(binding) && (!row.purged || !row.policyPurged))) {
+            // Clearing registry metadata cannot compensate an ambiguous live
+            // grant/install. Keep only a nonprincipal owner-recovery barrier;
+            // never delete broader tokens or call a provider automatically.
+            document.nativeRegistry.repairRequired = true; document.nativeRegistry.epoch++; document.projectAuthEpoch++;
+            if (!document.projectRepairRequired) document.projectRepairRequired = { reason: "native_registry_cleanup", since: now() };
+          }
+        }
+        if (document.nativeRegistry.entries.length >= 1024) fail("GOOGLE_LIFECYCLE_CAPACITY");
+        const at = now(), instance = checked(NativeGoogleRegistryInstanceSchema, { kind: "gmail", projectId: registry.projectId, tenantId: value.tenantId, slotDigest: nativeGoogleSlotDigest(value.tenantId),
+          component: value.providerFields.component, instanceId: randomBytes(32).toString("base64url"), payloadDigest: nativeGoogleRegistryPayloadDigest(value.providerFields),
+          bindingFingerprint: nativeGmailRegistryBindingFingerprint(value.providerFields, binding) });
+        const entry: NativeRegistryEntry = { instance, groupId: binding ? googleGrantRevokeGroupId(binding.identity) : "ggr_" + hash(["registry-uninstalled", instance.instanceId]), groupEpoch: group?.epoch || 1,
+          bindingId: binding ? googleGrantBindingId(binding) : "ggb_" + randomBytes(20).toString("hex"), leaseId: randomBytes(32).toString("base64url"), writeLeaseExpiresAt: at + NATIVE_REGISTRY_FORWARD_TTL_MS,
+          expectedSlotRevision: value.slotRevision, createdAt: at, publishedAt: null, state: cleanupOnly ? "retiring" : "current", retiredAt: cleanupOnly ? at : null, claimId: null, claimExpiresAt: 0, cleanupOnly };
+        if (hash(inspectNativeGoogleRegistryLegacyObservation(observationInput)) !== hash(observation)) fail("GOOGLE_LIFECYCLE_CONFLICT");
+        document.nativeRegistry.entries.push(entry); document.nativeRegistry.coverage = "unverified"; document.nativeRegistry.coverageRevision++; if (group) group.inventoryRevision++; await save(document);
+        const permit = issueNativeGoogleRegistryForwardPermit(gate, { projectId: registry.projectId, gateRoot: root, storageRoot: nativeRegistryRoot,
+          groupId: entry.groupId, groupEpoch: entry.groupEpoch, registryEpoch: document.nativeRegistry.epoch, leaseId: entry.leaseId, writeLeaseExpiresAt: entry.writeLeaseExpiresAt,
+          expectedSlotRevision: entry.expectedSlotRevision, instance, purpose: "adopt" }, nowFn);
+        return { instance: structuredClone(instance), permit, writeLeaseExpiresAt: entry.writeLeaseExpiresAt, expectedSlotRevision: value.slotRevision, cleanupOnly };
+      });
+    },
+    async acknowledgeNativeRegistryCleanup(receiptInput: unknown) {
+      const receipt = inspectNativeGoogleRegistryCleanupReceipt(receiptInput);
+      return locked(async (_gate, document) => {
+        if (!nativeRegistryRoot || receipt.scope.projectId !== registry.projectId || receipt.scope.gateRoot !== root || receipt.scope.storageRoot !== nativeRegistryRoot || receipt.scope.registryEpoch !== document.nativeRegistry.epoch) fail("GOOGLE_LIFECYCLE_CONFLICT");
+        const done = document.nativeRegistry.receipts.find(row => row.claimId === receipt.scope.claimId && row.instanceId === receipt.scope.instance.instanceId && row.expiresAt > now());
+        if (done) return { acknowledged: true as const, privacyComplete: privacyComplete(document) };
+        const row = document.nativeRegistry.entries.find(value => value.instance.instanceId === receipt.scope.instance.instanceId);
+        if (!row || row.state !== "retiring" || row.claimId !== receipt.scope.claimId || hash(row.instance) !== hash(receipt.scope.instance)
+          || receipt.cleanedAt < row.writeLeaseExpiresAt || receipt.cleanedAt > row.claimExpiresAt || now() >= row.retiredAt! + NATIVE_REGISTRY_RETENTION_MS) fail("GOOGLE_LIFECYCLE_CONFLICT");
+        document.nativeRegistry.entries = document.nativeRegistry.entries.filter(value => value !== row);
+        document.nativeRegistry.receipts = document.nativeRegistry.receipts.filter(value => value.expiresAt > now());
+        // Bounded retry metadata must not prevent an already accepted privacy
+        // deletion from completing. Old receipts may expire sooner at capacity.
+        document.nativeRegistry.receipts = document.nativeRegistry.receipts.slice(-255);
+        document.nativeRegistry.receipts.push({ instanceId: row.instance.instanceId, claimId: row.claimId!, completedAt: receipt.cleanedAt, expiresAt: row.retiredAt! + NATIVE_REGISTRY_RETENTION_MS });
+        document.nativeRegistry.coverageRevision++; await save(document); return { acknowledged: true as const, privacyComplete: privacyComplete(document) };
+      });
+    },
+    async nativeRegistryCleanupStatus() {
+      return locked(async (_gate, document) => {
+        await expireNativeRegistry(document); const pending = document.nativeRegistry.entries.filter(row => row.state === "retiring").length;
+        return { scope: "indexed_google_stores_and_native_registries" as const, coverage: document.nativeRegistry.coverage, pending,
+          repairRequired: document.nativeRegistry.repairRequired, runtimeRegistryCleanupRequired: registryCleanupRequired(document), privacyComplete: privacyComplete(document) };
+      });
+    },
+    async claimNativeRegistryCoverage(): Promise<{ claim: NativeGoogleRegistryCoverageClaim | null; waiting: boolean }> {
+      return locked(async (gate, document) => {
+        if (!nativeRegistryRoot) fail("GOOGLE_LIFECYCLE_CONFIG", 503); const at = now(), notBefore = Math.max(0, ...document.nativeRegistry.entries.map(row => row.writeLeaseExpiresAt));
+        if (notBefore > at) return { claim: null, waiting: true };
+        return { claim: issueNativeGoogleRegistryCoverageClaim(gate, { projectId: registry.projectId, gateRoot: root, storageRoot: nativeRegistryRoot, registryEpoch: document.nativeRegistry.epoch,
+          coverageRevision: document.nativeRegistry.coverageRevision, claimId: randomBytes(32).toString("base64url"), notBefore, expiresAt: at + NATIVE_REGISTRY_CLEANUP_TTL_MS }, nowFn), waiting: false };
+      });
+    },
+    async attestNativeRegistryCoverage(receiptInput: unknown) {
+      const receipt = inspectNativeGoogleRegistryCoverageReceipt(receiptInput);
+      return locked(async (_gate, document) => {
+        if (!nativeRegistryRoot || receipt.scope.projectId !== registry.projectId || receipt.scope.gateRoot !== root || receipt.scope.storageRoot !== nativeRegistryRoot
+          || receipt.scope.registryEpoch !== document.nativeRegistry.epoch || receipt.scope.coverageRevision !== document.nativeRegistry.coverageRevision
+          || receipt.observedAt < receipt.scope.notBefore || receipt.observedAt >= receipt.scope.expiresAt || !receipt.complete || receipt.unavailable !== 0) fail("GOOGLE_LIFECYCLE_COVERAGE");
+        const observed = new Set<string>();
+        for (const instance of receipt.instances) {
+          const row = document.nativeRegistry.entries.find(value => value.instance.instanceId === instance.instanceId);
+          if (observed.has(instance.instanceId) || !row || hash(row.instance) !== hash(instance)) fail("GOOGLE_LIFECYCLE_COVERAGE"); observed.add(instance.instanceId);
+        }
+        // Expired unpublished writes and overwritten instances may be reconciled
+        // only from this complete, authenticated typed-store inventory.
+        for (const row of document.nativeRegistry.entries) if (row.state === "current" && !observed.has(row.instance.instanceId)) { row.state = "retiring"; row.retiredAt = now(); }
+        document.nativeRegistry.coverage = "managed"; document.nativeRegistry.coverageRevision++; await save(document);
+        return { coverage: "managed" as const, privacyComplete: privacyComplete(document), repairRequired: document.nativeRegistry.repairRequired };
+      });
+    },
+    async recordNativeRegistryCoverageFailure(evidence: unknown, reasonInput: "legacy_unregistered" | "unknown_entry" | "corrupt_storage" | "incomplete_scan" | "scan_expired" | "scan_failed") {
+      const snapshot = inspectNativeGoogleRegistryCoverageFailureEvidence(evidence), reason = checked(z.enum(["legacy_unregistered", "unknown_entry", "corrupt_storage", "incomplete_scan", "scan_expired", "scan_failed"]), reasonInput);
+      return locked(async (_gate, document) => {
+        if (!nativeRegistryRoot || snapshot.projectId !== registry.projectId || snapshot.gateRoot !== root || snapshot.storageRoot !== nativeRegistryRoot) fail("GOOGLE_LIFECYCLE_CONFLICT");
+        if (snapshot.registryEpoch !== document.nativeRegistry.epoch || snapshot.coverageRevision !== document.nativeRegistry.coverageRevision) return { recorded: false as const, stale: true as const };
+        consumeNativeGoogleRegistryCoverageFailureEvidence(evidence); document.nativeRegistry.coverage = "unverified"; document.nativeRegistry.coverageRevision++;
+        if (reason === "unknown_entry" || reason === "corrupt_storage") {
+          document.nativeRegistry.repairRequired = true; document.nativeRegistry.epoch++; document.projectAuthEpoch++;
+          if (!document.projectRepairRequired) document.projectRepairRequired = { reason: "native_registry_cleanup", since: now() };
+        }
+        await save(document); return { recorded: true as const, stale: false as const };
+      });
     },
     async connect(actorInput: GoogleLifecycleActor, bindingInput: GoogleGrantBinding & { capabilities: GoogleGrantCapability[] }, tokensInput: unknown,
       expected: { credentialRevision: number; bindingRevision: number; authorizationFence: GoogleProjectAuthorizationFence; channelProof?: VerifiedNativeYouTubeChannel;
@@ -791,7 +1055,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
         if (group.resources.some(row => row.bindingId === googleGrantBindingId(binding) && (!row.purged || !row.policyPurged))) fail("GOOGLE_LIFECYCLE_BLOCKED");
         if (group.youtubeResources.some(row => row.bindingId === googleGrantBindingId(binding) && !row.purged)) fail("GOOGLE_LIFECYCLE_BLOCKED");
         const prior = await getGoogleGrantStatus(binding, scope(gate, group, binding, "status")); if (prior.bindingRevision !== expected) fail("GOOGLE_LIFECYCLE_CONFLICT");
-        group.pendingMutation = { id: id("txn_"), kind: "detach" }; group.state = "blocked"; group.inventoryRevision++; document.projectAuthEpoch++; await save(document);
+        retireNativeRegistry(document, group.id, googleGrantBindingId(binding)); group.pendingMutation = { id: id("txn_"), kind: "detach" }; group.state = "blocked"; group.inventoryRevision++; document.projectAuthEpoch++; await save(document);
         const result = await disconnectGoogleGrantBinding(binding, { ...scope(gate, group, binding, "detach"), actor: actor.actorId, expectedBindingRevision: expected });
         const row = group.bindings.find(row => googleGrantBindingId(row.binding) === googleGrantBindingId(binding)); if (row) { row.state = "detached"; row.detachedAt = now(); }
         group.pendingMutation = null; group.state = "active"; await save(document); return result;
@@ -806,7 +1070,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
         active(group); credentialWritable(document, binding); await authority(actor, "manage", [binding]);
         const current = await getGoogleGrantStatus(binding, scope(gate, group, binding, "status")); if (current.state !== "stored" || current.bindingRevision !== expected) fail("GOOGLE_LIFECYCLE_CONFLICT");
         const intent = { id: id("disconnect_"), bindingId: googleGrantBindingId(binding), expectedBindingRevision: expected, resources: group.resources.filter(row => row.bindingId === googleGrantBindingId(binding) && (!row.purged || !row.policyPurged)).map(row => row.familyId) };
-        group.localDisconnect = intent; group.pendingMutation = { id: intent.id, kind: "local_disconnect" }; group.state = "blocked"; document.projectAuthEpoch++; await save(document);
+        retireNativeRegistry(document, group.id, intent.bindingId); group.localDisconnect = intent; group.pendingMutation = { id: intent.id, kind: "local_disconnect" }; group.state = "blocked"; document.projectAuthEpoch++; await save(document);
         return finishLocalDisconnect(gate, document, group, binding, actor);
       });
     },
@@ -894,9 +1158,8 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
         const grant = await getGoogleGrantStatus(binding, scope(gate, group, binding, "status"));
         if (group.pendingMutation?.kind === "connect" && group.pendingMutation.bindingId === googleGrantBindingId(binding) && grant.state === "not_connected"
           && grant.credentialRevision === fields.expectedCredentialRevision && grant.bindingRevision === fields.expectedBindingRevision) {
-          const record = group.bindings.find(row => googleGrantBindingId(row.binding) === googleGrantBindingId(binding));
-          if (record) { if (grant.bindingRevision === 0) group.bindings.splice(group.bindings.indexOf(record), 1); else record.state = "detached"; }
-          group.pendingMutation = null; group.state = "active"; await save(document);
+          rollbackUnstoredConnection(document, group, binding, grant.bindingRevision);
+          await save(document);
           return { installed: false as const, requiresFreshAuthorization: true as const };
         }
         if (grant.state !== "stored" || grant.credentialRevision !== fields.expectedCredentialRevision + 1 || grant.bindingRevision !== fields.expectedBindingRevision + 1 || !grant.availableCapabilities.includes("gmail.readonly")) fail("GOOGLE_LIFECYCLE_CONFLICT");
@@ -1008,7 +1271,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
         const status = await getGoogleGrantStatus(binding, scope(gate, group, binding, "status"));
         if (group.pendingMutation?.kind === "connect" && group.pendingMutation.bindingId === googleGrantBindingId(binding) && status.state === "not_connected"
           && status.credentialRevision === fields.expectedCredentialRevision && status.bindingRevision === fields.expectedBindingRevision) {
-          group.pendingMutation = null; group.state = "active"; await save(document); return { installed: false as const, requiresFreshAuthorization: true as const };
+          rollbackUnstoredConnection(document, group, binding, status.bindingRevision); await save(document); return { installed: false as const, requiresFreshAuthorization: true as const };
         }
         if (status.state !== "stored" || status.credentialRevision !== fields.expectedCredentialRevision + 1 || status.bindingRevision !== fields.expectedBindingRevision + 1
           || box.revision !== String(status.bindingRevision)) fail("GOOGLE_LIFECYCLE_CONFLICT");
@@ -1101,7 +1364,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
         active(group); credentialWritable(document, binding); await authority(actor, "manage", [binding]); const status = await getGoogleGrantStatus(binding, scope(gate, group, binding, "status"));
         if (status.state !== "stored" || status.bindingRevision !== expected) fail("GOOGLE_LIFECYCLE_CONFLICT");
         const intent = { id: id("ydisconnect_"), bindingId: googleGrantBindingId(binding), expectedBindingRevision: expected, resources: group.youtubeResources.filter(row => row.bindingId === googleGrantBindingId(binding) && !row.purged).map(row => row.familyId) };
-        group.youtubeDisconnect = intent; group.pendingMutation = { id: intent.id, kind: "youtube_disconnect", bindingId: intent.bindingId }; group.state = "blocked"; document.projectAuthEpoch++; await save(document);
+        retireNativeRegistry(document, group.id, intent.bindingId); group.youtubeDisconnect = intent; group.pendingMutation = { id: intent.id, kind: "youtube_disconnect", bindingId: intent.bindingId }; group.state = "blocked"; document.projectAuthEpoch++; await save(document);
         return finishYouTubeDisconnect(gate, document, group, binding, actor);
       });
     },
@@ -1141,13 +1404,17 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
       const actor = humanActor(actorInput), identity = checked(GoogleGrantIdentitySchema, identityInput); if (identity.projectId !== registry.projectId || !registry.clientIds.includes(identity.clientId)) fail("GOOGLE_LIFECYCLE_COVERAGE");
       return locked(async (gate, document) => {
         coverage(); await inventory(gate, document); const group = document.groups.find(row => row.id === googleGrantRevokeGroupId(identity)); if (!group) fail("GOOGLE_LIFECYCLE_CONFLICT");
-        await authority(actor, "manage", group.bindings.map(row => row.binding)); if (group.pendingMutation && ["cache", "policy", "reconnect", "local_disconnect", "native_install", "youtube_cache", "youtube_install", "youtube_disconnect"].includes(group.pendingMutation.kind)) fail("GOOGLE_LIFECYCLE_BLOCKED");
+        await authority(actor, "manage", group.bindings.map(row => row.binding), nativeTenants(document, group)); if (group.pendingMutation && ["cache", "policy", "reconnect", "local_disconnect", "native_install", "youtube_cache", "youtube_install", "youtube_disconnect"].includes(group.pendingMutation.kind)) fail("GOOGLE_LIFECYCLE_BLOCKED");
         if (group.resources.some(row => row.kind === "gmail-cache" && !mailbox?.policyRoot)) fail("GOOGLE_LIFECYCLE_COVERAGE");
         document.previews = document.previews.filter(row => row.expiresAt > now()); if (document.previews.length >= 20) fail("GOOGLE_LIFECYCLE_CAPACITY");
         const preview = { id: id("preview_"), groupId: group.id, groupEpoch: group.epoch, inventoryRevision: group.inventoryRevision, projectAuthEpoch: document.projectAuthEpoch,
           registryRevision: document.registry.revision, impactDigest: impact(group), actorId: actor.actorId, sessionHash: hash(actor.sessionId), expiresAt: now() + 300_000 };
+        const nativeEntries = document.nativeRegistry.entries.filter(row => row.groupId === group.id);
         document.previews.push(preview); await save(document); return { previewId: preview.id, ...fence(document), groupEpoch: group.epoch, inventoryRevision: group.inventoryRevision,
-          impactDigest: preview.impactDigest, affected: group.bindings.map(row => ({ tenantId: row.binding.tenantId, credentialId: googleGrantCredentialId(row.binding.identity), bindingId: googleGrantBindingId(row.binding), state: row.state })), resourceFamilies: group.resources.length + group.youtubeResources.length, impactComplete: true, expiresAt: preview.expiresAt };
+          impactDigest: preview.impactDigest, affected: group.bindings.map(row => ({ tenantId: row.binding.tenantId, credentialId: googleGrantCredentialId(row.binding.identity), bindingId: googleGrantBindingId(row.binding), state: row.state })),
+          resourceFamilies: group.resources.length + group.youtubeResources.length, nativeRegistryInstances: nativeEntries.length,
+          nativeRegistryWorkspaces: [...new Set(nativeEntries.map(row => row.instance.tenantId))].map(tenantId => ({ tenantId, components: nativeEntries.filter(row => row.instance.tenantId === tenantId).length })),
+          impactComplete: true, expiresAt: preview.expiresAt };
       });
     },
     async beginRevocation(actorInput: GoogleLifecycleActor, input: { previewId: string; impactDigest: string; idempotencyKey: string }) {
@@ -1158,7 +1425,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
         const preview = document.previews.find(row => row.id === fields.previewId), group = preview && document.groups.find(row => row.id === preview.groupId);
         if (!preview || !group || preview.actorId !== actor.actorId || preview.sessionHash !== hash(actor.sessionId) || preview.expiresAt <= now() || preview.impactDigest !== fields.impactDigest
           || preview.impactDigest !== impact(group) || preview.inventoryRevision !== group.inventoryRevision || preview.groupEpoch !== group.epoch || preview.projectAuthEpoch !== document.projectAuthEpoch || preview.registryRevision !== document.registry.revision) fail("GOOGLE_LIFECYCLE_CONFLICT");
-        await inventory(gate, document); await authority(actor, "manage", group.bindings.map(row => row.binding)); if (document.operations.some(row => row.groupId === group.id && !row.complete)
+        await inventory(gate, document); await authority(actor, "manage", group.bindings.map(row => row.binding), nativeTenants(document, group)); if (document.operations.some(row => row.groupId === group.id && !row.complete)
           || document.retirements.some(row => row.groupId === group.id && !row.vaultDone)) fail("GOOGLE_LIFECYCLE_BLOCKED");
         if (group.pendingMutation && ["cache", "policy", "reconnect", "local_disconnect", "native_install", "youtube_cache", "youtube_install", "youtube_disconnect"].includes(group.pendingMutation.kind)) fail("GOOGLE_LIFECYCLE_BLOCKED");
         let escrowToken: string | null = null;
@@ -1167,9 +1434,9 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
           catch (error) { if ((error as { code?: string }).code !== "GOOGLE_GRANT_NOT_AUTHORIZED") throw error; }
         }
         if (!escrowToken) fail("GOOGLE_LIFECYCLE_COVERAGE");
-        group.epoch++; group.state = "blocked"; document.projectAuthEpoch++;
+        retireNativeRegistry(document, group.id); group.epoch++; group.state = "blocked"; document.projectAuthEpoch++;
         const operation: Operation = { id: id("revoke_"), groupId: group.id, groupEpoch: group.epoch, actorId: actor.actorId, idempotencyKey: fields.idempotencyKey, impactDigest: fields.impactDigest,
-          createdAt: now(), deadlineAt: now() + 900_000, remote: "pending", attemptId: null, attemptDeadlineAt: 0, attempts: 0, escrowToken, authorityTenantIds: [...new Set(group.bindings.map(row => row.binding.tenantId))],
+          createdAt: now(), deadlineAt: now() + 900_000, remote: "pending", attemptId: null, attemptDeadlineAt: 0, attempts: 0, escrowToken, authorityTenantIds: nativeTenants(document, group),
           bindings: group.bindings.map(row => ({ id: googleGrantBindingId(row.binding), done: false })), resources: group.resources.map(row => ({ id: row.familyId, done: row.purged && row.policyPurged })), youtubeResources: group.youtubeResources.map(row => ({ id: row.familyId, done: row.purged })), localComplete: false, complete: false };
         if (document.operations.length >= 64) fail("GOOGLE_LIFECYCLE_CAPACITY"); document.operations.push(operation); await save(document); return operationReceipt(operation);
       });
@@ -1255,7 +1522,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
           } catch { unavailable++; }
         }
         await finishPrivacyFences(document);
-        return { scope: "indexed_google_stores" as const, visited, unavailable, pending: document.retirements.length, projectRepairRequired: Boolean(document.projectRepairRequired), runtimeRegistryCleanupRequired: true as const };
+        return { scope: "indexed_google_stores" as const, visited, unavailable, pending: document.retirements.length, projectRepairRequired: Boolean(document.projectRepairRequired), runtimeRegistryCleanupRequired: registryCleanupRequired(document) };
       });
     },
     async retirementStatus(actorInput: GoogleLifecycleActor, retirementIdInput: string) {
@@ -1264,7 +1531,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
         const pending = document.retirements.find(row => row.id === retirementId), receipt = document.retirementReceipts.find(row => row.id === retirementId && row.expiresAt > now()), tenantId = pending?.tenantId || receipt?.tenantId;
         if (!tenantId) fail("GOOGLE_LIFECYCLE_CONFLICT"); await authority(actor, "manage", [], [tenantId]);
         return { retirementId, state: pending ? "deleting" as const : "indexed_store_retired" as const, expiresAt: pending?.expiresAt || receipt!.expiresAt,
-          scope: "indexed_google_stores" as const, runtimeRegistryCleanupRequired: true as const };
+          scope: "indexed_google_stores" as const, runtimeRegistryCleanupRequired: registryCleanupRequired(document) };
       });
     },
     /** Trusted bounded maintenance; schedule before activation. Never reopens a blocked grant. */

@@ -11,6 +11,13 @@ let checks = 0;
 const check = (value: unknown, message: string) => { assert.ok(value, message); checks++; };
 const equal = (actual: unknown, expected: unknown, message: string) => { assert.deepEqual(actual, expected, message); checks++; };
 async function rejects(promise: Promise<unknown>, code?: string) { await assert.rejects(promise, error => !code || (error as { code?: string }).code === code); checks++; }
+async function privateFixtureJournal(root: string, master: string) {
+  const file = (await readdir(root)).find(name => /^gproject_[a-f0-9]{64}\.json$/u.test(name))!;
+  const envelope = JSON.parse(await readFile(join(root, file), "utf8")), key = createHash("sha256").update("phantomforce:google-grant-lifecycle:v1\0").update(master).digest();
+  const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(envelope.iv, "hex"));
+  decipher.setAAD(Buffer.from(JSON.stringify(["phantomforce.google-lifecycle", 1, envelope.projectDigest, envelope.revision, envelope.keyId]))); decipher.setAuthTag(Buffer.from(envelope.tag, "hex"));
+  return JSON.parse(Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext, "hex")), decipher.final()]).toString("utf8"));
+}
 const fixture = await nativeGmailFixture();
 try {
   const runtime = fixture.runtime, ctx = fixture.ctx;
@@ -138,12 +145,7 @@ try {
     // lock is now correctly rejected by managed-root inventory before the WAL.
     fs.open = (async (...args: Parameters<typeof fs.open>) => {
       if (String(args[0]) === leaf + ".pending" && args[1] === "wx") {
-        const slot = await interrupted.store.read(interrupted.ctx.tenantId), file = (await readdir(paths.lifecycle)).find(name => /^gproject_[a-f0-9]{64}\.json$/u.test(name))!;
-        const envelope = JSON.parse(await readFile(join(paths.lifecycle, file), "utf8"));
-        const key = createHash("sha256").update("phantomforce:google-grant-lifecycle:v1\0").update(interrupted.env.PHANTOMFORCE_OAUTH_VAULT_SECRET).digest();
-        const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(envelope.iv, "hex"));
-        decipher.setAAD(Buffer.from(JSON.stringify(["phantomforce.google-lifecycle", 1, envelope.projectDigest, envelope.revision, envelope.keyId]))); decipher.setAuthTag(Buffer.from(envelope.tag, "hex"));
-        const journal = JSON.parse(Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext, "hex")), decipher.final()]).toString("utf8"));
+        const slot = await interrupted.store.read(interrupted.ctx.tenantId), journal = await privateFixtureJournal(paths.lifecycle, interrupted.env.PHANTOMFORCE_OAUTH_VAULT_SECRET);
         intentSeen = slot.attempt?.phase === "installing" && googleGrantBindingId(slot.attempt.candidate!.binding) === googleGrantBindingId(binding)
           && journal.groups.some((group: { state: string; pendingMutation: { kind: string; bindingId: string } | null }) => group.state === "blocked" && group.pendingMutation?.kind === "connect" && group.pendingMutation.bindingId === googleGrantBindingId(binding));
         throw Object.assign(new Error("Synthetic exact vault write interruption"), { code: "EACCES" });
@@ -157,6 +159,9 @@ try {
     const beforeRepair = interrupted.calls.length, recovered = await interrupted.runtime.recoverAttempt(interrupted.ctx, start.attemptId, start.attemptVersion);
     check("errorCode" in recovered && recovered.errorCode === "FRESH_AUTHORIZATION_REQUIRED", "Pre-vault install interruption safely clears only its exact uncommitted intent");
     equal(interrupted.calls.length, beforeRepair, "Initial-install recovery never replays the consumed code");
+    const repairedJournal = await privateFixtureJournal(paths.lifecycle, interrupted.env.PHANTOMFORCE_OAUTH_VAULT_SECRET);
+    check(!JSON.stringify(repairedJournal).includes(binding.identity.principal.subject), "Failed fresh install recovery removes its uninstalled raw Google principal from the journal");
+    check(repairedJournal.groups.every((group: { principal: unknown; bindings: unknown[]; resources: unknown[]; youtubeResources: unknown[] }) => group.principal === null && !group.bindings.length && !group.resources.length && !group.youtubeResources.length), "Empty recovered groups keep only opaque registry cleanup references");
     const retry = await interrupted.runtime.start(interrupted.ctx, startBody); check(retry.attemptVersion > start.attemptVersion, "A fresh authorization can proceed after uncommitted install recovery");
   } finally { await interrupted.close(); }
   console.log(`Native Gmail runtime: ${checks} checks passed (actual OAuth/OIDC/profile/vault/cache/ACL and synthetic provider).`);

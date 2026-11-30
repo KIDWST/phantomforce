@@ -4,6 +4,44 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "google-native-registry-lifecycle-coverage",
+      "status": "active",
+      "title": "Native Google account metadata is indexed before publication and cleanup remains exact and honest",
+      "ownerDecision": "Each native connection and provider-bearing attempt is indexed before its encrypted slot publication. One-use permits, expiring leases and exact-instance cleanup preserve newer connections and unrelated pending data. Authenticated legacy main records may receive metadata-only adoption after exact installed grant/cache/ACL verification, or cleanup-only handling with an honest repair barrier for ambiguous stored grants. Failed or incomplete inventories invalidate previous coverage with revision CAS. Maintenance runs independently of human logins without provider reads. Native YouTube refresh proofs bind the exact stored credential, refreshed identity and selected channel; the standalone proof is not a live connection or enabled feed.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/connectors/native-google-registry.ts",
+          "pattern": "consumeNativeGoogleRegistryForwardPermit[\\s\\S]*assertNativeGoogleRegistryPublication",
+          "description": "Native provider metadata requires one-use publication authority and a live publication boundary."
+        },
+        {
+          "file": "server/src/connectors/google-grant-lifecycle.ts",
+          "pattern": "prepareNativeGmailRegistryWrite[\\s\\S]*claimNativeRegistryCleanup[\\s\\S]*prepareNativeGmailRegistryAdoption[\\s\\S]*recordNativeRegistryCoverageFailure",
+          "description": "The coordinator owns durable registry indexing, cleanup, legacy adoption and stale-safe failure invalidation."
+        },
+        {
+          "file": "server/src/connectors/native-google-registry-maintenance.ts",
+          "pattern": "cleanupNativeGmailRegistry[\\s\\S]*acknowledgeNativeRegistryCleanup[\\s\\S]*prepareNativeGmailRegistryAdoption[\\s\\S]*inspectNativeGmailRegistryCoverage",
+          "description": "Bounded maintenance performs typed slot work between project claims and acknowledgements."
+        },
+        {
+          "file": "server/scripts/test-native-google-registry-maintenance.ts",
+          "pattern": "failed cleanup awaiting legacy adoption cannot starve[\\s\\S]*Failed scan durably invalidates previous coverage[\\s\\S]*Registry cleanup never calls Google",
+          "description": "Actual encrypted-store regression covers migration progress, honest coverage and zero provider side effects."
+        },
+        {
+          "file": "server/src/connectors/native-google-startup.ts",
+          "pattern": "inspectNativeGmailSlotPending[\\s\\S]*slot-pending",
+          "description": "Startup discovery authenticates deterministic pending slots without granting account authority."
+        },
+        {
+          "file": "server/src/connectors/native-youtube-refresh.ts",
+          "pattern": "verifyNativeYouTubeRefresh[\\s\\S]*assertNativeYouTubeRefreshProof",
+          "description": "YouTube refresh verification remains an exact identity/channel-bound sealed proof."
+        }
+      ]
+    },
+    {
       "id": "google-fresh-authorization-and-bounded-retirement",
       "status": "active",
       "title": "Fresh authorizations cannot replay retired files and cleanup preserves independent accounts",
@@ -13,7 +51,7 @@
         { "file": "server/src/connectors/google-oauth-state.ts", "pattern": "new WeakMap[\\s\\S]*takeConsumedGoogleOAuthStateEvidence" },
         { "file": "server/src/connectors/google-oauth-client.ts", "pattern": "refreshIntent[\\s\\S]*preserve[\\s\\S]*clear[\\s\\S]*expected.feature !== saved.feature" },
         { "file": "server/src/connectors/native-gmail-runtime.ts", "pattern": "randomBytes\\(32\\).toString\\(\"base64url\"\\)[\\s\\S]*authorizationReceipt[\\s\\S]*runGoogleRetirementBatch[\\s\\S]*expireYouTubeDataBatch" },
-        { "file": "server/src/connectors/google-grant-lifecycle.ts", "pattern": "authorityTenantIds[\\s\\S]*projectRepairRequired[\\s\\S]*scope: \"indexed_google_stores\"[\\s\\S]*runtimeRegistryCleanupRequired: true" },
+        { "file": "server/src/connectors/google-grant-lifecycle.ts", "pattern": "authorityTenantIds[\\s\\S]*projectRepairRequired[\\s\\S]*scope: \"indexed_google_stores_and_native_registries\"[\\s\\S]*runtimeRegistryCleanupRequired: registryCleanupRequired\\(document\\)" },
         { "file": "server/src/connectors/google-grant-vault.ts", "pattern": "inspectGoogleGrantRetirement[\\s\\S]*retireGoogleGrantBinding" },
         { "file": "ops/admin-live/Recover-GooglePrivateLocks.ps1", "pattern": "vault-pending[\\s\\S]*lifecycle-pending[\\s\\S]*RecoverLifecyclePending" },
         { "file": "scripts/test-native-gmail.mjs", "pattern": "\"authorization\"" },

@@ -310,6 +310,34 @@ try {
     $edgeJson=ConvertTo-Json -InputObject @([pscustomobject]@{root=$privateRoot;lockPath=$lifecycleFile;kind='lifecycle-pending';sha256=$edgeHash;byteLength=$size}) -Compress
     Assert-Probe ((Invoke-Probe -Delete -Json $edgeJson).ready -and -not [IO.File]::Exists($lifecycleFile)) 'Journal pending accepts exact minimum, cross-vault bound and four-MiB maximum.'
   }
+  $slotFile=Join-Path $privateRoot ('gslot_'+('7'*64)+'.json.pending')
+  $slotBytes=[Text.Encoding]::UTF8.GetBytes('synthetic authenticated slot ciphertext');$slotHash=Get-ProbeSha256 $slotBytes
+  $slotEntry=[ordered]@{root=$privateRoot;lockPath=$slotFile;kind='slot-pending';sha256=$slotHash;byteLength=$slotBytes.Length}
+  $slotJson=ConvertTo-Json -InputObject @([pscustomobject]$slotEntry) -Compress
+  [IO.File]::WriteAllBytes($slotFile,$slotBytes)
+  Assert-Probe ((Invoke-Probe -Json $slotJson).results[0].status -eq 'recoverable' -and [IO.File]::Exists($slotFile)) 'Slot pending dry-run preserves authenticated bytes.'
+  Assert-Probe ((Invoke-Probe -Delete -Json $slotJson -Lease $null).reason -eq 'lease_invalid' -and [IO.File]::Exists($slotFile)) 'Slot pending cleanup requires proven startup quiescence.'
+  $slotEntry.sha256='0'*64
+  Assert-Probe ((Invoke-Probe -Delete -Json (ConvertTo-Json -InputObject @([pscustomobject]$slotEntry) -Compress)).results[0].status -eq 'invalid_pending' -and [IO.File]::Exists($slotFile)) 'Slot pending hash mismatch must preserve its payload.'
+  $slotEntry.sha256=$slotHash
+  foreach($invalidLength in @(0,-1,196609)){
+    $slotEntry.byteLength=$invalidLength
+    Assert-Probe ((Invoke-Probe -Delete -Json (ConvertTo-Json -InputObject @([pscustomobject]$slotEntry) -Compress)).reason -eq 'manifest_invalid' -and [IO.File]::Exists($slotFile)) 'Slot byte limits are enforced before mutation.'
+  }
+  $slotEntry.byteLength=$slotBytes.Length
+  foreach($invalidJson in @($slotJson.Replace('"slot-pending"','"Slot-pending"'),$slotJson.Replace('gslot_','ggc_'),$slotJson.Replace('.json.pending','.json.tmp'),$slotJson.Replace('"sha256":','"extra":true,"sha256":'))){
+    Assert-Probe (-not (Invoke-Probe -Delete -Json $invalidJson).ready -and [IO.File]::Exists($slotFile)) 'Only the exact slot pending family and five-field schema are accepted.'
+  }
+  [IO.File]::WriteAllBytes($vaultFile,$vaultBytes);$slotEntry.byteLength=196609
+  $mixedInvalid=ConvertTo-Json -InputObject @([pscustomobject]$vaultEntry,[pscustomobject]$slotEntry) -Compress
+  Assert-Probe ((Invoke-Probe -Delete -Json $mixedInvalid).reason -eq 'manifest_invalid' -and [IO.File]::Exists($vaultFile) -and [IO.File]::Exists($slotFile)) 'Malformed slot entries must not partially delete a valid vault entry.'
+  [IO.File]::Delete($vaultFile)
+  Assert-Probe ([PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverSlotPending($privateRoot,$slotFile,$true,$alwaysLease,$slotHash,196609).Status -eq 'invalid_pending' -and [IO.File]::Exists($slotFile)) 'Native slot dispatcher independently enforces 192 KiB.'
+  foreach($size in @(1,196608)){
+    $edgeBytes=[byte[]]::new($size);$edgeBytes[0]=31;$edgeHash=Get-ProbeSha256 $edgeBytes;[IO.File]::WriteAllBytes($slotFile,$edgeBytes)
+    $edgeJson=ConvertTo-Json -InputObject @([pscustomobject]@{root=$privateRoot;lockPath=$slotFile;kind='slot-pending';sha256=$edgeHash;byteLength=$size}) -Compress
+    Assert-Probe ((Invoke-Probe -Delete -Json $edgeJson).ready -and -not [IO.File]::Exists($slotFile)) 'Slot pending accepts exact minimum and 192-KiB maximum.'
+  }
   [IO.File]::WriteAllBytes($fixtureFile,[byte[]]::new(0))
   $invalidManifests = @('{}','[{"root":"x","root":"y","kind":"project"}]',('x'*131073),
     (ConvertTo-Json -InputObject @([pscustomobject]@{root=$privateRoot;lockPath=$fixtureFile;kind='project';extra='deny'}) -Compress),

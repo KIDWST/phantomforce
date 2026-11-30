@@ -10,10 +10,10 @@ import { googleProjectGatePath } from "./google-grant-lifecycle-gate.js";
 import { createNativeGoogleConfigurationStore } from "./native-gmail-configuration.js";
 import { assertNativeGooglePrivateDirectory, loadNativeGoogleEncryption } from "./native-gmail-encryption.js";
 import { nativeGooglePrivateRoots } from "./native-gmail-paths.js";
-import { createNativeGmailSlotStore } from "./native-gmail-store.js";
+import { createNativeGmailSlotStore, inspectNativeGmailSlotPending } from "./native-gmail-store.js";
 
 export type NativeGoogleStartupLock = { root: string; lockPath: string; kind: "project" | "vault" | "cache" | "acl" | "youtube-cache" | "oauth-state" | "oauth-master" | "operator-config" | "attempt" }
-  | { root: string; lockPath: string; kind: "youtube-pending" | "vault-pending" | "lifecycle-pending"; sha256: string; byteLength: number };
+  | { root: string; lockPath: string; kind: "youtube-pending" | "vault-pending" | "lifecycle-pending" | "slot-pending"; sha256: string; byteLength: number };
 export type NativeGoogleStartupPlan = { version: 1; complete: boolean; reason: string; remainingLocks: number; manifest: NativeGoogleStartupLock[] };
 const maxEntries = 2048, maxLocks = 512, maxManifestBytes = 128 * 1024;
 const same = (a: string, b: string) => process.platform === "win32" ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b);
@@ -39,7 +39,7 @@ export async function readNativeGoogleStartupPlan(source: Record<string, string 
     const directory = (root: string) => { const value = resolve(root); let row = expected.get(value); if (!row) { row = { files: new Set(), directories: new Set() }; expected.set(value, row); } return row; };
     const data = (root: string, name: string) => { directory(root).files.add(name); };
     const child = (root: string, name: string) => { directory(root).directories.add(name); directory(join(root, name)); };
-    const add = (root: string, lockPath: string, kind: Exclude<NativeGoogleStartupLock["kind"], "youtube-pending" | "vault-pending" | "lifecycle-pending">) => {
+    const add = (root: string, lockPath: string, kind: Exclude<NativeGoogleStartupLock["kind"], "youtube-pending" | "vault-pending" | "lifecycle-pending" | "slot-pending">) => {
       root = resolve(root); lockPath = resolve(lockPath);
       if (!same(dirname(lockPath), root)) fail("GOOGLE_STARTUP_INDEX_INVALID");
       const key = process.platform === "win32" ? lockPath.toLowerCase() : lockPath;
@@ -93,6 +93,22 @@ export async function readNativeGoogleStartupPlan(source: Record<string, string 
           cursor = batch.nextCursor || undefined;
         } while (cursor);
       } finally { await store.close(); }
+      const slotPending: string[] = [];
+      await list(roots.attempts, (name, isDirectory) => {
+        const match = /^gslot_([a-f0-9]{64})\.json\.pending$/u.exec(name);
+        if (!isDirectory && match) slotPending.push(match[1]);
+      });
+      for (const slotDigest of slotPending) {
+        const receipt = await inspectNativeGmailSlotPending(slotDigest, { root: roots.attempts, env, quiescent: true });
+        if (!receipt) fail("GOOGLE_STARTUP_SLOT_STORAGE");
+        const path = resolve(receipt.path), name = basename(path), key = process.platform === "win32" ? path.toLowerCase() : path;
+        if (!same(dirname(path), roots.attempts) || name !== "gslot_" + slotDigest + ".json.pending" || paths.has(key)
+          || !/^[a-f0-9]{64}$/u.test(receipt.sha256) || !Number.isSafeInteger(receipt.byteLength) || receipt.byteLength < 1 || receipt.byteLength > 196608) fail("GOOGLE_STARTUP_INDEX_INVALID");
+        const main = path.slice(0, -8);
+        data(roots.attempts, basename(main)); add(roots.attempts, main + ".lock", "attempt");
+        paths.add(key); manifest.push({ root: roots.attempts, lockPath: path, kind: "slot-pending", sha256: receipt.sha256, byteLength: receipt.byteLength });
+        if (manifest.length > maxLocks) fail("GOOGLE_STARTUP_CAPACITY"); data(roots.attempts, name); existingLocks.add(path);
+      }
     }
     for (const project of roots.projects) {
       child(join(roots.base, "projects"), basename(project.root));
@@ -102,6 +118,7 @@ export async function readNativeGoogleStartupPlan(source: Record<string, string 
       add(project.lifecycle, googleProjectGatePath(project.projectId, project.lifecycle), "project");
       if (!encryption.ready) continue;
       const lifecycle = createGoogleGrantLifecycle({ root: project.lifecycle, env, vault: { root: project.vault, env },
+        nativeRegistry: { gmailRoot: roots.attempts },
         registry: { projectId: project.projectId, revision: 1, clientIds: configuration.clients.filter(row => row.projectId === project.projectId).map(row => row.clientId).sort(), legacyCoverage: configuration.legacyCoverage },
         authorize: async () => false, youtube: { root: project.youtube }, mailbox: { root: project.cache, policyRoot: project.policies, authorize: async () => { throw new Error("No mailbox authorization during startup discovery."); } } });
       data(project.lifecycle, basename(lifecycle.journalPath));

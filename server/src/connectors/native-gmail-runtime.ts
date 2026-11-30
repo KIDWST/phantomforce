@@ -11,7 +11,9 @@ import { createGmailMailboxAuthorizer, createGmailMailboxAccessPolicy, loadCurre
 import { configuredGoogleOAuthClients, parseGoogleOAuthClients, exchangeGoogleOAuthCode, refreshGoogleOAuthToken, type GoogleOAuthTransportOptions, type GoogleOAuthClientConfiguration } from "./google-oauth-client.js";
 import { createGoogleOAuthStart, consumeGoogleOAuthState } from "./google-oauth-state.js";
 import { nativeGooglePrivateRoots, nativeGoogleProjectRoots } from "./native-gmail-paths.js";
-import { createNativeGmailSlotStore, type NativeGmailActive, type NativeGmailAttempt, type NativeGmailSlot } from "./native-gmail-store.js";
+import { createNativeGmailSlotStore, nativeGmailSlotRegistryWriteReceipts, type NativeGmailActive, type NativeGmailAttempt, type NativeGmailSlot } from "./native-gmail-store.js";
+import { nativeGmailRegistryActiveFields, nativeGmailRegistryAttemptFields, inspectNativeGoogleRegistryWriteReceipt } from "./native-google-registry.js";
+import { runNativeGoogleRegistryMaintenance } from "./native-google-registry-maintenance.js";
 import { verifyNativeGmailProfile } from "./native-gmail-profile.js";
 import { readGmailInbox, type GmailInboxContinuation, type GmailInboxLimits } from "./gmail-inbox-reader.js";
 import { gmailMailboxFamilyId, type GmailMailboxAuthorizationRequest, type GmailMailboxCachedItem } from "./gmail-mailbox-cache.js";
@@ -72,7 +74,8 @@ export function createNativeGmailRuntime(input: NativeGmailRuntimeOptions = {}) 
   const activeMutations = new Set<symbol>();
   const configurationRollbacks: Array<() => Promise<unknown>> = [];
   const activeExecutions = new Set<string>();
-  function slotStore() { return store ||= createNativeGmailSlotStore({ root: roots.attempts, env, now }); }
+  function slotStore() { return store ||= createNativeGmailSlotStore({ root: roots.attempts, env, now,
+    registryProjects: roots.projects.map(value => ({ projectId: value.projectId, gateRoot: value.lifecycle })) }); }
   const stamp = () => new Date(now()).toISOString();
   function clientFor(key: string) { const client = clients.find(value => value.key === key && value.features.includes("gmail-inbox")); if (!client) fail("NATIVE_GMAIL_SETUP", 503); return client; }
   function callbackAllowed(client: ReturnType<typeof clientFor>) { const url = new URL(client.redirectUri); return origins.includes(url.origin) && callbackPaths.includes(url.pathname); }
@@ -108,7 +111,7 @@ export function createNativeGmailRuntime(input: NativeGmailRuntimeOptions = {}) 
     const paths = roots.projects.find(value => value.projectId === projectId); if (!paths) fail("NATIVE_GMAIL_SETUP", 503);
     const coordinator = createGoogleGrantLifecycle({ root: paths.lifecycle, env, now, vault: { root: paths.vault, env, now },
       registry: { projectId, revision: 1, clientIds: clients.filter(client => client.projectId === projectId).map(client => client.clientId).sort(), legacyCoverage: coverage(projectId) }, youtube: { root: paths.youtube },
-      authorize: async ({ actor, action, tenantIds }) => {
+      nativeRegistry: { gmailRoot: roots.attempts }, authorize: async ({ actor, action, tenantIds }) => {
         if (closed || configurationChanging) return false;
         if (actor.kind === "sync_worker") { if (action !== "read") return false; const current = await workerCurrent(actor.workerCapability); return current.claims.approverUserId === actor.actorId && tenantIds.length === 1 && tenantIds[0] === current.claims.tenantId; }
         const fresh = await loadSession(actor.sessionId); if (!fresh || fresh.userId !== actor.actorId || fresh.authSessionId !== actor.sessionId || fresh.id !== "db:" + actor.sessionId) return false;
@@ -158,6 +161,26 @@ export function createNativeGmailRuntime(input: NativeGmailRuntimeOptions = {}) 
     if (!attempt || attempt.id !== id || attempt.version !== version || attempt.actorId !== ctx.userId || attempt.sessionHash !== hash(ctx.authSessionId)) fail("NATIVE_GMAIL_ATTEMPT", 403);
     return attempt;
   }
+  async function registeredUpdate(owner: Awaited<ReturnType<typeof human>>, original: NativeGmailSlot, mutate: (draft: NativeGmailSlot) => void,
+    admissions: Array<{ component: "active" | "attempt"; binding: GoogleGrantBinding; authorizationFence?: NonNullable<NativeGmailAttempt["authorizationFence"]>;
+      authorizationReceipt?: unknown; tokens?: unknown; authorizationAttemptVersion?: number }>) {
+    const next = structuredClone(original); mutate(next);
+    const writes = [];
+    for (const admission of admissions) {
+      const coordinator = project(admission.binding.identity.projectId), value = next[admission.component]; if (!value) fail("NATIVE_GMAIL_CONFLICT");
+      const providerFields = admission.component === "active" ? nativeGmailRegistryActiveFields(next.active!) : nativeGmailRegistryAttemptFields(next.attempt!);
+      const authorizationFence = admission.authorizationFence || await coordinator.captureAuthorizationFence(owner.actor, { tenantId: original.tenantId, clientId: admission.binding.identity.clientId });
+      const prepared = await coordinator.prepareNativeGmailRegistryWrite(owner.actor, admission.binding, { providerFields, instanceId: randomBytes(32).toString("base64url"), expectedSlotRevision: original.revision,
+        authorizationFence, ...(admission.authorizationReceipt ? { authorizationReceipt: admission.authorizationReceipt, tokens: admission.tokens, authorizationAttemptVersion: admission.authorizationAttemptVersion } : {}) });
+      value.registryInstance = prepared.instance; writes.push({ instance: prepared.instance, permit: prepared.permit });
+    }
+    const saved = await slotStore().update(original.tenantId, { expectedRevision: original.revision, registryWrites: writes }, draft => { Object.assign(draft, next); });
+    for (const receipt of nativeGmailSlotRegistryWriteReceipts(saved)) {
+      // This is deliberately after the slot gate has been released.
+      await project(inspectNativeGoogleRegistryWriteReceipt(receipt).scope.projectId).acknowledgeNativeGmailRegistryWrite(receipt);
+    }
+    return saved;
+  }
   async function failCurrentInstall(ctx: NativeGmailRequestContext, original: NativeGmailAttempt, clearCandidate: boolean) {
     const current = await slotStore().read(ctx.tenantId);
     const matches = (saved: NativeGmailSlot) => saved.version === original.expectedConnectionVersion
@@ -167,7 +190,7 @@ export function createNativeGmailRuntime(input: NativeGmailRuntimeOptions = {}) 
     await slotStore().update(ctx.tenantId, { expectedRevision: current.revision }, draft => {
       if (!matches(draft)) fail("NATIVE_GMAIL_CONFLICT");
       draft.attempt!.phase = "failed"; draft.attempt!.errorCode = "FRESH_AUTHORIZATION_REQUIRED";
-      if (clearCandidate) draft.attempt!.candidate = null;
+      if (clearCandidate) { draft.attempt!.candidate = null; if (!draft.attempt!.expectedPrincipal) delete draft.attempt!.registryInstance; }
     });
   }
   async function installedReceipt(ctx: NativeGmailRequestContext, slot: NativeGmailSlot, attempt: NativeGmailAttempt) {
@@ -182,7 +205,7 @@ export function createNativeGmailRuntime(input: NativeGmailRuntimeOptions = {}) 
     const coordinator = project(attempt.projectId), metadata = await coordinator.mailboxMetadata(owner.actor, candidate.binding);
     if (metadata.mailbox.mailboxEmail !== candidate.mailbox.mailboxEmail || metadata.mailbox.revision !== candidate.mailbox.revision || metadata.epoch !== candidate.epoch) fail("NATIVE_GMAIL_CONFLICT");
     const version = slot.version + 1, at = stamp(), approveAutoSync = attempt.autoSync && attempt.actorId === ctx.userId;
-    slot = await slotStore().update(ctx.tenantId, { expectedRevision: slot.revision }, draft => {
+    slot = await registeredUpdate(owner, slot, draft => {
       draft.version = version; draft.job = null;
       draft.active = { id: googleGrantBindingId(candidate!.binding), clientKey: attempt.clientKey, projectId: attempt.projectId, binding: candidate!.binding, mailbox: metadata.mailbox,
         groupEpoch: metadata.groupEpoch, epoch: metadata.epoch, status: "connected", committedRevision: metadata.cacheRevision,
@@ -190,7 +213,7 @@ export function createNativeGmailRuntime(input: NativeGmailRuntimeOptions = {}) 
         autoSync: { enabled: approveAutoSync, approval: approveAutoSync ? { id: newId(), approverUserId: ctx.userId, approvedAt: at, connectionVersion: version,
           bindingRevision: metadata.mailbox.revision, groupEpoch: metadata.groupEpoch, epoch: metadata.epoch, policyRevision: metadata.policyRevision, nextRunAt: at, pausedReason: null } : null } };
       draft.attempt!.phase = "completed"; draft.attempt!.authorizationUrl = null; draft.attempt!.errorCode = null; draft.attempt!.candidate!.phase = "publish";
-    });
+    }, [{ component: "active", binding: candidate.binding }]);
     return installedReceipt(ctx, slot, slot.attempt!);
   }
   const itemDto = (row: GmailMailboxCachedItem) => ({ id: row.message.id, version: row.version, subject: row.message.subject, body: row.message.body,
@@ -374,6 +397,12 @@ export function createNativeGmailRuntime(input: NativeGmailRuntimeOptions = {}) 
       const fields = checked(z.object({ clientKey: reference, intent: z.enum(["connect", "reconnect"]), connectionId: reference.optional(), expectedConnectionVersion: integer,
         routing: z.object({ mode: z.literal("dedicated") }).strict(), autoSync: z.object({ enabled: z.boolean() }).strict() }).strict(), raw), client = clientFor(fields.clientKey);
       if (!callbackAllowed(client)) fail("NATIVE_GMAIL_SETUP", 503);
+      const coordinator = project(client.projectId); await coordinator.initialize();
+      const registryReady = await runNativeGoogleRegistryMaintenance(coordinator, { root: roots.attempts, env, now,
+        registryProjects: roots.projects.map(value => ({ projectId: value.projectId, gateRoot: value.lifecycle })), limit: 1, budgetMs: 5000, forceCoverage: true });
+      if (!registryReady.coverageReady || registryReady.unavailable) fail("NATIVE_GMAIL_UNAVAILABLE", 503);
+      // Coverage/adoption can advance the private slot CAS. Read current state
+      // only after those independent project and slot operations have finished.
       let slot = await slotStore().read(owner.ctx.tenantId); if (slot.version !== fields.expectedConnectionVersion) fail("NATIVE_GMAIL_CONFLICT");
       // Older, uninstalled pre-authorization journals cannot establish a new
       // credential identity. Replace only unconsumed attempts, never an install.
@@ -389,7 +418,6 @@ export function createNativeGmailRuntime(input: NativeGmailRuntimeOptions = {}) 
         fail("NATIVE_GMAIL_PENDING");
       }
       if (fields.intent === "connect" ? Boolean(slot.active) : !slot.active || fields.connectionId !== slot.active.id || fields.clientKey !== slot.active.clientKey) fail("MAILBOX_DISCONNECT_REQUIRED");
-      const coordinator = project(client.projectId); await coordinator.initialize();
       const snapshot = slot.active ? await coordinator.inspectBinding(owner.actor, slot.active.binding) : { credentialRevision: 0, bindingRevision: 0 };
       const authorizationFence = await coordinator.captureAuthorizationFence(owner.actor, { tenantId: owner.ctx.tenantId, clientId: client.clientId });
       const attempt: NativeGmailAttempt = { id: newId(), version: slot.pendingVersion + 1, phase: "preparing", intent: fields.intent, actorId: owner.ctx.userId, sessionHash: hash(owner.ctx.authSessionId),
@@ -397,7 +425,8 @@ export function createNativeGmailRuntime(input: NativeGmailRuntimeOptions = {}) 
         expectedCredentialRevision: snapshot.credentialRevision, expectedBindingRevision: snapshot.bindingRevision, expectedPrincipal: slot.active?.binding.identity.principal || null,
         ...(slot.active ? bindingAuthorizationId(slot.active.binding) ? { authorizationId: bindingAuthorizationId(slot.active.binding) } : {} : { authorizationId: randomBytes(32).toString("base64url") }),
         authorizationFence, stateDigest: null, authorizationUrl: null, autoSync: fields.autoSync.enabled, errorCode: null, candidate: null };
-      slot = await slotStore().update(owner.ctx.tenantId, { expectedRevision: slot.revision }, draft => { draft.pendingVersion = attempt.version; draft.attempt = attempt; });
+      slot = await registeredUpdate(owner, slot, draft => { draft.pendingVersion = attempt.version; draft.attempt = attempt; },
+        slot.active ? [{ component: "attempt", binding: slot.active.binding, authorizationFence }] : []);
       const start = await createGoogleOAuthStart({ tenantId: owner.ctx.tenantId, actorId: owner.ctx.userId, sessionId: owner.ctx.authSessionId, client: { projectId: client.projectId, clientId: client.clientId, redirectUri: client.redirectUri },
         feature: "gmail-inbox", ...(attempt.authorizationId ? { authorizationId: attempt.authorizationId } : {}), connectionRevision: attempt.version, authorizationFence }, stateOptions);
       const state = new URL(start.authorizationUrl).searchParams.get("state")!;
@@ -440,7 +469,8 @@ export function createNativeGmailRuntime(input: NativeGmailRuntimeOptions = {}) 
         if (attempt.intent === "reconnect" && (!slot.active || googleGrantBindingId(binding) !== slot.active.id || verified.mailboxEmail !== slot.active.mailbox.mailboxEmail || snapshot.credentialRevision !== attempt.expectedCredentialRevision || snapshot.bindingRevision !== attempt.expectedBindingRevision)) fail("NATIVE_GMAIL_ACCOUNT");
         const epoch = newId(), credentialRevision = attempt.intent === "reconnect" ? attempt.expectedCredentialRevision : snapshot.credentialRevision, bindingRevision = attempt.intent === "reconnect" ? attempt.expectedBindingRevision : snapshot.bindingRevision;
         const box = { tenantId: owner.ctx.tenantId, connectionId: googleGrantBindingId(binding), principalId: exchanged.identity.subject, mailboxEmail: verified.mailboxEmail, revision: String(bindingRevision + 1) };
-        slot = await slotStore().update(owner.ctx.tenantId, { expectedRevision: slot.revision }, draft => { draft.attempt!.phase = "installing"; draft.attempt!.candidate = { binding, mailbox: box, expectedCredentialRevision: credentialRevision, expectedBindingRevision: bindingRevision, groupEpoch: snapshot.groupEpoch, epoch, phase: "vault", verifiedAt: verified.verifiedAt }; });
+        slot = await registeredUpdate(owner, slot, draft => { draft.attempt!.phase = "installing"; draft.attempt!.candidate = { binding, mailbox: box, expectedCredentialRevision: credentialRevision, expectedBindingRevision: bindingRevision, groupEpoch: snapshot.groupEpoch, epoch, phase: "vault", verifiedAt: verified.verifiedAt }; },
+          [{ component: "attempt", binding, authorizationFence: exchanged.authorizationFence, authorizationReceipt: exchanged.authorizationReceipt, tokens: exchanged.tokens, authorizationAttemptVersion: attempt.version }]);
         const authorizationProof = authorizationId ? { authorizationReceipt: exchanged.authorizationReceipt, authorizationAttemptVersion: attempt.version } : {};
         if (attempt.intent === "reconnect") await coordinator.installReconnect(owner.actor, binding, exchanged.tokens, { credentialRevision, bindingRevision, authorizationFence: exchanged.authorizationFence, newEpoch: epoch, verifiedMailboxEmail: verified.mailboxEmail, ...authorizationProof });
         else {
@@ -579,6 +609,9 @@ export function createNativeGmailRuntime(input: NativeGmailRuntimeOptions = {}) 
             // open human login or mailbox auto-sync approval. No provider reads.
             const remainingBudget = () => Math.min(5000, Math.floor(deadline - performance.now()));
             let remaining = remainingBudget();
+            if (remaining > 0) report.unavailable += (await runNativeGoogleRegistryMaintenance(coordinator, { root: roots.attempts, env, now,
+              registryProjects: roots.projects.map(value => ({ projectId: value.projectId, gateRoot: value.lifecycle })), limit: 1, budgetMs: remaining })).unavailable;
+            remaining = remainingBudget();
             if (remaining > 0) report.unavailable += (await coordinator.runGoogleRetirementBatch({ limit: 1, budgetMs: remaining })).unavailable;
             remaining = remainingBudget();
             if (remaining > 0) report.unavailable += (await coordinator.expireYouTubeDataBatch({ limit: 1, budgetMs: remaining })).unavailable;

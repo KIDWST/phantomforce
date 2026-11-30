@@ -10,6 +10,14 @@ import { isAbsolute, join, parse, resolve, sep } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { GoogleGrantBindingSchema, googleGrantBindingId } from "./google-grant-vault.js";
+import { NativeGoogleRegistryInstanceSchema, NativeGoogleRegistryCleanupScopeSchema, nativeGmailRegistryActiveFields, nativeGmailRegistryAttemptFields,
+  nativeGoogleRegistryPayloadDigest, nativeGoogleBindingFingerprint, nativeGoogleSlotDigest, consumeNativeGoogleRegistryForwardPermit,
+  assertNativeGoogleRegistryPublication, completeNativeGoogleRegistryPublication, closeNativeGoogleRegistryPublication,
+  assertNativeGoogleRegistryCleanup, completeNativeGoogleRegistryCleanup, closeNativeGoogleRegistryCleanup,
+  NativeGoogleRegistryCoverageScopeSchema, assertNativeGoogleRegistryCoverage, completeNativeGoogleRegistryCoverage, closeNativeGoogleRegistryCoverage,
+  issueNativeGoogleRegistryLegacyObservation, type NativeGoogleRegistryLegacyObservation,
+  type NativeGoogleRegistryInstance, type NativeGoogleRegistryForwardPermit, type NativeGoogleRegistryPublication,
+  type NativeGoogleRegistryWriteReceipt, type NativeGoogleRegistryStoreExpected, type NativeGoogleRegistryCleanupClaim, type NativeGoogleRegistryCoverageClaim } from "./native-google-registry.js";
 
 const integer = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER);
 const tenant = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/u);
@@ -39,6 +47,7 @@ export const NativeGmailSyncApprovalSchema = z.object({ id: opaque, approverUser
   nextRunAt: stamp, pausedReason: code.nullable() }).strict();
 export type NativeGmailSyncApproval = z.infer<typeof NativeGmailSyncApprovalSchema>;
 export const NativeGmailActiveSchema = z.object({ id: z.string().regex(/^ggb_[a-f0-9]{40}$/u), clientKey: label, projectId: label,
+  registryInstance: NativeGoogleRegistryInstanceSchema.optional(),
   binding: GoogleGrantBindingSchema, mailbox, groupEpoch: integer, epoch: opaque,
   status: z.enum(["connected", "needs_reauthorization", "attention"]), committedRevision: integer, committedAt: stamp.nullable(),
   lastSyncedAt: stamp.nullable(), lastErrorCode: code.nullable(),
@@ -49,6 +58,7 @@ export const NativeGmailInstallIntentSchema = z.object({ binding: GoogleGrantBin
   phase: z.enum(["vault", "policy", "cache", "publish"]), verifiedAt: stamp }).strict();
 export type NativeGmailInstallIntent = z.infer<typeof NativeGmailInstallIntentSchema>;
 export const NativeGmailAttemptSchema = z.object({ id: opaque, version: integer,
+  registryInstance: NativeGoogleRegistryInstanceSchema.optional(),
   phase: z.enum(["preparing", "pending", "exchanging", "installing", "completed", "failed", "cancelled"]),
   intent: z.enum(["connect", "reconnect"]), actorId: reference, sessionHash: digest, clientKey: label, projectId: label,
   clientConfigDigest: digest, createdAt: stamp, expiresAt: stamp, expectedConnectionVersion: integer,
@@ -75,6 +85,15 @@ export const NativeGmailSlotSchema = z.object({ schemaVersion: z.literal(1), ten
   attempt: NativeGmailAttemptSchema.nullable(), job: NativeGmailJobSchema.nullable() }).strict().superRefine((slot, ctx) => {
   const invalid = () => ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid native Gmail journal links." });
   const active = slot.active, attempt = slot.attempt, approval = active?.autoSync.approval;
+  for (const component of ["active", "attempt"] as const) {
+    const value = slot[component], instance = value?.registryInstance; if (!instance) continue;
+    const fields = component === "active" ? nativeGmailRegistryActiveFields(slot.active!) : nativeGmailRegistryAttemptFields(slot.attempt!);
+    const binding = component === "active" ? slot.active!.binding : slot.attempt!.candidate?.binding;
+    if (instance.tenantId !== slot.tenantId || instance.slotDigest !== nativeGoogleSlotDigest(slot.tenantId) || instance.component !== component
+      || instance.projectId !== value!.projectId || instance.payloadDigest !== nativeGoogleRegistryPayloadDigest(fields)
+      || binding && instance.bindingFingerprint !== nativeGoogleBindingFingerprint(binding)
+      || component === "attempt" && !slot.attempt!.expectedPrincipal && !slot.attempt!.candidate) invalid();
+  }
   if (active && (!linked(active.binding, active.mailbox, slot.tenantId, active.projectId) || active.id !== active.mailbox.connectionId
     || (active.autoSync.enabled && !approval))) invalid();
   if (active && approval && (approval.connectionVersion !== slot.version || approval.bindingRevision !== active.mailbox.revision
@@ -107,6 +126,7 @@ const envelopeSchema = z.object({ schemaVersion: z.literal(1), algorithm: z.lite
 type Envelope = z.infer<typeof envelopeSchema>;
 const MAX_PLAIN_BYTES = 128 * 1024, MAX_ENVELOPE_BYTES = 192 * 1024, CURSOR_TTL_MS = 60_000;
 const messages = { GMAIL_SLOT_INPUT: "Check the private Gmail connection journal fields.",
+  GMAIL_SLOT_REGISTRY: "A current exact native Gmail registry permit is required.",
   GMAIL_SLOT_ENCRYPTION: "Dedicated Gmail connection journal encryption is unavailable.",
   GMAIL_SLOT_STORAGE: "The encrypted Gmail connection journal needs administrator review. Saved data was preserved.",
   GMAIL_SLOT_CONFLICT: "The Gmail connection changed. Reload before retrying.", GMAIL_SLOT_BUSY: "Gmail connection storage is busy. Retry shortly.",
@@ -121,8 +141,12 @@ function checked<T extends z.ZodTypeAny>(schema: T, value: unknown): z.output<T>
 const tenantDigest = (tenantId: string) => createHash("sha256").update(JSON.stringify(["native-gmail-slot-tenant-v1", tenantId])).digest("hex");
 const comparable = (path: string) => process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path);
 const queues = new Map<string, Promise<unknown>>();
-type Context = { root: string; key: Buffer; keyId: string; now: () => number };
-export type NativeGmailSlotStoreOptions = { root: string; env?: Record<string, string | undefined>; now?: () => number };
+type Context = { root: string; key: Buffer; keyId: string; now: () => number; registryProjects: Array<{ projectId: string; gateRoot: string }> };
+const storedMetadata = new WeakMap<NativeGmailSlot, { sha256: string; byteLength: number }>();
+export type NativeGmailSlotStoreOptions = { root: string; env?: Record<string, string | undefined>; now?: () => number; registryProjects?: Array<{ projectId: string; gateRoot: string }> };
+export type NativeGmailSlotRegistryWrite = { permit: NativeGoogleRegistryForwardPermit; instance: NativeGoogleRegistryInstance };
+const writeReceipts = new WeakMap<NativeGmailSlot, NativeGoogleRegistryWriteReceipt[]>();
+export function nativeGmailSlotRegistryWriteReceipts(slot: NativeGmailSlot) { return [...(writeReceipts.get(slot) || [])]; }
 export type NativeGmailSlotScan = { items: NativeGmailSlot[]; visited: number; unavailable: number; nextCursor: string | null };
 function context(options: NativeGmailSlotStoreOptions): Context {
   if (!options || typeof options.root !== "string" || !isAbsolute(options.root) || options.root.length > 4096
@@ -131,7 +155,9 @@ function context(options: NativeGmailSlotStoreOptions): Context {
   const secret = source.PHANTOMFORCE_OAUTH_VAULT_SECRET, keyId = source.PHANTOMFORCE_OAUTH_VAULT_KEY_ID, now = options.now ?? Date.now;
   if (typeof secret !== "string" || secret.length < 32 || secret.length > 4096 || secret !== secret.trim()
     || /[\u0000-\u001f\u007f]/u.test(secret) || !envelopeSchema.shape.keyId.safeParse(keyId).success || typeof now !== "function") fail("GMAIL_SLOT_ENCRYPTION", 503);
-  return { root, keyId: keyId!, key: createHash("sha256").update("phantomforce:native-gmail-slot:v1\0").update(secret).digest(), now };
+  const registryProjects = checked(z.array(z.object({ projectId: label, gateRoot: z.string().refine(value => isAbsolute(value) && !/[\u0000-\u001f\u007f]/u.test(value)) }).strict()).max(20)
+    .refine(values => new Set(values.map(value => value.projectId)).size === values.length), options.registryProjects || []).map(value => ({ ...value, gateRoot: resolve(value.gateRoot) }));
+  return { root, keyId: keyId!, key: createHash("sha256").update("phantomforce:native-gmail-slot:v1\0").update(secret).digest(), now, registryProjects };
 }
 function currentTime(ctx: Context) {
   const value = ctx.now(); if (!Number.isSafeInteger(value) || value < 1 || value > 8_640_000_000_000_000) fail("GMAIL_SLOT_INPUT", 400); return value;
@@ -162,9 +188,9 @@ const aad = (value: Envelope) => Buffer.from(JSON.stringify(["phantomforce.nativ
 function decoded(value: string) {
   const bytes = Buffer.from(value, "base64"); if (bytes.toString("base64") !== value) fail("GMAIL_SLOT_STORAGE", 503); return bytes;
 }
-async function readDigest(ctx: Context, hash: string): Promise<NativeGmailSlot | null> {
+async function readDigest(ctx: Context, hash: string, pending = false): Promise<NativeGmailSlot | null> {
   if (!await safeRoot(ctx, false)) return null;
-  const path = join(ctx.root, "gslot_" + hash + ".json"), before = await safeLeaf(path, true);
+  const path = join(ctx.root, "gslot_" + hash + ".json" + (pending ? ".pending" : "")), before = await safeLeaf(path, true);
   if (!before) return null;
   const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW || 0));
   try {
@@ -178,7 +204,7 @@ async function readDigest(ctx: Context, hash: string): Promise<NativeGmailSlot |
     }
     const after = await safeLeaf(path);
     if (!after || after.dev !== info.dev || after.ino !== info.ino) fail("GMAIL_SLOT_STORAGE", 503);
-    const envelope = envelopeSchema.parse(JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(Buffer.concat(chunks))));
+    const bytes = Buffer.concat(chunks), envelope = envelopeSchema.parse(JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(bytes)));
     if (envelope.tenantDigest !== hash || envelope.keyId !== ctx.keyId) fail("GMAIL_SLOT_STORAGE", 503);
     const iv = decoded(envelope.iv), tag = decoded(envelope.tag), ciphertext = decoded(envelope.ciphertext);
     if (iv.length !== 12 || tag.length !== 16 || ciphertext.length > MAX_PLAIN_BYTES) fail("GMAIL_SLOT_STORAGE", 503);
@@ -187,8 +213,23 @@ async function readDigest(ctx: Context, hash: string): Promise<NativeGmailSlot |
     if (plain.length > MAX_PLAIN_BYTES) fail("GMAIL_SLOT_STORAGE", 503);
     const slot = NativeGmailSlotSchema.parse(JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(plain)));
     if (tenantDigest(slot.tenantId) !== hash || slot.revision !== envelope.documentRevision) fail("GMAIL_SLOT_STORAGE", 503);
-    return slot;
+    storedMetadata.set(slot, { sha256: createHash("sha256").update(bytes).digest("hex"), byteLength: bytes.length }); return slot;
   } finally { await handle.close(); }
+}
+async function pendingReceipt(ctx: Context, hash: string) {
+  const current = await readDigest(ctx, hash), pending = await readDigest(ctx, hash, true); if (!pending) return null;
+  const metadata = storedMetadata.get(pending)!;
+  if (pending.revision !== (current?.revision || 0) + 1
+    && !(current && pending.revision === current.revision && metadata.sha256 === storedMetadata.get(current)?.sha256)) fail("GMAIL_SLOT_STORAGE", 503);
+  return { path: join(ctx.root, "gslot_" + hash + ".json.pending"), ...metadata };
+}
+async function clearPending(ctx: Context, hash: string, cleanup?: CleanupAuthorization) {
+  const receipt = await pendingReceipt(ctx, hash); if (!receipt) return;
+  const repeated = await pendingReceipt(ctx, hash);
+  if (!repeated || repeated.sha256 !== receipt.sha256 || repeated.byteLength !== receipt.byteLength) fail("GMAIL_SLOT_STORAGE", 503);
+  await safeRoot(ctx, false); await safeLeaf(receipt.path);
+  if (cleanup) assertNativeGoogleRegistryCleanup(cleanup.capability, cleanup.expected);
+  await unlink(receipt.path);
 }
 async function lock(ctx: Context, path: string) {
   const target = path + ".lock", deadline = performance.now() + 3000;
@@ -210,7 +251,9 @@ async function syncDirectory(ctx: Context) {
   catch (error) { if (process.platform !== "win32" || !["EPERM", "EACCES", "EISDIR", "EINVAL", "ENOTSUP"].includes(String((error as NodeJS.ErrnoException).code))) throw error; }
   finally { await handle?.close(); }
 }
-async function write(ctx: Context, slot: NativeGmailSlot) {
+type Publication = { token: NativeGoogleRegistryPublication; expected: NativeGoogleRegistryStoreExpected };
+type CleanupAuthorization = { capability: NativeGoogleRegistryCleanupClaim["capability"]; expected: Parameters<typeof assertNativeGoogleRegistryCleanup>[1] };
+async function write(ctx: Context, slot: NativeGmailSlot, publications: Publication[] = [], cleanup?: CleanupAuthorization) {
   const plain = Buffer.from(JSON.stringify(slot)); if (plain.length > MAX_PLAIN_BYTES) fail("GMAIL_SLOT_CAPACITY");
   const hash = tenantDigest(slot.tenantId), path = join(ctx.root, "gslot_" + hash + ".json"), pending = path + ".pending";
   const envelope: Envelope = { schemaVersion: 1, algorithm: "aes-256-gcm", tenantDigest: hash, documentRevision: slot.revision,
@@ -219,19 +262,46 @@ async function write(ctx: Context, slot: NativeGmailSlot) {
   envelope.ciphertext = Buffer.concat([cipher.update(plain), cipher.final()]).toString("base64"); envelope.tag = cipher.getAuthTag().toString("base64");
   const serialized = JSON.stringify(envelopeSchema.parse(envelope)); if (Buffer.byteLength(serialized) > MAX_ENVELOPE_BYTES) fail("GMAIL_SLOT_CAPACITY");
   await safeRoot(ctx, false); await safeLeaf(path, true);
-  if (await safeLeaf(pending, true)) await unlink(pending);
-  let handle;
+  await clearPending(ctx, hash, cleanup);
+  let handle, owned = false;
   try {
-    handle = await open(pending, "wx", 0o600); await handle.writeFile(serialized); await handle.sync(); await handle.close(); handle = undefined;
+    handle = await open(pending, "wx", 0o600); owned = true; await handle.writeFile(serialized); await handle.sync(); await handle.close(); handle = undefined;
     await safeRoot(ctx, false); await safeLeaf(pending); await safeLeaf(path, true);
+    for (const publication of publications) assertNativeGoogleRegistryPublication(publication.token, publication.expected);
+    if (cleanup) assertNativeGoogleRegistryCleanup(cleanup.capability, cleanup.expected);
     await rename(pending, path); await syncDirectory(ctx);
-  } finally { await handle?.close(); await unlink(pending).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }); }
+  } finally { await handle?.close(); if (owned) await unlink(pending).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }); }
 }
 function empty(tenantId: string): NativeGmailSlot {
   return { schemaVersion: 1, tenantId, revision: 0, version: 0, pendingVersion: 0, active: null, attempt: null, job: null };
 }
 async function sanitized<T>(work: () => Promise<T>) {
-  try { return await work(); } catch (error) { if (error instanceof NativeGmailSlotStoreError) throw error; return fail("GMAIL_SLOT_STORAGE", 503); }
+  try { return await work(); } catch (error) { if (error instanceof NativeGmailSlotStoreError) throw error;
+    if ((error as { code?: string }).code === "GOOGLE_NATIVE_REGISTRY_PERMIT") fail("GMAIL_SLOT_REGISTRY"); return fail("GMAIL_SLOT_STORAGE", 503); }
+}
+function registryExpected(ctx: Context, instance: NativeGoogleRegistryInstance, expectedSlotRevision: number, purpose: "write" | "adopt" = "write"): NativeGoogleRegistryStoreExpected {
+  const project = ctx.registryProjects.find(value => value.projectId === instance.projectId); if (!project) fail("GMAIL_SLOT_REGISTRY");
+  return { projectId: instance.projectId, gateRoot: project.gateRoot, storageRoot: ctx.root, expectedSlotRevision, instance, purpose };
+}
+function providerFields(slot: NativeGmailSlot, component: "active" | "attempt") {
+  if (component === "active") return slot.active ? nativeGmailRegistryActiveFields(slot.active) : null;
+  return slot.attempt && (slot.attempt.expectedPrincipal || slot.attempt.candidate) ? nativeGmailRegistryAttemptFields(slot.attempt) : null;
+}
+function publicationsFor(ctx: Context, previous: NativeGmailSlot, next: NativeGmailSlot, supplied: NativeGmailSlotRegistryWrite[]) {
+  const result: Publication[] = [], remaining = [...supplied];
+  try {
+    for (const component of ["active", "attempt"] as const) {
+      const fields = providerFields(next, component); if (!fields) continue;
+      const before = providerFields(previous, component), instance = next[component]!.registryInstance;
+      if (before && nativeGoogleRegistryPayloadDigest(before) === nativeGoogleRegistryPayloadDigest(fields)
+        && JSON.stringify(previous[component]!.registryInstance) === JSON.stringify(instance)) continue;
+      if (!instance) fail("GMAIL_SLOT_REGISTRY");
+      const index = remaining.findIndex(value => JSON.stringify(value.instance) === JSON.stringify(instance)); if (index < 0) fail("GMAIL_SLOT_REGISTRY");
+      const supplied = remaining.splice(index, 1)[0], expected = registryExpected(ctx, instance, previous.revision);
+      result.push({ token: consumeNativeGoogleRegistryForwardPermit(supplied.permit, expected), expected });
+    }
+    if (remaining.length) fail("GMAIL_SLOT_REGISTRY"); return result;
+  } catch (error) { for (const item of result) closeNativeGoogleRegistryPublication(item.token); throw error; }
 }
 
 export function createNativeGmailSlotStore(options: NativeGmailSlotStoreOptions) {
@@ -252,8 +322,9 @@ export function createNativeGmailSlotStore(options: NativeGmailSlotStoreOptions)
       const tenantId = checked(tenant, tenantIdInput); currentTime(ctx);
       return sanitized(async () => await readDigest(ctx, tenantDigest(tenantId)) || empty(tenantId));
     },
-    async update(tenantIdInput: string, fieldsInput: { expectedRevision: number }, mutator: (draft: NativeGmailSlot) => void): Promise<NativeGmailSlot> {
-      const tenantId = checked(tenant, tenantIdInput), fields = checked(z.object({ expectedRevision: integer }).strict(), fieldsInput);
+    async update(tenantIdInput: string, fieldsInput: { expectedRevision: number; registryWrites?: NativeGmailSlotRegistryWrite[] }, mutator: (draft: NativeGmailSlot) => void): Promise<NativeGmailSlot> {
+      const tenantId = checked(tenant, tenantIdInput), fields = checked(z.object({ expectedRevision: integer,
+        registryWrites: z.array(z.object({ permit: z.unknown(), instance: NativeGoogleRegistryInstanceSchema }).strict()).max(2).optional() }).strict(), fieldsInput);
       if (typeof mutator !== "function") fail("GMAIL_SLOT_INPUT", 400);
       currentTime(ctx);
       const path = join(ctx.root, "gslot_" + tenantDigest(tenantId) + ".json"), prior = queues.get(path) || Promise.resolve();
@@ -271,11 +342,162 @@ export function createNativeGmailSlotStore(options: NativeGmailSlotStoreOptions)
           }
           if (draft.tenantId !== tenantId || draft.revision !== stored.revision) fail("GMAIL_SLOT_INPUT", 400);
           draft.revision++; const next = checked(NativeGmailSlotSchema, draft);
-          currentTime(ctx); await write(ctx, next); return structuredClone(next);
+          const publications = publicationsFor(ctx, stored, next, fields.registryWrites as NativeGmailSlotRegistryWrite[] || []);
+          try {
+            currentTime(ctx); await write(ctx, next, publications);
+            const receipts = publications.map(value => completeNativeGoogleRegistryPublication(value.token, value.expected, next.revision));
+            const result = structuredClone(next); writeReceipts.set(result, receipts); return result;
+          } finally { for (const publication of publications) closeNativeGoogleRegistryPublication(publication.token); }
         } finally { await release(); }
       }));
       queues.set(path, task);
       try { return await task; } finally { if (queues.get(path) === task) queues.delete(path); }
+    },
+    async cleanupRegistry(claimInput: NativeGoogleRegistryCleanupClaim) {
+      const scope = checked(NativeGoogleRegistryCleanupScopeSchema, claimInput?.scope), capability = claimInput?.capability;
+      const project = ctx.registryProjects.find(value => value.projectId === scope.projectId); if (!project) fail("GMAIL_SLOT_REGISTRY");
+      const expected = { projectId: scope.projectId, gateRoot: project.gateRoot, storageRoot: ctx.root, instance: scope.instance, claimId: scope.claimId, registryEpoch: scope.registryEpoch };
+      const assert = () => assertNativeGoogleRegistryCleanup(capability, expected); assert();
+      const hash = scope.instance.slotDigest, path = join(ctx.root, "gslot_" + hash + ".json"), prior = queues.get(path) || Promise.resolve();
+      const task = prior.catch(() => undefined).then(() => sanitized(async () => {
+        assert(); await safeRoot(ctx, true); const release = await lock(ctx, path);
+        try {
+          assert(); const stored = await readDigest(ctx, hash) || empty(scope.instance.tenantId), pending = await readDigest(ctx, hash, true);
+          await pendingReceipt(ctx, hash); assert();
+          for (const slot of [stored, pending]) if (slot) for (const component of ["active", "attempt"] as const) {
+            if (providerFields(slot, component) && !slot[component]!.registryInstance) fail("GMAIL_SLOT_REGISTRY");
+          }
+          const component = scope.instance.component;
+          const matches = (slot: NativeGmailSlot | null) => Boolean(slot?.[component]?.registryInstance
+            && JSON.stringify(slot[component]!.registryInstance) === JSON.stringify(scope.instance));
+          const inCurrent = matches(stored), inPending = matches(pending);
+          if (pending) {
+            const other = component === "active" ? "attempt" : "active";
+            if (!inPending || JSON.stringify(pending[other]) !== JSON.stringify(stored[other])
+              || component === "attempt" && (pending.version !== stored.version || JSON.stringify(pending.job) !== JSON.stringify(stored.job))
+              || component === "active" && pending.pendingVersion !== stored.pendingVersion) fail("GMAIL_SLOT_REGISTRY");
+          }
+          assert(); await clearPending(ctx, hash, { capability, expected }); assert();
+          if (!inCurrent && !inPending) return completeNativeGoogleRegistryCleanup(capability, expected, { outcome: "absent", slotRevision: stored.revision });
+          const draft = structuredClone(stored);
+          if (inCurrent) {
+            if (component === "active") { draft.active = null; draft.job = null; draft.version++; }
+            else { draft.attempt = null; draft.pendingVersion++; }
+          }
+          // A pending-only match still advances document CAS so an old permit
+          // cannot publish after its uncommitted copy has been discarded.
+          draft.revision++; const next = checked(NativeGmailSlotSchema, draft);
+          await write(ctx, next, [], { capability, expected }); assert();
+          if (await pendingReceipt(ctx, hash)) fail("GMAIL_SLOT_STORAGE", 503);
+          return completeNativeGoogleRegistryCleanup(capability, expected, { outcome: "cleared", slotRevision: next.revision });
+        } finally { await release(); }
+      }));
+      queues.set(path, task);
+      try { return await task; } finally { closeNativeGoogleRegistryCleanup(capability); if (queues.get(path) === task) queues.delete(path); }
+    },
+    async adoptRegistry(input: NativeGmailSlotRegistryWrite & { expectedRevision: number }) {
+      const instance = checked(NativeGoogleRegistryInstanceSchema, input?.instance), expectedRevision = checked(integer, input?.expectedRevision), permit = input?.permit;
+      const expected = registryExpected(ctx, instance, expectedRevision, "adopt"), path = join(ctx.root, "gslot_" + instance.slotDigest + ".json"), prior = queues.get(path) || Promise.resolve();
+      const task = prior.catch(() => undefined).then(() => sanitized(async () => {
+        await safeRoot(ctx, false); const release = await lock(ctx, path);
+        let publication: NativeGoogleRegistryPublication | undefined;
+        try {
+          // Consume once under the leaf lock, before any provider decryption.
+          publication = consumeNativeGoogleRegistryForwardPermit(permit, expected);
+          assertNativeGoogleRegistryPublication(publication, expected);
+          const stored = await readDigest(ctx, instance.slotDigest); if (!stored || stored.revision !== expectedRevision) fail("GMAIL_SLOT_CONFLICT");
+          const fields = providerFields(stored, instance.component), value = stored[instance.component];
+          if (!fields || !value || value.registryInstance || value.projectId !== instance.projectId || nativeGoogleRegistryPayloadDigest(fields) !== instance.payloadDigest) fail("GMAIL_SLOT_REGISTRY");
+          const draft = structuredClone(stored); draft[instance.component]!.registryInstance = instance; draft.revision++;
+          const next = checked(NativeGmailSlotSchema, draft); await write(ctx, next, [{ token: publication, expected }]);
+          return completeNativeGoogleRegistryPublication(publication, expected, next.revision);
+        } finally { if (publication) closeNativeGoogleRegistryPublication(publication); await release(); }
+      }));
+      queues.set(path, task); try { return await task; } finally { if (queues.get(path) === task) queues.delete(path); }
+    },
+    async observeLegacyRegistry(claimInput: NativeGoogleRegistryCoverageClaim) {
+      const scope = checked(NativeGoogleRegistryCoverageScopeSchema, claimInput?.scope), capability = claimInput?.capability;
+      const project = ctx.registryProjects.find(value => value.projectId === scope.projectId);
+      if (!project || comparable(scope.gateRoot) !== comparable(project.gateRoot) || comparable(scope.storageRoot) !== comparable(ctx.root)) fail("GMAIL_SLOT_REGISTRY");
+      const assert = () => assertNativeGoogleRegistryCoverage(capability, scope); assert();
+      try { return await sanitized(async () => {
+        const observations: NativeGoogleRegistryLegacyObservation[] = []; let complete = true, unavailable = 0;
+        if (await safeRoot(ctx, false)) {
+          const directory = await opendir(ctx.root, { bufferSize: 8 });
+          try { let visited = 0; for await (const entry of directory) {
+            assert(); if (++visited > 2048) { complete = false; unavailable++; break; }
+            const match = /^gslot_([a-f0-9]{64})\.json$/u.exec(entry.name); if (!match) {
+              const auxiliary = /^gslot_([a-f0-9]{64})\.json\.(pending|lock)$/u.exec(entry.name);
+              if (!entry.isFile() || !auxiliary) { unavailable++; continue; }
+              try {
+                await safeLeaf(join(ctx.root, entry.name));
+                if (auxiliary[2] === "pending") {
+                  await pendingReceipt(ctx, auxiliary[1]); const pending = await readDigest(ctx, auxiliary[1], true);
+                  if (pending && ["active", "attempt"].some(component => {
+                    const key = component as "active" | "attempt", value = pending[key];
+                    return value?.projectId === scope.projectId && providerFields(pending, key) && !value.registryInstance;
+                  })) unavailable++;
+                } else if (!await readDigest(ctx, auxiliary[1]) && !await readDigest(ctx, auxiliary[1], true)) unavailable++;
+              } catch { unavailable++; }
+              continue;
+            }
+            try {
+              const slot = await readDigest(ctx, match[1]); assert(); if (!slot) { unavailable++; continue; }
+              // Pending is authenticated separately but can never supply an
+              // observation, identity adoption, or authorization evidence.
+              await pendingReceipt(ctx, match[1]); assert();
+              for (const component of ["active", "attempt"] as const) {
+                const value = slot[component], fields = providerFields(slot, component);
+                if (!value || value.projectId !== scope.projectId || !fields || value.registryInstance) continue;
+                const binding = component === "active" ? slot.active!.binding : slot.attempt!.candidate?.binding
+                  || (slot.attempt!.intent === "reconnect" && slot.active?.projectId === slot.attempt!.projectId
+                    && slot.active.clientKey === slot.attempt!.clientKey && slot.active.binding.identity.principal.subject === slot.attempt!.expectedPrincipal?.subject
+                    && bindingAuthorizationId(slot.active.binding) === slot.attempt!.authorizationId ? slot.active.binding : null);
+                observations.push(issueNativeGoogleRegistryLegacyObservation(capability, scope, { tenantId: slot.tenantId, slotRevision: slot.revision, providerFields: fields, binding }));
+                if (observations.length >= 1024) { complete = false; unavailable++; break; }
+              }
+            } catch { unavailable++; }
+            if (!complete) break;
+          } } finally { await directory.close().catch(() => undefined); }
+        }
+        assert(); return { observations, complete, unavailable };
+      }); } finally { closeNativeGoogleRegistryCoverage(capability); }
+    },
+    async inspectRegistryCoverage(claimInput: NativeGoogleRegistryCoverageClaim) {
+      const scope = checked(NativeGoogleRegistryCoverageScopeSchema, claimInput?.scope), capability = claimInput?.capability;
+      const project = ctx.registryProjects.find(value => value.projectId === scope.projectId);
+      if (!project || comparable(scope.gateRoot) !== comparable(project.gateRoot) || comparable(scope.storageRoot) !== comparable(ctx.root)) fail("GMAIL_SLOT_REGISTRY");
+      const assert = () => assertNativeGoogleRegistryCoverage(capability, scope); assert();
+      try { return await sanitized(async () => {
+        const instances = new Map<string, NativeGoogleRegistryInstance>(); let unavailable = 0, complete = true;
+        const digests = new Set<string>();
+        if (await safeRoot(ctx, false)) {
+          const directory = await opendir(ctx.root, { bufferSize: 8 });
+          try { let visited = 0; for await (const entry of directory) {
+            assert(); if (++visited > 2048) { complete = false; unavailable++; break; }
+            const match = /^gslot_([a-f0-9]{64})\.json(?:\.(?:pending|lock))?$/u.exec(entry.name);
+            if (!entry.isFile() || !match) { unavailable++; continue; }
+            try { await safeLeaf(join(ctx.root, entry.name)); digests.add(match[1]); } catch { unavailable++; }
+          } } finally { await directory.close().catch(() => undefined); }
+          for (const hash of digests) {
+            assert(); try {
+              const current = await readDigest(ctx, hash), pending = await readDigest(ctx, hash, true); await pendingReceipt(ctx, hash); assert();
+              if (!current && !pending) { unavailable++; continue; }
+              for (const slot of [current, pending]) if (slot) for (const component of ["active", "attempt"] as const) {
+                const value = slot[component]; if (!value || value.projectId !== scope.projectId || !providerFields(slot, component)) continue;
+                const instance = value.registryInstance;
+                if (!instance) { unavailable++; continue; }
+                const previous = instances.get(instance.instanceId);
+                if (previous && JSON.stringify(previous) !== JSON.stringify(instance)) { unavailable++; continue; }
+                instances.set(instance.instanceId, structuredClone(instance));
+                if (instances.size > 1024) { complete = false; unavailable++; break; }
+              }
+            } catch { unavailable++; }
+            if (!complete) break;
+          }
+        }
+        assert(); return completeNativeGoogleRegistryCoverage(capability, scope, { instances: [...instances.values()].slice(0, 1024), complete, unavailable });
+      }); } finally { closeNativeGoogleRegistryCoverage(capability); }
     },
     async scan(fieldsInput: { limit?: number; cursor?: string } = {}): Promise<NativeGmailSlotScan> {
       const fields = checked(z.object({ limit: z.number().int().min(1).max(20).default(20), cursor: digest.optional() }).strict(), fieldsInput);
@@ -310,3 +532,24 @@ export function createNativeGmailSlotStore(options: NativeGmailSlotStoreOptions)
   };
 }
 export type NativeGmailSlotStore = ReturnType<typeof createNativeGmailSlotStore>;
+export async function cleanupNativeGmailRegistry(claim: NativeGoogleRegistryCleanupClaim, options: NativeGmailSlotStoreOptions) {
+  const store = createNativeGmailSlotStore(options); try { return await store.cleanupRegistry(claim); } finally { await store.close(); }
+}
+export async function inspectNativeGmailRegistryCoverage(claim: NativeGoogleRegistryCoverageClaim, options: NativeGmailSlotStoreOptions) {
+  const store = createNativeGmailSlotStore(options); try { return await store.inspectRegistryCoverage(claim); } finally { await store.close(); }
+}
+export async function observeLegacyNativeGmailRegistry(claim: NativeGoogleRegistryCoverageClaim, options: NativeGmailSlotStoreOptions) {
+  const store = createNativeGmailSlotStore(options); try { return await store.observeLegacyRegistry(claim); } finally { await store.close(); }
+}
+export async function adoptNativeGmailRegistry(input: NativeGmailSlotRegistryWrite & { expectedRevision: number }, options: NativeGmailSlotStoreOptions) {
+  const store = createNativeGmailSlotStore(options); try { return await store.adoptRegistry(input); } finally { await store.close(); }
+}
+
+/** Private startup discovery only, after all writers have been independently
+ * quiesced. Authentication supplies a bounded ciphertext cleanup receipt, never
+ * mailbox access, tenant ownership, or permission to adopt a pending component. */
+export async function inspectNativeGmailSlotPending(slotDigestInput: string, options: NativeGmailSlotStoreOptions & { quiescent: true }) {
+  if (!options || options.quiescent !== true || Object.keys(options).some(key => !["root", "env", "now", "registryProjects", "quiescent"].includes(key))) fail("GMAIL_SLOT_INPUT", 400);
+  const hash = checked(digest, slotDigestInput), { quiescent: _quiescent, ...storage } = options;
+  const ctx = context(storage); currentTime(ctx); return sanitized(() => pendingReceipt(ctx, hash));
+}
