@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import fs from "node:fs/promises";
+import fs from "node:fs";
 import { syncBuiltinESMExports } from "node:module";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -16,10 +16,10 @@ const application: NativeMetaApplication = { appId, appSecret: "fixture-meta-app
   graphVersion: "v27.0", redirectUri: "https://app.example.test/callback", enabled: true, permittedFeatures: ["facebook.comments.read"] };
 const store = createNativeMetaFoundation({ root, appId, encryption: { secret: "fixture-private-master-for-meta-test-123456789", keyId: "fixture-key" }, now: () => clock,
   authorizePlatformOwner: async () => owner, authorizeWorkspace: async () => workspace });
-const lockPath = nativeMetaAppGatePath(root, appId), originalUnlink = fs.unlink;
-fs.unlink = (async (...args: Parameters<typeof fs.unlink>) => { const result = await originalUnlink(...args);
+const lockPath = nativeMetaAppGatePath(root, appId), originalUnlink = fs.unlinkSync;
+fs.unlinkSync = ((...args: Parameters<typeof fs.unlinkSync>) => { const result = originalUnlink(...args);
   if (String(args[0]) === lockPath && releaseHook && --remainingReleases === 0) { const action = releaseHook; releaseHook = null; action(); } return result;
-}) as typeof fs.unlink; syncBuiltinESMExports();
+}) as typeof fs.unlinkSync; syncBuiltinESMExports();
 const arm = (action: () => void, count = 1) => { remainingReleases = count; releaseHook = action; };
 const equal = (actual: unknown, expected: unknown, message: string) => { assert.deepEqual(actual, expected, message); checks++; };
 async function rejects(work: Promise<unknown>, code: string) { await assert.rejects(work, error => (error as { code?: string }).code === code && !String((error as Error).message).includes("fixture-meta")); checks++; }
@@ -56,4 +56,4 @@ try {
   arm(() => { clock += 29 * 86400_000; }); await rejects(store.loadVerifiedGrant(actor, binding.bindingId, "facebook.comments.read"), "META_CONFLICT");
   equal(releaseHook, null, "Every adverse condition occurred at the actual exact lock release");
   console.log(`Native Meta return authority: ${checks} actual gate-release/expiry checks passed; synthetic provider only.`);
-} finally { fs.unlink = originalUnlink; syncBuiltinESMExports(); await rm(root, { recursive: true, force: true }); }
+} finally { fs.unlinkSync = originalUnlink; syncBuiltinESMExports(); await rm(root, { recursive: true, force: true }); }

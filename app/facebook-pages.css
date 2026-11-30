@@ -1,0 +1,6 @@
+[data-native-facebook-settings] .social-checkbox{display:flex;align-items:flex-start;gap:10px;line-height:1.5;cursor:pointer;}
+[data-native-facebook-settings] .social-checkbox input[type="checkbox"]{flex:0 0 18px;width:18px;height:18px;padding:0;margin:1px 0 0;accent-color:var(--business-accent,#a9e5bf);}
+[data-native-facebook-settings] .social-native-record{min-width:0;overflow-wrap:anywhere;}
+[data-native-facebook-settings] .social-account-actions{flex-wrap:wrap;}
+[data-native-facebook-settings] .social-account-identity{font-size:16px;line-height:1.45;overflow-wrap:anywhere;}
+[data-native-facebook-settings] .social-selection select{max-width:100%;}

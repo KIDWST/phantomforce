@@ -26,9 +26,14 @@ if (process.env.PHANTOMFORCE_SKIP_SERVER_DOTENV !== "true") {
   // Quiescent startup recovery is evidence supplied by the launcher, never a
   // durable .env preference. A direct launch without that evidence stays paused.
   const nativeGoogleMaintenanceReady = process.env.PHANTOMFORCE_NATIVE_GOOGLE_MAINTENANCE_READY === "true" ? "true" : "false";
+  const metaGeneration = process.env.PHANTOMFORCE_NATIVE_META_MAINTENANCE_GENERATION;
+  const nativeMetaMaintenanceReady = process.env.PHANTOMFORCE_NATIVE_META_MAINTENANCE_READY === "true" && typeof metaGeneration === "string"
+    && /^(?:[A-Za-z0-9_-]{43}|[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/u.test(metaGeneration) ? "true" : "false";
   config({ path: resolve(serverDir, ".env"), override: true });
   config();
   if (preservedNodeEnv !== undefined) process.env.NODE_ENV = preservedNodeEnv;
   if (preservedDatabaseUrl !== undefined) process.env.DATABASE_URL = preservedDatabaseUrl;
   process.env.PHANTOMFORCE_NATIVE_GOOGLE_MAINTENANCE_READY = nativeGoogleMaintenanceReady;
+  process.env.PHANTOMFORCE_NATIVE_META_MAINTENANCE_READY = nativeMetaMaintenanceReady;
+  process.env.PHANTOMFORCE_NATIVE_META_MAINTENANCE_GENERATION = nativeMetaMaintenanceReady === "true" ? metaGeneration : "native-meta-paused";
 }

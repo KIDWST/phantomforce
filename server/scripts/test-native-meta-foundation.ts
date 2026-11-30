@@ -116,7 +116,7 @@ try {
   equal(await readFile(store.storagePath), beforeDeny, "Fresh role loss after pending fsync prevents credential publication");
   await assert.rejects(lstat(store.storagePath + ".pending"), (error: NodeJS.ErrnoException) => error.code === "ENOENT"); checks++;
   const realOpen = fs.open; let foreignWritten = false;
-  fs.open = (async (...args: Parameters<typeof fs.open>) => { if (!foreignWritten && String(args[0]) === store.storagePath + ".pending" && args[1] === "wx") { foreignWritten = true; const handle = await realOpen(...args); await handle.writeFile("foreign-unowned-pending"); await handle.close(); throw Object.assign(new Error("Fixture foreign pending race"), { code: "EEXIST" }); } return realOpen(...args); }) as typeof fs.open; syncBuiltinESMExports();
+  fs.open = (async (...args: Parameters<typeof fs.open>) => { if (!foreignWritten && String(args[0]) === store.storagePath + ".pending" && args[1] === "wx+") { foreignWritten = true; const handle = await realOpen(...args); await handle.writeFile("foreign-unowned-pending"); await handle.close(); throw Object.assign(new Error("Fixture foreign pending race"), { code: "EEXIST" }); } return realOpen(...args); }) as typeof fs.open; syncBuiltinESMExports();
   try { await assert.rejects(store.startAuthorization(actor, ["facebook.comments.read"])); checks++; } finally { fs.open = realOpen; syncBuiltinESMExports(); }
   equal(await readFile(store.storagePath + ".pending", "utf8"), "foreign-unowned-pending", "Failed exclusive creation never removes a foreign pending file");
   equal(await readFile(store.storagePath), beforeDeny); await unlink(store.storagePath + ".pending");

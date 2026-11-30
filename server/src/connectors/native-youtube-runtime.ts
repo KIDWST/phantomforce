@@ -3,17 +3,19 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { setTimeout as wait } from "node:timers/promises";
 import { stat } from "node:fs/promises";
+import { lstatSync, realpathSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 import { z } from "zod";
 import { createGoogleGrantLifecycle, type GoogleLifecycleHumanActor } from "./google-grant-lifecycle.js";
-import { googleGrantBindingId, type GoogleGrantBinding } from "./google-grant-vault.js";
+import { googleGrantBindingId, googleGrantDocumentPath, type GoogleGrantBinding } from "./google-grant-vault.js";
 import { loadCurrentGmailMailboxSession, loadCurrentGmailMailboxApprover } from "./gmail-mailbox-access.js";
 import { configuredGoogleOAuthClients, exchangeGoogleOAuthCode, type GoogleOAuthTransportOptions } from "./google-oauth-client.js";
 import { createGoogleOAuthStart, consumeGoogleOAuthState } from "./google-oauth-state.js";
 import { nativeGooglePrivateRoots } from "./native-gmail-paths.js";
 import { createNativeYouTubeSlotStore, nativeYouTubeSlotRegistryWriteReceipts, type NativeYouTubeActive, type NativeYouTubeAttempt, type NativeYouTubeConnectionRecord, type NativeYouTubeRecordCommand, type NativeYouTubeSlot } from "./native-youtube-store.js";
-import { nativeYouTubeRegistryActiveFields, nativeYouTubeRegistryAttemptFields } from "./native-google-registry.js";
+import { nativeYouTubeRegistryActiveFields, nativeYouTubeRegistryAttemptFields, nativeYouTubeSlotDigest } from "./native-google-registry.js";
 import { runNativeGoogleRegistryMaintenance } from "./native-google-registry-maintenance.js";
-import { youtubeWorkspaceFamilyId, type YouTubeWorkspaceTriage } from "./youtube-workspace-cache.js";
+import { youtubeWorkspaceFamilyId, youtubeWorkspaceCachePath, type YouTubeWorkspaceTriage } from "./youtube-workspace-cache.js";
 import type { readYouTubeWorkspaceCache } from "./youtube-workspace-cache.js";
 import { discoverNativeYouTubeChannels, verifyNativeYouTubeChannel, type VerifiedNativeYouTubeChannel } from "./native-youtube-channel.js";
 import { readNativeYouTubeComments, type NativeYouTubeCommentsContinuation } from "./native-youtube-comments.js";
@@ -26,6 +28,7 @@ const reference = z.string().regex(/^[\x21-\x7e]{1,180}$/u), tenant = z.string()
 const context = z.object({ tenantId: tenant, userId: reference, authSessionId: z.string().regex(/^[\x21-\x7e]{16,180}$/u) }).strict();
 const day = z.string().regex(/^\d{4}-\d{2}-\d{2}$/u).refine(value => Number.isFinite(Date.parse(value + "T00:00:00Z")) && new Date(value + "T00:00:00Z").toISOString().slice(0, 10) === value);
 export type NativeYouTubeRequestContext = z.infer<typeof context>;
+export type NativeYouTubeViewAccess = { canManage: boolean };
 type CachedYouTube = Awaited<ReturnType<typeof readYouTubeWorkspaceCache>>;
 export type NativeYouTubeCommentDto = CachedYouTube["comments"][number]["comment"] & { version: number; triage: YouTubeWorkspaceTriage; observedAt: string; expiresAt: string };
 export type NativeYouTubeActivityBatchRecord = { recordId: string; connectionVersion: number; cacheRevision: number; title: string | null; channelId: string; items: NativeYouTubeCommentDto[]; coverage: CachedYouTube["commentsCoverage"]; stagePending: boolean; truncated: boolean };
@@ -63,6 +66,9 @@ export function createNativeYouTubeRuntime(options: NativeYouTubeRuntimeOptions 
   const maintenanceReady = options.maintenanceReady || (() => false), coverage = options.coverage || (() => env.PHANTOMFORCE_GOOGLE_LEGACY_COVERAGE === "complete-managed" ? "complete-managed" : "unknown");
   const projects = new Map<string, ReturnType<typeof createGoogleGrantLifecycle>>(), mutations = new Set<symbol>(), executions = new Set<string>();
   let store: ReturnType<typeof createNativeYouTubeSlotStore> | undefined, closed = false, changing = false, abort = new AbortController(), verificationProject = 0;
+  type ViewRecord = { record: NativeYouTubeConnectionRecord; cacheRevision: number };
+  type IssuedView = { ctx: NativeYouTubeRequestContext; records: ViewRecord[] };
+  const issuedViews = new WeakMap<object, IssuedView>();
   const stamp = () => new Date(now()).toISOString();
   const stateOptions = { root: roots.state, secret: env.PHANTOMFORCE_OAUTH_VAULT_SECRET, keyId: env.PHANTOMFORCE_OAUTH_VAULT_KEY_ID, now };
   const slotStore = () => store ||= createNativeYouTubeSlotStore({ root: roots.attempts, env, now, registryProjects: roots.projects.map(value => ({ projectId: value.projectId, gateRoot: value.lifecycle })) });
@@ -201,6 +207,47 @@ export function createNativeYouTubeRuntime(options: NativeYouTubeRuntimeOptions 
     const coordinator = project(active.projectId), cached = await coordinator.readYouTube(value.owner.actor, active.binding, family(active)); return { ...value, active, coordinator, cached };
   }
   const itemDto = (row: Awaited<ReturnType<ReturnType<typeof project>["readYouTube"]>>["comments"][number]) => ({ ...row.comment, version: row.version, triage: { ...row.triage }, observedAt: row.observedAt, expiresAt: row.expiresAt });
+  function fileSignature(path: string) {
+    // These paths originate only in an authenticated actual runtime view, never
+    // an HTTP locator. Pin regular leaves and canonical private parent roots.
+    let parent = dirname(path);
+    while (true) try { const info = lstatSync(parent); if (!info.isDirectory() || info.isSymbolicLink() || resolve(realpathSync(parent)).toLowerCase() !== resolve(parent).toLowerCase()) fail("NATIVE_YOUTUBE_UNAVAILABLE", 503);
+      const pin = [resolve(parent), info.dev, info.ino]; try { const leaf = lstatSync(path); if (!leaf.isFile() || leaf.isSymbolicLink() || leaf.nlink !== 1 || leaf.size > 64 * 1024 * 1024) fail("NATIVE_YOUTUBE_UNAVAILABLE", 503); return JSON.stringify([pin, leaf.dev, leaf.ino, leaf.size, leaf.mtimeMs, leaf.ctimeMs]); }
+      catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return JSON.stringify([pin, "missing"]); throw error; }
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; const next = dirname(parent); if (next === parent) fail("NATIVE_YOUTUBE_UNAVAILABLE", 503); parent = next; }
+  }
+  function issueView<T extends object>(value: T, ctx: NativeYouTubeRequestContext, records: ViewRecord[]): T {
+    issuedViews.set(value, { ctx: { ...ctx }, records: structuredClone(records) }); return value;
+  }
+  async function prepareViewFence(ctxInput: NativeYouTubeRequestContext, view: object): Promise<{ assertCurrent: (access?: NativeYouTubeViewAccess) => void }> {
+    const ctx = checked(context, ctxInput), saved = view && typeof view === "object" ? issuedViews.get(view) : undefined;
+    if (!saved || hash(saved.ctx) !== hash(ctx)) fail("NATIVE_YOUTUBE_ACCESS", 403);
+    const owner = await human(ctx), slot = await slotStore().read(ctx.tenantId), paths = new Set([join(roots.attempts, "yslot_" + nativeYouTubeSlotDigest(ctx.tenantId) + ".json")]);
+    for (const expected of saved.records) { const record = recordOf(slot, expected.record.recordId, expected.record.connectionVersion);
+      if (!record.active || hash(record.active) !== hash(expected.record.active)) fail("NATIVE_YOUTUBE_CONFLICT"); const scoped = roots.projects.find(row => row.projectId === record.active!.projectId); if (!scoped) fail("NATIVE_YOUTUBE_CONFLICT");
+      paths.add(project(record.active.projectId).journalPath); paths.add(youtubeWorkspaceCachePath(record.active.youtube, scoped.youtube)); paths.add(googleGrantDocumentPath(record.active.binding.identity, { root: scoped.vault })); }
+    const names = [...paths].sort(), signatures = names.map(fileSignature), started = now(); let expiresAt = started + 60_000;
+    for (const expected of saved.records) { const active = expected.record.active!; const coordinator = project(active.projectId), cached = await coordinator.readYouTube(owner.actor, active.binding, family(active));
+      if (cached.revision !== expected.cacheRevision || hash(cached.binding) !== hash(active.youtube)) fail("NATIVE_YOUTUBE_CONFLICT");
+      const status = await coordinator.youtubeAuthorizationStatus(owner.actor, active.binding, { recordId: expected.record.recordId });
+      const attempt = expected.record.attempt, pendingMainAcknowledgment = status.phase === "cache_ready" && !status.requiresTransfer
+        && attempt?.phase === "completed" && attempt.candidate !== null && expected.record.connectionVersion === attempt.expectedConnectionVersion + 1
+        && hash(attempt.candidate.binding) === hash(active.binding) && hash(attempt.candidate.youtube) === hash(active.youtube)
+        && attempt.candidate.finalCredentialRevision === active.verifiedCredentialRevision && status.credentialRevision === active.verifiedCredentialRevision
+        && status.bindingRevision === Number(active.youtube.revision) && active.registryInstance?.kind === "youtube" && active.registryInstance.component === "active";
+      // MAIN publication and coordinator acknowledgment are separate durable
+      // commits. The exact accepted MAIN may be read while its lost ACK/old
+      // retirement is recovered; the authenticated coordinator read above still
+      // requires current credentials, resource binding and completed transfer.
+      if (status.verificationLost || status.verificationDeadlineAt === null || status.phase !== "published" && !pendingMainAcknowledgment) fail("NATIVE_YOUTUBE_CONFLICT");
+      expiresAt = Math.min(expiresAt, status.verificationDeadlineAt, ...cached.comments.map(row => Date.parse(row.expiresAt)), ...cached.analytics.map(row => Date.parse(row.expiresAt)), ...(cached.profile ? [Date.parse(cached.profile.expiresAt)] : [])); }
+    await human(ctx); const monotonicDeadline = performance.now() + Math.max(0, expiresAt - now()); let highWater = started;
+    const fence = { assertCurrent(access?: NativeYouTubeViewAccess) { const at = now(); if (closed || changing || !maintenanceReady() || access && access.canManage !== true || !Number.isFinite(expiresAt) || at < highWater || at >= expiresAt || performance.now() >= monotonicDeadline || names.some((path, index) => fileSignature(path) !== signatures[index])) fail("NATIVE_YOUTUBE_CONFLICT"); highWater = at; } };
+    fence.assertCurrent({ canManage: owner.canManage }); return fence;
+  }
+  async function finishView<T extends object>(value: T, ctx: NativeYouTubeRequestContext, records: ViewRecord[]) {
+    issueView(value, ctx, records); const fence = await prepareViewFence(ctx, value), owner = await human(ctx); fence.assertCurrent({ canManage: owner.canManage }); return value;
+  }
   async function mutation<T>(work: () => Promise<T>) { if (closed || changing) fail("NATIVE_YOUTUBE_SETUP", 503); const key = Symbol(); mutations.add(key); try { return await work(); } finally { mutations.delete(key); } }
   async function patchActive(ctx: NativeYouTubeRequestContext, original: NativeYouTubeConnectionRecord, patch: Extract<NativeYouTubeRecordCommand, { type: "patch_active" }>["patch"]) {
     const current = await currentRecord(ctx, original.recordId, original.connectionVersion);
@@ -210,7 +257,7 @@ export function createNativeYouTubeRuntime(options: NativeYouTubeRuntimeOptions 
   const providerOptions = () => ({ fetcher: transport.fetcher, now, signal: abort.signal, totalTimeoutMs: 12_000, requestTimeoutMs: 4000 });
 
   const api = {
-    roots, readiness,
+    roots, readiness, prepareViewFence,
     async list(ctx: NativeYouTubeRequestContext) {
       const owner = await human(ctx, false); if (!owner.canManage) return { ok: true, tenant_id: owner.ctx.tenantId, canManage: false, readiness: { state: "attention", canConnect: false, message: "A current workspace owner or administrator manages YouTube connections." }, records: [] };
       const slot = await slotStore().read(owner.ctx.tenantId), records = [];
@@ -391,44 +438,44 @@ export function createNativeYouTubeRuntime(options: NativeYouTubeRuntimeOptions 
       const scope = { tenantId: value.owner.ctx.tenantId, sessionHash: hash(value.owner.ctx.authSessionId), recordId, connectionVersion: value.record.connectionVersion, cacheRevision: value.cached.revision }, offset = pageOffset(query.cursor, scope);
       const sorted = [...value.cached.comments].sort((a, b) => b.comment.publishedAt.localeCompare(a.comment.publishedAt) || a.comment.id.localeCompare(b.comment.id)), items = sorted.slice(offset, offset + query.limit).map(itemDto);
       await assertCurrent(value.owner.ctx, value.record);
-      return { ok: true, tenant_id: value.owner.ctx.tenantId, recordId, connectionVersion: value.record.connectionVersion, cacheRevision: value.cached.revision, items, categories: categoryRows,
-        page: { nextCursor: offset + query.limit < sorted.length ? encodePage({ scope: hash(scope), offset: offset + query.limit, expiresAt: now() + 300_000 }) : null }, coverage: value.cached.commentsCoverage, stagePending: value.cached.stagePending };
+      return finishView({ ok: true, tenant_id: value.owner.ctx.tenantId, recordId, connectionVersion: value.record.connectionVersion, cacheRevision: value.cached.revision, items, categories: categoryRows,
+        page: { nextCursor: offset + query.limit < sorted.length ? encodePage({ scope: hash(scope), offset: offset + query.limit, expiresAt: now() + 300_000 }) : null }, coverage: value.cached.commentsCoverage, stagePending: value.cached.stagePending }, value.owner.ctx, [{ record: value.record, cacheRevision: value.cached.revision }]);
     },
     async analytics(ctx: NativeYouTubeRequestContext, recordId: string, raw: unknown = {}) {
       const fields = checked(z.object({ startDate: day.optional(), endDate: day.optional() }).strict().refine(value => Boolean(value.startDate) === Boolean(value.endDate) && (!value.startDate || value.startDate <= value.endDate!)), raw), value = await activeRead(ctx, recordId);
       if (value.active.feature !== "youtube-analytics") fail("NATIVE_YOUTUBE_ACCESS", 403);
       const observations = value.cached.analytics.filter(row => !fields.startDate || row.date >= fields.startDate && row.date <= fields.endDate!);
       await assertCurrent(value.owner.ctx, value.record);
-      return { ok: true, tenant_id: value.owner.ctx.tenantId, recordId, connectionVersion: value.record.connectionVersion, cacheRevision: value.cached.revision, observations,
-        metricSemantics: "daily_activity", timeZone: "America/Los_Angeles", missingDays: "unavailable_not_zero", coverage: value.cached.analyticsCoverage };
+      return finishView({ ok: true, tenant_id: value.owner.ctx.tenantId, recordId, connectionVersion: value.record.connectionVersion, cacheRevision: value.cached.revision, observations,
+        metricSemantics: "daily_activity", timeZone: "America/Los_Angeles", missingDays: "unavailable_not_zero", coverage: value.cached.analyticsCoverage }, value.owner.ctx, [{ record: value.record, cacheRevision: value.cached.revision }]);
     },
     /** Request-local integration ports. No generic inbox/projector storage is
      * written, and no provider transport is invoked by these cached reads. */
     async cachedActivity(ctx: NativeYouTubeRequestContext) {
-      const owner = await human(ctx, false), records: NativeYouTubeActivityBatchRecord[] = []; let truncated = false, unavailable = 0;
-      if (!owner.canManage) return { ok: true as const, tenant_id: owner.ctx.tenantId, records, truncated, unavailable };
+      const owner = await human(ctx, false), records: NativeYouTubeActivityBatchRecord[] = [], views: ViewRecord[] = []; let truncated = false, unavailable = 0;
+      if (!owner.canManage) return issueView({ ok: true as const, tenant_id: owner.ctx.tenantId, records, truncated, unavailable }, owner.ctx, views);
       const slot = await slotStore().read(owner.ctx.tenantId);
       for (const record of slot.records) if (record.active) {
         try { const cached = await project(record.active.projectId).readYouTube(owner.actor, record.active.binding, family(record.active)), items = [...cached.comments].sort((a, b) => b.comment.publishedAt.localeCompare(a.comment.publishedAt) || a.comment.id.localeCompare(b.comment.id));
           records.push({ recordId: record.recordId, connectionVersion: record.connectionVersion, cacheRevision: cached.revision, title: cached.profile?.title || null, channelId: record.active.youtube.channelId,
-            items: items.slice(0, 50).map(itemDto), coverage: cached.commentsCoverage, stagePending: cached.stagePending, truncated: items.length > 50 }); truncated ||= items.length > 50;
+            items: items.slice(0, 50).map(itemDto), coverage: cached.commentsCoverage, stagePending: cached.stagePending, truncated: items.length > 50 }); views.push({ record, cacheRevision: cached.revision }); truncated ||= items.length > 50;
         } catch { unavailable++; }
       }
       if ((await slotStore().read(owner.ctx.tenantId)).revision !== slot.revision) fail("NATIVE_YOUTUBE_CONFLICT"); await human(owner.ctx);
-      return { ok: true as const, tenant_id: owner.ctx.tenantId, records, truncated, unavailable };
+      return issueView({ ok: true as const, tenant_id: owner.ctx.tenantId, records, truncated, unavailable }, owner.ctx, views);
     },
     async cachedAnalytics(ctx: NativeYouTubeRequestContext, raw: unknown = {}) {
       const range = checked(z.object({ startDate: day.optional(), endDate: day.optional() }).strict().refine(value => Boolean(value.startDate) === Boolean(value.endDate)), raw), startDate = range.startDate || pacificDay(now() - 89 * 86400_000), endDate = range.endDate || pacificDay(now());
       if (startDate > endDate || Date.parse(endDate) - Date.parse(startDate) > 89 * 86400_000) fail("NATIVE_YOUTUBE_INPUT", 400);
-      const owner = await human(ctx, false), records: NativeYouTubeAnalyticsBatchRecord[] = []; let unavailable = 0;
-      if (!owner.canManage) return { ok: true as const, tenant_id: owner.ctx.tenantId, records, unavailable, metricSemantics: "daily_activity" as const, timeZone: "America/Los_Angeles" as const, missingDays: "unavailable_not_zero" as const };
+      const owner = await human(ctx, false), records: NativeYouTubeAnalyticsBatchRecord[] = [], views: ViewRecord[] = []; let unavailable = 0;
+      if (!owner.canManage) return issueView({ ok: true as const, tenant_id: owner.ctx.tenantId, records, unavailable, metricSemantics: "daily_activity" as const, timeZone: "America/Los_Angeles" as const, missingDays: "unavailable_not_zero" as const }, owner.ctx, views);
       const slot = await slotStore().read(owner.ctx.tenantId);
       for (const record of slot.records) if (record.active?.feature === "youtube-analytics") {
         try { const cached = await project(record.active.projectId).readYouTube(owner.actor, record.active.binding, family(record.active)); records.push({ recordId: record.recordId, connectionVersion: record.connectionVersion, cacheRevision: cached.revision, title: cached.profile?.title || null, channelId: record.active.youtube.channelId,
-          observations: cached.analytics.filter(row => row.date >= startDate && row.date <= endDate), coverage: cached.analyticsCoverage }); } catch { unavailable++; }
+          observations: cached.analytics.filter(row => row.date >= startDate && row.date <= endDate), coverage: cached.analyticsCoverage }); views.push({ record, cacheRevision: cached.revision }); } catch { unavailable++; }
       }
       if ((await slotStore().read(owner.ctx.tenantId)).revision !== slot.revision) fail("NATIVE_YOUTUBE_CONFLICT"); await human(owner.ctx);
-      return { ok: true as const, tenant_id: owner.ctx.tenantId, records, unavailable, metricSemantics: "daily_activity" as const, timeZone: "America/Los_Angeles" as const, missingDays: "unavailable_not_zero" as const };
+      return issueView({ ok: true as const, tenant_id: owner.ctx.tenantId, records, unavailable, metricSemantics: "daily_activity" as const, timeZone: "America/Los_Angeles" as const, missingDays: "unavailable_not_zero" as const }, owner.ctx, views);
     },
     async triage(ctx: NativeYouTubeRequestContext, recordId: string, itemId: string, raw: unknown) {
       return mutation(async () => {
@@ -437,7 +484,7 @@ export function createNativeYouTubeRuntime(options: NativeYouTubeRuntimeOptions 
         if (fields.patch.categoryId && !(await categories(value.owner.ctx.tenantId)).some(row => row.id === fields.patch.categoryId)) fail("NATIVE_YOUTUBE_INPUT", 400);
         const coordinator = project(active.projectId); await coordinator.patchYouTubeTriage(value.owner.actor, active.binding, family(active), { expectedRevision: fields.expectedCacheRevision, itemId: checked(z.string().regex(/^[A-Za-z0-9_.-]{1,200}$/u), itemId), expectedItemVersion: fields.expectedItemVersion, patch: fields.patch as Partial<YouTubeWorkspaceTriage> });
         const cached = await coordinator.readYouTube(value.owner.actor, active.binding, family(active)), item = cached.comments.find(row => row.comment.id === itemId); if (!item) fail("NATIVE_YOUTUBE_CONFLICT");
-        await assertCurrent(value.owner.ctx, value.record); return { ok: true, tenant_id: value.owner.ctx.tenantId, recordId, connectionVersion: value.record.connectionVersion, cacheRevision: cached.revision, item: itemDto(item) };
+        await assertCurrent(value.owner.ctx, value.record); return finishView({ ok: true, tenant_id: value.owner.ctx.tenantId, recordId, connectionVersion: value.record.connectionVersion, cacheRevision: cached.revision, item: itemDto(item) }, value.owner.ctx, [{ record: value.record, cacheRevision: cached.revision }]);
       });
     },
     async sync(ctx: NativeYouTubeRequestContext, recordId: string, raw: unknown) {

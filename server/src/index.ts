@@ -24,6 +24,8 @@ import { registerAnalyticsSourceRoutes } from "./business-workspaces/analytics-s
 import { registerNativeGmailRoutes } from "./business-workspaces/native-gmail-routes.js";
 import { registerNativeYouTubeRoutes } from "./business-workspaces/native-youtube-routes.js";
 import { createNativeYouTubeWorkspaceProjections } from "./business-workspaces/native-youtube-workspace-projections.js";
+import { registerNativeFacebookPagesRoutes } from "./business-workspaces/native-facebook-pages-routes.js";
+import { createNativeFacebookWorkspaceProjections } from "./business-workspaces/native-facebook-workspace-projections.js";
 import { registerWorkspaceIntakeRoutes } from "./business-workspaces/workspace-intake-routes.js";
 import { registerCustomRecordRoutes } from "./business-workspaces/custom-records-routes.js";
 import { createChicagoShotsWebsiteAnalytics } from "./business-workspaces/chicagoshots-website-analytics.js";
@@ -32,6 +34,9 @@ import { createWorkspaceIntakeProjections } from "./business-workspaces/workspac
 import { composePrivateInboxAdapters } from "./business-workspaces/private-inbox-adapters.js";
 import { registerNativeGoogleOperatorRoutes } from "./connectors/native-gmail-operator-routes.js";
 import { createNativeGmailService } from "./connectors/native-gmail-service.js";
+import { createNativeMetaController } from "./connectors/native-meta-controller.js";
+import { registerNativeMetaOperatorRoutes } from "./connectors/native-meta-operator-routes.js";
+import { registerNativeMetaCallbackRoutes } from "./connectors/native-meta-callback-routes.js";
 import { registerChicagoShotsFeedbackRoutes } from "./business-workspaces/chicagoshots-feedback-routes.js";
 import { closeOperationsInboxRetentionSweep, purgeOperationsInboxSource, sweepOperationsInboxRetention, listOperationsInboxCategories } from "./business-workspaces/operations-inbox.js";
 import { registerPrintRunRoutes } from "./business-workspaces/print-run-routes.js";
@@ -769,12 +774,13 @@ const app = Fastify({
     redact: ["req.headers.authorization", "req.headers.cookie", "req.body", "clientSecret", "accessToken", "refreshToken", "code", "state"],
     serializers: { req(request) {
       const url = String(request.url || "");
-      return { method: request.method, url: /^\/api\/(?:native-google|business-workspaces\/mailboxes)(?:\/|\?|$)/u.test(url) ? url.split("?")[0] : url,
+      return { method: request.method, url: /^\/api\/(?:native-google|native-meta|business-workspaces\/(?:mailboxes|facebook-pages))(?:\/|\?|$)/u.test(url) ? url.split("?")[0] : url,
         hostname: request.hostname, remoteAddress: request.ip, remotePort: request.socket?.remotePort };
     } },
   },
 });
 const nativeGmailService = await createNativeGmailService({ log: app.log, categories: tenantId => listOperationsInboxCategories(tenantId) });
+const nativeMetaController = await createNativeMetaController({ log: app.log, categories: tenantId => listOperationsInboxCategories(tenantId) });
 
 const CustomizationTenantQuerySchema = z.object({ tenant_id: z.string().trim().max(80).optional() });
 const WorkspaceModuleUpdateBodySchema = z.object({
@@ -1087,6 +1093,7 @@ app.addHook("preHandler", async (request, reply) => {
 app.addHook("preHandler", paywallPreHandler);
 registerCommerceRoutes(app);
 const nativeYouTubeProjections = createNativeYouTubeWorkspaceProjections({ runtime: () => nativeGmailService.youtubeRuntime() });
+const nativeFacebookProjections = createNativeFacebookWorkspaceProjections({ service: nativeMetaController.service, unconfiguredList: nativeMetaController.unconfiguredList });
 const workspaceIntakeProjections = createWorkspaceIntakeProjections({ categories: tenantId => listOperationsInboxCategories(tenantId) });
 registerWorkspaceIntakeRoutes(app);
 registerCustomRecordRoutes(app);
@@ -1094,12 +1101,16 @@ registerWorkspaceCustomizationRoutes(app, { tenantForSession: customizationTenan
 registerOperationsInboxRoutes(app, { ephemeralFactory: actor => composePrivateInboxAdapters([
   { adapter: nativeYouTubeProjections.inboxFactory(actor), unavailable: { id: "native-youtube", label: "YouTube comments", available: false, connectionState: "unavailable", analyticsState: "not_connected", inboxState: "error", detail: "Private YouTube comments could not be verified. Other sources remain available.", lastSyncedAt: null } },
   { adapter: workspaceIntakeProjections.inboxFactory(actor), unavailable: { id: "hosted-intake", label: "Hosted contact form", available: false, connectionState: "unavailable", analyticsState: "not_connected", inboxState: "error", detail: "Private contact submissions could not be verified. Other sources remain available.", lastSyncedAt: null } },
+  { adapter: nativeFacebookProjections.inboxFactory(actor), unavailable: { id: "native-facebook", label: "Facebook Pages", available: false, connectionState: "unavailable", analyticsState: "not_connected", inboxState: "error", detail: "Private Facebook activity could not be verified. Other sources remain available.", lastSyncedAt: null } },
 ]) });
 const chicagoShotsWebsiteAnalytics = createChicagoShotsWebsiteAnalytics();
-registerAnalyticsSourceRoutes(app, { additionalAdaptersFactory: actor => [...nativeYouTubeProjections.analyticsAdaptersFactory(actor), ...workspaceIntakeProjections.analyticsAdaptersFactory(actor), ...chicagoShotsWebsiteAnalytics.analyticsAdaptersFactory(actor)] });
+registerAnalyticsSourceRoutes(app, { additionalAdaptersFactory: actor => [...nativeYouTubeProjections.analyticsAdaptersFactory(actor), ...workspaceIntakeProjections.analyticsAdaptersFactory(actor), ...chicagoShotsWebsiteAnalytics.analyticsAdaptersFactory(actor), ...nativeFacebookProjections.analyticsAdaptersFactory(actor)] });
 registerNativeGmailRoutes(app, { runtime: nativeGmailService.runtime });
 registerNativeYouTubeRoutes(app, { runtime: () => nativeGmailService.youtubeRuntime() });
 registerNativeGoogleOperatorRoutes(app, { store: nativeGmailService.store, update: nativeGmailService.update, canEdit: nativeGmailService.canEdit, repairRequired: nativeGmailService.repairRequired, maintenanceReady: nativeGmailService.maintenanceReady });
+registerNativeFacebookPagesRoutes(app, { service: nativeMetaController.service, unconfiguredList: nativeMetaController.unconfiguredList });
+registerNativeMetaOperatorRoutes(app, { controller: nativeMetaController, authorizePlatformOwner: nativeMetaController.authorizePlatformOwner });
+registerNativeMetaCallbackRoutes(app, { service: nativeMetaController.callbackService, publicOrigin: "https://app.phantomforce.online" });
 registerPrintRunRoutes(app);
 registerBambuConnectionRoutes(app);
 
@@ -14856,6 +14867,7 @@ let bambuRuntime: Awaited<ReturnType<typeof startBambuRuntime>> | null = null;
 
 app.addHook("onClose", async () => {
   await nativeGmailService.close();
+  await nativeMetaController.close();
   if (operationsInboxRetentionTimer) clearInterval(operationsInboxRetentionTimer);
   operationsInboxRetentionTimer = null;
   await operationsInboxRetentionRun;
@@ -14880,6 +14892,7 @@ if (process.env.PHANTOMFORCE_SERVER_LISTEN !== "false") {
   try {
     await app.listen({ host, port });
     nativeGmailService.start();
+    nativeMetaController.start();
     await maintainOperationsInboxRetention();
     operationsInboxRetentionTimer = setInterval(() => void maintainOperationsInboxRetention(), 60 * 60_000);
     operationsInboxRetentionTimer.unref();

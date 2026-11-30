@@ -287,6 +287,9 @@ function shouldProxy(urlPath) {
     || urlPath === "/api/business-workspaces"
     || urlPath.startsWith("/api/business-workspaces/")
     || urlPath === "/api/native-google/configuration"
+    || urlPath === "/api/native-meta/configuration"
+    || /^\/api\/native-meta\/callbacks\/[1-9][0-9]{0,79}\/(?:webhook|deauthorization|data-deletion)$/u.test(urlPath)
+    || /^\/api\/native-meta\/deletion-status\/[A-Za-z0-9]{43}$/u.test(urlPath)
     || urlPath.startsWith("/api/client-setup")
     || urlPath.startsWith("/api/crm")
     || urlPath.startsWith("/api/proposals")
@@ -319,6 +322,9 @@ async function readRequestBody(req, limit = 6_000_000) {
 
 async function proxyToApi(req, res) {
   const target = `${apiOrigin}${req.url || "/"}`;
+  const apiPath = (req.url || "/").split("?")[0];
+  const metaApi = apiPath.startsWith("/api/native-meta/");
+  const bodyLimit = req.method === "POST" && /^\/api\/native-meta\/callbacks\/[1-9][0-9]{0,79}\/webhook$/u.test(apiPath) ? 8 * 1024 * 1024 : 6_000_000;
   const headers = { ...req.headers };
   const originalHost = req.headers.host;
   if (originalHost) {
@@ -328,7 +334,7 @@ async function proxyToApi(req, res) {
   delete headers.host;
   delete headers["content-length"];
 
-  const body = req.method === "GET" || req.method === "HEAD" ? undefined : await readRequestBody(req).catch(() => null);
+  const body = req.method === "GET" || req.method === "HEAD" ? undefined : await readRequestBody(req, bodyLimit).catch(() => null);
   if (body === null) {
     send(res, 413, JSON.stringify({ ok: false, error: "Request body is too large." }), "application/json; charset=utf-8");
     return;
@@ -342,6 +348,7 @@ async function proxyToApi(req, res) {
   const relay = async (upstream) => {
     const responseHeaders = { ...Object.fromEntries(upstream.headers), ...securityHeaders() };
     responseHeaders["cache-control"] = "no-store";
+    if (metaApi) responseHeaders["referrer-policy"] = "no-referrer";
     res.writeHead(upstream.status, responseHeaders);
     if (req.method === "HEAD") {
       res.end();
@@ -1015,7 +1022,7 @@ createServer(async (req, res) => {
   const urlPath = (req.url || "/").split("?")[0];
   // The relay handles authorization material only in its own window. This
   // server has no per-request URL logging, and the page cannot load third parties.
-  if (urlPath === "/app/google-mailbox-callback.html") {
+  if (["/app/google-mailbox-callback.html", "/app/meta-callback.html"].includes(urlPath)) {
     res.setHeader("Cache-Control", "private, no-store");
     res.setHeader("Pragma", "no-cache");
     res.setHeader("Referrer-Policy", "no-referrer");
@@ -1093,7 +1100,7 @@ createServer(async (req, res) => {
     const info = await stat(target);
     if (info.isDirectory()) target = path.join(target, "index.html");
   } catch {
-    if (!["/app/google-mailbox-callback.html", "/app/intake.html"].includes(urlPath) && req.url?.startsWith("/app/") && !(await fileExists(target))) {
+    if (!["/app/google-mailbox-callback.html", "/app/meta-callback.html", "/app/intake.html"].includes(urlPath) && req.url?.startsWith("/app/") && !(await fileExists(target))) {
       target = path.join(repoRoot, "app", "index.html");
     }
   }
@@ -1117,7 +1124,7 @@ createServer(async (req, res) => {
     "content-type": mime.get(ext) || "application/octet-stream",
     "cache-control": ext === ".html" ? "no-store" : "public, max-age=30",
     ...securityHeaders(),
-    ...(urlPath === "/app/google-mailbox-callback.html" ? { "cache-control": "private, no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY" } : {}),
+    ...(["/app/google-mailbox-callback.html", "/app/meta-callback.html"].includes(urlPath) ? { "cache-control": "private, no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY" } : {}),
     ...(urlPath === "/app/intake.html" ? { "referrer-policy": "no-referrer", "x-frame-options": "DENY" } : {}),
   });
   createReadStream(target).pipe(res);

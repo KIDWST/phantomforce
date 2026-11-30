@@ -1,0 +1,48 @@
+import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
+import { mkdtemp, readFile, readdir, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import Fastify from "fastify";
+import type { AccessSession } from "../src/access/session.js";
+import { createNativeMetaController } from "../src/connectors/native-meta-controller.js";
+import { nativeMetaPrivateRoots } from "../src/connectors/native-meta-paths.js";
+import { registerNativeMetaOperatorRoutes } from "../src/connectors/native-meta-operator-routes.js";
+import { registerNativeFacebookPagesRoutes } from "../src/business-workspaces/native-facebook-pages-routes.js";
+
+let checks = 0; const check = (value: unknown, label: string) => { assert.ok(value, label); checks++; };
+const base = await mkdtemp(join(tmpdir(), "pf-meta-controller-")), at = Date.parse("2026-11-29T18:00:00Z"), master = "synthetic-private-Meta-controller-master-" + "S".repeat(40), appSecret = "synthetic-app-secret-not-production", verifyToken = "T".repeat(43);
+const env = { PHANTOMFORCE_META_DATA_DIR: join(base, "data"), PHANTOMFORCE_META_VAULT_SECRET: master, PHANTOMFORCE_META_VAULT_KEY_ID: "fixture-meta", PHANTOMFORCE_NATIVE_META_MAINTENANCE_READY: "true", PHANTOMFORCE_NATIVE_META_MAINTENANCE_GENERATION: randomUUID() }, roots = nativeMetaPrivateRoots(env);
+const actor = { actorId: "synthetic-owner", sessionId: "synthetic-current-operator-session", tenantId: "brand-a" };
+const login = { userId: actor.actorId, expiresAt: new Date(at + 60000), revokedAt: null, isPlatformOwner: true, memberships: [{ orgId: actor.tenantId, role: "owner" }] };
+let providerCalls = 0; const warnings: string[] = [];
+const options = { env, now: () => at, log: { warn: (message: string) => warnings.push(message) }, categories: async () => [{ id: "general", name: "General" }], authority: { loadLogin: async () => structuredClone(login), loadMemberships: async () => [{ role: "owner" }] }, fetcher: (async () => { providerCalls++; throw Error("No provider in controller configuration fixture"); }) as typeof fetch };
+let controller = await createNativeMetaController(options);
+const session: AccessSession = { id: "db:" + actor.sessionId, label: "Synthetic", userId: actor.actorId, authSessionId: actor.sessionId, role: "admin", canManageAccess: true, subscriptionActive: true, isSuperAdmin: true, orgId: actor.tenantId, memberships: [{ orgId: actor.tenantId, orgName: "Synthetic", role: "owner" }] };
+const app = Fastify(); registerNativeMetaOperatorRoutes(app, { controller, authorizePlatformOwner: controller.authorizePlatformOwner, authorize: () => structuredClone(session) }); registerNativeFacebookPagesRoutes(app, { service: controller.service, unconfiguredList: controller.unconfiguredList, authorize: () => structuredClone(session) }); await app.ready();
+const application = { appId: "123456", graphVersion: "v27.0", enabled: false, features: { comments: true, analytics: true, liveUpdates: false }, appSecret, webhookVerifyToken: verifyToken };
+const get = () => app.inject({ method: "GET", url: "/api/native-meta/configuration", headers: { "x-phantomforce-business": actor.tenantId } });
+const save = (value: unknown) => app.inject({ method: "POST", url: "/api/native-meta/configuration", headers: { "x-phantomforce-business": actor.tenantId, origin: "https://app.phantomforce.online", "content-type": "application/json" }, payload: JSON.stringify(value) });
+try {
+  let result = await get(), view = result.json(); check(result.statusCode === 200 && !view.configured && view.canEdit && view.encryptionReady, "Actual empty controller exposes editable encrypted setup without inventing an app ID");
+  result = await app.inject({ method: "GET", url: "/api/business-workspaces/facebook-pages", headers: { "x-phantomforce-business": actor.tenantId } }); check(result.statusCode === 200 && result.json().readiness.state === "configuration_required" && result.json().records.length === 0, "Actual Page route has truthful first-setup readiness");
+  const { appSecret: _secret, webhookVerifyToken: _verify, ...incomplete } = application;
+  result = await save({ expectedConfigRevision: 0, application: incomplete }); check(result.statusCode === 400, "Missing first-time secrets are rejected by the actual private service");
+  view = (await get()).json(); check(view.canEdit && !view.repairRequired && !view.configured, "A proven empty failed setup permits correction without a needless server restart");
+  result = await save({ expectedConfigRevision: 0, application }); view = result.json(); check(result.statusCode === 200 && view.configured && view.configRevision === 1, "Actual HTTP setup installs one authenticated encrypted app document");
+  check(!result.body.includes(appSecret) && !result.body.includes(verifyToken) && !result.body.includes(master), "Successful setup never returns private key or secrets");
+  const files = await readdir(roots.apps); check(files.length === 1 && /^meta_app_[a-f0-9]{64}\.json$/u.test(files[0]), "One-app setup leaves one canonical app document and no lock or pending residue");
+  const bytes = await readFile(join(roots.apps, files[0]), "utf8"); check(!bytes.includes(appSecret) && !bytes.includes(verifyToken) && !bytes.includes(master), "Private configuration is ciphertext on disk");
+  check((await readdir(roots.base)).join() === "apps", "Environment master is not written as plaintext or a redundant key file");
+  check(controller.callbackService() === controller.service() && controller.callbackService() !== null, "Disabled provider configuration retains the private callback service");
+  result = await save({ expectedConfigRevision: 1, application: incomplete }); check(result.statusCode === 200 && result.json().secretConfigured && result.json().webhookVerifyTokenConfigured, "Omitted secrets survive actual encrypted configuration update");
+  result = await save({ expectedConfigRevision: 1, application: incomplete }); check(result.statusCode === 409 && (await get()).json().canEdit, "Stale configuration CAS is rejected without poisoning the active controller");
+  result = await save({ expectedConfigRevision: 2, application: { ...application, appId: "654321" } }); check(result.statusCode === 409 && (await readdir(roots.apps)).length === 1, "Changing app identity cannot create a second hidden custody store");
+  controller.start(); controller.start(); await controller.close(); check(providerCalls === 0, "Repeated start uses no provider while the app is disabled");
+  controller = await createNativeMetaController(options); view = await controller.configuration(actor); check(view.configured && view.configRevision === 2 && view.canEdit, "A new actual controller authenticates the same encrypted app without a catalog"); await controller.close();
+  const noKey = await createNativeMetaController({ ...options, env: { ...env, PHANTOMFORCE_META_VAULT_SECRET: undefined } }); view = await noKey.configuration(actor); check(view.repairRequired && !view.canEdit && noKey.service() === null, "Existing encrypted data cannot silently select a replacement key"); await noKey.close();
+  await writeFile(join(roots.apps, "unknown.json"), "Preserve this unknown synthetic data"); controller = await createNativeMetaController(options); view = await controller.configuration(actor); check(view.repairRequired && !view.canEdit && controller.service() === null, "Unknown private files pause new controller activation"); check(await readFile(join(roots.apps, "unknown.json"), "utf8") === "Preserve this unknown synthetic data", "Unknown private files are preserved"); await controller.close();
+  const paused = await createNativeMetaController({ ...options, env: { ...env, PHANTOMFORCE_META_DATA_DIR: join(base, "paused"), PHANTOMFORCE_NATIVE_META_MAINTENANCE_GENERATION: "forged" } }); view = await paused.configuration(actor); check(!view.maintenanceReady && !view.canEdit, "A ready flag without a valid fresh startup generation stays paused"); await paused.close();
+  check(providerCalls === 0 && warnings.every(message => !message.includes(appSecret) && !message.includes(master)), "Configuration/recovery tests make no real provider calls and emit no secrets");
+  console.log(`PASS native Meta controller: ${checks} checks; actual HTTP, service, encrypted app configuration and independent restart inventory.`);
+} finally { await app.close(); await controller.close(); }

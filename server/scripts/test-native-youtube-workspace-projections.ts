@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { lstatSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { access, mkdtemp, readFile, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -7,7 +8,7 @@ import Fastify from "fastify";
 import type { AccessSession } from "../src/access/session.js";
 import { withGoogleProjectGate, issueGoogleGrantCapability } from "../src/connectors/google-grant-lifecycle-gate.js";
 import { activateYouTubeWorkspaceCache, readYouTubeWorkspaceCache, stageYouTubeWorkspaceComments, commitYouTubeWorkspaceComments,
-  patchYouTubeWorkspaceTriage, writeYouTubeWorkspaceAnalytics, updateYouTubeWorkspaceProfile, youtubeWorkspaceFamilyId,
+  patchYouTubeWorkspaceTriage, writeYouTubeWorkspaceAnalytics, updateYouTubeWorkspaceProfile, youtubeWorkspaceFamilyId, youtubeWorkspaceCachePath,
   type YouTubeWorkspaceBinding, type YouTubeWorkspaceCacheOptions, type YouTubeWorkspaceComment, type YouTubeWorkspaceTriage } from "../src/connectors/youtube-workspace-cache.js";
 import { createNativeYouTubeWorkspaceProjections, type NativeYouTubeWorkspaceProjectionOptions } from "../src/business-workspaces/native-youtube-workspace-projections.js";
 import { registerOperationsInboxRoutes } from "../src/business-workspaces/operations-inbox-routes.js";
@@ -62,7 +63,14 @@ async function seed(record: Record, value = 0) {
 }
 const dto = (row: Awaited<ReturnType<typeof cached>>["comments"][number]) => ({ ...row.comment, version: row.version, triage: row.triage, observedAt: row.observedAt, expiresAt: row.expiresAt });
 function selected(ctx: NativeYouTubeRequestContext, id: string) { const row = records.find(row => row.recordId === id && row.tenantId === ctx.tenantId && row.active); if (!row) throw Object.assign(new Error("fixture changed"), { statusCode: 409 }); return row; }
+type FixtureViewRow={recordId:string;connectionVersion:number;cacheRevision:number};
+const issuedFixtureViews=new WeakMap<object,{ctx:NativeYouTubeRequestContext;rows:FixtureViewRow[]}>();
+function issueFixtureView<T extends object>(value:T,ctx:NativeYouTubeRequestContext,rows:FixtureViewRow[]){issuedFixtureViews.set(value,{ctx:{...ctx},rows:structuredClone(rows)});return value;}
 const runtime = {
+  async prepareViewFence(ctx:NativeYouTubeRequestContext,view:object){const saved=issuedFixtureViews.get(view);if(!saved||JSON.stringify(saved.ctx)!==JSON.stringify(ctx))throw Error("unissued fixture view");const heads:Array<{record:Record;version:number;signature:()=>string;before:string}>=[];
+    for(const row of saved.rows){const record=selected(ctx,row.recordId),data=await cached(record);if(record.version!==row.connectionVersion||data.revision!==row.cacheRevision)throw Error("changed fixture view");const path=youtubeWorkspaceCachePath(record.binding,cacheRoot),signature=()=>{const info=lstatSync(path);return JSON.stringify([info.dev,info.ino,info.size,info.mtimeMs,info.ctimeMs,info.nlink]);};heads.push({record,version:record.version,signature,before:signature()});}
+    return{assertCurrent(access?:{canManage:boolean}){if(role!=="owner"||!hasMembership||access&&access.canManage!==true||heads.some(row=>!row.record.active||row.record.version!==row.version||row.signature()!==row.before))throw Error("fixture view no longer current");}};
+  },
   async list(ctx: NativeYouTubeRequestContext) { return { ok: true, tenant_id: ctx.tenantId, records: records.filter(row => row.tenantId === ctx.tenantId && row.active).map(row => ({ recordId: row.recordId, version: row.version, syncReady: true })) }; },
   async cachedActivity(ctx: NativeYouTubeRequestContext) {
     cachedReads++; if (sourceDown) throw new Error(PRIVATE + "TRANSPORT_SECRET"); const output = []; let unavailable = 0;
@@ -70,13 +78,13 @@ const runtime = {
       connectionVersion: record.version, cacheRevision: data.revision, title: PRIVATE + "CHANNEL_TITLE", channelId: record.binding.channelId,
       items: data.comments.map(row => ({ ...dto(row), ...(unsafeLink ? { sourceUrl: "https://attacker.test/?token=do-not-use", privateCursor: PRIVATE + "CURSOR" } : {}) })), coverage: data.commentsCoverage, stagePending: data.stagePending, truncated: false }); } catch { unavailable++; } }
     const action = afterActivity; afterActivity = null; action?.();
-    return { ok: true, tenant_id: wrongScope ? B : ctx.tenantId, records: output, unavailable, truncated: false };
+    return issueFixtureView({ ok: true, tenant_id: wrongScope ? B : ctx.tenantId, records: output, unavailable, truncated: false },ctx,output);
   },
   async cachedAnalytics(ctx: NativeYouTubeRequestContext) {
     if (sourceDown) throw new Error(PRIVATE + "ANALYTICS_SECRET"); const output = []; let unavailable = 0;
     for (const record of records.filter(row => row.tenantId === ctx.tenantId && row.active)) { try { const data = await cached(record); output.push({ recordId: record.recordId,
       connectionVersion: record.version, cacheRevision: data.revision, title: PRIVATE + "CHANNEL_TITLE", channelId: record.binding.channelId, observations: data.analytics, coverage: data.analyticsCoverage }); } catch { unavailable++; } }
-    return { ok: true, tenant_id: ctx.tenantId, records: output, unavailable, metricSemantics: "daily_activity", timeZone: "America/Los_Angeles", missingDays: "unavailable_not_zero" };
+    return issueFixtureView({ ok: true, tenant_id: ctx.tenantId, records: output, unavailable, metricSemantics: "daily_activity", timeZone: "America/Los_Angeles", missingDays: "unavailable_not_zero" },ctx,output);
   },
   async sync(ctx: NativeYouTubeRequestContext, id: string, input: { expectedConnectionVersion: number }) {
     const record = selected(ctx, id); if (record.version !== input.expectedConnectionVersion) throw Object.assign(new Error("stale"), { statusCode: 409 }); syncCalls.push(id);
@@ -92,7 +100,7 @@ const runtime = {
     if (bumpBeforeTriage) { bumpBeforeTriage = false; await gate(record, async options => { const data = await readYouTubeWorkspaceCache(record.binding, record.epoch, options);
       await updateYouTubeWorkspaceProfile(record.binding, { epoch: record.epoch, expectedRevision: data.revision, profile: { channelId: record.binding.channelId, title: PRIVATE + "RACE_PROFILE", description: "", verifiedAt: iso() } }, options); }); }
     await gate(record, options => patchYouTubeWorkspaceTriage(record.binding, { epoch: record.epoch, expectedRevision: input.expectedCacheRevision, itemId, expectedItemVersion: input.expectedItemVersion, patch: input.patch }, options));
-    const data = await cached(record); return { ok: true, tenant_id: ctx.tenantId, recordId: id, connectionVersion: record.version, cacheRevision: data.revision, item: dto(data.comments.find(row => row.comment.id === itemId)!) };
+    const data = await cached(record); return issueFixtureView({ ok: true, tenant_id: ctx.tenantId, recordId: id, connectionVersion: record.version, cacheRevision: data.revision, item: dto(data.comments.find(row => row.comment.id === itemId)!) },ctx,[{recordId:id,connectionVersion:record.version,cacheRevision:data.revision}]);
   },
 } as unknown as ReturnType<NativeYouTubeWorkspaceProjectionOptions["runtime"]>;
 const projections = createNativeYouTubeWorkspaceProjections({ runtime: () => runtime, now, loadCurrentSession });
@@ -193,9 +201,9 @@ try {
   records[0]!.unavailable = true; view = (await inject("GET")).json(); equal(view.items.filter((row: { source: string }) => row.source === "native-youtube").length, 3);
   equal(view.sources.find((row: { id: string }) => row.id === "native-youtube").inboxState, "partial"); records[0]!.unavailable = false;
   wrongScope = true; view = (await inject("GET")).json(); equal(view.items.filter((row: { source: string }) => row.source === "native-youtube").length, 0); wrongScope = false;
-  afterActivity = () => { hasMembership = false; }; view = (await inject("GET")).json(); equal(view.items.filter((row: { source: string }) => row.source === "native-youtube").length, 0); hasMembership = true;
+  afterActivity = () => { hasMembership = false; }; response = await inject("GET"); equal(response.statusCode,403,"Lost final workspace membership denies the response");ok(!response.body.includes(PRIVATE),"No private source bytes escape after final membership loss"); hasMembership = true;
   role = "member"; const beforeRole = cachedReads; view = (await inject("GET")).json(); equal(view.items.filter((row: { source: string }) => row.source === "native-youtube").length, 0); equal(cachedReads, beforeRole); role = "owner";
-  duplicateMembership = true; view = (await inject("GET")).json(); equal(view.items.filter((row: { source: string }) => row.source === "native-youtube").length, 0); duplicateMembership = false;
+  duplicateMembership = true; response = await inject("GET"); equal(response.statusCode,403,"Ambiguous duplicate current membership fails closed");ok(!response.body.includes(PRIVATE),"Ambiguous membership returns no private bytes"); duplicateMembership = false;
 
   response = await inject("GET", analytics); equal(response.statusCode, 200); const candidates = response.json().candidates;
   ok(candidates.some((row: { id: string; label: string }) => row.label.includes("Projects")), "Default saved-record analytics adapter stays available");

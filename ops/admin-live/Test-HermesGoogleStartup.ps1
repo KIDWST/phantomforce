@@ -20,7 +20,9 @@ try {
   $fakeSecret = 'fixture-only-private-oauth-master-not-production-0123456789'
   $envText = "PHANTOMFORCE_GOOGLE_DATA_DIR='$private'" + [Environment]::NewLine + "LOCALAPPDATA='$temporary'" + [Environment]::NewLine +
     "PHANTOMFORCE_OAUTH_VAULT_SECRET='$fakeSecret'" + [Environment]::NewLine + "PHANTOMFORCE_OAUTH_VAULT_KEY_ID='fixture-launcher-key'" + [Environment]::NewLine +
-    "PHANTOMFORCE_GOOGLE_OAUTH_CLIENTS='[]'" + [Environment]::NewLine + "PHANTOMFORCE_NATIVE_GOOGLE_MAINTENANCE_READY='true'" + [Environment]::NewLine
+    "PHANTOMFORCE_GOOGLE_OAUTH_CLIENTS='[]'" + [Environment]::NewLine + "PHANTOMFORCE_NATIVE_GOOGLE_MAINTENANCE_READY='true'" + [Environment]::NewLine +
+    "PHANTOMFORCE_META_DATA_DIR='$(Join-Path $temporary 'meta-native')'" + [Environment]::NewLine + "PHANTOMFORCE_META_VAULT_SECRET='$fakeSecret'" + [Environment]::NewLine +
+    "PHANTOMFORCE_META_VAULT_KEY_ID='fixture-meta-launcher'" + [Environment]::NewLine + "PHANTOMFORCE_NATIVE_META_MAINTENANCE_READY='true'" + [Environment]::NewLine + "PHANTOMFORCE_NATIVE_META_MAINTENANCE_GENERATION='forged-durable-generation'" + [Environment]::NewLine
   [IO.File]::WriteAllText($envFile,$envText,[Text.UTF8Encoding]::new($false))
   $plan = Read-PFNativeGoogleStartupPlan $sourceRoot $node $envFile
   Assert-Startup ($plan.complete -and $plan.remainingLocks -eq 0) 'Private exact-env-file IPC should discover only owned fixture roots.'
@@ -31,6 +33,22 @@ try {
   $unknown = Join-Path $private 'unknown.lock'; [IO.File]::WriteAllText($unknown,'fixture-preserve')
   Assert-Startup (-not (Invoke-PFNativeGoogleMaintenance $sourceRoot $node $envFile $mutex) -and [IO.File]::ReadAllText($unknown) -eq 'fixture-preserve') 'Unproven locks must pause native startup despite a true flag in the environment file.'
   [IO.File]::Delete($unknown)
+  $metaRoot=Join-Path $temporary 'meta-native'
+  $metaPlan=Read-PFNativeMetaStartupPlan $sourceRoot $node $envFile
+  Assert-Startup ($metaPlan.complete -and $metaPlan.encryptionReady -and $metaPlan.remainingLocks -eq 0) 'Meta exact-env-file discovery must be bounded and independent of Google storage.'
+  Assert-Startup (-not [IO.Directory]::Exists($metaRoot)) 'Read-only Meta planning must not initialize a key or storage tree.'
+  Assert-Startup (Invoke-PFNativeMetaMaintenance $sourceRoot $node $envFile $mutex) 'Meta startup verifies its private tree through the controlled recovery pass.'
+  [void][IO.Directory]::CreateDirectory($metaRoot)
+  $metaKnown=Join-Path $metaRoot 'meta-master.bootstrap.lock'
+  [IO.File]::WriteAllText($metaKnown,'{"version":1,"purpose":"native-meta-key-bootstrap","pid":1234,"nonce":"12345678-1234-4123-8123-123456789abc"}',[Text.UTF8Encoding]::new($false))
+  Assert-Startup ((Invoke-PFNativeMetaMaintenance $sourceRoot $node $envFile $mutex) -and -not [IO.File]::Exists($metaKnown)) 'Actual Meta CLI planning and purpose-bound recovery must retire a proven abandoned marker.'
+  $metaUnknown=Join-Path $metaRoot 'unproven.lock';[IO.File]::WriteAllText($metaUnknown,'preserve-meta-unknown')
+  Assert-Startup (-not (Invoke-PFNativeMetaMaintenance $sourceRoot $node $envFile $mutex) -and [IO.File]::ReadAllText($metaUnknown) -ceq 'preserve-meta-unknown') 'A durable true flag or generation cannot bypass incomplete Meta inventory.'
+  [IO.File]::Delete($metaUnknown)
+  $metaPaused=Get-PFNativeMetaStartupEnvironment $false;$metaReady1=Get-PFNativeMetaStartupEnvironment $true;$metaReady2=Get-PFNativeMetaStartupEnvironment $true
+  Assert-Startup ($metaPaused.ready -ceq 'false' -and $metaPaused.generation -ceq 'native-meta-paused') 'Unverified startup creates no reusable Meta generation.'
+  Assert-Startup ($metaReady1.ready -ceq 'true' -and $metaReady1.generation -cmatch '\A[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\z') 'Verified startup issues a server-generated UUID generation.'
+  Assert-Startup ($metaReady1.generation -cne $metaReady2.generation) 'Each verified restart obtains a fresh generation rather than borrowing the old process value.'
   Assert-Startup ((Get-PFHermesStartupMutexName $temporary) -eq (Get-PFHermesStartupMutexName ($temporary.ToUpperInvariant() + '\'))) 'Deployment mutex identity must be stable across path casing/trailing separators.'
   Assert-Startup ((Get-PFHermesStartupMutexName $temporary) -ne (Get-PFHermesStartupMutexName ($temporary + '-other'))) 'Different deployments need separate startup mutexes.'
   $fakeRoot = 'C:\fixture root'; $loader = ([Uri](Join-Path $fakeRoot 'node_modules\tsx\dist\loader.mjs')).AbsoluteUri

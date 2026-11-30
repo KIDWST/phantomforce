@@ -37,6 +37,11 @@ try {
   equal([before.phase, before.previousRetired], ["cache_ready", false], "Accepted lifecycle records exact unpublished shadow and pending old retirement");
   const pendingStatus = await runtime.attemptStatus(ctx, start.recordId, reconnect.attemptId, reconnect.attemptVersion);
   check("needsRecovery" in pendingStatus && pendingStatus.needsRecovery, "Lost ACK has an explicit recovery action");
+  const acceptedMainView = await runtime.cachedActivity(ctx), acceptedMainFence = await runtime.prepareViewFence(ctx, acceptedMainView);
+  acceptedMainFence.assertCurrent({ canManage: true });
+  check(acceptedMainView.records[0].items[0].triage.notes === "Private note survives publication recovery", "Exact actual MAIN batch remains fenceable before lost-ACK recovery");
+  await assert.rejects(runtime.prepareViewFence(ctx, structuredClone(acceptedMainView))); checks++;
+  assert.throws(() => acceptedMainFence.assertCurrent({ canManage: false })); checks++;
   equal((await runtime.comments(ctx, start.recordId)).items[0].triage.notes, "Private note survives publication recovery", "Transferred encrypted data survives lost ACK");
   const providerBefore = fixture.calls.length; fixture.advance(6000);
   const recovered = await runtime.recoverAttempt(ctx, start.recordId, reconnect.attemptId, reconnect.attemptVersion);

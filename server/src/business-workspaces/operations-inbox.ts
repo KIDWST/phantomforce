@@ -233,11 +233,21 @@ export async function getOperationsInbox(tenantId: string, options: OperationsIn
  * mutators. Its source cache owns retention, triage and account removal. */
 export type OperationsInboxEphemeralSnapshot = { items: OperationsInboxItem[]; sources: OperationsInboxSource[] };
 export type OperationsInboxRequestActor = { tenantId: string; userId: string; authSessionId: string };
+export type OperationsInboxViewAccess = { canManage: boolean };
 export type OperationsInboxEphemeralAdapter = { read: () => Promise<OperationsInboxEphemeralSnapshot>; sync: () => Promise<OperationsInboxEphemeralSnapshot>;
-  triage: (id: string, input: unknown) => Promise<OperationsInboxItem | null> };
+  triage: (id: string, input: unknown) => Promise<OperationsInboxItem | null>;
+  requiresManagement?: boolean;
+  /** Trusted server-only preparation; assert synchronously after final actor
+   * authority. No serialized snapshot or request body supplies a capability. */
+  prepareView?: (snapshot: OperationsInboxEphemeralSnapshot) => Promise<{ assertCurrent: (access?: OperationsInboxViewAccess) => void }>;
+  /** Fence the exact actual mutation receipt before an outer permission await.
+   * This grants no generic write authority and is never serialized. */
+  prepareItemView?: (item: OperationsInboxItem) => Promise<{ assertCurrent: (access?: OperationsInboxViewAccess) => void }> };
 export function mergeOperationsInboxEphemeral(tenantId: string, base: Awaited<ReturnType<typeof getOperationsInbox>>, privateSnapshot: OperationsInboxEphemeralSnapshot) {
   operationsInboxDocumentPath(tenantId);
-  if (!Array.isArray(privateSnapshot.items) || !Array.isArray(privateSnapshot.sources) || base.items.length > 10000 || privateSnapshot.items.length > 2000 || privateSnapshot.sources.length > 20) throw businessError("INBOX_CAPACITY", "The private source view reached its explicit limit.", 409);
+  // Gmail is a separate authorized browser feed and never enters this store or
+  // snapshot. Native YouTube 1000 + Facebook 1000 + hosted intake 200 coexist.
+  if (!Array.isArray(privateSnapshot.items) || !Array.isArray(privateSnapshot.sources) || base.items.length > 10000 || privateSnapshot.items.length > 2200 || privateSnapshot.sources.length > 20) throw businessError("INBOX_CAPACITY", "The private source view reached its explicit limit.", 409);
   const checkedSource = z.object({ id: sourceKey, label, available: z.boolean(), connectionState: z.string().max(100),
     analyticsState: z.enum(["connected", "not_connected", "not_applicable"]), inboxState: z.enum(["ready", "partial", "adapter_required", "not_configured", "error"]),
     detail: z.string().max(2000), lastSyncedAt: timestamp.nullable() }).strict();

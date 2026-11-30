@@ -72,6 +72,13 @@ try {
   assert.equal(relay.status, 200); assert.equal(relay.headers["referrer-policy"], "no-referrer"); assert.equal(relay.headers["cache-control"], "private, no-store");
   assert.equal(relay.headers["x-frame-options"], "DENY"); assert.ok(relay.headers["content-security-policy"].includes("default-src 'none'"));
   assert.ok(!output.includes("fixture-code")); assert.ok(!output.includes("fixture-state"));
+  assert.equal((await get("/app/meta-callback.html?code=meta-fixture-code&state=meta-fixture-state")).status, 404);
+  await put("app/meta-callback.html", "PUBLIC_META_OAUTH_RELAY");
+  const metaRelay = await get("/app/meta-callback.html?code=meta-fixture-code&state=meta-fixture-state");
+  assert.equal(metaRelay.status, 200); assert.equal(metaRelay.body, "PUBLIC_META_OAUTH_RELAY");
+  assert.equal(metaRelay.headers["referrer-policy"], "no-referrer"); assert.equal(metaRelay.headers["cache-control"], "private, no-store");
+  assert.equal(metaRelay.headers["x-frame-options"], "DENY"); assert.ok(metaRelay.headers["content-security-policy"].includes("frame-ancestors 'none'"));
+  assert.ok(!output.includes("meta-fixture-code")); assert.ok(!output.includes("meta-fixture-state"));
   assert.equal((await get("/app/intake.html?workspace=fixture&form=" + "F".repeat(43))).status, 404, "Missing public intake cannot boot the authenticated SPA.");
   await put("app/intake.html", "PUBLIC_INTAKE");
   const intake = await get("/app/intake.html?workspace=fixture&form=" + "F".repeat(43));
@@ -81,6 +88,8 @@ try {
   assert.equal(JSON.parse((await get(intakeApi)).body).fixtureProxyPath, intakeApi);
   assert.equal(JSON.parse((await get(intakeApi + "/submissions")).body).fixtureProxyPath, intakeApi + "/submissions");
   assert.equal(JSON.parse((await get("/api/native-google/configuration")).body).fixtureProxyPath, "/api/native-google/configuration");
+  for (const route of ["/api/native-meta/configuration", "/api/native-meta/callbacks/123456/webhook", "/api/native-meta/callbacks/123456/deauthorization", "/api/native-meta/callbacks/123456/data-deletion", "/api/native-meta/deletion-status/" + "A".repeat(43)]) assert.equal(JSON.parse((await get(route)).body).fixtureProxyPath, route);
+  for (const route of ["/api/native-meta/arbitrary", "/api/native-meta/callbacks/not-an-app/webhook", "/api/native-meta/deletion-status/not-a-code"]) assert.equal((await get(route)).status, 403);
   for (const [route, marker] of [["/", "PUBLIC_APP"], ["/app/some-client-route", "PUBLIC_APP"], ["/app/js/main.js", "PUBLIC_SCRIPT"], ["/index.html", "PUBLIC_WEBSITE"],
     ["/void.js", "PUBLIC_VOID"], ["/void.css", "PUBLIC_STYLE"], ["/favicon.svg", "PUBLIC_ICON"], ["/assets/logo.svg", "PUBLIC_ASSET"],
     ["/support/", "PUBLIC_SUPPORT"], ["/phantomstore/termina/", "PUBLIC_STORE"], ["/downloads/phantomforce-demo.zip", "PUBLIC_ZIP"],

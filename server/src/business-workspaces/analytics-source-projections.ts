@@ -9,7 +9,12 @@ type LinkedDefinition = Extract<z.infer<typeof AnalyticsSourceDefinition>, { kin
 export type AnalyticsLinkedCandidate = { id: string; label: string; description: string; unit: z.infer<typeof AnalyticsSourceUnit>; definition: LinkedDefinition };
 export type AnalyticsLinkedPoint = { date: string; value: number; provenance: "linked"; recordedAt: string };
 export type AnalyticsLinkedProjection = { points: AnalyticsLinkedPoint[]; detail: string; observedAt: string; partial: boolean };
-export type AnalyticsSourceAdapter = { id: string; candidates: (tenantId: string) => Promise<AnalyticsLinkedCandidate[]>; read: (tenantId: string, definition: LinkedDefinition) => Promise<AnalyticsLinkedProjection> };
+export type AnalyticsViewAccess = { canManage: boolean };
+export type AnalyticsSourceAdapter = { id: string; candidates: (tenantId: string) => Promise<AnalyticsLinkedCandidate[]>; read: (tenantId: string, definition: LinkedDefinition) => Promise<AnalyticsLinkedProjection>;
+  requiresManagement?: boolean;
+  /** Request-local private sources may fence their actual issued cache after
+   * every other source finishes. Never serialize or accept this hook from HTTP. */
+  prepareView?: () => Promise<{ assertCurrent: (access?: AnalyticsViewAccess) => void }> };
 export type AnalyticsProjectionOptions = { adapters?: AnalyticsSourceAdapter[]; additionalAdapters?: AnalyticsSourceAdapter[]; now?: () => number; businessRecords?: (tenantId: string) => Promise<BusinessRecord[]> };
 const linkedDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/u).refine(value => { const instant = new Date(value + "T00:00:00.000Z"); return Number.isFinite(instant.getTime()) && instant.toISOString().slice(0, 10) === value; });
 const linkedPoint = z.object({ date: linkedDay, value: z.number().finite().min(-1e15).max(1e15), provenance: z.literal("linked"), recordedAt: z.string().datetime({ offset: true }) }).strict();
@@ -43,7 +48,7 @@ function defaultAdapter(tenantId: string, options: AnalyticsProjectionOptions): 
 export function createAnalyticsSourceProjectors(tenantId: string, options: AnalyticsProjectionOptions = {}) {
   // adapters is an explicit fixture/embedding replacement. Production additions
   // preserve stored-record sources and are created for the actual request actor.
-  const adapters = [...(options.adapters || [defaultAdapter(tenantId, options)]), ...(options.additionalAdapters || [])].map(adapter => ({ id: adapter.id, candidates: adapter.candidates.bind(adapter), read: adapter.read.bind(adapter) }));
+  const adapters = [...(options.adapters || [defaultAdapter(tenantId, options)]), ...(options.additionalAdapters || [])].map(adapter => ({ id: adapter.id, candidates: adapter.candidates.bind(adapter), read: adapter.read.bind(adapter), requiresManagement: adapter.requiresManagement === true, ...(adapter.prepareView ? { prepareView: adapter.prepareView.bind(adapter) } : {}) }));
   if (new Set(adapters.map(adapter => adapter.id)).size !== adapters.length || adapters.length > 20) throw new Error("invalid_analytics_adapters");
   let candidates: Promise<AnalyticsLinkedCandidate[]> | null = null;
   async function listCandidates() {
@@ -53,10 +58,25 @@ export function createAnalyticsSourceProjectors(tenantId: string, options: Analy
         const rows = await adapter.candidates(tenantId); if (!Array.isArray(rows) || rows.length > 200) throw new Error("invalid_analytics_candidates");
         for (const raw of rows) { const parsed = candidate.parse(raw); if (parsed.definition.kind !== "linked" || parsed.definition.adapterId !== adapter.id || parsed.id !== analyticsCandidateId(tenantId, parsed.definition)) throw new Error("invalid_analytics_binding"); result.push(parsed as AnalyticsLinkedCandidate); }
       }
-      if (new Set(result.map(row => row.id)).size !== result.length || result.length > 200) throw new Error("invalid_analytics_candidates"); return result;
+      // Default records, 20 YouTube channels, 20 Facebook Pages, website and
+      // hosted forms can exceed 200 together. Each adapter retains its 200 cap.
+      if (new Set(result.map(row => row.id)).size !== result.length || result.length > 500) throw new Error("invalid_analytics_candidates"); return result;
     })();
   }
-  return { listCandidates, async project(sourcesInput: AnalyticsCustomSource[]) {
+  return { listCandidates, async prepareView() {
+    const failed = new Set<string>(), fences: Array<{ id: string; assertCurrent: (access?: AnalyticsViewAccess) => void }> = [];
+    for (const adapter of adapters) if (adapter.prepareView) {
+      try { const fence = await adapter.prepareView(); if (!fence || typeof fence.assertCurrent !== "function") throw new Error("invalid_view_fence"); fences.push({ id: adapter.id, assertCurrent: fence.assertCurrent.bind(fence) }); }
+      catch { failed.add(adapter.id); }
+    }
+    return { applyCurrent<T extends { definition: z.infer<typeof AnalyticsSourceDefinition>; points: unknown[]; coverage: unknown }>(sources: T[], candidates: AnalyticsLinkedCandidate[], access: AnalyticsViewAccess) {
+      // Call only after the route's final awaited authority check. No await may
+      // separate these exact cache fences from response construction.
+      for (const adapter of adapters) if (adapter.requiresManagement && access.canManage !== true) failed.add(adapter.id);
+      for (const fence of fences) if (!failed.has(fence.id)) try { const result: unknown = fence.assertCurrent(access); if (result && typeof (result as { then?: unknown }).then === "function") { void Promise.resolve(result).catch(() => undefined); throw new Error("async_view_fence"); } } catch { failed.add(fence.id); }
+      return { sources: sources.map(source => source.definition.kind === "linked" && failed.has(source.definition.adapterId) ? { ...source, points: [], coverage: { state: "unavailable", detail: "This private source changed or is unavailable. Refresh to check current access.", observedAt: null, partial: false } } : source), candidates: candidates.filter(row => !failed.has(row.definition.adapterId)) };
+    } };
+  }, async project(sourcesInput: AnalyticsCustomSource[]) {
     const sources = structuredClone(sourcesInput), candidates = await listCandidates();
     return Promise.all(sources.map(async source => {
       if (source.tenantId !== tenantId) throw new Error("wrong_workspace");

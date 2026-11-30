@@ -11,7 +11,7 @@ import { OperationsInboxTriageInput, type OperationsInboxEphemeralAdapter, type 
   type OperationsInboxItem, type OperationsInboxRequestActor, type OperationsInboxSource } from "./operations-inbox.js";
 import { businessError } from "./business-scope.js";
 
-type Runtime = Pick<NativeYouTubeRuntime, "list" | "cachedActivity" | "cachedAnalytics" | "sync" | "triage">;
+type Runtime = Pick<NativeYouTubeRuntime, "list" | "cachedActivity" | "cachedAnalytics" | "sync" | "triage" | "prepareViewFence">;
 export type NativeYouTubeWorkspaceProjectionOptions = { runtime: () => Runtime; loadCurrentSession?: typeof loadCurrentGmailMailboxSession; now?: () => number;
   /** Each runtime sync has its own bounded provider operations. Default one
    * channel per action prevents multiplying those deadlines; requests rotate. */
@@ -76,10 +76,10 @@ export function createNativeYouTubeWorkspaceProjections(options: NativeYouTubeWo
   }
   function validScope(tenant: string, actor: OperationsInboxRequestActor) { if (tenant !== actor.tenantId) fail("INBOX_NATIVE_AUTHORITY", 403); }
   async function activity(actor: OperationsInboxRequestActor) {
-    await current(actor); const data = activityBatch.parse(await runtime().cachedActivity(actor)); validScope(data.tenant_id, actor);
+    await current(actor); const selected = runtime(), original = await selected.cachedActivity(actor), data = activityBatch.parse(original); validScope(data.tenant_id, actor);
     if (new Set(data.records.map(row => row.recordId)).size !== data.records.length) fail("INBOX_NATIVE_UNAVAILABLE");
     for (const row of data.records) if (new Set(row.items.map(value => value.id)).size !== row.items.length) fail("INBOX_NATIVE_UNAVAILABLE");
-    await current(actor); return data;
+    await current(actor); return { data, selected, original };
   }
   function snapshot(actor: OperationsInboxRequestActor, data: z.infer<typeof activityBatch>): OperationsInboxEphemeralSnapshot {
     const at = now(), items = data.records.flatMap(record => record.items.filter(value => Date.parse(value.expiresAt) > at).map(value => projectItem(actor, record, value))),
@@ -91,9 +91,10 @@ export function createNativeYouTubeWorkspaceProjections(options: NativeYouTubeWo
       + (data.unavailable ? ` ${data.unavailable} channel cache(s) unavailable.` : "") + (data.records.some(row => row.stagePending) ? " A partial sync remains staged; sync again to continue." : ""), synced)] };
   }
   function inboxFactory(raw: OperationsInboxRequestActor): OperationsInboxEphemeralAdapter {
-    const actor = captured(raw);
-    const read = async () => { try { return snapshot(actor, await activity(actor)); } catch { return unavailable(); } };
-    return { read, async sync() {
+    const actor = captured(raw), views = new WeakMap<OperationsInboxEphemeralSnapshot, Awaited<ReturnType<typeof activity>>>(), itemViews = new WeakMap<OperationsInboxItem, { selected: Runtime; original: object }>();
+    const read = async () => { try { const issued = await activity(actor), view = snapshot(actor, issued.data); views.set(view, issued); return view; } catch { return unavailable(); } };
+    return { read, requiresManagement: true, async prepareView(view) { const issued = views.get(view); if (!issued) { if (view.items.length || view.sources.some(source => source.available)) fail("INBOX_NATIVE_UNAVAILABLE"); return { assertCurrent() {} }; } return issued.selected.prepareViewFence(actor, issued.original); },
+      async prepareItemView(item) { const issued = itemViews.get(item); if (!issued) fail("INBOX_NATIVE_UNAVAILABLE"); return issued.selected.prepareViewFence(actor, issued.original); }, async sync() {
       try {
         await current(actor); const listed = await runtime().list(actor); validScope(listed.tenant_id, actor);
         const list = z.array(z.object({ recordId, version: integer, syncReady: z.boolean() }).passthrough()).max(20).parse(listed.records).filter(row => row.syncReady).sort((a, b) => a.recordId.localeCompare(b.recordId));
@@ -115,12 +116,12 @@ export function createNativeYouTubeWorkspaceProjections(options: NativeYouTubeWo
       } catch { return unavailable(); }
     }, async triage(id, input) {
       const parsed = OperationsInboxTriageInput.safeParse(input); if (!parsed.success || !/^inb_[a-f0-9]{40}$/u.test(id)) fail("INBOX_INPUT_INVALID", 400);
-      const data = await activity(actor);
+      const issued = await activity(actor), { data, selected } = issued;
       for (const record of data.records) for (const value of record.items) {
         if (Date.parse(value.expiresAt) <= now() || itemIdentity(actor, record, value).id !== id) continue;
         const projected = projectItem(actor, record, value); if (projected.version !== parsed.data.expectedVersion) fail("INBOX_CONFLICT", 409);
         const { expectedVersion: _version, ...patch } = parsed.data;
-        let result; try { result = await runtime().triage(actor, record.recordId, value.id, { expectedConnectionVersion: record.connectionVersion,
+        let result; try { result = await selected.triage(actor, record.recordId, value.id, { expectedConnectionVersion: record.connectionVersion,
           expectedCacheRevision: record.cacheRevision, expectedItemVersion: value.version, patch }); }
         catch (error) { const status = (error as { statusCode?: number }).statusCode;
           if (status === 409) fail("INBOX_CONFLICT", 409); if (status === 400) fail("INBOX_INPUT_INVALID", 400);
@@ -128,24 +129,24 @@ export function createNativeYouTubeWorkspaceProjections(options: NativeYouTubeWo
         if (result.ok !== true || result.tenant_id !== actor.tenantId || result.recordId !== record.recordId || result.connectionVersion !== record.connectionVersion
           || result.cacheRevision !== record.cacheRevision + 1) fail("INBOX_CONFLICT", 409);
         const updated = comment.parse(result.item); if (updated.id !== value.id || updated.version !== value.version + 1 || Date.parse(updated.expiresAt) <= now()) fail("INBOX_CONFLICT", 409);
-        await current(actor); return projectItem(actor, { ...record, cacheRevision: result.cacheRevision }, updated);
+        await current(actor); const item = projectItem(actor, { ...record, cacheRevision: result.cacheRevision }, updated); itemViews.set(item, { selected, original: result }); return item;
       }
       return null;
     } };
   }
   function analyticsAdaptersFactory(raw: OperationsInboxRequestActor): AnalyticsSourceAdapter[] {
-    const actor = captured(raw); let inFlight: Promise<z.infer<typeof analyticsBatch>> | null = null;
+    const actor = captured(raw); let inFlight: Promise<z.infer<typeof analyticsBatch>> | null = null, issued: { selected: Runtime; original: object } | null = null;
     const batch = async () => {
       await current(actor);
       if (!inFlight) {
-        const pending = (async () => { const data = analyticsBatch.parse(await runtime().cachedAnalytics(actor)); validScope(data.tenant_id, actor);
+        const pending = (async () => { const selected = runtime(), original = await selected.cachedAnalytics(actor), data = analyticsBatch.parse(original); issued = { selected, original }; validScope(data.tenant_id, actor);
           if (new Set(data.records.map(row => row.recordId)).size !== data.records.length) fail("INBOX_NATIVE_UNAVAILABLE"); await current(actor); return data; })();
-        inFlight = pending; void pending.finally(() => { if (inFlight === pending) inFlight = null; }).catch(() => undefined);
+        inFlight = pending;
       }
       return inFlight;
     };
     const definition = (record: string, metric: Metric) => ({ kind: "linked" as const, adapterId, reference: record, metric, bindingVersion, semantics: "daily_total" as const });
-    return [{ id: adapterId, async candidates(tenant) {
+    return [{ id: adapterId, requiresManagement: true, async prepareView() { if (!issued) fail("INBOX_NATIVE_UNAVAILABLE"); return issued.selected.prepareViewFence(actor, issued.original); }, async candidates(tenant) {
       validScope(tenant, actor); let data; try { data = await batch(); } catch { return []; }
       // Generic text prevents channel profiles being automatically copied into
       // the separately stored custom chart's label or description.

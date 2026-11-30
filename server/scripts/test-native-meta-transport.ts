@@ -22,6 +22,8 @@ try {
   await rejects(() => transport(simple).pages("fixture-token", "cursor\nheader"), "META_INPUT");
   await rejects(transport((async () => json({}, "https://evil.invalid/leak")) as typeof fetch).identity("fixture-token", false), "META_RESPONSE");
   await rejects(transport((async () => new Response("", { status: 302, headers: { location: "https://evil.invalid" } })) as typeof fetch).identity("fixture-token", false), "META_RESPONSE");
+  await rejects(transport((async () => new Response("{}", { headers: { "facebook-api-version": "v28.0" } })) as typeof fetch).identity("fixture-token", false), "META_RESPONSE");
+  await transport((async () => new Response("{}", { headers: { "facebook-api-version": app.graphVersion } })) as typeof fetch).identity("fixture-token", false); checks++;
   await rejects(transport((async () => new Response("x".repeat(1000))) as typeof fetch, { maximumBytes: 100 }).identity("fixture-token", false), "META_CAPACITY");
   await rejects(transport((async () => new Response("{}", { headers: { "content-length": "900000000" } })) as typeof fetch).identity("fixture-token", false), "META_CAPACITY");
   await rejects(transport((async () => new Response(new Uint8Array([0xff]))) as typeof fetch).identity("fixture-token", false), "META_RESPONSE");

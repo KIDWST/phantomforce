@@ -5,11 +5,18 @@
  * https://developers.facebook.com/documentation/instagram-platform/instagram-api-with-unified-login/authentication */
 import { createHash, createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { lstat, open, realpath, rename, unlink } from "node:fs/promises";
+import type { FileHandle } from "node:fs/promises";
+import { lstatSync, realpathSync, fstatSync, readSync, readFileSync } from "node:fs";
 import { resolve, join } from "node:path";
 import { z } from "zod";
 import { assertNativeGooglePrivateDirectory } from "./google-private-storage.js";
 import { withNativeMetaAppGate, assertNativeMetaAppGate, nativeMetaAppDigest, type NativeMetaAppGate } from "./native-meta-app-gate.js";
 import { createNativeMetaTransport, NativeMetaIdSchema, NativeMetaOpaqueSchema, NativeMetaVersionSchema, metaChecked, metaFail, metaObject, metaTime, freezeMeta, type NativeMetaTransportOptions } from "./native-meta-transport.js";
+import { NativeMetaPagesStateSchema, emptyNativeMetaPagesState } from "./native-meta-pages-state.js";
+import { NATIVE_META_LIMITS } from "./native-meta-contracts.js";
+import type { NativeFacebookPagesServiceOptions } from "./native-meta-contracts.js";
+import { createNativeMetaPagesCore } from "./native-meta-pages-core.js";
+import type { NativeMetaPagesStorage } from "./native-meta-pages-internal.js";
 
 const integer = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), label = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,179}$/u), opaque = NativeMetaOpaqueSchema,
   tenant = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/u), digest = z.string().regex(/^[a-f0-9]{64}$/u),
@@ -38,19 +45,21 @@ const grantSchema = z.object({ id: opaque, authorizationId: opaque, attemptId: o
 type Grant = z.infer<typeof grantSchema>;
 const receiptSchema = z.object({ id: opaque, tenantId: tenant, bindingId: opaque, bindingRevision: integer.positive(), completedAt: integer, expiresAt: integer }).strict();
 const documentSchema = z.object({ version: z.literal(1), appId: NativeMetaIdSchema, revision: integer, configRevision: integer, appEpoch: integer.positive(), app: appSchema.nullable(),
-  attempts: z.array(attemptSchema).max(100), grants: z.array(grantSchema).max(100), retirementReceipts: z.array(receiptSchema).max(200) }).strict();
+  attempts: z.array(attemptSchema).max(100), grants: z.array(grantSchema).max(100), retirementReceipts: z.array(receiptSchema).max(200),
+  facebookPages: NativeMetaPagesStateSchema.default(emptyNativeMetaPagesState) }).strict();
 type Document = z.infer<typeof documentSchema>;
+export type NativeMetaDocument = Document;
 const envelopeSchema = z.object({ version: z.literal(1), appId: NativeMetaIdSchema, revision: integer.positive(), keyId: label.max(64), iv: z.string().regex(/^[a-f0-9]{24}$/u),
-  tag: z.string().regex(/^[a-f0-9]{32}$/u), ciphertext: z.string().min(2).max(4 * 1024 * 1024).regex(/^(?:[a-f0-9]{2})+$/u) }).strict();
+  tag: z.string().regex(/^[a-f0-9]{32}$/u), ciphertext: z.string().min(2).max(NATIVE_META_LIMITS.encodedAppBytes).regex(/^(?:[a-f0-9]{2})+$/u) }).strict();
 export const NATIVE_META_PROOF_TTL_MS = 300000, NATIVE_META_STATE_TTL_MS = 600000, NATIVE_META_VERIFIED_DATA_TTL_MS = 29 * 86400000;
-const MAX_BYTES = 2300000;
+const MAX_BYTES = NATIVE_META_LIMITS.encodedAppBytes;
 type ErrorCode = "META_STORAGE" | "META_CONFIGURATION" | "META_CONFLICT" | "META_AUTHORITY" | "META_PROOF_REQUIRED";
 export class NativeMetaFoundationError extends Error { constructor(public readonly code: ErrorCode, public readonly statusCode = 409) { super({ META_STORAGE: "Private Meta storage needs administrator review.", META_CONFIGURATION: "Private Meta configuration is unavailable.", META_CONFLICT: "Meta authorization or connection changed. Start again.", META_AUTHORITY: "Current workspace management authority is required.", META_PROOF_REQUIRED: "Current verified Meta authorization evidence is required." }[code]); this.name = "NativeMetaFoundationError"; } }
 function fail(code: ErrorCode, status = 409): never { throw new NativeMetaFoundationError(code, status); }
 function canonical(value: unknown): unknown { if (Array.isArray(value)) return value.map(canonical); if (value && typeof value === "object") return Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical((value as Record<string, unknown>)[key])])); return value; }
 const hash = (value: unknown) => createHash("sha256").update(JSON.stringify(canonical(value))).digest("hex"), random = () => randomBytes(32).toString("base64url");
 const actorSnapshot = (actor: NativeMetaActor) => ({ actorId: actor.actorId, tenantId: actor.tenantId, sessionHash: hash(actor.sessionId) });
-type PrivateAsset = NativeMetaAsset & { accessToken: string; capabilities: NativeMetaFeature[]; expiresAt: number | null; dataAccessExpiresAt: number | null };
+type PrivateAsset = NativeMetaAsset & { accessToken: string; capabilities: NativeMetaFeature[]; tasks?: string[]; expiresAt: number | null; dataAccessExpiresAt: number | null };
 type Verified = { sourceAccessToken: string; sourceExpiresAt: number | null; sourceDataAccessExpiresAt: number | null; principal: z.infer<typeof principalSchema>; scopes: string[]; assets: PrivateAsset[]; verifiedAt: number };
 declare const consumedBrand: unique symbol; declare const authorizationBrand: unique symbol; declare const selectionBrand: unique symbol;
 export type ConsumedNativeMetaAuthorization = Readonly<{ [consumedBrand]: true }>;
@@ -85,7 +94,7 @@ function listPage(raw: unknown) { const body = metaObject(raw); if (!Array.isArr
   if (body.paging !== undefined) { const paging = metaObject(body.paging); if (paging.next) { const cursors = metaObject(paging.cursors); if (typeof cursors.after !== "string" || !/^[\x21-\x7e]{1,8192}$/u.test(cursors.after)) metaFail("META_RESPONSE"); after = cursors.after as string; } } return { rows: body.data as unknown[], after }; }
 
 export type NativeMetaFoundationOptions = { root: string; appId: string; encryption: { secret: string; keyId: string }; now?: () => number;
-  authorizePlatformOwner: (actor: NativeMetaActor) => boolean | Promise<boolean>; authorizeWorkspace: (actor: NativeMetaActor, action: "read" | "manage") => boolean | Promise<boolean> };
+  authorizePlatformOwner: (actor: NativeMetaActor) => boolean | Promise<boolean>; authorizeWorkspace: (actor: NativeMetaActor, action: "read" | "manage") => boolean | Promise<boolean>; runtime?: NativeFacebookPagesServiceOptions };
 export function createNativeMetaFoundation(raw: NativeMetaFoundationOptions) {
   const root = resolve(raw.root), appId = metaChecked(NativeMetaIdSchema, raw.appId), master = metaChecked(z.string().min(32).max(4096).refine(value => value.trim() === value && !/[\u0000-\u001f\u007f]/u.test(value)), raw.encryption.secret), keyId = metaChecked(label.max(64), raw.encryption.keyId),
     clock = raw.now || Date.now, workspaceAuthority = raw.authorizeWorkspace, ownerAuthority = raw.authorizePlatformOwner;
@@ -93,7 +102,22 @@ export function createNativeMetaFoundation(raw: NativeMetaFoundationOptions) {
   const now = () => metaTime(clock), path = join(root, "meta_app_" + nativeMetaAppDigest(appId) + ".json"), key = createHash("sha256").update("phantomforce:native-meta-foundation:v1\0").update(master).digest(),
     aad = (revision: number) => Buffer.from(JSON.stringify(["phantomforce.native-meta.foundation", 1, appId, revision, keyId]));
   const readMetadata = new WeakMap<Document, { sha256: string; byteLength: number }>(), recoveryPending = new WeakSet<Document>();
-  const initial = (): Document => ({ version: 1, appId, revision: 0, configRevision: 0, appEpoch: 1, app: null, attempts: [], grants: [], retirementReceipts: [] });
+  const initial = (): Document => ({ version: 1, appId, revision: 0, configRevision: 0, appEpoch: 1, app: null, attempts: [], grants: [], retirementReceipts: [], facebookPages: emptyNativeMetaPagesState() });
+  function validateDocument(value: Document) {
+    const ids = new Set<string>(), recordIds = new Set<string>(), pageRecords = new Set<string>(), runtimeAttempts = new Set<string>(), perTenant = new Map<string, number>();
+    for (const attempt of value.attempts) { if (ids.has(attempt.id) || attempt.expiresAt !== attempt.createdAt + NATIVE_META_STATE_TTL_MS) fail("META_STORAGE", 503); ids.add(attempt.id); }
+    for (const grant of value.grants) { if (ids.has(grant.id) || grant.verifiedDataExpiresAt !== grant.verifiedAt + NATIVE_META_VERIFIED_DATA_TTL_MS || grant.authModel === "instagram_unified" !== (grant.principal.kind === "business_integration_system_user")) fail("META_STORAGE", 503); ids.add(grant.id);
+      for (const binding of grant.bindings) { if (ids.has(binding.id) || recordIds.has(binding.recordId)) fail("META_STORAGE", 503); ids.add(binding.id); recordIds.add(binding.recordId); } }
+    for (const record of value.facebookPages.records) { const grant = value.grants.find(grant => grant.id === record.grantId && grant.tenantId === record.tenantId), binding = grant?.bindings.find(binding => binding.id === record.bindingId && binding.recordId === record.recordId);
+      if (pageRecords.has(record.recordId) || !grant || !binding || grant.authModel !== "facebook_page_linked" || grant.principal.kind !== "facebook_user" || binding.asset.kind !== "facebook_page" || Object.entries(record.features).some(([key, enabled]) => enabled && !record.requestedFeatures[key as keyof typeof record.features])) fail("META_STORAGE", 503);
+      pageRecords.add(record.recordId); perTenant.set(record.tenantId, (perTenant.get(record.tenantId) || 0) + 1); if (perTenant.get(record.tenantId)! > NATIVE_META_LIMITS.recordsPerWorkspace) fail("META_STORAGE", 503);
+      const itemIds = new Set<string>(), providerIds = new Set<string>(); for (const item of record.cache.items) { if (itemIds.has(item.id) || providerIds.has(item.providerId) || Date.parse(item.expiresAt) <= Date.parse(item.observedAt) || Date.parse(item.expiresAt) > Date.parse(item.observedAt) + NATIVE_META_LIMITS.cachedDataMs) fail("META_STORAGE", 503); itemIds.add(item.id); providerIds.add(item.providerId); }
+      for (const metric of record.cache.metrics) for (const point of metric.points) if (Date.parse(point.expiresAt) <= Date.parse(point.observedAt) || Date.parse(point.expiresAt) > Date.parse(point.observedAt) + NATIVE_META_LIMITS.cachedDataMs) fail("META_STORAGE", 503);
+      if (record.cache.stage && (record.cache.stage.baseCacheRevision > record.cache.revision || record.cache.stage.bindingRevision !== binding.revision || record.cache.stage.expiresAt > record.cache.stage.startedAt + 15 * 60_000)) fail("META_STORAGE", 503);
+    }
+    if (value.facebookPages.records.reduce((sum, record) => sum + record.cache.items.length, 0) > NATIVE_META_LIMITS.itemsPerApp || value.facebookPages.records.reduce((sum, record) => sum + (record.cache.stage?.items.length || 0), 0) > NATIVE_META_LIMITS.stageItemsPerApp) fail("META_STORAGE", 503);
+    for (const attempt of value.facebookPages.attempts) { if (runtimeAttempts.has(attempt.attemptId) || attempt.expiresAt !== attempt.createdAt + NATIVE_META_LIMITS.stateMs || attempt.candidate && (attempt.candidate.expiresAt > attempt.expiresAt || attempt.candidate.expiresAt > attempt.candidate.verifiedAt + NATIVE_META_LIMITS.candidateMs)) fail("META_STORAGE", 503); runtimeAttempts.add(attempt.attemptId); }
+  }
   async function authority(actor: NativeMetaActor, action: "read" | "manage" | "owner") { const result = action === "owner" ? await ownerAuthority(structuredClone(actor)) : await workspaceAuthority(structuredClone(actor), action); if (result !== true) fail("META_AUTHORITY", 403); }
   async function read(file = path): Promise<Document | null> {
     let handle, observed = false; try { await assertNativeGooglePrivateDirectory(root); const before = await lstat(file); observed = true; const actual = resolve(await realpath(file));
@@ -107,10 +131,7 @@ export function createNativeMetaFoundation(raw: NativeMetaFoundationOptions) {
       const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(sealed.iv, "hex")); decipher.setAAD(aad(sealed.revision)); decipher.setAuthTag(Buffer.from(sealed.tag, "hex"));
       const value = documentSchema.parse(JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(Buffer.concat([decipher.update(Buffer.from(sealed.ciphertext, "hex")), decipher.final()]))));
       if (value.appId !== appId || value.revision !== sealed.revision || value.app?.appId !== undefined && value.app.appId !== appId) fail("META_STORAGE", 503);
-      const ids = new Set<string>(), recordIds = new Set<string>();
-      for (const attempt of value.attempts) { if (ids.has(attempt.id) || attempt.expiresAt !== attempt.createdAt + NATIVE_META_STATE_TTL_MS) fail("META_STORAGE", 503); ids.add(attempt.id); }
-      for (const grant of value.grants) { if (ids.has(grant.id) || grant.verifiedDataExpiresAt !== grant.verifiedAt + NATIVE_META_VERIFIED_DATA_TTL_MS || grant.authModel === "instagram_unified" !== (grant.principal.kind === "business_integration_system_user")) fail("META_STORAGE", 503); ids.add(grant.id);
-        for (const binding of grant.bindings) { if (ids.has(binding.id) || recordIds.has(binding.recordId)) fail("META_STORAGE", 503); ids.add(binding.id); recordIds.add(binding.recordId); } }
+      validateDocument(value);
       readMetadata.set(value, { sha256: createHash("sha256").update(Buffer.concat(buffers)).digest("hex"), byteLength: size }); return value;
     } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT" && !observed) return null; if (error instanceof NativeMetaFoundationError) throw error; return fail("META_STORAGE", 503); } finally { await handle?.close(); }
   }
@@ -127,14 +148,18 @@ export function createNativeMetaFoundation(raw: NativeMetaFoundationOptions) {
     assertNativeMetaAppGate(gate, { root, appId }); await unlink(path + ".pending");
   }
   async function save(gate: NativeMetaAppGate, document: Document, admit: () => Promise<void>) {
-    assertNativeMetaAppGate(gate, { root, appId }); let next: Document; try { next = documentSchema.parse({ ...document, revision: document.revision + 1 }); } catch { return fail("META_STORAGE", 503); }
+    assertNativeMetaAppGate(gate, { root, appId }); let next: Document; try { next = documentSchema.parse({ ...document, revision: document.revision + 1 }); validateDocument(next); } catch { return fail("META_STORAGE", 503); }
     const iv = randomBytes(12), cipher = createCipheriv("aes-256-gcm", key, iv); cipher.setAAD(aad(next.revision)); const ciphertext = Buffer.concat([cipher.update(JSON.stringify(next)), cipher.final()]);
     const encoded = JSON.stringify({ version: 1, appId, revision: next.revision, keyId, iv: iv.toString("hex"), tag: cipher.getAuthTag().toString("hex"), ciphertext: ciphertext.toString("hex") });
-    if (Buffer.byteLength(encoded) > MAX_BYTES) metaFail("META_CAPACITY"); let handle, owned = false;
-    try { await admit(); assertNativeMetaAppGate(gate, { root, appId }); handle = await open(path + ".pending", "wx", 0o600); owned = true; await handle.writeFile(encoded); await handle.sync(); await handle.close(); handle = undefined;
-      const published = await read(path + ".pending"); if (!published || readMetadata.get(published)?.sha256 !== createHash("sha256").update(encoded).digest("hex")) fail("META_STORAGE", 503);
-      await admit(); assertNativeMetaAppGate(gate, { root, appId }); await rename(path + ".pending", path); owned = false; Object.assign(document, next);
-    } finally { await handle?.close(); if (owned) { const remaining = await read(path + ".pending").catch(() => null); if (remaining && readMetadata.get(remaining)?.sha256 === createHash("sha256").update(encoded).digest("hex")) await unlink(path + ".pending").catch(() => undefined); } }
+    if (Buffer.byteLength(encoded) > MAX_BYTES) metaFail("META_CAPACITY"); let handle: FileHandle | undefined, owned = false, inode: { ino: number; dev: number } | null = null;
+    const encodedBytes = Buffer.from(encoded), encodedDigest = createHash("sha256").update(encodedBytes).digest("hex"), rootPin = resolve(await realpath(root));
+    function exactRoot() { const current = resolve(realpathSync(root)); if (current !== rootPin || current.toLowerCase() !== root.toLowerCase()) fail("META_STORAGE", 503); }
+    function currentHead() { try { const current = lstatSync(path); if (!current.isFile() || current.isSymbolicLink() || current.nlink !== 1 || current.size > MAX_BYTES || !readMetadata.has(document)) fail("META_STORAGE", 503); const bytes = readFileSync(path); if (createHash("sha256").update(bytes).digest("hex") !== readMetadata.get(document)!.sha256) fail("META_CONFLICT"); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT" && document.revision === 0) return; throw error; } }
+    function exactPending() { if (!handle || !inode) fail("META_STORAGE", 503); const opened = fstatSync(handle.fd), named = lstatSync(path + ".pending"); for (const info of [opened, named]) if (!info.isFile() || info.isSymbolicLink() || info.nlink !== 1 || info.ino !== inode.ino || info.dev !== inode.dev || info.size !== encodedBytes.length) fail("META_STORAGE", 503);
+      const observed = Buffer.alloc(encodedBytes.length); let offset = 0; while (offset < observed.length) { const count = readSync(handle.fd, observed, offset, Math.min(65536, observed.length - offset), offset); if (!count) fail("META_STORAGE", 503); offset += count; } if (createHash("sha256").update(observed).digest("hex") !== encodedDigest) fail("META_STORAGE", 503); }
+    try { await admit(); assertNativeMetaAppGate(gate, { root, appId }); exactRoot(); currentHead(); handle = await open(path + ".pending", "wx+", 0o600); owned = true; const info = await handle.stat(); inode = { ino: info.ino, dev: info.dev }; await handle.writeFile(encodedBytes); await handle.sync();
+      await admit(); assertNativeMetaAppGate(gate, { root, appId }); exactRoot(); currentHead(); exactPending(); await rename(path + ".pending", path); owned = false; Object.assign(document, next); readMetadata.set(document, { sha256: encodedDigest, byteLength: encodedBytes.length });
+    } finally { await handle?.close(); if (owned && inode) { try { const named = lstatSync(path + ".pending"); if (named.ino === inode.ino && named.dev === inode.dev && named.isFile() && !named.isSymbolicLink() && named.nlink === 1 && named.size === encodedBytes.length && createHash("sha256").update(readFileSync(path + ".pending")).digest("hex") === encodedDigest) await unlink(path + ".pending"); } catch { /* Foreign or changed pending bytes remain for controlled repair. */ } } }
   }
   async function locked<T>(mutating: boolean, work: (gate: NativeMetaAppGate, document: Document) => Promise<T>) { return withNativeMetaAppGate({ root, appId }, async gate => {
     const stored = await read(), document = stored || initial(); if (mutating) await cleanPending(gate, stored); else { const pending = await read(path + ".pending"); if (pending) { validatePending(stored, pending); recoveryPending.add(document); } } return work(gate, document);
@@ -153,7 +178,8 @@ export function createNativeMetaFoundation(raw: NativeMetaFoundationOptions) {
     if (!inspected.scopes.includes(unified ? "instagram_basic" : "pages_show_list")) metaFail("META_SCOPE_REQUIRED");
     let after: string | undefined;
     for (let page = 0; page < 5; page++) {
-      const result = listPage(await (unified ? transport.instagramAccounts(accessToken, after) : transport.pages(accessToken, after)));
+      const facebookOnly = !unified && attempt.requestedFeatures.every(value => value.startsWith("facebook."));
+      const result = listPage(await (unified ? transport.instagramAccounts(accessToken, after) : facebookOnly ? transport.facebookPages(accessToken, after) : transport.pages(accessToken, after)));
       for (const raw of result.rows) {
         const row = metaObject(raw), assetId = metaChecked(NativeMetaIdSchema, row.id); if (seen.has(assetId)) metaFail("META_RESPONSE"); seen.add(assetId); if (seen.size > 100) metaFail("META_CAPACITY");
         if (unified) { const caps = capabilities(app, attempt.requestedFeatures, "instagram_professional", inspected, assetId, null); if (caps.length) assets.push({ kind: "instagram_professional", id: assetId, parentPageId: null, name: safeName(row.username, [accessToken, app.appSecret]), accessToken, capabilities: caps, expiresAt: inspected.expiresAt, dataAccessExpiresAt: inspected.dataAccessExpiresAt }); }
@@ -161,7 +187,7 @@ export function createNativeMetaFoundation(raw: NativeMetaFoundationOptions) {
           const pageToken = metaChecked(token, row.access_token); if (!Array.isArray(row.tasks) || row.tasks.length > 100 || row.tasks.some(task => typeof task !== "string")) metaFail("META_RESPONSE");
           const tasks = row.tasks as string[], moderation = tasks.some(task => ["MANAGE", "MODERATE", "CREATE_CONTENT", "PROFILE_PLUS_FULL_CONTROL", "PROFILE_PLUS_MANAGE", "PROFILE_PLUS_MODERATE", "PROFILE_PLUS_CREATE_CONTENT"].includes(task)), analysis = moderation || tasks.some(task => ["ANALYZE", "PROFILE_PLUS_ANALYZE"].includes(task));
           const taskAllowed = (capability: NativeMetaFeature) => capability.endsWith(".insights.read") ? analysis : moderation;
-          const caps = capabilities(app, attempt.requestedFeatures, "facebook_page", inspected, assetId, null).filter(taskAllowed); if (caps.length) assets.push({ kind: "facebook_page", id: assetId, parentPageId: null, name: safeName(row.name, [pageToken, accessToken, app.appSecret]), accessToken: pageToken, capabilities: caps, expiresAt: inspected.expiresAt, dataAccessExpiresAt: inspected.dataAccessExpiresAt });
+          const caps = capabilities(app, attempt.requestedFeatures, "facebook_page", inspected, assetId, null).filter(taskAllowed); if (caps.length) assets.push({ kind: "facebook_page", id: assetId, parentPageId: null, name: safeName(row.name, [pageToken, accessToken, app.appSecret]), accessToken: pageToken, capabilities: caps, tasks: [...tasks], expiresAt: inspected.expiresAt, dataAccessExpiresAt: inspected.dataAccessExpiresAt });
           if (row.instagram_business_account) { const instagram = metaObject(row.instagram_business_account), igId = metaChecked(NativeMetaIdSchema, instagram.id), igCaps = capabilities(app, attempt.requestedFeatures, "instagram_professional", inspected, igId, assetId).filter(taskAllowed);
             if (igCaps.length) assets.push({ kind: "instagram_professional", id: igId, parentPageId: assetId, name: safeName(instagram.username, [pageToken, accessToken, app.appSecret]), accessToken: pageToken, capabilities: igCaps, expiresAt: inspected.expiresAt, dataAccessExpiresAt: inspected.dataAccessExpiresAt }); }
         }
@@ -171,8 +197,17 @@ export function createNativeMetaFoundation(raw: NativeMetaFoundationOptions) {
     if (!assets.length || assets.length > 100 || new Set(assets.map(asset => asset.kind + ":" + asset.id)).size !== assets.length) metaFail("META_SCOPE_REQUIRED"); transport.check();
     return { sourceAccessToken: accessToken, sourceExpiresAt: inspected.expiresAt, sourceDataAccessExpiresAt: inspected.dataAccessExpiresAt, principal, scopes: inspected.scopes, assets, verifiedAt: now() };
   }
-  return {
+  const foundation = {
     storagePath: path,
+    /** Authenticated metadata only. No quiescence assertion, lock or mutation. */
+    async inspectApplicationMetadata() { const document = await read(), pending = await read(path + ".pending"); if (!document && !pending) return null; if (pending) validatePending(document, pending);
+      return { appId, revision: document?.revision || 0, configRevision: document?.configRevision || 0, appEpoch: document?.appEpoch || 1, configured: document?.app !== null && document?.app !== undefined, enabled: document?.app?.enabled === true,
+        privacyRepairRequired: document?.facebookPages.contentPrivacyRepairRequired === true || document?.facebookPages.callbackPrivacyRepairRequired === true, pendingPresent: pending !== null }; },
+    async inspectStartup(input: { quiescent: true }) { metaChecked(z.object({ quiescent: z.literal(true) }).strict(), input); const document = await read(), pending = await read(path + ".pending"); if (!document && !pending) return null;
+      if (pending) validatePending(document, pending); const current = document || pending!;
+      return { appId, revision: current.revision, configRevision: current.configRevision, appEpoch: current.appEpoch, path, lockPath: path.replace(/\.json$/u, ".lock"),
+        pending: pending ? { path: path + ".pending", ...readMetadata.get(pending)! } : null,
+        privacyRepairRequired: current.facebookPages.contentPrivacyRepairRequired || current.facebookPages.callbackPrivacyRepairRequired }; },
     async configure(actorInput: NativeMetaActor, input: { expectedConfigRevision: number; application: NativeMetaApplication }) {
       const actor = metaChecked(NativeMetaActorSchema, actorInput), fields = metaChecked(z.object({ expectedConfigRevision: integer, application: appSchema }).strict(), input); if (fields.application.appId !== appId) fail("META_CONFIGURATION"); await authority(actor, "owner");
       return authorizedResult(actor, "owner", locked(true, async (gate, document) => { await authority(actor, "owner"); if (document.configRevision !== fields.expectedConfigRevision) fail("META_CONFLICT");
@@ -183,11 +218,12 @@ export function createNativeMetaFoundation(raw: NativeMetaFoundationOptions) {
     },
     async configurationStatus(actorInput: NativeMetaActor) { const actor = metaChecked(NativeMetaActorSchema, actorInput); await authority(actor, "owner"); return authorizedResult(actor, "owner", locked(false, async (_gate, document) => { await authority(actor, "owner"); const app = document.app;
       return { configured: Boolean(app), configRevision: document.configRevision, appEpoch: document.appEpoch, activationReady: false, recoveryRequired: recoveryPending.has(document), ...(app ? { appId, authModel: app.authModel, configId: app.configId, graphVersion: app.graphVersion, redirectUri: app.redirectUri, enabled: app.enabled, permittedFeatures: [...app.permittedFeatures], secretConfigured: true } : {}) }; })); },
-    async startAuthorization(actorInput: NativeMetaActor, requestedInput: NativeMetaFeature[]) { const actor = metaChecked(NativeMetaActorSchema, actorInput), requested = metaChecked(features, requestedInput); await authority(actor, "manage");
+    async startAuthorization(actorInput: NativeMetaActor, requestedInput: NativeMetaFeature[], runtimeInput: { receiveUpdates?: boolean } = {}) { const actor = metaChecked(NativeMetaActorSchema, actorInput), requested = metaChecked(features, requestedInput), runtime = metaChecked(z.object({ receiveUpdates: z.boolean().optional() }).strict(), runtimeInput); await authority(actor, "manage");
       return authorizedResult(actor, "manage", locked(true, async (gate, document) => { await authority(actor, "manage"); const app = document.app; if (!app?.enabled || requested.some(value => !app.permittedFeatures.includes(value)) || app.authModel === "instagram_unified" && requested.some(value => value.startsWith("facebook."))) fail("META_CONFIGURATION");
+        if (runtime.receiveUpdates && (!document.facebookPages.features.liveUpdates || app.authModel !== "facebook_page_linked")) fail("META_CONFIGURATION");
         const at = now(); document.attempts = document.attempts.filter(row => row.expiresAt > at); if (document.attempts.length >= 100) metaFail("META_CAPACITY"); const state = random(), attempt: Attempt = { id: random(), authorizationId: random(), stateDigest: hash(state), actor: actorSnapshot(actor), appEpoch: document.appEpoch, configRevision: document.configRevision, requestedFeatures: requested, createdAt: at, expiresAt: at + NATIVE_META_STATE_TTL_MS, phase: "pending", grantId: null, selectionDigest: null };
         document.attempts.push(attempt); await save(gate, document, () => authority(actor, "manage"));
-        const url = new URL(`https://www.facebook.com/${app.graphVersion}/dialog/oauth`); for (const [key, value] of Object.entries({ client_id: appId, redirect_uri: app.redirectUri, response_type: "code", state, display: "popup", ...(app.configId ? { config_id: app.configId } : { scope: [...new Set(["pages_show_list", ...requested.flatMap(value => permissions[value]), ...(requested.some(value => value.startsWith("instagram.")) ? ["pages_read_engagement"] : [])])].join(",") }) })) url.searchParams.set(key, value);
+        const url = new URL(`https://www.facebook.com/${app.graphVersion}/dialog/oauth`); for (const [key, value] of Object.entries({ client_id: appId, redirect_uri: app.redirectUri, response_type: "code", state, display: "popup", ...(app.configId ? { config_id: app.configId } : { scope: [...new Set(["pages_show_list", ...requested.flatMap(value => permissions[value]), ...(runtime.receiveUpdates ? ["pages_manage_metadata"] : []), ...(requested.some(value => value.startsWith("instagram.")) ? ["pages_read_engagement"] : [])])].join(",") }) })) url.searchParams.set(key, value);
         return { attemptId: attempt.id, attemptVersion: 1, authorizationUrl: url.href, expiresAt: attempt.expiresAt, appEpoch: document.appEpoch, configRevision: document.configRevision };
       }), value => { if (now() >= value.expiresAt) fail("META_CONFLICT"); return value; });
     },
@@ -200,8 +236,17 @@ export function createNativeMetaFoundation(raw: NativeMetaFoundationOptions) {
     async exchangeAuthorization(actorInput: NativeMetaActor, reference: ConsumedNativeMetaAuthorization, codeInput: string, options: NativeMetaTransportOptions = {}) {
       const actor = metaChecked(NativeMetaActorSchema, actorInput), code = metaChecked(token, codeInput), settings = { ...options }, saved = live(reference, consumed, now()); authContext(saved, actor, root, appId); if (saved.claimed) fail("META_PROOF_REQUIRED"); saved.claimed = true;
       await authority(actor, "manage"); await locked(false, async (_gate, document) => { currentAttempt(document, saved, actor); });
-      const transport = createNativeMetaTransport({ appId, appSecret: saved.app.appSecret, graphVersion: saved.app.graphVersion }, { ...settings, now: clock }), exchanged = metaObject(await transport.exchangeCode(code, saved.app.redirectUri)), accessToken = metaChecked(token, exchanged.access_token);
-      live(reference, consumed, now()); const verified = await verifyTokenAndDiscover(saved.app, saved.attempt, accessToken, transport); await authority(actor, "manage"); live(reference, consumed, now());
+      const transport = createNativeMetaTransport({ appId, appSecret: saved.app.appSecret, graphVersion: saved.app.graphVersion }, { ...settings, now: clock }), exchanged = metaObject(await transport.exchangeCode(code, saved.app.redirectUri));
+      let accessToken = metaChecked(token, exchanged.access_token), originalPrincipal: string | null = null;
+      if (settings.longLivedFacebookTokens === true) {
+        if (saved.app.authModel !== "facebook_page_linked") fail("META_CONFIGURATION");
+        const short = inspection(await transport.inspectToken(accessToken), appId, now()), identity = metaObject(await transport.identity(accessToken, false));
+        if (identity.id !== short.userId) metaFail("META_AUTH_REQUIRED"); originalPrincipal = short.userId;
+        accessToken = metaChecked(token, metaObject(await transport.exchangeLongLivedUserToken(accessToken)).access_token);
+      }
+      live(reference, consumed, now()); const verified = await verifyTokenAndDiscover(saved.app, saved.attempt, accessToken, transport);
+      if (originalPrincipal !== null && (verified.principal.kind !== "facebook_user" || verified.principal.appScopedUserId !== originalPrincipal)) metaFail("META_AUTH_REQUIRED");
+      await authority(actor, "manage"); live(reference, consumed, now());
       await locked(false, async (_gate, document) => { currentAttempt(document, saved, actor); }); live(reference, consumed, now()); await authority(actor, "manage"); live(reference, consumed, now());
       const at = now(), expiresAt = Math.min(saved.expiresAt, at + NATIVE_META_PROOF_TTL_MS, ...[verified.sourceExpiresAt, verified.sourceDataAccessExpiresAt].filter((value): value is number => value !== null)), authorization = Object.freeze(Object.create(null)) as VerifiedNativeMetaAuthorization;
       if (expiresAt <= at) fail("META_PROOF_REQUIRED"); authorizations.set(authorization, { ...saved, verified: freezeMeta(verified), issuedAt: at, expiresAt, monotonicDeadline: Math.min(saved.monotonicDeadline, performance.now() + expiresAt - at) });
@@ -267,4 +312,38 @@ export function createNativeMetaFoundation(raw: NativeMetaFoundationOptions) {
       validatePending(current, pending); const metadata = readMetadata.get(pending); if (!metadata) fail("META_STORAGE", 503); return { path: path + ".pending", ...metadata };
     },
   };
+  const bridge: NativeMetaPagesStorage = { root, appId, path, now, read, locked, save, authority,
+    actor: value => metaChecked(NativeMetaActorSchema, value),
+    mayManage: async actor => (await workspaceAuthority(structuredClone(actor), "manage")) === true,
+    authorizationEvidence(reference, actor) { const saved = live(reference, authorizations, now()); authContext(saved, actor, root, appId); return structuredClone({ app: saved.app, attempt: saved.attempt, verified: saved.verified }); },
+    selectionEvidence(reference, actor) { const saved = live(reference, selections, now()); authContext(saved, actor, root, appId); return structuredClone({ app: saved.app, attempt: saved.attempt, verified: saved.verified, selectionDigest: saved.selectionDigest }); },
+    assertSelection(reference, actor, document) { const saved = live(reference, selections, now()); currentAttempt(document, saved, actor); },
+    async revalidateAuthorization(actor, attemptId, options = {}) {
+      await authority(actor, "manage"); const saved = await locked(false, async (_gate, document) => {
+        const runtime = document.facebookPages.attempts.find(row => row.attemptId === attemptId), attempt = document.attempts.find(row => row.id === attemptId), at = now();
+        if (!runtime?.candidate || !attempt || attempt.phase !== "consumed" || !document.app?.enabled || runtime.actorId !== actor.actorId || runtime.tenantId !== actor.tenantId || runtime.sessionHash !== hash(actor.sessionId) || runtime.candidate.expiresAt <= at || runtime.candidate.verifiedAt > at || runtime.appEpoch !== document.appEpoch || runtime.configRevision !== document.configRevision) fail("META_CONFLICT");
+        return { app: structuredClone(document.app), attempt: structuredClone(attempt), candidate: structuredClone(runtime.candidate) };
+      });
+      const transport = createNativeMetaTransport({ appId, appSecret: saved.app.appSecret, graphVersion: saved.app.graphVersion }, { ...options, now: clock }), verified = await verifyTokenAndDiscover(saved.app, saved.attempt, saved.candidate.sourceAccessToken, transport);
+      if (verified.principal.kind !== "facebook_user" || verified.principal.appScopedUserId !== saved.candidate.principalId) fail("META_PROOF_REQUIRED");
+      const at = now(), expiresAt = Math.min(saved.candidate.expiresAt, saved.attempt.expiresAt, at + NATIVE_META_PROOF_TTL_MS, ...[verified.sourceExpiresAt, verified.sourceDataAccessExpiresAt].filter((v): v is number => v !== null));
+      const context: EvidenceContext = { root, appId, app: saved.app, attempt: saved.attempt, actor: structuredClone(actor), issuedAt: at, expiresAt, utcHighWater: at, monotonicDeadline: performance.now() + expiresAt - at };
+      await locked(false, async (_gate, document) => { currentAttempt(document, context, actor); }); await authority(actor, "manage");
+      if (now() >= expiresAt) fail("META_PROOF_REQUIRED"); const proof = Object.freeze(Object.create(null)) as VerifiedNativeMetaAuthorization; authorizations.set(proof, { ...context, verified: freezeMeta(verified) }); return proof;
+    },
+    inspectStartup: input => foundation.inspectStartup(input),
+  };
+  const pages = raw.runtime ? createNativeMetaPagesCore(bridge, foundation, raw.runtime) : undefined;
+  return { ...foundation, pages };
+}
+
+export type NativeMetaInspectionOptions = Pick<NativeMetaFoundationOptions, "root" | "appId" | "encryption" | "now">;
+/** Internal read-only authentication of a discovered app envelope. No actor is
+ * invented: all actor operations on this inspector's factory are denied. */
+export function inspectNativeMetaApplicationMetadata(options: NativeMetaInspectionOptions) {
+  return createNativeMetaFoundation({ ...options, authorizePlatformOwner: () => false, authorizeWorkspace: () => false }).inspectApplicationMetadata();
+}
+export function inspectNativeMetaApplication(options: NativeMetaInspectionOptions & { quiescent: true }) {
+  if (options.quiescent !== true) fail("META_STORAGE", 503);
+  return createNativeMetaFoundation({ ...options, authorizePlatformOwner: () => false, authorizeWorkspace: () => false }).inspectStartup({ quiescent: true });
 }

@@ -104,6 +104,15 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **Native Facebook Pages and final private response guards (2026-11-29)** - build
+  `phantom-live-20261129-265` adds private Meta app setup, real OAuth and Page
+  selection, encrypted comments/metrics/triage, opt-in recurring verification,
+  explicit member sharing, signed privacy callbacks and controlled startup
+  recovery. Final source guards prevent late role changes or disconnects from
+  exposing cached Facebook, YouTube or hosted-intake data. Full release gate
+  passes 98/98. No actual app registration, account consent or provider feed is
+  established by synthetic fixtures. See
+  `docs/quality/NATIVE_FACEBOOK_PAGES_20261129.md`.
 - **Usable custom workspace records and website analytics (2026-11-29)** - build
   `phantom-live-20261129-264` adds typed private Records, categories, explicit
   conflict review, archive/restore and authorized dashboard counts. Shared

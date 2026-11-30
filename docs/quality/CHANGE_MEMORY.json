@@ -4,6 +4,132 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "native-facebook-private-workspace-custody",
+      "status": "active",
+      "title": "Facebook Pages use verified encrypted workspace connections and current authority",
+      "ownerDecision": "Each workspace explicitly authorizes and selects its Facebook Pages. One encrypted app document owns grants, staged and committed data, triage and callback receipts. Application setup is separate from workspace access; platform flags never grant private brand content. Reconnect preserves eligible data only through verified exact replacement. Current scope loss hides only the affected capability. Sending and publication remain unavailable. Synthetic tests never establish a real account grant.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/connectors/native-meta-contracts.ts",
+          "pattern": "NATIVE_META_GRAPH_VERSION = \"v[0-9]+\\.0\" as const"
+        },
+        {
+          "file": "server/src/connectors/native-facebook-pages-service.ts",
+          "pattern": "createNativeFacebookPagesService[\\s\\S]*createNativeMetaFoundation"
+        },
+        {
+          "file": "server/src/connectors/native-meta-pages-core.ts",
+          "pattern": "featuresToScopes[\\s\\S]*assertNativeFacebookPageProof[\\s\\S]*prepareViewFence"
+        },
+        {
+          "file": "server/src/connectors/native-meta-authority.ts",
+          "pattern": "authorizePlatformOwner[\\s\\S]*authorizeWorkspace[\\s\\S]*authorizeApprover"
+        },
+        {
+          "file": "server/src/connectors/native-meta-controller.ts",
+          "pattern": "createNativeMetaController[\\s\\S]*readNativeMetaAppCandidates[\\s\\S]*inspectNativeMetaApplicationMetadata[\\s\\S]*callbackService"
+        },
+        {
+          "file": "server/src/connectors/native-facebook-pages-reader.ts",
+          "pattern": "new WeakMap<object, Evidence>[\\s\\S]*assertNativeFacebookPageProof[\\s\\S]*pages_read_user_content"
+        },
+        {
+          "file": "server/src/index.ts",
+          "pattern": "registerNativeFacebookPagesRoutes\\(app[\\s\\S]*registerNativeMetaOperatorRoutes\\(app[\\s\\S]*registerNativeMetaCallbackRoutes\\(app"
+        },
+        {
+          "file": "server/scripts/test-native-facebook-client-http.ts",
+          "pattern": "createNativeFacebookPagesClient|createFacebookPagesClient"
+        },
+        {
+          "file": "app/js/social-settings.js",
+          "pattern": "openGmailProviderSetup\\(\\{ trigger, \\.\\.\\.platformSetupScope\\(\\)[\\s\\S]*openMetaProviderSetup\\(\\{ trigger, \\.\\.\\.platformSetupScope\\(\\)"
+        }
+      ],
+      "forbiddenPatterns": [
+        {
+          "file": "app/js/facebook-pages-client.js",
+          "pattern": "(?:localStorage|sessionStorage)\\.setItem"
+        },
+        {
+          "file": "app/js/meta-provider-setup.js",
+          "pattern": "(?:localStorage|sessionStorage)\\.setItem"
+        }
+      ]
+    },
+    {
+      "id": "native-meta-controlled-startup-and-signed-privacy",
+      "status": "active",
+      "title": "Meta startup and privacy callbacks preserve exact authority and uncertain data",
+      "ownerDecision": "Meta encryption is separate from Google and never replaced over existing data. Only controlled quiescent startup recovers authenticated pending writes and exact known lock families. Durable env preferences cannot claim readiness. Signed callbacks acknowledge only durable acceptance; ASIDs never equal Page-scoped authors or Unified identities. Exact known ownership is erased while peer credentials and safe metrics survive; unresolved content identity remains behind a persistent repair barrier.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/connectors/native-meta-encryption.ts",
+          "pattern": "phantomforce\\.native-meta\\.master\\.v1[\\s\\S]*emptyTree[\\s\\S]*loadNativeMetaEncryption"
+        },
+        {
+          "file": "server/src/connectors/native-meta-startup.ts",
+          "pattern": "readNativeMetaAppCandidates[\\s\\S]*inspectNativeMetaApplication"
+        },
+        {
+          "file": "server/src/connectors/native-meta-callback-proof.ts",
+          "pattern": "verifyNativeMetaWebhook[\\s\\S]*verifyNativeMetaSignedRequest"
+        },
+        {
+          "file": "server/src/connectors/native-meta-callback-routes.ts",
+          "pattern": "registerNativeMetaCallbackRoutes[\\s\\S]*parseAs: \"buffer\"[\\s\\S]*acceptDataDeletion"
+        },
+        {
+          "file": "server/src/connectors/native-meta-callback-state.ts",
+          "pattern": "applyNativeMetaWebhook[\\s\\S]*applyNativeMetaSignedCallback"
+        },
+        {
+          "file": "server/src/load-env.ts",
+          "pattern": "nativeMetaMaintenanceReady[\\s\\S]*PHANTOMFORCE_NATIVE_META_MAINTENANCE_GENERATION"
+        },
+        {
+          "file": "ops/admin-live/Start-Hermes.ps1",
+          "pattern": "Invoke-PFNativeMetaMaintenance[\\s\\S]*Get-PFNativeMetaStartupEnvironment[\\s\\S]*nativeMetaMaintenanceReady"
+        },
+        {
+          "file": "server/scripts/test-native-meta-controller-publication.ts",
+          "pattern": "late-revocation[\\s\\S]*changed-lock"
+        }
+      ]
+    },
+    {
+      "id": "private-source-final-response-fences",
+      "status": "active",
+      "title": "Unified private activity rechecks exact resource and current role at the final response",
+      "ownerDecision": "Combining private sources must not expose a held body, point or candidate after local detach, permission loss or workspace demotion. Actual issued batches/receipts own their resource fences. The final current database membership role is independent from paid write entitlement. A failed source fence removes only its own view and preserves independently authorized sources; no synthetic zero or generic persisted copy substitutes for unavailable native data.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/business-workspaces/analytics-source-projections.ts",
+          "pattern": "requiresManagement[\\s\\S]*prepareView[\\s\\S]*applyCurrent[\\s\\S]*assertCurrent\\(access\\)"
+        },
+        {
+          "file": "server/src/business-workspaces/analytics-source-routes.ts",
+          "pattern": "membershipManager[\\s\\S]*prepareView\\(\\)[\\s\\S]*ctx\\.permission\\(false\\)[\\s\\S]*ctx\\.viewAccess\\(\\)"
+        },
+        {
+          "file": "server/src/connectors/native-youtube-runtime.ts",
+          "pattern": "prepareViewFence[\\s\\S]*issueView"
+        },
+        {
+          "file": "server/src/business-workspaces/workspace-intake-store.ts",
+          "pattern": "issuedViews = new WeakMap[\\s\\S]*prepareWorkspaceIntakeViewFence"
+        },
+        {
+          "file": "server/src/business-workspaces/private-inbox-adapters.ts",
+          "pattern": "prepareView[\\s\\S]*prepareItemView"
+        },
+        {
+          "file": "server/scripts/test-private-source-response.ts",
+          "pattern": "private-source-response[\\s\\S]*actualYouTubeRuntime:true[\\s\\S]*actualIntakeStore:true"
+        }
+      ]
+    },
+    {
       "id": "workspace-custom-records-lineage-and-authority",
       "status": "active",
       "title": "Published workspace record definitions own durable scoped instances",

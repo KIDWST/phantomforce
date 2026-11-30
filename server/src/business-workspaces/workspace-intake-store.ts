@@ -1,7 +1,7 @@
 /** First-party hosted intake. One tenant-bound private document linearizes form
  * pause, content-bound retry receipts and triage. No provider data or publishing. */
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { constants, type Stats } from "node:fs";
+import { constants, lstatSync, realpathSync, type Stats } from "node:fs";
 import { lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -65,6 +65,27 @@ function context(tenantId: string, options: WorkspaceIntakeStoreOptions) {
     authorize: async () => { if (typeof authorize !== "function" || await authorize() !== true) fail("AUTHORITY"); } };
 }
 type Context = ReturnType<typeof context>;
+type IntakeViewWitness = { ctx: Context; documentDigest: string };
+const issuedViews = new WeakMap<object, IntakeViewWitness>();
+function issueView<T>(view: T, ctx: Context, value: WorkspaceIntakeDocument | null): T {
+  if (view && typeof view === "object") issuedViews.set(view, { ctx, documentDigest: hash(value) }); return view;
+}
+function viewSignature(ctx: Context) {
+  let parent = dirname(ctx.path);
+  while (true) try { const directory = lstatSync(parent); if (!directory.isDirectory() || directory.isSymbolicLink() || canonical(realpathSync(parent)) !== canonical(parent)) fail("STORAGE");
+    const pin = [canonical(parent), directory.dev, directory.ino]; try { const leaf = lstatSync(ctx.path); if (!regular(leaf)) fail("STORAGE"); return JSON.stringify([pin, leaf.dev, leaf.ino, leaf.size, leaf.mtimeMs, leaf.ctimeMs]); }
+    catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return JSON.stringify([pin, "missing"]); throw error; }
+  } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; const next = dirname(parent); if (next === parent) fail("STORAGE"); parent = next; }
+}
+/** The actual issued result is a WeakMap capability. No HTTP locator, caller
+ * document, clone or boolean assertion can mint a private intake view. */
+export async function prepareWorkspaceIntakeViewFence(view: object): Promise<{ assertCurrent: (access?: { canManage: boolean }) => void }> {
+  const witness = view && typeof view === "object" ? issuedViews.get(view) : undefined; if (!witness) fail("AUTHORITY"); const { ctx } = witness;
+  await ctx.authorize(); const before = viewSignature(ctx), current = await read(ctx); if (hash(current) !== witness.documentDigest) fail("CONFLICT"); await ctx.authorize();
+  const started = ctx.now(), deadline = performance.now() + 60_000; let highWater = started;
+  const guard = { assertCurrent(access?: { canManage: boolean }) { const at = ctx.now(); if (access && access.canManage !== true || at < highWater || at >= started + 60_000 || performance.now() >= deadline || viewSignature(ctx) !== before) fail("CONFLICT"); highWater = at; } };
+  guard.assertCurrent({ canManage: true }); return guard;
+}
 const regular = (value: Stats) => value.isFile() && !value.isSymbolicLink() && value.nlink === 1 && value.size <= WORKSPACE_INTAKE_LIMITS.bytes;
 const same = (left: Stats, right: Stats) => regular(right) && left.dev === right.dev && left.ino === right.ino && left.size === right.size && left.mtimeMs === right.mtimeMs && left.ctimeMs === right.ctimeMs;
 function validate(raw: unknown, ctx: Context) {
@@ -90,12 +111,12 @@ async function mutation<T>(ctx: Context, permission: () => Promise<void>, action
     let lock, pending: string | undefined; const lockPath = ctx.path + ".lock", deadline = performance.now() + 2500;
     while (!lock) { try { lock = await open(lockPath, "wx", 0o600); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST" || performance.now() >= deadline) fail("STORAGE"); await delay(20); } }
     try {
-      await permission(); const before = await read(ctx), result = await action(before); if (!result.changed) { await permission(); return result.result; }
+      await permission(); const before = await read(ctx), result = await action(before); if (!result.changed) { await permission(); return issueView(result.result, ctx, result.value); }
       const next = validate({ ...result.value, revision: (before?.revision || 0) + 1 }, ctx), serialized = JSON.stringify(next) + "\n";
       if (Buffer.byteLength(serialized) > WORKSPACE_INTAKE_LIMITS.bytes) fail("CAPACITY");
       const candidate = ctx.path + "." + randomUUID() + ".pending", file = await open(candidate, "wx", 0o600); pending = candidate;
       try { await file.writeFile(serialized); await file.sync(); } finally { await file.close(); }
-      await privateRoot(dirname(ctx.path)); await permission(); await rename(pending, ctx.path); pending = undefined; await permission(); return result.result;
+      await privateRoot(dirname(ctx.path)); await permission(); await rename(pending, ctx.path); pending = undefined; await permission(); return issueView(result.result, ctx, next);
     } finally { if (pending) await unlink(pending).catch(() => undefined); try { await unlink(lockPath); } finally { await lock.close(); } }
   });
   queues.set(ctx.path, work); try { return await work; } finally { if (queues.get(ctx.path) === work) queues.delete(ctx.path); }
@@ -142,7 +163,7 @@ export async function submitWorkspaceIntake(tenantId: string, formId: string, ra
 }
 export async function readWorkspaceIntakeSubmissions(tenantId: string, options: WorkspaceIntakeStoreOptions = {}) {
   const ctx = context(tenantId, options); await ctx.authorize(); const value = await read(ctx); await ctx.authorize();
-  return { form: workspaceIntakeManagementView(tenantId, value), submissions: value ? structuredClone(value.submissions) : [] };
+  return issueView({ form: workspaceIntakeManagementView(tenantId, value), submissions: value ? structuredClone(value.submissions) : [] }, ctx, value);
 }
 export async function triageWorkspaceIntake(tenantId: string, id: string, raw: unknown, options: WorkspaceIntakeStoreOptions = {}) {
   const fields = input(WorkspaceIntakeTriageInput, raw), ctx = context(tenantId, options);

@@ -12,7 +12,7 @@ export const metaFail = (code: NativeMetaErrorCode): never => { throw new Native
 export const NativeMetaIdSchema = z.string().regex(/^[1-9][0-9]{0,79}$/u);
 export const NativeMetaVersionSchema = z.string().regex(/^v[2-9][0-9]\.0$/u);
 export const NativeMetaOpaqueSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
-export type NativeMetaTransportOptions = { fetcher?: typeof fetch; now?: () => number; signal?: AbortSignal; totalTimeoutMs?: number; requestTimeoutMs?: number; maximumBytes?: number; maximumRequests?: number };
+export type NativeMetaTransportOptions = { fetcher?: typeof fetch; now?: () => number; signal?: AbortSignal; totalTimeoutMs?: number; requestTimeoutMs?: number; maximumBytes?: number; maximumRequests?: number; longLivedFacebookTokens?: boolean };
 const secret = z.string().min(1).max(262144).regex(/^[\x21-\x7e]+$/u), cursor = z.string().min(1).max(8192).regex(/^[\x21-\x7e]+$/u);
 export function metaChecked<T extends z.ZodTypeAny>(schema: T, input: unknown): z.output<T> { const checked = schema.safeParse(input); if (!checked.success) metaFail("META_INPUT"); return checked.data; }
 function bound(value: unknown, fallback: number, maximum: number) { if (value === undefined) return fallback; if (!Number.isInteger(value) || Number(value) < 1 || Number(value) > maximum) metaFail("META_INPUT"); return Number(value); }
@@ -28,7 +28,7 @@ export function createNativeMetaTransport(appInput: { appId: string; appSecret: 
   if (typeof fetcher !== "function" || typeof now !== "function" || callerSignal !== undefined && !(callerSignal instanceof AbortSignal)) metaFail("META_INPUT");
   const issuedAt = metaTime(now); let used = 0, highWater = issuedAt;
   function check() { const at = metaTime(now); if (at < highWater) metaFail("META_INPUT"); highWater = at; if (callerSignal?.aborted) metaFail("META_CANCELLED"); if (performance.now() - started >= total) metaFail("META_TIMEOUT"); }
-  async function request(path: string, params: Record<string, string>, accessToken?: string): Promise<Record<string, unknown>> {
+  async function request(path: string, params: Record<string, string>, accessToken?: string, method: "GET" | "POST" = "GET"): Promise<Record<string, unknown>> {
     check(); if (++used > requests) metaFail("META_CAPACITY");
     const url = new URL(`https://graph.facebook.com/${app.graphVersion}/${path}`);
     for (const [key, value] of Object.entries(params)) url.searchParams.set(key, value);
@@ -36,9 +36,10 @@ export function createNativeMetaTransport(appInput: { appId: string; appSecret: 
     if (accessToken) { metaChecked(secret, accessToken); headers.set("authorization", "Bearer " + accessToken); url.searchParams.set("appsecret_proof", createHmac("sha256", app.appSecret).update(accessToken).digest("hex")); }
     const controller = new AbortController(); let timer: ReturnType<typeof setTimeout> | undefined, onAbort: (() => void) | undefined, timedOut = false, reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
     const work = (async () => {
-      const response = await fetcher(url.href, { method: "GET", headers, redirect: "error", cache: "no-store", signal: controller.signal });
+      const response = await fetcher(url.href, { method, headers, redirect: "error", cache: "no-store", signal: controller.signal });
       if (controller.signal.aborted) { void response.body?.cancel().catch(() => undefined); check(); metaFail(timedOut ? "META_TIMEOUT" : "META_CANCELLED"); }
       if (response.status >= 300 && response.status < 400 || response.redirected) { void response.body?.cancel().catch(() => undefined); metaFail("META_RESPONSE"); }
+      const servedVersion = response.headers.get("facebook-api-version"); if (servedVersion !== null && servedVersion !== app.graphVersion) { void response.body?.cancel().catch(() => undefined); metaFail("META_RESPONSE"); }
       if (response.url) { const final = new URL(response.url); if (final.origin !== url.origin || final.pathname !== url.pathname || final.username || final.password) { void response.body?.cancel().catch(() => undefined); metaFail("META_RESPONSE"); } }
       const length = response.headers.get("content-length"); if (length && (!/^[0-9]+$/u.test(length) || Number(length) > maximum)) { void response.body?.cancel().catch(() => undefined); metaFail("META_CAPACITY"); }
       const body = response.body; if (!body) return metaFail("META_RESPONSE"); reader = body.getReader();
@@ -60,12 +61,25 @@ export function createNativeMetaTransport(appInput: { appId: string; appSecret: 
   const next = (after?: string): Record<string, string> => after === undefined ? {} : { after: metaChecked(cursor, after) };
   return Object.freeze({ check, get requests() { return used; },
     exchangeCode(code: string, redirectUri: string) { return request("oauth/access_token", { client_id: app.appId, client_secret: app.appSecret, code: metaChecked(secret, code), redirect_uri: redirectUri }); },
+    exchangeLongLivedUserToken(token: string) { return request("oauth/access_token", { grant_type: "fb_exchange_token", client_id: app.appId, client_secret: app.appSecret, fb_exchange_token: metaChecked(secret, token) }); },
     inspectToken(token: string) { return request("debug_token", { input_token: metaChecked(secret, token) }, app.appId + "|" + app.appSecret); },
     identity(token: string, unified: boolean) { return request("me", { fields: unified ? "id,client_business_id" : "id" }, token); },
     pages(token: string, after?: string) { return request("me/accounts", { fields: "id,name,access_token,tasks,instagram_business_account{id,username}", limit: "50", ...next(after) }, token); },
+    facebookPages(token: string, after?: string) { return request("me/accounts", { fields: "id,name,access_token,tasks", limit: "50", ...next(after) }, token); },
     instagramAccounts(token: string, after?: string) { return request("me/assigned_instagram_accounts", { fields: "id,username", limit: "50", ...next(after) }, token); },
     pageIdentity(token: string) { return request("me", { fields: "id,name" }, token); },
     linkedInstagram(userToken: string, pageId: string) { return request(metaChecked(NativeMetaIdSchema, pageId), { fields: "id,instagram_business_account{id,username}" }, userToken); },
     instagramIdentity(token: string, accountId: string) { return request(metaChecked(NativeMetaIdSchema, accountId), { fields: "id,username" }, token); },
+    pageFeed(token: string, pageId: string, after?: string) { return request(metaChecked(NativeMetaIdSchema, pageId) + "/feed", { fields: "id,from{id},created_time,updated_time,is_published", limit: "25", ...next(after) }, token); },
+    postComments(token: string, postId: string, after?: string) { return request(metaChecked(z.string().regex(/^[1-9][0-9]{0,79}_[1-9][0-9]{0,79}$/u), postId) + "/comments",
+      { fields: "id,message,from{id,name},parent{id},created_time", filter: "stream", limit: "50", ...next(after) }, token); },
+    pageInsights(token: string, pageId: string, metric: "page_follows" | "page_media_view" | "page_post_engagements", since: number, until: number) {
+      metaChecked(z.enum(["page_follows", "page_media_view", "page_post_engagements"]), metric);
+      metaChecked(z.number().int().positive(), since); metaChecked(z.number().int().positive(), until); if (until <= since || until - since > 90 * 86400) metaFail("META_INPUT");
+      return request(metaChecked(NativeMetaIdSchema, pageId) + "/insights", { metric, period: "day", since: String(since), until: String(until) }, token);
+    },
+    pageSubscriptions(token: string, pageId: string) { return request(metaChecked(NativeMetaIdSchema, pageId) + "/subscribed_apps", { fields: "id,subscribed_fields" }, token); },
+    appSubscriptions() { return request(app.appId + "/subscriptions", {}, app.appId + "|" + app.appSecret); },
+    subscribePage(token: string, pageId: string, includeRatings: boolean) { if (typeof includeRatings !== "boolean") metaFail("META_INPUT"); return request(metaChecked(NativeMetaIdSchema, pageId) + "/subscribed_apps", { subscribed_fields: includeRatings ? "feed,ratings" : "feed" }, token, "POST"); },
   });
 }

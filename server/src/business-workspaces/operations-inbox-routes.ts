@@ -31,16 +31,17 @@ export function registerOperationsInboxRoutes(app: FastifyInstance, options: Ope
     return { tenantId, canManage, configured, actor };
   }
   type Context = NonNullable<ReturnType<typeof context>>;
-  async function privateAdapter(ctx: Context) {
+  async function privateAdapter(ctx: Context, mutation = false) {
     if (!factory || !ctx.actor) return null; const actor = ctx.actor;
     const permission = async () => {
       try { const fresh = await loadSession(actor.authSessionId), members = fresh?.memberships?.filter(row => row.orgId === actor.tenantId) || [];
-        return Boolean(fresh && fresh.id === "db:" + actor.authSessionId && fresh.authSessionId === actor.authSessionId && fresh.userId === actor.userId
-          && members.length === 1 && ["owner", "admin"].includes(members[0].role));
-      } catch { return false; }
+        if (!fresh || fresh.id !== "db:" + actor.authSessionId || fresh.authSessionId !== actor.authSessionId || fresh.userId !== actor.userId
+          || members.length !== 1 || !["owner", "admin", "manager", "member", "client"].includes(members[0].role)) return null;
+        const access = { canManage: ["owner", "admin"].includes(members[0].role) }; return mutation && !access.canManage ? null : access;
+      } catch { return null; }
     };
     const denied: OperationsInboxEphemeralAdapter = { read: async () => unavailable(), sync: async () => unavailable(), triage: async () => { throw businessError("INBOX_PRIVATE_AUTHORITY", "Current signed-in workspace manager access is required.", 403); } };
-    if (!await permission()) return { adapter: denied, permission };
+    if (!await permission()) { if (mutation) throw businessError("INBOX_PRIVATE_AUTHORITY", "Current workspace manager access is required.", 403); return { adapter: denied, permission }; }
     try { const adapter = await factory(actor); return { adapter: await permission() ? adapter : denied, permission }; }
     catch { return { adapter: { ...denied, triage: async () => { throw businessError("INBOX_PRIVATE_UNAVAILABLE", "Private source data could not be verified.", 503); } }, permission }; }
   }
@@ -52,8 +53,13 @@ export function registerOperationsInboxRoutes(app: FastifyInstance, options: Ope
     connectionState: "unavailable", analyticsState: "not_connected", inboxState: "error", detail: "Private YouTube comments could not be verified. Other inbox sources remain available.", lastSyncedAt: null }] });
   async function privateView(ctx: Context, selected: Awaited<ReturnType<typeof privateAdapter>>, sync = false) {
     if (!selected) return null;
-    try { const value = await (sync ? selected.adapter.sync() : selected.adapter.read()); return await selected.permission() ? value : unavailable(); }
-    catch { return unavailable(); }
+    try { const value = await (sync ? selected.adapter.sync() : selected.adapter.read()), guard = await selected.adapter.prepareView?.(value);
+      const access = await selected.permission(); if (!access) throw businessError("INBOX_PRIVATE_AUTHORITY", "Current workspace access is required.", 403);
+      ctx.canManage = ctx.canManage && access.canManage;
+      if (selected.adapter.requiresManagement && !access.canManage) return { items: [], sources: value.sources.map(source => ({ ...source, available: false, connectionState: "unavailable", inboxState: "error" as const, detail: "Current workspace manager access is required.", lastSyncedAt: null })) };
+      if (guard) { const result: unknown = guard.assertCurrent(access); if (result !== undefined) { if (result && typeof (result as { catch?: unknown }).catch === "function") void (result as Promise<unknown>).catch(() => undefined); throw businessError("INBOX_PRIVATE_UNAVAILABLE", "Private source permission could not be verified.", 503); } }
+      return value;
+    } catch (error) { if ((error as { code?: string }).code === "INBOX_PRIVATE_AUTHORITY") throw error; return unavailable(); }
   }
   function merged(ctx: Context, base: Awaited<ReturnType<typeof getOperationsInbox>>, extra: OperationsInboxEphemeralSnapshot | null) {
     if (!extra) return base;
@@ -77,7 +83,7 @@ export function registerOperationsInboxRoutes(app: FastifyInstance, options: Ope
     try { const ctx = context(request, reply, true); if (!ctx) return reply;
       const body = { ...((request.body || {}) as Record<string, unknown>) }; delete body.tenant_id;
       if (Object.keys(body).length) return reply.code(400).send({ ok: false, error: "Source sync takes no editable provider fields." });
-      const selected = await privateAdapter(ctx); if (selected) privateOrigin(request);
+      const selected = await privateAdapter(ctx, true); if (selected) privateOrigin(request);
       const base = await syncOperationsInbox(ctx.tenantId, ctx.configured), extra = await privateView(ctx, selected, true);
       return { ok: true, tenant_id: ctx.tenantId, canManage: ctx.canManage, ...merged(ctx, base, extra) };
     } catch (error) { return failure(error, reply); }
@@ -94,11 +100,18 @@ export function registerOperationsInboxRoutes(app: FastifyInstance, options: Ope
       const { tenant_id: _tenant, ...input } = (request.body || {}) as Record<string, unknown>;
       const id = (request.params as { id: string }).id, base = await getOperationsInbox(ctx.tenantId, ctx.configured);
       if (!base.items.some(item => item.id === id)) {
-        const selected = await privateAdapter(ctx);
+        const selected = await privateAdapter(ctx, true);
         if (selected) {
           privateOrigin(request); const item = await selected.adapter.triage(id, input);
-          if (!await selected.permission()) throw businessError("INBOX_PRIVATE_AUTHORITY", "Current workspace access is required.", 403);
-          if (item) return { ok: true, tenant_id: ctx.tenantId, item };
+          let guard: { assertCurrent: (access?: { canManage: boolean }) => void } | undefined;
+          if (item && selected.adapter.prepareItemView) try { guard = await selected.adapter.prepareItemView(item); }
+          catch { throw businessError("INBOX_CONFLICT", "This private item changed. Refresh to check its saved status before retrying.", 409); }
+          const access = await selected.permission(); if (!access) throw businessError("INBOX_PRIVATE_AUTHORITY", "Current workspace access is required.", 403);
+          if (item) {
+            if (guard) try { const result: unknown = guard.assertCurrent(access); if (result !== undefined) { if (result && typeof (result as { catch?: unknown }).catch === "function") void (result as Promise<unknown>).catch(() => undefined); throw Error("invalid_async_private_item_assertion"); } }
+            catch { throw businessError("INBOX_CONFLICT", "This private item changed. Refresh to check its saved status before retrying.", 409); }
+            return { ok: true, tenant_id: ctx.tenantId, item };
+          }
         }
       }
       return { ok: true, tenant_id: ctx.tenantId, item: await updateOperationsInboxItem(ctx.tenantId, id, input, ctx.configured) };

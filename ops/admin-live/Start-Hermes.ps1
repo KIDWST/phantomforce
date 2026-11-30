@@ -667,6 +667,53 @@ function Invoke-PFNativeGoogleMaintenance {
   } catch { return $false }
 }
 
+function Read-PFNativeMetaStartupPlan {
+  param([string]$Root,[string]$Node,[string]$ServerEnvironmentFile,[switch]$Bootstrap)
+  try {
+    $loader = Join-Path $Root 'node_modules\tsx\dist\loader.mjs'
+    $script = Join-Path $Root 'server\scripts\native-meta-startup.ts'
+    $arguments = @('--import',([Uri]$loader).AbsoluteUri,$script,'--env-file',$ServerEnvironmentFile,'--quiescent')
+    if ($Bootstrap) { $arguments += '--bootstrap' }
+    $info = [Diagnostics.ProcessStartInfo]::new(); $info.FileName = $Node; $info.UseShellExecute = $false; $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true; $info.RedirectStandardError = $true; $info.WorkingDirectory = Join-Path $Root 'server'
+    $info.Arguments = (@($arguments | ForEach-Object { ConvertTo-PFStartupArgument $_ }) -join ' ')
+    $stdout = Invoke-PFStartupBoundedCapture $info 12000 196608
+    if ($null -eq $stdout -or [Text.Encoding]::UTF8.GetByteCount($stdout) -gt 196608) { return $null }
+    $value = ConvertFrom-Json -InputObject $stdout -ErrorAction Stop
+    $keys = @($value.PSObject.Properties.Name | Sort-Object)
+    if (($keys -join ',') -ne 'complete,encryptionReady,manifest,reason,remainingLocks,version' -or $value.version -ne 1 -or $value.complete -isnot [bool] -or $value.encryptionReady -isnot [bool] -or
+      $value.reason -isnot [string] -or $value.reason -cnotmatch '\A[A-Z0-9_]{1,80}\z' -or @($value.manifest).Count -gt 512 -or -not (Test-PFStartupInteger $value.remainingLocks 0 512) -or $value.remainingLocks -ne @($value.manifest).Count) { return $null }
+    return $value
+  } catch { return $null }
+}
+
+function Invoke-PFNativeMetaMaintenance {
+  param([string]$Root,[string]$Node,[string]$ServerEnvironmentFile,[Threading.Mutex]$Mutex,[int[]]$StoppedWriterPids = @())
+  try {
+    $plan = Read-PFNativeMetaStartupPlan $Root $Node $ServerEnvironmentFile
+    if (-not $plan -or $plan.complete -ne $true) { return $false }
+    $manifest = ConvertTo-Json -InputObject @($plan.manifest) -Depth 6 -Compress
+    $owner = [Diagnostics.Process]::GetCurrentProcess()
+    try { $started = $owner.StartTime.ToUniversalTime().Ticks } finally { $owner.Dispose() }
+    $created = [DateTime]::UtcNow
+    $lease = [pscustomobject]@{ version = 1; phase = 'startup-maintenance'; ownerPid = [int]$PID; ownerStartTimeUtcTicks = $started;
+      ownerThreadId = [Threading.Thread]::CurrentThread.ManagedThreadId; createdAtUtcTicks = $created.Ticks; expiresAtUtcTicks = $created.AddMinutes(2).Ticks;
+      writersQuiesced = $true; stoppedWriterPids = @($StoppedWriterPids); mutex = $Mutex }
+    $result = & (Join-Path $Root 'ops\admin-live\Recover-GooglePrivateLocks.ps1') -ManifestJson $manifest -StartupLease $lease -Apply
+    if ($result.ready -ne $true) { return $false }
+    # Only after authenticated recovery under the startup mutex may an empty
+    # Meta tree acquire its own DPAPI key. Existing data never selects a new key.
+    $verified = Read-PFNativeMetaStartupPlan $Root $Node $ServerEnvironmentFile -Bootstrap
+    return ($verified -and $verified.complete -eq $true -and $verified.encryptionReady -eq $true -and $verified.remainingLocks -eq 0)
+  } catch { return $false }
+}
+
+function Get-PFNativeMetaStartupEnvironment {
+  param([bool]$MaintenanceReady)
+  [pscustomobject]@{ ready = $(if ($MaintenanceReady) { 'true' } else { 'false' });
+    generation = $(if ($MaintenanceReady) { [Guid]::NewGuid().ToString('D') } else { 'native-meta-paused' }) }
+}
+
 $repo = (Resolve-Path $RepoRoot).Path
 if ($Port -eq 5190 -and [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
   $canonicalLiveRoot = (Resolve-Path -LiteralPath "G:\Codex\Documents\Codex\deployments\phantomforce-live").Path
@@ -687,11 +734,15 @@ $startupMutexHeld = $false
 $environmentHandle = $null
 $writerSnapshot = $null
 $oldNativeReadiness = [Environment]::GetEnvironmentVariable('PHANTOMFORCE_NATIVE_GOOGLE_MAINTENANCE_READY','Process')
+$oldMetaReadiness = [Environment]::GetEnvironmentVariable('PHANTOMFORCE_NATIVE_META_MAINTENANCE_READY','Process')
+$oldMetaGeneration = [Environment]::GetEnvironmentVariable('PHANTOMFORCE_NATIVE_META_MAINTENANCE_GENERATION','Process')
 try {
   try { $startupMutexHeld = $startupMutex.WaitOne(5000) }
   catch [Threading.AbandonedMutexException] { $startupMutexHeld = $true }
   if (-not $startupMutexHeld) { Write-Output 'Hermes startup is already serialized by another launcher; its service was preserved.'; return }
   $env:PHANTOMFORCE_NATIVE_GOOGLE_MAINTENANCE_READY = 'false'
+  $env:PHANTOMFORCE_NATIVE_META_MAINTENANCE_READY = 'false'
+  $env:PHANTOMFORCE_NATIVE_META_MAINTENANCE_GENERATION = 'native-meta-paused'
   # Pin the exact private environment snapshot through recovery and bind. Google
   # bootstrap writes DPAPI storage, never this file. Node probes may still read it.
   if (Test-Path -LiteralPath $serverEnvPath) { $environmentHandle = [IO.FileStream]::new($serverEnvPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read) }
@@ -734,21 +785,25 @@ if ($StopExisting) {
 }
 if (@(Get-ListeningPids -LocalPort $Port).Count -gt 0) { throw 'The API port remains occupied; a replacement was not started.' }
 $nativeMaintenanceReady = $false
+$nativeMetaMaintenanceReady = $false
 $quiescence = Get-PFGoogleWriterSnapshot $repo $stateDir $node $Port
 try {
   if ($writerSnapshot.complete -and $stopResult.complete -and $quiescence.complete -and @($quiescence.known).Count -eq 0) {
     $nativeMaintenanceReady = Invoke-PFNativeGoogleMaintenance $repo $node $serverEnvPath $startupMutex @($stopResult.stoppedWriterPids)
+    $nativeMetaMaintenanceReady = Invoke-PFNativeMetaMaintenance $repo $node $serverEnvPath $startupMutex @($stopResult.stoppedWriterPids)
   }
 } finally { foreach ($writer in $quiescence.known) { $writer.process.Dispose() } }
-if ($nativeMaintenanceReady) {
+if ($nativeMaintenanceReady -or $nativeMetaMaintenanceReady) {
   $finalWriters = Get-PFGoogleWriterSnapshot $repo $stateDir $node $Port
-  try { if (-not $finalWriters.complete -or @($finalWriters.known).Count -gt 0) { $nativeMaintenanceReady = $false } }
+  try { if (-not $finalWriters.complete -or @($finalWriters.known).Count -gt 0) { $nativeMaintenanceReady = $false; $nativeMetaMaintenanceReady = $false } }
   finally { foreach ($writer in $finalWriters.known) { $writer.process.Dispose() } }
 }
 if (-not $nativeMaintenanceReady) {
   Write-Warning 'Native Google startup maintenance needs review; the core API will start with native Google paused.'
 }
 Write-Output ('Native Google startup maintenance ready: ' + $nativeMaintenanceReady.ToString().ToLowerInvariant())
+if (-not $nativeMetaMaintenanceReady) { Write-Warning 'Native Meta startup maintenance needs review; the core API will start with native Meta paused.' }
+Write-Output ('Native Meta startup maintenance ready: ' + $nativeMetaMaintenanceReady.ToString().ToLowerInvariant())
 
 # Stamp the commit Hermes is running so /health reports it deterministically
 # (the sync compares this to the repo HEAD to decide when to restart).
@@ -781,6 +836,9 @@ $env:PHANTOMFORCE_BUILD_COMMIT = $Commit
 $env:PORT = [string]$Port
 $env:PHANTOMFORCE_CONTRACTS_HASH = [string]$contractsState.sourceHash
 $env:PHANTOMFORCE_NATIVE_GOOGLE_MAINTENANCE_READY = $(if ($nativeMaintenanceReady) { 'true' } else { 'false' })
+$metaStartupEnvironment = Get-PFNativeMetaStartupEnvironment $nativeMetaMaintenanceReady
+$env:PHANTOMFORCE_NATIVE_META_MAINTENANCE_READY = $metaStartupEnvironment.ready
+$env:PHANTOMFORCE_NATIVE_META_MAINTENANCE_GENERATION = $metaStartupEnvironment.generation
 try {
   $proc = Start-Process -FilePath $file -ArgumentList $procArgs -WorkingDirectory $serverDir -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
 } finally {
@@ -816,6 +874,8 @@ if ($proc.HasExited -or $active.Count -ne 1 -or $active[0] -ne $proc.Id) {
   if ($writerSnapshot) { foreach ($writer in $writerSnapshot.known) { $writer.process.Dispose() } }
   if ($environmentHandle) { $environmentHandle.Dispose() }
   [Environment]::SetEnvironmentVariable('PHANTOMFORCE_NATIVE_GOOGLE_MAINTENANCE_READY',$oldNativeReadiness,'Process')
+  [Environment]::SetEnvironmentVariable('PHANTOMFORCE_NATIVE_META_MAINTENANCE_READY',$oldMetaReadiness,'Process')
+  [Environment]::SetEnvironmentVariable('PHANTOMFORCE_NATIVE_META_MAINTENANCE_GENERATION',$oldMetaGeneration,'Process')
   if ($startupMutexHeld) { $startupMutex.ReleaseMutex() }
   $startupMutex.Dispose()
 }

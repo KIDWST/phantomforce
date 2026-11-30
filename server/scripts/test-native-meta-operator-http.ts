@@ -1,0 +1,41 @@
+import assert from "node:assert/strict";
+import Fastify from "fastify";
+import type { AccessSession } from "../src/access/session.js";
+import { createNativeMetaAuthority, type NativeMetaCurrentLogin } from "../src/connectors/native-meta-authority.js";
+import { registerNativeMetaOperatorRoutes, type NativeMetaOperatorView } from "../src/connectors/native-meta-operator-routes.js";
+import { requiresWrite } from "../src/access/paywall-guard.js";
+
+let checks = 0; const check = (value: unknown, label: string) => { assert.ok(value, label); checks++; };
+const at = Date.parse("2026-11-29T18:00:00Z"), tenantId = "brand-a", sessionId = "synthetic-meta-operator-session", secret = "synthetic-meta-secret-never-echo", verifyToken = "T".repeat(43);
+const session: AccessSession = { id: "db:" + sessionId, userId: "synthetic-owner", authSessionId: sessionId, label: "Synthetic", role: "admin", canManageAccess: true, isSuperAdmin: true, subscriptionActive: true, orgId: tenantId, memberships: [{ orgId: tenantId, orgName: "Synthetic", role: "owner" }] };
+let login: NativeMetaCurrentLogin | null = { userId: session.userId!, expiresAt: new Date(at + 60000), revokedAt: null, isPlatformOwner: true, memberships: [{ orgId: tenantId, role: "owner" }] }, auth = true, revokeDuringLoad = false, failure: { code: string; statusCode: number } | null = null;
+let posts = 0, loads = 0, submitted: unknown;
+const authority = createNativeMetaAuthority({ loadLogin: async () => structuredClone(login), now: () => at });
+const view: NativeMetaOperatorView = { ok: true, configured: true, configRevision: 1, appId: "123456", authModel: "facebook_page_linked", graphVersion: "v27.0", enabled: false, features: { comments: true, analytics: true, liveUpdates: false }, secretConfigured: true, webhookVerifyTokenConfigured: true, oauthRedirectUri: "https://app.phantomforce.online/app/meta-callback.html", webhookUrl: "https://app.phantomforce.online/api/native-meta/callbacks/123456/webhook", deauthorizationUrl: "https://app.phantomforce.online/api/native-meta/callbacks/123456/deauthorization", deletionUrl: "https://app.phantomforce.online/api/native-meta/callbacks/123456/data-deletion", maintenanceReady: true, readiness: { state: "ready", canConnect: true, message: "Synthetic configured application" }, privacyRepairRequired: false, encryptionReady: true, canEdit: true, repairRequired: false };
+const app = Fastify(); registerNativeMetaOperatorRoutes(app, { allowedOrigins: ["https://app.phantomforce.online"], authorize: (_request, reply) => { if (!auth) { reply.code(401).send({ ok: false }); return undefined; } return structuredClone(session); }, authorizePlatformOwner: authority.authorizePlatformOwner, controller: { async configuration() { loads++; if (revokeDuringLoad) login!.isPlatformOwner = false; return structuredClone(view); }, async configure(actor, input) { posts++; submitted = { actor: structuredClone(actor), input: structuredClone(input) }; if (failure) throw Object.assign(new Error(secret), failure); return structuredClone(view); } } }); await app.ready();
+const payload = { expectedConfigRevision: 1, application: { appId: "123456", graphVersion: "v27.0", enabled: false, features: { comments: true, analytics: true, liveUpdates: false }, appSecret: secret, webhookVerifyToken: verifyToken } };
+async function read(extra = "") { return app.inject({ method: "GET", url: "/api/native-meta/configuration" + extra, headers: { "x-phantomforce-business": tenantId } }); }
+async function save(body: unknown = payload, headers: Record<string, string> = {}) { return app.inject({ method: "POST", url: "/api/native-meta/configuration", headers: { origin: "https://app.phantomforce.online", "content-type": "application/json", "x-phantomforce-business": tenantId, ...headers }, payload: JSON.stringify(body) }); }
+try {
+  let result = await read(); check(result.statusCode === 200 && result.json().secretConfigured === true, "Actual operator route exposes only sanitized app status");
+  check(result.headers["cache-control"] === "private, no-store" && !result.body.includes(secret) && !result.body.includes(verifyToken), "Private status is never cached or secret-bearing");
+  result = await save(); check(result.statusCode === 200 && posts === 1, "Explicit bounded JSON reaches the operator controller once");
+  const received = submitted as { actor: { actorId: string; tenantId: string; sessionId: string }; input: typeof payload }; check(received.actor.actorId === session.userId && received.actor.sessionId === sessionId && received.actor.tenantId === tenantId, "Operator actor is captured from the authenticated login and selector");
+  check(received.input.application.appSecret === secret && !result.body.includes(secret), "One-time secret input is preserved only on the write boundary");
+  const { appSecret: _secret, webhookVerifyToken: _token, ...withoutSecrets } = payload.application; result = await save({ ...payload, application: withoutSecrets }); check(result.statusCode === 200 && !Object.hasOwn((submitted as typeof received).input.application, "appSecret"), "Omitted secrets remain omitted for core preserve-on-omit semantics");
+  const before = posts; result = await save(payload, { origin: "https://attacker.invalid" }); check(result.statusCode === 403 && posts === before, "Cross-origin operator writes never enter configuration");
+  result = await save(payload, { "sec-fetch-site": "cross-site" }); check(result.statusCode === 403 && posts === before, "Cross-site browser context is denied independently");
+  result = await save({ ...payload, application: { ...payload.application, graphVersion: "v99.0" } }); check(result.statusCode === 400 && posts === before, "Unknown future Graph versions are not silently accepted");
+  result = await save({ ...payload, application: { ...payload.application, redirectUri: "https://attacker.invalid" } }); check(result.statusCode === 400 && posts === before, "Browser-supplied callback overrides are rejected");
+  result = await save({ ...payload, application: { ...payload.application, webhookVerifyToken: "short" } }); check(result.statusCode === 400 && posts === before, "Webhook verification secrets have a meaningful minimum bound");
+  result = await read("?appSecret=" + secret); check(result.statusCode === 400 && !result.body.includes(secret), "Unknown query fields cannot become secret configuration");
+  login!.isPlatformOwner = false; const beforeLoads = loads; result = await read(); check(result.statusCode === 403 && loads === beforeLoads, "A stale platform flag cannot read app metadata after demotion");
+  result = await save(); check(result.statusCode === 403 && posts === before, "Workspace ownership alone is not platform application authority");
+  login!.isPlatformOwner = true; revokeDuringLoad = true; result = await read(); check(result.statusCode === 403 && !result.body.includes("123456"), "Final current-owner check suppresses a held status after demotion"); revokeDuringLoad = false; login!.isPlatformOwner = true;
+  failure = { code: "META_CONFLICT", statusCode: 409 }; result = await save(); check(result.statusCode === 409 && !result.body.includes(secret), "Configuration CAS conflicts are sanitized without replaying secrets");
+  failure = { code: "PRIVATE_UNKNOWN", statusCode: 500 }; result = await save(); check(result.statusCode === 503 && !result.body.includes(secret), "Unknown controller errors have a fixed nonsecret response"); failure = null;
+  auth = false; result = await read(); check(result.statusCode === 401 && result.headers["cache-control"] === "private, no-store", "Unauthenticated status is denied without caching");
+  check(!requiresWrite("POST", "/api/native-meta/callbacks/123456/data-deletion") && requiresWrite("POST", "/api/native-meta/callbacks/123456/publish"), "Global paywall admits only the exact signed privacy callbacks");
+  check(!requiresWrite("POST", "/api/business-workspaces/facebook-pages/" + "R".repeat(43) + "/sync") && requiresWrite("PATCH", "/api/business-workspaces/facebook-pages/" + "R".repeat(43) + "/items/comment/triage"), "Account read-sync and paid triage retain separate global boundaries");
+  console.log(`PASS native Meta operator HTTP: ${checks} checks; actual Fastify, fresh database authority and sanitized configuration boundaries.`);
+} finally { await app.close(); }

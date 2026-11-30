@@ -88,6 +88,10 @@ namespace PhantomForce.GooglePrivateLockRecoveryV1 {
         case "operator-config": pattern="oauth-clients\\.encrypted\\.json\\.lock"; break;
         case "attempt": pattern="gslot_[a-f0-9]{64}\\.json\\.lock"; break;
         case "youtube-attempt": pattern="yslot_[a-f0-9]{64}\\.json\\.lock"; break;
+        case "meta-app": pattern="meta_app_[a-f0-9]{64}\\.lock"; break;
+        case "meta-master": pattern="meta-master\\.bootstrap\\.lock"; break;
+        case "meta-configuration": pattern="meta-configuration\\.lock"; break;
+        case "meta-pending": pattern="meta_app_[a-f0-9]{64}\\.json\\.pending"; break;
         default: return false;
       }
       if(!Regex.IsMatch(Path.GetFileName(path),"\\A(?:"+pattern+")\\z",RegexOptions.CultureInvariant)) return false;
@@ -119,11 +123,20 @@ namespace PhantomForce.GooglePrivateLockRecoveryV1 {
     public static Result RecoverYouTubeSlotPending(string root,string path,bool apply,Func<bool> lease,string sha256,long byteLength) {
       return RecoverAuthenticatedPending(root,path,apply,lease,sha256,byteLength,786432);
     }
+    public static Result RecoverMetaPending(string root,string path,bool apply,Func<bool> lease,string sha256,long byteLength) {
+      return RecoverAuthenticatedPending(root,path,apply,lease,sha256,byteLength,33554432);
+    }
+    public static Result RecoverMetaMaster(string root,string path,bool apply,Func<bool> lease) {
+      return RecoverInternal(root,path,apply,lease,null,0,"native-meta-key-bootstrap");
+    }
+    public static Result RecoverMetaConfiguration(string root,string path,bool apply,Func<bool> lease) {
+      return RecoverInternal(root,path,apply,lease,null,0,"native-meta-configuration");
+    }
     static Result RecoverAuthenticatedPending(string root,string path,bool apply,Func<bool> lease,string sha256,long byteLength,long maximumBytes) {
       if(sha256==null||!Regex.IsMatch(sha256,"\\A[a-f0-9]{64}\\z",RegexOptions.CultureInvariant)||byteLength<1||byteLength>maximumBytes) return new Result("invalid_pending",0);
       return RecoverInternal(root,path,apply,lease,sha256,byteLength);
     }
-    static Result RecoverInternal(string root,string path,bool apply,Func<bool> lease,string expectedHash,long expectedLength) {
+    static Result RecoverInternal(string root,string path,bool apply,Func<bool> lease,string expectedHash,long expectedLength,string markerPurpose=null) {
       bool pending=expectedHash!=null;
       List<SafeFileHandle> pins=new List<SafeFileHandle>(); SafeFileHandle leaf=null;
       try {
@@ -173,13 +186,14 @@ namespace PhantomForce.GooglePrivateLockRecoveryV1 {
           if(!GetFileInformationByHandle(leaf,out after)) return Error(Marshal.GetLastWin32Error());
           if(after.SizeHigh!=held.SizeHigh||after.SizeLow!=held.SizeLow||after.Links!=1||after.IndexHigh!=held.IndexHigh||after.IndexLow!=held.IndexLow||after.Volume!=held.Volume) return new Result("invalid_pending",0);
         } else {
-          if(held.SizeHigh!=0||held.SizeLow>64) return new Result("invalid_marker",0);
+          if(held.SizeHigh!=0||held.SizeLow>(markerPurpose==null?64:512)) return new Result("invalid_marker",0);
         if(held.SizeLow>0) {
           byte[] bytes=new byte[held.SizeLow]; uint read;
           if(!ReadFile(leaf,bytes,held.SizeLow,out read,IntPtr.Zero)) return Error(Marshal.GetLastWin32Error());
           if(read!=held.SizeLow) return new Result("invalid_marker",0);
           string marker; try { marker=new UTF8Encoding(false,true).GetString(bytes); } catch { return new Result("invalid_marker",0); }
-          Match match=Marker.Match(marker); int pid;
+          Regex protocol=markerPurpose==null?Marker:new Regex("\\A\\{\"version\":1,\"purpose\":\""+Regex.Escape(markerPurpose)+"\",\"pid\":([1-9][0-9]{0,9}),\"nonce\":\"[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}\"\\}\\z",RegexOptions.CultureInvariant);
+          Match match=protocol.Match(marker); int pid;
           if(!match.Success||!Int32.TryParse(match.Groups[1].Value,NumberStyles.None,CultureInfo.InvariantCulture,out pid)||pid<1) return new Result("invalid_marker",0);
           // PID syntax is the protocol marker, never an ownership/staleness test.
         }
@@ -254,8 +268,8 @@ try {
     if (-not $entryMatch.Success -or @($keys|Sort-Object -Unique).Count -ne $keys.Count) { return (New-PFRecoverySummary 'manifest_invalid') }
     $value = ConvertFrom-Json -InputObject $capture.Value -ErrorAction Stop
     $hash=$null;$length=0L
-    if ($value.kind -ceq 'youtube-pending' -or $value.kind -ceq 'vault-pending' -or $value.kind -ceq 'lifecycle-pending' -or $value.kind -ceq 'slot-pending' -or $value.kind -ceq 'youtube-slot-pending') {
-      $maximumPendingBytes=if($value.kind -ceq 'slot-pending'){196608}elseif($value.kind -ceq 'youtube-slot-pending'){786432}elseif($value.kind -ceq 'vault-pending'){2097152}elseif($value.kind -ceq 'lifecycle-pending'){4194304}else{12582912}
+    if ($value.kind -ceq 'youtube-pending' -or $value.kind -ceq 'vault-pending' -or $value.kind -ceq 'lifecycle-pending' -or $value.kind -ceq 'slot-pending' -or $value.kind -ceq 'youtube-slot-pending' -or $value.kind -ceq 'meta-pending') {
+      $maximumPendingBytes=if($value.kind -ceq 'slot-pending'){196608}elseif($value.kind -ceq 'youtube-slot-pending'){786432}elseif($value.kind -ceq 'vault-pending'){2097152}elseif($value.kind -ceq 'lifecycle-pending'){4194304}elseif($value.kind -ceq 'meta-pending'){33554432}else{12582912}
       if($keys.Count -ne 5 -or $value.sha256 -isnot [string] -or $value.sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or ($value.byteLength -isnot [int] -and $value.byteLength -isnot [long]) -or $value.byteLength -lt 1 -or $value.byteLength -gt $maximumPendingBytes){return (New-PFRecoverySummary 'manifest_invalid')}
       $hash=$value.sha256;$length=[long]$value.byteLength
     }elseif($keys.Count -ne 3 -or @($keys|Where-Object {$_ -notin @('root','lockPath','kind')}).Count -gt 0){return (New-PFRecoverySummary 'manifest_invalid')}
@@ -276,6 +290,9 @@ try {
     elseif($entryValue.kind -ceq 'lifecycle-pending'){$outcome=[PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverLifecyclePending($entryValue.root,$entryValue.lockPath,$Apply.IsPresent,$validateLease,$entryValue.sha256,$entryValue.byteLength)}
     elseif($entryValue.kind -ceq 'slot-pending'){$outcome=[PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverSlotPending($entryValue.root,$entryValue.lockPath,$Apply.IsPresent,$validateLease,$entryValue.sha256,$entryValue.byteLength)}
     elseif($entryValue.kind -ceq 'youtube-slot-pending'){$outcome=[PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverYouTubeSlotPending($entryValue.root,$entryValue.lockPath,$Apply.IsPresent,$validateLease,$entryValue.sha256,$entryValue.byteLength)}
+    elseif($entryValue.kind -ceq 'meta-pending'){$outcome=[PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverMetaPending($entryValue.root,$entryValue.lockPath,$Apply.IsPresent,$validateLease,$entryValue.sha256,$entryValue.byteLength)}
+    elseif($entryValue.kind -ceq 'meta-master'){$outcome=[PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverMetaMaster($entryValue.root,$entryValue.lockPath,$Apply.IsPresent,$validateLease)}
+    elseif($entryValue.kind -ceq 'meta-configuration'){$outcome=[PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverMetaConfiguration($entryValue.root,$entryValue.lockPath,$Apply.IsPresent,$validateLease)}
     else{$outcome = [PhantomForce.GooglePrivateLockRecoveryV1.Native]::Recover($entryValue.root, $entryValue.lockPath, $Apply.IsPresent, $validateLease)}
     $rows += [pscustomobject]@{ index = $index; kind = $entryValue.kind; status = $outcome.Status; code = $outcome.Code }
     if ($outcome.Status -notin @('absent','recovered')) { $ready = $false }
