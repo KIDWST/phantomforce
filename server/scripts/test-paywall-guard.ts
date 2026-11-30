@@ -21,6 +21,12 @@ assert(requiresWrite("HEAD", "/anything") === false, "HEAD is free");
 assert(requiresWrite("POST", "/auth/demo-login") === false, "login is free");
 assert(requiresWrite("POST", "/api/public/chicagoshots/inquiries") === false, "public ChicagoShots inquiry intake is route-guarded");
 assert(requiresWrite("POST", "/api/public/chicagoshots/inquiries/anything") === true, "ChicagoShots public intake exemption is exact");
+for (const [prefix, action] of [["workspace-intake", "submissions"], ["workspace-websites", "events"]]) {
+  const path = "/api/public/" + prefix + "/hot-flash-docs/" + "A".repeat(43) + "/" + action;
+  assert(!requiresWrite("POST", path), "Exact anonymous receipt reaches its route-owned validation");
+  for (const candidate of [path + "/other", path.replace("A".repeat(43), "short"), path.replace("/" + action, "/publish")]) assert(requiresWrite("POST", candidate), "Public receipt exemption cannot expand to other paths");
+  assert(requiresWrite("DELETE", path), "Public receipt exemption does not allow arbitrary methods");
+}
 assert(!requiresWrite("POST", "/api/native-meta/configuration"), "Meta app setup uses current platform-owner authority");
 for (const action of ["setup", "start", "complete", "disconnect", "attempts/" + "A".repeat(43) + "/cancel"]) assert(!requiresWrite("POST", "/phantom-ai/ops/social-oauth/" + action), "Generic authorization reaches its current login/workspace authority gate");
 assert(!requiresWrite("POST", "/phantom-ai/ops/social-analytics/sync"), "Generic read sync uses current workspace authority");

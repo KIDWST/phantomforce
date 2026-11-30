@@ -276,6 +276,7 @@ function shouldProxy(urlPath) {
     || urlPath === "/api/public/chicagoshots/website-events"
     || urlPath === "/api/public/chicagoshots/feedback"
     || /^\/api\/public\/workspace-intake\/[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\/[A-Za-z0-9_-]{43}(?:\/submissions)?$/u.test(urlPath)
+    || /^\/api\/public\/workspace-websites\/[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\/[A-Za-z0-9_-]{43}\/(?:install\.js|events)$/u.test(urlPath)
     || urlPath === "/session"
     || urlPath === "/sessions"
     || urlPath === "/orgs"

@@ -81,6 +81,8 @@ const checks = [
   "test:native-instagram:browser",
   "test:workspace-intake",
   "test:workspace-intake:browser",
+  "test:website-sources",
+  "test:website-sources:browser",
   "test:workspace-experience",
   "test:custom-records",
   "test:custom-records:browser",

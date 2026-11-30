@@ -4,6 +4,104 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "workspace-website-bounded-retention",
+      "status": "active",
+      "title": "Website history is sparse, bounded and preserved through verified writes",
+      "ownerDecision": "Keep actual accepted UTC counts with partial browser-reported coverage. Do not invent missing days, evict live dedup receipts or erase unknown/corrupt files. Retention covers arbitrary workspaces through bounded discovery. Final current-role/configuration fences protect views while legitimate event appends preserve as-of snapshots.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/business-workspaces/website-source-storage.ts",
+          "pattern": "assertWebsiteSourceTransition[\\s\\S]*renameSync"
+        },
+        {
+          "file": "server/src/business-workspaces/website-source-store.ts",
+          "pattern": "maintainWebsiteSourceData[\\s\\S]*nextCursor"
+        },
+        {
+          "file": "server/src/index.ts",
+          "pattern": "maintainWebsiteSourceRetention[\\s\\S]*await websiteSourceRetentionRun"
+        },
+        {
+          "file": "server/scripts/test-website-source-maintenance.ts",
+          "pattern": "orphan"
+        },
+        {
+          "file": "scripts/test-release-critical.mjs",
+          "pattern": "test:website-sources:browser"
+        }
+      ]
+    },
+    {
+      "id": "workspace-website-public-receipts",
+      "status": "active",
+      "title": "Public website receipts never carry account or visitor identity",
+      "ownerDecision": "Only exact-origin enabled installations receive browser-reported page-view/contact-open events. The loader omits credentials, storage identifiers, referrers, full URLs and queries. Contact-open counts are distinct from durable hosted questions/reviews/concerns. Global paywall exemptions remain exact anonymous receipt routes.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/business-workspaces/website-source-schema.ts",
+          "pattern": "WebsiteSourceEventInput = z.object\\(\\{ eventId: opaque, event: WebsiteSourceEvent \\}\\).strict\\(\\)"
+        },
+        {
+          "file": "app/js/website-source-public.js",
+          "pattern": "credentials: 'omit'[\\s\\S]*referrerPolicy: 'no-referrer'"
+        },
+        {
+          "file": "server/src/business-workspaces/website-source-routes.ts",
+          "pattern": "config: \\{ cors: false \\}[\\s\\S]*access-control-allow-methods"
+        },
+        {
+          "file": "server/scripts/test-website-source-http.ts",
+          "pattern": "An anonymous hosted submission crosses the exact global paywall boundary"
+        },
+        {
+          "file": "scripts/test-website-source-public-browser.mjs",
+          "pattern": "makePaywallPreHandler|website-source-public-browser-fixture"
+        }
+      ],
+      "forbiddenPatterns": [
+        {
+          "file": "app/js/website-source-public.js",
+          "pattern": "localStorage|sessionStorage|document\\.cookie"
+        },
+        {
+          "file": "server/src/business-workspaces/website-source-store.ts",
+          "pattern": "fetch\\("
+        }
+      ]
+    },
+    {
+      "id": "workspace-website-installation-lineage",
+      "status": "active",
+      "title": "Website signals stay bound to their original workspace and installation",
+      "ownerDecision": "Each brand needs independent website activity and Analytics. A saved URL never establishes installation or domain ownership. New installations start paused; replacing a site cannot retarget existing charts. Code rotation keeps history while requiring new current-code receipts.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/business-workspaces/website-source-schema.ts",
+          "pattern": "installationId: opaque[\\s\\S]*publicId: opaque"
+        },
+        {
+          "file": "server/src/business-workspaces/website-source-store.ts",
+          "pattern": "enabled: false[\\s\\S]*currentPublicLastReceivedAt: null"
+        },
+        {
+          "file": "server/src/business-workspaces/website-source-authority.ts",
+          "pattern": "login.userId !== actor.userId[\\s\\S]*login.revokedAt !== null"
+        },
+        {
+          "file": "server/src/business-workspaces/website-source-projections.ts",
+          "pattern": "workspace-website-signals[\\s\\S]*reference: z.string\\(\\).regex"
+        },
+        {
+          "file": "server/src/index.ts",
+          "pattern": "workspaceWebsiteAnalytics.analyticsAdaptersFactory\\(actor\\)"
+        },
+        {
+          "file": "app/js/business-hub.js",
+          "pattern": "renderWebsiteSourceSettings[\\s\\S]*websiteController\\?\\.destroy\\(\\)"
+        }
+      ]
+    },
+    {
       "id": "legacy-social-quiescent-startup",
       "status": "active",
       "title": "Private social cutover requires a live quiescent startup lease",

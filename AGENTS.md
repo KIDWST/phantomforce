@@ -104,6 +104,17 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **Workspace website signals and installation lineage (2026-11-30)** - build
+  `phantom-live-20261130-269` adds independent Channels installation setup,
+  sparse browser-reported page-view/contact-open counts, hosted contact links
+  and immutable per-workspace Analytics references. New installations start
+  paused; code rotation preserves history and resets current-code receipt state.
+  Exact Origin/public route boundaries, current DB authority, final response
+  fences and bounded physical retention preserve private data. One full release
+  runner passes105/105 groups. Real site installation and provider acceptance
+  remain separate. See `docs/quality/WORKSPACE_WEBSITE_SIGNALS_20261130.md`;
+  exact rollout evidence is maintained in the shared process vault.
+
 - **Workspace social sign-in and legacy credential custody (2026-11-30)** - build
   `phantom-live-20261130-268` adds independent AES/DPAPI custody and controlled
   quiescent import, original-login/workspace/app one-use generic callbacks,

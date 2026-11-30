@@ -160,15 +160,22 @@ try {
   assert.equal(localAssetLeak.statusCode, 403);
   const orgLeak = await app.inject({ method: "GET", url: "/orgs/client-chicagoshots/assets", headers: headers("occasionally-odd") });
   assert.equal(orgLeak.statusCode, 403);
-  const social = await app.inject({ method: "GET", url: "/phantom-ai/ops/social-analytics/status", headers: headers("occasionally-odd") });
-  assert.equal(social.statusCode, 200, social.body);
-  assert.equal(social.json().social_analytics.anyLive, false);
-  assert.ok(!social.body.includes("owner-private-account"));
-  assert.ok(!social.body.includes("owner-private-handle"));
+  // Demo workspace CRUD remains covered above. Its legacy admin flag is not a
+  // current DB login and cannot authorize the private M16 social namespace.
+  // Positive DB-backed scope/metrics paths live in the actual social HTTP suites.
+  for (const scope of ["occasionally-odd", "hot-flash-docs", "gridiron-queens"]) {
+    const social = await app.inject({ method: "GET", url: "/phantom-ai/ops/social-analytics/status", headers: headers(scope) });
+    assert.equal(social.statusCode, 403, social.body);
+    assert.equal(social.json().code, "SOCIAL_AUTHORITY");
+    assert.equal(social.json().social_analytics, undefined);
+    assert.equal(social.json().social_connections, undefined);
+    assert.ok(!social.body.includes("owner-private-account"));
+    assert.ok(!social.body.includes("owner-private-handle"));
+  }
   const clientLogin = await app.inject({ method: "POST", url: "/auth/demo-login", payload: { sessionId: "client-chicagoshots" } });
   const unauthorized = await app.inject({ method: "GET", url: "/api/business-workspaces/records", headers: { authorization: "Bearer " + clientLogin.json().token, "x-phantomforce-business": "occasionally-odd" } });
   assert.equal(unauthorized.statusCode, 403);
-  console.log("PASS business workspaces: " + checks + " assertions; authenticated switching, membership/role denial, three-way records, concurrency, stale writes, corruption refusal, AI keys/context, social credentials, asset/Studio boundaries, rights and campaign policy.");
+  console.log("PASS business workspaces: " + checks + " assertions; authenticated switching, membership/role denial, three-way records, concurrency, stale writes, corruption refusal, AI keys/context, demo social authority denial, asset/Studio boundaries, rights and campaign policy.");
 } finally {
   await app.close();
 }

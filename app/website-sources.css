@@ -1,0 +1,33 @@
+/* Website installation uses the existing Channels workspace. */
+.website-source-settings,.website-source-card{min-width:0;}
+.website-source-list{display:grid;gap:16px;margin:20px 0;}
+.website-source-card{border:1px solid var(--business-line);border-radius:8px;padding:20px;background:var(--business-background);}
+.website-source-card-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;}
+.website-source-card-head>div{min-width:0;}
+.website-source-card h3{font-size:17px;margin:0 0 7px;overflow-wrap:anywhere;}
+.website-source-origin{font:12px/1.6 ui-monospace,monospace;color:var(--business-muted);overflow-wrap:anywhere;margin:0;}
+.website-source-state{flex-shrink:0;padding:5px 9px;border:1px solid var(--business-line);border-radius:5px;font-size:11px;color:var(--business-muted);}
+.website-source-state.is-receiving{color:var(--business-accent);}
+.website-source-receipts{display:grid;gap:10px;font-size:12px;line-height:1.5;margin:18px 0;}
+.website-source-receipts>div{display:grid;grid-template-columns:minmax(120px,1fr) minmax(0,2fr);gap:12px;}
+.website-source-receipts dt{color:var(--business-muted);}
+.website-source-receipts dd{margin:0;overflow-wrap:anywhere;}
+.website-source-actions,.website-source-links{display:flex;align-items:center;flex-wrap:wrap;gap:12px;}
+.website-source-links{margin-top:22px;padding-top:16px;border-top:1px solid var(--business-line);}
+.website-source-editor,.website-source-install,.website-source-confirm{margin-top:20px;padding-top:20px;border-top:1px solid var(--business-line);}
+.website-source-install summary{cursor:pointer;font-size:13px;color:var(--business-accent);}
+.website-source-code{display:grid;gap:8px;margin:18px 0 10px;color:var(--business-muted);font-size:12px;min-width:0;}
+.website-source-code textarea{display:block;width:100%;max-width:100%;min-height:110px;box-sizing:border-box;border:1px solid var(--business-line);border-radius:6px;padding:12px;background:var(--business-panel);color:var(--business-ink);font:13px/1.55 ui-monospace,monospace;white-space:pre-wrap;overflow-wrap:anywhere;resize:vertical;}
+.website-source-settings .business-form-footer{gap:12px;flex-wrap:wrap;}
+.website-source-check{display:flex!important;grid-template-columns:auto 1fr;align-items:center;gap:10px;line-height:1.5;}
+.website-source-check input{width:18px;height:18px;flex-shrink:0;}
+.website-source-confirm h4{margin:0 0 10px;font-size:15px;}
+.website-source-confirm p{font-size:13px;line-height:1.6;color:var(--business-muted);}
+.website-source-empty{padding-inline:0;}
+@media(max-width:600px){
+.website-source-card{padding:14px;}.website-source-card-head{flex-wrap:wrap;gap:12px;}
+.website-source-receipts>div{grid-template-columns:1fr;gap:3px;}
+.website-source-settings :is(input,select){font-size:16px;max-width:100%;box-sizing:border-box;}
+.website-source-settings .business-button{max-width:100%;white-space:normal;}
+.website-source-actions{gap:12px 16px;}
+}

@@ -34,6 +34,9 @@ import { registerLegacySocialRoutes, finalizeLegacySocialResponse, type LegacySo
 import { createLegacySocialAuthority, legacySocialActorFromSession, LegacySocialAuthorityError, type LegacySocialAuthorityLease } from "./connectors/legacy-social-authority.js";
 import { LegacySocialStorageError } from "./connectors/legacy-social-storage.js";
 import { registerWorkspaceIntakeRoutes } from "./business-workspaces/workspace-intake-routes.js";
+import { registerWebsiteSourceRoutes } from "./business-workspaces/website-source-routes.js";
+import { createWorkspaceWebsiteAnalytics } from "./business-workspaces/website-source-projections.js";
+import { maintainWebsiteSourceData } from "./business-workspaces/website-source-store.js";
 import { registerCustomRecordRoutes } from "./business-workspaces/custom-records-routes.js";
 import { createChicagoShotsWebsiteAnalytics } from "./business-workspaces/chicagoshots-website-analytics.js";
 import { registerWorkspaceCustomizationRoutes, createWorkspaceCustomizationAuthority, workspaceCustomizationResultView } from "./customization/workspace-customization-routes.js";
@@ -767,7 +770,7 @@ const app = Fastify({
     redact: ["req.headers.authorization", "req.headers.cookie", "req.body", "clientSecret", "accessToken", "refreshToken", "code", "state"],
     serializers: { req(request) {
       const url = String(request.url || "");
-      return { method: request.method, url: /^(?:\/api\/(?:native-google|native-meta|business-workspaces\/(?:mailboxes|facebook-pages|instagram))|\/phantom-ai\/ops\/social-(?:oauth|analytics))(?:\/|\?|$)/u.test(url) ? url.split("?")[0] : url,
+      return { method: request.method, url: /^(?:\/api\/(?:native-google|native-meta|public\/workspace-websites|business-workspaces\/(?:websites|mailboxes|facebook-pages|instagram))|\/phantom-ai\/ops\/social-(?:oauth|analytics))(?:\/|\?|$)/u.test(url) ? url.split("?")[0] : url,
         hostname: request.hostname, remoteAddress: request.ip, remotePort: request.socket?.remotePort };
     } },
   },
@@ -1099,6 +1102,7 @@ const nativeFacebookProjections = createNativeFacebookWorkspaceProjections({ ser
 const nativeInstagramProjections = createNativeInstagramWorkspaceProjections({ service: nativeMetaController.instagramService, unconfiguredList: nativeMetaController.unconfiguredInstagramList });
 const workspaceIntakeProjections = createWorkspaceIntakeProjections({ categories: tenantId => listOperationsInboxCategories(tenantId) });
 registerWorkspaceIntakeRoutes(app);
+registerWebsiteSourceRoutes(app);
 registerCustomRecordRoutes(app);
 registerWorkspaceCustomizationRoutes(app, { tenantForSession: customizationTenantForSession, entitlements: customizationEntitlements });
 registerOperationsInboxRoutes(app, { ephemeralFactory: actor => composePrivateInboxAdapters([
@@ -1108,7 +1112,8 @@ registerOperationsInboxRoutes(app, { ephemeralFactory: actor => composePrivateIn
   { adapter: nativeInstagramProjections.inboxFactory(actor), unavailable: { id: "native-instagram", label: "Instagram comments", available: false, connectionState: "unavailable", analyticsState: "not_connected", inboxState: "error", detail: "Private Instagram activity could not be verified. Other sources remain available.", lastSyncedAt: null } },
 ]) });
 const chicagoShotsWebsiteAnalytics = createChicagoShotsWebsiteAnalytics();
-registerAnalyticsSourceRoutes(app, { additionalAdaptersFactory: actor => [...nativeYouTubeProjections.analyticsAdaptersFactory(actor), ...workspaceIntakeProjections.analyticsAdaptersFactory(actor), ...chicagoShotsWebsiteAnalytics.analyticsAdaptersFactory(actor), ...nativeFacebookProjections.analyticsAdaptersFactory(actor), ...nativeInstagramProjections.analyticsAdaptersFactory(actor)] });
+const workspaceWebsiteAnalytics = createWorkspaceWebsiteAnalytics();
+registerAnalyticsSourceRoutes(app, { additionalAdaptersFactory: actor => [...nativeYouTubeProjections.analyticsAdaptersFactory(actor), ...workspaceIntakeProjections.analyticsAdaptersFactory(actor), ...chicagoShotsWebsiteAnalytics.analyticsAdaptersFactory(actor), ...workspaceWebsiteAnalytics.analyticsAdaptersFactory(actor), ...nativeFacebookProjections.analyticsAdaptersFactory(actor), ...nativeInstagramProjections.analyticsAdaptersFactory(actor)] });
 registerNativeGmailRoutes(app, { runtime: nativeGmailService.runtime });
 registerNativeYouTubeRoutes(app, { runtime: () => nativeGmailService.youtubeRuntime() });
 registerNativeGoogleOperatorRoutes(app, { store: nativeGmailService.store, update: nativeGmailService.update, canEdit: nativeGmailService.canEdit, repairRequired: nativeGmailService.repairRequired, maintenanceReady: nativeGmailService.maintenanceReady });
@@ -14623,6 +14628,20 @@ let operationsInboxRetentionTimer: ReturnType<typeof setInterval> | null = null;
 let operationsInboxRetentionRun: Promise<void> | null = null;
 let legacySocialCleanupTimer: ReturnType<typeof setInterval> | null = null;
 let legacySocialCleanupRun: Promise<void> | null = null;
+let websiteSourceRetentionTimer: ReturnType<typeof setInterval> | null = null;
+let websiteSourceRetentionRun: Promise<void> | null = null;
+let websiteSourceRetentionCursor: string | null = null;
+function maintainWebsiteSourceRetention() {
+  if (websiteSourceRetentionRun) return websiteSourceRetentionRun;
+  websiteSourceRetentionRun = maintainWebsiteSourceData({ cursor: websiteSourceRetentionCursor, maxFiles: 100, budgetMs: 3000 })
+    .then(result => {
+      websiteSourceRetentionCursor = result.nextCursor;
+      if (result.unavailable) app.log.warn("Website signal retention needs administrator review. Unreadable or unknown data was preserved.");
+    })
+    .catch(() => { app.log.warn("Website signal retention could not complete. Saved data was preserved."); })
+    .finally(() => { websiteSourceRetentionRun = null; });
+  return websiteSourceRetentionRun;
+}
 function maintainLegacySocialAttempts() {
   if (!legacySocialMaintenanceReady() || legacySocialCleanupRun) return legacySocialCleanupRun;
   legacySocialCleanupRun = expireSocialConnectionAttempts().then(() => undefined)
@@ -14656,6 +14675,10 @@ app.addHook("onClose", async () => {
   if (legacySocialCleanupTimer) clearInterval(legacySocialCleanupTimer);
   legacySocialCleanupTimer = null;
   await legacySocialCleanupRun;
+  if (websiteSourceRetentionTimer) clearInterval(websiteSourceRetentionTimer);
+  websiteSourceRetentionTimer = null;
+  await websiteSourceRetentionRun;
+  websiteSourceRetentionCursor = null;
   if (operationsInboxRetentionTimer) clearInterval(operationsInboxRetentionTimer);
   operationsInboxRetentionTimer = null;
   await operationsInboxRetentionRun;
@@ -14685,6 +14708,9 @@ if (process.env.PHANTOMFORCE_SERVER_LISTEN !== "false") {
     await maintainLegacySocialAttempts();
     legacySocialCleanupTimer = setInterval(() => void maintainLegacySocialAttempts(), 60_000);
     legacySocialCleanupTimer.unref();
+    await maintainWebsiteSourceRetention();
+    websiteSourceRetentionTimer = setInterval(() => void maintainWebsiteSourceRetention(), 60_000);
+    websiteSourceRetentionTimer.unref();
     await maintainOperationsInboxRetention();
     operationsInboxRetentionTimer = setInterval(() => void maintainOperationsInboxRetention(), 60 * 60_000);
     operationsInboxRetentionTimer.unref();
