@@ -155,7 +155,8 @@
     "test:native-gmail:browser": "node scripts/test-gmail-mailbox-client.mjs && node scripts/test-gmail-mailbox-browser.mjs && node scripts/test-gmail-provider-setup.mjs && node scripts/test-gmail-provider-setup-browser.mjs",
     "test:workspace-intake": "node --import tsx server/scripts/test-workspace-intake.ts && node --import tsx server/scripts/test-workspace-intake-http.ts && node --import tsx server/scripts/test-private-inbox-adapters.ts && node scripts/test-workspace-intake-client.mjs",
     "test:workspace-intake:browser": "node scripts/test-workspace-intake-browser.mjs && node scripts/test-workspace-intake-hub.mjs",
-    "test:workspace-experience": "node scripts/test-workspace-experience.mjs && node --import tsx server/scripts/test-workspace-customization-contract.ts && node scripts/test-workspace-customization-browser.mjs"
+    "test:workspace-experience": "node scripts/test-workspace-experience.mjs && node --import tsx server/scripts/test-workspace-customization-contract.ts && node scripts/test-workspace-customization-browser.mjs",
+    "test:native-meta": "node --import tsx server/scripts/test-native-meta-transport.ts && node --import tsx server/scripts/test-native-meta-foundation.ts && node --import tsx server/scripts/test-native-meta-return-authority.ts"
   },
   "engines": {
     "node": ">=22"

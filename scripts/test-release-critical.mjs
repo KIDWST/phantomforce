@@ -71,6 +71,7 @@ const checks = [
   "test:social-operations",
   "test:social-operations:browser",
   "test:social-accounts",
+  "test:native-meta",
   "test:workspace-intake",
   "test:workspace-intake:browser",
   "test:workspace-experience",

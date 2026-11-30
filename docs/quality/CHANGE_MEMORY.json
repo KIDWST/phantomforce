@@ -4,6 +4,40 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "native-meta-custody-foundation",
+      "status": "active",
+      "title": "Native Meta custody requires exact app, principal, asset and workspace evidence",
+      "ownerDecision": "Native Facebook/Instagram custody remains distinct from legacy plaintext tokens and Google proof domains. Explicit Page-linked and Unified authorization models require actual consumed state, app/token/principal/asset verification and current workspace authority. Private encrypted CAS and authenticated pending cleanup preserve peers. Local tenant retirement cannot invalidate another workspace pending authorization. This internal foundation activates no routes, feed, webhook, reply or publishing capability.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/connectors/native-meta-app-gate.ts",
+          "pattern": "nativeMetaAppDigest[\\s\\S]*assertNativeMetaAppGate[\\s\\S]*withNativeMetaAppGate"
+        },
+        {
+          "file": "server/src/connectors/native-meta-transport.ts",
+          "pattern": "https://graph.facebook.com/[\\s\\S]*redirect: \"error\"[\\s\\S]*debug_token[\\s\\S]*assigned_instagram_accounts"
+        },
+        {
+          "file": "server/src/connectors/native-meta-foundation.ts",
+          "pattern": "facebook_page_linked[\\s\\S]*instagram_unified[\\s\\S]*createNativeMetaFoundation[\\s\\S]*authorizedResult[\\s\\S]*consumeAuthorization[\\s\\S]*exchangeAuthorization[\\s\\S]*runtimeRegistryCleanupRequired"
+        },
+        {
+          "file": "server/scripts/test-native-meta-foundation.ts",
+          "pattern": "actualConsumedState[\\s\\S]*actualProcessCrash[\\s\\S]*activationReady: false"
+        },
+        {
+          "file": "server/scripts/test-native-meta-return-authority.ts",
+          "pattern": "gate-release/expiry"
+        }
+      ],
+      "forbiddenPatterns": [
+        {
+          "file": "server/src/index.ts",
+          "pattern": "createNativeMetaFoundation\\("
+        }
+      ]
+    },
+    {
       "id": "effective-published-workspace-customization",
       "status": "active",
       "title": "Published workspace cosmetics remain effective without changing access",

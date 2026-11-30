@@ -104,6 +104,13 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **Native Meta custody foundation (2026-11-29)** - app build remains
+  `phantom-live-20261129-263`. Internal Meta-only consumed-state and verified
+  app/principal/asset proofs install encrypted revisioned grants through the
+  app gate. Typed pending recovery, final-return authority and tenant-local
+  retirement preserve peers. Synthetic checks passed 87+24+11 with strict TS.
+  No runtime, route, account, feed, webhook or publication is activated. See
+  `docs/quality/NATIVE_META_FOUNDATION_20261129.md`.
 - **Private workspace intake and effective customization (2026-11-29)** - build
   `phantom-live-20261129-263` adds hosted private question/review/concern forms
   for authorized workspaces, paused creation, content-bound retry receipts and
