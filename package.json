@@ -182,8 +182,7 @@
     "test:internal-workflows:browser": "node scripts/test-intake-workflows-browser.mjs",
     "test:internal-workflows:startup": "powershell -NoProfile -ExecutionPolicy Bypass -File ops/admin-live/Test-HermesWorkforceStartup.ps1",
     "test:daily-loop": "node --import tsx server/scripts/test-hosted-intake-task-status.ts && node --import tsx server/scripts/test-hosted-intake-daily-http.ts && node scripts/test-intake-daily-client.mjs && node scripts/test-business-workflow-focus.mjs && node scripts/test-workspace-pulse-workflows.mjs && node scripts/test-workflow-activity.mjs",
-    "test:daily-loop:browser": "node scripts/test-intake-daily-browser.mjs && node scripts/test-workspace-daily-loop-browser.mjs && node scripts/test-workflow-activity-browser.mjs",
-    "test:release-checkpoints": "node scripts/test-release-checkpoint.mjs && node scripts/test-admin-sync-receipt.mjs && node scripts/test-release-checkpoint-state.mjs"
+    "test:daily-loop:browser": "node scripts/test-intake-daily-browser.mjs && node scripts/test-workspace-daily-loop-browser.mjs && node scripts/test-workflow-activity-browser.mjs"
   },
   "engines": {
     "node": ">=22"

@@ -4,51 +4,6 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
-      "id": "prepared-code-deployment-checkpoints",
-      "status": "active",
-      "title": "Prepared code rollback preserves current private state and verifies real activation",
-      "ownerDecision": "The resumed setup goal requires complete reversible checkpoints. Prepare actual single-parent C/R/C2 commits before deployment; R has the exact prior compatible tree and return has the candidate tree. The ops-only pilot retains every M23 capability and all current private data. Admit exact canonical clean main and resolved fetch/push URLs under the existing sync lock, use only a normal fast-forward push, and verify actual code/contracts/root/startup/public bytes. Sync cannot report success from a launcher or Git completion alone.",
-      "requiredPatterns": [
-        {
-          "file": "ops/admin-live/release-checkpoint.mjs",
-          "pattern": "rollback\\.tree !== m\\.base\\.tree[\\s\\S]*return\\.tree !== m\\.candidate\\.tree",
-          "description": "The immutable prepared chain restores exact prior code and returns to the exact candidate tree."
-        },
-        {
-          "file": "ops/admin-live/release-checkpoint.mjs",
-          "pattern": "protectedTreeHash[\\s\\S]*PROTECTED_TREE_CHANGED[\\s\\S]*DEPENDENCIES_CHANGED",
-          "description": "The bounded ops-only package rejects private kernel or dependency changes."
-        },
-        {
-          "file": "ops/admin-live/release-checkpoint.mjs",
-          "pattern": "MANIFEST_PIN_REQUIRED[\\s\\S]*ARTIFACT_PIN_MISMATCH",
-          "description": "The external manifest pins the self-contained runner and source-only bundle."
-        },
-        {
-          "file": "ops/admin-live/release-checkpoint.mjs",
-          "pattern": "publishScript[\\s\\S]*sync\\.lock[\\s\\S]*STALE_PHASE[\\s\\S]*HIDDEN_WORKTREE_FLAGS",
-          "description": "The existing OS sync lock covers exact publication admission without deleting locks or overwriting newer work."
-        },
-        {
-          "file": "ops/admin-live/Sync-AdminMain.ps1",
-          "pattern": "Wait-PFAdminSyncReceipt[\\s\\S]*receipt\\.verified[\\s\\S]*synced and verified",
-          "description": "Actual bounded final verification precedes a successful sync claim."
-        },
-        {
-          "file": "ops/admin-live/hermes-runtime-state.ps1",
-          "pattern": "SYNC_HERMES_ALIGNMENT[\\s\\S]*workforceStartupReady[\\s\\S]*SYNC_WORKFORCE_NOT_READY",
-          "description": "A matching Git SHA without actual contracts and startup readiness is not a successful activation."
-        }
-      ],
-      "forbiddenPatterns": [
-        {
-          "file": "ops/admin-live/release-checkpoint.mjs",
-          "pattern": "\\['(?:reset|revert|checkout)', '--hard'|\\['push', '--force",
-          "description": "Normal checkpoint recovery never force pushes or resets a serving checkout."
-        }
-      ]
-    },
-    {
       "id": "internal-daily-work-loop",
       "status": "active",
       "title": "Canonical follow-up status, pending work priority and dated internal outcomes stay independent",

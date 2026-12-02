@@ -117,7 +117,6 @@ const checks = [
   "test:internal-workflows:startup",
   "test:daily-loop",
   "test:daily-loop:browser",
-  "test:release-checkpoints",
   "test:agent-run-lifecycle",
   "test:managed-growth-report",
   "test:phantomplay",
