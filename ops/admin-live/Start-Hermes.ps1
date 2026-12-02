@@ -14,6 +14,7 @@ param(
 # delivers new server code - the same hands-free model the static server uses.
 
 $ErrorActionPreference = "Stop"
+. (Join-Path $PSScriptRoot 'workforce-startup.ps1')
 
 function Get-ListeningPids {
   param([int]$LocalPort)
@@ -314,6 +315,7 @@ function Get-PFGoogleWriterClassification {
   if ($canonicalLoader -and $absolute -eq (Join-Path $Root 'server\scripts\bootstrap-native-google.ts')) { return 'bootstrap' }
   if ($canonicalLoader -and $absolute -eq (Join-Path $Root 'server\scripts\legacy-social-startup.ts')) { return 'bootstrap' }
   if ($canonicalLoader -and $absolute -eq (Join-Path $Root 'server\scripts\native-gmail-migration.ts')) { return 'bootstrap' }
+  if ($canonicalLoader -and $absolute -eq (Join-Path $Root 'server\scripts\workforce-startup.ts')) { return 'bootstrap' }
   if ($canonicalLoader -and $relative -in @('src/index.ts','server/src/index.ts')) { return 'requires-receipt' }
   if ($canonicalLoader) { return 'potential' }
   if ($entry -match '(index\.(ts|js)|google|gmail)') { return 'potential' }
@@ -946,6 +948,8 @@ $oldMetaReadiness = [Environment]::GetEnvironmentVariable('PHANTOMFORCE_NATIVE_M
 $oldMetaGeneration = [Environment]::GetEnvironmentVariable('PHANTOMFORCE_NATIVE_META_MAINTENANCE_GENERATION','Process')
 $oldLegacySocialReadiness = [Environment]::GetEnvironmentVariable('PHANTOMFORCE_LEGACY_SOCIAL_MAINTENANCE_READY','Process')
 $oldLegacySocialGeneration = [Environment]::GetEnvironmentVariable('PHANTOMFORCE_LEGACY_SOCIAL_MAINTENANCE_GENERATION','Process')
+$oldWorkforceReadiness = [Environment]::GetEnvironmentVariable('PHANTOMFORCE_WORKFORCE_MAINTENANCE_READY','Process')
+$oldWorkforceGeneration = [Environment]::GetEnvironmentVariable('PHANTOMFORCE_WORKFORCE_MAINTENANCE_GENERATION','Process')
 try {
   try { $startupMutexHeld = $startupMutex.WaitOne(5000) }
   catch [Threading.AbandonedMutexException] { $startupMutexHeld = $true }
@@ -955,6 +959,8 @@ try {
   $env:PHANTOMFORCE_NATIVE_META_MAINTENANCE_GENERATION = 'native-meta-paused'
   $env:PHANTOMFORCE_LEGACY_SOCIAL_MAINTENANCE_READY = 'false'
   $env:PHANTOMFORCE_LEGACY_SOCIAL_MAINTENANCE_GENERATION = 'legacy-social-paused'
+  $env:PHANTOMFORCE_WORKFORCE_MAINTENANCE_READY = 'false'
+  $env:PHANTOMFORCE_WORKFORCE_MAINTENANCE_GENERATION = 'workforce-paused'
   # Pin the exact private environment snapshot through recovery and bind. Google
   # bootstrap writes DPAPI storage, never this file. Node probes may still read it.
   if (Test-Path -LiteralPath $serverEnvPath) { $environmentHandle = [IO.FileStream]::new($serverEnvPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read) }
@@ -999,17 +1005,19 @@ if (@(Get-ListeningPids -LocalPort $Port).Count -gt 0) { throw 'The API port rem
 $nativeMaintenanceReady = $false
 $nativeMetaMaintenanceReady = $false
 $legacySocialMaintenanceReady = $false
+$workforceMaintenanceReady = $false
 $quiescence = Get-PFGoogleWriterSnapshot $repo $stateDir $node $Port
 try {
   if ($writerSnapshot.complete -and $stopResult.complete -and $quiescence.complete -and @($quiescence.known).Count -eq 0) {
     $nativeMaintenanceReady = Invoke-PFNativeGoogleMaintenance $repo $node $serverEnvPath $startupMutex @($stopResult.stoppedWriterPids)
     $nativeMetaMaintenanceReady = Invoke-PFNativeMetaMaintenance $repo $node $serverEnvPath $startupMutex @($stopResult.stoppedWriterPids)
     $legacySocialMaintenanceReady = Invoke-PFLegacySocialMaintenance $repo $node $serverEnvPath $startupMutex @($stopResult.stoppedWriterPids)
+    $workforceMaintenanceReady = Invoke-PFWorkforceMaintenance $repo $node $serverEnvPath $startupMutex @($stopResult.stoppedWriterPids)
   }
 } finally { foreach ($writer in $quiescence.known) { $writer.process.Dispose() } }
-if ($nativeMaintenanceReady -or $nativeMetaMaintenanceReady -or $legacySocialMaintenanceReady) {
+if ($nativeMaintenanceReady -or $nativeMetaMaintenanceReady -or $legacySocialMaintenanceReady -or $workforceMaintenanceReady) {
   $finalWriters = Get-PFGoogleWriterSnapshot $repo $stateDir $node $Port
-  try { if (-not $finalWriters.complete -or @($finalWriters.known).Count -gt 0) { $nativeMaintenanceReady = $false; $nativeMetaMaintenanceReady = $false; $legacySocialMaintenanceReady = $false } }
+  try { if (-not $finalWriters.complete -or @($finalWriters.known).Count -gt 0) { $nativeMaintenanceReady = $false; $nativeMetaMaintenanceReady = $false; $legacySocialMaintenanceReady = $false; $workforceMaintenanceReady = $false } }
   finally { foreach ($writer in $finalWriters.known) { $writer.process.Dispose() } }
 }
 if (-not $nativeMaintenanceReady) {
@@ -1020,6 +1028,8 @@ if (-not $nativeMetaMaintenanceReady) { Write-Warning 'Native Meta startup maint
 Write-Output ('Native Meta startup maintenance ready: ' + $nativeMetaMaintenanceReady.ToString().ToLowerInvariant())
 if (-not $legacySocialMaintenanceReady) { Write-Warning 'Legacy social startup maintenance needs review; the core API will start with legacy social paused.' }
 Write-Output ('Legacy social startup maintenance ready: ' + $legacySocialMaintenanceReady.ToString().ToLowerInvariant())
+if (-not $workforceMaintenanceReady) { Write-Warning 'Workforce recovery needs review; fixed workflow processing will remain paused while the core API starts.' }
+Write-Output ('Workforce startup maintenance ready: ' + $workforceMaintenanceReady.ToString().ToLowerInvariant())
 
 # Stamp the commit Hermes is running so /health reports it deterministically
 # (the sync compares this to the repo HEAD to decide when to restart).
@@ -1058,6 +1068,9 @@ $env:PHANTOMFORCE_NATIVE_META_MAINTENANCE_GENERATION = $metaStartupEnvironment.g
 $legacySocialStartupEnvironment = Get-PFLegacySocialStartupEnvironment $legacySocialMaintenanceReady
 $env:PHANTOMFORCE_LEGACY_SOCIAL_MAINTENANCE_READY = $legacySocialStartupEnvironment.ready
 $env:PHANTOMFORCE_LEGACY_SOCIAL_MAINTENANCE_GENERATION = $legacySocialStartupEnvironment.generation
+$workforceStartupEnvironment = Get-PFWorkforceStartupEnvironment $workforceMaintenanceReady
+$env:PHANTOMFORCE_WORKFORCE_MAINTENANCE_READY = $workforceStartupEnvironment.ready
+$env:PHANTOMFORCE_WORKFORCE_MAINTENANCE_GENERATION = $workforceStartupEnvironment.generation
 try {
   $proc = Start-Process -FilePath $file -ArgumentList $procArgs -WorkingDirectory $serverDir -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru
 } finally {
@@ -1097,6 +1110,8 @@ if ($proc.HasExited -or $active.Count -ne 1 -or $active[0] -ne $proc.Id) {
   [Environment]::SetEnvironmentVariable('PHANTOMFORCE_NATIVE_META_MAINTENANCE_GENERATION',$oldMetaGeneration,'Process')
   [Environment]::SetEnvironmentVariable('PHANTOMFORCE_LEGACY_SOCIAL_MAINTENANCE_READY',$(if($null -eq $oldLegacySocialReadiness){[NullString]::Value}else{$oldLegacySocialReadiness}),'Process')
   [Environment]::SetEnvironmentVariable('PHANTOMFORCE_LEGACY_SOCIAL_MAINTENANCE_GENERATION',$(if($null -eq $oldLegacySocialGeneration){[NullString]::Value}else{$oldLegacySocialGeneration}),'Process')
+  [Environment]::SetEnvironmentVariable('PHANTOMFORCE_WORKFORCE_MAINTENANCE_READY',$(if($null -eq $oldWorkforceReadiness){[NullString]::Value}else{$oldWorkforceReadiness}),'Process')
+  [Environment]::SetEnvironmentVariable('PHANTOMFORCE_WORKFORCE_MAINTENANCE_GENERATION',$(if($null -eq $oldWorkforceGeneration){[NullString]::Value}else{$oldWorkforceGeneration}),'Process')
   if ($startupMutexHeld) { $startupMutex.ReleaseMutex() }
   $startupMutex.Dispose()
 }

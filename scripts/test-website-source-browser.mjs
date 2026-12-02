@@ -6,7 +6,8 @@ import path from 'node:path';
 import {fileURLToPath} from 'node:url';
 // Actual Hub + website + intake controllers; synthetic loopback API only.
 const root=fileURLToPath(new URL('../',import.meta.url)),artifacts=path.join(root,'tmp/website-source-settings',new Date().toISOString().replace(/[:.]/g,'-'));mkdirSync(artifacts,{recursive:true});
-const channelStyle=readFileSync(path.join(root,'app/js/main.js'),'utf8').match(/"business-channels"\s*:\s*\["([^"]+)"\]/u)?.[1];assert.ok(channelStyle?.startsWith('/app/website-sources.css?v='),'Actual Channels lazy stylesheet is registered');
+const channelStyles=readFileSync(path.join(root,'app/js/main.js'),'utf8').match(/"business-channels"\s*:\s*\[([^\]]*)\]/u)?.[1]||'';
+const channelStyle=[...channelStyles.matchAll(/"([^"]+)"/gu)].map(match=>match[1]).find(href=>href.startsWith('/app/website-sources.css?v='));assert.ok(channelStyle?.startsWith('/app/website-sources.css?v='),'Actual Channels lazy stylesheet is registered');
 const chrome=[process.env.CHROME_PATH,'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe','/usr/bin/chromium','/usr/bin/google-chrome'].filter(Boolean).find(existsSync);assert.ok(chrome);
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms)),requests=[],blocked=[],holds=[],documents=new Map(),formId='F'.repeat(43),app='https://app.phantomforce.online',at='2026-11-30T12:00:00.000Z';
 let browser,cdp,origin,checks=0,sequence=0,mode='normal',formEnabled=true,remainingCreations=null;

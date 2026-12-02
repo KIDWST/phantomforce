@@ -1,7 +1,7 @@
 /** First-party hosted intake. One tenant-bound private document linearizes form
  * pause, content-bound retry receipts and triage. No provider data or publishing. */
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { constants, lstatSync, realpathSync, type Stats } from "node:fs";
+import { constants, closeSync, fstatSync, lstatSync, openSync, readSync, realpathSync, type Stats } from "node:fs";
 import { lstat, mkdir, open, realpath, rename, unlink } from "node:fs/promises";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -103,6 +103,76 @@ async function read(ctx: Context): Promise<WorkspaceIntakeDocument | null> {
     return validate(JSON.parse(new TextDecoder("utf8", { fatal: true }).decode(Buffer.concat(chunks))), ctx);
   } catch (error) { if (!existed && (error as NodeJS.ErrnoException).code === "ENOENT") return null; if (String((error as { code?: unknown }).code || "").startsWith("INTAKE_")) throw error; return fail("STORAGE"); }
   finally { await handle?.close(); }
+}
+
+export type HostedIntakeSourceReference = Readonly<{ tenantId:string; formId:string; submissionId:string; contentHash:string; kind:WorkspaceIntakeSubmission["kind"]; createdAt:string }>;
+declare const sourceProofBrand:unique symbol;
+export type HostedIntakeSourceProof = HostedIntakeSourceReference & { readonly [sourceProofBrand]:true };
+export type HostedIntakeWorkflowSnapshot = Readonly<{ tenantId:string; formId:string; enabled:true; submissions:readonly HostedIntakeSourceReference[]; source(submissionId:string):HostedIntakeSourceProof; assertCurrent():void }>;
+type HostedSourceState={ctx:Context;formId:string;requireEnabled:boolean;live:boolean;signature:string;value:WorkspaceIntakeDocument;highWater:number;deadline:number;started:number};
+const hostedSourceProofs=new WeakMap<object,{state:HostedSourceState;reference:HostedIntakeSourceReference}>();
+function readHostedSourceSync(ctx:Context):WorkspaceIntakeDocument {
+  let fd:number|undefined;
+  try {
+    viewSignature(ctx);const before=lstatSync(ctx.path);if(!regular(before))fail("STORAGE");
+    fd=openSync(ctx.path,constants.O_RDONLY|(constants.O_NOFOLLOW||0));const opened=fstatSync(fd);if(!same(before,opened))fail("STORAGE");
+    const bytes=Buffer.alloc(opened.size);let offset=0;
+    while(offset<bytes.length){const count=readSync(fd,bytes,offset,Math.min(65536,bytes.length-offset),offset);if(!count)fail("STORAGE");offset+=count;}
+    if(!same(opened,fstatSync(fd))||!same(opened,lstatSync(ctx.path)))fail("STORAGE");viewSignature(ctx);
+    return validate(JSON.parse(new TextDecoder("utf8",{fatal:true}).decode(bytes)),ctx);
+  }catch(error){if(String((error as {code?:unknown}).code||"").startsWith("INTAKE_"))throw error;return fail("STORAGE");}
+  finally{if(fd!==undefined)closeSync(fd);}
+}
+function captureHostedSource(ctx:Context){const signature=viewSignature(ctx),value=readHostedSourceSync(ctx);if(viewSignature(ctx)!==signature)fail("CONFLICT");return {signature,value};}
+function currentHostedSource(state:HostedSourceState) {
+  const at=state.ctx.now();if(!state.live||at<state.highWater||at>=state.started+60000||performance.now()>=state.deadline)fail("AUTHORITY");state.highWater=at;
+  const signature=viewSignature(state.ctx);if(signature!==state.signature){const captured=captureHostedSource(state.ctx);state.value=captured.value;state.signature=captured.signature;}
+  if(state.value.form.id!==state.formId||state.requireEnabled&&!state.value.form.enabled)fail("CONFLICT");return state.value;
+}
+/** Graph publication accepts only a source capability issued inside the held
+ * intake gate. Caller fields, clones and persisted proofs confer no authority. */
+export function assertHostedIntakeSourceProof(proof:unknown,expected:{tenantId:string;formId:string;submissionId:string;contentHash:string}) {
+  const saved=proof&&typeof proof==="object"?hostedSourceProofs.get(proof):undefined;if(!saved)fail("AUTHORITY");
+  const checked=input(z.object({tenantId:z.string().refine(validWorkspaceIntakeTenant),formId:opaque,submissionId:z.string().uuid(),contentHash:digest}).strict(),structuredClone(expected));
+  for(const key of ["tenantId","formId","submissionId","contentHash"] as const)if(saved.reference[key]!==checked[key])fail("AUTHORITY");
+  const value=currentHostedSource(saved.state),row=value.submissions.find(candidate=>candidate.id===checked.submissionId);
+  if(!row||row.contentHash!==checked.contentHash)fail("CONFLICT");return saved.reference;
+}
+/** Complete durable source inventory, never the Inbox's newest-200 projection.
+ * Lock order is definition -> this intake gate -> graph. No source body or
+ * contact identity is copied into workflow activation metadata or graph tasks. */
+export async function withHostedIntakeSource<T>(options:{tenantId:string;formId?:string;root?:string;now?:()=>number;authorize:()=>boolean|Promise<boolean>},callback:(snapshot:HostedIntakeWorkflowSnapshot)=>Promise<T>):Promise<T> {
+  const tenantId=options.tenantId,formId=options.formId===undefined?undefined:input(opaque,options.formId),ctx=context(tenantId,{root:options.root,now:options.now,authorize:options.authorize}),work=callback;
+  if(typeof work!=="function")fail("INPUT");
+  return mutation(ctx,ctx.authorize,async value=>{
+    if(!value||formId!==undefined&&value.form.id!==formId||!value.form.enabled)fail("NOT_FOUND");
+    const captured=captureHostedSource(ctx),started=ctx.now(),state:HostedSourceState={ctx,formId:value.form.id,requireEnabled:true,live:true,...captured,highWater:started,started,deadline:performance.now()+60000};currentHostedSource(state);
+    const submissions=Object.freeze(captured.value.submissions.map(row=>Object.freeze({tenantId,formId:value.form.id,submissionId:row.id,contentHash:row.contentHash,kind:row.kind,createdAt:row.createdAt})));
+    const snapshot:HostedIntakeWorkflowSnapshot=Object.freeze({tenantId,formId:value.form.id,enabled:true as const,submissions,assertCurrent(){currentHostedSource(state);},source(submissionId:string){
+      currentHostedSource(state);const reference=submissions.find(row=>row.submissionId===submissionId);if(!reference)fail("NOT_FOUND");
+      const proof=Object.freeze({...reference}) as HostedIntakeSourceProof;hostedSourceProofs.set(proof,{state,reference});assertHostedIntakeSourceProof(proof,{tenantId,formId:value.form.id,submissionId:reference.submissionId,contentHash:reference.contentHash});return proof;
+    }});
+    try {const result=await work(snapshot);snapshot.assertCurrent();return {value:captured.value,changed:false,result};}finally{state.live=false;}
+  });
+}
+const hostedSubmissionViews=new WeakMap<object,{state:HostedSourceState;submissionId:string;contentHash:string}>();
+/** Manager inspection of the original immutable source, including while its
+ * form is paused. Inspection grants no quote consent or new workflow run. */
+export async function readHostedIntakeWorkflowSubmission(expected:{tenantId:string;formId:string;submissionId:string;contentHash:string},options:WorkspaceIntakeStoreOptions={}){
+  const fields=input(z.object({tenantId:z.string().refine(validWorkspaceIntakeTenant),formId:opaque,submissionId:z.string().uuid(),contentHash:digest}).strict(),structuredClone(expected)),ctx=context(fields.tenantId,{...options});
+  await ctx.authorize();const observed=await read(ctx);if(!observed)fail("NOT_FOUND");await ctx.authorize();
+  const captured=captureHostedSource(ctx),value=captured.value,row=value.submissions.find(candidate=>candidate.id===fields.submissionId);
+  if(value.form.id!==fields.formId||!row)fail("NOT_FOUND");if(row.contentHash!==fields.contentHash)fail("CONFLICT");
+  const {id,kind,name,email,message,createdAt,verification,publicationStatus,quoteConsent,privacyVersion}=row;
+  const result=Object.freeze({formId:fields.formId,submission:Object.freeze({id,kind,name,email,message,createdAt,verification,publicationStatus,quoteConsent,privacyVersion})}),started=ctx.now();
+  const state:HostedSourceState={ctx,formId:fields.formId,requireEnabled:false,live:true,...captured,highWater:started,started,deadline:performance.now()+60000};
+  hostedSubmissionViews.set(result,{state,submissionId:fields.submissionId,contentHash:fields.contentHash});
+  const current=currentHostedSource(state).submissions.find(candidate=>candidate.id===fields.submissionId);if(!current||current.contentHash!==fields.contentHash)fail("CONFLICT");return result;
+}
+export async function prepareHostedIntakeSubmissionViewFence(view:object){
+  const witness=hostedSubmissionViews.get(view);if(!witness)fail("AUTHORITY");await witness.state.ctx.authorize();
+  const guard=Object.freeze({assertCurrent(){const row=currentHostedSource(witness.state).submissions.find(candidate=>candidate.id===witness.submissionId);if(!row||row.contentHash!==witness.contentHash)fail("CONFLICT");}});
+  guard.assertCurrent();return guard;
 }
 async function mutation<T>(ctx: Context, permission: () => Promise<void>, action: (value: WorkspaceIntakeDocument | null) => Promise<{ value: WorkspaceIntakeDocument; result: T; changed: boolean }>): Promise<T> {
   const previous = queues.get(ctx.path) || Promise.resolve();

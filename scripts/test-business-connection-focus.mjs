@@ -24,6 +24,8 @@ function navigation() {
   f.client.open('gmail'); equal(f.routes.at(-1), 'settings'); equal(f.client.take('social'), null); equal(f.client.take('gmail').provider, 'gmail');
   f.client.open('website'); equal(f.routes.at(-1), 'business-channels'); equal(f.client.take('social'), null); equal(f.client.take('gmail'), null);
   const website = f.client.take('website'); equal(website.provider, 'website'); check(website.isCurrent()); equal(f.client.take('website'), null);
+  f.client.open('intake'); equal(f.routes.at(-1), 'business-channels'); equal(f.client.take('website'), null); equal(f.client.take('social'), null); equal(f.client.take('gmail'), null);
+  const intake = f.client.take('intake'); equal(intake.provider, 'intake'); check(intake.isCurrent()); equal(f.client.take('intake'), null, 'Intake setup focus is an explicit one-shot handoff');
   const calls = f.routes.length; for (const value of ['__proto__', 'google', 'https://example.com', '', null, {}]) equal(f.client.open(value), false);
   equal(f.routes.length, calls, 'Unknown targets cannot navigate or start authorization');
   f.client.destroy(); equal(f.client.open('instagram'), false);
@@ -31,10 +33,12 @@ function navigation() {
 for (const mutate of [f => { f.context.tenantId = 'hot-flash-docs'; }, f => { f.context.sessionId = 'another-login'; }, f => { f.context.identity = {}; }]) {
   const f = navigation(); f.client.open('instagram'); mutate(f); equal(f.client.take('social'), null, 'An unconsumed focus cannot cross workspace/login/identity');
   const g = navigation(); g.client.open('youtube'); const target = g.client.take('social'); mutate(g); equal(target.isCurrent(), false, 'Already-consumed async render tickets are fenced too');
+  const intake = navigation(); intake.client.open('intake'); const intakeTarget = intake.client.take('intake'); mutate(intake); equal(intakeTarget.isCurrent(), false, 'A delayed intake focus cannot cross workspace/login/identity');
 }
 for (const event of ['pf:business-switch-start', 'pf:session-change', 'pagehide']) {
   const f = navigation(); f.client.open('instagram'); const target = f.client.take('social'); f.events.dispatchEvent(new Event(event));
   equal(target.isCurrent(), false); equal(f.client.take('social'), null);
+  const intake = navigation(); intake.client.open('intake'); const intakeTarget = intake.client.take('intake'); intake.events.dispatchEvent(new Event(event)); equal(intakeTarget.isCurrent(), false, 'Intake scope ticket expires on ' + event);
 }
 {
   const f = navigation(); f.client.open('instagram'); const first = f.client.take('social'); f.client.open('youtube'); const second = f.client.take('social');
@@ -150,6 +154,10 @@ for (const provider of ['youtube', 'facebook', 'instagram', 'tiktok', 'x', 'link
   rejectStyle(new Error('synthetic stylesheet unavailable')); for (let i = 0; i < 5; i++) await Promise.resolve();
   hubs[0].onOpenWebsite(); equal(routes.at(-1), 'business-channels'); qa.render(body, 'channels'); equal(hubs.at(-1).initialChannelFocus, 'website'); check(hubs.at(-1).isConnectionFocusCurrent());
   const websiteTicket = hubs.at(-1).isConnectionFocusCurrent; window.dispatchEvent(new Event('pf:session-change')); equal(websiteTicket(), false);
+  hubs[0].onOpenIntake(); equal(routes.at(-1), 'business-channels'); qa.render(body, 'channels'); equal(hubs.at(-1).initialChannelFocus, 'intake'); check(hubs.at(-1).isConnectionFocusCurrent(), 'Actual main routes one explicit intake click to the scoped intake surface');
+  const intakeTicket = hubs.at(-1).isConnectionFocusCurrent; window.dispatchEvent(new Event('pf:business-switch-start')); equal(intakeTicket(), false, 'A consumed intake focus expires immediately when switching begins');
+  const beforeWrongTenant = routes.length, wrongEvent = new Event('pf:open-workspace-intake'); Object.defineProperty(wrongEvent, 'detail', { value: { tenantId: 'another-workspace' } }); window.dispatchEvent(wrongEvent); equal(routes.length, beforeWrongTenant, 'The main intake event ignores another tenant carrier');
+  const openEvent = new Event('pf:open-workspace-intake'); Object.defineProperty(openEvent, 'detail', { value: { tenantId: tenant } }); window.dispatchEvent(openEvent); equal(routes.at(-1), 'business-channels'); qa.render(body, 'channels'); equal(hubs.at(-1).initialChannelFocus, 'intake', 'The scoped Automations event uses the same canonical intake handoff');
   qa.open('gmail'); equal(routes.at(-1), 'settings'); qa.settings(body); equal(settings.at(-1).initialTab, 'media'); equal(settings.at(-1).connectionFocus, 'Email'); equal(settings.at(-1).selectedProvider, 'gmail');
   equal(settings.at(-1).isOwnerOperator, false, 'Focused navigation does not upgrade the existing permission options'); check(settings.at(-1).isConnectionFocusCurrent()); check(storageRemovals.includes('pf.settings.connection.focus.v1'));
   qa.open('instagram'); const work = qa.render(body, 'social'); for (let i = 0; i < 5; i++) await Promise.resolve();
@@ -157,6 +165,7 @@ for (const provider of ['youtube', 'facebook', 'instagram', 'tiktok', 'x', 'link
   qa.open('youtube'); const stale = qa.render(body, 'social'); for (let i = 0; i < 5; i++) await Promise.resolve(); ctx.session = { ...ctx.session };
   imports.shift()({ renderSocialSettings: (body, options) => socials.push(options) }); await stale; equal(socials.at(-1).selectedProvider, '', 'A late module import cannot focus an old login target');
   qa.open('website'); tenant = 'hot-flash-docs'; qa.render(body, 'channels'); equal(hubs.at(-1).initialChannelFocus, '', 'A website handoff cannot cross workspaces');
+  qa.open('intake'); tenant = 'gridiron-queens'; qa.render(body, 'channels'); equal(hubs.at(-1).initialChannelFocus, '', 'An intake handoff cannot cross workspaces');
 }
 
 console.log(`${checks} scoped connection navigation/focus checks passed; no browser, real credentials or provider operations.`);

@@ -57,7 +57,7 @@ must(files.audit, /PERSIST-WORKSPACE-APPROVALS/u, "Structured audit must report 
 must(files.packageJson, /test:workspace-approvals/u, "Root package must expose the workspace approvals regression test.");
 
 const approvalRouteStart = files.server.indexOf('app.get("/api/workspace-approvals"');
-const approvalRouteEnd = files.server.indexOf('const WorkGraphCreateBodySchema', approvalRouteStart);
+const approvalRouteEnd = files.server.indexOf('const workforceAuthority = createWorkforceAuthority();', approvalRouteStart);
 assert.ok(approvalRouteStart >= 0 && approvalRouteEnd > approvalRouteStart, "Workspace approval route safety scope must be discoverable.");
 const approvalRoutes = files.server.slice(approvalRouteStart, approvalRouteEnd);
 const joined = `${files.store}\n${approvalRoutes}\n${files.client}\n${files.workspaces}`;

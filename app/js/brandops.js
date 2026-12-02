@@ -1,19 +1,20 @@
 /* PhantomBot — Automation control plane.
-   Automations are real user-created workflow records and internal scheduled
-   jobs owned by PhantomBot. Vacation Mode can lean on automations while it
-   is active, but it never owns or duplicates their schedules.
+   Server workflow status and internal scheduled jobs use their own APIs.
+   Browser-saved automation records are plans, not execution grants.
    Customer/brand context belongs in the real Memory/Hermes notes layer;
    this file renders only real,
    user-created automation records. No internal lanes or fabricated
    records are shown. */
 
-import { store, uid, visible, pushActivity, ago, currentWs, session } from "./store.js?v=phantom-live-20261202-273";
+import { store, uid, visible, pushActivity, ago, currentWs, session } from "./store.js?v=phantom-live-20261202-274";
 import {
   DAILY_IDEA_AUTOMATION_ID, dailyIdeaState, refreshDailyIdeas, saveDailyIdeaAutomation,
   DAILY_IDEA_CHANNELS, DAILY_IDEA_CONTENT_TYPES, DAILY_IDEA_FOCUS, DAILY_IDEA_STYLES,
-} from "./content-ideas.js?v=phantom-live-20261202-273";
-import { renderApprovals, renderRiskWatch, getAutomationRiskSummary } from "./workspaces.js?v=phantom-live-20261202-273";
-import { renderOperatorMiniSettings } from "./settings.js?v=phantom-live-20261202-273";
+} from "./content-ideas.js?v=phantom-live-20261202-274";
+import { renderApprovals, renderRiskWatch, getAutomationRiskSummary } from "./workspaces.js?v=phantom-live-20261202-274";
+import { renderOperatorMiniSettings } from "./settings.js?v=phantom-live-20261202-274";
+import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261202-274";
+const runtimeWorkflowMounts = new WeakMap();
 
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 
@@ -91,12 +92,12 @@ const AUTOPILOT_CATEGORY_LABEL = {
 const AUTOPILOT_CADENCE_LABEL = { hourly: "Hourly", daily: "Daily", weekly: "Weekly", monthly: "Monthly" };
 
 const AGENT_STATE = {
-  active: { label: "ON", cls: "on" },
-  waiting: { label: "OFF", cls: "gate" },
+  active: { label: "PREPARED PLAN", cls: "on" },
+  waiting: { label: "DRAFT PLAN", cls: "gate" },
   "needs-approval": { label: "APPROVAL", cls: "gate" },
   blocked: { label: "BLOCKED", cls: "hold" },
-  paused: { label: "OFF", cls: "idle" },
-  idle: { label: "OFF", cls: "idle" },
+  paused: { label: "DRAFT PLAN", cls: "idle" },
+  idle: { label: "DRAFT PLAN", cls: "idle" },
 };
 
 /* Starter recipes — real, honest starting points. Using one creates a real
@@ -192,10 +193,11 @@ function options(list, selected) {
   return list.map((item) => `<option value="${esc(item)}" ${item === selected ? "selected" : ""}>${esc(item)}</option>`).join("");
 }
 
-function automationRow({ id, kicker, name, summary, meta, enabled, disabled = false, expanded = false, switchAttr = "", status = "" }) {
+function automationRow({ id, kicker, name, summary, meta, enabled, disabled = false, expanded = false, switchAttr = "", status = "", plan = false }) {
+  const switchLabel = disabled ? "Review this plan before marking it prepared" : plan ? enabled ? "Mark as draft" : "Mark as prepared" : enabled ? "Stop using daily ideas" : "Use daily ideas";
   return `<article class="au-automation-row ${expanded ? "is-expanded" : ""}" data-au-expand="${esc(id)}" role="button" tabindex="0" aria-expanded="${expanded ? "true" : "false"}">
-    <label class="ap-switch au-row-switch" title="${disabled ? "Approval required before this can be switched" : enabled ? "Turn off" : "Turn on"}">
-      <input type="checkbox" ${switchAttr} ${enabled ? "checked" : ""} ${disabled ? "disabled" : ""} />
+    <label class="ap-switch au-row-switch" title="${esc(switchLabel)}">
+      <input type="checkbox" aria-label="${esc(switchLabel + ': ' + name)}" ${switchAttr} ${enabled ? "checked" : ""} ${disabled ? "disabled" : ""} />
       <span class="ap-switch-track"><span class="ap-switch-thumb"></span></span>
     </label>
     <div class="au-row-main">
@@ -256,8 +258,8 @@ function customAutomationEditPanel(a, pendingApproval, allowedDuringVacation) {
     <div class="au-config-actions">
       <button class="btn btn-primary" data-au-save-agent="${esc(a.id)}" type="button">Save changes</button>
       ${pendingApproval ? `<button class="btn btn-quiet" data-au-review type="button">Review decision</button>` : ""}
-      ${a.status === "active" ? `<button class="btn btn-quiet" data-au-pause="${esc(a.id)}" type="button">Pause</button>` : ""}
-      ${a.status === "paused" || a.status === "waiting" ? `<button class="btn btn-quiet" data-au-resume="${esc(a.id)}" type="button">Resume</button>` : ""}
+      ${a.status === "active" ? `<button class="btn btn-quiet" data-au-pause="${esc(a.id)}" type="button">Mark as draft</button>` : ""}
+      ${a.status === "paused" || a.status === "waiting" ? `<button class="btn btn-quiet" data-au-resume="${esc(a.id)}" type="button">Mark as prepared</button>` : ""}
       <button class="btn btn-quiet" data-au-vacation-toggle="${esc(a.id)}" type="button">${allowedDuringVacation ? "Block in Vacation Mode" : "Allow in Vacation Mode"}</button>
       <button class="btn btn-quiet" data-au-del="${esc(a.id)}" type="button">Delete</button>
     </div>
@@ -278,14 +280,14 @@ function configuredAutomationTab(agents) {
       html: `<div class="au-automation-block">
       ${automationRow({
         id: DAILY_IDEA_AUTOMATION_ID,
-        kicker: "Creator Hub automation",
+        kicker: "Creator Hub idea tool",
         name: config.name,
         summary: `Fresh disposable idea batch every day. Today: ${ideas.length} active, ${savedIdeas.length} saved.`,
         meta: `${config.count}/day · ${config.style} · ${config.focus} · ${config.refreshHour}:00`,
         enabled: config.enabled,
         expanded: dailyExpanded,
         switchAttr: "data-di-enabled-quick",
-        status: config.enabled ? "On" : "Off",
+        status: config.enabled ? "Tool enabled" : "Tool disabled",
       })}
       ${dailyExpanded ? dailyIdeaEditPanel(config, missingProfile) : ""}
     </div>`,
@@ -302,7 +304,7 @@ function configuredAutomationTab(agents) {
         html: `<div class="au-automation-block">
         ${automationRow({
           id: a.id,
-          kicker: a.source || "User-created automation",
+          kicker: "Saved plan · " + (a.source || "User-created"),
           name: a.name,
           summary: a.mission || a.role || "",
           meta: `Updated ${ago(a.updatedAt)} · ${allowedDuringVacation ? "Vacation allowed" : "Vacation blocked"}`,
@@ -310,6 +312,7 @@ function configuredAutomationTab(agents) {
           disabled,
           expanded,
           switchAttr: `data-au-enable="${esc(a.id)}"`,
+          plan: true,
           status: pendingApproval ? "Approval needed" : st.label,
         })}
         ${expanded ? customAutomationEditPanel(a, pendingApproval, allowedDuringVacation) : ""}
@@ -317,8 +320,8 @@ function configuredAutomationTab(agents) {
       };
     }),
   ];
-  const onRows = automationRows.filter((row) => row.enabled);
-  const offRows = automationRows.filter((row) => !row.enabled);
+  const onRows = automationRows.slice(1).filter((row) => row.enabled);
+  const offRows = automationRows.slice(1).filter((row) => !row.enabled);
   const renderGroup = (label, rows, empty) => `
     <section class="au-automation-group ${rows.length ? "" : "is-empty"}">
       <div class="au-automation-group-head">
@@ -331,14 +334,15 @@ function configuredAutomationTab(agents) {
     <section class="au-config-card au-config-list-card">
       <div class="au-config-head">
         <div>
-          <p class="ch-eyebrow">Configured automations</p>
-          <h3>Automation list</h3>
-          <p>On automations stay at the top. Off or approval-required automations stay below. Use the switch for quick control, or open a row to rename and edit it.</p>
+          <p class="ch-eyebrow">Saved plans and tools</p>
+          <h3>Prepare your workflows</h3>
+          <p>Saved plans keep your mission and preferences. Marking a plan prepared does not start a server workflow. Enable supported workflows using their live controls above.</p>
         </div>
       </div>
       <div class="au-automation-list">
-        ${renderGroup("On", onRows, "No automations are on yet.")}
-        ${renderGroup("Off / approval required", offRows, "Nothing is off or waiting.")}
+        ${automationRows[0].html}
+        ${renderGroup("Prepared plans", onRows, "No plans are marked prepared yet.")}
+        ${renderGroup("Drafts / review required", offRows, "No draft plans are waiting.")}
       </div>
     </section>
   </div>`;
@@ -749,25 +753,27 @@ function logsTab() {
 
 function safetyTab() {
   const rules = [
-    ["New automations start off", "Nothing runs the moment it's created — every automation lands in Configured as off or approval required until you approve it."],
-    ["Outward-facing actions always gate", "Sending, publishing, spending, or deleting always lands in Automations → Decisions — workflows can't skip that, regardless of status."],
-    ["Pause stops before the next run", "Pausing an active automation stops it cleanly; resuming picks back up from paused, not mid-action. Pausing this automation does not disable Vacation Mode."],
-    ["Vacation Mode is a separate system", "Vacation Mode rules decide whether this can run while you are away. Automations can be used during Vacation Mode if allowed, but turning Vacation Mode on or off never starts, stops, or deletes an automation."],
-    ["Connected app scope", "No per-automation third-party app connections are tracked yet — automations run against your PhantomForce workspace only."],
+    ["Saved plans are preparation", "Saving or marking a plan prepared keeps your mission and preferences. Enable supported server workflows with their live controls above."],
+    ["Review the original", "The intake workflow creates internal tasks and review receipts. It sends and publishes nothing. Read the protected original before recording your review."],
+    ["Pause new processing", "The live workflow's Pause control stops new processing. Existing tasks and reviews remain saved; an internal review does not complete the follow-up task."],
+    ["Vacation preferences stay separate", "A saved plan's Vacation Mode preference does not start, pause or grant permission to a server workflow."],
+    ["Workspace and source scope", "Each intake workflow belongs to its selected workspace and hosted form. Current owner or administrator access is required to manage it or inspect private originals."],
   ];
   return `<div class="au-safety">${rules.map(([t, d]) => `<article class="au-safety-card"><b>${esc(t)}</b><p>${esc(d)}</p></article>`).join("")}</div>`;
 }
 
 export function renderAutomation(el, opts = {}) {
+  const priorWorkflow = runtimeWorkflowMounts.get(el), workflowIdentity = JSON.stringify([currentWs(), session.token?.() || '', session.get?.()?.sessionId || '', session.get?.()?.userId || '']);
+  const retainWorkflow = priorWorkflow?.identity === workflowIdentity && priorWorkflow.controller.active();
+  if (priorWorkflow && !retainWorkflow) priorWorkflow.controller.destroy();
   const notify = opts.notify || (() => {});
   const paint = () => renderAutomation(el, opts);
   const allowedTabIds = new Set(TABS.map(([id]) => id));
   if (!allowedTabIds.has(auTab)) auTab = "today";
   const agents = visible(store.state.agents || []);
   const automationAgents = agents.filter((a) => a.kind === "automation");
-  const dailyConfig = dailyIdeaState().config;
-  const count = automationAgents.length + 1;
-  const running = automationAgents.filter((a) => a.status === "active").length + (dailyConfig.enabled ? 1 : 0);
+  const count = automationAgents.length;
+  const prepared = automationAgents.filter((a) => a.status === "active").length;
   const pendingApprovals = visible(store.state.approvals || []).filter((approval) => approval.status === "pending");
   const risk = getAutomationRiskSummary();
 
@@ -793,9 +799,10 @@ export function renderAutomation(el, opts = {}) {
           <div class="au-brain-control" data-au-brain-control></div>
         </details>
       </section>
+      <div data-intake-workflow-manager></div>
       <div class="au-summary" aria-label="Automation summary">
-        <span><b>${count}</b><i>Configured</i></span>
-        <span><b>${running}</b><i>On</i></span>
+        <span><b>${count}</b><i>Saved plans</i></span>
+        <span><b>${prepared}</b><i>Marked prepared</i></span>
         <span><b>${pendingApprovals.length}</b><i>Decisions</i></span>
         <span><b>${risk.open}</b><i>Exceptions</i></span>
       </div>
@@ -811,6 +818,13 @@ export function renderAutomation(el, opts = {}) {
       <section class="bm-card au-card">${panel}</section>
     </div>`;
 
+  const workflowSlot = el.querySelector('[data-intake-workflow-manager]');
+  if (workflowSlot) {
+    if (retainWorkflow) workflowSlot.replaceWith(priorWorkflow.node);
+    else { const controller = renderIntakeWorkflows(workflowSlot, { getTenant: currentWs, getToken: () => session.token?.() || '', getSessionId: () => session.get?.()?.sessionId || '',
+      getIdentity: () => JSON.stringify([session.token?.() || '', session.get?.()?.sessionId || '', session.get?.()?.userId || '']),
+      onOpenIntake: () => window.dispatchEvent(new CustomEvent('pf:open-workspace-intake', { detail: { tenantId: currentWs() } })) }); runtimeWorkflowMounts.set(el, { node: workflowSlot, controller, identity: workflowIdentity }); }
+  }
   renderOperatorMiniSettings(el.querySelector("[data-au-brain-control]"), { notify });
   if (auTab === "approvals") renderApprovals(el.querySelector("[data-au-decisions]"), paint);
   if (auTab === "risk") renderRiskWatch(el.querySelector("[data-au-exceptions]"), paint);
@@ -884,9 +898,9 @@ export function renderAutomation(el, opts = {}) {
       const nextStatus = input.checked ? "active" : "paused";
       agent.status = nextStatus;
       agent.updatedAt = new Date().toISOString();
-      pushActivity("Automation", `${nextStatus === "active" ? "resumed" : "paused"} automation "${agent.name}".`, agent.ws || currentWs());
+      pushActivity("Automation", `marked saved plan "${agent.name}" as ${nextStatus === "active" ? "prepared" : "draft"}.`, agent.ws || currentWs());
       store.save();
-      notify("Automation", `${nextStatus === "active" ? "Turned on" : "Turned off"} "${agent.name}".`);
+      notify("Automation", `Saved "${agent.name}" as ${nextStatus === "active" ? "prepared" : "draft"}. Server workflow status is unchanged.`);
       paint();
     };
   });
@@ -953,7 +967,7 @@ export function renderAutomation(el, opts = {}) {
       store.state.agents.unshift(a);
       store.state.approvals.unshift({
         id: uid("app"), ws, type: "automation",
-        title: `Enable automation: ${a.name}`, detail: a.mission,
+        title: `Review saved plan: ${a.name}`, detail: a.mission,
         ref: a.id, status: "pending", requestedBy: "Recipe", at: new Date().toISOString(),
       });
       pushActivity("Automation", `drafted automation "${a.name}" from a recipe — waiting on approval.`, ws);
@@ -964,7 +978,7 @@ export function renderAutomation(el, opts = {}) {
       expandedAutomationId = a.id;
       paint();
       store.save();
-      notify("Automation", `Added "${a.name}" to Configured. It is off until approved or turned on.`);
+      notify("Automation", `Saved "${a.name}" as a draft plan. Review the plan before marking it prepared; server workflows use their own enable controls.`);
     };
   });
 
@@ -974,10 +988,10 @@ export function renderAutomation(el, opts = {}) {
       if (!agent) return;
       agent.status = "paused";
       agent.updatedAt = new Date().toISOString();
-      pushActivity("Automation", `paused automation "${agent.name}".`, agent.ws || currentWs());
+      pushActivity("Automation", `marked saved plan "${agent.name}" as draft.`, agent.ws || currentWs());
       paint();
       store.save();
-      notify("Automation", `paused "${agent.name}".`);
+      notify("Automation", `Saved "${agent.name}" as draft. Server workflow status is unchanged.`);
     };
   });
   el.querySelectorAll("[data-au-resume]").forEach((btn) => {
@@ -986,10 +1000,10 @@ export function renderAutomation(el, opts = {}) {
       if (!agent) return;
       agent.status = "active";
       agent.updatedAt = new Date().toISOString();
-      pushActivity("Automation", `resumed automation "${agent.name}".`, agent.ws || currentWs());
+      pushActivity("Automation", `marked saved plan "${agent.name}" as prepared.`, agent.ws || currentWs());
       paint();
       store.save();
-      notify("Automation", `resumed "${agent.name}".`);
+      notify("Automation", `Saved "${agent.name}" as prepared. Server workflow status is unchanged.`);
     };
   });
   el.querySelectorAll("[data-au-vacation-toggle]").forEach((btn) => {

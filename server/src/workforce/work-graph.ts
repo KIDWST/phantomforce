@@ -1,10 +1,19 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { ActionSchema, type ActionPolicy, type ActionType } from "@phantomforce/contracts";
 import { getEmailDeliveryConnectorStatus, submitEmailDelivery, type EmailProviderEvent } from "../connectors/email-delivery-connector.js";
+import { assertHostedIntakeSourceProof } from "../business-workspaces/workspace-intake-store.js";
+import { graphChecksum, graphDigest, validateWorkGraph, assertWorkGraphCapacity, workGraphError, workGraphTenant, HostedFollowupMetadataSchema, WORK_GRAPH_LIMITS, type HostedIntakeRecipeBinding } from "./work-graph-schema.js";
+import { graphHead, withWorkGraphGate, publishWorkGraph, recoverHostedIntakeGraph, type HostedIntakeGraphRecoveryPlan } from "./work-graph-storage.js";
+import { assertWorkforceRecoveryLease, type WorkforceRecoveryLease } from "./workforce-recovery-lease.js";
+import type { z } from "zod";
+
+export type WorkGraphAuthority = { admit?: () => Promise<void>; assertCurrent?: () => void };
+function captureInput<T extends WorkGraphAuthority>(input: T): T { const { admit, assertCurrent, ...plain } = input; return { ...structuredClone(plain), ...(admit ? { admit } : {}), ...(assertCurrent ? { assertCurrent } : {}) } as T; }
+function authority(input: WorkGraphAuthority = {}) { const admit = input.admit || (async () => {}), assertCurrent = input.assertCurrent || (() => {}); return { admit: async () => { await admit(); assertCurrent(); }, assertCurrent }; }
+type HostedFollowupMetadata = z.infer<typeof HostedFollowupMetadataSchema>;
 
 export type WorkGraphStatus =
   | "awaiting_approval"
@@ -66,6 +75,7 @@ export type WorkGraphAction = {
   receipt: WorkGraphReceipt | null;
   createdAt: string;
   updatedAt: string;
+  metadata?: { hostedIntakeFollowup?: HostedFollowupMetadata; [key: string]: unknown };
 };
 
 export type WorkGraphTask = {
@@ -155,15 +165,11 @@ export type WorkGraphFocus = {
 const moduleDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(moduleDir, "../../..");
 const defaultRoot = resolve(repoRoot, "server/.local/work-graph");
-const locks = new Map<string, Promise<unknown>>();
-const MAX_ACTIONS = 500;
-const MAX_ARTIFACTS = 1_000;
-const MAX_AUDIT_EVENTS = 2_000;
 
 const now = () => new Date().toISOString();
 
 function safeTenantId(value: string) {
-  return value.trim().replace(/[^a-zA-Z0-9_.:-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 100) || "unknown";
+  return workGraphTenant(value);
 }
 
 function cleanText(value: unknown, max = 240) {
@@ -180,7 +186,7 @@ function asRecord(value: unknown): Record<string, unknown> {
 }
 
 function checksum(document: Omit<WorkGraphDocument, "checksum">) {
-  return createHash("sha256").update(JSON.stringify(document)).digest("hex");
+  return graphChecksum(document);
 }
 
 function withChecksum(document: Omit<WorkGraphDocument, "checksum">): WorkGraphDocument {
@@ -191,20 +197,17 @@ export function workGraphRoot(override?: string) {
   return resolve(override || process.env.PHANTOMFORCE_WORK_GRAPH_DIR || defaultRoot);
 }
 
-function documentPath(tenantId: string, root?: string) {
-  return resolve(workGraphRoot(root), `${safeTenantId(tenantId)}.json`);
+const issuedViews = new WeakMap<object, { tenantId: string; root: string; signature: string; valueDigest: string; access: ReturnType<typeof authority> }>();
+function issue<T>(value: T, tenantId: string, root: string, signature: string, access: ReturnType<typeof authority>): T {
+  if (value && typeof value === "object") { issuedViews.set(value as object, { tenantId, root, signature, valueDigest: graphDigest(value), access }); }
+  return value;
 }
-
-async function withTenantLock<T>(tenantId: string, operation: () => Promise<T>): Promise<T> {
-  const key = safeTenantId(tenantId);
-  const previous = locks.get(key) ?? Promise.resolve();
-  const current = previous.catch(() => undefined).then(operation);
-  locks.set(key, current);
-  try {
-    return await current;
-  } finally {
-    if (locks.get(key) === current) locks.delete(key);
-  }
+function copyWitness<T extends object>(source: object, value: T): T { const witness = issuedViews.get(source); if (witness) issuedViews.set(value, { ...witness, valueDigest: graphDigest(value) }); return value; }
+export async function prepareWorkGraphViewFence(view: object) {
+  const witness = issuedViews.get(view); if (!witness) workGraphError("AUTHORITY");
+  await witness.access.admit(); const started = Date.now(), deadline = performance.now() + 60_000; let highwater = started;
+  const guard = { assertCurrent() { const at = Date.now(); witness.access.assertCurrent(); if (at < highwater || performance.now() >= deadline || graphDigest(view) !== witness.valueDigest || graphHead(witness.tenantId, witness.root).signature !== witness.signature) workGraphError("CONFLICT"); highwater = at; } };
+  guard.assertCurrent(); return guard;
 }
 
 export function defaultWorkGraphDocument(tenantId: string, actor = "system"): WorkGraphDocument {
@@ -224,41 +227,14 @@ export function defaultWorkGraphDocument(tenantId: string, actor = "system"): Wo
   });
 }
 
-export async function readWorkGraphDocument(tenantId: string, root?: string): Promise<WorkGraphDocument | null> {
-  try {
-    const parsed = JSON.parse(await readFile(documentPath(tenantId, root), "utf8")) as WorkGraphDocument;
-    const base = defaultWorkGraphDocument(parsed.tenantId || tenantId, parsed.updatedBy || "system");
-    return withChecksum({
-      ...base,
-      schemaVersion: 1,
-      tenantId: safeTenantId(parsed.tenantId || tenantId),
-      version: Number.isInteger(parsed.version) && parsed.version > 0 ? parsed.version : 1,
-      actions: Array.isArray(parsed.actions) ? parsed.actions.slice(0, MAX_ACTIONS) : [],
-      tasks: Array.isArray(parsed.tasks) ? parsed.tasks.slice(0, MAX_ARTIFACTS) : [],
-      notes: Array.isArray(parsed.notes) ? parsed.notes.slice(0, MAX_ARTIFACTS) : [],
-      contacts: Array.isArray(parsed.contacts) ? parsed.contacts.slice(0, MAX_ARTIFACTS) : [],
-      drafts: Array.isArray(parsed.drafts) ? parsed.drafts.slice(0, MAX_ARTIFACTS) : [],
-      audit: Array.isArray(parsed.audit) ? parsed.audit.slice(-MAX_AUDIT_EVENTS) : [],
-      updatedAt: cleanText(parsed.updatedAt, 80) || base.updatedAt,
-      updatedBy: cleanText(parsed.updatedBy, 120) || base.updatedBy,
-    });
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
-    throw error;
-  }
+export async function readWorkGraphDocument(tenantId: string, root?: string, options: WorkGraphAuthority = {}): Promise<WorkGraphDocument | null> {
+  tenantId = safeTenantId(tenantId); const base = workGraphRoot(root), access = authority(options); await access.admit(); const head = graphHead(tenantId, base); await access.admit();
+  if (graphHead(tenantId, base).signature !== head.signature) workGraphError("CONFLICT"); return issue(head.document, tenantId, base, head.signature, access);
 }
 
-async function writeDocument(document: WorkGraphDocument, root?: string) {
-  const path = documentPath(document.tenantId, root);
-  await mkdir(dirname(path), { recursive: true });
-  const temporaryPath = `${path}.${process.pid}.${Date.now()}.tmp`;
-  await writeFile(temporaryPath, `${JSON.stringify(document, null, 2)}\n`, "utf8");
-  await rename(temporaryPath, path);
-  return path;
-}
-
-export async function getWorkGraphDocument(tenantId: string, actor = "system", root?: string) {
-  return await readWorkGraphDocument(tenantId, root) ?? defaultWorkGraphDocument(tenantId, actor);
+export async function getWorkGraphDocument(tenantId: string, actor = "system", root?: string, options: WorkGraphAuthority = {}) {
+  tenantId = safeTenantId(tenantId); const base = workGraphRoot(root), access = authority(options); await access.admit(); const head = graphHead(tenantId, base); await access.admit();
+  if (graphHead(tenantId, base).signature !== head.signature) workGraphError("CONFLICT"); return issue(head.document ?? defaultWorkGraphDocument(tenantId, actor), tenantId, base, head.signature, access);
 }
 
 function appendAudit(
@@ -291,26 +267,28 @@ async function mutateDocument<T>(
   actor: string,
   operation: (document: WorkGraphDocument) => Promise<T> | T,
   root?: string,
+  options: WorkGraphAuthority = {},
+  recipe?: HostedIntakeRecipeBinding,
 ) {
-  return withTenantLock(tenantId, async () => {
-    const current = await getWorkGraphDocument(tenantId, actor, root);
+  tenantId = safeTenantId(tenantId); const base = workGraphRoot(root), access = authority(options);
+  await access.admit();
+  return withWorkGraphGate(tenantId, base, async gate => {
+    await access.admit(); const before = graphHead(tenantId, base), current = before.document ?? defaultWorkGraphDocument(tenantId, actor), previousValue = graphDigest(current);
     const result = await operation(current);
+    const changed = !before.document || graphDigest(current) !== previousValue;
     const updated = withChecksum({
-      schemaVersion: 1,
-      tenantId: current.tenantId,
-      version: current.version + 1,
-      actions: current.actions.slice(0, MAX_ACTIONS),
-      tasks: current.tasks.slice(0, MAX_ARTIFACTS),
-      notes: current.notes.slice(0, MAX_ARTIFACTS),
-      contacts: current.contacts.slice(0, MAX_ARTIFACTS),
-      drafts: current.drafts.slice(0, MAX_ARTIFACTS),
-      audit: current.audit.slice(-MAX_AUDIT_EVENTS),
-      updatedAt: now(),
-      updatedBy: cleanText(actor, 120) || "system",
+      ...current,
+      ...(changed ? { version: current.version + 1, updatedAt: now(), updatedBy: cleanText(actor, 120) || "system" } : {}),
     });
-    const path = await writeDocument(updated, root);
-    return { path, document: updated, result };
-  });
+    assertWorkGraphCapacity(updated); validateWorkGraph(updated, tenantId);
+    let head = before;
+    if (changed) head = await publishWorkGraph({ gate, tenantId, root: base, expectedHead: before.signature, document: updated, ...access });
+    else { await access.admit(); if (graphHead(tenantId, base).signature !== before.signature) workGraphError("CONFLICT"); }
+    const returned = { path: resolve(base, tenantId + ".json"), document: head.document!, result };
+    issue(returned, tenantId, base, head.signature, access); issue(returned.document, tenantId, base, head.signature, access); issue(result, tenantId, base, head.signature, access);
+    if (result && typeof result === "object" && "action" in result) issue((result as { action: object }).action, tenantId, base, head.signature, access);
+    return returned;
+  }, recipe);
 }
 
 function verifiedReceipt(action: WorkGraphAction, summary: string, artifactType: string, artifactId: string): WorkGraphReceipt {
@@ -346,7 +324,11 @@ function blockedReceipt(action: WorkGraphAction, reason: string, remediation: st
   };
 }
 
-async function executeAction(document: WorkGraphDocument, action: WorkGraphAction, actor: string) {
+async function executeAction(document: WorkGraphDocument, action: WorkGraphAction, actor: string, admit: () => Promise<void> = async () => {}) {
+  if (document.audit.length + 2 > WORK_GRAPH_LIMITS.audit) workGraphError("CAPACITY");
+  // An approved legacy email still needs room for its bounded provider receipt
+  // BEFORE requesting delivery. Internal recipes never enter this branch.
+  if (action.type === "email.send" && Buffer.byteLength(JSON.stringify(document, null, 2) + "\n") + 32768 > WORK_GRAPH_LIMITS.bytes) workGraphError("CAPACITY");
   action.status = "executing";
   action.updatedAt = now();
   appendAudit(document, {
@@ -453,6 +435,10 @@ async function executeAction(document: WorkGraphDocument, action: WorkGraphActio
     const verified = document.drafts.some((candidate) => candidate.id === proposal.id && candidate.actionId === action.id);
     if (!verified) throw new Error("Calendar proposal write could not be verified.");
     action.receipt = verifiedReceipt(action, `Prepared and verified calendar proposal: ${proposal.title}`, "calendar_proposal", proposal.id);
+  } else if (action.type === "intake.review") {
+    const meta = action.metadata?.hostedIntakeFollowup; if (!meta || meta.step !== "review") workGraphError("SCOPE");
+    const note: WorkGraphNote = { id: randomUUID(), actionId: action.id, title: "Hosted intake follow-up reviewed", body: "Internal follow-up reviewed. No external action was performed.", tags: ["hosted-intake", "reviewed"], createdAt: now() };
+    document.notes.unshift(note); action.receipt = verifiedReceipt(action, "Saved the reviewed internal outcome. Nothing was sent or published.", "note", note.id);
   } else if (action.type === "email.send") {
     const connector = getEmailDeliveryConnectorStatus();
     if (!connector.sendReady) {
@@ -466,6 +452,7 @@ async function executeAction(document: WorkGraphDocument, action: WorkGraphActio
         ? document.drafts.find((draft) => draft.id === cleanText(payload.draftId, 120) && draft.kind === "email")
         : null;
       const deliveryPayload = linkedDraft?.payload || payload;
+      await admit();
       const provider = await submitEmailDelivery({
         tenantId: action.tenantId,
         actionId: action.id,
@@ -529,14 +516,16 @@ export async function proposeWorkAction(options: {
   idempotencyKey: string;
   correlationId?: string;
   root?: string;
-}) {
+} & WorkGraphAuthority) {
+  options = captureInput(options);
   const parsed = ActionSchema.safeParse(options.action);
   if (!parsed.success) throw new Error(`Invalid action: ${parsed.error.issues.map((issue) => issue.message).join("; ")}`);
+  if (parsed.data.type === "intake.review") workGraphError("AUTHORITY");
   const idempotencyKey = cleanText(options.idempotencyKey, 180);
-  if (!idempotencyKey) throw new Error("An idempotency key is required.");
+  if (!idempotencyKey || idempotencyKey !== options.idempotencyKey) throw new Error("An exact bounded idempotency key is required.");
   return mutateDocument(options.tenantId, options.actor, async (document) => {
     const existing = document.actions.find((candidate) => candidate.idempotencyKey === idempotencyKey && candidate.type === parsed.data.type);
-    if (existing) return { action: existing, replayed: true };
+    if (existing) { if (graphDigest({ payload: existing.payload, policy: existing.policy }) !== graphDigest({ payload: parsed.data.payload, policy: parsed.data.policy })) workGraphError("CONFLICT"); return { action: existing, replayed: true }; }
     const createdAt = now();
     const action: WorkGraphAction = {
       id: parsed.data.id || randomUUID(),
@@ -569,9 +558,9 @@ export async function proposeWorkAction(options: {
       eventType: "proposed",
       summary: `Proposed ${action.type}; approval ${action.approval.required ? "required" : "not required"}.`,
     });
-    if (!action.approval.required) await executeAction(document, action, options.actor);
+    if (!action.approval.required) await executeAction(document, action, options.actor, authority(options).admit);
     return { action, replayed: false };
-  }, options.root);
+  }, options.root, options);
 }
 
 export async function decideWorkAction(options: {
@@ -581,10 +570,17 @@ export async function decideWorkAction(options: {
   decision: "approve" | "reject";
   note?: string;
   root?: string;
-}) {
+  expectedHostedSource?: { formId: string; submissionId: string; sourceDigest: string };
+} & WorkGraphAuthority) {
+  options = captureInput(options);
   return mutateDocument(options.tenantId, options.actor, async (document) => {
     const action = document.actions.find((candidate) => candidate.id === options.actionId);
     if (!action) throw new Error("Work action not found for this organization.");
+    if (action.type === "intake.review") {
+      if (typeof options.admit !== "function" || typeof options.assertCurrent !== "function" || !options.expectedHostedSource) workGraphError("AUTHORITY");
+      const meta = action.metadata?.hostedIntakeFollowup, expected = options.expectedHostedSource;
+      if (!meta || meta.formId !== expected.formId || meta.submissionId !== expected.submissionId || meta.sourceDigest !== expected.sourceDigest) workGraphError("CONFLICT");
+    }
     if (!action.approval.required) return { action, replayed: true };
     if (action.approval.status !== "pending") return { action, replayed: true };
     action.approval.status = options.decision === "approve" ? "approved" : "rejected";
@@ -611,8 +607,9 @@ export async function decideWorkAction(options: {
       summary: `Approved ${action.type}.`,
     });
     try {
-      await executeAction(document, action, options.actor);
+      await executeAction(document, action, options.actor, authority(options).admit);
     } catch (error) {
+      if (/^(?:WORK_GRAPH_|WORKFORCE_|INTAKE_|CUSTOMIZATION_)/u.test(String((error as { code?: string }).code || ""))) throw error;
       const message = error instanceof Error ? error.message : "Execution failed without a usable error.";
       action.status = "failed";
       action.receipt = {
@@ -637,16 +634,17 @@ export async function decideWorkAction(options: {
       });
     }
     return { action, replayed: false };
-  }, options.root);
+  }, options.root, options);
 }
 
 export async function decideAllSafeWorkActions(options: {
   tenantId: string;
   actor: string;
   root?: string;
-}) {
+} & WorkGraphAuthority) {
+  options = captureInput(options);
   return mutateDocument(options.tenantId, options.actor, async (document) => {
-    const candidates = document.actions.filter((action) => action.status === "awaiting_approval" && action.policy.surface === "internal").slice(0, 25);
+    const candidates = document.actions.filter((action) => action.status === "awaiting_approval" && action.policy.surface === "internal" && action.type !== "intake.review").slice(0, 25);
     const completed: WorkGraphAction[] = [];
     for (const action of candidates) {
       action.approval.status = "approved";
@@ -660,18 +658,19 @@ export async function decideAllSafeWorkActions(options: {
         eventType: "approved",
         summary: `Approved ${action.type} in safe bulk decision.`,
       });
-      await executeAction(document, action, options.actor);
+      await executeAction(document, action, options.actor, authority(options).admit);
       completed.push(action);
     }
     return { completed, skippedExternal: document.actions.filter((action) => action.status === "awaiting_approval" && action.policy.surface === "external").length };
-  }, options.root);
+  }, options.root, options);
 }
 
 export async function recordWorkGraphEmailProviderEvent(options: {
   event: EmailProviderEvent;
   actor?: string;
   root?: string;
-}) {
+} & WorkGraphAuthority) {
+  options = captureInput(options);
   const actor = cleanText(options.actor, 120) || `provider:${options.event.provider}`;
   return mutateDocument(options.event.tenantId, actor, (document) => {
     const action = document.actions.find((candidate) => candidate.type === "email.send" && candidate.receipt?.providerReceipt?.messageId === options.event.messageId);
@@ -695,8 +694,8 @@ export async function recordWorkGraphEmailProviderEvent(options: {
       sequence: options.event.sequence,
       replyPreview: options.event.eventType === "replied" ? cleanBody(options.event.replyPreview, 2_000) || null : null,
     };
+    if (providerReceipt.events.length >= 100) workGraphError("CAPACITY");
     providerReceipt.events.push(event);
-    providerReceipt.events = providerReceipt.events.slice(-100);
     providerReceipt.deliveryStatus = options.event.eventType;
     providerReceipt.lastEventAt = options.event.occurredAt;
     if (options.event.threadId) providerReceipt.threadId = options.event.threadId;
@@ -710,7 +709,56 @@ export async function recordWorkGraphEmailProviderEvent(options: {
       summary: `Verified provider event: ${options.event.eventType} for email message ${options.event.messageId}.`,
     });
     return { action, event, replayed: false, applied: true };
-  }, options.root);
+  }, options.root, options);
+}
+
+export type HostedIntakeFollowupRun = Omit<HostedFollowupMetadata, "step" | "recipe"> & { tenantId: string; state: "pending_review" | "approved" | "rejected"; createdAt: string; outcomeReceiptId?: string };
+export type HostedIntakeFollowupInput = { tenantId: string; actorId: string; activationId: string; workflowId: string; definitionDigest: string; formId: string; submissionId: string; sourceDigest: string; sourceProof: object; admit: () => Promise<void>; assertCurrent?: () => void; root?: string };
+const followupKey = (tenantId: string, value: Pick<HostedFollowupMetadata, "activationId" | "workflowId" | "formId" | "submissionId">, step: string) => "hosted-intake-followup-v1:" + graphDigest([tenantId, value.activationId, value.workflowId, value.formId, value.submissionId, step]);
+function followupRun(document: WorkGraphDocument, action: WorkGraphAction): HostedIntakeFollowupRun {
+  const meta = action.metadata!.hostedIntakeFollowup!, review = document.actions.find(row => row.id === meta.reviewActionId)!;
+  const { step: _step, recipe: _recipe, ...fields } = meta;
+  return { ...fields, tenantId: document.tenantId, state: review.status === "rejected" ? "rejected" : review.status === "verified_complete" ? "approved" : "pending_review", createdAt: action.createdAt, ...(review.receipt?.outcome === "verified_complete" ? { outcomeReceiptId: review.receipt.id } : {}) };
+}
+/** Fixed, local recipe: one task, one pending internal review and the verified
+ * task receipt share a single fsynced graph publication. Never dispatch a caller
+ * action, webhook, arbitrary job or provider operation from here. */
+export async function commitHostedIntakeFollowup(input: HostedIntakeFollowupInput) {
+  const { sourceProof, admit, assertCurrent, ...plain } = input, fields = structuredClone(plain);
+  if (typeof admit !== "function" || typeof fields.actorId !== "string" || !/^[\x21-\x7e]{1,180}$/u.test(fields.actorId)) workGraphError("AUTHORITY");
+  safeTenantId(fields.tenantId);
+  const provisional = HostedFollowupMetadataSchema.parse({ activationId: fields.activationId, workflowId: fields.workflowId, definitionDigest: fields.definitionDigest, formId: fields.formId, submissionId: fields.submissionId, sourceDigest: fields.sourceDigest, recipe: "hosted_intake_followup_v1", step: "task", taskActionId: randomUUID(), taskId: randomUUID(), reviewActionId: randomUUID(), receiptId: randomUUID() });
+  const expected = Object.freeze({ tenantId: fields.tenantId, formId: fields.formId, submissionId: fields.submissionId, contentHash: fields.sourceDigest });
+  const sourceCurrent = () => { assertHostedIntakeSourceProof(sourceProof, expected); assertCurrent?.(); };
+  sourceCurrent();
+  const result = await mutateDocument(fields.tenantId, fields.actorId, document => {
+    sourceCurrent(); const key = followupKey(fields.tenantId, provisional, "task"), existing = document.actions.find(row => row.type === "task.create" && row.idempotencyKey === key);
+    if (existing) { const meta = existing.metadata?.hostedIntakeFollowup; if (!meta || meta.sourceDigest !== fields.sourceDigest || meta.definitionDigest !== fields.definitionDigest || existing.proposedByActor !== fields.actorId) workGraphError("CONFLICT"); return { ...followupRun(document, existing), replayed: true }; }
+    const meta = provisional, at = now(), sourceRef = graphDigest([fields.tenantId, fields.formId, fields.submissionId]);
+    const base = { tenantId: fields.tenantId, proposedBy: "system" as const, proposedByActor: fields.actorId, correlationId: "hosted-intake:" + sourceRef, createdAt: at, updatedAt: at };
+    const taskAction: WorkGraphAction = { ...base, id: meta.taskActionId, type: "task.create", payload: { title: "Follow up on a hosted intake submission", priority: "medium", project: "Hosted intake" }, policy: { surface: "internal", reversible: true, requiresApproval: false }, status: "verified_complete", rationale: "An enabled workflow created an internal follow-up. Visitor details remain in protected intake.", idempotencyKey: key, approval: { required: false, status: "not_required", decidedBy: null, decidedAt: null, note: null }, receipt: null, metadata: { hostedIntakeFollowup: { ...meta } } };
+    const task: WorkGraphTask = { id: meta.taskId, actionId: taskAction.id, title: "Follow up on a hosted intake submission", status: "open", dueAt: null, priority: "medium", project: "Hosted intake", createdAt: at };
+    taskAction.receipt = { ...verifiedReceipt(taskAction, "Created the internal follow-up task. Nothing was sent or published.", "task", task.id), id: meta.receiptId };
+    const review: WorkGraphAction = { ...base, id: meta.reviewActionId, type: "intake.review", payload: { title: "Review hosted intake follow-up", taskId: task.id, sourceRef }, policy: { surface: "internal", reversible: true, requiresApproval: true }, status: "awaiting_approval", rationale: "Review the protected submission and record an internal outcome. Approval sends nothing.", idempotencyKey: followupKey(fields.tenantId, meta, "review"), approval: { required: true, status: "pending", decidedBy: null, decidedAt: null, note: null }, receipt: null, metadata: { hostedIntakeFollowup: { ...meta, step: "review" } } };
+    document.actions.unshift(taskAction, review); document.tasks.unshift(task);
+    appendAudit(document, { actor: fields.actorId, actionId: taskAction.id, correlationId: taskAction.correlationId, eventType: "verified_complete", summary: "Created a hosted-intake internal follow-up task." });
+    appendAudit(document, { actor: fields.actorId, actionId: review.id, correlationId: review.correlationId, eventType: "proposed", summary: "Internal intake review is waiting for an owner decision. Nothing was sent or published." });
+    return { ...followupRun(document, taskAction), replayed: false };
+  }, fields.root, { admit, assertCurrent: sourceCurrent }, { tenantId: fields.tenantId, actorId: fields.actorId, activationId: fields.activationId, workflowId: fields.workflowId, definitionDigest: fields.definitionDigest, formId: fields.formId, submissionId: fields.submissionId, sourceDigest: fields.sourceDigest });
+  return copyWitness(result, { ...result.result, documentVersion: result.document.version });
+}
+export async function listHostedIntakeFollowups(input: { tenantId: string; root?: string } & WorkGraphAuthority) {
+  const fields = captureInput(input), document = await getWorkGraphDocument(fields.tenantId, "workflow-runtime", fields.root, fields);
+  return copyWitness(document, document.actions.filter(row => row.metadata?.hostedIntakeFollowup?.step === "task").map(row => followupRun(document, row)));
+}
+export async function recoverHostedIntakeFollowup(input: HostedIntakeFollowupInput & { repoRoot: string; lease: WorkforceRecoveryLease; planDigest: string; expectedGraphPlan: HostedIntakeGraphRecoveryPlan }) {
+  const { sourceProof, lease, admit, assertCurrent, ...plain } = input, fields = structuredClone(plain), root = workGraphRoot(fields.root), repoRoot = resolve(fields.repoRoot);
+  const binding: HostedIntakeRecipeBinding = { tenantId: fields.tenantId, actorId: fields.actorId, activationId: fields.activationId, workflowId: fields.workflowId, definitionDigest: fields.definitionDigest, formId: fields.formId, submissionId: fields.submissionId, sourceDigest: fields.sourceDigest };
+  const expected = Object.freeze({ tenantId: fields.tenantId, formId: fields.formId, submissionId: fields.submissionId, contentHash: fields.sourceDigest });
+  const check = () => { assertWorkforceRecoveryLease(lease, { repoRoot, planDigest: fields.planDigest }); assertHostedIntakeSourceProof(sourceProof, expected); assertCurrent?.(); };
+  check(); await recoverHostedIntakeGraph({ binding, root, repoRoot, lease, planDigest: fields.planDigest, expectedGraphPlan: fields.expectedGraphPlan, admit, assertCurrent: check });
+  const result = await commitHostedIntakeFollowup({ ...binding, root, sourceProof, admit, assertCurrent: check });
+  return copyWitness(result, { ...result, recovered: true });
 }
 
 function actionDisplayTitle(action: WorkGraphAction) {
@@ -832,15 +880,15 @@ function buildHeartbeatFocus(input: {
   };
 }
 
-export async function getWorkGraphHeartbeat(tenantId: string, actor = "system", root?: string) {
-  const document = await getWorkGraphDocument(tenantId, actor, root);
+export async function getWorkGraphHeartbeat(tenantId: string, actor = "system", root?: string, options: WorkGraphAuthority = {}) {
+  const document = await getWorkGraphDocument(tenantId, actor, root, options);
   const needsYou = document.actions.filter((action) => action.status === "awaiting_approval");
   const inMotion = document.actions.filter((action) => action.status === "executing");
   const verified = document.actions.filter((action) => action.status === "verified_complete").slice(0, 10);
   const blocked = document.actions.filter((action) => action.status === "blocked" || action.status === "failed").slice(0, 10);
   const openTasks = document.tasks.filter((task) => task.status === "open");
-  const safeBulkCount = needsYou.filter((action) => action.policy.surface === "internal").length;
-  return {
+  const safeBulkCount = needsYou.filter((action) => action.policy.surface === "internal" && action.type !== "intake.review").length;
+  return copyWitness(document, {
     tenantId: document.tenantId,
     generatedAt: now(),
     storage: "tenant_work_graph",
@@ -860,9 +908,9 @@ export async function getWorkGraphHeartbeat(tenantId: string, actor = "system", 
     canApproveAllSafe: safeBulkCount > 0,
     safeBulkCount,
     auditTail: document.audit.slice(-20).reverse(),
-  };
+  });
 }
 
 export function publicWorkGraphAction(action: WorkGraphAction) {
-  return structuredClone(action);
+  return copyWitness(action, structuredClone(action));
 }

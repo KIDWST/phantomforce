@@ -33,6 +33,10 @@ export function customRecordsDocumentPath(tenantId: string, root?: string) {
   configurationDocumentPath(tenantId, root);
   return join(definitionRoot(root), "custom-records", "records_" + createHash("sha256").update(JSON.stringify(["custom-records-v1", tenantId])).digest("hex") + ".json");
 }
+export function hostedIntakeWorkflowsDocumentPath(tenantId: string, root?: string) {
+  configurationDocumentPath(tenantId, root);
+  return join(definitionRoot(root), "hosted-intake-workflows", "workflows_" + createHash("sha256").update(JSON.stringify(["hosted-intake-workflows-v1", tenantId])).digest("hex") + ".json");
+}
 export async function assertDefinitionDirectory(path: string) {
   const target = resolve(path); definitionRoot(target); let current = target;
   while (true) { try { const info = await lstat(current); if (!info.isDirectory() || info.isSymbolicLink() || canonical(await realpath(current)) !== canonical(current)) definitionFailure(); }
@@ -91,7 +95,7 @@ export async function withWorkspaceDefinitionGate<T>(options: { tenantId: string
 export async function writeDefinitionJson(gate: WorkspaceDefinitionGate, options: { tenantId: string; root?: string; path: string; value: unknown; limit: number;
   validatePending: (value: unknown) => void; beforeCommit?: () => Promise<unknown> }) {
   const { tenantId, path, value, limit, validatePending, beforeCommit } = options, root = definitionRoot(options.root);
-  const assert = () => { assertWorkspaceDefinitionGate(gate, tenantId, root); if (![configurationDocumentPath(tenantId, root), customRecordsDocumentPath(tenantId, root)].some(file => canonical(file) === canonical(path))) definitionFailure(); };
+  const assert = () => { assertWorkspaceDefinitionGate(gate, tenantId, root); if (![configurationDocumentPath(tenantId, root), customRecordsDocumentPath(tenantId, root), hostedIntakeWorkflowsDocumentPath(tenantId, root)].some(file => canonical(file) === canonical(path))) definitionFailure(); };
   assert(); await assertDefinitionDirectory(dirname(path)); await mkdir(dirname(path), { recursive: true, mode: 0o700 }); await assertDefinitionDirectory(dirname(path));
   const pendingPath = path + ".pending", pending = await readDefinitionJson(pendingPath, limit);
   if (pending !== null) { validatePending(pending); assert(); if (typeof pending !== "object" || definitionFileSignature(pendingPath) !== readMetadata.get(pending)) definitionFailure(); await unlink(pendingPath); }

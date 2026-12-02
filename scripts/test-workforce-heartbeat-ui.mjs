@@ -6,6 +6,7 @@ const index = read("../app/index.html");
 const main = read("../app/js/main.js");
 const css = read("../app/command-os.css");
 const server = read("../server/src/index.ts");
+const workforceRoutes = read("../server/src/workforce/workforce-routes.ts");
 const graph = read("../server/src/workforce/work-graph.ts");
 const proxy = read("../ops/admin-live/admin-static-server.mjs");
 
@@ -29,6 +30,7 @@ for (const recoveryCopy of ["Reconnect automation", "Secure connection required"
 assert.doesNotMatch(main.match(/if \(heartbeat\.unavailable\) \{[\s\S]*?return;/u)?.[0] || "", /\$\{esc\(heartbeat\.error/u, "The owner dashboard must not expose raw authorization or transport errors.");
 assert.match(main, /receipt \$\{esc\(action\.receipt\?\.id/u, "Verified work must surface a durable receipt identifier.");
 
+assert.match(server,/registerWorkforceRoutes\(app,/u,"The actual server must register the shared current-authority workforce boundary.");
 for (const route of [
   'app.get("/api/workforce/heartbeat"',
   'app.get("/api/workforce/actions/:actionId"',
@@ -37,7 +39,7 @@ for (const route of [
   'app.post("/api/workforce/actions/decide-all-safe"',
   'app.post("/phantom-ai/decisions/decide-all"',
 ]) {
-  assert.ok(server.includes(route), `${route} must remain server backed.`);
+  assert.ok(`${server}\n${workforceRoutes}`.includes(route), `${route} must remain server backed.`);
 }
 assert.match(proxy, /urlPath\.startsWith\("\/api\/workforce"\)/u, "The live admin proxy must forward workforce requests.");
 

@@ -4,6 +4,56 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "internal-hosted-intake-workflow",
+      "status": "active",
+      "title": "Explicit internal intake processing keeps original source, current authority and durable recovery",
+      "ownerDecision": "The resumed setup goal needs an actual incoming-work loop. Explicit manager Enable authorizes only the fixed hosted-intake recipe and only submissions after an exact captured source-ID boundary. Saved browser plans and generic definitions never grant execution. Tasks and review receipts retain generic protected references; private originals require current manager access. Recording a review leaves the follow-up task open and sends nothing. Recovery requires authenticated proven writer quiescence and preserves unknown artifacts.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/workforce/hosted-intake-workflows-service.ts",
+          "pattern": "enabledByUserId[\\s\\S]*activation\\.boundary\\.includes[\\s\\S]*externalSend: false",
+          "description": "Runtime keeps current enabling principal, exact historic exclusion and honest internal metadata."
+        },
+        {
+          "file": "server/src/workforce/work-graph.ts",
+          "pattern": "action\\.type === \"intake\\.review\"[\\s\\S]*expectedHostedSource[\\s\\S]*action\\.type !== \"intake\\.review\"",
+          "description": "Typed private-source review requires its own current-source decision and is excluded from bulk approval."
+        },
+        {
+          "file": "server/src/business-workspaces/workspace-intake-store.ts",
+          "pattern": "withHostedIntakeSource[\\s\\S]*assertHostedIntakeSourceProof",
+          "description": "Processing uses an issued original-source proof rather than an arbitrary body."
+        },
+        {
+          "file": "server/src/workforce/workforce-startup.ts",
+          "pattern": "assertWorkforceRecoveryLease[\\s\\S]*WORKFORCE_RECOVERY_REVIEW",
+          "description": "A distinct authenticated recovery lease guards controlled startup recovery."
+        },
+        {
+          "file": "app/js/intake-workflows.js",
+          "pattern": "started === epoch[\\s\\S]*follow-up task stays open",
+          "description": "Actual UI fences stale refreshes and distinguishes review from completing follow-up."
+        },
+        {
+          "file": "app/js/brandops.js",
+          "pattern": "Browser-saved automation records are plans, not execution grants[\\s\\S]*Marked prepared[\\s\\S]*Server workflow status is unchanged",
+          "description": "Saved-plan controls cannot claim live server execution."
+        }
+      ],
+      "forbiddenPatterns": [
+        {
+          "file": "app/js/intake-workflow-client.js",
+          "pattern": "localStorage\\.|sessionStorage\\.|indexedDB\\.",
+          "description": "Private sources, activation and retry authority remain in memory only."
+        },
+        {
+          "file": "app/js/intake-workflows.js",
+          "pattern": "localStorage\\.|sessionStorage\\.|indexedDB\\.",
+          "description": "Private review details and enable recovery bodies cannot persist in browser storage."
+        }
+      ]
+    },
+    {
       "id": "social-independent-account-records",
       "status": "active",
       "title": "Generic social accounts keep independent custody, setup, source and recovery",
@@ -2276,7 +2326,7 @@
           "description": "Unavailable email execution remains blocked with an exact reason and remediation."
         },
         {
-          "file": "server/src/index.ts",
+          "file": "server/src/workforce/workforce-routes.ts",
           "pattern": "\\/api\\/workforce\\/heartbeat[\\s\\S]*\\/api\\/workforce\\/actions\\/:actionId\\/decision[\\s\\S]*\\/api\\/workforce\\/actions\\/decide-all-safe",
           "description": "The workforce heartbeat and owner decisions remain authenticated server operations."
         },
@@ -2289,6 +2339,11 @@
           "file": "scripts/test-release-critical.mjs",
           "pattern": "test:work-graph[\\s\\S]*test:workforce-http[\\s\\S]*test:workforce-heartbeat-ui",
           "description": "The execution model and owner UI remain release-critical gates."
+        },
+        {
+          "file": "server/src/index.ts",
+          "pattern": "registerWorkforceRoutes\\(app",
+          "description": "The API registers shared authenticated workforce routes rather than retaining stale inline route copies."
         }
       ],
       "forbiddenPatterns": []

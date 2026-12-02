@@ -1,4 +1,4 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261202-273";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261202-274";
 
 export const CRM_REFRESH_SIGNAL_KEY = "pf.crm.refresh.v1";
 

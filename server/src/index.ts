@@ -469,16 +469,11 @@ import { getBrainContract, getSignals } from "./phantom-ai/signals.js";
 import { getCrmAutopilotStatus, synchronizeCrmOutreachOutcomesForOrganization } from "./crm/crm-growth-automation.js";
 import { researchPublicProspects } from "./crm/public-prospect-research.js";
 import { decide, listDecisions, type DecideAction } from "./phantom-ai/decisions.js";
-import {
-  decideAllSafeWorkActions,
-  decideWorkAction,
-  getWorkGraphDocument,
-  getWorkGraphHeartbeat,
-  proposeWorkAction,
-  publicWorkGraphAction,
-  recordWorkGraphEmailProviderEvent,
-  type WorkGraphAction,
-} from "./workforce/work-graph.js";
+import { recordWorkGraphEmailProviderEvent } from "./workforce/work-graph.js";
+import { createWorkforceAuthority } from "./workforce/workforce-authority.js";
+import { registerWorkforceRoutes } from "./workforce/workforce-routes.js";
+import { createHostedIntakeWorkflowService } from "./workforce/hosted-intake-workflows-service.js";
+import { startHostedIntakeWorkflowRunner } from "./workforce/hosted-intake-workflows-runner.js";
 import {
   getAutonomousSecurityScanStatus,
   startAutonomousSecurityScanScheduler,
@@ -979,18 +974,6 @@ const workspaceRecordSafety = {
   outbound_action_executed: false,
   public_exposure_changed: false,
 } as const;
-
-function workGraphExecutionTruth(actions: WorkGraphAction[]) {
-  const providerCalled = actions.some((action) => (
-    action.receipt?.artifactType === "provider_email_message"
-    && Boolean(action.receipt.providerReceipt?.messageId)
-  ));
-  return {
-    provider_called: providerCalled,
-    outbound_action_executed: providerCalled,
-    public_exposure_changed: false,
-  } as const;
-}
 
 async function moduleAccessForSession(session: AccessSession, moduleId: string, requestedTenantId?: unknown) {
   const tenantId = customizationTenantForSession(session, typeof requestedTenantId === "string" ? requestedTenantId : undefined);
@@ -2012,169 +1995,14 @@ app.delete("/api/workspace-approvals/:approvalId", async (request, reply) => {
   return { ok: true, tenant_id: tenantId, approval: result.result, document: publicWorkspaceApprovalDocument(result.document), approval_execution_implemented: false, ...workspaceRecordSafety };
 });
 
-/* ---------------- authoritative workforce heartbeat ----------------
-   This is the first complete owner loop: propose -> approve when required ->
-   execute -> read-back verification -> durable receipt. It is deliberately
-   separate from the legacy workspace approval list so old approval records
-   are preserved and never reinterpreted as executable instructions. */
-const WorkGraphCreateBodySchema = z.object({
-  tenant_id: z.string().trim().max(120).optional(),
-  action: z.unknown(),
-  idempotency_key: z.string().trim().min(1).max(180),
-  correlation_id: z.string().trim().min(1).max(180).optional(),
-});
-const WorkGraphDecisionBodySchema = z.object({
-  tenant_id: z.string().trim().max(120).optional(),
-  decision: z.enum(["approve", "reject"]),
-  note: z.string().trim().max(1200).optional(),
-});
-const WorkGraphListQuerySchema = z.object({
-  tenant_id: z.string().trim().max(120).optional(),
-  type: z.string().trim().max(80).optional(),
-  status: z.enum(["awaiting_approval", "executing", "verified_complete", "blocked", "failed", "rejected"]).optional(),
-  limit: z.coerce.number().int().min(1).max(200).optional().default(100),
-});
-
-app.get("/api/workforce/heartbeat", async (request, reply) => {
-  const session = requireAccessSession(request, reply);
-  if (!session) return reply;
-  const parsed = CustomizationTenantQuerySchema.safeParse(request.query ?? {});
-  if (!parsed.success) return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
-  const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
-  const heartbeat = await getWorkGraphHeartbeat(tenantId, session.id);
-  return {
-    ok: true,
-    tenant_id: tenantId,
-    heartbeat,
-    execution: {
-      internal_actions: "enabled",
-      verification: "read_back_required",
-      external_actions: "connector_gated",
-    },
-    ...workGraphExecutionTruth([
-      ...heartbeat.needsYou,
-      ...heartbeat.inMotion,
-      ...heartbeat.verified,
-      ...heartbeat.blocked,
-    ]),
-  };
-});
-
-app.get("/api/workforce/actions/:actionId", async (request, reply) => {
-  const session = requireAccessSession(request, reply);
-  if (!session) return reply;
-  const params = (request.params ?? {}) as { actionId?: string };
-  const parsed = CustomizationTenantQuerySchema.safeParse(request.query ?? {});
-  if (!parsed.success) return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
-  const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
-  const document = await getWorkGraphDocument(tenantId, session.id);
-  const action = document.actions.find((candidate) => candidate.id === String(params.actionId || ""));
-  if (!action) return reply.status(404).send({ ok: false, error: "Work action not found for this organization." });
-  return { ok: true, tenant_id: tenantId, action: publicWorkGraphAction(action), audit: document.audit.filter((event) => event.actionId === action.id), ...workGraphExecutionTruth([action]) };
-});
-
-app.get("/api/workforce/actions", async (request, reply) => {
-  const session = requireAccessSession(request, reply);
-  if (!session) return reply;
-  const parsed = WorkGraphListQuerySchema.safeParse(request.query ?? {});
-  if (!parsed.success) return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
-  const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
-  const document = await getWorkGraphDocument(tenantId, session.id);
-  const matching = document.actions
-    .filter((action) => !parsed.data.type || action.type === parsed.data.type)
-    .filter((action) => !parsed.data.status || action.status === parsed.data.status)
-    .sort((left, right) => right.updatedAt.localeCompare(left.updatedAt));
-  return {
-    ok: true,
-    tenant_id: tenantId,
-    actions: matching.slice(0, parsed.data.limit).map(publicWorkGraphAction),
-    total: matching.length,
-    document_version: document.version,
-    checksum: document.checksum,
-    generated_at: new Date().toISOString(),
-    ...workGraphExecutionTruth(matching),
-  };
-});
-
-app.post("/api/workforce/actions", async (request, reply) => {
-  const session = requireAccessSession(request, reply);
-  if (!session) return reply;
-  if (!canWriteCrm(session)) return reply.status(403).send({ ok: false, error: "Organization write access is required to create work." });
-  const parsed = WorkGraphCreateBodySchema.safeParse(request.body ?? {});
-  if (!parsed.success) return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
-  const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
-  try {
-    const result = await proposeWorkAction({
-      tenantId,
-      actor: session.id,
-      action: parsed.data.action,
-      idempotencyKey: parsed.data.idempotency_key,
-      correlationId: parsed.data.correlation_id,
-    });
-    return {
-      ok: true,
-      tenant_id: tenantId,
-      action: publicWorkGraphAction(result.result.action),
-      replayed: result.result.replayed,
-      execution_implemented: true,
-      ...workGraphExecutionTruth([result.result.action]),
-    };
-  } catch (error) {
-    return reply.status(400).send({ ok: false, error: error instanceof Error ? error.message : "Work action could not be created." });
-  }
-});
-
-app.post("/api/workforce/actions/:actionId/decision", async (request, reply) => {
-  const session = requireAccessSession(request, reply);
-  if (!session) return reply;
-  const params = (request.params ?? {}) as { actionId?: string };
-  const parsed = WorkGraphDecisionBodySchema.safeParse(request.body ?? {});
-  if (!parsed.success) return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
-  const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
-  if (!canDecideWorkspaceApprovals(session, tenantId)) {
-    return reply.status(403).send({ ok: false, error: "Work decisions require an organization owner or administrator." });
-  }
-  try {
-    const result = await decideWorkAction({
-      tenantId,
-      actionId: String(params.actionId || ""),
-      actor: session.id,
-      decision: parsed.data.decision,
-      note: parsed.data.note,
-    });
-    return {
-      ok: true,
-      tenant_id: tenantId,
-      action: publicWorkGraphAction(result.result.action),
-      replayed: result.result.replayed,
-      execution_implemented: true,
-      ...workGraphExecutionTruth([result.result.action]),
-    };
-  } catch (error) {
-    const message = error instanceof Error ? error.message : "Work decision could not be recorded.";
-    return reply.status(/not found/i.test(message) ? 404 : 400).send({ ok: false, error: message });
-  }
-});
-
-app.post("/api/workforce/actions/decide-all-safe", async (request, reply) => {
-  const session = requireAccessSession(request, reply);
-  if (!session) return reply;
-  const parsed = CustomizationTenantQuerySchema.safeParse(request.body ?? {});
-  if (!parsed.success) return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
-  const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
-  if (!canDecideWorkspaceApprovals(session, tenantId)) {
-    return reply.status(403).send({ ok: false, error: "Bulk work decisions require an organization owner or administrator." });
-  }
-  const result = await decideAllSafeWorkActions({ tenantId, actor: session.id });
-  return {
-    ok: true,
-    tenant_id: tenantId,
-    completed: result.result.completed.map(publicWorkGraphAction),
-    skipped_external: result.result.skippedExternal,
-    execution_implemented: true,
-    ...workspaceRecordSafety,
-  };
-});
+/* Current-session workforce routes and the fixed, explicitly enabled intake recipe. */
+const workforceAuthority = createWorkforceAuthority();
+const workforceMaintenanceGeneration = process.env.PHANTOMFORCE_WORKFORCE_MAINTENANCE_GENERATION;
+const workforceMaintenanceReady = () => process.env.PHANTOMFORCE_WORKFORCE_MAINTENANCE_READY === "true"
+  && typeof workforceMaintenanceGeneration === "string" && /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u.test(workforceMaintenanceGeneration)
+  && process.env.PHANTOMFORCE_WORKFORCE_MAINTENANCE_GENERATION === workforceMaintenanceGeneration;
+const hostedIntakeWorkflowService = createHostedIntakeWorkflowService({ authority: workforceAuthority, maintenanceReady: workforceMaintenanceReady });
+registerWorkforceRoutes(app, { authority: workforceAuthority, workflowService: hostedIntakeWorkflowService, maintenanceReady: workforceMaintenanceReady });
 
 app.get("/api/managed-growth/report", async (request, reply) => {
   const session = requireAccessSession(request, reply);
@@ -14621,6 +14449,7 @@ export { app };
 
 let stopAutonomousSecurityScanner: (() => void) | null = null;
 let stopAutomationEngine: (() => void) | null = null;
+let stopHostedIntakeWorkflowRunner: (() => void) | null = null;
 let stopVacationModeEngine: (() => boolean) | null = null;
 let stopAdminProviderMonitor: (() => void) | null = null;
 let stopSocialPublicationScheduler: (() => void) | null = null;
@@ -14689,6 +14518,8 @@ app.addHook("onClose", async () => {
   bambuCollector = null;
   stopAutonomousSecurityScanner?.();
   stopAutonomousSecurityScanner = null;
+  stopHostedIntakeWorkflowRunner?.();
+  stopHostedIntakeWorkflowRunner = null;
   stopAutomationEngine?.();
   stopAutomationEngine = null;
   stopVacationModeEngine?.();
@@ -14716,6 +14547,7 @@ if (process.env.PHANTOMFORCE_SERVER_LISTEN !== "false") {
     operationsInboxRetentionTimer.unref();
     stopAutonomousSecurityScanner = startAutonomousSecurityScanScheduler(app.log);
     stopAutomationEngine = startAutomationEngine(app.log);
+    stopHostedIntakeWorkflowRunner = startHostedIntakeWorkflowRunner(hostedIntakeWorkflowService, { logger: app.log });
     stopVacationModeEngine = startVacationModeEngine(app.log);
     stopAdminProviderMonitor = startAdminProviderHealthMonitor(app.log);
     stopSocialPublicationScheduler = startSocialPublicationScheduler(app.log);

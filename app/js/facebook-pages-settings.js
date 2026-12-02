@@ -1,8 +1,8 @@
 /* The existing Facebook card owns this child controller. No legacy account
  * catalog or browser persistence carries these Page identities or OAuth data. */
-import { currentTenantId, session } from "./store.js?v=phantom-live-20261202-273";
-import { createFacebookPagesClient, createFacebookPopupFlow, facebookPostReactionCandidateId } from "./facebook-pages-client.js?v=phantom-live-20261202-273";
-import { createAnalyticsSourceClient } from "./analytics-source-client.js?v=phantom-live-20261202-273";
+import { currentTenantId, session } from "./store.js?v=phantom-live-20261202-274";
+import { createFacebookPagesClient, createFacebookPopupFlow, facebookPostReactionCandidateId } from "./facebook-pages-client.js?v=phantom-live-20261202-274";
+import { createAnalyticsSourceClient } from "./analytics-source-client.js?v=phantom-live-20261202-274";
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const date = value => Number.isFinite(Date.parse(value || "")) ? new Date(value).toLocaleString() : "Not synced yet";
 const safeLink = value => { try { const url = new URL(value); return url.protocol === "https:" && !url.username && !url.password && ["facebook.com", "fb.com"].some(host => url.hostname === host || url.hostname.endsWith("." + host)) ? url.href : ""; } catch { return ""; } };

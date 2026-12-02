@@ -122,6 +122,15 @@ export const TaskCreateActionSchema = ActionBaseSchema.extend({
 });
 export type TaskCreateAction = z.infer<typeof TaskCreateActionSchema>;
 
+// Created only by the authenticated hosted-intake recipe. Approval records an
+// internal outcome; it cannot send or publish the visitor's submission.
+export const IntakeReviewActionSchema = ActionBaseSchema.extend({
+  type: z.literal("intake.review"),
+  policy: z.object({ surface: z.literal("internal"), reversible: z.literal(true), requiresApproval: z.literal(true) }),
+  payload: z.object({ title: z.literal("Review hosted intake follow-up"), taskId: z.string().uuid(), sourceRef: z.string().regex(/^[a-f0-9]{64}$/) }).strict(),
+});
+export type IntakeReviewAction = z.infer<typeof IntakeReviewActionSchema>;
+
 export const ContactUpsertActionSchema = ActionBaseSchema.extend({
   type: z.literal("contact.upsert"),
   policy: z.object({
@@ -219,6 +228,7 @@ export const ActionSchema = z.union([
   CalendarEventCommitActionSchema,
   NoteCreateActionSchema,
   TaskCreateActionSchema,
+  IntakeReviewActionSchema,
   ContactUpsertActionSchema,
   ApprovalDecisionActionSchema,
   ClientAccessUpdateActionSchema,
@@ -234,6 +244,7 @@ export const ACTION_SCHEMAS = {
   "calendar.event.commit": CalendarEventCommitActionSchema,
   "note.create": NoteCreateActionSchema,
   "task.create": TaskCreateActionSchema,
+  "intake.review": IntakeReviewActionSchema,
   "contact.upsert": ContactUpsertActionSchema,
   "approval.decision": ApprovalDecisionActionSchema,
   "client.access.update": ClientAccessUpdateActionSchema,

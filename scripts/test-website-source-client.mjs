@@ -32,7 +32,8 @@ const contactHtml = `<a href="${row().contact.url.replaceAll('&','&amp;')}" data
 check(!/localStorage\.|sessionStorage\.|indexedDB\.|\bconsole\./u.test(readFileSync(new URL('../app/js/website-source-client.js',import.meta.url),'utf8')),'Website settings never persist data or log private responses');
 {
  const main=readFileSync(new URL('../app/js/main.js',import.meta.url),'utf8'),index=readFileSync(new URL('../app/index.html',import.meta.url),'utf8');
- check(/"business-channels"\s*:\s*\["\/app\/website-sources\.css\?v=phantom-live-[^"]+"\]/u.test(main),'The actual Channels route registers its website stylesheet in the existing lazy bundle loader');
+ const channelStyles=main.match(/"business-channels"\s*:\s*\[([^\]]*)\]/u)?.[1]||'';
+ check([...channelStyles.matchAll(/"([^"]+)"/gu)].some(match=>/^\/app\/website-sources\.css\?v=phantom-live-[^"\s]+$/u.test(match[1])),'The actual Channels route registers its website stylesheet in the existing lazy bundle loader');
  check(!/<link\b[^>]*href=["'][^"']*website-sources\.css/iu.test(index)&&!readFileSync(new URL('../app/business-workspaces.css',import.meta.url),'utf8').includes('.website-source-card'),'Website-only styles stay outside the initial application stylesheet budget');
 }
 console.log(JSON.stringify({ok:true,suite:'website-source-client',checks,syntheticOnly:true}));

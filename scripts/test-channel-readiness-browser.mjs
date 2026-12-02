@@ -12,7 +12,8 @@ const artifacts = path.join(root, 'tmp/channel-readiness-browser', new Date().to
 mkdirSync(artifacts, { recursive: true });
 const chrome = [process.env.CHROME_PATH, 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', '/usr/bin/chromium', '/usr/bin/google-chrome'].filter(Boolean).find(existsSync);
 assert.ok(chrome, 'An installed owned headless browser is required');
-const lazyStyle = readFileSync(path.join(root, 'app/js/main.js'), 'utf8').match(/"business-channels"\s*:\s*\["([^"]+)"\]/u)?.[1];
+const channelStyles = readFileSync(path.join(root, 'app/js/main.js'), 'utf8').match(/"business-channels"\s*:\s*\[([^\]]*)\]/u)?.[1] || '';
+const lazyStyle = [...channelStyles.matchAll(/"([^"]+)"/gu)].map(match => match[1]).find(href => href.startsWith('/app/website-sources.css?v='));
 assert.ok(lazyStyle?.startsWith('/app/website-sources.css?v='), 'Actual Channels route owns its lazy stylesheet');
 const now = Date.now(), formId = 'F'.repeat(43), sessionId = CHANNEL_METADATA_DEFAULTS.sessionId;
 const metadataPaths = new Map([

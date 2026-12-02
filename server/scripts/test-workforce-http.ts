@@ -2,6 +2,10 @@ import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import Fastify from "fastify";
+import type { AccessSession } from "../src/access/session.js";
+import { createWorkforceAuthority } from "../src/workforce/workforce-authority.js";
+import { registerWorkforceRoutes } from "../src/workforce/workforce-routes.js";
 
 const root = await mkdtemp(join(tmpdir(), "phantomforce-workforce-http-"));
 process.env.NODE_ENV = "development";
@@ -12,10 +16,12 @@ process.env.PHANTOMFORCE_SERVER_LISTEN = "false";
 process.env.PHANTOMFORCE_SERVER_LOGGER = "false";
 process.env.PHANTOMFORCE_WORK_GRAPH_DIR = root;
 
-const { app } = await import("../src/index.js");
-
 const readJson = <T>(response: { body: string }) => JSON.parse(response.body) as T;
 const ownerTenant = "http-workforce-owner";
+const origin="https://app.phantomforce.online",ownerSession="fixture-workforce-owner-session",clientSession="fixture-workforce-client-session",ownerToken="fixture-owner-token",clientToken="fixture-client-token";
+function session(id:string):AccessSession{return {id:"db:"+id,userId:id===ownerSession?"fixture-owner":"fixture-client",authSessionId:id,label:"Synthetic DB session",role:"client",canManageAccess:false,memberships:[{orgId:id===ownerSession?ownerTenant:"http-other-business",orgName:"Synthetic",role:id===ownerSession?"owner":"client"}]};}
+const authority=createWorkforceAuthority({loadLogin:async id=>[ownerSession,clientSession].includes(id)?session(id):undefined,loadEnablingUser:async(userId,tenantId)=>userId==="fixture-owner"&&tenantId===ownerTenant?{userId,tenantId,role:"owner",canWrite:true}:undefined});
+const app=Fastify({logger:false});registerWorkforceRoutes(app,{authority,graphRoot:root,authorize:(request,reply)=>{const token=request.headers.authorization;if(token==="Bearer "+ownerToken)return session(ownerSession);if(token==="Bearer "+clientToken)return session(clientSession);reply.code(401).send({ok:false});}});
 
 try {
   const unauthorized = await app.inject({ method: "GET", url: `/api/workforce/heartbeat?tenant_id=${ownerTenant}` });
@@ -23,15 +29,7 @@ try {
   const unauthorizedList = await app.inject({ method: "GET", url: `/api/workforce/actions?tenant_id=${ownerTenant}&type=email.send` });
   assert.equal(unauthorizedList.statusCode, 401, "the action list must reject anonymous reads");
 
-  const login = await app.inject({
-    method: "POST",
-    url: "/auth/demo-login",
-    payload: { sessionId: "admin-jordan" },
-  });
-  assert.equal(login.statusCode, 200);
-  const ownerToken = readJson<{ token: string }>(login).token;
-  assert.ok(ownerToken);
-  const ownerHeaders = { authorization: `Bearer ${ownerToken}` };
+  const ownerHeaders = { authorization: `Bearer ${ownerToken}`,"x-phantomforce-business":ownerTenant,origin,"content-type":"application/json" };
 
   const action = {
     type: "task.create",
@@ -132,22 +130,16 @@ try {
   assert.equal(heartbeat.execution.external_actions, "connector_gated");
   assert.equal(heartbeat.outbound_action_executed, false);
 
-  const clientLogin = await app.inject({
-    method: "POST",
-    url: "/auth/demo-login",
-    payload: { sessionId: "client-sports-demo" },
-  });
-  const clientToken = readJson<{ token: string }>(clientLogin).token;
   const crossTenant = await app.inject({
     method: "GET",
     url: `/api/workforce/heartbeat?tenant_id=${ownerTenant}`,
-    headers: { authorization: `Bearer ${clientToken}` },
+    headers: { authorization: `Bearer ${clientToken}`,"x-phantomforce-business":ownerTenant },
   });
   assert.equal(crossTenant.statusCode, 403, "an ordinary client cannot read another tenant's work graph");
   const crossTenantList = await app.inject({
     method: "GET",
     url: `/api/workforce/actions?tenant_id=${ownerTenant}&type=email.send`,
-    headers: { authorization: `Bearer ${clientToken}` },
+    headers: { authorization: `Bearer ${clientToken}`,"x-phantomforce-business":ownerTenant },
   });
   assert.equal(crossTenantList.statusCode, 403, "an ordinary client cannot list another tenant's email actions");
 

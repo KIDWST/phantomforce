@@ -177,7 +177,10 @@
     "test:native-gmail:multi:startup": "node scripts/test-gmail-migration-startup.mjs",
     "test:social:multi": "node --import tsx server/scripts/test-legacy-social-provider-identities.ts && node --import tsx server/scripts/test-social-accounts-custody.ts && node --import tsx server/scripts/test-social-accounts-startup.ts && node --import tsx server/scripts/test-generic-social-accounts.ts && node scripts/test-social-multiple-accounts-client.mjs && node scripts/test-social-multi-analytics.mjs",
     "test:social:multi:browser": "node scripts/test-social-multiple-accounts-browser.mjs && node scripts/test-social-multi-analytics-browser.mjs",
-    "test:social:multi:startup": "node scripts/test-social-accounts-startup.mjs"
+    "test:social:multi:startup": "node scripts/test-social-accounts-startup.mjs",
+    "test:internal-workflows": "node --import tsx server/scripts/test-work-graph-durability.ts && node --import tsx server/scripts/test-work-graph-recovery.ts && node --import tsx server/scripts/test-workforce-intake-authority.ts && node --import tsx server/scripts/test-hosted-intake-workflows-runtime.ts && node --import tsx server/scripts/test-hosted-intake-workflows-http.ts && node scripts/test-intake-workflow-client.mjs",
+    "test:internal-workflows:browser": "node scripts/test-intake-workflows-browser.mjs",
+    "test:internal-workflows:startup": "powershell -NoProfile -ExecutionPolicy Bypass -File ops/admin-live/Test-HermesWorkforceStartup.ps1"
   },
   "engines": {
     "node": ">=22"

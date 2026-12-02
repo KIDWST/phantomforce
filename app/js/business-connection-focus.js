@@ -1,6 +1,6 @@
 /* Explicit navigation intent only: no persistence, provider calls or authorization. */
-const TARGETS = new Set(['gmail', 'youtube', 'facebook', 'instagram', 'tiktok', 'x', 'linkedin', 'pinterest', 'website']);
-const surfaceFor = target => target === 'website' ? 'website' : target === 'gmail' ? 'gmail' : 'social';
+const TARGETS = new Set(['gmail', 'youtube', 'facebook', 'instagram', 'tiktok', 'x', 'linkedin', 'pinterest', 'website', 'intake']);
+const surfaceFor = target => ['website', 'intake'].includes(target) ? target : target === 'gmail' ? 'gmail' : 'social';
 const SCOPED_EVENTS = ['pf:business-switch-start', 'pf:session-change', 'pagehide'];
 export function createBusinessConnectionFocus({ getScope, navigate, eventTarget = globalThis.window }) {
   let pending = null, targetRoute = '', generation = 0, disposed = false;
@@ -15,7 +15,7 @@ export function createBusinessConnectionFocus({ getScope, navigate, eventTarget 
     open(provider) {
       if (disposed || !TARGETS.has(provider)) return false;
       const captured = scope(); if (!captured) return false;
-      const route = provider === 'website' ? 'business-channels' : provider === 'gmail' ? 'settings' : 'business-social';
+      const route = ['website', 'intake'].includes(provider) ? 'business-channels' : provider === 'gmail' ? 'settings' : 'business-social';
       const revision = ++generation; pending = { provider, captured, revision }; targetRoute = route;
       try { if (navigate(route) !== false) return true; } catch {}
       clear(); return false;

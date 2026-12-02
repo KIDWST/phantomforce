@@ -104,6 +104,15 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **2026-12-02 - internal hosted intake follow-up:** build
+  `phantom-live-20261202-274` adds explicit manager Enable, exact new-submission
+  boundaries, durable tasks and protected internal review receipts across
+  Overview, Channels and Automation. Browser plans remain preparation only;
+  review does not complete follow-up or send anything. Current authority,
+  original-source fences and authenticated scoped crash recovery are required.
+  See `docs/quality/INTERNAL_INTAKE_WORKFLOWS_20261202.md` for verification and
+  incompatible-downgrade/uncorrelated-lock limits. Real activation and activity
+  remain separate from setup and synthetic verification.
 - **2026-12-02 - independent generic social accounts:** build
   `phantom-live-20261202-273` supports sixteen TikTok/X/LinkedIn/Pinterest
   accounts per workspace/provider with exact account controls, explicit LinkedIn

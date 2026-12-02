@@ -8,6 +8,7 @@ const must = (source, pattern, message) => assert.match(source, pattern, message
 const files = {
   legacyStore: read("server/src/crm/crm-pipeline-store.ts"),
   server: read("server/src/index.ts"),
+  workforceRoutes: read("server/src/workforce/workforce-routes.ts"),
   coreClient: read("app/js/store.js"),
   orgClient: read("app/js/orgs.js"),
   workspaces: read("app/js/workspaces.js"),
@@ -71,7 +72,8 @@ must(files.workspaces, /lead\.ws === ws && isFollowUpRelationship\(lead\)/u, "Fo
 must(files.workspaces, /Show email activity details/u, "Follow-ups must expose the account email queue and reply stream inside Relationships.");
 must(files.workspaces, /proposeWorkGraphAction/u, "CRM sends must enter the durable work graph.");
 must(files.orgClient, /export async function fetchWorkGraphActions/u, "The browser must be able to rebuild the email queue from tenant-scoped server actions.");
-must(files.server, /app\.get\("\/api\/workforce\/actions"[\s\S]*document_version[\s\S]*checksum/u, "The work graph must expose an authenticated durable action listing.");
+must(files.server, /registerWorkforceRoutes\(app,/u, "The actual server must register the shared current-authority workforce boundary.");
+must(files.workforceRoutes, /app\.get\("\/api\/workforce\/actions",readOptions,route\("read"[\s\S]*document_version[\s\S]*checksum/u, "The work graph must expose an authenticated durable action listing.");
 must(files.workspaces, /fetchWorkGraphActions\(\{ type: "email\.send", limit: 200 \}\)[\s\S]*serverBacked: true/u, "Relationships must hydrate server-backed email history after refresh.");
 must(files.workspaces, /fetchWorkGraphActions\(\{ type: "email\.draft", limit: 200 \}\)[\s\S]*preparedByPhantomBot: isPreparedDraft/u, "Relationships must hydrate PhantomBot-prepared email drafts into the account queue.");
 must(files.workspaces, /policy:\s*\{ surface: "external", reversible: false, requiresApproval: true \}/u, "Every CRM send must require owner approval.");

@@ -115,6 +115,9 @@ export const WorkflowSchema = z.object({
   id: z.string().regex(/^[a-z][a-z0-9_]{1,39}$/),
   name: SafeLabelSchema,
   enabled: z.boolean().default(false),
+  // A published recipe is a declaration. Only a separate owner activation
+  // receipt may authorize its fixed internal runner.
+  recipe: z.literal("hosted_intake_followup_v1").optional(),
   trigger: z.enum(["record_created", "record_updated", "schedule", "form_submitted", "manual"]),
   actions: z.array(z.object({
     type: z.enum(["internal_update", "ai_draft", "notify", "request_approval", "connector_action"]),
