@@ -1,10 +1,12 @@
-import { createGmailMailboxClient, createGmailPopupFlow } from "./gmail-mailbox-client.js?v=phantom-live-20261130-270";
-import { mailboxEscape as esc } from "./gmail-mailbox-inbox.js?v=phantom-live-20261130-270";
+import { createGmailMailboxClient, createGmailPopupFlow } from "./gmail-mailbox-client.js?v=phantom-live-20261202-271";
+import { mailboxEscape as esc } from "./gmail-mailbox-inbox.js?v=phantom-live-20261202-271";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261202-271";
 const mounted = new WeakMap();
 export function renderGmailMailboxSettings(root, options = {}) {
   mounted.get(root)?.destroy();
   const tenantId = options.getTenant?.(), state = { loaded: false, busy: false, data: null, error: "", notice: "", autoSync: false, dedicated: false, confirming: "" };
   let disposed = false;
+  let selectionFocused = false;
   const controller = { destroy() { if (disposed) return; disposed = true; popup.destroy(); client.destroy(); state.data = null; if (mounted.get(root) === controller) { mounted.delete(root); root.replaceChildren(); } }, refresh };
   const client = createGmailMailboxClient({ ...options, tenantId, isActive: () => root.isConnected && mounted.get(root) === controller, onInvalidate: controller.destroy });
   const popup = createGmailPopupFlow({ client, onNotice: notice => { if (client.active()) { state.notice = notice; paint(); } } });
@@ -51,6 +53,10 @@ export function renderGmailMailboxSettings(root, options = {}) {
     root.querySelectorAll("[data-gm-disconnect]").forEach(button => button.onclick = () => { state.confirming = button.dataset.gmDisconnect; paint(); root.querySelector("[data-gm-confirm-disconnect]")?.focus(); });
     root.querySelector("[data-gm-cancel-disconnect]")?.addEventListener("click", () => { state.confirming = ""; paint(); });
     root.querySelectorAll("[data-gm-confirm-disconnect]").forEach(button => button.onclick = () => { const row = rowFor(button.dataset.gmConfirmDisconnect); if (row) void action(() => client.disconnect(row), "Mailbox disconnected from this workspace. Saved mail and triage were removed."); });
+    if (options.selectedProvider === 'gmail' && !selectionFocused && (options.isConnectionFocusCurrent?.() ?? true)) {
+      root.setAttribute('role', 'region'); root.setAttribute('aria-label', 'Workspace Gmail inbox');
+      selectionFocused = focusBusinessConnection(root, { isCurrent: () => client.active() && (options.isConnectionFocusCurrent?.() ?? true) });
+    }
   }
   paint(); void refresh(); return controller;
 }

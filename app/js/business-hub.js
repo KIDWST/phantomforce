@@ -1,10 +1,12 @@
-import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261130-270";
-import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261130-270";
-import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261130-270";
-import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261130-270";
-import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261130-270";
-import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261130-270";
-import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261130-270";
+import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261202-271";
+import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261202-271";
+import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261202-271";
+import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261202-271";
+import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261202-271";
+import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261202-271";
+import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261202-271";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261202-271";
+import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261202-271";
 
 const mounted = new WeakMap();
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -83,11 +85,21 @@ export function renderBusinessHub(root, options = {}) {
   mounted.set(root, state);
   let intakeController = null, websiteController = null, channelController = null;
   let customSummaryController = null, customSummaryRoot = null, mountObserver = null;
-  state.disposeChildren = () => { channelController?.destroy(); websiteController?.destroy(); intakeController?.destroy(); customSummaryController?.destroy(); mountObserver?.disconnect(); globalThis.window?.removeEventListener?.('pf:business-switch-failed', restoreSummary); };
+  let pulseController = null, pulseRoot = null;
+  let websiteSelectionFocused = false;
+  state.disposeChildren = () => { pulseController?.destroy(); channelController?.destroy(); websiteController?.destroy(); intakeController?.destroy(); customSummaryController?.destroy(); mountObserver?.disconnect(); globalThis.window?.removeEventListener?.('pf:business-switch-failed', restoreSummary); };
   const active = () => !state.disposed && mounted.get(root) === state && currentWs() === businessId;
   const currentRecord = (id) => state.records.find((record) => record.id === id && recordScope(record) === businessId);
   const navigate = (route) => { if (active()) options.navigate?.(route); };
   const notify = (message) => { state.notice = message; options.notify?.(profile.name, message); };
+  function mountPulse(slot) {
+    pulseController?.destroy(); pulseRoot = slot;
+    pulseController = renderWorkspacePulse(slot, { getTenant: () => currentWs(), getToken: () => session.token?.() || '', getSessionId: () => ctx.session?.sessionId || '',
+      getIdentity: () => JSON.stringify([session.token?.() || '', ctx.session?.sessionId || '', ctx.session?.userId || '']), isActive: active,
+      workspaceName: profile.name, intentChannels: profile.channels,
+      onOpenConnection: provider => { if (active()) options.onOpenConnection ? options.onOpenConnection(provider) : navigate(provider === 'gmail' ? 'settings' : 'business-social'); },
+      onOpenChannels: () => navigate('business-channels'), onOpenWebsite: () => { if (active()) options.onOpenWebsite ? options.onOpenWebsite() : navigate('business-channels'); }, onOpenInbox: () => navigate('comms'), onOpenAnalytics: () => navigate('analytics') });
+  }
   function mountSummary(slot) {
     customSummaryController?.destroy(); customSummaryRoot = slot;
     customSummaryController = renderCustomRecordsSummary(slot, { getTenant: () => currentWs(), getToken: () => session.token?.() || '', getSessionId: () => ctx.session?.sessionId || '', workspaceName: profile.name, isActive: active, onOpenRecords: () => navigate('business-records') });
@@ -97,6 +109,10 @@ export function renderBusinessHub(root, options = {}) {
     websiteController = renderWebsiteSourceSettings(slot, { getTenant: () => currentWs(), getToken: () => session.token?.() || '', getSessionId: () => ctx.session?.sessionId || '',
       getIdentity: () => JSON.stringify([session.token?.() || '', ctx.session?.sessionId || '', ctx.session?.userId || '']), isActive: active,
       onOpenSites: () => navigate('sites'), onOpenAnalytics: () => navigate('analytics'), onOpenInbox: () => navigate('comms') });
+    if (options.initialChannelFocus === 'website' && !websiteSelectionFocused) {
+      slot.setAttribute('role', 'region'); slot.setAttribute('aria-label', 'Website setup');
+      websiteSelectionFocused = focusBusinessConnection(slot, { isCurrent: () => active() && (options.isConnectionFocusCurrent?.() ?? true) });
+    }
   }
   function mountIntake(slot) {
     intakeController?.destroy();
@@ -106,11 +122,13 @@ export function renderBusinessHub(root, options = {}) {
     channelController?.destroy();
     channelController = renderChannelReadiness(slot, { getTenant: () => currentWs(), getToken: () => session.token?.() || '', getSessionId: () => ctx.session?.sessionId || '',
       getIdentity: () => JSON.stringify([session.token?.() || '', ctx.session?.sessionId || '', ctx.session?.userId || '']), isActive: active, intentChannels: profile.channels,
-      onOpenConnection: provider => navigate(provider === 'gmail' ? 'settings' : 'business-social'), onOpenInbox: () => navigate('comms'), onOpenAnalytics: () => navigate('analytics') });
+      onOpenConnection: provider => { if (!active()) return; if (options.onOpenConnection) options.onOpenConnection(provider); else navigate(provider === 'gmail' ? 'settings' : 'business-social'); }, onOpenInbox: () => navigate('comms'), onOpenAnalytics: () => navigate('analytics') });
   }
   function restoreSummary() {
     queueMicrotask(() => {
       if (!active()) return;
+      const dailySlot = root.querySelector('[data-workspace-pulse-mount]');
+      if (dailySlot && !dailySlot.querySelector('[data-workspace-pulse]')) mountPulse(dailySlot);
       const channelSlot = root.querySelector('[data-channel-readiness-mount]');
       if (channelSlot && !channelSlot.querySelector('[data-channel-readiness]')) mountChannels(channelSlot);
       const intakeSlot = root.querySelector('[data-workspace-intake-settings]');
@@ -137,7 +155,7 @@ export function renderBusinessHub(root, options = {}) {
       state.records = []; state.status = "error"; state.error = error.message || "Workspace records could not load.";
     }
     paint();
-    if (refreshSummary) void customSummaryController?.refresh();
+    if (refreshSummary) { void customSummaryController?.refresh(); void pulseController?.refresh(); }
   }
 
   async function save(item, existingId = "", expectedVersion) {
@@ -300,9 +318,14 @@ export function renderBusinessHub(root, options = {}) {
       ${state.error ? `<div class="business-alert" role="alert">${esc(state.error)}</div>` : ""}${state.notice ? `<div class="business-notice" role="status">${esc(state.notice)}</div>` : ""}
       ${state.section !== "channels" && state.status === "ready" && !state.canManage ? '<div class="business-notice">View-only access. Your business administrator manages records.</div>' : ""}
       ${editorView()}
-      ${state.section === "overview" ? `<div class="business-page-heading"><h1>${profile.id === "client-chicagoshots" ? "Studio desk" : profile.id === "occasionally-odd" ? "Workroom" : "Project desk"}</h1><p class="business-muted">${profile.id === "client-chicagoshots" ? "Shoots, edits, and client handoffs — in priority order." : "Deadlines, reviews, and the next steps for your saved work."}</p></div>${metrics()}${focusView()}${remote ? '<div data-custom-records-summary></div>' : ''}${workList()}` : state.section === "calendar" ? calendarView() : state.section === "templates" ? templatesView() : state.section === "assets" ? assetsView() : state.section === "channels" ? channelsView() : workList()}
+      ${state.section === "overview" ? `<div class="business-page-heading"><h1>${profile.id === "client-chicagoshots" ? "Studio desk" : profile.id === "occasionally-odd" ? "Workroom" : "Project desk"}</h1><p class="business-muted">${profile.id === "client-chicagoshots" ? "Shoots, edits, and client handoffs — in priority order." : "Deadlines, reviews, and the next steps for your saved work."}</p></div>${remote ? '<div data-workspace-pulse-mount></div>' : ''}${metrics()}${focusView()}${remote ? '<div data-custom-records-summary></div>' : ''}${workList()}` : state.section === "calendar" ? calendarView() : state.section === "templates" ? templatesView() : state.section === "assets" ? assetsView() : state.section === "channels" ? channelsView() : workList()}
     </div>`;
     bind();
+    const dailySlot = root.querySelector('[data-workspace-pulse-mount]');
+    if (dailySlot) {
+      if (pulseRoot && pulseController?.active() && pulseRoot.querySelector('[data-workspace-pulse]')) dailySlot.replaceWith(pulseRoot);
+      else mountPulse(dailySlot);
+    } else { pulseController?.destroy(); pulseController = null; pulseRoot = null; }
     const channelRoot = root.querySelector('[data-channel-readiness-mount]');
     if (channelRoot) mountChannels(channelRoot);
     const websiteRoot = root.querySelector('[data-website-source-mount]');

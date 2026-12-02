@@ -169,7 +169,9 @@
     "test:website-sources": "node --import tsx server/scripts/test-website-source-authority.ts && node --import tsx server/scripts/test-website-source-store.ts && node --import tsx server/scripts/test-website-source-boundaries.ts && node --import tsx server/scripts/test-website-source-maintenance.ts && node --import tsx server/scripts/test-website-source-http.ts && node --import tsx server/scripts/test-website-source-projections.ts && node --import tsx server/scripts/test-website-source-client-http.ts",
     "test:website-sources:browser": "node scripts/test-website-source-client.mjs && node scripts/test-website-source-browser.mjs && node scripts/test-website-source-public-browser.mjs",
     "test:channel-readiness": "node scripts/test-channel-readiness-metadata.mjs && node scripts/test-channel-readiness-state.mjs && node scripts/test-channel-readiness-client.mjs",
-    "test:channel-readiness:browser": "node scripts/test-channel-readiness-browser.mjs"
+    "test:channel-readiness:browser": "node scripts/test-channel-readiness-browser.mjs",
+    "test:workspace-pulse": "node scripts/test-workspace-pulse-state.mjs && node scripts/test-business-connection-focus.mjs",
+    "test:workspace-pulse:browser": "node scripts/test-workspace-pulse-browser.mjs"
   },
   "engines": {
     "node": ">=22"

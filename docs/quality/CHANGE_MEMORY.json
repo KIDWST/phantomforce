@@ -1,8 +1,24 @@
 {
   "schemaVersion": 1,
-  "lastUpdated": "2026-11-30",
+  "lastUpdated": "2026-12-02",
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
+    {
+      "id": "workspace-daily-setup-evidence",
+      "status": "active",
+      "title": "Daily workspace view recommends real setup steps without claiming activation",
+      "ownerDecision": "Resuming the multi-workspace goal must expose actual next steps, saved provider activity and current enabled website receipts on Overview. Visible account metadata is partial; OAuth grants, initial setup and old receipt history never prove a live inbox or retained analytics. Refresh preserves work drafts; switching identities clears private state. Exact provider and website navigation is scoped and never starts consent or sync automatically.",
+      "requiredPatterns": [
+        { "file": "app/js/business-hub.js", "pattern": "data-workspace-pulse-mount[\\s\\S]*pulseController\\?\\.active\\(\\)", "description": "Overview keeps its scoped daily controller across work filter repaints." },
+        { "file": "app/js/workspace-pulse.js", "pattern": "createChannelReadinessClient[\\s\\S]*createWebsiteSourceClient[\\s\\S]*captured = identity\\(\\)", "description": "Daily view reuses current-authority metadata clients and captures identity." },
+        { "file": "app/js/workspace-pulse-state.js", "pattern": "countsArePartial: true[\\s\\S]*row\\.enabled && received\\[i\\][\\s\\S]*pausedReceiptCount", "description": "Partial connection counts and active current-code receipts stay distinct from paused history." },
+        { "file": "app/js/business-connection-focus.js", "pattern": "pf:business-switch-start[\\s\\S]*same\\(pending.captured\\)[\\s\\S]*routeChanged", "description": "Navigation focus cannot cross workspace or sign-in changes." },
+        { "file": "scripts/test-workspace-pulse-browser.mjs", "pattern": "unsaved draft, caret and focus[\\s\\S]*Workspace switch aborts[\\s\\S]*Expired website handoff", "description": "Actual Hub fixture verifies drafts, cancellation and scoped direct website navigation." }
+      ],
+      "forbiddenPatterns": [
+        { "file": "app/js/workspace-pulse.js", "pattern": "localStorage\\.(setItem|getItem)|fetch\\(", "description": "Daily view does not add its own persistence or bypass the existing scoped clients." }
+      ]
+    },
     {
       "id": "workspace-channel-status-independent-editors",
       "status": "active",

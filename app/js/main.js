@@ -7,46 +7,47 @@ import {
   loadPhantomLoop, savePhantomLoop, loopProviderName, LOOP_PROVIDERS, TOOL_SPINE,
   loadPhantomLaneConfig, savePhantomLaneConfig, PHANTOM_LANES, PHANTOM_LANE_TARGETS, phantomLaneTargetName,
   workspaceStorageGetItem, databaseSessionFromLogin,
-} from "./store.js?v=phantom-live-20261130-270";
+} from "./store.js?v=phantom-live-20261202-271";
+import { createBusinessConnectionFocus } from "./business-connection-focus.js?v=phantom-live-20261202-271";
 import {
   loadOrganizationPulse, loadBrainContract, pulseAttentionItems, brainContractAttentionItems, cachedOrganizationPulse,
-} from "./organizationpulse.js?v=phantom-live-20261130-270";
-import { handleCommand, handleSmartCommand } from "./command.js?v=phantom-live-20261130-270";
-import { WORKSPACE_DEFS, missionWidgets, esc, selectAccountingTab } from "./workspaces.js?v=phantom-live-20261130-270";
-import { renderOrganizationPanel } from "./organization.js?v=phantom-live-20261130-270";
-import { createPhantomCharacter } from "./character.js?v=phantom-live-20261130-270";
-import { renderUnifiedAnalytics } from "./analytics-hub.js?v=phantom-live-20261130-270";
-import { renderMediaStudio } from "./medialab.js?v=phantom-live-20261130-270";
-import { createPhantomStage3D } from "./phantom-3d.js?v=phantom-live-20261130-270";
-import { renderFlowMap, flowSummary } from "./flowmap.js?v=phantom-live-20261130-270";
-import { mountPhantomWire, mountAgentConsole } from "./agentops.js?v=phantom-live-20261130-270";
-import { activatePhantomAiTab, mountPhantomAI, queuePhantomAiPrompt } from "./phantomai.js?v=phantom-live-20261130-270";
-import { renderPhantomHunter } from "./phantomhunter.js?v=phantom-live-20261130-270";
-import { renderAutomation, renderDeveloperAutopilotPanel, renderDeveloperAgentRunsPanel, selectAutomationSection } from "./brandops.js?v=phantom-live-20261130-270";
-import { renderPlanner } from "./planner.js?v=phantom-live-20261130-270";
-import { renderVacationMode, cachedVacationStatus } from "./vacation.js?v=phantom-live-20261130-270";
-import { renderSiteStudio } from "./sitestudio.js?v=phantom-live-20261130-270";
-import { renderPromptLibrary } from "./promptlibrary.js?v=phantom-live-20261130-270";
-import { setCompanionState, setCompanionMode, companionMode, refreshCompanionCore } from "./companion.js?v=phantom-live-20261130-270";
-import { mountDesktopContextWidget } from "./desktop-context.js?v=phantom-live-20261130-270";
-import { getOperatorInfrastructureStatus, getOperatorSettings, hydrateOperatorRuntimeSettings, renderOperatorMiniSettings, renderOperatorSettings } from "./settings.js?v=phantom-live-20261130-270";
-import { getRembgStatus, getMediaEngineHealth } from "./mediabackend.js?v=phantom-live-20261130-270";
-import { mountAmbient } from "./ambient.js?v=phantom-live-20261130-270";
-import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261130-270";
-import { registerContentAsset, renderContentHub } from "./contenthub.js?v=phantom-live-20261130-270";
-import { renderChicagoShotsStudio } from "./chicagoshots-studio.js?v=phantom-live-20261130-270";
-import { renderOperationsInbox } from "./operations-inbox.js?v=phantom-live-20261130-270";
-import { renderCustomRecordsWorkspace } from "./custom-records-workspace.js?v=phantom-live-20261130-270";
+} from "./organizationpulse.js?v=phantom-live-20261202-271";
+import { handleCommand, handleSmartCommand } from "./command.js?v=phantom-live-20261202-271";
+import { WORKSPACE_DEFS, missionWidgets, esc, selectAccountingTab } from "./workspaces.js?v=phantom-live-20261202-271";
+import { renderOrganizationPanel } from "./organization.js?v=phantom-live-20261202-271";
+import { createPhantomCharacter } from "./character.js?v=phantom-live-20261202-271";
+import { renderUnifiedAnalytics } from "./analytics-hub.js?v=phantom-live-20261202-271";
+import { renderMediaStudio } from "./medialab.js?v=phantom-live-20261202-271";
+import { createPhantomStage3D } from "./phantom-3d.js?v=phantom-live-20261202-271";
+import { renderFlowMap, flowSummary } from "./flowmap.js?v=phantom-live-20261202-271";
+import { mountPhantomWire, mountAgentConsole } from "./agentops.js?v=phantom-live-20261202-271";
+import { activatePhantomAiTab, mountPhantomAI, queuePhantomAiPrompt } from "./phantomai.js?v=phantom-live-20261202-271";
+import { renderPhantomHunter } from "./phantomhunter.js?v=phantom-live-20261202-271";
+import { renderAutomation, renderDeveloperAutopilotPanel, renderDeveloperAgentRunsPanel, selectAutomationSection } from "./brandops.js?v=phantom-live-20261202-271";
+import { renderPlanner } from "./planner.js?v=phantom-live-20261202-271";
+import { renderVacationMode, cachedVacationStatus } from "./vacation.js?v=phantom-live-20261202-271";
+import { renderSiteStudio } from "./sitestudio.js?v=phantom-live-20261202-271";
+import { renderPromptLibrary } from "./promptlibrary.js?v=phantom-live-20261202-271";
+import { setCompanionState, setCompanionMode, companionMode, refreshCompanionCore } from "./companion.js?v=phantom-live-20261202-271";
+import { mountDesktopContextWidget } from "./desktop-context.js?v=phantom-live-20261202-271";
+import { getOperatorInfrastructureStatus, getOperatorSettings, hydrateOperatorRuntimeSettings, renderOperatorMiniSettings, renderOperatorSettings } from "./settings.js?v=phantom-live-20261202-271";
+import { getRembgStatus, getMediaEngineHealth } from "./mediabackend.js?v=phantom-live-20261202-271";
+import { mountAmbient } from "./ambient.js?v=phantom-live-20261202-271";
+import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261202-271";
+import { registerContentAsset, renderContentHub } from "./contenthub.js?v=phantom-live-20261202-271";
+import { renderChicagoShotsStudio } from "./chicagoshots-studio.js?v=phantom-live-20261202-271";
+import { renderOperationsInbox } from "./operations-inbox.js?v=phantom-live-20261202-271";
+import { renderCustomRecordsWorkspace } from "./custom-records-workspace.js?v=phantom-live-20261202-271";
 import {
   databaseLogout, databaseStart2faSetup, databaseConfirm2fa, databaseRegenerate2faBackupCodes, databaseDisable2fa,
   switchOrg, fetchAuthMe, fetchEntitlementsSummary,
-} from "./orgs.js?v=phantom-live-20261130-270";
-import { renderPhantomStore } from "./phantomstore.js?v=phantom-live-20261130-270";
-import { renderPhantomPlay } from "./phantomplay.js?v=phantom-live-20261130-270";
+} from "./orgs.js?v=phantom-live-20261202-271";
+import { renderPhantomStore } from "./phantomstore.js?v=phantom-live-20261202-271";
+import { renderPhantomPlay } from "./phantomplay.js?v=phantom-live-20261202-271";
 // PhantomPlay V2 platform shell (Home/Solo/Friends/Workspace/Dev Hub) - opt-in
 // while it hardens: set localStorage "pf.phantomplay.v2" = "1" (the V2 shell has
 // a "Classic view" button to switch back). Classic stays the default experience.
-import { renderPhantomPlay as renderPhantomPlayV2 } from "./phantomplay-v2.js?v=phantom-live-20261130-270";
+import { renderPhantomPlay as renderPhantomPlayV2 } from "./phantomplay-v2.js?v=phantom-live-20261202-271";
 const phantomPlayV2Opted = () => { try { return localStorage.getItem("pf.phantomplay.v2") === "1"; } catch { return false; } };
 import {
   customizeNavigation,
@@ -54,18 +55,18 @@ import {
   renderBusinessBrand,
   currentCustomization,
   currentCustomizationCapabilities,
-} from "./customization.js?v=phantom-live-20261130-270";
-import { mountMissionControl } from "./missioncontrol.js?v=phantom-live-20261130-270";
-import { initCommandOS, applyCommandExecutionMode } from "./command-os.js?v=phantom-live-20261130-270";
-import { createRouteRegistry } from "./product-grammar.js?v=phantom-live-20261130-270";
-import { BUSINESS_PROFILES, getBusinessProfile, businessNavigation, businessCanOpenRoute } from "./business-profiles.js?v=phantom-live-20261130-270";
-import { renderBusinessHub } from "./business-hub.js?v=phantom-live-20261130-270";
-import { renderCommerceWorkspace } from "./commerce-workspace.js?v=phantom-live-20261130-270";
-import { installBusinessRequestBoundary } from "./business-boundary.js?v=phantom-live-20261130-270";
-import { workspaceChoices, createWorkspaceCatalog, workspaceOptionMarkup, createWorkspaceAccessOpener, closeWorkspaceAccess, setDatabaseOrganizationSwitching } from "./workspace-access.js?v=phantom-live-20261130-270";
+} from "./customization.js?v=phantom-live-20261202-271";
+import { mountMissionControl } from "./missioncontrol.js?v=phantom-live-20261202-271";
+import { initCommandOS, applyCommandExecutionMode } from "./command-os.js?v=phantom-live-20261202-271";
+import { createRouteRegistry } from "./product-grammar.js?v=phantom-live-20261202-271";
+import { BUSINESS_PROFILES, getBusinessProfile, businessNavigation, businessCanOpenRoute } from "./business-profiles.js?v=phantom-live-20261202-271";
+import { renderBusinessHub } from "./business-hub.js?v=phantom-live-20261202-271";
+import { renderCommerceWorkspace } from "./commerce-workspace.js?v=phantom-live-20261202-271";
+import { installBusinessRequestBoundary } from "./business-boundary.js?v=phantom-live-20261202-271";
+import { workspaceChoices, createWorkspaceCatalog, workspaceOptionMarkup, createWorkspaceAccessOpener, closeWorkspaceAccess, setDatabaseOrganizationSwitching } from "./workspace-access.js?v=phantom-live-20261202-271";
 
-import { bindWorkspaceRoutes, createWorkspaceContinuity } from "./workspace-continuity.js?v=phantom-live-20261130-270";
-import { workspaceNavigationLabel, workspaceDisplayName } from "./workspace-experience.js?v=phantom-live-20261130-270";
+import { bindWorkspaceRoutes, createWorkspaceContinuity } from "./workspace-continuity.js?v=phantom-live-20261202-271";
+import { workspaceNavigationLabel, workspaceDisplayName } from "./workspace-experience.js?v=phantom-live-20261202-271";
 
 installBusinessRequestBoundary();
 const workspaceContinuity = createWorkspaceContinuity({ getRoot: () => document.querySelector("[data-console]"), getTenant: currentTenantId,
@@ -108,28 +109,29 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").match
 const isPhoneView = () => window.matchMedia("(max-width: 720px)").matches;
 const isMobileView = () => window.matchMedia("(max-width: 900px)").matches;
 const WORKSPACE_STYLE_BUNDLES = Object.freeze({
-  analytics: ["/app/analytics-sources.css?v=phantom-live-20261130-270"],
-  "business-channels": ["/app/website-sources.css?v=phantom-live-20261130-270"],
-  "business-records": ["/app/custom-records.css?v=phantom-live-20261130-270"],
-  intelligence: ["/app/competitor-intelligence.css?v=phantom-live-20261130-270"],
+  analytics: ["/app/analytics-sources.css?v=phantom-live-20261202-271"],
+  "business-channels": ["/app/website-sources.css?v=phantom-live-20261202-271"],
+  "business-records": ["/app/custom-records.css?v=phantom-live-20261202-271"],
+  intelligence: ["/app/competitor-intelligence.css?v=phantom-live-20261202-271"],
   phantomplay: [
-    "/app/phantomplay.css?v=phantom-live-20261130-270",
-    "/app/phantomplay-v2.css?v=phantom-live-20261130-270",
+    "/app/phantomplay.css?v=phantom-live-20261202-271",
+    "/app/phantomplay-v2.css?v=phantom-live-20261202-271",
   ],
-  phantomstore: ["/app/phantomstore.css?v=phantom-live-20261130-270"],
+  phantomstore: ["/app/phantomstore.css?v=phantom-live-20261202-271"],
   phantomai: [
-    "/app/creator-studio.css?v=phantom-live-20261130-270",
-    "/app/automation-next.css?v=phantom-live-20261130-270",
+    "/app/creator-studio.css?v=phantom-live-20261202-271",
+    "/app/automation-next.css?v=phantom-live-20261202-271",
   ],
   phantomhunter: [
-    "/app/phantomhunter.css?v=phantom-live-20261130-270",
-    "/app/phantomhunter-connect.css?v=phantom-live-20261130-270",
+    "/app/phantomhunter.css?v=phantom-live-20261202-271",
+    "/app/phantomhunter-connect.css?v=phantom-live-20261202-271",
   ],
-  media: ["/app/creator-studio.css?v=phantom-live-20261130-270"],
-  content: ["/app/creator-studio.css?v=phantom-live-20261130-270"],
-  chicagoshots: ["/app/chicagoshots-studio.css?v=phantom-live-20261130-270"],
-  comms: ["/app/operations-inbox.css?v=phantom-live-20261130-270", "/app/gmail-mailboxes.css?v=phantom-live-20261130-270"],
-  settings: ["/app/gmail-mailboxes.css?v=phantom-live-20261130-270", "/app/facebook-pages.css?v=phantom-live-20261130-270", "/app/instagram.css?v=phantom-live-20261130-270"],
+  media: ["/app/creator-studio.css?v=phantom-live-20261202-271"],
+  content: ["/app/creator-studio.css?v=phantom-live-20261202-271"],
+  chicagoshots: ["/app/chicagoshots-studio.css?v=phantom-live-20261202-271"],
+  comms: ["/app/operations-inbox.css?v=phantom-live-20261202-271", "/app/gmail-mailboxes.css?v=phantom-live-20261202-271"],
+  settings: ["/app/gmail-mailboxes.css?v=phantom-live-20261202-271", "/app/facebook-pages.css?v=phantom-live-20261202-271", "/app/instagram.css?v=phantom-live-20261202-271"],
+  "business-overview": ["/app/workspace-pulse.css?v=phantom-live-20261202-271"],
 });
 
 const workspaceStylePromises = new Map();
@@ -216,7 +218,7 @@ function showWorkspaceTransition(transition, phase = "loading") {
   transition.node.setAttribute("role", phase === "error" ? "alert" : "status");
   transition.node.setAttribute("aria-live", phase === "error" ? "assertive" : "polite");
   transition.node.innerHTML = `<div class="workspace-transition-card">
-    <div class="workspace-transition-mark" aria-hidden="true"><img src="/app/assets/brand-phantom.png?v=phantom-live-20261130-270" alt=""><i></i><i></i></div>
+    <div class="workspace-transition-mark" aria-hidden="true"><img src="/app/assets/brand-phantom.png?v=phantom-live-20261202-271" alt=""><i></i><i></i></div>
     <p>${phase === "error" ? "PHANTOM RECOVERY" : "PHANTOM ROUTING"}</p>
     <h2>${phase === "error" ? "This workspace needs another moment." : `Preparing ${esc(transition.title)}`}</h2>
     <span>${phase === "error" ? "Nothing unfinished was shown. Try the transition again." : "Assembling your workspace."}</span>
@@ -557,7 +559,7 @@ function renderCustomerAuthBlocked(card, message = "Account sign-in is temporari
 }
 
 function maybeUpgradeGateToDatabaseLogin(card, options = {}) {
-  void import("./account-access-gate.js?v=phantom-live-20261130-270").then(({ mountAccountAccessGate }) => {
+  void import("./account-access-gate.js?v=phantom-live-20261202-271").then(({ mountAccountAccessGate }) => {
     if (!gate.hidden) mountAccountAccessGate({ card, gate, onEnter: enterPhantom, workspaceProfileChoices, normalizeWorkspaceProfile, saveWorkspaceProfile, ...options });
   }).catch(() => renderCustomerAuthBlocked(card, "Sign-in could not load. Refresh this page to retry."));
 }
@@ -1725,7 +1727,7 @@ const MODES = {
   admin:   { label: "Ops",     icon: "cog",   placeholder: "", open: "adminos" },
 };
 let activeMode = "ask";
-const POSE_VERSION = "phantom-live-20261130-270";
+const POSE_VERSION = "phantom-live-20261202-271";
 let phantom3d = null;
 let phantomBootSettled = false;
 let stageReactionTimer = 0;
@@ -4141,7 +4143,7 @@ function renderDeveloperContent(body, { workforce, workforceError, rembg, mediaH
   wireDeveloperSection(body, opts, localModels);
   const productionCoreMount = body.querySelector("[data-production-core-panel]");
   const canMountCore = () => body.isConnected && currentTenantId() === developerTenant && session.token() === developerToken && isOwnerOperator();
-  if (productionCoreMount) void import("./production-core.js?v=phantom-live-20261130-270").then(({ mountProductionCorePanel }) => {
+  if (productionCoreMount) void import("./production-core.js?v=phantom-live-20261202-271").then(({ mountProductionCorePanel }) => {
     if (canMountCore()) return mountProductionCorePanel(productionCoreMount);
   }).catch(() => { if (canMountCore()) productionCoreMount.textContent = "Production Core could not load. Reopen Developer to retry."; });
   const autopilotMount = body.querySelector("[data-dev-autopilot]");
@@ -4248,6 +4250,15 @@ function phantomBotBrainPresentation() {
 
 const COMMERCE_SECTIONS = new Set(["overview", "orders", "products", "production", "inventory", "customers", "channels", "shipping", "marketing", "finance", "analytics"]);
 let pendingCustomRecordFocus = null, pendingInboxCategory = null;
+const businessConnectionFocus = createBusinessConnectionFocus({
+  getScope: () => ctx.session ? { tenantId: currentTenantId(), sessionId: ctx.session.sessionId || '', identity: ctx.session } : null,
+  navigate: routeWorkspace,
+});
+function navigateBusinessConnection(provider) {
+  if (!ctx.session || businessSwitchPending) return false;
+  if (provider === 'gmail') { try { sessionStorage.removeItem('pf.settings.connection.focus.v1'); } catch {} }
+  return businessConnectionFocus.open(provider);
+}
 window.addEventListener("pf:open-custom-records", event => {
   const target = event.detail;
   if (!ctx.session || businessSwitchPending || target?.tenantId !== currentTenantId() || !/^[a-z][a-z0-9_]{1,39}$/u.test(target?.objectId || "")) return;
@@ -4260,15 +4271,20 @@ function openCustomRecordInboxCategory(categoryId) {
   pendingInboxCategory = { tenantId: currentTenantId(), categoryId }; routeWorkspace("comms");
 }
 function renderActiveBusinessWorkspace(body, section) {
-  const options = { businessId: currentTenantId(), workspace: { id: currentTenantId() }, profile: activeBusinessProfile(), section, initialSection: section, getActiveBusinessId: currentTenantId, navigate: routeWorkspace, onSectionChange: (nextSection) => routeWorkspace(`business-${nextSection}`), onAsk: (prompt) => { queuePhantomAiPrompt(prompt); routeWorkspace("phantomai"); } };
+  if (section === 'overview') void ensureWorkspaceStyles('business-overview').catch(() => {});
+  const channelFocus = section === 'channels' ? businessConnectionFocus.take('website') : null;
+  const options = { businessId: currentTenantId(), workspace: { id: currentTenantId() }, profile: activeBusinessProfile(), section, initialSection: section, getActiveBusinessId: currentTenantId, navigate: routeWorkspace, onOpenConnection: navigateBusinessConnection, onOpenWebsite: () => navigateBusinessConnection('website'), initialChannelFocus: channelFocus?.isCurrent() ? 'website' : '', isConnectionFocusCurrent: channelFocus?.isCurrent, onSectionChange: (nextSection) => routeWorkspace(`business-${nextSection}`), onAsk: (prompt) => { queuePhantomAiPrompt(prompt); routeWorkspace("phantomai"); } };
   if (section === "records") {
     const focus = pendingCustomRecordFocus?.tenantId === options.businessId ? pendingCustomRecordFocus.objectId : undefined; pendingCustomRecordFocus = null;
     return renderCustomRecordsWorkspace(body, { getTenant: currentTenantId, getToken: () => session.token(), getSessionId: () => ctx.session?.sessionId || "", workspaceName: workspaceDisplayName(options.profile, currentCustomization(), options.businessId), initialObjectId: focus, onOpenCategory: openCustomRecordInboxCategory, onConfigure: currentCustomizationCapabilities().canManageDefinitions ? () => routeWorkspace("customize") : undefined });
   }
   if (options.profile.id === "occasionally-odd" && COMMERCE_SECTIONS.has(section)) return renderCommerceWorkspace(body, options);
-  if (section === "social") return ensureWorkspaceStyles("settings").then(() => import("./social-settings.js?v=phantom-live-20261130-270")).then(({ renderSocialSettings }) => {
-    if (body.isConnected && currentTenantId() === options.businessId) renderSocialSettings(body, { standalone: true, onOpenInbox: () => routeWorkspace("comms") });
-  }).catch(() => { if (body.isConnected && currentTenantId() === options.businessId) body.textContent = "Social accounts could not load. Refresh to try again."; });
+  if (section === "social") {
+    const focus = businessConnectionFocus.take('social');
+    return ensureWorkspaceStyles("settings").then(() => import("./social-settings.js?v=phantom-live-20261202-271")).then(({ renderSocialSettings }) => {
+      if (body.isConnected && currentTenantId() === options.businessId) renderSocialSettings(body, { standalone: true, selectedProvider: focus?.isCurrent() ? focus.provider : '', isConnectionFocusCurrent: focus?.isCurrent, onOpenInbox: () => routeWorkspace("comms") });
+    }).catch(() => { if (body.isConnected && currentTenantId() === options.businessId) body.textContent = "Social accounts could not load. Refresh to try again."; });
+  }
   return renderBusinessHub(body, options);
 }
 
@@ -4346,7 +4362,10 @@ const CUSTOM = {
     },
   },
   developer: { title: "Developer", kicker: "Owner controls", custom: true, wide: true, ownerOnly: true, render: (body) => renderDeveloperPage(body) },
-  settings: { title: "Business Manager Settings", kicker: "Brain, memory, routing, and safety configuration", custom: true, render: (body) => renderOperatorSettings(body, { ...mediaOpts(), onWorkspaceApplied: () => { refreshCustomizedNavigation(); void refreshNavEntitlements(); renderMobileBottomNav(); } }) },
+  settings: { title: "Business Manager Settings", kicker: "Brain, memory, routing, and safety configuration", custom: true, render: (body) => {
+    const focus = businessConnectionFocus.take('gmail');
+    return renderOperatorSettings(body, { ...mediaOpts(), ...(focus?.isCurrent() ? { initialTab: 'media', connectionFocus: 'Email', selectedProvider: 'gmail', isConnectionFocusCurrent: focus.isCurrent } : {}), onWorkspaceApplied: () => { refreshCustomizedNavigation(); void refreshNavEntitlements(); renderMobileBottomNav(); } });
+  } },
   automation: { title: "Automations", kicker: "PhantomBot control plane — workflows, decisions, and exceptions", custom: true, wide: true, render: (body) => renderAutomation(body, mediaOpts()) },
   planner: { title: "Planner", kicker: "AI planning, calendar blocks, and automation prep", custom: true, wide: true, render: (body) => renderPlanner(body, mediaOpts()) },
   vacation: { title: "Away Mode", kicker: "Your business stays covered while you are away", custom: true, wide: true, render: (body) => renderVacationMode(body, mediaOpts()) },
@@ -4709,6 +4728,7 @@ function routeWorkspace(id, pushHash = true) {
     renderDashboardPage(false);
     return false;
   }
+  businessConnectionFocus.routeChanged(key);
   if (key !== "settings") {
     try { sessionStorage.removeItem("pf.settings.connection.focus.v1"); } catch {}
   }

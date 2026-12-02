@@ -1,13 +1,14 @@
 /* Provider-verified social accounts. Public references never imply authorization. */
-import { createGenericSocialOAuthClient, createGenericSocialPopupFlow, GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261130-270";
-import { currentTenantId, session as accessSession } from "./store.js?v=phantom-live-20261130-270";
-import { loadSocialAccounts, saveSocialAccounts } from "./contenthub.js?v=phantom-live-20261130-270";
-import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261130-270";
-import { renderYouTubeWorkspaceSettings } from "./youtube-workspace-settings.js?v=phantom-live-20261130-270";
-import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261130-270";
-import { renderInstagramSettings } from "./instagram-settings.js?v=phantom-live-20261130-270";
-import { renderFacebookPagesSettings } from "./facebook-pages-settings.js?v=phantom-live-20261130-270";
-import { openMetaProviderSetup } from "./meta-provider-setup.js?v=phantom-live-20261130-270";
+import { createGenericSocialOAuthClient, createGenericSocialPopupFlow, GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261202-271";
+import { currentTenantId, session as accessSession } from "./store.js?v=phantom-live-20261202-271";
+import { loadSocialAccounts, saveSocialAccounts } from "./contenthub.js?v=phantom-live-20261202-271";
+import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261202-271";
+import { renderYouTubeWorkspaceSettings } from "./youtube-workspace-settings.js?v=phantom-live-20261202-271";
+import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261202-271";
+import { renderInstagramSettings } from "./instagram-settings.js?v=phantom-live-20261202-271";
+import { renderFacebookPagesSettings } from "./facebook-pages-settings.js?v=phantom-live-20261202-271";
+import { openMetaProviderSetup } from "./meta-provider-setup.js?v=phantom-live-20261202-271";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261202-271";
 
 const API = "/phantom-ai/ops/social-oauth";
 const esc = (value = "") => String(value).replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -25,6 +26,8 @@ export function renderSocialSettings(el, opts = {}) {
   const requests = new Set();
   const state = { loaded: false, loading: false, canManage: false, error: "", notice: "", connectors: [], selections: [], setup: null, setupError: "", setupOpen: "", busy: "", pending: "", handoff: null, confirmDisconnect: "" };
   let disposed = false, oauthClient = null, oauthFlow = null, statusRequest = null, youtubeController = null, facebookController = null, instagramController = null;
+  const selectedProvider = ['youtube', 'facebook', 'instagram', 'tiktok', 'x', 'linkedin', 'pinterest'].includes(opts.selectedProvider) ? opts.selectedProvider : '';
+  let selectionFocused = false;
   const active = () => !disposed && mounted === controller && el.isConnected && scope === scopeKey();
   const platformSetupScope = () => ({ getTenant: currentTenantId, getToken: () => accessSession.token?.() || "", getSessionId: () => accessSession.get?.()?.sessionId || "",
     getIdentity: () => JSON.stringify([accessSession.token?.() || "", accessSession.get?.()?.sessionId || "", accessSession.get?.()?.userId || ""]) });
@@ -166,6 +169,7 @@ export function renderSocialSettings(el, opts = {}) {
   }
   function paint() {
     if (!active()) return;
+    const restoreSelectedFocus = selectedProvider && el.querySelector(`[data-social-card="${selectedProvider}"]`) === document.activeElement;
     const previousYouTube = el.querySelector("[data-native-youtube-settings]");
     const previousInstagram = el.querySelector("[data-native-instagram-settings]");
     const previousFacebook = el.querySelector("[data-native-facebook-settings]");
@@ -213,6 +217,9 @@ export function renderSocialSettings(el, opts = {}) {
       account.enabled = Boolean(value); account.connectMode = "manual-confirmed"; account.lastConnectAt = new Date().toISOString();
       saveSocialAccounts(accounts); state.notice = `${account.name} handle saved as a public reference.`; paint();
     });
+    if (selectedProvider && (!selectionFocused || restoreSelectedFocus)) {
+      selectionFocused = focusBusinessConnection(el.querySelector(`[data-social-card="${selectedProvider}"]`), { isCurrent: () => active() && (opts.isConnectionFocusCurrent?.() ?? true), scroll: !selectionFocused }) || selectionFocused;
+    }
   }
   paint(); void refreshSocialOAuthStatus(); if (owner) void refreshSetup();
   return controller;

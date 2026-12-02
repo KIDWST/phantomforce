@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import { socialConnectorsFromResponse } from '../app/js/social-connection-state.js';
+import { createBusinessConnectionFocus } from '../app/js/business-connection-focus.js';
 // Exercises the real parent renderer. The child controller is a mount spy;
 // its real requests/DOM/scope/controls are covered by client+browser fixtures.
 let checks = 0, mounts = 0, destroyed = 0, refreshed = 0, tenant = 'fixture-instagram-workspace';
@@ -50,9 +51,14 @@ check(!listeners.size, 'Parent removes callback listeners on scope invalidation'
 const main=readFileSync(new URL('../app/js/main.js',import.meta.url),'utf8'),start=main.indexOf('function renderActiveBusinessWorkspace('),end=main.indexOf('\nconst CUSTOM =',start),stylesStart=main.indexOf('const WORKSPACE_STYLE_BUNDLES ='),stylesEnd=main.indexOf('const workspaceStylePromises',stylesStart);
 const styles=runInNewContext(main.slice(stylesStart,stylesEnd)+'\nWORKSPACE_STYLE_BUNDLES;',{});check(styles.settings.some(href=>href.startsWith('/app/instagram.css?')),'Actual lazy bundle includes native Instagram styles');
 let routeTenant='brand-a',styleResolve,styleReject,imports=0,routeRenders=0,routeOptions;const navigated=[],styleCalls=[];
-const hookContext={currentTenantId:()=>routeTenant,activeBusinessProfile:()=>({id:'fixture'}),routeWorkspace:id=>navigated.push(id),COMMERCE_SECTIONS:new Set(),ensureWorkspaceStyles:key=>{styleCalls.push(key);return new Promise((resolve,reject)=>{styleResolve=resolve;styleReject=reject;});},__importSocial:async()=>{imports++;return{renderSocialSettings:(_body,options)=>{routeRenders++;routeOptions=options;}};}};
+const routeIdentity={sessionId:'fixture-route-session'},routeWorkspace=id=>{navigated.push(id);return true;};
+const businessConnectionFocus=createBusinessConnectionFocus({getScope:()=>({tenantId:routeTenant,sessionId:routeIdentity.sessionId,identity:routeIdentity}),navigate:routeWorkspace,eventTarget:new EventTarget()});
+const hookContext={businessConnectionFocus,navigateBusinessConnection:provider=>businessConnectionFocus.open(provider),currentTenantId:()=>routeTenant,activeBusinessProfile:()=>({id:'fixture'}),routeWorkspace,COMMERCE_SECTIONS:new Set(),ensureWorkspaceStyles:key=>{styleCalls.push(key);return new Promise((resolve,reject)=>{styleResolve=resolve;styleReject=reject;});},__importSocial:async()=>{imports++;return{renderSocialSettings:(_body,options)=>{routeRenders++;routeOptions=options;}};}};
 const route=runInNewContext(main.slice(start,end).replace(/import\("\.\/social-settings\.js[^"\n]*"\)/g,'__importSocial()')+'\nrenderActiveBusinessWorkspace;',hookContext),body={isConnected:true,textContent:'Current workspace'};
-const loading=route(body,'social');check(styleCalls[0]==='settings'&&imports===0,'Business social route waits for the actual native stylesheet bundle');styleResolve();await loading;check(imports===1&&routeRenders===1,'Native social renderer starts after styles finish');routeOptions.onOpenInbox();check(navigated.at(-1)==='comms','Main passes the existing Inbox navigation callback');
+check(hookContext.navigateBusinessConnection('instagram')&&navigated.at(-1)==='business-social','Explicit provider handoff uses only existing social navigation');
+const loading=route(body,'social');check(styleCalls[0]==='settings'&&imports===0,'Business social route waits for the actual native stylesheet bundle');styleResolve();await loading;check(imports===1&&routeRenders===1,'Native social renderer starts after styles finish');check(routeOptions.selectedProvider==='instagram'&&routeOptions.isConnectionFocusCurrent(),'Main forwards the current scoped Instagram selection after styles finish');const currentFocus=routeOptions.isConnectionFocusCurrent;routeOptions.onOpenInbox();check(navigated.at(-1)==='comms','Main passes the existing Inbox navigation callback');
 const stale=route(body,'social');routeTenant='brand-b';body.textContent='Brand B editor';styleReject(Error('old request failed'));await stale;check(body.textContent==='Brand B editor'&&routeRenders===1,'Late stylesheet failure cannot overwrite a newly selected workspace');
+check(!currentFocus(),'Provider focus becomes stale after changing workspace');
 const current=route(body,'social');styleReject(Error('current failure'));await current;check(body.textContent.includes('Social accounts could not load'),'Current scope receives an honest stylesheet load failure');
+businessConnectionFocus.destroy();
 console.log(JSON.stringify({ ok: true, checks, suite:'instagram-settings',nativeMounts: mounts, syntheticOnly: true }));
