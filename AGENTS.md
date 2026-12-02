@@ -104,12 +104,6 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
-- **2026-12-02 - source-coherent updater follow-up:** a parsed updater must
-  match its locked source/HEAD and verified helper API before helper execution
-  or service changes. Stale invocations preserve the prior manifest and defer.
-  Fresh code-only C/R/C2 checkpoints retain all current private data and the
-  unchanged build276 application. See the M25 follow-up in
-  `docs/quality/RELEASE_CHECKPOINTS_20261202.md` and the shared vault receipts.
 - **2026-12-02 - prepared deployment tooling checkpoint:** an ops-only prepared
   C/R/C2 chain restores the exact compatible M23 baseline and returns to the
   candidate without restoring private data. Sync reports success only after

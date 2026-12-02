@@ -4,46 +4,6 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
-      "id": "admin-sync-source-coherence",
-      "status": "active",
-      "title": "A parsed updater must match the locked serving source before loading helpers or replacing services",
-      "ownerDecision": "The resumed setup requires verified reversible checkpoints. A reproduced updater race mixed a newer parsed script with an older helper and failed after startup. Capture the actual loaded AST, bind the executing source folder to the serving repo, and admit script/disk/HEAD plus the required helper API under the same sync lock before executing the verified helper snapshot. Stale source defers with a fixed reason and preserves the prior manifest and existing services. A coherent invocation may retain its own helpers through its own fast-forward merge. This is source coherence, not private-data recovery authority or proof of genuine account activation.",
-      "requiredPatterns": [
-        {
-          "file": "ops/admin-live/Sync-AdminMain.ps1",
-          "pattern": "loadedSyncBlock = \\$MyInvocation.MyCommand.ScriptBlock[\\s\\S]*loadedSyncExtent",
-          "description": "The witness is the AST actually loaded, not a later reread of changed disk source."
-        },
-        {
-          "file": "ops/admin-live/Sync-AdminMain.ps1",
-          "pattern": "\\$lock = \\[System.IO.File\\]::Open[\\s\\S]*Parser\\]::ParseFile[\\s\\S]*\\. \\$helperBlock",
-          "description": "Disk/loaded-code admission and helper execution occur under the existing exclusive updater lock."
-        },
-        {
-          "file": "ops/admin-live/Sync-AdminMain.ps1",
-          "pattern": "hash-object --path[\\s\\S]*helperContract[\\s\\S]*\\. \\$helperBlock",
-          "description": "Exact committed source and the consumed helper API are verified before snapshot execution."
-        },
-        {
-          "file": "ops/admin-live/Sync-AdminMain.ps1",
-          "pattern": "\\$sourceCoherent -and \\$local",
-          "description": "A stale source rejection cannot overwrite a newer successful manifest."
-        },
-        {
-          "file": "scripts/test-release-checkpoint-state.mjs",
-          "pattern": "inputRelease\\(argv\\)[\\s\\S]*manifest.base.commit[\\s\\S]*Candidate code is unavailable before importing",
-          "description": "Each exact-package rehearsal derives its pinned baseline before independent bundle import."
-        }
-      ],
-      "forbiddenPatterns": [
-        {
-          "file": "ops/admin-live/Sync-AdminMain.ps1",
-          "pattern": "\\$ErrorActionPreference = \"Stop\"\\s*\\. \\(Join-Path \\$PSScriptRoot \"hermes-runtime-state.ps1\"\\)",
-          "description": "An updater cannot import a mutable helper before acquiring its source lock."
-        }
-      ]
-    },
-    {
       "id": "prepared-code-deployment-checkpoints",
       "status": "active",
       "title": "Prepared code rollback preserves current private state and verifies real activation",

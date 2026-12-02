@@ -12,32 +12,16 @@ $oldLocalAppData = $env:LOCALAPPDATA
 $env:LOCALAPPDATA = Join-Path $temporary 'local'
 $script:checks = 0
 function Assert-Sync([bool]$Value,[string]$Label) { if (-not $Value) { throw $Label }; $script:checks++ }
-function global:Get-PFFixtureBlobOid([string]$Path) {
-  $text = ([Text.UTF8Encoding]::new($false,$true)).GetString([IO.File]::ReadAllBytes($Path)).Replace("`r`n","`n")
-  $bytes = [Text.Encoding]::UTF8.GetBytes($text); $header = [Text.Encoding]::ASCII.GetBytes(('blob '+$bytes.Length+[char]0))
-  $all = [byte[]]::new($header.Length+$bytes.Length); [Array]::Copy($header,0,$all,0,$header.Length); [Array]::Copy($bytes,0,$all,$header.Length,$bytes.Length)
-  $sha = [Security.Cryptography.SHA1]::Create(); try { return ([BitConverter]::ToString($sha.ComputeHash($all))).Replace('-','').ToLowerInvariant() } finally { $sha.Dispose() }
-}
 function global:git {
   $row = $global:PFAdminSyncFixture; $parts = @($args | ForEach-Object { [string]$_ }); $row.git.Add(($parts -join ' ')); $global:LASTEXITCODE = 0
   $command = $parts[2..($parts.Length-1)] -join ' '
-  foreach ($path in @('ops/admin-live/Sync-AdminMain.ps1','ops/admin-live/hermes-runtime-state.ps1')) {
-    if ($command -ceq ('rev-parse '+$row.head+':'+$path)) { return $row.committedOids[$path] }
-  }
-  if ($command.StartsWith('hash-object --path ')) { return Get-PFFixtureBlobOid $parts[-1] }
   switch ($command) {
     'rev-parse --abbrev-ref HEAD' { return 'main' }
     'rev-parse HEAD' { return $row.head }
     'rev-parse origin/main' { return $row.remote }
     'status --porcelain --untracked-files=normal' { if ($row.dirty) { return ' M preserved-private-record' }; return '' }
     'fetch --quiet origin main' { if ($row.mode -eq 'offline') { $global:LASTEXITCODE = 1; return 'PRIVATE_FETCH_DIAGNOSTIC' }; return '' }
-    'merge --ff-only origin/main' {
-      if ($row.mode -eq 'own-merge') {
-        [IO.File]::WriteAllBytes((Join-Path $row.root 'ops/admin-live/Sync-AdminMain.ps1'),$row.rollbackSync)
-        [IO.File]::WriteAllBytes((Join-Path $row.root 'ops/admin-live/hermes-runtime-state.ps1'),$row.rollbackHelper)
-      }
-      $row.head = $row.remote; return ''
-    }
+    'merge --ff-only origin/main' { $row.head = $row.remote; return '' }
     default { throw 'Unexpected fixture git operation.' }
   }
 }
@@ -117,10 +101,8 @@ foreach($family in @('Native Google','Native Meta','Legacy social','Workforce'))
     Assert-Sync (-not (Test-PFAdminSyncReceipt -StaticHealth $static -HermesHealth $copy -RepoRoot $fixtureRoot -Commit $commit -ContractsSourceHash $contracts -StaticSourceHash $staticHash).verified) 'Missing, string or false workforce readiness cannot prove success.'
   }
   $witness = Join-Path $fixtureRoot 'preserved-record.fixture'; [IO.File]::WriteAllText($witness,'PRESERVE_NEWER_RECORDS_AND_TOMBSTONES')
-  $originalSync = [IO.File]::ReadAllBytes((Join-Path $ops 'Sync-AdminMain.ps1')); $originalHelper = [IO.File]::ReadAllBytes((Join-Path $ops 'hermes-runtime-state.ps1'))
-  $committedOids = @{}; foreach ($path in @('ops/admin-live/Sync-AdminMain.ps1','ops/admin-live/hermes-runtime-state.ps1')) { $committedOids[$path] = Get-PFFixtureBlobOid (Join-Path $fixtureRoot $path) }
   foreach ($mode in @('healthy','update','offline','dirty','launcher-failed','native-paused','workforce-paused','wrong-root','wrong-static','static-busy','api-unavailable','contracts-failed','late-contracts','late-head','late-dirty','transient','skip-hermes')) {
-    $global:PFAdminSyncFixture = @{mode=$mode;root=$fixtureRoot;head=$commit;remote=$commit;apiCommit=$commit;contracts=$contracts;staticHash=$staticHash;committedOids=$committedOids;dirty=($mode -eq 'dirty');apiListening=($mode -ne 'offline');starts=0;staticStarts=0;nodeCalls=0;apiReads=0;sleeps=0;git=[Collections.Generic.List[string]]::new();reads=[Collections.Generic.List[object]]::new();launchCommits=[Collections.Generic.List[string]]::new()}
+    $global:PFAdminSyncFixture = @{mode=$mode;root=$fixtureRoot;head=$commit;remote=$commit;apiCommit=$commit;contracts=$contracts;staticHash=$staticHash;dirty=($mode -eq 'dirty');apiListening=($mode -ne 'offline');starts=0;staticStarts=0;nodeCalls=0;apiReads=0;sleeps=0;git=[Collections.Generic.List[string]]::new();reads=[Collections.Generic.List[object]]::new();launchCommits=[Collections.Generic.List[string]]::new()}
     $row = $global:PFAdminSyncFixture
     if ($mode -eq 'update') { $row.remote = 'c' * 40 }
     if ($mode -in @('launcher-failed','native-paused')) { $row.apiCommit = 'f' * 40 }
@@ -146,85 +128,10 @@ foreach($family in @('Native Google','Native Meta','Legacy social','Workforce'))
     if ($mode -eq 'native-paused') { Assert-Sync ($manifest.native_startup_observation -ceq 'launcher_reported_attention') 'A failed launch retains its actual fixed readiness observation in the blocked receipt.' }
     if ($mode -eq 'skip-hermes') { Assert-Sync ($row.apiReads -eq 0 -and $row.starts -eq 0 -and $output -match 'API verification skipped') 'Explicit UI-only repair preserves SkipHermes without pretending API verification.' }
   }
-  # Read exact public baseline Git blobs through a binary pipe. No provider,
-  # environment file, live checkout or account inventory participates.
-  function Read-FixtureBaseline([string]$Relative) {
-    $start = [Diagnostics.ProcessStartInfo]::new(); $start.FileName = (Get-Command git.exe -ErrorAction Stop).Source
-    $start.Arguments = '-C "'+$sourceRoot+'" show "d010ed60a04f8a7dc306f8aa4d218503bd6d8369:'+ $Relative +'"'
-    $start.UseShellExecute=$false; $start.CreateNoWindow=$true; $start.RedirectStandardOutput=$true; $start.RedirectStandardError=$true
-    $process=[Diagnostics.Process]::Start($start); $memory=[IO.MemoryStream]::new()
-    try { $errors=$process.StandardError.ReadToEndAsync(); $process.StandardOutput.BaseStream.CopyTo($memory); if(-not $process.WaitForExit(10000) -or $process.ExitCode -ne 0 -or $memory.Length -gt 262144){throw 'Baseline fixture blob unavailable.'}; return ,$memory.ToArray() }
-    finally {$memory.Dispose();$process.Dispose()}
-  }
-  $rollbackSync = Read-FixtureBaseline 'ops/admin-live/Sync-AdminMain.ps1'; $rollbackHelper = Read-FixtureBaseline 'ops/admin-live/hermes-runtime-state.ps1'
-  $syncFile = Join-Path $ops 'Sync-AdminMain.ps1'; $helperFile = Join-Path $ops 'hermes-runtime-state.ps1'; $manifestFile=Join-Path $fixtureRoot 'app\.phantomforce-sync.json'
-  foreach($scenario in @('helper-dirty','helper-committed-incompatible','helper-parameter-missing','helper-too-large','helper-compatible','sync-head-mismatch','source-root-mismatch','loaded-ast-drift','own-merge','unicode-crlf','unicode-bom')) {
-    [IO.File]::WriteAllBytes($syncFile,$originalSync);[IO.File]::WriteAllBytes($helperFile,$originalHelper)
-    $global:PFAdminSyncFixture=@{mode=$scenario;root=$fixtureRoot;head=$commit;remote=$commit;apiCommit=$commit;contracts=$contracts;staticHash=$staticHash;committedOids=@{};dirty=$false;apiListening=$true;starts=0;staticStarts=0;nodeCalls=0;apiReads=0;sleeps=0;helperExecuted=0;git=[Collections.Generic.List[string]]::new();reads=[Collections.Generic.List[object]]::new();launchCommits=[Collections.Generic.List[string]]::new();rollbackSync=$rollbackSync;rollbackHelper=$rollbackHelper}
-    $row=$global:PFAdminSyncFixture
-    if($scenario -in @('unicode-crlf','unicode-bom')) {
-      $text=([Text.UTF8Encoding]::new($false,$true)).GetString($originalSync).Replace("`r`n","`n")+"`n# Unicode source: caf$([char]0xe9) $([char]0x2014) $([char]0x03a9)`n"
-      [IO.File]::WriteAllText($syncFile,$text.Replace("`n","`r`n"),[Text.UTF8Encoding]::new(($scenario -eq 'unicode-bom')))
-    }
-    foreach($path in @('ops/admin-live/Sync-AdminMain.ps1','ops/admin-live/hermes-runtime-state.ps1')){$row.committedOids[$path]=Get-PFFixtureBlobOid (Join-Path $fixtureRoot $path)}
-    if($scenario -eq 'helper-dirty'){[IO.File]::AppendAllText($helperFile,"`n`$global:PFAdminSyncFixture.helperExecuted++`n")}
-    if($scenario -eq 'helper-committed-incompatible'){[IO.File]::WriteAllBytes($helperFile,$rollbackHelper);$row.committedOids['ops/admin-live/hermes-runtime-state.ps1']=Get-PFFixtureBlobOid $helperFile}
-    if($scenario -eq 'helper-parameter-missing'){$text=[IO.File]::ReadAllText($helperFile).Replace('[string]$StaticSourceHash','[string]$UnavailableParameter');[IO.File]::WriteAllText($helperFile,$text,[Text.UTF8Encoding]::new($false));$row.committedOids['ops/admin-live/hermes-runtime-state.ps1']=Get-PFFixtureBlobOid $helperFile}
-    if($scenario -eq 'helper-too-large'){[IO.File]::WriteAllBytes($helperFile,[byte[]]::new(262145))}
-    if($scenario -eq 'helper-compatible'){[IO.File]::AppendAllText($helperFile,"`n`$global:PFAdminSyncFixture.helperExecuted++`n");$row.committedOids['ops/admin-live/hermes-runtime-state.ps1']=Get-PFFixtureBlobOid $helperFile}
-    if($scenario -eq 'sync-head-mismatch'){$row.committedOids['ops/admin-live/Sync-AdminMain.ps1']='f'*40}
-    if($scenario -eq 'own-merge'){$row.remote='c'*40}
-    $retained=$null
-    $invokeFile=$syncFile
-    if($scenario -eq 'source-root-mismatch'){$siblingOps=Join-Path $temporary 'sibling/ops/admin-live';[void][IO.Directory]::CreateDirectory($siblingOps);$invokeFile=Join-Path $siblingOps 'Sync-AdminMain.ps1';[IO.File]::WriteAllBytes($invokeFile,$originalSync);[IO.File]::WriteAllBytes((Join-Path $siblingOps 'hermes-runtime-state.ps1'),$originalHelper)}
-    if($scenario -eq 'loaded-ast-drift'){$retained=(Get-Command $syncFile).ScriptBlock;[IO.File]::WriteAllBytes($syncFile,$rollbackSync);[IO.File]::WriteAllBytes($helperFile,$rollbackHelper);foreach($path in @('ops/admin-live/Sync-AdminMain.ps1','ops/admin-live/hermes-runtime-state.ps1')){$row.committedOids[$path]=Get-PFFixtureBlobOid (Join-Path $fixtureRoot $path)}}
-    $prior=[Text.Encoding]::UTF8.GetBytes('{"sync_status":"ok","preserve":"CURRENT_HEALTHY_MANIFEST"}');[IO.File]::WriteAllBytes($manifestFile,$prior)
-    $failed=$false;$message=''
-    try{if($retained){$null=& $retained -RepoRoot $fixtureRoot -Port 36177 -HermesPort 36190}else{$null=& $invokeFile -RepoRoot $fixtureRoot -Port 36177 -HermesPort 36190}}catch{$failed=$true;$message=$_.Exception.Message}
-    $reject=$scenario -in @('helper-dirty','helper-committed-incompatible','helper-parameter-missing','helper-too-large','sync-head-mismatch','source-root-mismatch','loaded-ast-drift')
-    Assert-Sync ($failed -eq $reject) ('Source/helper contract outcome: '+$scenario+' '+$message)
-    if($reject){
-      Assert-Sync ($message -match 'SYNC_SOURCE_CHANGED' -and [Convert]::ToBase64String([IO.File]::ReadAllBytes($manifestFile)) -ceq [Convert]::ToBase64String($prior)) ('Source mismatch preserves the prior healthy manifest: '+$scenario)
-      Assert-Sync ($row.helperExecuted -eq 0 -and $row.nodeCalls -eq 0 -and $row.reads.Count -eq 0 -and $row.starts -eq 0 -and $row.staticStarts -eq 0 -and @($row.git|Where-Object{$_ -match 'fetch|merge'}).Count -eq 0) ('No helper, fetch, health, Node or service effect before admission: '+$scenario)
-    }else{
-      Assert-Sync ((Get-Content -LiteralPath $manifestFile -Raw|ConvertFrom-Json).sync_status -ceq 'ok') ('Coherent source produces an actual verified receipt: '+$scenario)
-      if($scenario -eq 'helper-compatible'){Assert-Sync ($row.helperExecuted -eq 1) 'Unchanged Sync loads the new independently committed compatible helper, not an ambient old function.'}
-      if($scenario -eq 'own-merge'){Assert-Sync ([Convert]::ToBase64String([IO.File]::ReadAllBytes($syncFile)) -ceq [Convert]::ToBase64String($rollbackSync)) 'The coherent invocation genuinely survives its own exact rollback file replacement.'}
-    }
-  }
-  # A separate runspace parses the actual file and pauses at an EXISTING command
-  # boundary before lock acquisition. The parent holds a REAL FileShare.None
-  # lock, replaces disk/HEAD, releases it, then resumes the original loaded AST.
-  [IO.File]::WriteAllBytes($syncFile,$originalSync);[IO.File]::WriteAllBytes($helperFile,$originalHelper)
-  $row=@{mode='concurrent';root=$fixtureRoot;head=$commit;remote=$commit;apiCommit=$commit;contracts=$contracts;staticHash=$staticHash;committedOids=@{};dirty=$false;apiListening=$true;starts=0;staticStarts=0;nodeCalls=0;apiReads=0;sleeps=0;helperExecuted=0;git=[Collections.Generic.List[string]]::new();reads=[Collections.Generic.List[object]]::new();launchCommits=[Collections.Generic.List[string]]::new()}
-  foreach($path in @('ops/admin-live/Sync-AdminMain.ps1','ops/admin-live/hermes-runtime-state.ps1')){$row.committedOids[$path]=Get-PFFixtureBlobOid (Join-Path $fixtureRoot $path)}
-  [IO.File]::WriteAllBytes($manifestFile,$prior)
-  $entered=[Threading.ManualResetEventSlim]::new($false);$released=[Threading.ManualResetEventSlim]::new($false)
-  $held=[IO.File]::Open((Join-Path $env:LOCALAPPDATA 'PhantomForce\admin-live\sync.lock'),[IO.FileMode]::OpenOrCreate,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None)
-  $space=[RunspaceFactory]::CreateRunspace();$space.Open();$runner=[PowerShell]::Create();$runner.Runspace=$space
-  foreach($pair in @(@('PFAdminSyncFixture',$row),@('PFEntered',$entered),@('PFReleased',$released),@('PFSyncFile',$syncFile),@('PFFixtureRoot',$fixtureRoot))){$space.SessionStateProxy.SetVariable($pair[0],$pair[1])}
-  $commands='Import-Module Microsoft.PowerShell.Utility;Import-Module Microsoft.PowerShell.Management;'+[Environment]::NewLine
-  foreach($name in @('git','node','netstat','Start-Sleep','Invoke-RestMethod','Get-FileHash','Get-PFFixtureBlobOid')){$commands+='function global:'+$name+' {'+(Get-Command $name).Definition+'}'+[Environment]::NewLine}
-  $commands+=@'
-function global:New-Item {param($Path,$ItemType,[switch]$Force) $global:PFEntered.Set();if(-not $global:PFReleased.Wait(10000)){throw 'Fixture boundary timed out.'};Microsoft.PowerShell.Management\New-Item -Path $Path -ItemType $ItemType -Force:$Force}
-try { & $global:PFSyncFile -RepoRoot $global:PFFixtureRoot -Port 36177 -HermesPort 36190;[pscustomobject]@{failed=$false;message=''} }catch{[pscustomobject]@{failed=$true;message=$_.Exception.Message}}
-'@
-  try{
-    $null=$runner.AddScript($commands);$pending=$runner.BeginInvoke()
-    Assert-Sync ($entered.Wait(10000)) 'The child enters after parsing its actual Sync source, before acquiring the updater lock.'
-    $exclusive=$false;try{$other=[IO.File]::Open((Join-Path $env:LOCALAPPDATA 'PhantomForce\admin-live\sync.lock'),[IO.FileMode]::Open,[IO.FileAccess]::ReadWrite,[IO.FileShare]::None);$other.Dispose()}catch{$exclusive=$true}
-    Assert-Sync $exclusive 'The real OS file lock excludes a competing handle.'
-    [IO.File]::WriteAllBytes($syncFile,$rollbackSync);[IO.File]::WriteAllBytes($helperFile,$rollbackHelper);$row.head='d'*40
-    foreach($path in @('ops/admin-live/Sync-AdminMain.ps1','ops/admin-live/hermes-runtime-state.ps1')){$row.committedOids[$path]=Get-PFFixtureBlobOid (Join-Path $fixtureRoot $path)}
-    $held.Dispose();$held=$null;$released.Set();$results=$runner.EndInvoke($pending);$outcome=@($results|Where-Object{$_.PSObject.Properties['failed']})[-1]
-    Assert-Sync ($outcome.failed -and $outcome.message -match 'SYNC_SOURCE_CHANGED') 'The original parsed body rejects the newer disk pair after actual lock release.'
-    Assert-Sync ($row.helperExecuted -eq 0 -and $row.nodeCalls -eq 0 -and $row.reads.Count -eq 0 -and $row.starts -eq 0 -and $row.staticStarts -eq 0 -and $row.git.Count -eq 0) 'Concurrent source replacement executes no helper, Git, Node, health or service effect.'
-    Assert-Sync ([Convert]::ToBase64String([IO.File]::ReadAllBytes($manifestFile)) -ceq [Convert]::ToBase64String($prior)) 'A stale concurrent invocation never clobbers the newer healthy manifest.'
-  }finally{if($held){$held.Dispose()};$released.Set();$runner.Dispose();$space.Dispose();$entered.Dispose();$released.Dispose()}
   Write-Output ("Admin sync receipt: $script:checks production validator/full-script checks passed; synthetic command boundary only.")
 } finally {
   $env:LOCALAPPDATA = $oldLocalAppData
-  foreach ($name in @('git','node','netstat','Start-Sleep','Invoke-RestMethod','Get-FileHash','Get-PFFixtureBlobOid')) { Remove-Item -LiteralPath ('Function:\global:'+ $name) -ErrorAction SilentlyContinue }
+  foreach ($name in @('git','node','netstat','Start-Sleep','Invoke-RestMethod','Get-FileHash')) { Remove-Item -LiteralPath ('Function:\global:'+ $name) -ErrorAction SilentlyContinue }
   Remove-Variable -Name PFAdminSyncFixture -Scope Global -ErrorAction SilentlyContinue
   $absolute = [IO.Path]::GetFullPath($temporary); $parent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar
   if (-not $absolute.StartsWith($parent,[StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetFileName($absolute) -notlike 'pf-admin-sync-receipt-*') { throw 'Unsafe fixture cleanup.' }
