@@ -20,6 +20,11 @@
           "description": "Durable dotenv settings cannot replace the captured launcher readiness evidence."
         },
         {
+          "file": "server/scripts/workforce-startup.ts",
+          "pattern": "DATABASE_URL[\\s\\S]*PHANTOMFORCE_ACCESS_REPOSITORY[\\s\\S]*Object.hasOwn\\(selected,key\\)[\\s\\S]*delete process.env\\[key\\][\\s\\S]*await import\\(\"../src/workforce/workforce-startup.js\"\\)",
+          "description": "Recovery selects authority from the pinned environment before Prisma loads, clearing missing inherited selectors."
+        },
+        {
           "file": "server/src/workforce/hosted-intake-workflows-service.ts",
           "pattern": "enabledByUserId[\\s\\S]*activation\\.boundary\\.includes[\\s\\S]*externalSend: false",
           "description": "Runtime keeps current enabling principal, exact historic exclusion and honest internal metadata."

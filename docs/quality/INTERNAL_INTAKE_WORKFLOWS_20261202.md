@@ -144,3 +144,19 @@ Isolated child-process dotenv checks exercise this without reading a real env
 file or account. Existing connector and database environment rules are retained.
 
 The readiness follow-up passed441 registered internal-workflow checks, the dedicated startup46, existing Google/social dotenv9/35, TypeScript, change-memory872 and a verified secret scan with0 findings. Its source inventory is 1228 files, SHA256 `7c7b1c37693aa5aa6498d746e0d3a55a7842b8f62f55971633bf3c1551c0a10b`. The app assets and build274 are unchanged.
+
+## Recovery authority environment
+
+A subsequent source audit found that the recovery child parsed its selected
+environment locally while default authority selected Prisma from the process
+environment. Missing or stale inherited database settings could therefore block
+recovery or select another configured database. The child now installs the
+pinned file's database and repository selectors before dynamically importing any
+authority-bearing modules. Missing selected keys clear inherited values and fail
+closed. This disposable child's selected-file-owned policy is separate from the
+API loader's normal launcher-owned database selection. Recovery purpose, HMAC,
+parent identity, plan digest and source gates retain their existing checks.
+The regression exercises the actual CLI and default authority with isolated
+synthetic Prisma interception, without injected authority or a real database.
+
+The recovery selection follow-up passed76 default-authority checks, the complete registered internal group517, dedicated startup46, TypeScript, change-memory873, staged whitespace checks and verified secret findings0. An independent source review found no early Prisma import or recovery-trust change. Source inventory: 1229 files, SHA256 `fae4d4f5db5e3bc92653ceb0adb461bb665586d07cfc62ad9b0720833ae96144`.
