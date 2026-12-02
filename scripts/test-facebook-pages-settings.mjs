@@ -38,7 +38,7 @@ check(mounts === 1, 'Existing Facebook card mounts one native controller');
 check(root.querySelectorAll('[data-social-card="facebook"]').length === 1, 'No duplicate Facebook provider card');
 check(!root.querySelector('[data-social-open="facebook"]') && !root.querySelector('[data-social-disconnect="facebook"]'), 'Native Facebook does not retain generic OAuth or disconnect actions');
 check(!root.innerHTML.includes('UNTRUSTED_LEGACY_FACEBOOK_IDENTITY'), 'Legacy catalog cannot claim native channel identity');
-check(root.innerHTML.includes('0 other platforms connected'), 'Other-platform aggregate cannot misstate native connection count');
+check(root.innerHTML.includes('0 other social accounts connected'), 'Other-platform aggregate cannot misstate native connection count');
 check(Boolean(root.querySelector('[data-social-open="tiktok"]')), 'Unrelated social provider controls remain');
 await controller.refresh(); await controller.refresh(); check(mounts === 1 && destroyed === 0, 'Status repaint preserves live native controller and in-memory scope');
 root.querySelector('[data-social-refresh]').onclick(); await settle(); check(refreshed === 1, 'Global manual refresh includes native saved status');

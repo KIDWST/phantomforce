@@ -6,6 +6,10 @@ import {
   DEFAULT_SOCIAL_WORKSPACE,
   consumePendingSocialOAuthState,
   getStoredSocialConnection,
+  listStoredSocialAccounts,
+  socialAccountCapacity,
+  saveLinkedInOrganizationSelection,
+  consumeLinkedInOrganizationSelection,
   redactedConnection,
   safeSocialWorkspaceKey,
   savePendingSocialOAuthState,
@@ -20,6 +24,8 @@ import {
   finishSocialAuthorization,
   type SocialAssetPage,
   type SocialAppSnapshot,
+  type SocialAccountStart,
+  type StoredConnection,
   type SocialConsumedAuthorization,
   computeSocialAppSnapshotDigest,
   socialAuthorizationAttemptPlatform,
@@ -33,6 +39,7 @@ import { CLIENT_PUBLIC_URL } from "../access/public-hosts.js";
 import { buildCustomerSocialStatus, type InternalConnectorRow } from "./social-customer-view.js";
 import { requestLegacySocialJson } from "./legacy-social-transport.js";
 import { assertLegacySocialOperation, legacySocialAuthorizedFetcher, type LegacySocialOperation } from "./legacy-social-operation.js";
+import { verifyPinterestAccountIdentity, readLinkedInAuthorizedOrganizations, verifyLinkedInOrganizationAuthorization } from "./legacy-social-provider-identities.js";
 
 export type SocialAnalyticsPlatform = "youtube" | "instagram" | "facebook" | "tiktok" | "x" | "linkedin" | "pinterest";
 
@@ -445,6 +452,32 @@ export function getCustomerSocialConnectionStatus(workspaceKey = DEFAULT_SOCIAL_
   return { ...buildCustomerSocialStatus(rows), asset_selections: assetSelections };
 }
 
+export function getGenericSocialProviderAccounts(workspaceKey: string, platform: SocialAnalyticsPlatform) {
+  if (!["tiktok", "x", "linkedin", "pinterest"].includes(platform)) throw new LegacySocialStorageError("SOCIAL_NATIVE_CONNECTION_REQUIRED",409);
+  const connector = CONNECTORS.find(row => row.id === platform)!;
+  const globallyAvailable = socialProviderRolledOut(platform) && connector.oauthConfigured();
+  // These are saved workspace labels, not evidence of current authorization.
+  // Keep them as bounded plain text; the customer renderer escapes its HTML
+  // context, so pre-encoding here would corrupt names and double-escape them.
+  const savedLabel = (value:unknown) => Array.from(text(value).replace(/[\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069]/gu," ").replace(/\s+/gu," ").trim()).slice(0,256).join("");
+  const accounts = listStoredSocialAccounts(workspaceKey, platform).map(connection => {
+    const displayName=savedLabel(connection.accountName),username=savedLabel(connection.accountHandle),selectedAssetName=displayName||username||savedLabel(connection.accountId);
+    const granted = connection.scopes || [], permissions = socialCapabilities(platform, granted), hasToken = Boolean(connection.accessToken);
+    let appCurrent = false, canReconnect = false; try { const app=getLegacySocialApplicationSnapshot(platform); appCurrent = connection.appDigest === app.configurationDigest;
+      canReconnect = connection.accountIdentity ? connection.accountIdentity.clientId === app.clientId : connection.issuerState === "authorization_exchange" && appCurrent && Boolean(connection.accountId); } catch {}
+    const projected = buildCustomerSocialStatus([{ id: platform, name: connector.name, oauthConfigured: globallyAvailable, live: hasToken,
+      handle: cleanHandle(connection.accountHandle || connection.accountName), connectionUpdatedAt: connection.updatedAt,
+      savedConnection: { connected: hasToken, accountName: text(connection.accountName), accountHandle: text(connection.accountHandle), selectedAssetName: text(connection.accountName),
+        tokenExpired: Boolean(connection.expiresAt && Date.parse(connection.expiresAt) <= Date.now()), reauthRequired: connection.issuerState !== "authorization_exchange" || !appCurrent,
+        grantedScopes: granted, verifiedIdentity: Boolean(connection.accountId), requiresAssetSelection: platform === "linkedin" || platform === "pinterest", assetSelected: Boolean(connection.accountId),
+        analyticsReady: permissions.analyticsReady, publishReady: false } }]).providers[0];
+    return { ...projected, displayName, username, selectedAssetName, connectionId: connection.incarnation, revision: connection.revision, accountId: text(connection.accountId), provider: platform, canReconnect,
+      ...(!canReconnect?{reconnectReason:"The original account context needs review. This saved connection was preserved."}:{}),
+      inboxState: "not_supported" as const, publishingState: "external_executor_required" as const };
+  });
+  return { provider: platform, name: connector.name, globallyAvailable, accounts, capacity: socialAccountCapacity(platform, workspaceKey) };
+}
+
 function socialCapabilities(platform: SocialAnalyticsPlatform, scopes: string[]) {
   const granted = new Set(scopes.map((scope) => scope.replace(/^https:\/\/www.googleapis.com\/auth\//, "")));
   const all = (...required: string[]) => required.every((scope) => granted.has(scope));
@@ -687,7 +720,7 @@ function operationAdmission(operation: LegacySocialOperation, scope: string, app
   return async () => { await operation.admit(); assertLegacySocialOperation(operation,scope);
     if (app && getLegacySocialApplicationSnapshot(app.platform).configurationDigest !== app.configurationDigest) throw new LegacySocialStorageError("SOCIAL_APP_CHANGED",409); };
 }
-export async function createSocialOAuthStart(platform: SocialAnalyticsPlatform, workspaceKey: string, operation: LegacySocialOperation) {
+export async function createSocialOAuthStart(platform: SocialAnalyticsPlatform, workspaceKey: string, operation: LegacySocialOperation, account?: SocialAccountStart) {
   const scope = safeSocialWorkspaceKey(workspaceKey);
   const app = getLegacySocialApplicationSnapshot(platform), admit = operationAdmission(operation,scope,app); await admit();
   const connector = CONNECTORS.find((item) => item.id === platform);
@@ -699,10 +732,12 @@ export async function createSocialOAuthStart(platform: SocialAnalyticsPlatform, 
   if (!redirectUri) {
     throw new Error(`${connector.name} OAuth needs ${platform.toUpperCase()}_OAUTH_REDIRECT_URI or SOCIAL_OAUTH_REDIRECT_URI.`);
   }
-  const state = oauthState(platform);
-  const pkce = platform === "x" ? pkcePair() : null;
+  let state = oauthState(platform);
+  let pkce = platform === "x" ? pkcePair() : null;
   const attempt = await savePendingSocialOAuthState(state, platform, { ...(pkce ? { codeVerifier: pkce.verifier } : {}), workspaceKey: scope, redirectUri,
-    actorId: operation.actor.actorId, sessionId: operation.actor.sessionId, app, admit });
+    actorId: operation.actor.actorId, sessionId: operation.actor.sessionId, app, admit, ...(account ? { account } : {}) });
+  if (attempt.state) state = attempt.state;
+  if (platform === "x" && attempt.phase === "pending" && attempt.codeVerifier) pkce = { verifier: attempt.codeVerifier, challenge: createHash("sha256").update(attempt.codeVerifier).digest("base64url") };
   const scopes = scopeValue(platform, app.scopes);
   let authorizationUrl = "";
   if (platform === "youtube") {
@@ -768,9 +803,11 @@ export async function createSocialOAuthStart(platform: SocialAnalyticsPlatform, 
     state,
     attemptId: attempt.attemptId,
     attemptVersion: attempt.attemptVersion,
+    phase: attempt.phase,
+    ...(attempt.connectionId ? { connectionId: attempt.connectionId, intent: attempt.intent } : {}),
     expiresAt: Date.parse(attempt.expiresAt),
     callbackOrigin: new URL(redirectUri).origin,
-    handle: connector.handle(scope),
+    handle: account ? (account.connectionId ? getStoredSocialConnection(platform, scope, account.connectionId)?.accountHandle || "" : "") : connector.handle(scope),
     readOnlyAnalytics: true,
     crossPostingRequiresApproval: true,
     storesSecretsInBrowser: false,
@@ -820,9 +857,10 @@ export async function selectSocialOAuthAsset(platform: SocialAnalyticsPlatform, 
   return { platform, tenant_id: selected.workspaceKey, type: "connected" as const, connected };
 }
 
-export async function disconnectSocialOAuth(platform: SocialAnalyticsPlatform, workspaceKey: string, operation: LegacySocialOperation) {
-  const admit = operationAdmission(operation,workspaceKey); await admit(); const current = getStoredSocialConnection(platform,workspaceKey);
-  return disconnectStoredSocialConnection(platform, workspaceKey,{actor:operation.actor,admit,expected:current ? socialConnectionRef(current,workspaceKey) : null});
+export async function disconnectSocialOAuth(platform: SocialAnalyticsPlatform, workspaceKey: string, operation: LegacySocialOperation, target?: { connectionId: string; expectedRevision: number }) {
+  const admit = operationAdmission(operation,workspaceKey); await admit(); const current = getStoredSocialConnection(platform,workspaceKey,target?.connectionId);
+  if (target && (!current || current.revision !== target.expectedRevision)) throw new LegacySocialStorageError("SOCIAL_CONFLICT",409);
+  return disconnectStoredSocialConnection(platform, workspaceKey,{actor:operation.actor,admit,expected:current ? socialConnectionRef(current,workspaceKey) : null,...(target ? {connectionId:target.connectionId} : {})});
 }
 
 export async function completeSocialOAuthCallback(query: Record<string, unknown>, operation: LegacySocialOperation, fetcher: typeof fetch = fetch) {
@@ -991,50 +1029,13 @@ export async function completeSocialOAuthCallback(query: Record<string, unknown>
   }
 
   if (platform === "linkedin") {
-    const payload = await exchangeToken(fetcher, "https://www.linkedin.com/oauth/v2/accessToken", new URLSearchParams({
-      client_id: pending.app.clientId,
-      client_secret: pending.app.clientSecret || "",
-      code,
-      grant_type: "authorization_code",
-      redirect_uri: redirectUri,
-    }));
-    const accessToken = text(payload?.access_token);
-    if (!accessToken) throw new Error("LinkedIn did not return an access token.");
-    const headers = {
-      Authorization: `Bearer ${accessToken}`,
-      "LinkedIn-Version": pending.app.extra?.linkedinVersion || "202609",
-      "X-Restli-Protocol-Version": "2.0.0",
-    };
-    const profile = await requestJson(fetcher, "https://api.linkedin.com/v2/userinfo", { headers }).catch(() => null);
-    const orgs = await requestJson(
-      fetcher,
-      "https://api.linkedin.com/rest/organizationAcls?q=roleAssignee&role=ADMINISTRATOR&state=APPROVED",
-      { headers },
-    ).catch(() => null);
-    const availableOrgs = Array.isArray(orgs?.elements) ? orgs.elements : [];
-    if (availableOrgs.length !== 1) throw new Error("Authorize exactly one LinkedIn business organization before connecting it here.");
-    const org = availableOrgs[0];
-    const organizationUrn = text(org?.organization);
-    const organizationId = organizationUrn.replace(/^urn:li:organization:/, "");
-    if (!/^urn:li:organization:[0-9]+$/.test(organizationUrn)) throw new Error("LinkedIn did not verify a business organization.");
-    assertCurrent();
-    const saved = await saveStoredSocialConnection("linkedin", {
-      provider: "LinkedIn Marketing API",
-      accessToken,
-      refreshToken: text(payload?.refresh_token) || undefined,
-      expiresAt: exchangedExpiry(payload),
-      accountId: organizationId || text(profile?.sub),
-      accountName: text(profile?.name || profile?.localizedFirstName || "LinkedIn account"),
-      accountHandle: cleanHandle(profile?.name),
-      scopes: grantedScopes(payload?.scope),
-      metadata: {
-        source: "linkedin_oauth",
-        organizationUrn: organizationUrn || null,
-        profileId: text(profile?.sub) || null,
-        analyticsLevel: organizationId ? "organization" : "profile_authorized_no_organization_selected",
-      },
-    }, scope,context);
-    return { platform, tenant_id: scope, type: "connected" as const, connected: saved };
+    const payload = await exchangeToken(fetcher, "https://www.linkedin.com/oauth/v2/accessToken", new URLSearchParams({ client_id: pending.app.clientId, client_secret: pending.app.clientSecret || "", code,
+      grant_type: "authorization_code", redirect_uri: redirectUri }));
+    const accessToken = text(payload?.access_token); if (!accessToken) throw new Error("LinkedIn did not return an access token.");
+    const tokenExpiresAt = exchangedExpiry(payload), discovery = await readLinkedInAuthorizedOrganizations({ fetcher, accessToken, apiVersion: pending.app.extra?.linkedinVersion || "202609", admit: credentialAdmit });
+    const attempt = await saveLinkedInOrganizationSelection({ accessToken, ...(text(payload?.refresh_token) ? { refreshToken: text(payload.refresh_token) } : {}), scopes: grantedScopes(payload?.scope), tokenExpiresAt,
+      organizations: discovery.organizations.map(organization => ({ ...organization })), verifiedAt: discovery.verifiedAt }, context);
+    return { platform, tenant_id: scope, type: "organization_selection_required" as const, attempt };
   }
 
   if (platform === "pinterest") {
@@ -1054,16 +1055,16 @@ export async function completeSocialOAuthCallback(query: Record<string, unknown>
     const profile = await requestJson(fetcher, "https://api.pinterest.com/v5/user_account", {
       headers: { Authorization: `Bearer ${accessToken}` },
     });
-    if (!text(profile?.id) && !text(profile?.username)) throw new Error("Pinterest did not verify an account identity.");
+    const identity = verifyPinterestAccountIdentity(profile);
     assertCurrent();
     const saved = await saveStoredSocialConnection("pinterest", {
       provider: "Pinterest API",
       accessToken,
       refreshToken: text(payload?.refresh_token) || undefined,
       expiresAt: exchangedExpiry(payload),
-      accountId: text(profile?.id),
-      accountName: text(profile?.business_name || profile?.username),
-      accountHandle: cleanHandle(profile?.username),
+      accountId: identity.accountId,
+      accountName: identity.accountName,
+      accountHandle: cleanHandle(identity.accountHandle),
       scopes: grantedScopes(payload?.scope),
     }, scope,context);
     return { platform, tenant_id: scope, type: "connected" as const, connected: saved };
@@ -1075,6 +1076,25 @@ export async function completeSocialOAuthCallback(query: Record<string, unknown>
     if (error && typeof error === "object" && typeof (error as {code?:unknown}).code === "string" && /^SOCIAL_[A-Z_]+$/u.test((error as {code:string}).code)) throw error;
     throw Object.assign(new Error("Account authorization could not be completed. Reconnect and choose the intended business account."), { tenant_id: scope, platform });
   } finally { endSocialAuthorizationExecution(pending); }
+}
+
+export async function completeSocialLinkedInOrganizationSelection(input: { attemptId: string; selectionId: string; organizationId: string }, operation: LegacySocialOperation, transport: typeof fetch = fetch) {
+  const scope = operation.actor.tenantId, app = getLegacySocialApplicationSnapshot("linkedin"), admit = operationAdmission(operation, scope, app); await admit();
+  const selected = await consumeLinkedInOrganizationSelection(input, { actor: operation.actor, appDigest: app.configurationDigest, admit }), stage = structuredClone(selected.stage), deadline = Date.parse(stage.tokenExpiresAt);
+  // Storage admission runs while its own authenticated pending journal exists.
+  // The store checks this exact authorization against its captured current
+  // document inside the transaction; a generic read here would reject that
+  // legitimate in-flight journal as unrelated recovery residue.
+  const sourceAdmit = async () => { await admit(); if (Date.now() >= deadline) throw new LegacySocialStorageError("SOCIAL_TOKEN_EXPIRED",409); };
+  const credentialAdmit = async () => { await sourceAdmit(); assertCurrentSocialAuthorization(selected.authorization, { actor: operation.actor, appDigest: app.configurationDigest }); };
+  const context = { actor: operation.actor, authorization: selected.authorization, appDigest: app.configurationDigest, admit: sourceAdmit }, network = legacySocialAuthorizedFetcher(operation, transport);
+  const fetcher: typeof fetch = async (value, init) => { await credentialAdmit(); const response = await network(value, init); try { await credentialAdmit(); return response; } catch (error) { void response.body?.cancel().catch(() => undefined); throw error; } };
+  try {
+    const organization = await verifyLinkedInOrganizationAuthorization({ fetcher, accessToken: stage.accessToken, apiVersion: app.extra?.linkedinVersion || "202609", organizationId: selected.organizationId, admit: credentialAdmit });
+    return await saveStoredSocialConnection("linkedin", { provider: "LinkedIn Marketing API", accessToken: stage.accessToken, ...(stage.refreshToken ? { refreshToken: stage.refreshToken } : {}), expiresAt: stage.tokenExpiresAt,
+      accountId: organization.id, accountName: organization.name, scopes: stage.scopes, metadata: { source: "linkedin_oauth", organizationUrn: `urn:li:organization:${organization.id}`, analyticsLevel: "organization" } }, scope, context);
+  } catch (error) { await finishSocialAuthorization(selected.authorization, { ...context, admit, outcome: "failed" }).catch(() => undefined); throw error; }
+  finally { endSocialAuthorizationExecution(selected.authorization); }
 }
 
 async function requestJson(
@@ -1273,12 +1293,12 @@ async function syncFacebook(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIAL
 }
 // Official fields: https://developers.tiktok.com/doc/tiktok-api-v2-video-object
 // The list endpoint reads the authorized user's public uploads, not demographics.
-async function syncTikTok(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIAL_WORKSPACE): Promise<SocialAnalyticsSnapshot> {
-  const token = workspaceEnv(workspaceKey, "TIKTOK_ACCESS_TOKEN") || firstStored("tiktok", workspaceKey, "accessToken");
+async function syncTikTok(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIAL_WORKSPACE, selected?: StoredConnection): Promise<SocialAnalyticsSnapshot> {
+  const token = selected ? text(selected.accessToken) : workspaceEnv(workspaceKey, "TIKTOK_ACCESS_TOKEN") || firstStored("tiktok", workspaceKey, "accessToken");
   if (!token) throw new Error("TikTok is not connected.");
   const headers = { Authorization: `Bearer ${token}`, "Content-Type": "application/json" };
   const user = await requestJson(fetcher, "https://open.tiktokapis.com/v2/user/info/?fields=open_id,display_name,follower_count,likes_count,video_count", { headers });
-  const stats = user?.data?.user, accountId = firstStored("tiktok", workspaceKey, "accountId");
+  const stats = user?.data?.user, accountId = selected ? text(selected.accountId) : firstStored("tiktok", workspaceKey, "accountId");
   if (user?.error?.code !== "ok" || !text(stats?.open_id) || stats.open_id !== accountId) {
     throw new Error("TikTok did not verify the current connected account identity.");
   }
@@ -1296,9 +1316,9 @@ async function syncTikTok(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIAL_W
     }; });
   return { ...snapshot, accountId: stats.open_id };
 }
-async function syncX(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIAL_WORKSPACE): Promise<SocialAnalyticsSnapshot> {
-  const token = workspaceEnv(workspaceKey, "X_BEARER_TOKEN", "TWITTER_BEARER_TOKEN") || firstStored("x", workspaceKey, "accessToken");
-  const accountId = firstStored("x", workspaceKey, "accountId");
+async function syncX(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIAL_WORKSPACE, selected?: StoredConnection): Promise<SocialAnalyticsSnapshot> {
+  const token = selected ? text(selected.accessToken) : workspaceEnv(workspaceKey, "X_BEARER_TOKEN", "TWITTER_BEARER_TOKEN") || firstStored("x", workspaceKey, "accessToken");
+  const accountId = selected ? text(selected.accountId) : firstStored("x", workspaceKey, "accountId");
   if (!token || !accountId) throw new Error("X is not connected.");
   const headers = { Authorization: `Bearer ${token}` };
   const user = await requestJson(fetcher, "https://api.x.com/2/users/me?user.fields=username,name,public_metrics", { headers });
@@ -1310,9 +1330,9 @@ async function syncX(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIAL_WORKSP
     source: "Official X profile metrics", provider: "X API v2", syncedAt: new Date().toISOString(), period: "Current profile totals",
   };
 }
-async function syncLinkedIn(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIAL_WORKSPACE): Promise<SocialAnalyticsSnapshot> {
-  const token = workspaceEnv(workspaceKey, "LINKEDIN_ACCESS_TOKEN") || firstStored("linkedin", workspaceKey, "accessToken");
-  const organizationId = firstStored("linkedin", workspaceKey, "accountId");
+async function syncLinkedIn(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIAL_WORKSPACE, selected?: StoredConnection): Promise<SocialAnalyticsSnapshot> {
+  const token = selected ? text(selected.accessToken) : workspaceEnv(workspaceKey, "LINKEDIN_ACCESS_TOKEN") || firstStored("linkedin", workspaceKey, "accessToken");
+  const organizationId = selected ? text(selected.accountId) : firstStored("linkedin", workspaceKey, "accountId");
   if (!token || !organizationId) throw new Error("LinkedIn is not connected.");
   const organizationUrn = organizationId.startsWith("urn:li:organization:") ? organizationId : `urn:li:organization:${organizationId}`;
   const headers = { Authorization: `Bearer ${token}`, "LinkedIn-Version": env("LINKEDIN_API_VERSION") || "202609", "X-Restli-Protocol-Version": "2.0.0" };
@@ -1329,8 +1349,8 @@ async function syncLinkedIn(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIAL
     source: "Official LinkedIn organization follower statistics", provider: "LinkedIn Marketing API", syncedAt: new Date().toISOString(), period: "Current organization totals",
   };
 }
-async function syncPinterest(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIAL_WORKSPACE): Promise<SocialAnalyticsSnapshot> {
-  const token = workspaceEnv(workspaceKey, "PINTEREST_ACCESS_TOKEN") || firstStored("pinterest", workspaceKey, "accessToken");
+async function syncPinterest(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIAL_WORKSPACE, selected?: StoredConnection): Promise<SocialAnalyticsSnapshot> {
+  const token = selected ? text(selected.accessToken) : workspaceEnv(workspaceKey, "PINTEREST_ACCESS_TOKEN") || firstStored("pinterest", workspaceKey, "accessToken");
   if (!token) throw new Error("Pinterest is not connected.");
   const profile = await requestJson(fetcher, "https://api.pinterest.com/v5/user_account", { headers: { Authorization: `Bearer ${token}` } });
   const monthlyViews = observedNumber(profile?.monthly_views);
@@ -1347,14 +1367,19 @@ async function syncPinterest(fetcher: typeof fetch, workspaceKey = DEFAULT_SOCIA
   };
 }
 
-export async function syncSocialAnalytics(platform: SocialAnalyticsPlatform, fetcher: typeof fetch, workspaceKey: string, operation: LegacySocialOperation) {
+export async function syncSocialAnalytics(platform: SocialAnalyticsPlatform, fetcher: typeof fetch, workspaceKey: string, operation: LegacySocialOperation, target?: { connectionId: string; expectedRevision: number }) {
   const scope = safeSocialWorkspaceKey(workspaceKey);
   const admit = operationAdmission(operation,scope); await admit();
   const connector = CONNECTORS.find((item) => item.id === platform);
   if (!connector) throw new Error("Unsupported social analytics platform.");
-  if (!connector.configured(scope)) throw new Error(`${connector.name} is not connected. Add its official API connection in Settings first.`);
-  const startedConnection = getStoredSocialConnection(platform, scope);
+  const generic = ["tiktok", "x", "linkedin", "pinterest"].includes(platform);
+  if (generic && !target) throw new LegacySocialStorageError("SOCIAL_ACCOUNT_SELECTION_REQUIRED",409);
+  if (!generic && !connector.configured(scope)) throw new Error(`${connector.name} is not connected. Add its official API connection in Settings first.`);
+  const startedConnection = getStoredSocialConnection(platform, scope, target?.connectionId);
   if (!startedConnection) throw Object.assign(new Error("Reconnect the intended workspace account."),{code:"SOCIAL_FRESH_AUTHORIZATION_REQUIRED",statusCode:409});
+  if (target && startedConnection.revision !== target.expectedRevision) throw new LegacySocialStorageError("SOCIAL_CONFLICT",409);
+  if (generic && (startedConnection.issuerState !== "authorization_exchange" || startedConnection.appDigest !== getLegacySocialApplicationSnapshot(platform).configurationDigest || !startedConnection.accessToken)) throw new LegacySocialStorageError("SOCIAL_FRESH_AUTHORIZATION_REQUIRED",409);
+  if (generic && !socialCapabilities(platform, startedConnection.scopes || []).analyticsReady) throw new LegacySocialStorageError("SOCIAL_ANALYTICS_PERMISSION_REQUIRED",409);
   const fence = prepareSocialConnectionReadFence(startedConnection,{requireUnexpired:true}), network = legacySocialAuthorizedFetcher(operation,fetcher);
   fetcher = async(input,init) => { await admit(); fence.assertCurrent(); const response=await network(input,init);
     try { await admit(); fence.assertCurrent(); return response; }
@@ -1362,20 +1387,20 @@ export async function syncSocialAnalytics(platform: SocialAnalyticsPlatform, fet
   const snapshot = await (platform === "youtube" ? syncYouTube(fetcher, scope)
     : platform === "instagram" ? syncInstagram(fetcher, scope)
     : platform === "facebook" ? syncFacebook(fetcher, scope)
-    : platform === "tiktok" ? syncTikTok(fetcher, scope)
-    : platform === "x" ? syncX(fetcher, scope)
-    : platform === "linkedin" ? syncLinkedIn(fetcher, scope) : syncPinterest(fetcher, scope));
+    : platform === "tiktok" ? syncTikTok(fetcher, scope, startedConnection)
+    : platform === "x" ? syncX(fetcher, scope, startedConnection)
+    : platform === "linkedin" ? syncLinkedIn(fetcher, scope, startedConnection) : syncPinterest(fetcher, scope, startedConnection));
   // Read the revision after provider work. There is no automatic refresh here:
   // a concurrent authorization change must never rebind an in-flight response.
-  const current = getStoredSocialConnection(platform, scope);
-  const target = (connection: typeof current) => text(platform === "instagram" ? connection?.businessAccountId || connection?.accountId
+  const current = getStoredSocialConnection(platform, scope, startedConnection.incarnation);
+  const resourceId = (connection: typeof current) => text(platform === "instagram" ? connection?.businessAccountId || connection?.accountId
     : platform === "facebook" ? connection?.pageId || connection?.accountId : connection?.accountId);
-  if (startedConnection?.updatedAt !== current?.updatedAt || target(startedConnection) !== target(current)) {
+  if (startedConnection?.updatedAt !== current?.updatedAt || resourceId(startedConnection) !== resourceId(current)) {
     throw new Error("The social account changed during sync. Sync the current account again.");
   }
-  if (target(current) && snapshot.accountId && target(current) !== snapshot.accountId) {
+  if (resourceId(current) && snapshot.accountId && resourceId(current) !== snapshot.accountId) {
     throw new Error("The provider returned a different social account. Reconnect the intended account before syncing.");
   }
   await admit(); fence.assertCurrent();
-  return { ...snapshot, accountId: snapshot.accountId || target(current), connectionUpdatedAt: current?.updatedAt || "", connectionIncarnation: current?.incarnation, connectionRevision: current?.revision };
+  return { ...snapshot, accountId: snapshot.accountId || resourceId(current), connectionUpdatedAt: current?.updatedAt || "", connectionIncarnation: current?.incarnation, connectionRevision: current?.revision };
 }

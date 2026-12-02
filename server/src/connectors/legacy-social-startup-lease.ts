@@ -10,8 +10,10 @@ import { socialFail } from "./legacy-social-storage.js";
 declare const leaseBrand: unique symbol;
 export type LegacySocialStartupLease = Readonly<{ [leaseBrand]: true }>;
 export type LegacySocialStartupOperation = "bootstrap" | "prepare" | "finalize";
-export type PrivateStartupOperation = LegacySocialStartupOperation | "gmail-resume" | "gmail-migrate";
-const envelopeSchema = z.object({ version: z.literal(1), purpose: z.literal("legacy-social-startup"), operation: z.enum(["bootstrap", "prepare", "finalize", "gmail-resume", "gmail-migrate"]), repoRoot: z.string().min(1).max(32768), parentPid: z.number().int().positive(), parentStartTimeUtcTicks: z.string().regex(/^[0-9]{15,20}$/u), startupNonce: z.string().regex(/^[A-Za-z0-9_-]{43}$/u), issuedAt: z.number().int().nonnegative().safe(), expiresAt: z.number().int().positive().safe(), planDigest: z.string().regex(/^[a-f0-9]{64}$/u), pipeName: z.string().regex(/^pf-social-startup-[A-Za-z0-9_-]{43}$/u), handshakeKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/u) }).strict();
+export type LegacySocialAccountsOperation = "accounts-resume" | "accounts-migrate";
+export type LegacySocialMaintenanceOperation = LegacySocialStartupOperation | LegacySocialAccountsOperation;
+export type PrivateStartupOperation = LegacySocialMaintenanceOperation | "gmail-resume" | "gmail-migrate";
+const envelopeSchema = z.object({ version: z.literal(1), purpose: z.literal("legacy-social-startup"), operation: z.enum(["bootstrap", "prepare", "finalize", "gmail-resume", "gmail-migrate", "accounts-resume", "accounts-migrate"]), repoRoot: z.string().min(1).max(32768), parentPid: z.number().int().positive(), parentStartTimeUtcTicks: z.string().regex(/^[0-9]{15,20}$/u), startupNonce: z.string().regex(/^[A-Za-z0-9_-]{43}$/u), issuedAt: z.number().int().nonnegative().safe(), expiresAt: z.number().int().positive().safe(), planDigest: z.string().regex(/^[a-f0-9]{64}$/u), pipeName: z.string().regex(/^pf-social-startup-[A-Za-z0-9_-]{43}$/u), handshakeKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/u) }).strict();
 type State = { socket: Socket; open: boolean; operation: PrivateStartupOperation; root: string; digest: string; issuedAt: number; expiresAt: number; mono: number; highwater: number };
 const leases = new WeakMap<object, State>();
 export function assertLegacySocialStartupLease(value: LegacySocialStartupLease, expected: { operation: PrivateStartupOperation; repoRoot: string; planDigest?: string }) {

@@ -104,6 +104,13 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **2026-12-02 - independent generic social accounts:** build
+  `phantom-live-20261202-273` supports sixteen TikTok/X/LinkedIn/Pinterest
+  accounts per workspace/provider with exact account controls, explicit LinkedIn
+  organization selection, stable Pinterest identity and isolated analytics.
+  Controlled v3 custody migration preserves original grants and recovery.
+  See `docs/quality/MULTIPLE_SOCIAL_ACCOUNTS_20261202.md`; real consent and
+  activity remain separate from setup and synthetic verification.
 - **Multiple dedicated Gmail mailboxes (2026-12-02)** - build
   `phantom-live-20261202-272` supports sixteen independent records, exact
   per-account actions, bounded retry identity, private final-response fences and

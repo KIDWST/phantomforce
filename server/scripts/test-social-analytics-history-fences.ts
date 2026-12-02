@@ -7,9 +7,6 @@ import { fileURLToPath } from "node:url";
 import { legacySocialFixture } from "./legacy-social-fixture.js";
 import { appendSocialAnalyticsObservation, getSocialAudienceInsights, listSocialAnalyticsObservations, prepareSocialAnalyticsHistoryReadFence } from "../src/content/social-analytics-history.js";
 import { getStoredSocialConnection } from "../src/connectors/social-connection-store.js";
-import { createLegacySocialStorage } from "../src/connectors/legacy-social-storage.js";
-import { withLegacySocialGate } from "../src/connectors/legacy-social-gate.js";
-import { LEGACY_SOCIAL_STORE_ID } from "../src/connectors/legacy-social-paths.js";
 import type { SocialAnalyticsSnapshot } from "../src/connectors/social-analytics-connector.js";
 const root = await mkdtemp(join(tmpdir(), "pf-history-fences-")), tenant = "hot-flash-docs", now = Date.now(), fixture = await legacySocialFixture({ root, now: () => now }), historyRoot = join(root, "history"), options = { root: historyRoot, admit: async () => {} };
 let checks = 0;
@@ -52,15 +49,16 @@ try {
   check(recreated.updatedAt === original.updatedAt && recreated.incarnation !== original.incarnation, "Actual store disconnect/recreate can share the same millisecond and public account ID while changing incarnation");
   assert.throws(() => oldFence.assertCurrent(), /saved social connection changed/); checks++;
   check((await getSocialAudienceInsights(tenant, options)).accounts.length === 0, "A recreated account never inherits old incarnation charts"); await denied(appendSocialAnalyticsObservation({ tenantId: tenant, snapshot: firstInput, ...options }), /stale_social_analytics/);
-  check((await listSocialAnalyticsObservations(tenant, options)).length === 1, "Fail-closed visibility retains old historical bytes");
+  check((await listSocialAnalyticsObservations(tenant, options)).length === 0, "A recreated incarnation cannot read the retired source's observations");
+  check((await readFile(file)).equals(bytes)&&JSON.parse(bytes.toString()).observations.length===1, "Fail-closed visibility retains the exact original historical bytes");
 
   // Captured, authenticated pre-M16 installed-grant fixture only. No production
   // bypass: real storage schema/AAD/gate seed models an already imported legacy grant.
-  const storage = createLegacySocialStorage({ path: fixture.roots.store, secret: fixture.env.PHANTOMFORCE_LEGACY_SOCIAL_VAULT_SECRET!, keyId: "social-v1" });
-  await withLegacySocialGate({ root: fixture.roots.base, storeId: LEGACY_SOCIAL_STORE_ID }, async gate => { const current = storage.read()!, next = structuredClone(current), connection = next.connections.find(row => row.tenantId === tenant)!.connection; connection.issuerState = "legacy_unverified"; connection.appDigest = null; connection.protocol = null; connection.authorizationAttemptId = null; next.attempts = []; await storage.save(gate, current, next, async () => {}); });
+  await fixture.importLegacy("tiktok", { provider: "fixture", accountId: recreated.accountId, accessToken: "fixture-private-legacy-token" }, tenant);
   const legacy = JSON.parse(bytes.toString()); delete legacy.observations[0].connectionIncarnation; delete legacy.observations[0].connectionRevision; legacy.observations[0].customLegacyEvidence = { retained: true }; await writeFile(file, JSON.stringify(legacy));
   check((await getSocialAudienceInsights(tenant, options)).accounts.length === 1, "Unbound pre-M16 evidence is visible only under an explicitly legacy-unverified installed grant");
-  await connect(); check((await getSocialAudienceInsights(tenant, options)).accounts.length === 0, "Fresh authorization cannot retarget legacy unbound observations even when the public ID and incarnation are retained");
+  await assert.rejects(connect(), { code: "SOCIAL_ACCOUNT_CONTEXT_REVIEW_REQUIRED" }); checks++;
+  await fixture.disconnect("tiktok", tenant); await connect(); check((await getSocialAudienceInsights(tenant, options)).accounts.length === 0, "Explicit fresh authorization after unlink cannot retarget legacy unbound observations even when the public ID is retained");
   await appendSocialAnalyticsObservation({ tenantId: tenant, snapshot: snapshot(5), ...options });
   check(JSON.parse(await readFile(file, "utf8")).observations[0].customLegacyEvidence.retained, "Appending preserves unknown existing observation properties instead of dropping legacy evidence");
 

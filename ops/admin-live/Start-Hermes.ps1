@@ -819,7 +819,7 @@ function Invoke-PFLegacySocialStartupChild {
     $capturedLease=if($StartupLease){[pscustomobject]@{version=$StartupLease.version;phase=$StartupLease.phase;ownerPid=$StartupLease.ownerPid;
       ownerStartTimeUtcTicks=$StartupLease.ownerStartTimeUtcTicks;ownerThreadId=$StartupLease.ownerThreadId;createdAtUtcTicks=$StartupLease.createdAtUtcTicks;
       expiresAtUtcTicks=$StartupLease.expiresAtUtcTicks;writersQuiesced=$StartupLease.writersQuiesced;stoppedWriterPids=@($StartupLease.stoppedWriterPids);mutex=$StartupLease.mutex}}else{$null}
-    if($Operation -cnotmatch '\A(?:read|bootstrap|prepare|finalize|gmail-read|gmail-resume|gmail-migrate)\z' -or $TimeoutMs -lt 1 -or $TimeoutMs -gt 12000){return $null}
+    if($Operation -cnotmatch '\A(?:read|bootstrap|prepare|finalize|gmail-read|gmail-resume|gmail-migrate|accounts-resume|accounts-migrate)\z' -or $TimeoutMs -lt 1 -or $TimeoutMs -gt 12000){return $null}
     $script=if($Operation.StartsWith('gmail-')){Join-Path $Root 'server\scripts\native-gmail-migration.ts'}else{Join-Path $Root 'server\scripts\legacy-social-startup.ts'};$loader=Join-Path $Root 'node_modules\tsx\dist\loader.mjs'
     if(-not (Test-PFStartupPlainFile $script 65536) -or -not (Test-PFStartupPlainFile $loader 1048576)){return $null}
     $arguments=@('--import',([Uri]$loader).AbsoluteUri,$script,'--env-file',$ServerEnvironmentFile,'--quiescent')
@@ -828,7 +828,7 @@ function Invoke-PFLegacySocialStartupChild {
     if($Operation -cnotin @('read','gmail-read')){
       if(-not (Test-PFLegacySocialStartupLease $capturedLease) -or -not (Initialize-PFLegacySocialStartupNative $Root) -or
         [string]::IsNullOrEmpty($PlanRaw) -or [Text.Encoding]::UTF8.GetByteCount($PlanRaw) -gt 196608){return $null}
-      $flag=if($Operation -ceq 'bootstrap'){'--bootstrap-key'}elseif($Operation -ceq 'prepare'){'--prepare-migration'}elseif($Operation -ceq 'gmail-resume'){'--resume-migration'}elseif($Operation -ceq 'gmail-migrate'){'--migrate-legacy'}else{'--finalize-migration'};$arguments+=$flag
+      $flag=if($Operation -ceq 'bootstrap'){'--bootstrap-key'}elseif($Operation -ceq 'prepare'){'--prepare-migration'}elseif($Operation -ceq 'gmail-resume'){'--resume-migration'}elseif($Operation -ceq 'gmail-migrate'){'--migrate-legacy'}elseif($Operation -ceq 'accounts-resume'){'--resume-accounts'}elseif($Operation -ceq 'accounts-migrate'){'--migrate-accounts'}else{'--finalize-migration'};$arguments+=$flag
       $sha=[Security.Cryptography.SHA256]::Create()
       try{$digest=([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($PlanRaw)))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
       $random=[Security.Cryptography.RandomNumberGenerator]::Create();$nonceBytes=[byte[]]::new(32);$keyBytes=[byte[]]::new(32);$pipeBytes=[byte[]]::new(32)
@@ -857,15 +857,15 @@ function Read-PFLegacySocialStartupPlan {
     $raw=Invoke-PFLegacySocialStartupChild $Root $Node $ServerEnvironmentFile 'read' '' $null $TimeoutMs
     if([string]::IsNullOrEmpty($raw)){return $null}
     $value=ConvertFrom-Json -InputObject $raw -ErrorAction Stop
-    if((@($value.PSObject.Properties.Name|Sort-Object) -join ',') -cne 'bootstrapEligible,complete,encryptionReady,manifest,migration,reason,remainingLocks,roots,version' -or
+    if((@($value.PSObject.Properties.Name|Sort-Object) -join ',') -cne 'accountsMigration,bootstrapEligible,complete,custodyDigest,encryptionReady,manifest,migration,reason,remainingLocks,roots,version' -or
       $value.version -ne 1 -or $value.complete -isnot [bool] -or $value.encryptionReady -isnot [bool] -or $value.bootstrapEligible -isnot [bool] -or
-      $value.reason -isnot [string] -or $value.reason -cnotmatch '\ASOCIAL_[A-Z0-9_]{1,80}\z' -or $value.migration -cnotin @('none','required','prepared','finalize_required','complete') -or
+      $value.reason -isnot [string] -or $value.reason -cnotmatch '\ASOCIAL_[A-Z0-9_]{1,80}\z' -or $value.migration -cnotin @('none','required','prepared','finalize_required','complete') -or $value.accountsMigration -cnotin @('none','required','resume_required','complete') -or $value.custodyDigest -cnotmatch '\A[a-f0-9]{64}\z' -or
       -not (Test-PFStartupInteger $value.remainingLocks 0 5) -or $value.manifest -isnot [array] -or $value.remainingLocks -ne $value.manifest.Count -or
       (@($value.roots.PSObject.Properties.Name|Sort-Object) -join ',') -cne 'base,sourceRoot'){return $null}
     foreach($path in @($value.roots.base,$value.roots.sourceRoot)){
       if($path -isnot [string] -or $path.Length -gt 4096 -or $path.Contains([char]0) -or $path -notmatch '\A[A-Za-z]:\\' -or [IO.Path]::GetFullPath($path) -ine $path){return $null}
     }
-    if($value.complete -and (-not $value.encryptionReady -or $value.remainingLocks -ne 0 -or $value.bootstrapEligible -or $value.migration -notin @('none','complete') -or $value.reason -cne 'SOCIAL_STARTUP_READY')){return $null}
+    if($value.complete -and (-not $value.encryptionReady -or $value.remainingLocks -ne 0 -or $value.bootstrapEligible -or $value.migration -notin @('none','complete') -or $value.accountsMigration -notin @('none','complete') -or $value.reason -cne 'SOCIAL_STARTUP_READY')){return $null}
     return [pscustomobject]@{plan=$value;raw=$raw}
   }catch{return $null}
 }
@@ -885,14 +885,22 @@ function Invoke-PFLegacySocialMaintenance {
       if($remaining -le 0 -or -not (Test-PFLegacySocialStartupLease $lease)){return $false}
       $snapshot=Read-PFLegacySocialStartupPlan $Root $Node $ServerEnvironmentFile ([Math]::Min(12000,$remaining))
       if(-not $snapshot){return $false};$plan=$snapshot.plan
-      if($plan.complete){return $true}
+      if($plan.complete){return (Test-PFLegacySocialStartupLease $lease)}
       if($plan.manifest.Count -gt 0){
         if($plan.reason -cne 'SOCIAL_STARTUP_RECOVERY_REQUIRED'){return $false}
         foreach($entry in @($plan.manifest)){
           if($entry.kind -ceq 'legacy-social-source' -and ($plan.migration -cne 'prepared' -or -not $plan.encryptionReady)){return $false}
           if($entry.kind -ceq 'legacy-social-pending' -and -not $plan.encryptionReady){return $false}
         }
-        $manifest=ConvertTo-Json -InputObject @($plan.manifest) -Depth 6 -Compress
+        $locks=@($plan.manifest | Where-Object { $_.kind -notin @('legacy-social-pending','legacy-social-source') })
+        if($locks.Count -eq 0 -and $plan.accountsMigration -ceq 'resume_required'){
+          $remaining=60000-[int]$budget.ElapsedMilliseconds
+          if($remaining -le 0){return $false}
+          $resumed=Invoke-PFLegacySocialStartupChild $Root $Node $ServerEnvironmentFile 'accounts-resume' $snapshot.raw $lease ([Math]::Min(12000,$remaining))
+          if([string]::IsNullOrEmpty($resumed)){return $false};continue
+        }
+        $recover=if($locks.Count -gt 0){$locks}else{@($plan.manifest)}
+        $manifest=ConvertTo-Json -InputObject @($recover) -Depth 6 -Compress
         $outcome=& (Join-Path $Root 'ops\admin-live\Recover-LegacySocialPrivateFiles.ps1') -ManifestJson $manifest -StartupLease $lease -PrivateRoot $plan.roots.base -LegacySourceRoot $plan.roots.sourceRoot -Apply
         if($outcome.ready -ne $true){return $false}
         continue
@@ -900,6 +908,7 @@ function Invoke-PFLegacySocialMaintenance {
       $operation=if($plan.bootstrapEligible -and -not $plan.encryptionReady -and $plan.reason -ceq 'SOCIAL_KEY_REQUIRED'){'bootstrap'}
         elseif($plan.encryptionReady -and $plan.migration -ceq 'required' -and $plan.reason -ceq 'SOCIAL_MIGRATION_REQUIRED'){'prepare'}
         elseif($plan.encryptionReady -and $plan.migration -ceq 'finalize_required' -and $plan.reason -ceq 'SOCIAL_MIGRATION_FINALIZE_REQUIRED'){'finalize'}
+        elseif($plan.encryptionReady -and $plan.accountsMigration -ceq 'required' -and $plan.migration -in @('none','complete') -and $plan.reason -ceq 'SOCIAL_ACCOUNTS_MIGRATION_REQUIRED'){'accounts-migrate'}
         else{''}
       $remaining=60000-[int]$budget.ElapsedMilliseconds
       if(-not $operation -or $remaining -le 0){return $false}

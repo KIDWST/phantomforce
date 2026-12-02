@@ -43,7 +43,7 @@ await mkdir(roots.base);
 const storage = createLegacySocialStorage({ path: roots.store, secret, keyId });
 // Test-owned low-level encrypted fixture. The actual inherited-pipe import and
 // exact-handle disposition are independently exercised by the PS composition.
-await withLegacySocialGate({ root: roots.base, storeId: LEGACY_SOCIAL_STORE_ID }, async gate => { await storage.save(gate, null, imported, async () => {}); });
+await withLegacySocialGate({ root: roots.base, storeId: LEGACY_SOCIAL_STORE_ID }, async gate => { await storage.saveLegacyMigration(gate, null, imported, async () => {}); });
 const prepared = await readLegacySocialStartupPlan(env), sourceEntry = prepared.manifest.find(row => row.kind === "legacy-social-source");
 check(sourceEntry && prepared.migration === "prepared" && !prepared.complete, "Only authenticated durable import enables exact source retirement");
 if (!sourceEntry || !("sha256" in sourceEntry)) throw Error("missing source receipt");
@@ -63,8 +63,10 @@ assert.throws(() => legacySocialSourceSnapshot(roots.legacy)); passed++; await u
 await unlink(roots.legacy);
 const finalize = await readLegacySocialStartupPlan(env); check(!finalize.complete && finalize.migration === "finalize_required" && finalize.manifest.length === 0, "Lost source-disposition ACK resumes as finalize-only, never a fresh import");
 const current = storage.read()!, complete = structuredClone(current); complete.migration!.phase = "complete"; complete.migration!.completedAt = at;
-await withLegacySocialGate({ root: roots.base, storeId: LEGACY_SOCIAL_STORE_ID }, async gate => { await storage.save(gate, current, complete, async () => {}); });
-check((await readLegacySocialStartupPlan(env)).complete, "Authenticated complete import is restart ready");
+await withLegacySocialGate({ root: roots.base, storeId: LEGACY_SOCIAL_STORE_ID }, async gate => { await storage.saveLegacyMigration(gate, current, complete, async () => {}); });
+check(!(await readLegacySocialStartupPlan(env)).complete && (await readLegacySocialStartupPlan(env)).accountsMigration === "required", "Completed plaintext import still requires explicit accounts-schema migration");
+await withLegacySocialGate({ root: roots.base, storeId: LEGACY_SOCIAL_STORE_ID }, async gate => { await storage.migrateAccounts(gate, storage.read(), async () => {}); });
+check((await readLegacySocialStartupPlan(env)).complete, "Authenticated complete import and accounts migration are restart ready");
 await writeFile(roots.migrationLock, ""); const emptyMarker = await readLegacySocialStartupPlan(env);
 check(!emptyMarker.complete && emptyMarker.manifest.some(row => row.kind === "legacy-social-migration"), "A crash between exact lock creation and marker write has a typed quiescent recovery path"); await unlink(roots.migrationLock);
 await writeFile(roots.migrationLock, "malformed nonempty marker"); check((await readLegacySocialStartupPlan(env)).manifest.length === 0, "Malformed nonempty markers remain unknown and preserved"); await unlink(roots.migrationLock);
@@ -76,7 +78,8 @@ await assert.rejects(store.initializeSocialConnectionStore({ env }), { code: "SO
 // tenant/platform/attempt/app/CAS provenance, never any unrelated active attempt.
 function seal(value: LegacySocialDocument) { const key = createHash("sha256").update("phantomforce.legacy-social.custody.key.v2\0").update(secret).digest(), iv = randomBytes(12), cipher = createCipheriv("aes-256-gcm", key, iv); cipher.setAAD(Buffer.from(JSON.stringify(["phantomforce.legacy-social.custody.v2", 2, LEGACY_SOCIAL_STORE_ID, value.revision, keyId]))); const encrypted = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]); return JSON.stringify({ version: 2, purpose: "phantomforce.legacy-social.custody.v2", storeId: LEGACY_SOCIAL_STORE_ID, revision: value.revision, keyId, iv: iv.toString("hex"), tag: cipher.getAuthTag().toString("hex"), ciphertext: encrypted.toString("base64") }); }
 const appInput = { platform: "tiktok" as const, protocol: "tiktok_login_kit_display", clientId: "fixture-client", clientSecret: "fixture-secret", redirectUri: "https://app.phantomforce.online/app/social-oauth-callback.html", scopes: ["user.info.basic"] }, app = { ...appInput, configurationDigest: store.computeSocialAppSnapshotDigest(appInput) }, actor = { tenantId: "Brand-A", actorId: "owner", sessionId: "fixture-login" }, authority = { actor, appDigest: app.configurationDigest, admit: async () => true };
-const started = await store.savePendingSocialOAuthState("fixture-one-use-state", "tiktok", { workspaceKey: actor.tenantId, actorId: actor.actorId, sessionId: actor.sessionId, app, admit: authority.admit }); await store.consumePendingSocialOAuthState("fixture-one-use-state", { ...authority, expectedAttemptId: started.attemptId });
+const state = randomBytes(32).toString("base64url");
+const started = await store.savePendingSocialOAuthState(state, "tiktok", { workspaceKey: actor.tenantId, actorId: actor.actorId, sessionId: actor.sessionId, app, admit: authority.admit, account: { intent: "add", requestId: randomBytes(32).toString("base64url") } }); await store.consumePendingSocialOAuthState(state, { ...authority, expectedAttemptId: started.attemptId });
 const base = storage.read()!, forged = structuredClone(base), victim = forged.connections.find(row => row.tenantId === "brand-a")!;
 forged.revision++; victim.connection = { ...victim.connection, issuerState: "authorization_exchange", appDigest: app.configurationDigest, protocol: app.protocol, authorizationAttemptId: started.attemptId, revision: victim.connection.revision + 1, updatedAt: new Date(at + 1).toISOString(), accessToken: "forged-peer-token" };
 const attempt = forged.attempts.find(row => row.attemptId === started.attemptId)!; attempt.phase = "completed"; attempt.app = null; attempt.codeVerifier = null; attempt.completed = store.socialConnectionRef(victim.connection, "brand-a");

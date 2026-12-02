@@ -9,7 +9,11 @@ import {
   saveSocialOAuthSetup,
   syncSocialAnalytics as rawSync,
   getLegacySocialApplicationSnapshot,
+  getGenericSocialProviderAccounts,
+  completeSocialLinkedInOrganizationSelection,
 } from "../src/connectors/social-analytics-connector.js";
+import { getStoredSocialConnection } from "../src/connectors/social-connection-store.js";
+import { randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -41,9 +45,9 @@ const tempSocialDir = mkdtempSync(join(tmpdir(), "phantom-social-test-"));
 const tempEnvDir = mkdtempSync(join(tmpdir(), "phantom-social-env-test-"));
 const fixture = await legacySocialFixture({ root: tempSocialDir, application: getLegacySocialApplicationSnapshot });
 const attempts = new Map<string,{ attemptId:string; tenant:string }>();
-async function createSocialOAuthStart(platform: SocialAnalyticsPlatform, tenant = "phantomforce-owner") { const value = await rawStart(platform,tenant,fixture.operation(tenant)); attempts.set(value.state,{attemptId:value.attemptId,tenant}); return value; }
+async function createSocialOAuthStart(platform: SocialAnalyticsPlatform, tenant = "phantomforce-owner") { const account = ["tiktok", "x", "linkedin", "pinterest"].includes(platform) ? { intent: "add" as const, requestId: randomBytes(32).toString("base64url") } : undefined; const value = await rawStart(platform,tenant,fixture.operation(tenant),account); attempts.set(value.state,{attemptId:value.attemptId,tenant}); return value; }
 async function completeSocialOAuthCallback(query:Record<string,unknown>,fetcher:typeof fetch) { const row=attempts.get(String(query.state)); if(!row)throw Error("Fixture state missing"); return rawComplete({...query,attemptId:row.attemptId},fixture.operation(row.tenant),fetcher); }
-const syncSocialAnalytics = (platform:SocialAnalyticsPlatform,fetcher:typeof fetch,tenant="phantomforce-owner") => rawSync(platform,fetcher,tenant,fixture.operation(tenant));
+const syncSocialAnalytics = (platform:SocialAnalyticsPlatform,fetcher:typeof fetch,tenant="phantomforce-owner") => { const current = getStoredSocialConnection(platform, tenant); const target = ["tiktok", "x", "linkedin", "pinterest"].includes(platform) && current ? { connectionId: current.incarnation, expectedRevision: current.revision } : undefined; return rawSync(platform,fetcher,tenant,fixture.operation(tenant),target); };
 async function install(platform:SocialAnalyticsPlatform,accountId:string,extra={}) { return fixture.connect(platform,{provider:"Fixture official API",accountId,accessToken:"fixture-access-"+platform,scopes:getLegacySocialApplicationSnapshot(platform).scopes,...extra}); }
 
 
@@ -236,17 +240,17 @@ try {
   assert(tiktokSnapshot.seriesKind === "content" && tiktokSnapshot.saves == null, "TikTok lifetime video data is not daily history and does not report saves here.");
   delete process.env.TIKTOK_ACCESS_TOKEN;
   process.env.LINKEDIN_ACCESS_TOKEN = "fixture-linkedin-token";
-  process.env.LINKEDIN_ORGANIZATION_ID = "fixture-linkedin-org";
+  process.env.LINKEDIN_ORGANIZATION_ID = "12344";
   process.env.LINKEDIN_CLIENT_ID="fixture-li-app"; process.env.LINKEDIN_CLIENT_SECRET="fixture-li-secret";
-  await install("linkedin","fixture-linkedin-org");
+  await install("linkedin","12344");
   const linkedInSnapshot = await syncSocialAnalytics("linkedin", (async () => Response.json({ elements: [], paging: { total: 17 } })) as typeof fetch);
   assert(linkedInSnapshot.followers === null && linkedInSnapshot.reach === null && linkedInSnapshot.series.length === 0, "LinkedIn result-record counts are not follower counts or performance history.");
   delete process.env.LINKEDIN_ACCESS_TOKEN;
   delete process.env.LINKEDIN_ORGANIZATION_ID;
   process.env.PINTEREST_ACCESS_TOKEN = "fixture-pinterest-token";
   process.env.PINTEREST_CLIENT_ID="fixture-pin-app"; process.env.PINTEREST_CLIENT_SECRET="fixture-pin-secret";
-  await install("pinterest","fixture-pin-user");
-  const pinterestSnapshot = await syncSocialAnalytics("pinterest", (async () => Response.json({ monthly_views: 0, profile_views: 99, follower_count: 0, followers_count: 99 })) as typeof fetch);
+  await install("pinterest","100000000000000001");
+  const pinterestSnapshot = await syncSocialAnalytics("pinterest", (async () => Response.json({ id: "100000000000000001", monthly_views: 0, profile_views: 99, follower_count: 0, followers_count: 99 })) as typeof fetch);
   assert(pinterestSnapshot.views === 0 && pinterestSnapshot.followers === 0 && pinterestSnapshot.impressions === null && pinterestSnapshot.reach === null, "Pinterest monthly views and follower zero must not fall back to another definition.");
   assert(pinterestSnapshot.seriesKind === "none" && pinterestSnapshot.engagement === null, "Profile totals provide no measured interaction history.");
   delete process.env.PINTEREST_ACCESS_TOKEN;
@@ -361,12 +365,16 @@ try {
       return new Response(JSON.stringify({ sub: "li-user", name: "ChicagoShots" }), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     if (url.includes("/rest/organizationAcls?")) {
-      return new Response(JSON.stringify({ elements: [{ organization: "urn:li:organization:12345" }] }), { status: 200, headers: { "Content-Type": "application/json" } });
+      return Response.json({ elements: [{ organization: "urn:li:organization:12345", role: "ADMINISTRATOR", state: "APPROVED" }], paging: { start: 0, count: 25, links: [] } });
     }
+    if (url.includes("/rest/organizations?")) return Response.json({ results: { "12345": { id: 12345, localizedName: "Fixture ChicagoShots organization" } } });
     throw new Error(`Unexpected LinkedIn URL ${url}`);
   };
-  const linkedinConnected = await completeSocialOAuthCallback({ state: linkedinOauth.state, code: "li-code" }, linkedinFetch as typeof fetch);
-  assert(linkedinConnected.connected?.accountId === "12345", "LinkedIn callback must save the authorized organization when available.");
+  const linkedinStage = await completeSocialOAuthCallback({ state: linkedinOauth.state, code: "li-code" }, linkedinFetch as typeof fetch);
+  assert(linkedinStage.type === "organization_selection_required", "LinkedIn callback requires an explicit organization selection, including a single authorized organization.");
+  if (linkedinStage.type !== "organization_selection_required" || !linkedinStage.attempt.organizationSelection) throw Error("Missing LinkedIn organization selection");
+  const linkedinConnected = await completeSocialLinkedInOrganizationSelection({ attemptId: linkedinOauth.attemptId, selectionId: linkedinStage.attempt.organizationSelection.selectionId, organizationId: "12345" }, fixture.operation("phantomforce-owner"), linkedinFetch as typeof fetch);
+  assert(linkedinConnected.accountId === "12345", "LinkedIn selection must save the explicitly chosen, currently authorized organization.");
   assert(!JSON.stringify(linkedinConnected).includes("stored-linkedin-token"), "LinkedIn callback response must not expose saved tokens.");
 
   process.env.PINTEREST_CLIENT_ID = "pin-client";
@@ -383,7 +391,7 @@ try {
       return new Response(JSON.stringify({ access_token: "stored-pinterest-token", refresh_token: "pin-refresh", expires_in: 3600 }), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     if (url === "https://api.pinterest.com/v5/user_account") {
-      return new Response(JSON.stringify({ id: "pin-user-1", username: "officialchicagoshots", business_name: "ChicagoShots" }), { status: 200, headers: { "Content-Type": "application/json" } });
+      return new Response(JSON.stringify({ id: "100000000000000002", username: "officialchicagoshots", business_name: "ChicagoShots" }), { status: 200, headers: { "Content-Type": "application/json" } });
     }
     throw new Error(`Unexpected Pinterest URL ${url}`);
   };
@@ -391,8 +399,9 @@ try {
   assert(pinConnected.connected?.hasAccessToken === true, "Pinterest callback must store the account token.");
   assert(pinConnected.connected?.accountHandle === "officialchicagoshots", "Pinterest callback must save the account handle.");
   assert(!JSON.stringify(pinConnected).includes("stored-pinterest-token"), "Pinterest callback response must not expose saved tokens.");
-  const pinStatus = getSocialAnalyticsConnectorStatus().connectors.find((connector) => connector.id === "pinterest");
-  assert(pinStatus?.configured === true, "Pinterest must report configured after the OAuth callback stores its token.");
+  const pinStatus = getGenericSocialProviderAccounts("phantomforce-owner", "pinterest");
+  assert(pinStatus.accounts.some(account => account.accountId === "100000000000000002" && account.connectionStatus === "LIMITED_PERMISSIONS" && account.capabilityStatus === "IDENTITY_ONLY"), "Pinterest must report the exact saved identity without inheriting requested permissions omitted from the token response.");
+  assert(pinStatus.accounts.some(account => account.accountId === "100000000000000001"), "An explicit new account preserves its independently installed sibling.");
   const isolatedPinStatus = getSocialAnalyticsConnectorStatus("client-other").connectors.find((connector) => connector.id === "pinterest");
   assert(isolatedPinStatus?.configured === false, "Stored social OAuth tokens must be scoped to one workspace, not global.");
   assert(getSocialAnalyticsConnectorStatus("client-other").tokenStore.workspaceKey === "client-other", "Token store status must reveal the active workspace key without exposing tokens.");

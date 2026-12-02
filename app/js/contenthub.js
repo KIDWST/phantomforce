@@ -1,4 +1,4 @@
-import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261202-272";
+import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261202-273";
 /* PhantomForce — Creator Hub: ideas, drafts, publishing, and planning for
    turning Media Lab assets or local uploads into real post records.
 
@@ -10,24 +10,24 @@ import {
   freshEditState, applyFilterPreset, renderBaseFrame,
   addBokehSpot, removeBokehSpotNear, removeBokehSpotAt, nearestBokehSpot, moveBokehSpot, resizeBokehSpot,
   setBokehMask, freshTextStyle, TEXT_FONTS, TEXT_PRESETS, applyTextPreset,
-} from "./imagefilters.js?v=phantom-live-20261202-272";
-import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261202-272";
-import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261202-272";
-import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261202-272";
-import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261202-272";
-import { renderAudienceContentEvidence } from "./social-audience-insights.js?v=phantom-live-20261202-272";
-import { createPublishAttemptController } from "./social-publish-attempt.js?v=phantom-live-20261202-272";
+} from "./imagefilters.js?v=phantom-live-20261202-273";
+import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261202-273";
+import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261202-273";
+import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261202-273";
+import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261202-273";
+import { renderAudienceContentEvidence } from "./social-audience-insights.js?v=phantom-live-20261202-273";
+import { createPublishAttemptController } from "./social-publish-attempt.js?v=phantom-live-20261202-273";
 import {
   freshComposition, compositionSnapshot, restoreComposition, addImageLayer, replaceImageLayerSource, addTextLayer, addColorLayer,
   duplicateLayer, removeSelectedLayers, moveLayerOrder, selectedLayers, selectLayer, selectAllLayers,
   loadCompositionImages, renderComposition, drawCompositionOverlay, drawDetectedSubjectOverlay, canvasPoint, hitTestLayer, hitTestResizeHandle,
   setCanvasPreset, zoomComposition, canvasPointToLayer, layerPointToCanvas,
   imageEditSnapshot, restoreImageEditSnapshot, pushEditorSnapshot,
-} from "./content-editor.js?v=phantom-live-20261202-272";
+} from "./content-editor.js?v=phantom-live-20261202-273";
 import {
   currentTenantId, currentWs, ctx, session, store, visible, workspaceStorageGetItem, workspaceStorageRemoveItem, workspaceStorageSetItem, wsName,
-} from "./store.js?v=phantom-live-20261202-272";
-import { socialConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261202-272";
+} from "./store.js?v=phantom-live-20261202-273";
+import { socialConnectorsFromResponse, socialAccountConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261202-273";
 
 const CH_KEY = "pf.contenthub.v2";
 const CH_LEGACY_SEED_QUARANTINE_KEY = "pf.contenthub.legacySeedQuarantine.v1";
@@ -3874,10 +3874,12 @@ const analyticsConnectorState = {
   loaded: false,
   loading: false,
   connectors: [],
+  providers: [],
+  accountRows: [],
   preflight: null,
   error: "",
   verificationError: "",
-  /* per-platform sync outcome: { state: "synced"|"error", error, syncedAt } */
+  /* per-account sync outcome: { state: "synced"|"error", error, syncedAt } */
   sync: {},
 };
 const analyticsOAuthSetupState = {
@@ -3887,6 +3889,8 @@ const analyticsOAuthSetupState = {
   error: "",
 };
 const audienceInsightsState = { loaded: false, loading: false, requestId: 0, data: null, error: "" };
+const analyticsRequests = new Set();
+const analyticsIdentity = () => `${session.token?.() || ""}|${session.get?.()?.sessionId || ""}`;
 function analyticsAuthHeaders(extra = {}) {
   const token = typeof session?.token === "function" ? session.token() : "";
   return { ...extra, "x-phantomforce-business": analyticsTenantId(), ...(token ? { Authorization: `Bearer ${token}` } : {}) };
@@ -3900,69 +3904,80 @@ function withAnalyticsTenant(path) {
   return `${path}${path.includes("?") ? "&" : "?"}tenant_id=${encodeURIComponent(tenant)}`;
 }
 async function analyticsApi(path, { method = "GET", body } = {}) {
-  const tenant = analyticsTenantId(), identity = session.token?.();
+  const tenant = analyticsTenantId(), identity = analyticsIdentity();
+  const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 25_000); analyticsRequests.add(controller);
   const requestBody = body && typeof body === "object" && method !== "GET"
     ? { tenant_id: analyticsTenantId(), ...body }
     : body;
-  const response = await fetch(path, {
+  try { const response = await fetch(path, {
     method,
+    cache: "no-store", credentials: "same-origin", redirect: "error", signal: controller.signal,
     headers: analyticsAuthHeaders(requestBody === undefined ? {} : { "Content-Type": "application/json" }),
     body: requestBody === undefined ? undefined : JSON.stringify(requestBody),
   });
   const json = await response.json().catch(() => ({}));
-  if (tenant !== analyticsTenantId() || identity !== session.token?.()) throw new Error("The business changed. Refresh analytics.");
-  if (json.tenant_id && json.tenant_id !== tenant) throw new Error("The analytics response belongs to another business.");
+  if (tenant !== analyticsTenantId() || identity !== analyticsIdentity()) throw Object.assign(new Error("The business or sign-in changed. Refresh analytics."), { code: "response_scope_mismatch" });
+  if (json.tenant_id && json.tenant_id !== tenant) throw Object.assign(new Error("The analytics response belongs to another business."), { code: "response_scope_mismatch" });
   if (!response.ok) {
-    if (response.status === 401) throw new Error("Sign in to check your live social connections.");
-    if (response.status === 403) throw new Error("Only a business owner or admin can manage live social connections.");
-    throw new Error(String(json?.error || `Analytics request failed (${response.status}).`));
+    if ([401, 403].includes(response.status)) clearPrivateAnalytics({ clearMount: true });
+    const message = response.status === 401 ? "Sign in to check your live social connections." : response.status === 403 ? "Current workspace account access is required."
+      : response.status === 409 || response.status === 404 ? "This account changed. Refresh its connections before syncing." : "This account could not be verified. Try again.";
+    throw Object.assign(new Error(message), { status: response.status, code: "analytics_request_failed" });
   }
   return json;
+  } finally { clearTimeout(timer); analyticsRequests.delete(controller); }
 }
-function connectorStatus(platformId) {
-  return analyticsConnectorState.connectors.find((connector) => connector.id === platformId) || null;
+function analyticsAccountKey(connector = {}) {
+  const platform = connector.platform || connector.id || "";
+  return connector.connectionId ? `${platform}:${connector.connectionId}` : platform;
 }
-function applyConnectorToSocialAccount(account, connector) {
-  if (!account || !connector) return false;
-  let changed = false;
-  const set = (key, value) => {
-    if (value !== undefined && value !== null && String(value) && account[key] !== value) {
-      account[key] = value;
-      changed = true;
-    }
-  };
-  if (connector.configured) {
-    if (!account.enabled) { account.enabled = true; changed = true; }
-    if (account.connectMode !== "live-api" && account.connectMode !== "oauth-connected") {
-      account.connectMode = "oauth-connected";
-      changed = true;
-    }
-    if (account.officialConnectState !== "connected") {
-      account.officialConnectState = "connected";
-      changed = true;
-    }
-    set("lastConnectAt", connector.savedConnection?.updatedAt || connector.savedConnection?.connectedAt || account.lastConnectAt || new Date().toISOString());
-  } else if (connector.oauthConfigured && account.officialConnectState === "not_configured") {
-    account.officialConnectState = "oauth_ready";
-    changed = true;
-  }
-  set("handle", connector.savedConnection?.accountHandle || connector.handle);
-  set("loginIdentity", connector.personalProfilePostingBlocked
-    ? "Personal login for access only"
-    : connector.savedConnection?.accountName || account.loginIdentity);
-  set("publishTargetKind", connector.publishTargetKind);
-  set("publishTargetLabel", connector.targetLabel || connector.savedConnection?.pageName || connector.savedConnection?.accountName || "");
-  set("publishTargetId", connector.targetId || "");
-  set("targetSafetyCopy", connector.targetSafetyCopy || "");
-  return changed;
+function connectorStatus(accountKey) {
+  return analyticsConnectorState.connectors.find(connector => analyticsAccountKey(connector) === accountKey) || null;
 }
 function syncAccountsFromConnectors(accounts = loadSocialAccounts()) {
-  let changed = false;
-  for (const account of accounts) {
-    changed = applyConnectorToSocialAccount(account, connectorStatus(account.id)) || changed;
+  const previous = analyticsConnectorState.accountRows, platforms = new Set(analyticsConnectorState.connectors.map(row => row.platform || row.id));
+  const rows = accounts.filter(account => !platforms.has(account.id)).map(account => {
+    const copy = { ...account, platform: account.id };
+    if (copy.connectMode === "live-api" || copy.connectMode === "oauth-connected") { delete copy.analytics; delete copy.insights; delete copy.metrics; copy.connectMode = "manual"; }
+    return copy;
+  });
+  for (const connector of analyticsConnectorState.connectors) {
+    const platform = connector.platform || connector.id, template = accounts.find(row => row.id === platform) || PLATFORMS.find(row => row.id === platform);
+    if (!template) continue;
+    const id = analyticsAccountKey(connector), saved = previous.find(row => row.id === id), current = connector.configured && saved && saved.analyticsConnectionRevision === analyticsConnectionRevision(connector);
+    if (connector.connectionId) {
+      rows.push({ id, platform, connectionId: connector.connectionId, connectionRevision: connector.revision, privateAnalytics: true,
+        name: `${template.name} · ${connector.savedConnection?.accountName || connector.savedConnection?.accountHandle || "Account"}`, color: template.color,
+        handle: connector.savedConnection?.accountHandle || connector.handle || "", enabled: connector.configured, connectMode: "live-api", officialConnectState: connector.configured ? "connected" : "not_configured",
+        ...(current ? { analytics: saved.analytics, analyticsConnectionRevision: saved.analyticsConnectionRevision, lastConnectAt: saved.lastConnectAt } : {}) });
+    } else {
+      const report = template.connectMode === "report-import" ? { analytics: template.analytics, insights: template.insights, metrics: template.metrics } : {};
+      rows.push({ ...template, ...report, id, platform, privateAnalytics: true, analytics: current ? saved.analytics : report.analytics,
+        insights: report.insights, metrics: report.metrics, analyticsConnectionRevision: current ? saved.analyticsConnectionRevision : undefined,
+        enabled: connector.configured, connectMode: current ? "live-api" : template.connectMode === "report-import" ? "report-import" : "manual",
+        handle: connector.multiAccount ? "" : connector.savedConnection?.accountHandle || connector.handle || template.handle || "" });
+    }
   }
-  if (changed) saveSocialAccounts(accounts);
-  return accounts;
+  // Private connection projections never enter the stored platform publishing
+  // profile map and cannot become implicit publication targets.
+  analyticsConnectorState.accountRows = rows; return rows;
+}
+function acceptAnalyticsStatus(response) {
+  analyticsConnectorState.providers = socialConnectorsFromResponse(response);
+  analyticsConnectorState.connectors = socialAccountConnectorsFromResponse(response);
+  analyticsConnectorState.preflight = socialPreflightFromResponse(response, analyticsConnectorState.providers);
+  analyticsConnectorState.loaded = true;
+  const rows = syncAccountsFromConnectors(loadSocialAccounts()), current = new Set(rows.map(row => row.id));
+  analyticsConnectorState.sync = Object.fromEntries(Object.entries(analyticsConnectorState.sync).filter(([id]) => current.has(id)));
+  return rows;
+}
+function clearPrivateAnalytics({ clearMount = false } = {}) {
+  for (const controller of analyticsRequests) controller.abort(); analyticsRequests.clear();
+  analyticsConnectorState.accountRows = []; analyticsConnectorState.connectors = []; analyticsConnectorState.providers = []; analyticsConnectorState.sync = {};
+  analyticsConnectorState.loaded = false;
+  analyticsNotice = "";
+  Object.assign(audienceInsightsState, { loaded: false, loading: false, data: null, error: "", requestId: audienceInsightsState.requestId + 1 });
+  if (clearMount && analyticsMount?.isConnected) analyticsMount.replaceChildren();
 }
 async function refreshAnalyticsOAuthSetup({ force = false } = {}) {
   if (analyticsOAuthSetupState.loading) return analyticsOAuthSetupState.setup;
@@ -3987,19 +4002,17 @@ async function saveAnalyticsOAuthAppSetup({ platform, clientId, clientSecret, re
   });
   analyticsOAuthSetupState.setup = response?.setup || null;
   analyticsOAuthSetupState.loaded = true;
-  const connectors = socialConnectorsFromResponse(response);
-  analyticsConnectorState.connectors = connectors.length ? connectors : analyticsConnectorState.connectors;
-  analyticsConnectorState.preflight = socialPreflightFromResponse(response, analyticsConnectorState.connectors);
+  if (response.social_connections || response.social_analytics?.connectors) acceptAnalyticsStatus(response);
   analyticsConnectorState.loaded = false;
   await refreshAnalyticsConnectorStatus();
   return response;
 }
 function syncAnalyticsTenant() {
-  const scope = analyticsTenantId(), identity = session.token?.() || "";
+  const scope = analyticsTenantId(), identity = analyticsIdentity();
   if (analyticsConnectorState.scope === scope && analyticsConnectorState.identity === identity) return;
   Object.assign(analyticsConnectorState, {
     scope, identity, generation: analyticsConnectorState.generation + 1,
-    loaded: false, loading: false, connectors: [], preflight: null,
+    loaded: false, loading: false, connectors: [], providers: [], accountRows: [], preflight: null,
     error: "", verificationError: "", sync: {},
   });
   Object.assign(audienceInsightsState, { loaded: false, loading: false, data: null, error: "", requestId: audienceInsightsState.requestId + 1 });
@@ -4010,6 +4023,7 @@ async function refreshAudienceInsights(el, opts, { force = false } = {}) {
   const generation = analyticsConnectorState.generation, requestId = ++audienceInsightsState.requestId;
   audienceInsightsState.loading = true;
   audienceInsightsState.error = "";
+  audienceInsightsState.data = null;
   try {
     const response = await analyticsApi(withAnalyticsTenant("/phantom-ai/ops/social-analytics/insights"));
     if (generation !== analyticsConnectorState.generation || requestId !== audienceInsightsState.requestId) return;
@@ -4019,6 +4033,7 @@ async function refreshAudienceInsights(el, opts, { force = false } = {}) {
   } catch (error) {
     if (generation !== analyticsConnectorState.generation || requestId !== audienceInsightsState.requestId) return;
     audienceInsightsState.error = error?.message || "Content evidence could not be loaded.";
+    audienceInsightsState.data = null;
     audienceInsightsState.loaded = true;
   } finally {
     if (generation !== analyticsConnectorState.generation || requestId !== audienceInsightsState.requestId) return;
@@ -4028,6 +4043,7 @@ async function refreshAudienceInsights(el, opts, { force = false } = {}) {
 }
 function analyticsConnectionRevision(connector = {}) {
   return JSON.stringify([
+    connector.connectionId || "", connector.revision || "",
     connector.connectionUpdatedAt || connector.savedConnection?.updatedAt || connector.savedConnection?.connectedAt || "",
     connector.targetId || connector.savedConnection?.accountId || "",
     connector.savedConnection?.accountHandle || connector.handle || "",
@@ -4040,86 +4056,79 @@ function liveAnalyticsIsFresh(account = {}) {
   return Boolean(connector?.configured && !connector.authorizationPending
     && account.connectMode === "live-api" && account?.analytics?.schemaVersion === 2
     && Number.isFinite(synced) && age >= 0 && age < ANALYTICS_REFRESH_MS
-    && account.analyticsConnectionRevision === analyticsConnectionRevision(connector));
+    && account.analyticsConnectionRevision === analyticsConnectionRevision(connector)
+    && (!connector.connectionId || account.analytics.connectionIncarnation === connector.connectionId && account.analytics.connectionRevision === connector.revision));
 }
 async function syncLiveAnalyticsAccount(account, accounts, generation = analyticsConnectorState.generation) {
+  const connector = connectorStatus(account.id), platform = account.platform || account.id;
+  if (!connector?.configured || connector.authorizationPending) throw new Error("Review this account's connection in Settings before syncing.");
+  const connectionId = connector.connectionId, expectedRevision = connector.revision;
   const response = await analyticsApi("/phantom-ai/ops/social-analytics/sync", {
-    method: "POST",
-    body: { platform: account.id },
+    method: "POST", body: { platform, ...(connectionId ? { connectionId, expectedRevision } : {}) },
   });
   if (generation !== analyticsConnectorState.generation) return null;
-  const connector = connectorStatus(account.id);
-  // A refresh may rotate the server's stored connection. Bind this snapshot to
-  // the revision returned after that rotation, rather than the previous token.
-  if (connector && response.analytics?.connectionUpdatedAt) {
-    connector.connectionUpdatedAt = response.analytics.connectionUpdatedAt;
-    if (connector.savedConnection) connector.savedConnection.updatedAt = response.analytics.connectionUpdatedAt;
+  if (connectionId && (response.connectionId !== connectionId || !Number.isSafeInteger(response.revision) || response.revision !== expectedRevision
+    || response.tenant_id !== analyticsTenantId()
+    || response.analytics?.connectionIncarnation !== connectionId || response.analytics?.connectionRevision !== response.revision || response.analytics?.platform !== platform
+    || response.analytics?.schemaVersion !== 2 || connector.savedConnection?.accountId && response.analytics?.accountId !== connector.savedConnection.accountId)) {
+    throw Object.assign(new Error("The analytics response did not match the selected account. Refresh its connections."), { code: "response_scope_mismatch" });
+  }
+  const current = connectorStatus(account.id);
+  if (!current || connectionId && (current.connectionId !== connectionId || current.revision !== expectedRevision)) throw new Error("This account changed while syncing. Refresh its connections.");
+  if (connectionId) { current.revision = response.revision; account.connectionRevision = response.revision; }
+  if (response.analytics?.connectionUpdatedAt) {
+    current.connectionUpdatedAt = response.analytics.connectionUpdatedAt;
+    if (current.savedConnection) current.savedConnection.updatedAt = response.analytics.connectionUpdatedAt;
   }
   account.analytics = { ...response.analytics, live: true };
-  account.analyticsConnectionRevision = analyticsConnectionRevision(connector || {});
-  account.enabled = true;
-  account.connectMode = "live-api";
-  account.officialConnectState = "connected";
+  account.analyticsConnectionRevision = analyticsConnectionRevision(current);
+  account.enabled = true; account.connectMode = "live-api"; account.officialConnectState = "connected";
   account.lastConnectAt = response.analytics?.syncedAt || new Date().toISOString();
-  saveSocialAccounts(accounts);
   analyticsConnectorState.sync[account.id] = { state: "synced", error: "", syncedAt: account.lastConnectAt };
   return account.analytics;
 }
-async function refreshLiveAnalytics(el, accounts, opts, { force = false, platform = "" } = {}) {
+async function refreshLiveAnalytics(el, accounts, opts, { force = false, platform = "", accountKey = "" } = {}) {
   syncAnalyticsTenant();
   if (analyticsConnectorState.loading) return;
   const generation = analyticsConnectorState.generation;
-  analyticsConnectorState.loading = true;
-  analyticsConnectorState.error = "";
-  analyticsConnectorState.verificationError = "";
+  analyticsConnectorState.loading = true; analyticsConnectorState.error = ""; analyticsConnectorState.verificationError = "";
   try {
     if (!analyticsConnectorState.loaded || force) {
       const response = await analyticsApi(withAnalyticsTenant("/phantom-ai/ops/social-analytics/status"));
       if (generation !== analyticsConnectorState.generation) return;
-      analyticsConnectorState.connectors = socialConnectorsFromResponse(response);
-      analyticsConnectorState.preflight = socialPreflightFromResponse(response, analyticsConnectorState.connectors);
-      analyticsConnectorState.loaded = true;
-      syncAccountsFromConnectors(accounts);
-    }
-    const ready = analyticsConnectorState.connectors.filter((connector) => connector.configured && (!platform || connector.id === platform));
-    const failed = [];
-    let syncedCount = 0;
+      accounts = acceptAnalyticsStatus(response);
+    } else accounts = syncAccountsFromConnectors(loadSocialAccounts());
+    const ready = analyticsConnectorState.connectors.filter(connector => connector.configured && !connector.authorizationPending && (!platform || (connector.platform || connector.id) === platform) && (!accountKey || analyticsAccountKey(connector) === accountKey));
+    const failed = []; let syncedCount = 0, recheck = false;
     for (const connector of ready) {
-      const account = accounts.find((row) => row.id === connector.id);
+      const key = analyticsAccountKey(connector), account = accounts.find(row => row.id === key);
       if (!account) continue;
-      if (!force && liveAnalyticsIsFresh(account)) {
-        analyticsConnectorState.sync[connector.id] = { state: "synced", error: "", syncedAt: account.analytics?.syncedAt || "" };
-        continue;
-      }
+      if (!force && liveAnalyticsIsFresh(account)) { analyticsConnectorState.sync[key] = { state: "synced", error: "", syncedAt: account.analytics?.syncedAt || "" }; continue; }
       try {
         await syncLiveAnalyticsAccount(account, accounts, generation);
         if (generation !== analyticsConnectorState.generation) return;
-        syncedCount += 1;
+        syncedCount++;
       } catch (error) {
         if (generation !== analyticsConnectorState.generation) return;
-        /* One channel failing must never hide another channel's live data:
-           record the server's exact failure per platform and keep going. */
-        analyticsConnectorState.sync[connector.id] = {
-          state: "error",
-          error: error?.message || "The platform analytics sync failed.",
-          syncedAt: account.analytics?.syncedAt || "",
-        };
-        failed.push(connector.name || connector.id);
+        if ([401, 403].includes(error?.status) || error?.code === "response_scope_mismatch") { clearPrivateAnalytics(); throw error; }
+        // Clear only the failed source. Re-establish current metadata before
+        // retaining any readable siblings after an account-specific failure.
+        delete account.analytics; delete account.insights; delete account.metrics; recheck = true;
+        analyticsConnectorState.sync[key] = { state: "error", error: "This account could not sync. Review its connection and try again.", syncedAt: "" };
+        failed.push(connector.name || platform);
       }
     }
-    if (force && platform && !ready.length) {
-      const connector = connectorStatus(platform);
-      throw new Error(connector?.reason || "Connect this channel in Settings before syncing live data.");
+    if (recheck) {
+      const response = await analyticsApi(withAnalyticsTenant("/phantom-ai/ops/social-analytics/status"));
+      if (generation !== analyticsConnectorState.generation) return;
+      accounts = acceptAnalyticsStatus(response);
     }
-    if (force) {
-      analyticsNotice = !ready.length
-        ? "No live social connector is configured yet."
-        : failed.length
-          ? `${syncedCount ? `${syncedCount} channel${syncedCount === 1 ? "" : "s"} synced. ` : ""}${failed.join(", ")} did not sync — the exact platform error is shown on each channel below.`
-          : "Live platform data synced.";
-    }
+    if (force && (platform || accountKey) && !ready.length) { analyticsNotice = "The selected account is unavailable. Review its connection in Settings."; return; }
+    if (force) analyticsNotice = !ready.length ? "No live social connector is configured yet." : failed.length
+      ? `${syncedCount ? `${syncedCount} account${syncedCount === 1 ? "" : "s"} synced. ` : ""}${failed.join(", ")} did not sync. Review the selected account's connection below.` : "Live account data synced.";
   } catch (error) {
     if (generation !== analyticsConnectorState.generation) return;
+    clearPrivateAnalytics();
     const message = error?.message || "Live analytics could not be reached.";
     analyticsConnectorState.verificationError = message;
     analyticsConnectorState.error = force ? message : "";
@@ -4127,7 +4136,7 @@ async function refreshLiveAnalytics(el, accounts, opts, { force = false, platfor
   } finally {
     if (generation !== analyticsConnectorState.generation) return;
     analyticsConnectorState.loading = false;
-    if (el?.isConnected) void refreshAudienceInsights(el, opts, { force: true });
+    if (el?.isConnected && analyticsConnectorState.loaded) void refreshAudienceInsights(el, opts, { force: true });
     if (el?.isConnected) renderAnalytics(el, opts, { skipAutoRefresh: true });
   }
 }
@@ -4316,6 +4325,13 @@ function ensureSocialOAuthListener() {
   window.addEventListener(GENERIC_SOCIAL_CHANGED_EVENT, event => {
     if (event.detail?.tenant_id === analyticsTenantId()) void handleSocialOAuthComplete(event.detail);
   });
+  const clearPrivateView = () => {
+    analyticsConnectorState.generation++; analyticsConnectorState.scope = ""; analyticsConnectorState.identity = ""; analyticsConnectorState.loading = false;
+    clearPrivateAnalytics({ clearMount: true }); analyticsNotice = "";
+    Object.assign(analyticsOAuthSetupState, { loaded: false, loading: false, setup: null, error: "" });
+  };
+  for (const event of ["pf:business-switch-start", "pf:session-change", "pagehide"]) window.addEventListener(event, clearPrivateView);
+  window.addEventListener("storage", () => { if (analyticsConnectorState.identity !== analyticsIdentity() || analyticsConnectorState.scope !== analyticsTenantId()) clearPrivateView(); });
   const refreshWhenReturned = () => {
     if (!analyticsMount?.isConnected) return;
     const accounts = loadSocialAccounts();
@@ -4379,6 +4395,32 @@ function canManageSocialOAuthApps() {
   const active = ctx?.session || {};
   return Boolean(active.canManageAccess || active.isSuperAdmin);
 }
+function saveImportedAnalyticsReport(account, clear = false) {
+  // Only an explicit report import/clear may edit a public platform profile.
+  // Live connection rows and their identifiers remain in memory.
+  if (account.connectionId) return;
+  const profiles = loadSocialAccounts(), target = profiles.find(row => row.id === (account.platform || account.id));
+  if (!target) return;
+  if (clear) { delete target.analytics; delete target.insights; delete target.metrics; }
+  else { target.analytics = account.analytics; target.enabled = true; target.connectMode = "report-import"; }
+  saveSocialAccounts(profiles);
+}
+function visibleAudienceInsights(insights = {}) {
+  const accounts = (Array.isArray(insights.accounts) ? insights.accounts : []).flatMap(account => {
+    if (account.connectionId) {
+      const current = connectorStatus(`${account.platform}:${account.connectionId}`);
+      if (!current?.configured || current.connectionId !== account.connectionId || current.revision !== account.revision
+        || current.savedConnection?.accountId && current.savedConnection.accountId !== account.accountId) return [];
+      const accountLabel = current.savedConnection?.accountName || current.savedConnection?.accountHandle || "";
+      return [{ ...account, accountLabel }];
+    }
+    return analyticsConnectorState.providers.some(provider => provider.multiAccount && provider.id === account.platform) ? [] : [{ ...account, accountLabel: "" }];
+  });
+  return { ...insights, accounts };
+}
+function analyticsAudienceEvidence(insights = {}) {
+  return renderAudienceContentEvidence(visibleAudienceInsights(insights));
+}
 
 function analyticsReadinessCopy({ hasLiveMetrics, configuredCount, oauthReadyCount, totalCount }) {
   if (hasLiveMetrics) {
@@ -4431,8 +4473,9 @@ function analyticsReadinessPanel({ displayAccounts, liveApiRows, configuredCount
 function wireAnalyticsActions(el, accounts, opts) {
   el.querySelectorAll("[data-an-sync]").forEach((button) => button.onclick = async () => {
     button.disabled = true;
-    analyticsNotice = `Syncing ${button.dataset.anSync}…`;
-    await refreshLiveAnalytics(el, accounts, opts, { force: true, platform: button.dataset.anSync });
+    const account = accounts.find(row => row.id === button.dataset.anSync);
+    analyticsNotice = account ? `Syncing ${account.name}…` : "Syncing the selected account…";
+    await refreshLiveAnalytics(el, accounts, opts, { force: true, accountKey: button.dataset.anSync });
   });
   for (const selector of ["[data-an-provider-setup]", "[data-an-oauth]", "[data-an-connect-all]"]) {
     el.querySelectorAll(selector).forEach(button => button.onclick = () => {
@@ -4451,7 +4494,7 @@ function wireAnalyticsActions(el, accounts, opts) {
       account.enabled = true;
       account.connectMode = "report-import";
       account.officialConnectState = account.officialConnectState || "not_configured";
-      saveSocialAccounts(accounts);
+      saveImportedAnalyticsReport(account);
       analyticsNotice = `${account.name} metrics imported from ${file.name}.`;
     } catch (error) {
       analyticsNotice = error?.message || "That report could not be read.";
@@ -4464,7 +4507,7 @@ function wireAnalyticsActions(el, accounts, opts) {
     delete account.analytics;
     delete account.insights;
     delete account.metrics;
-    saveSocialAccounts(accounts);
+    saveImportedAnalyticsReport(account, true);
     analyticsNotice = `${account.name} analytics were cleared. The saved profile was not removed.`;
     renderAnalytics(el, opts);
   });
@@ -4484,7 +4527,7 @@ export function renderAnalytics(el, opts = {}, renderOptions = {}) {
       if (el?.isConnected) renderAnalytics(el, opts, { skipAutoRefresh: true });
     });
   }
-  const displayAccounts = accounts.filter((account) => LIVE_ANALYTICS_PLATFORMS.has(account.id));
+  const displayAccounts = accounts.filter((account) => LIVE_ANALYTICS_PLATFORMS.has(account.platform || account.id));
   const feedRows = displayAccounts.map((account) => ({ account, feed: analyticsFeedForAccount(account) }));
   const liveRows = feedRows.filter((row) => row.feed);
   const liveApiRows = liveRows.filter(isCurrentlyLiveAnalytics);
@@ -4531,14 +4574,14 @@ export function renderAnalytics(el, opts = {}, renderOptions = {}) {
         <div class="ch-bars">${analyticsInteractionComparison(feedRows, esc)}</div>
       </section>
       ${audienceInsightsState.error ? `<div class="an-flash">Content evidence unavailable: ${esc(audienceInsightsState.error)}</div>` : ""}
-      ${renderAudienceContentEvidence(audienceInsightsState.data || {})}
+      ${analyticsAudienceEvidence(audienceInsightsState.data || {}, esc)}
       <div class="an-section-head" data-an-sources><div><p class="ch-eyebrow">Sources</p><h3>Social account connections</h3></div><span>Reported metrics and coverage</span></div>
       <section class="an-channel-list" aria-label="Social analytics channels">
         ${feedRows.map((row) => accountAnalyticsRow(row, esc)).join("")}
       </section>
     </div>`;
   wireAnalyticsActions(el, accounts, opts);
-  if (!audienceInsightsState.loaded && !audienceInsightsState.loading) void refreshAudienceInsights(el, opts);
+  if (analyticsConnectorState.loaded && !audienceInsightsState.loaded && !audienceInsightsState.loading) void refreshAudienceInsights(el, opts);
   const syncAll = el.querySelector("[data-an-sync-all]");
   if (syncAll) syncAll.onclick = () => refreshLiveAnalytics(el, accounts, opts, { force: true });
   if (!renderOptions.skipAutoRefresh && !analyticsConnectorState.loaded && !analyticsConnectorState.loading) {

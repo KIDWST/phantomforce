@@ -3,7 +3,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { lstatSync, readFileSync, readdirSync, unlinkSync } from "node:fs";
 import { mkdir, open } from "node:fs/promises";
-import { dirname } from "node:path";
+import { resolve, dirname } from "node:path";
 import { z } from "zod";
 import { parseStrictSocialJson } from "./legacy-social-json.js";
 import { assertLegacySocialPrivateDirectory, legacySocialPrivateRoots, LEGACY_SOCIAL_STORE_ID } from "./legacy-social-paths.js";
@@ -38,23 +38,25 @@ export function legacySocialSourceSnapshot(path: string) {
   const bytes = readPinnedSocialBytes(path); if (!bytes) return null; return { bytes, path, sha256: socialDigest(bytes), byteLength: bytes.length };
 }
 export async function applyLegacySocialMigration(input: { env: Record<string, string | undefined>; encryption: LegacySocialEncryption; repoRoot: string; operation: "prepare" | "finalize"; lease: LegacySocialStartupLease; now?: () => number }) {
-  if (!input.encryption.ready) return socialFail("SOCIAL_KEY_REQUIRED"); const roots = legacySocialPrivateRoots(input.env), now = input.now || Date.now;
-  const storage = createLegacySocialStorage({ path: roots.store, secret: input.encryption.secret, keyId: input.encryption.keyId });
-  const admit = async () => assertLegacySocialStartupLease(input.lease, { operation: input.operation, repoRoot: input.repoRoot });
+  const operation = input.operation; if (operation !== "prepare" && operation !== "finalize") return socialFail("SOCIAL_MIGRATION_CONFLICT");
+  const env = Object.freeze({ ...input.env }), encryption = Object.freeze({ ...input.encryption }), repoRoot = resolve(input.repoRoot), lease = input.lease, now = input.now || Date.now;
+  if (!encryption.ready) return socialFail("SOCIAL_KEY_REQUIRED"); const roots = legacySocialPrivateRoots(env);
+  const storage = createLegacySocialStorage({ path: roots.store, secret: encryption.secret, keyId: encryption.keyId });
+  const admit = async () => assertLegacySocialStartupLease(lease, { operation: operation, repoRoot: repoRoot });
   await admit(); await assertLegacySocialPrivateDirectory(roots.base); await mkdir(roots.base, { recursive: true, mode: 0o700 }); await assertLegacySocialPrivateDirectory(roots.base); await admit(); const marker = Buffer.from(JSON.stringify({ version: 1, purpose: "legacy-social-migration", pid: process.pid, nonce: randomUUID() }));
   let lock; try { lock = await open(roots.migrationLock, "wx+", 0o600); } catch { return socialFail("SOCIAL_MIGRATION_BUSY"); }
   const identity = await lock.stat();
   try { await lock.writeFile(marker); await lock.sync(); await admit();
     return await withLegacySocialGate({ root: roots.base, storeId: LEGACY_SOCIAL_STORE_ID }, async gate => {
       const current = storage.read(); if (storage.pending(current)) return socialFail("SOCIAL_RECOVERY_REQUIRED"); const source = legacySocialSourceSnapshot(roots.legacy);
-      if (input.operation === "prepare") {
+      if (operation === "prepare") {
         if (current || !source) return socialFail("SOCIAL_MIGRATION_CONFLICT"); const next = parseLegacySocialImport(source.bytes, roots.legacy, now());
-        const saved = await storage.save(gate, null, next, async () => { await admit(); const fresh = legacySocialSourceSnapshot(roots.legacy); if (!fresh || fresh.sha256 !== source.sha256 || fresh.byteLength !== source.byteLength) return socialFail("SOCIAL_MIGRATION_CONFLICT"); });
+        const saved = await storage.saveLegacyMigration(gate, null, next, async () => { await admit(); const fresh = legacySocialSourceSnapshot(roots.legacy); if (!fresh || fresh.sha256 !== source.sha256 || fresh.byteLength !== source.byteLength) return socialFail("SOCIAL_MIGRATION_CONFLICT"); });
         const checked = storage.read(); if (!checked || storage.metadata(checked)?.sha256 !== storage.metadata(saved)?.sha256) return socialFail(); return { prepared: true, migrationId: saved.migration!.migrationId, connections: saved.connections.length };
       }
       if (!current || current.migration?.phase !== "prepared" || source !== null) return socialFail("SOCIAL_MIGRATION_CONFLICT");
       const next = structuredClone(current); next.migration!.phase = "complete"; next.migration!.completedAt = now();
-      await storage.save(gate, current, next, async () => { await admit(); if (legacySocialSourceSnapshot(roots.legacy) !== null) return socialFail("SOCIAL_MIGRATION_CONFLICT"); }); return { completed: true, migrationId: next.migration!.migrationId, connections: next.connections.length };
+      await storage.saveLegacyMigration(gate, current, next, async () => { await admit(); if (legacySocialSourceSnapshot(roots.legacy) !== null) return socialFail("SOCIAL_MIGRATION_CONFLICT"); }); return { completed: true, migrationId: next.migration!.migrationId, connections: next.connections.length };
     });
   } finally { try { const stat = lstatSync(roots.migrationLock); if (!stat.isFile() || stat.isSymbolicLink() || stat.nlink !== 1 || stat.dev !== identity.dev || stat.ino !== identity.ino || !readFileSync(roots.migrationLock).equals(marker)) return socialFail(); unlinkSync(roots.migrationLock); } finally { await lock.close(); } }
 }

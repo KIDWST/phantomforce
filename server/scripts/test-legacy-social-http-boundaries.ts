@@ -1,7 +1,7 @@
 /** Real Fastify -> current synthetic DB authority -> real encrypted custody.
  * No real .env file, provider, account, session or credential is read or changed. */
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { existsSync } from "node:fs";
 import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -76,6 +76,10 @@ registerLegacySocialRoutes(app, { service, authorize: (request, reply) => {
 } });
 const base = "/phantom-ai/ops/social-oauth", analytics = "/phantom-ai/ops/social-analytics";
 type Attempt = { attemptId: string; attemptVersion: 1; state: string };
+const requestId = () => randomBytes(32).toString("base64url");
+const startBody = (tenant = tenantA) => { const current = getStoredSocialConnection("tiktok", tenant); return { platform: "tiktok", requestId: requestId(), ...(current ? { intent: "reconnect", connectionId: current.incarnation, expectedRevision: current.revision } : { intent: "add" }) }; };
+const syncBody = () => { const current = getStoredSocialConnection("tiktok", tenantA); assert.ok(current); return { platform: "tiktok", connectionId: current.incarnation, expectedRevision: current.revision }; };
+const previousAttempts = new Map<string, Attempt>();
 async function http(path: string, body?: object, session = sessionA, tenant = tenantA, extra: Record<string, string> = {}) {
   const response = await app.inject({ method: body === undefined ? "GET" : "POST", url: path, headers: {
     "x-fixture-login": session, "x-phantomforce-business": tenant, origin: "https://app.phantomforce.online", ...extra,
@@ -84,11 +88,14 @@ async function http(path: string, body?: object, session = sessionA, tenant = te
   return response;
 }
 async function start(session = sessionA, tenant = tenantA): Promise<Attempt> {
-  const response = await http(base + "/start", { platform: "tiktok" }, session, tenant);
+  const key = session + "|" + tenant, previous = previousAttempts.get(key);
+  if (previous) { const cancelled = await http(base + "/attempts/" + previous.attemptId + "/cancel", { attemptVersion: 1 }, session, tenant); equal(cancelled.statusCode, 200, "A new test authorization explicitly retires only its owned prior attempt"); }
+  const fields = startBody(tenant), response = await http(base + "/start", fields, session, tenant);
   equal(response.statusCode, 200, "Actual authenticated start succeeds");
   const oauth = response.json().oauth;
   check(oauth.attemptVersion === 1 && /^[A-Za-z0-9_-]{43}$/u.test(oauth.attemptId) && new URL(oauth.authorizationUrl).searchParams.get("state") === oauth.state, "Actual one-use attempt is bound to the OAuth URL");
-  return { attemptId: oauth.attemptId, attemptVersion: oauth.attemptVersion, state: oauth.state };
+  check(/^[A-Za-z0-9_-]{43}$/u.test(oauth.connectionId) && oauth.intent === fields.intent, "Actual OAuth receipt retains the explicit account target/intent");
+  const attempt = { attemptId: oauth.attemptId, attemptVersion: oauth.attemptVersion, state: oauth.state }; previousAttempts.set(key, attempt); return attempt;
 }
 const complete = (attempt: Attempt, session = sessionA, tenant = tenantA) => http(base + "/complete", { ...attempt, code: "synthetic-authorization-code" }, session, tenant);
 function tiktok(input: { token?: object; user?: object; profileError?: string; afterToken?: () => void; afterProfile?: () => Promise<void> | void } = {}): typeof fetch {
@@ -117,11 +124,11 @@ try {
   check(String(callback.headers["content-security-policy"]).includes("frame-ancestors 'none'"), "Callback denies embedding and external assets");
   equal((await app.inject({ method: "GET", url: analytics + "/status", headers: { "x-phantomforce-business": tenantA } })).statusCode, 401);
   equal((await http(analytics + "/status", undefined, "synthetic-legacy-api-key")).statusCode, 403, "Legacy API-key access is not a current database login");
-  equal((await http(base + "/start", { platform: "tiktok", tenant_id: tenantB })).statusCode >= 400, true, "Body tenant cannot override the selected workspace");
-  for (const extra of [{ origin: "https://attacker.invalid" }, { "sec-fetch-site": "cross-site" }] as Record<string, string>[]) equal((await http(base + "/start", { platform: "tiktok" }, sessionA, tenantA, extra)).statusCode, 403);
-  for (const platform of ["youtube", "facebook", "instagram"]) { const denied = await http(base + "/start", { platform }); equal(denied.statusCode, 409); equal(denied.json().code, "SOCIAL_NATIVE_CONNECTION_REQUIRED"); }
+  equal((await http(base + "/start", { ...startBody(), tenant_id: tenantB })).statusCode >= 400, true, "Body tenant cannot override the selected workspace");
+  for (const extra of [{ origin: "https://attacker.invalid" }, { "sec-fetch-site": "cross-site" }] as Record<string, string>[]) equal((await http(base + "/start", startBody(), sessionA, tenantA, extra)).statusCode, 403);
+  for (const platform of ["youtube", "facebook", "instagram"]) { const denied = await http(base + "/start", { ...startBody(), platform }); equal(denied.statusCode, 400); equal(denied.json().code, "SOCIAL_INPUT"); }
   equal(calls, 0, "Denied starts never call providers");
-  database.get(sessionA)!.memberships[0].role = "member"; equal((await http(base + "/start", { platform: "tiktok" })).statusCode, 403);
+  database.get(sessionA)!.memberships[0].role = "member"; equal((await http(base + "/start", startBody())).statusCode, 403);
   database.get(sessionA)!.memberships = []; equal((await http(analytics + "/status")).statusCode, 403, "Stale login membership cannot expose a workspace");
   database.get(sessionA)!.memberships = [{ orgId: tenantA, role: "owner" }];
   beforeSend = () => { database.get(sessionA)!.memberships[0].role = "member"; };
@@ -139,7 +146,7 @@ try {
   check((await complete({ ...a, state: b.state })).statusCode >= 400, "Another attempt's state cannot be consumed by this attempt ID");
   equal(calls, beforeWrong); equal((await http(base + "/attempts/" + b.attemptId + "?attemptVersion=1", undefined, sessionB, tenantB)).json().attempt.phase, "pending", "Foreign workspace attempt is unchanged");
   equal((await http(base + "/attempts/" + b.attemptId + "?attemptVersion=1")).statusCode >= 400, true, "Foreign attempt cannot be inspected");
-  await fixture.connect("tiktok", { provider: "TikTok Display API", accessToken: "synthetic-old-access", accountId: "synthetic-old-account", expiresAt: new Date(at + 3600_000).toISOString(), scopes: ["user.info.basic"] }, tenantA);
+  await fixture.connect("tiktok", { provider: "TikTok Display API", accessToken: "synthetic-old-access", accountId: "synthetic-open-id-a", expiresAt: new Date(at + 3600_000).toISOString(), scopes: ["user.info.basic"] }, tenantA);
   const old = getStoredSocialConnection("tiktok", tenantA)!;
   let attempt = await start(); const prior = calls; process.env.TIKTOK_CLIENT_SECRET = "synthetic-rotated-app-secret";
   check((await complete(attempt)).statusCode >= 400, "Configuration change before exchange denies it"); equal(calls, prior); equal(getStoredSocialConnection("tiktok", tenantA)!.revision, old.revision);
@@ -195,11 +202,11 @@ try {
     throw Error("Unexpected synthetic sync endpoint");
   };
   provider = syncProvider("different-current-profile");
-  check((await http(analytics + "/sync", { platform: "tiktok" })).statusCode >= 400, "Current sync rejects an actual different profile ID");
+  check((await http(analytics + "/sync", syncBody())).statusCode >= 400, "Current sync rejects an actual different profile ID");
   provider = syncProvider(null);
-  check((await http(analytics + "/sync", { platform: "tiktok" })).statusCode >= 400, "Current sync cannot substitute stored identity when the actual profile ID is missing");
+  check((await http(analytics + "/sync", syncBody())).statusCode >= 400, "Current sync cannot substitute stored identity when the actual profile ID is missing");
   provider = syncProvider();
-  const synced = await http(analytics + "/sync", { platform: "tiktok" }); equal(synced.statusCode, 200); equal(synced.json().analytics.likes, 0, "Explicit observed zero remains an actual zero");
+  const synced = await http(analytics + "/sync", syncBody()); equal(synced.statusCode, 200); equal(synced.json().analytics.likes, 0, "Explicit observed zero remains an actual zero");
   const historyPath = join(root, "history", createHash("sha256").update(tenantA).digest("hex") + ".json");
   const historyBeforeProviderErrors = await readFile(historyPath, "utf8");
   for (const payload of [
@@ -209,7 +216,7 @@ try {
   ]) {
     const valid = syncProvider();
     provider = async (raw, init) => new URL(String(raw)).pathname === "/v2/video/list/" ? Response.json(payload) : valid(raw, init);
-    check((await http(analytics + "/sync", { platform: "tiktok" })).statusCode >= 400, "Provider video error or missing actual videos array cannot become a successful empty snapshot");
+    check((await http(analytics + "/sync", syncBody())).statusCode >= 400, "Provider video error or missing actual videos array cannot become a successful empty snapshot");
     equal(await readFile(historyPath, "utf8"), historyBeforeProviderErrors, "Rejected provider video response leaves saved analytics history byte-for-byte unchanged");
   }
   let sourceResponseCancelled = 0;
@@ -220,18 +227,18 @@ try {
       cancel() { sourceResponseCancelled++; },
     }), { headers: { "content-type": "application/json" } });
   };
-  check((await http(analytics + "/sync", { platform: "tiktok" })).statusCode >= 400 && sourceResponseCancelled === 1,
+  check((await http(analytics + "/sync", syncBody())).statusCode >= 400 && sourceResponseCancelled === 1,
     "Actual source drift after provider headers closes the response instead of leaking an unclaimed body");
   await fixture.connect("tiktok", { provider: "TikTok Display API", accessToken, accountId: "synthetic-open-id-a", expiresAt: new Date(at + 3600_000).toISOString(), scopes: ["user.info.basic", "user.info.stats", "video.list"] }, tenantA);
   provider = syncProvider();
   beforeSend = async () => { await fixture.disconnect("tiktok", tenantA); };
-  const unlinkedAtSend = await http(analytics + "/sync", { platform: "tiktok" });
+  const unlinkedAtSend = await http(analytics + "/sync", syncBody());
   equal(unlinkedAtSend.statusCode, 409); check(!unlinkedAtSend.body.includes("synthetic-video"), "Actual HTTP onSend cannot return a held snapshot after source disconnect");
   await fixture.connect("tiktok", { provider: "TikTok Display API", accessToken, accountId: "synthetic-open-id-a", expiresAt: new Date(at + 3600_000).toISOString(), scopes: ["user.info.basic"] }, tenantA);
   const caller = { tenantId: tenantA, actorId: userA, sessionId: sessionA };
-  await assert.rejects(createSocialOAuthStart("tiktok", tenantA, undefined as unknown as LegacySocialOperation)); checks++;
+  await assert.rejects(createSocialOAuthStart("tiktok", tenantA, undefined as unknown as LegacySocialOperation, { intent: "add", requestId: requestId() })); checks++;
   const operation = createLegacySocialOperation(caller, authority); await operation.admit();
-  await assert.rejects(createSocialOAuthStart("tiktok", tenantA, { ...operation })); checks++;
+  await assert.rejects(createSocialOAuthStart("tiktok", tenantA, { ...operation }, { intent: "add", requestId: requestId() })); checks++;
   await assert.rejects(completeSocialOAuthCallback({ ...attempt, code: "synthetic" }, { ...operation }, fetcher)); checks++;
   const issued = await service.status(caller); assert.throws(() => service.prepareViewFence(caller, structuredClone(issued)), { code: "SOCIAL_AUTHORITY" }); checks++;
   const held = service.prepareViewFence(caller, issued); await held.authorize(); await fixture.disconnect("tiktok", tenantA); assert.throws(() => held.assertCurrent()); checks++;

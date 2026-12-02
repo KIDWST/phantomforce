@@ -4,6 +4,56 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "social-independent-account-records",
+      "status": "active",
+      "title": "Generic social accounts keep independent custody, setup, source and recovery",
+      "ownerDecision": "The resumed multi-workspace goal requires sixteen independent TikTok, X, LinkedIn and Pinterest accounts per workspace/provider. Immutable connection IDs and original revision proofs bind sign-in, sync, history and disconnect. Provider envelopes cannot silently pick a publishing or analytics target. Controlled migration preserves existing consent and exact encrypted recovery; setup and synthetic verification never establish real accounts or activity.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/connectors/legacy-social-schema.ts",
+          "pattern": "GENERIC_SOCIAL_ACCOUNT_CAPACITY = 16[\\s\\S]*migrateLegacySocialAccountsDocument",
+          "description": "Bounded account custody has an explicit preserving migration."
+        },
+        {
+          "file": "server/src/connectors/social-connection-store.ts",
+          "pattern": "SOCIAL_ACCOUNT_CONTEXT_REVIEW_REQUIRED[\\s\\S]*SOCIAL_ACCOUNT_MISMATCH[\\s\\S]*SOCIAL_ACCOUNT_ALREADY_CONNECTED",
+          "description": "Unknown client context, wrong reconnect resources and duplicates cannot replace records."
+        },
+        {
+          "file": "server/src/connectors/legacy-social-startup.ts",
+          "pattern": "custodyDigest[\\s\\S]*accounts-resume[\\s\\S]*plan\\.custodyDigest",
+          "description": "Migration resume is authenticated against exact captured custody."
+        },
+        {
+          "file": "server/src/connectors/legacy-social-routes.ts",
+          "pattern": "connectionId:opaque,expectedRevision:revision[\\s\\S]*onSend:finalSend",
+          "description": "Exact account mutations keep final current-authority HTTP fences."
+        },
+        {
+          "file": "app/js/social-oauth-client.js",
+          "pattern": "newGenericSocialRequestId[\\s\\S]*body\\.requestId[\\s\\S]*createGenericSocialAccountFlows",
+          "description": "One retry nonce and independent popup relays preserve original sign-in identity."
+        },
+        {
+          "file": "app/js/contenthub.js",
+          "pattern": "privateAnalytics: true[\\s\\S]*response\\.revision !== expectedRevision",
+          "description": "Analytics keeps concrete account projections in memory and rejects newer-target receipts."
+        },
+        {
+          "file": "scripts/test-social-multiple-accounts-browser.mjs",
+          "pattern": "Refresh preserves current organization choice and focus[\\s\\S]*Disconnect removes only the reviewed account[\\s\\S]*Workspace switch clears identities",
+          "description": "Actual isolated browsers verify the account journey and private cleanup."
+        }
+      ],
+      "forbiddenPatterns": [
+        {
+          "file": "app/js/social-oauth-client.js",
+          "pattern": "localStorage\\.|sessionStorage\\.|indexedDB\\.",
+          "description": "Sign-in URLs, state, codes and popup authority remain memory-only."
+        }
+      ]
+    },
+    {
       "id": "gmail-independent-mailbox-records",
       "status": "active",
       "title": "Multiple dedicated Gmail accounts retain independent identity, authority and recovery",

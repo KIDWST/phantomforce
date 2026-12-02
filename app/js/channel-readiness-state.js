@@ -1,4 +1,5 @@
 /** Pure summaries of existing workspace metadata GET DTOs. This module is not an authority or capability issuer. Callers must use scoped clients and invalidate on workspace/sign-in changes. Output contains fixed labels, counts, coverage states and safe timestamps only; no identities, content, URLs or I/O. */
+import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261202-273";
 const LABELS = Object.freeze({ gmail: "Gmail", youtube: "YouTube", facebook: "Facebook Pages", instagram: "Instagram", tiktok: "TikTok", x: "X", linkedin: "LinkedIn", pinterest: "Pinterest" });
 const GENERIC = ["tiktok", "x", "linkedin", "pinterest"];
 const PHASES = ["pending", "exchanging", "selecting", "installing", "retiring", "completed", "failed", "cancelled"];
@@ -151,6 +152,26 @@ export function summarizeInstagram(dto, ctx) { return safely("instagram", () => 
 
 const GENERIC_STATES = ["PLATFORM_UNCONFIGURED", "PROVIDER_REVIEW_PENDING", "AVAILABLE_TO_CONNECT", "CONNECTING", "ASSET_SELECTION_REQUIRED", "CONNECTED", "LIMITED_PERMISSIONS", "DEGRADED", "REAUTH_REQUIRED", "DISCONNECTED"];
 export function summarizeGeneric(dto, ctx) {
+  if (dto?.social_connections?.schemaVersion !== undefined) {
+    try {
+      context(ctx); if (dto.tenant_id !== ctx.tenantId) bad();
+      const providers = socialConnectorsFromResponse(dto);
+      return freeze(GENERIC.map(id => {
+        const row = providers.find(value => value.id === id), summary = empty(id, "available");
+        if (!row?.multiAccount) bad();
+        const accounts = row.accounts, pending = row.pendingAttempts.filter(attempt => !["completed", "cancelled"].includes(attempt.phase));
+        summary.setup = { state: row.setup.state, reportedCanConnect: row.setup.canConnect ?? null, providerAppAvailable: row.oauthConfigured };
+        summary.access = { canManage: dto.can_manage_accounts, canStartConnection: !dto.can_manage_accounts || !row.oauthConfigured || row.setup.state === "review_pending" || row.setup.remainingSlots === 0 ? false : row.setup.canConnect ?? null, visibility: dto.can_manage_accounts ? "workspace_manager" : "accessible_only" };
+        const fresh = pending.filter(attempt => attempt.freshAuthRequired || attempt.expiresAt <= ctx.now).length;
+        summary.counts = { visibleRecords: accounts.length, savedVisible: accounts.length, readableVisible: null, attentionVisible: accounts.filter(account => ["REAUTH_REQUIRED", "DEGRADED", "LIMITED_PERMISSIONS"].includes(account.connectionStatus)).length, pendingVisible: pending.length, waitingVisible: pending.length - fresh, freshAuthorizationRequiredVisible: fresh, recoveryRequiredVisible: pending.length ? null : 0, pendingKnown: dto.can_manage_accounts, workspaceTotalsKnown: false };
+        summary.connectionState = ["REAUTH_REQUIRED", "DEGRADED", "LIMITED_PERMISSIONS"].find(state => accounts.some(account => account.connectionStatus === state)) || (accounts.some(account => account.configured) ? "CONNECTED" : "DISCONNECTED");
+        const analytics = accounts.filter(account => account.configured && ["ANALYTICS_READY", "FULL"].includes(account.capabilityStatus)).length;
+        summary.analyticsAuthorization = analytics ? "authorized" : accounts.some(account => account.configured) ? "not_authorized" : "unavailable";
+        add(summary, "comments", "not_supported"); add(summary, "reviews", "not_supported"); add(summary, "analytics", "not_reported");
+        return finish(summary);
+      }));
+    } catch { return freeze(GENERIC.map(id => empty(id, "invalid"))); }
+  }
   let providers;
   try { context(ctx); object(dto); if (dto.ok !== true || dto.tenant_id !== ctx.tenantId) bad(); bool(dto.can_manage_accounts); providers = array(object(dto.social_connections).providers, 20); }
   catch { return freeze(GENERIC.map(id => empty(id, "invalid"))); }

@@ -41,7 +41,7 @@ check(mounts === 1, 'Existing YouTube card mounts one native controller');
 check(root.querySelectorAll('[data-social-card="youtube"]').length === 1, 'No duplicate YouTube provider card');
 check(!root.querySelector('[data-social-open="youtube"]') && !root.querySelector('[data-social-disconnect="youtube"]'), 'Native YouTube does not retain generic OAuth or disconnect actions');
 check(!root.innerHTML.includes('UNTRUSTED_LEGACY_YOUTUBE_IDENTITY'), 'Legacy catalog cannot claim native channel identity');
-check(root.innerHTML.includes('0 other platforms connected'), 'Other-platform aggregate cannot misstate native connection count');
+check(root.innerHTML.includes('0 other social accounts connected'), 'Other-platform aggregate cannot misstate native connection count');
 check(Boolean(root.querySelector('[data-social-open="tiktok"]')), 'Unrelated social provider controls remain');
 await controller.refresh(); await controller.refresh(); check(mounts === 1 && destroyed === 0, 'Status repaint preserves live native controller and in-memory scope');
 root.querySelector('[data-social-refresh]').onclick(); await settle(); check(refreshed === 1, 'Global manual refresh includes native saved status');

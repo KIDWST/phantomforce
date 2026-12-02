@@ -69,7 +69,9 @@ assert.deepEqual(stored(QUARANTINE), { unexpected: 'preserve this value' });
 const syncHelpers = source.slice(source.indexOf('function syncAnalyticsTenant'), source.indexOf('async function refreshLiveAnalytics'));
 let identity = 'fixture-session-a', pendingSync, saves = 0;
 const connectorState = { scope: '', identity: '', generation: 0, sync: {} };
-const syncApi = runInNewContext(syncHelpers + '\n({ syncAnalyticsTenant, syncLiveAnalyticsAccount });', {
+const identityHelper = source.match(/^const analyticsIdentity = .+;$/m)?.[0];
+assert.ok(identityHelper, 'Analytics request identity must include the current login.');
+const syncApi = runInNewContext(identityHelper + '\n' + syncHelpers + '\n({ syncAnalyticsTenant, syncLiveAnalyticsAccount });', {
   analyticsConnectorState: connectorState, analyticsNotice: '',
   audienceInsightsState: { loaded: false, loading: false, requestId: 0, data: null, error: '' },
   analyticsTenantId: () => tenant, session: { token: () => identity },

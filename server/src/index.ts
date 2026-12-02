@@ -9361,7 +9361,7 @@ app.get("/phantom-ai/ops/chicagoshots/studio", {onSend:async(request,reply,paylo
     }, {});
     let providers:ReturnType<typeof getCustomerSocialConnectionStatus>["providers"]=[],socialFence:LegacySocialResponseFence|undefined;
     let socialAvailable=true;
-    try {const social=await legacySocialService.status(studioActor);providers=social.social_connections.providers;socialFence=legacySocialService.prepareViewFence(studioActor,social);}
+    try {const social=await legacySocialService.status(studioActor);providers=social.social_connections.providers.flatMap(provider=>provider.accounts);socialFence=legacySocialService.prepareViewFence(studioActor,social);}
     catch(error){if(!(error instanceof LegacySocialStorageError))throw error;socialAvailable=false;}
     const recentInquiries = inquiries.slice(0, limit);
     const inquiryManager = studioLease.canManage ? chicagoShotsInquiryManager(session) : null;

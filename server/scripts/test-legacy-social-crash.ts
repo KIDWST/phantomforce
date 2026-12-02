@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { spawn } from "node:child_process";
 import { mkdtemp, readFile, unlink } from "node:fs/promises";
 import { existsSync } from "node:fs";
@@ -15,12 +15,20 @@ import { LEGACY_SOCIAL_STORE_ID } from "../src/connectors/legacy-social-paths.js
 
 const mode = process.argv[2], childMode = mode === "--consumed" || mode === "--install-pending" || mode === "--installed" || mode === "--parallel", root = childMode ? resolve(process.argv[3]!) : await mkdtemp(join(tmpdir(), "pf-social-crash-")), f = await legacySocialFixture({ root });
 const storage = createLegacySocialStorage({ path: f.roots.store, secret: f.env.PHANTOMFORCE_LEGACY_SOCIAL_VAULT_SECRET, keyId: "social-v1" });
+// Every crash branch deliberately targets its existing incarnation/revision;
+// new independent workspaces reserve an add target with a fresh request nonce.
+async function startTarget(tenantId: string) {
+  const state = randomBytes(32).toString("base64url"), current = store.getStoredSocialConnection("tiktok", tenantId), who = f.actor(tenantId);
+  const account = current ? { intent: "reconnect" as const, connectionId: current.incarnation, expectedRevision: current.revision, requestId: randomBytes(32).toString("base64url") }
+    : { intent: "add" as const, requestId: randomBytes(32).toString("base64url") };
+  return { state, ...await store.savePendingSocialOAuthState(state, "tiktok", { workspaceKey: tenantId, actorId: who.actorId, sessionId: who.sessionId, app: f.app("tiktok"), account, admit: async () => true }) };
+}
 if (mode === "--parallel") {
   process.stdout.write("READY\n"); await new Promise<void>(done => { process.stdin.once("data", () => done()); process.stdin.resume(); });
-  try { await f.start("tiktok", process.argv[4]!); } catch (error) { if (!["SOCIAL_RECOVERY_REQUIRED", "SOCIAL_STORAGE", "SOCIAL_CONFLICT"].includes((error as { code: string }).code)) throw error; }
+  try { await startTarget(process.argv[4]!); } catch (error) { if (!["SOCIAL_RECOVERY_REQUIRED", "SOCIAL_STORAGE", "SOCIAL_CONFLICT"].includes((error as { code: string }).code)) throw error; }
   process.stdin.pause();
 } else if (childMode) {
-  const started = await f.start("tiktok", "crash-brand"), context = f.context("tiktok", "crash-brand"); let checks = 0;
+  const started = await startTarget("crash-brand"), context = f.context("tiktok", "crash-brand"); let checks = 0;
   const consumed = await store.consumePendingSocialOAuthState(started.state, { ...context, expectedAttemptId: started.attemptId, admit: async () => { if (mode === "--consumed" && ++checks === 3) process.exit(73); return true; } });
   checks = 0;
   await store.saveStoredSocialConnection("tiktok", { provider: "TikTok Display API", accountId: "same-account", accessToken: "replacement-private-token", refreshToken: "replacement-private-refresh", expiresAt: new Date(Date.now() + 3600000).toISOString(), scopes: ["user.info.basic"] }, "crash-brand", { ...context, authorization: consumed, admit: async () => {
@@ -42,6 +50,7 @@ if (mode === "--parallel") {
   check(consumed, "Consumed status was committed before the dead process could exchange");
   const consumedStatus = store.socialAuthorizationAttemptStatus(consumed.attemptId, f.context("tiktok", "crash-brand")); check(consumedStatus.freshAuthRequired, "Reconstruction reports fresh authorization without code replay");
   equal(store.getStoredSocialConnection("tiktok", "crash-brand")!.accessToken, "old-active-token", "Crash before provider work preserves installed grant");
+  equal((await store.cancelSocialAuthorizationAttempt(consumed.attemptId, f.context("tiktok", "crash-brand"))).phase, "cancelled", "Owner explicitly retires the orphaned target reservation before starting a fresh reconnect");
   await crash("--install-pending", 74);
   const pendingBytes = await readFile(f.roots.store + ".pending"), plan = await readLegacySocialStartupPlan(f.env), pending = plan.manifest.find(row => row.kind === "legacy-social-pending");
   check(pending && "sha256" in pending, "Authenticated startup recognizes the exact owned replacement copy");
@@ -55,6 +64,7 @@ if (mode === "--parallel") {
   const orphan = storage.read()!.attempts.find(row => row.tenantId === "crash-brand" && row.phase === "consumed")!;
   check(store.socialAuthorizationAttemptStatus(orphan.attemptId, f.context("tiktok", "crash-brand")).freshAuthRequired, "Rolled-back replacement does not replay its consumed authorization");
   equal(store.getStoredSocialConnection("tiktok", "peer-brand"), peer, "Interrupted replacement preserves independent peer bytes and revision");
+  equal((await store.cancelSocialAuthorizationAttempt(orphan.attemptId, f.context("tiktok", "crash-brand"))).phase, "cancelled", "Controlled rollback leaves an explicit orphan cancellation before the next authorization");
   await crash("--installed", 75); await store.initializeSocialConnectionStore({ env: f.env });
   const installed = storage.read()!.attempts.find(row => row.attemptId === store.getStoredSocialConnection("tiktok", "crash-brand")!.authorizationAttemptId)!;
   equal(store.socialAuthorizationAttemptStatus(installed.attemptId, f.context("tiktok", "crash-brand")).phase, "completed", "Lost response after durable install recovers status without a second exchange");

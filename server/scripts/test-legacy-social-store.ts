@@ -22,7 +22,7 @@ const ctx = (tenantId = "Brand-A") => ({ actor: who(tenantId), appDigest: app.co
 await store.initializeSocialConnectionStore({ env, now: () => at });
 check(!existsSync(roots.base), "An initialized read creates no files");
 equal(store.getStoredSocialConnection("tiktok", "Brand-A"), null, "Fresh custody never reads a plaintext fallback");
-const start = async (tenantId = "Brand-A") => { const state = randomBytes(32).toString("base64url"), receipt = await store.savePendingSocialOAuthState(state, "tiktok", { workspaceKey: tenantId, actorId: who(tenantId).actorId, sessionId: who(tenantId).sessionId, app, admit: ctx(tenantId).admit }); return { state, receipt }; };
+const start = async (tenantId = "Brand-A") => { const state = randomBytes(32).toString("base64url"), existing = store.getStoredSocialConnection("tiktok", tenantId), account = existing ? { intent: "reconnect" as const, connectionId: existing.incarnation, expectedRevision: existing.revision, requestId: randomBytes(32).toString("base64url") } : { intent: "add" as const, requestId: randomBytes(32).toString("base64url") }, receipt = await store.savePendingSocialOAuthState(state, "tiktok", { workspaceKey: tenantId, actorId: who(tenantId).actorId, sessionId: who(tenantId).sessionId, app, admit: ctx(tenantId).admit, account }); return { state, receipt }; };
 const consume = async (value: Awaited<ReturnType<typeof start>>, tenantId = "Brand-A") => store.consumePendingSocialOAuthState(value.state, { ...ctx(tenantId), expectedAttemptId: value.receipt.attemptId });
 const install = async (tenantId = "Brand-A", accountId = "account-a", refreshToken?: string) => { const pending = await start(tenantId), authorization = await consume(pending, tenantId); const saved = await store.saveStoredSocialConnection("tiktok", { provider: "TikTok Display API", accountId, accessToken: "fixture-access-" + accountId, refreshToken, expiresAt: new Date(at + 3600000).toISOString(), scopes: app.scopes }, tenantId, { ...ctx(tenantId), authorization }); return { pending, authorization, saved }; };
 const one = await start(), sealed = await readFile(roots.store, "utf8");
@@ -53,6 +53,8 @@ await install("Brand-A", "account-a");
 assert.throws(() => frame.assertCurrent(), { code: "SOCIAL_CONFLICT" }); passed++;
 equal(store.getStoredSocialConnection("tiktok", "Brand-A")!.refreshToken, undefined, "Provider omission never borrows prior refresh token");
 const replay = await start(), stale = await consume(replay), captured = store.getStoredSocialConnection("tiktok", "Brand-A")!;
+equal(replay.receipt.connectionId, captured.incarnation, "Reconnect attempt targets the exact existing incarnation");
+equal(replay.receipt.intent, "reconnect", "Replacement tests use explicit reconnect instead of silently choosing a provider slot");
 await store.disconnectStoredSocialConnection("tiktok", "Brand-A", { ...ctx(), expected: store.socialConnectionRef(captured, "Brand-A") });
 await reject(store.saveStoredSocialConnection("tiktok", { provider: "TikTok Display API", accountId: "resurrection", accessToken: "fixture-old-token" }, "Brand-A", { ...ctx(), authorization: stale }), "SOCIAL_ATTEMPT_UNAVAILABLE");
 equal(store.getStoredSocialConnection("tiktok", "Brand-A"), null, "Late callback cannot resurrect unlink");

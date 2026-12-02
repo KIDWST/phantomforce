@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import type {
   SocialAnalyticsPlatform, SocialAnalyticsSnapshot, SocialMetric, SocialMetricDefinition,
 } from "../connectors/social-analytics-connector.js";
-import { getStoredSocialConnection, listStoredSocialConnections, prepareSocialConnectionReadFence, socialConnectionRef, withSocialConnectionReadGate } from "../connectors/social-connection-store.js";
+import { getStoredSocialConnection, listStoredSocialAccounts, prepareSocialConnectionReadFence, socialConnectionRef, withSocialConnectionReadGate } from "../connectors/social-connection-store.js";
 
 const platforms: SocialAnalyticsPlatform[] = ["youtube", "instagram", "facebook", "tiktok", "x", "linkedin", "pinterest"];
 const metricKeys: SocialMetric[] = ["reach", "impressions", "views", "likes", "comments", "shares", "saves", "engagement", "followers", "posts"];
@@ -24,7 +24,7 @@ export type SocialAnalyticsObservation = {
 type HistoryDocument = { schemaVersion: 1; tenantId: string; observations: SocialAnalyticsObservation[] };
 export type SocialAnalyticsHistoryAuthority = { admit: () => Promise<void> };
 export type SocialAudienceAccountInsight = {
-  platform: SocialAnalyticsPlatform; accountId: string; connectionUpdatedAt: string;
+  platform: SocialAnalyticsPlatform; accountId: string; connectionId: string; revision: number; connectionUpdatedAt: string;
   latestObservationId: string; observedAt: string; period: string; source: string; provider: string;
   metrics: Metrics; metricDefinitions: Definitions; fresh: boolean;
   history: Array<Pick<SocialAnalyticsObservation, "id" | "observedAt" | "period" | "metrics" | "metricDefinitions">>;
@@ -172,8 +172,8 @@ function readDocument(ctx: Context) {
   // Validate views while retaining original existing JSON properties on append.
   document.observations.forEach(normalizeObservation); return { head, document };
 }
-function currentAccount(platform: SocialAnalyticsPlatform, tenantId: string) {
-  const connection = getStoredSocialConnection(platform, tenantId);
+function currentAccount(platform: SocialAnalyticsPlatform, tenantId: string, connectionId?: string) {
+  const connection = getStoredSocialConnection(platform, tenantId, connectionId);
   const accountId = clean(platform === "instagram" ? connection?.businessAccountId || connection?.accountId : platform === "facebook" ? connection?.pageId || connection?.accountId : connection?.accountId);
   return connection && accountId ? { accountId, revision: timestamp(connection.updatedAt), incarnation: connection.incarnation, connectionRevision: connection.revision, issuerState: connection.issuerState, ref: socialConnectionRef(connection, tenantId) } : null;
 }
@@ -196,7 +196,7 @@ export async function appendSocialAnalyticsObservation(input: { tenantId: string
   if (!["reject", "drop_oldest"].includes(policy)) throw new Error("social_analytics_history_input");
   if (!observation.connectionIncarnation || !observation.connectionRevision) throw new Error("unbound_social_analytics_observation");
   if (Date.parse(observation.observedAt) > Date.now() + 5 * 60_000) throw new Error("future_social_analytics_observation: Check the server clock and sync again.");
-  await ctx.admit(); const current = currentAccount(observation.platform, ctx.tenantId); if (!matches(current, observation)) throw new Error("stale_social_analytics_observation: Sync the current connected account again.");
+  await ctx.admit(); const current = currentAccount(observation.platform, ctx.tenantId, observation.connectionIncarnation); if (!matches(current, observation)) throw new Error("stale_social_analytics_observation: Sync the current connected account again.");
   return withSocialConnectionReadGate(current!.ref, async sourceFence => {
     assertRoot(ctx); mkdirSync(ctx.root, { recursive: true }); assertRoot(ctx); const lock = documentLock(ctx); let pending: FileHandle | undefined, pendingInfo: Stats | undefined, pendingHash = "";
     try {
@@ -220,8 +220,23 @@ export async function appendSocialAnalyticsObservation(input: { tenantId: string
   });
 }
 export async function listSocialAnalyticsObservations(tenantId: string, options: { root?: string } & SocialAnalyticsHistoryAuthority) {
-  const ctx = context(tenantId, options), connections = listStoredSocialConnections(ctx.tenantId), sourceFence = prepareSocialConnectionReadFence(connections, { requireUnexpired: true });
-  await ctx.admit(); const { document, head } = readDocument(ctx), observations = document.observations.map(normalizeObservation);
+  const ctx = context(tenantId, options), connections = listStoredSocialAccounts(ctx.tenantId), inventoryFence = prepareSocialConnectionReadFence(connections);
+  await ctx.admit(); const { document, head } = readDocument(ctx), at = Date.now(), included = new Map<string,{assertCurrent():void}>();
+  const sources = connections.filter(connection=>!connection.expiresAt||Date.parse(connection.expiresAt)>at).map(connection=>({connection,
+    accountId:clean(connection.platform==="instagram"?connection.businessAccountId||connection.accountId:connection.platform==="facebook"?connection.pageId||connection.accountId:connection.accountId)}));
+  // Retention and disclosure have different lifetimes. Expired/disconnected
+  // sources remain byte-for-byte on disk, but cannot supply a private response.
+  // Capture expiry guards only for accounts whose observations are included so
+  // an already expired sibling cannot erase another account's current history.
+  const observations = document.observations.map(normalizeObservation).filter(observation=>sources.some(({connection,accountId})=>{
+    if(!accountId||connection.platform!==observation.platform||accountId!==observation.accountId)return false;
+    const legacy = observation.connectionIncarnation===undefined&&connection.issuerState==="legacy_unverified"&&connection.accountIdentity===undefined
+      &&sources.filter(source=>source.connection.platform===connection.platform&&source.accountId===accountId&&source.connection.issuerState==="legacy_unverified"&&source.connection.accountIdentity===undefined).length===1;
+    if(observation.connectionIncarnation!==connection.incarnation&&!legacy)return false;
+    if(!included.has(connection.incarnation))included.set(connection.incarnation,prepareSocialConnectionReadFence(socialConnectionRef(connection,ctx.tenantId),{requireUnexpired:true}));
+    return true;
+  }));
+  const sourceFence=Object.freeze({assertCurrent(){inventoryFence.assertCurrent();for(const fence of included.values())fence.assertCurrent();}});
   await ctx.admit(); const frame = readFrame(ctx, head, sourceFence); frame.assertCurrent(); readFrames.set(observations, frame); return observations;
 }
 
@@ -229,11 +244,14 @@ export async function getSocialAudienceInsights(tenantId: string, options: { roo
   const tenant = tenantKey(tenantId), capturedOptions = { root: options.root, admit: options.admit };
   const observations = await listSocialAnalyticsObservations(tenant, capturedOptions);
   const accounts: SocialAudienceAccountInsight[] = [];
-  for (const platform of platforms) {
-    const current = currentAccount(platform, tenant);
+  const connections = listStoredSocialAccounts(tenant);
+  for (const connection of connections) {
+    const platform = connection.platform, current = currentAccount(platform, tenant, connection.incarnation);
     if (!current) continue;
+    const legacyFallback = current.issuerState === "legacy_unverified" && connection.accountIdentity === undefined
+      && connections.filter(row=>row.platform===platform&&row.accountId===current.accountId&&row.issuerState==="legacy_unverified"&&row.accountIdentity===undefined).length===1;
     const history = observations.filter((item) => item.platform === platform && item.accountId === current.accountId
-      && (item.connectionIncarnation === current.incarnation || item.connectionIncarnation === undefined && current.issuerState === "legacy_unverified")
+      && (item.connectionIncarnation === current.incarnation || item.connectionIncarnation === undefined && legacyFallback)
       && Date.parse(item.observedAt) <= Date.now() + 5 * 60_000)
       .sort((a, b) => a.observedAt.localeCompare(b.observedAt) || a.id.localeCompare(b.id));
     const latest = history.at(-1);
@@ -247,7 +265,7 @@ export async function getSocialAudienceInsights(tenantId: string, options: { roo
       .sort((a, b) => b.metrics[rankingMetric]! - a.metrics[rankingMetric]! || a.contentId.localeCompare(b.contentId)).slice(0, 5)
       .map((item) => ({ ...item, observationId: latest.id, observedAt: latest.observedAt, period: latest.period })) : [];
     accounts.push({
-      platform, accountId: current.accountId, connectionUpdatedAt: current.revision || "",
+      platform, accountId: current.accountId, connectionId: current.incarnation, revision: current.connectionRevision, connectionUpdatedAt: current.revision || "",
       latestObservationId: latest.id, observedAt: latest.observedAt, period: latest.period,
       source: latest.source, provider: latest.provider, metrics: latest.metrics,
       metricDefinitions: latest.metricDefinitions, fresh, rankingMetric, topContent,

@@ -20,12 +20,12 @@ const historyRoot = join(root, "history");
 const tenant = "history-tenant-a";
 const fixture = await legacySocialFixture({ root, application: getLegacySocialApplicationSnapshot });
 const options = { root: historyRoot, admit: async () => {} };
-const syncSocialAnalytics = (platform: SocialAnalyticsPlatform, fetcher: typeof fetch, workspace: string) => { const actor = fixture.actor(workspace); const authority = createLegacySocialAuthority({ loadLogin: async () => ({ id: actor.sessionId, userId: actor.actorId, expiresAt: new Date(Date.now() + 60000), revokedAt: null, isPlatformOwner: false, memberships: [{ orgId: workspace, role: "owner" }] }) }); return rawSyncSocialAnalytics(platform, fetcher, workspace, createLegacySocialOperation(actor, authority)); };
+const syncSocialAnalytics = (platform: SocialAnalyticsPlatform, fetcher: typeof fetch, workspace: string) => { const actor = fixture.actor(workspace); const authority = createLegacySocialAuthority({ loadLogin: async () => ({ id: actor.sessionId, userId: actor.actorId, expiresAt: new Date(Date.now() + 60000), revokedAt: null, isPlatformOwner: false, memberships: [{ orgId: workspace, role: "owner" }] }) }); const current = getStoredSocialConnection(platform, workspace); const target = ["tiktok", "x", "linkedin", "pinterest"].includes(platform) && current ? { connectionId: current.incarnation, expectedRevision: current.revision } : undefined; return rawSyncSocialAnalytics(platform, fetcher, workspace, createLegacySocialOperation(actor, authority), target); };
 const observedBase = Date.now() - 2 * 60 * 60_000;
 let checks = 0;
 function check(condition: unknown, message: string) { assert.ok(condition, message); checks++; }
 async function connect(accountId: string, platform: "youtube" | "tiktok" = "youtube", workspace = tenant) {
-  await fixture.connect(platform, { provider: "test-provider", accountId, accessToken: "test-only-token-never-persist-history" }, workspace);
+  await fixture.connect(platform, { provider: "test-provider", accountId, accessToken: "test-only-token-never-persist-history", scopes: getLegacySocialApplicationSnapshot(platform).scopes }, workspace);
   return getStoredSocialConnection(platform, workspace)!;
 }
 function snapshot(index = 0, overrides: Partial<SocialAnalyticsSnapshot> = {}): SocialAnalyticsSnapshot {
@@ -88,7 +88,8 @@ try {
   check(!(await getSocialAudienceInsights(tenant, options)).accounts.length, "Disconnect removes audience insight visibility.");
   await connect("channel-b");
   check(!(await getSocialAudienceInsights(tenant, options)).accounts.length, "A replacement account cannot inherit another account's insights.");
-  check((await listSocialAnalyticsObservations(tenant, options)).length === 10, "Disconnect does not erase durable history.");
+  check((await listSocialAnalyticsObservations(tenant, options)).length === 0, "A replacement account cannot read another incarnation's retained observations.");
+  check(JSON.parse(await readFile(documentPath,"utf8")).observations.length === 10, "Disconnect does not erase durable history bytes.");
   await connect("channel-a");
   const daily = await appendSocialAnalyticsObservation({ tenantId: tenant, snapshot: snapshot(11, { seriesKind: "daily" }), ...options });
   check(daily.observation.content.length === 0 && !(await getSocialAudienceInsights(tenant, options)).accounts[0].topContent.length, "Daily aggregate points cannot be misrepresented as ranked content.");

@@ -283,6 +283,9 @@ word-break:normal !important;
 .social-account-state{margin-left:auto;font-size:11px;color:#b5c0c8;padding:4px 8px;background:#ffffff08;border-radius:5px;}
 .social-account-state.is-connected{color:#a9e5bf;background:#a9e5bf0c;}
 .social-account-identity{font-size:15px;font-weight:600;overflow-wrap:anywhere;}
+[data-social-connection] .social-account-identity{margin:0 0 8px;}
+[data-social-connection] .social-capabilities{margin:10px 0;}
+[data-social-connection] .social-account-actions{margin:12px 0 0;}
 .social-account-note{margin:12px 0;}
 .social-account-actions, .social-capabilities{display:flex;flex-wrap:wrap;gap:8px;margin:16px 0;}
 .social-capabilities span{font-size:11px;padding:4px 7px;border:1px solid #ffffff14;border-radius:4px;}
