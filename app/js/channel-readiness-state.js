@@ -25,7 +25,7 @@ function native(dto, ctx, id, key, max) {
   summary.syncReadyVisible = 0; summary.stagedVisible = 0; return { summary, rows };
 }
 function addAttempt(summary, value, at, format) {
-  object(value); enumOf(value.phase, PHASES); if (["completed", "failed", "cancelled"].includes(value.phase)) return;
+  object(value); enumOf(value.phase, summary.id === 'gmail' ? ['preparing', ...PHASES] : PHASES); if (["completed", "failed", "cancelled"].includes(value.phase)) return;
   const recovery = bool(value.needsRecovery), explicitFresh = value.requiresFreshAuthorization === undefined ? false : bool(value.requiresFreshAuthorization);
   let expiresAt;
   if (format === "iso") { if (typeof value.expiresAt !== "string" || value.expiresAt.length > 100 || !Number.isFinite(Date.parse(value.expiresAt))) bad(); expiresAt = Date.parse(value.expiresAt); }
@@ -49,9 +49,25 @@ function finish(summary) { summary.lastSuccessfulSyncAt = latest([summary.lastSu
 function safely(id, run) { try { return run(); } catch { return freeze(empty(id, "invalid")); } }
 
 export function summarizeGmail(dto, ctx) { return safely("gmail", () => {
-  const { summary, rows } = native(dto, ctx, "gmail", "mailboxes", 1);
+  const modern = dto?.schemaVersion === 2;
+  if (dto?.schemaVersion !== undefined && ![1, 2].includes(dto.schemaVersion)) bad();
+  const { summary, rows } = native(dto, ctx, "gmail", "mailboxes", modern ? 16 : 1);
   summary.syncPermittedVisible = 0;
-  if (dto.canManage && dto.pendingAuthorization !== null && dto.pendingAuthorization !== undefined) addAttempt(summary, dto.pendingAuthorization, ctx.now, "iso");
+  if (modern) {
+    const records = new Set(), connections = new Set();
+    for (const row of rows) {
+      if (typeof row.recordId !== 'string' || !/^[A-Za-z0-9_-]{43}$/u.test(row.recordId) || typeof row.id !== 'string' || !row.id || records.has(row.recordId) || connections.has(row.id)) bad();
+      records.add(row.recordId); connections.add(row.id);
+    }
+    if (dto.canManage) {
+      const attempts = array(dto.pendingAuthorizations, 16), ids = new Set(), pendingRecords = new Set();
+      for (const value of attempts) {
+        object(value);
+        if (typeof value.recordId !== 'string' || !/^[A-Za-z0-9_-]{43}$/u.test(value.recordId) || typeof value.attemptId !== 'string' || !value.attemptId || ids.has(value.attemptId) || pendingRecords.has(value.recordId)) bad();
+        ids.add(value.attemptId); pendingRecords.add(value.recordId); addAttempt(summary, value, ctx.now, 'iso');
+      }
+    }
+  } else if (dto.canManage && dto.pendingAuthorization !== null && dto.pendingAuthorization !== undefined) addAttempt(summary, dto.pendingAuthorization, ctx.now, "iso");
   for (const row of rows) {
     enumOf(row.status, ["connected", "attention", "needs_reauthorization"]); object(row.access); object(row.cache);
     const read = bool(row.access.read) && bool(row.readReady), permitted = bool(row.access.sync), sync = bool(row.syncReady) && permitted;

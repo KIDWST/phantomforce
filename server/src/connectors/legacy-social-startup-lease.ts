@@ -10,10 +10,11 @@ import { socialFail } from "./legacy-social-storage.js";
 declare const leaseBrand: unique symbol;
 export type LegacySocialStartupLease = Readonly<{ [leaseBrand]: true }>;
 export type LegacySocialStartupOperation = "bootstrap" | "prepare" | "finalize";
-const envelopeSchema = z.object({ version: z.literal(1), purpose: z.literal("legacy-social-startup"), operation: z.enum(["bootstrap", "prepare", "finalize"]), repoRoot: z.string().min(1).max(32768), parentPid: z.number().int().positive(), parentStartTimeUtcTicks: z.string().regex(/^[0-9]{15,20}$/u), startupNonce: z.string().regex(/^[A-Za-z0-9_-]{43}$/u), issuedAt: z.number().int().nonnegative().safe(), expiresAt: z.number().int().positive().safe(), planDigest: z.string().regex(/^[a-f0-9]{64}$/u), pipeName: z.string().regex(/^pf-social-startup-[A-Za-z0-9_-]{43}$/u), handshakeKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/u) }).strict();
-type State = { socket: Socket; open: boolean; operation: LegacySocialStartupOperation; root: string; digest: string; issuedAt: number; expiresAt: number; mono: number; highwater: number };
+export type PrivateStartupOperation = LegacySocialStartupOperation | "gmail-resume" | "gmail-migrate";
+const envelopeSchema = z.object({ version: z.literal(1), purpose: z.literal("legacy-social-startup"), operation: z.enum(["bootstrap", "prepare", "finalize", "gmail-resume", "gmail-migrate"]), repoRoot: z.string().min(1).max(32768), parentPid: z.number().int().positive(), parentStartTimeUtcTicks: z.string().regex(/^[0-9]{15,20}$/u), startupNonce: z.string().regex(/^[A-Za-z0-9_-]{43}$/u), issuedAt: z.number().int().nonnegative().safe(), expiresAt: z.number().int().positive().safe(), planDigest: z.string().regex(/^[a-f0-9]{64}$/u), pipeName: z.string().regex(/^pf-social-startup-[A-Za-z0-9_-]{43}$/u), handshakeKey: z.string().regex(/^[A-Za-z0-9_-]{43}$/u) }).strict();
+type State = { socket: Socket; open: boolean; operation: PrivateStartupOperation; root: string; digest: string; issuedAt: number; expiresAt: number; mono: number; highwater: number };
 const leases = new WeakMap<object, State>();
-export function assertLegacySocialStartupLease(value: LegacySocialStartupLease, expected: { operation: LegacySocialStartupOperation; repoRoot: string; planDigest?: string }) {
+export function assertLegacySocialStartupLease(value: LegacySocialStartupLease, expected: { operation: PrivateStartupOperation; repoRoot: string; planDigest?: string }) {
   const state = leases.get(value), now = Date.now();
   if (!state?.open || state.socket.destroyed || state.operation !== expected.operation || state.root !== resolve(expected.repoRoot) || expected.planDigest !== undefined && state.digest !== expected.planDigest || now < state.highwater || now >= state.expiresAt || performance.now() - state.mono >= state.expiresAt - state.issuedAt) return socialFail("SOCIAL_STARTUP_LEASE"); state.highwater = now;
 }
@@ -27,7 +28,7 @@ async function parentIdentity(repoRoot: string, pid: number) {
     });
   });
 }
-export async function acquireLegacySocialStartupLease(raw: unknown, expected: { operation: LegacySocialStartupOperation; repoRoot: string; planDigest: string }): Promise<LegacySocialStartupLease> {
+export async function acquireLegacySocialStartupLease(raw: unknown, expected: { operation: PrivateStartupOperation; repoRoot: string; planDigest: string }): Promise<LegacySocialStartupLease> {
   let input: z.infer<typeof envelopeSchema>; try { input = envelopeSchema.parse(raw); } catch { return socialFail("SOCIAL_STARTUP_LEASE"); }
   const now = Date.now(), mono = performance.now(), root = resolve(expected.repoRoot);
   if (input.operation !== expected.operation || resolve(input.repoRoot) !== root || input.planDigest !== expected.planDigest || process.ppid !== input.parentPid || input.issuedAt > now || input.expiresAt <= now || input.expiresAt - input.issuedAt > 30000) return socialFail("SOCIAL_STARTUP_LEASE");

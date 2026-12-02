@@ -16,6 +16,17 @@ export function registerNativeGmailRoutes(app: FastifyInstance, options: NativeG
   const runtime = () => typeof options.runtime === "function" ? options.runtime() : options.runtime || fallback!;
   const origins = [...(options.allowedOrigins || ["https://app.phantomforce.online", "https://admin.phantomforce.online"])];
   const prefix = "/api/business-workspaces/mailboxes";
+  const views = new WeakMap<FastifyRequest, { service: NativeGmailRuntime; ctx: NativeGmailRequestContext; value: object }>();
+  app.addHook("onSend", async (request, reply, payload) => {
+    const view = views.get(request); if (!view || reply.statusCode >= 400) return payload;
+    views.delete(request);
+    try { const fence = await view.service.prepareViewFence(view.ctx, view.value); fence.assertCurrent(); return payload; }
+    catch (error) {
+      reply.header("cache-control", "private, no-store").header("pragma", "no-cache").header("content-type", "application/json; charset=utf-8");
+      const value = error as { statusCode?: number }, status = value.statusCode === 403 ? 403 : 409;
+      reply.code(status); return JSON.stringify({ ok: false, code: status === 403 ? "NATIVE_GMAIL_ACCESS" : "NATIVE_GMAIL_CONFLICT", error: status === 403 ? "Current mailbox access is required." : "The mailbox changed. Refresh before retrying." });
+    }
+  });
   function context(request: FastifyRequest, reply: FastifyReply, mutation = false): NativeGmailRequestContext | null {
     reply.header("cache-control", "private, no-store").header("pragma", "no-cache").header("x-content-type-options", "nosniff");
     if (mutation) {
@@ -42,7 +53,8 @@ export function registerNativeGmailRoutes(app: FastifyInstance, options: NativeG
   }
   const route = (mutation: boolean, handler: (runtime: NativeGmailRuntime, ctx: NativeGmailRequestContext, request: FastifyRequest) => Promise<unknown>) => async (request: FastifyRequest, reply: FastifyReply) => {
     try { const ctx = context(request, reply, mutation); if (!ctx) return reply;
-      const result = await handler(runtime(), ctx, request);
+      const service = runtime(), result = await handler(service, ctx, request);
+      if (result && typeof result === "object") views.set(request, { service, ctx, value: result });
       if ((result as { pending?: unknown }).pending === true && request.method === "POST" && request.url.startsWith(prefix + "/complete")) reply.code(202);
       return result;
     } catch (error) { return failure(error, reply); }

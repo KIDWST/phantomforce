@@ -4,6 +4,24 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "gmail-independent-mailbox-records",
+      "status": "active",
+      "title": "Multiple dedicated Gmail accounts retain independent identity, authority and recovery",
+      "ownerDecision": "The resumed setup goal requires multiple accounts per provider. Gmail supports sixteen dedicated records, retaining legacy identity through authenticated quiescent migration. Adding, syncing or disconnecting B cannot replace, purge or falsely complete A. OAuth start retries retain their exact request and approval intent; private responses recheck current authority. UI status stays separate from real account consent and saved mail activity.",
+      "requiredPatterns": [
+        { "file": "server/src/connectors/native-gmail-store.ts", "pattern": "NATIVE_GMAIL_RECORD_CAPACITY = 16[\\s\\S]*NativeGmailDocumentSchema[\\s\\S]*migrateLegacy", "description": "The collection is bounded, explicit and migrates legacy state deliberately." },
+        { "file": "server/src/connectors/native-google-registry.ts", "pattern": "instance\\.kind, instance\\.tenantId, instance\\.recordId \\?\\? null, instance\\.component", "description": "New Gmail records have distinct registry locators while absent legacy IDs retain old keys." },
+        { "file": "server/src/business-workspaces/native-gmail-routes.ts", "pattern": "onSend[\\s\\S]*prepareViewFence[\\s\\S]*assertCurrent", "description": "Private HTTP responses keep a final current-authority fence." },
+        { "file": "app/js/gmail-mailbox-client.js", "pattern": "startRequestId[\\s\\S]*client.start\\(startFields\\)[\\s\\S]*current.recordId = start.recordId", "description": "Lost start responses keep the same request and issued record identity." },
+        { "file": "app/js/gmail-mailbox-inbox.js", "pattern": "failures: new Map\\(\\), drafts: new Map\\(\\)", "description": "Partial failures and conflict drafts stay scoped in memory." },
+        { "file": "server/src/connectors/native-gmail-migration.ts", "pattern": "gmail-resume[\\s\\S]*gmail-migrate", "description": "Exact migration resume and fresh migration remain separate authenticated operations." }
+      ],
+      "forbiddenPatterns": [
+        { "file": "app/js/gmail-mailbox-inbox.js", "pattern": "localStorage\\.|sessionStorage\\.", "description": "Mailbox bodies and conflict drafts never enter browser persistence." },
+        { "file": "app/js/gmail-mailbox-client.js", "pattern": "localStorage\\.|sessionStorage\\.", "description": "Connection, popup and retry state remain memory-only." }
+      ]
+    },
+    {
       "id": "workspace-daily-setup-evidence",
       "status": "active",
       "title": "Daily workspace view recommends real setup steps without claiming activation",

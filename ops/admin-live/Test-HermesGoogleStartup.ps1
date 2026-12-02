@@ -5,7 +5,7 @@ $errors = $null; $tokens = $null
 $tree = [Management.Automation.Language.Parser]::ParseFile($launcher,[ref]$tokens,[ref]$errors)
 if ($errors) { throw 'Launcher syntax is invalid.' }
 # Import only function declarations; never run launcher/database/service startup.
-$definitions = $tree.FindAll({param($entry) $entry -is [Management.Automation.Language.FunctionDefinitionAst] -and ($entry.Name -match '^(Get|Read|Write|Invoke|Stop|ConvertTo|Test)-PF' -or $entry.Name -eq 'Get-ListeningPids')},$true)
+$definitions = $tree.FindAll({param($entry) $entry -is [Management.Automation.Language.FunctionDefinitionAst] -and ($entry.Name -match '^(Get|Read|Write|Invoke|Stop|ConvertTo|Test|Initialize)-PF' -or $entry.Name -eq 'Get-ListeningPids')},$true)
 foreach ($definition in $definitions) { . ([scriptblock]::Create($definition.Extent.Text)) }
 $script:checks = 0
 function Assert-Startup { param([bool]$Value,[string]$Message) if (-not $Value) { throw $Message }; $script:checks++ }

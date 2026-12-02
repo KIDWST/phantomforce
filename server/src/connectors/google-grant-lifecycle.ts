@@ -973,11 +973,11 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
     /** Index first. The caller performs the exact slot write only after this
      * project gate is released. A new instance is mandatory for each projection. */
     async prepareNativeGmailRegistryWrite(actorInput: GoogleLifecycleActor, bindingInput: GoogleGrantBinding, input: {
-      providerFields: NativeGmailRegistryProviderFields; instanceId: string; expectedSlotRevision: number; authorizationFence: GoogleProjectAuthorizationFence;
+      recordId?: string; providerFields: NativeGmailRegistryProviderFields; instanceId: string; expectedSlotRevision: number; authorizationFence: GoogleProjectAuthorizationFence;
       authorizationReceipt?: unknown; tokens?: unknown; authorizationAttemptVersion?: number;
     }) {
       const actor = humanActor(actorInput), binding = exactBinding(bindingInput), { authorizationReceipt, tokens: tokensInput, authorizationAttemptVersion, ...raw } = input;
-      const fields = checked(z.object({ providerFields: NativeGmailRegistryProviderFieldsSchema, instanceId: registryOpaque, expectedSlotRevision: integer, authorizationFence: fenceSchema }).strict(), raw);
+      const fields = checked(z.object({ recordId: registryOpaque.optional(), providerFields: NativeGmailRegistryProviderFieldsSchema, instanceId: registryOpaque, expectedSlotRevision: integer, authorizationFence: fenceSchema }).strict(), raw);
       const provider = assertNativeGmailRegistryProviderBinding(binding, fields.providerFields), tokens = tokensInput === undefined ? undefined : checked(GoogleGrantConnectionTokensSchema, tokensInput);
       return locked(async (gate, document) => {
         if (!nativeRegistryRoot) fail("GOOGLE_LIFECYCLE_CONFIG", 503); coverage(); newAuthorizationAllowed(document); checkFence(document, fields.authorizationFence);
@@ -1004,6 +1004,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
         }
         if (document.nativeRegistry.entries.length >= 1024) fail("GOOGLE_LIFECYCLE_CAPACITY");
         const at = now(), instance = checked(NativeGoogleRegistryInstanceSchema, { kind: "gmail", projectId: registry.projectId, tenantId: binding.tenantId, slotDigest: nativeGoogleSlotDigest(binding.tenantId),
+          ...(fields.recordId === undefined ? {} : { recordId: fields.recordId }),
           component: provider.component, instanceId: fields.instanceId, payloadDigest: nativeGoogleRegistryPayloadDigest(provider), bindingFingerprint: nativeGoogleBindingFingerprint(binding) });
         if (instance.kind !== "gmail") fail("GOOGLE_LIFECYCLE_INPUT", 400);
         const entry: NativeRegistryEntry = { instance, groupId: googleGrantRevokeGroupId(binding.identity), groupEpoch: group?.epoch || 1, bindingId: googleGrantBindingId(binding),
@@ -1154,6 +1155,7 @@ export function createGoogleGrantLifecycle(input: GoogleLifecycleOptions) {
         }
         if (document.nativeRegistry.entries.length >= 1024) fail("GOOGLE_LIFECYCLE_CAPACITY");
         const at = now(), instance = checked(NativeGoogleRegistryInstanceSchema, { kind: "gmail", projectId: registry.projectId, tenantId: value.tenantId, slotDigest: nativeGoogleSlotDigest(value.tenantId),
+          ...(value.recordId === undefined ? {} : { recordId: value.recordId }),
           component: value.providerFields.component, instanceId: randomBytes(32).toString("base64url"), payloadDigest: nativeGoogleRegistryPayloadDigest(value.providerFields),
           bindingFingerprint: nativeGmailRegistryBindingFingerprint(value.providerFields, binding) });
         if (instance.kind !== "gmail") fail("GOOGLE_LIFECYCLE_INPUT", 400);

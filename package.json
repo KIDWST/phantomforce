@@ -171,7 +171,10 @@
     "test:channel-readiness": "node scripts/test-channel-readiness-metadata.mjs && node scripts/test-channel-readiness-state.mjs && node scripts/test-channel-readiness-client.mjs",
     "test:channel-readiness:browser": "node scripts/test-channel-readiness-browser.mjs",
     "test:workspace-pulse": "node scripts/test-workspace-pulse-state.mjs && node scripts/test-business-connection-focus.mjs",
-    "test:workspace-pulse:browser": "node scripts/test-workspace-pulse-browser.mjs"
+    "test:workspace-pulse:browser": "node scripts/test-workspace-pulse-browser.mjs",
+    "test:native-gmail:multi": "node --import tsx server/scripts/test-native-gmail-multi-store.ts && node --import tsx server/scripts/test-native-gmail-record-registry.ts && node --import tsx server/scripts/test-native-gmail-multi-runtime.ts && node --import tsx server/scripts/test-native-gmail-multi-capacity.ts && node --import tsx server/scripts/test-native-gmail-multi-http.ts && node --import tsx server/scripts/test-native-gmail-migration-startup.ts && node scripts/test-gmail-multi-client.mjs && node scripts/test-gmail-multi-feed.mjs",
+    "test:native-gmail:multi:browser": "node scripts/test-gmail-multi-settings-browser.mjs && node scripts/test-gmail-multi-feed-browser.mjs",
+    "test:native-gmail:multi:startup": "node scripts/test-gmail-migration-startup.mjs"
   },
   "engines": {
     "node": ">=22"

@@ -10,7 +10,7 @@ import { googleProjectGatePath } from "./google-grant-lifecycle-gate.js";
 import { createNativeGoogleConfigurationStore } from "./native-gmail-configuration.js";
 import { assertNativeGooglePrivateDirectory, loadNativeGoogleEncryption } from "./native-gmail-encryption.js";
 import { nativeGooglePrivateRoots } from "./native-gmail-paths.js";
-import { createNativeGmailSlotStore, inspectNativeGmailSlotPending } from "./native-gmail-store.js";
+import { createNativeGmailSlotStore, inspectNativeGmailSlotPending, NATIVE_GMAIL_MAX_ENVELOPE_BYTES } from "./native-gmail-store.js";
 import { inspectNativeYouTubeSlotCurrent, inspectNativeYouTubeSlotPending } from "./native-youtube-store.js";
 
 export type NativeGoogleStartupLock = { root: string; lockPath: string; kind: "project" | "vault" | "cache" | "acl" | "youtube-cache" | "oauth-state" | "oauth-master" | "operator-config" | "attempt" | "youtube-attempt" }
@@ -85,7 +85,7 @@ export async function readNativeGoogleStartupPlan(source: Record<string, string 
       const store = createNativeGmailSlotStore({ root: roots.attempts, env }); let cursor: string | undefined, scanned = 0;
       try {
         do {
-          const batch = await store.scan({ limit: 20, ...(cursor ? { cursor } : {}) });
+          const batch = await store.scanDocuments({ limit: 20, ...(cursor ? { cursor } : {}) });
           scanned += batch.visited; if (batch.unavailable || scanned > maxEntries) fail("GOOGLE_STARTUP_SLOT_STORAGE");
           for (const slot of batch.items) {
             const name = "gslot_" + digest(["native-gmail-slot-tenant-v1", slot.tenantId]) + ".json";
@@ -106,7 +106,7 @@ export async function readNativeGoogleStartupPlan(source: Record<string, string 
         if (!receipt) fail("GOOGLE_STARTUP_SLOT_STORAGE");
         const path = resolve(receipt.path), name = basename(path), key = process.platform === "win32" ? path.toLowerCase() : path;
         if (!same(dirname(path), roots.attempts) || name !== "gslot_" + slotDigest + ".json.pending" || paths.has(key)
-          || !/^[a-f0-9]{64}$/u.test(receipt.sha256) || !Number.isSafeInteger(receipt.byteLength) || receipt.byteLength < 1 || receipt.byteLength > 196608) fail("GOOGLE_STARTUP_INDEX_INVALID");
+          || !/^[a-f0-9]{64}$/u.test(receipt.sha256) || !Number.isSafeInteger(receipt.byteLength) || receipt.byteLength < 1 || receipt.byteLength > NATIVE_GMAIL_MAX_ENVELOPE_BYTES) fail("GOOGLE_STARTUP_INDEX_INVALID");
         const main = path.slice(0, -8);
         data(roots.attempts, basename(main)); add(roots.attempts, main + ".lock", "attempt");
         paths.add(key); manifest.push({ root: roots.attempts, lockPath: path, kind: "slot-pending", sha256: receipt.sha256, byteLength: receipt.byteLength });

@@ -320,7 +320,7 @@ try {
   $slotEntry.sha256='0'*64
   Assert-Probe ((Invoke-Probe -Delete -Json (ConvertTo-Json -InputObject @([pscustomobject]$slotEntry) -Compress)).results[0].status -eq 'invalid_pending' -and [IO.File]::Exists($slotFile)) 'Slot pending hash mismatch must preserve its payload.'
   $slotEntry.sha256=$slotHash
-  foreach($invalidLength in @(0,-1,196609)){
+  foreach($invalidLength in @(0,-1,720897)){
     $slotEntry.byteLength=$invalidLength
     Assert-Probe ((Invoke-Probe -Delete -Json (ConvertTo-Json -InputObject @([pscustomobject]$slotEntry) -Compress)).reason -eq 'manifest_invalid' -and [IO.File]::Exists($slotFile)) 'Slot byte limits are enforced before mutation.'
   }
@@ -328,11 +328,11 @@ try {
   foreach($invalidJson in @($slotJson.Replace('"slot-pending"','"Slot-pending"'),$slotJson.Replace('gslot_','ggc_'),$slotJson.Replace('.json.pending','.json.tmp'),$slotJson.Replace('"sha256":','"extra":true,"sha256":'))){
     Assert-Probe (-not (Invoke-Probe -Delete -Json $invalidJson).ready -and [IO.File]::Exists($slotFile)) 'Only the exact slot pending family and five-field schema are accepted.'
   }
-  [IO.File]::WriteAllBytes($vaultFile,$vaultBytes);$slotEntry.byteLength=196609
+  [IO.File]::WriteAllBytes($vaultFile,$vaultBytes);$slotEntry.byteLength=720897
   $mixedInvalid=ConvertTo-Json -InputObject @([pscustomobject]$vaultEntry,[pscustomobject]$slotEntry) -Compress
   Assert-Probe ((Invoke-Probe -Delete -Json $mixedInvalid).reason -eq 'manifest_invalid' -and [IO.File]::Exists($vaultFile) -and [IO.File]::Exists($slotFile)) 'Malformed slot entries must not partially delete a valid vault entry.'
   [IO.File]::Delete($vaultFile)
-  Assert-Probe ([PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverSlotPending($privateRoot,$slotFile,$true,$alwaysLease,$slotHash,196609).Status -eq 'invalid_pending' -and [IO.File]::Exists($slotFile)) 'Native slot dispatcher independently enforces 192 KiB.'
+  Assert-Probe ([PhantomForce.GooglePrivateLockRecoveryV1.Native]::RecoverSlotPending($privateRoot,$slotFile,$true,$alwaysLease,$slotHash,720897).Status -eq 'invalid_pending' -and [IO.File]::Exists($slotFile)) 'Native slot dispatcher independently enforces 704 KiB.'
   foreach($size in @(1,196608)){
     $edgeBytes=[byte[]]::new($size);$edgeBytes[0]=31;$edgeHash=Get-ProbeSha256 $edgeBytes;[IO.File]::WriteAllBytes($slotFile,$edgeBytes)
     $edgeJson=ConvertTo-Json -InputObject @([pscustomobject]@{root=$privateRoot;lockPath=$slotFile;kind='slot-pending';sha256=$edgeHash;byteLength=$size}) -Compress

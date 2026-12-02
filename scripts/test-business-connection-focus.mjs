@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { gmailMailboxSetupState } from '../app/js/gmail-mailbox-setup-state.js';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { createBusinessConnectionFocus, focusBusinessConnection } from '../app/js/business-connection-focus.js';
@@ -112,7 +113,7 @@ for (const provider of ['youtube', 'facebook', 'instagram', 'tiktok', 'x', 'link
 {
   const document = { activeElement: null }, root = new Node(document); let html = '', loads = 0, actions = 0;
   Object.defineProperty(root, 'innerHTML', { get: () => html, set: value => { html = value; } });
-  const context = { document, focusBusinessConnection, esc: value => String(value ?? ''),
+  const context = { document, focusBusinessConnection, gmailMailboxSetupState, esc: value => String(value ?? ''),
     createGmailMailboxClient: options => ({ active: () => options.isActive(), async load() { loads++; return { mailboxes: [], clients: [], canManage: true, readiness: { state: 'configuration_required', canConnect: false } }; }, destroy() {} }),
     createGmailPopupFlow: () => ({ destroy() {}, connect() { actions++; } }),
   };

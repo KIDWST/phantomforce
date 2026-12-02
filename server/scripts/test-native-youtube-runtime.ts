@@ -122,7 +122,7 @@ const cross = await nativeYouTubeRuntimeFixture({ features: ["gmail-inbox", "you
 try {
   const yt = await cross.runtime.start(cross.ctx, { clientKey: cross.client.key, intent: "connect", expectedConnectionVersion: 0 });
   const mail = await gmail.start(cross.ctx, { clientKey: cross.client.key, intent: "connect", expectedConnectionVersion: 0, routing: { mode: "dedicated" }, autoSync: { enabled: false } });
-  const mailBefore = await gmailStore.read(cross.ctx.tenantId), before = cross.calls.length;
+  const mailBefore = await gmailStore.readDocument(cross.ctx.tenantId), before = cross.calls.length;
   await rejects(cross.runtime.complete(cross.ctx, { recordId: yt.recordId, attemptId: yt.attemptId, attemptVersion: yt.attemptVersion, expectedConnectionVersion: 0, ...cross.authorize(mail) }), "NATIVE_YOUTUBE_ATTEMPT");
   await rejects(gmail.complete(cross.ctx, { attemptId: mail.attemptId, attemptVersion: mail.attemptVersion, expectedConnectionVersion: 0, ...cross.authorize(yt) }), "NATIVE_GMAIL_ATTEMPT");
   equal(cross.calls.length, before, "Cross-feature state cannot exchange either Gmail or YouTube code");
@@ -136,7 +136,7 @@ try {
   check(!cross.calls.some(row => row.url.includes("/youtube/v3/") || row.grantType === "refresh_token"), "Cross-feature authorization never reaches channel/refresh transport");
   const stillPending = await gmail.attemptStatus(cross.ctx, mail.attemptId, mail.attemptVersion);
   check("phase" in stillPending && stillPending.phase === "pending", "Rejected YouTube completion leaves unrelated Gmail callback generation pending");
-  equal(await gmailStore.read(cross.ctx.tenantId), mailBefore, "Rejected cross-feature code preserves every encrypted Gmail slot field and generation");
+  equal(await gmailStore.readDocument(cross.ctx.tenantId), mailBefore, "Rejected cross-feature code preserves every encrypted Gmail record, field and generation");
 } finally { await gmail.close(); await gmailStore.close(); await cross.close(); }
 const source = await readFile(new URL("../src/connectors/native-youtube-runtime.ts", import.meta.url), "utf8"); check(!source.includes("localStorage") && !source.includes("createOperationsInboxStore"), "Native runtime has no generic plaintext inbox persistence");
 console.log(JSON.stringify({ ok: true, checks, realPrivateStores: true, syntheticTransportOnly: true }));

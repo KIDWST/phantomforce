@@ -104,6 +104,13 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **Multiple dedicated Gmail mailboxes (2026-12-02)** - build
+  `phantom-live-20261202-272` supports sixteen independent records, exact
+  per-account actions, bounded retry identity, private final-response fences and
+  partial Inbox coverage. Authenticated quiescent migration preserves legacy
+  custody and recovery without token/code replay. See
+  `docs/quality/MULTIPLE_GMAIL_MAILBOXES_20261202.md`. Real owner/provider consent
+  and installed-account inventory remain separate from fixture validation.
 - **Daily workspace setup journey (2026-12-02)** - build
   `phantom-live-20261202-271` adds scoped Overview status and one next action,
   preserving saved work, drafts and private account boundaries. Exact provider

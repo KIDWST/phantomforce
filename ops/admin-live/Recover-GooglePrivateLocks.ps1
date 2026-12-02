@@ -118,7 +118,7 @@ namespace PhantomForce.GooglePrivateLockRecoveryV1 {
       return RecoverAuthenticatedPending(root,path,apply,lease,sha256,byteLength,4194304);
     }
     public static Result RecoverSlotPending(string root,string path,bool apply,Func<bool> lease,string sha256,long byteLength) {
-      return RecoverAuthenticatedPending(root,path,apply,lease,sha256,byteLength,196608);
+      return RecoverAuthenticatedPending(root,path,apply,lease,sha256,byteLength,720896);
     }
     public static Result RecoverYouTubeSlotPending(string root,string path,bool apply,Func<bool> lease,string sha256,long byteLength) {
       return RecoverAuthenticatedPending(root,path,apply,lease,sha256,byteLength,786432);
@@ -269,7 +269,7 @@ try {
     $value = ConvertFrom-Json -InputObject $capture.Value -ErrorAction Stop
     $hash=$null;$length=0L
     if ($value.kind -ceq 'youtube-pending' -or $value.kind -ceq 'vault-pending' -or $value.kind -ceq 'lifecycle-pending' -or $value.kind -ceq 'slot-pending' -or $value.kind -ceq 'youtube-slot-pending' -or $value.kind -ceq 'meta-pending') {
-      $maximumPendingBytes=if($value.kind -ceq 'slot-pending'){196608}elseif($value.kind -ceq 'youtube-slot-pending'){786432}elseif($value.kind -ceq 'vault-pending'){2097152}elseif($value.kind -ceq 'lifecycle-pending'){4194304}elseif($value.kind -ceq 'meta-pending'){33554432}else{12582912}
+      $maximumPendingBytes=if($value.kind -ceq 'slot-pending'){720896}elseif($value.kind -ceq 'youtube-slot-pending'){786432}elseif($value.kind -ceq 'vault-pending'){2097152}elseif($value.kind -ceq 'lifecycle-pending'){4194304}elseif($value.kind -ceq 'meta-pending'){33554432}else{12582912}
       if($keys.Count -ne 5 -or $value.sha256 -isnot [string] -or $value.sha256 -cnotmatch '\A[a-f0-9]{64}\z' -or ($value.byteLength -isnot [int] -and $value.byteLength -isnot [long]) -or $value.byteLength -lt 1 -or $value.byteLength -gt $maximumPendingBytes){return (New-PFRecoverySummary 'manifest_invalid')}
       $hash=$value.sha256;$length=[long]$value.byteLength
     }elseif($keys.Count -ne 3 -or @($keys|Where-Object {$_ -notin @('root','lockPath','kind')}).Count -gt 0){return (New-PFRecoverySummary 'manifest_invalid')}

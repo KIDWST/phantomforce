@@ -313,6 +313,7 @@ function Get-PFGoogleWriterClassification {
   if ($canonicalLoader -and $absolute -eq (Join-Path $Root 'server\src\index.ts')) { return 'api' }
   if ($canonicalLoader -and $absolute -eq (Join-Path $Root 'server\scripts\bootstrap-native-google.ts')) { return 'bootstrap' }
   if ($canonicalLoader -and $absolute -eq (Join-Path $Root 'server\scripts\legacy-social-startup.ts')) { return 'bootstrap' }
+  if ($canonicalLoader -and $absolute -eq (Join-Path $Root 'server\scripts\native-gmail-migration.ts')) { return 'bootstrap' }
   if ($canonicalLoader -and $relative -in @('src/index.ts','server/src/index.ts')) { return 'requires-receipt' }
   if ($canonicalLoader) { return 'potential' }
   if ($entry -match '(index\.(ts|js)|google|gmail)') { return 'potential' }
@@ -667,17 +668,57 @@ function Invoke-PFNativeGoogleMaintenance {
   try {
     $plan = Read-PFNativeGoogleStartupPlan $Root $Node $ServerEnvironmentFile
     if (-not $plan -or $plan.complete -ne $true) { return $false }
-    $manifest = ConvertTo-Json -InputObject @($plan.manifest) -Depth 6 -Compress
     $owner = [Diagnostics.Process]::GetCurrentProcess()
     try { $started = $owner.StartTime.ToUniversalTime().Ticks } finally { $owner.Dispose() }
     $created = [DateTime]::UtcNow
     $lease = [pscustomobject]@{ version = 1; phase = 'startup-maintenance'; ownerPid = [int]$PID; ownerStartTimeUtcTicks = $started;
       ownerThreadId = [Threading.Thread]::CurrentThread.ManagedThreadId; createdAtUtcTicks = $created.Ticks; expiresAtUtcTicks = $created.AddMinutes(2).Ticks;
       writersQuiesced = $true; stoppedWriterPids = @($StoppedWriterPids); mutex = $Mutex }
+    # Remove proven abandoned locks first. Exact Gmail migration pending must be
+    # resumed before generic authenticated pending cleanup can discard it.
+    $lockManifest = ConvertTo-Json -InputObject @($plan.manifest | Where-Object { $_.kind -notlike '*-pending' }) -Depth 6 -Compress
+    $result = & (Join-Path $Root 'ops\admin-live\Recover-GooglePrivateLocks.ps1') -ManifestJson $lockManifest -StartupLease $lease -Apply
+    if ($result.ready -ne $true) { return $false }
+    if (-not (Invoke-PFGmailMigrationStep $Root $Node $ServerEnvironmentFile 'gmail-resume' $lease)) { return $false }
+    $ordinary = Read-PFNativeGoogleStartupPlan $Root $Node $ServerEnvironmentFile
+    if (-not $ordinary -or $ordinary.complete -ne $true) { return $false }
+    $manifest = ConvertTo-Json -InputObject @($ordinary.manifest) -Depth 6 -Compress
     $result = & (Join-Path $Root 'ops\admin-live\Recover-GooglePrivateLocks.ps1') -ManifestJson $manifest -StartupLease $lease -Apply
     if ($result.ready -ne $true) { return $false }
+    if (-not (Invoke-PFGmailMigrationStep $Root $Node $ServerEnvironmentFile 'gmail-migrate' $lease)) { return $false }
     $verified = Read-PFNativeGoogleStartupPlan $Root $Node $ServerEnvironmentFile
-    return ($verified -and $verified.complete -eq $true -and $verified.remainingLocks -eq 0)
+    return ($verified -and $verified.complete -eq $true -and $verified.remainingLocks -eq 0 -and (Test-PFLegacySocialStartupLease $lease))
+  } catch { return $false }
+}
+
+function Read-PFGmailMigrationPlan {
+  param([string]$Root,[string]$Node,[string]$ServerEnvironmentFile)
+  try {
+    $raw = Invoke-PFLegacySocialStartupChild $Root $Node $ServerEnvironmentFile 'gmail-read'
+    if ([string]::IsNullOrEmpty($raw)) { return $null }
+    $value = ConvertFrom-Json -InputObject $raw -ErrorAction Stop
+    if ((@($value.PSObject.Properties.Name | Sort-Object) -join ',') -cne 'complete,fingerprint,journals,legacyJournals,ordinaryPending,reason,remainingLocks,resumablePending,version' -or
+      $value.version -ne 1 -or $value.complete -isnot [bool] -or $value.reason -cnotmatch '\AGMAIL_MIGRATION_[A-Z_]{1,60}\z' -or $value.fingerprint -cnotmatch '\A[a-f0-9]{64}\z') { return $null }
+    foreach ($name in @('journals','legacyJournals','ordinaryPending','remainingLocks','resumablePending')) { if (-not (Test-PFStartupInteger $value.$name 0 512)) { return $null } }
+    return [pscustomobject]@{ plan = $value; raw = $raw }
+  } catch { return $null }
+}
+
+function Invoke-PFGmailMigrationStep {
+  param([string]$Root,[string]$Node,[string]$ServerEnvironmentFile,[string]$Operation,[object]$StartupLease)
+  try {
+    if ($Operation -cnotin @('gmail-resume','gmail-migrate') -or -not (Test-PFLegacySocialStartupLease $StartupLease)) { return $false }
+    $before = Read-PFGmailMigrationPlan $Root $Node $ServerEnvironmentFile
+    if (-not $before -or -not $before.plan.complete -or $before.plan.remainingLocks -ne 0 -or -not (Test-PFLegacySocialStartupLease $StartupLease)) { return $false }
+    if ($Operation -ceq 'gmail-resume' -and $before.plan.resumablePending -eq 0) { return $true }
+    if ($Operation -ceq 'gmail-migrate' -and ($before.plan.ordinaryPending -ne 0 -or $before.plan.resumablePending -ne 0)) { return $false }
+    if ($Operation -ceq 'gmail-migrate' -and $before.plan.legacyJournals -eq 0) { return $true }
+    $raw = Invoke-PFLegacySocialStartupChild $Root $Node $ServerEnvironmentFile $Operation $before.raw $StartupLease
+    if ([string]::IsNullOrEmpty($raw)) { return $false }
+    $after = Read-PFGmailMigrationPlan $Root $Node $ServerEnvironmentFile
+    if (-not $after -or -not $after.plan.complete -or $after.plan.remainingLocks -ne 0 -or -not (Test-PFLegacySocialStartupLease $StartupLease)) { return $false }
+    if ($Operation -ceq 'gmail-resume') { return ($after.plan.resumablePending -eq 0) }
+    return ($after.plan.legacyJournals -eq 0 -and $after.plan.resumablePending -eq 0 -and $after.plan.ordinaryPending -eq 0)
   } catch { return $false }
 }
 
@@ -778,16 +819,16 @@ function Invoke-PFLegacySocialStartupChild {
     $capturedLease=if($StartupLease){[pscustomobject]@{version=$StartupLease.version;phase=$StartupLease.phase;ownerPid=$StartupLease.ownerPid;
       ownerStartTimeUtcTicks=$StartupLease.ownerStartTimeUtcTicks;ownerThreadId=$StartupLease.ownerThreadId;createdAtUtcTicks=$StartupLease.createdAtUtcTicks;
       expiresAtUtcTicks=$StartupLease.expiresAtUtcTicks;writersQuiesced=$StartupLease.writersQuiesced;stoppedWriterPids=@($StartupLease.stoppedWriterPids);mutex=$StartupLease.mutex}}else{$null}
-    if($Operation -cnotmatch '\A(?:read|bootstrap|prepare|finalize)\z' -or $TimeoutMs -lt 1 -or $TimeoutMs -gt 12000){return $null}
-    $script=Join-Path $Root 'server\scripts\legacy-social-startup.ts';$loader=Join-Path $Root 'node_modules\tsx\dist\loader.mjs'
+    if($Operation -cnotmatch '\A(?:read|bootstrap|prepare|finalize|gmail-read|gmail-resume|gmail-migrate)\z' -or $TimeoutMs -lt 1 -or $TimeoutMs -gt 12000){return $null}
+    $script=if($Operation.StartsWith('gmail-')){Join-Path $Root 'server\scripts\native-gmail-migration.ts'}else{Join-Path $Root 'server\scripts\legacy-social-startup.ts'};$loader=Join-Path $Root 'node_modules\tsx\dist\loader.mjs'
     if(-not (Test-PFStartupPlainFile $script 65536) -or -not (Test-PFStartupPlainFile $loader 1048576)){return $null}
     $arguments=@('--import',([Uri]$loader).AbsoluteUri,$script,'--env-file',$ServerEnvironmentFile,'--quiescent')
     $info=[Diagnostics.ProcessStartInfo]::new();$info.FileName=$Node;$info.WorkingDirectory=Join-Path $Root 'server'
     $privateInput=$null
-    if($Operation -cne 'read'){
+    if($Operation -cnotin @('read','gmail-read')){
       if(-not (Test-PFLegacySocialStartupLease $capturedLease) -or -not (Initialize-PFLegacySocialStartupNative $Root) -or
         [string]::IsNullOrEmpty($PlanRaw) -or [Text.Encoding]::UTF8.GetByteCount($PlanRaw) -gt 196608){return $null}
-      $flag=if($Operation -ceq 'bootstrap'){'--bootstrap-key'}elseif($Operation -ceq 'prepare'){'--prepare-migration'}else{'--finalize-migration'};$arguments+=$flag
+      $flag=if($Operation -ceq 'bootstrap'){'--bootstrap-key'}elseif($Operation -ceq 'prepare'){'--prepare-migration'}elseif($Operation -ceq 'gmail-resume'){'--resume-migration'}elseif($Operation -ceq 'gmail-migrate'){'--migrate-legacy'}else{'--finalize-migration'};$arguments+=$flag
       $sha=[Security.Cryptography.SHA256]::Create()
       try{$digest=([BitConverter]::ToString($sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($PlanRaw)))).Replace('-','').ToLowerInvariant()}finally{$sha.Dispose()}
       $random=[Security.Cryptography.RandomNumberGenerator]::Create();$nonceBytes=[byte[]]::new(32);$keyBytes=[byte[]]::new(32);$pipeBytes=[byte[]]::new(32)

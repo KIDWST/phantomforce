@@ -31,7 +31,9 @@ export const NativeGoogleRegistryProviderFieldsSchema = z.union([NativeGmailRegi
 export type NativeGoogleRegistryProviderFields = z.infer<typeof NativeGoogleRegistryProviderFieldsSchema>;
 const instanceBase = z.object({ projectId: GoogleGrantIdentitySchema.shape.projectId,
   tenantId: tenant, slotDigest: digest, component: z.enum(["active", "attempt"]), instanceId: opaque, payloadDigest: digest, bindingFingerprint: digest });
-export const NativeGoogleRegistryInstanceSchema = z.discriminatedUnion("kind", [instanceBase.extend({ kind: z.literal("gmail") }).strict(),
+// Omission is the original single-mailbox locator, not an alias for a record.
+// Migrating the coordination journal must not relabel an already issued permit.
+export const NativeGoogleRegistryInstanceSchema = z.discriminatedUnion("kind", [instanceBase.extend({ kind: z.literal("gmail"), recordId: opaque.optional() }).strict(),
   instanceBase.extend({ kind: z.literal("youtube"), recordId: opaque }).strict()]);
 export type NativeGoogleRegistryInstance = z.infer<typeof NativeGoogleRegistryInstanceSchema>;
 export type NativeGmailRegistryInstance = Extract<NativeGoogleRegistryInstance, { kind: "gmail" }>;
@@ -46,7 +48,7 @@ function denied(): never { throw Object.assign(new Error("A current exact native
 function checked<T extends z.ZodTypeAny>(schema: T, input: unknown): z.output<T> { const result = schema.safeParse(input); if (!result.success) denied(); return result.data; }
 export const nativeGoogleSlotDigest = (tenantId: string) => hash(["native-gmail-slot-tenant-v1", checked(tenant, tenantId)]);
 export const nativeYouTubeSlotDigest = (tenantId: string) => hash(["native-youtube-slot-tenant-v1", checked(tenant, tenantId)]);
-export function nativeGoogleRegistryComponentKey(input: NativeGoogleRegistryInstance) { const instance = checked(NativeGoogleRegistryInstanceSchema, input); return JSON.stringify([instance.kind, instance.tenantId, instance.kind === "youtube" ? instance.recordId : null, instance.component]); }
+export function nativeGoogleRegistryComponentKey(input: NativeGoogleRegistryInstance) { const instance = checked(NativeGoogleRegistryInstanceSchema, input); return JSON.stringify([instance.kind, instance.tenantId, instance.recordId ?? null, instance.component]); }
 const slotDigestFor = (instance: NativeGoogleRegistryInstance) => instance.kind === "gmail" ? nativeGoogleSlotDigest(instance.tenantId) : nativeYouTubeSlotDigest(instance.tenantId);
 export const nativeGoogleBindingFingerprint = (binding: GoogleGrantBinding) => hash(checked(GoogleGrantBindingSchema, binding));
 /** Exact immutable provider projections. Ordinary phase/status/job changes are
@@ -255,7 +257,7 @@ export function closeNativeGoogleRegistryCoverage(capability: unknown) { if (cap
 
 declare const observationBrand: unique symbol;
 export type NativeGoogleRegistryLegacyObservation = { readonly [observationBrand]: true };
-const legacyObservationSchema = z.object({ tenantId: tenant, slotRevision: integer, providerFields: NativeGmailRegistryProviderFieldsSchema, binding: GoogleGrantBindingSchema.nullable() }).strict();
+const legacyObservationSchema = z.object({ tenantId: tenant, recordId: opaque.optional(), slotRevision: integer, providerFields: NativeGmailRegistryProviderFieldsSchema, binding: GoogleGrantBindingSchema.nullable() }).strict();
 const legacyObservations = new WeakMap<object, { scope: NativeGoogleRegistryCoverageScope; value: z.infer<typeof legacyObservationSchema>; now: () => number; monotonicDeadline: number }>();
 /** Called only by the typed store after committed-main authentication. Pending
  * bytes and filename-only guesses can never mint this observation. */

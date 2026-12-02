@@ -1,6 +1,6 @@
 /* Durable workspace inbox. A selected business is captured for every request;
    a late response cannot enter another business or become browser-only data. */
-import { createGmailMailboxFeed, renderMailboxCoverage, renderMailboxDetail } from "./gmail-mailbox-inbox.js?v=phantom-live-20261202-271";
+import { createGmailMailboxFeed, renderMailboxCoverage, renderMailboxDetail } from "./gmail-mailbox-inbox.js?v=phantom-live-20261202-272";
 const STATUS = Object.freeze({ new: "New", open: "In review", waiting: "Waiting", resolved: "Resolved" });
 const KINDS = Object.freeze({ note: "Note", inquiry: "Website inquiry", email: "Email", comment: "Comment", reply: "Reply", review: "Review", question: "Question", concern: "Concern", mention: "Mention" });
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -102,7 +102,7 @@ export function renderOperationsInbox(root, options = {}) {
   const client = createOperationsInboxClient({ ...options, tenantId, isActive: () => root.isConnected && mounted.get(root) === controller });
   const host = options.eventTarget || globalThis.window;
   let mailFeed;
-  const controller = { refresh: refreshAll, destroy() { client.destroy(); mailFeed?.destroy(); state.items = []; state.compose = {}; host?.removeEventListener("pf:business-switch-start", controller.destroy); if (mounted.get(root) === controller) { mounted.delete(root); root.replaceChildren?.(); } } };
+  const controller = { refresh: refreshAll, destroy() { client.destroy(); mailFeed?.destroy(); state.items = []; state.categories = []; state.sources = []; state.compose = {}; state.selectedId = ""; host?.removeEventListener("pf:business-switch-start", controller.destroy); if (mounted.get(root) === controller) { mounted.delete(root); root.replaceChildren?.(); } } };
   mounted.set(root, controller);
   mailFeed = createGmailMailboxFeed({ ...options, tenantId, isActive: () => root.isConnected && mounted.get(root) === controller, eventTarget: host, onInvalidate: controller.destroy });
   host?.addEventListener("pf:business-switch-start", controller.destroy, { once: true });
@@ -128,6 +128,7 @@ export function renderOperationsInbox(root, options = {}) {
       applySnapshot(payload);
     } catch (error) {
       if (!active() || revision !== state.revision) return;
+      if (error.status === 401) { controller.destroy(); return; }
       state.status = "error"; state.error = error.message || "The inbox could not load. Refresh to try again.";
     }
     paint();
@@ -146,13 +147,14 @@ export function renderOperationsInbox(root, options = {}) {
       state.notice = "Saved in this workspace.";
     } catch (error) {
       if (!active()) return;
+      if (error.status === 401) { controller.destroy(); return; }
       state.items = state.items.map(row => row.id === item.id ? previous : row); state.error = error.message;
     } finally { if (active()) { state.busy = false; paint(); root.querySelector('[data-oi-triage] button')?.focus({ preventScroll: true }); } }
   }
 
   function detailHtml(item) {
     if (!item) return '<section class="oi-detail oi-detail-empty"><h2>Choose an item</h2><p>Review its source, context, and next step here.</p></section>';
-    if (item.mailboxRef) return renderMailboxDetail(item, mailFeed.state.categories, mailFeed.state.busy);
+    if (item.mailboxRef) return renderMailboxDetail(item, mailFeed.state.categories, mailFeed.state.busy, mailFeed.state.drafts.get(item.id));
     const url = operationsSourceUrl(item);
     return `<section class="oi-detail" aria-labelledby="oi-detail-title"><header><div><p class="oi-eyebrow">${esc(item.sourceLabel || item.source)} · ${esc(KINDS[item.kind] || "Activity")}</p><h2 id="oi-detail-title" tabindex="-1">${esc(item.title || "Untitled activity")}</h2></div><span class="oi-status">${esc(STATUS[item.status] || item.status)}</span></header>
       <p class="oi-byline">${esc(item.author || "Author not supplied")} · <time>${esc(dateLabel(item.occurredAt))}</time></p>
@@ -172,6 +174,7 @@ export function renderOperationsInbox(root, options = {}) {
     // generic Inbox storage, its mutations, global search, or outbound drafts.
     const items = state.view === "mail" ? mailFeed.state.descriptors : [...state.items, ...mailFeed.state.descriptors];
     const rows = filterOperationsInbox(items, state.filters);
+    if (state.selectedId.startsWith("mail:") && mailFeed.state.status !== "loading" && !mailFeed.state.descriptors.some(item => item.id === state.selectedId)) state.selectedId = "";
     const current = items.find(item => item.id === state.selectedId);
     const counts = { new: items.filter(item => item.status === "new").length, high: items.filter(item => item.priority === "high" && item.status !== "resolved").length, open: items.filter(item => item.status === "open" || item.status === "waiting").length };
     root.innerHTML = `<div class="operations-inbox" aria-busy="${state.status === "loading"}"><header class="oi-heading"><div><p class="oi-eyebrow">${esc(options.workspaceName || "This workspace")}</p><h1>Inbox</h1><p>Messages, website inquiries, feedback, and the work that needs your attention.</p></div><div class="oi-actions">${state.canManage ? `<button class="btn btn-primary" type="button" data-oi-add${state.busy ? " disabled" : ""}>Add item</button><button class="btn" type="button" data-oi-sync${state.busy ? " disabled" : ""}>Sync inbox</button>` : ""}<button class="btn" type="button" data-oi-refresh${state.busy || state.status === "loading" ? " disabled" : ""}>${state.status === "loading" ? "Refreshing…" : "Refresh"}</button></div></header>
@@ -195,7 +198,7 @@ export function renderOperationsInbox(root, options = {}) {
     state.busy = true; state.error = ""; paint();
     let focusItem = false;
     try { const payload = await action(); if (!active()) return; state.notice = success; state.adding = false; if (payload.item) { state.selectedId = payload.item.id; focusItem = true; } if (snapshot) applySnapshot(payload); else await refresh(); }
-    catch (error) { if (active()) { state.error = error.message; paint(); } }
+    catch (error) { if (error.status === 401) controller.destroy(); else if (active()) { state.error = error.message; paint(); } }
     finally { if (active()) { state.busy = false; paint(); if (focusItem) root.querySelector('#oi-detail-title')?.focus(); } }
   }
 
@@ -206,6 +209,8 @@ export function renderOperationsInbox(root, options = {}) {
     root.querySelector("[data-gm-settings]")?.addEventListener("click", () => options.navigate?.("settings"));
     root.querySelectorAll("[data-gm-sync]").forEach(button => button.onclick = () => { const mailbox = mailFeed.state.mailboxes.find(row => row.id === button.dataset.gmSync); if (mailbox) void mailFeed.sync(mailbox); });
     root.querySelectorAll("[data-gm-more]").forEach(button => button.onclick = () => { const mailbox = mailFeed.state.mailboxes.find(row => row.id === button.dataset.gmMore); if (mailbox) void mailFeed.more(mailbox); });
+    root.querySelector("[data-gm-review-conflict]")?.addEventListener("click", () => { const item = mailFeed.state.descriptors.find(row => row.id === state.selectedId); if (item) mailFeed.reviewConflict(item.mailboxRef); root.querySelector('[data-gm-triage] [name="status"]')?.focus(); });
+    root.querySelector("[data-gm-triage]")?.addEventListener("input", event => { const item = mailFeed.state.descriptors.find(row => row.id === state.selectedId); if (item) mailFeed.updateConflict(item.mailboxRef, Object.fromEntries(new FormData(event.currentTarget))); });
     root.querySelector("[data-gm-triage]")?.addEventListener("submit", async event => { event.preventDefault(); const item = mailFeed.state.descriptors.find(row => row.id === state.selectedId); if (item) { try { await mailFeed.triage(item.mailboxRef, Object.fromEntries(new FormData(event.currentTarget))); } catch (error) { if (active()) { state.error = error.message; paint(); } } if (active()) root.querySelector("#oi-detail-title")?.focus({ preventScroll: true }); } });
     root.querySelector("[data-oi-add]")?.addEventListener("click", () => { if (!active()) return; state.adding = true; state.compose = {}; state.composeKey = globalThis.crypto?.randomUUID?.() || `inbox-${Date.now()}-${Math.random().toString(36).slice(2)}`; paint(); root.querySelector('[data-oi-compose] input[name="title"]')?.focus(); });
     root.querySelector("[data-oi-cancel-add]")?.addEventListener("click", () => { state.adding = false; paint(); });
