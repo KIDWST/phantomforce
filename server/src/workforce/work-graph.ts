@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { ActionSchema, type ActionPolicy, type ActionType } from "@phantomforce/contracts";
 import { getEmailDeliveryConnectorStatus, submitEmailDelivery, type EmailProviderEvent } from "../connectors/email-delivery-connector.js";
 import { assertHostedIntakeSourceProof } from "../business-workspaces/workspace-intake-store.js";
-import { graphChecksum, graphDigest, validateWorkGraph, assertWorkGraphCapacity, workGraphError, workGraphTenant, HostedFollowupMetadataSchema, WORK_GRAPH_LIMITS, type HostedIntakeRecipeBinding } from "./work-graph-schema.js";
+import { graphChecksum, graphDigest, validateWorkGraph, assertWorkGraphCapacity, workGraphError, workGraphTenant, HostedFollowupMetadataSchema, HostedIntakeTaskStatusMetadataSchema, WORK_GRAPH_LIMITS, type HostedIntakeRecipeBinding } from "./work-graph-schema.js";
 import { graphHead, withWorkGraphGate, publishWorkGraph, recoverHostedIntakeGraph, type HostedIntakeGraphRecoveryPlan } from "./work-graph-storage.js";
 import { assertWorkforceRecoveryLease, type WorkforceRecoveryLease } from "./workforce-recovery-lease.js";
 import type { z } from "zod";
@@ -14,6 +14,7 @@ export type WorkGraphAuthority = { admit?: () => Promise<void>; assertCurrent?: 
 function captureInput<T extends WorkGraphAuthority>(input: T): T { const { admit, assertCurrent, ...plain } = input; return { ...structuredClone(plain), ...(admit ? { admit } : {}), ...(assertCurrent ? { assertCurrent } : {}) } as T; }
 function authority(input: WorkGraphAuthority = {}) { const admit = input.admit || (async () => {}), assertCurrent = input.assertCurrent || (() => {}); return { admit: async () => { await admit(); assertCurrent(); }, assertCurrent }; }
 type HostedFollowupMetadata = z.infer<typeof HostedFollowupMetadataSchema>;
+type HostedIntakeTaskStatusMetadata = z.infer<typeof HostedIntakeTaskStatusMetadataSchema>;
 
 export type WorkGraphStatus =
   | "awaiting_approval"
@@ -75,7 +76,7 @@ export type WorkGraphAction = {
   receipt: WorkGraphReceipt | null;
   createdAt: string;
   updatedAt: string;
-  metadata?: { hostedIntakeFollowup?: HostedFollowupMetadata; [key: string]: unknown };
+  metadata?: { hostedIntakeFollowup?: HostedFollowupMetadata; hostedIntakeTaskStatus?: HostedIntakeTaskStatusMetadata; [key: string]: unknown };
 };
 
 export type WorkGraphTask = {
@@ -83,6 +84,8 @@ export type WorkGraphTask = {
   actionId: string;
   title: string;
   status: "open" | "done";
+  version?: number;
+  updatedAt?: string;
   dueAt: string | null;
   priority: "low" | "medium" | "high";
   project: string | null;
@@ -520,7 +523,7 @@ export async function proposeWorkAction(options: {
   options = captureInput(options);
   const parsed = ActionSchema.safeParse(options.action);
   if (!parsed.success) throw new Error(`Invalid action: ${parsed.error.issues.map((issue) => issue.message).join("; ")}`);
-  if (parsed.data.type === "intake.review") workGraphError("AUTHORITY");
+  if (["intake.review", "intake.task.status"].includes(parsed.data.type)) workGraphError("AUTHORITY");
   const idempotencyKey = cleanText(options.idempotencyKey, 180);
   if (!idempotencyKey || idempotencyKey !== options.idempotencyKey) throw new Error("An exact bounded idempotency key is required.");
   return mutateDocument(options.tenantId, options.actor, async (document) => {
@@ -712,13 +715,42 @@ export async function recordWorkGraphEmailProviderEvent(options: {
   }, options.root, options);
 }
 
-export type HostedIntakeFollowupRun = Omit<HostedFollowupMetadata, "step" | "recipe"> & { tenantId: string; state: "pending_review" | "approved" | "rejected"; createdAt: string; outcomeReceiptId?: string };
+export type HostedIntakeTaskDecisionReceipt = { actionId: string; requestId: string; decision: "handle" | "reopen"; taskRevision: number; status: "open" | "done"; recordedAt: string; receiptId: string; externalSend: false };
+export type HostedIntakeFollowupRun = Omit<HostedFollowupMetadata, "step" | "recipe"> & { tenantId: string; state: "pending_review" | "approved" | "rejected"; createdAt: string; outcomeReceiptId?: string; taskRevision: number; taskStatus: "open" | "done"; reviewedAt: string | null; outcomeAt: string | null; taskHandledAt: string | null; taskHandledReceiptId: string | null; taskReopenedAt: string | null; taskReopenedReceiptId: string | null; lastTaskDecisionAt: string | null; lastTaskDecisionReceiptId: string | null; taskDecisions: HostedIntakeTaskDecisionReceipt[] };
 export type HostedIntakeFollowupInput = { tenantId: string; actorId: string; activationId: string; workflowId: string; definitionDigest: string; formId: string; submissionId: string; sourceDigest: string; sourceProof: object; admit: () => Promise<void>; assertCurrent?: () => void; root?: string };
 const followupKey = (tenantId: string, value: Pick<HostedFollowupMetadata, "activationId" | "workflowId" | "formId" | "submissionId">, step: string) => "hosted-intake-followup-v1:" + graphDigest([tenantId, value.activationId, value.workflowId, value.formId, value.submissionId, step]);
 function followupRun(document: WorkGraphDocument, action: WorkGraphAction): HostedIntakeFollowupRun {
-  const meta = action.metadata!.hostedIntakeFollowup!, review = document.actions.find(row => row.id === meta.reviewActionId)!;
+  const meta = action.metadata!.hostedIntakeFollowup!, review = document.actions.find(row => row.id === meta.reviewActionId)!, task = document.tasks.find(row => row.id === meta.taskId)!;
   const { step: _step, recipe: _recipe, ...fields } = meta;
-  return { ...fields, tenantId: document.tenantId, state: review.status === "rejected" ? "rejected" : review.status === "verified_complete" ? "approved" : "pending_review", createdAt: action.createdAt, ...(review.receipt?.outcome === "verified_complete" ? { outcomeReceiptId: review.receipt.id } : {}) };
+  const taskDecisions = document.actions.filter(row => row.metadata?.hostedIntakeTaskStatus?.taskId === task.id).sort((a, b) => a.metadata!.hostedIntakeTaskStatus!.revision - b.metadata!.hostedIntakeTaskStatus!.revision).map(taskDecisionReceipt), last = taskDecisions.at(-1), handled = [...taskDecisions].reverse().find(row => row.decision === "handle"), reopened = [...taskDecisions].reverse().find(row => row.decision === "reopen");
+  return { ...fields, tenantId: document.tenantId, state: review.status === "rejected" ? "rejected" : review.status === "verified_complete" ? "approved" : "pending_review", createdAt: action.createdAt, ...(review.receipt?.outcome === "verified_complete" ? { outcomeReceiptId: review.receipt.id } : {}), taskRevision: task.version ?? 1, taskStatus: task.status, reviewedAt: ["approved", "rejected"].includes(review.approval.status) ? review.approval.decidedAt : null, outcomeAt: review.receipt?.outcome === "verified_complete" ? review.receipt.verifiedAt : null, taskHandledAt: handled?.recordedAt ?? null, taskHandledReceiptId: handled?.receiptId ?? null, taskReopenedAt: reopened?.recordedAt ?? null, taskReopenedReceiptId: reopened?.receiptId ?? null, lastTaskDecisionAt: last?.recordedAt ?? null, lastTaskDecisionReceiptId: last?.receiptId ?? null, taskDecisions };
+}
+function taskDecisionReceipt(action: WorkGraphAction): HostedIntakeTaskDecisionReceipt { const meta = action.metadata!.hostedIntakeTaskStatus!; return { actionId: action.id, requestId: meta.requestId, decision: action.payload.decision as "handle" | "reopen", taskRevision: meta.revision, status: meta.status, recordedAt: action.receipt!.verifiedAt!, receiptId: action.receipt!.id, externalSend: false }; }
+export type HostedIntakeTaskDecisionInput = { tenantId: string; actorId: string; taskId: string; decision: "handle" | "reopen"; expectedRevision: number; requestId: string; expectedHostedSource: { formId: string; submissionId: string; sourceDigest: string }; root?: string; admit: () => Promise<void>; assertCurrent: () => void };
+/** An explicit manager record, independent of review approval and workflow
+ * enablement. Only the canonical hosted task can change; earlier receipts stay
+ * immutable and a retry returns its original receipt plus the current run. */
+export async function decideHostedIntakeFollowupTask(input: HostedIntakeTaskDecisionInput) {
+  const fields = captureInput(input);
+  if (typeof fields.admit !== "function" || typeof fields.assertCurrent !== "function" || typeof fields.actorId !== "string" || !/^[\x21-\x7e]{1,180}$/u.test(fields.actorId)) workGraphError("AUTHORITY");
+  if (!/^[A-Za-z0-9_-]{43}$/u.test(fields.requestId) || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu.test(fields.taskId) || !["handle", "reopen"].includes(fields.decision) || !Number.isSafeInteger(fields.expectedRevision) || fields.expectedRevision < 1 || fields.expectedRevision >= Number.MAX_SAFE_INTEGER) workGraphError("INPUT");
+  const key = "hosted-intake-task-status-v1:" + graphDigest([fields.tenantId, fields.requestId]);
+  const saved = await mutateDocument(fields.tenantId, fields.actorId, document => {
+    fields.assertCurrent(); const task = document.tasks.find(row => row.id === fields.taskId), original = task && document.actions.find(row => row.id === task.actionId), meta = original?.metadata?.hostedIntakeFollowup;
+    if (!task || !original || !meta || meta.step !== "task" || meta.taskId !== task.id) workGraphError("SCOPE");
+    const source = fields.expectedHostedSource; if (!source || source.formId !== meta.formId || source.submissionId !== meta.submissionId || source.sourceDigest !== meta.sourceDigest) workGraphError("CONFLICT");
+    const payload = { taskId: task.id, reviewActionId: meta.reviewActionId, sourceRef: graphDigest([fields.tenantId, meta.formId, meta.submissionId]), decision: fields.decision, expectedRevision: fields.expectedRevision, requestId: fields.requestId }, existing = document.actions.find(row => row.type === "intake.task.status" && row.idempotencyKey === key);
+    if (existing) { if (existing.proposedByActor !== fields.actorId || graphDigest(existing.payload) !== graphDigest(payload) || existing.metadata?.hostedIntakeTaskStatus?.sourceDigest !== meta.sourceDigest) workGraphError("CONFLICT"); return { tenantId: fields.tenantId, taskId: task.id, run: followupRun(document, original), decision: taskDecisionReceipt(existing), replayed: true }; }
+    const revision = task.version ?? 1, status = fields.decision === "handle" ? "done" : "open";
+    if (revision !== fields.expectedRevision || task.status === status) workGraphError("CONFLICT");
+    const at = now(); if (Date.parse(at) < Date.parse(task.updatedAt || task.createdAt)) workGraphError("CONFLICT");
+    const command: WorkGraphAction = { id: randomUUID(), tenantId: fields.tenantId, type: "intake.task.status", payload, policy: { surface: "internal", reversible: true, requiresApproval: false }, status: "verified_complete", proposedBy: "user", proposedByActor: fields.actorId, rationale: "A workspace manager explicitly recorded an internal work status. No message is sent or published.", idempotencyKey: key, correlationId: original.correlationId, approval: { required: false, status: "not_required", decidedBy: null, decidedAt: null, note: null }, receipt: null, createdAt: at, updatedAt: at, metadata: { hostedIntakeTaskStatus: { taskId: task.id, taskActionId: original.id, reviewActionId: meta.reviewActionId, sourceDigest: meta.sourceDigest, requestId: fields.requestId, previousRevision: revision, revision: revision + 1, previousStatus: task.status, status } } };
+    command.receipt = { ...verifiedReceipt(command, fields.decision === "handle" ? "Manager recorded the follow-up as handled. No send, reply or delivery was performed." : "Manager reopened the follow-up. Earlier internal receipts were preserved.", "hosted_intake_task_status", task.id), verifiedAt: at, createdAt: at };
+    task.status = status; task.version = revision + 1; task.updatedAt = at; document.actions.unshift(command);
+    appendAudit(document, { actor: fields.actorId, actionId: command.id, correlationId: command.correlationId, eventType: "verified_complete", summary: command.receipt.summary });
+    return { tenantId: fields.tenantId, taskId: task.id, run: followupRun(document, original), decision: taskDecisionReceipt(command), replayed: false };
+  }, fields.root, fields);
+  return copyWitness(saved, saved.result);
 }
 /** Fixed, local recipe: one task, one pending internal review and the verified
  * task receipt share a single fsynced graph publication. Never dispatch a caller
@@ -737,7 +769,7 @@ export async function commitHostedIntakeFollowup(input: HostedIntakeFollowupInpu
     const meta = provisional, at = now(), sourceRef = graphDigest([fields.tenantId, fields.formId, fields.submissionId]);
     const base = { tenantId: fields.tenantId, proposedBy: "system" as const, proposedByActor: fields.actorId, correlationId: "hosted-intake:" + sourceRef, createdAt: at, updatedAt: at };
     const taskAction: WorkGraphAction = { ...base, id: meta.taskActionId, type: "task.create", payload: { title: "Follow up on a hosted intake submission", priority: "medium", project: "Hosted intake" }, policy: { surface: "internal", reversible: true, requiresApproval: false }, status: "verified_complete", rationale: "An enabled workflow created an internal follow-up. Visitor details remain in protected intake.", idempotencyKey: key, approval: { required: false, status: "not_required", decidedBy: null, decidedAt: null, note: null }, receipt: null, metadata: { hostedIntakeFollowup: { ...meta } } };
-    const task: WorkGraphTask = { id: meta.taskId, actionId: taskAction.id, title: "Follow up on a hosted intake submission", status: "open", dueAt: null, priority: "medium", project: "Hosted intake", createdAt: at };
+    const task: WorkGraphTask = { id: meta.taskId, actionId: taskAction.id, title: "Follow up on a hosted intake submission", status: "open", version: 1, dueAt: null, priority: "medium", project: "Hosted intake", createdAt: at };
     taskAction.receipt = { ...verifiedReceipt(taskAction, "Created the internal follow-up task. Nothing was sent or published.", "task", task.id), id: meta.receiptId };
     const review: WorkGraphAction = { ...base, id: meta.reviewActionId, type: "intake.review", payload: { title: "Review hosted intake follow-up", taskId: task.id, sourceRef }, policy: { surface: "internal", reversible: true, requiresApproval: true }, status: "awaiting_approval", rationale: "Review the protected submission and record an internal outcome. Approval sends nothing.", idempotencyKey: followupKey(fields.tenantId, meta, "review"), approval: { required: true, status: "pending", decidedBy: null, decidedAt: null, note: null }, receipt: null, metadata: { hostedIntakeFollowup: { ...meta, step: "review" } } };
     document.actions.unshift(taskAction, review); document.tasks.unshift(task);

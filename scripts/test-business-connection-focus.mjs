@@ -3,6 +3,7 @@ import { gmailMailboxSetupState } from '../app/js/gmail-mailbox-setup-state.js';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
 import { createBusinessConnectionFocus, focusBusinessConnection } from '../app/js/business-connection-focus.js';
+import { createBusinessWorkflowFocus } from '../app/js/business-workflow-focus.js';
 
 // Public provider names and synthetic sessions only. No browser or real requests.
 let checks = 0;
@@ -137,10 +138,11 @@ for (const provider of ['youtube', 'facebook', 'instagram', 'tiktok', 'x', 'link
   check(scopeStart > 0 && scopeEnd > scopeStart && renderEnd > renderStart && settingsEnd > settingsBody, 'Actual main handoff boundaries remain available');
   check(/"business-overview":\s*\["\/app\/workspace-pulse\.css\?v=/.test(main), 'Overview has its own lazy stylesheet bundle');
   const window = new EventTarget(), routes = [], hubs = [], settings = [], socials = [], styleCalls = [], imports = [], storageRemovals = [];
-  const ctx = { session: { sessionId: 'synthetic-login', userId: 'synthetic-user' } }; let tenant = 'client-chicagoshots', rejectStyle;
+  const ctx = { session: { sessionId: 'synthetic-login', userId: 'synthetic-user' } }; let tenant = 'client-chicagoshots', token = 'synthetic-token', rejectStyle, workflowFocus;
   const style = new Promise((resolve, reject) => { rejectStyle = reject; });
   const context = { ctx, window, businessSwitchPending: false, COMMERCE_SECTIONS: new Set(), currentTenantId: () => tenant, currentWs: () => tenant,
     createBusinessConnectionFocus: options => createBusinessConnectionFocus({ ...options, eventTarget: window }), routeWorkspace: route => { routes.push(route); return true; },
+    createBusinessWorkflowFocus: options => (workflowFocus = createBusinessWorkflowFocus({ ...options, eventTarget: window })), session: { token: () => token },
     sessionStorage: { removeItem: key => storageRemovals.push(key) }, activeBusinessProfile: () => ({ id: 'client-chicagoshots' }),
     ensureWorkspaceStyles: name => { styleCalls.push(name); return name === 'business-overview' ? style : Promise.resolve(); },
     renderBusinessHub: (body, options) => { hubs.push(options); return { synchronousHub: true }; },
@@ -148,7 +150,7 @@ for (const provider of ['youtube', 'facebook', 'instagram', 'tiktok', 'x', 'link
     loadSocialModule: () => new Promise(resolve => imports.push(resolve)), queuePhantomAiPrompt() {},
   };
   const renderSource = main.slice(renderStart, renderEnd).replace(/import\("\.\/social-settings\.js\?v=[^"]+"\)/, 'loadSocialModule()');
-  vm.runInNewContext(main.slice(scopeStart, scopeEnd) + renderSource + '\nglobalThis.qa={open:navigateBusinessConnection,render:renderActiveBusinessWorkspace,settings:(body)=>{' + main.slice(settingsBody, settingsEnd) + '}};', context);
+  vm.runInNewContext(main.slice(scopeStart, scopeEnd) + renderSource + '\nglobalThis.qa={open:navigateBusinessConnection,openWorkflow:navigateBusinessWorkflow,render:renderActiveBusinessWorkspace,settings:(body)=>{' + main.slice(settingsBody, settingsEnd) + '}};', context);
   const body = { isConnected: true }, qa = context.qa;
   const result = qa.render(body, 'overview'); equal(result.synchronousHub, true); equal(typeof result.then, 'undefined', 'The customer dashboard remains a synchronous Hub mount'); equal(styleCalls[0], 'business-overview');
   rejectStyle(new Error('synthetic stylesheet unavailable')); for (let i = 0; i < 5; i++) await Promise.resolve();
@@ -166,6 +168,34 @@ for (const provider of ['youtube', 'facebook', 'instagram', 'tiktok', 'x', 'link
   imports.shift()({ renderSocialSettings: (body, options) => socials.push(options) }); await stale; equal(socials.at(-1).selectedProvider, '', 'A late module import cannot focus an old login target');
   qa.open('website'); tenant = 'hot-flash-docs'; qa.render(body, 'channels'); equal(hubs.at(-1).initialChannelFocus, '', 'A website handoff cannot cross workspaces');
   qa.open('intake'); tenant = 'gridiron-queens'; qa.render(body, 'channels'); equal(hubs.at(-1).initialChannelFocus, '', 'An intake handoff cannot cross workspaces');
+
+  // The new workflow handoff executes the real main code and real scoped
+  // helper. It carries locators only, never source content or write authority.
+  const review = { kind: 'review', reviewActionId: '11111111-1111-4111-8111-111111111111' };
+  const task = { kind: 'task', taskId: '22222222-2222-4222-8222-222222222222', expectedRevision: 7 };
+  const plain = value => value === undefined ? undefined : JSON.parse(JSON.stringify(value));
+  const workflowEvent = detail => { const event = new Event('pf:open-workspace-workflow'); Object.defineProperty(event, 'detail', { value: detail }); window.dispatchEvent(event); };
+  check(/businessWorkflowFocus\.routeChanged\(key\)/.test(main), 'Actual main expires workflow locators on route changes');
+  equal(qa.openWorkflow(review), true); equal(routes.at(-1), 'business-overview'); qa.render(body, 'overview');
+  equal(plain(hubs.at(-1).initialWorkflowFocus), review, 'Main gives the panel the exact selected review locator');
+  equal(Object.keys(hubs.at(-1).initialWorkflowFocus).sort(), ['kind', 'reviewActionId'], 'Scope proof remains separate from the strict panel reference');
+  const reviewTicket = hubs.at(-1).isWorkflowFocusCurrent; check(reviewTicket());
+  ctx.session = { ...ctx.session }; check(reviewTicket(), 'An unchanged authenticated session projection does not discard an explicit focus');
+  qa.render(body, 'overview'); equal(hubs.at(-1).initialWorkflowFocus, undefined, 'Workflow focus is consumed only once');
+  equal(qa.openWorkflow(task), true); equal(reviewTicket(), false, 'A newer explicit task supersedes a consumed review ticket'); qa.render(body, 'overview');
+  equal(plain(hubs.at(-1).initialWorkflowFocus), task, 'Task focus keeps the exact server revision');
+  const taskTicket = hubs.at(-1).isWorkflowFocusCurrent; check(taskTicket()); token = 'synthetic-new-token'; equal(taskTicket(), false, 'A changed authenticated token fences already-consumed delayed focus');
+  const workflowRouteCount = routes.length; workflowEvent({ tenantId: 'another-workspace', ref: review }); equal(routes.length, workflowRouteCount, 'Tenant event carriers cannot retarget another workspace');
+  workflowEvent({ tenantId: tenant, ref: review }); equal(routes.at(-1), 'business-overview'); qa.render(body, 'overview'); equal(plain(hubs.at(-1).initialWorkflowFocus), review);
+  const eventTicket = hubs.at(-1).isWorkflowFocusCurrent; window.dispatchEvent(new Event('pf:business-switch-start')); equal(eventTicket(), false, 'A switch expires the actual main event handoff');
+  qa.openWorkflow(task); tenant = 'client-chicagoshots'; qa.render(body, 'overview'); equal(hubs.at(-1).initialWorkflowFocus, undefined, 'A pending workflow locator cannot cross tenants');
+  qa.openWorkflow(review); ctx.session = { ...ctx.session, sessionId: 'another-synthetic-login' }; qa.render(body, 'overview'); equal(hubs.at(-1).initialWorkflowFocus, undefined, 'A pending workflow locator cannot cross login sessions');
+  qa.openWorkflow(task); ctx.session = { ...ctx.session, userId: 'another-synthetic-user' }; qa.render(body, 'overview'); equal(hubs.at(-1).initialWorkflowFocus, undefined, 'An actor change invalidates a pending task locator');
+  qa.openWorkflow(review); workflowFocus.routeChanged('settings'); qa.render(body, 'overview'); equal(hubs.at(-1).initialWorkflowFocus, undefined, 'Navigating away discards unconsumed row focus');
+  context.businessSwitchPending = true; const beforeSwitch = routes.length; equal(qa.openWorkflow(task), false); workflowEvent({ tenantId: tenant, ref: review }); equal(routes.length, beforeSwitch, 'No workflow handoff is accepted while a switch is pending'); context.businessSwitchPending = false;
+  const savedSession = ctx.session; ctx.session = null; equal(qa.openWorkflow(review), false, 'A workflow locator does not authorize an unsigned session'); ctx.session = savedSession;
+  qa.openWorkflow(task); qa.openWorkflow(); equal(routes.at(-1), 'business-overview'); qa.render(body, 'overview'); equal(hubs.at(-1).initialWorkflowFocus, undefined, 'Generic Overview navigation supersedes a previous exact target');
+  qa.openWorkflow(review); qa.render(body, 'overview'); const beforeGeneric = hubs.at(-1).isWorkflowFocusCurrent; qa.openWorkflow(); equal(beforeGeneric(), false, 'Generic navigation also expires a previously consumed delayed target');
 }
 
 console.log(`${checks} scoped connection navigation/focus checks passed; no browser, real credentials or provider operations.`);

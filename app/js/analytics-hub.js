@@ -4,11 +4,12 @@
 import {
   store, session, currentTenantId, moneyView, fmtMoney,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261202-274";
-import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261202-274";
-import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261202-274";
-import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261202-274";
-import { createAnalyticsSourceClient, readAnalyticsBrowserSources, analyticsImportKey } from "./analytics-source-client.js?v=phantom-live-20261202-274";
+} from "./store.js?v=phantom-live-20261202-275";
+import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261202-275";
+import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261202-275";
+import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261202-275";
+import { createAnalyticsSourceClient, readAnalyticsBrowserSources, analyticsImportKey } from "./analytics-source-client.js?v=phantom-live-20261202-275";
+import { mountWorkflowActivity } from "./workflow-activity.js?v=phantom-live-20261202-275";
 
 // V2 intentionally resets the old operations-first selection once so this
 // release opens on social media. After that, an explicit user choice sticks.
@@ -42,7 +43,7 @@ async function fetchGamesAnalytics() {
   return payload;
 }
 
-function availableDomains(sources = []) {
+function availableDomains(sources = [], tenantId = currentTenantId()) {
   const domains = [
     { id: "social", label: "Social Media" },
     { id: "pulse", label: "Business Overview" },
@@ -51,6 +52,7 @@ function availableDomains(sources = []) {
     { id: "intelligence", label: "Competitor Marketing" },
     { id: "games", label: "Game Analytics" },
   ];
+  if (tenantId !== "occasionally-odd") domains.push({ id: "workflows", label: "Internal workflows" });
   for (const source of sources.filter(source => !source.archived)) domains.push({ id: `custom:${source.id}`, label: source.label });
   return domains;
 }
@@ -414,9 +416,9 @@ export function renderUnifiedAnalytics(body, options = {}) {
   mounts.get(body)?.destroy();
   const getTenant = options.getTenant || currentTenantId, getToken = options.getToken || (() => session.token()), getSessionId = options.getSessionId || (() => session.get()?.sessionId || "");
   const tenantId = getTenant(), state = { status: "loading", data: null, error: "", notice: "", canManage: false, busy: false, range: "30", view: "overview", selected: options.initialDomain || "social", workspaceName: options.workspaceName || tenantId, addDraft: null, pointDraft: null, addOpen: false, reviewOpen: false, legacy: null, reviewSelection: new Set(), reviewConsent: false };
-  let disposed = false, generation = 0, resizeObserver;
+  let disposed = false, generation = 0, resizeObserver, workflowMount;
   const active = () => !disposed && mounts.get(body) === controller && body.isConnected;
-  function destroy() { if (disposed) return; disposed = true; generation++; resizeObserver?.disconnect(); state.data = null; state.legacy = null; state.addDraft = state.pointDraft = state.editDraft = null; state.reviewSelection.clear(); state.client?.destroy(); if (mounts.get(body) === controller) { mounts.delete(body); body.replaceChildren(); } }
+  function destroy() { if (disposed) return; disposed = true; generation++; resizeObserver?.disconnect(); workflowMount?.controller.destroy(); workflowMount = null; state.data = null; state.legacy = null; state.addDraft = state.pointDraft = state.editDraft = null; state.reviewSelection.clear(); state.client?.destroy(); if (mounts.get(body) === controller) { mounts.delete(body); body.replaceChildren(); } }
   const controller = { destroy, refresh: () => load() }; mounts.set(body, controller);
   state.client = createAnalyticsSourceClient({ tenantId, getTenant, getToken, getSessionId, getIdentity: options.getIdentity, fetcher: options.fetcher, eventTarget: options.eventTarget, isActive: active, onInvalidate: destroy });
   if (!options.initialDomain) state.selected = workspaceStorageGetItem(LAST_DOMAIN_KEY, { migrateGlobal: false }) || "social";
@@ -425,7 +427,7 @@ export function renderUnifiedAnalytics(body, options = {}) {
     try { const data = await state.client.load(); if (!active() || request !== generation) return;
       if (!Array.isArray(data.sources) || !Array.isArray(data.candidates) || data.sources.some(source => !Number.isSafeInteger(source.version) || source.version < 1 || !Array.isArray(source.points) || source.points.some(point => typeof point.value !== "number" || !Number.isFinite(point.value)))) throw new Error("The shared analytics response could not be verified. Browser originals are unchanged.");
       state.data = data; state.canManage = data.canManage === true; state.status = "ready"; state.error = "";
-    } catch (error) { if (!active() || request !== generation || error.name === "AbortError") return; state.status = "unavailable"; state.error = error.message; }
+    } catch (error) { if (!active() || request !== generation || error.name === "AbortError") return; if ([401, 403].includes(error.status)) { destroy(); return; } state.status = "unavailable"; state.error = error.message; }
     if (active() && request === generation) paint();
   }
   state.run = async (operation, result = {}) => {
@@ -437,10 +439,15 @@ export function renderUnifiedAnalytics(body, options = {}) {
   };
   function paint() {
     if (!active()) return;
-    const domains = availableDomains(state.data?.sources || []), wanted = state.selected;
+    const domains = availableDomains(state.data?.sources || [], tenantId), wanted = tenantId === "occasionally-odd" && state.selected === "workflows" ? "social" : state.selected;
     // Preserve a requested custom source while loading; never show stale values.
     const selected = state.status === "ready" ? preferredInitialDomain(domains, wanted) : wanted;
     if (state.status === "ready") state.selected = selected;
+    // Keep the private read-only component and its verified in-memory snapshot
+    // through shared-source/parent repaints. Domain changes explicitly dispose it.
+    const retainedWorkflowRoot = selected === "workflows" && workflowMount?.controller.active() ? workflowMount.root : null;
+    if (retainedWorkflowRoot) retainedWorkflowRoot.remove();
+    else if (workflowMount) { workflowMount.controller.destroy(); workflowMount = null; }
     body.innerHTML = `
     <div class="an-domain-shell">
       <section class="ch-card an-domain-picker">
@@ -489,7 +496,13 @@ export function renderUnifiedAnalytics(body, options = {}) {
     body.querySelector("[data-an-import-consent]")?.addEventListener("change", event => { state.reviewConsent = event.currentTarget.checked; updateImport(); });
     body.querySelector("[data-an-browser-import]")?.addEventListener("submit", event => { event.preventDefault(); if (!state.reviewConsent || !state.reviewSelection.size) return; const sources = [...state.reviewSelection].sort((a,b) => a-b).map(index => { const row = state.legacy.entries[index]; return { legacyId: row.legacyId, label: row.label, unit: row.unit, points: row.points }; }); void state.run(async () => { const idempotencyKey = await analyticsImportKey(sources); if (!state.client.active()) return; await state.client.import({ reviewed: true, idempotencyKey, sources }); }, { notice: "Reviewed browser copies imported. Browser originals remain unchanged." }); });
     body.querySelector("[data-an-browser-backup]")?.addEventListener("click", () => { if (!active()) return; const url = URL.createObjectURL(new Blob([JSON.stringify({ workspace: tenantId, originals: state.legacy.originals }, null, 2)], { type: "application/json" })); const anchor = document.createElement("a"); anchor.href = url; anchor.download = "analytics-browser-originals.json"; anchor.click(); setTimeout(() => URL.revokeObjectURL(url), 1000); });
-    mountDomain(body.querySelector("[data-analytics-domain-root]"), selected, state);
+    if (selected === "workflows") {
+      let domainRoot = body.querySelector("[data-analytics-domain-root]");
+      if (retainedWorkflowRoot) { domainRoot.replaceWith(retainedWorkflowRoot); domainRoot = retainedWorkflowRoot; }
+      if (!workflowMount) workflowMount = { root: domainRoot, controller: mountWorkflowActivity(domainRoot, { tenantId, getTenant, getToken, getSessionId,
+        getIdentity: options.getIdentity, fetcher: options.fetcher, eventTarget: options.eventTarget, days: rangeDays(state.range), isActive: active, onInvalidate: destroy }) };
+      else workflowMount.controller.setRange(rangeDays(state.range));
+    } else mountDomain(body.querySelector("[data-analytics-domain-root]"), selected, state);
   const opsRoot = body.querySelector("[data-managed-growth-report]");
   const opsDetails = body.querySelector(".an-ops-report");
   opsDetails.addEventListener("toggle", () => {

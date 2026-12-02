@@ -16,9 +16,21 @@ type Options = { authority: WorkforceAuthority; root?: string; intakeRoot?: stri
   /** Synthetic crash testing only; runtime wiring never supplies this hook. */
   testPhase?: (phase: "prepared" | "definition_published") => Promise<void> };
 type Head = { definition: string | null; activation: string | null; source: string | null };
-type Counts = { received: number | null; tasksCreated: number; pendingReviews: number; outcomes: number };
+type Counts = { received: number | null; tasksCreated: number; pendingReviews: number; outcomes: number; openTasks: number; handledTasks: number };
 const counts = (runs: readonly HostedIntakeFollowupRun[], received: number | null): Counts => ({ received, tasksCreated: runs.length,
-  pendingReviews: runs.filter(row => row.state === "pending_review").length, outcomes: runs.filter(row => row.state !== "pending_review").length });
+  pendingReviews: runs.filter(row => row.state === "pending_review").length, outcomes: runs.filter(row => row.state !== "pending_review").length,
+  openTasks: runs.filter(row => row.taskStatus === "open").length, handledTasks: runs.filter(row => row.taskStatus === "done").length });
+/** An explicit allowlist keeps original source locators out of manager metadata. */
+export function projectHostedIntakeWorkflowRun(row: HostedIntakeFollowupRun) {
+  const { activationId, workflowId, taskId, taskActionId, reviewActionId, receiptId, state, createdAt, outcomeReceiptId,
+    taskRevision, taskStatus, reviewedAt, outcomeAt, taskHandledAt, taskHandledReceiptId, taskReopenedAt, taskReopenedReceiptId,
+    lastTaskDecisionAt, lastTaskDecisionReceiptId, taskDecisions } = row;
+  return { activationId, workflowId, taskId, taskActionId, reviewActionId, receiptId, state, createdAt, ...(outcomeReceiptId ? { outcomeReceiptId } : {}),
+    taskRevision, taskStatus, reviewedAt, outcomeAt, taskHandledAt, taskHandledReceiptId, taskReopenedAt, taskReopenedReceiptId,
+    lastTaskDecisionAt, lastTaskDecisionReceiptId, taskDecisions: taskDecisions.map(decision => ({ ...decision })) };
+}
+type EventCounts = { tasksCreated: number; reviewsApproved: number; reviewsRejected: number; handledEvents: number; reopenedEvents: number };
+const emptyEvents = (): EventCounts => ({ tasksCreated: 0, reviewsApproved: 0, reviewsRejected: 0, handledEvents: 0, reopenedEvents: 0 });
 function parse<T>(schema: { safeParse(value: unknown): { success: boolean; data?: T } }, value: unknown): T {
   const result = schema.safeParse(structuredClone(value)); if (!result.success) workflowFailure("WORKFLOW_INPUT", 400); return result.data!;
 }
@@ -35,7 +47,7 @@ export function createHostedIntakeWorkflowService(options: Options) {
   const authority = options.authority, root = definitionRoot(options.root), intakeRoot = options.intakeRoot, graphRoot = options.graphRoot,
     now = options.now || Date.now, testPhase = options.testPhase, maintenance = options.maintenanceReady || (() => true);
   let nextTenant: string | undefined, ticking = false; const nextActivation = new Map<string, number>();
-  const issued = new WeakMap<object, { actor: WorkforceActor; head: Head; graph: object; fingerprint: string; canManage: boolean; maintenanceReady: boolean }>();
+  const issued = new WeakMap<object, { actor: WorkforceActor; head: Head | null; graph: object; fingerprint: string; canManage: boolean; maintenanceReady: boolean }>();
   const ready = () => { try { return maintenance() === true; } catch { return false; } };
   const requireReady = () => { if (!ready()) workflowFailure("WORKFLOW_STARTUP", 503); };
   function at() { const value = now(); if (!Number.isSafeInteger(value) || value <= 0 || !Number.isFinite(new Date(value).getTime())) workflowFailure("WORKFLOW_STORAGE", 503); return value; }
@@ -47,8 +59,8 @@ export function createHostedIntakeWorkflowService(options: Options) {
     await admit(); return { lease, admit };
   }
   async function standing(row: HostedIntakeWorkflowActivation, tenantId: string) { if (await authority.standing({ tenantId, actorId: row.enabledByUserId }) !== true) workflowFailure("WORKFLOW_AUTHORITY", 403); }
-  function issue<T extends object>(value: T, actor: WorkforceActor, head: Head, graph: object, canManage: boolean): T {
-    assertHead(actor.tenantId, head); issued.set(value, { actor, head, graph, fingerprint: hostedIntakeDigest(value), canManage, maintenanceReady: ready() }); return value;
+  function issue<T extends object>(value: T, actor: WorkforceActor, head: Head | null, graph: object, canManage: boolean): T {
+    if (head) assertHead(actor.tenantId, head); issued.set(value, { actor, head, graph, fingerprint: hostedIntakeDigest(value), canManage, maintenanceReady: ready() }); return value;
   }
   async function status(input: WorkforceActor) {
     const actor = capturedActor(input), { lease, admit } = await interactive(actor, "read"), original = heads(actor.tenantId), startupReady = ready();
@@ -82,10 +94,38 @@ export function createHostedIntakeWorkflowService(options: Options) {
         ...(activation?.state === "preparing" && canFinish && activation.enabledByUserId === lease.actorId ? { recovery: { type: "finish_enabling" as const, enable: recovery(activation) } } : {}) });
     }
     await admit(); const graphFence = await prepareWorkGraphViewFence(runs); graphFence.assertCurrent(); assertHead(actor.tenantId, original); if (ready() !== startupReady) workflowFailure("WORKFLOW_CHANGED");
-    const visibleRuns = lease.canManage ? runs.map(({ activationId, workflowId, taskId, taskActionId, reviewActionId, receiptId, state, createdAt, outcomeReceiptId }) => ({ activationId, workflowId, taskId, taskActionId, reviewActionId, receiptId, state, createdAt, ...(outcomeReceiptId ? { outcomeReceiptId } : {}) })) : [];
-    return issue({ ok: true as const, tenant_id: actor.tenantId, schemaVersion: 1 as const, canManage: lease.canManage,
+    const visibleRuns = lease.canManage ? runs.map(projectHostedIntakeWorkflowRun) : [];
+    return issue({ ok: true as const, tenant_id: actor.tenantId, schemaVersion: 1 as const, taskLifecycleVersion: 1 as const, canManage: lease.canManage,
       ...(lease.canManage ? { recipeDefinition: hostedIntakeRecipeDefinition() } : {}), forms: form ? [{ formId: form.formId, enabled: form.enabled }] : [], workflows,
       runs: visibleRuns, counters: counts(runs, workflows.some(row => row.counters.received === null) ? null : workflows.reduce((sum, row) => sum + (row.counters.received || 0), 0)), externalSend: false as const }, actor, original, runs, lease.canManage);
+  }
+  async function activity(input: WorkforceActor, raw: { days: number }) {
+    const actor = capturedActor(input), fields = structuredClone(raw);
+    if (!fields || Object.keys(fields).length !== 1 || !Number.isSafeInteger(fields.days) || fields.days < 1 || fields.days > 90) workflowFailure("WORKFLOW_INPUT", 400);
+    const { lease, admit } = await interactive(actor, "read"), runs = await listHostedIntakeFollowups({ tenantId: actor.tenantId, root: graphRoot, admit, assertCurrent: lease.assertCurrent });
+    const end = at(), midnight = new Date(end); midnight.setUTCHours(0, 0, 0, 0);
+    const start = midnight.getTime() - (fields.days - 1) * 86_400_000, allTime = emptyEvents(), period = emptyEvents(), buckets = new Map<string, EventCounts>();
+    for (let day = start; day <= midnight.getTime(); day += 86_400_000) buckets.set(new Date(day).toISOString().slice(0, 10), emptyEvents());
+    let undatedReviews = 0, undatedHandledTasks = 0;
+    const event = (kind: keyof EventCounts, date: string | null) => {
+      if (!date) { allTime[kind]++; return; }
+      const time = Date.parse(date); if (!Number.isFinite(time) || time > end) workflowFailure("WORKFLOW_STORAGE", 503);
+      allTime[kind]++; if (time < start) return;
+      period[kind]++; const bucket = buckets.get(new Date(time).toISOString().slice(0, 10)); if (!bucket) workflowFailure("WORKFLOW_STORAGE", 503); bucket[kind]++;
+    };
+    for (const row of runs) {
+      event("tasksCreated", row.createdAt);
+      if (row.state !== "pending_review") { event(row.state === "approved" ? "reviewsApproved" : "reviewsRejected", row.reviewedAt); if (!row.reviewedAt) undatedReviews++; }
+      for (const decision of row.taskDecisions) event(decision.decision === "handle" ? "handledEvents" : "reopenedEvents", decision.recordedAt);
+      if (row.taskStatus === "done" && !row.taskHandledAt) undatedHandledTasks++;
+    }
+    await admit(); const graphFence = await prepareWorkGraphViewFence(runs); graphFence.assertCurrent();
+    const current = counts(runs, null);
+    return issue({ ok: true as const, tenant_id: actor.tenantId, schemaVersion: 1 as const, taskLifecycleVersion: 1 as const, canManage: lease.canManage,
+      generatedAt: new Date(end).toISOString(), period: { days: fields.days, startAt: new Date(start).toISOString(), endAt: new Date(end).toISOString(), timezone: "UTC" as const },
+      coverage: { state: undatedReviews || undatedHandledTasks ? "partial" as const : "complete" as const, undatedReviews, undatedHandledTasks },
+      totals: { allTime, period, current: { openTasks: current.openTasks, handledTasks: current.handledTasks, pendingReviews: current.pendingReviews } },
+      dateBuckets: [...buckets].map(([date, events]) => ({ date, ...events })), externalSend: false as const }, actor, null, runs, lease.canManage);
   }
   async function enable(input: WorkforceActor, raw: unknown) {
     const actor = capturedActor(input), fields = parse(HostedIntakeEnableInput, raw), access = await interactive(actor, "manage"), lease = access.lease, inputDigest = hostedIntakeDigest(fields),
@@ -163,9 +203,9 @@ export function createHostedIntakeWorkflowService(options: Options) {
     const { lease, admit } = await interactive(witness.actor, "read"); if (lease.canManage !== witness.canManage) workflowFailure("WORKFLOW_AUTHORITY", 403);
     const graph = await prepareWorkGraphViewFence(witness.graph); await admit(); const start = at(), deadline = performance.now() + 30_000; let highwater = start;
     const guard = { assertCurrent() { const current = at(); if (current < highwater || current >= start + 30_000 || performance.now() >= deadline || hostedIntakeDigest(view) !== witness.fingerprint) workflowFailure("WORKFLOW_CHANGED");
-      highwater = current; lease.assertCurrent(); graph.assertCurrent(); assertHead(witness.actor.tenantId, witness.head); if (ready() !== witness.maintenanceReady) workflowFailure("WORKFLOW_CHANGED"); } };
+      highwater = current; lease.assertCurrent(); graph.assertCurrent(); if (witness.head) assertHead(witness.actor.tenantId, witness.head); if (ready() !== witness.maintenanceReady) workflowFailure("WORKFLOW_CHANGED"); } };
     guard.assertCurrent(); return guard;
   }
-  return Object.freeze({ status, enable, pause, run, receipts: status, runDue, prepareViewFence });
+  return Object.freeze({ status, enable, pause, run, activity, receipts: status, runDue, prepareViewFence });
 }
 export type HostedIntakeWorkflowService = ReturnType<typeof createHostedIntakeWorkflowService>;

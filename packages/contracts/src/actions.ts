@@ -131,6 +131,15 @@ export const IntakeReviewActionSchema = ActionBaseSchema.extend({
 });
 export type IntakeReviewAction = z.infer<typeof IntakeReviewActionSchema>;
 
+// Dedicated manager-recorded status command; the generic proposer rejects this
+// type. It is an internal record, never evidence of a sent/delivered reply.
+export const IntakeTaskStatusActionSchema = ActionBaseSchema.extend({
+  type: z.literal("intake.task.status"),
+  policy: z.object({ surface: z.literal("internal"), reversible: z.literal(true), requiresApproval: z.literal(false) }),
+  payload: z.object({ taskId: z.string().uuid(), reviewActionId: z.string().uuid(), sourceRef: z.string().regex(/^[a-f0-9]{64}$/), decision: z.enum(["handle", "reopen"]), expectedRevision: z.number().int().positive().safe(), requestId: z.string().regex(/^[A-Za-z0-9_-]{43}$/) }).strict(),
+});
+export type IntakeTaskStatusAction = z.infer<typeof IntakeTaskStatusActionSchema>;
+
 export const ContactUpsertActionSchema = ActionBaseSchema.extend({
   type: z.literal("contact.upsert"),
   policy: z.object({
@@ -229,6 +238,7 @@ export const ActionSchema = z.union([
   NoteCreateActionSchema,
   TaskCreateActionSchema,
   IntakeReviewActionSchema,
+  IntakeTaskStatusActionSchema,
   ContactUpsertActionSchema,
   ApprovalDecisionActionSchema,
   ClientAccessUpdateActionSchema,
@@ -245,6 +255,7 @@ export const ACTION_SCHEMAS = {
   "note.create": NoteCreateActionSchema,
   "task.create": TaskCreateActionSchema,
   "intake.review": IntakeReviewActionSchema,
+  "intake.task.status": IntakeTaskStatusActionSchema,
   "contact.upsert": ContactUpsertActionSchema,
   "approval.decision": ApprovalDecisionActionSchema,
   "client.access.update": ClientAccessUpdateActionSchema,

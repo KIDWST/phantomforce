@@ -180,7 +180,9 @@
     "test:social:multi:startup": "node scripts/test-social-accounts-startup.mjs",
     "test:internal-workflows": "node --import tsx server/scripts/test-work-graph-durability.ts && node --import tsx server/scripts/test-work-graph-recovery.ts && node --import tsx server/scripts/test-workforce-intake-authority.ts && node --import tsx server/scripts/test-hosted-intake-workflows-runtime.ts && node --import tsx server/scripts/test-hosted-intake-workflows-http.ts && node scripts/test-intake-workflow-client.mjs && node --import tsx server/scripts/test-workforce-health.ts && node --import tsx server/scripts/test-workforce-load-env.ts && node --import tsx server/scripts/test-workforce-startup-environment.ts",
     "test:internal-workflows:browser": "node scripts/test-intake-workflows-browser.mjs",
-    "test:internal-workflows:startup": "powershell -NoProfile -ExecutionPolicy Bypass -File ops/admin-live/Test-HermesWorkforceStartup.ps1"
+    "test:internal-workflows:startup": "powershell -NoProfile -ExecutionPolicy Bypass -File ops/admin-live/Test-HermesWorkforceStartup.ps1",
+    "test:daily-loop": "node --import tsx server/scripts/test-hosted-intake-task-status.ts && node --import tsx server/scripts/test-hosted-intake-daily-http.ts && node scripts/test-intake-daily-client.mjs && node scripts/test-business-workflow-focus.mjs && node scripts/test-workspace-pulse-workflows.mjs && node scripts/test-workflow-activity.mjs",
+    "test:daily-loop:browser": "node scripts/test-intake-daily-browser.mjs && node scripts/test-workspace-daily-loop-browser.mjs && node scripts/test-workflow-activity-browser.mjs"
   },
   "engines": {
     "node": ">=22"

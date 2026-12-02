@@ -1,6 +1,7 @@
 /** Read-only daily navigation from already scoped, sanitized clients. This is
  * not an authority, activation score, connection inventory, or activity feed.
- * Output never contains source identities, content, origins or install codes. */
+ * Output never contains provider identities, content, origins or install codes.
+ * Exact internal action locators carry navigation intent only. */
 const LABELS = Object.freeze({ gmail: 'Gmail', youtube: 'YouTube', facebook: 'Facebook Pages', instagram: 'Instagram', tiktok: 'TikTok', x: 'X', linkedin: 'LinkedIn', pinterest: 'Pinterest' });
 const IDS = Object.keys(LABELS);
 const COUNT_KEYS = ['savedVisible', 'readableVisible', 'attentionVisible', 'pendingVisible', 'waitingVisible', 'freshAuthorizationRequiredVisible', 'recoveryRequiredVisible'];
@@ -65,8 +66,45 @@ function websiteSummary(input, now) {
     : base.installationCount === 0 ? 'No website added' : base.enabledCount === 0 ? 'Website collection paused' : base.waitingCount === base.enabledCount ? 'Waiting for current-code signals' : base.waitingCount > 0 ? 'Some websites are waiting for signals' : 'Current-code signals received';
   return base;
 }
+function workflowSummary(input, now) {
+  const UUID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
+  const base = { state: ['unchecked', 'loading', 'ready', 'error', 'unsupported'].includes(input?.state) ? input.state : 'unchecked', label: '', canManage: false,
+    pendingReviewCount: null, openTaskCount: null, handledTaskCount: null, lastReviewAt: null, lastHandledAt: null };
+  let review = null, task = null;
+  if (base.state === 'ready') {
+    const value = input.value, rows = value?.runs;
+    if (!value || typeof value.canManage !== 'boolean' || !count(value.counters?.pendingReviews) || !Array.isArray(rows) || rows.length > 500
+      || rows.some(row => !row || !UUID.test(row.reviewActionId) || !UUID.test(row.taskId) || !['pending_review', 'approved', 'rejected'].includes(row.state))
+      || new Set(rows.map(row => row.reviewActionId)).size !== rows.length
+      || new Set(rows.map(row => row.taskId)).size !== rows.length
+      || ['openTasks', 'handledTasks'].some(key => value.counters[key] !== undefined && !count(value.counters[key]))) base.state = 'error';
+    else {
+      const time = row => { const value = Date.parse(stamp(row.createdAt, now) || ''); return Number.isFinite(value) ? value : Number.MAX_SAFE_INTEGER; };
+      const sorted = rows.slice().sort((a, b) => time(a) - time(b) || a.reviewActionId.localeCompare(b.reviewActionId));
+      Object.assign(base, { canManage: value.canManage, pendingReviewCount: value.counters.pendingReviews, openTaskCount: value.counters.openTasks ?? null, handledTaskCount: value.counters.handledTasks ?? null,
+        lastReviewAt: latest(rows.map(row => stamp(row.reviewedAt || row.outcomeAt, now))), lastHandledAt: latest(rows.filter(row => row.taskStatus === 'done').map(row => stamp(row.taskHandledAt, now))) });
+      if (value.canManage) {
+        const pending = sorted.find(row => row.state === 'pending_review');
+        if (pending) review = { kind: 'review', reviewActionId: pending.reviewActionId };
+        const open = value.taskLifecycleVersion === 1 && sorted.find(row => row.taskStatus === 'open' && Number.isSafeInteger(row.taskRevision) && row.taskRevision > 0);
+        if (open) task = { kind: 'task', taskId: open.taskId, expectedRevision: open.taskRevision };
+      }
+    }
+  }
+  base.label = base.state !== 'ready' ? ({ unchecked: 'Internal work not checked', loading: 'Checking internal work', error: 'Internal work unavailable', unsupported: 'Internal workflows are unavailable for this workspace' })[base.state]
+    : base.pendingReviewCount > 0 ? `${base.pendingReviewCount} pending ${base.pendingReviewCount === 1 ? 'review' : 'reviews'}` : review ? 'An internal review is waiting'
+    : base.openTaskCount > 0 ? `${base.openTaskCount} open ${base.openTaskCount === 1 ? 'follow-up' : 'follow-ups'}` : task ? 'A follow-up task is open'
+    : base.pendingReviewCount === 0 && base.openTaskCount === 0 ? 'No pending internal work' : 'Some internal work status is unavailable';
+  return { summary: base, review, task };
+}
 function next(id, title, detail, label, action) { return { id, title, detail, label, action }; }
-function recommendation(rows, intended, website) {
+function recommendation(rows, intended, website, workflow) {
+  if (workflow.summary.pendingReviewCount > 0 || workflow.review) return next('intake-review', 'Review incoming work',
+    workflow.summary.canManage ? 'An intake review is waiting for an internal decision. Reviewing it does not finish the follow-up task.' : 'An owner or administrator handles the pending internal reviews.',
+    workflow.review ? 'Review submission' : 'View internal work', { kind: 'workflow', ...(workflow.review ? { focus: workflow.review } : {}) });
+  if (workflow.summary.openTaskCount > 0 || workflow.task) return next('intake-followup', 'Continue an open follow-up',
+    'A follow-up task is still open. Record it handled only after the actual work is finished.', workflow.task ? 'Open follow-up task' : 'View internal work',
+    { kind: 'workflow', ...(workflow.task ? { focus: workflow.task } : {}) });
   const rowAction = row => ({ kind: 'provider', providerId: row.id });
   let row = rows.find(needsAttention);
   if (row) return row.counts.freshAuthorizationRequiredVisible > 0
@@ -99,9 +137,9 @@ function recommendation(rows, intended, website) {
   if (row || website.currentReceiptCount > 0) return next('analytics', 'Review measurement coverage', 'Open Analytics to check available coverage and dates. An earlier receipt does not establish current retained measurements.', 'Open Analytics', { kind: 'analytics' });
   return next('browse', 'Open your workspace inbox', 'Review saved items or record work manually. Connection readiness does not establish incoming activity.', 'Open Inbox', { kind: 'inbox' });
 }
-export function summarizeWorkspacePulse({ channels = null, website = null, intentChannels = [], now = Date.now() } = {}) {
+export function summarizeWorkspacePulse({ channels = null, website = null, workflows = null, intentChannels = [], now = Date.now() } = {}) {
   if (!Number.isSafeInteger(now) || now < 0) throw new TypeError('A valid current time is required.');
-  const channel = channelSummary(channels, intentChannels, now), site = websiteSummary(website, now);
-  return freeze({ channels: channel.summary, website: site, next: recommendation(channel.rows, channel.intended, site),
+  const channel = channelSummary(channels, intentChannels, now), site = websiteSummary(website, now), workflow = workflowSummary(workflows, now);
+  return freeze({ channels: channel.summary, website: site, workflows: workflow.summary, next: recommendation(channel.rows, channel.intended, site, workflow),
     links: [{ kind: 'inbox', label: 'Open Inbox' }, { kind: 'analytics', label: 'Open Analytics' }] });
 }

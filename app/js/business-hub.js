@@ -1,13 +1,13 @@
-import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261202-274";
-import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261202-274";
-import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261202-274";
-import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261202-274";
-import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261202-274";
-import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261202-274";
-import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261202-274";
-import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261202-274";
-import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261202-274";
-import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261202-274";
+import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261202-275";
+import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261202-275";
+import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261202-275";
+import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261202-275";
+import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261202-275";
+import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261202-275";
+import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261202-275";
+import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261202-275";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261202-275";
+import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261202-275";
 
 const mounted = new WeakMap();
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -98,7 +98,14 @@ export function renderBusinessHub(root, options = {}) {
     workflowController?.destroy(); workflowRoot = slot;
     workflowController = renderIntakeWorkflows(slot, { getTenant: () => currentWs(), getToken: () => session.token?.() || '', getSessionId: () => ctx.session?.sessionId || '',
       getIdentity: () => JSON.stringify([session.token?.() || '', ctx.session?.sessionId || '', ctx.session?.userId || '']), isActive: active,
-      onOpenIntake: openIntake });
+      onOpenIntake: openIntake, onChanged: () => { if (active()) void pulseController?.refreshWorkflows?.(); },
+      initialWorkflowFocus: options.initialWorkflowFocus, isWorkflowFocusCurrent: () => active() && (options.isWorkflowFocusCurrent?.() ?? true) });
+  }
+  function openWorkflow(ref) {
+    if (!active()) return false;
+    if (workflowController?.active()) return workflowController.focus(ref, { isCurrent: active });
+    if (options.onOpenWorkflow) return options.onOpenWorkflow(ref);
+    navigate('business-overview'); return true;
   }
   function openIntake() {
     if (!active()) return;
@@ -113,6 +120,7 @@ export function renderBusinessHub(root, options = {}) {
     pulseController = renderWorkspacePulse(slot, { getTenant: () => currentWs(), getToken: () => session.token?.() || '', getSessionId: () => ctx.session?.sessionId || '',
       getIdentity: () => JSON.stringify([session.token?.() || '', ctx.session?.sessionId || '', ctx.session?.userId || '']), isActive: active,
       workspaceName: profile.name, intentChannels: profile.channels,
+      onOpenWorkflow: openWorkflow,
       onOpenConnection: provider => { if (active()) options.onOpenConnection ? options.onOpenConnection(provider) : navigate(provider === 'gmail' ? 'settings' : 'business-social'); },
       onOpenChannels: () => navigate('business-channels'), onOpenWebsite: () => { if (active()) options.onOpenWebsite ? options.onOpenWebsite() : navigate('business-channels'); }, onOpenInbox: () => navigate('comms'), onOpenAnalytics: () => navigate('analytics') });
   }

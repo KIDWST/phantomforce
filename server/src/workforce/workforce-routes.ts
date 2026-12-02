@@ -7,16 +7,19 @@ import { requireAccessSession,type AccessSession } from "../access/session.js";
 import { bindBusinessRequest,selectedBusinessTenant } from "../business-workspaces/business-scope.js";
 import { readHostedIntakeWorkflowSubmission,prepareHostedIntakeSubmissionViewFence,validWorkspaceIntakeTenant } from "../business-workspaces/workspace-intake-store.js";
 import { createWorkforceAuthority,workforceActorFromSession,type WorkforceActor,type WorkforceAuthority } from "./workforce-authority.js";
-import { decideAllSafeWorkActions,decideWorkAction,getWorkGraphDocument,getWorkGraphHeartbeat,proposeWorkAction,publicWorkGraphAction,prepareWorkGraphViewFence,type WorkGraphAction } from "./work-graph.js";
+import { decideAllSafeWorkActions,decideWorkAction,decideHostedIntakeFollowupTask,listHostedIntakeFollowups,getWorkGraphDocument,getWorkGraphHeartbeat,proposeWorkAction,publicWorkGraphAction,prepareWorkGraphViewFence,type WorkGraphAction } from "./work-graph.js";
 import { HostedIntakeEnableInput,HostedIntakePauseInput,HostedIntakeRunInput } from "./hosted-intake-workflows-store.js";
+import { projectHostedIntakeWorkflowRun } from "./hosted-intake-workflows-service.js";
 
 type Guard={assertCurrent():void};
-export type WorkforceWorkflowService={status(actor:WorkforceActor):Promise<object>;enable(actor:WorkforceActor,input:z.infer<typeof HostedIntakeEnableInput>):Promise<object>;pause(actor:WorkforceActor,input:z.infer<typeof HostedIntakePauseInput>):Promise<object>;run(actor:WorkforceActor,input:z.infer<typeof HostedIntakeRunInput>):Promise<object>;receipts(actor:WorkforceActor):Promise<object>;prepareViewFence(view:object):Guard|Promise<Guard>};
+export type WorkforceWorkflowService={status(actor:WorkforceActor):Promise<object>;enable(actor:WorkforceActor,input:z.infer<typeof HostedIntakeEnableInput>):Promise<object>;pause(actor:WorkforceActor,input:z.infer<typeof HostedIntakePauseInput>):Promise<object>;run(actor:WorkforceActor,input:z.infer<typeof HostedIntakeRunInput>):Promise<object>;activity(actor:WorkforceActor,input:{days:number}):Promise<object>;receipts(actor:WorkforceActor):Promise<object>;prepareViewFence(view:object):Guard|Promise<Guard>};
 export type WorkforceRouteOptions={authority?:WorkforceAuthority;workflowService?:WorkforceWorkflowService;authorize?:(request:FastifyRequest,reply:FastifyReply)=>AccessSession|undefined;graphRoot?:string;intakeRoot?:string;allowedOrigins?:string[];maintenanceReady?:()=>boolean};
 const truth=(actions:WorkGraphAction[])=>{const called=actions.some(action=>action.receipt?.artifactType==="provider_email_message"&&Boolean(action.receipt.providerReceipt?.messageId));return {provider_called:called,outbound_action_executed:called,public_exposure_changed:false};};
 const positive=z.number().int().positive().safe(),scope=z.string().max(120).optional(),empty=z.object({}).strict(),actionId=z.object({actionId:z.string().uuid()}).strict();
 const create=z.object({action:ActionSchema,idempotency_key:z.string().trim().min(1).max(180),correlation_id:z.string().trim().min(1).max(180).optional()}).strict();
 const decision=z.object({decision:z.enum(["approve","reject"]),note:z.string().trim().max(1200).optional()}).strict();
+const taskDecision=z.object({decision:z.enum(["handle","reopen"]),expectedRevision:positive,requestId:z.string().regex(/^[A-Za-z0-9_-]{43}$/u)}).strict(),taskId=z.object({taskId:z.string().uuid()}).strict();
+const activityQuery=z.object({days:z.coerce.number().int().min(1).max(90).default(30)}).strict();
 const list=z.object({type:z.string().trim().max(80).optional(),status:z.enum(["awaiting_approval","executing","verified_complete","blocked","failed","rejected"]).optional(),limit:z.coerce.number().int().min(1).max(200).default(100)}).strict();
 const messages:Record<string,string>={WORKFORCE_INPUT:"Check the workforce request fields.",WORKFORCE_AUTHORITY:"Current workspace permission is required for this work.",WORKFORCE_UNAVAILABLE:"Current workforce access could not be verified.",WORKFORCE_NOT_FOUND:"This work or its original source is unavailable.",WORKFORCE_STORAGE:"Saved work could not be verified. Existing data was preserved.",WORKFORCE_CHANGED:"This work changed. Refresh before continuing."};
 function errorView(error:unknown){
@@ -73,6 +76,17 @@ export function registerWorkforceRoutes(app:FastifyInstance,options:WorkforceRou
   app.post("/api/workforce/actions/decide-all-safe",postOptions,route("manage",async(ctx,request)=>{
     empty.parse(fields(request,ctx,request.body));const result=await decideAllSafeWorkActions({tenantId:ctx.actor.tenantId,actor:ctx.actor.userId,root:graphRoot,...graphAccess(ctx)});
     return {body:{ok:true,tenant_id:ctx.actor.tenantId,completed:result.result.completed.map(publicWorkGraphAction),skipped_external:result.result.skippedExternal,execution_implemented:true,...truth(result.result.completed)},guards:[await prepareWorkGraphViewFence(result)]};}));
+  app.post("/api/workforce/tasks/:taskId/decision",postOptions,route("manage",async(ctx,request)=>{
+    const body=taskDecision.parse(fields(request,ctx,request.body)),id=taskId.parse(request.params).taskId,
+      runs=await listHostedIntakeFollowups({tenantId:ctx.actor.tenantId,root:graphRoot,...graphAccess(ctx)}),target=runs.find(row=>row.taskId===id);
+    if(!target)throw Object.assign(new Error(),{code:"WORKFORCE_NOT_FOUND",statusCode:404});
+    const expectedHostedSource={formId:target.formId,submissionId:target.submissionId,sourceDigest:target.sourceDigest},
+      source=await readHostedIntakeWorkflowSubmission({tenantId:ctx.actor.tenantId,formId:target.formId,submissionId:target.submissionId,contentHash:target.sourceDigest},{root:intakeRoot,authorize:async()=>{await ctx.admit();return true;}}),
+      sourceGuard=await prepareHostedIntakeSubmissionViewFence(source),result=await decideHostedIntakeFollowupTask({tenantId:ctx.actor.tenantId,actorId:ctx.actor.userId,taskId:id,...body,expectedHostedSource,root:graphRoot,admit:ctx.admit,assertCurrent(){ctx.assertCurrent();sourceGuard.assertCurrent();}}),
+      receipt=result.decision;
+    return {body:{ok:true,tenant_id:ctx.actor.tenantId,taskLifecycleVersion:1,run:projectHostedIntakeWorkflowRun(result.run),
+      decision:{requestId:receipt.requestId,decision:receipt.decision,receiptId:receipt.receiptId,taskRevision:receipt.taskRevision,recordedAt:receipt.recordedAt},replayed:result.replayed,externalSend:false},
+      guards:[await prepareWorkGraphViewFence(result),sourceGuard]};}));
   app.get("/api/workforce/actions/:actionId/source",readOptions,route("manage",async(ctx,request)=>{
     empty.parse(fields(request,ctx,request.query));const id=actionId.parse(request.params).actionId,document=await getWorkGraphDocument(ctx.actor.tenantId,ctx.actor.userId,graphRoot,graphAccess(ctx)),action=document.actions.find(row=>row.id===id),meta=action?.metadata?.hostedIntakeFollowup;
     if(!meta)throw Object.assign(new Error(),{code:"WORKFORCE_NOT_FOUND",statusCode:404});
@@ -82,6 +96,7 @@ export function registerWorkforceRoutes(app:FastifyInstance,options:WorkforceRou
   if(service){
     app.get(workflow,readOptions,route("read",async(ctx,request)=>{empty.parse(fields(request,ctx,request.query));const body=await service.status(ctx.actor);return {body,guards:[await service.prepareViewFence(body)]};}));
     app.get(workflow+"/receipts",readOptions,route("read",async(ctx,request)=>{empty.parse(fields(request,ctx,request.query));const body=await service.receipts(ctx.actor);return {body,guards:[await service.prepareViewFence(body)]};}));
+    app.get(workflow+"/activity",readOptions,route("read",async(ctx,request)=>{const input=activityQuery.parse(fields(request,ctx,request.query)),body=await service.activity(ctx.actor,input);return {body,guards:[await service.prepareViewFence(body)]};}));
     for(const [path,schema,method] of [["enable",HostedIntakeEnableInput,service.enable],["pause",HostedIntakePauseInput,service.pause],["run",HostedIntakeRunInput,service.run]] as const){
       app.post(workflow+"/"+path,postOptions,route("manage",async(ctx,request)=>{const input=schema.parse(fields(request,ctx,request.body)),body=await(method as (actor:WorkforceActor,fields:unknown)=>Promise<object>)(ctx.actor,input);return {body,guards:[await service.prepareViewFence(body)]};}));
     }

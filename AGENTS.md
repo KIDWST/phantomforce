@@ -104,6 +104,14 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **2026-12-02 - close the daily work loop:** build
+  `phantom-live-20261202-275` adds revision-bound manager-recorded handled/reopen
+  commands, retained receipts, actual pending-work priority and scoped exact-row
+  navigation. Internal workflows Analytics uses canonical UTC event dates and
+  explicit partial coverage. Review, task status and external delivery remain
+  separate. See `docs/quality/DAILY_WORK_LOOP_20261202.md` for current-authority,
+  privacy, crash-preservation and incompatible-downgrade limits. Real owner
+  activation, accounts and activity are separate from fixture verification.
 - **2026-12-02 - internal hosted intake follow-up:** build
   `phantom-live-20261202-274` adds explicit manager Enable, exact new-submission
   boundaries, durable tasks and protected internal review receipts across

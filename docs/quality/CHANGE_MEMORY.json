@@ -4,10 +4,65 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "internal-daily-work-loop",
+      "status": "active",
+      "title": "Canonical follow-up status, pending work priority and dated internal outcomes stay independent",
+      "ownerDecision": "The resumed multi-workspace setup needs a complete daily work loop. A current manager explicitly records handled or reopens the exact hosted follow-up after inspecting its protected original. Target revision, original request nonce, actor and source stay bound; repeat replies preserve the original receipt while current task state remains authoritative. Review does not change task status and manual handling never proves a customer reply or delivery. Actual pending work takes Overview priority, scoped navigation only focuses metadata, and Analytics uses actual canonical event dates with explicit partial coverage.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/workforce/work-graph.ts",
+          "pattern": "decideHostedIntakeFollowupTask[\\s\\S]*revision !== fields.expectedRevision[\\s\\S]*hosted_intake_task_status",
+          "description": "The manager command uses canonical task revision and an internal receipt rather than browser plan flags."
+        },
+        {
+          "file": "server/src/workforce/workforce-routes.ts",
+          "pattern": "/api/workforce/tasks/:taskId/decision[\\s\\S]*sourceGuard[\\s\\S]*taskLifecycleVersion:1",
+          "description": "The exact task decision crosses current manager, original-source and final-response fences."
+        },
+        {
+          "file": "app/js/intake-workflow-client.js",
+          "pattern": "event.receiptId !== saved.receiptId[\\s\\S]*run, decision: saved",
+          "description": "Acknowledgement binds its retained historical receipt while preserving the current run projection."
+        },
+        {
+          "file": "app/js/business-workflow-focus.js",
+          "pattern": "targetRoute = 'business-overview'[\\s\\S]*generation === revision[\\s\\S]*same\\(captured\\)",
+          "description": "Typed task/review focus is one-shot and tied to the original workspace and sign-in."
+        },
+        {
+          "file": "app/js/business-hub.js",
+          "pattern": "onChanged:[\\s\\S]*refreshWorkflows[\\s\\S]*onOpenWorkflow: openWorkflow",
+          "description": "The actual Hub connects current status changes to a workflow-only daily refresh and direct focus."
+        },
+        {
+          "file": "app/js/workflow-activity.js",
+          "pattern": "timeZone: 'UTC'[\\s\\S]*cache.clear\\(\\)[\\s\\S]*createIntakeWorkflowClient",
+          "description": "Dated internal activity uses UTC observations and scope-bound memory-only snapshots."
+        }
+      ],
+      "forbiddenPatterns": [
+        {
+          "file": "app/js/intake-workflows.js",
+          "pattern": "follow-up task (stays|remains) open",
+          "description": "Review notices cannot claim an already handled task is open."
+        },
+        {
+          "file": "app/js/workflow-activity.js",
+          "pattern": "localStorage\\.|sessionStorage\\.|indexedDB\\.",
+          "description": "Live workflow measurements cannot become persistent browser records."
+        },
+        {
+          "file": "app/js/business-workflow-focus.js",
+          "pattern": "localStorage\\.|sessionStorage\\.|fetch\\(",
+          "description": "A navigation locator never persists authority or fetches a private original."
+        }
+      ]
+    },
+    {
       "id": "internal-hosted-intake-workflow",
       "status": "active",
       "title": "Explicit internal intake processing keeps original source, current authority and durable recovery",
-      "ownerDecision": "The resumed setup goal needs an actual incoming-work loop. Explicit manager Enable authorizes only the fixed hosted-intake recipe and only submissions after an exact captured source-ID boundary. Saved browser plans and generic definitions never grant execution. Tasks and review receipts retain generic protected references; private originals require current manager access. Recording a review leaves the follow-up task open and sends nothing. Recovery requires authenticated proven writer quiescence and preserves unknown artifacts.",
+      "ownerDecision": "The resumed setup goal needs an actual incoming-work loop. Explicit manager Enable authorizes only the fixed hosted-intake recipe and only submissions after an exact captured source-ID boundary. Saved browser plans and generic definitions never grant execution. Tasks and review receipts retain generic protected references; private originals require current manager access. Recording a review does not change the follow-up task status and sends nothing. Recovery requires authenticated proven writer quiescence and preserves unknown artifacts.",
       "requiredPatterns": [
         {
           "file": "server/src/index.ts",
@@ -46,8 +101,8 @@
         },
         {
           "file": "app/js/intake-workflows.js",
-          "pattern": "started === epoch[\\s\\S]*follow-up task stays open",
-          "description": "Actual UI fences stale refreshes and distinguishes review from completing follow-up."
+          "pattern": "started === epoch[\\s\\S]*Manage the follow-up status separately",
+          "description": "Actual UI fences stale refreshes and keeps review separate from manager-recorded follow-up status."
         },
         {
           "file": "app/js/brandops.js",
