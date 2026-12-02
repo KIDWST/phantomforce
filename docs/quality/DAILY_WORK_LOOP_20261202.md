@@ -1,6 +1,6 @@
 # Daily work loop — M23
 
-Candidate build `phantom-live-20261202-275`, based on M22 main
+Candidate build `phantom-live-20261202-276`, based on M22 main
 `9911956161bc091688eac5bd6fa7d2536edae658`. This checkpoint closes the internal
 follow-up loop and connects real pending work with Overview and Analytics. It
 does not establish real owner sign-in, accepted provider accounts, incoming
@@ -105,3 +105,29 @@ claim of one uninterrupted full run. Final source inventory:1,241 files, SHA256
 The new registered groups also passed309 model/API/client checks and177 actual
 browser checks. Evolution preflight, change-memory and whitespace guards passed;
 the verified secret scan returned0 findings.
+
+
+## Older open-tab compatibility
+
+The foundation shipped as build275. A post-deployment compatibility audit found
+that the older build274 client discarded task status and its original review
+copy assumed follow-up stayed open. Status metadata therefore now has explicit
+schemaVersion2 with taskLifecycleVersion1. An old open tab rejects it and requires
+a page refresh instead of accepting an incorrect open-task projection. Activity
+keeps schemaVersion1. The updated client accepts both legacy status1 and current
+status2; a genuine legacy response without lifecycle support keeps task status
+unknown. Version2 without its required lifecycle marker is rejected.
+
+The actual shipped274 parser and HTTP client are tested against an actual current
+handled-task response. The updated HTTP bridge passes84 checks and extended
+client47; existing HTTP48/runtime54 and TypeScript remain passing. The follow-up
+changes one server version line and its client admission guard, plus cache
+stamps, tests and documentation; core task/receipt behavior is unchanged.
+
+All9 affected groups passed on build276: daily-loop API/client/model, its three
+browser suites, existing internal-workflow group, Pulse model/navigation,
+existing Pulse browser, intake browser, shared Analytics browser, change-memory
+and TypeScript. Source inventory remains1,241 files, SHA256
+`c26d578985b81a48268d361a8fad71365db8dbc905ad9ce4914677286c678bf6`.
+Reversing cache stamps and the two version-admission changes reproduces the
+foundation production source; four current-protocol test fixtures changed.

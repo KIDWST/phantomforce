@@ -105,7 +105,7 @@
 
 ## Recent, merged & live (newest first)
 - **2026-12-02 - close the daily work loop:** build
-  `phantom-live-20261202-275` adds revision-bound manager-recorded handled/reopen
+  `phantom-live-20261202-276` adds revision-bound manager-recorded handled/reopen
   commands, retained receipts, actual pending-work priority and scoped exact-row
   navigation. Internal workflows Analytics uses canonical UTC event dates and
   explicit partial coverage. Review, task status and external delivery remain

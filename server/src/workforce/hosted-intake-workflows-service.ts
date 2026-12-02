@@ -95,7 +95,7 @@ export function createHostedIntakeWorkflowService(options: Options) {
     }
     await admit(); const graphFence = await prepareWorkGraphViewFence(runs); graphFence.assertCurrent(); assertHead(actor.tenantId, original); if (ready() !== startupReady) workflowFailure("WORKFLOW_CHANGED");
     const visibleRuns = lease.canManage ? runs.map(projectHostedIntakeWorkflowRun) : [];
-    return issue({ ok: true as const, tenant_id: actor.tenantId, schemaVersion: 1 as const, taskLifecycleVersion: 1 as const, canManage: lease.canManage,
+    return issue({ ok: true as const, tenant_id: actor.tenantId, schemaVersion: 2 as const, taskLifecycleVersion: 1 as const, canManage: lease.canManage,
       ...(lease.canManage ? { recipeDefinition: hostedIntakeRecipeDefinition() } : {}), forms: form ? [{ formId: form.formId, enabled: form.enabled }] : [], workflows,
       runs: visibleRuns, counters: counts(runs, workflows.some(row => row.counters.received === null) ? null : workflows.reduce((sum, row) => sum + (row.counters.received || 0), 0)), externalSend: false as const }, actor, original, runs, lease.canManage);
   }

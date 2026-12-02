@@ -10,6 +10,16 @@
       "ownerDecision": "The resumed multi-workspace setup needs a complete daily work loop. A current manager explicitly records handled or reopens the exact hosted follow-up after inspecting its protected original. Target revision, original request nonce, actor and source stay bound; repeat replies preserve the original receipt while current task state remains authoritative. Review does not change task status and manual handling never proves a customer reply or delivery. Actual pending work takes Overview priority, scoped navigation only focuses metadata, and Analytics uses actual canonical event dates with explicit partial coverage.",
       "requiredPatterns": [
         {
+          "file": "app/js/intake-workflow-client.js",
+          "pattern": "\\[1, 2\\].includes\\(raw.schemaVersion\\)[\\s\\S]*raw.schemaVersion === 2 && lifecycle !== 1",
+          "description": "The current client admits legacy and current status protocols while requiring task lifecycle semantics for version2."
+        },
+        {
+          "file": "server/src/workforce/hosted-intake-workflows-service.ts",
+          "pattern": "schemaVersion: 2 as const, taskLifecycleVersion: 1 as const",
+          "description": "Old strict clients cannot silently discard current handled-task state and claim it is open."
+        },
+        {
           "file": "server/src/workforce/work-graph.ts",
           "pattern": "decideHostedIntakeFollowupTask[\\s\\S]*revision !== fields.expectedRevision[\\s\\S]*hosted_intake_task_status",
           "description": "The manager command uses canonical task revision and an internal receipt rather than browser plan flags."

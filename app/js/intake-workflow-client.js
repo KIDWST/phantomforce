@@ -46,8 +46,9 @@ function parseRun(row, lifecycle) {
 function enableFields(raw) { object(raw); return { workflowId: match(raw.workflowId, ID), expectedDefinitionVersion: integer(raw.expectedDefinitionVersion), expectedDefinitionDigest: match(raw.expectedDefinitionDigest, HASH), formId: match(raw.formId, OPAQUE), requestId: match(raw.requestId, OPAQUE), expectedRevision: integer(raw.expectedRevision) }; }
 export function newWorkflowRequestId() { const bytes = new Uint8Array(32); globalThis.crypto.getRandomValues(bytes); return btoa(String.fromCharCode(...bytes)).replace(/\+/gu, '-').replace(/\//gu, '_').replace(/=+$/u, ''); }
 export function parseIntakeWorkflowMetadata(raw, tenantId) {
-  object(raw); if (raw.ok !== true || raw.tenant_id !== tenantId || raw.schemaVersion !== 1 || raw.externalSend !== false) invalid();
+  object(raw); if (raw.ok !== true || raw.tenant_id !== tenantId || ![1, 2].includes(raw.schemaVersion) || raw.externalSend !== false) invalid();
   const lifecycle = raw.taskLifecycleVersion === undefined ? null : raw.taskLifecycleVersion === 1 ? 1 : invalid();
+  if (raw.schemaVersion === 2 && lifecycle !== 1) invalid();
   const canManage = bool(raw.canManage), forms = array(raw.forms, 1).map(form => ({ formId: match(object(form).formId, OPAQUE), enabled: bool(form.enabled) })), seen = new Set();
   const workflows = array(raw.workflows, 256).map(row => {
     object(row); const workflowId = match(row.workflowId, ID); if (seen.has(workflowId) || row.recipe !== 'hosted_intake_followup_v1' || !['off', 'enabled', 'paused', 'attention', 'preparing'].includes(row.state)) invalid(); seen.add(workflowId);

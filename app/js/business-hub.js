@@ -1,13 +1,13 @@
-import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261202-275";
-import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261202-275";
-import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261202-275";
-import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261202-275";
-import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261202-275";
-import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261202-275";
-import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261202-275";
-import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261202-275";
-import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261202-275";
-import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261202-275";
+import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261202-276";
+import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261202-276";
+import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261202-276";
+import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261202-276";
+import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261202-276";
+import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261202-276";
+import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261202-276";
+import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261202-276";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261202-276";
+import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261202-276";
 
 const mounted = new WeakMap();
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);

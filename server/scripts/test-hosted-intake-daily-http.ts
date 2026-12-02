@@ -1,10 +1,12 @@
 /** Actual HTTP/source/graph lifecycle. Synthetic temp state only; no provider,
  * real login, environment file or database is read by this fixture. */
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve, sep } from "node:path";
+import { fileURLToPath } from "node:url";
 import Fastify from "fastify";
 import type { AccessSession } from "../src/access/session.js";
 import { createWorkspaceIntake, patchWorkspaceIntake, submitWorkspaceIntake, triageWorkspaceIntake, workspaceIntakeDocumentPath } from "../src/business-workspaces/workspace-intake-store.js";
@@ -15,6 +17,11 @@ import { getWorkGraphDocument } from "../src/workforce/work-graph.js";
 import { graphChecksum } from "../src/workforce/work-graph-schema.js";
 
 const { parseIntakeWorkflowMetadata, parseIntakeWorkflowActivity, createIntakeWorkflowClient } = await import(new URL("../../app/js/intake-workflow-client.js", import.meta.url).href);
+// Test the exact shipped274 client, rather than a reconstruction of its schema
+// check. It must reject new task semantics before an old panel can claim open.
+const legacyClientSource = execFileSync("git", ["show", "9911956161bc091688eac5bd6fa7d2536edae658:app/js/intake-workflow-client.js"],
+  { cwd: fileURLToPath(new URL("../../", import.meta.url)), encoding: "utf8", maxBuffer: 1024 * 1024 });
+const legacyClient = await import("data:text/javascript;base64," + Buffer.from(legacyClientSource).toString("base64"));
 const directory = await mkdtemp(join(tmpdir(), "pf-intake-daily-http-")), root = join(directory, "definitions"), intakeRoot = join(directory, "intake"), graphRoot = join(directory, "graph"),
   tenant = "hot-flash-docs", peer = "gridiron-queens", userId = "synthetic-owner", sessionId = "synthetic-daily-session", origin = "https://app.phantomforce.online",
   base = "/api/workforce/workflows/intake-review", activityPath = base + "/activity?days=7", nonce = () => randomBytes(32).toString("base64url");
@@ -135,6 +142,7 @@ try {
   equal((await request(activityPath, undefined, peer)).statusCode, 403, "Peer workspaces cannot borrow activity facts");
   equal(parseIntakeWorkflowMetadata(metadata, tenant).taskLifecycleVersion, 1, "The actual extended metadata passes the real browser normalizer");
   equal(parseIntakeWorkflowActivity(activity, tenant, 7).totals, activity.totals, "The actual dated activity passes the strict browser normalizer");
+  equal(activity.schemaVersion, 1, "Activity retains its independent schema version one");
   const client = createIntakeWorkflowClient({ tenantId: tenant, getTenant: () => tenant, getToken: () => "synthetic-daily", getSessionId: () => sessionId, eventTarget: new EventTarget(),
     fetcher: async (url: string, init: RequestInit) => { const result = await app.inject({ method: init.method as "GET" | "POST", url, headers: { ...(init.headers as Record<string, string>), origin }, ...(init.body ? { payload: String(init.body) } : {}) }); return new Response(result.body, { status: result.statusCode, headers: { "content-type": "application/json" } }); } });
   const beforeClient = await client.status(), clientTarget = beforeClient.runs.find((row: { taskId: string }) => row.taskId === first.taskId);
@@ -142,6 +150,20 @@ try {
   equal([clientDecision.run.taskStatus, clientDecision.run.taskRevision, clientDecision.run.lastTaskDecisionReceiptId], ["done", clientTarget.taskRevision + 1, clientDecision.decision.receiptId], "The real client accepts an actual exact-revision manual HTTP receipt");
   const clientActivity = await client.activity(7); equal(clientActivity.totals.current, { openTasks: 1, handledTasks: 1, pendingReviews: 0 }, "The real activity client retains canonical current task state");
   equal((await client.status()).counters.handledTasks, 1, "Client metadata uses saved completion rather than a local checkbox"); client.destroy();
+  const actualStatus = (await request(base)).json(), currentStatus = parseIntakeWorkflowMetadata(actualStatus, tenant);
+  equal(actualStatus.schemaVersion, 2, "Actual status explicitly versions its changed task semantics");
+  equal(currentStatus.runs.find((row: { taskId: string }) => row.taskId === first.taskId).taskStatus, "done", "The current parser accepts actual version two and preserves handled state");
+  const unsafeOldProjection = legacyClient.parseIntakeWorkflowMetadata({ ...actualStatus, schemaVersion: 1 }, tenant);
+  equal(unsafeOldProjection.runs.find((row: { taskId: string }) => row.taskId === first.taskId).taskStatus, undefined, "The real shipped274 parser demonstrates why version one cannot carry handled semantics safely");
+  assert.throws(() => legacyClient.parseIntakeWorkflowMetadata(actualStatus, tenant), error => (error as { code?: string }).code === "workflow_invalid"); checks++;
+  let legacyAccepted: unknown;
+  const opened274 = legacyClient.createIntakeWorkflowClient({ tenantId: tenant, getTenant: () => tenant, getToken: () => "synthetic-daily", getSessionId: () => sessionId, eventTarget: new EventTarget(),
+    fetcher: async (url: string, init: RequestInit) => { const result = await app.inject({ method: init.method as "GET", url, headers: { ...(init.headers as Record<string, string>), origin } }); return new Response(result.body, { status: result.statusCode, headers: { "content-type": "application/json" } }); } });
+  try { await assert.rejects(async () => { legacyAccepted = await opened274.status(); }, error => (error as { code?: string }).code === "workflow_invalid"); checks++; }
+  finally { opened274.destroy(); }
+  equal(legacyAccepted, undefined, "An old opened274 client cannot accept the actual handled response or create a false-open projection");
+  const actualLegacy = { ...actualStatus, schemaVersion: 1, taskLifecycleVersion: undefined };
+  equal(parseIntakeWorkflowMetadata(actualLegacy, tenant).runs.find((row: { taskId: string }) => row.taskId === first.taskId).taskStatus, null, "The current parser still accepts genuine legacy metadata with explicitly unknown task status");
   equal(providerCalls, 0, "The daily task/activity lifecycle calls no provider, sender or arbitrary automation");
   console.log(`Hosted intake daily HTTP: ${checks} actual route/source/graph/activity checks passed; synthetic state only.`);
 } finally {

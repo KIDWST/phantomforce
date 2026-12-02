@@ -22,7 +22,7 @@ function metadata(tenant) {
     lastTaskDecisionAt: handled ? newer : null, lastTaskDecisionReceiptId: handled ? decisionReceipt : null,
     taskDecisions: handled ? [{ actionId: second ? '00000000-0000-4000-8000-00000000000c' : '00000000-0000-4000-8000-00000000000b', requestId: (second ? 'Y' : 'X').repeat(43), decision: 'handle', taskRevision: 2, status: 'done', recordedAt: newer, receiptId: decisionReceipt, externalSend: false }] : [],
     outcomeReceiptId: pending ? null : second ? '00000000-0000-4000-8000-00000000000a' : '00000000-0000-4000-8000-000000000009' }; };
-  return { ok: true, tenant_id: tenant, schemaVersion: 1, taskLifecycleVersion: 1, canManage: !member, externalSend: false, counters,
+  return { ok: true, tenant_id: tenant, schemaVersion: 2, taskLifecycleVersion: 1, canManage: !member, externalSend: false, counters,
     forms: member ? [] : [{ formId, enabled: true }], workflows: member ? [] : [{ workflowId: 'hosted_intake_followup', name: 'Review new intake submissions', recipe: 'hosted_intake_followup_v1', definitionVersion: 1, definitionDigest: 'a'.repeat(64), supported: true, state: 'enabled', revision: 2, activationId, canEnable: false, counters, lastRunAt: newer }], runs: member ? [] : [run(), run(true)] };
 }
 const families = new Map([['/api/business-workspaces/mailboxes', 'gmail'], ['/api/business-workspaces/youtube', 'youtube'], ['/api/business-workspaces/facebook-pages', 'facebook'], ['/api/business-workspaces/instagram', 'instagram'], ['/phantom-ai/ops/social-analytics/status', 'generic']]);

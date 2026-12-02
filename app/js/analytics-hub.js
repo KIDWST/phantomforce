@@ -4,12 +4,12 @@
 import {
   store, session, currentTenantId, moneyView, fmtMoney,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261202-275";
-import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261202-275";
-import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261202-275";
-import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261202-275";
-import { createAnalyticsSourceClient, readAnalyticsBrowserSources, analyticsImportKey } from "./analytics-source-client.js?v=phantom-live-20261202-275";
-import { mountWorkflowActivity } from "./workflow-activity.js?v=phantom-live-20261202-275";
+} from "./store.js?v=phantom-live-20261202-276";
+import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261202-276";
+import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261202-276";
+import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261202-276";
+import { createAnalyticsSourceClient, readAnalyticsBrowserSources, analyticsImportKey } from "./analytics-source-client.js?v=phantom-live-20261202-276";
+import { mountWorkflowActivity } from "./workflow-activity.js?v=phantom-live-20261202-276";
 
 // V2 intentionally resets the old operations-first selection once so this
 // release opens on social media. After that, an explicit user choice sticks.
