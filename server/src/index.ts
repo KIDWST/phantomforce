@@ -1473,6 +1473,7 @@ app.get("/health", async () => {
        when a git pull delivered new server code and Hermes must restart */
     commit: runningCommit,
     contractsSourceHash: process.env.PHANTOMFORCE_CONTRACTS_HASH || null,
+    workforceStartupReady: workforceMaintenanceReady(),
     contracts: {
       actions: Object.keys(ACTION_SCHEMAS),
       falconJobs: Object.keys(FALCON_JOB_SCHEMAS),

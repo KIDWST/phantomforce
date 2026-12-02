@@ -10,6 +10,16 @@
       "ownerDecision": "The resumed setup goal needs an actual incoming-work loop. Explicit manager Enable authorizes only the fixed hosted-intake recipe and only submissions after an exact captured source-ID boundary. Saved browser plans and generic definitions never grant execution. Tasks and review receipts retain generic protected references; private originals require current manager access. Recording a review leaves the follow-up task open and sends nothing. Recovery requires authenticated proven writer quiescence and preserves unknown artifacts.",
       "requiredPatterns": [
         {
+          "file": "server/src/index.ts",
+          "pattern": "workforceStartupReady: workforceMaintenanceReady\\(\\)",
+          "description": "Health exposes the actual startup gate without claiming workflow activation or business activity."
+        },
+        {
+          "file": "server/src/load-env.ts",
+          "pattern": "const workforceGeneration[\\s\\S]*config\\([\\s\\S]*PHANTOMFORCE_WORKFORCE_MAINTENANCE_READY = workforceMaintenanceReady[\\s\\S]*workforce-paused",
+          "description": "Durable dotenv settings cannot replace the captured launcher readiness evidence."
+        },
+        {
           "file": "server/src/workforce/hosted-intake-workflows-service.ts",
           "pattern": "enabledByUserId[\\s\\S]*activation\\.boundary\\.includes[\\s\\S]*externalSend: false",
           "description": "Runtime keeps current enabling principal, exact historic exclusion and honest internal metadata."

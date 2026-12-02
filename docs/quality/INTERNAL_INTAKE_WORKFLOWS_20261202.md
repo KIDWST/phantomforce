@@ -126,3 +126,21 @@ PowerShell5 and PowerShell7. The initial failed release stopped at a stale CRM
 route-location fixture, which was corrected without weakening its assertion.
 
 Final staged whitespace check removed one empty EOF line from the startup helper. All nonempty helper source lines were byte-identical; the source inventory records both hashes.
+
+## Startup readiness observation
+
+The post-deployment check found that scheduled launcher output was not retained,
+so the exact workflow startup gate could not be independently observed. A narrow
+backend follow-up exposes `workforceStartupReady` in `/health`, using the actual
+captured maintenance gate. It exposes no generation, paths, workspace identities,
+counts or source data. Core `ok` stays independent so a workflow startup issue does
+not misrepresent unrelated API availability. The boolean attests the launcher
+gate; it never establishes an enabled workflow, owner consent or received work.
+The registered internal-workflow group also exercises this actual health handler
+and actual gate through isolated Fastify requests and synthetic environments.
+The environment loader preserves the launcher's exact validated readiness pair
+through dotenv loading; a saved setting cannot supply missing launch evidence.
+Isolated child-process dotenv checks exercise this without reading a real env
+file or account. Existing connector and database environment rules are retained.
+
+The readiness follow-up passed441 registered internal-workflow checks, the dedicated startup46, existing Google/social dotenv9/35, TypeScript, change-memory872 and a verified secret scan with0 findings. Its source inventory is 1228 files, SHA256 `7c7b1c37693aa5aa6498d746e0d3a55a7842b8f62f55971633bf3c1551c0a10b`. The app assets and build274 are unchanged.
