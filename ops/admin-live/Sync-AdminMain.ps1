@@ -7,14 +7,20 @@ param(
 )
 
 $ErrorActionPreference = "Stop"
-. (Join-Path $PSScriptRoot "hermes-runtime-state.ps1")
+# Capture the AST PowerShell actually loaded. Rereading this file later cannot
+# identify a stale invocation whose checkout changed before lock acquisition.
+$loadedSyncBlock = $MyInvocation.MyCommand.ScriptBlock
+if (-not $loadedSyncBlock -and $MyInvocation.MyCommand -is [scriptblock]) { $loadedSyncBlock = $MyInvocation.MyCommand }
+$loadedSyncExtent = if ($loadedSyncBlock) { $loadedSyncBlock.Ast.Extent.Text } else { $null }
+$loadedSyncFile = if ($loadedSyncBlock) { $loadedSyncBlock.Ast.Extent.File } else { $null }
 
 # Retired watchers can retain their original -RepoRoot for days. They must not
 # reclaim production ports from an editing checkout after a successful release.
 if ($Port -eq 5177 -and [Environment]::OSVersion.Platform -eq [PlatformID]::Win32NT) {
   $canonicalLiveRoot = (Resolve-Path -LiteralPath "G:\Codex\Documents\Codex\deployments\phantomforce-live").Path
   $requestedLiveRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
-  if ($requestedLiveRoot -ne $canonicalLiveRoot) {
+  $executingLiveRoot = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..\..')).Path
+  if ($requestedLiveRoot -ne $canonicalLiveRoot -or $executingLiveRoot -ne $canonicalLiveRoot) {
     Write-Warning "Redirecting retired live updater to the dedicated deployment checkout."
     $canonicalSync = Join-Path $canonicalLiveRoot "ops\admin-live\Sync-AdminMain.ps1"
     & $canonicalSync -RepoRoot $canonicalLiveRoot -Port $Port -HermesPort $HermesPort -RestartServer:$RestartServer -SkipHermes:$SkipHermes
@@ -32,6 +38,19 @@ function Invoke-Git {
     return ""
   }
   return ($output -join "`n")
+}
+
+function ConvertTo-PFSyncSourceText([string]$Text) { return $Text.TrimStart([char]0xfeff).Replace("`r`n","`n").TrimEnd([char]10) }
+function Open-PFSyncSource([string]$Path) {
+  $file = Get-Item -LiteralPath $Path -Force -ErrorAction Stop
+  if ($file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) -or $file.Length -gt 262144) { throw 'SYNC_SOURCE_CHANGED' }
+  $stream = [IO.File]::Open($file.FullName,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
+  try {
+    $buffer = [byte[]]::new(262145); $length = 0
+    while ($length -lt $buffer.Length) { $read = $stream.Read($buffer,$length,$buffer.Length-$length); if ($read -eq 0) { break }; $length += $read }
+    if ($length -gt 262144) { throw 'SYNC_SOURCE_CHANGED' }
+    return [pscustomobject]@{ path=$file.FullName;stream=$stream;text=([Text.UTF8Encoding]::new($false,$true)).GetString($buffer,0,$length) }
+  } catch { $stream.Dispose(); throw }
 }
 
 function Write-Manifest {
@@ -87,6 +106,8 @@ $lockPath = Join-Path $stateDir "sync.lock"
 $logPath = Join-Path $stateDir "sync.log"
 $lock = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
 $receipt = $null
+$sourceCoherent = $false
+$local = $null
 
 function Write-SyncLog {
   param([string]$Line)
@@ -95,6 +116,51 @@ function Write-SyncLog {
 }
 
 try {
+  # This is the first source admission, under the SAME lock as every updater.
+  # Do not import a helper from a different checkout generation or overwrite a
+  # newer updater's receipt when this parsed invocation is stale.
+  $syncSourcePath = Join-Path $PSScriptRoot 'Sync-AdminMain.ps1'
+  $helperSourcePath = Join-Path $PSScriptRoot 'hermes-runtime-state.ps1'
+  $syncSnapshot = $null; $helperSnapshot = $null
+  try {
+    if (-not $loadedSyncExtent -or -not $loadedSyncFile -or
+      [IO.Path]::GetFullPath($loadedSyncFile) -ine [IO.Path]::GetFullPath($syncSourcePath) -or
+      [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\..')).TrimEnd('\','/') -ine $RepoRoot.TrimEnd('\','/')) { throw 'SYNC_SOURCE_CHANGED' }
+    $syncSnapshot = Open-PFSyncSource $syncSourcePath; $helperSnapshot = Open-PFSyncSource $helperSourcePath
+    # ParseFile uses the SAME host decoder as the executing file (not implicit
+    # UTF-8 comparisons against PS5's ANSI-loaded non-BOM script). Git blob OIDs
+    # separately prove exact committed bytes with checkout EOL rules applied.
+    $tokens = $null; $parseErrors = $null
+    $diskAst = [Management.Automation.Language.Parser]::ParseFile($syncSourcePath,[ref]$tokens,[ref]$parseErrors)
+    if ($parseErrors -or (ConvertTo-PFSyncSourceText $loadedSyncExtent) -cne (ConvertTo-PFSyncSourceText $diskAst.Extent.Text)) { throw 'SYNC_SOURCE_CHANGED' }
+    $coherentHead = (Invoke-Git rev-parse HEAD).Trim()
+    if ($coherentHead -cnotmatch '^[a-f0-9]{40}$') { throw 'SYNC_SOURCE_CHANGED' }
+    foreach ($relativeSource in @('ops/admin-live/Sync-AdminMain.ps1','ops/admin-live/hermes-runtime-state.ps1')) {
+      $committedOid = (Invoke-Git rev-parse ($coherentHead + ':' + $relativeSource)).Trim()
+      $diskOid = (Invoke-Git hash-object --path $relativeSource (Join-Path $RepoRoot $relativeSource)).Trim()
+      if ($committedOid -cnotmatch '^[a-f0-9]{40}$' -or $diskOid -cne $committedOid) { throw 'SYNC_SOURCE_CHANGED' }
+    }
+    if ((Invoke-Git rev-parse HEAD).Trim() -cne $coherentHead) { throw 'SYNC_SOURCE_CHANGED' }
+    $helperBlock = [scriptblock]::Create($helperSnapshot.text.TrimStart([char]0xfeff))
+    $helperFunctions = @($helperBlock.Ast.EndBlock.Statements | Where-Object { $_ -is [Management.Automation.Language.FunctionDefinitionAst] })
+    $helperContract = @{
+      'Test-HermesRuntimeAligned'=@('Health','Commit','ContractsSourceHash')
+      'Test-PFAdminSyncReceipt'=@('StaticHealth','HermesHealth','RepoRoot','Commit','ContractsSourceHash','StaticSourceHash','StartupLines','HermesLaunchFailed','SkipHermes')
+      'Wait-PFAdminSyncReceipt'=@('RepoRoot','Commit','ContractsSourceHash','StaticSourceHash','Port','HermesPort','StartupLines','HermesLaunchFailed','SkipHermes')
+    }
+    foreach ($requiredHelper in $helperContract.Keys) {
+      $definition = @($helperFunctions | Where-Object { $_.Name -ieq $requiredHelper })
+      if ($definition.Count -ne 1) { throw 'SYNC_SOURCE_CHANGED' }
+      $parameters = @(@($definition[0].Parameters)+@($definition[0].Body.ParamBlock.Parameters) | Where-Object { $_ } | ForEach-Object { $_.Name.VariablePath.UserPath })
+      foreach ($requiredParameter in $helperContract[$requiredHelper]) { if (@($parameters | Where-Object { $_ -ieq $requiredParameter }).Count -ne 1) { throw 'SYNC_SOURCE_CHANGED' } }
+    }
+    # Import the verified snapshot, never a second mutable path lookup. Keep its
+    # definitions through this invocation's own merge; release source handles
+    # before allowing that merge to replace the files.
+    . $helperBlock
+  } catch { throw 'SYNC_SOURCE_CHANGED' }
+  finally { if ($helperSnapshot) { $helperSnapshot.stream.Dispose() }; if ($syncSnapshot) { $syncSnapshot.stream.Dispose() } }
+  $sourceCoherent = $true
   $branch = (Invoke-Git rev-parse --abbrev-ref HEAD).Trim()
   if ($branch -ne "main") {
     $summary = "skipped: checkout is on '$branch', not main"
@@ -265,7 +331,7 @@ try {
   Write-Output "PhantomForce admin main $summary"
 } catch {
   $code = if ($_.Exception.Message -cmatch '^SYNC_[A-Z_]{1,60}$') { $_.Exception.Message } else { 'SYNC_VERIFICATION_FAILED' }
-  if ($local -cmatch '^[a-f0-9]{40}$') { Write-Manifest -Commit $local -Branch $branch -Status 'blocked' -Reason $code -StartupObservation $(if($receipt){$receipt.nativeStartupObservation}else{'not_observed'}) }
+  if ($sourceCoherent -and $local -cmatch '^[a-f0-9]{40}$') { Write-Manifest -Commit $local -Branch $branch -Status 'blocked' -Reason $code -StartupObservation $(if($receipt){$receipt.nativeStartupObservation}else{'not_observed'}) }
   Write-SyncLog "FAILED: $code"
   throw "PhantomForce sync was not verified ($code). Existing private data was not restored or replaced."
 } finally {
