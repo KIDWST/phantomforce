@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 import * as api from '../ops/admin-live/release-checkpoint.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url)), temporary = mkdtempSync(path.join(tmpdir(), 'pf-checkpoint-state-')), repo = path.join(temporary, 'repository'), data = path.join(temporary, 'persistent-state');
-const baseCommit = 'd010ed60a04f8a7dc306f8aa4d218503bd6d8369', args = process.argv.slice(2), worker = path.join(root, 'server/scripts/fixtures/checkpoint-state-worker.mjs');
+const args = process.argv.slice(2), worker = path.join(root, 'server/scripts/fixtures/checkpoint-state-worker.mjs');
 const env = { ...process.env, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: path.join(temporary, 'empty-gitconfig'), GIT_TERMINAL_PROMPT: '0', GIT_AUTHOR_NAME: 'Synthetic state fixture', GIT_AUTHOR_EMAIL: 'fixture@example.test', GIT_COMMITTER_NAME: 'Synthetic state fixture', GIT_COMMITTER_EMAIL: 'fixture@example.test' };
 writeFileSync(env.GIT_CONFIG_GLOBAL, '');
 for (const name of ['GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS', 'GIT_ASKPASS', 'SSH_ASKPASS']) delete env[name];
@@ -19,6 +19,42 @@ let checks = 0;
 const equal = (actual, expected, message) => { assert.deepEqual(actual, expected, message); checks++; };
 const hash = bytes => createHash('sha256').update(bytes).digest('hex');
 function command(where, commandArgs) { const result = spawnSync('git', ['-C', where, ...commandArgs], { env, windowsHide: true, encoding: 'utf8', timeout: 120000, maxBuffer: 8 * 1024 * 1024 }); if (result.status !== 0 || result.error) throw Error('Synthetic Git command failed: ' + commandArgs[0] + '\n' + result.stderr); return result.stdout.trim(); }
+function packageArguments(argv) {
+  if (!argv.length) return null;
+  assert.ok(argv.length === 4 && argv[0] === '--package' && typeof argv[1] === 'string' && argv[1].length > 0 && argv[2] === '--sha256' && /^[a-f0-9]{64}$/u.test(argv[3]), 'Only --package <directory> --sha256 <exact lowercase SHA-256 pin> is accepted');
+  return { directory: argv[1], pin: argv[3] };
+}
+function inputRelease(argv) {
+  const parsed = packageArguments(argv);
+  if (!parsed) return { baseCommit: api.inspectRelease(root, command(root, ['rev-parse', 'HEAD'])).commit };
+  // Verify the exact external bytes before allowing their base to select any
+  // Git object or fetch. The caller supplies committed public baseline source.
+  const packageDirectory = realpathSync(parsed.directory), manifest = api.readPackage(packageDirectory, parsed.pin);
+  assert.deepEqual(api.inspectRelease(root, manifest.base.commit), manifest.base, 'Verified package base must match its exact committed tree and parent');
+  return { packageDirectory, manifestSha256: parsed.pin, manifest, baseCommit: manifest.base.commit };
+}
+function negativeInputs(packageDirectory, manifestSha256, manifest) {
+  for (const invalid of [
+    ['--package', packageDirectory], ['--package', packageDirectory, '--sha256', 'f'.repeat(63)],
+    ['--package', packageDirectory, '--sha256', 'F'.repeat(64)], ['--package', packageDirectory, '--sha256', 'g'.repeat(64)],
+    ['--base', manifest.base.commit, '--sha256', manifestSha256],
+    ['--sha256', manifestSha256, '--package', packageDirectory],
+    ['--package', packageDirectory, '--sha256', manifestSha256, '--base', manifest.base.commit],
+  ]) { assert.throws(() => packageArguments(invalid), /Only --package/u); checks++; }
+  const wrongPin = (manifestSha256[0] === '0' ? '1' : '0') + manifestSha256.slice(1);
+  assert.throws(() => inputRelease(['--package', packageDirectory, '--sha256', wrongPin]), /CHECKPOINT_MANIFEST_PIN_MISMATCH/u); checks++;
+  const invalidDirectory = path.join(temporary, 'invalid-base-package'); mkdirSync(invalidDirectory);
+  for (const file of ['runner.mjs', 'release.bundle']) copyFileSync(path.join(packageDirectory, file), path.join(invalidDirectory, file));
+  for (const [mutate, error] of [
+    [value => { value.base.commit = 'not-a-commit'; value.candidate.parent = value.base.commit; }, /CHECKPOINT_RELEASE_INVALID/u],
+    [value => { value.base.commit = '0'.repeat(40); value.candidate.parent = value.base.commit; }, /CHECKPOINT_GIT_OPERATION_FAILED/u],
+    [value => { value.base.parent = '0'.repeat(40); }, /Verified package base must match/u],
+  ]) {
+    const invalid = structuredClone(manifest); mutate(invalid); const bytes = Buffer.from(JSON.stringify(invalid) + '\n');
+    writeFileSync(path.join(invalidDirectory, 'manifest.json'), bytes);
+    assert.throws(() => inputRelease(['--package', invalidDirectory, '--sha256', hash(bytes)]), error); checks++;
+  }
+}
 function dependencies(where) {
   // Third-party dependencies may be reused, but the workspace contracts MUST
   // resolve inside this exact checkout, as the real preparation guard requires.
@@ -41,6 +77,8 @@ function runPhase(phase, source, expectedCode = 0) {
 }
 const originalGitEnvironment = Object.fromEntries(['GIT_CONFIG_NOSYSTEM', 'GIT_CONFIG_GLOBAL', 'GIT_TERMINAL_PROMPT', 'GIT_AUTHOR_NAME', 'GIT_AUTHOR_EMAIL', 'GIT_COMMITTER_NAME', 'GIT_COMMITTER_EMAIL', 'GIT_CONFIG_COUNT', 'GIT_CONFIG_PARAMETERS', 'GIT_ASKPASS', 'SSH_ASKPASS'].map(key => [key, process.env[key]]));
 try {
+  let { baseCommit, manifest, manifestSha256, packageDirectory } = inputRelease(args);
+  const packageMode = Boolean(manifest);
   // Fetch ONLY baseline ancestry into an independent object store. A shared
   // clone could accidentally satisfy missing C/R/C2 bundle objects using the
   // caller's object store and turn an incomplete package into a false pass.
@@ -49,10 +87,7 @@ try {
   command(repo, ['config', 'core.autocrlf', process.platform === 'win32' ? 'true' : 'false']);
   command(repo, ['remote', 'add', 'origin', api.CANONICAL_REMOTE]);
   equal(existsSync(path.join(repo, '.git/objects/info/alternates')), false, 'The fixture cannot borrow future commit objects from the caller');
-  let manifest, manifestSha256, packageDirectory;
-  if (args.length) {
-    assert.deepEqual(args.filter((_value, index) => index % 2 === 0), ['--package', '--sha256'], 'Only a package with its external exact-byte SHA-256 pin is accepted');
-    packageDirectory = realpathSync(args[1]); manifestSha256 = args[3]; manifest = api.readPackage(packageDirectory, manifestSha256);
+  if (packageMode) {
     const absent = spawnSync('git', ['-C', repo, 'cat-file', '-e', manifest.candidate.commit + '^{commit}'], { env, windowsHide: true, encoding: 'utf8' });
     equal(absent.status !== 0, true, 'Candidate code is unavailable before importing the actual prepared bundle');
     command(repo, ['bundle', 'verify', path.join(packageDirectory, 'release.bundle')]);
@@ -73,12 +108,13 @@ try {
     packageDirectory = path.join(temporary, 'prepared-package'); const prepared = api.preparePackage({ repoRoot: repo, baseCommit, candidateCommit: command(repo, ['rev-parse', 'HEAD']), outputDirectory: packageDirectory });
     manifest = prepared.manifest; manifestSha256 = prepared.manifestSha256;
   }
-  equal(manifest.base.commit, baseCommit, 'Continuity starts from exact verified M23, not an earlier incompatible writer');
-  equal(manifest.rollback.tree, manifest.base.tree, 'Rollback is exact whole-tree M23'); equal(manifest.return.tree, manifest.candidate.tree, 'Return is exact candidate tree');
+  negativeInputs(packageDirectory, manifestSha256, manifest);
+  equal(manifest.base.commit, baseCommit, 'Continuity starts from the verified package base or captured current HEAD');
+  equal(manifest.rollback.tree, manifest.base.tree, 'Rollback is the exact whole baseline tree'); equal(manifest.return.tree, manifest.candidate.tree, 'Return is exact candidate tree');
   for (const phase of ['base', 'candidate', 'rollback', 'return']) {
     equal(api.protectedTreeHash(repo, manifest[phase].commit), manifest.protectedTreeHash, 'Every actual phase preserves all app/server/package/dependency/startup bytes outside the explicit ops-only allowlist');
   }
-  if (args.length) { command(repo, ['checkout', '--quiet', '--detach', manifest.base.commit]); dependencies(repo); }
+  if (packageMode) { command(repo, ['checkout', '--quiet', '--detach', manifest.base.commit]); dependencies(repo); }
   function advance(phase) {
     // One isolated checkout, sequential exact commits, fresh processes: no
     // imported module or authority lease can accidentally survive a phase.
@@ -99,7 +135,7 @@ try {
   }
   equal(pending.length, 1, 'Return leaves the interrupted pending writer preserved');
   const control = JSON.parse(readFileSync(path.join(data, 'fixture-control.json'))); equal(control.authority, { role: 'member', expired: true }, 'Normal rollback never restores earlier authorization');
-  console.log(JSON.stringify({ ok: true, suite: 'release-checkpoint-state', checks, syntheticOnly: true, actualPreparedPackage: args.length > 0, manifestSha256, phases: Object.fromEntries(['base', 'candidate', 'rollback', 'return'].map(phase => [phase, manifest[phase].commit])), stateRestores: 0, providerCallsAfterSeed: 0, pendingSha256: hash(readFileSync(path.join(residue, pending[0]))) }));
+  console.log(JSON.stringify({ ok: true, suite: 'release-checkpoint-state', checks, syntheticOnly: true, actualPreparedPackage: packageMode, manifestSha256, phases: Object.fromEntries(['base', 'candidate', 'rollback', 'return'].map(phase => [phase, manifest[phase].commit])), stateRestores: 0, providerCallsAfterSeed: 0, pendingSha256: hash(readFileSync(path.join(residue, pending[0]))) }));
 } finally {
   for (const [key, value] of Object.entries(originalGitEnvironment)) { if (value === undefined) delete process.env[key]; else process.env[key] = value; }
   const absolute = realpathSync(temporary), parent = realpathSync(tmpdir()); assert.ok(path.dirname(absolute) === parent && path.basename(absolute).startsWith('pf-checkpoint-state-'));
