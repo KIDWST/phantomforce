@@ -39,7 +39,8 @@ function Write-Manifest {
     [string]$Commit,
     [string]$Branch,
     [ValidateSet("ok", "blocked")][string]$Status = "ok",
-    [string]$Reason = ""
+    [string]$Reason = "",
+    [ValidateSet('not_observed','launcher_reported_partial','launcher_reported_ready','launcher_reported_attention')][string]$StartupObservation = 'not_observed'
   )
   $manifestPath = Join-Path $RepoRoot "app\.phantomforce-sync.json"
   $attemptedAt = (Get-Date).ToUniversalTime().ToString("yyyy-MM-ddTHH:mm:ssZ")
@@ -61,6 +62,8 @@ function Write-Manifest {
     sync_reason = ""
     served_direct = $true
     port = $Port
+    verification_scope = "local-source-static-api-workforce"
+    native_startup_observation = $StartupObservation
   }
   if ($Status -eq "blocked") {
     $payload.sync_status = "blocked"
@@ -83,6 +86,7 @@ New-Item -ItemType Directory -Force -Path $stateDir | Out-Null
 $lockPath = Join-Path $stateDir "sync.lock"
 $logPath = Join-Path $stateDir "sync.log"
 $lock = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+$receipt = $null
 
 function Write-SyncLog {
   param([string]$Line)
@@ -136,8 +140,7 @@ try {
     # flow exited here, which also skipped the local UI/API health repair and
     # could leave production sign-in down until connectivity returned.
     $gitFetchAvailable = $false
-    $gitError = ($_.Exception.Message -replace "[\r\n]+", " ").Trim()
-    Write-SyncLog "git sync unavailable; continuing local health repair: $gitError"
+    Write-SyncLog "git sync unavailable; continuing local health repair"
     Write-Warning "Git sync is unavailable; continuing with the current verified checkout and repairing local services."
   }
 
@@ -148,8 +151,6 @@ try {
       $local = (Invoke-Git rev-parse HEAD).Trim()
     }
   }
-
-  Write-Manifest -Commit $local -Branch $branch
 
   # Restart when needed: port empty, explicitly asked, or the RUNNING server's
   # code no longer matches the file on disk (a pull delivered a new server).
@@ -189,8 +190,11 @@ try {
   # Intelligence, Asset Cloud, PhantomPlay, agent runs — only go live when THIS
   # process restarts. Same pattern: Hermes reports the commit it is running on
   # /health; when a pull delivered a newer commit (or Hermes isn't answering),
-  # restart it. Failures here never abort the sync — the UI is already updated.
+  # restart it. The bounded final receipt below reports an unverified API as a
+  # failed sync even if static files were already updated.
   $hermesRestarted = $false
+  $hermesLaunchFailed = $false
+  $hermesStartupLines = @()
   if (-not $SkipHermes) {
     try {
       $needHermesRestart = [bool]$RestartServer
@@ -214,20 +218,56 @@ try {
         }
       }
       if ($needHermesRestart) {
-        & (Join-Path $PSScriptRoot "Start-Hermes.ps1") -RepoRoot $RepoRoot -Port $HermesPort -Commit $local -StopExisting
+        # Pin the actual on-disk source again; never relabel another checkout or
+        # a changed HEAD with the earlier requested commit.
+        if ((Invoke-Git rev-parse HEAD).Trim() -cne $local -or (Invoke-Git status --porcelain --untracked-files=normal).Trim()) { throw 'SYNC_SOURCE_CHANGED' }
+        $hermesStartupLines = @(& (Join-Path $PSScriptRoot "Start-Hermes.ps1") -RepoRoot $RepoRoot -Port $HermesPort -Commit $local -StopExisting)
+        foreach ($startupLine in $hermesStartupLines) { Write-Output $startupLine }
         $hermesRestarted = $true
       }
     } catch {
-      Write-SyncLog "Hermes restart check failed (non-fatal): $($_.Exception.Message)"
+      $hermesLaunchFailed = $true
+      Write-SyncLog "Hermes restart or source verification requires review; final sync remains unverified"
     }
   }
 
-  $summary = "synced at $($local.Substring(0, 7)); serving 127.0.0.1:$Port$(if ($needRestart) { ' (ui restarted)' } else { '' })$(if ($hermesRestarted) { ' (hermes restarted)' } else { '' })"
+  # Git completion and launcher return are not activation receipts. Bound the
+  # final read-only checks, then recheck source after the reads before publishing
+  # success. Native Google/Meta/social readiness is not exposed by health and is
+  # never inferred from workforce readiness or configured credentials.
+  if ((Invoke-Git rev-parse --abbrev-ref HEAD).Trim() -cne 'main' -or (Invoke-Git rev-parse HEAD).Trim() -cne $local -or (Invoke-Git status --porcelain --untracked-files=normal).Trim()) { throw 'SYNC_SOURCE_CHANGED' }
+  $staticSourceHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $PSScriptRoot 'admin-static-server.mjs')).Hash.Substring(0,16).ToLowerInvariant()
+  $expectedContractsHash = ''
+  if (-not $SkipHermes) {
+    $finalContractsText = & node (Join-Path $RepoRoot 'scripts\ensure-workspace-contracts.mjs') --repo-root $RepoRoot --check
+    if ($LASTEXITCODE -ne 0) { throw 'SYNC_CONTRACTS_UNVERIFIED' }
+    try { $expectedContractsHash = [string](($finalContractsText | ConvertFrom-Json).sourceHash) } catch { throw 'SYNC_CONTRACTS_UNVERIFIED' }
+    if ($expectedContractsHash -cnotmatch '^[a-f0-9]{64}$') { throw 'SYNC_CONTRACTS_UNVERIFIED' }
+  }
+  $receipt = Wait-PFAdminSyncReceipt -RepoRoot $RepoRoot -Commit $local -ContractsSourceHash $expectedContractsHash -StaticSourceHash $staticSourceHash -Port $Port -HermesPort $HermesPort -StartupLines $hermesStartupLines -HermesLaunchFailed $hermesLaunchFailed -SkipHermes:$SkipHermes
+  if (-not $SkipHermes) {
+    $currentContractsText = & node (Join-Path $RepoRoot 'scripts\ensure-workspace-contracts.mjs') --repo-root $RepoRoot --check
+    if ($LASTEXITCODE -ne 0) { throw 'SYNC_CONTRACTS_UNVERIFIED' }
+    try { $currentContractsHash = [string](($currentContractsText | ConvertFrom-Json).sourceHash) } catch { throw 'SYNC_CONTRACTS_UNVERIFIED' }
+    if ($currentContractsHash -cne $expectedContractsHash) { throw 'SYNC_CONTRACTS_UNVERIFIED' }
+  }
+  if ((Invoke-Git rev-parse --abbrev-ref HEAD).Trim() -cne 'main' -or (Invoke-Git rev-parse HEAD).Trim() -cne $local -or (Invoke-Git status --porcelain --untracked-files=normal).Trim() -or
+    (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $PSScriptRoot 'admin-static-server.mjs')).Hash.Substring(0,16).ToLowerInvariant() -cne $staticSourceHash) { throw 'SYNC_SOURCE_CHANGED' }
+  if ($SkipHermes -and $receipt.reason -ceq 'SYNC_HERMES_SKIPPED') {
+    Write-Manifest -Commit $local -Branch $branch -Status 'blocked' -Reason 'API verification was explicitly skipped; only local static source was verified.'
+    $summary = "UI verified at $($local.Substring(0,7)); API verification skipped"
+    Write-SyncLog $summary; Write-Output "PhantomForce admin main $summary."; return
+  }
+  if (-not $receipt.verified) { throw $receipt.reason }
+  Write-Manifest -Commit $local -Branch $branch -StartupObservation $receipt.nativeStartupObservation
+  $summary = if ($gitFetchAvailable) { "synced and verified at $($local.Substring(0, 7)); serving 127.0.0.1:$Port" } else { "local deployment verified at $($local.Substring(0, 7)); remote update unavailable" }
   Write-SyncLog $summary
   Write-Output "PhantomForce admin main $summary"
 } catch {
-  Write-SyncLog "FAILED: $($_.Exception.Message)"
-  throw
+  $code = if ($_.Exception.Message -cmatch '^SYNC_[A-Z_]{1,60}$') { $_.Exception.Message } else { 'SYNC_VERIFICATION_FAILED' }
+  if ($local -cmatch '^[a-f0-9]{40}$') { Write-Manifest -Commit $local -Branch $branch -Status 'blocked' -Reason $code -StartupObservation $(if($receipt){$receipt.nativeStartupObservation}else{'not_observed'}) }
+  Write-SyncLog "FAILED: $code"
+  throw "PhantomForce sync was not verified ($code). Existing private data was not restored or replaced."
 } finally {
   $lock.Dispose()
 }
