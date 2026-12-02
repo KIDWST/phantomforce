@@ -53,6 +53,18 @@ function Open-PFSyncSource([string]$Path) {
   } catch { $stream.Dispose(); throw }
 }
 
+function Get-PFAdminStaticSourceHash {
+  # This command must also work in a fresh Node -> Windows PowerShell5 child
+  # where the optional Get-FileHash command is unavailable. Hash exact bytes of
+  # the fixed public static source; do not change module paths or imports.
+  $hash = [Security.Cryptography.SHA256]::Create()
+  $stream = $null
+  try {
+    $stream = [IO.File]::OpenRead((Join-Path $PSScriptRoot 'admin-static-server.mjs'))
+    return ([BitConverter]::ToString($hash.ComputeHash($stream))).Replace('-','').Substring(0,16).ToLowerInvariant()
+  } finally { if ($stream) { $stream.Dispose() }; $hash.Dispose() }
+}
+
 function Write-Manifest {
   param(
     [string]$Commit,
@@ -229,8 +241,7 @@ try {
   } elseif (-not $needRestart) {
     try {
       $health = Invoke-RestMethod -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 6
-      $serverFile = Join-Path $PSScriptRoot "admin-static-server.mjs"
-      $diskHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $serverFile).Hash.Substring(0, 16).ToLower()
+      $diskHash = Get-PFAdminStaticSourceHash
       $runningHash = [string]$health.source_hash
       # Identical server code can still be serving a stale sibling checkout.
       $runningRoot = [string]$health.root
@@ -302,7 +313,7 @@ try {
   # success. Native Google/Meta/social readiness is not exposed by health and is
   # never inferred from workforce readiness or configured credentials.
   if ((Invoke-Git rev-parse --abbrev-ref HEAD).Trim() -cne 'main' -or (Invoke-Git rev-parse HEAD).Trim() -cne $local -or (Invoke-Git status --porcelain --untracked-files=normal).Trim()) { throw 'SYNC_SOURCE_CHANGED' }
-  $staticSourceHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $PSScriptRoot 'admin-static-server.mjs')).Hash.Substring(0,16).ToLowerInvariant()
+  $staticSourceHash = Get-PFAdminStaticSourceHash
   $expectedContractsHash = ''
   if (-not $SkipHermes) {
     $finalContractsText = & node (Join-Path $RepoRoot 'scripts\ensure-workspace-contracts.mjs') --repo-root $RepoRoot --check
@@ -318,7 +329,7 @@ try {
     if ($currentContractsHash -cne $expectedContractsHash) { throw 'SYNC_CONTRACTS_UNVERIFIED' }
   }
   if ((Invoke-Git rev-parse --abbrev-ref HEAD).Trim() -cne 'main' -or (Invoke-Git rev-parse HEAD).Trim() -cne $local -or (Invoke-Git status --porcelain --untracked-files=normal).Trim() -or
-    (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $PSScriptRoot 'admin-static-server.mjs')).Hash.Substring(0,16).ToLowerInvariant() -cne $staticSourceHash) { throw 'SYNC_SOURCE_CHANGED' }
+    (Get-PFAdminStaticSourceHash) -cne $staticSourceHash) { throw 'SYNC_SOURCE_CHANGED' }
   if ($SkipHermes -and $receipt.reason -ceq 'SYNC_HERMES_SKIPPED') {
     Write-Manifest -Commit $local -Branch $branch -Status 'blocked' -Reason 'API verification was explicitly skipped; only local static source was verified.'
     $summary = "UI verified at $($local.Substring(0,7)); API verification skipped"

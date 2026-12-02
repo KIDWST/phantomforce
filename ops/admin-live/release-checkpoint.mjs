@@ -243,11 +243,18 @@ async function fetchBounded(url, max = 4 * 1024 * 1024) {
   finally { await reader.cancel().catch(() => {}); }
   return Buffer.concat(chunks);
 }
-export function assertRuntimeReceipts({ repo, manifest: m, expected, ui, api, sync, staticHash }) {
+export function assertRuntimeReceipts({ repo, manifest: m, expected, ui, api, sync, staticHash, preReturn = false }) {
   if (ui.ok !== true || ui.service !== 'phantomforce-admin-static' || !samePath(ui.root, repo) || ui.source_hash !== staticHash || api.ok !== true
     || api.service !== 'phantomforce-server' || api.commit !== expected
     || api.contractsSourceHash !== m.contractsSourceHash || api.workforceStartupReady !== true) fail('RUNTIME_NOT_ALIGNED');
-  if (sync.commit !== expected || sync.branch !== 'main' || sync.sync_status !== 'ok' || sync.served_direct !== true
+  // An exact old rollback can reproduce its known optional-command failure.
+  // Returning to the fix requires an independently healthy runtime, not a
+  // rewritten green receipt. Never waive a private readiness/source failure.
+  const legacyReturnReceipt = preReturn === true && expected === m.rollback.commit
+    && sync.sync_status === 'blocked' && sync.sync_reason === 'SYNC_VERIFICATION_FAILED'
+    && sync.verification_scope === 'local-source-static-api-workforce'
+    && [undefined, 'not_observed', 'launcher_reported_partial', 'launcher_reported_ready'].includes(sync.native_startup_observation);
+  if (sync.commit !== expected || sync.branch !== 'main' || (sync.sync_status !== 'ok' && !legacyReturnReceipt) || sync.served_direct !== true
     || !samePath(sync.source, join(repo, 'app')) || !samePath(sync.live, join(repo, 'app'))) fail('SYNC_NOT_VERIFIED');
   return true;
 }
@@ -302,8 +309,8 @@ export function writeCheckpointReceipt(directory, receipt, witness) {
   } finally { closeSync(fd); }
   return file;
 }
-async function verifyRuntime(repo, m, expected, publicAssets = false) {
-  if (git(repo, ['rev-parse', 'HEAD']) !== expected || git(repo, ['status', '--porcelain', '--untracked-files=normal'])) fail('CHECKOUT_CHANGED');
+async function verifyRuntime(repo, m, expected, publicAssets = false, preReturn = false) {
+  if (git(repo, ['branch', '--show-current']) !== 'main' || git(repo, ['rev-parse', 'HEAD']) !== expected || git(repo, ['status', '--porcelain', '--untracked-files=normal'])) fail('CHECKOUT_CHANGED');
   if (contractsFingerprint(repo) !== m.contractsSourceHash) fail('CONTRACTS_CHANGED');
   const [ui, api] = await Promise.all([
     fetchBounded('http://127.0.0.1:5177/health').then((v) => JSON.parse(v)),
@@ -311,7 +318,7 @@ async function verifyRuntime(repo, m, expected, publicAssets = false) {
   ]);
   const staticHash = hash(readFileSync(join(repo, 'ops/admin-live/admin-static-server.mjs'))).slice(0, 16);
   const sync = JSON.parse(readFileSync(join(repo, 'app/.phantomforce-sync.json'), 'utf8'));
-  assertRuntimeReceipts({ repo, manifest: m, expected, ui, api, sync, staticHash });
+  assertRuntimeReceipts({ repo, manifest: m, expected, ui, api, sync, staticHash, preReturn });
   const assets = ['index.html', 'js/main.js', 'js/business-hub.js', 'js/workspace-pulse.js',
     'js/workspace-pulse-state.js', 'js/business-workflow-focus.js', 'js/intake-workflow-client.js',
     'js/intake-workflows.js', 'js/analytics-hub.js', 'js/workflow-activity.js', 'intake-workflows.css', 'workflow-activity.css'];
@@ -321,10 +328,11 @@ async function verifyRuntime(repo, m, expected, publicAssets = false) {
   }));
   // Recheck local and remote heads AFTER network reads. Another main commit
   // invalidates this exact prepared package; never overwrite it with recovery.
-  if (git(repo, ['rev-parse', 'HEAD']) !== expected || remoteHead(repo) !== expected
+  if (git(repo, ['branch', '--show-current']) !== 'main' || git(repo, ['rev-parse', 'HEAD']) !== expected || remoteHead(repo) !== expected
     || git(repo, ['status', '--porcelain', '--untracked-files=normal'])) fail('SUPERSEDED');
   return { commit: expected, contractsSourceHash: api.contractsSourceHash, staticSourceHash: ui.source_hash,
-    workforceStartupReady: true, otherStartupFamilies: 'not-observable-in-health', publicAssetCount: publicAssets ? assets.length : 0 };
+    workforceStartupReady: true, otherStartupFamilies: 'not-observable-in-health', publicAssetCount: publicAssets ? assets.length : 0,
+    syncStatus: sync.sync_status, syncReason: sync.sync_reason ?? null };
 }
 async function verifyRollbackSource(repo, m, expected) {
   // This ops-only pilot cannot change the static server or private-data kernel.
@@ -367,6 +375,13 @@ async function sync(repo) {
     p.on('exit', (status) => { p.stdout.destroy(); p.stderr.destroy(); finish({ exitCode: status, timedOut: false, launcherPid: p.pid }); });
   });
 }
+export function shouldRetryCurrentSource({ first, target, head, remote, branch, dirty }) {
+  // Only an observed terminal nonzero launcher can admit one fresh-source
+  // attempt. A timeout, still-running child or later main is never a retry.
+  return Boolean(first && first.timedOut === false && Number.isInteger(first.exitCode)
+    && first.exitCode > 0 && Number.isInteger(first.launcherPid) && first.launcherPid > 0
+    && sha(target) && head === target && remote === target && branch === 'main' && (dirty === false || dirty === ''));
+}
 async function advance({ directory, pin, phase }) {
   if (process.platform !== 'win32') fail('WINDOWS_HOST_REQUIRED');
   const dir = realpathSync(directory), repo = realpathSync(CANONICAL_ROOT);
@@ -390,14 +405,23 @@ async function advance({ directory, pin, phase }) {
   const memory = spawnSync(process.execPath, [join(repo, 'scripts/guard-change-memory.mjs')],
     { cwd: repo, encoding: 'utf8', windowsHide: true, timeout: 60000, maxBuffer: 2 * 1024 * 1024 });
   if (memory.error || memory.status !== 0) fail('CHANGE_MEMORY_FAILED');
+  let sourceReceipt = null;
   if (phase === 'rollback') await verifyRollbackSource(repo, m, expected);
-  else await verifyRuntime(repo, m, expected, true);
+  else sourceReceipt = await verifyRuntime(repo, m, expected, true, phase === 'return');
   admission();
   console.log(JSON.stringify({ checkpoint: m.id, phase, state: 'admitted', expected, target }));
   // A normal push can only fast-forward. A concurrent unrelated commit makes
   // it fail; no reset, force push, data replay or replacement of later work.
   publishUnderSyncLock(repo, expected, target);
-  const syncStatus = await sync(repo);
+  const firstSync = await sync(repo), syncAttempts = [firstSync];
+  if (shouldRetryCurrentSource({ first: firstSync, target, head: git(repo, ['rev-parse', 'HEAD']),
+    remote: remoteHead(repo), branch: git(repo, ['branch', '--show-current']), dirty: git(repo, ['status', '--porcelain', '--untracked-files=normal']) })) {
+    // The old updater may have replaced itself before failing verification.
+    // Its process has exited. The next invocation reads the exact new source
+    // and still owns the ordinary exclusive lock and startup broker checks.
+    console.log(JSON.stringify({ checkpoint: m.id, phase, state: 'retrying-current-source', target }));
+    syncAttempts.push(await sync(repo));
+  }
   let verified, lastReason = 'RUNTIME_NOT_ALIGNED';
   const deadline = Date.now() + 180000;
   do {
@@ -409,7 +433,9 @@ async function advance({ directory, pin, phase }) {
   } while (Date.now() < deadline);
   if (!verified) fail('POST_DEPLOYMENT_UNVERIFIED');
   const receipt = { schemaVersion: 1, checkpoint: m.id, manifestSha256: pin, phase, expected, target,
-    verifiedAt: new Date().toISOString(), sync: syncStatus, preflightMode, ...verified, dataRestored: false, checkpointIssuedProviderActions: false };
+    verifiedAt: new Date().toISOString(), sync: syncAttempts.at(-1), syncAttempts, preflightMode,
+    sourceSyncBefore: sourceReceipt ? { status: sourceReceipt.syncStatus, reason: sourceReceipt.syncReason } : null,
+    ...verified, dataRestored: false, checkpointIssuedProviderActions: false };
   writeCheckpointReceipt(dir, receipt, receiptWitness);
   console.log(JSON.stringify({ ok: true, ...receipt }));
 }

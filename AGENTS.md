@@ -104,6 +104,12 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **2026-12-02 - portable native updater verification:** fixed public-source
+  hashing uses .NET instead of optional host command discovery. Real native
+  Git/PS5/PS7 regressions replace the successful hash mock. The checkpoint
+  controller permits one fresh-source retry only after a failed launcher has
+  actually exited and exact clean main remains. See the M26 follow-up in
+  `docs/quality/RELEASE_CHECKPOINTS_20261202.md`; keep the prepared backout ready.
 - **2026-12-02 - source-coherent updater follow-up:** a parsed updater must
   match its locked source/HEAD and verified helper API before helper execution
   or service changes. Stale invocations preserve the prior manifest and defer.

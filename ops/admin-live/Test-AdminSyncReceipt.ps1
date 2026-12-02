@@ -54,11 +54,10 @@ function global:netstat {
   if ($row.apiListening) { 'TCP 127.0.0.1:36190 0.0.0.0:0 LISTENING 2222' }
 }
 function global:Start-Sleep { param([int]$Milliseconds,[int]$Seconds) $global:PFAdminSyncFixture.sleeps++ }
-function global:Get-FileHash {
-  param([string]$Algorithm,[string]$LiteralPath)
-  if ($Algorithm -cne 'SHA256') { throw 'Unexpected fixture hash algorithm.' }
-  $hash = [Security.Cryptography.SHA256]::Create(); $stream = [IO.File]::OpenRead($LiteralPath)
-  try { return [pscustomobject]@{Hash=([BitConverter]::ToString($hash.ComputeHash($stream))).Replace('-','')} } finally { $stream.Dispose(); $hash.Dispose() }
+function Get-PFFixtureStaticHash([string]$Path) {
+  $hash = [Security.Cryptography.SHA256]::Create()
+  try { return ([BitConverter]::ToString($hash.ComputeHash([IO.File]::ReadAllBytes($Path)))).Replace('-','').Substring(0,16).ToLowerInvariant() }
+  finally { $hash.Dispose() }
 }
 function global:Invoke-RestMethod {
   param([string]$Uri,[int]$TimeoutSec,[int]$MaximumRedirection)
@@ -94,7 +93,7 @@ foreach($family in @('Native Google','Native Meta','Legacy social','Workforce'))
 }
 '@
   [IO.File]::WriteAllText((Join-Path $ops 'Start-Hermes.ps1'),$fakeHermes,[Text.UTF8Encoding]::new($false))
-  $staticHash = (Get-FileHash -Algorithm SHA256 -LiteralPath (Join-Path $ops 'admin-static-server.mjs')).Hash.Substring(0,16).ToLowerInvariant()
+  $staticHash = Get-PFFixtureStaticHash (Join-Path $ops 'admin-static-server.mjs')
   . (Join-Path $ops 'hermes-runtime-state.ps1')
   $commit = 'a' * 40; $contracts = 'b' * 64
   $static = [pscustomobject]@{ok=$true;service='phantomforce-admin-static';root=$fixtureRoot;source_hash=$staticHash}
@@ -204,7 +203,7 @@ foreach($family in @('Native Google','Native Meta','Legacy social','Workforce'))
   $space=[RunspaceFactory]::CreateRunspace();$space.Open();$runner=[PowerShell]::Create();$runner.Runspace=$space
   foreach($pair in @(@('PFAdminSyncFixture',$row),@('PFEntered',$entered),@('PFReleased',$released),@('PFSyncFile',$syncFile),@('PFFixtureRoot',$fixtureRoot))){$space.SessionStateProxy.SetVariable($pair[0],$pair[1])}
   $commands='Import-Module Microsoft.PowerShell.Utility;Import-Module Microsoft.PowerShell.Management;'+[Environment]::NewLine
-  foreach($name in @('git','node','netstat','Start-Sleep','Invoke-RestMethod','Get-FileHash','Get-PFFixtureBlobOid')){$commands+='function global:'+$name+' {'+(Get-Command $name).Definition+'}'+[Environment]::NewLine}
+  foreach($name in @('git','node','netstat','Start-Sleep','Invoke-RestMethod','Get-PFFixtureBlobOid')){$commands+='function global:'+$name+' {'+(Get-Command $name).Definition+'}'+[Environment]::NewLine}
   $commands+=@'
 function global:New-Item {param($Path,$ItemType,[switch]$Force) $global:PFEntered.Set();if(-not $global:PFReleased.Wait(10000)){throw 'Fixture boundary timed out.'};Microsoft.PowerShell.Management\New-Item -Path $Path -ItemType $ItemType -Force:$Force}
 try { & $global:PFSyncFile -RepoRoot $global:PFFixtureRoot -Port 36177 -HermesPort 36190;[pscustomobject]@{failed=$false;message=''} }catch{[pscustomobject]@{failed=$true;message=$_.Exception.Message}}
@@ -224,7 +223,7 @@ try { & $global:PFSyncFile -RepoRoot $global:PFFixtureRoot -Port 36177 -HermesPo
   Write-Output ("Admin sync receipt: $script:checks production validator/full-script checks passed; synthetic command boundary only.")
 } finally {
   $env:LOCALAPPDATA = $oldLocalAppData
-  foreach ($name in @('git','node','netstat','Start-Sleep','Invoke-RestMethod','Get-FileHash','Get-PFFixtureBlobOid')) { Remove-Item -LiteralPath ('Function:\global:'+ $name) -ErrorAction SilentlyContinue }
+  foreach ($name in @('git','node','netstat','Start-Sleep','Invoke-RestMethod','Get-PFFixtureBlobOid')) { Remove-Item -LiteralPath ('Function:\global:'+ $name) -ErrorAction SilentlyContinue }
   Remove-Variable -Name PFAdminSyncFixture -Scope Global -ErrorAction SilentlyContinue
   $absolute = [IO.Path]::GetFullPath($temporary); $parent = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\','/') + [IO.Path]::DirectorySeparatorChar
   if (-not $absolute.StartsWith($parent,[StringComparison]::OrdinalIgnoreCase) -or [IO.Path]::GetFileName($absolute) -notlike 'pf-admin-sync-receipt-*') { throw 'Unsafe fixture cleanup.' }

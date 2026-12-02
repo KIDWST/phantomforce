@@ -4,6 +4,46 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "admin-sync-portable-static-hash",
+      "status": "active",
+      "title": "Real native launchers verify static bytes without optional host hash commands",
+      "ownerDecision": "Actual Node-to-Windows-PowerShell launches reproduced a missing Get-FileHash command after real Git fast-forwards; the prior test mock hid the failure. Sync hashes only its fixed public static source with local .NET SHA256 and closes the stream. Native full-script tests must use real local Git and independent hash expectations without a successful command mock. A replaced old updater may receive one fresh-source retry only after its process actually exits nonzero and the target remains exact clean canonical main. Timeouts, live/unknown children or newer work never authorize relaunch, overwrite, false activation or private-data recovery.",
+      "requiredPatterns": [
+        {
+          "file": "ops/admin-live/Sync-AdminMain.ps1",
+          "pattern": "function Get-PFAdminStaticSourceHash[\\s\\S]*SHA256\\]::Create[\\s\\S]*admin-static-server.mjs[\\s\\S]*ComputeHash[\\s\\S]*stream.Dispose",
+          "description": "The fixed public-source byte hash uses native .NET streaming and disposes resources."
+        },
+        {
+          "file": "ops/admin-live/release-checkpoint.mjs",
+          "pattern": "function shouldRetryCurrentSource[\\s\\S]*timedOut === false[\\s\\S]*exitCode > 0[\\s\\S]*branch === .main.",
+          "description": "A fresh source attempt requires an actually exited failed launcher and exact current main."
+        },
+        {
+          "file": "ops/admin-live/release-checkpoint.mjs",
+          "pattern": "const firstSync = await sync[\\s\\S]*syncAttempts.push\\(await sync\\(repo\\)\\)[\\s\\S]*syncAttempts, preflightMode",
+          "description": "The controller retains both attempts and still performs actual post-deploy verification."
+        },
+        {
+          "file": "scripts/test-admin-sync-receipt.mjs",
+          "pattern": "Get-FileHash.*MUST_NOT_BE_USED[\\s\\S]*native|GET_FILE_HASH_MUST_NOT_BE_USED[\\s\\S]*native",
+          "description": "The permanent native regression forbids relying on a successful optional hash mock."
+        },
+        {
+          "file": "ops/admin-live/release-checkpoint.mjs",
+          "pattern": "preReturn === true && expected === m.rollback.commit[\\s\\S]*SYNC_VERIFICATION_FAILED[\\s\\S]*launcher_reported_partial[\\s\\S]*sourceSyncBefore",
+          "description": "Only the exact healthy prior rollback may return past its generic legacy blocked sync receipt; the original blocked state stays recorded and target verification remains strict."
+        }
+      ],
+      "forbiddenPatterns": [
+        {
+          "file": "ops/admin-live/Sync-AdminMain.ps1",
+          "pattern": "\\(Get-FileHash -Algorithm SHA256",
+          "description": "A fresh native child must not depend on host hash autoload availability."
+        }
+      ]
+    },
+    {
       "id": "admin-sync-source-coherence",
       "status": "active",
       "title": "A parsed updater must match the locked serving source before loading helpers or replacing services",

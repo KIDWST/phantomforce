@@ -188,3 +188,69 @@ verification passes540 targeted checks:186 artifact/native-Git publication,
 persistent-state checks. Build, change memory897 and verified secret findings0
 pass; no dependency or private runtime source changes. The final exact-package
 rehearsal and live C/R/C2 receipts remain separate evidence in the shared vault.
+
+
+## Portable native-host verification — M26 follow-up
+
+An actual fresh Node-to-Windows-PowerShell5 process on this host could not resolve
+Get-FileHash. The early hash failure caused an unnecessary static restart; the
+uncaught final hash produced SYNC_VERIFICATION_FAILED after a healthy API start.
+A real local Git fast-forward reproduced it on both LF/CRLF configurations;
+a no-fast-forward command probe independently reproduced missing availability.
+The earlier successful global hash mock concealed this seam. It is a distinct
+proved failure from M25's independently reproduced source/helper race.
+
+Sync now uses .NET SHA256 over exact bytes of its fixed public static source,
+returns the same lowercase16-character fingerprint and closes its stream and
+hash object. No module-path changes, imports, private-store changes or startup
+permission bypass are used. The existing fixture hash mock is removed. Permanent
+fresh-host tests execute actual local-bare Git fetch/fast-forward/object checks,
+inert service/HTTP boundaries, LF/CRLF and exact old-source failure controls.
+Independent Node SHA256 byte expectations and a throwing cmdlet tripwire prove
+the new routine works without relying on optional command availability.
+
+The checkpoint controller may invoke the fresh target updater ONCE if the first
+owned launcher has actually exited with a positive integer code, no timeout,
+a known PID and exact clean target local/remote main. It records both attempts.
+It never retries a live/timed-out/signalled/spawn-error launcher or superseded
+source. The new invocation still acquires the normal sync lock and uses existing
+startup brokers; final actual health/source/contracts/public byte checks remain
+mandatory. This removes reliance on manual follow-up after an old updater has
+replaced itself and failed its final verification.
+
+For pre-return ONLY, an exact current rollback can retain its original canonical
+blocked/SYNC_VERIFICATION_FAILED receipt if every actual source, clean main,
+remote, contracts, API/workforce, static and public-byte check passes. The literal
+legacy reason and verification scope are required; explicit readiness/source/
+contracts failures, malformed identity and captured launcher attention remain
+rejected. The prior blocked receipt is never rewritten green and its status is
+recorded in the new phase receipt. Candidate admission and final return-target
+verification still require an actual fresh ok receipt. This prevents the restored
+old hash dependency from trapping a healthy rollback before it can return to the
+fix; it does not waive any private startup authority.
+
+A fresh prepared package starts from the verified M25 return code. Its exact
+rollback and return artifacts are rehearsed against one persistent synthetic
+state root before deployment. After successful candidate deployment, leave that
+candidate current with the prepared rollback still available; M24/M25 already
+exercised the live multi-phase controller. Do not consume the fresh backout merely
+to repeat a pilot. Prepared recovery does not restore old data or rewind provider
+effects, and it remains invalid after unrelated newer main changes.
+
+The M25 return CLI timed out unverified with all private startup families paused.
+A read-only native process inventory later was complete (one API, six other
+processes), then the existing normal startup broker restored all four readiness
+lines and actual workforce readiness without flag overrides or data restoration.
+An operator post-timeout receipt separately records exact dc155 return/source
+and12 public byte matches; it does not pretend the original CLI succeeded.
+
+M26 frozen-source verification passes681 targeted checks:225 artifact/retry/
+native-publication checks,141 production Sync checks per PS5.1/PS7 host,102
+fresh-host portable-hash/native-FF/failure-control checks and72 persisted-state
+checks. Build, change memory903, verified secret findings0 and canonical evolution
+preflight pass. This is not a new whole121-group release run. The final exact
+committed-package rehearsal and candidate live receipt remain separate evidence.
+
+All app/server/package/runtime/dependency source and build276 remain unchanged.
+Actual brand account authorization, site installation, workflow activation and
+incoming activity remain separate, unverified requirements of the full goal.
