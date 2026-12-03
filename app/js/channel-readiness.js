@@ -1,10 +1,10 @@
 /* Workspace channel status uses saved metadata only. Every request is scoped
  * to one current workspace/login; this module never syncs provider activity. */
-import { createGmailMailboxClient } from './gmail-mailbox-client.js?v=phantom-live-20261202-276';
-import { createYouTubeWorkspaceClient } from './youtube-workspace-client.js?v=phantom-live-20261202-276';
-import { createFacebookPagesClient } from './facebook-pages-client.js?v=phantom-live-20261202-276';
-import { createInstagramClient } from './instagram-client.js?v=phantom-live-20261202-276';
-import { summarizeGmail, summarizeYouTube, summarizeFacebook, summarizeInstagram, summarizeGeneric } from './channel-readiness-state.js?v=phantom-live-20261202-276';
+import { createGmailMailboxClient } from './gmail-mailbox-client.js?v=phantom-live-20261202-277';
+import { createYouTubeWorkspaceClient } from './youtube-workspace-client.js?v=phantom-live-20261202-277';
+import { createFacebookPagesClient } from './facebook-pages-client.js?v=phantom-live-20261202-277';
+import { createInstagramClient } from './instagram-client.js?v=phantom-live-20261202-277';
+import { summarizeGmail, summarizeYouTube, summarizeFacebook, summarizeInstagram, summarizeGeneric } from './channel-readiness-state.js?v=phantom-live-20261202-277';
 
 const PROVIDERS = Object.freeze(['gmail', 'youtube', 'facebook', 'instagram', 'tiktok', 'x', 'linkedin', 'pinterest']);
 const GENERIC = new Set(['tiktok', 'x', 'linkedin', 'pinterest']);

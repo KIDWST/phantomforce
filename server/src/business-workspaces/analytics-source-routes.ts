@@ -28,7 +28,7 @@ export function registerAnalyticsSourceRoutes(app: FastifyInstance, options: Ana
     // The selector and login are captured before any private data or DB awaits.
     const trusted = structuredClone(original), scoped = bindBusinessRequest(request, trusted), tenantId = selectedBusinessTenant(scoped), userId = trusted.userId, authSessionId = trusted.authSessionId;
     if (!userId || !authSessionId || trusted.id !== "db:" + authSessionId) throw businessError("ANALYTICS_SOURCE_LOGIN", "A current signed-in business account is required.", 403);
-    let manages = false, membershipManager = false;
+    let manages = false, membershipManager = false, membershipRole: "owner" | "admin" | "member" | "client" | undefined;
     async function permission(mutation = write): Promise<true> {
       const paid = await canWrite({ ...trusted, businessTenantId: tenantId, orgId: tenantId }, tenantId);
       const fresh = await loadSession(authSessionId!);
@@ -37,6 +37,7 @@ export function registerAnalyticsSourceRoutes(app: FastifyInstance, options: Ana
       if (members.length !== 1 || !["owner", "admin", "member", "client"].includes(members[0].role)) throw businessError("ANALYTICS_SOURCE_AUTHORITY", "Current workspace membership is required.", 403);
       const manager = ["owner", "admin"].includes(members[0].role);
       membershipManager = manager;
+      membershipRole = members[0].role as typeof membershipRole;
       manages = manager && paid === true;
       if (mutation && !manages) throw businessError("ANALYTICS_SOURCE_WRITE", "Current business owner or administrator write access is required.", 403);
       return true;
@@ -44,7 +45,7 @@ export function registerAnalyticsSourceRoutes(app: FastifyInstance, options: Ana
     await permission();
     const additional = additionalFactory ? await additionalFactory(Object.freeze({ tenantId, userId, authSessionId })) : [];
     const store: AnalyticsSourceStoreOptions = { root, now, authorize: permission }, projectors = createAnalyticsSourceProjectors(tenantId, { adapters: options.adapters, additionalAdapters: [...(options.additionalAdapters || []), ...additional], businessRecords: options.businessRecords, now });
-    return { tenantId, actor: userId, permission, store, projectors, canManage: () => manages, viewAccess: () => ({ canManage: membershipManager }) };
+    return { tenantId, actor: userId, permission, store, projectors, canManage: () => manages, viewAccess: () => ({ canManage: membershipManager, role: membershipRole, actorId: userId, sessionId: authSessionId }) };
   }
   function failure(error: unknown, reply: FastifyReply) {
     if (error instanceof z.ZodError) return reply.code(400).send({ ok: false, code: "ANALYTICS_SOURCE_INPUT", error: "Check the analytics source fields." });
@@ -56,7 +57,7 @@ export function registerAnalyticsSourceRoutes(app: FastifyInstance, options: Ana
       const saved = await listAnalyticsSources(ctx.tenantId, ctx.store), sources = await ctx.projectors.project(saved.sources), candidates = await ctx.projectors.listCandidates();
       const fence = await ctx.projectors.prepareView(); await ctx.permission(false);
       const current = fence.applyCurrent(sources, candidates, ctx.viewAccess());
-      return { ok: true, tenant_id: ctx.tenantId, canManage: ctx.canManage(), ...saved, sources: current.sources, candidates: current.candidates.map(({ definition: _definition, ...candidate }) => candidate), limits: ANALYTICS_SOURCE_LIMITS };
+      return { ok: true, tenant_id: ctx.tenantId, canManage: ctx.canManage(), ...saved, sources: current.sources, candidates: current.candidates.map(({ definition, ...candidate }) => ({ ...candidate, semantics: definition.semantics })), candidateCoverage: current.candidateCoverage, limits: ANALYTICS_SOURCE_LIMITS };
     } catch (error) { return failure(error, reply); }
   });
   app.post(prefix, { logLevel: "silent", bodyLimit: 8192 }, async (request, reply) => {

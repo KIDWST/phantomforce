@@ -1,9 +1,11 @@
 /** First-party manual records. Provider caches/tokens and executable fields do
  * not enter this store. Definition publication shares this exact parent gate. */
 import { randomBytes, randomUUID } from "node:crypto";
+import { lstatSync, realpathSync } from "node:fs";
+import { dirname, resolve } from "node:path";
 import { z } from "zod";
 import { OrganizationConfigurationSchema, type OrganizationConfiguration } from "../customization/schemas.js";
-import { assertWorkspaceDefinitionGate, configurationDocumentPath, customRecordsDocumentPath, definitionFailure as fail, definitionFileSignature, definitionRoot,
+import { assertWorkspaceDefinitionGate, assertDefinitionDirectorySync, configurationDocumentPath, customRecordsDocumentPath, definitionFailure as fail, definitionFileSignature, definitionRoot,
   readDefinitionJson, withWorkspaceDefinitionGate, writeDefinitionJson, type WorkspaceDefinitionGate } from "../customization/definition-gate.js";
 import { canonicalRecordHash as hash, compileCustomObject, CUSTOM_RECORD_LIMITS, CustomObjectId, CustomRecordCreateInput, CustomRecordPatchInput, CustomRecordId,
   CustomRecordsDocumentSchema, safeRecordValues, validateCustomRecordValues, type CustomObjectDefinition, type CustomRecordsDocument, type StoredCustomRecord } from "./custom-records-schema.js";
@@ -155,4 +157,77 @@ export async function customRecordSummary(tenantId: string, options: CustomRecor
     return { types: objects.map(object => { const records = rows.filter(row => row.objectId === object.id); return { objectId: object.id, singularLabel: object.singularLabel, pluralLabel: object.pluralLabel, total: records.length, archived: records.filter(row => row.archived).length }; }),
       recent: rows.filter(row => !row.archived).sort((a, b) => b.updatedAt.localeCompare(a.updatedAt) || a.id.localeCompare(b.id)).slice(0, 20).map(row => rowView(row, permitted.get(row.objectId)!)), updatedAt: data?.updatedAt || "1970-01-01T00:00:00.000Z" };
   });
+}
+
+export type CustomRecordAnalyticsAccess = { role?: string; actorId?: string; sessionId?: string };
+export type CustomRecordAnalyticsType = Readonly<{ reference: string; definitionDigest: string; label: string;
+  active: number; archived: number; created: readonly Readonly<{ date: string; value: number }>[] }>;
+export type CustomRecordAnalyticsSnapshot = Readonly<{ tenantId: string; observedAt: string; types: readonly CustomRecordAnalyticsType[];
+  refreshAuthority(): Promise<void>; assertCurrent(access: CustomRecordAnalyticsAccess): void }>;
+
+/** Aggregate-only issued view. Record values, titles, row IDs and actors never
+ * leave this reader. The definition gate gives one complete bounded dataset;
+ * final synchronous fences keep that exact dataset/authority through other I/O. */
+export async function readCustomRecordAnalyticsSnapshot(tenantId: string, options: CustomRecordStoreOptions): Promise<CustomRecordAnalyticsSnapshot> {
+  const ctx = context(tenantId, options), canonical = (value: string) => process.platform === "win32" ? resolve(value).toLowerCase() : resolve(value);
+  const directorySignature = (path: string): string | null => {
+    try {
+      const info = lstatSync(path); assertDefinitionDirectorySync(path);
+      if (!info.isDirectory() || info.isSymbolicLink() || canonical(realpathSync(path)) !== canonical(path)) fail();
+      return JSON.stringify([info.dev, info.ino]);
+    } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; assertDefinitionDirectorySync(ctx.root); return null; }
+  };
+  let issuedActor: CustomRecordAuthority | null = null, signatures: { config: string | null; data: string | null; root: string | null; dataRoot: string | null } | null = null;
+  const initial = await permission(ctx, null, "view");
+  const aggregate = await withWorkspaceDefinitionGate({ tenantId, root: ctx.root }, async () => {
+    const actor = await permission(ctx, null, "view");
+    if (actor.actorId !== initial.actorId || actor.sessionId !== initial.sessionId || actor.role !== initial.role || actor.canWrite !== initial.canWrite) fail("CUSTOM_RECORDS_AUTHORITY", 403);
+    const captured = { config: definitionFileSignature(ctx.configPath), data: definitionFileSignature(ctx.path),
+      root: directorySignature(ctx.root), dataRoot: directorySignature(dirname(ctx.path)) };
+    const config = await configuration(ctx);
+    const at = ctx.now();
+    if (config && Date.parse(config.updatedAt) > at) fail();
+    const data = await readCustomRecordsDocument(tenantId, ctx.root);
+    if (!config && data?.records.length) fail();
+    if (data && Date.parse(data.updatedAt) > at) fail();
+    const types: CustomRecordAnalyticsType[] = [];
+    for (const object of config?.customObjects || []) {
+      if (!access(object, actor).view || !object.lineageId) continue;
+      const compiled = compileCustomObject(object), rows = (data?.records || []).filter(row => row.objectId === object.id);
+      const byDate = new Map<string, number>(); let archived = 0;
+      for (const row of rows) {
+        rowView(row, compiled);
+        if (Date.parse(row.createdAt) > at || Date.parse(row.updatedAt) > at) fail();
+        const date = new Date(row.createdAt).toISOString().slice(0, 10);
+        byDate.set(date, (byDate.get(date) || 0) + 1); archived += Number(row.archived);
+      }
+      types.push(Object.freeze({ reference: "crobj_" + hash(["custom-record-analytics-v1", tenantId, object.id, object.lineageId]),
+        definitionDigest: compiled.digest, label: object.pluralLabel, active: rows.length - archived, archived,
+        created: Object.freeze([...byDate].sort(([a], [b]) => a.localeCompare(b)).map(([date, value]) => Object.freeze({ date, value }))) }));
+    }
+    issuedActor = Object.freeze({ ...actor });
+    if (definitionFileSignature(ctx.configPath) !== captured.config || definitionFileSignature(ctx.path) !== captured.data
+      || directorySignature(ctx.root) !== captured.root || directorySignature(dirname(ctx.path)) !== captured.dataRoot) fail("CUSTOM_RECORDS_CONFLICT", 409);
+    signatures = captured;
+    return { observedAt: new Date(at).toISOString(), types: Object.freeze(types) };
+  });
+  const actor = issuedActor as CustomRecordAuthority | null, before = signatures as { config: string | null; data: string | null; root: string | null; dataRoot: string | null } | null;
+  if (!actor || !before) fail();
+  const final = await permission(ctx, null, "view");
+  if (final.actorId !== actor.actorId || final.sessionId !== actor.sessionId || final.role !== actor.role || final.canWrite !== actor.canWrite) fail("CUSTOM_RECORDS_AUTHORITY", 403);
+  if (definitionFileSignature(ctx.configPath) !== before.config || definitionFileSignature(ctx.path) !== before.data
+    || directorySignature(ctx.root) !== before.root || directorySignature(dirname(ctx.path)) !== before.dataRoot) fail("CUSTOM_RECORDS_CONFLICT", 409);
+  let refreshed = false;
+  const assertCurrent = (access: CustomRecordAnalyticsAccess) => {
+    if (!refreshed || access.actorId !== actor.actorId || access.sessionId !== actor.sessionId || access.role !== actor.role
+      || definitionFileSignature(ctx.configPath) !== before.config || definitionFileSignature(ctx.path) !== before.data
+      || directorySignature(ctx.root) !== before.root || directorySignature(dirname(ctx.path)) !== before.dataRoot) fail("CUSTOM_RECORDS_CONFLICT", 409);
+  };
+  const snapshot: CustomRecordAnalyticsSnapshot = Object.freeze({ tenantId, ...aggregate,
+    async refreshAuthority() {
+      const current = await permission(ctx, null, "view");
+      if (current.actorId !== actor.actorId || current.sessionId !== actor.sessionId || current.role !== actor.role || current.canWrite !== actor.canWrite) fail("CUSTOM_RECORDS_AUTHORITY", 403);
+      refreshed = true; assertCurrent({ actorId: current.actorId, sessionId: current.sessionId, role: current.role });
+    }, assertCurrent });
+  return snapshot;
 }

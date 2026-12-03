@@ -4,6 +4,51 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "custom-record-analytics-counts",
+      "status": "active",
+      "title": "Custom record charts retain exact object authority and honest count semantics",
+      "ownerDecision": "The three-brand command hub needs useful charts for its published private record types. Link only aggregate active/archived snapshots and actual UTC creation counts; preserve object lineage, exact definition and current role through final response checks. Never infer historical state, sum snapshots, copy record contents or automatically save restricted picker labels into shared source metadata. Shared source names remain deliberate workspace-visible user input. A compatible prior version preserves an unknown adapter as unavailable without replacing data. Real provider consent and genuine brand activity remain separate.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/business-workspaces/custom-records-analytics.ts",
+          "pattern": "active-record-count[\\s\\S]*archived-record-count[\\s\\S]*created-record-count[\\s\\S]*resolveCandidate[\\s\\S]*prepareView",
+          "description": "Only fixed count measures resolve exact current published record links and participate in final private fences."
+        },
+        {
+          "file": "server/src/business-workspaces/custom-records-store.ts",
+          "pattern": "readCustomRecordAnalyticsSnapshot[\\s\\S]*rowView\\(row, compiled\\)[\\s\\S]*refreshAuthority[\\s\\S]*assertCurrent",
+          "description": "Aggregate reads validate actual retained rows and preserve current authority through other asynchronous work."
+        },
+        {
+          "file": "server/src/business-workspaces/analytics-source-routes.ts",
+          "pattern": "viewAccess:[\\s\\S]*role: membershipRole, actorId: userId, sessionId: authSessionId[\\s\\S]*semantics: definition.semantics",
+          "description": "The final private fence receives the exact server-derived role and actor; public candidate meaning comes from the validated server definition."
+        },
+        {
+          "file": "server/src/index.ts",
+          "pattern": "createCustomRecordAnalyticsAdapter\\(actor, \\{ authorize: createCustomRecordAuthority\\(actor\\) \\}\\)",
+          "description": "Production Analytics uses current database authority for published private record aggregates."
+        },
+        {
+          "file": "app/js/analytics-hub.js",
+          "pattern": "candidate.semantics === .snapshot.[\\s\\S]*never summed[\\s\\S]*data-an-linked-description",
+          "description": "The source picker explains its actual fixed count meaning and selected description."
+        },
+        {
+          "file": "server/scripts/test-custom-record-analytics-continuity.ts",
+          "pattern": "880fd0787aec8ab3e9cb300499677d2204ec908e[\\s\\S]*rollback",
+          "description": "A permanent fresh-process old/new source rehearsal preserves actual existing-format chart metadata and current records."
+        }
+      ],
+      "forbiddenPatterns": [
+        {
+          "file": "server/src/business-workspaces/custom-records-analytics.ts",
+          "pattern": "\\b(?:fetch|createCustomRecord|patchCustomRecord|writeDefinitionJson)\\s*\\(",
+          "description": "A stored-record chart adapter cannot mutate records, contact providers or execute browser-supplied URLs."
+        }
+      ]
+    },
+    {
       "id": "admin-sync-portable-static-hash",
       "status": "active",
       "title": "Real native launchers verify static bytes without optional host hash commands",
@@ -992,7 +1037,12 @@
         },
         {
           "file": "server/src/business-workspaces/custom-records-routes.ts",
-          "pattern": "registerCustomRecordRoutes[\\s\\S]*loadCurrentSession[\\s\\S]*memberships.length !== 1"
+          "pattern": "registerCustomRecordRoutes[\\s\\S]*loadCurrentSession[\\s\\S]*createCustomRecordAuthority[\\s\\S]*await permission"
+        },
+        {
+          "file": "server/src/business-workspaces/custom-records-access.ts",
+          "pattern": "createCustomRecordAuthority[\\s\\S]*const initial = await load[\\s\\S]*await canWrite[\\s\\S]*const fresh = await load[\\s\\S]*memberships.length !== 1",
+          "description": "Records and Analytics share the same fresh exact-session, unique-membership authority after the awaited entitlement decision."
         },
         {
           "file": "server/src/customization/workspace-customization-routes.ts",

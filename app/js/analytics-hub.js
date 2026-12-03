@@ -4,12 +4,12 @@
 import {
   store, session, currentTenantId, moneyView, fmtMoney,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261202-276";
-import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261202-276";
-import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261202-276";
-import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261202-276";
-import { createAnalyticsSourceClient, readAnalyticsBrowserSources, analyticsImportKey } from "./analytics-source-client.js?v=phantom-live-20261202-276";
-import { mountWorkflowActivity } from "./workflow-activity.js?v=phantom-live-20261202-276";
+} from "./store.js?v=phantom-live-20261202-277";
+import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261202-277";
+import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261202-277";
+import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261202-277";
+import { createAnalyticsSourceClient, readAnalyticsBrowserSources, analyticsImportKey } from "./analytics-source-client.js?v=phantom-live-20261202-277";
+import { mountWorkflowActivity } from "./workflow-activity.js?v=phantom-live-20261202-277";
 
 // V2 intentionally resets the old operations-first selection once so this
 // release opens on social media. After that, an explicit user choice sticks.
@@ -395,12 +395,26 @@ function mediaOptsFor(root) {
 }
 
 const mounts = new WeakMap();
+function linkedSourceDetails(state, candidateId) {
+  const candidate = state.data?.candidates.find(row => row.id === candidateId);
+  return {
+    description: candidate ? candidate.description : state.data?.candidates.length
+      ? "Choose the saved data and measure you want to link."
+      : "No linked data sources are available for your current workspace access. Refresh shared sources after checking setup.",
+    meaning: !candidate ? "The selected source fixes its unit and value meaning."
+      : candidate.semantics === "snapshot" ? "Snapshot · current observed value, never summed. Past daily values are not inferred."
+      : candidate.semantics === "daily_total" ? "Daily total · only recorded dates are added. Missing dates remain gaps."
+      : "Value meaning is fixed by this source. Review its coverage after linking.",
+  };
+}
 function sourceCreationForm(state) {
   const draft = state.addDraft || {}, linked = draft.kind === "linked";
+  const selectedId = draft.candidateId || "", details = linkedSourceDetails(state, selectedId);
   return `<form method="dialog" class="an-add-source-form an-shared-form" data-an-add-source-form${state.addOpen ? "" : " hidden"}>
     <label>Source name<input name="label" maxlength="120" value="${esc(draft.label || "")}" required></label>
     <label>Source type<select name="kind"><option value="manual"${linked ? "" : " selected"}>Manual dated values</option><option value="linked"${linked ? " selected" : ""}>Link saved workspace records</option></select></label>
-    ${linked ? `<label>Stored data<select name="candidateId" required>${(state.data?.candidates || []).map(row => `<option value="${esc(row.id)}"${row.id === draft.candidateId ? " selected" : ""}>${esc(row.label)}</option>`).join("")}</select></label><p>Links count saved workspace records by creation date. They do not verify delivery, publication, payment or a live social connection.</p>` : `<label>Unit<select name="unit">${["count", "dollars", "percent"].map(unit => `<option value="${unit}"${unit === (draft.unit || "count") ? " selected" : ""}>${unit === "count" ? "Count" : unit === "dollars" ? "Dollars" : "Percent"}</option>`).join("")}</select></label><label>Value meaning<select name="semantics"><option value="snapshot"${draft.semantics !== "daily_total" || draft.unit === "percent" ? " selected" : ""}>Snapshot · never summed</option>${draft.unit === "percent" ? "" : `<option value="daily_total"${draft.semantics === "daily_total" ? " selected" : ""}>Daily total · sum recorded dates</option>`}</select></label><p>Use snapshots for balances, audience sizes and percentages. Use daily totals only for activity measured separately on each date.</p>`}
+    ${linked ? `<label>Stored data and measure<select name="candidateId" required><option value=""${!state.data?.candidates.some(row => row.id === selectedId) ? " selected" : ""}>Choose a linked data source…</option>${(state.data?.candidates || []).map(row => `<option value="${esc(row.id)}"${row.id === selectedId ? " selected" : ""}>${esc(row.label)}</option>`).join("")}</select></label><p data-an-linked-description aria-live="polite">${esc(details.description)}</p><p data-an-linked-meaning>${esc(details.meaning)}</p><p>These are saved workspace observations. They do not verify delivery, publication, payment or a live social connection.</p>` : `<label>Unit<select name="unit">${["count", "dollars", "percent"].map(unit => `<option value="${unit}"${unit === (draft.unit || "count") ? " selected" : ""}>${unit === "count" ? "Count" : unit === "dollars" ? "Dollars" : "Percent"}</option>`).join("")}</select></label><label>Value meaning<select name="semantics"><option value="snapshot"${draft.semantics !== "daily_total" || draft.unit === "percent" ? " selected" : ""}>Snapshot · never summed</option>${draft.unit === "percent" ? "" : `<option value="daily_total"${draft.semantics === "daily_total" ? " selected" : ""}>Daily total · sum recorded dates</option>`}</select></label><p>Use snapshots for balances, audience sizes and percentages. Use daily totals only for activity measured separately on each date.</p>`}
+    ${linked && state.data?.candidateCoverage?.partial === true ? '<p role="status">This picker shows a bounded selection of available sources. Existing saved links remain separate.</p>' : ''}
     <label class="an-field-wide">Description<textarea name="description" rows="2" maxlength="1000">${esc(draft.description || "")}</textarea></label><p>Saved sources are shared with current members of this workspace. Units and value meaning stay fixed.</p><div class="an-source-actions"><button class="btn btn-primary"${state.busy ? " disabled" : ""}>Save shared source</button><button type="button" class="btn btn-ghost" data-an-add-source-cancel>Cancel</button></div></form>`;
 }
 function browserReview(state) {
@@ -486,7 +500,18 @@ export function renderUnifiedAnalytics(body, options = {}) {
     body.querySelector("[data-an-add-source-cancel]")?.addEventListener("click", () => { state.addOpen = false; state.addDraft = null; paint(); });
     const form = body.querySelector("[data-an-add-source-form]");
     form?.addEventListener("input", () => { state.addDraft = { ...Object.fromEntries(new FormData(form)), idempotencyKey: undefined }; });
-    form?.addEventListener("change", event => { state.addDraft = { ...Object.fromEntries(new FormData(form)), idempotencyKey: undefined }; if (["kind", "unit"].includes(event.target.name)) paint(); });
+    form?.addEventListener("change", event => {
+      state.addDraft = { ...Object.fromEntries(new FormData(form)), idempotencyKey: undefined };
+      if (["kind", "unit"].includes(event.target.name)) {
+        const name = event.target.name; paint(); body.querySelector(`[data-an-add-source-form] [name="${name}"]`)?.focus({ preventScroll: true });
+      } else if (event.target.name === "candidateId") {
+        // Keep the native selector, focus and unsaved text in place while its
+        // exact server-issued candidate explains its immutable value meaning.
+        const details = linkedSourceDetails(state, state.addDraft.candidateId);
+        form.querySelector('[data-an-linked-description]').textContent = details.description;
+        form.querySelector('[data-an-linked-meaning]').textContent = details.meaning;
+      }
+    });
     form?.addEventListener("submit", event => { event.preventDefault(); const fields = Object.fromEntries(new FormData(form)); const idempotencyKey = state.addDraft?.idempotencyKey || crypto.randomUUID(); state.addDraft = { ...fields, idempotencyKey }; void state.run(async () => { const result = await state.client.create({ ...fields, idempotencyKey }); state.selected = `custom:${result.source.id}`; }, { clearAdd: true, notice: "Shared workspace source saved." }); });
     body.querySelectorAll("[data-an-restore]").forEach(button => button.onclick = () => { const source = state.data.sources.find(row => row.id === button.dataset.anRestore); void state.run(() => state.client.patch(source, { archived: false }), { selected: `custom:${source.id}`, notice: "Source restored with its saved history." }); });
     body.querySelector("[data-an-browser-review]").onclick = () => { state.reviewOpen = true; if (!state.legacy) { try { state.legacy = readAnalyticsBrowserSources({ tenantId, storage: options.storage || globalThis.localStorage }); } catch { state.legacy = { entries: [], originals: [], issues: ["Browser storage is unavailable. Originals were not changed."] }; } } paint(); body.querySelector(".an-browser-review h3")?.scrollIntoView({ block: "nearest" }); };
@@ -513,6 +538,10 @@ export function renderUnifiedAnalytics(body, options = {}) {
   }, { once: false });
   }
   let lastWidth = Math.round(body.getBoundingClientRect().width);
-  if (typeof ResizeObserver === "function") { resizeObserver = new ResizeObserver(() => { const width = Math.round(body.getBoundingClientRect().width); if (width !== lastWidth) { lastWidth = width; if (active() && state.status === "ready" && state.selected.startsWith("custom:")) paint(); } }); resizeObserver.observe(body); }
+  if (typeof ResizeObserver === "function") { resizeObserver = new ResizeObserver(() => { const width = Math.round(body.getBoundingClientRect().width); if (width !== lastWidth) { lastWidth = width;
+    // Resize the chart without replacing the separate source-creation form.
+    // A scrollbar appearing as candidate help wraps can also change this width.
+    if (active() && state.status === "ready" && state.selected.startsWith("custom:")) mountDomain(body.querySelector('[data-analytics-domain-root]'), state.selected, state);
+  } }); resizeObserver.observe(body); }
   paint(); void load(); return controller;
 }

@@ -8,6 +8,7 @@ import { bindBusinessRequest, selectedBusinessTenant } from "./business-scope.js
 import { listOperationsInboxCategories } from "./operations-inbox.js";
 import { CustomObjectId, CustomRecordId } from "./custom-records-schema.js";
 import { listCustomRecordTypes, listCustomRecordCategories, listCustomRecords, getCustomRecord, createCustomRecord, patchCustomRecord, customRecordSummary, type CustomRecordStoreOptions } from "./custom-records-store.js";
+import { createCustomRecordAuthority } from "./custom-records-access.js";
 
 export type CustomRecordRouteOptions = { root?: string; inboxRoot?: string; now?: () => number; allowedOrigins?: string[];
   authorize?: (request: FastifyRequest, reply: FastifyReply) => AccessSession | undefined; loadCurrentSession?: typeof loadCurrentGmailMailboxSession;
@@ -34,14 +35,7 @@ export function registerCustomRecordRoutes(app: FastifyInstance, options: Custom
     if (!exactDefinitionTenant(request.headers["x-phantomforce-business"]) || request.headers["x-phantomforce-business"] === "occasionally-odd") fail("CUSTOM_RECORDS_INPUT", 400);
     const captured = structuredClone(login), scoped = bindBusinessRequest(request, captured), tenantId = selectedBusinessTenant(scoped), actorId = captured.userId, sessionId = captured.authSessionId;
     if (!actorId || !sessionId || captured.id !== "db:" + sessionId) fail("CUSTOM_RECORDS_AUTHORITY", 403);
-    const permission: CustomRecordStoreOptions["authorize"] = async (_objectId, action) => {
-      const initial = await loadSession(sessionId); if (!initial || initial.userId !== actorId || initial.authSessionId !== sessionId) fail("CUSTOM_RECORDS_AUTHORITY", 403);
-      const writable = await canWrite({ ...initial, businessTenantId: tenantId, orgId: tenantId, clientId: tenantId }, tenantId);
-      const fresh = await loadSession(sessionId), memberships = fresh?.memberships?.filter(row => row.orgId === tenantId) || [];
-      if (!fresh || fresh.id !== "db:" + sessionId || fresh.authSessionId !== sessionId || fresh.userId !== actorId || memberships.length !== 1 || !["owner", "admin", "manager", "member", "client"].includes(memberships[0].role)) fail("CUSTOM_RECORDS_AUTHORITY", 403);
-      if (action !== "view" && (!['owner', 'admin'].includes(memberships[0].role) || writable !== true)) fail("CUSTOM_RECORDS_AUTHORITY", 403);
-      return { actorId, sessionId, role: memberships[0].role as "owner" | "admin" | "manager" | "member" | "client", canWrite: writable === true };
-    };
+    const permission = createCustomRecordAuthority({ tenantId, userId: actorId, authSessionId: sessionId }, { loadCurrentSession: loadSession, canWrite });
     await permission(null, writing ? "edit" : "view");
     return { tenantId, store: { root, now, authorize: permission, categories: () => categoryLoader(tenantId) } satisfies CustomRecordStoreOptions };
   }

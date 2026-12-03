@@ -45,20 +45,52 @@ const server = createServer(async (req, res) => {
   return json(404, { ok: false });
 });
 await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); origin = `http://127.0.0.1:${server.address().port}`;
+function interceptionHandler(send, permittedOrigin, blocklist) {
+  const pending = new Set(), errors = []; let ignoredKnownCancelled = 0;
+  function dispatch(value) {
+    const allowed = value.request.url.startsWith(permittedOrigin + '/') || value.request.url === 'about:blank' || value.request.url.startsWith('data:');
+    if (!allowed) blocklist.push(value.request.url);
+    const method = allowed ? 'Fetch.continueRequest' : 'Fetch.failRequest', params = allowed ? { requestId: value.requestId } : { requestId: value.requestId, errorReason: 'BlockedByClient' };
+    // Navigation/abort can retire an intercepted ID before Chrome receives
+    // this reply. Only that exact protocol error is harmless; never retry it.
+    const task = Promise.resolve().then(() => send(method, params)).catch(error => {
+      if (error?.method === method && error?.code === -32602 && error?.message === 'Invalid InterceptionId.') ignoredKnownCancelled++;
+      else errors.push(error);
+    }).finally(() => pending.delete(task));
+    pending.add(task); return task;
+  }
+  function assertHealthy() { if (errors.length) throw errors[0]; }
+  return { dispatch, assertHealthy, get ignoredKnownCancelled() { return ignoredKnownCancelled; }, async settle() { while (pending.size) await Promise.all([...pending]); assertHealthy(); } };
+}
 function connect(url) { const socket = new WebSocket(url), calls = new Map(), errors = []; let sequence = 0;
   const opened = new Promise(resolve => socket.addEventListener('open', resolve, { once: true }));
-  socket.addEventListener('message', event => { const message = JSON.parse(String(event.data)); if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text); if (message.method === 'Fetch.requestPaused') { const value = message.params, allowed = value.request.url.startsWith(origin + '/') || value.request.url === 'about:blank' || value.request.url.startsWith('data:'); if (!allowed) blocked.push(value.request.url); void send(allowed ? 'Fetch.continueRequest' : 'Fetch.failRequest', allowed ? { requestId: value.requestId } : { requestId: value.requestId, errorReason: 'BlockedByClient' }); } const call = calls.get(message.id); if (call) { calls.delete(message.id); clearTimeout(call.timer); message.error ? call.reject(Error(message.error.message)) : call.resolve(message.result); } });
-  async function send(method, params = {}) { await opened; return new Promise((resolve, reject) => { const id = ++sequence, timer = setTimeout(() => reject(Error('Owned browser timeout')), 20_000); calls.set(id, { resolve, reject, timer }); socket.send(JSON.stringify({ id, method, params })); }); }
-  return { send, errors, close: () => socket.close() };
+  const interceptions = interceptionHandler(send, origin, blocked);
+  socket.addEventListener('message', event => { const message = JSON.parse(String(event.data)); if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text); if (message.method === 'Fetch.requestPaused') void interceptions.dispatch(message.params); const call = calls.get(message.id); if (call) { calls.delete(message.id); clearTimeout(call.timer); message.error ? call.reject(Object.assign(Error(message.error.message), { code: message.error.code, method: call.method })) : call.resolve(message.result); } });
+  async function send(method, params = {}) { await opened; return new Promise((resolve, reject) => { const id = ++sequence, timer = setTimeout(() => { calls.delete(id); reject(Object.assign(Error('Owned browser timeout'), { method })); }, 20_000); calls.set(id, { resolve, reject, timer, method }); socket.send(JSON.stringify({ id, method, params })); }); }
+  return { send, errors, interceptions, close: () => socket.close() };
 }
 async function evaluate(expression) { const result = await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }); if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text); return result.result?.value; }
-async function until(expression) { for (let i = 0; i < 120; i++) { if (await evaluate(`Boolean(${expression})`).catch(() => false)) return; await pause(40); } throw Error('Fixture did not settle: ' + expression); }
+async function until(expression) { for (let i = 0; i < 120; i++) { cdp.interceptions.assertHealthy(); if (await evaluate(`Boolean(${expression})`).catch(() => false)) return; await pause(40); } cdp.interceptions.assertHealthy(); throw Error('Fixture did not settle: ' + expression); }
 async function visit(width, tenant = 'hot-flash-docs') { await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: width < 600 }); await cdp.send('Page.navigate', { url: origin + '/qa?tenant=' + tenant }); await until(`document.querySelector('[data-workspace-pulse]')?.getAttribute('aria-busy')==='false'&&(${tenant === 'occasionally-odd'}?!document.querySelector('[data-intake-workflows]'):document.querySelector('[data-intake-workflows]')?.getAttribute('aria-busy')==='false')&&document.querySelector('[data-business-hub]')?.getAttribute('aria-busy')==='false'`); }
 try {
   const profile = path.join(artifacts, 'browser-profile'); mkdirSync(profile); browser = spawn(chromePath, ['--headless=new', '--remote-debugging-port=0', '--remote-allow-origins=*', `--user-data-dir=${profile}`, '--disable-gpu', '--disable-extensions', '--disable-background-networking', '--disable-component-update', '--no-first-run', '--no-default-browser-check', 'about:blank'], { windowsHide: true, stdio: 'ignore' });
   const portFile = path.join(profile, 'DevToolsActivePort'); for (let i = 0; i < 100 && !existsSync(portFile); i++) await pause(80); check(existsSync(portFile), 'Fresh owned hidden browser launched');
   const debug = `http://127.0.0.1:${readFileSync(portFile, 'utf8').split('\n')[0]}`, target = await fetch(debug + '/json/new?about:blank', { method: 'PUT' }).then(response => response.json()); cdp = connect(target.webSocketDebuggerUrl);
   await cdp.send('Page.enable'); await cdp.send('Runtime.enable'); await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
+  // Actual Chrome controls use invalid IDs only: no request is retried or
+  // transmitted. Keep their known-error count separate from real navigation.
+  const controlBlocked = [], controlCalls = [], control = interceptionHandler((method, params) => { controlCalls.push(method); return cdp.send(method, params); }, origin, controlBlocked);
+  await control.dispatch({ requestId: 'fixture-expired-continue', request: { url: origin + '/never-requested-control' } });
+  await control.dispatch({ requestId: 'fixture-expired-fail', request: { url: 'https://external.invalid/never-requested-control' } }); await control.settle();
+  check(control.ignoredKnownCancelled === 2 && JSON.stringify(controlCalls) === JSON.stringify(['Fetch.continueRequest', 'Fetch.failRequest']), 'Actual Chrome expired-ID replies are narrowly ignored once per command with no retry');
+  check(controlBlocked.length === 1 && controlBlocked[0] === 'https://external.invalid/never-requested-control', 'The same handler still blocks external origins even when the intercepted ID is already gone');
+  for (const problem of [
+    { code: -32000, message: 'Invalid InterceptionId.', method: 'Fetch.continueRequest' },
+    { code: -32602, message: 'Different protocol error', method: 'Fetch.continueRequest' },
+    { code: -32602, message: 'Invalid InterceptionId.', method: 'Runtime.evaluate' },
+    { message: 'Owned browser timeout', method: 'Fetch.continueRequest' },
+  ]) { const expected = Object.assign(Error(problem.message), problem), failing = interceptionHandler(async () => { throw expected; }, origin, []);
+    await failing.dispatch({ requestId: 'fixture-failing-control', request: { url: origin + '/never-requested-control' } }); await assert.rejects(failing.settle(), error => error === expected); check(failing.ignoredKnownCancelled === 0, 'Unexpected protocol/method/timeout errors surface unchanged and cannot enter the cancellation count'); }
   for (const [width, tenant] of [[320, 'hot-flash-docs'], [390, 'gridiron-queens'], [1440, 'client-chicagoshots']]) {
     mode = 'review'; await visit(width, tenant); check(await evaluate(`document.querySelector('[data-pulse-action]').textContent.includes('Review submission')`), 'Actual pending review precedes provider setup for ' + tenant);
     await evaluate(`document.querySelector('[data-new-business-work]').click();qa.draft=document.querySelector('[data-business-editor]');qa.title=qa.draft.elements.title;qa.title.value='UNSAVED INTERNAL WORK';document.querySelector('[data-pulse-action]').click()`);
@@ -93,6 +125,7 @@ try {
   mode = 'review'; await visit(390); holdWorkflow = true; await evaluate(`document.querySelector('[data-pulse-refresh]').click()`); for (let i = 0; i < 100 && !holds.length; i++) await pause(20); check(holds.length === 1, 'A real private metadata body reaches the controlled delayed boundary');
   await evaluate(`qa.held=qa.signals.filter(row=>row.path.includes('/workflows/intake-review')).at(-1).signal;window.dispatchEvent(new Event('pf:business-switch-start'));qa.tenant='gridiron-queens';qa.mount()`); holds.shift()(); await until(`document.querySelector('[data-workspace-pulse]')?.getAttribute('aria-busy')==='false'`);
   check(await evaluate(`qa.held.aborted&&document.querySelector('[data-business-hub]').dataset.businessHub==='gridiron-queens'`), 'A scope switch aborts old workflow reads and fences their delayed bodies');
+  await cdp.interceptions.settle();
   check(!requests.some(row => row.path.endsWith('/source') || row.method !== 'GET') && !blocked.length && !cdp.errors.length, 'All journeys use metadata GETs only, with no external requests or browser exceptions');
-  const result = { ok: true, checks, actualHub: true, actualPulse: true, actualWorkflowPanel: true, navigationOnly: true, artifacts }; writeFileSync(path.join(artifacts, 'report.json'), JSON.stringify(result, null, 2)); console.log(JSON.stringify(result));
+  const result = { ok: true, checks, actualHub: true, actualPulse: true, actualWorkflowPanel: true, navigationOnly: true, ignoredKnownCancelledInterceptions: cdp.interceptions.ignoredKnownCancelled, forcedKnownCancelledControls: control.ignoredKnownCancelled, artifacts }; writeFileSync(path.join(artifacts, 'report.json'), JSON.stringify(result, null, 2)); console.log(JSON.stringify(result));
 } finally { cdp?.close(); browser?.kill(); for (const release of holds) release(); await new Promise(resolve => server.close(resolve)); }

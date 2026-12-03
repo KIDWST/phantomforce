@@ -104,6 +104,14 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **2026-12-02 - published custom-record Analytics:** build
+  `phantom-live-20261202-277` links visible published record types to active/
+  archived snapshots and genuine UTC creation counts. Exact object lineage,
+  current role/session and private source fences remain required; no record
+  contents, automatic private labels or provider grants enter shared metadata.
+  A fresh old/new persisted-state rehearsal preserves links and rollback-era
+  edits without data restore. See `docs/quality/CUSTOM_RECORD_ANALYTICS_20261202.md`
+  and the shared vault for release evidence and actual activation limits.
 - **2026-12-02 - portable native updater verification:** fixed public-source
   hashing uses .NET instead of optional host command discovery. Real native
   Git/PS5/PS7 regressions replace the successful hash mock. The checkpoint

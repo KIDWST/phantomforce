@@ -45,7 +45,7 @@ export async function assertDefinitionDirectory(path: string) {
   for (const served of [...codeRoots, ...publicRoots]) { let actual: string; try { actual = canonical(await realpath(served)); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }
     const key = canonical(target); if (key === actual || publicRoots.includes(served) && key.startsWith(actual + sep)) definitionFailure(); }
 }
-function assertDefinitionDirectorySync(path: string) {
+export function assertDefinitionDirectorySync(path: string) {
   const target = resolve(path); definitionRoot(target); let current = target;
   while (true) { const info = lstatSync(current); if (!info.isDirectory() || info.isSymbolicLink() || canonical(realpathSync(current)) !== canonical(current)) definitionFailure(); const parent = dirname(current); if (parent === current) break; current = parent; }
   for (const served of [...codeRoots, ...publicRoots]) { let actual: string; try { actual = canonical(realpathSync(served)); } catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") continue; throw error; }

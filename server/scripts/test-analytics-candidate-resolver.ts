@@ -52,6 +52,9 @@ const createLink = (candidateId: string, label = "Human chart", tenant = tenantI
 const stored = () => readFile(analyticsSourceDocumentPath(tenantId, root), "utf8");
 try {
   let response = await request("GET"), payload = response.json(); equal(response.statusCode, 200); equal(payload.candidates.filter((row: { id: string }) => row.id.startsWith("acand_")).length, 213, "Default records, independent source and bounded native sample are retained");
+  equal(payload.candidateCoverage, { limit: 500, shown: 213, partial: false });
+  equal(payload.candidates.find((row: { id: string }) => row.id === analyticsCandidateId(tenantId, independentDefinition)).semantics, "snapshot", "Public meaning is derived from the validated server definition");
+  check(payload.candidates.every((row: { definition?: unknown; semantics?: string }) => !row.definition && ["snapshot", "daily_total"].includes(row.semantics || "")), "The picker explains meaning without exposing raw linked definitions");
   const target = candidate(tenantId, postRef(120)), zero = candidate(tenantId, postRef(120), "likes_including_care"); check(!payload.candidates.some((row: { id: string }) => row.id === target.id), "Selected actual stored post is beyond the hundred-post picker sample");
   response = await createLink(target.id, "Older chosen post"); equal(response.statusCode, 201, "Exact authorized candidate beyond sample can be linked through actual HTTP"); const linked = response.json().source; equal(linked.definition, target.definition); equal(linked.points, []); equal(linked.description, "", "Provider picker description is not copied into saved metadata");
   response = await createLink(zero.id, "Observed zero"); equal(response.statusCode, 201); const zeroId = response.json().source.id;
@@ -84,12 +87,25 @@ try {
   const projector = createAnalyticsSourceProjectors(tenantId, { adapters: [{ ...independent, resolveCandidate: async (tenant, id) => id === analyticsCandidateId(tenant, independentDefinition) ? { id, label: "Independent", description: "", unit: "count", definition: independentDefinition } : null }] }); equal(await projector.resolveCandidate(sample.id), null); equal((await projector.resolveCandidate(analyticsCandidateId(tenantId, independentDefinition)))?.definition, independentDefinition);
   const many = (id: string, count: number): AnalyticsSourceAdapter => ({ id, async candidates(tenant) { return Array.from({ length: count }, (_, index) => { const selected = { ...sampledDefinition, adapterId: id, reference: "fixture-" + index }; return { id: analyticsCandidateId(tenant, selected), label: "Fixture", description: "", unit: "count", definition: selected }; }); }, async read() { throw Error("unused"); } });
   await assert.rejects(createAnalyticsSourceProjectors(tenantId, { adapters: [many("too-many", 201)] }).listCandidates()); checks++;
-  await assert.rejects(createAnalyticsSourceProjectors(tenantId, { adapters: [many("one", 200), many("two", 200), many("three", 101)] }).listCandidates()); checks++;
+  const bounded = createAnalyticsSourceProjectors(tenantId, { adapters: [many("one", 200), many("two", 200), many("three", 101)] });
+  const boundedPool = await bounded.listCandidates(), boundedView = (await bounded.prepareView()).applyCurrent([], boundedPool, { canManage: true });
+  equal(boundedPool.length, 501, "The bounded internal pool is not a public picker response");
+  equal(boundedView.candidates.length, 500, "Crowded public pickers retain the existing 500-item bound");
+  equal(boundedView.candidateCoverage, { limit: 500, shown: 500, partial: true });
+  check(["one", "two", "three"].every(id => boundedView.candidates.some(row => row.definition.adapterId === id)), "Crowded selection includes each available adapter family");
+  const fencedPool = createAnalyticsSourceProjectors(tenantId, { adapters: [{ ...many("fenced", 200), async prepareView() { return { assertCurrent() { throw Error("source changed"); } }; } }, many("independent-one", 200), many("independent-two", 101)] });
+  const fencedCandidates = await fencedPool.listCandidates(), fencedView = (await fencedPool.prepareView()).applyCurrent([], fencedCandidates, { canManage: true });
+  equal(fencedView.candidates.length, 301, "Private final fences precede public sampling");
+  equal(fencedView.candidateCoverage, { limit: 500, shown: 301, partial: false });
+  check(fencedView.candidates.every(row => row.definition.adapterId !== "fenced"), "Revoked adapter data cannot enter picker or coverage counts");
+  await assert.rejects(Promise.resolve().then(() => createAnalyticsSourceProjectors(tenantId, { adapters: Array.from({ length: 21 }, (_, index) => many("too-many-" + index, 200)) }))); checks++;
   const legacyDefinition = { ...sampledDefinition, adapterId: "legacy-sampled", reference: "fixture-199" }, legacyCandidateId = analyticsCandidateId(tenantId, legacyDefinition);
   let legacyCandidateReads = 0;
   const legacy: AnalyticsSourceAdapter = { ...many("legacy-sampled", 200), async candidates(tenant) { legacyCandidateReads++; return many("legacy-sampled", 200).candidates(tenant); }, async read() { return { points: [{ date: "2026-11-29", value: 33, provenance: "linked", recordedAt: stamp }], detail: "Existing sampled source", observedAt: stamp, partial: false }; } };
-  const crowded = createAnalyticsSourceProjectors(tenantId, { adapters: [legacy, many("unrelated-second", 200), many("unrelated-third", 101)] });
-  await assert.rejects(crowded.listCandidates()); checks++;
+  const crowded = createAnalyticsSourceProjectors(tenantId, { adapters: [legacy, many("unrelated-second", 200), many("unrelated-third", 200)] });
+  const crowdedCandidates = await crowded.listCandidates(), crowdedView = (await crowded.prepareView()).applyCurrent([], crowdedCandidates, { canManage: true });
+  equal(crowdedView.candidates.length, 500);
+  check(!crowdedView.candidates.some(row => row.id === legacyCandidateId), "The last legacy candidate is genuinely outside this bounded picker sample");
   equal((await crowded.resolveCandidate(legacyCandidateId))?.definition, legacyDefinition, "Aggregate picker capacity cannot hide an exact valid existing adapter candidate");
   const legacySaved = { ...JSON.parse(await stored()).sources.find((row: { label: string }) => row.label === "Independent chart"), definition: legacyDefinition };
   equal((await crowded.project([legacySaved]))[0].points[0]?.value, 33, "Saved links remain independently projectable when unrelated picker capacity is full");

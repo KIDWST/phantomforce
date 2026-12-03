@@ -9,7 +9,7 @@ type LinkedDefinition = Extract<z.infer<typeof AnalyticsSourceDefinition>, { kin
 export type AnalyticsLinkedCandidate = { id: string; label: string; description: string; unit: z.infer<typeof AnalyticsSourceUnit>; definition: LinkedDefinition };
 export type AnalyticsLinkedPoint = { date: string; value: number; provenance: "linked"; recordedAt: string };
 export type AnalyticsLinkedProjection = { points: AnalyticsLinkedPoint[]; detail: string; observedAt: string; partial: boolean };
-export type AnalyticsViewAccess = { canManage: boolean };
+export type AnalyticsViewAccess = { canManage: boolean; role?: "owner" | "admin" | "manager" | "member" | "client"; actorId?: string; sessionId?: string };
 export type AnalyticsSourceAdapter = { id: string; candidates: (tenantId: string) => Promise<AnalyticsLinkedCandidate[]>; read: (tenantId: string, definition: LinkedDefinition) => Promise<AnalyticsLinkedProjection>;
   /** Exact authorized lookup can reach beyond the bounded picker sample. It
    * must reuse request-local stored data and never fetch a provider or URL. */
@@ -19,6 +19,7 @@ export type AnalyticsSourceAdapter = { id: string; candidates: (tenantId: string
    * every other source finishes. Never serialize or accept this hook from HTTP. */
   prepareView?: () => Promise<{ assertCurrent: (access?: AnalyticsViewAccess) => void }> };
 export type AnalyticsProjectionOptions = { adapters?: AnalyticsSourceAdapter[]; additionalAdapters?: AnalyticsSourceAdapter[]; now?: () => number; businessRecords?: (tenantId: string) => Promise<BusinessRecord[]> };
+export const ANALYTICS_CANDIDATE_PICKER_LIMIT = 500;
 const linkedDay = z.string().regex(/^\d{4}-\d{2}-\d{2}$/u).refine(value => { const instant = new Date(value + "T00:00:00.000Z"); return Number.isFinite(instant.getTime()) && instant.toISOString().slice(0, 10) === value; });
 const linkedPoint = z.object({ date: linkedDay, value: z.number().finite().min(-1e15).max(1e15), provenance: z.literal("linked"), recordedAt: z.string().datetime({ offset: true }) }).strict();
 const projection = z.object({ points: z.array(linkedPoint).max(1000), detail: z.string().max(2000), observedAt: z.string().datetime({ offset: true }), partial: z.boolean() }).strict();
@@ -73,9 +74,10 @@ export function createAnalyticsSourceProjectors(tenantId: string, options: Analy
     return candidates ||= (async () => {
       const result: AnalyticsLinkedCandidate[] = [];
       for (const adapter of adapters) result.push(...await listAdapterCandidates(adapter));
-      // Default records, 20 YouTube channels, 20 Facebook Pages, website and
-      // hosted forms can exceed 200 together. Each adapter retains its 200 cap.
-      if (new Set(result.map(row => row.id)).size !== result.length || result.length > 500) throw new Error("invalid_analytics_candidates"); return result;
+      // This is an internal bounded pool (at most twenty adapters of two
+      // hundred candidates). Apply private final fences before sampling the
+      // public picker so an unavailable source cannot crowd out another one.
+      if (new Set(result.map(row => row.id)).size !== result.length || result.length > 4000) throw new Error("invalid_analytics_candidates"); return result;
     })();
   }
   const resolutions = new Map<string, Promise<AnalyticsLinkedCandidate | null>>();
@@ -106,7 +108,14 @@ export function createAnalyticsSourceProjectors(tenantId: string, options: Analy
       // separate these exact cache fences from response construction.
       for (const adapter of adapters) if (adapter.requiresManagement && access.canManage !== true) failed.add(adapter.id);
       for (const fence of fences) if (!failed.has(fence.id)) try { const result: unknown = fence.assertCurrent(access); if (result && typeof (result as { then?: unknown }).then === "function") { void Promise.resolve(result).catch(() => undefined); throw new Error("async_view_fence"); } } catch { failed.add(fence.id); }
-      return { sources: sources.map(source => source.definition.kind === "linked" && failed.has(source.definition.adapterId) ? { ...source, points: [], coverage: { state: "unavailable", detail: "This private source changed or is unavailable. Refresh to check current access.", observedAt: null, partial: false } } : source), candidates: candidates.filter(row => !failed.has(row.definition.adapterId)) };
+      const eligible = candidates.filter(row => adapters.some(adapter => adapter.id === row.definition.adapterId) && !failed.has(row.definition.adapterId)), groups = adapters.map(adapter => eligible.filter(row => row.definition.adapterId === adapter.id)), sampled: AnalyticsLinkedCandidate[] = eligible.length <= ANALYTICS_CANDIDATE_PICKER_LIMIT ? [...eligible] : [];
+      // Spread a crowded picker across available source families. Exact saved
+      // link resolution remains independent of this presentation sample.
+      for (let index = 0; sampled.length < Math.min(eligible.length, ANALYTICS_CANDIDATE_PICKER_LIMIT); index++) {
+        for (const group of groups) if (group[index] && sampled.length < ANALYTICS_CANDIDATE_PICKER_LIMIT) sampled.push(group[index]!);
+      }
+      return { sources: sources.map(source => source.definition.kind === "linked" && failed.has(source.definition.adapterId) ? { ...source, points: [], coverage: { state: "unavailable", detail: "This private source changed or is unavailable. Refresh to check current access.", observedAt: null, partial: false } } : source), candidates: sampled,
+        candidateCoverage: { limit: ANALYTICS_CANDIDATE_PICKER_LIMIT, shown: sampled.length, partial: eligible.length > sampled.length } };
     } };
   }, async project(sourcesInput: AnalyticsCustomSource[]) {
     const sources = structuredClone(sourcesInput);

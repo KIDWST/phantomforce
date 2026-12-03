@@ -93,6 +93,7 @@ const checks = [
   "test:workspace-experience",
   "test:custom-records",
   "test:custom-records:browser",
+  "test:custom-record-analytics",
   "test:operations-inbox",
   "test:operations-inbox:browser",
   "test:google-connections",

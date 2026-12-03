@@ -39,6 +39,8 @@ import { createWorkspaceWebsiteAnalytics } from "./business-workspaces/website-s
 import { maintainWebsiteSourceData } from "./business-workspaces/website-source-store.js";
 import { registerCustomRecordRoutes } from "./business-workspaces/custom-records-routes.js";
 import { createChicagoShotsWebsiteAnalytics } from "./business-workspaces/chicagoshots-website-analytics.js";
+import { createCustomRecordAnalyticsAdapter } from "./business-workspaces/custom-records-analytics.js";
+import { createCustomRecordAuthority } from "./business-workspaces/custom-records-access.js";
 import { registerWorkspaceCustomizationRoutes, createWorkspaceCustomizationAuthority, workspaceCustomizationResultView } from "./customization/workspace-customization-routes.js";
 import { createWorkspaceIntakeProjections } from "./business-workspaces/workspace-intake-projections.js";
 import { composePrivateInboxAdapters } from "./business-workspaces/private-inbox-adapters.js";
@@ -1096,7 +1098,7 @@ registerOperationsInboxRoutes(app, { ephemeralFactory: actor => composePrivateIn
 ]) });
 const chicagoShotsWebsiteAnalytics = createChicagoShotsWebsiteAnalytics();
 const workspaceWebsiteAnalytics = createWorkspaceWebsiteAnalytics();
-registerAnalyticsSourceRoutes(app, { additionalAdaptersFactory: actor => [...nativeYouTubeProjections.analyticsAdaptersFactory(actor), ...workspaceIntakeProjections.analyticsAdaptersFactory(actor), ...chicagoShotsWebsiteAnalytics.analyticsAdaptersFactory(actor), ...workspaceWebsiteAnalytics.analyticsAdaptersFactory(actor), ...nativeFacebookProjections.analyticsAdaptersFactory(actor), ...nativeInstagramProjections.analyticsAdaptersFactory(actor)] });
+registerAnalyticsSourceRoutes(app, { additionalAdaptersFactory: actor => [...nativeYouTubeProjections.analyticsAdaptersFactory(actor), ...workspaceIntakeProjections.analyticsAdaptersFactory(actor), ...chicagoShotsWebsiteAnalytics.analyticsAdaptersFactory(actor), ...workspaceWebsiteAnalytics.analyticsAdaptersFactory(actor), ...nativeFacebookProjections.analyticsAdaptersFactory(actor), ...nativeInstagramProjections.analyticsAdaptersFactory(actor), createCustomRecordAnalyticsAdapter(actor, { authorize: createCustomRecordAuthority(actor) })] });
 registerNativeGmailRoutes(app, { runtime: nativeGmailService.runtime });
 registerNativeYouTubeRoutes(app, { runtime: () => nativeGmailService.youtubeRuntime() });
 registerNativeGoogleOperatorRoutes(app, { store: nativeGmailService.store, update: nativeGmailService.update, canEdit: nativeGmailService.canEdit, repairRequired: nativeGmailService.repairRequired, maintenanceReady: nativeGmailService.maintenanceReady });
