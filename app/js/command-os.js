@@ -8,9 +8,9 @@ import {
   fmtMoney,
   session,
   workspaceStorageGetItem,
-} from "./store.js?v=phantom-live-20261202-277";
-import { loadSocialAccounts } from "./contenthub.js?v=phantom-live-20261202-277";
-import { getOperatorInfrastructureStatus, hydrateOperatorRuntimeSettings } from "./settings.js?v=phantom-live-20261202-277";
+} from "./store.js?v=phantom-live-20261203-278";
+import { loadSocialAccounts } from "./contenthub.js?v=phantom-live-20261203-278";
+import { getOperatorInfrastructureStatus, hydrateOperatorRuntimeSettings } from "./settings.js?v=phantom-live-20261203-278";
 
 let executionMode = "advise";
 let syncFrame = 0;

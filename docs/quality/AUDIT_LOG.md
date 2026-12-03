@@ -1,5 +1,26 @@
 # PhantomForce Audit Log
 
+## 2026-12-03 - ChicagoShots Metricool analytics (manual owner request)
+
+The owner clarified that Metricool is for analytics flowing into PhantomForce.
+Content drafts, publishing and site redesign are outside this batch; budget is
+$0. The connected app returned actual ChicagoShots inventory, metadata and
+dated analytics. This proves the app connection, not native server custody.
+
+Build278 adds explicit private read-only MCP consent, returned-brand selection,
+manual report refresh and protected saved tables in ChicagoShots Analytics.
+Independent review found no material authorization, custody or data-fidelity
+defect. Source and isolated browser checks cover current DB authority, late
+revocation, lease/CAS races, encrypted persistence, PKCE replay, scope changes,
+actual provider JSON shapes, missing values, brand dates and mobile/keyboard
+behavior. No user browser, live session or provider credential was extracted.
+
+The first release run correctly stopped on sibling-resolved contracts. A fresh
+lockfile-based local dependency installation restored checkout coherence before
+restarting the complete gate. See `METRICOOL_ANALYTICS_20261203.md`; exact final
+gate and deployment receipts belong in the process vault. Native activation is
+still an owner step and must not be inferred from these checks.
+
 ## 2026-07-18 — Cycle 3: Fast Contextual Dashboard + Accepted-Change Recovery
 
 ### Surfaces Audited

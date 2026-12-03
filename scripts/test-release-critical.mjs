@@ -75,6 +75,7 @@ const checks = [
   "test:legacy-social:browser",
   "test:legacy-social:startup",
   "test:social:multi",
+  "test:metricool-analytics",
   "test:social:multi:browser",
   "test:social:multi:startup",
   "test:native-meta",

@@ -1,8 +1,23 @@
 {
   "schemaVersion": 1,
-  "lastUpdated": "2026-12-02",
+  "lastUpdated": "2026-12-03",
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
+    {
+      "id": "chicagoshots-metricool-private-analytics",
+      "status": "active",
+      "title": "Metricool connects read-only ChicagoShots analytics to PhantomForce",
+      "ownerDecision": "Metricool supplies authorized analytics to PhantomForce. The owner rejected content drafting and publishing as the purpose of this work. Use the official Free-compatible MCP client with separate native consent, exact brand binding and on-demand private reports. ChatGPT installation is not a PhantomForce server grant. Preserve current DB authority, entitlements, missing values, field meaning and account-calendar dates; never invent booking revenue or an unattended paid API integration.",
+      "requiredPatterns": [
+        { "file": "server/src/index.ts", "pattern": "registerMetricoolAnalyticsRoutes\\(app\\)", "description": "Production installs the authenticated native Metricool routes." },
+        { "file": "server/src/connectors/metricool-mcp-client.ts", "pattern": "https://ai\\.metricool\\.com/mcp[\\s\\S]*mcp:read[\\s\\S]*beforeRequest", "description": "The pinned official client retains read-only permission and current request admission." },
+        { "file": "server/src/connectors/metricool-store.ts", "pattern": "phantomforce\\.metricool\\.custody\\.v1[\\s\\S]*assertExchange[\\s\\S]*assertConnection", "description": "Encrypted custody retains single-use OAuth and exact current connection leases." },
+        { "file": "server/src/business-workspaces/metricool-routes.ts", "pattern": "client-chicagoshots[\\s\\S]*await loadSession[\\s\\S]*/accounts", "description": "Native owner authorization and inventory retry remain independent of provider consent." },
+        { "file": "server/src/connectors/metricool-analytics-data.ts", "pattern": "dataAggregation[\\s\\S]*Deprecated:[\\s\\S]*timeZoneName: .longOffset.[\\s\\S]*metricool-bound-report-v1", "description": "Observed fields, account-calendar offsets and bound rows replace guessed totals." },
+        { "file": "app/js/metricool-analytics.js", "pattern": "event\\.origin\\s*!==\\s*windowObject\\.location\\.origin[\\s\\S]*event\\.source\\s*!==\\s*popup", "description": "Only the owned same-origin callback can hand sign-in back to the current workspace." },
+        { "file": "app/js/analytics-hub.js", "pattern": "id: .metricool.[\\s\\S]*retainedMetricoolRoot[\\s\\S]*renderMetricoolAnalytics\\(domainRoot", "description": "The ChicagoShots source preserves its private component across parent repaints." }
+      ]
+    },
     {
       "id": "custom-record-analytics-counts",
       "status": "active",

@@ -2,6 +2,16 @@
 
 Last updated: 2026-07-19
 
+December 3 focused update: ChicagoShots Analytics adds a Metricool source with
+private owner/admin reports, explicit returned-brand selection and a separate
+read-only official MCP consent. Source checks cover unavailable/partial data,
+expired/revoked native access, account retry, callback handoff, keyboard tables
+and 320/390/768/1440 layouts. The canonical application owns the callback;
+other hosts retain permitted saved reports and link to that application for
+connection management. Native provider activation remains an owner step after
+release. See `METRICOOL_ANALYTICS_20261203.md`. This update does not imply a
+fresh audit of every historical route below.
+
 November 29 focused update: the existing `#/ws/comms` route now opens a durable
 workspace Inbox with custom categories and triage; the prior outbound draft view
 remains expandable. Hot Flash Docs and Gridiron Queens profiles add production

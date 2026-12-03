@@ -1,0 +1,207 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { createMetricoolAnalyticsClient, createMetricoolPopupFlow, parseMetricoolAnalytics, renderMetricoolAnalytics } from '../app/js/metricool-analytics.js';
+let checks = 0;
+const check = (value, label) => { assert.ok(value, label); checks++; }, equal = (a, b, label = '') => { assert.deepEqual(a, b, label); checks++; };
+const rejects = async (promise, test) => { await assert.rejects(promise, test); checks++; }, tenant = 'client-chicagoshots', origin = 'https://app.phantomforce.online';
+const envelope = extra => ({ ok: true, tenant_id: tenant, ...extra }), response = (payload, status = 200) => new Response(JSON.stringify(payload), { status });
+const brands = [{ id: 'brand-1', name: 'ChicagoShots <img src=x onerror=alert(1)>' }, { id: 'brand-2', name: 'Another brand' }];
+function view(state = 'disconnected', overrides = {}) { return envelope({ canManage: true, connection: { state, version: 4, brands: state === 'disconnected' ? [] : brands.map(row => ({ ...row })), selectedBrand: null, lastRefreshedAt: null, pending: state === 'authorizing', ...overrides }, report: null }); }
+const report = network => ({ network, from: '2026-11-19', to: '2026-12-02', observedAt: '2026-12-03T12:00:00.000Z', timezone: 'America/Chicago', columns: [{ id: 'name', label: '<img src=x>' }, { id: 'views', label: 'Views' }, { id: 'unknown', label: 'Unavailable measure' }], rows: [['<script>PRIVATE_BODY</script>', 0, null]], partial: true });
+const ready = (network = 'instagram') => ({ ...view('ready', { selectedBrand: brands[0], lastRefreshedAt: '2026-12-03T12:00:00.000Z' }), report: report(network), ignoredSecret: 'PRIVATE_UNKNOWN_FIELD' });
+const start = () => envelope({ authorizationUrl: 'https://app.metricool.com/oauth/authorize?client_id=synthetic&state=' + 'S'.repeat(43), state: 'S'.repeat(43), attemptId: 'A'.repeat(43) });
+function fixture(handler) {
+  const scope = { tenant, token: 'synthetic-native-login', session: 'synthetic-native-session', identity: { user: 'synthetic-owner' } }, calls = [], events = new EventTarget(); let invalidated = 0;
+  const client = createMetricoolAnalyticsClient({ getTenant: () => scope.tenant, getToken: () => scope.token, getSessionId: () => scope.session, getIdentity: () => scope.identity, eventTarget: events, onInvalidate: () => invalidated++,
+    fetcher: (url, options) => { calls.push({ url, options }); return handler ? handler(url, options) : new Promise(resolve => { calls.at(-1).resolve = resolve; }); } });
+  return { client, scope, calls, events, get invalidated() { return invalidated; } };
+}
+{
+  const f = fixture(), loading = f.client.load(); equal(f.calls[0].url, '/api/business-workspaces/metricool'); equal(f.calls[0].options.method, 'GET'); equal(f.calls[0].options.cache, 'no-store');
+  equal(f.calls[0].options.headers, { 'x-phantomforce-business': tenant, Authorization: 'Bearer synthetic-native-login', 'x-phantomforce-session': 'synthetic-native-session' });
+  f.calls[0].resolve(response(view())); const value = await loading; equal(value.connection.state, 'disconnected');
+  for (const [operation, suffix, body, reply] of [
+    [() => f.client.start(4), '/start', { expectedVersion: 4 }, start()],
+    [() => f.client.complete({ attemptId: 'A'.repeat(43), state: 'S'.repeat(43), code: 'synthetic-one-use-code' }), '/complete', { attemptId: 'A'.repeat(43), state: 'S'.repeat(43), code: 'synthetic-one-use-code' }, view('authorized')],
+    [() => f.client.accounts(4), '/accounts', { expectedVersion: 4 }, view('authorized')],
+    [() => f.client.select(4, 'brand-1'), '/select', { expectedVersion: 4, brandId: 'brand-1' }, view('authorized', { selectedBrand: brands[0] })],
+    [() => f.client.refresh(4, 'tiktok'), '/refresh', { expectedVersion: 4, network: 'tiktok' }, ready('tiktok')],
+    [() => f.client.disconnect(4), '/disconnect', { expectedVersion: 4 }, view()],
+  ]) { const pending = operation(), call = f.calls.at(-1); check(call.url.endsWith(suffix) && call.options.method === 'POST', 'Each explicit command uses its exact native endpoint'); equal(JSON.parse(call.options.body), body); equal(call.options.headers['Content-Type'], 'application/json'); call.resolve(response(reply)); await pending; }
+  equal(f.calls.length, 7, 'No report refresh, brand choice or extra polling is inferred'); f.client.destroy();
+}
+{
+  const parsed = parseMetricoolAnalytics(ready()); equal(parsed.report.rows[0], ['<script>PRIVATE_BODY</script>', 0, null]); check(!Object.hasOwn(parsed, 'ignoredSecret'), 'Unknown response fields are not retained');
+  check(Object.isFrozen(parsed) && Object.isFrozen(parsed.report.rows[0]), 'An issued parsed snapshot cannot be retargeted by later response mutation');
+  const offset = ready(); offset.report.observedAt = '2026-12-03T14:00:00+02:00'; equal(parseMetricoolAnalytics(offset).report.observedAt, '2026-12-03T12:00:00.000Z', 'Observation timestamps are normalized before brand-calendar checks');
+  const readonly = ready(); readonly.canManage = false; equal(parseMetricoolAnalytics(readonly).canManage, false, 'Authorized read-only metadata is distinct from an actual HTTP access denial');
+  equal(parseMetricoolAnalytics(readonly).report.rows[0][1], 0, 'Read-only owners retain their authorized actual metrics');
+  const legacy = ready(); delete legacy.report.timezone; check(!Object.hasOwn(parseMetricoolAnalytics(legacy).report, 'timezone'), 'An absent legacy timezone is not invented');
+  const east = ready(); east.report.timezone = 'Pacific/Kiritimati'; east.report.observedAt = '2026-12-02T12:30:00.000Z'; equal(parseMetricoolAnalytics(east).report.to, '2026-12-02', 'A complete brand-calendar day can share the current UTC date without being a partial brand day');
+  const longName = ready(); longName.connection.brands[0].name = 'B'.repeat(300); equal(parseMetricoolAnalytics(longName).connection.brands[0].name.length, 300, 'A legitimate bounded provider brand name is not rejected or truncated');
+  const empty = ready(); empty.report.columns = []; empty.report.rows = []; equal(parseMetricoolAnalytics(empty).report.rows, [], 'An empty direct table needs no invented schema or rows');
+}
+for (const mutation of [
+  v => v.tenant_id = 'hot-flash-docs', v => v.canManage = 'false', v => v.connection.version = -1, v => v.connection.brands.push({ ...brands[0] }),
+  v => v.connection.selectedBrand = { id: 'not-returned', name: 'Other' }, v => v.report.rows[0][1] = {}, v => v.report.rows[0].push(1),
+  v => v.report.to = '2026-12-03', v => v.report.from = '2026-11-18', v => v.report.observedAt = 'invalid', v => v.report.network = 'publishing',
+  v => v.report.observedAt = '2026-12-03T00:10:00+02:00', v => v.report.observedAt = '2026-02-30T12:00:00.000Z',
+  v => v.connection.brands[0].name = 'B'.repeat(301), v => v.report.columns = [],
+  v => v.report.timezone = 'Invalid/Not_A_Zone', v => v.report.timezone = 'x'.repeat(101), v => v.report.timezone = null,
+  v => v.report.observedAt = '2026-12-03T01:00:00.000Z',
+  v => v.report.rows = Array.from({ length: 1001 }, () => ['a', 0, null]), v => v.report.columns = Array.from({ length: 33 }, (_, i) => ({ id: String(i), label: 'Column' })),
+  v => v.report.rows[0][0] = 'x'.repeat(2049), v => v.connection.brands = Array.from({ length: 201 }, (_, i) => ({ id: String(i), name: 'Brand' })),
+]) { const payload = ready(); mutation(payload); assert.throws(() => parseMetricoolAnalytics(payload)); checks++; }
+for (const change of ['tenant', 'token', 'session', 'identity']) {
+  const f = fixture(), pending = f.client.load(); if (change === 'identity') f.scope.identity.user = 'different-owner'; else f.scope[change] = 'changed';
+  f.calls[0].resolve(response(ready())); await rejects(pending, { name: 'AbortError' }); equal(f.invalidated, 1, 'Late bodies cannot survive any captured scope change'); check(f.calls[0].options.signal.aborted, 'The obsolete request is aborted');
+}
+for (const name of ['pf:business-switch-start', 'pf:session-change', 'pagehide']) {
+  const f = fixture(), pending = f.client.load(); f.events.dispatchEvent(new Event(name)); check(f.calls[0].options.signal.aborted, 'Scope teardown aborts transport'); f.calls[0].resolve(response(ready())); await rejects(pending, { name: 'AbortError' });
+}
+for (const status of [401, 403, 409, 500, 503]) {
+  const f = fixture(async () => response({ error: 'PRIVATE_PROVIDER_SECRET' }, status)); await rejects(f.client.load(), error => !error.message.includes('PRIVATE_') && ([401, 403, 409].includes(status) ? error.status === status : true));
+  equal(f.invalidated, [401, 403].includes(status) ? 1 : 0); f.client.destroy();
+}
+{
+  const f = fixture(async () => response(view('authorized'))); await f.client.complete({ attemptId: 'A'.repeat(43), state: 'S'.repeat(43), code: 'C'.repeat(8192) }); equal(JSON.parse(f.calls[0].options.body).code.length, 8192, 'Native completion accepts the same bounded code size as the callback and server'); f.client.destroy();
+}
+{
+  let canceled = false; const f = fixture(async () => new Response(new ReadableStream({ start(controller) { controller.enqueue(new Uint8Array(1024 * 1024 + 1)); }, cancel() { canceled = true; } })));
+  await rejects(f.client.load()); check(canceled, 'Oversized streaming responses are canceled, not unboundedly buffered'); f.client.destroy();
+}
+{
+  let release, canceled = false; const f = fixture(async () => new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode('{"ok":')); release = () => controller.close(); }, cancel() { canceled = true; } })));
+  const pending = f.client.load(); await new Promise(setImmediate); f.events.dispatchEvent(new Event('pf:session-change')); release(); await rejects(pending, { name: 'AbortError' }); check(canceled || f.calls[0].options.signal.aborted, 'A scoped streaming body is canceled or aborted before it can be returned');
+}
+for (const url of ['https://app.metricool.com.evil.test/oauth/authorize?state=', 'http://app.metricool.com/oauth/authorize?state=', 'https://app.metricool.com/oauth/other?state=', 'https://user:pass@app.metricool.com/oauth/authorize?state=']) {
+  const payload = start(); payload.authorizationUrl = url + payload.state; const f = fixture(async () => response(payload)); await rejects(f.client.start(4)); f.client.destroy();
+}
+{
+  const payload = start(); payload.authorizationUrl += '&state=' + payload.state; const f = fixture(async () => response(payload)); await rejects(f.client.start(4)); f.client.destroy();
+}
+class FakeWindow {
+  constructor(blocked = false) { this.location = { origin }; this.listeners = new Map(); this.opens = 0; this.order = []; this.blocked = blocked;
+    this.popup = { closed: false, location: { replace: url => { this.popup.url = url; } }, close: () => { this.popup.closed = true; } }; }
+  addEventListener(name, fn) { if (!this.listeners.has(name)) this.listeners.set(name, new Set()); this.listeners.get(name).add(fn); }
+  removeEventListener(name, fn) { this.listeners.get(name)?.delete(fn); }
+  open() { this.order.push('open'); this.opens++; return this.blocked ? null : this.popup; }
+  emit(name, value) { for (const listener of [...(this.listeners.get(name) || [])]) listener(value); }
+}
+function popupFixture(extra = {}) {
+  const w = new FakeWindow(extra.blocked), completeCalls = [], values = [], errors = []; let active = true;
+  const client = { active: () => active, start: async () => { w.order.push('start'); return start(); }, complete: async value => { completeCalls.push(value); return view('authorized'); }, ...extra.client };
+  const flow = createMetricoolPopupFlow({ client, windowObject: w, onComplete: value => values.push(value), onError: error => errors.push(error.message) });
+  const emit = patch => w.emit('message', { origin, source: w.popup, data: { type: 'phantomforce:metricool:callback', state: start().state, code: 'synthetic-one-use-code' }, ...patch });
+  return { flow, w, completeCalls, values, errors, emit, deactivate() { active = false; } };
+}
+{
+  const f = popupFixture(); await f.flow.start(4); equal(f.w.order, ['open', 'start'], 'The popup is created in the user gesture before awaiting native start');
+  for (const patch of [{ origin: 'https://evil.test' }, { source: {} }, { data: { type: 'other', state: start().state, code: 'code' } }, { data: { type: 'phantomforce:metricool:callback', state: 'wrong', code: 'code' } }, { data: { type: 'phantomforce:metricool:callback', attemptId: 'wrong', state: start().state, code: 'code' } }]) f.emit(patch);
+  equal(f.completeCalls.length, 0, 'Origin, source, type, state and any supplied attempt identity are exact'); f.emit(); f.emit(); await new Promise(setImmediate);
+  equal(f.completeCalls.length, 1, 'A callback code is submitted once, never replayed'); equal(f.completeCalls[0], { attemptId: start().attemptId, state: start().state, code: 'synthetic-one-use-code' });
+  check(f.w.popup.closed && !f.flow.pending && f.w.listeners.get('message').size === 0, 'Completion releases the popup, listener and native attempt state'); f.flow.destroy();
+}
+{
+  const f = popupFixture({ blocked: true }); await rejects(f.flow.start(4), error => error.message.includes('blocked')); equal(f.w.order, ['open'], 'A blocked popup does not create an unusable native attempt'); f.flow.destroy();
+}
+{
+  const f = popupFixture(); f.w.location.origin = 'https://admin.phantomforce.online'; await rejects(f.flow.start(4), error => error.message.includes('PhantomForce app')); equal(f.w.opens, 0, 'A noncanonical parent cannot start an OAuth flow whose callback has a different origin'); f.flow.destroy();
+}
+{
+  const f = popupFixture(); await f.flow.start(4); f.emit({ data: { type: 'phantomforce:metricool:callback', state: start().state, error: 'PRIVATE_PROVIDER_DETAIL' } }); equal(f.completeCalls.length, 0); check(f.errors.length === 1 && !f.errors[0].includes('PRIVATE_'), 'Provider denial never reflects provider error material'); check(f.w.popup.closed); f.flow.destroy();
+}
+{
+  let release; const f = popupFixture({ client: { start: () => new Promise(resolve => release = resolve) } }), pending = f.flow.start(4); f.flow.destroy(); release(start()); await rejects(pending, { name: 'AbortError' }); check(f.w.popup.closed && !f.w.popup.url, 'Detached pending starts cannot navigate a popup');
+}
+{
+  let release; const f = popupFixture({ client: { start: () => new Promise(resolve => release = resolve) } }), pending = f.flow.start(4); f.w.popup.close(); release(start()); await rejects(pending, error => error.message.includes('window closed')); check(!f.w.popup.url && !f.flow.pending, 'Closing a window during native start cannot navigate it or leave a stranded local attempt'); f.flow.destroy();
+}
+{
+  const f = popupFixture(); await f.flow.start(4); f.deactivate(); f.emit(); equal(f.completeCalls.length, 0, 'A changed login cannot consume a formerly valid callback'); f.flow.destroy(); check(f.w.popup.closed);
+}
+{
+  const f = popupFixture({ client: { complete: async () => { throw Error('Synthetic uncertain completion'); } } }); await f.flow.start(4); f.emit(); f.emit(); await new Promise(setImmediate); equal(f.errors.length, 1); check(!f.flow.pending, 'An uncertain completion is not replayed or polled automatically'); f.flow.destroy();
+}
+// Small DOM fixture executes the actual renderer without a user browser/profile.
+class Node extends EventTarget {
+  constructor(tag, document) { super(); this.tagName = tag.toUpperCase(); this.ownerDocument = document; this.children = []; this.dataset = {}; this.attributes = {}; this.isConnected = true; this.value = ''; this._text = ''; }
+  set textContent(value) { this._text = String(value ?? ''); this.children = []; }
+  get textContent() { return this._text + this.children.map(child => child.textContent).join(' '); }
+  set innerHTML(_) { throw Error('Private DOM content must not use innerHTML'); }
+  append(...nodes) { for (const node of nodes) { node.parentElement = this; this.children.push(node); } }
+  replaceChildren(...nodes) { this._text = ''; this.children = []; this.append(...nodes); }
+  setAttribute(key, value) { this.attributes[key] = String(value); }
+  getAttribute(key) { return this.attributes[key] ?? null; }
+  focus() { this.ownerDocument.activeElement = this; }
+}
+function dom() { const document = { activeElement: null, createElement(tag) { return new Node(tag, this); } }; document.documentElement = new Node('html', document); return new Node('main', document); }
+const all = root => [root, ...root.children.flatMap(all)], find = (root, predicate) => all(root).find(predicate), act = (root, key) => find(root, node => node.dataset.metricoolAction === key), submit = form => form.dispatchEvent(new Event('submit', { cancelable: true }));
+async function until(predicate, detail = () => '') { for (let i = 0; i < 30; i++) { if (predicate()) return; await new Promise(setImmediate); } assert.fail('Renderer did not settle: ' + detail()); }
+{
+  const root = dom(), w = new FakeWindow(), calls = []; let current = view('authorized'), forbidden = false;
+  const controller = renderMetricoolAnalytics(root, { getTenant: () => tenant, getToken: () => 'synthetic-native-login', getSessionId: () => 'synthetic-native-session', windowObject: w,
+    fetcher: async (url, options) => { calls.push({ url, options }); if (forbidden) return response({ ok: false, error: 'PRIVATE_AUTHORITY_DETAIL' }, 403); if (url.endsWith('/select')) current = view('authorized', { selectedBrand: brands[0], version: 5 }); if (url.endsWith('/refresh')) current = ready(JSON.parse(options.body).network); return response(current); } });
+  await until(() => root.textContent.includes('Metricool authorization is saved.'), () => root.textContent);
+  check(root.textContent.includes('$0') && root.textContent.includes('separate from ChatGPT'), 'The panel explains direct, read-only native authorization');
+  const brandSelect = find(root, node => node.name === 'brandId'); equal(brandSelect.value, '', 'The first or previously selected brand is never chosen implicitly'); equal(calls.length, 1, 'Initial mounting reads native status only');
+  submit(brandSelect.parentElement.parentElement); await new Promise(setImmediate); equal(calls.length, 1, 'Unselected brand submission cannot infer a brand ID');
+  brandSelect.value = 'brand-1'; submit(brandSelect.parentElement.parentElement); await until(() => root.textContent.includes('Selected brand: '));
+  equal(JSON.parse(calls.at(-1).options.body), { expectedVersion: 4, brandId: 'brand-1' }); equal(calls.length, 2, 'Brand selection does not fetch provider analytics automatically');
+  const network = find(root, node => node.name === 'network'); network.value = 'tiktok'; network.dispatchEvent(new Event('change')); submit(network.parentElement.parentElement); await until(() => root.textContent.includes('TikTok report'));
+  equal(JSON.parse(calls.at(-1).options.body), { expectedVersion: 5, network: 'tiktok' }); check(root.textContent.includes('2026-11-19 – 2026-12-02 · America/Chicago') && root.textContent.includes('Partial report.') && !root.textContent.includes('complete UTC days'), 'Actual requested dates, provider timezone and partial coverage are explicit');
+  equal(all(root).filter(node => node.tagName === 'TD').map(node => node.textContent), ['<script>PRIVATE_BODY</script>', '0', 'Unavailable'], 'Text stays text; actual zero and unavailable cells remain distinct');
+  check(!all(root).some(node => ['SCRIPT', 'IMG'].includes(node.tagName)) && !root.textContent.includes('PRIVATE_UNKNOWN_FIELD'), 'No report values or unknown private fields become executable markup or JSON dumps');
+  check(root.ownerDocument.activeElement.textContent === 'Refresh report', 'An explicit refresh returns keyboard focus to its control');
+  current = { ...ready(), report: { ...report('instagram'), columns: [], rows: [] } }; act(root, 'check').dispatchEvent(new Event('click')); await until(() => root.textContent.includes('No rows were returned'));
+  check(!all(root).some(node => node.tagName === 'TD'), 'An empty returned report never becomes fabricated zero rows');
+  forbidden = true; act(root, 'check').dispatchEvent(new Event('click')); await until(() => !controller.active());
+  check(!root.textContent.includes(brands[0].name) && !root.textContent.includes('PRIVATE_BODY') && root.textContent.includes('access is required'), 'Denied native authority clears every saved private label/report'); controller.destroy();
+}
+{
+  const root = dom(), w = new FakeWindow(), calls = []; let payload = { ...ready(), canManage: false };
+  const controller = renderMetricoolAnalytics(root, { getTenant: () => tenant, windowObject: w, fetcher: async (url, options) => { calls.push({ url, options }); return response(payload); } }); await until(() => root.textContent.includes('Instagram report'));
+  check(root.textContent.includes('Read-only access.') && root.textContent.includes('America/Chicago'), 'Authorized read-only owners can see scoped metadata and report coverage');
+  equal(all(root).filter(node => node.tagName === 'BUTTON').map(node => node.textContent), ['Check connection'], 'Read-only app-host views expose no connection, account, selection or refresh mutation');
+  check(!all(root).some(node => node.tagName === 'FORM') && calls.every(call => call.options.method === 'GET'), 'Read-only reports cannot submit hidden write forms');
+  equal(all(root).filter(node => node.tagName === 'TD').map(node => node.textContent), ['<script>PRIVATE_BODY</script>', '0', 'Unavailable']);
+  payload = { ...ready(), canManage: false }; delete payload.report.timezone; act(root, 'check').dispatchEvent(new Event('click')); await until(() => root.textContent.includes('Dates as reported by Metricool'));
+  check(!root.textContent.includes('America/Chicago') && !root.textContent.includes('complete UTC days'), 'Legacy reports explicitly retain unknown date-zone semantics');
+  payload = { ...view('authorized'), canManage: false }; act(root, 'check').dispatchEvent(new Event('click')); await until(() => root.textContent.includes('Metricool authorization is saved.'));
+  check(!root.textContent.includes('No Metricool brands were returned'), 'Hiding read-only brand controls does not claim the returned inventory is empty'); controller.destroy();
+}
+for (const state of ['authorized', 'attention']) {
+  const root = dom(), w = new FakeWindow(), calls = []; let payload = view(state, { brands: [], version: 17 });
+  const controller = renderMetricoolAnalytics(root, { getTenant: () => tenant, windowObject: w, fetcher: async (url, options) => { calls.push({ url, options }); if (url.endsWith('/accounts')) payload = view('authorized'); return response(payload); } });
+  await until(() => root.textContent.includes('No Metricool brands were returned.')); equal(calls.length, 1, 'An empty ' + state + ' account inventory never triggers another OAuth or hidden retry');
+  act(root, 'accounts').dispatchEvent(new Event('click')); await until(() => find(root, node => node.name === 'brandId'));
+  equal(calls.length, 2); equal(JSON.parse(calls.at(-1).options.body), { expectedVersion: 17 }); check(calls.at(-1).url.endsWith('/accounts') && w.opens === 0, 'Explicit ' + state + ' account retry recovers inventory without reauthorizing or reading analytics'); controller.destroy();
+}
+for (const [host, canManage] of [[origin, false], ['https://admin.phantomforce.online', true]]) {
+  const root = dom(), w = new FakeWindow(), calls = []; w.location.origin = host;
+  const controller = renderMetricoolAnalytics(root, { getTenant: () => tenant, windowObject: w, fetcher: async (url, options) => {
+    calls.push({ url, options }); return response({ ...view('attention', { brands: [], version: 17 }), canManage });
+  } });
+  await until(() => root.textContent.includes('No Metricool brands were returned.'));
+  equal(all(root).filter(node => node.tagName === 'BUTTON').map(node => node.textContent), ['Check connection'], 'Expired empty inventory cannot expose writes to a read-only or noncanonical-host view');
+  check(!all(root).some(node => node.tagName === 'FORM') && calls.length === 1 && calls[0].options.method === 'GET' && w.opens === 0, 'The attention-state recovery affordance preserves role and canonical-origin guards'); controller.destroy();
+}
+{
+  const root = dom(), w = new FakeWindow(), calls = []; w.location.origin = 'https://admin.phantomforce.online';
+  const controller = renderMetricoolAnalytics(root, { getTenant: () => tenant, windowObject: w, fetcher: async (url, options) => { calls.push({ url, options }); return response(ready()); } }); await until(() => root.textContent.includes('Instagram report'));
+  equal(all(root).filter(node => node.tagName === 'BUTTON').map(node => node.textContent), ['Check connection'], 'Admin-host reports keep only native read status controls');
+  check(!all(root).some(node => node.tagName === 'FORM') && find(root, node => node.tagName === 'A').href === origin + '/app/#ws/analytics', 'Account changes point to the fixed app Analytics URL without weakening callback origin');
+  equal(calls.length, 1); check(calls.every(call => call.options.method === 'GET') && w.opens === 0); controller.destroy();
+}
+{
+  const root = dom(), w = new FakeWindow(); let calls = 0; const controller = renderMetricoolAnalytics(root, { getTenant: () => 'hot-flash-docs', windowObject: w, fetcher: async () => { calls++; return response(ready()); } });
+  equal(calls, 0, 'Another workspace cannot call the Metricool bridge'); check(!controller.active() && !root.textContent.includes(brands[0].name)); controller.destroy();
+}
+{
+  const root = dom(), w = new FakeWindow(); let release, signal; const controller = renderMetricoolAnalytics(root, { getTenant: () => tenant, windowObject: w, fetcher: (_url, options) => { signal = options.signal; return new Promise(resolve => release = resolve); } });
+  controller.destroy(); check(signal.aborted, 'Destroy aborts the actual in-flight native request'); release(response(ready())); await new Promise(setImmediate); equal(root.textContent, '', 'Late private results cannot repaint a destroyed component');
+}
+const source = readFileSync(new URL('../app/js/metricool-analytics.js', import.meta.url), 'utf8');
+check(!/localStorage\.|sessionStorage\.|indexedDB\.|document\.cookie|\bconsole\./u.test(source), 'No token/data persistence, cookie reads or private logging');
+check(!/setInterval\s*\(/u.test(source), 'No automatic provider polling');
+console.log(JSON.stringify({ ok: true, suite: 'metricool-analytics-client', checks, syntheticOnly: true, nativeScoped: true, noProviderCalls: true }));

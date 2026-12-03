@@ -21,6 +21,7 @@ import { registerOccasionallyOddInquiries } from "./business-workspaces/occasion
 import { registerCommerceRoutes } from "./business-workspaces/commerce-routes.js";
 import { registerOperationsInboxRoutes } from "./business-workspaces/operations-inbox-routes.js";
 import { registerAnalyticsSourceRoutes } from "./business-workspaces/analytics-source-routes.js";
+import { registerMetricoolAnalyticsRoutes } from "./business-workspaces/metricool-routes.js";
 import { registerNativeGmailRoutes } from "./business-workspaces/native-gmail-routes.js";
 import { registerNativeYouTubeRoutes } from "./business-workspaces/native-youtube-routes.js";
 import { createNativeYouTubeWorkspaceProjections } from "./business-workspaces/native-youtube-workspace-projections.js";
@@ -1100,6 +1101,7 @@ const chicagoShotsWebsiteAnalytics = createChicagoShotsWebsiteAnalytics();
 const workspaceWebsiteAnalytics = createWorkspaceWebsiteAnalytics();
 registerAnalyticsSourceRoutes(app, { additionalAdaptersFactory: actor => [...nativeYouTubeProjections.analyticsAdaptersFactory(actor), ...workspaceIntakeProjections.analyticsAdaptersFactory(actor), ...chicagoShotsWebsiteAnalytics.analyticsAdaptersFactory(actor), ...workspaceWebsiteAnalytics.analyticsAdaptersFactory(actor), ...nativeFacebookProjections.analyticsAdaptersFactory(actor), ...nativeInstagramProjections.analyticsAdaptersFactory(actor), createCustomRecordAnalyticsAdapter(actor, { authorize: createCustomRecordAuthority(actor) })] });
 registerNativeGmailRoutes(app, { runtime: nativeGmailService.runtime });
+registerMetricoolAnalyticsRoutes(app);
 registerNativeYouTubeRoutes(app, { runtime: () => nativeGmailService.youtubeRuntime() });
 registerNativeGoogleOperatorRoutes(app, { store: nativeGmailService.store, update: nativeGmailService.update, canEdit: nativeGmailService.canEdit, repairRequired: nativeGmailService.repairRequired, maintenanceReady: nativeGmailService.maintenanceReady });
 registerNativeFacebookPagesRoutes(app, { service: nativeMetaController.service, unconfiguredList: nativeMetaController.unconfiguredList });
