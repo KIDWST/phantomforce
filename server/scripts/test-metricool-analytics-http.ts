@@ -11,7 +11,7 @@ import { parseMetricoolAnalytics } from "../../app/js/metricool-analytics.js";
 
 const root = await mkdtemp(join(tmpdir(), "phantomforce-metricool-http-")), at = Date.parse("2026-12-03T18:00:00Z");
 let role: "owner" | "member" = "owner", live = true, sessionId = "synthetic-metricool-session-one", legacy = false, entitlement = true, revokeAfterData = false;
-let calls = 0, challenge = "", savedArguments: Record<string, unknown> = {}, closes = 0, failBrandsOnce = false;
+let calls = 0, challenge = "", savedArguments: Record<string, unknown> = {}, closes = 0, failBrandsOnce = false, failYoutube = false;
 const owner = (): AccessSession => ({ id: legacy ? "admin-jordan" : "db:" + sessionId, userId: "synthetic-metricool-owner", authSessionId: sessionId, label: "Synthetic owner", role: "client", canManageAccess: false, memberships: [{ orgId: "client-chicagoshots", orgName: "ChicagoShots", role }] });
 const tools: MetricoolReadTool[] = [
   { name: "get_brands", semantic: "brands", inputSchema: { type: "object", properties: {}, required: [] } },
@@ -29,13 +29,14 @@ const client = {
       async listReadTools() { await input.beforeRequest?.(); return tools; },
       async callReadTool(request: { name: string; arguments: Record<string, unknown> }) {
         await input.beforeRequest?.(); calls++;
-        if (request.name === "get_brands") { if (failBrandsOnce) { failBrandsOnce = false; throw new MetricoolMcpError("METRICOOL_UNAVAILABLE"); } return { content: [], structuredContent: { data: [{ id: 42, label: "ChicagoShots", timezone: "America/Chicago" }] } }; }
-        if (request.name === "get_available_metrics") { assert.equal(request.arguments.network, "instagram"); return { content: [], structuredContent: [
-          { fieldId: "IGEV01", metricLabel: "Followers", metricName: "followers", network: "instagram", dataAggregation: "LAST" },
-          { fieldId: "IGEV05", metricLabel: "Views", metricName: "views", network: "instagram", dataAggregation: "SUM" },
-          { fieldId: "IGEV07", metricLabel: "Deprecated: Profile Views", metricName: "profileViews", network: "instagram", dataAggregation: "SUM" },
+        if (request.name === "get_brands") { if (failBrandsOnce) { failBrandsOnce = false; throw new MetricoolMcpError("METRICOOL_UNAVAILABLE"); } return { content: [], structuredContent: { data: [{ id: 42, label: "ChicagoShots", timezone: "America/Chicago", networksData: { instagramData: "synthetic-ig", facebookData: "synthetic-fb", youtubeData: "synthetic-yt" } }] } }; }
+        if (request.name === "get_available_metrics") { const network = String(request.arguments.network), prefix = ({ instagram: "IG", facebook: "FB", youtube: "YT" } as Record<string, string>)[network]; assert(prefix); return { content: [], structuredContent: [
+          { fieldId: prefix + "EV01", metricLabel: "Followers", metricName: "followers", network, dataAggregation: "LAST" },
+          { fieldId: prefix + "EV05", metricLabel: "Views", metricName: "views", network, dataAggregation: "SUM" },
+          { fieldId: prefix + "EV07", metricLabel: "Deprecated: Profile Views", metricName: "profileViews", network, dataAggregation: "SUM" },
         ] }; }
         assert.equal(request.name, "get_analytics_data"); savedArguments = request.arguments;
+        if (failYoutube && (request.arguments.metrics as string[])[0]!.startsWith("YT")) throw new MetricoolMcpError("METRICOOL_UNAVAILABLE");
         if (revokeAfterData) live = false;
         return { content: [{ type: "text", text: '{"rows":[["0.0","2.0","20261202"],[null,null,"20261201"]]}' }] };
       }, close() { closes++; },
@@ -71,6 +72,7 @@ const afterConnect = calls;
 assert.equal((await post("/complete", { attemptId: pending.attemptId, state: pending.state, code: "synthetic-one-use-code" })).statusCode, 409); assert.equal(calls, afterConnect);
 assert.equal((await post("/select", { expectedVersion: body.connection.version, brandId: "99" })).statusCode, 400);
 response = await post("/select", { expectedVersion: body.connection.version, brandId: "42" }); assert.equal(response.statusCode, 200); body = response.json();
+assert.deepEqual(body.connection.networks, ["instagram", "facebook", "youtube"]);
 const staleVersion = body.connection.version;
 response = await post("/refresh", { expectedVersion: body.connection.version, network: "instagram" }); assert.equal(response.statusCode, 200, response.body); body = response.json();
 assert.equal(body.connection.state, "ready"); assert.equal(body.report.from, "2026-11-19"); assert.equal(body.report.to, "2026-12-02");
@@ -83,14 +85,21 @@ assert.equal(response.headers["cache-control"], "private, no-store");
 entitlement = false; const readOnly = await get(); assert.equal(readOnly.statusCode, 200); assert.equal(parseMetricoolAnalytics(readOnly.json()).canManage, false); assert(readOnly.json().report);
 assert.equal((await post("/refresh", { expectedVersion: body.connection.version, network: "instagram" })).statusCode, 403); entitlement = true;
 const afterRefresh = calls; assert.equal((await post("/refresh", { expectedVersion: staleVersion, network: "instagram" })).statusCode, 409); assert.equal(calls, afterRefresh);
+response = await post("/refresh", { expectedVersion: body.connection.version, network: "facebook" }); assert.equal(response.statusCode, 200, response.body); body = response.json();
+assert.deepEqual(body.reports.map((report: { network: string }) => report.network), ["instagram", "facebook"]);
+assert.equal(body.report.network, "facebook"); assert.equal(parseMetricoolAnalytics(body).reports.length, 2);
+response = await post("/refresh", { expectedVersion: body.connection.version, network: "tiktok" }); assert.equal(response.statusCode, 400);
+body = (await get()).json(); assert.equal(body.reports.length, 2, "Unconnected network cannot overwrite saved siblings");
+failYoutube = true; response = await post("/refresh", { expectedVersion: body.connection.version, network: "youtube" }); assert.equal(response.statusCode, 503); failYoutube = false;
+body = (await get()).json(); assert.deepEqual(body.reports.map((report: { network: string }) => report.network), ["instagram", "facebook"], "Failed network preserves other stored reports after an actual HTTP reload");
 revokeAfterData = true; response = await post("/refresh", { expectedVersion: body.connection.version, network: "instagram" }); assert.equal(response.statusCode, 403); assert(!response.body.includes('"rows"'));
 live = true; revokeAfterData = false; response = await get(); assert.equal(response.statusCode, 200); body = response.json(); assert.deepEqual(body.report.rows, [["2026-12-01", null, null], ["2026-12-02", 0, 2]]);
-response = await post("/disconnect", { expectedVersion: body.connection.version }); assert.equal(response.statusCode, 200); body = response.json(); assert.equal(body.connection.state, "disconnected"); assert.equal(body.report, null); assert.deepEqual(body.connection.brands, []);
+response = await post("/disconnect", { expectedVersion: body.connection.version }); assert.equal(response.statusCode, 200); body = response.json(); assert.equal(body.connection.state, "disconnected"); assert.equal(body.report, null); assert.deepEqual(body.reports, []); assert.deepEqual(body.connection.brands, []);
 response = await post("/start", { expectedVersion: body.connection.version }); const retry = response.json();
 failBrandsOnce = true;
 response = await post("/complete", { attemptId: retry.attemptId, state: retry.state, code: "synthetic-second-code" }); assert.equal(response.statusCode, 503);
 response = await get(); body = response.json(); assert.equal(body.connection.state, "authorized"); assert.deepEqual(body.connection.brands, []);
 response = await post("/accounts", { expectedVersion: body.connection.version }); assert.equal(response.statusCode, 200, response.body); assert.deepEqual(response.json().connection.brands, [{ id: "42", name: "ChicagoShots" }]);
-assert.equal(closes, 5, "Every connected request closes its MCP session, including inventory retry");
+assert.equal(closes, 8, "Every connected request closes its MCP session, including unavailable network and inventory retry");
 await app.close();
 console.log("PASS Metricool real HTTP route composition with isolated store: native DB/owner/scope/origin/paywall fences, no credential upload, PKCE session/replay, explicit brand, exact analytics request, private report, late revocation, CAS and disconnect; zero real provider calls");

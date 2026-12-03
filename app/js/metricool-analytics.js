@@ -11,6 +11,7 @@ function opaque(value, maximum = 512) { const result = text(value, maximum); if 
 function stamp(value) { text(value, 80); if (!/^\d{4}-\d{2}-\d{2}T/u.test(value) || !Number.isFinite(Date.parse(value))) invalid(); day(value.slice(0, 10)); return new Date(value).toISOString(); }
 function day(value) { if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value) || new Date(value + 'T00:00:00Z').toISOString().slice(0, 10) !== value) invalid(); return value; }
 function brand(value) { if (!value || typeof value !== 'object') invalid(); return Object.freeze({ id: opaque(value.id, 180), name: text(value.name, 300) }); }
+function networks(value) { if (!Array.isArray(value) || value.length > 4 || value.some(key => !Object.hasOwn(NETWORKS, key)) || new Set(value).size !== value.length) invalid(); return Object.freeze(value.slice()); }
 function envelope(value, tenant) { if (!value || value.ok !== true || value.tenant_id !== tenant) invalid(); }
 export function parseMetricoolAnalytics(value, tenant = TENANT) {
   if (tenant !== TENANT) invalid();
@@ -21,11 +22,11 @@ export function parseMetricoolAnalytics(value, tenant = TENANT) {
   const brands = c.brands.map(brand); if (new Set(brands.map(row => row.id)).size !== brands.length) invalid();
   const selectedBrand = c.selectedBrand === null ? null : brand(c.selectedBrand);
   if (selectedBrand && !brands.some(row => row.id === selectedBrand.id)) invalid();
+  const linkedNetworks = c.networks === undefined ? undefined : networks(c.networks);
   const connection = Object.freeze({ state: c.state, version: integer(c.version), brands: Object.freeze(brands), selectedBrand,
-    lastRefreshedAt: c.lastRefreshedAt === null ? null : stamp(c.lastRefreshedAt), pending: c.pending });
-  let report = null;
-  if (value.report !== null) {
-    const r = value.report;
+    lastRefreshedAt: c.lastRefreshedAt === null ? null : stamp(c.lastRefreshedAt), pending: c.pending,
+    ...(linkedNetworks === undefined ? {} : { networks: linkedNetworks }) });
+  function parseReport(r) {
     if (!selectedBrand || !r || !Object.hasOwn(NETWORKS, r.network) || !Array.isArray(r.columns) || r.columns.length > 32 || !Array.isArray(r.rows) || r.rows.length > 1000 || r.rows.length && !r.columns.length || typeof r.partial !== 'boolean') invalid();
     const from = day(r.from), to = day(r.to), observedAt = stamp(r.observedAt);
     if (Date.parse(to) - Date.parse(from) !== 13 * DAY) invalid();
@@ -42,10 +43,14 @@ export function parseMetricoolAnalytics(value, tenant = TENANT) {
       if (!Array.isArray(row) || row.length !== columns.length) invalid();
       return Object.freeze(row.map(cell => { if (cell === null || typeof cell === 'number' && Number.isFinite(cell) || typeof cell === 'string' && cell.length <= 2048) return cell; invalid(); }));
     });
-    report = Object.freeze({ network: r.network, from, to, observedAt, ...(timezone ? { timezone } : {}), columns: Object.freeze(columns), rows: Object.freeze(rows), partial: r.partial });
+    return Object.freeze({ network: r.network, from, to, observedAt, ...(timezone ? { timezone } : {}), columns: Object.freeze(columns), rows: Object.freeze(rows), partial: r.partial });
   }
-  if (c.state === 'ready' && (!selectedBrand || !report) || c.state === 'disconnected' && (brands.length || selectedBrand || report || c.pending)) invalid();
-  return Object.freeze({ ok: true, tenant_id: tenant, canManage: value.canManage, connection, report });
+  const report = value.report === null ? null : parseReport(value.report);
+  if (value.reports !== undefined && (!Array.isArray(value.reports) || value.reports.length > 4)) invalid();
+  const reports = value.reports === undefined ? (report ? [report] : []) : value.reports.map(parseReport);
+  if (new Set(reports.map(row => row.network)).size !== reports.length || report && value.reports !== undefined && !reports.some(row => row.network === report.network)) invalid();
+  if (c.state === 'ready' && (!selectedBrand || !reports.length) || c.state === 'disconnected' && (brands.length || selectedBrand || reports.length || c.pending || linkedNetworks?.length)) invalid();
+  return Object.freeze({ ok: true, tenant_id: tenant, canManage: value.canManage, connection, report, reports: Object.freeze(reports) });
 }
 function startReceipt(value) {
   const state = opaque(value?.state), attemptId = opaque(value?.attemptId, 180);
@@ -94,7 +99,7 @@ export function createMetricoolAnalyticsClient(options) {
       if (error?.status === 401 || error?.status === 403) { stop(error); throw error; }
       if (!active()) { invalidate(); throw scopeChanged(); }
       if (error?.status === 409) throw error;
-      throw new Error('Metricool data could not be verified. Check the connection before trying again.');
+      throw Object.assign(new Error('Metricool data could not be verified. Check the connection before trying again.'), Number.isInteger(error?.status) ? { status: error.status } : {});
     } finally { clearTimeout(timer); controllers.delete(controller); void reader?.cancel().catch(() => {}); }
   }
   const version = value => integer(value);
@@ -140,10 +145,12 @@ export function createMetricoolPopupFlow({ client, windowObject = globalThis.win
 export function renderMetricoolAnalytics(container, options) {
   mounted.get(container)?.destroy();
   const document = container.ownerDocument, windowObject = options.windowObject || globalThis.window, getTenant = options.getTenant, canMutate = windowObject.location.origin === APP_ORIGIN;
-  let disposed = false, client, popup, observer, generation = 0, data = null, busy = false, error = '', notice = '', selectedNetwork = 'instagram', focusTargets = new Map();
+  let disposed = false, client, popup, observer, generation = 0, data = null, busy = false, error = '', notice = '', view = 'all',
+    busyNetwork = '', settingsOpen = false, focusTargets = new Map();
+  const failures = new Map();
   const element = (tag, className, content) => { const node = document.createElement(tag); if (className) node.className = className; if (content !== undefined) node.textContent = content; return node; };
   const active = () => !disposed && mounted.get(container) === controller && container.isConnected && (options.isActive?.() ?? true) && (client?.active() ?? getTenant() === TENANT);
-  function destroy() { if (disposed) return; disposed = true; generation++; popup?.destroy(); client?.destroy(); observer?.disconnect(); data = null;
+  function destroy() { if (disposed) return; disposed = true; generation++; popup?.destroy(); client?.destroy(); observer?.disconnect(); data = null; failures.clear();
     if (mounted.get(container) === controller) { mounted.delete(container); container.replaceChildren(); } }
   const controller = { active, destroy }; mounted.set(container, controller);
   if (getTenant() !== TENANT) { container.replaceChildren(element('p', 'an-source-note', 'Metricool analytics is available in the ChicagoShots workspace.')); return controller; }
@@ -151,40 +158,164 @@ export function renderMetricoolAnalytics(container, options) {
   client = createMetricoolAnalyticsClient({ ...options, eventTarget: options.eventTarget || windowObject, isActive: () => !disposed && container.isConnected && (options.isActive?.() ?? true), onInvalidate: invalidated });
   popup = createMetricoolPopupFlow({ client, windowObject,
     onWaiting() { if (active()) { busy = false; notice = 'Finish sign-in in the Metricool window, then select a brand here.'; paint(); } },
-    onComplete(value) { if (active()) { generation++; busy = false; data = value; notice = 'Metricool authorized. Choose the ChicagoShots brand explicitly.'; error = ''; paint(); } },
+    onComplete(value) { if (active()) { generation++; busy = false; apply(value); notice = 'Metricool authorized. Choose the ChicagoShots brand explicitly.'; error = ''; paint(); } },
     onError(failure) { if (active()) { generation++; busy = false; data = null; error = failure.message; notice = ''; paint(); } } });
   if (typeof MutationObserver !== 'undefined') { observer = new MutationObserver(() => { if (!active()) destroy(); }); observer.observe(document.documentElement, { childList: true, subtree: true }); }
   function button(label, action, key, disabled = busy) { const node = element('button', 'btn', label); node.type = 'button'; node.disabled = disabled; node.dataset.metricoolAction = key; node.addEventListener('click', action); focusTargets.set(key, node); return node; }
+  function apply(value) {
+    if (data?.connection.selectedBrand?.id !== value.connection.selectedBrand?.id) { failures.clear(); view = 'all'; settingsOpen = false; }
+    data = value;
+  }
+  const keys = () => Object.keys(NETWORKS).filter(key => data?.connection.networks?.includes(key) || data?.reports.some(report => report.network === key));
+  function focus(key) { (focusTargets.get(key) || focusTargets.get('check'))?.focus({ preventScroll: true }); }
   async function run(operation, success = '', focusKey = '') {
-    if (!active() || busy) return; const own = ++generation; busy = true; error = notice = ''; data = null; paint();
-    try { const value = await operation(); if (active() && generation === own) { data = value; notice = success; } }
+    if (!active() || busy) return; const own = ++generation; busy = true; error = notice = ''; data = null; failures.clear(); paint();
+    try { const value = await operation(); if (active() && generation === own) { apply(value); notice = success; } }
     catch (failure) { if (active() && generation === own && failure.name !== 'AbortError') error = failure.message; }
-    finally { if (active() && generation === own) { busy = false; paint(); if (focusKey) (focusTargets.get(focusKey) || focusTargets.get('check'))?.focus({ preventScroll: true }); } }
+    finally { if (active() && generation === own) { busy = false; paint(); if (focusKey) focus(focusKey); } }
   }
   function checkConnection() { popup.close(); void run(() => client.load(), '', 'check'); }
+  async function refresh(network) {
+    if (!active() || busy || !data?.canManage || !canMutate || !data.connection.selectedBrand || popup.pending) return;
+    if (network && !data.connection.networks?.includes(network)) return;
+    const own = ++generation, brandId = data.connection.selectedBrand.id, focusKey = network ? 'refresh-' + network : 'refresh-all';
+    const live = () => active() && generation === own;
+    const sameBrand = () => data?.connection.selectedBrand?.id === brandId && data.canManage && !data.connection.pending;
+    let completed = 0, failed = 0;
+    busy = true; error = notice = ''; busyNetwork = network || 'accounts'; paint();
+    try {
+      if (!network) {
+        // One explicit gesture checks current inventory before refreshing its
+        // actual connected accounts. No network is inferred from an old report.
+        const inventory = await client.accounts(data.connection.version);
+        if (!live()) return; apply(inventory);
+        if (!sameBrand()) throw new Error('The selected brand or access changed. Check the connection before refreshing.');
+      }
+      const targets = network ? [network] : (data.connection.networks || []).slice();
+      if (!targets.length) notice = data.connection.networks === undefined
+        ? 'Metricool did not confirm connected accounts. No reports were refreshed.'
+        : 'No supported accounts are connected to this brand. No reports were refreshed.';
+      for (const target of targets) {
+        if (!live() || !sameBrand()) break;
+        if (!data.connection.networks?.includes(target)) continue;
+        busyNetwork = target; failures.delete(target); paint();
+        try {
+          const value = await client.refresh(data.connection.version, target);
+          if (!live()) return; apply(value);
+          if (!sameBrand()) throw new Error('The selected brand or access changed. Check the connection before refreshing.');
+          completed++;
+        } catch (failure) {
+          if (!live() || failure.name === 'AbortError') return;
+          // Even an account-specific provider failure may have advanced the
+          // custody version. Re-read current authorized native metadata before
+          // retaining siblings or issuing another account's exact-version call.
+          let current; try { current = await client.load(); } catch (failure) { throw Object.assign(new Error('Current access could not be checked.'), { recheckFailed: true, name: failure.name }); }
+          if (!live()) return; apply(current);
+          if (!sameBrand()) throw new Error('The selected brand or access changed. Check the connection before refreshing.');
+          failures.set(target, failure.status === 409 ? 'The connection changed. Review this saved report before retrying.'
+            : failure.status === 429 ? 'Metricool is limiting requests. This saved report was not refreshed.'
+              : 'Refresh failed. Any saved report below is unchanged.');
+          failed++;
+          if ([409, 429].includes(failure.status)) { error = 'Refresh stopped. Check the connection before trying the remaining accounts.'; break; }
+        }
+        if (live()) paint();
+      }
+      if (live() && completed + failed) notice = `${completed} ${completed === 1 ? 'report' : 'reports'} refreshed${failed ? `; ${failed} ${failed === 1 ? 'account needs' : 'accounts need'} attention` : ''}.`;
+    } catch (failure) {
+      if (live() && failure.name !== 'AbortError') {
+        // An inventory error or failed authority recheck must not leave a
+        // formerly authorized snapshot visible without current evidence.
+        try { if (failure.recheckFailed) throw failure; const current = await client.load(); if (!live()) return; apply(current); error = 'Accounts could not all be refreshed. Showing currently authorized saved reports.'; }
+        catch { if (live()) { data = null; failures.clear(); error = 'Current Metricool access could not be verified. Check the connection again.'; } }
+      }
+    } finally { if (live()) { busy = false; busyNetwork = ''; paint(); focus(focusKey); } }
+  }
+  function chooseView(next) { view = next; paint(); focus('view-' + next); }
+  function reportBody(report, parent) {
+    const period = report.from + ' – ' + report.to + ' · ' + (report.timezone || 'Dates as reported by Metricool');
+    parent.append(element('p', 'metricool-report-period', period), element('p', 'metricool-report-freshness', 'Observed ' + new Date(report.observedAt).toLocaleString() + '.'));
+    if (report.partial) { const note = element('p', 'metricool-report-partial', 'Partial report. Only the returned rows are shown.'); note.setAttribute('role', 'status'); parent.append(note); }
+    if (!report.rows.length) { parent.append(element('p', 'an-source-note', 'No rows were returned for this period. No values have been substituted.')); return; }
+    const region = element('div', 'metricool-report-table'); region.tabIndex = 0; region.setAttribute('role', 'region'); region.setAttribute('aria-label', NETWORKS[report.network] + ' returned report rows');
+    const table = element('table'), caption = element('caption', '', NETWORKS[report.network] + ' · ' + period), head = element('thead'), header = element('tr');
+    for (const column of report.columns) { const th = element('th', '', column.label); th.scope = 'col'; header.append(th); } head.append(header);
+    const body = element('tbody'); for (const row of report.rows) { const tr = element('tr'); for (const value of row) tr.append(element('td', '', value === null ? 'Unavailable' : String(value))); body.append(tr); }
+    table.append(caption, head, body); region.append(table); parent.append(region);
+  }
   function paint() {
     if (!active()) { destroy(); return; }
     focusTargets = new Map();
     const panel = element('section', 'ch-card metricool-analytics'); panel.dataset.metricoolAnalytics = ''; panel.setAttribute('aria-label', 'Metricool analytics'); panel.setAttribute('aria-busy', String(busy));
     const heading = element('header', 'ch-card-h'), title = element('div'); title.append(element('p', 'ch-eyebrow', 'ChicagoShots'), element('h2', '', 'Metricool analytics')); heading.append(title); panel.append(heading);
     panel.append(element('p', 'an-source-note', 'Read-only reports from your Metricool account into ChicagoShots. This connection is separate from ChatGPT. $0 setup; no publishing or paid upgrade.'));
-    const status = element('p', 'an-source-note', busy ? 'Checking Metricool…' : popup.pending ? 'Waiting for Metricool sign-in.' : !data ? 'Connection status is unverified.' : ({ disconnected: 'Metricool is not connected.', authorizing: 'Metricool sign-in is unfinished.', authorized: 'Metricool authorization is saved.', ready: 'A Metricool report is available.', attention: 'Metricool needs attention. Check the connection or authorize again.' })[data.connection.state]); status.setAttribute('role', 'status'); panel.append(status);
+    const status = element('p', 'an-source-note', busyNetwork ? busyNetwork === 'accounts' ? 'Checking connected Metricool accounts…' : 'Refreshing ' + NETWORKS[busyNetwork] + '…' : busy ? 'Checking Metricool…' : popup.pending ? 'Waiting for Metricool sign-in.' : !data ? 'Connection status is unverified.' : ({ disconnected: 'Metricool is not connected.', authorizing: 'Metricool sign-in is unfinished.', authorized: 'Metricool authorization is saved.', ready: 'Saved Metricool reports are available.', attention: 'Metricool needs attention. Refresh accounts or authorize again.' })[data.connection.state]); status.setAttribute('role', 'status'); panel.append(status);
     if (error) { const message = element('p', 'an-source-note', error); message.setAttribute('role', 'alert'); panel.append(message); }
     if (notice) { const message = element('p', 'an-source-note', notice); message.setAttribute('role', 'status'); panel.append(message); }
     const controls = element('div', 'an-source-actions'); controls.append(button(popup.pending ? 'Close sign-in and check status' : 'Check connection', checkConnection, 'check'));
+    panel.append(controls);
     if (data && !popup.pending) {
       const c = data.connection, canWrite = canMutate && data.canManage;
       if (!data.canManage) panel.append(element('p', 'an-source-note', 'Read-only access. Saved reports are available; connection changes and report refreshes are unavailable for this sign-in.'));
-      if (canWrite) controls.append(button(c.state === 'disconnected' ? 'Connect Metricool' : c.pending ? 'Start sign-in again' : 'Reconnect Metricool', () => {
+      if (c.selectedBrand) {
+        const overview = element('section', 'metricool-overview'), top = element('div', 'metricool-overview-heading'), copy = element('div');
+        copy.append(element('p', 'ch-eyebrow', 'Selected brand'), element('h3', 'metricool-brand-name', c.selectedBrand.name));
+        const coverage = c.networks === undefined ? 'Connected accounts have not been checked.' : `${c.networks.length} connected ${c.networks.length === 1 ? 'network' : 'networks'}`;
+        copy.append(element('p', 'an-source-note', coverage + ` · ${data.reports.length} saved ${data.reports.length === 1 ? 'report' : 'reports'}.`)); top.append(copy);
+        if (canWrite) { const all = button('Refresh all connected', () => void refresh(), 'refresh-all'); all.className += ' btn-primary'; top.append(all); }
+        overview.append(top, element('p', 'metricool-refresh-note', 'Refresh is manual and requests 14 complete calendar days using each brand’s reporting dates. The current partial day is excluded.'));
+        const available = keys(); if (!available.includes(view)) view = 'all';
+        const navigation = element('div', 'metricool-network-nav'); navigation.setAttribute('role', 'group'); navigation.setAttribute('aria-label', 'Metricool report view');
+        for (const key of ['all', ...available]) { const node = button(key === 'all' ? 'All accounts' : NETWORKS[key], () => chooseView(key), 'view-' + key, false); node.setAttribute('aria-pressed', String(view === key)); navigation.append(node); }
+        overview.append(navigation);
+        if (!available.length) overview.append(element('p', 'an-source-note', c.networks === undefined ? canWrite ? 'Refresh all connected to check your accounts and load their reports.' : 'Connected accounts have not been checked. No saved reports are available.' : 'No supported accounts are linked to this brand. Saved reports will appear here when available.'));
+        const cards = element('div', view === 'all' ? 'metricool-network-grid' + (available.length === 3 ? ' metricool-network-grid-three' : '') : 'metricool-network-detail');
+        for (const key of view === 'all' ? available : [view]) {
+          const report = data.reports.find(row => row.network === key), connected = c.networks?.includes(key), card = element('article', 'metricool-network-card'); card.dataset.metricoolNetwork = key; card.setAttribute('aria-label', NETWORKS[key] + ' analytics');
+          const cardHead = element('header', 'metricool-network-heading'); cardHead.append(element('h3', '', NETWORKS[key]), element('span', 'metricool-account-state', connected ? 'Connected' : c.networks === undefined ? 'Connection not checked' : 'Saved report'));
+          card.append(cardHead);
+          if (failures.has(key)) { const failure = element('p', 'metricool-network-error', failures.get(key)); failure.setAttribute('role', 'alert'); card.append(failure); }
+          if (busyNetwork === key) { const progress = element('p', 'an-source-note', 'Refreshing… Saved values stay visible until the request completes.'); progress.setAttribute('role', 'status'); card.append(progress); }
+          if (report && view !== 'all') reportBody(report, card);
+          else if (report) {
+            card.append(element('p', 'metricool-report-period', report.from + ' – ' + report.to + ' · ' + (report.timezone || 'Dates as reported by Metricool')),
+              element('p', 'metricool-report-freshness', 'Observed ' + new Date(report.observedAt).toLocaleString() + '.'));
+            if (report.rows.length) {
+              const dateColumn = report.columns.findIndex(column => column.id === 'date');
+              let previewRow = report.rows[0], latestDate = '';
+              if (dateColumn >= 0) for (const row of report.rows) {
+                const value = row[dateColumn];
+                if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value) || value < report.from || value > report.to) continue;
+                try { day(value); } catch { continue; }
+                if (value > latestDate) { latestDate = value; previewRow = row; }
+              }
+              card.append(element('p', 'metricool-preview-label', latestDate ? 'Latest reported day · ' + latestDate : 'Saved values'));
+              const preview = element('dl', 'metricool-report-preview');
+              for (const [index, column] of report.columns.slice(0, 4).entries()) preview.append(element('dt', '', column.label), element('dd', '', previewRow[index] === null ? 'Unavailable' : String(previewRow[index])));
+              card.append(preview);
+            } else card.append(element('p', 'an-source-note', 'No rows were returned. No values have been substituted.'));
+            if (report.partial) card.append(element('p', 'metricool-report-partial', 'Partial report. Only returned values are shown.'));
+          } else card.append(element('p', 'metricool-empty-report', 'No saved report yet.' + (canWrite ? ' Refresh this account to load its returned analytics.' : '')));
+          const actions = element('div', 'an-source-actions');
+          if (view === 'all' && report) actions.append(button('View ' + NETWORKS[key] + ' report', () => chooseView(key), 'open-' + key, false));
+          if (canWrite && connected) actions.append(button('Refresh ' + NETWORKS[key], () => void refresh(key), 'refresh-' + key));
+          card.append(actions); cards.append(card);
+        }
+        overview.append(cards); panel.append(overview);
+      }
+      const settings = element('details', 'metricool-settings'); settings.open = settingsOpen || !c.selectedBrand;
+      settings.addEventListener('toggle', () => { if (settings.isConnected) settingsOpen = settings.open; }); settings.append(element('summary', '', 'Connection and brand settings'));
+      const settingsControls = element('div', 'an-source-actions');
+      if (canWrite) settingsControls.append(button(c.state === 'disconnected' ? 'Connect Metricool' : c.pending ? 'Start sign-in again' : 'Reconnect Metricool', () => {
         if (!active() || busy || popup.pending) return; const version = c.version; busy = true; data = null; error = notice = ''; paint();
         // popup.start opens synchronously before its first awaited native POST.
         void popup.start(version).catch(failure => { if (active()) { busy = false; error = failure.message; paint(); } });
       }, 'connect'));
-      if (canWrite && c.state !== 'disconnected') controls.append(button('Disconnect Metricool', () => void run(() => client.disconnect(c.version), 'Metricool disconnected from ChicagoShots.', 'connect'), 'disconnect'));
-      if (canWrite && ['authorized', 'ready', 'attention'].includes(c.state)) controls.append(button('Refresh accounts', () => void run(() => client.accounts(c.version), 'Metricool accounts refreshed. Choose the ChicagoShots brand explicitly.', 'accounts'), 'accounts'));
+      if (canWrite && c.state !== 'disconnected') settingsControls.append(button('Disconnect Metricool', () => void run(() => client.disconnect(c.version), 'Metricool disconnected from ChicagoShots.', 'connect'), 'disconnect'));
+      if (canWrite && ['authorized', 'ready', 'attention'].includes(c.state)) settingsControls.append(button('Refresh accounts', () => void run(() => client.accounts(c.version), 'Metricool accounts refreshed. Choose the ChicagoShots brand explicitly.', 'accounts'), 'accounts'));
+      settings.append(settingsControls);
       if (!canMutate) {
-        panel.append(element('p', 'an-source-note', 'To connect or change Metricool, open the PhantomForce app, select ChicagoShots and choose Metricool in Analytics.'));
-        const link = element('a', 'btn', 'Open Analytics in PhantomForce app'); link.href = APP_ORIGIN + '/app/#ws/analytics'; panel.append(link);
+        settings.append(element('p', 'an-source-note', 'To connect or change Metricool, open the PhantomForce app, select ChicagoShots and choose Metricool in Analytics.'));
+        const link = element('a', 'btn', 'Open Analytics in PhantomForce app'); link.href = APP_ORIGIN + '/app/#ws/analytics'; settings.append(link);
       }
       if (canWrite && c.brands.length) {
         const form = element('form', 'an-shared-form'); form.setAttribute('aria-label', 'Choose Metricool brand');
@@ -195,35 +326,11 @@ export function renderMetricoolAnalytics(container, options) {
         select.value = ''; label.append(select); form.append(label);
         const submit = element('button', 'btn btn-primary', 'Use selected brand'); submit.type = 'submit'; submit.disabled = busy; form.append(submit);
         focusTargets.set('select', submit);
-        form.addEventListener('submit', event => { event.preventDefault(); if (!select.value || !c.brands.some(row => row.id === select.value)) return; const brandId = select.value; void run(() => client.select(c.version, brandId), 'Brand selected. Choose a network and refresh its report.', 'select'); }); panel.append(form);
-      } else if (!c.brands.length && ['authorized', 'attention'].includes(c.state)) panel.append(element('p', 'an-source-note', 'No Metricool brands were returned. Check the brands available to your Metricool account.'));
-      if (c.selectedBrand) {
-        panel.append(element('p', 'an-source-note', 'Selected brand: ' + c.selectedBrand.name));
-        if (canWrite) {
-        const form = element('form', 'an-shared-form'), label = element('label', '', 'Network'), select = element('select'); select.name = 'network'; select.disabled = busy;
-        for (const [key, name] of Object.entries(NETWORKS)) { const option = element('option', '', name); option.value = key; select.append(option); } select.value = selectedNetwork;
-        select.addEventListener('change', () => { selectedNetwork = select.value; }); label.append(select); form.append(label, element('p', '', 'Refresh is manual and requests 14 complete calendar days using the brand’s reporting dates. The current partial day is excluded.'));
-        const submit = element('button', 'btn btn-primary', 'Refresh report'); submit.type = 'submit'; submit.disabled = busy; form.append(submit);
-        focusTargets.set('refresh', submit);
-        form.addEventListener('submit', event => { event.preventDefault(); const network = select.value; if (Object.hasOwn(NETWORKS, network)) void run(() => client.refresh(c.version, network), 'Report refreshed from Metricool.', 'refresh'); }); panel.append(form);
-        }
-      }
-      if (c.lastRefreshedAt) panel.append(element('p', 'an-source-note', 'Last refresh: ' + new Date(c.lastRefreshedAt).toLocaleString() + '.'));
-      if (data.report) {
-        const r = data.report, period = r.from + ' – ' + r.to + ' · ' + (r.timezone || 'Dates as reported by Metricool');
-        panel.append(element('h3', '', NETWORKS[r.network] + ' report'), element('p', 'an-source-note', period + ' · observed ' + new Date(r.observedAt).toLocaleString() + '.'));
-        if (r.partial) { const note = element('p', 'an-source-note', 'Partial report. Only the returned rows are shown.'); note.setAttribute('role', 'status'); panel.append(note); }
-        if (!r.rows.length) panel.append(element('p', 'an-source-note', 'No rows were returned for this period. No values have been substituted.'));
-        else {
-          const region = element('div', 'metricool-report-table'); region.tabIndex = 0; region.setAttribute('role', 'region'); region.setAttribute('aria-label', NETWORKS[r.network] + ' returned report rows');
-          const table = element('table'), caption = element('caption', '', NETWORKS[r.network] + ' · ' + period), head = element('thead'), header = element('tr');
-          for (const column of r.columns) { const th = element('th', '', column.label); th.scope = 'col'; header.append(th); } head.append(header);
-          const body = element('tbody'); for (const row of r.rows) { const tr = element('tr'); for (const value of row) tr.append(element('td', '', value === null ? 'Unavailable' : String(value))); body.append(tr); }
-          table.append(caption, head, body); region.append(table); panel.append(region);
-        }
-      } else if (c.selectedBrand) panel.append(element('p', 'an-source-note', canWrite ? 'No verified report is loaded. Choose a network and refresh it.' : 'No verified report is loaded.'));
+        form.addEventListener('submit', event => { event.preventDefault(); if (!select.value || !c.brands.some(row => row.id === select.value)) return; const brandId = select.value; void run(() => client.select(c.version, brandId), 'Brand selected. Refresh all connected to load its reports.', 'view-all'); }); settings.append(form);
+      } else if (!c.brands.length && ['authorized', 'attention'].includes(c.state)) settings.append(element('p', 'an-source-note', 'No Metricool brands were returned. Check the brands available to your Metricool account.'));
+      panel.append(settings);
     }
-    panel.append(controls); container.replaceChildren(panel);
+    container.replaceChildren(panel);
   }
   paint(); void run(() => client.load()); return controller;
 }

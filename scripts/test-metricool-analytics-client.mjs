@@ -8,7 +8,7 @@ const envelope = extra => ({ ok: true, tenant_id: tenant, ...extra }), response 
 const brands = [{ id: 'brand-1', name: 'ChicagoShots <img src=x onerror=alert(1)>' }, { id: 'brand-2', name: 'Another brand' }];
 function view(state = 'disconnected', overrides = {}) { return envelope({ canManage: true, connection: { state, version: 4, brands: state === 'disconnected' ? [] : brands.map(row => ({ ...row })), selectedBrand: null, lastRefreshedAt: null, pending: state === 'authorizing', ...overrides }, report: null }); }
 const report = network => ({ network, from: '2026-11-19', to: '2026-12-02', observedAt: '2026-12-03T12:00:00.000Z', timezone: 'America/Chicago', columns: [{ id: 'name', label: '<img src=x>' }, { id: 'views', label: 'Views' }, { id: 'unknown', label: 'Unavailable measure' }], rows: [['<script>PRIVATE_BODY</script>', 0, null]], partial: true });
-const ready = (network = 'instagram') => ({ ...view('ready', { selectedBrand: brands[0], lastRefreshedAt: '2026-12-03T12:00:00.000Z' }), report: report(network), ignoredSecret: 'PRIVATE_UNKNOWN_FIELD' });
+const ready = (network = 'instagram') => ({ ...view('ready', { selectedBrand: brands[0], networks: ['instagram', 'facebook', 'youtube', 'tiktok'], lastRefreshedAt: '2026-12-03T12:00:00.000Z' }), report: report(network), ignoredSecret: 'PRIVATE_UNKNOWN_FIELD' });
 const start = () => envelope({ authorizationUrl: 'https://app.metricool.com/oauth/authorize?client_id=synthetic&state=' + 'S'.repeat(43), state: 'S'.repeat(43), attemptId: 'A'.repeat(43) });
 function fixture(handler) {
   const scope = { tenant, token: 'synthetic-native-login', session: 'synthetic-native-session', identity: { user: 'synthetic-owner' } }, calls = [], events = new EventTarget(); let invalidated = 0;
@@ -40,6 +40,17 @@ function fixture(handler) {
   const east = ready(); east.report.timezone = 'Pacific/Kiritimati'; east.report.observedAt = '2026-12-02T12:30:00.000Z'; equal(parseMetricoolAnalytics(east).report.to, '2026-12-02', 'A complete brand-calendar day can share the current UTC date without being a partial brand day');
   const longName = ready(); longName.connection.brands[0].name = 'B'.repeat(300); equal(parseMetricoolAnalytics(longName).connection.brands[0].name.length, 300, 'A legitimate bounded provider brand name is not rejected or truncated');
   const empty = ready(); empty.report.columns = []; empty.report.rows = []; equal(parseMetricoolAnalytics(empty).report.rows, [], 'An empty direct table needs no invented schema or rows');
+}
+{
+  const payload = ready('youtube'); payload.reports = [report('instagram'), report('facebook'), report('youtube')];
+  const parsed = parseMetricoolAnalytics(payload); equal(parsed.reports.map(row => row.network), ['instagram', 'facebook', 'youtube'], 'Per-network reports coexist without overwriting siblings');
+  equal(parsed.connection.networks, ['instagram', 'facebook', 'youtube', 'tiktok']); check(Object.isFrozen(parsed.reports) && Object.isFrozen(parsed.connection.networks), 'Network inventory and reports are immutable scoped snapshots');
+  const legacy = ready(); delete legacy.connection.networks; equal(parseMetricoolAnalytics(legacy).reports.length, 1); check(!Object.hasOwn(parseMetricoolAnalytics(legacy).connection, 'networks'), 'An old unknown inventory is not turned into four connected accounts');
+  const none = ready(); none.connection.networks = []; equal(parseMetricoolAnalytics(none).connection.networks, [], 'Known empty inventory stays distinct from unknown');
+  for (const mutate of [v => v.connection.networks = ['instagram', 'instagram'], v => v.connection.networks = ['unsupported'], v => v.connection.networks = null,
+    v => v.reports = [report('instagram'), report('instagram')], v => v.reports = [], v => v.reports = Array.from({length: 5}, () => report('instagram'))]) {
+    const bad = structuredClone(payload); mutate(bad); assert.throws(() => parseMetricoolAnalytics(bad)); checks++;
+  }
 }
 for (const mutation of [
   v => v.tenant_id = 'hot-flash-docs', v => v.canManage = 'false', v => v.connection.version = -1, v => v.connection.brands.push({ ...brands[0] }),
@@ -141,18 +152,21 @@ async function until(predicate, detail = () => '') { for (let i = 0; i < 30; i++
 {
   const root = dom(), w = new FakeWindow(), calls = []; let current = view('authorized'), forbidden = false;
   const controller = renderMetricoolAnalytics(root, { getTenant: () => tenant, getToken: () => 'synthetic-native-login', getSessionId: () => 'synthetic-native-session', windowObject: w,
-    fetcher: async (url, options) => { calls.push({ url, options }); if (forbidden) return response({ ok: false, error: 'PRIVATE_AUTHORITY_DETAIL' }, 403); if (url.endsWith('/select')) current = view('authorized', { selectedBrand: brands[0], version: 5 }); if (url.endsWith('/refresh')) current = ready(JSON.parse(options.body).network); return response(current); } });
+    fetcher: async (url, options) => { calls.push({ url, options }); if (forbidden) return response({ ok: false, error: 'PRIVATE_AUTHORITY_DETAIL' }, 403); if (url.endsWith('/select')) current = view('authorized', { selectedBrand: brands[0], version: 5, networks: ['instagram', 'facebook', 'youtube', 'tiktok'] }); if (url.endsWith('/refresh')) current = ready(JSON.parse(options.body).network); return response(current); } });
   await until(() => root.textContent.includes('Metricool authorization is saved.'), () => root.textContent);
   check(root.textContent.includes('$0') && root.textContent.includes('separate from ChatGPT'), 'The panel explains direct, read-only native authorization');
   const brandSelect = find(root, node => node.name === 'brandId'); equal(brandSelect.value, '', 'The first or previously selected brand is never chosen implicitly'); equal(calls.length, 1, 'Initial mounting reads native status only');
   submit(brandSelect.parentElement.parentElement); await new Promise(setImmediate); equal(calls.length, 1, 'Unselected brand submission cannot infer a brand ID');
-  brandSelect.value = 'brand-1'; submit(brandSelect.parentElement.parentElement); await until(() => root.textContent.includes('Selected brand: '));
+  brandSelect.value = 'brand-1'; submit(brandSelect.parentElement.parentElement); await until(() => root.textContent.includes('Selected brand'));
   equal(JSON.parse(calls.at(-1).options.body), { expectedVersion: 4, brandId: 'brand-1' }); equal(calls.length, 2, 'Brand selection does not fetch provider analytics automatically');
-  const network = find(root, node => node.name === 'network'); network.value = 'tiktok'; network.dispatchEvent(new Event('change')); submit(network.parentElement.parentElement); await until(() => root.textContent.includes('TikTok report'));
+  check(!find(root, node => node.name === 'network') && root.textContent.includes('All accounts'), 'All connected accounts are visible without a single-network dropdown');
+  act(root, 'refresh-tiktok').dispatchEvent(new Event('click')); await until(() => root.textContent.includes('1 report refreshed'));
   equal(JSON.parse(calls.at(-1).options.body), { expectedVersion: 5, network: 'tiktok' }); check(root.textContent.includes('2026-11-19 – 2026-12-02 · America/Chicago') && root.textContent.includes('Partial report.') && !root.textContent.includes('complete UTC days'), 'Actual requested dates, provider timezone and partial coverage are explicit');
+  check(root.ownerDocument.activeElement.textContent === 'Refresh TikTok', 'An explicit refresh returns keyboard focus to its account control');
+  act(root, 'view-tiktok').dispatchEvent(new Event('click'));
   equal(all(root).filter(node => node.tagName === 'TD').map(node => node.textContent), ['<script>PRIVATE_BODY</script>', '0', 'Unavailable'], 'Text stays text; actual zero and unavailable cells remain distinct');
   check(!all(root).some(node => ['SCRIPT', 'IMG'].includes(node.tagName)) && !root.textContent.includes('PRIVATE_UNKNOWN_FIELD'), 'No report values or unknown private fields become executable markup or JSON dumps');
-  check(root.ownerDocument.activeElement.textContent === 'Refresh report', 'An explicit refresh returns keyboard focus to its control');
+  check(root.ownerDocument.activeElement.textContent === 'TikTok', 'Network view changes keep keyboard focus on the selected view button');
   current = { ...ready(), report: { ...report('instagram'), columns: [], rows: [] } }; act(root, 'check').dispatchEvent(new Event('click')); await until(() => root.textContent.includes('No rows were returned'));
   check(!all(root).some(node => node.tagName === 'TD'), 'An empty returned report never becomes fabricated zero rows');
   forbidden = true; act(root, 'check').dispatchEvent(new Event('click')); await until(() => !controller.active());
@@ -160,10 +174,11 @@ async function until(predicate, detail = () => '') { for (let i = 0; i < 30; i++
 }
 {
   const root = dom(), w = new FakeWindow(), calls = []; let payload = { ...ready(), canManage: false };
-  const controller = renderMetricoolAnalytics(root, { getTenant: () => tenant, windowObject: w, fetcher: async (url, options) => { calls.push({ url, options }); return response(payload); } }); await until(() => root.textContent.includes('Instagram report'));
+  const controller = renderMetricoolAnalytics(root, { getTenant: () => tenant, windowObject: w, fetcher: async (url, options) => { calls.push({ url, options }); return response(payload); } }); await until(() => act(root, 'view-instagram'));
   check(root.textContent.includes('Read-only access.') && root.textContent.includes('America/Chicago'), 'Authorized read-only owners can see scoped metadata and report coverage');
-  equal(all(root).filter(node => node.tagName === 'BUTTON').map(node => node.textContent), ['Check connection'], 'Read-only app-host views expose no connection, account, selection or refresh mutation');
+  check(all(root).filter(node => node.tagName === 'BUTTON').every(node => /^(?:check|view-|open-)/u.test(node.dataset.metricoolAction)), 'Read-only app-host views expose only status and saved-report view controls');
   check(!all(root).some(node => node.tagName === 'FORM') && calls.every(call => call.options.method === 'GET'), 'Read-only reports cannot submit hidden write forms');
+  act(root, 'view-instagram').dispatchEvent(new Event('click'));
   equal(all(root).filter(node => node.tagName === 'TD').map(node => node.textContent), ['<script>PRIVATE_BODY</script>', '0', 'Unavailable']);
   payload = { ...ready(), canManage: false }; delete payload.report.timezone; act(root, 'check').dispatchEvent(new Event('click')); await until(() => root.textContent.includes('Dates as reported by Metricool'));
   check(!root.textContent.includes('America/Chicago') && !root.textContent.includes('complete UTC days'), 'Legacy reports explicitly retain unknown date-zone semantics');
@@ -188,8 +203,8 @@ for (const [host, canManage] of [[origin, false], ['https://admin.phantomforce.o
 }
 {
   const root = dom(), w = new FakeWindow(), calls = []; w.location.origin = 'https://admin.phantomforce.online';
-  const controller = renderMetricoolAnalytics(root, { getTenant: () => tenant, windowObject: w, fetcher: async (url, options) => { calls.push({ url, options }); return response(ready()); } }); await until(() => root.textContent.includes('Instagram report'));
-  equal(all(root).filter(node => node.tagName === 'BUTTON').map(node => node.textContent), ['Check connection'], 'Admin-host reports keep only native read status controls');
+  const controller = renderMetricoolAnalytics(root, { getTenant: () => tenant, windowObject: w, fetcher: async (url, options) => { calls.push({ url, options }); return response(ready()); } }); await until(() => act(root, 'view-instagram'));
+  check(all(root).filter(node => node.tagName === 'BUTTON').every(node => /^(?:check|view-|open-)/u.test(node.dataset.metricoolAction)), 'Admin-host reports keep only native read status and report view controls');
   check(!all(root).some(node => node.tagName === 'FORM') && find(root, node => node.tagName === 'A').href === origin + '/app/#ws/analytics', 'Account changes point to the fixed app Analytics URL without weakening callback origin');
   equal(calls.length, 1); check(calls.every(call => call.options.method === 'GET') && w.opens === 0); controller.destroy();
 }
@@ -200,6 +215,64 @@ for (const [host, canManage] of [[origin, false], ['https://admin.phantomforce.o
 {
   const root = dom(), w = new FakeWindow(); let release, signal; const controller = renderMetricoolAnalytics(root, { getTenant: () => tenant, windowObject: w, fetcher: (_url, options) => { signal = options.signal; return new Promise(resolve => release = resolve); } });
   controller.destroy(); check(signal.aborted, 'Destroy aborts the actual in-flight native request'); release(response(ready())); await new Promise(setImmediate); equal(root.textContent, '', 'Late private results cannot repaint a destroyed component');
+}
+function multi() {
+  const value = ready('facebook'); value.connection.version = 10; delete value.connection.networks;
+  value.reports = ['instagram', 'facebook'].map(network => ({ ...report(network), rows: [[network + ' saved private row', 0, null]] }));
+  value.report = value.reports.at(-1); return value;
+}
+for (const dated of [true, false]) {
+  const root = dom(), w = new FakeWindow(), payload = ready();
+  payload.report.columns[0] = { id: dated ? 'date' : 'provider-label', label: 'Reported day' };
+  payload.report.rows = [['2026-11-19', 7, 9], ['2026-12-02', 0, null], ['2026-12-01', 999, 3], ['2026-02-30', 888, 4]];
+  const controller = renderMetricoolAnalytics(root, { getTenant: () => tenant, windowObject: w, fetcher: async () => response(payload) }); await until(() => find(root, node => node.tagName === 'DL'));
+  equal(all(root).filter(node => node.tagName === 'DD').map(node => node.textContent), dated ? ['2026-12-02', '0', 'Unavailable'] : ['2026-11-19', '7', '9'], 'Overview chooses the latest valid exact date field, with no sums or guessed date-column semantics');
+  check(root.textContent.includes(dated ? 'Latest reported day · 2026-12-02' : 'Saved values') && (dated || !root.textContent.includes('Latest reported day')), 'Undated values never claim to be the latest reported day'); controller.destroy();
+}
+for (const failureMode of ['partial', 'conflict', 'rate', 'denied', 'recheck-unavailable', 'inventory-revoked', 'next-target-removed']) {
+  const root = dom(), w = new FakeWindow(), calls = []; let payload = multi(), failed = false;
+  const controller = renderMetricoolAnalytics(root, { getTenant: () => tenant, windowObject: w, fetcher: async (url, options) => {
+    const body = options.body ? JSON.parse(options.body) : null; calls.push({ url, body, method: options.method });
+    if (options.method === 'GET' && failed) {
+      if (failureMode === 'denied') return response({ ok: false }, 403);
+      if (failureMode === 'recheck-unavailable') return response({ ok: false }, 503);
+      if (failureMode === 'inventory-revoked') { payload.connection.networks = ['instagram']; payload.reports = payload.reports.filter(row => row.network === 'instagram'); payload.report = payload.reports[0]; }
+      if (failureMode === 'next-target-removed') { payload.connection.networks = ['instagram', 'youtube']; payload.reports = payload.reports.filter(row => row.network !== 'facebook'); payload.report = payload.reports.at(-1); }
+    }
+    if (url.endsWith('/accounts')) { equal(body.expectedVersion, payload.connection.version); payload.connection.version++; payload.connection.networks = ['instagram', 'facebook', 'youtube']; }
+    if (url.endsWith('/refresh')) {
+      equal(body.expectedVersion, payload.connection.version, 'Each account refresh uses the newest custody version, including after a failed provider request');
+      payload.connection.version++;
+      if (body.network === (failureMode === 'next-target-removed' ? 'instagram' : 'facebook')) { failed = true; return response({ ok: false }, failureMode === 'conflict' ? 409 : failureMode === 'rate' ? 429 : 503); }
+      const next = { ...report(body.network), rows: [[body.network + ' refreshed private row', 0, null]] };
+      payload.reports = [...payload.reports.filter(row => row.network !== body.network), next]; payload.report = next;
+    }
+    return response(payload);
+  } });
+  await until(() => act(root, 'refresh-all')); equal(calls.length, 1, 'Even unknown old inventory mounts with one native read and no provider work');
+  check(!root.textContent.includes('0 connected networks'), 'Unknown connected accounts are never called zero');
+  act(root, 'refresh-all').dispatchEvent(new Event('click')); await until(() => !controller.active() || root.children[0]?.getAttribute('aria-busy') === 'false');
+  equal(calls[1].url, '/api/business-workspaces/metricool/accounts', 'One Refresh all gesture discovers actual inventory before any report request');
+  check(w.opens === 0 && !calls.some(call => /\/(?:start|complete)$/u.test(call.url)), 'Refreshing connected accounts never starts OAuth');
+  const refreshed = calls.filter(call => call.url.endsWith('/refresh')).map(call => call.body.network);
+  if (failureMode === 'partial') {
+    equal(refreshed, ['instagram', 'facebook', 'youtube'], 'A provider failure does not prevent the following sibling refresh');
+    check(root.textContent.includes('instagram refreshed private row') && root.textContent.includes('facebook saved private row') && root.textContent.includes('youtube refreshed private row'), 'Successful siblings and a clearly labeled saved failed-account report coexist');
+    check(root.textContent.includes('2 reports refreshed; 1 account needs attention') && root.textContent.includes('Refresh failed.'), 'Partial refresh results are explicit without fake freshness');
+    act(root, 'view-facebook').dispatchEvent(new Event('click')); equal(all(root).filter(node => node.tagName === 'TD').map(node => node.textContent), ['facebook saved private row', '0', 'Unavailable']);
+  } else if (['conflict', 'rate'].includes(failureMode)) {
+    equal(refreshed, ['instagram', 'facebook'], 'A custody conflict or rate limit stops additional account mutations'); check(root.textContent.includes('Refresh stopped.') && root.textContent.includes('instagram refreshed private row'));
+  } else if (failureMode === 'denied') {
+    check(!controller.active() && !root.textContent.includes('private row'), 'A current-authority denial purges all reports and aborts remaining refreshes'); equal(refreshed, ['instagram', 'facebook']);
+  } else if (failureMode === 'recheck-unavailable') {
+    check(!root.textContent.includes('private row') && root.textContent.includes('could not be verified'), 'An ambiguous failed authority recheck clears earlier private snapshots'); equal(refreshed, ['instagram', 'facebook']);
+  } else if (failureMode === 'next-target-removed') {
+    equal(refreshed, ['instagram', 'youtube'], 'A removed pending target is skipped while a later still-connected sibling is refreshed');
+    check(!root.textContent.includes('facebook saved private row') && root.textContent.includes('youtube refreshed private row'), 'The current authorized inventory controls removal without preventing retained siblings');
+  } else {
+    check(root.textContent.includes('instagram refreshed private row') && !root.textContent.includes('facebook saved private row') && !act(root, 'view-facebook'), 'Fresh account inventory and reports revoke removed sibling bodies and navigation'); equal(refreshed, ['instagram', 'facebook']);
+  }
+  controller.destroy();
 }
 const source = readFileSync(new URL('../app/js/metricool-analytics.js', import.meta.url), 'utf8');
 check(!/localStorage\.|sessionStorage\.|indexedDB\.|document\.cookie|\bconsole\./u.test(source), 'No token/data persistence, cookie reads or private logging');

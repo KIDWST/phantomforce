@@ -7,7 +7,7 @@
       "id": "chicagoshots-metricool-private-analytics",
       "status": "active",
       "title": "Metricool connects read-only ChicagoShots analytics to PhantomForce",
-      "ownerDecision": "Metricool supplies authorized analytics to PhantomForce. The owner rejected content drafting and publishing as the purpose of this work. Use the official Free-compatible MCP client with separate native consent, exact brand binding and on-demand private reports. ChatGPT installation is not a PhantomForce server grant. Preserve current DB authority, entitlements, missing values, field meaning and account-calendar dates; never invent booking revenue or an unattended paid API integration.",
+      "ownerDecision": "Metricool supplies authorized analytics to PhantomForce. The owner rejected content drafting and publishing as the purpose of this work. Use the official Free-compatible MCP client with separate native consent, exact brand binding and on-demand private reports. ChatGPT installation is not a PhantomForce server grant. The owner confirmed the connection and rejected the single-report interface: show all linked networks together, retain separate network reports and offer one explicit Refresh all operation using current account inventory. Brand selection is not a network selector. Preserve current DB authority, entitlements, missing values, field meaning and account-calendar dates; never invent booking revenue or an unattended paid API integration.",
       "requiredPatterns": [
         { "file": "server/src/index.ts", "pattern": "registerMetricoolAnalyticsRoutes\\(app\\)", "description": "Production installs the authenticated native Metricool routes." },
         { "file": "server/src/connectors/metricool-mcp-client.ts", "pattern": "https://ai\\.metricool\\.com/mcp[\\s\\S]*mcp:read[\\s\\S]*beforeRequest", "description": "The pinned official client retains read-only permission and current request admission." },
@@ -15,7 +15,11 @@
         { "file": "server/src/business-workspaces/metricool-routes.ts", "pattern": "client-chicagoshots[\\s\\S]*await loadSession[\\s\\S]*/accounts", "description": "Native owner authorization and inventory retry remain independent of provider consent." },
         { "file": "server/src/connectors/metricool-analytics-data.ts", "pattern": "dataAggregation[\\s\\S]*Deprecated:[\\s\\S]*timeZoneName: .longOffset.[\\s\\S]*metricool-bound-report-v1", "description": "Observed fields, account-calendar offsets and bound rows replace guessed totals." },
         { "file": "app/js/metricool-analytics.js", "pattern": "event\\.origin\\s*!==\\s*windowObject\\.location\\.origin[\\s\\S]*event\\.source\\s*!==\\s*popup", "description": "Only the owned same-origin callback can hand sign-in back to the current workspace." },
-        { "file": "app/js/analytics-hub.js", "pattern": "id: .metricool.[\\s\\S]*retainedMetricoolRoot[\\s\\S]*renderMetricoolAnalytics\\(domainRoot", "description": "The ChicagoShots source preserves its private component across parent repaints." }
+        { "file": "app/js/analytics-hub.js", "pattern": "id: .metricool.[\\s\\S]*retainedMetricoolRoot[\\s\\S]*renderMetricoolAnalytics\\(domainRoot", "description": "The ChicagoShots source preserves its private component across parent repaints." },
+        { "file": "app/js/metricool-analytics.js", "pattern": "All accounts", "description": "All connected network reports remain discoverable together." },
+        { "file": "app/js/metricool-analytics.js", "pattern": "Refresh all connected", "description": "One explicit refresh checks inventory and loads each linked network without reconnecting." },
+        { "file": "server/src/connectors/metricool-analytics-service.ts", "pattern": "store\\.artifacts\\(actor\\)", "description": "Independent saved reports replace the former single overwritten network." },
+        { "file": "server/src/business-workspaces/metricool-routes.ts", "pattern": "prepareViewFence[\\s\\S]*assertAuthority[\\s\\S]*fence\\.assertCurrent\\(\\)[\\s\\S]*onSend: finalResponse", "description": "Captured reports and consent URLs retain original authority and revision through the final send boundary." }
       ]
     },
     {

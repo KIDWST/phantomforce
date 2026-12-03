@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
-import { metricoolArguments, metricoolBrands, metricoolData, metricoolMetricIds, metricoolPeriod, metricoolReport } from "../src/connectors/metricool-analytics-data.js";
+import { boundedMetricoolReport, metricoolArguments, metricoolBrands, metricoolData, metricoolMetricIds, metricoolPeriod, metricoolReport } from "../src/connectors/metricool-analytics-data.js";
 import type { MetricoolReadTool } from "../src/connectors/metricool-mcp-client.js";
 const fails = (work: () => unknown) => assert.throws(work, { code: "METRICOOL_DATA_FORMAT" });
 assert.deepEqual(metricoolBrands({ brands: [{ blogId: 42, title: "ChicagoShots" }] }), [{ id: "42", name: "ChicagoShots" }]);
-assert.deepEqual(metricoolBrands({ data: [{ id: 42, label: "ChicagoShots", timezone: "America/Chicago", networksData: { instagramData: "synthetic" } }] }), [{ id: "42", name: "ChicagoShots", timezone: "America/Chicago" }]);
+assert.deepEqual(metricoolBrands({ data: [{ id: 42, label: "ChicagoShots", timezone: "America/Chicago", networksData: { instagramData: "synthetic", facebookData: "synthetic-facebook", youtubeData: "synthetic-youtube", tiktokData: null } }] }), [{ id: "42", name: "ChicagoShots", timezone: "America/Chicago", networks: ["instagram", "facebook", "youtube"] }]);
+assert.deepEqual(metricoolBrands([{ id: 42, name: "ChicagoShots", networksData: { instagramData: false, facebookData: "", youtubeData: {}, tiktokData: null } }])[0]!.networks, []);
+assert.equal(metricoolBrands([{ id: 42, name: "Legacy" }])[0]!.networks, undefined);
 fails(() => metricoolBrands([{ id: 42, name: "One" }, { id: "42", name: "Other" }]));
 fails(() => metricoolBrands([{ name: "Missing ID" }]));
 fails(() => metricoolBrands([{ id: 42, name: "bad\nlabel" }]));
@@ -42,4 +44,9 @@ fails(() => metricoolReport({ ...bound, result: { ...bound.result, data: { rows:
 fails(() => metricoolReport({ ...bound, result: { ...bound.result, data: { rows: [["1.0", "40.0", "20261203"]] } } }));
 fails(() => metricoolReport({ ...bound, result: { ...bound.result, data: { rows: [["1.0", "40.0", "20261202"], ["1.0", "40.0", "20261202"]] } } }));
 assert.deepEqual(metricoolReport({ ...bound, result: { ...bound.result, data: { rows: [] } } }).rows, []);
+const wide = { ...artifact, result: Array.from({ length: 50 }, () => Object.fromEntries(Array.from({ length: 32 }, (_, i) => ["column" + i, "界".repeat(512)]))) };
+const clipped = boundedMetricoolReport(wide);
+assert(clipped.rows.length > 0 && clipped.rows.length < 50); assert.equal(clipped.partial, true);
+assert(Buffer.byteLength(JSON.stringify(clipped)) <= 128 * 1024);
+assert.deepEqual(boundedMetricoolReport(bound), metricoolReport(bound), "Ordinary sparse genuine reports are unchanged by the aggregate response bound");
 console.log("PASS Metricool exact brand/field binding, structured JSON only, account-calendar/DST periods, required tool inputs, provider tables, typed numeric cells, genuine zero/null, bounds and unsupported-data preservation");

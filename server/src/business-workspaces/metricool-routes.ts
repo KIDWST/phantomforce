@@ -17,14 +17,35 @@ export type MetricoolRouteOptions = {
   authorize?: (request: FastifyRequest, reply: FastifyReply) => AccessSession | undefined;
   loadCurrentSession?: typeof loadCurrentGmailMailboxSession;
   canWrite?: (session: AccessSession) => boolean | Promise<boolean>;
+  /** Server-side test seam for the uncached production entitlement facts. */
+  loadWriteAccess?: (actor: Readonly<MetricoolActor>) => Promise<{ isSuperAdmin: boolean; orgCanWrite: boolean }>;
   allowedOrigins?: string[];
 };
 const prefix = "/api/business-workspaces/metricool", empty = z.object({}).strict(), version = z.number().int().nonnegative().safe();
 const opaque = z.string().regex(/^[A-Za-z0-9_-]{43}$/u), code = z.string().min(1).max(8192).regex(/^[\x21-\x7e]+$/u);
 export function registerMetricoolAnalyticsRoutes(app: FastifyInstance, options: MetricoolRouteOptions = {}) {
   const authorize = options.authorize || requireAccessSession, loadSession = options.loadCurrentSession || loadCurrentGmailMailboxSession;
-  const writeAccess = options.canWrite || ((session: AccessSession) => getPaywallDecision(session).canWrite), client = options.client || createMetricoolMcpClient();
+  const client = options.client || createMetricoolMcpClient(), injectedWrite = options.canWrite, injectedFacts = options.loadWriteAccess;
+  async function writable(session: AccessSession, actor: MetricoolActor): Promise<boolean> {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([Promise.resolve().then(async () => {
+        if (injectedWrite) return await injectedWrite(session) === true;
+        const facts = injectedFacts ? await injectedFacts(actor) : await (async () => {
+          const { prisma } = await import("../access/prisma-runtime.js"); if (!prisma) throw new Error("Unavailable authority");
+          const user = await prisma.user.findUnique({ where: { id: actor.userId }, select: { isSuperAdmin: true } });
+          if (!user) throw new Error("Unavailable authority");
+          const orgCanWrite = user.isSuperAdmin ? false : (await (await import("../access/entitlements.js")).getOrgEntitlements(actor.tenantId)).canWrite === true;
+          return { isSuperAdmin: user.isSuperAdmin, orgCanWrite };
+        })();
+        if (!facts || typeof facts.isSuperAdmin !== "boolean" || typeof facts.orgCanWrite !== "boolean") throw new Error("Unavailable authority");
+        return getPaywallDecision({ id: "db:" + actor.authSessionId, canManageAccess: facts.isSuperAdmin, subscriptionActive: facts.orgCanWrite }).canWrite;
+      }), new Promise<never>((_resolve, reject) => { timer = setTimeout(() => reject(new MetricoolStoreError("METRICOOL_AUTHORITY_UNAVAILABLE", 503)), 3000); })]);
+    } catch { throw new MetricoolStoreError("METRICOOL_AUTHORITY_UNAVAILABLE", 503); }
+    finally { clearTimeout(timer); }
+  }
   const origins = options.allowedOrigins || ["https://app.phantomforce.online"];
+  const responses = new WeakMap<FastifyRequest, { actor: MetricoolActor; expectedVersion: number; json: string; mutation: boolean; current: NonNullable<Awaited<ReturnType<typeof context>>> }>();
   async function context(request: FastifyRequest, reply: FastifyReply, mutation: boolean) {
     reply.header("cache-control", "private, no-store").header("pragma", "no-cache").header("x-content-type-options", "nosniff");
     if (mutation && (typeof request.headers.origin !== "string" || !origins.includes(request.headers.origin) || request.headers["sec-fetch-site"] === "cross-site" || !/^application\/json(?:\s*;|$)/u.test(String(request.headers["content-type"] || "").toLowerCase()))) throw new MetricoolStoreError("METRICOOL_AUTHORITY", 403);
@@ -36,16 +57,24 @@ export function registerMetricoolAnalyticsRoutes(app: FastifyInstance, options: 
     // It is transport context, never part of a provider request or stored input.
     for (const carrier of [request.query, request.body, request.params]) if (carrier && typeof carrier === "object" && !Array.isArray(carrier)) delete (carrier as Record<string, unknown>).tenant_id;
     const actor: MetricoolActor = Object.freeze({ tenantId, userId: trusted.userId, authSessionId: trusted.authSessionId });
+    const freshSession = async () => {
+      const fresh = await loadSession(actor.authSessionId), members = fresh?.memberships?.filter(member => member.orgId === actor.tenantId) || [];
+      if (!fresh || fresh.id !== "db:" + actor.authSessionId || fresh.authSessionId !== actor.authSessionId || fresh.userId !== actor.userId || members.length !== 1 || !["owner", "admin"].includes(members[0]!.role)) throw new MetricoolStoreError("METRICOOL_AUTHORITY", 403);
+      return fresh;
+    };
     const admit: MetricoolStoreOptions["authorize"] = async (current, operation) => {
       if (current.tenantId !== actor.tenantId || current.userId !== actor.userId || current.authSessionId !== actor.authSessionId) throw new MetricoolStoreError("METRICOOL_AUTHORITY", 403);
-      const entitled = operation === "read" || await writeAccess(trusted);
-      const fresh = await loadSession(actor.authSessionId), members = fresh?.memberships?.filter(member => member.orgId === actor.tenantId) || [];
-      if (!entitled || !fresh || fresh.id !== "db:" + actor.authSessionId || fresh.authSessionId !== actor.authSessionId || fresh.userId !== actor.userId || members.length !== 1 || !["owner", "admin"].includes(members[0]!.role)) throw new MetricoolStoreError("METRICOOL_AUTHORITY", 403);
+      const fresh = await freshSession();
+      if (operation !== "read") { if (!await writable(fresh, actor)) throw new MetricoolStoreError("METRICOOL_AUTHORITY", 403); await freshSession(); }
       return true;
     };
     await admit(actor, mutation ? "provider" : "read");
     const store = createMetricoolStore({ root: options.root, encryption: options.encryption, now: options.now, authorize: admit });
-    return { actor, service: createMetricoolAnalyticsService({ store, client, now: options.now }), canManage: await writeAccess(trusted) };
+    const canManage = await writable(await freshSession(), actor);
+    return { actor, store, assertAuthority: async () => {
+      await admit(actor, mutation ? "provider" : "read");
+      if (!mutation) { if (await writable(await freshSession(), actor) !== canManage) throw new MetricoolStoreError("METRICOOL_AUTHORITY", 403); await freshSession(); }
+    }, service: createMetricoolAnalyticsService({ store, client, now: options.now }), canManage };
   }
   function failure(error: unknown, reply: FastifyReply) {
     if (error instanceof z.ZodError) return reply.code(400).send({ ok: false, code: "METRICOOL_INPUT", error: "Check the connection request and try again." });
@@ -56,17 +85,41 @@ export function registerMetricoolAnalyticsRoutes(app: FastifyInstance, options: 
     }
     return reply.code(503).send({ ok: false, code: "METRICOOL_UNAVAILABLE", error: "Metricool analytics could not be verified. Saved data was preserved." });
   }
-  const route = (mutation: boolean, handler: (current: NonNullable<Awaited<ReturnType<typeof context>>>, request: FastifyRequest) => Promise<unknown>) => async (request: FastifyRequest, reply: FastifyReply) => {
+  // Route-level onSend runs after parent/global hooks. Bind the exact issued
+  // version and original response, never a newer status observed during send.
+  const finalResponse = async (request: FastifyRequest, reply: FastifyReply, payload: unknown) => {
+    const saved = responses.get(request); if (!saved) return payload;
+    responses.delete(request);
+    try {
+      const fence = await saved.current.store.prepareViewFence(saved.actor, saved.expectedVersion);
+      await saved.current.assertAuthority();
+      fence.assertCurrent();
+      return saved.json;
+    } catch (error) {
+      const denied = error instanceof MetricoolStoreError && error.code === "METRICOOL_AUTHORITY";
+      const conflict = error instanceof MetricoolStoreError && error.code === "METRICOOL_CONFLICT";
+      reply.code(denied ? 403 : conflict ? 409 : 503).header("content-type", "application/json; charset=utf-8");
+      reply.removeHeader("content-length");
+      return JSON.stringify({ ok: false, code: denied ? "METRICOOL_AUTHORITY" : conflict ? "METRICOOL_CONFLICT" : "METRICOOL_UNAVAILABLE",
+        error: denied ? "Current ChicagoShots owner authorization is required." : conflict ? "The Metricool connection changed. Refresh before continuing." : "Current Metricool access could not be verified." });
+    }
+  };
+  const route = (mutation: boolean, handler: (current: NonNullable<Awaited<ReturnType<typeof context>>>, request: FastifyRequest) => Promise<unknown>, start = false) => async (request: FastifyRequest, reply: FastifyReply) => {
     try { const current = await context(request, reply, mutation); if (!current) return reply; empty.parse(request.query);
+      const startVersion = start ? version.parse((request.body as { expectedVersion?: unknown })?.expectedVersion) + 1 : undefined;
       const data = await handler(current, request);
-      return { ok: true, tenant_id: current.actor.tenantId, canManage: current.canManage, ...data as object };
+      const expectedVersion = startVersion ?? (data as { connection?: { version?: unknown } })?.connection?.version;
+      if (typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) || expectedVersion < 0) throw new MetricoolStoreError("METRICOOL_CONFLICT", 409);
+      const body = { ok: true, tenant_id: current.actor.tenantId, canManage: current.canManage, ...data as object };
+      responses.set(request, { actor: current.actor, expectedVersion, json: JSON.stringify(body), mutation, current });
+      return body;
     } catch (error) { return failure(error, reply); }
   };
-  app.get(prefix, { logLevel: "silent" }, route(false, ({ service, actor }) => service.status(actor)));
-  app.post(prefix + "/start", { logLevel: "silent", bodyLimit: 4096 }, route(true, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version }).strict().parse(request.body); return service.start(actor, body.expectedVersion); }));
-  app.post(prefix + "/complete", { logLevel: "silent", bodyLimit: 16384 }, route(true, ({ service, actor }, request) => service.complete(actor, z.object({ attemptId: opaque, state: opaque, code }).strict().parse(request.body))));
-  app.post(prefix + "/select", { logLevel: "silent", bodyLimit: 4096 }, route(true, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version, brandId: z.string().min(1).max(180) }).strict().parse(request.body); return service.select(actor, body.expectedVersion, body.brandId); }));
-  app.post(prefix + "/accounts", { logLevel: "silent", bodyLimit: 4096 }, route(true, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version }).strict().parse(request.body); return service.accounts(actor, body.expectedVersion); }));
-  app.post(prefix + "/refresh", { logLevel: "silent", bodyLimit: 4096 }, route(true, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version, network: z.enum(METRICOOL_NETWORKS) }).strict().parse(request.body); return service.refresh(actor, body.expectedVersion, body.network); }));
-  app.post(prefix + "/disconnect", { logLevel: "silent", bodyLimit: 4096 }, route(true, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version }).strict().parse(request.body); return service.disconnect(actor, body.expectedVersion); }));
+  app.get(prefix, { logLevel: "silent", onSend: finalResponse }, route(false, ({ service, actor }) => service.status(actor)));
+  app.post(prefix + "/start", { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(true, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version }).strict().parse(request.body); return service.start(actor, body.expectedVersion); }, true));
+  app.post(prefix + "/complete", { logLevel: "silent", bodyLimit: 16384, onSend: finalResponse }, route(true, ({ service, actor }, request) => service.complete(actor, z.object({ attemptId: opaque, state: opaque, code }).strict().parse(request.body))));
+  app.post(prefix + "/select", { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(true, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version, brandId: z.string().min(1).max(180) }).strict().parse(request.body); return service.select(actor, body.expectedVersion, body.brandId); }));
+  app.post(prefix + "/accounts", { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(true, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version }).strict().parse(request.body); return service.accounts(actor, body.expectedVersion); }));
+  app.post(prefix + "/refresh", { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(true, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version, network: z.enum(METRICOOL_NETWORKS) }).strict().parse(request.body); return service.refresh(actor, body.expectedVersion, body.network); }));
+  app.post(prefix + "/disconnect", { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(true, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version }).strict().parse(request.body); return service.disconnect(actor, body.expectedVersion); }));
 }

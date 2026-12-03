@@ -40,7 +40,14 @@ export function metricoolBrands(value: unknown): MetricoolBrand[] {
     if (!id || !name) return fail();
     const timezone = typeof row.timezone === "string" && row.timezone.length <= 100 ? row.timezone : undefined;
     if (timezone) { try { new Intl.DateTimeFormat("en-US", { timeZone: timezone }).format(); } catch { return fail(); } }
-    return { id, name, ...(timezone ? { timezone } : {}) };
+    // A brand contains multiple linked networks. Missing inventory is unknown,
+    // not proof of a disconnected account; never expose provider account IDs.
+    const networkKeys = { instagram: "instagramData", facebook: "facebookData", youtube: "youtubeData", tiktok: "tiktokData" } as const;
+    const networks = object(row.networksData) ? (Object.entries(networkKeys) as Array<[MetricoolNetwork, string]>).filter(([, key]) => {
+      const value = (row.networksData as Record<string, unknown>)[key];
+      return typeof value === "string" && !!text(value, 1024) || typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+    }).map(([network]) => network) : undefined;
+    return { id, name, ...(timezone ? { timezone } : {}), ...(networks ? { networks } : {}) };
   });
   if (new Set(brands.map(brand => brand.id)).size !== brands.length) return fail();
   return brands;
@@ -120,6 +127,18 @@ export function metricoolArguments(tool: MetricoolReadTool, fields: Values): Rec
   return args;
 }
 export type MetricoolReport = { network: string; from: string; to: string; observedAt: string; timezone?: string; columns: Array<{ id: string; label: string }>; rows: Array<Array<string | number | null>>; partial: boolean };
+/** Four reports plus the legacy last-report alias stay inside the browser's
+ * private response budget. Bound rows linearly; retain the full encrypted data. */
+export function boundedMetricoolReport(artifact: MetricoolArtifact): MetricoolReport {
+  const report = metricoolReport(artifact), rows: MetricoolReport["rows"] = [];
+  let bytes = Buffer.byteLength(JSON.stringify({ ...report, rows: [], partial: true }));
+  for (const row of report.rows) {
+    const size = Buffer.byteLength(JSON.stringify(row)) + (rows.length ? 1 : 0);
+    if (bytes + size > 128 * 1024) break;
+    bytes += size; rows.push(row);
+  }
+  return { ...report, rows, partial: report.partial || rows.length !== report.rows.length };
+}
 function table(value: unknown, depth = 0): { rows: unknown[]; schema?: unknown[] } | null {
   if (Array.isArray(value)) return { rows: value };
   if (!object(value) || depth > 4) return null;

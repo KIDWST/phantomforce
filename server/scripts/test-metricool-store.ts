@@ -1,10 +1,13 @@
 import assert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { mkdtemp, readdir, readFile, writeFile, mkdir, symlink, link, unlink, rename } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { spawn } from "node:child_process";
+import { spawn, execFileSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import vm from "node:vm";
+import ts from "typescript";
+import { z } from "zod";
 import { createMetricoolStore, type MetricoolActor, type MetricoolOAuthContext, type MetricoolTokens, type MetricoolStoreOptions, type MetricoolOperation } from "../src/connectors/metricool-store.js";
 
 const actor: MetricoolActor = { tenantId: "client-chicagoshots", userId: "fixture-owner-user", authSessionId: "fixture-auth-session-A" };
@@ -35,6 +38,19 @@ async function installed(f: Awaited<ReturnType<typeof fixture>>) {
   const exchange = await f.store.consume(actor, { attemptId: start.attemptId, state: start.state });
   const status = await f.store.install(actor, exchange.lease, tokens());
   return { start, exchange, status, connection: await f.store.connection(actor, status.version) };
+}
+// Authenticated malformed/legacy fixtures use ONLY this test's synthetic key.
+// They never read or write production custody and do not relax runtime admission.
+async function fixtureClear(root: string) {
+  const envelope = JSON.parse(await readFile(file(root), "utf8")), key = createHash("sha256").update("phantomforce.metricool.custody.key.v1\0").update(secret).digest();
+  const decipher = createDecipheriv("aes-256-gcm", key, Buffer.from(envelope.iv, "hex")); decipher.setAAD(Buffer.from(JSON.stringify(["phantomforce.metricool.custody.v1", ownerHash, envelope.revision, keyId]))); decipher.setAuthTag(Buffer.from(envelope.tag, "hex"));
+  return { envelope, key, document: JSON.parse(Buffer.concat([decipher.update(Buffer.from(envelope.ciphertext, "base64")), decipher.final()]).toString("utf8")) };
+}
+async function rewriteFixture(root: string, mutate: (document: ReturnType<typeof JSON.parse>) => void) {
+  const { envelope, key, document } = await fixtureClear(root); mutate(document);
+  const iv = randomBytes(12), cipher = createCipheriv("aes-256-gcm", key, iv); cipher.setAAD(Buffer.from(JSON.stringify(["phantomforce.metricool.custody.v1", ownerHash, envelope.revision, keyId])));
+  const ciphertext = Buffer.concat([cipher.update(Buffer.from(JSON.stringify(document))), cipher.final()]);
+  await writeFile(file(root), JSON.stringify({ ...envelope, iv: iv.toString("hex"), tag: cipher.getAuthTag().toString("hex"), ciphertext: ciphertext.toString("base64") }));
 }
 
 {
@@ -207,4 +223,123 @@ async function installed(f: Awaited<ReturnType<typeof fixture>>) {
   await rejects(g.store.refresh(actor, current.lease, { ...tokens(), scopes: ["write"] as unknown as ["mcp:read"] }), "METRICOOL_INPUT", "Write-capable or unrecognized scopes cannot enter read-only custody");
   await rejects(g.store.refresh(actor, Object.freeze({}) as never, tokens()), "METRICOOL_CONFLICT", "A structurally similar object cannot forge a private lease");
 }
-console.log(`PASS Metricool encrypted store: ${passed} scope/authority/state/PKCE/CAS/encryption/path/concurrency/privacy checks; no provider calls, no real credentials.`);
+{
+  const f = await fixture(), initial = await installed(f);
+  let current = await f.store.setBrands(actor, initial.connection.lease, [{ id: "A", name: "ChicagoShots", networks: ["instagram", "facebook", "youtube"] }, { id: "B", name: "No connected networks", networks: [] }]);
+  const selected = await f.store.selectBrand(actor, current.lease, "A");
+  const safeBrands = await createMetricoolStore(f.options).brands(actor);
+  check(JSON.stringify(safeBrands.brands[0]?.networks) === JSON.stringify(["instagram", "facebook", "youtube"]), "Provider-observed connected networks survive encrypted restart");
+  check(safeBrands.brands[1]?.networks?.length === 0 && Object.hasOwn(safeBrands.brands[1]!, "networks"), "Explicit empty network inventory stays distinct from unknown metadata");
+  const makeReport = (network: string, value: number) => ({ brandId: "A", network, from: "2026-12-01", to: "2026-12-03", metricIds: ["reach"], result: { rows: [{ value }] }, observedAt: "2026-12-03T12:00:00.000Z" });
+  let version = selected.version;
+  for (const [index, network] of ["instagram", "facebook", "youtube", "tiktok"].entries()) {
+    current = await f.store.connection(actor, version);
+    version = (await f.store.storeArtifact(actor, current.lease, makeReport(network, index + 1))).version;
+  }
+  const beforeRead = await readFile(file(f.root)), restarted = createMetricoolStore(f.options), reports = await restarted.artifacts(actor);
+  check(reports.version === version && JSON.stringify(reports.artifacts.map(report => report.network)) === JSON.stringify(["instagram", "facebook", "youtube", "tiktok"]), "All four network reports persist independently in deterministic public order with one exact version");
+  check(beforeRead.equals(await readFile(file(f.root))), "Collection reads never rewrite the encrypted document");
+  check((await restarted.artifact(actor))?.network === "tiktok", "Legacy last-report accessor stays the actual last stored report");
+  const clear = (await fixtureClear(f.root)).document;
+  check(clear.connection.artifacts.length === 3 && clear.connection.artifacts.every((report: { network: string }) => report.network !== clear.connection.artifact.network), "Each network payload is stored exactly once, with at most three non-latest archives");
+  current = await restarted.connection(actor, reports.version);
+  const updated = await restarted.storeArtifact(actor, current.lease, makeReport("facebook", 22));
+  const afterUpsert = await restarted.artifacts(actor);
+  check(afterUpsert.artifacts.length === 4 && JSON.stringify(afterUpsert.artifacts.find(report => report.network === "facebook")) === JSON.stringify(makeReport("facebook", 22)), "Refreshing one network replaces its report rather than adding duplicates");
+  check(JSON.stringify(afterUpsert.artifacts.filter(report => report.network !== "facebook")) === JSON.stringify(reports.artifacts.filter(report => report.network !== "facebook")), "Refreshing Facebook preserves Instagram, YouTube and TikTok exactly");
+  check((await restarted.artifact(actor))?.network === "facebook", "Upsert advances only the legacy latest accessor to the refreshed network");
+  current = await restarted.connection(actor, updated.version);
+  check(JSON.stringify(current.tokens) === JSON.stringify(tokens()) && (await restarted.status(actor)).connection?.epoch === initial.status.connection?.epoch, "Multi-report operations preserve the original credential, connection and disconnect epoch without reauthorization");
+  const beforeSame = await readFile(file(f.root));
+  check((await restarted.selectBrand(actor, current.lease, "A")).version === updated.version && beforeSame.equals(await readFile(file(f.root))), "Reselecting the current brand preserves all network reports and exact ciphertext");
+  const invalidBefore = await readFile(file(f.root));
+  await rejects(restarted.setBrands(actor, current.lease, [{ id: "A", name: "ChicagoShots", networks: ["instagram", "instagram"] }]), "METRICOOL_INPUT", "Duplicate observed networks are rejected");
+  await rejects(restarted.setBrands(actor, current.lease, [{ id: "A", name: "ChicagoShots", networks: ["unverified"] as never }]), "METRICOOL_INPUT", "Unknown provider-network metadata is rejected");
+  await rejects(restarted.storeArtifact(actor, current.lease, makeReport("linkedin", 1)), "METRICOOL_INPUT", "An unsupported fifth report cannot silently evict a supported network");
+  const largeResult = { rows: Array.from({ length: 70 }, () => "x".repeat(30000)) };
+  await rejects(restarted.storeArtifact(actor, current.lease, { ...makeReport("facebook", 23), result: largeResult }), "METRICOOL_CAPACITY", "An oversized replacement cannot drop other network reports to fit");
+  check(invalidBefore.equals(await readFile(file(f.root))), "Metadata, registry and capacity failures preserve every report and original ciphertext");
+  const corruptions = [
+    (doc: typeof clear) => { doc.connection.artifacts.push(structuredClone(doc.connection.artifact)); },
+    (doc: typeof clear) => { doc.connection.artifacts[0].network = doc.connection.artifact.network; },
+    (doc: typeof clear) => { doc.connection.artifacts[0].brandId = "another-brand"; },
+    (doc: typeof clear) => { doc.connection.artifact = null; },
+    (doc: typeof clear) => { doc.connection.artifacts[0].network = "unknown-network"; },
+  ];
+  for (const corrupt of corruptions) {
+    await rewriteFixture(f.root, corrupt); const malformed = await readFile(file(f.root));
+    await assert.rejects(createMetricoolStore(f.options).artifacts(actor)); passed++;
+    check(malformed.equals(await readFile(file(f.root))), "Authenticated corrupt report collections fail closed without repair or rewriting");
+    await writeFile(file(f.root), invalidBefore);
+  }
+  current = await restarted.connection(actor, updated.version);
+  const changed = await restarted.selectBrand(actor, current.lease, "B");
+  check((await restarted.artifacts(actor)).artifacts.length === 0 && await restarted.artifact(actor) === null, "An explicit brand change clears the entire report family");
+  await restarted.disconnect(actor, { expectedVersion: changed.version });
+  check((await restarted.artifacts(actor)).artifacts.length === 0, "Disconnect clears all reports alongside credential custody");
+}
+{
+  const f = await fixture(), { connection } = await installed(f), branded = await f.store.setBrands(actor, connection.lease, [{ id: "A", name: "ChicagoShots" }]), selected = await f.store.selectBrand(actor, branded.lease, "A");
+  const report = { brandId: "A", network: "instagram", from: "2026-12-01", to: "2026-12-03", metricIds: ["reach"], result: { rows: [{ value: 0 }] }, observedAt: "2026-12-03T12:00:00.000Z" };
+  const status = await f.store.storeArtifact(actor, (await f.store.connection(actor, selected.version)).lease, report);
+  await rewriteFixture(f.root, doc => { delete doc.connection.artifacts; });
+  const legacyBytes = await readFile(file(f.root)), legacy = createMetricoolStore(f.options), legacyReports = await legacy.artifacts(actor);
+  check(legacyReports.version === status.version && JSON.stringify(legacyReports.artifacts) === JSON.stringify([report]), "Existing M28 single-report ciphertext is projected as one report without a migration");
+  check(legacyBytes.equals(await readFile(file(f.root))) && JSON.stringify(await legacy.artifact(actor)) === JSON.stringify(report), "Legacy reports and original encrypted bytes remain unchanged on both read APIs");
+  const priorSource = execFileSync("git", ["show", "8263adda:server/src/connectors/metricool-store.ts"], { cwd: fileURLToPath(new URL("../../", import.meta.url)), encoding: "utf8", windowsHide: true });
+  const prefix = priorSource.slice(priorSource.indexOf("const opaque ="), priorSource.indexOf("export type MetricoolActor"));
+  const exactPriorSchema = ts.transpileModule(prefix + "\n(documentSchema.safeParse(subject).success);", { compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.None } }).outputText;
+  const old = (subject: unknown) => vm.runInNewContext(exactPriorSchema, { subject, z, Intl });
+  check(old((await fixtureClear(f.root)).document) === true, "The authenticated legacy fixture is accepted by the actual strict M28 document schema");
+  await legacy.storeArtifact(actor, (await legacy.connection(actor, status.version)).lease, { ...report, network: "facebook" });
+  check((await legacy.artifacts(actor)).artifacts.length === 2 && JSON.stringify((await legacy.artifacts(actor)).artifacts[0]) === JSON.stringify(report), "First explicit new report mutation retains the legacy network without reauthorizing");
+  check(old((await fixtureClear(f.root)).document) === false, "The actual old strict M28 writer fails closed on the new collection field; backend backout must retain the new reader");
+}
+{
+  const f = await fixture(), { connection } = await installed(f), branded = await f.store.setBrands(actor, connection.lease, [{ id: "A", name: "ChicagoShots" }]), selected = await f.store.selectBrand(actor, branded.lease, "A");
+  let version = selected.version;
+  const report = (network: string) => ({ brandId: "A", network, from: "2026-12-01", to: "2026-12-03", metricIds: ["reach"], result: { rows: Array.from({ length: 20 }, () => "x".repeat(30000)) }, observedAt: "2026-12-03T12:00:00.000Z" });
+  for (const network of ["instagram", "facebook", "youtube"]) version = (await f.store.storeArtifact(actor, (await f.store.connection(actor, version)).lease, report(network))).version;
+  const before = await readFile(file(f.root)), current = await f.store.connection(actor, version);
+  await rejects(f.store.storeArtifact(actor, current.lease, report("tiktok")), "METRICOOL_CAPACITY", "Individually valid fourth report exceeding total cleartext capacity fails before publication");
+  check(before.equals(await readFile(file(f.root))) && (await f.store.artifacts(actor)).artifacts.length === 3, "Capacity preserves the complete prior report collection, credential and version without evicting any network");
+}
+{
+  const f = await fixture(), { status } = await installed(f), before = await readFile(file(f.root));
+  const fence = await f.store.prepareViewFence(actor, status.version);
+  check(fence.assertCurrent() === undefined, "Returned response fence succeeds synchronously after the transaction gate has closed");
+  check(Object.isFrozen(fence) && JSON.stringify(fence) === "{}" && Object.keys(fence).length === 1, "View capability exposes no private paths, tokens or serialized snapshot");
+  check(before.equals(await readFile(file(f.root))) && !(await readdir(f.root)).some(name => name.endsWith(".lock")), "Preparing a response fence changes no custody bytes and retains no gate");
+  await createMetricoolStore(f.options).status(actor); const calls = f.calls;
+  check(fence.assertCurrent() === undefined && f.calls === calls, "Unchanged read traffic remains valid and synchronous assertion performs no hidden async authority request");
+  await rejects(f.store.prepareViewFence(actor, status.version - 1), "METRICOOL_CONFLICT", "A response captured at an older revision cannot prepare a current fence");
+  await createMetricoolStore(f.options).disconnect(actor, { expectedVersion: status.version });
+  assert.throws(() => fence.assertCurrent(), { code: "METRICOOL_CONFLICT" }, "A disconnect completed after capture and gate close blocks the old response"); passed++;
+}
+{
+  const f = await fixture(), { status } = await installed(f), before = await readFile(file(f.root)), fence = await f.store.prepareViewFence(actor, status.version);
+  await writeFile(file(f.root) + ".pending", "unknown pending after response capture");
+  assert.throws(() => fence.assertCurrent(), { code: "METRICOOL_CONFLICT" }, "New pending publication residue blocks a previously prepared response"); passed++;
+  check(await readFile(file(f.root) + ".pending", "utf8") === "unknown pending after response capture", "The response fence never deletes pending residue");
+  await unlink(file(f.root) + ".pending");
+  await writeFile(file(f.root), Buffer.concat([before, Buffer.from("\n")]));
+  assert.throws(() => fence.assertCurrent(), { code: "METRICOOL_CONFLICT" }, "Even an equivalent JSON document with the same revision fails the exact original ciphertext hash fence"); passed++;
+  await writeFile(file(f.root), before); check(fence.assertCurrent() === undefined, "The untouched original authenticated head remains valid without repair or decryption");
+  await unlink(file(f.root));
+  assert.throws(() => fence.assertCurrent(), { code: "METRICOOL_CONFLICT" }, "Removal of an observed owner file cannot become an empty successful response"); passed++;
+}
+{
+  const f = await fixture(), { status } = await installed(f), before = await readFile(file(f.root)), fence = await f.store.prepareViewFence(actor, status.version);
+  const retained = f.root + "-original-response-root"; await rename(f.root, retained); await mkdir(f.root); await writeFile(file(f.root), before);
+  assert.throws(() => fence.assertCurrent(), { code: "METRICOOL_CONFLICT" }, "An actual root replacement after gate close is rejected even with identical original ciphertext"); passed++;
+  check((await readFile(join(retained, "metricool_" + ownerHash + ".json"))).equals(before) && (await readFile(file(f.root))).equals(before), "Root witness failure preserves both original and replacement bytes");
+}
+{
+  const f = await fixture(); f.deny();
+  await rejects(f.store.prepareViewFence(actor, 0), "METRICOOL_AUTHORITY", "Response fence preparation itself requires fresh authority before decrypting or reading");
+  check(f.keyReads === 0, "Denied response capture never opens encryption custody");
+  f.allow(); const empty = await f.store.prepareViewFence(actor, 0); check(empty.assertCurrent() === undefined, "A genuinely empty authenticated head can be fenced");
+  await f.store.start(actor, { expectedVersion: 0, oauth });
+  assert.throws(() => empty.assertCurrent(), { code: "METRICOOL_CONFLICT" }, "First authorization after an empty snapshot invalidates that old response"); passed++;
+}
+console.log(`PASS Metricool encrypted store: ${passed} scope/authority/state/PKCE/CAS/encryption/path/concurrency/privacy/response-fence checks; no provider calls, no real credentials.`);

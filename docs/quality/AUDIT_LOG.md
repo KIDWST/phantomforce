@@ -1,5 +1,17 @@
 # PhantomForce Audit Log
 
+## 2026-12-03 - All connected Metricool networks (owner usability correction)
+
+The owner confirmed connection and requested every network together. Actual
+Metricool app inventory confirms Instagram/Facebook/YouTube under ChicagoShots.
+Build279 adds the All accounts overview, separate encrypted reports, network
+views and an explicit inventory-first sequential Refresh all. Existing grants,
+original encryption and native authorization are retained. Multi-network HTTP,
+stored legacy/new data and actual headless browser checks cover successful and
+failed siblings, unknown inventory, stale revisions, access loss and narrow
+layouts. Current release evidence belongs in the process vault. No repeated
+OAuth, paid API, posting or automatic polling is introduced.
+
 ## 2026-12-03 - ChicagoShots Metricool analytics (manual owner request)
 
 The owner clarified that Metricool is for analytics flowing into PhantomForce.

@@ -2,6 +2,13 @@
 
 Last updated: 2026-07-19
 
+December 3 follow-up: build279 changes Metricool Analytics to All accounts, with
+separate saved network reports, network drill-down and one explicit Refresh all
+connected operation. Existing owner consent stays in place. Network inventory
+comes from the selected Metricool brand, not the number of brands in its picker.
+Failure of one network does not replace successful siblings; unknown inventory,
+partial reports, date meaning and current native authority stay visible.
+
 December 3 focused update: ChicagoShots Analytics adds a Metricool source with
 private owner/admin reports, explicit returned-brand selection and a separate
 read-only official MCP consent. Source checks cover unavailable/partial data,

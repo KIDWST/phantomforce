@@ -1,18 +1,20 @@
 import { createMetricoolMcpClient, METRICOOL_MCP_CALLBACK_URI, type MetricoolReadSemantic, type MetricoolMcpSession } from "./metricool-mcp-client.js";
 import { MetricoolStoreError, type MetricoolActor, type MetricoolStore } from "./metricool-store.js";
-import { metricoolArguments, metricoolBrands, metricoolData, metricoolFields, metricoolPeriod, metricoolReport, type MetricoolNetwork } from "./metricool-analytics-data.js";
+import { boundedMetricoolReport, metricoolArguments, metricoolBrands, metricoolData, metricoolFields, metricoolPeriod, metricoolReport, type MetricoolNetwork } from "./metricool-analytics-data.js";
 
 type Client = ReturnType<typeof createMetricoolMcpClient>;
 export function createMetricoolAnalyticsService(options: { store: MetricoolStore; client?: Client; now?: () => number }) {
   const store = options.store, client = options.client || createMetricoolMcpClient(), now = options.now || Date.now;
   async function status(actor: MetricoolActor) {
-    const metadata = await store.status(actor), brands = await store.brands(actor), artifact = await store.artifact(actor), final = await store.status(actor);
-    if (metadata.version !== brands.version || metadata.version !== final.version || artifact && artifact.brandId !== brands.selectedBrand?.id) throw new MetricoolStoreError("METRICOOL_CONFLICT", 409);
-    const report = artifact ? metricoolReport(artifact) : null;
+    const metadata = await store.status(actor), brands = await store.brands(actor), saved = await store.artifacts(actor), artifact = await store.artifact(actor), final = await store.status(actor);
+    if (metadata.version !== brands.version || metadata.version !== saved.version || metadata.version !== final.version || saved.artifacts.some(value => value.brandId !== brands.selectedBrand?.id) || artifact && artifact.brandId !== brands.selectedBrand?.id) throw new MetricoolStoreError("METRICOOL_CONFLICT", 409);
+    const reports = saved.artifacts.map(boundedMetricoolReport);
+    const report = artifact ? reports.find(value => value.network === artifact.network) || null : null;
     const pending = !!metadata.pending && metadata.pending.expiresAt > now();
     const publicBrand = (brand: { id: string; name: string }) => ({ id: brand.id, name: brand.name });
     return { connection: { state: pending ? "authorizing" : !metadata.connected ? "disconnected" : metadata.connection!.tokenExpiresAt <= now() ? "attention" : brands.selectedBrand && report ? "ready" : "authorized",
-      version: metadata.version, brands: brands.brands.map(publicBrand), selectedBrand: brands.selectedBrand ? publicBrand(brands.selectedBrand) : null, lastRefreshedAt: report?.observedAt || null, pending }, report };
+      version: metadata.version, brands: brands.brands.map(publicBrand), selectedBrand: brands.selectedBrand ? publicBrand(brands.selectedBrand) : null,
+      ...(brands.selectedBrand?.networks !== undefined ? { networks: brands.selectedBrand.networks } : {}), lastRefreshedAt: report?.observedAt || null, pending }, report, reports };
   }
   async function start(actor: MetricoolActor, expectedVersion: number) {
     const beforeRequest = async () => { if ((await store.status(actor)).version !== expectedVersion) throw new MetricoolStoreError("METRICOOL_CONFLICT", 409); };
@@ -66,6 +68,7 @@ export function createMetricoolAnalyticsService(options: { store: MetricoolStore
       const brands = metricoolBrands(await call(session, "brands", {}));
       connection = await store.setBrands(actor, connection.lease, brands);
       if (!connection.selectedBrand) throw new MetricoolStoreError("METRICOOL_AUTH_REQUIRED");
+      if (connection.selectedBrand.networks && !connection.selectedBrand.networks.includes(network)) throw new MetricoolStoreError("METRICOOL_NETWORK_NOT_CONNECTED", 400);
       const available = await call(session, "available_metrics", { network, connector: "evolution" });
       const fields = metricoolFields(available, network), metricIds = fields.map(field => field.id), period = metricoolPeriod(now(), connection.selectedBrand.timezone || "UTC");
       const result = await call(session, "analytics", { brandId: connection.selectedBrand.id, network, metrics: metricIds, ...period });

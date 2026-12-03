@@ -4,6 +4,43 @@ Metricool supplies social analytics to PhantomForce. Content drafting, publishin
 competitor changes and website redesign are outside this change. The current
 Metricool budget is $0.
 
+## All connected accounts - build279
+
+The owner confirmed the native connection and found the original single-report
+interface difficult. A Metricool brand can contain several network profiles;
+one ChicagoShots brand is not a one-network limit. All accounts now shows each
+provider-confirmed connected network alongside its own saved report, dates,
+freshness and missing-data coverage. Network buttons open full tables. Connection
+and brand management remain available as secondary settings.
+
+Refresh all connected is one explicit gesture: refresh current account inventory,
+then read each confirmed network sequentially using the latest native revision.
+An isolated provider failure preserves other reports and requires a fresh native
+authority/version read before another network is requested. Conflicts and rate
+limits stop the batch; access loss clears the private view. Opening Analytics
+never starts provider polling. Unknown inventory stays unknown until checked.
+
+Existing encrypted grants and legacy single reports read without replacement,
+key changes or repeat OAuth. Explicit mutations may add optional network metadata
+and archived sibling reports, with the last-report alias kept for older clients.
+The total encrypted capacity stays bounded; each displayed report is capped at
+128KiB with explicit partial coverage so the aggregate reply fits the browser's
+private response budget. No totals across unlike network metrics are inferred.
+
+The old M28 backend has a strict document reader and cannot safely read expanded
+multi-report data. Do not deploy that old writer over current data or restore
+old private files. Prepared UI backout retains the current backend/custody and
+replaces only the overview UI with its previous presentation; returning to the
+overview preserves every saved report and current grant.
+
+Final route responses bind their original version and serialized output through
+a post-hook authority fence. After the private gate closes, current native
+identity, role and uncached owner/subscription entitlement are reloaded, then a
+synchronous original-file/root check runs before release. Late disconnects,
+session changes and changed revisions cannot release captured reports or consent
+URLs. The platform-owner exception remains intact. Focused checks cover the
+actual response hold/release behavior as well as per-network persistence.
+
 ## Native connection
 
 ChicagoShots has a **Metricool analytics** source in Analytics. It uses the
