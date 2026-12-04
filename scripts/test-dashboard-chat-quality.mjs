@@ -377,7 +377,7 @@ assert.match(indexSrc, /data-dashboard-brief-metrics/);
 assert.match(indexSrc, /data-nav-bottom/);
 assert.doesNotMatch(indexSrc, /class="quick-card"/, "duplicate dashboard quick actions must stay removed");
 assert.doesNotMatch(indexSrc, /class="chatbox-tools"/, "duplicate chat utility row must stay removed");
-assert.match(mainSrc, /const bottomItems = items;/);
+assert.match(mainSrc, /const bottomItems = items\.filter\(\(n\) => n\.navZone === "bottom"\)/, "The enterprise sidebar retains a dedicated structural utility section.");
 assert.match(mainSrc, /options\.instant/);
 assert.match(
   mainSrc,

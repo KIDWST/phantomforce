@@ -67,7 +67,7 @@ export const BUSINESS_PROFILES = freeze(withCustomRecords({
     tagline: "Capture the moment. Build the story.", eyebrow: "The production desk",
     description: "One place for teams, shoot dates, edits, delivery, and the content that keeps the season moving.",
     accent: "#c5fb62", background: "#111c35", logo: "CS", supportEmail: "",
-    assistantName: "Studio assistant", assistantPlaceholder: "Plan a shoot, organize an edit, or draft a ChicagoShots caption…",
+    assistantName: "Studio assistant", assistantPlaceholder: "Find work, review an edit, or understand ChicagoShots performance…",
     nouns: { customer: "Team / client", customers: "Teams & clients", work: "Productions", assets: "Footage & deliverables" },
     labels: { dashboard: "Overview", leads: "CRM", bookings: "Shoot calendar", media: "Editing room", content: "Deliverables library", analytics: "Analytics", sites: "Portfolio & booking site", money: "Invoices", phantomai: "Studio assistant", automation: "Studio approvals", comms: "Inbox" },
     primaryRoutes: ["dashboard", "comms", "chicagoshots", "leads", "business-bookings", "business-calendar", "business-projects", "business-deliverables", "money", "business-gear", "business-social", "analytics"],

@@ -4,13 +4,13 @@
 import {
   store, session, currentTenantId, moneyView, fmtMoney,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261203-280";
-import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261203-280";
-import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261203-280";
-import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261203-280";
-import { createAnalyticsSourceClient, readAnalyticsBrowserSources, analyticsImportKey } from "./analytics-source-client.js?v=phantom-live-20261203-280";
-import { mountWorkflowActivity } from "./workflow-activity.js?v=phantom-live-20261203-280";
-import { renderMetricoolAnalytics } from "./metricool-analytics.js?v=phantom-live-20261203-280";
+} from "./store.js?v=phantom-live-20261203-281";
+import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261203-281";
+import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261203-281";
+import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261203-281";
+import { createAnalyticsSourceClient, readAnalyticsBrowserSources, analyticsImportKey } from "./analytics-source-client.js?v=phantom-live-20261203-281";
+import { mountWorkflowActivity } from "./workflow-activity.js?v=phantom-live-20261203-281";
+import { renderMetricoolAnalytics } from "./metricool-analytics.js?v=phantom-live-20261203-281";
 
 // V2 intentionally resets the old operations-first selection once so this
 // release opens on social media. After that, an explicit user choice sticks.
@@ -437,7 +437,7 @@ export function renderUnifiedAnalytics(body, options = {}) {
   function destroy() { if (disposed) return; disposed = true; generation++; resizeObserver?.disconnect(); workflowMount?.controller.destroy(); workflowMount = null; metricoolMount?.controller.destroy(); metricoolMount = null; state.data = null; state.legacy = null; state.addDraft = state.pointDraft = state.editDraft = null; state.reviewSelection.clear(); state.client?.destroy(); if (mounts.get(body) === controller) { mounts.delete(body); body.replaceChildren(); } }
   const controller = { destroy, refresh: () => load() }; mounts.set(body, controller);
   state.client = createAnalyticsSourceClient({ tenantId, getTenant, getToken, getSessionId, getIdentity: options.getIdentity, fetcher: options.fetcher, eventTarget: options.eventTarget, isActive: active, onInvalidate: destroy });
-  if (!options.initialDomain) state.selected = workspaceStorageGetItem(LAST_DOMAIN_KEY, { migrateGlobal: false }) || "social";
+  if (!options.initialDomain) state.selected = workspaceStorageGetItem(LAST_DOMAIN_KEY, { migrateGlobal: false }) || (tenantId === "client-chicagoshots" ? "metricool" : "social");
   if (!options.initialDomain && tenantId === "client-chicagoshots" && new URLSearchParams(globalThis.location?.search || "").get("analytics") === "metricool") state.selected = "metricool";
   async function load() {
     const request = ++generation; state.status = "loading"; state.data = null; state.canManage = false; paint();

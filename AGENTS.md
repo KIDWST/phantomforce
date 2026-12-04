@@ -104,6 +104,14 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **2026-12-03 - Enterprise operating workspace:** build
+  `phantom-live-20261203-281` unifies permitted navigation, production
+  worklists and selected record details, the scoped AI execution/review queue,
+  and the normal ChicagoShots entry to connected Metricool graphs. Setup stays
+  secondary; original owner tools, explicit internal approvals, source dates
+  and current private authority remain intact. Local ready agents do not count
+  as running actions. No paid service, external send or data migration. See
+  `docs/quality/ENTERPRISE_WORKSPACE_20261203.md`.
 - **2026-12-03 - Graphed social performance:** build
   `phantom-live-20261203-280` opens Metricool on dated network charts and
   concise values. Source/connection management stays secondary. Missing
@@ -842,7 +850,7 @@
   (`app/index.html`, `app/phantom.css`, `app/js/main.js`).
 - **Living Phantom character** — `app/js/character.js`: 11 painted poses, emotional
   inertia (`governMood`), hologram depth. Shared by admin + public site.
-- Current cache-bust build id: **`phantom-live-20261203-280`**.
+- Current cache-bust build id: **`phantom-live-20261203-281`**.
 
 ## Repo map
 - `app/` — the **admin console** (`admin.phantomforce.online`). `index.html`,

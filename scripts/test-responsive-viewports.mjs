@@ -362,7 +362,7 @@ function auditPage() {
   const commandRail = document.querySelector("[data-os-command-rail]");
   const commandRailNav = commandRail?.querySelector(".os-primary-nav");
   const commandRailActions = commandRail?.querySelector(".os-rail-actions");
-  const commandRailActive = commandRail?.querySelector(".os-primary-nav .is-active");
+  const commandRailActive = document.querySelector(".sidebar .nav-item.is-active");
   const mobileHomebar = document.querySelector(".mobile-admin-homebar");
   const stickyTopbar = document.querySelector(".topbar2");
   const systemLine = document.querySelector(".os-system-line");
@@ -547,6 +547,8 @@ function auditPage() {
     .map(elementSummary);
 
   const mobileRect = mobileNav?.getBoundingClientRect();
+  const headerRect = commandRail?.getBoundingClientRect();
+  const mainRect = document.querySelector(".app-main")?.getBoundingClientRect();
   const consoleRect = consoleRoot?.getBoundingClientRect();
   const pageRect = workspace?.getBoundingClientRect();
   const navSurfaceEntries = [
@@ -640,6 +642,14 @@ function auditPage() {
       visibleSurfaces: navSurfaces,
       mobileTop: mobileRect ? Math.round(mobileRect.top) : null,
       mobileBottom: mobileRect ? Math.round(mobileRect.bottom) : null,
+      headerHeight: headerRect ? Math.round(headerRect.height) : null,
+      headerBottom: headerRect ? Math.round(headerRect.bottom) : null,
+      mainTop: mainRect ? Math.round(mainRect.top) : null,
+      mainBottom: mainRect ? Math.round(mainRect.bottom) : null,
+      organizationPickerVisible: isVisible(document.querySelector("[data-business-select]")),
+      breadcrumbVisible: isVisible(commandRail?.querySelector(".enterprise-context-current")),
+      headerRouteButtonCount: commandRailNav?.querySelectorAll("[data-nav-id]").length || 0,
+      currentSidebarRouteCount: document.querySelectorAll('.sidebar [data-nav-id][aria-current="page"]').length,
       commandRailPolish: (() => {
         if (!isVisible(commandRail) || !isVisible(commandRailActions)) return null;
         const railRect = commandRail.getBoundingClientRect();
@@ -647,15 +657,12 @@ function auditPage() {
         const navRect = commandRailNav?.getBoundingClientRect();
         const actionsStyle = getComputedStyle(commandRailActions);
         const activeStyle = commandRailActive ? getComputedStyle(commandRailActive) : null;
-        const lastNavControl = commandRailNav?.querySelector("button:last-child");
-        const lastNavRect = lastNavControl?.getBoundingClientRect();
         return {
           actionTopInset: Math.round(actionsRect.top - railRect.top),
           actionBottomInset: Math.round(railRect.bottom - actionsRect.bottom),
           actionBackground: actionsStyle.backgroundColor,
           navActionOverlap: navRect ? Math.max(0, Math.round(navRect.right - actionsRect.left)) : 0,
           activeRadius: activeStyle ? Number.parseFloat(activeStyle.borderTopLeftRadius) : null,
-          lastNavControlVisible: !!(lastNavRect && navRect && lastNavRect.left >= navRect.left - 1 && lastNavRect.right <= navRect.right + 1),
           actionControlRadii: [...commandRailActions.querySelectorAll("button")]
             .filter(isVisible)
             .map((button) => Number.parseFloat(getComputedStyle(button).borderTopLeftRadius)),
@@ -1099,10 +1106,17 @@ function assertCase(result) {
   assert.deepEqual(audit.dropdowns.optionFailures, [], `${label} ${viewport.width}: native dropdown options must retain at least 4.5:1 foreground/background contrast.`);
   if (viewport.width <= 900) {
     assert.equal(audit.nav.mobileVisible, true, `${label} ${viewport.width}: compact bottom nav must be visible.`);
-    assert.deepEqual(audit.nav.visibleSurfaces.map((surface) => surface.name), ["bottom-dock"], `${label} ${viewport.width}: mobile must have exactly one visible nav surface.`);
-    assert.equal(audit.nav.mobileHomebarVisible, false, `${label} ${viewport.width}: compact homebar must stay hidden so mobile has one nav bar.`);
-    assert.equal(audit.nav.commandRailVisible, false, `${label} ${viewport.width}: Command OS rail must be hidden on compact widths to avoid duplicate nav.`);
-    assert.equal(audit.nav.systemLineVisible, false, `${label} ${viewport.width}: system status line must stay hidden so the bottom dock is the only mobile bar.`);
+    assert.deepEqual(audit.nav.visibleSurfaces.map((surface) => surface.name), ["command-rail", "bottom-dock"], `${label} ${viewport.width}: mobile must have one identity/action header and one primary dock.`);
+    assert.equal(audit.nav.mobileHomebarVisible, false, `${label} ${viewport.width}: the obsolete compact homebar must stay hidden.`);
+    assert.equal(audit.nav.stickyTopbarVisible, false, `${label} ${viewport.width}: the obsolete topbar must stay hidden.`);
+    assert.equal(audit.nav.commandRailVisible, true, `${label} ${viewport.width}: compact organization and action header must remain visible.`);
+    assert.equal(audit.nav.headerHeight, 58, `${label} ${viewport.width}: compact identity header must occupy exactly one 58px row.`);
+    assert.equal(audit.nav.organizationPickerVisible, true, `${label} ${viewport.width}: organization switching must remain visible in the compact header.`);
+    assert.equal(audit.nav.breadcrumbVisible, false, `${label} ${viewport.width}: the desktop breadcrumb must not create a second compact header row.`);
+    assert.equal(audit.nav.headerRouteButtonCount, 0, `${label} ${viewport.width}: the header must not duplicate primary route buttons.`);
+    assert.ok(audit.nav.mainTop !== null && audit.nav.mainTop >= audit.nav.headerBottom - 1, `${label} ${viewport.width}: workspace content must begin below the compact header.`);
+    assert.ok(audit.nav.mainBottom !== null && audit.nav.mainBottom <= audit.nav.mobileTop + 1, `${label} ${viewport.width}: workspace content must fit above the bottom dock.`);
+    assert.equal(audit.nav.systemLineVisible, false, `${label} ${viewport.width}: desktop status line must stay hidden on compact widths.`);
     assert.equal(audit.nav.desktopVisible, false, `${label} ${viewport.width}: desktop sidebar must be hidden on compact widths.`);
     if (page === "dashboard") {
       assert.equal(audit.mobileDrawer?.expanded, true, `${label} ${viewport.width}: More must open the compact navigation drawer.`);
@@ -1131,19 +1145,20 @@ function assertCase(result) {
     }
   }
   if (viewport.width > 900) {
-    assert.equal(audit.nav.desktopVisible || audit.nav.commandRailVisible, true, `${label} ${viewport.width}: a desktop primary navigation surface must be visible.`);
+    assert.equal(audit.nav.desktopVisible, true, `${label} ${viewport.width}: the persistent desktop registry must be visible.`);
+    assert.equal(audit.nav.commandRailVisible, true, `${label} ${viewport.width}: the desktop identity/action header must be visible.`);
+    assert.equal(audit.nav.breadcrumbVisible, true, `${label} ${viewport.width}: the current section must remain visible in the desktop breadcrumb.`);
+    assert.equal(audit.nav.headerRouteButtonCount, 0, `${label} ${viewport.width}: desktop header must not duplicate the sidebar registry.`);
+    assert.equal(audit.nav.currentSidebarRouteCount, 1, `${label} ${viewport.width}: exactly one sidebar route must expose the current page.`);
     assert.equal(audit.nav.mobileVisible, false, `${label} ${viewport.width}: mobile bottom nav must not appear on desktop widths.`);
     if (audit.nav.commandRailPolish) {
       assert.ok(audit.nav.commandRailPolish.actionTopInset >= 6 && audit.nav.commandRailPolish.actionBottomInset >= 6, `${label} ${viewport.width}: utility controls must float inside the command rail instead of painting a full-height square.`);
       assert.equal(audit.nav.commandRailPolish.actionBackground, "rgba(0, 0, 0, 0)", `${label} ${viewport.width}: utility cluster must not place a solid rectangle behind navigation actions.`);
       assert.equal(audit.nav.commandRailPolish.navActionOverlap, 0, `${label} ${viewport.width}: utility controls must not overlap primary navigation.`);
       if (audit.nav.commandRailPolish.activeRadius !== null) {
-        assert.ok(audit.nav.commandRailPolish.activeRadius >= 10, `${label} ${viewport.width}: active desktop navigation must use the refined rounded surface.`);
+        assert.ok(audit.nav.commandRailPolish.activeRadius >= 6, `${label} ${viewport.width}: active sidebar navigation must retain the enterprise rounded surface.`);
       }
-      assert.ok(audit.nav.commandRailPolish.actionControlRadii.every((radius) => radius >= 10), `${label} ${viewport.width}: every visible utility control must use the refined rounded surface.`);
-      if (viewport.width >= 1440) {
-        assert.equal(audit.nav.commandRailPolish.lastNavControlVisible, true, `${label} ${viewport.width}: all primary divisions must remain visible without scrolling on a standard desktop.`);
-      }
+      assert.ok(audit.nav.commandRailPolish.actionControlRadii.every((radius) => radius >= 6), `${label} ${viewport.width}: every visible utility control must retain the enterprise rounded surface.`);
     }
     if (page === "dashboard") {
       assert.deepEqual(audit.dashboardCollisions, [], `${label} ${viewport.width}: dashboard hero, workforce and decision surfaces must not overlap.`);
@@ -1205,7 +1220,7 @@ function assertCase(result) {
     assert.equal(audit.phantomBot.composerVisible, true, `${label} ${viewport.width}: message composer must be visible on initial load. ${JSON.stringify({ rect: audit.phantomBot.composerRect, ancestors: audit.phantomBot.composerAncestors })}`);
     assert.equal(audit.phantomBot.composerTag, "TEXTAREA", `${label} ${viewport.width}: composer must be multiline.`);
     assert.equal(audit.phantomBot.pageWorkerVisible, false, `${label} ${viewport.width}: generic page-intelligence prompt must not duplicate PhantomBot chat.`);
-    assert.equal(audit.phantomBot.topSearchVisible, false, `${label} ${viewport.width}: global top Search control must stay out of the dedicated PhantomBot OS.`);
+    assert.equal(audit.phantomBot.topSearchVisible, viewport.width > 900, `${label} ${viewport.width}: record and command search follows the shared desktop header; compact chat keeps its own space.`);
     assert.equal(audit.phantomBotModelPicker?.visible, true, `${label} ${viewport.width}: model picker must open from the composer.`);
     assert.equal(audit.phantomBotModelPicker?.focusInside, true, `${label} ${viewport.width}: model picker must receive keyboard focus.`);
     assert.equal(audit.phantomBotModelPicker?.automaticChoice, true, `${label} ${viewport.width}: model picker must offer automatic brain routing.`);
@@ -1298,11 +1313,12 @@ async function main() {
       checks: [
         "local admin QA session renders",
         "requested workspace page renders",
-        "exactly one compact nav surface visible through 900px",
-        "compact Command OS rail hidden to prevent duplicate navigation",
-        "one desktop primary navigation surface visible above tablet widths",
+        "one compact organization/action header and one primary dock through 900px",
+        "compact header has no duplicate route buttons or obsolete secondary bars",
+        "workspace content fits between the compact header and dock",
+        "one persistent desktop primary registry with one current-page route",
         "desktop command rail has no full-height utility block or nav overlap",
-        "standard desktop keeps every primary division visible without scrolling",
+        "desktop breadcrumb names the current section without duplicating the primary registry",
         "document has no horizontal overflow",
         "visible elements do not escape viewport",
         "dark mode has no large pale/white UI surfaces",

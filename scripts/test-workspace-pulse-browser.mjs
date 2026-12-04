@@ -94,7 +94,7 @@ try {
     check(await evaluate(`document.querySelector('[data-pulse-action]').textContent.includes('Open connection setup')`),'Empty intended source has actionable setup');
     await evaluate(`document.querySelector('[data-pulse-action]').click()`);
     check(await evaluate(`qa.routes.at(-1)==='provider:${first}'`),'First action uses brand intent and explicit provider navigation');
-    check(await evaluate(`document.querySelector('[data-workspace-pulse]').compareDocumentPosition(document.querySelector('.business-metrics'))&Node.DOCUMENT_POSITION_FOLLOWING`),'Daily setup precedes saved work counts');
+    check(await evaluate(`document.querySelector('.business-metrics').compareDocumentPosition(document.querySelector('[data-workspace-pulse]'))&Node.DOCUMENT_POSITION_FOLLOWING`),'Actual work counts precede the secondary decision/status rail');
     check(await evaluate(`!document.body.textContent.includes('synthetic-mailbox@example.invalid')&&!document.body.textContent.includes('Synthetic Page A')&&!document.body.textContent.includes('PRIVATE-BODY-NOT-FOR-UI')`),'Overview excludes account identities and private diagnostics');
     await capture(tenant+'-'+width);
     const requestCount=requests.length;

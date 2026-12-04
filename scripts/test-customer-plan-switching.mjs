@@ -68,8 +68,11 @@ assert.match(main, /const PLAN_NAV_WORKFLOWS = \{/u,
   "Navigation must define tier-specific workspace workflows.");
 assert.match(main, /starter: null/u,
   "Basic users must see the whole ecosystem; tier differences are enforced by limits, not hidden tabs.");
-assert.match(main, /const PROFILE_NAV_WORKFLOWS = \{[\s\S]*developer: new Set\([\s\S]*"developer"[\s\S]*"phantomstore"/u,
-  "Developer workspace identity must control builder navigation.");
+assert.match(main, /const PROFILE_NAV_WORKFLOWS = \{[\s\S]*developer: new Set\(BASE_NAV\.map\(\(item\) => item\.id\)\)/u,
+  "Developer workspace navigation derives from the full registry before the existing authority filters.");
+const baseNavigation = main.match(/const BASE_NAV = \[([\s\S]*?)\n\];/u)?.[1] || "";
+assert.match(baseNavigation, /id: "developer"[\s\S]*ownerOnly: true/u, "The registry retains the owner-only Developer destination.");
+assert.match(baseNavigation, /id: "phantomstore"/u, "The registry retains PhantomStore.");
 assert.match(main, /return \{ label: "Phantom", detail: "Owner mode · all modules · safe self-editing", tone: "active" \};/u,
   "Owner/admin access must display the hidden Phantom tier, not a customer plan.");
 assert.match(main, /function isDeveloperTier\(\) \{\s*return false;\s*\}/u,

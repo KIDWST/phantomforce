@@ -39,7 +39,7 @@ assert.match(main, /class="phantomai phantombot-os" data-phantombot-os/u, "Phant
 assert.match(main, /renderMediaStudio\(target, opts\)/u, "Media Lab must mount the complete creator studio instead of a provider-status placeholder.");
 assert.match(main, /renderContentHub\(body, mediaOpts\(\)\)/u, "Content Hub must mount the complete publishing workspace.");
 assert.doesNotMatch(main, /Creator workbench is mounted/u, "Media Lab must not regress to the stripped provider summary.");
-assert.match(index, /data-nav-id="media"[^>]*>Media Lab</u, "Media Lab must remain directly reachable from the global command rail.");
+assert.match(main, /id: "media",\s+label: "Media Lab"/u, "Media Lab remains directly reachable through the single customized navigation registry.");
 assert.match(main, /id: "phantomplay", label: "PhantomPlay"[\s\S]*navZone: "bottom"[\s\S]*quiet: true/u, "PhantomPlay must remain directly reachable from the quiet utility navigation.");
 assert.match(main, /id: "automation", label: "Automations"[\s\S]*navZone: "bottom"/u, "Automations must remain directly reachable from the quiet utility navigation.");
 assert.doesNotMatch(index.match(/<nav class="os-primary-nav"[\s\S]*?<\/nav>/u)?.[0] || "", /data-nav-id="(?:phantomplay|automation)"/u, "PhantomPlay and Automations must not displace daily owner jobs in the primary rail.");
@@ -104,7 +104,9 @@ assert.match(main, /renderDashboardBrief\(\);/u, "Console render must refresh th
 // see the removed-pet assertions above — rather than left bound to
 // nothing.
 assert.doesNotMatch(main, /bindChatboxMobility/u, "Dead chatbox drag/hotkey subsystem must not come back once its target element is gone.");
-assert.match(main, /const bottomItems = items;/u, "The dedicated utility zone must remain the full navigation launcher while the main sidebar shows open tabs.");
+assert.match(main, /const mainItems = items\.filter\(\(n\) => n\.navZone !== "bottom"\)/u, "The enterprise sidebar keeps permitted business modules in its main section.");
+assert.match(main, /const bottomItems = items\.filter\(\(n\) => n\.navZone === "bottom"\)/u, "The enterprise sidebar keeps structural utilities in the pinned bottom section without duplicate modules.");
+assert.match(main, /const items = orderedNavItems\(\{ includeDashboardWidgets: true \}\);/u, "All sections must use the same permitted registry and ordering.");
 assert.match(main, /const MOBILE_DOCK_IDS = \["dashboard", "media", "content", "analytics", "leads"\]/u, "Phone dock must keep media, publishing, social analytics, and the unified CRM one tap away.");
 assert.doesNotMatch(main, /renderAssetCloud|\.\/assetcloud\.js|id:\s*"assets"/u, "Removed Asset Cloud must not blank the shell through stale imports or navigation.");
 assert.doesNotMatch(index, /data-nav-id="assets"/u, "Removed Asset Cloud must not remain in the command rail.");

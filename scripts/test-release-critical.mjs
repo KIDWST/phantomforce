@@ -14,6 +14,7 @@ const checks = [
   "test:smart-print:browser",
   "test:workspace-continuity",
   "test:workspace-continuity:browser",
+  "test:enterprise-workspace",
   "test:business-workspaces:browser",
   "test:print-opportunity",
   "test:print-runs",

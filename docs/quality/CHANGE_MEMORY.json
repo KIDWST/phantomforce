@@ -4,6 +4,51 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "enterprise-workspace-real-operating-model",
+      "status": "active",
+      "title": "One enterprise workspace for records, decisions and performance",
+      "ownerDecision": "December 3, 2026: The owner rejected piecemeal settings panels and asked for PhantomForce as a coherent Salesforce-like business workspace with an elite AI force. Use one customized, permitted navigation registry, work-first record lists and contextual details, a real scoped AI decision/execution/receipt queue, and graphed connected analytics. Preserve every permitted owner tool, current org authority, read-only members, explicit approval gates, actual source dates and the free-only budget. Unavailable work is unknown; a ready agent is not a running action. ChicagoShots opens its connected Metricool performance by default when no source was explicitly chosen.",
+      "requiredPatterns": [
+        {
+          "file": "app/index.html",
+          "pattern": "enterprise-workspace\\.css",
+          "description": "The shared enterprise shell loads with the app."
+        },
+        {
+          "file": "app/js/main.js",
+          "pattern": "const item = orderedNavItems\\(\\)\\.find",
+          "description": "Current-section context uses the same customized navigation registry."
+        },
+        {
+          "file": "app/js/business-hub.js",
+          "pattern": "business-enterprise-home[\\s\\S]*business-overview-grid",
+          "description": "Production business desks put real work and decisions ahead of setup."
+        },
+        {
+          "file": "app/js/analytics-hub.js",
+          "pattern": "tenantId === \"client-chicagoshots\" \\? \"metricool\" : \"social\"",
+          "description": "Ordinary ChicagoShots Analytics navigation defaults to connected graphs without a special URL."
+        },
+        {
+          "file": "app/js/workforce-client.js",
+          "pattern": "'x-phantomforce-business': tenantId",
+          "description": "AI work reads and decisions carry the exact workspace boundary."
+        },
+        {
+          "file": "scripts/test-release-critical.mjs",
+          "pattern": "test:enterprise-workspace",
+          "description": "The enterprise shell, record workflows and execution queue remain in the release gate."
+        }
+      ],
+      "forbiddenPatterns": [
+        {
+          "file": "app/js/command-os.js",
+          "pattern": "\\[\"active\", \"working\", \"ready\"\\]\\.includes\\(agent\\.status\\)",
+          "description": "Local agent readiness cannot manufacture running work."
+        }
+      ]
+    },
+    {
       "id": "chicagoshots-metricool-private-analytics",
       "status": "active",
       "title": "Metricool connects read-only ChicagoShots analytics to PhantomForce",
@@ -2492,8 +2537,8 @@
           "description": "Overview metric buttons remain usable despite the retired overlay styling."
         },
         {
-          "file": "app/js/main.js",
-          "pattern": "No decisions waiting[\\s\\S]{0,220}Provider setup may still be needed",
+          "file": "app/js/workforce-queue.js",
+          "pattern": "A clear queue does not confirm app connections",
           "description": "An empty work queue does not imply configured providers."
         }
       ],
@@ -2583,8 +2628,8 @@
       "ownerDecision": "The Overview begins with one authoritative workforce heartbeat: What Needs Me to owner review, Phantom execution, verified completion, and Nothing Slips follow-through. Decision approval creates real tenant-scoped internal work, uses an idempotency key, reads the resulting artifact back, and exposes a durable receipt. Safe internal actions can be approved together. External email and calendar actions remain approval-gated and must report BLOCKED with the exact missing connector and remediation until a verified provider exists. No unavailable service, optimistic client state, or navigation-only approval may claim completion.",
       "requiredPatterns": [
         {
-          "file": "app/js/main.js",
-          "pattern": "YOUR PHANTOM WORKFORCE[\\s\\S]*What Needs Me[\\s\\S]*Review[\\s\\S]*Phantom executes[\\s\\S]*Verified complete[\\s\\S]*Nothing slips",
+          "file": "app/js/workforce-queue.js",
+          "pattern": "YOUR PHANTOM WORKFORCE[\\s\\S]*openTaskCount[\\s\\S]*Needs your review[\\s\\S]*Running now[\\s\\S]*Recent verified receipts",
           "description": "The owner sees the complete monitor-review-execute-verify-follow-through heartbeat."
         },
         {
@@ -3152,7 +3197,12 @@
         {
           "file": "app/js/main.js",
           "pattern": "if \\(bottomNav\\) bottomNav\\.innerHTML = bottomItems\\.map\\(\\(item\\) => itemHtml\\(item, true\\)\\)",
-          "description": "2040 command OS: [data-nav] carries open tabs; [data-nav-bottom] renders the full launcher drawer separately (supersedes the old navZone-bottom filter, same split-render guarantee)."
+          "description": "The enterprise shell renders structural utilities separately from business modules."
+        },
+        {
+          "file": "app/js/main.js",
+          "pattern": "const mainItems = items\\.filter\\(\\(n\\) => n\\.navZone !==[\\s\\S]*const bottomItems = items\\.filter\\(\\(n\\) => n\\.navZone ===",
+          "description": "The full permitted registry is split once; utilities are not duplicated in the main work list."
         }
       ]
     },
@@ -4203,9 +4253,9 @@
       "ownerDecision": "PhantomForce is a public multi-tenant product, so primary navigation stays general: Overview, Media Lab, Content Hub, Social Analytics, CRM, Bookings, Quotes & Money, and Sites & Stores. Approvals and Risk Watch are operational layers inside Automations as Decisions and Exceptions, never separate primary tabs. ChicagoShots is organization data and a customer workspace, never global platform chrome. Leads, active clients, and follow-ups live as three account-scoped views inside CRM and never compete as separate primary tabs. Each organization owns its CRM records, labels, defaults, filters, and current view. Analytics opens on social media and keeps business, commerce, revenue, competitor marketing, and game analytics in its source selector. System and ecosystem destinations remain available but quieter. Global Search only finds pages, records, and explicit actions; conversational prompting belongs in PhantomBot. Offers and review requests remain Quotes & Money sections, never separate desk products. On October 2, 2026, the owner required a single top navigation bar with an organization switcher and compact logo; each business selects its own primary destinations.",
       "requiredPatterns": [
         {
-          "file": "app/index.html",
-          "pattern": "data-nav-id=\"dashboard\"[^>]*>Overview<[\\s\\S]*data-nav-id=\"media\"[^>]*>Media Lab<[\\s\\S]*data-nav-id=\"content\"[^>]*>Content Hub<[\\s\\S]*data-nav-id=\"analytics\"[^>]*>Social Analytics<[\\s\\S]*data-nav-id=\"leads\"[^>]*>CRM<[\\s\\S]*data-nav-id=\"bookings\"[^>]*>Bookings<[\\s\\S]*data-nav-id=\"money\"[^>]*>Quotes &amp; Money<[\\s\\S]*data-nav-id=\"sites\"[^>]*>Sites &amp; Stores<",
-          "description": "The primary command rail directly exposes the media-first owner jobs in audited priority order."
+          "file": "app/js/main.js",
+          "pattern": "const BASE_NAV = \\[\\s*\\{ id: \"dashboard\"[\\s\\S]*id: \"media\"[\\s\\S]*id: \"content\"[\\s\\S]*id: \"analytics\"[\\s\\S]*id: \"leads\"[\\s\\S]*id: \"bookings\"[\\s\\S]*id: \"money\"[\\s\\S]*id: \"sites\"",
+          "description": "The shared registry retains all core business jobs; the enterprise shell renders the permitted, customized order once instead of repeating hardcoded top links."
         },
         {
           "file": "app/js/main.js",
@@ -4577,8 +4627,8 @@
         },
         {
           "file": "scripts/test-responsive-viewports.mjs",
-          "pattern": "commandRailPolish[\\s\\S]*utility controls must float inside the command rail[\\s\\S]*utility cluster must not place a solid rectangle[\\s\\S]*all primary divisions must remain visible",
-          "description": "Real Chrome evidence protects the exact visual defect and standard-desktop navigation visibility."
+          "pattern": "commandRailPolish[\\s\\S]*utility controls must float inside the command rail[\\s\\S]*utility cluster must not place a solid rectangle",
+          "description": "Real Chrome protects the continuous header materials and control spacing; the December enterprise-shell fixture separately protects the complete persistent navigation registry."
         }
       ],
       "forbiddenPatterns": []

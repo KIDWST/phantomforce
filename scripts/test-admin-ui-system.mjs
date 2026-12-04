@@ -23,7 +23,6 @@ const requiredStyles = [
   "command-os.css",
   "site-studio-responsive.css",
   "workspace-mobile-integrity.css",
-  "phantombot-next.css",
   "admin-next.css",
 ];
 
@@ -35,13 +34,14 @@ for (const file of requiredStyles) {
   );
 }
 
-for (const file of ["competitor-intelligence.css", "phantomplay.css", "phantomplay-v2.css", "phantomstore.css", "creator-studio.css", "phantomhunter.css", "phantomhunter-connect.css"]) {
+for (const file of ["phantombot-next.css", "competitor-intelligence.css", "phantomplay.css", "phantomplay-v2.css", "phantomstore.css", "creator-studio.css", "phantomhunter.css", "phantomhunter-connect.css"]) {
   assert.doesNotMatch(index, new RegExp(`<link rel="stylesheet"[^>]*href="/app/${file.replaceAll(".", "\\.")}`), `${file} must stay isolated from the initial shell.`);
   assert.match(index, new RegExp(`<link rel="preload" as="style"[^>]*data-workspace-style-preload[^>]*href="/app/${file.replaceAll(".", "\\.")}`), `${file} must be downloaded before first navigation.`);
   assert.match(main, new RegExp(`/${file.replaceAll(".", "\\.")}\\?v=${escapedBuildId}`), `${file} must remain available through the workspace style loader at ${buildId}.`);
 }
 
 assert.match(main, /const workspaceStylePromises = new Map\(\)[\s\S]*function loadWorkspaceStyle[\s\S]*link\.addEventListener\("load"[\s\S]*function warmWorkspaceStyles/u, "Route-only styles must expose one shared, awaitable preload contract.");
+assert.match(main, /document\.head\.insertBefore\(link, document\.querySelector\('link\[href\^="\/app\/admin-next\.css"\]'\)\)/u, "Lazy workspace styles must remain before the final shared dropdown and brand authority.");
 assert.match(main, /async function renderWorkspacePage[\s\S]*await ensureWorkspaceStyles\(key\)[\s\S]*root\.innerHTML/u, "A workspace page must wait for its complete visual system before inserting route markup.");
 assert.match(main, /async function openWorkspace[\s\S]*await ensureWorkspaceStyles\(key\)[\s\S]*overlayRoot\.innerHTML/u, "Overlay workspaces must obey the same styled-before-visible handoff.");
 assert.match(main, /data-workspace-transition[\s\S]*beginWorkspaceTransition[\s\S]*failWorkspaceTransition/u, "Slow and failed routes must use the branded transition and truthful retry surface.");

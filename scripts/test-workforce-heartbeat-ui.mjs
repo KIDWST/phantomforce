@@ -4,31 +4,31 @@ import { readFileSync } from "node:fs";
 const read = (path) => readFileSync(new URL(path, import.meta.url), "utf8");
 const index = read("../app/index.html");
 const main = read("../app/js/main.js");
-const css = read("../app/command-os.css");
+const css = read("../app/workforce-queue.css");
+const queue = read("../app/js/workforce-queue.js");
+const client = read("../app/js/workforce-client.js");
 const server = read("../server/src/index.ts");
 const workforceRoutes = read("../server/src/workforce/workforce-routes.ts");
 const graph = read("../server/src/workforce/work-graph.ts");
 const proxy = read("../ops/admin-live/admin-static-server.mjs");
 
 assert.match(index, /data-workforce-heartbeat/u, "The owner Command Center must mount the workforce heartbeat.");
-assert.match(main, /\/api\/workforce\/heartbeat/u, "The heartbeat must read authoritative server work.");
-for (const label of ["YOUR PHANTOM WORKFORCE", "What Needs Me", "Review", "Phantom executes", "Verified complete", "Nothing slips"]) {
-  assert.ok(main.includes(label), `The heartbeat must expose the ${label} lifecycle state.`);
+assert.match(main, /mountWorkforceQueue\(host,/u, "The actual dashboard and AI surface must mount the scoped queue.");
+assert.match(client, /request\('\/api\/workforce\/heartbeat'\)/u, "The queue must read authoritative server work.");
+assert.match(client, /'x-phantomforce-business': tenantId/u, "Every queue request must carry the explicit business boundary.");
+for (const label of ["YOUR PHANTOM WORKFORCE", "What needs you", "Needs your review", "Running now", "Recent verified receipts", "openTaskCount"]) {
+  assert.ok(queue.includes(label), `The queue must expose the ${label} lifecycle state.`);
 }
-for (const label of ["NEXT MOVE", "WHY NOW", "PROOF"]) {
-  assert.ok(main.includes(label), `The heartbeat must expose the ${label} owner focus field.`);
-}
-assert.match(main, /data-workforce-focus-approve/u, "The top priority approval must execute from the heartbeat.");
-assert.match(main, /focus\.settingsTarget/u, "A blocked connector must route directly to connection settings.");
-assert.match(main, /Approve all safe/u, "The owner must be able to approve all safe internal work at once.");
-assert.match(main, /Approve &amp; run/u, "Individual approval must be a clear execution action.");
-assert.match(main, /BLOCKED — EXACT REASON/u, "Blocked work must explain the exact reason.");
-assert.match(main, /Nothing was marked complete/u, "Client failures must never become optimistic completion.");
-for (const recoveryCopy of ["Reconnect automation", "Secure connection required", "Nothing was sent or marked complete"]) {
-  assert.ok(main.includes(recoveryCopy), `Authentication recovery must include: ${recoveryCopy}`);
-}
-assert.doesNotMatch(main.match(/if \(heartbeat\.unavailable\) \{[\s\S]*?return;/u)?.[0] || "", /\$\{esc\(heartbeat\.error/u, "The owner dashboard must not expose raw authorization or transport errors.");
-assert.match(main, /receipt \$\{esc\(action\.receipt\?\.id/u, "Verified work must surface a durable receipt identifier.");
+assert.match(queue, /data-wfq-open/u, "An actual row opens exact action detail before an internal decision.");
+assert.match(queue, /onOpenWorkflow\?\.\(\{ kind: 'review', reviewActionId: action.id \}\)/u, "Protected intake review must focus the exact existing workflow panel.");
+assert.match(queue, /Confirm approve all safe/u, "The owner must explicitly confirm safe internal batch approval.");
+assert.match(queue, /Approve &amp; run/u, "Individual approval remains available from reviewed internal detail.");
+assert.match(queue, /receipt\?\.blockedReason/u, "Blocked work must explain its recorded reason.");
+assert.match(queue, /nothing was marked complete|Nothing was sent or marked complete/u, "Client failures must never become optimistic completion.");
+assert.match(queue, /A clear queue does not confirm app connections/u, "No pending work must never imply provider readiness.");
+assert.doesNotMatch(queue, /esc\((?:failure|error)\.(?:message|stack)\)/u, "The owner dashboard must not expose raw authorization or transport errors.");
+assert.match(queue, /esc\(selected\.receipt\.id\)/u, "Verified detail must surface the durable receipt identifier.");
+assert.match(client, /raw\.status === 'verified_complete' && receipt\?\.outcome !== 'verified_complete'/u, "Completion requires the matching verified server receipt.");
 
 assert.match(server,/registerWorkforceRoutes\(app,/u,"The actual server must register the shared current-authority workforce boundary.");
 for (const route of [
@@ -53,11 +53,11 @@ assert.match(graph, /status === "awaiting_approval" && action\.policy\.surface =
 assert.match(graph, /function buildHeartbeatFocus/u, "The server must compute one authoritative next move.");
 assert.match(graph, /kind: "approval"[\s\S]*kind: "blocked"[\s\S]*kind: "task"[\s\S]*kind: "clear"/u, "The next move must cover every honest owner state.");
 
-assert.match(css, /\.workforce-heartbeat \{[\s\S]*rgba\(93, 255, 179/u, "The heartbeat must use the Phantom green and black visual system.");
-assert.match(css, /\.workforce-next-move/u, "The single next move must have a dedicated visual hierarchy.");
-assert.match(css, /\.workforce-heartbeat\.is-unavailable[\s\S]*\.workforce-heartbeat-recovery/u, "Unavailable automation must use a compact recovery surface.");
-assert.match(css, /@media \(max-width: 900px\)[\s\S]*\.workforce-heartbeat-body \{ grid-template-columns: 1fr; \}/u, "The heartbeat must intentionally collapse on smaller screens.");
-assert.doesNotMatch(css.match(/\.workforce-heartbeat \{[\s\S]*?@media \(max-width: 560px\)/u)?.[0] || "", /#[a-f0-9]{0,2}(?:7c3aed|8b5cf6|6366f1)|purple|violet/iu, "The heartbeat cannot introduce purple or blue brand drift.");
+assert.match(css, /\.workforce-queue\{[\s\S]*#5dffb3/u, "The queue must use the Phantom green and black visual system.");
+assert.match(css, /\.wfq-detail\{/u, "The selected action must have a dedicated review surface.");
+assert.match(css, /\.wfq-unavailable\{/u, "Unavailable automation must use a compact recovery surface.");
+assert.match(css, /@media\(max-width:800px\)[\s\S]*\.wfq-lanes\{grid-template-columns:1fr\}/u, "The queue must intentionally collapse on smaller screens.");
+assert.doesNotMatch(css, /#[a-f0-9]{0,2}(?:7c3aed|8b5cf6|6366f1)|purple|violet/iu, "The queue cannot introduce purple or blue brand drift.");
 
 console.log(JSON.stringify({
   ok: true,

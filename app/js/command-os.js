@@ -8,9 +8,12 @@ import {
   fmtMoney,
   session,
   workspaceStorageGetItem,
-} from "./store.js?v=phantom-live-20261203-280";
-import { loadSocialAccounts } from "./contenthub.js?v=phantom-live-20261203-280";
-import { getOperatorInfrastructureStatus, hydrateOperatorRuntimeSettings } from "./settings.js?v=phantom-live-20261203-280";
+  currentTenantId,
+} from "./store.js?v=phantom-live-20261203-281";
+import { loadSocialAccounts } from "./contenthub.js?v=phantom-live-20261203-281";
+import { getOperatorInfrastructureStatus, hydrateOperatorRuntimeSettings } from "./settings.js?v=phantom-live-20261203-281";
+import { getWorkforceQueueSignal, subscribeWorkforceQueueSignal } from "./workforce-client.js?v=phantom-live-20261203-281";
+export { mountWorkforceQueue as mountCommandOSWorkQueue } from "./workforce-queue.js?v=phantom-live-20261203-281";
 
 let executionMode = "advise";
 let syncFrame = 0;
@@ -151,11 +154,7 @@ function cashSignal() {
 }
 
 function forceSignal() {
-  const agents = visible(store.state.agents || []);
-  const running = agents.filter((agent) => ["active", "working", "ready"].includes(agent.status)).length;
-  const pending = visible(store.state.approvals || []).filter((item) => item.status === "pending").length;
-  const memories = memoryStats().total;
-  return { agents: agents.length, running, pending, memories };
+  return getWorkforceQueueSignal({ tenantId: currentTenantId(), token: session.token(), sessionId: ctx.session?.sessionId || "", identity: ctx.session });
 }
 
 function sparkMarkup(series) {
@@ -263,7 +262,7 @@ function renderSignals() {
   const signature = JSON.stringify([
     audience.ready ? [audience.impressions, audience.platforms, audience.windowDays] : 0,
     cash.ready ? [Math.round(cash.netCash), cash.count] : 0,
-    [force.agents, force.running, force.pending, force.memories],
+    force ? [force.version, force.running, force.pending, force.verifiedRecent, force.blockedRecent] : null,
     pipe.ready ? [Math.round(pipe.pipeline), Math.round(pipe.wonValue), pipe.openCount] : 0,
   ]);
   /* The dashboard shell is rebuilt from a pristine innerHTML capture on every
@@ -289,9 +288,9 @@ function renderSignals() {
        <i class="os-signal-d">No ledger connected. Add transactions in Accounting.</i>
        ${sparkMarkup([])}`;
 
-  const forceOn = force.agents > 0 || force.pending > 0;
-  const forceBody = `<b class="os-signal-v" data-signal-tween="${force.agents}" data-signal-fmt="plain">${force.agents}</b>
-     <i class="os-signal-d">${force.running} running · ${plural(force.pending, "approval")} waiting · ${plural(force.memories, "memory", "memories")}</i>
+  const forceOn = !!force && (force.running > 0 || force.pending > 0);
+  const forceBody = `${force ? `<b class="os-signal-v" data-signal-tween="${force.pending}" data-signal-fmt="plain">${force.pending}</b>` : '<b class="os-signal-v is-empty">—</b>'}
+     <i class="os-signal-d">${force ? `${plural(force.pending, "review")} waiting · ${force.running} running · ${force.verifiedRecent} recent verified` : 'Work queue not checked. Open AI to read current work.'}</i>
      <span class="os-signal-load${forceOn ? " is-on" : ""}" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i></span>`;
 
   const wonShare = pipe.ready && pipe.pipeline + pipe.wonValue > 0
@@ -318,8 +317,8 @@ function renderSignals() {
       <span class="os-signal-k"><u class="os-signal-led${pipe.ready ? " is-on" : ""}"></u>Pipeline</span>
       ${pipeBody}
     </button>
-    <button class="os-signal" data-open-ws="workforce" type="button">
-      <span class="os-signal-k"><u class="os-signal-led${forceOn ? " is-on" : ""}"></u>Force load</span>
+    <button class="os-signal" data-open-ws="phantomai" type="button">
+      <span class="os-signal-k"><u class="os-signal-led${forceOn ? " is-on" : ""}"></u>AI work queue</span>
       ${forceBody}
     </button>`;
 
@@ -349,12 +348,7 @@ function liveSystemHealth() {
 }
 
 function liveWorkerCount() {
-  const status = ($("[data-status-pills]")?.textContent || "").replace(/\s+/g, " ");
-  const scheduled = status.match(/workforce\D{0,30}(\d+)\s+scheduled/i);
-  if (scheduled) return Number(scheduled[1]);
-  const match = status.match(/workers online\D{0,20}(\d+)/i);
-  if (match) return Number(match[1]);
-  return visible(store.state.agents || []).filter((agent) => ["active", "working", "ready"].includes(agent.status)).length;
+  return forceSignal()?.running ?? null;
 }
 
 function liveBridgeState() {
@@ -380,8 +374,8 @@ function syncActiveNavigation() {
 function syncCommandOS() {
   syncFrame = 0;
   const leads = visibleCount(store.state.leads);
-  const agents = visible(store.state.agents || []);
-  const pendingApprovals = visible(store.state.approvals || []).filter((item) => item.status === "pending").length;
+  const workforce = forceSignal();
+  const pendingApprovals = workforce?.pending ?? null;
   const riskRecords = visibleCount(store.state.security);
   const plan = todaysPlan();
   const money = moneyView();
@@ -405,7 +399,7 @@ function syncCommandOS() {
     audience.ready ? fmtCompact(audience.impressions) : marketing.connected,
     audience.ready ? `${plural(audience.platforms, "measured channel")} · ${audience.windowDays}d` : (marketing.connected ? plural(marketing.connected, "connected channel") : "Connect a social channel"),
   );
-  setNode("approvals", pendingApprovals, pendingApprovals ? plural(pendingApprovals, "decision waiting") : "No decisions waiting");
+  setNode("approvals", pendingApprovals ?? "—", pendingApprovals === null ? "Work queue not checked" : pendingApprovals ? plural(pendingApprovals, "decision waiting") : "No decisions waiting");
   setNode("risk", leads, leads ? plural(leads, "tracked opportunity") : "No open relationships yet");
   setNode(
     "health",
@@ -459,14 +453,14 @@ function syncCommandOS() {
 
   setText("[data-os-user-name]", name.split(/\s+/)[0] || name);
   setText("[data-os-user-initial]", initial);
-  setText("[data-os-approval-label]", pendingApprovals ? `Automations · ${pendingApprovals} decisions` : "Automations");
-  setText("[data-os-mission-count]", `${agents.length} active`);
-  setText("[data-os-agent-state]", plan.length || pendingApprovals ? "Attention ready" : "Ready");
+  setText("[data-os-approval-label]", pendingApprovals === null ? "Work queue · unchecked" : pendingApprovals ? `Work queue · ${pendingApprovals} decisions` : "Work queue · clear");
+  setText("[data-os-mission-count]", workers === null ? "Execution unavailable" : `${workers} running`);
+  setText("[data-os-agent-state]", workforce ? pendingApprovals ? "Needs your review" : workers ? "Work in motion" : "No running actions" : "Not checked");
   setText("[data-os-bridge-state]", bridge);
   setText("[data-os-bottom-bridge]", bridge);
   setOperatorModelStatus();
   setText("[data-os-memory-count]", `${memories.total} saved`);
-  setText("[data-os-worker-count]", workers ? `${workers} scheduled` : "Needs work");
+  setText("[data-os-worker-count]", workers === null ? "Unavailable" : `${workers} running`);
   setText("[data-os-security-text]", riskRecords ? plural(riskRecords, "alert") : "No alerts");
   const securityHost = $("[data-os-security-status]");
   if (securityHost) securityHost.dataset.osTone = riskRecords ? "warn" : "ok";
@@ -649,7 +643,7 @@ function maybePowerOn() {
   const bridge = liveBridgeState();
   const lines = [
     ["MEMORY SPINE", `${memoryStats().total} records indexed`],
-    ["WORKFORCE", `${liveWorkerCount()} agents online`],
+    ["WORKFORCE", liveWorkerCount() === null ? "execution not checked" : `${liveWorkerCount()} actions running`],
     ["DESKTOP APP", bridge === "Connected" ? "ready" : "standby"],
     ["POLICY GUARD", "external actions reviewed"],
     ["PHANTOM CORE", "operating intelligence online"],
@@ -783,18 +777,20 @@ function pingNode(id) {
   setTimeout(() => node.classList.remove("is-pinging"), 1500);
 }
 function checkOsEvents() {
+  const workforce = forceSignal();
   const now = {
-    pending: visible(store.state.approvals || []).filter((a) => a.status === "pending").length,
-    agents: visible(store.state.agents || []).length,
+    pending: workforce?.pending ?? null,
+    running: workforce?.running ?? null,
+    tenant: currentTenantId(),
     leads: visible(store.state.leads || []).length,
   };
   /* First pass establishes the baseline silently — seed/boot data must never
      toast. Skipping while hidden/reduced-motion also advances the baseline, so
      nothing backlogs into a burst the moment the console appears. */
-  if (!toastBaseline || !osShellVisible() || reduceMotionOS()) { toastBaseline = now; return; }
+  if (!toastBaseline || toastBaseline.tenant !== now.tenant || now.pending === null || toastBaseline.pending === null || !osShellVisible() || reduceMotionOS()) { toastBaseline = now; return; }
   let fired = false;
   if (now.pending > toastBaseline.pending) { osToast("Approval needed", `${plural(now.pending - toastBaseline.pending, "decision")} waiting on you`, "warn"); pingNode("approvals"); fired = true; }
-  if (now.agents > toastBaseline.agents) { osToast("Agent deployed", `${plural(now.agents - toastBaseline.agents, "agent")} now in motion`, "ok"); pingNode("missions"); fired = true; }
+  if (now.running > toastBaseline.running) { osToast("Work started", `${plural(now.running - toastBaseline.running, "server action")} now executing`, "ok"); pingNode("missions"); fired = true; }
   if (now.leads > toastBaseline.leads) { osToast("New lead captured", `${plural(now.leads - toastBaseline.leads, "organization record")} added`, "ok"); pingNode("clients"); fired = true; }
   if (fired) osSound("toast");
   toastBaseline = now;
@@ -955,6 +951,7 @@ export function initCommandOS() {
   setExecutionMode("advise");
   setFieldMode("executive");
   store.onChange(scheduleSync);
+  subscribeWorkforceQueueSignal(scheduleSync);
   const observer = new MutationObserver(scheduleSync);
   observer.observe(shell, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class", "aria-current"] });
   window.addEventListener("resize", () => {

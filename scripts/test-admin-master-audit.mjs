@@ -16,6 +16,7 @@ const workforceRoutes = read("../server/src/workforce/workforce-routes.ts");
 const release = read("./test-release-critical.mjs");
 const databaseAuthTest = read("../server/scripts/test-database-auth.mjs");
 const primaryNav = index.match(/<nav class="os-primary-nav"[\s\S]*?<\/nav>/u)?.[0] || "";
+const baseNavigation = main.match(/const BASE_NAV = \[([\s\S]*?)\n\];/u)?.[1] || "";
 
 const sourcePath = process.env.PHANTOMFORCE_ADMIN_AUDIT_SOURCE
   || "C:/Users/jorda/Downloads/PHANTOMFORCE_ADMIN_MASTER_AUDIT_10M_PLUS.md";
@@ -33,18 +34,20 @@ const primaryJobs = [
   ["analytics", "Social Analytics"],
   ["leads", "CRM"],
   ["bookings", "Bookings"],
-  ["money", "Quotes &amp; Money"],
-  ["sites", "Sites &amp; Stores"],
+  ["money", "Quotes & Money"],
+  ["sites", "Sites & Stores"],
 ];
 
 let previousIndex = -1;
 for (const [id, label] of primaryJobs) {
-  const pattern = `data-nav-id="${id}"`;
-  const indexPosition = primaryNav.indexOf(pattern);
+  const pattern = `id: "${id}"`;
+  const indexPosition = baseNavigation.indexOf(pattern);
   assert.ok(indexPosition > previousIndex, `${label} must appear in the audited primary-job order.`);
-  assert.match(primaryNav.slice(indexPosition, indexPosition + 240), new RegExp(`>${label}<`), `${id} must render the audited owner label.`);
+  assert.ok(baseNavigation.slice(indexPosition, baseNavigation.indexOf("\n", indexPosition)).includes(`label: "${label}"`), `${id} must retain the audited owner label in the shared registry.`);
   previousIndex = indexPosition;
 }
+assert.doesNotMatch(primaryNav, /data-nav-id=/u, "The header shows current-section context; it cannot reintroduce a competing hardcoded route list.");
+assert.match(main, /const items = orderedNavItems\(\);[\s\S]*nav\.innerHTML = mainItems\.map/u, "The visible enterprise sidebar must render the permitted customized registry.");
 
 assert.doesNotMatch(primaryNav, /data-nav-id="(?:phantomplay|phantomstore|automation)"/u, "Ecosystem and system tools cannot displace daily owner jobs in the primary rail.");
 assert.doesNotMatch(primaryNav, /data-nav-id="(?:clients|followup)"/u, "Clients and Follow-up must live inside the single Relationships destination.");

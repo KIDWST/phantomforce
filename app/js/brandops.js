@@ -6,14 +6,14 @@
    user-created automation records. No internal lanes or fabricated
    records are shown. */
 
-import { store, uid, visible, pushActivity, ago, currentWs, session } from "./store.js?v=phantom-live-20261203-280";
+import { store, uid, visible, pushActivity, ago, currentWs, session } from "./store.js?v=phantom-live-20261203-281";
 import {
   DAILY_IDEA_AUTOMATION_ID, dailyIdeaState, refreshDailyIdeas, saveDailyIdeaAutomation,
   DAILY_IDEA_CHANNELS, DAILY_IDEA_CONTENT_TYPES, DAILY_IDEA_FOCUS, DAILY_IDEA_STYLES,
-} from "./content-ideas.js?v=phantom-live-20261203-280";
-import { renderApprovals, renderRiskWatch, getAutomationRiskSummary } from "./workspaces.js?v=phantom-live-20261203-280";
-import { renderOperatorMiniSettings } from "./settings.js?v=phantom-live-20261203-280";
-import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261203-280";
+} from "./content-ideas.js?v=phantom-live-20261203-281";
+import { renderApprovals, renderRiskWatch, getAutomationRiskSummary } from "./workspaces.js?v=phantom-live-20261203-281";
+import { renderOperatorMiniSettings } from "./settings.js?v=phantom-live-20261203-281";
+import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261203-281";
 const runtimeWorkflowMounts = new WeakMap();
 
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -799,7 +799,6 @@ export function renderAutomation(el, opts = {}) {
           <div class="au-brain-control" data-au-brain-control></div>
         </details>
       </section>
-      <div data-intake-workflow-manager></div>
       <div class="au-summary" aria-label="Automation summary">
         <span><b>${count}</b><i>Saved plans</i></span>
         <span><b>${prepared}</b><i>Marked prepared</i></span>
@@ -816,6 +815,7 @@ export function renderAutomation(el, opts = {}) {
         <button class="au-tabs-more" type="button" data-au-tabs-more hidden aria-label="Show more Automation sections">More <span>→</span></button>
       </div>
       <section class="bm-card au-card">${panel}</section>
+      <div data-intake-workflow-manager></div>
     </div>`;
 
   const workflowSlot = el.querySelector('[data-intake-workflow-manager]');

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 // Real component/CSS, synthetic native endpoints and owned fake OAuth popup.
 // The only browser is a fresh hidden profile; external requests are blocked.
 const root = fileURLToPath(new URL('../', import.meta.url)), artifacts = path.join(root, 'tmp', 'metricool-analytics-browser', new Date().toISOString().replace(/[:.]/gu, '-'));
+const globalStyles = [...readFileSync(path.join(root, 'app/index.html'), 'utf8').matchAll(/<link[^>]+rel="stylesheet"[^>]+href="([^"]+)"/gu)].map(row => row[1]).filter(href => href.startsWith('/app/'));
 mkdirSync(artifacts, { recursive: true });
 const chrome = [process.env.CHROME_PATH, 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', '/usr/bin/google-chrome', '/usr/bin/chromium'].filter(Boolean).find(existsSync);
 assert.ok(chrome, 'Chrome is required for the isolated fixture.');
@@ -32,7 +33,7 @@ ${full ? "import {renderUnifiedAnalytics} from '/app/js/analytics-hub.js';" : ''
 const handlers=new Map();window.qa={tenant:${JSON.stringify(tenant)},token:'synthetic-metricool-login',session:'synthetic-metricool-session',identity:'synthetic-metricool-owner',key:${JSON.stringify(key)},order:[],signals:[],headersReceived:0,bodyReads:0,popup:null,
  facade:{location:{origin:${JSON.stringify(host)}},open(){qa.order.push('popup');qa.popup={closed:false,location:{replace(url){qa.popup.url=url}},close(){qa.popup.closed=true}};return qa.popup},addEventListener(name,fn){if(!handlers.has(name))handlers.set(name,new Set());handlers.get(name).add(fn)},removeEventListener(name,fn){handlers.get(name)?.delete(fn)}},
  emit(name,value){for(const fn of [...(handlers.get(name)||[])])fn(value)},callback(patch={}){qa.emit('message',{origin:qa.facade.location.origin,source:qa.popup,data:{type:'phantomforce:metricool:callback',state:${JSON.stringify(state)},code:'synthetic-owned-code'},...patch})},
- mount(){qa.controller=${full ? 'renderUnifiedAnalytics' : 'renderMetricoolAnalytics'}(document.querySelector('#mount'),{getTenant:()=>qa.tenant,getToken:()=>qa.token,getSessionId:()=>qa.session,getIdentity:()=>qa.identity,initialDomain:'metricool',workspaceName:'ChicagoShots',hydrateOnOpen:${key.startsWith('auto-')},windowObject:qa.facade,fetcher:(url,options)=>{qa.order.push(url);qa.signals.push(options.signal);return fetch(url,{...options,headers:{...options.headers,'x-fixture-case':qa.key}}).then(response=>{qa.headersReceived++;const stream=response.body;if(stream){const getReader=stream.getReader.bind(stream);Object.defineProperty(stream,'getReader',{value(...args){qa.bodyReads++;return getReader(...args)}})}return response})}})}};qa.mount();
+ mount(){qa.controller=${full ? 'renderUnifiedAnalytics' : 'renderMetricoolAnalytics'}(document.querySelector('#mount'),{getTenant:()=>qa.tenant,getToken:()=>qa.token,getSessionId:()=>qa.session,getIdentity:()=>qa.identity,initialDomain:${full ? 'undefined' : "'metricool'"},workspaceName:'ChicagoShots',hydrateOnOpen:${key.startsWith('auto-')},windowObject:qa.facade,fetcher:(url,options)=>{qa.order.push(url);qa.signals.push(options.signal);return fetch(url,{...options,headers:{...options.headers,'x-fixture-case':qa.key}}).then(response=>{qa.headersReceived++;const stream=response.body;if(stream){const getReader=stream.getReader.bind(stream);Object.defineProperty(stream,'getReader',{value(...args){qa.bodyReads++;return getReader(...args)}})}return response})}})}};qa.mount();
 </script></body></html>`; }
 const server = createServer((request, response) => { void (async () => {
   const url = new URL(request.url, origin), json = (status, value) => { if (!response.destroyed) { response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); } };
@@ -195,6 +196,18 @@ try {
   check(await evaluate('document.querySelectorAll("tbody tr").length===50&&!document.querySelector(".metricool-chart-line")'), 'All50 raw rows remain inspectable without plotting duplicate-date data'); await capture('raw-large-390', true);
   for (const width of [320,390,1440,3840]) {
     const full = 'full-parent-' + width; ready(full); await visit(width, full); await until('document.querySelectorAll(".metricool-chart svg").length===3', 'Actual parent Analytics chart mount failed');
+    await evaluate(`(async () => {
+      document.body.style.setProperty('display','block','important');
+      document.body.style.setProperty('height','auto','important');
+      document.body.style.setProperty('overflow','visible','important');
+      for (const href of ${JSON.stringify(globalStyles)}) {
+        await new Promise((resolve,reject) => { const link=document.createElement('link');link.rel='stylesheet';link.href=href;link.onload=resolve;link.onerror=reject;document.head.append(link); });
+      }
+      const admin=[...document.querySelectorAll('link[rel=stylesheet]')].findLast(link=>link.getAttribute('href').includes('/app/admin-next.css'));
+      document.head.insertBefore(document.querySelector('link[href="/app/analytics-sources.css"]'),admin);
+      await new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
+    })()`);
+    check(await evaluate(`document.querySelector('link[rel=stylesheet]:last-of-type').getAttribute('href').includes('admin-next.css')`), width + ' chart fixture includes the complete actual global style stack with final shared brand authority');
     check(await evaluate(`document.querySelector('.an-metricool-view')&&[...document.querySelectorAll('.metricool-chart svg')].every(el=>el.getBoundingClientRect().height>=180)&&[...document.querySelectorAll('.metricool-x-axis,.metricool-y-axis')].every(el=>parseFloat(getComputedStyle(el).fontSize)>=11)`), width + ' actual parent/global ChicagoShots styles keep substantial charts and legible unscaled axes');
     check(await evaluate(`document.querySelector('.metricool-header').getBoundingClientRect().height<150&&document.querySelector('.metricool-header h2').getBoundingClientRect().height<80&&document.querySelector('.metricool-analytics').getBoundingClientRect().width<=1681&&[...document.querySelectorAll('.metricool-raw-data,.metricool-settings')].every(el=>!el.open)`), width + ' full-parent header stays compact with settings and raw tables secondary');
     check(await evaluate(`document.querySelector('[data-an-range]').getClientRects().length===0&&document.querySelector('[data-an-view]').getClientRects().length===0&&document.querySelector('[data-an-shared-refresh]').getClientRects().length===0&&!document.body.textContent.includes('ChatGPT')`), width + ' generic source-management clutter is absent from the actual chart viewport');

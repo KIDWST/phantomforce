@@ -7,48 +7,49 @@ import {
   loadPhantomLoop, savePhantomLoop, loopProviderName, LOOP_PROVIDERS, TOOL_SPINE,
   loadPhantomLaneConfig, savePhantomLaneConfig, PHANTOM_LANES, PHANTOM_LANE_TARGETS, phantomLaneTargetName,
   workspaceStorageGetItem, databaseSessionFromLogin,
-} from "./store.js?v=phantom-live-20261203-280";
-import { createBusinessConnectionFocus } from "./business-connection-focus.js?v=phantom-live-20261203-280";
-import { createBusinessWorkflowFocus } from "./business-workflow-focus.js?v=phantom-live-20261203-280";
+} from "./store.js?v=phantom-live-20261203-281";
+import { mountWorkforceQueue } from "./workforce-queue.js?v=phantom-live-20261203-281";
+import { createBusinessConnectionFocus } from "./business-connection-focus.js?v=phantom-live-20261203-281";
+import { createBusinessWorkflowFocus } from "./business-workflow-focus.js?v=phantom-live-20261203-281";
 import {
   loadOrganizationPulse, loadBrainContract, pulseAttentionItems, brainContractAttentionItems, cachedOrganizationPulse,
-} from "./organizationpulse.js?v=phantom-live-20261203-280";
-import { handleCommand, handleSmartCommand } from "./command.js?v=phantom-live-20261203-280";
-import { WORKSPACE_DEFS, missionWidgets, esc, selectAccountingTab } from "./workspaces.js?v=phantom-live-20261203-280";
-import { renderOrganizationPanel } from "./organization.js?v=phantom-live-20261203-280";
-import { createPhantomCharacter } from "./character.js?v=phantom-live-20261203-280";
-import { renderUnifiedAnalytics } from "./analytics-hub.js?v=phantom-live-20261203-280";
-import { renderMediaStudio } from "./medialab.js?v=phantom-live-20261203-280";
-import { createPhantomStage3D } from "./phantom-3d.js?v=phantom-live-20261203-280";
-import { renderFlowMap, flowSummary } from "./flowmap.js?v=phantom-live-20261203-280";
-import { mountPhantomWire, mountAgentConsole } from "./agentops.js?v=phantom-live-20261203-280";
-import { activatePhantomAiTab, mountPhantomAI, queuePhantomAiPrompt } from "./phantomai.js?v=phantom-live-20261203-280";
-import { renderPhantomHunter } from "./phantomhunter.js?v=phantom-live-20261203-280";
-import { renderAutomation, renderDeveloperAutopilotPanel, renderDeveloperAgentRunsPanel, selectAutomationSection } from "./brandops.js?v=phantom-live-20261203-280";
-import { renderPlanner } from "./planner.js?v=phantom-live-20261203-280";
-import { renderVacationMode, cachedVacationStatus } from "./vacation.js?v=phantom-live-20261203-280";
-import { renderSiteStudio } from "./sitestudio.js?v=phantom-live-20261203-280";
-import { renderPromptLibrary } from "./promptlibrary.js?v=phantom-live-20261203-280";
-import { setCompanionState, setCompanionMode, companionMode, refreshCompanionCore } from "./companion.js?v=phantom-live-20261203-280";
-import { mountDesktopContextWidget } from "./desktop-context.js?v=phantom-live-20261203-280";
-import { getOperatorInfrastructureStatus, getOperatorSettings, hydrateOperatorRuntimeSettings, renderOperatorMiniSettings, renderOperatorSettings } from "./settings.js?v=phantom-live-20261203-280";
-import { getRembgStatus, getMediaEngineHealth } from "./mediabackend.js?v=phantom-live-20261203-280";
-import { mountAmbient } from "./ambient.js?v=phantom-live-20261203-280";
-import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261203-280";
-import { registerContentAsset, renderContentHub } from "./contenthub.js?v=phantom-live-20261203-280";
-import { renderChicagoShotsStudio } from "./chicagoshots-studio.js?v=phantom-live-20261203-280";
-import { renderOperationsInbox } from "./operations-inbox.js?v=phantom-live-20261203-280";
-import { renderCustomRecordsWorkspace } from "./custom-records-workspace.js?v=phantom-live-20261203-280";
+} from "./organizationpulse.js?v=phantom-live-20261203-281";
+import { handleCommand, handleSmartCommand } from "./command.js?v=phantom-live-20261203-281";
+import { WORKSPACE_DEFS, missionWidgets, esc, selectAccountingTab } from "./workspaces.js?v=phantom-live-20261203-281";
+import { renderOrganizationPanel } from "./organization.js?v=phantom-live-20261203-281";
+import { createPhantomCharacter } from "./character.js?v=phantom-live-20261203-281";
+import { renderUnifiedAnalytics } from "./analytics-hub.js?v=phantom-live-20261203-281";
+import { renderMediaStudio } from "./medialab.js?v=phantom-live-20261203-281";
+import { createPhantomStage3D } from "./phantom-3d.js?v=phantom-live-20261203-281";
+import { renderFlowMap, flowSummary } from "./flowmap.js?v=phantom-live-20261203-281";
+import { mountPhantomWire, mountAgentConsole } from "./agentops.js?v=phantom-live-20261203-281";
+import { activatePhantomAiTab, mountPhantomAI, queuePhantomAiPrompt } from "./phantomai.js?v=phantom-live-20261203-281";
+import { renderPhantomHunter } from "./phantomhunter.js?v=phantom-live-20261203-281";
+import { renderAutomation, renderDeveloperAutopilotPanel, renderDeveloperAgentRunsPanel, selectAutomationSection } from "./brandops.js?v=phantom-live-20261203-281";
+import { renderPlanner } from "./planner.js?v=phantom-live-20261203-281";
+import { renderVacationMode, cachedVacationStatus } from "./vacation.js?v=phantom-live-20261203-281";
+import { renderSiteStudio } from "./sitestudio.js?v=phantom-live-20261203-281";
+import { renderPromptLibrary } from "./promptlibrary.js?v=phantom-live-20261203-281";
+import { setCompanionState, setCompanionMode, companionMode, refreshCompanionCore } from "./companion.js?v=phantom-live-20261203-281";
+import { mountDesktopContextWidget } from "./desktop-context.js?v=phantom-live-20261203-281";
+import { getOperatorInfrastructureStatus, getOperatorSettings, hydrateOperatorRuntimeSettings, renderOperatorMiniSettings, renderOperatorSettings } from "./settings.js?v=phantom-live-20261203-281";
+import { getRembgStatus, getMediaEngineHealth } from "./mediabackend.js?v=phantom-live-20261203-281";
+import { mountAmbient } from "./ambient.js?v=phantom-live-20261203-281";
+import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261203-281";
+import { registerContentAsset, renderContentHub } from "./contenthub.js?v=phantom-live-20261203-281";
+import { renderChicagoShotsStudio } from "./chicagoshots-studio.js?v=phantom-live-20261203-281";
+import { renderOperationsInbox } from "./operations-inbox.js?v=phantom-live-20261203-281";
+import { renderCustomRecordsWorkspace } from "./custom-records-workspace.js?v=phantom-live-20261203-281";
 import {
   databaseLogout, databaseStart2faSetup, databaseConfirm2fa, databaseRegenerate2faBackupCodes, databaseDisable2fa,
   switchOrg, fetchAuthMe, fetchEntitlementsSummary,
-} from "./orgs.js?v=phantom-live-20261203-280";
-import { renderPhantomStore } from "./phantomstore.js?v=phantom-live-20261203-280";
-import { renderPhantomPlay } from "./phantomplay.js?v=phantom-live-20261203-280";
+} from "./orgs.js?v=phantom-live-20261203-281";
+import { renderPhantomStore } from "./phantomstore.js?v=phantom-live-20261203-281";
+import { renderPhantomPlay } from "./phantomplay.js?v=phantom-live-20261203-281";
 // PhantomPlay V2 platform shell (Home/Solo/Friends/Workspace/Dev Hub) - opt-in
 // while it hardens: set localStorage "pf.phantomplay.v2" = "1" (the V2 shell has
 // a "Classic view" button to switch back). Classic stays the default experience.
-import { renderPhantomPlay as renderPhantomPlayV2 } from "./phantomplay-v2.js?v=phantom-live-20261203-280";
+import { renderPhantomPlay as renderPhantomPlayV2 } from "./phantomplay-v2.js?v=phantom-live-20261203-281";
 const phantomPlayV2Opted = () => { try { return localStorage.getItem("pf.phantomplay.v2") === "1"; } catch { return false; } };
 import {
   customizeNavigation,
@@ -56,18 +57,18 @@ import {
   renderBusinessBrand,
   currentCustomization,
   currentCustomizationCapabilities,
-} from "./customization.js?v=phantom-live-20261203-280";
-import { mountMissionControl } from "./missioncontrol.js?v=phantom-live-20261203-280";
-import { initCommandOS, applyCommandExecutionMode } from "./command-os.js?v=phantom-live-20261203-280";
-import { createRouteRegistry } from "./product-grammar.js?v=phantom-live-20261203-280";
-import { BUSINESS_PROFILES, getBusinessProfile, businessNavigation, businessCanOpenRoute } from "./business-profiles.js?v=phantom-live-20261203-280";
-import { renderBusinessHub } from "./business-hub.js?v=phantom-live-20261203-280";
-import { renderCommerceWorkspace } from "./commerce-workspace.js?v=phantom-live-20261203-280";
-import { installBusinessRequestBoundary } from "./business-boundary.js?v=phantom-live-20261203-280";
-import { workspaceChoices, createWorkspaceCatalog, workspaceOptionMarkup, createWorkspaceAccessOpener, closeWorkspaceAccess, setDatabaseOrganizationSwitching } from "./workspace-access.js?v=phantom-live-20261203-280";
+} from "./customization.js?v=phantom-live-20261203-281";
+import { mountMissionControl } from "./missioncontrol.js?v=phantom-live-20261203-281";
+import { initCommandOS, applyCommandExecutionMode } from "./command-os.js?v=phantom-live-20261203-281";
+import { createRouteRegistry } from "./product-grammar.js?v=phantom-live-20261203-281";
+import { BUSINESS_PROFILES, getBusinessProfile, businessNavigation, businessCanOpenRoute } from "./business-profiles.js?v=phantom-live-20261203-281";
+import { renderBusinessHub } from "./business-hub.js?v=phantom-live-20261203-281";
+import { renderCommerceWorkspace } from "./commerce-workspace.js?v=phantom-live-20261203-281";
+import { installBusinessRequestBoundary } from "./business-boundary.js?v=phantom-live-20261203-281";
+import { workspaceChoices, createWorkspaceCatalog, workspaceOptionMarkup, createWorkspaceAccessOpener, closeWorkspaceAccess, setDatabaseOrganizationSwitching } from "./workspace-access.js?v=phantom-live-20261203-281";
 
-import { bindWorkspaceRoutes, createWorkspaceContinuity } from "./workspace-continuity.js?v=phantom-live-20261203-280";
-import { workspaceNavigationLabel, workspaceDisplayName } from "./workspace-experience.js?v=phantom-live-20261203-280";
+import { bindWorkspaceRoutes, createWorkspaceContinuity } from "./workspace-continuity.js?v=phantom-live-20261203-281";
+import { workspaceNavigationLabel, workspaceDisplayName } from "./workspace-experience.js?v=phantom-live-20261203-281";
 
 installBusinessRequestBoundary();
 const workspaceContinuity = createWorkspaceContinuity({ getRoot: () => document.querySelector("[data-console]"), getTenant: currentTenantId,
@@ -110,31 +111,32 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").match
 const isPhoneView = () => window.matchMedia("(max-width: 720px)").matches;
 const isMobileView = () => window.matchMedia("(max-width: 900px)").matches;
 const WORKSPACE_STYLE_BUNDLES = Object.freeze({
-  analytics: ["/app/analytics-sources.css?v=phantom-live-20261203-280", "/app/workflow-activity.css?v=phantom-live-20261203-280"],
-  "business-channels": ["/app/website-sources.css?v=phantom-live-20261203-280", "/app/intake-workflows.css?v=phantom-live-20261203-280"],
-  "business-records": ["/app/custom-records.css?v=phantom-live-20261203-280"],
-  intelligence: ["/app/competitor-intelligence.css?v=phantom-live-20261203-280"],
+  analytics: ["/app/analytics-sources.css?v=phantom-live-20261203-281", "/app/workflow-activity.css?v=phantom-live-20261203-281"],
+  "business-channels": ["/app/website-sources.css?v=phantom-live-20261203-281", "/app/intake-workflows.css?v=phantom-live-20261203-281"],
+  "business-records": ["/app/custom-records.css?v=phantom-live-20261203-281"],
+  intelligence: ["/app/competitor-intelligence.css?v=phantom-live-20261203-281"],
   phantomplay: [
-    "/app/phantomplay.css?v=phantom-live-20261203-280",
-    "/app/phantomplay-v2.css?v=phantom-live-20261203-280",
+    "/app/phantomplay.css?v=phantom-live-20261203-281",
+    "/app/phantomplay-v2.css?v=phantom-live-20261203-281",
   ],
-  phantomstore: ["/app/phantomstore.css?v=phantom-live-20261203-280"],
+  phantomstore: ["/app/phantomstore.css?v=phantom-live-20261203-281"],
   phantomai: [
-    "/app/creator-studio.css?v=phantom-live-20261203-280",
-    "/app/automation-next.css?v=phantom-live-20261203-280",
-    "/app/intake-workflows.css?v=phantom-live-20261203-280",
+    "/app/phantombot-next.css?v=phantom-live-20261203-281",
+    "/app/creator-studio.css?v=phantom-live-20261203-281",
+    "/app/automation-next.css?v=phantom-live-20261203-281",
+    "/app/intake-workflows.css?v=phantom-live-20261203-281",
   ],
   phantomhunter: [
-    "/app/phantomhunter.css?v=phantom-live-20261203-280",
-    "/app/phantomhunter-connect.css?v=phantom-live-20261203-280",
+    "/app/phantomhunter.css?v=phantom-live-20261203-281",
+    "/app/phantomhunter-connect.css?v=phantom-live-20261203-281",
   ],
-  media: ["/app/creator-studio.css?v=phantom-live-20261203-280"],
-  content: ["/app/creator-studio.css?v=phantom-live-20261203-280"],
-  chicagoshots: ["/app/chicagoshots-studio.css?v=phantom-live-20261203-280"],
-  comms: ["/app/operations-inbox.css?v=phantom-live-20261203-280", "/app/gmail-mailboxes.css?v=phantom-live-20261203-280"],
-  settings: ["/app/gmail-mailboxes.css?v=phantom-live-20261203-280", "/app/facebook-pages.css?v=phantom-live-20261203-280", "/app/instagram.css?v=phantom-live-20261203-280"],
-  "business-overview": ["/app/workspace-pulse.css?v=phantom-live-20261203-280", "/app/intake-workflows.css?v=phantom-live-20261203-280"],
-  automation: ["/app/intake-workflows.css?v=phantom-live-20261203-280"],
+  media: ["/app/creator-studio.css?v=phantom-live-20261203-281"],
+  content: ["/app/creator-studio.css?v=phantom-live-20261203-281"],
+  chicagoshots: ["/app/chicagoshots-studio.css?v=phantom-live-20261203-281"],
+  comms: ["/app/operations-inbox.css?v=phantom-live-20261203-281", "/app/gmail-mailboxes.css?v=phantom-live-20261203-281"],
+  settings: ["/app/gmail-mailboxes.css?v=phantom-live-20261203-281", "/app/facebook-pages.css?v=phantom-live-20261203-281", "/app/instagram.css?v=phantom-live-20261203-281"],
+  "business-overview": ["/app/workspace-pulse.css?v=phantom-live-20261203-281", "/app/intake-workflows.css?v=phantom-live-20261203-281"],
+  automation: ["/app/intake-workflows.css?v=phantom-live-20261203-281"],
 });
 
 const workspaceStylePromises = new Map();
@@ -176,7 +178,7 @@ function loadWorkspaceStyle(workspaceId, href) {
     };
     link.addEventListener("load", ready, { once: true });
     link.addEventListener("error", fail, { once: true });
-    if (!existing) document.head.append(link);
+    if (!existing) document.head.insertBefore(link, document.querySelector('link[href^="/app/admin-next.css"]'));
   });
   workspaceStylePromises.set(href, pending);
   return pending;
@@ -221,7 +223,7 @@ function showWorkspaceTransition(transition, phase = "loading") {
   transition.node.setAttribute("role", phase === "error" ? "alert" : "status");
   transition.node.setAttribute("aria-live", phase === "error" ? "assertive" : "polite");
   transition.node.innerHTML = `<div class="workspace-transition-card">
-    <div class="workspace-transition-mark" aria-hidden="true"><img src="/app/assets/brand-phantom.png?v=phantom-live-20261203-280" alt=""><i></i><i></i></div>
+    <div class="workspace-transition-mark" aria-hidden="true"><img src="/app/assets/brand-phantom.png?v=phantom-live-20261203-281" alt=""><i></i><i></i></div>
     <p>${phase === "error" ? "PHANTOM RECOVERY" : "PHANTOM ROUTING"}</p>
     <h2>${phase === "error" ? "This workspace needs another moment." : `Preparing ${esc(transition.title)}`}</h2>
     <span>${phase === "error" ? "Nothing unfinished was shown. Try the transition again." : "Assembling your workspace."}</span>
@@ -562,7 +564,7 @@ function renderCustomerAuthBlocked(card, message = "Account sign-in is temporari
 }
 
 function maybeUpgradeGateToDatabaseLogin(card, options = {}) {
-  void import("./account-access-gate.js?v=phantom-live-20261203-280").then(({ mountAccountAccessGate }) => {
+  void import("./account-access-gate.js?v=phantom-live-20261203-281").then(({ mountAccountAccessGate }) => {
     if (!gate.hidden) mountAccountAccessGate({ card, gate, onEnter: enterPhantom, workspaceProfileChoices, normalizeWorkspaceProfile, saveWorkspaceProfile, ...options });
   }).catch(() => renderCustomerAuthBlocked(card, "Sign-in could not load. Refresh this page to retry."));
 }
@@ -861,11 +863,11 @@ function renderNav() {
   document.documentElement.dataset.activeNav = activeNav;
   const pending = visible(store.state.approvals).filter((a) => a.status === "pending").length;
   const items = orderedNavItems();
-  const mainItems = items.filter((n) => openNavTabs.has(n.id));
-  const bottomItems = items;
+  const mainItems = items.filter((n) => n.navZone !== "bottom");
+  const bottomItems = items.filter((n) => n.navZone === "bottom");
   MOBILE_NAV = mobileItemsFromNav(items);
   const itemHtml = (n, launcher = false) => `
-    <button class="nav-item ${activeNav === n.id ? "is-active" : ""} ${launcher ? "nav-launcher" : "nav-open-tab"} ${n.quiet ? "nav-item-quiet" : ""} ${n.navDisabled ? "nav-item-disabled" : ""}" data-nav-id="${n.id}" ${activeNav === n.id && !launcher ? 'aria-current="page"' : ""} ${n.navDisabled ? 'aria-disabled="true" title="Disabled for this plan; the owner can enable it later."' : `title="${launcher ? `Open ${esc(n.label)}` : esc(n.label)}"`}>
+    <button class="nav-item ${activeNav === n.id ? "is-active" : ""} ${launcher ? "nav-launcher" : "nav-open-tab"} ${n.quiet ? "nav-item-quiet" : ""} ${n.navDisabled ? "nav-item-disabled" : ""}" data-nav-id="${n.id}" ${activeNav === n.id ? 'aria-current="page"' : ""} ${n.navDisabled ? 'aria-disabled="true" title="Disabled for this plan; the owner can enable it later."' : `title="${launcher ? `Open ${esc(n.label)}` : esc(n.label)}"`}>
       ${svg(n.icon)}
       <span>${n.label}</span>
       ${n.badge && pending ? `<em class="nav-badge">${pending}</em>` : ""}
@@ -1080,7 +1082,7 @@ function topbarBaselineWorkers() {
 }
 
 function topbarFallbackWorkers() {
-  return 3 + (/(^|\.)admin\.phantomforce\.online$/i.test(location.hostname) ? 1 : 0);
+  return "Unavailable";
 }
 
 function orgSwitchOptions() {
@@ -1101,9 +1103,8 @@ function renderBusinessIdentity() {
   }
   const primary = $(".os-primary-nav");
   if (primary) {
-    const items = businessNavigation(profile, BASE_NAV, { operator: isOwnerOperator() }).filter(canUseNavItem);
-    const priority = profile.primaryRoutes.map((id) => items.find((item) => item.id === id)).filter(Boolean);
-    const markup = priority.map((item) => `<button data-nav-id="${esc(item.id)}" type="button" ${activeNav === item.id ? 'aria-current="page" class="is-active"' : ""}>${esc(item.label)}</button>`).join("");
+    const item = orderedNavItems().find((entry) => entry.id === activeNav);
+    const markup = `<span class="enterprise-context-label">Workspace</span><span aria-hidden="true" class="enterprise-context-divider">/</span><strong class="enterprise-context-current" data-enterprise-current>${esc(item?.label || "Workspace")}</strong>`;
     if (primary.innerHTML !== markup) primary.innerHTML = markup;
   }
   $$("[data-command-input], [data-phantomai-chat-input]").forEach((input) => { input.placeholder = profile.assistantPlaceholder; });
@@ -1115,7 +1116,7 @@ function renderStatusPills() {
   const workforce = topbarBaselineWorkers();
   const workforceValue = workforce
     ? `${workforce.scheduled} scheduled · ${workforce.attention} attention`
-    : (topbarWorkforceChecked ? `${topbarFallbackWorkers()} core ready` : "Checking…");
+    : (topbarWorkforceChecked ? topbarFallbackWorkers() : "Checking…");
   const pills = [
     { label: "System", value: attention ? "Attention needed" : "Operational", tone: attention ? "warn" : "ok", dot: true },
     { label: "Workforce", value: workforceValue, tone: workforce?.attention ? "warn" : "ok", dot: true, open: "workforce" },
@@ -1258,12 +1259,7 @@ function renderOsMenu() {
   }
   menu.hidden = !osMenuOpen;
   if (!osMenuOpen) return;
-  const primaryIds = ["dashboard", "leads", "comms", "bookings", "money", "media", "content", "sites", "analytics", "phantomai", "automation", "intelligence", "runtime", "phantomhunter", "audit", "notifications", "planner", "vacation", "memory", "settings", "adminos", "developer", "phantomplay", "phantomstore"];
-  const items = orderedNavItems({ includeDashboardWidgets: true })
-    .sort((a, b) => {
-      const rank = item => { const index = primaryIds.indexOf(item.id); return index < 0 ? primaryIds.length : index; };
-      return rank(a) - rank(b);
-    });
+  const items = orderedNavItems({ includeDashboardWidgets: true });
   menu.innerHTML = `
     <div class="os-menu-head">
       <span>${esc(accountInitials(accountOwnerName()))}</span>
@@ -1730,7 +1726,7 @@ const MODES = {
   admin:   { label: "Ops",     icon: "cog",   placeholder: "", open: "adminos" },
 };
 let activeMode = "ask";
-const POSE_VERSION = "phantom-live-20261203-280";
+const POSE_VERSION = "phantom-live-20261203-281";
 let phantom3d = null;
 let phantomBootSettled = false;
 let stageReactionTimer = 0;
@@ -2199,210 +2195,43 @@ function renderDashboardIntel() {
     </div>`;
 }
 
-/* ====================== YOUR PHANTOM WORKFORCE heartbeat ======================
-   One real owner loop, backed by the tenant work graph. The UI never promotes a
-   proposed action to complete on its own; it shows only the server receipt and
-   its read-back verification state. */
-let workforceHeartbeat = null;
-let workforceHeartbeatTenant = "";
-let workforceHeartbeatAt = 0;
-let workforceHeartbeatInFlight = null;
-let workforceHeartbeatBusy = "";
-
-async function fetchWorkforceHeartbeat(force = false) {
-  const tenant = currentTenantId();
-  if (!force && workforceHeartbeat && workforceHeartbeatTenant === tenant && Date.now() - workforceHeartbeatAt < 30000) return workforceHeartbeat;
-  if (workforceHeartbeatInFlight) return workforceHeartbeatInFlight;
-  workforceHeartbeatInFlight = (async () => {
-    const token = session.token();
-    const headers = token ? { Authorization: `Bearer ${token}` } : {};
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 8000);
-    try {
-      const response = await fetch(`/api/workforce/heartbeat?tenant_id=${encodeURIComponent(tenant)}`, { headers, cache: "no-store", signal: controller.signal });
-      const payload = await response.json().catch(() => null);
-      if (!response.ok || !payload?.ok) throw new Error(payload?.error || "Workforce heartbeat unavailable.");
-      workforceHeartbeat = payload.heartbeat;
-      workforceHeartbeatTenant = tenant;
-      workforceHeartbeatAt = Date.now();
-    } catch (error) {
-      if (!workforceHeartbeat || workforceHeartbeatTenant !== tenant) {
-        workforceHeartbeat = { unavailable: true, error: error?.message || "Workforce heartbeat unavailable." };
-        workforceHeartbeatTenant = tenant;
-      }
-    } finally {
-      clearTimeout(timer);
-      workforceHeartbeatInFlight = null;
-    }
-    return workforceHeartbeat;
-  })();
-  return workforceHeartbeatInFlight;
+/* One scope-bound work queue. Only authoritative execution and receipts are shown. */
+let enterpriseWorkQueue = null;
+let enterpriseWorkQueueHost = null;
+let enterpriseWorkQueueTenant = null;
+let enterpriseWorkQueueIdentity = null;
+function destroyEnterpriseWorkQueue() {
+  enterpriseWorkQueue?.destroy();
+  enterpriseWorkQueue = null;
+  enterpriseWorkQueueHost = null;
+  enterpriseWorkQueueTenant = null;
+  enterpriseWorkQueueIdentity = null;
 }
-
-function workActionTitle(action) {
-  const payload = action?.payload || {};
-  return curtainDecisionText(payload.title || payload.subject || action?.type || "Work item", "Work item");
+function mountEnterpriseWorkQueue(host, page = null) {
+  if (!host) return null;
+  if (enterpriseWorkQueueHost === host && enterpriseWorkQueueTenant === currentTenantId() && enterpriseWorkQueueIdentity === ctx.session) return enterpriseWorkQueue;
+  destroyEnterpriseWorkQueue();
+  const tenantId = currentTenantId(), identity = ctx.session;
+  enterpriseWorkQueueHost = host;
+  enterpriseWorkQueueTenant = tenantId;
+  enterpriseWorkQueueIdentity = identity;
+  enterpriseWorkQueue = mountWorkforceQueue(host, {
+    tenantId, getTenant: currentTenantId, getToken: () => session.token(),
+    getSessionId: () => ctx.session?.sessionId || '', getIdentity: () => ctx.session,
+    isActive: () => host.isConnected && !businessSwitchPending && ctx.session === identity && activePageId === page,
+    canManage: () => Boolean(ctx.session?.database && ctx.session.orgId === tenantId && ['owner', 'admin'].includes(ctx.session.orgRole)),
+    onOpenWorkflow: ref => navigateBusinessWorkflow(ref),
+    onNavigate: route => routeWorkspace(route),
+  });
+  return enterpriseWorkQueue;
 }
-
-async function decideWorkforceAction(actionId, decision) {
-  if (!actionId || workforceHeartbeatBusy) return;
-  workforceHeartbeatBusy = actionId;
-  renderWorkforceHeartbeat();
-  try {
-    const token = session.token();
-    const response = await fetch(`/api/workforce/actions/${encodeURIComponent(actionId)}/decision`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      body: JSON.stringify({ tenant_id: currentTenantId(), decision }),
-    });
-    const payload = await response.json().catch(() => null);
-    if (!response.ok || !payload?.ok) throw new Error(payload?.error || "Decision could not be completed.");
-    const receipt = payload.action?.receipt;
-    speak(receipt?.summary || `${workActionTitle(payload.action)} is ${payload.action?.status || "updated"}.`, "", payload.action?.status === "blocked" ? "alert" : "bright");
-    await fetchWorkforceHeartbeat(true);
-  } catch (error) {
-    speak(`Work decision failed: ${error?.message || "service unreachable"}. Nothing was marked complete.`, "", "alert");
-  } finally {
-    workforceHeartbeatBusy = "";
-    renderWorkforceHeartbeat();
-  }
-}
-
+for (const event of ['pf:business-switch-start', 'pf:session-change', 'pagehide']) window.addEventListener(event, destroyEnterpriseWorkQueue);
 function renderWorkforceHeartbeat() {
-  const host = $("[data-workforce-heartbeat]");
-  if (!host) return;
-  const heartbeat = workforceHeartbeatTenant === currentTenantId() ? workforceHeartbeat : null;
-  host.classList.toggle("is-unavailable", !!heartbeat?.unavailable);
-  if (!heartbeat) {
-    host.innerHTML = `<div class="workforce-heartbeat-loading">Reading real work, approvals, and receipts…</div>`;
-    return;
-  }
-  if (heartbeat.unavailable) {
-    const authIssue = /\b(?:authorization|bearer|unauthorized|forbidden|401|403|session)\b/i.test(String(heartbeat.error || ""));
-    const headline = authIssue ? "Reconnect automation" : "Automation is checking in";
-    const detail = authIssue
-      ? "Your secure session needs to be refreshed before Phantom can read or run work. Nothing was sent or marked complete."
-      : "Live receipts are temporarily unavailable. Phantom paused safely and did not claim any work was completed.";
-    host.innerHTML = `
-      <div class="workforce-heartbeat-head">
-        <div><p>AUTOMATION STATUS</p><h2>${headline}</h2><span>${authIssue ? "Secure connection required" : "Safe retry in progress"}</span></div>
-        <b class="workforce-heartbeat-state">${authIssue ? "SETUP NEEDED" : "PAUSED SAFELY"}</b>
-      </div>
-      <div class="workforce-heartbeat-recovery">
-        <div><b>${authIssue ? "Reconnect once. Phantom handles the rest." : "No action was taken without proof."}</b><p>${detail}</p></div>
-        <div class="workforce-heartbeat-actions">
-          ${authIssue ? `<button type="button" data-open-ws="settings">Connection settings</button>` : ""}
-          <button type="button" data-workforce-retry>Try again</button>
-        </div>
-      </div>`;
-    host.querySelector("[data-workforce-retry]")?.addEventListener("click", async () => {
-      workforceHeartbeat = null;
-      renderWorkforceHeartbeat();
-      await fetchWorkforceHeartbeat(true);
-      renderWorkforceHeartbeat();
-    });
-    return;
-  }
-
-  const needs = heartbeat.needsYou || [];
-  const verified = heartbeat.verified || [];
-  const blocked = heartbeat.blocked || [];
-  const focus = heartbeat.focus || null;
-  const openTasks = Number(heartbeat.nothingSlips?.openTaskCount || 0);
-  if (!needs.length && !blocked.length && !verified.length && !openTasks && focus?.kind === "clear") {
-    host.innerHTML = `<div class="workforce-heartbeat-head"><div><p>YOUR PHANTOM WORKFORCE</p><h2>No decisions waiting</h2><span>Work queue is clear. Provider setup may still be needed.</span></div><div class="workforce-heartbeat-actions"><button type="button" data-open-ws="automation">Open Automations</button></div></div><details class="workforce-clear-proof"><summary>Work queue evidence</summary><p>${esc(focus.evidence || `Work graph version ${heartbeat.version || "current"}.`)}</p></details>`;
-    return;
-  }
-  const primaryState = needs.length
-    ? `${needs.length} decision${needs.length === 1 ? "" : "s"} need you`
-    : blocked.length
-      ? `${blocked.length} blocked item${blocked.length === 1 ? "" : "s"} explained`
-      : "Nothing urgent needs you";
-  host.innerHTML = `
-    <div class="workforce-heartbeat-head">
-      <div><p>YOUR PHANTOM WORKFORCE</p><h2>What Needs Me</h2><span>${esc(primaryState)}</span></div>
-      <div class="workforce-heartbeat-actions">
-        ${heartbeat.canApproveAllSafe ? `<button class="workforce-approve-all" type="button" data-workforce-approve-all ${workforceHeartbeatBusy ? "disabled" : ""}>Approve all safe <b>${Number(heartbeat.safeBulkCount || 0)}</b></button>` : ""}
-        <button type="button" data-open-ws="approvals">Review in Automations</button>
-      </div>
-    </div>
-    ${focus ? `
-      <section class="workforce-next-move is-${esc(focus.kind || "clear")}" aria-label="Next move">
-        <div class="workforce-next-move-rank"><span>NEXT MOVE</span><b>${esc(String(focus.urgency || "monitoring").toUpperCase())}</b></div>
-        <div class="workforce-next-move-copy">
-          <h3>${esc(focus.title || "You are clear")}</h3>
-          <p>${esc(focus.detail || "No owner action is required.")}</p>
-          <dl>
-            <div><dt>WHY NOW</dt><dd>${esc(focus.why || "This is the highest-priority verified item in the work graph.")}</dd></div>
-            <div><dt>PROOF</dt><dd>${esc(focus.evidence || `Work graph version ${heartbeat.version || "current"}.`)}</dd></div>
-          </dl>
-        </div>
-        <div class="workforce-next-move-action">
-          ${focus.kind === "approval" && focus.actionId
-            ? `<button class="is-primary" type="button" data-workforce-focus-approve="${esc(focus.actionId)}" ${workforceHeartbeatBusy ? "disabled" : ""}>${esc(focus.actionLabel || "Approve & run")}</button>`
-            : focus.route
-              ? `<button type="button" data-open-ws="${esc(focus.route)}" ${focus.settingsTarget ? `data-settings-target="${esc(focus.settingsTarget)}"` : ""}>${esc(focus.actionLabel || "Open")}</button>`
-              : `<span>NO ACTION REQUIRED</span>`}
-        </div>
-      </section>` : ""}
-    <div class="workforce-heartbeat-flow" aria-label="Work lifecycle">
-      <span class="${needs.length ? "is-live" : ""}"><i>01</i><b>Review</b><small>${needs.length || "clear"}</small></span>
-      <span class="${(heartbeat.inMotion || []).length ? "is-live" : ""}"><i>02</i><b>Phantom executes</b><small>${(heartbeat.inMotion || []).length || "ready"}</small></span>
-      <span class="${verified.length ? "is-good" : ""}"><i>03</i><b>Verified complete</b><small>${verified.length || "none yet"}</small></span>
-      <span class="${openTasks ? "is-good" : ""}"><i>04</i><b>Nothing slips</b><small>${openTasks ? `${openTasks} tracked` : "clear"}</small></span>
-    </div>
-    <div class="workforce-heartbeat-body">
-      <div class="workforce-needs-list">
-        ${needs.length ? needs.slice(0, 3).map((action) => `
-          <article data-work-action-id="${esc(action.id)}">
-            <div><span>${esc(String(action.type || "work").replaceAll(".", " "))}</span><b>${esc(workActionTitle(action))}</b><p>${esc(action.rationale || "Ready for owner review.")}</p></div>
-            <div class="workforce-decision-actions">
-              <button class="is-approve" type="button" data-work-action-decision="approve" ${workforceHeartbeatBusy ? "disabled" : ""}>Approve &amp; run</button>
-              <button type="button" data-work-action-decision="reject" ${workforceHeartbeatBusy ? "disabled" : ""}>Reject</button>
-            </div>
-          </article>`).join("") : `
-          <article class="workforce-clear-state"><span>MONITORING</span><b>Phantom is watching the business.</b><p>No verified approval request is waiting right now.</p></article>`}
-      </div>
-      <div class="workforce-receipt-list">
-        ${blocked.slice(0, 2).map((action) => `
-          <article class="is-blocked"><span>BLOCKED — EXACT REASON</span><b>${esc(workActionTitle(action))}</b><p>${esc(action.receipt?.blockedReason || action.receipt?.summary || "Execution could not continue.")}</p><small>${esc(action.receipt?.remediation || "Review the connection and retry.")}</small></article>`).join("")}
-        ${verified.slice(0, Math.max(1, 3 - Math.min(2, blocked.length))).map((action) => `
-          <article class="is-verified"><span>VERIFIED COMPLETE</span><b>${esc(workActionTitle(action))}</b><p>${esc(action.receipt?.summary || "Write verified.")}</p><small>receipt ${esc(action.receipt?.id || "recorded")} · ${esc(action.receipt?.verifiedAt ? ago(action.receipt.verifiedAt) : "verified")}</small></article>`).join("")}
-        ${!blocked.length && !verified.length ? `<article class="workforce-receipt-empty"><span>RECEIPTS</span><b>Execution evidence appears here.</b><p>Phantom reports complete only after the resulting record reads back successfully.</p></article>` : ""}
-      </div>
-    </div>`;
-
-  host.querySelectorAll("[data-work-action-decision]").forEach((button) => {
-    button.addEventListener("click", () => {
-      const card = button.closest("[data-work-action-id]");
-      if (card) decideWorkforceAction(card.dataset.workActionId, button.dataset.workActionDecision);
-    });
-  });
-  host.querySelector("[data-workforce-focus-approve]")?.addEventListener("click", (event) => {
-    decideWorkforceAction(event.currentTarget.dataset.workforceFocusApprove, "approve");
-  });
-  host.querySelector("[data-workforce-approve-all]")?.addEventListener("click", async () => {
-    if (workforceHeartbeatBusy) return;
-    workforceHeartbeatBusy = "all";
-    renderWorkforceHeartbeat();
-    try {
-      const token = session.token();
-      const response = await fetch("/api/workforce/actions/decide-all-safe", {
-        method: "POST",
-        headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-        body: JSON.stringify({ tenant_id: currentTenantId() }),
-      });
-      const payload = await response.json().catch(() => null);
-      if (!response.ok || !payload?.ok) throw new Error(payload?.error || "Safe bulk decision failed.");
-      speak(`${payload.completed?.length || 0} safe action${payload.completed?.length === 1 ? "" : "s"} executed and verified. ${payload.skipped_external ? `${payload.skipped_external} external action${payload.skipped_external === 1 ? " remains" : "s remain"} gated.` : "No external action was included."}`, "", "bright");
-      await fetchWorkforceHeartbeat(true);
-    } catch (error) {
-      speak(`Bulk decision failed: ${error?.message || "service unreachable"}. Unverified actions remain open.`, "", "alert");
-    } finally {
-      workforceHeartbeatBusy = "";
-      renderWorkforceHeartbeat();
-    }
-  });
+  return mountEnterpriseWorkQueue($('[data-workforce-heartbeat]'));
+}
+async function fetchWorkforceHeartbeat(force = false) {
+  if (force) return enterpriseWorkQueue?.refresh();
+  return null;
 }
 
 /* ============================ decision cards ============================ */
@@ -3418,6 +3247,7 @@ function wireDeck() {
       setMobileNav(false);
       renderAccountMenu();
       renderOsMenu();
+      if (osMenuOpen) requestAnimationFrame(() => focusWithoutScroll($("[data-os-menu] [role=menuitem]")));
       return;
     }
     const accountAction = e.target.closest("[data-user-menu-action]");
@@ -3533,6 +3363,29 @@ function wireDeck() {
       return;
     }
     if (phantom.hidden) return;
+    if (osMenuOpen) {
+      const menu = $("[data-os-menu]");
+      const items = mobileNavFocusables(menu);
+      const index = items.indexOf(document.activeElement);
+      if (e.key === "Escape") {
+        e.preventDefault();
+        osMenuOpen = false;
+        renderOsMenu();
+        focusWithoutScroll($("[data-os-menu-btn]"));
+        return;
+      }
+      if (["ArrowDown", "ArrowUp", "Home", "End"].includes(e.key) && items.length) {
+        e.preventDefault();
+        const next = e.key === "Home" ? 0 : e.key === "End" ? items.length - 1 : (index + (e.key === "ArrowUp" ? -1 : 1) + items.length) % items.length;
+        focusWithoutScroll(items[next]);
+        return;
+      }
+      if (e.key === "Tab" && items.length && (index < 0 || (!e.shiftKey && index === items.length - 1) || (e.shiftKey && index === 0))) {
+        e.preventDefault();
+        focusWithoutScroll(e.shiftKey ? items[items.length - 1] : items[0]);
+        return;
+      }
+    }
     if (e.key === "Tab" && mobileNavOpen && window.matchMedia("(max-width: 900px)").matches) {
       const sidebar = $(".sidebar");
       const focusable = mobileNavFocusables(sidebar);
@@ -3551,7 +3404,6 @@ function wireDeck() {
     if (e.key === "/" && !typing) { e.preventDefault(); focusCommandInput(); }
     else if (e.key === "Escape" && openId === "operations-map") { closeOperationsMap(); }
     else if (e.key === "Escape" && mobileNavOpen) { e.preventDefault(); setMobileNav(false, { restoreFocus: true }); }
-    else if (e.key === "Escape" && osMenuOpen) { osMenuOpen = false; renderOsMenu(); }
     else if (e.key === "Escape" && notifOpen) { notifOpen = false; renderNotifs(); }
   });
 }
@@ -4146,7 +3998,7 @@ function renderDeveloperContent(body, { workforce, workforceError, rembg, mediaH
   wireDeveloperSection(body, opts, localModels);
   const productionCoreMount = body.querySelector("[data-production-core-panel]");
   const canMountCore = () => body.isConnected && currentTenantId() === developerTenant && session.token() === developerToken && isOwnerOperator();
-  if (productionCoreMount) void import("./production-core.js?v=phantom-live-20261203-280").then(({ mountProductionCorePanel }) => {
+  if (productionCoreMount) void import("./production-core.js?v=phantom-live-20261203-281").then(({ mountProductionCorePanel }) => {
     if (canMountCore()) return mountProductionCorePanel(productionCoreMount);
   }).catch(() => { if (canMountCore()) productionCoreMount.textContent = "Production Core could not load. Reopen Developer to retry."; });
   const autopilotMount = body.querySelector("[data-dev-autopilot]");
@@ -4306,7 +4158,7 @@ function renderActiveBusinessWorkspace(body, section) {
   if (options.profile.id === "occasionally-odd" && COMMERCE_SECTIONS.has(section)) return renderCommerceWorkspace(body, options);
   if (section === "social") {
     const focus = businessConnectionFocus.take('social');
-    return ensureWorkspaceStyles("settings").then(() => import("./social-settings.js?v=phantom-live-20261203-280")).then(({ renderSocialSettings }) => {
+    return ensureWorkspaceStyles("settings").then(() => import("./social-settings.js?v=phantom-live-20261203-281")).then(({ renderSocialSettings }) => {
       if (body.isConnected && currentTenantId() === options.businessId) renderSocialSettings(body, { standalone: true, selectedProvider: focus?.isCurrent() ? focus.provider : '', isConnectionFocusCurrent: focus?.isCurrent, onOpenInbox: () => routeWorkspace("comms") });
     }).catch(() => { if (body.isConnected && currentTenantId() === options.businessId) body.textContent = "Social accounts could not load. Refresh to try again."; });
   }
@@ -4569,6 +4421,7 @@ const CUSTOM = {
                 <div><span>Execution</span><h2>Activity</h2></div>
                 <button type="button" data-phantomai-tab="chat">Back to chat</button>
               </header>
+              <div data-enterprise-ai-queue></div>
               <div class="phantomai-activity-mount" data-phantomai-activity-mount></div>
             </div>
 
@@ -4600,6 +4453,7 @@ const CUSTOM = {
           </section>
         </div>`;
       mountPhantomAI(body.firstElementChild);
+      mountEnterpriseWorkQueue(body.querySelector("[data-enterprise-ai-queue]"), "phantomai");
     },
   },
 };
@@ -4704,6 +4558,7 @@ async function renderWorkspacePage(id, pushHash = true) {
     activeNav = navHit.id;
     markNavTabOpen(navHit.id);
   }
+  destroyEnterpriseWorkQueue();
   activePageId = key;
   clearOverlayOnly();
   root.className = `console console-workspace ${def.wide ? "console-workspace-wide" : ""}`.trim();

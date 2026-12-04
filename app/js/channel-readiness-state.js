@@ -1,5 +1,5 @@
 /** Pure summaries of existing workspace metadata GET DTOs. This module is not an authority or capability issuer. Callers must use scoped clients and invalidate on workspace/sign-in changes. Output contains fixed labels, counts, coverage states and safe timestamps only; no identities, content, URLs or I/O. */
-import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261203-280";
+import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261203-281";
 const LABELS = Object.freeze({ gmail: "Gmail", youtube: "YouTube", facebook: "Facebook Pages", instagram: "Instagram", tiktok: "TikTok", x: "X", linkedin: "LinkedIn", pinterest: "Pinterest" });
 const GENERIC = ["tiktok", "x", "linkedin", "pinterest"];
 const PHASES = ["pending", "exchanging", "selecting", "installing", "retiring", "completed", "failed", "cancelled"];

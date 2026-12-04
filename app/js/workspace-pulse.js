@@ -1,9 +1,9 @@
 /* Daily orientation from existing scoped metadata. This surface never starts
  * consent, syncs a provider, changes setup, or fetches message content. */
-import { createChannelReadinessClient } from './channel-readiness.js?v=phantom-live-20261203-280';
-import { createWebsiteSourceClient } from './website-source-client.js?v=phantom-live-20261203-280';
-import { createIntakeWorkflowClient } from './intake-workflow-client.js?v=phantom-live-20261203-280';
-import { summarizeWorkspacePulse } from './workspace-pulse-state.js?v=phantom-live-20261203-280';
+import { createChannelReadinessClient } from './channel-readiness.js?v=phantom-live-20261203-281';
+import { createWebsiteSourceClient } from './website-source-client.js?v=phantom-live-20261203-281';
+import { createIntakeWorkflowClient } from './intake-workflow-client.js?v=phantom-live-20261203-281';
+import { summarizeWorkspacePulse } from './workspace-pulse-state.js?v=phantom-live-20261203-281';
 
 const mounted = new WeakMap();
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -37,11 +37,11 @@ export function renderWorkspacePulse(root, options) {
   };
   mounted.set(root, controller);
   root.innerHTML = `<section class="business-panel workspace-pulse" data-workspace-pulse aria-labelledby="workspace-pulse-title" aria-busy="true">
-    <header class="workspace-pulse-heading"><div><p class="business-eyebrow">${esc(options.workspaceName || 'Your workspace')} / Daily view</p><h2 id="workspace-pulse-title">Bring everything into focus.</h2></div><button type="button" class="business-button business-button-small" data-pulse-refresh>Refresh status</button></header>
-    <p class="workspace-pulse-caption">Your work, your channels, your next move.</p>
+    <header class="workspace-pulse-heading"><div><p class="business-eyebrow">Workspace queue</p><h2 id="workspace-pulse-title">${workflowsSupported ? 'Needs your decision' : 'Workspace status'}</h2></div><button type="button" class="business-button business-button-small" data-pulse-refresh aria-label="Refresh workspace status" title="Refresh status">↻</button></header>
+    ${workflowsSupported ? '<div class="workspace-pulse-counts" aria-label="Separate internal work counts"><button type="button" data-pulse-review-count><strong>—</strong><span>Pending reviews</span></button><button type="button" data-pulse-task-count><strong>—</strong><span>Open follow-ups</span></button></div>' : ''}
     <div class="workspace-pulse-next" data-pulse-next></div>
-    <div class="workspace-pulse-sources" data-pulse-sources></div>
-    <footer class="workspace-pulse-footer"><p data-pulse-receipt role="status" aria-live="polite"></p><nav aria-label="Workspace activity"><button type="button" class="business-text-button" data-pulse-inbox>Open Inbox <span aria-hidden="true">↗</span></button><button type="button" class="business-text-button" data-pulse-analytics>Open Analytics <span aria-hidden="true">↗</span></button><button type="button" class="business-text-button" data-pulse-channels>All setup <span aria-hidden="true">↗</span></button></nav></footer>
+    <details class="workspace-pulse-health"><summary>Connections & source health</summary><div class="workspace-pulse-sources" data-pulse-sources></div><p data-pulse-receipt role="status" aria-live="polite"></p></details>
+    <footer class="workspace-pulse-footer"><nav aria-label="Workspace activity"><button type="button" class="business-text-button" data-pulse-inbox>Inbox <span aria-hidden="true">↗</span></button><button type="button" class="business-text-button" data-pulse-analytics>Analytics <span aria-hidden="true">↗</span></button><button type="button" class="business-text-button" data-pulse-channels>All setup <span aria-hidden="true">↗</span></button></nav></footer>
   </section>`;
   const panel = root.querySelector('[data-workspace-pulse]');
   const refreshButton = root.querySelector('[data-pulse-refresh]');
@@ -63,6 +63,9 @@ export function renderWorkspacePulse(root, options) {
     const view = summarizeWorkspacePulse({ channels, website, workflows, intentChannels: options.intentChannels, now: Date.now() });
     const busy = Boolean(channels?.loading || website.state === 'loading' || workflows.state === 'loading');
     panel.setAttribute('aria-busy', String(busy)); refreshButton.disabled = busy;
+    const reviews = root.querySelector('[data-pulse-review-count] strong'), tasks = root.querySelector('[data-pulse-task-count] strong');
+    if (reviews) reviews.textContent = view.workflows.pendingReviewCount === null ? '—' : String(view.workflows.pendingReviewCount);
+    if (tasks) tasks.textContent = view.workflows.openTaskCount === null ? '—' : String(view.workflows.openTaskCount);
     const channelDetail = view.channels.lastSavedActivityAt
       ? 'Latest saved provider activity ' + date(view.channels.lastSavedActivityAt) + '. Coverage varies by source.'
       : ['error', 'partial', 'unchecked', 'loading'].includes(view.channels.state) ? 'Some source status is still unverified. Review channel details before choosing a setup action.'
@@ -89,7 +92,7 @@ export function renderWorkspacePulse(root, options) {
     sources.querySelector('[data-pulse-source="workflow"]')?.addEventListener('click', () => navigate({ kind: 'workflow' }));
     if (['workflow', 'channels', 'website'].includes(focusedSource)) sources.querySelector(`[data-pulse-source="${focusedSource}"]`)?.focus({ preventScroll: true });
     const focused = nextRoot.contains(root.ownerDocument?.activeElement);
-    nextRoot.innerHTML = `<div><p class="business-eyebrow">${busy ? 'Checking your next step' : 'Next move'}</p><h3>${esc(view.next.title)}</h3><p>${esc(view.next.detail)}</p></div><button type="button" class="business-button business-button-primary" data-pulse-action>${esc(view.next.label)} <span aria-hidden="true">→</span></button>`;
+    nextRoot.innerHTML = `<div><p class="business-eyebrow">${busy ? 'Checking status' : view.next.action.kind === 'workflow' ? 'Next decision' : 'Next available action'}</p><h3>${esc(view.next.title)}</h3></div><button type="button" class="business-button business-button-primary" data-pulse-action title="${esc(view.next.detail)}">${esc(view.next.label)} <span aria-hidden="true">→</span></button>`;
     const nextButton = nextRoot.querySelector('[data-pulse-action]');
     nextButton.addEventListener('click', () => navigate(view.next.action));
     if (focused) nextButton.focus({ preventScroll: true });
@@ -157,6 +160,15 @@ export function renderWorkspacePulse(root, options) {
   root.querySelector('[data-pulse-inbox]').addEventListener('click', () => navigate({ kind: 'inbox' }));
   root.querySelector('[data-pulse-analytics]').addEventListener('click', () => navigate({ kind: 'analytics' }));
   root.querySelector('[data-pulse-channels]').addEventListener('click', () => navigate({ kind: 'channels' }));
+  function queueFocus(kind) {
+    if (!active() || !workflowsSupported) return;
+    const value = workflows.state === 'ready' ? workflows.value : null;
+    const rows = value?.canManage ? value.runs.slice().sort((a,b) => a.createdAt.localeCompare(b.createdAt) || a.reviewActionId.localeCompare(b.reviewActionId)) : [];
+    const run = rows.find(row => kind === 'review' ? row.state === 'pending_review' : row.taskStatus === 'open' && value.taskLifecycleVersion === 1 && Number.isSafeInteger(row.taskRevision) && row.taskRevision > 0);
+    navigate({kind:'workflow',...(run ? {focus:kind === 'review' ? {kind:'review',reviewActionId:run.reviewActionId} : {kind:'task',taskId:run.taskId,expectedRevision:run.taskRevision}} : {})});
+  }
+  root.querySelector('[data-pulse-review-count]')?.addEventListener('click', () => queueFocus('review'));
+  root.querySelector('[data-pulse-task-count]')?.addEventListener('click', () => queueFocus('task'));
   paint(); void refresh();
   return controller;
 }

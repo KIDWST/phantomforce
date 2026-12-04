@@ -6,8 +6,8 @@
    when the backend doesn't advertise database auth, none of these
    surfaces render and the app behaves exactly as before. */
 
-import { ctx, session } from "./store.js?v=phantom-live-20261203-280";
-import { accountErrorMessage, accountSignInResult } from "./account-errors.js?v=phantom-live-20261203-280";
+import { ctx, session } from "./store.js?v=phantom-live-20261203-281";
+import { accountErrorMessage, accountSignInResult } from "./account-errors.js?v=phantom-live-20261203-281";
 
 export const isDatabaseSession = () => !!ctx.session?.database;
 export const isCustomerOrgSession = () => !!(ctx.session?.database || ctx.session?.localCustomer);
@@ -21,8 +21,11 @@ function authHeaders(extra = {}) {
   return { ...extra, ...(token ? { Authorization: `Bearer ${token}` } : {}) };
 }
 
-async function api(path, { method = "GET", body, signal } = {}) {
-  const headers = authHeaders(body !== undefined ? { "Content-Type": "application/json" } : {});
+async function api(path, { method = "GET", body, signal, businessTenant } = {}) {
+  const identity = ctx.session, token = session.token();
+  const current = () => !businessTenant || (ctx.session === identity && activeOrgId() === businessTenant && session.token() === token);
+  if (businessTenant !== undefined && (!businessTenant || !current())) return { status: 403, ok: false, json: { error: "workforce_scope_changed" } };
+  const headers = authHeaders({ ...(body !== undefined ? { "Content-Type": "application/json" } : {}), ...(businessTenant ? { "x-phantomforce-business": businessTenant, ...(identity?.sessionId ? { "x-phantomforce-session": identity.sessionId } : {}) } : {}) });
   const response = await fetch(path, {
     method,
     headers,
@@ -30,6 +33,8 @@ async function api(path, { method = "GET", body, signal } = {}) {
     signal,
   });
   const json = await response.json().catch(() => ({}));
+  if (!current()) return { status: 403, ok: false, json: { error: "workforce_scope_changed" } };
+  if (businessTenant && response.ok && json.tenant_id !== businessTenant) return { status: 502, ok: false, json: { error: "workforce_scope_mismatch" } };
   return { status: response.status, ok: response.ok, json };
 }
 
@@ -41,6 +46,7 @@ async function accountApi(path, options, action) {
 export async function proposeWorkGraphAction(action, { idempotencyKey, correlationId } = {}) {
   const tenantId = activeOrgId() || "";
   const { ok, status, json } = await api("/api/workforce/actions", {
+    businessTenant: tenantId,
     method: "POST",
     body: {
       tenant_id: tenantId,
@@ -54,7 +60,7 @@ export async function proposeWorkGraphAction(action, { idempotencyKey, correlati
 
 export async function fetchWorkGraphAction(actionId) {
   const tenantId = activeOrgId() || "";
-  const { ok, status, json } = await api(`/api/workforce/actions/${encodeURIComponent(actionId)}?tenant_id=${encodeURIComponent(tenantId)}`);
+  const { ok, status, json } = await api(`/api/workforce/actions/${encodeURIComponent(actionId)}?tenant_id=${encodeURIComponent(tenantId)}`, { businessTenant: tenantId });
   return ok ? { ok: true, ...json } : { ok: false, status, error: json?.error || "work_action_read_failed" };
 }
 
@@ -63,7 +69,7 @@ export async function fetchWorkGraphActions({ type = "", status = "", limit = 10
   const query = new URLSearchParams({ tenant_id: tenantId, limit: String(Math.max(1, Math.min(200, Number(limit) || 100))) });
   if (type) query.set("type", String(type));
   if (status) query.set("status", String(status));
-  const { ok, status: responseStatus, json } = await api(`/api/workforce/actions?${query.toString()}`);
+  const { ok, status: responseStatus, json } = await api(`/api/workforce/actions?${query.toString()}`, { businessTenant: tenantId });
   return ok ? { ok: true, ...json } : { ok: false, status: responseStatus, error: json?.error || "work_action_list_failed" };
 }
 

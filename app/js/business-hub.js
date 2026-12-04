@@ -1,13 +1,13 @@
-import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261203-280";
-import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261203-280";
-import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261203-280";
-import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261203-280";
-import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261203-280";
-import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261203-280";
-import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261203-280";
-import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261203-280";
-import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261203-280";
-import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261203-280";
+import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261203-281";
+import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261203-281";
+import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261203-281";
+import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261203-281";
+import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261203-281";
+import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261203-281";
+import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261203-281";
+import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261203-281";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261203-281";
+import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261203-281";
 
 const mounted = new WeakMap();
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -55,13 +55,13 @@ function requestHeaders(businessId) {
   };
 }
 
-async function request(businessId, path = "", method = "GET", body) {
+async function request(businessId, path = "", method = "GET", body, signal) {
   const response = await fetch(`${endpoint}${path}`, {
-    method, headers: requestHeaders(businessId), signal: AbortSignal.timeout(20_000),
+    method, headers: requestHeaders(businessId), signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000),
     ...(body ? { body: JSON.stringify(body) } : {}),
   });
   const payload = await response.json().catch(() => ({}));
-  if (!response.ok || payload.ok === false) throw new Error(typeof payload.error === "string" ? payload.error.replace(/_/g, " ") : `The workspace could not be updated (${response.status}).`);
+  if (!response.ok || payload.ok === false) throw Object.assign(new Error(response.status === 409 ? 'This record changed. Refresh the worklist and review the current record before saving again.' : response.status === 401 ? 'Sign in again to open these workspace records.' : response.status === 403 ? 'Current workspace access is required for this action.' : 'Workspace records could not be verified. Refresh and try again.'), {status:response.status});
   if (payload.tenant_id !== businessId) throw new Error("Business changed. Refresh this workspace before continuing.");
   return payload;
 }
@@ -78,19 +78,31 @@ export function renderBusinessHub(root, options = {}) {
   const prior = mounted.get(root);
   if (prior) { prior.disposed = true; prior.disposeChildren?.(); }
   const remote = Boolean(session.token?.() || ctx.session?.database || ctx.session?.localCustomer);
+  const identity = () => JSON.stringify([session.token?.() || '', ctx.session?.sessionId || '', ctx.session?.userId || '']);
+  const capturedIdentity = identity(), enterprise = ['client-chicagoshots', 'hot-flash-docs', 'gridiron-queens'].includes(profile.id);
   const state = {
     businessId, disposed: false, section: String(options.section || "overview").replace(/^business-/, ""),
     status: remote && String(options.section || "overview").replace(/^business-/, "") !== "channels" ? "loading" : "ready", records: remote ? [] : scoped(store.state.businessWorkItems, businessId),
-    canManage: !remote && canManageLocalBusiness(ctx.session), search: "", filter: "all", focus: "all", error: "", notice: "", busy: false, editor: null,
+    canManage: !remote && canManageLocalBusiness(ctx.session), search: "", filter: "all", focus: "all", type: "all", page: 1, selectedId: "", error: "", notice: "", busy: false, editor: null,
   };
   mounted.set(root, state);
   let intakeController = null, websiteController = null, channelController = null;
   let customSummaryController = null, customSummaryRoot = null, mountObserver = null;
   let pulseController = null, pulseRoot = null;
   let workflowController = null, workflowRoot = null;
+  let editorRoot = null, editorState = null;
+  const disclosures = new Map();
+  const recordControllers = new Set();
   let websiteSelectionFocused = false, intakeSelectionFocused = false;
-  state.disposeChildren = () => { workflowController?.destroy(); pulseController?.destroy(); channelController?.destroy(); websiteController?.destroy(); intakeController?.destroy(); customSummaryController?.destroy(); mountObserver?.disconnect(); globalThis.window?.removeEventListener?.('pf:business-switch-failed', restoreSummary); };
-  const active = () => !state.disposed && mounted.get(root) === state && currentWs() === businessId;
+  state.disposeChildren = () => { for (const controller of recordControllers) controller.abort(); recordControllers.clear(); workflowController?.destroy(); pulseController?.destroy(); channelController?.destroy(); websiteController?.destroy(); intakeController?.destroy(); customSummaryController?.destroy(); mountObserver?.disconnect(); globalThis.window?.removeEventListener?.('pf:business-switch-failed', restoreSummary); globalThis.window?.removeEventListener?.('pf:session-change', invalidate); globalThis.window?.removeEventListener?.('pagehide', invalidate); };
+  const active = () => !state.disposed && mounted.get(root) === state && currentWs() === businessId && identity() === capturedIdentity;
+  function invalidate() { state.disposed = true; state.disposeChildren(); state.records = []; state.editor = null; if (mounted.get(root) === state) { mounted.delete(root); root.replaceChildren(); } }
+  async function recordRequest(path = '', method = 'GET', body) {
+    if (!active()) throw new Error('The workspace or sign-in changed. Reopen this work.');
+    const controller = new AbortController(); recordControllers.add(controller);
+    try { return await request(businessId, path, method, body, controller.signal); }
+    finally { recordControllers.delete(controller); }
+  }
   const currentRecord = (id) => state.records.find((record) => record.id === id && recordScope(record) === businessId);
   const navigate = (route) => { if (active()) options.navigate?.(route); };
   const notify = (message) => { state.notice = message; options.notify?.(profile.name, message); };
@@ -103,6 +115,7 @@ export function renderBusinessHub(root, options = {}) {
   }
   function openWorkflow(ref) {
     if (!active()) return false;
+    for (let parent = workflowRoot?.parentElement; parent && parent !== root; parent = parent.parentElement) if (parent.tagName === 'DETAILS') { parent.open = true; if (parent.dataset.businessDisclosure) disclosures.set(parent.dataset.businessDisclosure, true); }
     if (workflowController?.active()) return workflowController.focus(ref, { isCurrent: active });
     if (options.onOpenWorkflow) return options.onOpenWorkflow(ref);
     navigate('business-overview'); return true;
@@ -172,13 +185,17 @@ export function renderBusinessHub(root, options = {}) {
     if (state.section === "channels") return Promise.all([channelController?.refresh(), websiteController?.refresh(), intakeController?.refresh()]);
     state.status = "loading"; state.error = ""; paint();
     try {
-      const payload = await request(businessId);
+      const payload = await recordRequest();
       if (!active()) return;
       const records = Array.isArray(payload.records) ? payload.records : [];
       if (records.some((record) => recordScope(record) !== businessId)) throw new Error("A response did not match this business. Nothing from that response was loaded.");
+      const wasManager = state.canManage;
       state.records = records; state.canManage = payload.canManage === true; state.status = "ready";
+      if (wasManager && !state.canManage) { workflowController?.destroy(); pulseController?.destroy(); customSummaryController?.destroy(); }
+      if (!state.canManage) state.editor = null;
     } catch (error) {
       if (!active()) return;
+      if ([401,403].includes(error.status)) { invalidate(); if (root.isConnected) { const warning=root.ownerDocument.createElement('p'); warning.className='business-alert'; warning.setAttribute('role','alert'); warning.textContent='Current workspace access is required. Reopen this workspace after checking access.'; root.replaceChildren(warning); } return; }
       state.records = []; state.status = "error"; state.error = error.message || "Workspace records could not load.";
     }
     paint();
@@ -194,7 +211,7 @@ export function renderBusinessHub(root, options = {}) {
     let saved;
     if (remote) {
       const readRecord = expectedVersion === undefined ? currentRecord(existingId) : { version: expectedVersion };
-      const payload = await request(businessId, existingId ? `/${encodeURIComponent(existingId)}` : "", existingId ? "PATCH" : "POST", existingId ? businessRecordPatch(item, readRecord) : item);
+      const payload = await recordRequest(existingId ? `/${encodeURIComponent(existingId)}` : "", existingId ? "PATCH" : "POST", existingId ? businessRecordPatch(item, readRecord) : item);
       if (!active()) return;
       saved = payload.record;
       if (!saved || recordScope(saved) !== businessId) throw new Error("The saved record did not match the active business.");
@@ -207,6 +224,12 @@ export function renderBusinessHub(root, options = {}) {
     }
     if (!active()) return;
     state.records = [saved, ...state.records.filter((record) => record.id !== saved.id)];
+    if (enterprise) {
+      state.selectedId = saved.id;
+      if (!existingId) { state.search = ''; state.filter = 'all'; state.type = 'all'; state.focus = 'all'; }
+      const index = visibleRecords().findIndex(record => record.id === saved.id);
+      if (index >= 0) state.page = Math.floor(index / 20) + 1;
+    }
     state.editor = null;
     notify(`${existingId ? "Updated" : "Saved"} in ${profile.name}${remote ? "." : " as a local draft."}`);
   }
@@ -217,7 +240,7 @@ export function renderBusinessHub(root, options = {}) {
       kind: kind || template?.kind || sectionKinds(state.section, profile)[0], title: template?.title || "", status: "draft", customer: "", due: "", notes: template?.notes || "",
       metadata: { templateId: template?.id || "", checklist: template?.checklist || [], channel: "", ...(profile.id === "occasionally-odd" ? { quantity: 1 } : {}), ...(template?.id === "special-freebie" ? { isFreebie: true } : {}) },
     };
-    state.error = ""; paint();
+    state.error = ""; paint(); root.querySelector('[data-business-editor] input[name="title"]')?.focus();
     root.querySelector("[data-business-editor] input[name=title]")?.focus();
   }
 
@@ -233,10 +256,11 @@ export function renderBusinessHub(root, options = {}) {
     return state.records.filter((record) => recordScope(record) === businessId && kinds.includes(record.kind))
       .filter((record) => state.section !== "overview" || (!['complete', 'retired'].includes(record.status) && record.kind !== 'gear'))
       .filter((record) => state.filter === "all" || (state.filter === "open" ? !["complete", "ready"].includes(record.status) : record.status === state.filter))
+      .filter((record) => state.type === "all" || record.kind === state.type)
       .filter((record) => state.section !== "overview" || matchesFocus(record))
       .filter((record) => `${record.title} ${record.customer || ""} ${record.notes || ""}`.toLowerCase().includes(state.search.toLowerCase()))
       .sort((a, b) => {
-        if (state.section !== "overview") return 0;
+        if (state.section !== "overview" && !enterprise) return 0;
         return compareWorkPriority(a, b);
       });
   }
@@ -256,8 +280,26 @@ export function renderBusinessHub(root, options = {}) {
       ? [["Open orders", open.filter((record) => record.kind === "order").length, "Not completed"], ["In production", records.filter((record) => ["production", "quality-check"].includes(record.status)).length, "Production and quality checks"], ["Needs review", review.length, "Waiting for review"], ["Overdue", overdue.length, "Past their target date"]]
       : profile.id === "client-chicagoshots"
         ? [["Open bookings", open.filter((record) => record.kind === "shoot").length, "Shoot plans not completed"], ["In editing", records.filter((record) => record.status === "editing").length, "Edits and projects"], ["Needs review", review.length, "Waiting for feedback"], ["Overdue", overdue.length, "Past their target date"]]
-        : [["Active projects", open.filter((record) => record.kind === "project").length, "Not completed"], ["Automation plans", open.filter((record) => record.kind === "automation").length, "Saved plans"], ["Needs review", review.length, "Waiting for review"], ["Overdue", overdue.length, "Past their target date"]];
-    return `<div class="business-metrics">${metrics.map((values, index) => metric(...values, index === 2 ? "review" : index === 3 ? "overdue" : profile.id === "client-chicagoshots" ? index === 0 ? "shoot" : "editing" : profile.id === "occasionally-odd" ? index === 0 ? "order" : "production" : index === 0 ? "project" : "automation")).join("")}</div>`;
+        : profile.id === 'hot-flash-docs' || profile.id === 'gridiron-queens'
+          ? [[profile.id === 'hot-flash-docs' ? 'Open episodes' : 'Coverage projects', open.filter(record => record.kind === 'project').length, 'Not completed'], ['In editing', open.filter(record => record.status === 'editing').length, 'Current editing stage'], ['Needs review', review.length, 'Waiting for review'], ['Overdue', overdue.length, 'Past their target date']]
+          : [["Active projects", open.filter((record) => record.kind === "project").length, "Not completed"], ["Automation plans", open.filter((record) => record.kind === "automation").length, "Saved plans"], ["Needs review", review.length, "Waiting for review"], ["Overdue", overdue.length, "Past their target date"]];
+    return `<div class="business-metrics">${metrics.map((values, index) => metric(...values, index === 2 ? "review" : index === 3 ? "overdue" : profile.id === "client-chicagoshots" ? index === 0 ? "shoot" : "editing" : profile.id === "occasionally-odd" ? index === 0 ? "order" : "production" : index === 0 ? "project" : enterprise ? "editing" : "automation")).join("")}</div>`;
+  }
+
+  function recordDetail(record) {
+    if (!record) return '<aside class="business-record-detail"><h3>Record details</h3><p>Select a work item to inspect its brief and current stage.</p></aside>';
+    const flow = profile.workflows.find(item => item.kind === record.kind), next = flow?.stages[flow.stages.indexOf(record.status) + 1], blocked = next ? validateBusinessWorkItem(profile, record, next) : '';
+    const checklist = Array.isArray(record.metadata?.checklist) ? record.metadata.checklist.filter(step => typeof step === 'string').slice(0, 80) : [];
+    return `<aside class="business-record-detail" aria-label="Selected work details" data-business-record-detail="${esc(record.id)}"><header><p class="business-eyebrow">${esc(flow?.label || titleCase(record.kind))}</p><h2>${esc(record.title)}</h2></header><ol class="business-record-path" aria-label="Workflow stages">${(flow?.stages || []).map(stage => `<li${stage === record.status ? ' aria-current="step"' : ''}>${esc(titleCase(stage))}</li>`).join('')}</ol><dl><dt>${esc(profile.nouns.customer)}</dt><dd>${esc(record.customer || 'Not assigned')}</dd><dt>Target date</dt><dd${workPriority(record).overdue ? ' class="business-deadline-late"' : ''}>${esc(dateLabel(record.due))}${workPriority(record).overdue ? ' · Overdue' : ''}</dd><dt>Status</dt><dd>${esc(titleCase(record.status))}</dd>${record.updatedAt ? `<dt>Last updated</dt><dd>${esc(new Date(record.updatedAt).toLocaleString())}</dd>` : ''}</dl><h3>Brief & notes</h3><p class="business-record-notes">${esc(record.notes || 'No notes saved.')}</p>${checklist.length ? `<h3>Checklist</h3><ul>${checklist.map(step => `<li>${esc(step)}</li>`).join('')}</ul>` : ''}${state.canManage ? `<div class="business-detail-actions"><button class="business-button" type="button" data-edit-record="${esc(record.id)}">Edit record</button>${next ? `<button type="button" class="business-button business-button-primary" data-advance-record="${esc(record.id)}"${state.busy || blocked ? ' disabled' : ''}>Move to ${esc(titleCase(next))}</button>` : ''}</div>${blocked ? `<p class="business-card-blocker">${esc(blocked)}</p>` : ''}` : '<p class="business-record-readonly">Read-only record</p>'}${record.localDraft ? '<p class="business-record-readonly">Local draft · not synced</p>' : ''}</aside>`;
+  }
+
+  function enterpriseWorkList() {
+    const records = visibleRecords(), pageSize = 20, pages = Math.max(1, Math.ceil(records.length / pageSize)); state.page = Math.min(state.page, pages);
+    const page = records.slice((state.page - 1) * pageSize, state.page * pageSize);
+    const selected = page.find(record => record.id === state.selectedId) || page[0]; state.selectedId = selected?.id || '';
+    const kinds = sectionKinds(state.section, profile), flows = profile.workflows.filter(flow => kinds.includes(flow.kind)), section = profile.sections.find(item => item.id === state.section);
+    const title = state.section === 'overview' ? 'Priority work' : section?.label || titleCase(state.section);
+    return `<section class="business-panel business-work-panel business-record-console" aria-label="${esc(title)}"><header class="business-panel-heading"><div><h2>${esc(title)}</h2><p>${state.status === 'ready' ? `${records.length} ${records.length === 1 ? 'record' : 'records'} · overdue, deadlines and reviews first` : 'Current saved workspace records'}</p></div>${flows.length ? `<button type="button" class="business-button business-button-primary" data-new-business-work${!state.canManage || state.status !== 'ready' ? ' disabled' : ''}>+ ${esc(flows[0].label)}</button>` : ''}</header><div class="business-work-filters"><label class="business-search"><span class="business-sr-only">Search this business's work</span><input type="search" placeholder="Search work, contacts or notes" value="${esc(state.search)}" data-business-search></label><label><span class="business-sr-only">Filter workflow</span><select data-business-type><option value="all">All workflows</option>${flows.map(flow => `<option value="${esc(flow.kind)}"${state.type === flow.kind ? ' selected' : ''}>${esc(flow.plural)}</option>`).join('')}</select></label><label><span class="business-sr-only">Filter stage</span><select data-business-filter>${[['all','All stages'],['open','In progress'],['review','In review'],['ready','Ready'],['complete','Completed']].map(([id,label]) => `<option value="${id}"${state.filter === id ? ' selected' : ''}>${label}</option>`).join('')}</select></label></div>${state.status === 'loading' ? '<div class="business-empty" role="status"><h3>Loading records…</h3></div>' : state.status === 'error' ? '<div class="business-empty"><h3>Records are unavailable</h3><button type="button" class="business-button" data-business-retry>Try again</button></div>' : records.length ? `<div class="business-record-workspace"><div class="business-record-list"><div class="business-record-table-wrap" role="region" aria-label="Saved work records" tabindex="0"><table class="business-record-table"><thead><tr><th scope="col">Work item</th><th scope="col">Workflow</th><th scope="col">Stage</th><th scope="col">Contact</th><th scope="col">Due</th></tr></thead><tbody>${page.map(record => `<tr data-business-record="${esc(record.id)}"${record.id === state.selectedId ? ' class="is-selected"' : ''}><th scope="row"><button type="button" data-select-business-record="${esc(record.id)}" aria-pressed="${record.id === state.selectedId}">${esc(record.title)}</button>${record.localDraft ? '<small>Local draft</small>' : ''}</th><td>${esc(profile.workflows.find(flow => flow.kind === record.kind)?.label || titleCase(record.kind))}</td><td><span class="business-stage stage-${esc(record.status)}">${esc(titleCase(record.status))}</span></td><td>${esc(record.customer || '—')}</td><td${workPriority(record).overdue ? ' class="business-deadline-late"' : ''}>${workPriority(record).overdue ? 'Overdue · ' : workPriority(record).today ? 'Today · ' : ''}${esc(dateLabel(record.due))}</td></tr>`).join('')}</tbody></table></div><footer class="business-record-pagination"><span>${(state.page - 1) * pageSize + 1}–${Math.min(state.page * pageSize, records.length)} of ${records.length}</span><div><button type="button" class="business-button" data-business-page="prev"${state.page === 1 ? ' disabled' : ''}>Previous</button><button type="button" class="business-button" data-business-page="next"${state.page === pages ? ' disabled' : ''}>Next</button></div></footer></div>${recordDetail(selected)}</div>` : `<div class="business-empty"><h3>${state.search || state.filter !== 'all' || state.type !== 'all' ? 'No matching work' : state.focus !== 'all' ? 'Nothing in this focus' : 'No open work'}</h3><p>${state.search || state.filter !== 'all' || state.type !== 'all' ? 'Try another search, workflow or stage.' : state.focus !== 'all' ? 'Choose All open to return to the full queue.' : 'Create a work record to track the brief, deadlines and review.'}</p></div>`}</section>`;
   }
 
   function workCard(record) {
@@ -277,6 +319,7 @@ export function renderBusinessHub(root, options = {}) {
   }
 
   function workList() {
+    if (enterprise) return enterpriseWorkList();
     const records = visibleRecords();
     const kinds = sectionKinds(state.section, profile);
     const workflows = profile.workflows.filter((flow) => kinds.includes(flow.kind));
@@ -337,17 +380,21 @@ export function renderBusinessHub(root, options = {}) {
 
   function paint() {
     const retainWorkflow = workflowRoot && workflowController?.active();
+    const retainedEditor = editorRoot?.isConnected && state.editor && state.editor === editorState ? editorRoot : null;
     if (!active()) return;
+    retainedEditor?.remove();
     channelController?.destroy(); channelController = null;
     websiteController?.destroy(); websiteController = null;
     intakeController?.destroy(); intakeController = null;
     if (state.section !== "overview" || !remote) { customSummaryController?.destroy(); customSummaryController = null; customSummaryRoot = null; }
-    root.innerHTML = `<div class="business-hub business-${esc(profile.id)}" data-business-hub="${esc(businessId)}" aria-busy="${state.status === "loading"}">
+    root.innerHTML = `<div class="business-hub business-${esc(profile.id)}${enterprise ? ' business-enterprise-home' : ''}" data-business-hub="${esc(businessId)}" aria-busy="${state.status === "loading"}">
       ${state.error ? `<div class="business-alert" role="alert">${esc(state.error)}</div>` : ""}${state.notice ? `<div class="business-notice" role="status">${esc(state.notice)}</div>` : ""}
       ${state.section !== "channels" && state.status === "ready" && !state.canManage ? '<div class="business-notice">View-only access. Your business administrator manages records.</div>' : ""}
       ${editorView()}
-      ${state.section === "overview" ? `<div class="business-page-heading"><h1>${profile.id === "client-chicagoshots" ? "Studio desk" : profile.id === "occasionally-odd" ? "Workroom" : "Project desk"}</h1><p class="business-muted">${profile.id === "client-chicagoshots" ? "Shoots, edits, and client handoffs — in priority order." : "Deadlines, reviews, and the next steps for your saved work."}</p></div>${remote ? '<div data-workspace-pulse-mount></div><div data-intake-workflows-mount></div>' : ''}${metrics()}${focusView()}${remote ? '<div data-custom-records-summary></div>' : ''}${workList()}` : state.section === "calendar" ? calendarView() : state.section === "templates" ? templatesView() : state.section === "assets" ? assetsView() : state.section === "channels" ? channelsView() : workList()}
+      ${state.section === "overview" ? `<div class="business-page-heading"><div><p class="business-eyebrow">${esc(profile.name)} / Work overview</p><h1>${profile.id === "client-chicagoshots" ? "Studio desk" : profile.id === "hot-flash-docs" ? 'Episode desk' : profile.id === 'gridiron-queens' ? 'Coverage desk' : profile.id === "occasionally-odd" ? "Workroom" : "Project desk"}</h1><p class="business-muted">${profile.id === "client-chicagoshots" ? "Shoots, edits, and client handoffs — in priority order." : "Deadlines, reviews, and the next steps for your saved work."}</p></div></div>${enterprise ? `${metrics()}<div class="business-overview-grid"><div class="business-work-primary">${focusView()}${workList()}</div>${remote ? '<aside class="business-operating-rail" aria-label="Decisions and workspace status"><div data-workspace-pulse-mount></div></aside>' : ''}</div>${remote ? `<details class="business-secondary" data-business-disclosure="workflows"${disclosures.get('workflows') || options.initialWorkflowFocus && (options.isWorkflowFocusCurrent?.() ?? true) ? ' open' : ''}><summary>Incoming workflows, setup & receipts</summary><div data-intake-workflows-mount></div></details><details class="business-secondary" data-business-disclosure="records"${disclosures.get('records') ? ' open' : ''}><summary>Custom records overview</summary><div data-custom-records-summary></div></details>` : ''}` : `${remote ? '<div data-workspace-pulse-mount></div><div data-intake-workflows-mount></div>' : ''}${metrics()}${focusView()}${remote ? '<div data-custom-records-summary></div>' : ''}${workList()}`}` : state.section === "calendar" ? calendarView() : state.section === "templates" ? templatesView() : state.section === "assets" ? assetsView() : state.section === "channels" ? channelsView() : workList()}
     </div>`;
+    if (retainedEditor) root.querySelector('.business-editor')?.replaceWith(retainedEditor);
+    editorRoot = root.querySelector('.business-editor'); editorState = state.editor;
     bind();
     const workflowSlot = root.querySelector('[data-intake-workflows-mount]');
     if (workflowSlot) { if (retainWorkflow) workflowSlot.replaceWith(workflowRoot); else mountWorkflows(workflowSlot); }
@@ -371,16 +418,18 @@ export function renderBusinessHub(root, options = {}) {
   }
 
   function bind() {
+    const heading = root.querySelector('.business-record-console>.business-panel-heading');
+    if (heading) { const reload = root.ownerDocument.createElement('button'); reload.type = 'button'; reload.className = 'business-button'; reload.dataset.businessReload = ''; reload.textContent = 'Refresh'; reload.disabled = state.status === 'loading'; reload.addEventListener('click', () => { if (active()) void refresh({refreshSummary:false}).then(() => { if (active()) root.querySelector('[data-business-reload]')?.focus({preventScroll:true}); }); }); heading.append(reload); }
     root.querySelectorAll("[data-business-focus]").forEach((button) => button.addEventListener("click", () => {
       if (!active()) return;
-      state.focus = button.dataset.businessFocus; state.search = ""; state.filter = "all"; paint();
+      state.focus = button.dataset.businessFocus; state.search = ""; state.filter = "all"; state.type = 'all'; state.page = 1; paint();
       root.querySelector(`${button.classList.contains("business-metric") ? ".business-metric" : ".business-focus button"}[data-business-focus="${state.focus}"]`)?.focus();
     }));
     root.querySelectorAll("[data-business-section]").forEach((button) => button.addEventListener("click", () => {
       if (!active()) return;
       if (options.onSectionChange) return options.onSectionChange(button.dataset.businessSection);
       if (profile.id === "occasionally-odd" && ["overview", "orders", "products", "production", "inventory", "customers", "channels", "shipping", "marketing", "finance", "analytics"].includes(button.dataset.businessSection)) return navigate(`business-${button.dataset.businessSection}`);
-      state.section = button.dataset.businessSection; state.search = ""; state.filter = "all"; state.editor = null; state.error = ""; paint();
+      state.section = button.dataset.businessSection; state.search = ""; state.filter = "all"; state.type = 'all'; state.page = 1; state.selectedId = ''; state.editor = null; state.error = ""; paint();
     }));
     root.querySelectorAll("[data-business-route]").forEach((button) => button.addEventListener("click", () => navigate(button.dataset.businessRoute)));
     root.querySelectorAll("[data-new-business-work]").forEach((button) => button.addEventListener("click", () => openEditor()));
@@ -391,11 +440,16 @@ export function renderBusinessHub(root, options = {}) {
       const prompt = profile.prompts[Number(button.dataset.businessPrompt)];
       if (options.onAsk) options.onAsk(prompt, { businessId, profile }); else navigate("phantomai");
     }));
-    root.querySelector("[data-business-cancel]")?.addEventListener("click", () => { state.editor = null; paint(); });
+    const close = root.querySelector('[data-business-cancel]');
+    if (close && !close.dataset.businessBound) { close.dataset.businessBound = 'true'; close.addEventListener('click', () => { state.editor = null; paint(); [...root.querySelectorAll('[data-select-business-record]')].find(button => button.dataset.selectBusinessRecord === state.selectedId)?.focus(); }); }
     root.querySelector("[data-business-retry]")?.addEventListener("click", refresh);
-    root.querySelector("[data-business-filter]")?.addEventListener("change", (event) => { state.filter = event.target.value; paint(); });
+    root.querySelector("[data-business-filter]")?.addEventListener("change", (event) => { if (!active()) return; state.filter = event.target.value; state.page = 1; paint(); root.querySelector('[data-business-filter]')?.focus(); });
+    root.querySelector('[data-business-type]')?.addEventListener('change', event => { if (!active()) return; state.type = event.target.value; state.page = 1; paint(); root.querySelector('[data-business-type]')?.focus(); });
+    root.querySelectorAll('[data-select-business-record]').forEach(button => button.addEventListener('click', () => { if (!active() || !currentRecord(button.dataset.selectBusinessRecord)) return; state.selectedId = button.dataset.selectBusinessRecord; paint(); [...root.querySelectorAll('[data-select-business-record]')].find(node => node.dataset.selectBusinessRecord === state.selectedId)?.focus({preventScroll:true}); }));
+    root.querySelectorAll('[data-business-page]').forEach(button => button.addEventListener('click', () => { if (!active()) return; state.page = Math.max(1, state.page + (button.dataset.businessPage === 'next' ? 1 : -1)); state.selectedId = ''; paint(); root.querySelector(`[data-business-page="${button.dataset.businessPage}"]`)?.focus({preventScroll:true}); }));
+    root.querySelectorAll('[data-business-disclosure]').forEach(details => details.addEventListener('toggle', () => { if (active() && details.isConnected) disclosures.set(details.dataset.businessDisclosure, details.open); }));
     root.querySelector("[data-business-search]")?.addEventListener("input", (event) => {
-      state.search = event.target.value; const cursor = event.target.selectionStart; paint();
+      if (!active()) return; state.search = event.target.value; state.page = 1; const cursor = event.target.selectionStart; paint();
       const input = root.querySelector("[data-business-search]"); input?.focus(); input?.setSelectionRange(cursor, cursor);
     });
     root.querySelectorAll("[data-advance-record]").forEach((button) => button.addEventListener("click", async () => {
@@ -410,7 +464,7 @@ export function renderBusinessHub(root, options = {}) {
       finally { state.busy = false; paint(); }
     }));
     const form = root.querySelector("[data-business-editor]");
-    form?.addEventListener("submit", async (event) => {
+    if (form && !form.dataset.businessBound) { form.dataset.businessBound = 'true'; form.addEventListener("submit", async (event) => {
       event.preventDefault(); if (!active() || state.busy || !state.editor) return;
       const data = new FormData(form); const editor = state.editor;
       const item = {
@@ -426,10 +480,12 @@ export function renderBusinessHub(root, options = {}) {
       try { await save(item, editor.id, editor.version); state.busy = false; if (active()) paint(); }
       catch (error) { if (active()) form.querySelector("[data-business-form-error]").textContent = error.message; }
       finally { state.busy = false; if (submit.isConnected) { submit.disabled = false; submit.textContent = "Save"; } }
-    });
+    }); }
   }
   paint();
   globalThis.window?.addEventListener?.('pf:business-switch-failed', restoreSummary);
+  globalThis.window?.addEventListener?.('pf:session-change', invalidate);
+  globalThis.window?.addEventListener?.('pagehide', invalidate);
   if (globalThis.MutationObserver && root.ownerDocument?.body) {
     mountObserver = new MutationObserver(() => {
       if (!state.disposed && (root.isConnected === false || !root.querySelector('[data-business-hub]'))) { state.disposed = true; state.disposeChildren(); }
