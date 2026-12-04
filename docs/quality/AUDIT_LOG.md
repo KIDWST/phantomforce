@@ -1,5 +1,15 @@
 # PhantomForce Audit Log
 
+## 2026-12-03 - Chart-first social dashboard (owner presentation correction)
+
+Build280 replaces the raw report/settings-first Metricool view with per-network
+dated metric charts, visible values, metric selection and exact-day inspection.
+Parent shared-source controls are hidden only in this domain. Missing dates and
+nulls remain gaps; isolated observations remain dots; no unverified aggregation
+or growth is inferred. Existing grants/custody/backend remain unchanged. Tests
+include real parent/global styles and one initial owner-authorized hydration,
+with no recurring provider reads. Current release evidence is in the process vault.
+
 ## 2026-12-03 - All connected Metricool networks (owner usability correction)
 
 The owner confirmed connection and requested every network together. Actual

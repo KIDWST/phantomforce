@@ -2,6 +2,13 @@
 
 Last updated: 2026-07-19
 
+December 3 charts follow-up: build280 makes the Metricool domain a graphs-first
+dashboard. Compact source selection, per-network values and date-aware charts
+replace the large status/settings panels. Data and connection details remain
+secondary; other domains keep source management. One initial authorized hydration
+loads missing profiles; no polling or repeated consent. Full parent/global-style
+checks cover narrow and large desktop layouts, not only an isolated card.
+
 December 3 follow-up: build279 changes Metricool Analytics to All accounts, with
 separate saved network reports, network drill-down and one explicit Refresh all
 connected operation. Existing owner consent stays in place. Network inventory

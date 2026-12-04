@@ -1,5 +1,6 @@
 /* Native, read-only Metricool authorization and bounded reports. All private
  * state is scoped to this mount/login and stays in memory. */
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261203-280';
 const TENANT = 'client-chicagoshots', ENDPOINT = '/api/business-workspaces/metricool', APP_ORIGIN = 'https://app.phantomforce.online';
 const NETWORKS = Object.freeze({ instagram: 'Instagram', facebook: 'Facebook', youtube: 'YouTube', tiktok: 'TikTok' });
 const mounted = new WeakMap(), DAY = 86400000;
@@ -146,8 +147,8 @@ export function renderMetricoolAnalytics(container, options) {
   mounted.get(container)?.destroy();
   const document = container.ownerDocument, windowObject = options.windowObject || globalThis.window, getTenant = options.getTenant, canMutate = windowObject.location.origin === APP_ORIGIN;
   let disposed = false, client, popup, observer, generation = 0, data = null, busy = false, error = '', notice = '', view = 'all',
-    busyNetwork = '', settingsOpen = false, focusTargets = new Map();
-  const failures = new Map();
+    busyNetwork = '', settingsOpen = false, focusTargets = new Map(), hydrationChecked = false;
+  const failures = new Map(), selectedMetrics = new Map(), inspectionDates = new Map();
   const element = (tag, className, content) => { const node = document.createElement(tag); if (className) node.className = className; if (content !== undefined) node.textContent = content; return node; };
   const active = () => !disposed && mounted.get(container) === controller && container.isConnected && (options.isActive?.() ?? true) && (client?.active() ?? getTenant() === TENANT);
   function destroy() { if (disposed) return; disposed = true; generation++; popup?.destroy(); client?.destroy(); observer?.disconnect(); data = null; failures.clear();
@@ -163,7 +164,7 @@ export function renderMetricoolAnalytics(container, options) {
   if (typeof MutationObserver !== 'undefined') { observer = new MutationObserver(() => { if (!active()) destroy(); }); observer.observe(document.documentElement, { childList: true, subtree: true }); }
   function button(label, action, key, disabled = busy) { const node = element('button', 'btn', label); node.type = 'button'; node.disabled = disabled; node.dataset.metricoolAction = key; node.addEventListener('click', action); focusTargets.set(key, node); return node; }
   function apply(value) {
-    if (data?.connection.selectedBrand?.id !== value.connection.selectedBrand?.id) { failures.clear(); view = 'all'; settingsOpen = false; }
+    if (data?.connection.selectedBrand?.id !== value.connection.selectedBrand?.id) { failures.clear(); selectedMetrics.clear(); inspectionDates.clear(); view = 'all'; settingsOpen = false; }
     data = value;
   }
   const keys = () => Object.keys(NETWORKS).filter(key => data?.connection.networks?.includes(key) || data?.reports.some(report => report.network === key));
@@ -172,10 +173,16 @@ export function renderMetricoolAnalytics(container, options) {
     if (!active() || busy) return; const own = ++generation; busy = true; error = notice = ''; data = null; failures.clear(); paint();
     try { const value = await operation(); if (active() && generation === own) { apply(value); notice = success; } }
     catch (failure) { if (active() && generation === own && failure.name !== 'AbortError') error = failure.message; }
-    finally { if (active() && generation === own) { busy = false; paint(); if (focusKey) focus(focusKey); } }
+    finally { if (active() && generation === own) { busy = false; paint(); if (focusKey) focus(focusKey); hydrate(); } }
+  }
+  function hydrate() {
+    if (hydrationChecked || !active() || busy || !data?.connection.selectedBrand || !data.canManage || !canMutate || data.connection.pending) return;
+    hydrationChecked = true;
+    if (options.hydrateOnOpen === false) return;
+    if (data.connection.networks === undefined || data.connection.networks.some(key => !data.reports.some(report => report.network === key))) void refresh(undefined, { restoreFocus: false });
   }
   function checkConnection() { popup.close(); void run(() => client.load(), '', 'check'); }
-  async function refresh(network) {
+  async function refresh(network, { restoreFocus = true } = {}) {
     if (!active() || busy || !data?.canManage || !canMutate || !data.connection.selectedBrand || popup.pending) return;
     if (network && !data.connection.networks?.includes(network)) return;
     const own = ++generation, brandId = data.connection.selectedBrand.id, focusKey = network ? 'refresh-' + network : 'refresh-all';
@@ -228,7 +235,7 @@ export function renderMetricoolAnalytics(container, options) {
         try { if (failure.recheckFailed) throw failure; const current = await client.load(); if (!live()) return; apply(current); error = 'Accounts could not all be refreshed. Showing currently authorized saved reports.'; }
         catch { if (live()) { data = null; failures.clear(); error = 'Current Metricool access could not be verified. Check the connection again.'; } }
       }
-    } finally { if (live()) { busy = false; busyNetwork = ''; paint(); focus(focusKey); } }
+    } finally { if (live()) { busy = false; busyNetwork = ''; paint(); if (restoreFocus) focus(focusKey); } }
   }
   function chooseView(next) { view = next; paint(); focus('view-' + next); }
   function reportBody(report, parent) {
@@ -242,69 +249,93 @@ export function renderMetricoolAnalytics(container, options) {
     const body = element('tbody'); for (const row of report.rows) { const tr = element('tr'); for (const value of row) tr.append(element('td', '', value === null ? 'Unavailable' : String(value))); body.append(tr); }
     table.append(caption, head, body); region.append(table); parent.append(region);
   }
+  function chart(report, key, parent) {
+    const projected = projectMetricoolChart(report, { metricId: selectedMetrics.get(key) });
+    const available = projected || (selectedMetrics.has(key) ? projectMetricoolChart(report) : null);
+    if (!available) { parent.append(element('p', 'metricool-chart-empty', 'A daily chart is not available for these returned values.')); return; }
+    if (projected) selectedMetrics.set(key, projected.metricId);
+    const format = value => value === null ? 'Unavailable' : new Intl.NumberFormat(undefined, { maximumFractionDigits: 8 }).format(value);
+    const compact = value => new Intl.NumberFormat(undefined, { notation: 'compact', maximumFractionDigits: 1 }).format(value);
+    const metricControl = element('label', 'metricool-metric-control'), metricLabel = element('span', 'metricool-sr-only', NETWORKS[key] + ' chart metric'), select = element('select');
+    select.name = 'metric-' + key; select.setAttribute('aria-label', NETWORKS[key] + ' chart metric');
+    if (!projected) { const prompt = element('option', '', 'Choose a metric'); prompt.value = ''; prompt.disabled = true; select.append(prompt); }
+    for (const metric of available.metrics) { const option = element('option', '', metric.label); option.value = metric.id; option.title = metric.sourceLabel; select.append(option); }
+    select.value = projected?.metricId || ''; select.addEventListener('change', () => { if (!available.metrics.some(metric => metric.id === select.value)) return; selectedMetrics.set(key, select.value); paint(); focusTargets.get('metric-' + key)?.focus({ preventScroll: true }); });
+    focusTargets.set('metric-' + key, select); metricControl.append(metricLabel, select); parent.append(metricControl);
+    if (!projected) { parent.append(element('p', 'metricool-chart-empty', 'This metric was not returned. Choose an available metric to view its chart.')); return; }
+    const value = element('div', 'metricool-kpi'); value.append(element('strong', '', format(projected.latest?.value ?? null)),
+      element('span', '', projected.latest ? 'Latest reported · ' + projected.latest.date : 'No reported value')); parent.append(value);
+    const figure = element('figure', 'metricool-chart'); figure.setAttribute('aria-label', NETWORKS[key] + ' daily ' + projected.metricLabel);
+    const finite = projected.points.filter(point => point.value !== null).map(point => point.value);
+    let min = Math.min(0, ...finite), max = Math.max(0, ...finite); if (min === max) max = min + 1;
+    const x = index => 10 + index / Math.max(1, projected.points.length - 1) * 980, y = value => 12 + (max - value) / (max - min) * 164;
+    const plot = element('div', 'metricool-plot-grid'), axis = element('div', 'metricool-y-axis'); axis.setAttribute('aria-hidden', 'true');
+    for (const ratio of [1, 2 / 3, 1 / 3, 0]) axis.append(element('span', '', compact(min + (max - min) * ratio)));
+    const svg = (tag, attributes = {}, content) => { const node = document.createElementNS ? document.createElementNS('http://www.w3.org/2000/svg', tag) : document.createElement(tag); for (const [name, value] of Object.entries(attributes)) node.setAttribute(name, String(value)); if (content !== undefined) node.textContent = content; return node; };
+    const graph = svg('svg', { viewBox: '0 0 1000 190', preserveAspectRatio: 'none', role: 'img', 'aria-label': `${NETWORKS[key]} ${projected.metricLabel}: ${projected.finiteCount} days with values. Missing days are gaps.` });
+    graph.append(svg('title', {}, projected.metricLabel + ' · ' + report.from + ' to ' + report.to));
+    for (const line of [12, 67, 122, 176]) graph.append(svg('path', { d: `M0 ${line}H1000`, class: 'metricool-chart-gridline', 'vector-effect': 'non-scaling-stroke' }));
+    for (const segment of projected.segments) {
+      if (segment.length > 1) graph.append(svg('path', { d: segment.map((point, index) => `${index ? 'L' : 'M'}${x(projected.points.indexOf(point))} ${y(point.value)}`).join(' '), class: 'metricool-chart-line', 'vector-effect': 'non-scaling-stroke' }));
+      for (const point of segment) graph.append(svg('path', { d: `M${x(projected.points.indexOf(point))} ${y(point.value)}l.01 .01`, class: 'metricool-chart-dot', 'vector-effect': 'non-scaling-stroke' }));
+    }
+    plot.append(axis, graph); figure.append(plot);
+    const dates = element('div', 'metricool-x-axis'); dates.setAttribute('aria-hidden', 'true');
+    const dateLabel = value => new Intl.DateTimeFormat(undefined, { month: 'short', day: 'numeric', timeZone: 'UTC' }).format(new Date(value + 'T12:00:00Z'));
+    for (const index of [0, Math.floor((projected.points.length - 1) / 2), projected.points.length - 1]) dates.append(element('span', '', dateLabel(projected.points[index].date)));
+    figure.append(dates);
+    const inspector = element('input', 'metricool-chart-range'), output = element('output', 'metricool-chart-inspection'); inspector.type = 'range'; inspector.min = '0'; inspector.max = String(projected.points.length - 1); inspector.step = '1';
+    const savedIndex = projected.points.findIndex(point => point.date === inspectionDates.get(key));
+    inspector.value = String(savedIndex >= 0 ? savedIndex : Math.max(0, projected.points.findIndex(point => point.date === projected.latest?.date))); inspector.setAttribute('aria-label', 'Inspect ' + NETWORKS[key] + ' ' + projected.metricLabel + ' by day'); focusTargets.set('inspect-' + key, inspector);
+    function inspect() { const point = projected.points[Number(inspector.value)]; inspectionDates.set(key, point.date); const content = `${point.date} · ${point.reported ? format(point.value) : 'Not reported'}`; output.textContent = content; inspector.setAttribute('aria-valuetext', content); }
+    inspector.addEventListener('input', inspect); inspect(); figure.append(inspector, output);
+    const caption = element('figcaption', '', projected.finiteCount + '/14 days with values · ' + report.from + ' – ' + report.to + (report.timezone ? ' · ' + report.timezone : ' · Dates as reported'));
+    figure.append(caption); parent.append(figure);
+    if (projected.finiteCount === 0) parent.append(element('p', 'metricool-chart-no-values', 'No numeric values reported for this metric.'));
+  }
   function paint() {
     if (!active()) { destroy(); return; }
+    const retainedFocus = [...focusTargets].find(([, node]) => node === document.activeElement)?.[0];
     focusTargets = new Map();
-    const panel = element('section', 'ch-card metricool-analytics'); panel.dataset.metricoolAnalytics = ''; panel.setAttribute('aria-label', 'Metricool analytics'); panel.setAttribute('aria-busy', String(busy));
-    const heading = element('header', 'ch-card-h'), title = element('div'); title.append(element('p', 'ch-eyebrow', 'ChicagoShots'), element('h2', '', 'Metricool analytics')); heading.append(title); panel.append(heading);
-    panel.append(element('p', 'an-source-note', 'Read-only reports from your Metricool account into ChicagoShots. This connection is separate from ChatGPT. $0 setup; no publishing or paid upgrade.'));
-    const status = element('p', 'an-source-note', busyNetwork ? busyNetwork === 'accounts' ? 'Checking connected Metricool accounts…' : 'Refreshing ' + NETWORKS[busyNetwork] + '…' : busy ? 'Checking Metricool…' : popup.pending ? 'Waiting for Metricool sign-in.' : !data ? 'Connection status is unverified.' : ({ disconnected: 'Metricool is not connected.', authorizing: 'Metricool sign-in is unfinished.', authorized: 'Metricool authorization is saved.', ready: 'Saved Metricool reports are available.', attention: 'Metricool needs attention. Refresh accounts or authorize again.' })[data.connection.state]); status.setAttribute('role', 'status'); panel.append(status);
+    const panel = element('section', 'metricool-analytics'); panel.dataset.metricoolAnalytics = ''; panel.setAttribute('aria-label', 'ChicagoShots Analytics'); panel.setAttribute('aria-busy', String(busy));
+    const heading = element('header', 'metricool-header'), title = element('div'); title.append(element('p', 'metricool-eyebrow', 'Social performance'), element('h2', '', 'ChicagoShots Analytics'));
+    const updated = data?.connection.lastRefreshedAt; title.append(element('p', 'metricool-updated', data?.connection.selectedBrand ? data.connection.selectedBrand.name + (updated ? ' · Updated ' + new Date(updated).toLocaleString() : '') : 'Your connected social accounts'));
+    heading.append(title); if (data?.connection.selectedBrand && data.canManage && canMutate) { const reload = button('↻ Refresh', () => void refresh(), 'refresh-all'); reload.setAttribute('aria-label', 'Refresh all connected'); heading.append(reload); } panel.append(heading);
+    const statusText = busyNetwork ? busyNetwork === 'accounts' ? 'Checking connected accounts…' : 'Refreshing ' + NETWORKS[busyNetwork] + '…' : busy ? 'Loading analytics…' : popup.pending ? 'Finish sign-in in the Metricool window.' : !data ? 'Analytics are unavailable.' : data.connection.state === 'disconnected' ? 'Connect Metricool to view your social analytics.' : !data.connection.selectedBrand ? 'Choose your ChicagoShots brand to continue.' : '';
+    if (statusText) { const status = element('p', 'metricool-status', statusText); status.setAttribute('role', 'status'); panel.append(status); }
     if (error) { const message = element('p', 'an-source-note', error); message.setAttribute('role', 'alert'); panel.append(message); }
     if (notice) { const message = element('p', 'an-source-note', notice); message.setAttribute('role', 'status'); panel.append(message); }
-    const controls = element('div', 'an-source-actions'); controls.append(button(popup.pending ? 'Close sign-in and check status' : 'Check connection', checkConnection, 'check'));
-    panel.append(controls);
     if (data && !popup.pending) {
       const c = data.connection, canWrite = canMutate && data.canManage;
-      if (!data.canManage) panel.append(element('p', 'an-source-note', 'Read-only access. Saved reports are available; connection changes and report refreshes are unavailable for this sign-in.'));
+      if (!data.canManage) panel.append(element('p', 'metricool-readonly', 'Read-only access.'));
       if (c.selectedBrand) {
-        const overview = element('section', 'metricool-overview'), top = element('div', 'metricool-overview-heading'), copy = element('div');
-        copy.append(element('p', 'ch-eyebrow', 'Selected brand'), element('h3', 'metricool-brand-name', c.selectedBrand.name));
-        const coverage = c.networks === undefined ? 'Connected accounts have not been checked.' : `${c.networks.length} connected ${c.networks.length === 1 ? 'network' : 'networks'}`;
-        copy.append(element('p', 'an-source-note', coverage + ` · ${data.reports.length} saved ${data.reports.length === 1 ? 'report' : 'reports'}.`)); top.append(copy);
-        if (canWrite) { const all = button('Refresh all connected', () => void refresh(), 'refresh-all'); all.className += ' btn-primary'; top.append(all); }
-        overview.append(top, element('p', 'metricool-refresh-note', 'Refresh is manual and requests 14 complete calendar days using each brand’s reporting dates. The current partial day is excluded.'));
+        const overview = element('section', 'metricool-overview');
         const available = keys(); if (!available.includes(view)) view = 'all';
         const navigation = element('div', 'metricool-network-nav'); navigation.setAttribute('role', 'group'); navigation.setAttribute('aria-label', 'Metricool report view');
-        for (const key of ['all', ...available]) { const node = button(key === 'all' ? 'All accounts' : NETWORKS[key], () => chooseView(key), 'view-' + key, false); node.setAttribute('aria-pressed', String(view === key)); navigation.append(node); }
+        for (const key of ['all', ...available]) { const node = button(key === 'all' ? 'All networks' : NETWORKS[key], () => chooseView(key), 'view-' + key, false); node.setAttribute('aria-pressed', String(view === key)); if (key === 'all') node.setAttribute('aria-label', 'All accounts'); navigation.append(node); }
         overview.append(navigation);
         if (!available.length) overview.append(element('p', 'an-source-note', c.networks === undefined ? canWrite ? 'Refresh all connected to check your accounts and load their reports.' : 'Connected accounts have not been checked. No saved reports are available.' : 'No supported accounts are linked to this brand. Saved reports will appear here when available.'));
         const cards = element('div', view === 'all' ? 'metricool-network-grid' + (available.length === 3 ? ' metricool-network-grid-three' : '') : 'metricool-network-detail');
         for (const key of view === 'all' ? available : [view]) {
           const report = data.reports.find(row => row.network === key), connected = c.networks?.includes(key), card = element('article', 'metricool-network-card'); card.dataset.metricoolNetwork = key; card.setAttribute('aria-label', NETWORKS[key] + ' analytics');
-          const cardHead = element('header', 'metricool-network-heading'); cardHead.append(element('h3', '', NETWORKS[key]), element('span', 'metricool-account-state', connected ? 'Connected' : c.networks === undefined ? 'Connection not checked' : 'Saved report'));
+          const cardHead = element('header', 'metricool-network-heading'); cardHead.append(element('h3', '', NETWORKS[key]), element('span', 'metricool-account-state', connected ? 'Connected' : c.networks === undefined ? 'Not checked' : 'Saved report'));
+          if (canWrite && connected) { const retry = button('↻', () => void refresh(key), 'refresh-' + key); retry.setAttribute('aria-label', 'Refresh ' + NETWORKS[key]); retry.title = 'Refresh ' + NETWORKS[key]; cardHead.append(retry); }
           card.append(cardHead);
           if (failures.has(key)) { const failure = element('p', 'metricool-network-error', failures.get(key)); failure.setAttribute('role', 'alert'); card.append(failure); }
           if (busyNetwork === key) { const progress = element('p', 'an-source-note', 'Refreshing… Saved values stay visible until the request completes.'); progress.setAttribute('role', 'status'); card.append(progress); }
-          if (report && view !== 'all') reportBody(report, card);
-          else if (report) {
-            card.append(element('p', 'metricool-report-period', report.from + ' – ' + report.to + ' · ' + (report.timezone || 'Dates as reported by Metricool')),
-              element('p', 'metricool-report-freshness', 'Observed ' + new Date(report.observedAt).toLocaleString() + '.'));
-            if (report.rows.length) {
-              const dateColumn = report.columns.findIndex(column => column.id === 'date');
-              let previewRow = report.rows[0], latestDate = '';
-              if (dateColumn >= 0) for (const row of report.rows) {
-                const value = row[dateColumn];
-                if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(value) || value < report.from || value > report.to) continue;
-                try { day(value); } catch { continue; }
-                if (value > latestDate) { latestDate = value; previewRow = row; }
-              }
-              card.append(element('p', 'metricool-preview-label', latestDate ? 'Latest reported day · ' + latestDate : 'Saved values'));
-              const preview = element('dl', 'metricool-report-preview');
-              for (const [index, column] of report.columns.slice(0, 4).entries()) preview.append(element('dt', '', column.label), element('dd', '', previewRow[index] === null ? 'Unavailable' : String(previewRow[index])));
-              card.append(preview);
-            } else card.append(element('p', 'an-source-note', 'No rows were returned. No values have been substituted.'));
-            if (report.partial) card.append(element('p', 'metricool-report-partial', 'Partial report. Only returned values are shown.'));
+          if (report) {
+            chart(report, key, card);
+            const raw = element('details', 'metricool-raw-data'); raw.append(element('summary', '', 'View data table')); reportBody(report, raw); card.append(raw);
           } else card.append(element('p', 'metricool-empty-report', 'No saved report yet.' + (canWrite ? ' Refresh this account to load its returned analytics.' : '')));
           const actions = element('div', 'an-source-actions');
-          if (view === 'all' && report) actions.append(button('View ' + NETWORKS[key] + ' report', () => chooseView(key), 'open-' + key, false));
-          if (canWrite && connected) actions.append(button('Refresh ' + NETWORKS[key], () => void refresh(key), 'refresh-' + key));
-          card.append(actions); cards.append(card);
+          cards.append(card);
         }
         overview.append(cards); panel.append(overview);
       }
       const settings = element('details', 'metricool-settings'); settings.open = settingsOpen || !c.selectedBrand;
       settings.addEventListener('toggle', () => { if (settings.isConnected) settingsOpen = settings.open; }); settings.append(element('summary', '', 'Connection and brand settings'));
       const settingsControls = element('div', 'an-source-actions');
+      settingsControls.append(button(popup.pending ? 'Close sign-in and check status' : 'Check connection', checkConnection, 'check'));
       if (canWrite) settingsControls.append(button(c.state === 'disconnected' ? 'Connect Metricool' : c.pending ? 'Start sign-in again' : 'Reconnect Metricool', () => {
         if (!active() || busy || popup.pending) return; const version = c.version; busy = true; data = null; error = notice = ''; paint();
         // popup.start opens synchronously before its first awaited native POST.
@@ -330,7 +361,9 @@ export function renderMetricoolAnalytics(container, options) {
       } else if (!c.brands.length && ['authorized', 'attention'].includes(c.state)) settings.append(element('p', 'an-source-note', 'No Metricool brands were returned. Check the brands available to your Metricool account.'));
       panel.append(settings);
     }
+    if (!data || popup.pending) panel.append(button(popup.pending ? 'Close sign-in and check status' : 'Check connection', checkConnection, 'check'));
     container.replaceChildren(panel);
+    if (retainedFocus) focusTargets.get(retainedFocus)?.focus({ preventScroll: true });
   }
   paint(); void run(() => client.load()); return controller;
 }

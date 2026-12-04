@@ -4,13 +4,13 @@
 import {
   store, session, currentTenantId, moneyView, fmtMoney,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261203-279";
-import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261203-279";
-import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261203-279";
-import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261203-279";
-import { createAnalyticsSourceClient, readAnalyticsBrowserSources, analyticsImportKey } from "./analytics-source-client.js?v=phantom-live-20261203-279";
-import { mountWorkflowActivity } from "./workflow-activity.js?v=phantom-live-20261203-279";
-import { renderMetricoolAnalytics } from "./metricool-analytics.js?v=phantom-live-20261203-279";
+} from "./store.js?v=phantom-live-20261203-280";
+import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261203-280";
+import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261203-280";
+import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261203-280";
+import { createAnalyticsSourceClient, readAnalyticsBrowserSources, analyticsImportKey } from "./analytics-source-client.js?v=phantom-live-20261203-280";
+import { mountWorkflowActivity } from "./workflow-activity.js?v=phantom-live-20261203-280";
+import { renderMetricoolAnalytics } from "./metricool-analytics.js?v=phantom-live-20261203-280";
 
 // V2 intentionally resets the old operations-first selection once so this
 // release opens on social media. After that, an explicit user choice sticks.
@@ -459,6 +459,7 @@ export function renderUnifiedAnalytics(body, options = {}) {
     const domains = availableDomains(state.data?.sources || [], tenantId), wanted = tenantId === "occasionally-odd" && state.selected === "workflows" ? "social" : state.selected;
     // Preserve a requested custom source while loading; never show stale values.
     const selected = state.status === "ready" ? preferredInitialDomain(domains, wanted) : wanted;
+    const metricoolView = selected === "metricool" && tenantId === "client-chicagoshots";
     if (state.status === "ready") state.selected = selected;
     // Keep the private read-only component and its verified in-memory snapshot
     // through shared-source/parent repaints. Domain changes explicitly dispose it.
@@ -469,31 +470,33 @@ export function renderUnifiedAnalytics(body, options = {}) {
     if (retainedMetricoolRoot) retainedMetricoolRoot.remove();
     else if (metricoolMount) { metricoolMount.controller.destroy(); metricoolMount = null; }
     body.innerHTML = `
-    <div class="an-domain-shell">
-      <section class="ch-card an-domain-picker">
-        <div class="ch-card-h">
-          <div><p class="ch-eyebrow">Media &amp; marketing</p><h3>Social analytics first</h3></div>
-          <div class="an-domain-controls">
+    <div class="an-domain-shell${metricoolView ? " an-metricool-view" : ""}">
+      <section class="${metricoolView ? "an-metricool-sourcebar" : "ch-card an-domain-picker"}">
+        <div class="${metricoolView ? "an-metricool-sourcebar-inner" : "ch-card-h"}">
+          ${metricoolView ? '<span class="an-metricool-source-label">Analytics</span>' : '<div><p class="ch-eyebrow">Media &amp; marketing</p><h3>Social analytics first</h3></div>'}
+          <div class="an-domain-controls${metricoolView ? " an-metricool-source-controls" : ""}">
             <select data-an-domain aria-label="Analytics source">${domains.map(domain => `<option value="${esc(domain.id)}"${domain.id === selected ? " selected" : ""}>${esc(domain.label)}</option>`).join("")}</select>
-            <select data-an-range aria-label="Time range">
+            <select data-an-range aria-label="Time range"${metricoolView ? " hidden" : ""}>
               <option value="7">7 days</option>
               <option value="30" selected>30 days</option>
               <option value="90">90 days</option>
             </select>
-            <select data-an-view aria-label="Visualization">
+            <select data-an-view aria-label="Visualization"${metricoolView ? " hidden" : ""}>
               <option value="overview" selected>Overview</option>
               <option value="trend">Trend</option>
               <option value="compare">Breakdown</option>
             </select>
-            ${state.canManage ? `<button class="an-icon-button" type="button" data-an-add-source title="Add a data source" aria-label="Add a data source"${state.busy ? " disabled" : ""}>+</button>` : ""}
+            ${state.canManage ? `<button class="an-icon-button" type="button" data-an-add-source title="Add a data source" aria-label="Add a data source"${state.busy ? " disabled" : ""}${metricoolView ? " hidden" : ""}>+</button>` : ""}
           </div>
         </div>
+        ${metricoolView ? '<div data-an-source-management hidden>' : ''}
         <div class="an-shared-status" aria-live="polite"><p${state.error ? ' role="alert"' : ""}>${esc(state.error || state.notice || (state.status === "loading" ? "Loading shared workspace sources…" : `${state.data?.sources.filter(source => !source.archived).length ?? "Unavailable"} shared custom sources · ${state.workspaceName}`))}</p><div class="an-source-actions"><button type="button" class="btn btn-ghost" data-an-shared-refresh${state.busy ? " disabled" : ""}>Refresh shared sources</button><button type="button" class="btn btn-ghost" data-an-browser-review>Review browser copies</button></div></div>
         ${state.canManage ? sourceCreationForm(state) : ""}${browserReview(state)}
         ${state.data?.sources.some(source => source.archived) ? `<details class="an-archived"><summary>Archived sources</summary>${state.data.sources.filter(source => source.archived).map(source => `<div><span>${esc(source.label)} · saved history retained</span>${state.canManage ? `<button type="button" class="btn btn-ghost" data-an-restore="${esc(source.id)}"${state.busy ? " disabled" : ""}>Restore</button>` : ""}</div>`).join("")}</details>` : ""}
+        ${metricoolView ? '</div>' : ''}
       </section>
       <div data-analytics-domain-root></div>
-      <details class="an-connections an-ops-report">
+      <details class="an-connections an-ops-report"${metricoolView ? " hidden" : ""}>
         <summary title="Open operations report"><b>Operations</b><span aria-hidden="true">↗</span></summary>
         <div data-managed-growth-report></div>
       </details>
@@ -538,7 +541,8 @@ export function renderUnifiedAnalytics(body, options = {}) {
       let domainRoot = body.querySelector("[data-analytics-domain-root]");
       if (retainedMetricoolRoot) { domainRoot.replaceWith(retainedMetricoolRoot); domainRoot = retainedMetricoolRoot; }
       if (!metricoolMount) metricoolMount = { root: domainRoot, controller: renderMetricoolAnalytics(domainRoot, { getTenant, getToken, getSessionId,
-        getIdentity: options.getIdentity, fetcher: options.fetcher, eventTarget: options.eventTarget, isActive: active }) };
+        getIdentity: options.getIdentity, fetcher: options.fetcher, eventTarget: options.eventTarget, windowObject: options.windowObject,
+        hydrateOnOpen: options.hydrateOnOpen, isActive: active }) };
     } else mountDomain(body.querySelector("[data-analytics-domain-root]"), selected, state);
   const opsRoot = body.querySelector("[data-managed-growth-report]");
   const opsDetails = body.querySelector(".an-ops-report");

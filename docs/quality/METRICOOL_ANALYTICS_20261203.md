@@ -4,6 +4,28 @@ Metricool supplies social analytics to PhantomForce. Content drafting, publishin
 competitor changes and website redesign are outside this change. The current
 Metricool budget is $0.
 
+## Charts first - build280
+
+The owner rejected the settings-heavy presentation. The primary view is now a
+compact social dashboard with per-network metric values, real daily charts,
+metric selection and an exact-day inspector. Raw tables and connection controls
+are collapsed secondary details. Parent Analytics source creation/import counts,
+disabled generic range controls and Operations no longer occupy this view; those
+features remain in their own analytics domains.
+
+Chart projection accepts only verified date columns and finite numeric measures.
+It orders exact dates over the report's fourteen-day calendar, keeps missing
+dates/nulls as gaps, and draws isolated observations as dots. A null on the latest
+reported date is unavailable rather than an older substituted value. It never
+sums follower snapshots, combines unlike network measures, or invents growth
+percentages. Unknown time schemas retain the raw table without a fabricated chart.
+
+On first open, a writable selected brand hydrates missing account inventory or
+reports once using the existing bounded sequential reader. Saved charts remain
+visible while loading and on isolated provider failures. There is no interval,
+automatic reauthorization or background polling. Subsequent reads use Refresh.
+Existing backend, grants, encrypted format and native authority are unchanged.
+
 ## All connected accounts - build279
 
 The owner confirmed the native connection and found the original single-report
