@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import net from "node:net";
 import os from "node:os";
 import path from "node:path";
@@ -8,10 +9,10 @@ import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(__dirname, "..");
-/* Responsive QA must not inherit whichever real account system happens to be
-   running on the developer machine. An explicit override can exercise a live
-   API, while the default keeps the local owner shortcut deterministic. */
-const apiOrigin = process.env.PHANTOMFORCE_RESPONSIVE_API_ORIGIN || "http://127.0.0.1:1";
+/* The default API is an owned synthetic HTTP server, never a dead port: an
+   unreachable upstream can invoke the real static server's recovery launcher.
+   An explicit operator override retains the existing live-API QA contract. */
+const explicitApiOrigin = process.env.PHANTOMFORCE_RESPONSIVE_API_ORIGIN;
 const chromeCandidates = [
   process.env.CHROME_PATH,
   "C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe",
@@ -143,7 +144,37 @@ async function waitForHttpOk(url, { timeoutMs = 15_000 } = {}) {
   throw new Error(`Timed out waiting for ${url}${lastError ? ` (${lastError.message})` : ""}`);
 }
 
-function spawnStaticServer(port) {
+async function startIsolatedApi() {
+  const counts = { health: 0, unavailable: 0 };
+  const server = createServer((request, response) => {
+    request.resume();
+    response.setHeader("content-type", "application/json; charset=utf-8");
+    response.setHeader("cache-control", "private, no-store");
+    if (new URL(request.url, "http://127.0.0.1").pathname === "/health") {
+      counts.health++;
+      response.writeHead(200);
+      response.end(JSON.stringify({ ok: true, service: "phantomforce-responsive-test-api", synthetic: true }));
+    } else {
+      counts.unavailable++;
+      response.writeHead(503);
+      response.end(JSON.stringify({ ok: false, error: "isolated_test_api_disabled", synthetic: true }));
+    }
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  return {
+    origin: `http://127.0.0.1:${server.address().port}`,
+    counts,
+    async close() {
+      server.closeAllConnections();
+      await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
+    },
+  };
+}
+
+function spawnStaticServer(port, apiOrigin) {
   const output = [];
   const child = spawn(process.execPath, [
     path.join(repoRoot, "ops", "admin-live", "admin-static-server.mjs"),
@@ -1273,11 +1304,17 @@ async function main() {
   const userDataDir = path.join(os.tmpdir(), `phantomforce-responsive-chrome-${process.pid}-${Date.now()}`);
   mkdirSync(screenshotDir, { recursive: true });
 
-  const staticServer = spawnStaticServer(staticPort);
+  let isolatedApi = null;
+  let staticServer = null;
   let chrome = null;
   let cdp = null;
   const results = [];
   try {
+    // Keep the healthy stub alive until BOTH consumers have actually stopped.
+    // No request can reach a dead default upstream during boot or teardown.
+    if (!explicitApiOrigin) isolatedApi = await startIsolatedApi();
+    const apiOrigin = explicitApiOrigin || isolatedApi.origin;
+    staticServer = spawnStaticServer(staticPort, apiOrigin);
     await waitForHttpOk(`${baseUrl}/health`, { timeoutMs: 15_000 });
     chrome = await spawnChrome(debugPort, userDataDir);
     const wsUrl = await openPageTarget(debugPort);
@@ -1285,6 +1322,7 @@ async function main() {
     await cdp.send("Page.enable");
     await cdp.send("Runtime.enable");
     await cdp.send("Network.enable");
+    if (isolatedApi) await cdp.send("Network.setBlockedURLs", { urls: ["https://*"] });
     const workspaceTransition = skipAtomicWorkspaceTransition
       ? { skipped: true, reason: "targeted workspace visual QA" }
       : await verifyAtomicWorkspaceTransition(cdp, baseUrl);
@@ -1300,6 +1338,14 @@ async function main() {
       }
     }
 
+    const staticHealth = isolatedApi
+      ? await fetch(`${baseUrl}/health`, { cache: "no-store" }).then(response => response.json())
+      : null;
+    if (isolatedApi) {
+      assert.equal(staticHealth.api_origin, isolatedApi.origin, "The static server must use only the owned default API fixture.");
+      assert.equal(staticHealth.api_recovery_last_result, "never", "Isolated responsive QA must never invoke native API recovery.");
+      assert.ok(isolatedApi.counts.unavailable > 0, "The browser must exercise the synthetic unavailable API boundary.");
+    }
     const summary = {
       ok: true,
       checkedAt: new Date().toISOString(),
@@ -1308,6 +1354,13 @@ async function main() {
       viewports,
       cases: results.length,
       workspaceTransition,
+      apiIsolation: isolatedApi ? {
+        mode: "synthetic-loopback",
+        service: "phantomforce-responsive-test-api",
+        unavailableRequests: isolatedApi.counts.unavailable,
+        healthRequests: isolatedApi.counts.health,
+        nativeRecoveryResult: staticHealth.api_recovery_last_result,
+      } : { mode: "explicit-operator-override" },
       screenshots: screenshotDir,
       report: path.join(runDir, "report.json"),
       checks: [
@@ -1341,7 +1394,12 @@ async function main() {
   } finally {
     cdp?.close();
     await stopProcess(chrome);
-    await stopProcess(staticServer.child);
+    await stopProcess(staticServer?.child);
+    // A false cleanup success must not tear down the healthy upstream while
+    // a still-running static fixture could interpret that as a recovery need.
+    assert.ok(!staticServer?.child || staticServer.child.exitCode !== null || staticServer.child.signalCode !== null,
+      "Static fixture must exit before its isolated API is closed.");
+    await isolatedApi?.close();
     try {
       rmSync(userDataDir, { recursive: true, force: true });
     } catch {
