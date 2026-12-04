@@ -122,3 +122,7 @@ Keep both editors; the owner revoked their removal. Make actual Deliverables rea
 ## 2026-12-04 - Exact business actions and evidence-based readiness
 
 AI status must distinguish configured credentials, service health and completed model execution. First hydration performs scoped reads; explicit manual refresh remains available. Organization actions target only the selected business and preserve their captured identity/version through preview and publish. Legacy verified configuration authority does not imply database people membership. Simplify retained media controls while keeping every action and actual file preparation. See OPERATOR_READINESS_20261204.md.
+
+## 2026-12-04 - Employee admission and available observations
+
+Invitation creation exposes the returned link for explicit private sharing, without claiming email delivery. Account links must work for restored sessions without automatic logout. Admission preserves existing roles; owner/removal operations use current database authority and atomic invariants. Analytics headlines show the selected metric's latest available dated observation while keeping newer nulls and gaps visible. The account report remains14 days, actual video content coverage is unresolved, and source-only rollback requires the compatible reader for new fragment links. See EMPLOYEE_ANALYTICS_READINESS_20261204.md.

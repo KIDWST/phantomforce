@@ -14,11 +14,13 @@ const stamp = new Date().toISOString().replace(/[:.]/gu, '-'), artifacts = path.
 const chromePath = [process.env.CHROME_PATH, 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', '/usr/bin/google-chrome', '/usr/bin/chromium'].filter(Boolean).find(existsSync); assert.ok(chromePath, 'Chrome is required.');
 const A = 'phantomforce-internal', B = 'client-chicagoshots';
 let mode = 'normal', role = 'owner', held = [], checks = 0, browser, cdp;
-const requests = [], screenshots = [], failures = [], pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const invitationToken = 'I'.repeat(43), createdInvitations = new Map(); let invitationAccepted = false, generatedLink = '';
+const requests = [], screenshots = [], failures = [], navigationTokenChecks = [], pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const check = (value, message) => { assert.ok(value, message); checks++; };
 const styles = [...readFileSync(path.join(root, 'app/index.html'), 'utf8').matchAll(/<link[^>]+rel="stylesheet"[^>]+href="([^"]+)"/gu)].map(row => row[1]).filter(href => href.startsWith('/app/'));
 const server = createServer((request, response) => {
   const url = new URL(request.url, 'http://127.0.0.1'), json = (status, value) => { response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'private, no-store' }); response.end(JSON.stringify(value)); };
+  navigationTokenChecks.push(!request.url.includes(invitationToken));
   if (url.pathname === '/health') return json(200, { ok: true, service: 'synthetic-organization-scope-fixture' });
   if (url.pathname === '/fixture') {
     response.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' });
@@ -29,12 +31,27 @@ const server = createServer((request, response) => {
       window.fixture.switch('${B}');
     </script></body></html>`); return;
   }
+  if (url.pathname === '/app/') {
+    response.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
+    response.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">${styles.map(href => `<link rel="stylesheet" href="${href}">`).join('')}</head><body><main class="settings-operator"><div id="gate"><section id="card"></section></div><div id="panel" class="set-tab-panel"></div></main><script type="module">
+      import{ctx,session}from'/app/js/store.js?v=${build}';import{mountAccountAccessGate}from'/app/js/account-access-gate.js?v=${build}';import{renderOrganizationPanel}from'/app/js/organization.js?v=${build}';
+      session.clear();ctx.session=null;window.fixture={authUrlChecks:[],entered:0};const realFetch=window.fetch.bind(window);window.fetch=(input,options)=>{fixture.authUrlChecks.push(!location.href.includes('invite_token')&&!location.href.includes(${JSON.stringify(invitationToken)}));return realFetch(input,options)};
+      mountAccountAccessGate({card:document.querySelector('#card'),gate:document.querySelector('#gate'),customerApp:true,required:true,workspaceProfileChoices:()=>'',normalizeWorkspaceProfile:value=>value,saveWorkspaceProfile:()=>{},onEnter(){fixture.entered++;document.querySelector('#gate').hidden=true;renderOrganizationPanel(document.querySelector('#panel'))}});
+    </script></body></html>`); return;
+  }
   if (!url.pathname.startsWith('/app/')) {
     let text = ''; request.on('data', chunk => { text += chunk; }); request.on('end', () => {
-      const body = text ? JSON.parse(text) : null, tenant = request.headers['x-phantomforce-business']; requests.push({ path: url.pathname, method: request.method, tenant, nativeSession: request.headers['x-phantomforce-session'], body });
+      const body = text ? JSON.parse(text) : null, tenant = request.headers['x-phantomforce-business']; requests.push({ path: url.pathname, method: request.method, tenant, nativeSession: request.headers['x-phantomforce-session'], body: url.pathname.startsWith('/auth/') ? { keys: Object.keys(body || {}).sort(), ...(url.pathname.endsWith('/accept') ? { exactToken: body.token === invitationToken } : {}) } : body });
+      if (url.pathname === '/sessions') return json(200, { auth: { databaseAuthEnabled: true, databaseReachable: true, customerAuthEnabled: true } });
+      if (url.pathname === '/auth/invitations/accept') { if (invitationAccepted || body?.token !== invitationToken) return json(400, { ok: false, error: 'invitation_already_accepted' }); invitationAccepted = true; return json(200, { ok: true, userId: 'synthetic-employee', orgId: B }); }
+      if (url.pathname === '/auth/login') { role = 'member'; return json(200, { ok: true, token: 'synthetic-employee-token', session: { id: 'synthetic-employee-session', label: 'Synthetic teammate', email: 'synthetic@example.test', orgId: B, orgRole: 'member', memberships: [{ orgId: B, role: 'member' }] } }); }
       if (url.pathname === '/orgs') return json(mode === 'denied' ? 403 : 200, mode === 'denied' ? { ok: false, error: 'Forbidden' } : { ok: true, organizations: [{ id: A, name: 'Private A organization', role: 'owner' }, { id: B, name: 'Private B organization', role }] });
       if (url.pathname.endsWith('/members')) return json(200, { ok: true, members: [{ userId: 'synthetic-member', name: tenant === A ? 'Private A teammate' : 'Private B teammate', email: tenant === A ? 'a@example.test' : 'b@example.test', role: 'member', joinedAt: '2026-01-01' }] });
-      if (url.pathname.endsWith('/invitations')) return json(mode === 'deny-mutation' && request.method === 'POST' ? 403 : 200, mode === 'deny-mutation' && request.method === 'POST' ? { ok: false, error: 'Forbidden' } : { ok: true, invitations: [{ id: 'synthetic-invite', email: 'pending@example.test', role: 'member', status: 'pending', expiresAt: '2026-12-20' }] });
+      if (url.pathname.endsWith('/invitations')) {
+        if (mode === 'deny-mutation' && request.method === 'POST') return json(403, { ok: false, error: 'Forbidden' });
+        if (request.method === 'POST') { const invitation = { id: 'synthetic-created-invite', email: body.email, role: body.role, expiresAt: new Date(Date.now() + 86400000).toISOString() }; createdInvitations.set(tenant, invitation); return json(200, { ok: true, invitation, token: invitationToken, accept_endpoint: '/auth/invitations/accept' }); }
+        return json(200, { ok: true, invitations: [{ id: 'synthetic-invite', email: 'pending@example.test', role: 'member', status: 'pending', expiresAt: '2026-12-20' }, ...(createdInvitations.has(tenant) ? [{ ...createdInvitations.get(tenant), status: 'pending' }] : [])] });
+      }
       if (url.pathname === '/phantom-ai/customization/config') return json(200, { ok: true, tenant_id: tenant, can_manage_configuration: role === 'owner', configuration: { tenantId: tenant, version: 5, orgType: 'business', modules: [{ id: 'dashboard', label: 'Dashboard', enabled: true, roles: ['owner', 'admin'] }, { id: 'crm', label: 'Relationships', enabled: true, roles: ['owner', 'admin'] }] } });
       if (url.pathname === '/phantom-ai/customization/preview') { if (mode === 'hold-preview') { held.push(() => json(200, { ok: true, preview: { valid: true } })); return; } return json(200, { ok: true, preview: { valid: true } }); }
       if (url.pathname === '/phantom-ai/customization/publish') return json(200, { ok: true });
@@ -55,7 +72,7 @@ try {
   let target; for (let i = 0; i < 100; i++) { try { target = await fetch(`http://127.0.0.1:${port}/json/new?about:blank`, { method: 'PUT' }).then(r => r.json()); break; } catch { await pause(100); } } assert.ok(target?.webSocketDebuggerUrl); cdp = connect(target.webSocketDebuggerUrl);
   await cdp.send('Page.enable'); await cdp.send('Runtime.enable'); await cdp.send('Network.enable');
   await cdp.send('Network.setBlockedURLs', { urls: ['https://*', 'ws://*', 'wss://*', 'http://localhost:*', 'http://127.0.0.1:5190/*', 'http://127.0.0.1:5177/*'] });
-  await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `(()=>{const real=fetch.bind(window);window.fetch=(input,options)=>{const url=new URL(typeof input==='string'?input:input.url,location.href);return url.origin===location.origin?real(input,options):Promise.resolve(new Response('{"ok":false}',{status:503,headers:{'content-type':'application/json'}}))}})()` });
+  await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `(()=>{window.fixtureClipboard=[];Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async value=>{window.fixtureClipboard.push(value)}}});const real=fetch.bind(window);window.fetch=(input,options)=>{const url=new URL(typeof input==='string'?input:input.url,location.href);return url.origin===location.origin?real(input,options):Promise.resolve(new Response('{"ok":false}',{status:503,headers:{'content-type':'application/json'}}))}})()` });
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1050, deviceScaleFactor: 1, mobile: false });
   await cdp.send('Page.navigate', { url: base + '/fixture' }); await wait(`document.querySelector('[data-org-invite-form]')&&document.body.innerText.includes('Private B teammate')`, 'Selected B owner panel did not load.');
   check(await evaluate(`!document.body.innerText.includes('Private A organization')&&!document.body.innerText.includes('a@example.test')`), 'First owned A never appears in selected B people UI.');
@@ -73,6 +90,26 @@ try {
   await wait(`document.body.innerText.includes('Invitation created for synthetic@example.test')`, 'Synthetic invite did not finish.');
   check(requests.filter(r => r.path === '/orgs/' + B + '/invitations' && r.method === 'POST').length === 1, 'One explicit synthetic invite targets B.');
   check(await evaluate(`!document.body.innerText.includes('Invitation sent')`), 'Created invite is not misreported as delivered email.');
+  await wait(`!!document.querySelector('[data-org-invite-link]')`, 'The freshly confirmed invitation link did not appear.');
+  generatedLink = await evaluate(`document.querySelector('[data-org-invite-link]').value`);
+  const inviteUrl = new URL(generatedLink);
+  check(inviteUrl.origin === 'https://app.phantomforce.online' && inviteUrl.pathname === '/app/' && inviteUrl.search === '' && inviteUrl.hash === '#invite_token=' + invitationToken, 'The owner receives only the canonical fragment-based acceptance link.');
+  check(await evaluate(`fixtureClipboard.length===0&&document.body.innerText.includes('No email has been sent')`), 'Link creation never sends email or copies without the owner gesture.');
+  check(await evaluate(`[localStorage,sessionStorage].every(storage=>Object.keys(storage).every(key=>!String(storage.getItem(key)).includes(${JSON.stringify(invitationToken)})))`), 'The one-time invitation secret is absent from browser storage.');
+  await screenshot('invitation-link-B-390');
+  await evaluate(`window.oldInviteField=document.querySelector('[data-org-invite-link]');document.querySelector('[data-org-invite-copy]').click()`);
+  await wait(`document.body.innerText.includes('Invitation link copied')`, 'Explicit clipboard copy did not settle.');
+  check(await evaluate(`fixtureClipboard.length===1&&fixtureClipboard[0]===${JSON.stringify(generatedLink)}&&oldInviteField.value===''`), 'The clipboard stub receives the exact link once and stale input nodes are scrubbed.');
+  await evaluate(`window.staleInviteCopy=document.querySelector('[data-org-invite-copy]');window.staleInviteField=document.querySelector('[data-org-invite-link]');window.fixture.switch('${A}');staleInviteCopy.click()`);
+  await wait(`document.body.innerText.includes('Private A teammate')`, 'The issued link did not leave with its selected organization.');
+  check(await evaluate(`staleInviteField.value===''&&fixtureClipboard.length===1&&!document.querySelector('[data-org-invite-link]')`), 'A workspace switch clears the displayed secret and makes captured Copy controls inert.');
+  await evaluate(`window.fixture.switch('${B}')`); await wait(`!!document.querySelector('[data-org-invite-form]')`, 'B did not reload after clearing the invitation link.');
+  check(await evaluate(`!document.querySelector('[data-org-invite-link]')`), 'Reloading pending invitation metadata cannot reconstruct the one-time link.');
+  await evaluate(`document.querySelector('[data-org-invite-email]').value='synthetic@example.test';document.querySelector('[data-org-invite-form]').requestSubmit()`); await wait(`!!document.querySelector('[data-org-invite-link]')`, 'The detach scenario did not receive its new explicit link.');
+  await evaluate(`window.detachedInviteField=document.querySelector('[data-org-invite-link]');window.detachedPanel=document.querySelector('#panel');detachedPanel.remove()`);
+  await wait(`detachedInviteField.value===''`, 'Unmounting the panel retained the one-time invitation secret.');
+  await evaluate(`document.querySelector('main').append(detachedPanel);window.fixture.switch('${B}')`); await wait(`!!document.querySelector('[data-org-invite-form]')`, 'B panel did not reopen after detach.');
+  check(await evaluate(`!document.querySelector('[data-org-invite-link]')`), 'A detached panel cannot restore a previously issued secret when reopened.');
   mode = 'hold-preview';
   await evaluate(`document.querySelector('[data-org-matrix="crm:member"]').click();document.querySelector('[data-org-matrix-save]').click()`); for (let i = 0; i < 60 && !held.length; i++) await pause(50); check(held.length === 1, 'Actual preview request is held.');
   check(await evaluate(`[...document.querySelectorAll('[data-org-matrix],[data-org-role]')].every(e=>e.disabled)&&!document.querySelector('[data-org-invite-form]')&&!document.querySelector('[data-org-type]')`), 'All mutation controls are disabled or removed while snapshot is pending.');
@@ -88,6 +125,20 @@ try {
   await evaluate(`document.querySelector('[data-org-type="full_force"]').click()`); await wait(`document.body.innerText.includes('Organization set up as Full Force')`, 'Legacy profile publish did not finish.');
   const last = requests.filter(r => r.path.endsWith('/publish')).at(-1); check(last.body.tenant_id === B && last.body.expected_version === 5, 'Legacy configuration uses verified selected tenant and original CAS version.');
   check(!requests.slice(legacyStart).some(r => r.path.includes('/invitations')), 'Legacy configuration cannot send invitations.');
+  await cdp.send('Page.navigate', { url: base + inviteUrl.pathname + inviteUrl.search + inviteUrl.hash });
+  await wait(`!!document.querySelector('[data-auth-form=invite]')`, 'The actual account gate did not recognize the generated fragment link.');
+  check(await evaluate(`location.hash===''&&!location.search.includes('invite_token')&&fixture.authUrlChecks.length>0&&fixture.authUrlChecks.every(Boolean)`), 'The gate scrubs the token before its first actual authentication request.');
+  check(navigationTokenChecks.every(Boolean), 'A generated fragment invitation never enters any fixture HTTP target.');
+  await screenshot('employee-accept-390');
+  await evaluate(`(()=>{const form=document.querySelector('[data-auth-form=invite]');form.querySelector('[name=name]').value='Synthetic teammate';form.querySelector('[name=password]').value='synthetic-password';form.requestSubmit();form.requestSubmit()})()`);
+  await wait(`document.body.innerText.includes('Invitation accepted. Sign in')`, 'The account gate did not complete explicit synthetic acceptance.');
+  const accepts = requests.filter(request => request.path === '/auth/invitations/accept');
+  check(accepts.length === 1 && accepts[0].body.exactToken === true && accepts[0].body.keys.join(',') === 'name,password,token', 'One explicit submission sends the exact returned token once without logging token or password bodies.');
+  check(await evaluate(`[localStorage,sessionStorage].every(storage=>Object.keys(storage).every(key=>!String(storage.getItem(key)).includes(${JSON.stringify(invitationToken)})))`), 'Acceptance does not persist its one-time token.');
+  await evaluate(`(()=>{const form=document.querySelector('[data-auth-form=signin]');form.querySelector('[name=identifier]').value='synthetic@example.test';form.querySelector('[name=password]').value='synthetic-password';form.requestSubmit()})()`);
+  await wait(`fixture.entered===1&&document.body.innerText.includes('Private B teammate')`, 'The invited employee did not enter the selected workspace after sign-in.');
+  check(await evaluate(`!document.querySelector('[data-org-invite-form]')&&!document.querySelector('[data-org-type]')&&[...document.querySelectorAll('[data-org-role],[data-org-matrix]')].every(node=>node.disabled)`), 'The joined member reaches its organization with the real read-only role fence intact.');
+  await screenshot('employee-workspace-390');
   check(cdp.errors.length === 0, 'No uncaught stale-load/browser errors: ' + cdp.errors.join('; '));
 } catch (error) { failures.push(error.stack); try { if (cdp) { writeFileSync(path.join(artifacts, 'failure.txt'), await evaluate('document.body.innerText')); await screenshot('failure'); } } catch {} }
 finally { for (const deliver of held.splice(0)) { try { deliver(); } catch {} } cdp?.close(); if (browser && browser.exitCode === null) { const exited = new Promise(resolve => browser.once('exit', resolve)); browser.kill(); await Promise.race([exited, pause(2500)]); } server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }

@@ -32,7 +32,8 @@ function freeze(value) { if (value && typeof value === 'object') { for (const ch
 /** Returns null so the caller can retain its raw table when time/number
  * semantics cannot be established. A selected unavailable metric never silently
  * changes into another metric. latest always means the latest returned date,
- * including its null, rather than an older non-null observation. */
+ * including its null. latestAvailable separately identifies the selected
+ * metric's most recent actual numeric observation, including a real zero. */
 export function projectMetricoolChart(report, options = {}) {
   if (!options || typeof options !== 'object' || Array.isArray(options)) return null;
   const { metricId } = options;
@@ -87,7 +88,13 @@ export function projectMetricoolChart(report, options = {}) {
   if (segment.length) segments.push(segment);
   const finiteCount = points.filter(point => point.value !== null).length, latestRow = rows.at(-1);
   const latest = latestRow ? { date: latestRow.date, value: latestRow.values[selected.index] === 0 ? 0 : latestRow.values[selected.index] } : null;
+  let latestAvailable = null;
+  for (let index = rows.length - 1; index >= 0; index--) {
+    if (rows[index].values[selected.index] === null) continue;
+    latestAvailable = { date: rows[index].date, value: rows[index].values[selected.index] };
+    break;
+  }
   return freeze({ network: report.network, from: report.from, to: report.to,
     metrics: candidates.map(({ id, label, sourceLabel }) => ({ id, label, sourceLabel })), metricId: selected.id, metricLabel: selected.label,
-    points, segments, latest, finiteCount, reportedCount: rows.length, singlePoint: finiteCount === 1, hasLine: segments.some(segment => segment.length >= 2) });
+    points, segments, latest, latestReturned: latest, latestAvailable, finiteCount, reportedCount: rows.length, singlePoint: finiteCount === 1, hasLine: segments.some(segment => segment.length >= 2) });
 }

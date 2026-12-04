@@ -148,6 +148,23 @@ try {
     doc(key).status = 200; ready(key); await click('check'); await until('document.querySelectorAll("[data-metricool-network]").length===3', 'Ready recovery missing'); doc(key).status = 403; await click('check'); await until('!qa.controller.active()', 'Access-denied teardown missing');
     check(await evaluate('!document.querySelector("table")&&!document.querySelector("form")&&!document.body.textContent.includes("ChicagoShots fixture")'), width + ' actual access denial clears private tables, names and forms');
   }
+  for (const width of [390, 1440]) {
+    const key = 'latest-available-' + width; ready(key);
+    const datedReport = { network: 'instagram', from: '2026-11-20', to: '2026-12-03', observedAt: '2026-12-04T12:00:00Z', timezone: 'America/Chicago', partial: true,
+      columns: [{ id: 'date', label: 'Reported date' }, { id: 'IGEV05', label: 'Instagram Evolution > Views' }, { id: 'IGEV01', label: 'Instagram Evolution > Followers' }, { id: 'IGEV06', label: 'Instagram Evolution > Reach' }],
+      rows: [['2026-12-03', null, null, 0], ['2026-12-01', 148, null, null], ['2026-12-02', 40, 414, null]] };
+    Object.assign(doc(key), { report: datedReport, reports: [datedReport], networks: ['instagram'] });
+    await visit(width, key); await until('document.querySelector(".metricool-kpi strong")?.textContent==="40"', 'Latest available actual observation missing');
+    const before = callsFor(key).length;
+    check(await evaluate('document.querySelector(".metricool-kpi span").textContent==="Latest available · 2026-12-02"&&document.body.textContent.includes("Most recent returned date 2026-12-03 · Value unavailable.")'), width + ' latest available headline labels Dec2 while disclosing the newer missing Dec3 value');
+    check(await evaluate('document.querySelector(".metricool-chart-inspection").textContent==="2026-12-03 · Unavailable"&&document.querySelectorAll(".metricool-chart-dot").length===2&&document.querySelector("figcaption").textContent.includes("2/14 days with values")'), width + ' later null remains missing in the actual daily chart and default day inspector');
+    await capture('latest-available-' + width);
+    await evaluate('{const select=document.querySelector("select[name=metric-instagram]");select.value="IGEV01";select.dispatchEvent(new Event("change",{bubbles:true}))}');
+    check(await evaluate('document.querySelector(".metricool-kpi strong").textContent==="414"&&document.querySelector(".metricool-kpi span").textContent==="Latest available · 2026-12-02"&&document.querySelector(".metricool-chart-inspection").textContent==="2026-12-03 · Unavailable"'), width + ' metric changes recompute their own actual observation without relabeling the latest missing day');
+    await evaluate('{const select=document.querySelector("select[name=metric-instagram]");select.value="IGEV06";select.dispatchEvent(new Event("change",{bubbles:true}))}');
+    check(await evaluate('document.querySelector(".metricool-kpi strong").textContent==="0"&&document.querySelector(".metricool-kpi span").textContent==="Latest available · 2026-12-03"&&!document.body.textContent.includes("Most recent returned date")&&document.querySelector(".metricool-chart-inspection").textContent==="2026-12-03 · 0"'), width + ' real zero is the latest available value and removes the obsolete missing-value notice');
+    check(callsFor(key).length === before && callsFor(key).every(row => row.method === 'GET'), width + ' switching between dated observations makes no refresh or provider request');
+  }
   const partial = 'partial-refresh'; ready(partial); doc(partial).version = 10; delete doc(partial).networks; doc(partial).failNetwork = 'facebook';
   doc(partial).reports.find(row => row.network === 'facebook').rows.at(-1)[1] = 777;
   await visit(390, partial); await until('document.querySelector("[data-metricool-action=refresh-all]")', 'Unknown inventory overview missing');

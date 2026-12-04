@@ -39,6 +39,7 @@ const requests = [], outcomes = [], tokens = new Map(), challenges = new Map();
 let sequence = 0, legacyOnly = false, signupCount = 0, holdLogout = false, authUnavailableOnce = false;
 const pendingLogoutReplies = [];
 const scriptedLoginResponses = [];
+const invitationToken = 'N'.repeat(43); let invitationAccepts = 0;
 const businesses = [{ id: 'phantomforce-internal', businessId: 'phantomforce', name: 'PhantomForce' }, { id: 'occasionally-odd', businessId: 'occasionally-odd', name: 'Occasionally Odd' }];
 const ownerSession = () => ({ id: 'access-owner-fixture', label: 'Owner fixture', orgId: 'phantomforce-internal', orgRole: 'owner', workspaceProfile: 'business', isSuperAdmin: true, canManageAccess: true, memberships: businesses.map(b => ({ orgId: b.id, orgName: b.name, role: 'owner' })) });
 const customerSession = () => ({ id: 'access-customer-fixture', label: 'Customer fixture', orgId: 'occasionally-odd', orgRole: 'member', workspaceProfile: 'business', isSuperAdmin: false, canManageAccess: false, memberships: [{ orgId: 'occasionally-odd', orgName: 'Occasionally Odd', role: 'member' }] });
@@ -54,7 +55,7 @@ const server = createServer(async (request, response) => {
   if (!pathname.startsWith('/app/')) {
     let body = {}; if (!['GET', 'HEAD'].includes(request.method)) { let raw = ''; for await (const chunk of request) raw += chunk; body = JSON.parse(raw || '{}'); }
     // Only record body keys and result classes, never credentials or tokens.
-    requests.push({ path: pathname, method: request.method, keys: Object.keys(body).sort() });
+    requests.push({ path: pathname, method: request.method, keys: Object.keys(body).sort(), ...(pathname === '/auth/invitations/accept' ? { exactToken: body.token === invitationToken } : {}) });
     const token = String(request.headers.authorization || '').replace(/^Bearer /, ''), current = tokens.get(token);
     if (request.method === 'GET' && pathname === '/sessions') { if (authUnavailableOnce) { authUnavailableOnce = false; return json(200, { auth: { databaseAuthEnabled: false, databaseReachable: false, customerAuthEnabled: false, ownerProductionAuthEnabled: false }, sessions: [] }); } return json(200, { auth: { databaseAuthEnabled: !legacyOnly, customerAuthEnabled: !legacyOnly, ownerProductionAuthEnabled: legacyOnly, productionReady: true, ownerLoginKeyConfigured: true }, sessions: [] }); }
     if (request.method === 'GET' && pathname === '/session') return current ? json(200, { ok: true, session: current }) : json(401, { ok: false });
@@ -77,6 +78,12 @@ const server = createServer(async (request, response) => {
     }
     if (request.method === 'POST' && pathname === '/auth/logout') { tokens.delete(token); if (holdLogout) { pendingLogoutReplies.push(() => json(200, { ok: true })); return; } return json(200, { ok: true }); }
     if (request.method === 'POST' && pathname === '/auth/signup') { signupCount++; return json(200, { ok: true, workspaceProfile: { id: 'business' }, userId: 'new-customer-fixture' }); }
+    if (request.method === 'POST' && pathname === '/auth/invitations/accept') {
+      invitationAccepts++;
+      if (body.token !== invitationToken) return json(400, { ok: false, error: 'invitation_not_found' });
+      if (invitationAccepts === 1) return json(400, { ok: false, error: 'invitation_expired' });
+      return json(200, { ok: true, userId: 'invited-account-fixture', orgId: 'invited-organization-fixture' });
+    }
     if (request.method === 'GET' && pathname === '/api/business-workspaces') {
       if (!current) return json(401, { error: 'auth_required' });
       const available = current.isSuperAdmin ? businesses : current.id === 'owner-admin' ? [{ id: 'phantomforce', businessId: 'phantomforce', name: 'PhantomForce' }] : businesses.filter(b => b.id === current.orgId);
@@ -154,6 +161,31 @@ try {
   assert.ok(await evaluate(cdp, `Boolean(document.querySelector('[data-os-menu-nav="adminos"]') && document.querySelector('[data-os-menu-nav="developer"]'))`), 'Successful admin form must expose the real admin tools');
   await capture('verified-owner-menu-390.png');
   await evaluate(cdp, `document.querySelector('[data-os-menu-btn]').click()`);
+  // A restored identity must not bypass an invitation's intended account action.
+  // Record URL cleanliness only; no credential or invitation token is logged.
+  const priorOwnerToken = [...tokens.keys()][0], invitationStart = requests.length;
+  await cdp.send('Page.addScriptToEvaluateOnNewDocument', { source: `(()=>{window.qaGateUrls=[];const real=fetch.bind(window);window.fetch=(input,options)=>{const url=new URL(typeof input==='string'?input:input.url,location.href);if(url.pathname==='/sessions'||url.pathname==='/session'||url.pathname.startsWith('/auth/'))qaGateUrls.push({path:url.pathname,clean:!location.href.includes('invite_token')&&!location.href.includes(${JSON.stringify(invitationToken)})});return real(input,options)}})()` });
+  await cdp.send('Page.navigate', { url: base + '/app/index.html#invite_token=' + invitationToken });
+  await waitFor(cdp, `!document.querySelector('[data-gate]').hidden&&document.querySelector('[data-auth-form="invite"]')`, 'An already signed-in owner must see the actual Join workspace gate for an invitation fragment');
+  assert.ok(await evaluate(cdp, `location.hash===''&&!location.search.includes('invite_token')&&qaGateUrls.length>0&&qaGateUrls.every(row=>row.clean)`), 'The full app must scrub the invite before its first session/auth request');
+  assert.deepEqual(await identity(), { owner: true, tokenPresent: true, sessionPresent: true, tenant: 'phantomforce-internal' }, 'An intended invitation gate must preserve the restored verified owner identity');
+  assert.ok(await evaluate(cdp, `(async()=>{const core=await ${coreExpression};return core.session.token()===${JSON.stringify(priorOwnerToken)}})()`), 'Opening the invite cannot silently replace the current credential');
+  assert.equal(requests.slice(invitationStart).some(row => row.path === '/auth/invitations/accept' || row.path === '/auth/logout'), false, 'Navigation cannot accept or revoke without a separate explicit action');
+  await capture('signed-in-owner-invitation-390.png');
+  await evaluate(cdp, `(()=>{const form=document.querySelector('[data-auth-form="invite"]');form.elements.name.value='Invited fixture';form.elements.password.value='fixture-password';form.requestSubmit()})()`);
+  await waitFor(cdp, `document.querySelector('[data-auth-form="invite"]')&&!document.querySelector('[data-db-error]').hidden&&!document.querySelector('[data-auth-form]').hasAttribute('aria-busy')`, 'A rejected invitation must recover its actual form');
+  assert.deepEqual(await identity(), { owner: true, tokenPresent: true, sessionPresent: true, tenant: 'phantomforce-internal' }, 'An invitation error must not clear an unrelated verified session');
+  assert.equal(tokens.has(priorOwnerToken), true); assert.equal(requests.slice(invitationStart).filter(row => row.path === '/auth/logout').length, 0);
+  await evaluate(cdp, `document.querySelector('[data-auth-form="invite"]').requestSubmit()`);
+  await waitFor(cdp, `document.querySelector('[data-auth-form="signin"]')&&document.querySelector('.gate-card').textContent.includes('Invitation accepted')`, 'Explicit invitation retry must complete without automatically signing in');
+  const acceptedRequests = requests.slice(invitationStart).filter(row => row.path === '/auth/invitations/accept');
+  assert.equal(acceptedRequests.length, 2, 'Only the two explicit submits may reach invitation acceptance');
+  assert.ok(acceptedRequests.every(row => row.exactToken && row.keys.join(',') === 'name,password,token'), 'The captured fragment must be submitted intact without role flags or token logging');
+  assert.equal(tokens.has(priorOwnerToken), true); assert.equal(requests.slice(invitationStart).filter(row => row.path === '/auth/logout').length, 0, 'Accepting an invitation does not revoke the old verified identity');
+  await cdp.send('Page.navigate', { url: base + '/app/index.html' });
+  await waitFor(cdp, `!document.querySelector('[data-phantom]').hidden&&document.querySelector('[data-console]')?.dataset.consoleView==='dashboard'`, 'Leaving the account action must restore the unchanged verified owner console');
+  assert.equal((await identity()).owner, true);
+  outcomes.push('signed-in owner invitation: full boot gate, early URL scrub, explicit acceptance and no unrelated logout or session loss');
   const ownerLogouts = requests.filter(r => r.path === '/auth/logout').length;
   await evaluate(cdp, `document.querySelector('[data-os-menu-btn]').click();document.querySelector('[data-os-menu-nav="runtime"]').click()`);
   await waitFor(cdp, `document.querySelector('[data-workspace-page="runtime"]') && !document.querySelector('[data-workspace-transition]')`, 'Owner runtime tool did not open before entering admin through account access');
@@ -245,7 +277,7 @@ try {
   assert.equal((await identity()).owner, true);
   assert.ok(requests.some(r => r.path === '/auth/owner-login'), 'The advertised owner fallback must use its existing endpoint');
   outcomes.push('advertised owner-production fallback remains authenticated on the app origin');
-  const allowed = new Set(['/auth/login', '/auth/2fa/verify', '/auth/logout', '/auth/signup', '/auth/owner-login']);
+  const allowed = new Set(['/auth/login', '/auth/2fa/verify', '/auth/logout', '/auth/signup', '/auth/owner-login', '/auth/invitations/accept']);
   assert.ok(requests.filter(r => !['GET', 'HEAD'].includes(r.method)).every(r => r.method === 'POST' && allowed.has(r.path)), 'Account QA cannot run owner commands or unrelated writes');
   for (const request of requests.filter(r => r.path === '/auth/login')) assert.deepEqual(request.keys, ['email', 'password'], 'UI access intent cannot be submitted as an authority flag');
   assert.deepEqual(cdp.errors, [], 'Uncaught browser errors');

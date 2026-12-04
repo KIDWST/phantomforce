@@ -17,7 +17,7 @@
 
 import { createHash, createHmac, randomBytes, scrypt as scryptCb, timingSafeEqual } from "node:crypto";
 
-import type { AuthChallengeKind, MembershipRole, PrismaClient } from "@prisma/client";
+import type { AuthChallengeKind, MembershipRole, Prisma, PrismaClient } from "@prisma/client";
 
 import { deliverAccountMessage, resetPasswordUrl } from "./auth-delivery.js";
 import { assignOrgPlan, getOrgEntitlements, syncPlanCatalog } from "./entitlements.js";
@@ -862,70 +862,69 @@ export async function listOrgMembers(orgId: string) {
   }));
 }
 
+type OrganizationManagerActor = Pick<DatabaseSessionDetails, "userId" | "authSessionId" | "email">;
+
+async function currentOrganizationManager(tx: Prisma.TransactionClient, orgId: string, actor: OrganizationManagerActor) {
+  const current = await tx.authSession.findUnique({ where: { id: actor.authSessionId }, include: { user: true } });
+  if (!current || current.userId !== actor.userId || current.user.id !== actor.userId || current.revokedAt || current.expiresAt.getTime() <= Date.now()) return null;
+  const membership = await tx.membership.findUnique({ where: { userId_orgId: { userId: actor.userId, orgId } } });
+  if (!current.user.isSuperAdmin && (!membership || !ORG_MANAGER_ROLES.includes(membership.role))) return null;
+  return { isSuperAdmin: current.user.isSuperAdmin, role: membership?.role ?? null, email: current.user.email };
+}
+
 export async function updateMemberRole(input: {
   orgId: string;
   targetUserId: string;
   role: MembershipRole;
   actor: DatabaseSessionDetails;
 }) {
-  const db = requirePrisma();
-  const membership = await db.membership.findUnique({
-    where: { userId_orgId: { userId: input.targetUserId, orgId: input.orgId } },
+  const { orgId, targetUserId, role } = input;
+  const actor = { userId: input.actor.userId, authSessionId: input.actor.authSessionId, email: input.actor.email };
+  const result = await organizationAccessTransaction(async (tx) => {
+    const manager = await currentOrganizationManager(tx, orgId, actor);
+    if (!manager) return { ok: false as const, error: "organization_manager_required" };
+    const membership = await tx.membership.findUnique({ where: { userId_orgId: { userId: targetUserId, orgId } } });
+    if (!membership) return { ok: false as const, error: "membership_not_found" };
+    const touchingOwner = membership.role === "owner" || role === "owner";
+    if (touchingOwner && !manager.isSuperAdmin && manager.role !== "owner") return { ok: false as const, error: "owner_change_requires_owner" };
+    if (membership.role === "owner" && role !== "owner") {
+      const otherOwners = await tx.membership.count({ where: { orgId, role: "owner", NOT: { userId: targetUserId } } });
+      if (otherOwners === 0) return { ok: false as const, error: "cannot_remove_last_owner" };
+    }
+    const updated = await tx.membership.update({ where: { userId_orgId: { userId: targetUserId, orgId } }, data: { role } });
+    await recordOrgAuditEvent({ orgId, actor: manager.email, eventType: "membership.role_changed", targetType: "membership", targetId: updated.id,
+      payload: { userId: targetUserId, from: membership.role, to: role } }, tx);
+    return { ok: true as const, membership: updated };
   });
-  if (!membership) return { ok: false as const, error: "membership_not_found" };
-  /* Granting or removing the owner role is reserved for an existing org owner
-     or the platform super-admin — org admins cannot promote themselves. */
-  const actorRole = input.actor.memberships.find((m) => m.orgId === input.orgId)?.role;
-  const touchingOwner = membership.role === "owner" || input.role === "owner";
-  if (touchingOwner && !input.actor.isSuperAdmin && actorRole !== "owner") {
-    return { ok: false as const, error: "owner_change_requires_owner" };
-  }
-  if (membership.role === "owner" && input.role !== "owner") {
-    const otherOwners = await db.membership.count({ where: { orgId: input.orgId, role: "owner", NOT: { userId: input.targetUserId } } });
-    if (otherOwners === 0) return { ok: false as const, error: "cannot_remove_last_owner" };
-  }
-  const updated = await db.membership.update({
-    where: { userId_orgId: { userId: input.targetUserId, orgId: input.orgId } },
-    data: { role: input.role },
-  });
-  invalidateCacheForOrg(input.orgId);
-  await recordOrgAuditEvent({
-    orgId: input.orgId,
-    actor: input.actor.email,
-    eventType: "membership.role_changed",
-    targetType: "membership",
-    targetId: updated.id,
-    payload: { userId: input.targetUserId, from: membership.role, to: input.role },
-  });
-  return { ok: true as const, membership: updated };
+  if (result.ok) invalidateCacheForOrg(orgId);
+  return result;
 }
 
 export async function removeMember(input: { orgId: string; targetUserId: string; actor: DatabaseSessionDetails }) {
-  const db = requirePrisma();
-  const membership = await db.membership.findUnique({
-    where: { userId_orgId: { userId: input.targetUserId, orgId: input.orgId } },
-  });
-  if (!membership) return { ok: false as const, error: "membership_not_found" };
-  if (membership.role === "owner") {
-    const otherOwners = await db.membership.count({ where: { orgId: input.orgId, role: "owner", NOT: { userId: input.targetUserId } } });
-    if (otherOwners === 0) return { ok: false as const, error: "cannot_remove_last_owner" };
-    const actorRole = input.actor.memberships.find((m) => m.orgId === input.orgId)?.role;
-    if (!input.actor.isSuperAdmin && actorRole !== "owner") {
-      return { ok: false as const, error: "owner_change_requires_owner" };
+  const { orgId, targetUserId } = input;
+  const actor = { userId: input.actor.userId, authSessionId: input.actor.authSessionId, email: input.actor.email };
+  const result = await organizationAccessTransaction(async (tx) => {
+    const manager = await currentOrganizationManager(tx, orgId, actor);
+    if (!manager) return { ok: false as const, error: "organization_manager_required" };
+    const membership = await tx.membership.findUnique({ where: { userId_orgId: { userId: targetUserId, orgId } } });
+    if (!membership) return { ok: false as const, error: "membership_not_found" };
+    if (membership.role === "owner") {
+      if (!manager.isSuperAdmin && manager.role !== "owner") return { ok: false as const, error: "owner_change_requires_owner" };
+      const otherOwners = await tx.membership.count({ where: { orgId, role: "owner", NOT: { userId: targetUserId } } });
+      if (otherOwners === 0) return { ok: false as const, error: "cannot_remove_last_owner" };
     }
-  }
-  await db.membership.delete({ where: { userId_orgId: { userId: input.targetUserId, orgId: input.orgId } } });
-  invalidateCacheForOrg(input.orgId);
-  invalidateCacheForUser(input.targetUserId);
-  await recordOrgAuditEvent({
-    orgId: input.orgId,
-    actor: input.actor.email,
-    eventType: "membership.removed",
-    targetType: "membership",
-    targetId: membership.id,
-    payload: { userId: input.targetUserId, role: membership.role },
+    const target = await tx.user.findUnique({ where: { id: targetUserId }, select: { email: true } });
+    if (!target) return { ok: false as const, error: "membership_not_found" };
+    // Removing access also retires old, still-pending admission links for this
+    // exact person and organization; another unused invite cannot undo removal.
+    await tx.invitation.updateMany({ where: { orgId, email: target.email, acceptedAt: null, revokedAt: null, expiresAt: { gt: new Date() } }, data: { revokedAt: new Date() } });
+    await tx.membership.delete({ where: { userId_orgId: { userId: targetUserId, orgId } } });
+    await recordOrgAuditEvent({ orgId, actor: manager.email, eventType: "membership.removed", targetType: "membership", targetId: membership.id,
+      payload: { userId: targetUserId, role: membership.role } }, tx);
+    return { ok: true as const };
   });
-  return { ok: true as const };
+  if (result.ok) { invalidateCacheForOrg(orgId); invalidateCacheForUser(targetUserId); }
+  return result;
 }
 
 /* ---------------- invitations ---------------- */
@@ -934,44 +933,47 @@ function hashInvitationToken(token: string) {
   return createHash("sha256").update(token).digest("hex");
 }
 
+class InvitationChangedError extends Error {}
+
+/* Membership authority, invite admission and consumption share one commit. Retrying a
+   serialization/unique-index race re-reads current authority; it never replays
+   a role update or consumes a token without its membership and audit receipt. */
+async function organizationAccessTransaction<T>(work: (tx: Prisma.TransactionClient) => Promise<T>): Promise<T> {
+  const db = requirePrisma();
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return await db.$transaction(work, { isolationLevel: "Serializable" });
+    } catch (error) {
+      const code = (error as { code?: string } | null)?.code;
+      if (attempt >= 2 || (!(error instanceof InvitationChangedError) && code !== "P2034" && code !== "P2002")) throw error;
+    }
+  }
+}
+
 export async function createInvitation(input: {
   orgId: string;
   email: string;
   role: MembershipRole;
   actor: DatabaseSessionDetails;
 }) {
-  const db = requirePrisma();
-  const email = input.email.trim().toLowerCase();
-  const actorRole = input.actor.memberships.find((m) => m.orgId === input.orgId)?.role;
-  if (input.role === "owner" && !input.actor.isSuperAdmin && actorRole !== "owner") {
-    return { ok: false as const, error: "owner_invitations_require_owner" };
-  }
-  const existingMembership = await db.membership.findFirst({
-    where: { orgId: input.orgId, user: { email } },
-  });
-  if (existingMembership) return { ok: false as const, error: "already_a_member" };
-
+  const { orgId, role } = input, email = input.email.trim().toLowerCase();
+  const actor = { userId: input.actor.userId, authSessionId: input.actor.authSessionId, email: input.actor.email };
   const rawToken = randomBytes(32).toString("base64url");
-  const invitation = await db.invitation.create({
-    data: {
-      orgId: input.orgId,
-      email,
-      role: input.role,
-      tokenHash: hashInvitationToken(rawToken),
-      invitedByUserId: input.actor.userId,
+  return organizationAccessTransaction(async (tx) => {
+    const manager = await currentOrganizationManager(tx, orgId, actor);
+    if (!manager) return { ok: false as const, error: "organization_manager_required" };
+    if (role === "owner" && !manager.isSuperAdmin && manager.role !== "owner") return { ok: false as const, error: "owner_invitations_require_owner" };
+    const existingMembership = await tx.membership.findFirst({ where: { orgId, user: { email } } });
+    if (existingMembership) return { ok: false as const, error: "already_a_member" };
+    const invitation = await tx.invitation.create({ data: {
+      orgId, email, role, tokenHash: hashInvitationToken(rawToken), invitedByUserId: actor.userId,
       expiresAt: new Date(Date.now() + INVITATION_TTL_MS),
-    },
+    } });
+    await recordOrgAuditEvent({ orgId, actor: manager.email, eventType: "invitation.created", targetType: "invitation", targetId: invitation.id,
+      payload: { email, role } }, tx);
+    /* rawToken is returned exactly once; only its hash is stored */
+    return { ok: true as const, invitation, token: rawToken };
   });
-  await recordOrgAuditEvent({
-    orgId: input.orgId,
-    actor: input.actor.email,
-    eventType: "invitation.created",
-    targetType: "invitation",
-    targetId: invitation.id,
-    payload: { email, role: input.role },
-  });
-  /* rawToken is returned exactly once; only its hash is stored */
-  return { ok: true as const, invitation, token: rawToken };
 }
 
 export async function listInvitations(orgId: string) {
@@ -988,64 +990,78 @@ export async function listInvitations(orgId: string) {
 }
 
 export async function revokeInvitation(input: { orgId: string; invitationId: string; actor: DatabaseSessionDetails }) {
-  const db = requirePrisma();
-  const invitation = await db.invitation.findFirst({ where: { id: input.invitationId, orgId: input.orgId } });
-  if (!invitation) return { ok: false as const, error: "invitation_not_found" };
-  if (invitation.acceptedAt) return { ok: false as const, error: "already_accepted" };
-  await db.invitation.update({ where: { id: invitation.id }, data: { revokedAt: new Date() } });
-  await recordOrgAuditEvent({
-    orgId: input.orgId,
-    actor: input.actor.email,
-    eventType: "invitation.revoked",
-    targetType: "invitation",
-    targetId: invitation.id,
-    payload: { email: invitation.email },
+  const { orgId, invitationId } = input;
+  const actor = { userId: input.actor.userId, authSessionId: input.actor.authSessionId, email: input.actor.email };
+  return organizationAccessTransaction(async (tx) => {
+    const manager = await currentOrganizationManager(tx, orgId, actor);
+    if (!manager) return { ok: false as const, error: "organization_manager_required" };
+    const invitation = await tx.invitation.findFirst({ where: { id: invitationId, orgId } });
+    if (!invitation) return { ok: false as const, error: "invitation_not_found" };
+    if (invitation.acceptedAt) return { ok: false as const, error: "already_accepted" };
+    if (invitation.revokedAt) return { ok: false as const, error: "invitation_revoked" };
+    const changed = await tx.invitation.updateMany({
+      where: { id: invitation.id, orgId, acceptedAt: null, revokedAt: null },
+      data: { revokedAt: new Date() },
+    });
+    if (changed.count !== 1) throw new InvitationChangedError();
+    await recordOrgAuditEvent({
+      orgId, actor: manager.email,
+      eventType: "invitation.revoked",
+      targetType: "invitation",
+      targetId: invitation.id,
+      payload: { email: invitation.email },
+    }, tx);
+    return { ok: true as const };
   });
-  return { ok: true as const };
 }
 
 export async function acceptInvitation(input: { token: string; name?: string; password?: string }) {
-  const db = requirePrisma();
-  const invitation = await db.invitation.findUnique({ where: { tokenHash: hashInvitationToken(input.token) } });
-  if (!invitation) return { ok: false as const, error: "invitation_not_found" };
-  if (invitation.revokedAt) return { ok: false as const, error: "invitation_revoked" };
-  if (invitation.acceptedAt) return { ok: false as const, error: "invitation_already_accepted" };
-  if (invitation.expiresAt.getTime() < Date.now()) return { ok: false as const, error: "invitation_expired" };
+  const { token, name, password } = input, tokenHash = hashInvitationToken(token);
+  const result = await organizationAccessTransaction(async (tx) => {
+    const invitation = await tx.invitation.findUnique({ where: { tokenHash } });
+    if (!invitation) return { ok: false as const, error: "invitation_not_found" };
+    if (invitation.revokedAt) return { ok: false as const, error: "invitation_revoked" };
+    if (invitation.acceptedAt) return { ok: false as const, error: "invitation_already_accepted" };
+    if (invitation.expiresAt.getTime() <= Date.now()) return { ok: false as const, error: "invitation_expired" };
 
-  let user = await db.user.findUnique({ where: { email: invitation.email } });
-  if (!user) {
-    if (!input.password) return { ok: false as const, error: "password_required_for_new_account" };
-    user = await db.user.create({
-      data: {
-        email: invitation.email,
-        name: input.name?.trim().slice(0, 120) || null,
-        passwordHash: await hashPassword(input.password),
-        activeOrgId: invitation.orgId,
-      },
+    let user = await tx.user.findUnique({ where: { email: invitation.email } });
+    if (!user && !password) return { ok: false as const, error: "password_required_for_new_account" };
+    const acceptedAt = new Date();
+    const consumed = await tx.invitation.updateMany({
+      where: { id: invitation.id, tokenHash, acceptedAt: null, revokedAt: null, expiresAt: { gt: acceptedAt } },
+      data: { acceptedAt },
     });
-  }
-  await db.membership.upsert({
-    where: { userId_orgId: { userId: user.id, orgId: invitation.orgId } },
-    create: { userId: user.id, orgId: invitation.orgId, role: invitation.role },
-    update: { role: invitation.role },
+    if (consumed.count !== 1) throw new InvitationChangedError();
+    if (!user) {
+      user = await tx.user.create({
+        data: {
+          email: invitation.email,
+          name: name?.trim().slice(0, 120) || null,
+          passwordHash: await hashPassword(password!),
+          activeOrgId: invitation.orgId,
+        },
+      });
+    }
+    // An invitation admits a new member; it is never a role-change command.
+    // The unique-key upsert also preserves a membership installed concurrently.
+    const membership = await tx.membership.upsert({
+      where: { userId_orgId: { userId: user.id, orgId: invitation.orgId } },
+      create: { userId: user.id, orgId: invitation.orgId, role: invitation.role },
+      update: {},
+    });
+    await tx.invitation.update({ where: { id: invitation.id }, data: { acceptedByUserId: user.id } });
+    await recordOrgAuditEvent({
+      orgId: invitation.orgId,
+      actor: invitation.email,
+      eventType: "invitation.accepted",
+      targetType: "invitation",
+      targetId: invitation.id,
+      payload: { userId: user.id, role: membership.role, requestedRole: invitation.role },
+    }, tx);
+    return { ok: true as const, userId: user.id, orgId: invitation.orgId, role: membership.role };
   });
-  if (!user.activeOrgId) {
-    await db.user.update({ where: { id: user.id }, data: { activeOrgId: invitation.orgId } });
-  }
-  await db.invitation.update({
-    where: { id: invitation.id },
-    data: { acceptedAt: new Date(), acceptedByUserId: user.id },
-  });
-  invalidateCacheForUser(user.id);
-  await recordOrgAuditEvent({
-    orgId: invitation.orgId,
-    actor: invitation.email,
-    eventType: "invitation.accepted",
-    targetType: "invitation",
-    targetId: invitation.id,
-    payload: { userId: user.id, role: invitation.role },
-  });
-  return { ok: true as const, userId: user.id, orgId: invitation.orgId };
+  if (result.ok) invalidateCacheForUser(result.userId);
+  return result;
 }
 
 export async function listOrgAuditEvents(orgId: string, limit = 50) {

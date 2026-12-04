@@ -43,7 +43,13 @@ equal(report({rows:[values(ytFields),values(ytFields)]}).rows.length,1,"Exact du
 fails(()=>report({rows:[values(ytFields),values(ytFields,{YTVV06:99})]}),"Conflicting repeated upload observations are not silently merged");
 fails(()=>report({rows:[values(ytFields,{YTVV04:null})]}),"Missing row identity denied");
 fails(()=>report({rows:[values(ytFields,{YTVV06:"maybe seven"})]}),"Metric prose is never parsed as a number");
-fails(()=>report({rows:[values(ytFields,{YTVV06:-1})]}),"Negative counts denied");
+equal(report({rows:[values(ytFields,{YTVV06:-1})]}).rows[0]!.metrics.find(metric=>metric.id==="YTVV06")!.value,-1,"YouTube invalid-view subtraction remains a signed observation");
+const adjusted=report({rows:[values(ytFields,{YTVV06:"-2.0"})]});
+equal(adjusted.rows[0]!.metrics.find(metric=>metric.id==="YTVV06")!.value,-2,"Numeric provider view adjustments retain their sign");
+equal(parseMetricoolVideos({ok:true,tenant_id:"client-chicagoshots",canManage:true,connection:{version:1},videoReport:adjusted}).videoReport.rows[0]!.metrics.find(metric=>metric.id==="YTVV06")!.value,-2,"Signed view observation survives the real frontend boundary");
+fails(()=>report({rows:[values(ytFields,{YTVV07:-1})]}),"Negative watch minutes remain invalid");
+fails(()=>report({rows:[values(ytFields,{YTVV09:-1})]}),"Other negative counts remain invalid");
+fails(()=>report({rows:[values(ytFields,{YTVV06:-1e15-1})]}),"Signed view adjustments remain bounded");
 fails(()=>report({rows:[values(ytFields,{YTVV06:1.5})]}),"Fractional count denied");
 fails(()=>report({rows:[values(ytFields,{YTVV02:"2026-12-02 99:00:00"})]}),"Malformed local clock denied");
 fails(()=>report({rows:[values(ytFields,{YTVV01:"20261231"})]}),"Future publication date denied");

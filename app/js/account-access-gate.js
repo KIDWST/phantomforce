@@ -1,15 +1,42 @@
 /* Shared account access on the canonical app. Choosing Admin changes the
    sign-in destination, never the account's server-verified authority. */
-import { ctx, session, ownerLogin } from "./store.js?v=phantom-live-20261204-283";
+import { ctx, session, ownerLogin } from "./store.js?v=phantom-live-20261204-284";
 import {
   fetchAuthConfig, databaseLogin, databaseLogout, databaseSignup,
   databaseForgotUsername, databaseForgotPassword, databaseResetPassword,
   databaseAcceptInvitation, databaseVerify2fa,
-} from "./orgs.js?v=phantom-live-20261204-283";
+} from "./orgs.js?v=phantom-live-20261204-284";
 
 const esc = value => String(value ?? "").replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
 export const hasPlatformAdminAccess = account => account?.role === "admin"
   && (account.canManageAccess === true || (account.database === true && account.isSuperAdmin === true));
+
+// Keep once-only link tokens with this gate across configuration retries, never
+// in browser storage. New invite links use fragments, which are not sent in the
+// HTTP request or referrer; legacy query links are scrubbed on arrival as well.
+const gateLinkTokens = new WeakMap();
+export function captureGateLinkTokens(card) {
+  let tokens = gateLinkTokens.get(card) || { reset: "", invite: "" };
+  try {
+    const url = new URL(window.location.href);
+    const fragment = /^#(?:invite_token|invitation_token|reset_token)=/.test(url.hash)
+      ? new URLSearchParams(url.hash.slice(1)) : null;
+    const bounded = value => typeof value === "string" && value.length <= 200 ? value : "";
+    tokens = {
+      reset: bounded(fragment?.get("reset_token") || url.searchParams.get("reset_token")) || tokens.reset,
+      invite: bounded(fragment?.get("invite_token") || fragment?.get("invitation_token") || url.searchParams.get("invite_token") || url.searchParams.get("invitation_token")) || tokens.invite,
+    };
+    let changed = false;
+    for (const name of ["reset_token", "invite_token", "invitation_token"]) {
+      if (url.searchParams.has(name)) { url.searchParams.delete(name); changed = true; }
+      if (fragment?.has(name)) { fragment.delete(name); changed = true; }
+    }
+    if (fragment) url.hash = fragment.toString() ? `#${fragment}` : "";
+    if (changed) window.history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
+  } catch { /* A restricted history API does not persist or log the token here. */ }
+  gateLinkTokens.set(card, tokens);
+  return tokens;
+}
 
 function renderInternalAdminAuthLoading(card, message) {
   card.innerHTML = `<p class="gate-kicker">PHANTOMFORCE · ADMIN ACCESS</p><h1>Admin sign-in.</h1><p class="gate-note">${esc(message)}</p>`;
@@ -20,6 +47,7 @@ function renderCustomerAuthBlocked(card, message) {
 
 export function mountAccountAccessGate({ card, gate, onEnter, workspaceProfileChoices, normalizeWorkspaceProfile, saveWorkspaceProfile, ...options }) {
   const { customerApp = false, internalAdmin = false, required = false, attempt = 0 } = options;
+  const linkTokens = captureGateLinkTokens(card);
   const retryAuthUpgrade = (message) => {
     if (!required || gate.hidden) return false;
     if (internalAdmin) {
@@ -44,15 +72,6 @@ export function mountAccountAccessGate({ card, gate, onEnter, workspaceProfileCh
       }
       return;
     }
-    const linkTokens = (() => {
-      try {
-        const params = new URLSearchParams(window.location.search);
-        return {
-          reset: params.get("reset_token") || "",
-          invite: params.get("invite_token") || params.get("invitation_token") || "",
-        };
-      } catch { return { reset: "", invite: "" }; }
-    })();
     const initialMode = linkTokens.invite ? "invite" : linkTokens.reset ? "reset-pass" : "signin";
     const state = {
       mode: initialMode,
@@ -66,6 +85,11 @@ export function mountAccountAccessGate({ card, gate, onEnter, workspaceProfileCh
           : "",
       resetToken: linkTokens.reset,
       inviteToken: linkTokens.invite,
+    };
+    const clearLinkTokens = () => {
+      linkTokens.reset = ""; linkTokens.invite = "";
+      state.resetToken = ""; state.inviteToken = "";
+      gateLinkTokens.delete(card);
     };
     const setError = (msg) => {
       const error = card.querySelector("[data-db-error]");
@@ -82,6 +106,7 @@ export function mountAccountAccessGate({ card, gate, onEnter, workspaceProfileCh
         throw new Error("This account does not have PhantomForce admin access. Use Customer sign-in or your administrator account.");
       }
       ctx.session = nextSession;
+      clearLinkTokens();
       onEnter();
     };
     const render = () => {
@@ -149,6 +174,7 @@ export function mountAccountAccessGate({ card, gate, onEnter, workspaceProfileCh
       card.querySelectorAll("[data-auth-access]").forEach((button) => {
         button.onclick = () => {
           if (state.busy || button.disabled) return;
+          clearLinkTokens();
           state.access = button.dataset.authAccess; state.mode = "signin"; state.challenge = null; state.message = "";
           try {
             const url = new URL(location.href);
@@ -160,7 +186,7 @@ export function mountAccountAccessGate({ card, gate, onEnter, workspaceProfileCh
         };
       });
       card.querySelectorAll("[data-auth-mode]").forEach((btn) => {
-        btn.onclick = () => { if (state.busy) return; state.mode = btn.dataset.authMode; state.challenge = null; state.message = ""; render(); };
+        btn.onclick = () => { if (state.busy) return; clearLinkTokens(); state.mode = btn.dataset.authMode; state.challenge = null; state.message = ""; render(); };
       });
       card.querySelectorAll('input[name="workspaceProfile"]').forEach((input) => {
         input.onchange = () => {
@@ -230,7 +256,8 @@ export function mountAccountAccessGate({ card, gate, onEnter, workspaceProfileCh
             url.searchParams.delete("reset_token");
             history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
           } catch {}
-          state.mode = "signin"; state.resetToken = ""; state.message = "Password reset. Sign in with the new password."; render();
+          clearLinkTokens();
+          state.mode = "signin"; state.message = "Password reset. Sign in with the new password."; render();
         } else if (state.mode === "invite") {
           await databaseAcceptInvitation(state.inviteToken, {
             name: String(data.get("name") || "").trim(),
@@ -243,13 +270,15 @@ export function mountAccountAccessGate({ card, gate, onEnter, workspaceProfileCh
             history.replaceState(null, "", `${url.pathname}${url.search}${url.hash}`);
           } catch {}
           state.mode = "signin";
-          state.inviteToken = "";
+          clearLinkTokens();
           state.message = "Invitation accepted. Sign in to open the workspace.";
           render();
         }
       } catch (err) {
-        session.clear();
-        ctx.session = null;
+        if (!["invite", "reset-pass"].includes(state.mode)) {
+          session.clear();
+          ctx.session = null;
+        }
         setError(err?.message || "Account action failed.");
       } finally {
         state.busy = false;

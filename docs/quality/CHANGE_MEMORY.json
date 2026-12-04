@@ -4,6 +4,40 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "employee-invitation-and-latest-evidence",
+      "status": "active",
+      "title": "Usable employee admission and dated available analytics",
+      "ownerDecision": "December 4, 2026: Make business management and employee onboarding usable with current authority and explicit oversight. Retain all editors. Invitation creation must expose a copyable one-time link without claiming email delivery. Existing memberships and the last owner must be protected under concurrent changes. Analytics headlines identify the latest available selected value and its date while retaining missing observations and actual coverage. Actual video content coverage remains unverified; never substitute invented rows.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/organization.js",
+          "pattern": "data-org-invite-copy",
+          "description": "The returned invitation can actually be copied for explicit private sharing."
+        },
+        {
+          "file": "app/js/main.js",
+          "pattern": "hasAccountAction",
+          "description": "An account link is handled even when a session is restored."
+        },
+        {
+          "file": "server/src/access/user-accounts.ts",
+          "pattern": "isolationLevel: \"Serializable\"",
+          "description": "Invitation/owner mutations are transactional under concurrency."
+        },
+        {
+          "file": "app/js/metricool-chart-data.js",
+          "pattern": "latestAvailable",
+          "description": "Available dated evidence remains separate from the latest returned null."
+        },
+        {
+          "file": "scripts/test-release-critical.mjs",
+          "pattern": "test:employee-onboarding",
+          "description": "The actual admission flow remains in the release gate."
+        }
+      ],
+      "forbiddenPatterns": []
+    },
+    {
       "id": "scoped-operator-readiness-and-selected-organization",
       "status": "active",
       "title": "Truthful AI readiness and exact selected organization",

@@ -26,20 +26,27 @@ class Element {
   querySelectorAll(selector) { const nodes = []; const visit = parent => { for (const node of parent.children) { const attribute = /^\[([^=\]]+)(?:="([^"]*)")?\]$/u.exec(selector); if (selector === '*' || attribute && Object.hasOwn(node.attributes, attribute[1]) && (attribute[2] === undefined || node.attributes[attribute[1]] === attribute[2])) nodes.push(node); visit(node); } }; visit(this); return nodes; }
   querySelector(selector) { return this.querySelectorAll(selector)[0] || null; }
   addEventListener(type, handler) { if (!this.listeners.has(type)) this.listeners.set(type, []); this.listeners.get(type).push(handler); }
+  remove() { if (this.parent) this.parent.children = this.parent.children.filter(node => node !== this); this.isConnected = false; for (const node of this.querySelectorAll('*')) node.isConnected = false; }
   fire(type) { const event = { preventDefault() {} }; this['on' + type]?.(event); for (const handler of this.listeners.get(type) || []) handler(event); }
 }
 function fixture(tenant = 'B', database = true) {
   const state = { tenant, token: 'synthetic-token-a', identity: { database, sessionId: 'synthetic-session-a', userId: 'synthetic-user-a', role: 'admin', orgRole: 'owner', orgId: tenant }, version: 1, configManage: true, organizations: [{ id: 'A', name: 'Private A organization', role: 'owner' }, { id: 'B', name: 'Private B organization', role: 'owner' }], members: [{ userId: 'synthetic-member', name: 'Private B teammate', email: 'b@example.test', role: 'member', joinedAt: '2026-01-01' }], invitations: [{ id: 'synthetic-invite', email: 'invite-b@example.test', role: 'member', status: 'pending', expiresAt: '2026-12-20' }] };
-  const calls = [], events = new EventTarget(), timers = new Map(); let sequence = 0, override = null, confirms = () => true;
+  const calls = [], copies = [], events = new EventTarget(), timers = new Map(); let sequence = 0, invitationSequence = 0, override = null, copy = null, confirms = () => true;
   const defaultFetch = (url, options) => {
     if (url === '/orgs') return response(200, { ok: true, organizations: state.organizations });
     if (url.endsWith('/members') && !options.method) return response(200, { ok: true, members: state.members });
     if (url.endsWith('/invitations') && !options.method) return response(200, { ok: true, invitations: state.invitations });
+    if (url.endsWith('/invitations') && options.method === 'POST') {
+      const body = JSON.parse(options.body), invitation = { id: 'synthetic-created-' + ++invitationSequence, email: body.email.toLowerCase(), role: body.role, expiresAt: new Date(Date.now() + 86400000).toISOString() };
+      state.invitations.unshift({ ...invitation, status: 'pending' });
+      return response(200, { ok: true, invitation, token: 'I'.repeat(43), accept_endpoint: '/auth/invitations/accept' });
+    }
     if (url.startsWith('/phantom-ai/customization/config')) return response(200, { ok: true, tenant_id: state.tenant, can_manage_configuration: state.configManage, configuration: { tenantId: state.tenant, version: state.version, orgType: 'business', modules: [{ id: 'dashboard', label: 'Dashboard', enabled: true, roles: ['owner', 'admin'] }, { id: 'crm', label: 'Relationships', enabled: true, roles: ['owner', 'admin'] }] } });
     if (url.endsWith('/preview')) return response(200, { ok: true, preview: { valid: true } });
     return response(200, { ok: true });
   };
   const context = vm.createContext({ structuredClone, AbortController,
+    navigator: { clipboard: { writeText: value => { copies.push(value); return copy ? copy(value) : Promise.resolve(); } } },
     currentTenantId: () => state.tenant, ctx: { get session() { return state.identity; } },
     session: { token: () => state.token, get: () => structuredClone(state.identity) }, isAdmin: () => state.identity.role === 'admin', isOwnerOperator: () => false, canManageActiveOrg: () => state.identity.database && ['owner', 'admin'].includes(state.identity.orgRole),
     window: { addEventListener: (...args) => events.addEventListener(...args), confirm: (...args) => confirms(...args) },
@@ -49,7 +56,10 @@ function fixture(tenant = 'B', database = true) {
   vm.runInContext(source, context, { filename: 'organization.js' });
   const api = vm.runInContext('({renderOrganizationPanel,__resetOrganizationPanel,loadOrganization,inspect:()=>structuredClone(orgState)})', context), el = new Element();
   const render = () => api.renderOrganizationPanel(el), change = (next, event = 'pf:business-switch-start') => { if (event) events.dispatchEvent(new Event(event)); Object.assign(state, next); };
-  return { api, el, state, calls, events, timers, render, change, handler: fn => { override = fn; }, confirm: fn => { confirms = fn; }, defaultFetch, expire: () => { for (const fn of [...timers.values()]) fn(); } };
+  return { api, el, state, calls, copies, events, timers, render, change, handler: fn => { override = fn; }, clipboard: fn => { copy = fn; }, confirm: fn => { confirms = fn; }, defaultFetch, expire: () => { for (const fn of [...timers.values()]) fn(); } };
+}
+async function createInvite(f, email = 'synthetic@example.test', role = 'member') {
+  const form = f.el.querySelector('[data-org-invite-form]'); form.querySelector('[data-org-invite-email]').value = email; form.querySelector('[data-org-invite-role]').value = role; form.fire('submit'); await flush();
 }
 {
   const f = fixture(); f.render(); await flush();
@@ -135,9 +145,81 @@ for (const http of [401, 403]) {
   await f.api.loadOrganization(); await flush(); absent(f.el.innerHTML, /Private B teammate|b@example.test/u); equal(f.api.inspect().members.length, 0); equal(f.api.inspect().modules.length, 0);
   equal(f.api.inspect().needsDatabase, true); equal(f.el.querySelector('[data-org-invite-form]'), null);
 }
+for (const code of ['organization_manager_required', 'cannot_remove_last_owner', 'already_a_member']) {
+  const f = fixture(); f.render(); await flush();
+  f.handler((_url, options) => options.method ? response(400, { ok: false, error: code }) : undefined);
+  const form = f.el.querySelector('[data-org-invite-form]'); form.querySelector('[data-org-invite-email]').value = 'synthetic@example.test'; form.fire('submit'); await flush();
+  if (code === 'organization_manager_required') {
+    absent(f.el.innerHTML, /Private B organization|Private B teammate|b@example.test/u, 'A current DB manager denial purges cached private organization details even on HTTP400.');
+    equal(f.api.inspect().org, null); equal(f.api.inspect().members.length, 0); equal(f.api.inspect().modules.length, 0);
+    equal(f.api.inspect().invitations.length, 0); equal(f.api.inspect().invitationReceipt, null);
+    equal(f.el.querySelector('[data-org-invite-form]'), null);
+  } else {
+    match(f.el.innerHTML, /Private B teammate/u, 'Ordinary HTTP400 validation and last-owner refusals preserve the authorized view.');
+    equal(f.api.inspect().org.id, 'B'); equal(f.api.inspect().members.length, 1); equal(f.api.inspect().modules.length, 2);
+    equal(Boolean(f.el.querySelector('[data-org-invite-form]')), true); match(f.el.innerHTML, new RegExp(code, 'u'));
+  }
+}
+{
+  const f = fixture(), body = deferred(); f.render(); await flush();
+  f.handler((_url, options) => options.method ? { status: 400, ok: false, json: () => body.promise } : undefined);
+  const form = f.el.querySelector('[data-org-invite-form]'); form.querySelector('[data-org-invite-email]').value = 'synthetic@example.test'; form.fire('submit'); await flush();
+  f.change({ tenant: 'A' }); f.handler(() => undefined); f.render(); await flush();
+  body.resolve({ ok: false, error: 'organization_manager_required' }); await flush();
+  equal(f.api.inspect().org.id, 'A', 'A stale body-level manager denial cannot purge a different current organization.');
+  match(f.el.innerHTML, /Private A organization/u);
+}
 {
   const f = fixture(); f.render(); await flush(); const form = f.el.querySelector('[data-org-invite-form]'); form.querySelector('[data-org-invite-email]').value = 'synthetic@example.test'; form.fire('submit'); await flush();
   const invite = f.calls.find(c => c.url.endsWith('/invitations') && c.options.method === 'POST'); equal(invite.url, '/orgs/B/invitations'); equal(invite.body.email, 'synthetic@example.test'); match(f.el.innerHTML, /Invitation created for/u); absent(f.el.innerHTML, /Invitation sent/u);
+}
+{
+  const f = fixture(); f.render(); await flush(); await createInvite(f, 'Synthetic@Example.test');
+  const field = f.el.querySelector('[data-org-invite-link]'), link = 'https://app.phantomforce.online/app/#invite_token=' + 'I'.repeat(43);
+  equal(field.value, link, 'Only the exact canonical fragment link is exposed after a fresh current-org confirmation.');
+  equal(f.calls.find(call => call.options.method === 'POST').body.email, 'synthetic@example.test');
+  match(f.el.innerHTML, /No email has been sent/u); equal(f.copies.length, 0, 'Creating a link does not write to the clipboard automatically.');
+  f.el.querySelector('[data-org-invite-copy]').fire('click'); await flush(); equal(f.copies[0], link); match(f.el.innerHTML, /Invitation link copied/u);
+  equal(field.value, '', 'Repainting replaces and scrubs the previous secret input.');
+  const latest = f.el.querySelector('[data-org-invite-link]'); f.el.querySelector('[data-org-invite-dismiss]').fire('click'); await flush();
+  equal(latest.value, ''); equal(f.el.querySelector('[data-org-invite-link]'), null); equal(f.api.inspect().invitationReceipt, null);
+}
+for (const event of ['pf:business-switch-start', 'pf:session-change', 'pagehide']) {
+  const f = fixture(); f.render(); await flush(); await createInvite(f); const field = f.el.querySelector('[data-org-invite-link]'), copy = f.el.querySelector('[data-org-invite-copy]');
+  f.events.dispatchEvent(new Event(event)); copy.fire('click'); await flush();
+  equal(field.value, '', event + ' scrubs even a captured old input.'); equal(f.copies.length, 0); equal(f.api.inspect().invitationReceipt, null); absent(f.el.innerHTML, /invite_token=/u);
+}
+for (const mutate of [f => f.change({ tenant: 'A' }), f => { f.state.token = 'changed'; }, f => { f.state.identity.userId = 'different'; }, f => { f.state.identity.orgRole = 'member'; f.state.identity.role = 'employee'; }]) {
+  const f = fixture(); f.render(); await flush(); await createInvite(f); const field = f.el.querySelector('[data-org-invite-link]'), copy = f.el.querySelector('[data-org-invite-copy]');
+  mutate(f); copy.fire('click'); await flush(); equal(field.value, ''); equal(f.copies.length, 0, 'A captured Copy button cannot copy under a different native scope or role.'); absent(f.el.innerHTML, /invite_token=/u);
+}
+for (const mutate of [value => value.token = 'not-a-real-token', value => value.token += '/', value => value.invitation.id = 1, value => value.invitation.email = 'other@example.test', value => value.invitation.role = 'admin', value => value.invitation.expiresAt = '2020-01-01T00:00:00.000Z', value => value.accept_endpoint = 'https://evil.invalid/accept']) {
+  const f = fixture(); f.render(); await flush(); f.handler(async (url, options, next) => {
+    if (!url.endsWith('/invitations') || options.method !== 'POST') return undefined;
+    const value = await next(url, options).json(); mutate(value); return response(200, value);
+  }); await createInvite(f); equal(f.el.querySelector('[data-org-invite-link]'), null); equal(f.api.inspect().invitationReceipt, null); equal(f.copies.length, 0);
+}
+for (const status of [401, 403, 503]) {
+  const f = fixture(); f.render(); await flush(); let created = false;
+  f.handler((url, options, next) => { if (url.endsWith('/invitations') && options.method === 'POST') { created = true; return next(url, options); } if (created && url === '/orgs') return response(status, { ok: false, error: 'denied' }); });
+  await createInvite(f); equal(f.el.querySelector('[data-org-invite-link]'), null); equal(f.api.inspect().invitationReceipt, null, 'A failed post-create authority reload cannot retain the one-time secret.');
+}
+for (const status of ['accepted', 'revoked']) {
+  const f = fixture(); f.render(); await flush(); f.handler((url, options, next) => {
+    if (!url.endsWith('/invitations') || options.method !== 'POST') return undefined;
+    const result = next(url, options); f.state.invitations[0].status = status; return result;
+  });
+  await createInvite(f); equal(f.el.querySelector('[data-org-invite-link]'), null, 'A concurrently ' + status + ' invitation is not offered for sharing.');
+  equal(f.api.inspect().invitationReceipt, null);
+}
+{
+  const f = fixture(); f.render(); await flush(); f.handler((url, options, next) => { if (url.endsWith('/invitations') && options.method === 'POST') { const result = next(url, options); f.state.organizations[1].role = 'member'; return result; } });
+  await createInvite(f); equal(f.el.querySelector('[data-org-invite-link]'), null); equal(f.el.querySelector('[data-org-invite-form]'), null, 'Current role loss during the reload removes all invitation authority.');
+}
+{
+  const f = fixture(), pending = deferred(); f.render(); await flush(); await createInvite(f); f.clipboard(() => pending.promise);
+  f.el.querySelector('[data-org-invite-copy]').fire('click'); await flush(); const field = f.el.querySelector('[data-org-invite-link]'); f.change({ tenant: 'A' }); pending.resolve(); await flush();
+  equal(field.value, ''); absent(f.el.innerHTML, /Invitation link copied|invite_token=/u, 'A late clipboard completion cannot repopulate an invalidated view.');
 }
 for (const mutate of [f => f.change({ tenant: 'A' }), f => { f.state.token = 'synthetic-token-b'; }, f => { f.state.identity.role = 'employee'; f.state.identity.orgRole = 'member'; }]) {
   const f = fixture(), held = deferred(); f.render(); await flush(); f.handler(url => url.endsWith('/preview') ? held.promise : undefined);

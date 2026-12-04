@@ -229,7 +229,7 @@ for (const dated of [true, false]) {
   payload.report.columns[0] = { id: dated ? 'date' : 'provider-label', label: 'Reported day' };
   payload.report.rows = [['2026-11-19', 7, 9], ['2026-12-02', 0, null], ['2026-12-01', 999, 3]];
   const controller = renderMetricoolAnalytics(root, { getTenant: () => tenant, windowObject: w, fetcher: async () => response(payload) }); await until(() => act(root, 'view-instagram'));
-  check(dated ? all(root).some(node => node.tagName === 'SVG') && root.textContent.includes('Latest reported · 2026-12-02') : !all(root).some(node => node.tagName === 'SVG') && root.textContent.includes('daily chart is not available'), 'Only an exact valid date field becomes a graph; undated raw values remain inspectable');
+  check(dated ? all(root).some(node => node.tagName === 'SVG') && root.textContent.includes('Latest available · 2026-12-02') : !all(root).some(node => node.tagName === 'SVG') && root.textContent.includes('daily chart is not available'), 'Only an exact valid date field becomes a graph; undated raw values remain inspectable');
   if (dated) check(find(root, node => node.className === 'metricool-kpi').textContent.startsWith('0'), 'The latest reported zero remains zero rather than an older nonzero value');
   equal(all(root).filter(node => node.tagName === 'TD').map(node => node.textContent), payload.report.rows.flat().map(value => value === null ? 'Unavailable' : String(value)), 'The full report keeps every actual raw row behind its data-table disclosure'); controller.destroy();
 }
@@ -283,11 +283,13 @@ for (const failureMode of ['partial', 'conflict', 'rate', 'denied', 'recheck-una
   value.report.columns = [{ id: 'date', label: 'Date' }, { id: 'IGEV05', label: 'Instagram Evolution > Views' }, { id: 'IGEV06', label: 'Instagram Evolution > Reach' }];
   value.report.rows = [['2026-11-19', 0, 4], ['2026-11-20', null, 5], ['2026-11-21', 3, 6], ['2026-12-02', null, null]];
   const controller = renderMetricoolAnalytics(root, { getTenant: () => tenant, windowObject: w, fetcher: async () => response(value) }); await until(() => find(root, node => node.tagName === 'SVG'));
-  check(find(root, node => node.className === 'metricool-kpi').textContent.includes('Unavailable'), 'A null latest day never borrows an older nonzero KPI');
+  equal(find(root, node => node.className === 'metricool-kpi').children.map(node => node.textContent), ['3', 'Latest available · 2026-11-21'], 'Headline identifies the older actual numeric observation and its own date');
+  check(root.textContent.includes('Most recent returned date 2026-12-02 · Value unavailable.'), 'The newer returned null remains explicit beside the dated available headline');
   equal(all(root).filter(node => node.getAttribute('class') === 'metricool-chart-line').length, 0, 'Nonconsecutive observations remain separate dots, without false trend lines');
   equal(all(root).filter(node => node.getAttribute('class') === 'metricool-chart-dot').length, 2);
   const metric = find(root, node => node.name === 'metric-instagram'); equal(metric.value, 'IGEV05'); check(!metric.textContent.includes('Evolution'), 'Friendly metric names omit known provider prefixes');
   metric.value = 'IGEV06'; metric.dispatchEvent(new Event('change'));
+  equal(find(root, node => node.className === 'metricool-kpi').children.map(node => node.textContent), ['6', 'Latest available · 2026-11-21'], 'Metric changes recompute the correct selected-metric headline');
   check(root.ownerDocument.activeElement.name === 'metric-instagram' && root.ownerDocument.activeElement.value === 'IGEV06', 'Metric changes preserve the selected metric and real keyboard focus');
   const inspector = find(root, node => node.className === 'metricool-chart-range'); inspector.value = '0'; inspector.dispatchEvent(new Event('input'));
   check(inspector.getAttribute('aria-valuetext').includes('2026-11-19 · 4'), 'Day inspection exposes the exact numeric value to assistive technology');

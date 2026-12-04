@@ -14,11 +14,13 @@ const report = (network = 'instagram', columns = [column('date', 'Date'), column
   equal(chart.points.length, 14, 'Projection retains the exact fourteen-calendar-day reporting frame');
   equal(chart.points[0], { date: '2026-11-19', value: null, reported: false }, 'A missing calendar day is a gap, never zero');
   equal(chart.points.slice(-3), [{ date: '2026-11-30', value: 188, reported: true }, { date: '2026-12-01', value: 0, reported: true }, { date: '2026-12-02', value: null, reported: true }], 'Unsorted real rows are ordered by date while null and exact zero remain distinct');
-  equal(chart.latest, { date: '2026-12-02', value: null }, 'Latest KPI uses the latest returned date including its null, never an older non-null value');
+  equal(chart.latest, { date: '2026-12-02', value: null }, 'Existing latest field retains the latest returned date including its null');
+  equal(chart.latestReturned, chart.latest, 'Explicit latest-returned alias preserves the old returned-row semantics');
+  equal(chart.latestAvailable, { date: '2026-12-01', value: 0 }, 'Latest available is a separate dated actual observation, including a real zero');
   equal(chart.segments.map(segment => segment.map(point => point.date)), [['2026-11-30', '2026-12-01']], 'Nulls terminate line segments');
   equal([chart.finiteCount, chart.reportedCount, chart.singlePoint, chart.hasLine], [2, 3, false, true], 'Numeric observations, returned dates and drawable lines have separate meanings');
   equal(JSON.stringify(original), before, 'Projection does not mutate the authorized report');
-  check(Object.isFrozen(chart) && Object.isFrozen(chart.metrics) && Object.isFrozen(chart.points[0]) && Object.isFrozen(chart.segments[0]), 'Renderer receives immutable data and cannot retarget an issued series');
+  check(Object.isFrozen(chart) && Object.isFrozen(chart.metrics) && Object.isFrozen(chart.points[0]) && Object.isFrozen(chart.segments[0]) && Object.isFrozen(chart.latestAvailable), 'Renderer receives immutable data and cannot retarget an issued series');
   original.rows[1][1] = 900; original.columns[1].label = 'Changed outside the chart';
   equal(chart.points.at(-3).value, 188, 'Later caller mutation cannot replace the captured metric value');
   equal(chart.metrics[0].sourceLabel, 'Instagram Evolution > Views', 'The original provider label is retained separately from a friendly label');
@@ -35,8 +37,22 @@ const report = (network = 'instagram', columns = [column('date', 'Date'), column
   const none = projectMetricoolChart(report('instagram', undefined, [['2026-12-01', null], ['2026-12-02', null]]));
   equal([none.finiteCount, none.hasLine, none.singlePoint, none.segments.length], [0, false, false, 0], 'An all-null reviewed metric has no numeric plot');
   equal(none.latest, { date: '2026-12-02', value: null }, 'An all-null current observation stays unavailable');
+  equal(none.latestAvailable, null, 'An all-null metric has no invented available observation');
   equal(projectMetricoolChart(report()).latest, null, 'No returned dates produce no KPI date or value');
+  equal(projectMetricoolChart(report()).latestAvailable, null, 'No returned dates produce no available observation');
   equal(projectMetricoolChart(report('instagram', [column('date'), column('unknown')], [['2026-12-02', null]])), null, 'All-null unknown schema does not prove a numeric metric');
+}
+{
+  const value = report('instagram', [column('date'), column('IGEV05', 'Views'), column('IGEV01', 'Followers'), column('IGEV06', 'Reach')],
+    [['2026-12-03', null, null, 0], ['2026-12-02', 40, 414, null]]);
+  value.from = '2026-11-20'; value.to = '2026-12-03'; value.observedAt = '2026-12-04T12:00:00Z';
+  const views = projectMetricoolChart(value), followers = projectMetricoolChart(value, { metricId: 'IGEV01' }), reach = projectMetricoolChart(value, { metricId: 'IGEV06' });
+  equal(views.latest, { date: '2026-12-03', value: null }, 'Latest returned Dec3 null remains unchanged');
+  equal(views.latestAvailable, { date: '2026-12-02', value: 40 }, 'Headline may use the actual Dec2 views observation with its date');
+  equal(followers.latestAvailable, { date: '2026-12-02', value: 414 }, 'Changing metric derives its own actual latest available value');
+  equal(reach.latestAvailable, { date: '2026-12-03', value: 0 }, 'A later measured zero outranks older values and nulls');
+  equal(views.points.at(-1), { date: '2026-12-03', value: null, reported: true }, 'Headline availability never fills the Dec3 chart gap');
+  equal(views.points.length, 14, 'The availability fix does not expand the account report period');
 }
 {
   for (const [network, ids, expected, label] of [

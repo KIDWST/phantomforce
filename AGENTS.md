@@ -104,6 +104,12 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **2026-12-04 - Employee admission and available analytics:** build
+  `phantom-live-20261204-284` exposes scoped one-time invitation links, handles
+  signed-in account links, and protects existing roles/last owners atomically.
+  Analytics headlines show the latest available dated value while keeping gaps;
+  signed YouTube view corrections are retained. No schema/store/ops/dependency
+  changes. See `docs/quality/EMPLOYEE_ANALYTICS_READINESS_20261204.md`.
 - **2026-12-04 - Operator readiness and retained media usability:** build
   `phantom-live-20261204-283` makes AI status evidence-based and scoped, pins
   organization actions to the selected business, and simplifies Deliverables

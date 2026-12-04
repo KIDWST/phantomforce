@@ -1,7 +1,7 @@
 /* Native, read-only Metricool authorization and bounded reports. All private
  * state is scoped to this mount/login and stays in memory. */
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261204-283';
-import { mountMetricoolVideoLibrary, parseMetricoolVideos } from './metricool-video-library.js?v=phantom-live-20261204-283';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261204-284';
+import { mountMetricoolVideoLibrary, parseMetricoolVideos } from './metricool-video-library.js?v=phantom-live-20261204-284';
 const TENANT = 'client-chicagoshots', ENDPOINT = '/api/business-workspaces/metricool', APP_ORIGIN = 'https://app.phantomforce.online';
 const NETWORKS = Object.freeze({ instagram: 'Instagram', facebook: 'Facebook', youtube: 'YouTube', tiktok: 'TikTok' });
 const mounted = new WeakMap(), DAY = 86400000;
@@ -266,8 +266,10 @@ export function renderMetricoolAnalytics(container, options) {
     select.value = projected?.metricId || ''; select.addEventListener('change', () => { if (!available.metrics.some(metric => metric.id === select.value)) return; selectedMetrics.set(key, select.value); paint(); focusTargets.get('metric-' + key)?.focus({ preventScroll: true }); });
     focusTargets.set('metric-' + key, select); metricControl.append(metricLabel, select); parent.append(metricControl);
     if (!projected) { parent.append(element('p', 'metricool-chart-empty', 'This metric was not returned. Choose an available metric to view its chart.')); return; }
-    const value = element('div', 'metricool-kpi'); value.append(element('strong', '', format(projected.latest?.value ?? null)),
-      element('span', '', projected.latest ? 'Latest reported · ' + projected.latest.date : 'No reported value')); parent.append(value);
+    const latestAvailable = projected.latestAvailable;
+    const value = element('div', 'metricool-kpi'); value.append(element('strong', '', format(latestAvailable?.value ?? null)),
+      element('span', '', latestAvailable ? 'Latest available · ' + latestAvailable.date : projected.latest ? 'Latest returned · ' + projected.latest.date + ' · Value unavailable' : 'No reported value')); parent.append(value);
+    if (latestAvailable && projected.latest && latestAvailable.date !== projected.latest.date) parent.append(element('p', 'metricool-report-freshness', 'Most recent returned date ' + projected.latest.date + ' · Value unavailable.'));
     const figure = element('figure', 'metricool-chart'); figure.setAttribute('aria-label', NETWORKS[key] + ' daily ' + projected.metricLabel);
     const finite = projected.points.filter(point => point.value !== null).map(point => point.value);
     let min = Math.min(0, ...finite), max = Math.max(0, ...finite); if (min === max) max = min + 1;

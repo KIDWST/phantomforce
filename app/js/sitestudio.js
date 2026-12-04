@@ -2,15 +2,15 @@
 
 import {
   store, uid, visible, currentWs, wsName, pushActivity, ago, fmtMoney, workspaceStorageGetItem,
-} from "./store.js?v=phantom-live-20261204-283";
+} from "./store.js?v=phantom-live-20261204-284";
 import {
   esc, baseSiteDraft, ensureSiteDesign, ensureSiteStore, applyWebsitePrompt, renderWebsitePreview,
   SITE_TEMPLATES, applySiteTemplate, cadenceSuffix,
-} from "./workspaces.js?v=phantom-live-20261204-283";
+} from "./workspaces.js?v=phantom-live-20261204-284";
 import {
   isDatabaseSession, requestServerPublish, fetchServerRun, fetchServerSites,
   addServerSiteDomain, verifyServerSiteDomain, rollbackServerSite,
-} from "./orgs.js?v=phantom-live-20261204-283";
+} from "./orgs.js?v=phantom-live-20261204-284";
 
 const siteUi = {
   activeSiteId: null, device: "desktop", selectedSection: -1,

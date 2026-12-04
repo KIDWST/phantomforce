@@ -132,3 +132,19 @@ dependency link was preserved outside the staged source. Exact final results,
 commit and live source evidence are recorded in the owner's process vault.
 
 [Official MCP and API plan requirements](https://help.metricool.com/mcp-vs-api-access-what-is-the-difference-5y3ib).
+
+## 2026-12-04: dated latest available observation
+
+Account chart headlines now show the selected metric's latest actual numeric
+observation, explicitly labeled **Latest available** with its own date. A
+reported zero is available. If a later returned row has a null for that metric,
+the later date remains explicitly unavailable; the chart gap and day inspector
+are unchanged. All-null/no-observation metrics still show Unavailable.
+
+The pure projection retains `latest` and its explicit `latestReturned` alias
+for the most recent returned row, including null. `latestAvailable` is separate
+and cannot carry a value into another date, metric or workspace. This changes
+neither persisted reports nor provider requests or account authority.
+
+The account window remains fourteen complete calendar days. This checkpoint
+does not introduce a thirty-day request or widen existing report validators.

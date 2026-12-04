@@ -50,6 +50,7 @@ const checks = [
   "test:workspace-site-builder",
   "test:organization-settings",
   "test:operator-readiness",
+  "test:employee-onboarding",
   "test:organization-record-isolation",
   "test:topbar-media",
   "test:workspace-mobile-integrity",

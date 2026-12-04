@@ -100,7 +100,11 @@ function metricValue(raw: unknown, field: MetricoolVideoField): number | string 
   if (field.rawTime && typeof raw === "string" && /^(?:\d{1,8}:)?\d{1,2}:\d{2}(?:\.\d+)?$/u.test(raw)) return raw;
   let value = raw;
   if (typeof value === "string" && /^-?(?:0|[1-9]\d*)(?:\.\d+)?$/u.test(value)) value = Number(value);
-  if (typeof value !== "number" || !Number.isFinite(value) || value < 0 || value > 1e15 || field.unit === "count" && !Number.isSafeInteger(value)) return fail();
+  // YouTube may subtract invalid views; preserve its signed adjustment rather
+  // than failing an otherwise valid content report. Other metrics stay bounded
+  // and nonnegative. This exception belongs only to the verified views field.
+  const minimum = field.id === "YTVV06" ? -1e15 : 0;
+  if (typeof value !== "number" || !Number.isFinite(value) || value < minimum || value > 1e15 || field.unit === "count" && !Number.isSafeInteger(value)) return fail();
   return value;
 }
 function rawRows(value: unknown, depth = 0): { rows: unknown[]; schema?: unknown[] } {

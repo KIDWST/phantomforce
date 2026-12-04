@@ -9,8 +9,8 @@
  * to a local mock.
  */
 
-import { currentTenantId, ctx, session, isAdmin, isOwnerOperator } from "./store.js?v=phantom-live-20261204-283";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261204-283";
+import { currentTenantId, ctx, session, isAdmin, isOwnerOperator } from "./store.js?v=phantom-live-20261204-284";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261204-284";
 
 /* Owner/admin only — legacy local-admin sessions (isAdmin/isOwnerOperator)
    and real database org sessions (canManageActiveOrg) both count. */
@@ -42,6 +42,8 @@ const initialState = () => ({
   members: [],
   invitations: [],
   invitationsKnown: false,
+  invitationReceipt: null,
+  invitationCopying: false,
   configVersion: 0,
   configVerified: false,
   canManageConfig: false,
@@ -54,7 +56,18 @@ const initialState = () => ({
 const orgState = initialState();
 let organizationLoadPromise = null;
 let activeScope = null, dataEpoch = 0;
+let invitationPanel = null, invitationObserver = null;
 const requests = new Set(), panels = new Map();
+function clearInvitationReceipt() {
+  const targets = new Set([invitationPanel, ...panels.keys()]);
+  invitationObserver?.disconnect(); invitationObserver = null; invitationPanel = null;
+  orgState.invitationReceipt = null; orgState.invitationCopying = false;
+  for (const el of targets) {
+    if (!el) continue;
+    const field = el.querySelector('[data-org-invite-link]'); if (field) field.value = '';
+    el.querySelector('[data-org-invite-ready]')?.remove?.();
+  }
+}
 const scopeChanged = () => Object.assign(new Error("The organization or sign-in changed. Reopen Organization settings."), { name: "AbortError", code: "ORG_SCOPE_CHANGED" });
 function readScope() {
   const saved = session.get?.() ?? null, identity = ctx.session ?? null;
@@ -62,6 +75,7 @@ function readScope() {
   return { tenantId, token, sessionId, database: identity?.database === true, key: JSON.stringify([tenantId, token, sessionId, saved, identity]) };
 }
 function clearScope(message = "Organization access changed. Reopen this panel for the selected workspace.") {
+  clearInvitationReceipt();
   activeScope = null; organizationLoadPromise = null; dataEpoch++;
   for (const controller of requests) controller.abort(); requests.clear();
   Object.assign(orgState, initialState());
@@ -127,7 +141,7 @@ async function api(scope, path, options = {}, admit = () => {}) {
     assertCurrent(scope); admit();
     if (!response.ok) {
       const error = Object.assign(new Error(typeof payload?.error === "string" ? payload.error : `Organization request failed (${response.status}).`), { status: response.status });
-      if ([401, 403].includes(response.status)) denyAccess(scope, error);
+      if ([401, 403].includes(response.status) || response.status === 400 && payload?.error === 'organization_manager_required') denyAccess(scope, error);
       throw error;
     }
     if (!payload || typeof payload !== "object" || payload.ok !== true) throw new Error("The organization response could not be verified. Check access again.");
@@ -139,6 +153,7 @@ async function api(scope, path, options = {}, admit = () => {}) {
 
 async function loadOrganization(scope = currentScope()) {
   assertCurrent(scope);
+  clearInvitationReceipt();
   orgState.loading = true;
   orgState.error = "";
   orgState.needsDatabase = false;
@@ -227,11 +242,33 @@ function invitationsMarkup(esc) {
       </select>
       <button class="btn btn-primary" type="submit">Invite</button>
     </form>
+    ${orgState.invitationReceipt ? invitationReceiptMarkup(esc) : ''}
     ${pending.length ? `<div class="org-invite-list">${pending.map((inv) => `
       <div class="org-invite-row">
         <span><b>${esc(inv.email)}</b><i>${esc(ROLES.find((r) => r.id === inv.role)?.label || inv.role)} · expires ${esc(String(inv.expiresAt).slice(0, 10))}</i></span>
         <button class="org-remove" type="button" data-org-revoke="${esc(inv.id)}" title="Revoke invitation">✕</button>
       </div>`).join("")}</div>` : ""}`;
+}
+
+function invitationReceipt(value, email, role) {
+  const invitation = value?.invitation;
+  if (value?.accept_endpoint !== '/auth/invitations/accept' || !invitation || typeof invitation !== 'object' || Array.isArray(invitation)
+    || typeof invitation.id !== 'string' || !/^[A-Za-z0-9_-]{1,180}$/u.test(invitation.id) || invitation.email !== email || invitation.role !== role
+    || typeof invitation.expiresAt !== 'string' || !Number.isFinite(Date.parse(invitation.expiresAt)) || Date.parse(invitation.expiresAt) <= Date.now()
+    || new Date(invitation.expiresAt).toISOString() !== invitation.expiresAt
+    || typeof value.token !== 'string' || !/^[A-Za-z0-9_-]{43}$/u.test(value.token)) throw new Error('The invitation link could not be verified. Check current invitations before creating a replacement.');
+  return Object.freeze({ id: invitation.id, email, role, expiresAt: invitation.expiresAt,
+    url: 'https://app.phantomforce.online/app/#invite_token=' + value.token });
+}
+
+function invitationReceiptMarkup(esc) {
+  const receipt = orgState.invitationReceipt;
+  return `<section class="set-section" data-org-invite-ready aria-label="New invitation link">
+    <h5>Share this invitation</h5>
+    <p class="set-note">No email has been sent. Copy this link and share it privately with ${esc(receipt.email)}. It expires ${esc(receipt.expiresAt.slice(0, 10))} and can be accepted once. The link is shown only in this current view.</p>
+    <label class="set-field"><span>Invitation link</span><input type="text" readonly autocomplete="off" spellcheck="false" data-org-invite-link aria-label="Invitation link" value="${esc(receipt.url)}" /></label>
+    <div class="set-actions-row"><button class="btn btn-primary" type="button" data-org-invite-copy ${orgState.invitationCopying ? 'disabled' : ''}>${orgState.invitationCopying ? 'Copying…' : 'Copy link'}</button><button class="btn btn-quiet" type="button" data-org-invite-dismiss>Dismiss link</button></div>
+  </section>`;
 }
 
 function matrixMarkup(esc, canManage) {
@@ -259,10 +296,12 @@ function matrixMarkup(esc, canManage) {
 
 export function renderOrganizationPanel(el, opts = {}) {
   const scope = currentScope();
+  if (orgState.invitationReceipt && invitationPanel !== el) clearInvitationReceipt();
   for (const [panel] of panels) if (!panel.isConnected) panels.delete(panel);
   const view = { scope, epoch: dataEpoch, orgId: orgState.org?.id || "" }; panels.set(el, view);
   const esc = opts.esc || ((value) => String(value ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])));
   const canManage = knownManager() && !orgState.busy;
+  if (!knownManager() || orgState.invitationReceipt && Date.parse(orgState.invitationReceipt.expiresAt) <= Date.now()) clearInvitationReceipt();
   const canManageConfiguration = knownConfigManager() && !orgState.busy;
   if (!orgState.loaded && !orgState.loading) {
     organizationLoadPromise = loadOrganization(scope);
@@ -277,6 +316,7 @@ export function renderOrganizationPanel(el, opts = {}) {
     return;
   }
 
+  const previousLink = el.querySelector('[data-org-invite-link]'); if (previousLink) previousLink.value = '';
   el.innerHTML = `
     <div class="set-section">
       <p class="set-eyebrow">Workspace organization</p>
@@ -329,22 +369,27 @@ export function renderOrganizationPanel(el, opts = {}) {
     orgState.loaded = false; orgState.error = "";
     organizationLoadPromise = loadOrganization(scope); rerender();
   });
-  const withBusy = async (work, doneMessage, configuration = false) => {
+  const withBusy = async (work, doneMessage, configuration = false, afterReload = null) => {
     const allowed = () => configuration ? knownConfigManager() : knownManager();
     if (!viewCurrent() || !allowed() || orgState.busy) return;
     const orgId = view.orgId, epoch = view.epoch;
     const admit = () => { assertCurrent(scope); if (dataEpoch !== epoch || (orgState.org?.id || "") !== orgId || !allowed()) throw scopeChanged(); };
     const operation = { orgId, tenantId: scope.tenantId, assertCurrent: admit, request: (path, options) => api(scope, path, options, admit) };
+    clearInvitationReceipt();
     orgState.busy = true;
     orgState.message = "Working…";
     rerender();
     try {
-      admit(); await work(operation); admit();
+      admit(); const result = await work(operation); admit();
       await loadOrganization(scope);
       if (!current(scope)) return;
-      if ((orgState.org?.id || "") === orgId && !orgState.error) orgState.message = doneMessage;
+      if ((orgState.org?.id || "") === orgId && !orgState.error && allowed()) {
+        if (afterReload) { if (dataEpoch !== epoch + 1) throw scopeChanged(); afterReload(result); }
+        orgState.message = doneMessage;
+      }
     } catch (error) {
       if (!current(scope)) return;
+      clearInvitationReceipt();
       orgState.message = "";
       orgState.error = error.message;
     }
@@ -381,14 +426,40 @@ export function renderOrganizationPanel(el, opts = {}) {
   if (inviteForm) inviteForm.onsubmit = (event) => {
     event.preventDefault();
     if (!viewCurrent() || !knownManager()) return;
-    const email = inviteForm.querySelector("[data-org-invite-email]")?.value?.trim();
+    const email = inviteForm.querySelector("[data-org-invite-email]")?.value?.trim().toLowerCase();
     const role = inviteForm.querySelector("[data-org-invite-role]")?.value || "member";
     if (!email || !MEMBERSHIP_ROLES.includes(role) || role === "owner") return;
     withBusy(
-      operation => operation.request(`/orgs/${encodeURIComponent(operation.orgId)}/invitations`, { method: "POST", body: JSON.stringify({ email, role }) }),
+      async operation => invitationReceipt(await operation.request(`/orgs/${encodeURIComponent(operation.orgId)}/invitations`, { method: "POST", body: JSON.stringify({ email, role }) }), email, role),
       `Invitation created for ${email}.`,
+      false,
+      receipt => {
+        const matches = orgState.invitations.filter(inv => inv.status === 'pending' && inv.id === receipt.id && inv.email === receipt.email && inv.role === receipt.role && inv.expiresAt === receipt.expiresAt);
+        if (!orgState.invitationsKnown || matches.length !== 1) throw new Error('The new invitation could not be confirmed in the current organization. Check invitations before creating a replacement.');
+        orgState.invitationReceipt = receipt; invitationPanel = el;
+        if (typeof MutationObserver !== 'undefined') {
+          invitationObserver = new MutationObserver(() => { if (!el.isConnected || !current(scope) || !knownManager()) clearInvitationReceipt(); });
+          invitationObserver.observe(el.ownerDocument.documentElement, { childList: true, subtree: true });
+        }
+      },
     );
   };
+
+  el.querySelector('[data-org-invite-dismiss]')?.addEventListener('click', () => { if (!viewCurrent()) return; clearInvitationReceipt(); rerender(); });
+  el.querySelector('[data-org-invite-copy]')?.addEventListener('click', async () => {
+    const receipt = orgState.invitationReceipt;
+    if (!viewCurrent() || !knownManager() || orgState.busy || orgState.invitationCopying || !receipt || Date.parse(receipt.expiresAt) <= Date.now()) return;
+    orgState.invitationCopying = true; orgState.message = ''; rerender();
+    const live = () => current(scope) && knownManager() && orgState.invitationReceipt === receipt && !orgState.busy;
+    try {
+      if (!globalThis.navigator?.clipboard?.writeText) throw new Error('Clipboard unavailable');
+      await globalThis.navigator.clipboard.writeText(receipt.url);
+      if (live()) orgState.message = 'Invitation link copied. Share it privately with the invited person.';
+    } catch { if (live()) orgState.message = 'Clipboard copy is unavailable. Select and copy the invitation link above.'; }
+    finally {
+      if (live()) { orgState.invitationCopying = false; rerender(); }
+    }
+  });
 
   el.querySelectorAll("[data-org-revoke]").forEach((button) => button.onclick = () => {
     if (!viewCurrent() || !knownManager() || !orgState.invitations.some(invitation => invitation.id === button.dataset.orgRevoke)) return;
