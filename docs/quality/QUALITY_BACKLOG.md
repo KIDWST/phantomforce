@@ -252,5 +252,6 @@ Last updated: 2026-07-19
 
 - Verify a populated live Metricool content response; empty returned rows do not establish an empty account. Retain request-local identity/source/coverage semantics and no fake zeros.
 - Direct Metricool media upload is not exposed by the available connector. Current free handoff is verified originals in a ZIP followed by manual provider upload; private files must not silently become public CSV media links.
-- Fix AI readiness labels and scope-bound Hermes/config caches: running service, configured credentials, unchecked inventory and usable authenticated models are distinct facts. Do not weaken customer environment isolation.
+- AI readiness labels and scope-bound Hermes/config caches are addressed by build283 source. Running service, configured credentials, unchecked inventory and completed model execution remain distinct facts. Real customer provider authorization/execution still requires its own evidence.
+- Exact selected-business organization state, stale forms and preview/publish fencing are addressed by build283 source. Genuine database membership/invitation acceptance and employee onboarding remain separate from synthetic regression evidence.
 - n8n local health was not verified and its workflow remains inactive. Internal workflows and generic scheduled webhook transport exist; do not claim connected n8n automation or an Orca business runtime without evidence.

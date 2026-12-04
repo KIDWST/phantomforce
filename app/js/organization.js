@@ -9,8 +9,8 @@
  * to a local mock.
  */
 
-import { currentTenantId, session, isAdmin, isOwnerOperator } from "./store.js?v=phantom-live-20261204-282";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261204-282";
+import { currentTenantId, ctx, session, isAdmin, isOwnerOperator } from "./store.js?v=phantom-live-20261204-283";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261204-283";
 
 /* Owner/admin only — legacy local-admin sessions (isAdmin/isOwnerOperator)
    and real database org sessions (canManageActiveOrg) both count. */
@@ -33,7 +33,7 @@ const MEMBERSHIP_ROLES = ["owner", "admin", "member", "client"];
    out of it too. */
 const OWNER_LOCKED_MODULES = new Set(["dashboard", "approvals", "settings"]);
 
-const orgState = {
+const initialState = () => ({
   loading: false,
   loaded: false,
   error: "",
@@ -41,14 +41,58 @@ const orgState = {
   org: null,
   members: [],
   invitations: [],
+  invitationsKnown: false,
   configVersion: 0,
+  configVerified: false,
+  canManageConfig: false,
   orgType: "business",
   modules: [],
   matrixDirty: false,
   message: "",
   busy: false,
-};
+});
+const orgState = initialState();
 let organizationLoadPromise = null;
+let activeScope = null, dataEpoch = 0;
+const requests = new Set(), panels = new Map();
+const scopeChanged = () => Object.assign(new Error("The organization or sign-in changed. Reopen Organization settings."), { name: "AbortError", code: "ORG_SCOPE_CHANGED" });
+function readScope() {
+  const saved = session.get?.() ?? null, identity = ctx.session ?? null;
+  const tenantId = currentTenantId(), token = session.token() || "", sessionId = identity?.sessionId || saved?.sessionId || "";
+  return { tenantId, token, sessionId, database: identity?.database === true, key: JSON.stringify([tenantId, token, sessionId, saved, identity]) };
+}
+function clearScope(message = "Organization access changed. Reopen this panel for the selected workspace.") {
+  activeScope = null; organizationLoadPromise = null; dataEpoch++;
+  for (const controller of requests) controller.abort(); requests.clear();
+  Object.assign(orgState, initialState());
+  for (const [el] of panels) if (el.isConnected) el.innerHTML = `<div class="set-section"><p class="set-note" role="status">${message}</p></div>`;
+  panels.clear();
+}
+function currentScope() {
+  const next = readScope();
+  if (!activeScope || next.key !== activeScope.key) { clearScope(); activeScope = next; }
+  return activeScope;
+}
+function current(scope) { return currentScope() === scope; }
+function assertCurrent(scope) { if (!current(scope)) throw scopeChanged(); }
+function knownManager() {
+  return Boolean(orgState.org && canManageOrganization() && (["owner", "admin"].includes(orgState.org.role)
+    || ctx.session?.database === true && ctx.session?.isSuperAdmin === true));
+}
+function knownConfigManager() {
+  return orgState.configVerified && orgState.canManageConfig && canManageOrganization()
+    && (!currentScope().database || knownManager());
+}
+function denyAccess(scope, error) {
+  assertCurrent(scope);
+  const message = error.status === 401 ? "Sign in through your native account to check organization access." : "Your current account cannot open this organization's people and access.";
+  clearScope(message); activeScope = readScope();
+  Object.assign(orgState, { loaded: true, needsDatabase: true, error: message });
+}
+if (typeof window !== "undefined") {
+  for (const event of ["pf:business-switch-start", "pf:session-change", "pagehide"]) window.addEventListener(event, () => clearScope());
+  window.addEventListener("storage", () => { currentScope(); });
+}
 
 const ORG_TYPES = [
   { id: "dev_only", label: "Dev Only", blurb: "Sandbox for building and testing — every module unlocked, safe to break." },
@@ -68,63 +112,78 @@ function orgTypeMarkup(esc) {
     <p class="set-note">Switching to Dev Only or Full Force unlocks every module for this organization. It never turns modules off for you — switch back to Business and your setup stays as you left it.</p>`;
 }
 
-function authHeaders(json = false) {
-  const token = session.token();
-  return { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(json ? { "Content-Type": "application/json" } : {}) };
+function authHeaders(scope, json = false) {
+  return { ...(scope.token ? { Authorization: `Bearer ${scope.token}` } : {}), ...(scope.sessionId ? { "x-phantomforce-session": scope.sessionId } : {}), "x-phantomforce-business": scope.tenantId, ...(json ? { "Content-Type": "application/json" } : {}) };
 }
 
-async function api(path, options = {}) {
-  const response = await fetch(path, { ...options, headers: { ...authHeaders(Boolean(options.body)), ...(options.headers || {}) } });
-  const payload = await response.json().catch(() => null);
-  if (!response.ok) {
-    const error = new Error(typeof payload?.error === "string" ? payload.error : `Request failed (${response.status}).`);
-    error.status = response.status;
-    throw error;
+async function api(scope, path, options = {}, admit = () => {}) {
+  assertCurrent(scope); admit();
+  const controller = new AbortController(); requests.add(controller);
+  const timeout = setTimeout(() => controller.abort(), 10000);
+  try {
+    const response = await fetch(path, { ...options, cache: "no-store", signal: controller.signal, headers: authHeaders(scope, Boolean(options.body)) });
+    assertCurrent(scope); admit();
+    const payload = await response.json().catch(() => null);
+    assertCurrent(scope); admit();
+    if (!response.ok) {
+      const error = Object.assign(new Error(typeof payload?.error === "string" ? payload.error : `Organization request failed (${response.status}).`), { status: response.status });
+      if ([401, 403].includes(response.status)) denyAccess(scope, error);
+      throw error;
+    }
+    if (!payload || typeof payload !== "object" || payload.ok !== true) throw new Error("The organization response could not be verified. Check access again.");
+    return payload;
+  } finally {
+    clearTimeout(timeout); requests.delete(controller);
   }
-  return payload;
 }
 
-async function loadOrganization() {
+async function loadOrganization(scope = currentScope()) {
+  assertCurrent(scope);
   orgState.loading = true;
   orgState.error = "";
   orgState.needsDatabase = false;
+  const next = initialState();
   try {
-    const orgsPayload = await api("/orgs");
-    const orgs = orgsPayload.organizations || [];
-    orgState.org = orgs.find((org) => org.role === "owner" || org.role === "admin") || orgs[0] || null;
-    if (orgState.org) {
-      const [membersPayload, invitationsPayload] = await Promise.all([
-        api(`/orgs/${encodeURIComponent(orgState.org.id)}/members`),
-        api(`/orgs/${encodeURIComponent(orgState.org.id)}/invitations`).catch(() => ({ invitations: [] })),
-      ]);
-      orgState.members = membersPayload.members || [];
-      orgState.invitations = (invitationsPayload.invitations || []).filter((inv) => inv.status === "pending");
+    if (!scope.tenantId || scope.tenantId === "__unselected__") throw new Error("Choose an authorized organization before opening people and access.");
+    if (!scope.database) next.needsDatabase = true;
+    else {
+    const orgsPayload = await api(scope, "/orgs");
+    if (!Array.isArray(orgsPayload.organizations)) throw new Error("The organization list could not be verified.");
+    const matches = orgsPayload.organizations.filter(org => org?.id === scope.tenantId);
+    if (matches.length !== 1) throw new Error("The selected workspace has no unique organization membership. Choose an authorized organization and sign in again; another organization will not be selected for you.");
+    next.org = structuredClone(matches[0]);
+    const manages = ["owner", "admin"].includes(next.org.role) || ctx.session?.database === true && ctx.session?.isSuperAdmin === true;
+    if (!MEMBERSHIP_ROLES.includes(next.org.role) && !manages) throw new Error("Membership for the selected organization could not be verified.");
+    const membersPayload = await api(scope, `/orgs/${encodeURIComponent(next.org.id)}/members`);
+    if (!Array.isArray(membersPayload.members)) throw new Error("The member list could not be verified.");
+    next.members = structuredClone(membersPayload.members);
+    if (manages) {
+      const invitationsPayload = await api(scope, `/orgs/${encodeURIComponent(next.org.id)}/invitations`);
+      if (!Array.isArray(invitationsPayload.invitations)) throw new Error("The invitation list could not be verified.");
+      next.invitations = structuredClone(invitationsPayload.invitations).filter(inv => inv.status === "pending");
+      next.invitationsKnown = true;
     }
-  } catch (error) {
-    /* No database session = the whole people section is honestly unavailable,
-       not silently empty. 401/403 covers the local demo shortcut too. */
-    if (error.status === 401 || error.status === 403 || /database/i.test(error.message)) {
-      orgState.needsDatabase = true;
-    } else {
-      orgState.error = error.message;
     }
-  }
-  try {
-    const configPayload = await api(`/phantom-ai/customization/config?tenant_id=${encodeURIComponent(currentTenantId())}`);
-    orgState.configVersion = configPayload.configuration?.version || 0;
-    orgState.orgType = configPayload.configuration?.orgType || "business";
-    orgState.modules = (configPayload.configuration?.modules || []).map((module) => ({
+    const configPayload = await api(scope, `/phantom-ai/customization/config?tenant_id=${encodeURIComponent(scope.tenantId)}`);
+    const configuration = configPayload.configuration;
+    if (configPayload.tenant_id !== scope.tenantId || configuration?.tenantId !== scope.tenantId || !Number.isSafeInteger(configuration.version) || configuration.version < 1 || !Array.isArray(configuration.modules)) throw new Error("The selected workspace configuration could not be verified.");
+    next.configVersion = configuration.version;
+    next.configVerified = true;
+    next.canManageConfig = configPayload.can_manage_configuration === true;
+    next.orgType = configuration.orgType || "business";
+    next.modules = configuration.modules.map((module) => ({
       id: module.id,
       label: module.label,
       enabled: module.enabled !== false,
       roles: Array.isArray(module.roles) ? [...module.roles] : [],
-      raw: module,
+      raw: structuredClone(module),
     }));
+    assertCurrent(scope);
+    Object.assign(orgState, next, { loaded: true, loading: false }); dataEpoch++;
   } catch (error) {
-    if (!orgState.error && !orgState.needsDatabase) orgState.error = error.message;
+    if (!current(scope)) return;
+    Object.assign(orgState, initialState(), { loaded: true, error: error.name === "AbortError" ? "Organization access timed out. Check the connection again." : error.message }); dataEpoch++;
   }
-  orgState.loading = false;
-  orgState.loaded = true;
 }
 
 function initialsFor(nameOrEmail) {
@@ -199,15 +258,19 @@ function matrixMarkup(esc, canManage) {
 }
 
 export function renderOrganizationPanel(el, opts = {}) {
+  const scope = currentScope();
+  for (const [panel] of panels) if (!panel.isConnected) panels.delete(panel);
+  const view = { scope, epoch: dataEpoch, orgId: orgState.org?.id || "" }; panels.set(el, view);
   const esc = opts.esc || ((value) => String(value ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])));
-  const canManage = canManageOrganization();
+  const canManage = knownManager() && !orgState.busy;
+  const canManageConfiguration = knownConfigManager() && !orgState.busy;
   if (!orgState.loaded && !orgState.loading) {
-    organizationLoadPromise = loadOrganization();
+    organizationLoadPromise = loadOrganization(scope);
   }
   if (!orgState.loaded && organizationLoadPromise) {
     organizationLoadPromise.then(() => {
-      if (el.isConnected) renderOrganizationPanel(el, opts);
-    });
+      if (current(scope) && panels.get(el) === view && el.isConnected) renderOrganizationPanel(el, opts);
+    }).catch(() => {});
   }
   if (orgState.loading || (!orgState.loaded && !orgState.error)) {
     el.innerHTML = `<div class="set-section"><p class="set-note">Loading your organization…</p></div>`;
@@ -221,15 +284,16 @@ export function renderOrganizationPanel(el, opts = {}) {
       <p class="set-note">Manage the organization behind this workspace: employees, invitations, roles, and the PhantomForce modules each role can open. Client leads and pipeline remain in Clients.</p>
       <div class="org-summary" aria-label="Organization summary">
         <span><b>Organization</b><i>${esc(orgState.org?.name || "Current workspace")}</i></span>
-        <span><b>Members</b><i>${orgState.members.length}</i></span>
-        <span><b>Pending invites</b><i>${orgState.invitations.length}</i></span>
+        <span><b>Members</b><i>${orgState.org ? orgState.members.length : "Not available"}</i></span>
+        <span><b>Pending invites</b><i>${orgState.invitationsKnown ? orgState.invitations.length : "Not available"}</i></span>
         <span><b>Workspace type</b><i>${esc(ORG_TYPES.find((type) => type.id === orgState.orgType)?.label || orgState.orgType)}</i></span>
       </div>
       ${orgState.message ? `<p class="org-message">${esc(orgState.message)}</p>` : ""}
       ${orgState.error ? `<p class="org-message is-error">${esc(orgState.error)}</p>` : ""}
+      ${orgState.error ? `<button class="btn btn-quiet" type="button" data-org-retry>Check organization access</button>` : ""}
     </div>
 
-    ${canManage ? `
+    ${canManageConfiguration ? `
     <div class="set-section org-type-card">
       <p class="set-eyebrow">Workspace profile</p>
       <h4>Choose how this organization operates</h4>
@@ -239,8 +303,8 @@ export function renderOrganizationPanel(el, opts = {}) {
     ${orgState.needsDatabase ? `
       <div class="set-section org-db-note">
         <h4>People management needs the database connection</h4>
-        <p class="set-note">Members and invitations live in the real PhantomForce database. Sign in through the owner login on the admin box (or set DATABASE_URL for this environment) and this section fills in with your actual organization.</p>
-      </div>` : `
+        <p class="set-note">Sign in to your organization account. This page needs a verified native database session; local preview access does not verify membership.</p>
+      </div>` : orgState.org ? `
       <div class="set-section">
         <h4>Members (${orgState.members.length})</h4>
         <p class="set-note">These are people with access to this organization, not CRM prospects or clients.</p>
@@ -250,47 +314,65 @@ export function renderOrganizationPanel(el, opts = {}) {
         <h4>Invite someone</h4>
         <p class="set-note">Invite an employee or collaborator, choose their starting role, and adjust their access at any time.</p>
         ${invitationsMarkup(esc)}
-      </div>` : ""}`}
+      </div>` : ""}` : ""}
 
     <div class="set-section">
       <h4>Role access</h4>
       <p class="set-note">Control which PhantomForce modules each organization role can open.</p>
-      ${matrixMarkup(esc, canManage)}
+      ${matrixMarkup(esc, canManageConfiguration)}
     </div>`;
 
-  const rerender = () => renderOrganizationPanel(el, opts);
-  const withBusy = async (work, doneMessage) => {
-    if (orgState.busy) return;
+  const viewCurrent = () => current(scope) && panels.get(el) === view && el.isConnected && dataEpoch === view.epoch && (orgState.org?.id || "") === view.orgId;
+  const rerender = () => { if (current(scope) && panels.get(el)?.scope === scope && el.isConnected) renderOrganizationPanel(el, opts); };
+  el.querySelector("[data-org-retry]")?.addEventListener("click", () => {
+    if (!current(scope) || panels.get(el) !== view) return;
+    orgState.loaded = false; orgState.error = "";
+    organizationLoadPromise = loadOrganization(scope); rerender();
+  });
+  const withBusy = async (work, doneMessage, configuration = false) => {
+    const allowed = () => configuration ? knownConfigManager() : knownManager();
+    if (!viewCurrent() || !allowed() || orgState.busy) return;
+    const orgId = view.orgId, epoch = view.epoch;
+    const admit = () => { assertCurrent(scope); if (dataEpoch !== epoch || (orgState.org?.id || "") !== orgId || !allowed()) throw scopeChanged(); };
+    const operation = { orgId, tenantId: scope.tenantId, assertCurrent: admit, request: (path, options) => api(scope, path, options, admit) };
     orgState.busy = true;
     orgState.message = "Working…";
     rerender();
     try {
-      await work();
-      orgState.message = doneMessage;
-      await loadOrganization();
+      admit(); await work(operation); admit();
+      await loadOrganization(scope);
+      if (!current(scope)) return;
+      if ((orgState.org?.id || "") === orgId && !orgState.error) orgState.message = doneMessage;
     } catch (error) {
+      if (!current(scope)) return;
       orgState.message = "";
       orgState.error = error.message;
     }
+    if (!current(scope)) return;
     orgState.busy = false;
     rerender();
   };
 
   el.querySelectorAll("[data-org-role]").forEach((select) => select.onchange = () => {
+    if (!viewCurrent() || !knownManager()) return;
     const member = orgState.members.find((m) => m.userId === select.dataset.orgRole);
-    if (!member) return;
+    const role = select.value;
+    if (!member || !MEMBERSHIP_ROLES.includes(role)) return;
+    const userId = member.userId;
     withBusy(
-      () => api(`/orgs/${encodeURIComponent(orgState.org.id)}/members/${encodeURIComponent(member.userId)}/role`, { method: "POST", body: JSON.stringify({ role: select.value }) }),
-      `${member.name || member.email} is now ${select.value}.`,
+      operation => operation.request(`/orgs/${encodeURIComponent(operation.orgId)}/members/${encodeURIComponent(userId)}/role`, { method: "POST", body: JSON.stringify({ role }) }),
+      `${member.name || member.email} is now ${role}.`,
     );
   });
 
   el.querySelectorAll("[data-org-remove]").forEach((button) => button.onclick = () => {
+    if (!viewCurrent() || !knownManager()) return;
     const member = orgState.members.find((m) => m.userId === button.dataset.orgRemove);
     if (!member) return;
     if (!window.confirm(`Remove ${member.name || member.email} from ${orgState.org?.name || "this organization"}? They lose access immediately.`)) return;
+    const userId = member.userId;
     withBusy(
-      () => api(`/orgs/${encodeURIComponent(orgState.org.id)}/members/${encodeURIComponent(member.userId)}`, { method: "DELETE" }),
+      operation => operation.request(`/orgs/${encodeURIComponent(operation.orgId)}/members/${encodeURIComponent(userId)}`, { method: "DELETE" }),
       `${member.name || member.email} was removed.`,
     );
   });
@@ -298,38 +380,42 @@ export function renderOrganizationPanel(el, opts = {}) {
   const inviteForm = el.querySelector("[data-org-invite-form]");
   if (inviteForm) inviteForm.onsubmit = (event) => {
     event.preventDefault();
+    if (!viewCurrent() || !knownManager()) return;
     const email = inviteForm.querySelector("[data-org-invite-email]")?.value?.trim();
     const role = inviteForm.querySelector("[data-org-invite-role]")?.value || "member";
-    if (!email) return;
+    if (!email || !MEMBERSHIP_ROLES.includes(role) || role === "owner") return;
     withBusy(
-      () => api(`/orgs/${encodeURIComponent(orgState.org.id)}/invitations`, { method: "POST", body: JSON.stringify({ email, role }) }),
-      `Invitation sent to ${email}.`,
+      operation => operation.request(`/orgs/${encodeURIComponent(operation.orgId)}/invitations`, { method: "POST", body: JSON.stringify({ email, role }) }),
+      `Invitation created for ${email}.`,
     );
   };
 
   el.querySelectorAll("[data-org-revoke]").forEach((button) => button.onclick = () => {
+    if (!viewCurrent() || !knownManager() || !orgState.invitations.some(invitation => invitation.id === button.dataset.orgRevoke)) return;
+    const invitationId = button.dataset.orgRevoke;
     withBusy(
-      () => api(`/orgs/${encodeURIComponent(orgState.org.id)}/invitations/${encodeURIComponent(button.dataset.orgRevoke)}/revoke`, { method: "POST" }),
+      operation => operation.request(`/orgs/${encodeURIComponent(operation.orgId)}/invitations/${encodeURIComponent(invitationId)}/revoke`, { method: "POST" }),
       "Invitation revoked.",
     );
   });
 
   el.querySelectorAll("[data-org-type]").forEach((button) => button.onclick = () => {
+    if (!viewCurrent() || !knownConfigManager()) return;
     const orgType = button.dataset.orgType;
-    if (orgType === orgState.orgType) return;
+    if (orgType === orgState.orgType || !ORG_TYPES.some(type => type.id === orgType)) return;
+    const expectedVersion = orgState.configVersion;
     const label = ORG_TYPES.find((type) => type.id === orgType)?.label || orgType;
-    withBusy(async () => {
-      const tenant = currentTenantId();
+    withBusy(async operation => {
       const patch = { orgType };
-      await api("/phantom-ai/customization/publish", { method: "POST", body: JSON.stringify({ tenant_id: tenant, patch, expected_version: orgState.configVersion, summary: `Organization set up as ${label}` }) });
-      orgState.orgType = orgType;
-    }, `Organization set up as ${label}.`);
+      await operation.request("/phantom-ai/customization/publish", { method: "POST", body: JSON.stringify({ tenant_id: operation.tenantId, patch, expected_version: expectedVersion, summary: `Organization set up as ${label}` }) });
+    }, `Organization set up as ${label}.`, true);
   });
 
   el.querySelectorAll("[data-org-matrix]").forEach((input) => input.onchange = () => {
+    if (!viewCurrent() || !knownConfigManager() || orgState.busy) return;
     const [moduleId, roleId] = input.dataset.orgMatrix.split(":");
     const module = orgState.modules.find((m) => m.id === moduleId);
-    if (!module) return;
+    if (!module || !ROLES.some(role => role.id === roleId) || OWNER_LOCKED_MODULES.has(moduleId) && roleId === "owner") return;
     module.roles = input.checked ? [...new Set([...module.roles, roleId])] : module.roles.filter((r) => r !== roleId);
     orgState.matrixDirty = true;
     const saveButton = el.querySelector("[data-org-matrix-save]");
@@ -337,32 +423,26 @@ export function renderOrganizationPanel(el, opts = {}) {
   });
 
   const matrixSave = el.querySelector("[data-org-matrix-save]");
-  if (matrixSave) matrixSave.onclick = () => withBusy(async () => {
+  if (matrixSave) matrixSave.onclick = () => {
+    if (!viewCurrent() || !knownConfigManager() || !orgState.matrixDirty) return;
     /* Same contract Workspace Studio uses: validate as a preview, then
        publish a reversible version. The patch carries the full modules list
        with the edited roles arrays. */
-    const patch = { modules: orgState.modules.map((module) => ({ ...module.raw, roles: module.roles })) };
-    const tenant = currentTenantId();
-    const preview = await api("/phantom-ai/customization/preview", { method: "POST", body: JSON.stringify({ tenant_id: tenant, patch }) });
+    const patch = structuredClone({ modules: orgState.modules.map((module) => ({ ...module.raw, roles: module.roles })) });
+    const expectedVersion = orgState.configVersion;
+    return withBusy(async operation => {
+    const preview = await operation.request("/phantom-ai/customization/preview", { method: "POST", body: JSON.stringify({ tenant_id: operation.tenantId, patch }) });
     if (!preview.preview?.valid) {
       const issues = (preview.preview?.issues || []).map((issue) => issue.message).join(" ");
       throw new Error(issues || "The access change failed validation.");
     }
-    await api("/phantom-ai/customization/publish", { method: "POST", body: JSON.stringify({ tenant_id: tenant, patch, expected_version: orgState.configVersion, summary: "Role access updated from Organization settings" }) });
-    orgState.matrixDirty = false;
-  }, "Access changes are live for the whole organization.");
+    operation.assertCurrent();
+    await operation.request("/phantom-ai/customization/publish", { method: "POST", body: JSON.stringify({ tenant_id: operation.tenantId, patch, expected_version: expectedVersion, summary: "Role access updated from Organization settings" }) });
+    }, "Access changes are live for the whole organization.", true);
+  };
 }
 
 /* Test hook: lets harnesses reset the module-level cache between scenarios. */
 export function __resetOrganizationPanel() {
-  organizationLoadPromise = null;
-  orgState.loaded = false;
-  orgState.loading = false;
-  orgState.error = "";
-  orgState.message = "";
-  orgState.matrixDirty = false;
-  orgState.org = null;
-  orgState.members = [];
-  orgState.invitations = [];
-  orgState.modules = [];
+  clearScope();
 }

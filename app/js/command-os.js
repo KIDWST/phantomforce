@@ -9,11 +9,11 @@ import {
   session,
   workspaceStorageGetItem,
   currentTenantId,
-} from "./store.js?v=phantom-live-20261204-282";
-import { loadSocialAccounts } from "./contenthub.js?v=phantom-live-20261204-282";
-import { getOperatorInfrastructureStatus, hydrateOperatorRuntimeSettings } from "./settings.js?v=phantom-live-20261204-282";
-import { getWorkforceQueueSignal, subscribeWorkforceQueueSignal } from "./workforce-client.js?v=phantom-live-20261204-282";
-export { mountWorkforceQueue as mountCommandOSWorkQueue } from "./workforce-queue.js?v=phantom-live-20261204-282";
+} from "./store.js?v=phantom-live-20261204-283";
+import { loadSocialAccounts } from "./contenthub.js?v=phantom-live-20261204-283";
+import { getOperatorInfrastructureStatus, hydrateOperatorReadiness } from "./settings.js?v=phantom-live-20261204-283";
+import { getWorkforceQueueSignal, subscribeWorkforceQueueSignal } from "./workforce-client.js?v=phantom-live-20261204-283";
+export { mountWorkforceQueue as mountCommandOSWorkQueue } from "./workforce-queue.js?v=phantom-live-20261204-283";
 
 let executionMode = "advise";
 let syncFrame = 0;
@@ -641,13 +641,16 @@ function maybePowerOn() {
   try { sessionStorage.setItem(POWERON_KEY, "1"); } catch {}
   if (seen || reduceMotionOS()) return;
   const bridge = liveBridgeState();
+  const workers = liveWorkerCount();
+  const ai = getOperatorInfrastructureStatus();
   const lines = [
-    ["MEMORY SPINE", `${memoryStats().total} records indexed`],
-    ["WORKFORCE", liveWorkerCount() === null ? "execution not checked" : `${liveWorkerCount()} actions running`],
-    ["DESKTOP APP", bridge === "Connected" ? "ready" : "standby"],
-    ["POLICY GUARD", "external actions reviewed"],
-    ["PHANTOM CORE", "operating intelligence online"],
+    ["WORKSPACE", "Interface loaded", "UI"],
+    ["MEMORY SPINE", `${memoryStats().total} saved records`, "LOCAL"],
+    ["WORKFORCE", workers === null ? "Execution not checked" : `${workers} actions running`, workers === null ? "" : "READ"],
+    ["DESKTOP APP", bridge === "Connected" ? "Connection reported" : "Connection not checked", ""],
+    ["AI CONNECTION", ai.label, ai.verified ? "HEALTH" : ""],
   ];
+  const escape = value => String(value).replace(/[&<>"']/gu, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
   const el = document.createElement("div");
   el.className = "os-poweron";
   el.setAttribute("aria-hidden", "true");
@@ -657,9 +660,9 @@ function maybePowerOn() {
       <div class="os-poweron-mark">PHANTOMFORCE<em>OS</em></div>
       <div class="os-poweron-tag">BUSINESS COMMAND · POWER-ON</div>
       <ul class="os-poweron-lines">
-        ${lines.map(([k, v], i) => `<li style="--i:${i}"><span>${k}</span><b>${v}</b><u>OK</u></li>`).join("")}
+        ${lines.map(([k, v, badge], i) => `<li style="--i:${i}"><span>${escape(k)}</span><b>${escape(v)}</b><u ${badge ? "" : "hidden"}>${escape(badge)}</u></li>`).join("")}
       </ul>
-      <div class="os-poweron-done" style="--i:${lines.length}">ALL SYSTEMS NOMINAL</div>
+      <div class="os-poweron-done" style="--i:${lines.length}">WORKSPACE LOADED · CHECK AI</div>
     </div>`;
   document.body.appendChild(el);
   osSound("power");
@@ -952,6 +955,7 @@ export function initCommandOS() {
   setFieldMode("executive");
   store.onChange(scheduleSync);
   subscribeWorkforceQueueSignal(scheduleSync);
+  for (const event of ["pf:business-switch-start", "pf:session-change"]) window.addEventListener(event, () => { setOperatorModelStatus(); scheduleSync(); });
   const observer = new MutationObserver(scheduleSync);
   observer.observe(shell, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ["class", "aria-current"] });
   window.addEventListener("resize", () => {
@@ -965,7 +969,7 @@ export function initCommandOS() {
   syncDecisionOffset();
   scheduleSync();
   if (ctx.session || session.token()) {
-    void hydrateOperatorRuntimeSettings().then(() => {
+    void hydrateOperatorReadiness().then(() => {
       setOperatorModelStatus();
       scheduleSync();
     }).catch(() => setOperatorModelStatus());

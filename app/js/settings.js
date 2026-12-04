@@ -1,14 +1,16 @@
 /* PhantomForce admin settings. Payment credential entry always stays in the
    Stripe-hosted Checkout/Portal; this app only requests a server-created URL. */
 
-import { renderConnectionCenter } from "./connection-center.js?v=phantom-live-20261204-282";
-import { renderCustomizationStudio } from "./customization.js?v=phantom-live-20261204-282";
-import { renderClientSetupConsole } from "./clientsetup.js?v=phantom-live-20261204-282";
-import { renderOrganizationPanel } from "./organization.js?v=phantom-live-20261204-282";
-import { canManageActiveOrg, createStripeBillingPortal, createStripeCheckout, fetchCustomerPlanPreview, fetchEntitlementsSummary, fetchStripeBillingSummary, switchCustomerPlan } from "./orgs.js?v=phantom-live-20261204-282";
-import { currentTenantId, ctx, isOwnerOperator, isLocalDevHost, loadPhantomLoop, savePhantomLoop, LOOP_PROVIDERS, modelDisplayLabel, session, workspaceStorageGetItem, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261204-282";
+import { renderConnectionCenter } from "./connection-center.js?v=phantom-live-20261204-283";
+import { renderCustomizationStudio } from "./customization.js?v=phantom-live-20261204-283";
+import { renderClientSetupConsole } from "./clientsetup.js?v=phantom-live-20261204-283";
+import { renderOrganizationPanel } from "./organization.js?v=phantom-live-20261204-283";
+import { canManageActiveOrg, createStripeBillingPortal, createStripeCheckout, fetchCustomerPlanPreview, fetchEntitlementsSummary, fetchStripeBillingSummary, switchCustomerPlan } from "./orgs.js?v=phantom-live-20261204-283";
+import { currentTenantId, ctx, isOwnerOperator, isLocalDevHost, loadPhantomLoop, savePhantomLoop, LOOP_PROVIDERS, modelDisplayLabel, session, workspaceStorageGetItem, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261204-283";
 import {
   AI_BACKEND_TO_PUBLIC,
+  captureAiRuntimeScope,
+  requestAiSettingsStatus,
   getAiRuntimeState,
   getHermesBackendModels,
   getHermesBackendState,
@@ -22,7 +24,7 @@ import {
   refreshAiRuntimeProviders,
   saveAiProviderCredential,
   settingsFromAiRuntimeConfig,
-} from "./ai-runtime.js?v=phantom-live-20261204-282";
+} from "./ai-runtime.js?v=phantom-live-20261204-283";
 
 const AI_SETTINGS_KEY = "pf.operator.settings.v1";
 const SETTINGS_TAB_KEY = "pf.settings.tab.v1";
@@ -196,6 +198,22 @@ let higgsfieldBridgeStatus = {
 let chatGptAccountMessage = "";
 let bridgeBuilderMessage = "";
 
+let settingsRuntimeScope = null;
+function clearAiSettingsStatus() {
+  settingsRuntimeScope = null;
+  localModelStatus = { loaded: false, loading: false, error: null, errorKind: null, baseUrl: "http://127.0.0.1:11434", models: [] };
+  agentAssistBridgeStatus = { loaded: false, loading: false, error: null, status: null };
+  higgsfieldBridgeStatus = { loaded: false, loading: false, error: null, status: null };
+}
+function aiSettingsScope() {
+  if (!settingsRuntimeScope?.()) {
+    clearAiSettingsStatus();
+    settingsRuntimeScope = captureAiRuntimeScope();
+  }
+  return settingsRuntimeScope;
+}
+if (typeof window !== "undefined") for (const event of ["pf:business-switch-start", "pf:session-change", "pagehide"]) window.addEventListener(event, clearAiSettingsStatus);
+
 async function openChatGptAccountPage(action = "switch") {
   const url = action === "logout" ? "https://chatgpt.com/auth/logout" : "https://chatgpt.com/";
   try {
@@ -238,6 +256,7 @@ const PROVIDER_MODES = [
 ];
 
 function providerModels(provider) {
+  aiSettingsScope();
   if (provider.id === "hermes") {
     const discovered = getHermesBackendModels().map((model) => model.selectionId).filter(Boolean);
     return [...new Set(["automatic", ...discovered])];
@@ -427,20 +446,45 @@ export function getOperatorSettings() {
   return loadOperatorSettings();
 }
 
-export async function hydrateOperatorRuntimeSettings() {
-  await loadAiRuntimeConfig();
+export async function hydrateOperatorRuntimeSettings({ force = false } = {}) {
+  const isCurrent = captureAiRuntimeScope();
+  await loadAiRuntimeConfig({ force });
+  if (!isCurrent()) return getAiRuntimeState();
   const runtime = getAiRuntimeState();
   if (runtime.source === "saved" && runtime.config) {
     saveOperatorSettings(settingsFromAiRuntimeConfig(loadOperatorSettings(), runtime.config));
-  } else if (runtime.source === "default" && runtime.canManage) {
-    // Persist even a first-run default so every prompt has one canonical,
-    // organization-scoped runtime decision and an auditable execution receipt.
-    await persistAiRuntimeConfig(loadOperatorSettings());
   }
   return getAiRuntimeState();
 }
 
+// The shell reads status once; it does not save defaults, sweep providers,
+// refresh their catalogues, or send a model prompt to make the indicator green.
+export async function hydrateOperatorReadiness({ recheck = false } = {}) {
+  const isCurrent = captureAiRuntimeScope();
+  try { await hydrateOperatorRuntimeSettings({ force: recheck }); }
+  catch { return getOperatorInfrastructureStatus(); }
+  if (!isCurrent()) return getOperatorInfrastructureStatus();
+  const settings = loadOperatorSettings();
+  const usesHermes = settings.selectedProviders.includes("hermes") || settings.phantomBot.selectedProviders.includes("hermes");
+  if (usesHermes) await loadHermesBackend({ recheck }).catch(() => null);
+  return getOperatorInfrastructureStatus();
+}
+
+// Explicit user gesture only: after fresh scoped status proves the private
+// runtime is reachable, preserve the existing live model-catalogue refresh.
+export async function refreshOperatorReadiness() {
+  const isCurrent = captureAiRuntimeScope();
+  await hydrateOperatorReadiness({ recheck: true });
+  if (!isCurrent() || getAiRuntimeState().error) return getOperatorInfrastructureStatus();
+  const settings = loadOperatorSettings();
+  if ((settings.selectedProviders.includes("hermes") || settings.phantomBot.selectedProviders.includes("hermes")) && getHermesBackendState().online) {
+    await loadHermesBackend({ force: true }).catch(() => null);
+  }
+  return getOperatorInfrastructureStatus();
+}
+
 export function getOperatorInfrastructureStatus(surface = "platform") {
+  aiSettingsScope();
   const settings = loadOperatorSettings();
   const route = surface === "phantombot" ? settings.phantomBot : settings;
   const activeProvider = providerFor(route.provider);
@@ -448,70 +492,35 @@ export function getOperatorInfrastructureStatus(surface = "platform") {
   const activeModel = route.models[activeProvider.id] || activeModels[0] || activeProvider.models[0] || "";
   const modelLabel = activeProvider.id === "local" ? localModelLabel(activeModel) : modelDisplayLabel(activeModel);
   const runtime = getAiRuntimeState();
-  const hermesRuntime = runtimeProviderStatus("hermes");
-  const hermesState = {
-    display_id: "hermes",
-    status: hermesRuntime.state === "real" ? "online" : hermesRuntime.state === "unavailable" ? "offline" : "unknown",
-    truth_state: hermesRuntime.state === "real" ? "verified" : hermesRuntime.state === "configured" ? "configured" : "unknown",
-    detail: hermesRuntime.detail,
-  };
-  const allowedStates = [
-    ...(runtime.providerManager?.providers || []),
-    ...(route.selectedProviders.includes("hermes") ? [hermesState] : []),
-  ].filter((provider) => route.selectedProviders.includes(provider.display_id));
-  const activeState = allowedStates.find((provider) => provider.display_id === route.provider);
+  const status = (state, label, detail, tone = "warn") => ({ state, label, detail, tone,
+    verified: state === "real", connectionConfigured: ["real", "configured"].includes(state),
+    // Existing chat surfaces use configured as a readiness flag. This read-only
+    // status check never verifies a model execution, even if health is verified.
+    configured: false, chatReady: false });
   if (!activeProvider?.id || !activeModel) {
-    return {
-      label: "Choose model",
-      detail: "Choose a model in Settings",
-      tone: "error",
-      configured: false,
-    };
+    return status("connection_required", "Choose model", "Choose a model in Gateway & brain.", "error");
   }
-  if (route.providerMode === "smart") {
-    const online = allowedStates.filter((provider) => provider.status === "online");
-    if (!online.length && allowedStates.length && allowedStates.every((provider) => provider.status === "offline")) {
-      return {
-        label: "AI brain unavailable",
-        detail: "No enabled provider passed its health check",
-        tone: "error",
-        configured: false,
-      };
-    }
-    return {
-      label: online.length ? "Phantom Hybrid · Real" : "Phantom Hybrid · Checking",
-      detail: online.length ? `${online.length} enabled provider${online.length === 1 ? "" : "s"} passed health checks` : "Provider health is not confirmed yet",
-      tone: online.length ? "ok" : "warn",
-      configured: Boolean(online.length),
-    };
+  if (runtime.errorKind === "auth_required") return status("auth_required", "Sign in to check AI", runtime.error, "error");
+  if (runtime.errorKind === "access_required") return status("access_required", "AI access needs review", runtime.error, "error");
+  if (runtime.errorKind) return status(runtime.errorKind, "AI status not verified", runtime.error);
+  const allowedStates = route.selectedProviders.map((id) => runtimeProviderStatus(id));
+  if (route.providerMode === "smart" || route.providerMode === "multiple") {
+    const online = allowedStates.filter((provider) => provider.state === "real");
+    if (online.length) return status("real", "AI available · Health verified", `${online.length} enabled provider${online.length === 1 ? "" : "s"} passed health checks. Model execution is verified by its response receipt.`, "ok");
+    if (allowedStates.some((provider) => provider.state === "configured")) return status("configured", "AI configured · Not verified", "An enabled AI connection is configured. A model response has not been verified for this organization.");
+    if (runtime.loading || allowedStates.some((provider) => provider.state === "checking")) return status("checking", "Checking AI status", "Reading this organization's AI connection status.");
+    if (allowedStates.some((provider) => provider.state === "unchecked")) return status("unchecked", "AI status · Not checked", "Open Gateway & brain to check this organization's AI connection.");
+    const attention = allowedStates.find((provider) => ["auth_required", "access_required"].includes(provider.state));
+    if (attention) return status(attention.state, attention.label, attention.detail, "error");
+    if (allowedStates.some((provider) => ["connection_required", "credentials_required"].includes(provider.state))) return status("connection_required", "Connect business AI", "Open Gateway & brain to connect this organization's private runtime or its own API provider.");
+    if (allowedStates.every((provider) => provider.state === "unreachable")) return status("unreachable", "AI connection unavailable", "Enabled AI connections could not be reached. Open Gateway & brain to check their status.", "error");
+    return status("unverified", "AI status · Unverified", "No enabled provider has a verified health or model response for this organization.");
   }
-  if (activeProvider.id === "local" && activeModel === "local-auto" && localModelStatus.loaded && !localModelStatus.models.length) {
-    return {
-      label: "Local needs model",
-      detail: "Ollama reachable, no models found",
-      tone: "error",
-      configured: false,
-    };
+  const activeState = runtimeProviderStatus(route.provider);
+  if (activeProvider.id === "local" && activeModel === "local-auto" && localModelStatus.loaded && !localModelStatus.error && !localModelStatus.models.length) {
+    return status("credentials_required", "Local needs model", "No installed model was reported by the local runtime.");
   }
-  const activeTruth = activeState?.status === "online"
-    ? "Real"
-    : activeState?.truth_state === "configured"
-      ? "Configured"
-    : activeState?.status === "offline"
-      ? "Unavailable"
-      : "Checking";
-  return {
-    label: `${activeProvider.name} · ${activeTruth}`,
-    detail: activeState?.status === "online"
-      ? `Real · ${activeProvider.name} / ${modelLabel}`
-      : activeState?.truth_state === "configured"
-        ? `Configured · ${activeProvider.name} / ${modelLabel}`
-        : activeState?.status === "offline"
-          ? `Unavailable · ${activeState.detail || "Choose Connect or another provider"}`
-          : `Checking · ${activeProvider.name} / ${modelLabel}`,
-    tone: activeState?.status === "online" ? "ok" : activeState?.truth_state === "configured" ? "warn" : activeState?.status === "offline" || (activeProvider.id === "local" && localModelStatus.error) ? "error" : "warn",
-    configured: activeState?.status === "online" || activeState?.truth_state === "configured",
-  };
+  return status(activeState.state, `${activeProvider.name} · ${activeState.label}`, `${activeState.detail} Selected model: ${modelLabel}.`, activeState.state === "real" ? "ok" : ["auth_required", "access_required", "unreachable"].includes(activeState.state) ? "error" : "warn");
 }
 
 function optionList(options, selected) {
@@ -524,6 +533,7 @@ const moduleAuthHeaders = (json = false) => {
 };
 
 async function moduleApi(path, options = {}) {
+  if (["/phantom-ai/local-models/status", "/phantom-ai/agent-assist/status", "/api/creative-engine/status"].includes(path)) return requestAiSettingsStatus(path);
   const response = await fetch(path, { ...options, headers: { ...moduleAuthHeaders(Boolean(options.body)), ...(options.headers || {}) } });
   const payload = await response.json().catch(() => null);
   if (!response.ok) throw new Error(typeof payload?.error === "string" ? payload.error : `Workspace module request failed (${response.status}).`);
@@ -531,10 +541,17 @@ async function moduleApi(path, options = {}) {
 }
 
 async function refreshAgentAssistBridge(el, opts, rerender = true) {
+  const isCurrent = aiSettingsScope();
   if (agentAssistBridgeStatus.loading) return;
+  if (!["phantomforce", "phantomforce-owner", "phantomforce-internal"].includes(currentTenantId())) {
+    agentAssistBridgeStatus = { loaded: true, loading: false, error: "Connect this organization's own private AI runtime; the owner's shared subscription bridge is not a business connection.", status: null };
+    if (rerender && el?.isConnected) renderOperatorSettings(el, opts);
+    return;
+  }
   agentAssistBridgeStatus = { ...agentAssistBridgeStatus, loading: true, error: null };
   try {
     const payload = await moduleApi("/phantom-ai/agent-assist/status");
+    if (!isCurrent()) return;
     agentAssistBridgeStatus = {
       loaded: true,
       loading: false,
@@ -542,6 +559,7 @@ async function refreshAgentAssistBridge(el, opts, rerender = true) {
       status: payload?.status || null,
     };
   } catch (error) {
+    if (!isCurrent()) { aiSettingsScope(); if (error?.aiAccessDenied && rerender && el?.isConnected) renderOperatorSettings(el, opts); return; }
     agentAssistBridgeStatus = {
       ...agentAssistBridgeStatus,
       loaded: true,
@@ -553,10 +571,17 @@ async function refreshAgentAssistBridge(el, opts, rerender = true) {
 }
 
 async function refreshHiggsfieldBridge(el, opts, rerender = true) {
+  const isCurrent = aiSettingsScope();
   if (higgsfieldBridgeStatus.loading) return;
+  if (!["phantomforce", "phantomforce-owner", "phantomforce-internal"].includes(currentTenantId())) {
+    higgsfieldBridgeStatus = { loaded: true, loading: false, error: "A shared host creative bridge does not verify this organization's own connection.", status: null };
+    if (rerender && el?.isConnected) renderOperatorSettings(el, opts);
+    return;
+  }
   higgsfieldBridgeStatus = { ...higgsfieldBridgeStatus, loading: true, error: null };
   try {
     const payload = await moduleApi("/api/creative-engine/status");
+    if (!isCurrent()) return;
     higgsfieldBridgeStatus = {
       loaded: true,
       loading: false,
@@ -564,6 +589,7 @@ async function refreshHiggsfieldBridge(el, opts, rerender = true) {
       status: payload || null,
     };
   } catch (error) {
+    if (!isCurrent()) { aiSettingsScope(); if (error?.aiAccessDenied && rerender && el?.isConnected) renderOperatorSettings(el, opts); return; }
     higgsfieldBridgeStatus = {
       ...higgsfieldBridgeStatus,
       loaded: true,
@@ -575,29 +601,29 @@ async function refreshHiggsfieldBridge(el, opts, rerender = true) {
 }
 
 async function refreshBridgeStatuses(el, opts) {
+  const isCurrent = aiSettingsScope();
   await Promise.all([
     refreshAgentAssistBridge(el, opts, false),
     refreshHiggsfieldBridge(el, opts, false),
   ]);
-  if (el?.isConnected) renderOperatorSettings(el, opts);
+  if (isCurrent() && el?.isConnected) renderOperatorSettings(el, opts);
 }
 
 export function getOperatorBrainMesh() {
+  aiSettingsScope();
   const settings = loadOperatorSettings();
   const overview = configuredConnectionOverview(settings);
   const hermes = getHermesBackendState();
   const chatGpt = agentAssistBridgeStatus.status || {};
   const higgsfield = higgsfieldBridgeStatus.status || {};
-  const activeHermesProviders = hermes.providers.filter((provider) => provider.authenticated);
   const activeHermesToolsets = hermes.toolsets.filter((toolset) => toolset.enabled && toolset.configured);
+  const hermesStatus = runtimeProviderStatus("hermes");
   const hermesNode = {
     id: "backend-hermes",
     name: "Hermes Backend",
-    state: hermes.loading ? "checking" : hermes.online ? "connected" : hermes.error ? "attention" : "setup",
-    status: hermes.loading ? "Syncing" : hermes.online ? `Live · ${hermes.version || "connected"}` : "Unavailable",
-    detail: hermes.online
-      ? `${activeHermesProviders.length} providers · ${hermes.toolsAvailable} tools · ${hermes.skills.count || 0} skills · ${modelDisplayLabel(hermes.currentModel || "automatic")}`
-      : hermes.error || "Start the Hermes API server to restore its models, memory, skills, and tools.",
+    state: hermes.loading ? "checking" : hermes.online ? "configured" : hermes.error ? "attention" : "setup",
+    status: hermesStatus.label,
+    detail: hermesStatus.detail,
     capabilities: activeHermesToolsets.map((toolset) => toolset.label),
     settingsTab: "model",
   };
@@ -658,7 +684,7 @@ export async function hydrateOperatorBrainMesh() {
       : Promise.resolve(),
     refreshAgentAssistBridge(null, null, false),
     refreshHiggsfieldBridge(null, null, false),
-    loadHermesBackend({ force: true }).catch(() => null),
+    loadHermesBackend().catch(() => null),
   ]);
   return getOperatorBrainMesh();
 }
@@ -679,25 +705,38 @@ function higgsfieldStatusLabel(status) {
 }
 
 function runtimeProviderStatus(providerId) {
+  aiSettingsScope();
   if (providerId === "hermes") {
     const backend = getHermesBackendState();
     if (backend.loading) return { state: "checking", label: "Syncing", detail: "Reading the live Hermes model and tool registry." };
+    if (!backend.loaded) return { state: "unchecked", label: "Not checked", detail: "The private runtime has not been checked for this sign-in and organization." };
+    const errors = {
+      auth_required: "Sign in to check AI",
+      access_required: "AI access needs review",
+      connection_required: "Connect business AI",
+      unverified: "Status unverified",
+      unreachable: "Connection unavailable",
+    };
+    if (backend.errorKind) return { state: backend.errorKind, label: errors[backend.errorKind] || "Status unverified", detail: backend.error };
     if (backend.online) {
+      const providers = backend.providers.filter((provider) => provider.authenticated);
+      if (!providers.length) return { state: "credentials_required", label: "Connect a model", detail: "The private runtime responded, but it did not report an authenticated AI provider. Model execution is not verified." };
       return {
-        state: "real",
-        label: `Live · ${backend.toolsAvailable} tools`,
-        detail: `${backend.providers.filter((provider) => provider.authenticated).length} active provider${backend.providers.filter((provider) => provider.authenticated).length === 1 ? "" : "s"} · ${backend.skills.count || 0} skills · Hermes ${backend.version || "connected"}`,
+        state: "configured",
+        label: "Configured · Not verified",
+        detail: `The private runtime reported ${providers.length} authenticated provider${providers.length === 1 ? "" : "s"}. A model response has not been verified by this status check.`,
       };
     }
-    return { state: "unavailable", label: "Hermes offline", detail: backend.error || "The Hermes backend could not be reached from this host." };
+    return { state: "unreachable", label: "Connection unavailable", detail: "The private runtime could not be reached for this organization." };
   }
   const runtime = getAiRuntimeState();
   const provider = runtime.providerManager?.providers?.find((item) => item.display_id === providerId);
-  if (!provider) return { state: runtime.loading ? "checking" : "unknown", label: runtime.loading ? "Checking" : "Not checked", detail: runtime.error || "Run a provider check to confirm availability." };
+  if (!provider) return { state: runtime.loading ? "checking" : runtime.loaded ? "unverified" : "unchecked", label: runtime.loading ? "Checking" : runtime.loaded ? "Unverified" : "Not checked", detail: runtime.error || "Read this organization's connection status to confirm availability." };
   if (provider.truth_state === "configured") return { state: "configured", label: "Configured", detail: provider.detail || "Credential is encrypted on the server; send a request to confirm it." };
   if (provider.truth_state === "degraded") return { state: "checking", label: "Degraded", detail: provider.detail || "The provider exists, but a real model response has not been confirmed." };
   if (provider.status === "online") return { state: "real", label: "Real", detail: provider.detail || "Health check passed." };
-  if (provider.status === "offline") return { state: "unavailable", label: "Unavailable", detail: provider.detail || "Not authenticated or reachable." };
+  if (provider.truth_state === "unavailable" && (!["phantomforce", "phantomforce-owner", "phantomforce-internal"].includes(currentTenantId()) || ["deepseek", "openrouter"].includes(providerId) && provider.credential_configured === false)) return { state: "connection_required", label: "Connection required", detail: "Connect this organization's own AI provider or private runtime in Gateway & brain." };
+  if (provider.status === "offline") return { state: "unreachable", label: "Unavailable", detail: "The enabled provider did not pass its health check. Model execution is not verified." };
   return { state: "checking", label: "Checking", detail: provider.detail || "Health has not been confirmed yet." };
 }
 
@@ -763,6 +802,7 @@ export function getOperatorHermesRuntimeSelection() {
 }
 
 export async function setOperatorBrainChoice({ automatic = false, provider: providerId = "", model = "" } = {}) {
+  const isCurrent = captureAiRuntimeScope();
   const previous = loadOperatorSettings();
   let next;
   if (automatic) {
@@ -795,9 +835,10 @@ export async function setOperatorBrainChoice({ automatic = false, provider: prov
   saveOperatorSettings(next);
   try {
     await persistAiRuntimeConfig(next);
+    if (!isCurrent()) throw Object.assign(new Error("The workspace or sign-in changed. Choose the model again in the current workspace."), { name: "AbortError", code: "AI_SCOPE_CHANGED" });
     return getOperatorBrainChoices();
   } catch (error) {
-    saveOperatorSettings(previous);
+    if (isCurrent()) saveOperatorSettings(previous);
     throw error;
   }
 }
@@ -815,6 +856,8 @@ function renderProviderCards(route, routeId) {
 }
 
 function localProviderStatusText() {
+  aiSettingsScope();
+  if (localModelStatus.errorKind === "connection_required") return "Connect this organization's private runtime; the host owner's installed models are not shared with this business.";
   if (localModelStatus.loading) return "Checking Ollama on this machine...";
   if (localModelStatus.loaded && localModelStatus.models.length) {
     return `${localModelStatus.models.length} installed Ollama model${localModelStatus.models.length === 1 ? "" : "s"}`;
@@ -865,6 +908,7 @@ function openRouterModelStatusText() {
 }
 
 function localModelLabel(modelId) {
+  aiSettingsScope();
   if (modelId === "local-auto") return localModelStatus.models.length ? "Auto - best installed Ollama model" : "Auto - read Ollama";
   if (KIMI_OLLAMA_ALIASES.has(modelId)) return "Kimi K3 (requires this exact model in Ollama)";
   const model = localModelStatus.models.find((item) => item.model === modelId || item.name === modelId);
@@ -873,10 +917,17 @@ function localModelLabel(modelId) {
 }
 
 async function refreshLocalModels(el, opts, rerender = true) {
+  const isCurrent = aiSettingsScope();
   if (localModelStatus.loading) return;
+  if (!["phantomforce", "phantomforce-owner", "phantomforce-internal"].includes(currentTenantId())) {
+    localModelStatus = { ...localModelStatus, loaded: true, errorKind: "connection_required", error: "Connect this organization's own private runtime.", models: [] };
+    if (rerender && el?.isConnected) renderOperatorSettings(el, opts);
+    return;
+  }
   localModelStatus = { ...localModelStatus, loading: true, error: null };
   try {
     const payload = await moduleApi("/phantom-ai/local-models/status");
+    if (!isCurrent()) return;
     const ollama = payload.ollama || {};
     localModelStatus = {
       loaded: true,
@@ -886,6 +937,7 @@ async function refreshLocalModels(el, opts, rerender = true) {
       models: Array.isArray(ollama.installed_models) ? ollama.installed_models : [],
     };
   } catch (error) {
+    if (!isCurrent()) { aiSettingsScope(); if (error?.aiAccessDenied && rerender && el?.isConnected) renderOperatorSettings(el, opts); return; }
     localModelStatus = {
       ...localModelStatus,
       loaded: true,
@@ -954,10 +1006,11 @@ function renderSafetySummary(settings) {
 }
 
 function saveMiniAndRender(el, opts, settings) {
+  const isCurrent = captureAiRuntimeScope();
   saveOperatorSettings(settings);
   void persistAiRuntimeConfig(settings)
-    .then(() => { if (typeof opts.onChange === "function") opts.onChange(normalizeSettings(settings)); })
-    .catch(() => { if (typeof opts.onChange === "function") opts.onChange(normalizeSettings(settings)); });
+    .then(() => { if (isCurrent() && typeof opts.onChange === "function") opts.onChange(normalizeSettings(settings)); })
+    .catch(() => { if (isCurrent() && typeof opts.onChange === "function") opts.onChange(normalizeSettings(settings)); });
   renderOperatorMiniSettings(el, opts);
   /* confirmation lives in the panel so nothing can overwrite it */
   const saved = el.querySelector("[data-mini-saved]");
@@ -1455,7 +1508,7 @@ function renderModelTab(settings) {
         </div>
         <div class="set-selection-summary set-runtime-summary">
           <span><b>Runtime truth</b><i>${esc(persistenceLabel)}</i></span>
-          <button class="btn btn-quiet" type="button" data-ai-runtime-refresh ${runtime.refreshing ? "disabled" : ""}>${runtime.refreshing ? "Checking…" : "Check providers now"}</button>
+          <button class="btn btn-quiet" type="button" data-ai-runtime-refresh ${runtime.refreshing ? "disabled" : ""}>${runtime.refreshing ? "Checking…" : isOwnerOperator() && ["phantomforce", "phantomforce-owner", "phantomforce-internal"].includes(currentTenantId()) ? "Check providers now" : "Check AI connection"}</button>
         </div>
         ${renderConfiguredProviders(runtime)}
         ${renderUsageAnalytics(runtime)}
@@ -1565,13 +1618,13 @@ function routeConnectionSummary(route, title, surface) {
   const routeLabel = route.providerMode === "smart"
     ? "Phantom Hybrid · automatic routing"
     : route.providerMode === "multiple"
-      ? `${route.selectedProviders.length} connected routes`
+      ? `${route.selectedProviders.length} enabled routes`
       : `${provider.name} · ${provider.id === "local" ? localModelLabel(model) : modelDisplayLabel(model)}`;
   return {
     id: surface,
     name: title,
-    state: infrastructure.configured ? "connected" : infrastructure.tone === "error" ? "attention" : "checking",
-    status: infrastructure.configured ? "Active" : infrastructure.tone === "error" ? "Needs attention" : "Checking",
+    state: infrastructure.state === "real" ? "available" : infrastructure.state === "configured" ? "configured" : infrastructure.state === "checking" ? "checking" : ["unchecked", "unverified"].includes(infrastructure.state) ? "setup" : "attention",
+    status: infrastructure.label,
     detail: routeLabel,
     message: infrastructure.detail,
     settingsTab: "model",
@@ -1598,13 +1651,14 @@ function configuredConnectionOverview(settings) {
   const hermes = getHermesBackendState();
   if (hermes.online) {
     const activeProviders = hermes.providers.filter((provider) => provider.authenticated).length;
+    const runtimeStatus = runtimeProviderStatus("hermes");
     connections.unshift({
       id: "backend-hermes",
       name: "Hermes Backend",
-      state: "connected",
-      status: "Active",
+      state: "configured",
+      status: runtimeStatus.label,
       detail: `${activeProviders} provider${activeProviders === 1 ? "" : "s"} · ${hermes.toolsAvailable} tools · ${hermes.skills.count || 0} skills`,
-      message: `${modelDisplayLabel(hermes.currentModel || "automatic")} · Hermes ${hermes.version || "connected"}`,
+      message: runtimeStatus.detail,
       settingsTab: "model",
     });
   }
@@ -2111,10 +2165,11 @@ export function renderOperatorSettings(el, opts = {}) {
   });
 
   const saveAndRender = () => {
+    const isCurrent = captureAiRuntimeScope();
     saveOperatorSettings(settings);
     void persistAiRuntimeConfig(settings)
-      .then(() => { if (el.isConnected && loadSettingsTab() === "model") renderOperatorSettings(el, opts); })
-      .catch(() => { if (el.isConnected && loadSettingsTab() === "model") renderOperatorSettings(el, opts); });
+      .then(() => { if (isCurrent() && el.isConnected && loadSettingsTab() === "model") renderOperatorSettings(el, opts); })
+      .catch(() => { if (isCurrent() && el.isConnected && loadSettingsTab() === "model") renderOperatorSettings(el, opts); });
     renderOperatorSettings(el, opts);
   };
   const routeForElement = (element) => element?.dataset?.aiRoute === "phantombot" ? settings.phantomBot : settings;
@@ -2228,9 +2283,14 @@ export function renderOperatorSettings(el, opts = {}) {
 
   const runtimeRefresh = el.querySelector("[data-ai-runtime-refresh]");
   if (runtimeRefresh) runtimeRefresh.onclick = () => {
-    void refreshAiRuntimeProviders()
-      .then(() => { if (el.isConnected) renderOperatorSettings(el, opts); })
-      .catch(() => { if (el.isConnected) renderOperatorSettings(el, opts); });
+    const isCurrent = captureAiRuntimeScope();
+    // Preserve the explicit owner provider sweep. A business status check must
+    // not sweep the host owner's shared providers or force catalogue refresh.
+    const sweep = isOwnerOperator() && ["phantomforce", "phantomforce-owner", "phantomforce-internal"].includes(currentTenantId())
+      ? refreshAiRuntimeProviders().catch(() => null) : Promise.resolve();
+    void sweep.then(() => { if (isCurrent()) return refreshOperatorReadiness(); })
+      .then(() => { if (isCurrent() && el.isConnected) renderOperatorSettings(el, opts); })
+      .catch(() => { if (isCurrent() && el.isConnected) renderOperatorSettings(el, opts); });
     renderOperatorSettings(el, opts);
   };
 
@@ -2301,10 +2361,11 @@ export function renderOperatorSettings(el, opts = {}) {
 
   const reset = el.querySelector("[data-ai-reset]");
   if (reset) reset.onclick = () => {
+    const isCurrent = captureAiRuntimeScope();
     saveOperatorSettings(DEFAULT_SETTINGS);
     void persistAiRuntimeConfig(DEFAULT_SETTINGS)
-      .then(() => { if (el.isConnected) renderOperatorSettings(el, opts); })
-      .catch(() => { if (el.isConnected) renderOperatorSettings(el, opts); });
+      .then(() => { if (isCurrent() && el.isConnected) renderOperatorSettings(el, opts); })
+      .catch(() => { if (isCurrent() && el.isConnected) renderOperatorSettings(el, opts); });
     renderOperatorSettings(el, opts);
   };
 
@@ -2410,7 +2471,7 @@ export function renderOperatorSettings(el, opts = {}) {
   }
   const runtime = getAiRuntimeState();
   if (activeTab === "model" && !runtime.loaded && !runtime.loading) {
-    void hydrateOperatorRuntimeSettings()
+    void hydrateOperatorReadiness()
       .then(() => { if (el.isConnected) renderOperatorSettings(el, opts); })
       .catch(() => { if (el.isConnected) renderOperatorSettings(el, opts); });
   }

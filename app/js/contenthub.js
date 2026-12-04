@@ -1,4 +1,4 @@
-import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261204-282";
+import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261204-283";
 /* PhantomForce — Creator Hub: ideas, drafts, publishing, and planning for
    turning Media Lab assets or local uploads into real post records.
 
@@ -10,25 +10,25 @@ import {
   freshEditState, applyFilterPreset, renderBaseFrame,
   addBokehSpot, removeBokehSpotNear, removeBokehSpotAt, nearestBokehSpot, moveBokehSpot, resizeBokehSpot,
   setBokehMask, freshTextStyle, TEXT_FONTS, TEXT_PRESETS, applyTextPreset,
-} from "./imagefilters.js?v=phantom-live-20261204-282";
-import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261204-282";
-import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261204-282";
-import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261204-282";
-import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261204-282";
-import { renderAudienceContentEvidence } from "./social-audience-insights.js?v=phantom-live-20261204-282";
-import { createPublishAttemptController } from "./social-publish-attempt.js?v=phantom-live-20261204-282";
+} from "./imagefilters.js?v=phantom-live-20261204-283";
+import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261204-283";
+import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261204-283";
+import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261204-283";
+import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261204-283";
+import { renderAudienceContentEvidence } from "./social-audience-insights.js?v=phantom-live-20261204-283";
+import { createPublishAttemptController } from "./social-publish-attempt.js?v=phantom-live-20261204-283";
 import {
   freshComposition, compositionSnapshot, restoreComposition, addImageLayer, replaceImageLayerSource, addTextLayer, addColorLayer,
   duplicateLayer, removeSelectedLayers, moveLayerOrder, selectedLayers, selectLayer, selectAllLayers,
   loadCompositionImages, renderComposition, drawCompositionOverlay, drawDetectedSubjectOverlay, canvasPoint, hitTestLayer, hitTestResizeHandle,
   setCanvasPreset, zoomComposition, canvasPointToLayer, layerPointToCanvas,
   imageEditSnapshot, restoreImageEditSnapshot, pushEditorSnapshot,
-} from "./content-editor.js?v=phantom-live-20261204-282";
+} from "./content-editor.js?v=phantom-live-20261204-283";
 import {
   currentTenantId, currentWs, ctx, session, store, visible, workspaceStorageGetItem, workspaceStorageRemoveItem, workspaceStorageSetItem, wsName,
-} from "./store.js?v=phantom-live-20261204-282";
-import { socialConnectorsFromResponse, socialAccountConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261204-282";
-import { mountDeliverablesHandoff } from "./deliverables-handoff.js?v=phantom-live-20261204-282";
+} from "./store.js?v=phantom-live-20261204-283";
+import { socialConnectorsFromResponse, socialAccountConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261204-283";
+import { mountDeliverablesHandoff } from "./deliverables-handoff.js?v=phantom-live-20261204-283";
 
 const CH_KEY = "pf.contenthub.v2";
 const CH_LEGACY_SEED_QUARANTINE_KEY = "pf.contenthub.legacySeedQuarantine.v1";
@@ -792,16 +792,6 @@ function exportMarkdown(items, label = "selection") {
     postRows.length ? postRows.join("\n") : "- None",
     "",
   ].join("\n");
-}
-function downloadLibraryItems(items, label = "selection") {
-  const stamp = new Date().toISOString().slice(0, 19).replace(/[:T]/g, "-");
-  const base = `phantomforce-content-${safeFileName(label)}-${stamp}`;
-  const downloadable = items.filter((item) => item.kind === "asset" && item.asset.url);
-  downloadable.slice(0, 12).forEach((item, index) => {
-    const ext = item.asset.type === "video" ? "webm" : "webp";
-    setTimeout(() => downloadUrl(item.asset.url, `${base}-${index + 1}-${safeFileName(item.asset.title)}.${ext}`), index * 120);
-  });
-  downloadText(`${base}-manifest.json`, JSON.stringify(exportPayload(items, label), null, 2));
 }
 function exportLibraryItems(items, label = "selection") {
   const stamp = new Date().toISOString().slice(0, 10);
@@ -2046,43 +2036,55 @@ function renderContentLibrary(body, data, esc, root, opts) {
     <section class="ch-card ch-created-media">
       <div class="ch-card-h ch-library-head">
         <div>
-          <h3>Post sources</h3>
-          <span class="ch-src">selected from Media Pool or PC upload · clears after ${CONTENT_ASSET_LIMITS.retentionDays} days</span>
+          <h3>Deliverables</h3>
+          <span class="ch-src">Photos and videos from Media Lab or your device.</span>
+          <span class="ch-library-retention">${CONTENT_ASSET_LIMITS.retentionDays ? `Library retention: ${CONTENT_ASSET_LIMITS.retentionDays} days. Download files you need to keep.` : 'No library expiry set. Browser storage limits still apply.'}</span>
         </div>
         <div class="ch-storage">
           <span>${formatBytes(stats.bytes)} / ${formatBytes(stats.budgetBytes)}</span>
           <i><b style="width:${stats.percent}%"></b></i>
         </div>
       </div>
-      <div class="ch-library-actions ${chState.selectMode || chSelection.size ? "is-open" : ""}" data-ch-library-actions>
-        ${chState.selectMode || chSelection.size ? `
-        <div class="ch-select-summary">
-          <b>${chSelection.size ? `${chSelection.size} selected` : "Selection tools"}</b>
-          <span>${selectedAssets} media · ${selectedPosts} posts · use Select for multi-select, Shift/Ctrl for desktop ranges</span>
+      <div class="ch-library-actions ch-library-workbench" data-ch-library-actions>
+        <div class="ch-library-primary">
+          <button class="ch-tool ch-tool-primary" data-ch-upload-local type="button">Add media</button>
+          <button class="ch-tool ch-tool-handoff" data-ch-metricool-handoff type="button" ${selectedAssets ? "" : "disabled"}>Prepare Metricool handoff</button>
         </div>
-        <div class="ch-action-row">
-          <button class="ch-tool is-on" data-ch-select-mode type="button">Done selecting</button>
-          <button class="ch-tool" data-ch-select-everything type="button" ${allItemsCount ? "" : "disabled"}>Select all</button>
-          <button class="ch-tool" data-ch-select-all type="button" title="Ctrl+A" ${shownAssets.length || shownPosts.length ? "" : "disabled"}>Select visible <kbd class="ch-kbd">Ctrl+A</kbd></button>
-          <button class="ch-tool" data-ch-clear-selected type="button" ${chSelection.size ? "" : "disabled"}>Clear</button>
-          <button class="ch-tool" data-ch-download-selected type="button" ${chSelection.size ? "" : "disabled"}>Download selected</button>
-          <button class="ch-tool" data-ch-metricool-handoff type="button" ${selectedAssets ? "" : "disabled"}>Prepare Metricool handoff</button>
-          <button class="ch-tool" data-ch-download-all type="button" ${shownAssets.length || shownPosts.length ? "" : "disabled"}>Download all</button>
-          <button class="ch-tool" data-ch-export-selected type="button" ${chSelection.size ? "" : "disabled"}>Export</button>
-          <button class="ch-tool" data-ch-save-selected type="button" ${selectedAssets ? "" : "disabled"}>Save</button>
-          <button class="ch-tool" data-ch-edit-selected type="button" ${selectedAssets ? "" : "disabled"}>Edit</button>
-          <button class="ch-tool" data-ch-batch-edit type="button" ${selectedAssets ? "" : "disabled"}>Batch edit</button>
-          <button class="ch-tool" data-ch-batch-ai type="button" ${selectedAssets ? "" : "disabled"}>Batch AI edit</button>
-          <button class="ch-tool" data-ch-upload-local type="button">Upload local</button>
-          <button class="ch-tool ch-tool-danger" data-ch-delete-selected type="button" ${chSelection.size ? "" : "disabled"}>Delete</button>
-          <input data-ch-upload-input type="file" accept="image/*,video/*" multiple hidden />
-        </div>` : `
-        <button class="ch-tool" data-ch-select-mode type="button">Select</button>
+        <div class="ch-library-secondary">
+          <button class="ch-tool ${chState.selectMode ? "is-on" : ""}" data-ch-select-mode type="button" aria-pressed="${chState.selectMode}">${chState.selectMode ? "Done selecting" : "Select media"}</button>
+          <details class="ch-library-more" data-ch-library-more>
+            <summary>More actions</summary>
+            <div class="ch-library-menu" role="group" aria-label="Deliverables actions">
+              <div class="ch-library-action-group"><b>Selection</b>
+                <button class="ch-tool" data-ch-select-everything type="button" ${allItemsCount ? "" : "disabled"}>Select all</button>
+                <button class="ch-tool" data-ch-select-all type="button" title="Ctrl/Cmd+A" ${shownAssets.length || shownPosts.length ? "" : "disabled"}>Select visible <kbd class="ch-kbd">Ctrl+A</kbd></button>
+                <button class="ch-tool" data-ch-clear-selected type="button" ${chSelection.size ? "" : "disabled"}>Clear selection</button>
+              </div>
+              <div class="ch-library-action-group"><b>Files</b>
+                <button class="ch-tool" data-ch-download-selected type="button" ${selectedAssets ? "" : "disabled"}>Prepare selected files</button>
+                <button class="ch-tool" data-ch-download-all type="button" ${shownAssets.length ? "" : "disabled"}>Prepare visible files</button>
+                <button class="ch-tool" data-ch-export-selected type="button" ${chSelection.size ? "" : "disabled"}>Export metadata</button>
+                <button class="ch-tool" data-ch-save-selected type="button" ${selectedAssets ? "" : "disabled"}>Save selected media</button>
+              </div>
+              <div class="ch-library-action-group"><b>Edit</b>
+                <button class="ch-tool" data-ch-edit-selected type="button" ${selectedAssets ? "" : "disabled"}>Edit selected media</button>
+                <button class="ch-tool" data-ch-batch-edit type="button" ${selectedAssets ? "" : "disabled"}>Mark for batch edit</button>
+                <button class="ch-tool" data-ch-batch-ai type="button" ${selectedAssets ? "" : "disabled"}>Prepare AI edit brief</button>
+              </div>
+              <div class="ch-library-action-group"><b>Remove</b>
+                <button class="ch-tool ch-tool-danger" data-ch-delete-selected type="button" ${chSelection.size ? "" : "disabled"}>Delete selected</button>
+              </div>
+            </div>
+          </details>
+        </div>
         <input data-ch-upload-input type="file" accept="image/*,video/*" multiple hidden />
-        <button class="ch-tool" data-ch-upload-local type="button">Upload local</button>`}
       </div>
+      ${chState.selectMode || chSelection.size ? `<div class="ch-select-summary ch-library-selection" role="status">
+          <b>${chSelection.size ? `${chSelection.size} selected` : "Selection tools"}</b>
+          <span>${selectedAssets} media · ${selectedPosts} posts. Shift/Ctrl selects ranges.</span>
+        </div>` : '<p class="ch-library-selection-hint">Select media to prepare a handoff or use the other file and editing actions.</p>'}
       ${shownAssets.length ? `<div class="ch-asset-grid">${shownAssets.map((asset) => contentAssetCard(asset, esc)).join("")}</div>`
-      : `<p class="empty-line">No post source media yet. Save media in Media Lab, select from PC, or open Publish to build a post.</p>`}
+      : `<p class="empty-line">No deliverables yet. Add photos or videos from your device, or save a creation from Media Lab.</p>`}
       ${stats.trimmed ? `<p class="ch-src">Space saver active: ${stats.trimmed} older/heavier preview${stats.trimmed === 1 ? "" : "s"} kept as metadata only.</p>` : ""}
     </section>
     <div data-ch-deliverables-handoff></div>
@@ -2608,14 +2610,19 @@ function lightboxMarkup(lb, esc) {
               </div>
             </details>
             </div>` : `<div class="ch-layer-tool-empty">Select an image layer to use Effects and AI.</div>`}
-            <div class="ch-lb-actions">
-              <button class="btn btn-primary" type="button" data-ch-lb-save-copy disabled>${svgIc("check")} Save as copy</button>
-              <button class="btn btn-quiet" type="button" data-ch-lb-save disabled>Update original</button>
-              <button class="btn btn-quiet" type="button" data-ch-lb-download>${svgIc("download")} Download</button>
-              <button class="ml-link" type="button" data-ch-lb-reset>Reset</button>
-            </div>
           </aside>
         </div>
+        <footer class="ch-lb-actions">
+          <button class="btn btn-primary" type="button" data-ch-lb-save-copy disabled>${svgIc("check")} Save as copy</button>
+          <details class="ch-lb-more" data-ch-lb-more>
+            <summary>More options</summary>
+            <div class="ch-lb-more-menu" role="group" aria-label="Other photo actions">
+              <button class="btn btn-quiet" type="button" data-ch-lb-save disabled>Update original</button>
+              <button class="btn btn-quiet" type="button" data-ch-lb-download>${svgIc("download")} Download</button>
+              <button class="ml-link" type="button" data-ch-lb-reset>Reset edits</button>
+            </div>
+          </details>
+        </footer>
       </div>
     </div>`;
 }
@@ -2646,6 +2653,11 @@ function wireLightbox(root, opts) {
     chLightbox = null;
     rerender();
   };
+  root.querySelector('[data-ch-lb-more]')?.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !event.currentTarget.open) return;
+    event.preventDefault(); event.stopPropagation();
+    const menu = event.currentTarget; menu.open = false; menu.querySelector('summary')?.focus();
+  });
   root.querySelectorAll("[data-ch-lb-close]").forEach((b) => b.addEventListener("click", close));
   root.querySelector("[data-ch-lb-tutorial]")?.addEventListener("click", () => { lb.showTutorial = !lb.showTutorial; rerender(); });
   if (chLbKeyHandler) document.removeEventListener("keydown", chLbKeyHandler);
@@ -3479,7 +3491,19 @@ function wireLibraryActions(body, data, assets, shownAssets, shownPosts, esc, ro
   const shownItems = visibleLibraryItems(shownAssets, shownPosts);
   const orderedKeys = shownItems.map((item) => selectionKey(item.kind, item.id));
   const allItems = allLibraryItems(data, assets);
-  const rerender = () => renderContentHub(root, opts);
+  const rerender = () => {
+    const focused = document.activeElement, inToolbar = body.querySelector('[data-ch-library-actions]')?.contains(focused);
+    const focusAttribute = inToolbar ? [...focused.attributes].find(attribute => attribute.name.startsWith('data-ch-'))?.name : '';
+    const moreOpen = body.querySelector('[data-ch-library-more]')?.open;
+    renderContentHub(root, opts);
+    const menu = root.querySelector('[data-ch-library-more]'); if (menu) menu.open = moreOpen;
+    if (inToolbar) { const control = focusAttribute ? root.querySelector('[' + focusAttribute + ']') : null; (control && !control.disabled ? control : menu?.querySelector('summary'))?.focus({ preventScroll: true }); }
+  };
+  body.querySelector('[data-ch-library-more]')?.addEventListener('keydown', event => {
+    if (event.key !== 'Escape' || !event.currentTarget.open) return;
+    event.preventDefault(); event.stopPropagation();
+    const menu = event.currentTarget; menu.open = false; menu.querySelector('summary')?.focus();
+  });
 
   // Standard OS selection conventions: click toggles/opens per the existing rules below,
   // Shift+click range-selects from the last-clicked item, Ctrl/Cmd+click toggles one item
@@ -3572,18 +3596,19 @@ function wireLibraryActions(body, data, assets, shownAssets, shownPosts, esc, ro
     chSelection.clear();
     rerender();
   });
-  body.querySelector("[data-ch-download-selected]")?.addEventListener("click", () => {
-    const selected = selectedLibraryItems(data, loadContentAssets());
-    downloadLibraryItems(selected, "selected");
-    opts.notify?.("Content Hub", `Downloaded/exported ${selected.length} selected item${selected.length === 1 ? "" : "s"}.`);
-  });
+  const prepareFiles = items => {
+    const ids = items.filter(item => item.kind === 'asset').map(item => item.id);
+    const menu = body.querySelector('[data-ch-library-more]'); if (menu) menu.open = false;
+    void chHandoffController?.prepare(ids);
+    const target = body.querySelector('[data-ch-deliverables-handoff]'); target?.scrollIntoView?.({ block: 'nearest', behavior: 'auto' });
+    const title = target?.querySelector('h3'); if (title) { title.tabIndex = -1; title.focus({ preventScroll: true }); }
+  };
+  body.querySelector("[data-ch-download-selected]")?.addEventListener("click", () => prepareFiles(selectedLibraryItems(data, loadContentAssets())));
   body.querySelector('[data-ch-metricool-handoff]')?.addEventListener('click', () => {
-    void chHandoffController?.prepare();
-    body.querySelector('[data-ch-deliverables-handoff]')?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+    prepareFiles(selectedLibraryItems(data, loadContentAssets()));
   });
   body.querySelector("[data-ch-download-all]")?.addEventListener("click", () => {
-    downloadLibraryItems(shownItems, "shown");
-    opts.notify?.("Content Hub", `Downloaded/exported ${shownItems.length} visible item${shownItems.length === 1 ? "" : "s"}.`);
+    prepareFiles(shownItems);
   });
   body.querySelector("[data-ch-export-selected]")?.addEventListener("click", () => {
     const selected = selectedLibraryItems(data, loadContentAssets());

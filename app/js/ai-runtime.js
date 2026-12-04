@@ -1,4 +1,4 @@
-import { currentTenantId, session } from "./store.js?v=phantom-live-20261204-282";
+import { currentTenantId, ctx, session } from "./store.js?v=phantom-live-20261204-283";
 
 export const AI_PUBLIC_TO_BACKEND = Object.freeze({
   deepseek: "deepseek_api",
@@ -24,12 +24,13 @@ const BACKEND_DEFAULT_MODELS = Object.freeze({
   hermes: "automatic",
 });
 
-const runtimeState = {
+const initialRuntimeState = () => ({
   loaded: false,
   loading: false,
   saving: false,
   refreshing: false,
   error: null,
+  errorKind: null,
   source: "default",
   canManage: false,
   tenantId: "",
@@ -44,7 +45,8 @@ const runtimeState = {
     range: "30d",
     data: null,
   },
-};
+});
+const runtimeState = initialRuntimeState();
 
 const providerModelCatalogs = {
   openrouter_glm: {
@@ -57,10 +59,11 @@ const providerModelCatalogs = {
   },
 };
 
-const hermesBackendState = {
+const initialHermesState = () => ({
   loaded: false,
   loading: false,
   error: null,
+  errorKind: null,
   online: false,
   version: "",
   currentProvider: "",
@@ -70,7 +73,8 @@ const hermesBackendState = {
   toolsAvailable: 0,
   skills: { count: 0, names: [] },
   features: [],
-};
+});
+const hermesBackendState = initialHermesState();
 
 let pendingHermesBackendLoad = null;
 
@@ -78,11 +82,99 @@ let pendingSave = Promise.resolve(null);
 let pendingLoad = null;
 let pendingUsageLoad = null;
 const AI_USAGE_REQUEST_TIMEOUT_MS = 10_000;
+const AI_STATUS_REQUEST_TIMEOUT_MS = 10_000;
+const requestControllers = new Set();
+let activeScope = null;
 
-function headers(json = false) {
-  const token = typeof session?.token === "function" ? session.token() : "";
+// Readiness and model catalogues belong to this exact native sign-in, not to
+// the module or the machine. A late response must never populate a new scope.
+function readScope() {
+  const saved = session.get?.() ?? null;
+  const identity = ctx.session ?? null;
+  const tenantId = currentTenantId();
+  const token = session.token?.() || "";
+  const sessionId = identity?.sessionId || saved?.sessionId || "";
+  return { tenantId, token, sessionId, key: JSON.stringify([tenantId, token, sessionId, saved, identity]) };
+}
+
+function clearRuntimeScope() {
+  activeScope = null;
+  for (const controller of requestControllers) controller.abort();
+  requestControllers.clear();
+  Object.assign(runtimeState, initialRuntimeState());
+  Object.assign(hermesBackendState, initialHermesState());
+  for (const state of Object.values(providerModelCatalogs)) {
+    Object.assign(state, { loaded: false, loading: false, error: null, configured: false, dynamic: false, models: [] });
+  }
+  pendingLoad = pendingUsageLoad = pendingHermesBackendLoad = null;
+  pendingSave = Promise.resolve(null);
+}
+
+function currentScope() {
+  const scope = readScope();
+  if (!activeScope || activeScope.key !== scope.key) {
+    clearRuntimeScope();
+    activeScope = scope;
+  }
+  return activeScope;
+}
+
+function scopeChanged() {
+  return Object.assign(new Error("The workspace or sign-in changed. Check AI status again."), { name: "AbortError", code: "AI_SCOPE_CHANGED" });
+}
+
+function assertScope(scope) {
+  if (currentScope() !== scope) throw scopeChanged();
+}
+
+// A UI continuation may retain this guard without receiving any identity or
+// credential material. It also fences an A→B→A scope cycle.
+export function captureAiRuntimeScope() {
+  const scope = currentScope();
+  return () => currentScope() === scope;
+}
+
+function errorKind(error) {
+  if (error?.status === 401) return "auth_required";
+  if (error?.status === 403) return "access_required";
+  if (error?.code === "BUSINESS_AI_CONNECTION_REQUIRED") return "connection_required";
+  if (error?.code === "AI_RESPONSE_INVALID") return "unverified";
+  if (error?.status === 409) return "connection_required";
+  return "unreachable";
+}
+
+function statusError(error) {
+  const kind = errorKind(error);
+  const messages = {
+    auth_required: "Sign in again to check this organization's AI connection.",
+    access_required: "Current access does not allow this AI status check.",
+    connection_required: "Connect a private AI runtime for this business, or select its own API provider.",
+    unverified: "AI status could not be verified. Check the connection again.",
+    unreachable: "The AI status service did not respond. Check the connection again.",
+  };
+  return { error: messages[kind], errorKind: kind };
+}
+
+function denyScopeAccess(scope, error) {
+  if (![401, 403].includes(error?.status)) return;
+  assertScope(scope);
+  clearRuntimeScope();
+  activeScope = readScope();
+  Object.assign(runtimeState, { loaded: true, tenantId: activeScope.tenantId }, statusError(error));
+  Object.assign(hermesBackendState, { loaded: true }, statusError(error));
+  error.aiAccessDenied = true;
+}
+
+if (typeof window !== "undefined") {
+  for (const event of ["pf:business-switch-start", "pf:session-change", "pagehide"]) window.addEventListener(event, clearRuntimeScope);
+  window.addEventListener("storage", () => { currentScope(); });
+}
+
+function headers(json, scope) {
   return {
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(scope.token ? { Authorization: `Bearer ${scope.token}` } : {}),
+    ...(scope.sessionId ? { "x-phantomforce-session": scope.sessionId } : {}),
+    "x-phantomforce-business": scope.tenantId,
     ...(json ? { "Content-Type": "application/json" } : {}),
   };
 }
@@ -170,15 +262,20 @@ export function buildAiRuntimeRequest(settings, surface) {
   };
 }
 
-function applyPayload(payload) {
+function applyPayload(payload, scope) {
+  assertScope(scope);
+  if (payload?.tenant_id !== scope.tenantId || payload?.config?.tenant_id && payload.config.tenant_id !== scope.tenantId) {
+    throw Object.assign(new Error("AI status returned a different workspace."), { code: "AI_RESPONSE_INVALID" });
+  }
   runtimeState.loaded = true;
   runtimeState.loading = false;
   runtimeState.saving = false;
   runtimeState.refreshing = false;
   runtimeState.error = null;
+  runtimeState.errorKind = null;
   runtimeState.source = payload?.source || "default";
   runtimeState.canManage = Boolean(payload?.can_manage);
-  runtimeState.tenantId = payload?.tenant_id || currentTenantId();
+  runtimeState.tenantId = scope.tenantId;
   runtimeState.config = payload?.config || null;
   runtimeState.providerManager = payload?.provider_manager || null;
   runtimeState.providerCredentials = payload?.provider_credentials || runtimeState.providerCredentials;
@@ -186,47 +283,68 @@ function applyPayload(payload) {
   return payload;
 }
 
-async function request(path, options = {}) {
-  const { timeoutMs = 0, ...fetchOptions } = options;
-  const timeoutController = timeoutMs > 0 ? new AbortController() : null;
-  const timeoutId = timeoutController
-    ? setTimeout(() => timeoutController.abort(), timeoutMs)
-    : null;
+async function request(path, options = {}, scope = currentScope()) {
+  assertScope(scope);
+  const { timeoutMs = 0, requireOk = true, ...fetchOptions } = options;
+  const timeoutController = new AbortController();
+  requestControllers.add(timeoutController);
+  let timedOut = false;
+  const deadline = timeoutMs > 0 ? timeoutMs : AI_STATUS_REQUEST_TIMEOUT_MS;
+  const timeoutId = setTimeout(() => { timedOut = true; timeoutController.abort(); }, deadline);
   try {
     const response = await fetch(path, {
       ...fetchOptions,
-      signal: fetchOptions.signal || timeoutController?.signal,
-      headers: { ...headers(Boolean(fetchOptions.body)), ...(fetchOptions.headers || {}) },
+      cache: "no-store",
+      signal: timeoutController.signal,
+      headers: { ...headers(Boolean(fetchOptions.body), scope), ...(fetchOptions.headers || {}) },
     });
-    const payload = await response.json().catch(() => ({}));
+    assertScope(scope);
+    const payload = await response.json().catch(() => null);
+    assertScope(scope);
     if (!response.ok) {
       const error = new Error(typeof payload?.error === "string" ? payload.error : `AI brain request failed (${response.status}).`);
       error.status = response.status;
+      error.code = typeof payload?.code === "string" ? payload.code : "";
       throw error;
     }
+    if (!payload || typeof payload !== "object" || requireOk && payload.ok !== true) throw Object.assign(new Error("AI status response could not be verified."), { code: "AI_RESPONSE_INVALID" });
     return payload;
   } catch (error) {
-    if (error?.name === "AbortError" && timeoutController?.signal.aborted) {
-      throw new Error("Provider analytics did not respond in time. Try checking providers again.");
+    assertScope(scope);
+    denyScopeAccess(scope, error);
+    if (timedOut) {
+      throw Object.assign(new Error("The AI status request timed out. Check the connection again."), { code: "AI_STATUS_TIMEOUT" });
     }
     throw error;
   } finally {
     if (timeoutId) clearTimeout(timeoutId);
+    requestControllers.delete(timeoutController);
   }
 }
 
+// Existing auxiliary AI settings reads share the same abort, identity, denial
+// and timeout fences. This narrow surface cannot submit prompts or mutations.
+export function requestAiSettingsStatus(path) {
+  if (!["/phantom-ai/local-models/status", "/phantom-ai/agent-assist/status", "/api/creative-engine/status"].includes(path)) throw new Error("Unsupported AI status endpoint.");
+  return request(path, { requireOk: path !== "/api/creative-engine/status" });
+}
+
 export function loadAiRuntimeConfig({ force = false } = {}) {
-  const tenantId = currentTenantId();
+  const scope = currentScope(), { tenantId } = scope;
   if (!force && runtimeState.loaded && runtimeState.tenantId === tenantId && !runtimeState.error) return Promise.resolve(runtimeState);
   if (runtimeState.loading && pendingLoad) return pendingLoad;
   runtimeState.loading = true;
   runtimeState.error = null;
-  const operation = request(`/phantom-ai/runtime/config?tenant_id=${encodeURIComponent(tenantId)}`)
-    .then(applyPayload)
+  runtimeState.errorKind = null;
+  const operation = request(`/phantom-ai/runtime/config?tenant_id=${encodeURIComponent(tenantId)}`, {}, scope)
+    .then((payload) => applyPayload(payload, scope))
     .catch((error) => {
+      if (error?.aiAccessDenied) throw error;
+      assertScope(scope);
+      Object.assign(runtimeState, initialRuntimeState(), { tenantId });
       runtimeState.loaded = true;
       runtimeState.loading = false;
-      runtimeState.error = error instanceof Error ? error.message : "AI brain settings could not be read.";
+      Object.assign(runtimeState, statusError(error));
       throw error;
     });
   pendingLoad = operation;
@@ -237,10 +355,12 @@ export function loadAiRuntimeConfig({ force = false } = {}) {
 }
 
 export function persistAiRuntimeConfig(settings) {
+  const scope = currentScope();
   const config = buildAiRuntimeConfig(settings);
   runtimeState.saving = true;
   runtimeState.error = null;
   const save = async () => {
+    assertScope(scope);
     const expectedVersion = runtimeState.tenantId === config.tenant_id && runtimeState.config?.version
       ? runtimeState.config.version
       : undefined;
@@ -248,14 +368,17 @@ export function persistAiRuntimeConfig(settings) {
       return applyPayload(await request("/phantom-ai/runtime/config", {
         method: "PUT",
         body: JSON.stringify({ ...config, ...(expectedVersion ? { expected_version: expectedVersion } : {}) }),
-      }));
+      }, scope), scope);
     } catch (error) {
+      if (error?.aiAccessDenied) throw error;
+      assertScope(scope);
       if (error?.status === 409) {
         await loadAiRuntimeConfig({ force: true });
+        assertScope(scope);
         return applyPayload(await request("/phantom-ai/runtime/config", {
           method: "PUT",
           body: JSON.stringify({ ...config, expected_version: runtimeState.config?.version }),
-        }));
+        }, scope), scope);
       }
       runtimeState.saving = false;
       runtimeState.error = error instanceof Error ? error.message : "AI brain settings could not be saved.";
@@ -267,20 +390,26 @@ export function persistAiRuntimeConfig(settings) {
 }
 
 export async function waitForAiRuntimeSave() {
+  currentScope();
   try { await pendingSave; } catch { /* The request will surface the saved server state or provider error truthfully. */ }
 }
 
 export async function refreshAiRuntimeProviders() {
+  const scope = currentScope();
   runtimeState.refreshing = true;
   runtimeState.error = null;
   try {
     const payload = applyPayload(await request("/phantom-ai/runtime/providers/refresh", {
       method: "POST",
-      body: JSON.stringify({ tenant_id: currentTenantId() }),
-    }));
+      body: JSON.stringify({ tenant_id: scope.tenantId }),
+    }, scope), scope);
+    assertScope(scope);
     await loadAiRuntimeUsage({ range: runtimeState.usage.range, force: true }).catch(() => null);
+    assertScope(scope);
     return payload;
   } catch (error) {
+    if (error?.aiAccessDenied) throw error;
+    assertScope(scope);
     runtimeState.refreshing = false;
     runtimeState.error = error instanceof Error ? error.message : "Provider health checks could not run.";
     throw error;
@@ -288,28 +417,36 @@ export async function refreshAiRuntimeProviders() {
 }
 
 export async function saveAiProviderCredential(providerId, apiKey) {
+  const scope = currentScope();
   const payload = await request("/phantom-ai/runtime/credentials", {
     method: "PUT",
-    body: JSON.stringify({ tenant_id: currentTenantId(), provider_id: providerId, api_key: apiKey }),
-  });
+    body: JSON.stringify({ tenant_id: scope.tenantId, provider_id: providerId, api_key: apiKey }),
+  }, scope);
+  assertScope(scope);
   await loadAiRuntimeConfig({ force: true });
+  assertScope(scope);
   await loadAiRuntimeUsage({ range: runtimeState.usage.range, force: true }).catch(() => null);
+  assertScope(scope);
   return payload;
 }
 
 export async function removeAiProviderCredential(providerId) {
+  const scope = currentScope();
   const payload = await request("/phantom-ai/runtime/credentials", {
     method: "DELETE",
-    body: JSON.stringify({ tenant_id: currentTenantId(), provider_id: providerId }),
-  });
+    body: JSON.stringify({ tenant_id: scope.tenantId, provider_id: providerId }),
+  }, scope);
+  assertScope(scope);
   await loadAiRuntimeConfig({ force: true });
+  assertScope(scope);
   await loadAiRuntimeUsage({ range: runtimeState.usage.range, force: true }).catch(() => null);
+  assertScope(scope);
   return payload;
 }
 
 export function loadAiRuntimeUsage({ range = "30d", force = false } = {}) {
   const normalizedRange = ["7d", "30d", "90d"].includes(range) ? range : "30d";
-  const tenantId = currentTenantId();
+  const scope = currentScope(), { tenantId } = scope;
   if (!force && runtimeState.usage.loaded && runtimeState.tenantId === tenantId && runtimeState.usage.range === normalizedRange && !runtimeState.usage.error) {
     return Promise.resolve(runtimeState.usage.data);
   }
@@ -318,8 +455,10 @@ export function loadAiRuntimeUsage({ range = "30d", force = false } = {}) {
   runtimeState.usage.error = null;
   runtimeState.usage.range = normalizedRange;
   const query = new URLSearchParams({ tenant_id: tenantId, range: normalizedRange, refresh: force ? "true" : "false" });
-  const operation = request(`/phantom-ai/runtime/usage?${query.toString()}`, { timeoutMs: AI_USAGE_REQUEST_TIMEOUT_MS })
+  const operation = request(`/phantom-ai/runtime/usage?${query.toString()}`, { timeoutMs: AI_USAGE_REQUEST_TIMEOUT_MS }, scope)
     .then((payload) => {
+      assertScope(scope);
+      if (payload.tenant_id !== tenantId) throw Object.assign(new Error("AI usage returned a different workspace."), { code: "AI_RESPONSE_INVALID" });
       runtimeState.usage.loaded = true;
       runtimeState.usage.loading = false;
       runtimeState.usage.error = null;
@@ -327,6 +466,8 @@ export function loadAiRuntimeUsage({ range = "30d", force = false } = {}) {
       return payload;
     })
     .catch((error) => {
+      if (error?.aiAccessDenied) throw error;
+      assertScope(scope);
       runtimeState.usage.loaded = true;
       runtimeState.usage.loading = false;
       runtimeState.usage.error = error instanceof Error ? error.message : "AI usage analytics could not be read.";
@@ -340,6 +481,7 @@ export function loadAiRuntimeUsage({ range = "30d", force = false } = {}) {
 }
 
 export function getAiProviderModelCatalog(providerId) {
+  currentScope();
   const state = providerModelCatalogs[providerId];
   return state
     ? { ...state, models: state.models.map((model) => ({ ...model, pricing: { ...(model.pricing || {}) } })) }
@@ -347,14 +489,18 @@ export function getAiProviderModelCatalog(providerId) {
 }
 
 export function getHermesBackendState() {
+  currentScope();
   return structuredClone(hermesBackendState);
 }
 
-function applyHermesBackend(payload) {
-  const backend = payload?.backend || {};
+function applyHermesBackend(payload, scope) {
+  assertScope(scope);
+  const backend = payload?.backend;
+  if (!backend || typeof backend.online !== "boolean" || !Array.isArray(backend.providers) || !Array.isArray(backend.toolsets)) throw Object.assign(new Error("Hermes status could not be verified."), { code: "AI_RESPONSE_INVALID" });
   hermesBackendState.loaded = true;
   hermesBackendState.loading = false;
   hermesBackendState.error = backend.error || null;
+  hermesBackendState.errorKind = backend.online ? null : "unreachable";
   hermesBackendState.online = Boolean(backend.online);
   hermesBackendState.version = String(backend.version || "");
   hermesBackendState.currentProvider = String(backend.current_provider || "");
@@ -367,18 +513,23 @@ function applyHermesBackend(payload) {
   return getHermesBackendState();
 }
 
-export function loadHermesBackend({ force = false } = {}) {
+export function loadHermesBackend({ force = false, recheck = false } = {}) {
+  const scope = currentScope();
   if (hermesBackendState.loading && pendingHermesBackendLoad) return pendingHermesBackendLoad;
-  if (!force && hermesBackendState.loaded && hermesBackendState.online) return Promise.resolve(getHermesBackendState());
+  if (!force && !recheck && hermesBackendState.loaded && hermesBackendState.online) return Promise.resolve(getHermesBackendState());
   hermesBackendState.loading = true;
   hermesBackendState.error = null;
-  const operation = request(`/phantom-ai/hermes/backend?refresh=${force ? "true" : "false"}`, { timeoutMs: 30_000 })
-    .then(applyHermesBackend)
+  hermesBackendState.errorKind = null;
+  const operation = request(`/phantom-ai/hermes/backend?refresh=${force ? "true" : "false"}`, { timeoutMs: 30_000 }, scope)
+    .then((payload) => applyHermesBackend(payload, scope))
     .catch((error) => {
+      if (error?.aiAccessDenied) throw error;
+      assertScope(scope);
+      Object.assign(hermesBackendState, initialHermesState());
       hermesBackendState.loaded = true;
       hermesBackendState.loading = false;
       hermesBackendState.online = false;
-      hermesBackendState.error = error instanceof Error ? error.message : "Hermes backend is unavailable.";
+      Object.assign(hermesBackendState, statusError(error));
       throw error;
     });
   pendingHermesBackendLoad = operation;
@@ -389,6 +540,7 @@ export function loadHermesBackend({ force = false } = {}) {
 }
 
 export function getHermesBackendModels() {
+  currentScope();
   return hermesBackendState.providers
     .filter((provider) => provider?.authenticated)
     .flatMap((provider) => (Array.isArray(provider.models) ? provider.models : []).map((model) => ({
@@ -400,6 +552,7 @@ export function getHermesBackendModels() {
 }
 
 export async function loadAiProviderModels(providerId, { force = false } = {}) {
+  const scope = currentScope();
   const state = providerModelCatalogs[providerId];
   if (!state) throw new Error("This provider does not publish a model catalogue.");
   if (state.loading) return getAiProviderModelCatalog(providerId);
@@ -407,7 +560,9 @@ export async function loadAiProviderModels(providerId, { force = false } = {}) {
   state.loading = true;
   state.error = null;
   try {
-    const payload = await request(`/phantom-ai/runtime/models?tenant_id=${encodeURIComponent(currentTenantId())}&provider_id=${encodeURIComponent(providerId)}`);
+    const payload = await request(`/phantom-ai/runtime/models?tenant_id=${encodeURIComponent(scope.tenantId)}&provider_id=${encodeURIComponent(providerId)}`, {}, scope);
+    assertScope(scope);
+    if (payload.tenant_id !== scope.tenantId) throw Object.assign(new Error("AI models returned a different workspace."), { code: "AI_RESPONSE_INVALID" });
     state.loaded = true;
     state.loading = false;
     state.configured = Boolean(payload.configured);
@@ -415,6 +570,8 @@ export async function loadAiProviderModels(providerId, { force = false } = {}) {
     state.models = Array.isArray(payload.models) ? payload.models.filter((model) => model && typeof model.id === "string") : [];
     return getAiProviderModelCatalog(providerId);
   } catch (error) {
+    if (error?.aiAccessDenied) throw error;
+    assertScope(scope);
     state.loaded = true;
     state.loading = false;
     state.error = error instanceof Error ? error.message : "Provider models could not be loaded.";
@@ -423,6 +580,7 @@ export async function loadAiProviderModels(providerId, { force = false } = {}) {
 }
 
 export function getAiRuntimeState() {
+  currentScope();
   return {
     ...runtimeState,
     config: runtimeState.config ? {

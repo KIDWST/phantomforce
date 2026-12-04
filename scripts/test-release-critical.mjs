@@ -49,6 +49,7 @@ const checks = [
   "test:client-setup-audit",
   "test:workspace-site-builder",
   "test:organization-settings",
+  "test:operator-readiness",
   "test:organization-record-isolation",
   "test:topbar-media",
   "test:workspace-mobile-integrity",

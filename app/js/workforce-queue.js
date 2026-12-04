@@ -1,4 +1,4 @@
-import { createWorkforceClient } from './workforce-client.js?v=phantom-live-20261204-282';
+import { createWorkforceClient } from './workforce-client.js?v=phantom-live-20261204-283';
 
 const esc = v => String(v ?? '').replace(/[&<>"']/gu, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const TYPE_LABELS = { 'email.draft': 'Email draft', 'email.send': 'Send email', 'intake.review': 'Intake review', 'intake.task.status': 'Follow-up status', 'task.create': 'Create task', 'note.create': 'Create note', 'contact.upsert': 'Update contact', 'calendar.event.propose': 'Calendar proposal', 'calendar.event.commit': 'Calendar event', 'client.access.update': 'Client access', 'client.module.set': 'Client module', 'client.provision': 'Client setup' };

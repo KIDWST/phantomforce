@@ -189,7 +189,8 @@
     "test:daily-loop": "node --import tsx server/scripts/test-hosted-intake-task-status.ts && node --import tsx server/scripts/test-hosted-intake-daily-http.ts && node scripts/test-intake-daily-client.mjs && node scripts/test-business-workflow-focus.mjs && node scripts/test-workspace-pulse-workflows.mjs && node scripts/test-workflow-activity.mjs",
     "test:daily-loop:browser": "node scripts/test-intake-daily-browser.mjs && node scripts/test-workspace-daily-loop-browser.mjs && node scripts/test-workflow-activity-browser.mjs",
     "test:release-checkpoints": "node scripts/test-release-checkpoint.mjs && node scripts/test-admin-sync-receipt.mjs && node scripts/test-release-checkpoint-state.mjs",
-    "test:enterprise-workspace": "node scripts/test-enterprise-shell-browser.mjs && node scripts/test-enterprise-business-worklist-browser.mjs && node scripts/test-workforce-client.mjs && node --import tsx server/scripts/test-workforce-queue-bridge.ts && node scripts/test-workforce-queue-browser.mjs"
+    "test:enterprise-workspace": "node scripts/test-enterprise-shell-browser.mjs && node scripts/test-enterprise-business-worklist-browser.mjs && node scripts/test-workforce-client.mjs && node --import tsx server/scripts/test-workforce-queue-bridge.ts && node scripts/test-workforce-queue-browser.mjs",
+    "test:operator-readiness": "node scripts/test-ai-readiness.mjs && node scripts/test-ai-readiness-browser.mjs && node scripts/test-ai-runtime-ui.mjs && node scripts/test-organization-scope.mjs && node scripts/test-organization-scope-browser.mjs && node scripts/test-organization-settings.mjs"
   },
   "engines": {
     "node": ">=22"

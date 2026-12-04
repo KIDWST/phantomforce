@@ -118,3 +118,7 @@ organization-scoped context, and never perform an external action.
 ## 2026-12-04 - Retained editors and real video evidence
 
 Keep both editors; the owner revoked their removal. Make actual Deliverables reachable, preserve every existing publishing tab, expose individual video evidence beside account charts, and provide an honest free bulk file handoff. Unknown metrics remain unavailable; a transfer package is not a provider upload. After analytics, prioritize organization, follow-ups, CRM, employee onboarding and AI work under oversight using genuine scoped records. See VIDEO_INTELLIGENCE_20261204.md.
+
+## 2026-12-04 - Exact business actions and evidence-based readiness
+
+AI status must distinguish configured credentials, service health and completed model execution. First hydration performs scoped reads; explicit manual refresh remains available. Organization actions target only the selected business and preserve their captured identity/version through preview and publish. Legacy verified configuration authority does not imply database people membership. Simplify retained media controls while keeping every action and actual file preparation. See OPERATOR_READINESS_20261204.md.

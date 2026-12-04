@@ -4,6 +4,40 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "scoped-operator-readiness-and-selected-organization",
+      "status": "active",
+      "title": "Truthful AI readiness and exact selected organization",
+      "ownerDecision": "December 4, 2026: Continue usable business management and retain easy photo/video editors. AI credentials, service health and completed model execution are different facts. Every people/configuration action belongs to the exact selected business and current native identity. Keep legacy verified configuration authority separate from database people membership. Preserve explicit manual provider catalogue refresh, no automatic first-run writes or prompts. Deliverables file preparation is not provider upload.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/settings.js",
+          "pattern": "hydrateOperatorReadiness",
+          "description": "Initial status reads hydrate without saving defaults or executing providers."
+        },
+        {
+          "file": "app/js/settings.js",
+          "pattern": "chatReady: false",
+          "description": "A read-only connection check does not claim executed chat readiness."
+        },
+        {
+          "file": "app/js/organization.js",
+          "pattern": "dataEpoch",
+          "description": "Rendered organization forms remain tied to their original data snapshot."
+        },
+        {
+          "file": "app/js/organization.js",
+          "pattern": "can_manage_configuration",
+          "description": "Legacy configuration authority requires a verified scoped capability."
+        },
+        {
+          "file": "scripts/test-release-critical.mjs",
+          "pattern": "test:operator-readiness",
+          "description": "AI and exact organization regressions remain in the release gate."
+        }
+      ],
+      "forbiddenPatterns": []
+    },
+    {
       "id": "video-intelligence-deliverables-and-kept-editors",
       "status": "active",
       "title": "Published video evidence, reachable deliverables and usable retained editors",
