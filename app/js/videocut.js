@@ -11,7 +11,9 @@ const FADE_S = 0.5;               // crossfade length; short enough to never eat
 const MAX_CLIPS = 40;             // keeps the realtime export + per-clip <video> pool sane
 const MUSIC_FADE_S = 1;           // linear fade-out at the tail of the timeline
 const MAX_DATAURL_BYTES = 18 * 1024 * 1024;  // above this the caller relies on the auto-download
+import { videoEditReadiness, waitForVideoFrame } from './videocut-readiness.js?v=phantom-live-20261204-282';
 const ASPECTS = { "16:9": [16, 9], "9:16": [9, 16], "1:1": [1, 1] };
+const ASPECT_LABELS = { "16:9": "Widescreen · 16:9", "9:16": "Reels / Shorts · 9:16", "1:1": "Square · 1:1" };
 const PREVIEW_DIMS = { "16:9": [854, 480], "9:16": [480, 854], "1:1": [640, 640] };
 const RESOLUTIONS = ["720p", "1080p"];
 
@@ -94,6 +96,7 @@ export function mountVideoEditor(host, opts = {}) {
   const genPanel = { open: false, busy: false, prompt: "", modality: "video" };
   let playClock = 0;                // performance.now() timestamp for playhead 0 while playing
   let exportRun = null;
+  let exportPrepare = null;
   let raf = 0;
   let destroyed = false;
   let projectSaveTimer = null;
@@ -101,7 +104,11 @@ export function mountVideoEditor(host, opts = {}) {
   const projectKey = `pf.phantomcut.project.v1:${String(opts.tenantId || "local").replace(/[^a-zA-Z0-9_.:-]+/g, "-")}`;
 
   host.innerHTML = `
-    <div class="vc" data-vc-root>
+    <div class="vc" data-vc-root tabindex="0" aria-label="PhantomCut video editor">
+      <div class="vc-start-guide">
+        <div><b>Make the cut.</b><span>Add media. Shape your story. Preview and export.</span></div>
+        <details><summary>Editing shortcuts</summary><p>Space: play / pause. S: split the selected clip. Ctrl / Cmd + D: duplicate. Delete: remove. Focus the seek bar and use arrow keys to move; Shift moves five seconds.</p></details>
+      </div>
       <header class="vc-head">
         <label class="vc-field vc-field-grow">
           <span class="vc-microlabel">Project</span>
@@ -110,7 +117,7 @@ export function mountVideoEditor(host, opts = {}) {
         <label class="vc-field">
           <span class="vc-microlabel">Aspect</span>
           <select class="vc-select" data-vc-aspect>
-            ${Object.keys(ASPECTS).map((a) => `<option value="${esc(a)}" ${a === state.aspect ? "selected" : ""}>${esc(a)}</option>`).join("")}
+            ${Object.keys(ASPECTS).map((a) => `<option value="${esc(a)}" ${a === state.aspect ? "selected" : ""}>${esc(ASPECT_LABELS[a])}</option>`).join("")}
           </select>
         </label>
         <label class="vc-field">
@@ -125,13 +132,15 @@ export function mountVideoEditor(host, opts = {}) {
         </div>
         <button class="vc-save-project" data-vc-save-project type="button">Save project</button>
         <div class="vc-export-slot">
-          <button class="vc-export-btn" data-vc-export-btn type="button" disabled>Export video</button>
+          <button class="vc-export-btn" data-vc-export-btn type="button" disabled>Export WebM</button>
           ${recorderMime ? "" : `<span class="vc-export-unsupported">This browser has no MediaRecorder webm support, so PhantomCut cannot render a file here. Preview still works.</span>`}
         </div>
       </header>
 
-      <div class="vc-stage">
+      <p class="vc-readiness" data-vc-readiness role="status" aria-live="polite"></p>
+      <div class="vc-stage" data-vc-dropzone>
         <canvas class="vc-canvas" data-vc-canvas></canvas>
+        <button class="vc-empty-start" type="button" data-vc-start>Choose photos or videos<span>or drop files onto the preview</span></button>
         <div class="vc-export-panel" data-vc-export-panel hidden>
           <b data-vc-export-label>Exporting…</b>
           <div class="vc-export-bar"><i data-vc-export-fill></i></div>
@@ -142,7 +151,7 @@ export function mountVideoEditor(host, opts = {}) {
 
       <div class="vc-transport">
         <button class="vc-play" data-vc-play type="button" aria-label="Play or pause (space)">▶</button>
-        <div class="vc-scrub" data-vc-scrub role="slider" aria-label="Seek"><i data-vc-scrub-fill></i></div>
+        <div class="vc-scrub" data-vc-scrub role="slider" tabindex="0" aria-label="Seek in edit" aria-valuemin="0" aria-valuemax="0" aria-valuenow="0"><i data-vc-scrub-fill></i></div>
         <span class="vc-time" data-vc-time>0:00 / 0:00</span>
       </div>
 
@@ -370,7 +379,7 @@ export function mountVideoEditor(host, opts = {}) {
       title: String(title || (kind === "photo" ? "Photo" : "Video")).slice(0, 80),
       ready: "loading", thumb: "", el: null,
       transition: "none", text: "", textPos: "bottom",
-      fit: "cover",
+      fit: "contain",
       fadeIn: 0, fadeOut: 0,
       duration: 3, kenBurns: false,               // photo
       in: 0, out: 0, srcDuration: 0, mute: false, volume: 100, // video
@@ -401,6 +410,14 @@ export function mountVideoEditor(host, opts = {}) {
     v.playsInline = true;
     v.volume = clipVolume(clip) / 100;
     v.muted = !!clip.mute;
+    const frameReady = () => {
+      if (destroyed || clip.ready === 'error' || !clip.srcDuration || v.readyState < 2 || !v.videoWidth || v.seeking) return;
+      clip.ready = 'ready';
+      renderTimeline(); updateMeta();
+      if (clip.id === state.selectedId) renderInspector();
+    };
+    for (const name of ['loadeddata', 'canplay', 'seeked']) v.addEventListener(name, frameReady);
+    v.addEventListener('waiting', updateMeta);
     v.addEventListener("error", () => { if (destroyed) return; clip.ready = "error"; renderAll(); }, { once: true });
     v.addEventListener("loadedmetadata", () => {
       readVideoDuration(v, (dur) => {
@@ -411,8 +428,8 @@ export function mountVideoEditor(host, opts = {}) {
         clip.srcDuration = dur;
         clip.in = clamp(requestedIn, 0, Math.max(0, dur - 0.05));
         clip.out = requestedOut > clip.in ? clamp(requestedOut, clip.in + 0.05, dur) : dur;
-        clip.ready = "ready";
         captureVideoThumb(clip);
+        frameReady();
         renderTimeline(); updateMeta();
         if (clip.id === state.selectedId) renderInspector();
       });
@@ -596,7 +613,8 @@ export function mountVideoEditor(host, opts = {}) {
         const want = clamp(c.in + (t - seg.start), 0, Math.max(0, c.srcDuration - 0.05));
         const local = clamp(t - seg.start, 0, seg.dur);
         el.volume = (clipVolume(c) / 100) * clipFadeAlpha(c, local);
-        if (hard || Math.abs(el.currentTime - want) > (running ? 0.35 : 0.2)) { try { el.currentTime = want; } catch {} }
+        const drift = Math.abs(el.currentTime - want);
+        if (drift > 0.005 && (hard || drift > (running ? 0.35 : 0.2))) { try { el.currentTime = want; } catch {} }
         if (running) { if (el.paused) el.play().catch(() => {}); }
         else if (!el.paused) el.pause();
       } else {
@@ -622,7 +640,7 @@ export function mountVideoEditor(host, opts = {}) {
     if (music.el) { try { music.el.pause(); } catch {} }
   }
   function play() {
-    if (exportRun || state.playing || totalDuration() <= 0) return;
+    if (exportRun || exportPrepare || state.playing || totalDuration() <= 0) return;
     if (state.playhead >= totalDuration() - 0.01) state.playhead = 0;
     ensureAudio();
     if (audio.ctx) {
@@ -642,13 +660,14 @@ export function mountVideoEditor(host, opts = {}) {
   }
   function togglePlay() { state.playing ? stopPlayback() : play(); }
   function seekTo(t) {
-    if (exportRun) return;
+    if (exportRun || exportPrepare) return;
     state.playhead = clamp(t, 0, totalDuration());
     if (state.playing) {
       playClock = performance.now() - state.playhead * 1000;
       scheduleMusicFade(state.playhead);
     }
     syncMedia(state.playhead, true);
+    updateTransportUI(state.playhead, totalDuration());
   }
 
   /* ---------------- drawing ---------------- */
@@ -771,13 +790,34 @@ export function mountVideoEditor(host, opts = {}) {
     if (aw >= ah) return [Math.round(short * aw / ah / 2) * 2, short];
     return [short, Math.round(short * ah / aw / 2) * 2];
   }
-  function startExport() {
-    if (exportRun || destroyed || !recorderMime || !state.clips.length) return;
+  async function startExport() {
+    if (exportRun || exportPrepare || destroyed || !recorderMime || !state.clips.length) return;
+    const readiness = videoEditReadiness(state.clips, { supported: !!recorderMime });
+    if (!readiness.ready) { notify("PhantomCut", readiness.message); return; }
     const total = totalDuration();
     if (total <= 0) return;
     stopPlayback();
+    const preparation = new AbortController(); exportPrepare = preparation;
+    root.classList.add('is-exporting'); refs.exportPanel.hidden = false;
+    refs.exportLabel.textContent = 'Preparing video frames…'; refs.exportFill.style.width = '0%';
+    refs.exportStat.textContent = 'Waiting for the source frames before recording.'; updateMeta();
+    q('[data-vc-export-cancel]').focus({ preventScroll: true });
+    try {
+      state.playhead = 0;
+      for (const clip of state.clips) if (clip.kind === 'video') clip.el.currentTime = clip.in;
+      await Promise.all(state.clips.filter(clip => clip.kind === 'video').map(clip => waitForVideoFrame(clip.el, { signal: preparation.signal })));
+    } catch (error) {
+      if (!destroyed && error.name !== 'AbortError') notify('PhantomCut', error.message);
+      preparation.abort();
+    }
+    if (exportPrepare === preparation) exportPrepare = null;
+    if (destroyed || preparation.signal.aborted) {
+      if (!destroyed) { root.classList.remove('is-exporting'); refs.exportPanel.hidden = true; updateMeta(); }
+      return;
+    }
     const [w, h] = exportDims();
     cv.width = w; cv.height = h;
+    drawFrame(0);
     ensureAudio();
     let audioTrack = null;
     if (audio.ctx) {
@@ -802,6 +842,7 @@ export function mountVideoEditor(host, opts = {}) {
       });
     } catch (err) {
       setPreviewSize();
+      root.classList.remove('is-exporting'); refs.exportPanel.hidden = true; updateMeta();
       notify("PhantomCut", `Export could not start: ${err?.message || err}`);
       return;
     }
@@ -821,6 +862,7 @@ export function mountVideoEditor(host, opts = {}) {
     updateMeta();
   }
   function stopRecorder(cancelled) {
+    if (exportPrepare) { exportPrepare.abort(); return; }
     const run = exportRun;
     if (!run || run.stopping) return;
     run.stopping = true;
@@ -871,6 +913,9 @@ export function mountVideoEditor(host, opts = {}) {
   function updateTransportUI(t, total) {
     refs.time.textContent = `${fmtTime(t)} / ${fmtTime(total)}`;
     refs.scrubFill.style.width = total > 0 ? `${clamp(t / total, 0, 1) * 100}%` : "0%";
+    refs.scrub.setAttribute("aria-valuemax", String(total));
+    refs.scrub.setAttribute("aria-valuenow", String(Math.round(t * 10) / 10));
+    refs.scrub.setAttribute("aria-valuetext", `${fmtTime(t)} of ${fmtTime(total)}`);
     const glyph = state.playing || exportRun ? "❚❚" : "▶";
     if (refs.play.textContent !== glyph) refs.play.textContent = glyph;
   }
@@ -1203,7 +1248,7 @@ export function mountVideoEditor(host, opts = {}) {
         <section class="vc-ins-section">
           <span class="vc-microlabel">Clip ${idx + 1} · ${clip.kind === "photo" ? "photo" : "video"}</span>
           <b class="vc-ins-title">${esc(clip.title)}</b>
-          ${clip.ready === "error" ? `<i class="vc-ins-note vc-ins-error">This media failed to load — it renders as a blank slate in the cut.</i>` : ""}
+          ${clip.ready === "error" ? `<i class="vc-ins-note vc-ins-error">Remove or replace this media to enable export.</i>` : ""}
           <div class="vc-ins-tools">
             <button type="button" data-vc-ins-split ${splitReady ? "" : "disabled"}>Split at playhead</button>
             <i>${splitReady ? "Cuts this clip into two timeline pieces." : "Move the playhead inside this clip to split it."}</i>
@@ -1311,8 +1356,13 @@ export function mountVideoEditor(host, opts = {}) {
 
   function updateMeta() {
     const total = totalDuration();
+    const readiness = videoEditReadiness(state.clips, { exporting: !!exportRun || !!exportPrepare, supported: !!recorderMime });
     refs.total.textContent = fmtTime(total);
-    refs.exportBtn.disabled = !recorderMime || !state.clips.length || total <= 0 || !!exportRun;
+    refs.exportBtn.disabled = !readiness.ready || total <= 0;
+    q("[data-vc-readiness]").textContent = readiness.message + (readiness.temporary ? ` ${readiness.temporary} local video${readiness.temporary === 1 ? '' : 's'} must be re-added after a restart; export before leaving.` : '');
+    q("[data-vc-start]").hidden = state.clips.length > 0;
+    refs.play.disabled = !state.clips.length || total <= 0 || !!exportRun || !!exportPrepare;
+    for (const controls of root.querySelectorAll('.vc-head, .vc-transport, .vc-addrow, .vc-lane, .vc-inspector, .vc-picker')) controls.inert = !!exportRun || !!exportPrepare;
     if (state.playhead > total) state.playhead = total;
   }
   function renderAll() { renderTimeline(); renderInspector(); updateMeta(); scheduleProjectSave(); }
@@ -1320,7 +1370,7 @@ export function mountVideoEditor(host, opts = {}) {
   /* ---------------- static wiring ---------------- */
   q("[data-vc-title]").addEventListener("input", (e) => { state.title = e.target.value || "PhantomCut edit"; });
   q("[data-vc-aspect]").addEventListener("change", (e) => {
-    if (exportRun) return;
+    if (exportRun || exportPrepare) return;
     state.aspect = ASPECTS[e.target.value] ? e.target.value : "16:9";
     setPreviewSize();
   });
@@ -1330,6 +1380,20 @@ export function mountVideoEditor(host, opts = {}) {
     const rect = refs.scrub.getBoundingClientRect();
     if (rect.width > 0) seekTo(((e.clientX - rect.left) / rect.width) * totalDuration());
   });
+  refs.scrub.addEventListener("keydown", (e) => {
+    if (exportRun || exportPrepare) return;
+    const jump = e.shiftKey ? 5 : 1;
+    const next = { ArrowLeft: state.playhead - jump, ArrowDown: state.playhead - jump,
+      ArrowRight: state.playhead + jump, ArrowUp: state.playhead + jump, Home: 0, End: totalDuration() };
+    if (Object.hasOwn(next, e.key)) { e.preventDefault(); e.stopPropagation(); seekTo(next[e.key]); }
+  });
+  q("[data-vc-start]").addEventListener("click", () => q("[data-vc-add-files]")?.click());
+  const dropzone = q("[data-vc-dropzone]");
+  const fileDrag = (e) => Array.from(e.dataTransfer?.types || []).includes("Files");
+  dropzone.addEventListener("dragover", (e) => { if (!fileDrag(e) || exportRun || exportPrepare) return; e.preventDefault(); e.dataTransfer.dropEffect = "copy"; dropzone.classList.add("is-file-hover"); });
+  dropzone.addEventListener("dragleave", (e) => { if (!dropzone.contains(e.relatedTarget)) dropzone.classList.remove("is-file-hover"); });
+  dropzone.addEventListener("drop", (e) => { if (!fileDrag(e)) return; e.preventDefault(); dropzone.classList.remove("is-file-hover"); if (!exportRun && !exportPrepare) handleFiles(e.dataTransfer.files); });
+  root.addEventListener("pointerdown", (e) => { const target = e.target.closest("input, textarea, select, button, [contenteditable], [tabindex]"); if (!target || target === root) root.focus({ preventScroll: true }); });
   refs.exportBtn.addEventListener("click", startExport);
   q("[data-vc-save-project]").addEventListener("click", () => saveProject({ announce: true }));
   root.addEventListener("input", scheduleProjectSave);
@@ -1337,7 +1401,7 @@ export function mountVideoEditor(host, opts = {}) {
   q("[data-vc-export-cancel]").addEventListener("click", () => stopRecorder(true));
   const isTypingTarget = (target) => !!(target && target.closest && target.closest("input, textarea, select, button, [contenteditable]"));
   const onKey = (e) => {
-    if (exportRun || !root.isConnected || isTypingTarget(e.target)) return;
+    if (e.defaultPrevented || exportRun || exportPrepare || !root.isConnected || !root.contains(document.activeElement) || isTypingTarget(e.target)) return;
     const clip = selectedClip();
     const key = String(e.key || "").toLowerCase();
     if (e.code === "Space") {
@@ -1366,6 +1430,7 @@ export function mountVideoEditor(host, opts = {}) {
     if (destroyed) return;
     saveProject();
     destroyed = true;
+    exportPrepare?.abort(); exportPrepare = null;
     clearTimeout(projectSaveTimer);
     cancelAnimationFrame(raf);
     document.removeEventListener("keydown", onKey);

@@ -247,3 +247,10 @@ Last updated: 2026-07-19
 - Journey affected: maintainability/reviewability.
 - Evidence: 150+ routes in one file.
 - Status: Open; do not refactor broadly without tests and a focused plan.
+
+## December 4 evidence-backed follow-ups
+
+- Verify a populated live Metricool content response; empty returned rows do not establish an empty account. Retain request-local identity/source/coverage semantics and no fake zeros.
+- Direct Metricool media upload is not exposed by the available connector. Current free handoff is verified originals in a ZIP followed by manual provider upload; private files must not silently become public CSV media links.
+- Fix AI readiness labels and scope-bound Hermes/config caches: running service, configured credentials, unchecked inventory and usable authenticated models are distinct facts. Do not weaken customer environment isolation.
+- n8n local health was not verified and its workflow remains inactive. Internal workflows and generic scheduled webhook transport exist; do not claim connected n8n automation or an Orca business runtime without evidence.

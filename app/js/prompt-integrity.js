@@ -37,7 +37,7 @@ export function promptSizeError(value) {
 
 export async function buildPromptIntegrityEnvelope(
   value,
-  { messageId, conversationId, clientVersion = "phantom-live-20261203-281", createdAt = new Date().toISOString() },
+  { messageId, conversationId, clientVersion = "phantom-live-20261204-282", createdAt = new Date().toISOString() },
 ) {
   const sizeError = promptSizeError(value);
   if (sizeError) throw new Error(sizeError);

@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createMetricoolAnalyticsClient, createMetricoolPopupFlow, parseMetricoolAnalytics, renderMetricoolAnalytics as mountMetricoolAnalytics } from '../app/js/metricool-analytics.js';
 // Manual-command regressions explicitly control hydration. Separate default-on
 // cases below exercise the production first-load behavior and its scope fence.
-const renderMetricoolAnalytics = (root, options) => mountMetricoolAnalytics(root, { hydrateOnOpen: false, ...options });
+const renderMetricoolAnalytics = (root, options) => mountMetricoolAnalytics(root, { initialView: 'overview', hydrateOnOpen: false, ...options });
 let checks = 0;
 const check = (value, label) => { assert.ok(value, label); checks++; }, equal = (a, b, label = '') => { assert.deepEqual(a, b, label); checks++; };
 const rejects = async (promise, test) => { await assert.rejects(promise, test); checks++; }, tenant = 'client-chicagoshots', origin = 'https://app.phantomforce.online';
@@ -179,7 +179,7 @@ async function until(predicate, detail = () => '') { for (let i = 0; i < 30; i++
   const root = dom(), w = new FakeWindow(), calls = []; let payload = { ...ready(), canManage: false };
   const controller = renderMetricoolAnalytics(root, { getTenant: () => tenant, windowObject: w, fetcher: async (url, options) => { calls.push({ url, options }); return response(payload); } }); await until(() => act(root, 'view-instagram'));
   check(root.textContent.includes('Read-only access.') && root.textContent.includes('America/Chicago'), 'Authorized read-only owners can see scoped metadata and report coverage');
-  check(all(root).filter(node => node.tagName === 'BUTTON').every(node => /^(?:check|view-|open-)/u.test(node.dataset.metricoolAction)), 'Read-only app-host views expose only status and saved-report view controls');
+  check(all(root).filter(node => node.tagName === 'BUTTON').every(node => /^(?:check|view-|open-|surface-)/u.test(node.dataset.metricoolAction)), 'Read-only app-host views expose only status and saved-report view controls');
   check(!all(root).some(node => node.tagName === 'FORM') && calls.every(call => call.options.method === 'GET'), 'Read-only reports cannot submit hidden write forms');
   act(root, 'view-instagram').dispatchEvent(new Event('click'));
   equal(all(root).filter(node => node.tagName === 'TD').map(node => node.textContent), ['<script>PRIVATE_BODY</script>', '0', 'Unavailable']);
@@ -207,7 +207,7 @@ for (const [host, canManage] of [[origin, false], ['https://admin.phantomforce.o
 {
   const root = dom(), w = new FakeWindow(), calls = []; w.location.origin = 'https://admin.phantomforce.online';
   const controller = renderMetricoolAnalytics(root, { getTenant: () => tenant, windowObject: w, fetcher: async (url, options) => { calls.push({ url, options }); return response(ready()); } }); await until(() => act(root, 'view-instagram'));
-  check(all(root).filter(node => node.tagName === 'BUTTON').every(node => /^(?:check|view-|open-)/u.test(node.dataset.metricoolAction)), 'Admin-host reports keep only native read status and report view controls');
+  check(all(root).filter(node => node.tagName === 'BUTTON').every(node => /^(?:check|view-|open-|surface-)/u.test(node.dataset.metricoolAction)), 'Admin-host reports keep only native read status and report view controls');
   check(!all(root).some(node => node.tagName === 'FORM') && find(root, node => node.tagName === 'A').href === origin + '/app/#ws/analytics', 'Account changes point to the fixed app Analytics URL without weakening callback origin');
   equal(calls.length, 1); check(calls.every(call => call.options.method === 'GET') && w.opens === 0); controller.destroy();
 }
@@ -296,7 +296,7 @@ for (const failureMode of ['partial', 'conflict', 'rate', 'denied', 'recheck-una
 }
 {
   const root = dom(), w = new FakeWindow(), calls = []; let value = multi();
-  const controller = mountMetricoolAnalytics(root, { getTenant: () => tenant, windowObject: w, fetcher: async (url, options) => {
+  const controller = mountMetricoolAnalytics(root, { initialView: 'overview', getTenant: () => tenant, windowObject: w, fetcher: async (url, options) => {
     const body = options.body && JSON.parse(options.body); calls.push({ url, body });
     if (url.endsWith('/accounts')) { value.connection.networks = ['instagram', 'facebook', 'youtube']; value.connection.version++; }
     if (url.endsWith('/refresh')) { equal(body.expectedVersion, value.connection.version); value.connection.version++; const next = report(body.network); value.reports = [...value.reports.filter(row => row.network !== body.network), next]; value.report = next; }
@@ -309,7 +309,7 @@ for (const failureMode of ['partial', 'conflict', 'rate', 'denied', 'recheck-una
 }
 {
   const root = dom(), w = new FakeWindow(), calls = []; let release, signal; const value = multi();
-  const controller = mountMetricoolAnalytics(root, { getTenant: () => tenant, windowObject: w, fetcher: (url, options) => {
+  const controller = mountMetricoolAnalytics(root, { initialView: 'overview', getTenant: () => tenant, windowObject: w, fetcher: (url, options) => {
     calls.push(url); if (url.endsWith('/accounts')) { value.connection.networks = ['instagram', 'youtube']; value.connection.version++; }
     if (url.endsWith('/refresh')) { signal = options.signal; return new Promise(resolve => release = resolve); } return Promise.resolve(response(value));
   } });
@@ -319,7 +319,7 @@ for (const failureMode of ['partial', 'conflict', 'rate', 'denied', 'recheck-una
 }
 {
   const root = dom(), w = new FakeWindow(), calls = [], value = { ...multi(), canManage: false };
-  const controller = mountMetricoolAnalytics(root, { getTenant: () => tenant, windowObject: w, fetcher: async (url, options) => { calls.push(options.method); return response(value); } }); await until(() => root.textContent.includes('Read-only access'));
+  const controller = mountMetricoolAnalytics(root, { initialView: 'overview', getTenant: () => tenant, windowObject: w, fetcher: async (url, options) => { calls.push(options.method); return response(value); } }); await until(() => root.textContent.includes('Read-only access'));
   equal(calls, ['GET'], 'Read-only access never starts automatic account discovery or provider hydration'); controller.destroy();
 }
 {
@@ -337,7 +337,7 @@ for (const failureMode of ['partial', 'conflict', 'rate', 'denied', 'recheck-una
 for(const focusTarget of ['view','inspection']){
   const root=dom(),w=new FakeWindow();let value=multi(),release,held=false;
   value.reports[0]={...report('instagram'),columns:[{id:'date',label:'Date'},{id:'IGEV05',label:'Views'}],rows:[['2026-12-02',9]]};
-  const controller=mountMetricoolAnalytics(root,{getTenant:()=>tenant,windowObject:w,fetcher:(url)=>{
+  const controller=mountMetricoolAnalytics(root,{initialView:'overview',getTenant:()=>tenant,windowObject:w,fetcher:(url)=>{
     if(url.endsWith('/accounts')){value.connection.networks=['instagram','facebook','youtube'];value.connection.version++;}
     if(url.endsWith('/refresh')){value.connection.version++;if(!held){held=true;return new Promise(resolve=>release=()=>resolve(response(value)));}}
     return Promise.resolve(response(value));

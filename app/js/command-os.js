@@ -9,11 +9,11 @@ import {
   session,
   workspaceStorageGetItem,
   currentTenantId,
-} from "./store.js?v=phantom-live-20261203-281";
-import { loadSocialAccounts } from "./contenthub.js?v=phantom-live-20261203-281";
-import { getOperatorInfrastructureStatus, hydrateOperatorRuntimeSettings } from "./settings.js?v=phantom-live-20261203-281";
-import { getWorkforceQueueSignal, subscribeWorkforceQueueSignal } from "./workforce-client.js?v=phantom-live-20261203-281";
-export { mountWorkforceQueue as mountCommandOSWorkQueue } from "./workforce-queue.js?v=phantom-live-20261203-281";
+} from "./store.js?v=phantom-live-20261204-282";
+import { loadSocialAccounts } from "./contenthub.js?v=phantom-live-20261204-282";
+import { getOperatorInfrastructureStatus, hydrateOperatorRuntimeSettings } from "./settings.js?v=phantom-live-20261204-282";
+import { getWorkforceQueueSignal, subscribeWorkforceQueueSignal } from "./workforce-client.js?v=phantom-live-20261204-282";
+export { mountWorkforceQueue as mountCommandOSWorkQueue } from "./workforce-queue.js?v=phantom-live-20261204-282";
 
 let executionMode = "advise";
 let syncFrame = 0;

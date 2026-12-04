@@ -1,8 +1,22 @@
 {
   "schemaVersion": 1,
-  "lastUpdated": "2026-12-03",
+  "lastUpdated": "2026-12-04",
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
+    {
+      "id": "video-intelligence-deliverables-and-kept-editors",
+      "status": "active",
+      "title": "Published video evidence, reachable deliverables and usable retained editors",
+      "ownerDecision": "December 4, 2026: The owner wants individual video analytics across connected sites and a real Deliverables media library with bulk Metricool handoff. The owner explicitly revoked removing the photo/video editors: retain them and improve usability. Keep actual provider counts, dates, metric units and bounded coverage; empty reports do not establish empty accounts. Never imply a downloaded transfer package was uploaded or published. Free-only budget remains in force.",
+      "requiredPatterns": [
+        { "file": "app/js/metricool-analytics.js", "pattern": "mountMetricoolVideoLibrary", "description": "Connected analytics retains the individual video library beside Overview." },
+        { "file": "server/src/business-workspaces/metricool-routes.ts", "pattern": "/videos", "description": "Video reports use the scoped native authority and final response fence." },
+        { "file": "app/js/contenthub.js", "pattern": "mountDeliverablesHandoff", "description": "Deliverables selection opens a genuine selected-file handoff." },
+        { "file": "app/js/videocut.js", "pattern": "videoEditReadiness", "description": "The retained video editor refuses export while media is missing or loading." },
+        { "file": "app/js/contenthub.js", "pattern": "data-ch-lb-save-copy", "description": "The retained photo editor keeps a clear non-destructive save option." }
+      ],
+      "forbiddenPatterns": []
+    },
     {
       "id": "enterprise-workspace-real-operating-model",
       "status": "active",

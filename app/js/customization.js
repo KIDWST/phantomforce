@@ -1,5 +1,5 @@
-import { currentTenantId, ctx, isOwnerOperator, isLocalDevHost, session } from "./store.js?v=phantom-live-20261203-281";
-import { WORKSPACE_FONTS, WORKSPACE_SURFACES, FIXED_WORKSPACE_MODULES, composeWorkspaceNavigation, workspaceDisplayName, workspaceModuleId, moveWorkspaceModule } from "./workspace-experience.js?v=phantom-live-20261203-281";
+import { currentTenantId, ctx, isOwnerOperator, isLocalDevHost, session } from "./store.js?v=phantom-live-20261204-282";
+import { WORKSPACE_FONTS, WORKSPACE_SURFACES, FIXED_WORKSPACE_MODULES, composeWorkspaceNavigation, workspaceDisplayName, workspaceModuleId, moveWorkspaceModule } from "./workspace-experience.js?v=phantom-live-20261204-282";
 
 let activeConfiguration = null;
 let activeEntitlements = null;

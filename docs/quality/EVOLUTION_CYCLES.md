@@ -14,3 +14,7 @@ for its own sake.
 For each cycle record: actual time, upstream commits and semantic impact,
 conflicts and decisions, user-visible value, exact tests and browser states,
 stable commit, deployment result, unresolved risk, and one next priority.
+
+## Manual checkpoint - December 4, 2026
+
+Owner-initiated build282 extends published-video evidence, actual Deliverables and retained editor usability. Existing finite scheduled-cycle state is not resumed or incremented. Canonical preflight passed at base8eb0; focused source/browser/privacy/authority checks and actual video export passed as recorded in VIDEO_INTELLIGENCE_20261204.md. Live source/commit verification is required before reporting deployment. Next priority is genuine provider data coverage and scope-bound AI readiness.

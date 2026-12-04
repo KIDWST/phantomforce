@@ -104,6 +104,12 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **2026-12-04 - Video intelligence and retained editors:** build
+  `phantom-live-20261204-282` adds request-local scoped video reports, a searchable
+  per-video analytics library, the restored Deliverables media tab and an honest
+  actual-file Metricool handoff. Both editors are retained and easier to use.
+  Empty provider results are not zero or a complete inventory; transfer packages
+  are not uploads. See `docs/quality/VIDEO_INTELLIGENCE_20261204.md`.
 - **2026-12-03 - Enterprise operating workspace:** build
   `phantom-live-20261203-281` unifies permitted navigation, production
   worklists and selected record details, the scoped AI execution/review queue,

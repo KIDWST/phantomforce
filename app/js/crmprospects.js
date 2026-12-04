@@ -1,4 +1,4 @@
-import { currentWs, pushActivity, store, uid, visible } from "./store.js?v=phantom-live-20261203-281";
+import { currentWs, pushActivity, store, uid, visible } from "./store.js?v=phantom-live-20261204-282";
 
 const DAY = 86400000;
 const days = (n) => new Date(Date.now() + n * DAY).toISOString();

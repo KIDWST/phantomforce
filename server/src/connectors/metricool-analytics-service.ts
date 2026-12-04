@@ -1,6 +1,7 @@
-import { createMetricoolMcpClient, METRICOOL_MCP_CALLBACK_URI, type MetricoolReadSemantic, type MetricoolMcpSession } from "./metricool-mcp-client.js";
+import { createMetricoolMcpClient, METRICOOL_MCP_CALLBACK_URI, MetricoolMcpError, type MetricoolReadSemantic, type MetricoolMcpSession } from "./metricool-mcp-client.js";
 import { MetricoolStoreError, type MetricoolActor, type MetricoolStore } from "./metricool-store.js";
-import { boundedMetricoolReport, metricoolArguments, metricoolBrands, metricoolData, metricoolFields, metricoolPeriod, metricoolReport, type MetricoolNetwork } from "./metricool-analytics-data.js";
+import { boundedMetricoolReport, metricoolArguments, metricoolBrands, metricoolData, metricoolFields, metricoolPeriod, metricoolReport, MetricoolDataError, type MetricoolNetwork } from "./metricool-analytics-data.js";
+import { metricoolVideoFields, metricoolVideoPeriod, metricoolVideoProfiles, metricoolVideoReport, type MetricoolVideoDays } from "./metricool-video-data.js";
 
 type Client = ReturnType<typeof createMetricoolMcpClient>;
 export function createMetricoolAnalyticsService(options: { store: MetricoolStore; client?: Client; now?: () => number }) {
@@ -79,5 +80,41 @@ export function createMetricoolAnalyticsService(options: { store: MetricoolStore
     return status(actor);
   }
   async function disconnect(actor: MetricoolActor, expectedVersion: number) { await store.disconnect(actor, { expectedVersion }); return status(actor); }
-  return { status, start, complete, select, refresh, accounts, disconnect };
+  async function videos(actor: MetricoolActor, expectedVersion: number, network: MetricoolNetwork, days: MetricoolVideoDays = 30) {
+    const profiles = metricoolVideoProfiles(network);
+    if (!profiles.length) throw new MetricoolStoreError("METRICOOL_VIDEO_UNAVAILABLE", 400);
+    const connection = await credentials(actor, expectedVersion);
+    if (!connection.selectedBrand) throw new MetricoolStoreError("METRICOOL_INPUT", 400);
+    const session = await client.connect({ accessToken: connection.tokens.accessToken, beforeRequest: () => store.assertConnection(actor, connection.lease) });
+    try {
+      // Inventory is verified for this request without rewriting saved reports,
+      // brand selection or custody. Token refresh above is the only possible save.
+      const brands = metricoolBrands(await call(session, "brands", {}));
+      const brand = brands.find(value => value.id === connection.selectedBrand!.id);
+      if (!brand) throw new MetricoolStoreError("METRICOOL_AUTH_REQUIRED");
+      if (brand.networks && !brand.networks.includes(network)) throw new MetricoolStoreError("METRICOOL_NETWORK_NOT_CONNECTED", 400);
+      const period = metricoolVideoPeriod(days, now(), brand.timezone || connection.selectedBrand.timezone || "UTC");
+      const reports = [], unavailableConnectors: Array<{ connector: string; code: string }> = [];
+      let firstUnavailable: unknown;
+      for (const profile of profiles) {
+        try {
+          const fields = metricoolVideoFields(await call(session, "available_metrics", { network, connector: profile.connector }), profile);
+          const data = await call(session, "analytics", { brandId: brand.id, network, connector: profile.connector, metrics: fields.map(field => field.id), ...period });
+          // Validate each independent connector before combining it. A failed
+          // optional content connector cannot erase another verified result.
+          metricoolVideoReport({ brandId: brand.id, network, period, observedAt: new Date(now()).toISOString(), reports: [{ profile, fields, data }] });
+          reports.push({ profile, fields, data });
+        } catch (error) {
+          if (!(error instanceof MetricoolDataError) && !(error instanceof MetricoolMcpError && ["METRICOOL_UNAVAILABLE","METRICOOL_RATE_LIMITED","METRICOOL_TOOL_UNAVAILABLE","METRICOOL_RESPONSE","METRICOOL_CAPACITY","METRICOOL_TIMEOUT"].includes(error.code))) throw error;
+          firstUnavailable ??= error;
+          unavailableConnectors.push({ connector: profile.connector, code: error.code });
+        }
+      }
+      if (!reports.length) throw firstUnavailable || new MetricoolStoreError("METRICOOL_VIDEO_UNAVAILABLE");
+      await store.assertConnection(actor, connection.lease);
+      const videoReport = metricoolVideoReport({ brandId: brand.id, network, period, reports, unavailableConnectors, observedAt: new Date(now()).toISOString() });
+      return { connection: { version: connection.version }, videoReport };
+    } finally { session.close(); }
+  }
+  return { status, start, complete, select, refresh, accounts, disconnect, videos };
 }

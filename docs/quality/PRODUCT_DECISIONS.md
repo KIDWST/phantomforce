@@ -114,3 +114,7 @@ organization-scoped context, and never perform an external action.
 - Whether PhantomPlay gets a separate public URL/brand shell.
 - Official supported browsers and device matrix.
 - Exact mobile navigation strategy for heavy admin modules.
+
+## 2026-12-04 - Retained editors and real video evidence
+
+Keep both editors; the owner revoked their removal. Make actual Deliverables reachable, preserve every existing publishing tab, expose individual video evidence beside account charts, and provide an honest free bulk file handoff. Unknown metrics remain unavailable; a transfer package is not a provider upload. After analytics, prioritize organization, follow-ups, CRM, employee onboarding and AI work under oversight using genuine scoped records. See VIDEO_INTELLIGENCE_20261204.md.

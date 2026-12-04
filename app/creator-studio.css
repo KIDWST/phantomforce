@@ -1,5 +1,23 @@
 /* Restored Media Lab, PhantomCut, and Content Hub presentation from the last complete creator-suite build. */
 
+/* Guided editing stays compact while making the next action visible. */
+.vc-start-guide { display:flex; align-items:center; justify-content:space-between; gap:1rem; padding:1rem 1.2rem; border:1px solid var(--line); border-radius:14px; background:linear-gradient(120deg,rgba(118,177,255,.1),rgba(65,255,161,.04)); }
+.vc-start-guide > div { display:grid; gap:.3rem; }
+.vc-start-guide b { font-size:1.25rem; color:var(--ink); }
+.vc-start-guide span,.vc-start-guide p { font-size:.875rem; color:var(--dim); line-height:1.5; }
+.vc-start-guide details { position:relative; flex:0 0 auto; font-size:.875rem; }
+.vc-start-guide summary { cursor:pointer; color:var(--ink); padding:.5rem; }
+.vc-start-guide details[open] p { max-width:24rem; }
+.vc-readiness { margin:.25rem 0; font-size:.875rem; line-height:1.5; color:var(--dim); }
+.ch-lb-workflow-hint { margin:0; padding:.5rem 1.125rem; font-size:.875rem; line-height:1.5; color:var(--dim); border-bottom:1px solid var(--line); }
+.vc-stage { position:relative; }
+.vc-stage.is-file-hover { outline:3px solid var(--neon); outline-offset:-3px; }
+.vc-empty-start { position:absolute; top:50%; left:50%; transform:translate(-50%,-50%); display:grid; gap:.5rem; max-width:90%; padding:1.2rem 1.6rem; border:1px solid rgba(137,182,255,.5); border-radius:14px; color:var(--ink); background:rgba(13,24,40,.96); font:inherit; font-size:1rem; font-weight:600; cursor:pointer; box-shadow:0 12px 50px rgba(0,0,0,.35); }
+.vc-empty-start span { font-size:.875rem; font-weight:400; color:var(--dim); }
+.vc-empty-start[hidden] { display:none; }
+.vc-scrub:focus-visible,.vc-empty-start:focus-visible { outline:2px solid var(--neon); outline-offset:4px; }
+@media(max-width:640px) { .vc-start-guide { align-items:flex-start; flex-direction:column; padding:.85rem; } .vc-start-guide details { width:100%; } .vc-empty-start { width:85%; padding:1rem; } }
+
 /* =====================  MEDIA LAB + SETTINGS  ================ */
 /* ============================================================= */
 .overlay-wide .overlay-panel { width: min(1360px, 100%); }

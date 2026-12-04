@@ -68,6 +68,10 @@ const skipAtomicWorkspaceTransition = process.env.PHANTOMFORCE_RESPONSIVE_SKIP_A
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function injectDashboardDecisionFixture() {
+  // The enterprise dashboard owns a real scope-bound workforce queue. Its
+  // unavailable state must be audited through the owned API boundary, rather
+  // than painting a detached legacy decision deck over current product DOM.
+  if (document.querySelector('[data-workforce-heartbeat].workforce-queue')) return;
   const deck = document.querySelector("[data-decisions]");
   if (!deck) return;
   deck.hidden = false;
@@ -399,9 +403,12 @@ function auditPage() {
   const systemLine = document.querySelector(".os-system-line");
   const mobileNav = document.querySelector("[data-mobile-bottom-nav]");
   const dashboardBrief = document.querySelector(".dashboard-brief");
+  const dashboardBriefMetrics = dashboardBrief?.querySelector('.dashboard-brief-metrics');
+  const dashboardBriefCards = [...(dashboardBriefMetrics?.querySelectorAll('.dashboard-brief-metric') || [])];
   const decisionDeck = document.querySelector(".decision-deck");
   const dashboardHero = consoleRoot?.querySelector(".hero2");
   const workforceHeartbeat = document.querySelector(".workforce-heartbeat");
+  const workforceQueue = workforceHeartbeat?.classList.contains('workforce-queue') ? workforceHeartbeat : null;
   const missionRail = consoleRoot?.querySelector(".console-rail");
   const productCards = [...document.querySelectorAll(".ps-product")];
   const productMedia = [...document.querySelectorAll(".ps-product-media")];
@@ -422,6 +429,9 @@ function auditPage() {
   const commandRailSearch = document.querySelector("[data-os-command-rail] [data-cmdk-open]");
   const isVisible = (el) => {
     if (!el) return false;
+    // Closed <details> descendants can retain layout boxes in Chromium;
+    // those boxes do not make hidden legacy dashboard content visible.
+    if (typeof el.checkVisibility === 'function' && !el.checkVisibility()) return false;
     if (el.closest('[aria-hidden="true"]')) return false;
     const style = getComputedStyle(el);
     const rect = el.getBoundingClientRect();
@@ -665,6 +675,9 @@ function auditPage() {
     dashboardCollisions,
     nav: {
       desktopVisible: isVisible(nav),
+      sidebarAriaHidden: document.querySelector('.sidebar')?.getAttribute('aria-hidden') ?? null,
+      sidebarModal: document.querySelector('.sidebar')?.getAttribute('aria-modal') ?? null,
+      appMainInert: document.querySelector('.app-main')?.hasAttribute('inert') || false,
       commandRailVisible: isVisible(commandRail),
       mobileHomebarVisible: isVisible(mobileHomebar),
       stickyTopbarVisible: isVisible(stickyTopbar),
@@ -736,16 +749,27 @@ function auditPage() {
     },
     dashboard: {
       briefTop: dashboardBrief ? Math.round(dashboardBrief.getBoundingClientRect().top) : null,
+      briefBottom: isVisible(dashboardBrief) ? Math.round(dashboardBrief.getBoundingClientRect().bottom) : null,
+      briefMetricColumns: isVisible(dashboardBriefMetrics) ? getComputedStyle(dashboardBriefMetrics).gridTemplateColumns.trim().split(/\s+/).filter(Boolean).length : null,
+      briefMetricMinWidth: dashboardBriefCards.filter(isVisible).length ? Math.round(Math.min(...dashboardBriefCards.filter(isVisible).map(card => card.getBoundingClientRect().width))) : null,
+      availableCenterWidth: consoleRoot ? Math.round(consoleRoot.clientWidth - parseFloat(getComputedStyle(consoleRoot).paddingLeft) - parseFloat(getComputedStyle(consoleRoot).paddingRight)) : null,
       heroTop: dashboardHero ? Math.round(dashboardHero.getBoundingClientRect().top) : null,
       heroBottom: dashboardHero ? Math.round(dashboardHero.getBoundingClientRect().bottom) : null,
       workforceTop: workforceHeartbeat ? Math.round(workforceHeartbeat.getBoundingClientRect().top) : null,
       workforceVisible: isVisible(workforceHeartbeat),
+      workforceQueueMounted: !!workforceQueue,
+      workforceQueueTitle: workforceQueue?.querySelector('.wfq-head h2')?.textContent?.trim() || '',
+      workforceQueueOpenVisible: isVisible(workforceQueue?.querySelector('[data-wfq-automation]')),
+      workforceQueueRefreshVisible: isVisible(workforceQueue?.querySelector('[data-wfq-refresh]')),
+      workforceQueueStatsVisible: isVisible(workforceQueue?.querySelector('.wfq-stats')),
+      workforceQueueVisibleRows: [...(workforceQueue?.querySelectorAll('[data-wfq-row]') || [])].filter(isVisible).length,
+      workforceQueueExplainsUnavailable: workforceQueue?.textContent.includes('Nothing was sent or marked complete.') || false,
       missionRailVisible: isVisible(missionRail),
       centerWidth: consoleRoot?.querySelector(".console-center") ? Math.round(consoleRoot.querySelector(".console-center").getBoundingClientRect().width) : null,
-      intelTop: dashboardIntel ? Math.round(dashboardIntel.getBoundingClientRect().top) : null,
-      intelBandColumns: dashboardIntel ? getComputedStyle(dashboardIntel).gridTemplateColumns.trim().split(/\s+/).filter(Boolean).length : null,
-      intelGridColumns: dashboardIntelGrid ? getComputedStyle(dashboardIntelGrid).gridTemplateColumns.trim().split(/\s+/).filter(Boolean).length : null,
-      intelMinCardWidth: dashboardIntelCards.length ? Math.round(Math.min(...dashboardIntelCards.map((card) => card.getBoundingClientRect().width))) : null,
+      intelTop: isVisible(dashboardIntel) ? Math.round(dashboardIntel.getBoundingClientRect().top) : null,
+      intelBandColumns: isVisible(dashboardIntel) ? getComputedStyle(dashboardIntel).gridTemplateColumns.trim().split(/\s+/).filter(Boolean).length : null,
+      intelGridColumns: isVisible(dashboardIntelGrid) ? getComputedStyle(dashboardIntelGrid).gridTemplateColumns.trim().split(/\s+/).filter(Boolean).length : null,
+      intelMinCardWidth: dashboardIntelCards.filter(isVisible).length ? Math.round(Math.min(...dashboardIntelCards.filter(isVisible).map((card) => card.getBoundingClientRect().width))) : null,
       visibleDecisionCards: decisionCards.filter(isVisible).length,
       decisionListHorizontalOverflow: decisionList ? decisionList.scrollWidth > decisionList.clientWidth + 2 : false,
       reviewAllVisible: isVisible(decisionReviewAll),
@@ -1135,6 +1159,18 @@ function assertCase(result) {
   assert.deepEqual(audit.clippedText, [], `${label} ${viewport.width}: visible control text is clipped.`);
   assert.deepEqual(audit.dropdowns.schemeFailures, [], `${label} ${viewport.width}: visible native selects must declare the active color scheme directly.`);
   assert.deepEqual(audit.dropdowns.optionFailures, [], `${label} ${viewport.width}: native dropdown options must retain at least 4.5:1 foreground/background contrast.`);
+  if (page === 'dashboard' && audit.dashboard.workforceQueueMounted) {
+    assert.equal(audit.dashboard.workforceVisible, true, `${label} ${viewport.width}: the current work queue must remain visible.`);
+    assert.equal(audit.dashboard.workforceQueueOpenVisible, true, `${label} ${viewport.width}: the current work queue must link to Automations.`);
+    assert.equal(audit.dashboard.workforceQueueRefreshVisible, true, `${label} ${viewport.width}: the current work queue must expose a visible refresh action.`);
+    assert.ok(['What needs you', 'Work queue unavailable'].includes(audit.dashboard.workforceQueueTitle), `${label} ${viewport.width}: the current queue must settle to verified work or an explicit unavailable state.`);
+    if (!explicitApiOrigin) {
+      assert.equal(audit.dashboard.workforceQueueTitle, 'Work queue unavailable', `${label} ${viewport.width}: the owned API503 fixture must produce the real unavailable state.`);
+      assert.equal(audit.dashboard.workforceQueueExplainsUnavailable, true, `${label} ${viewport.width}: unavailable work must explain that no action was sent or marked complete.`);
+      assert.equal(audit.dashboard.workforceQueueStatsVisible, false, `${label} ${viewport.width}: unavailable work must not fabricate zero counts.`);
+      assert.equal(audit.dashboard.workforceQueueVisibleRows, 0, `${label} ${viewport.width}: unavailable work must not fabricate action rows.`);
+    }
+  }
   if (viewport.width <= 900) {
     assert.equal(audit.nav.mobileVisible, true, `${label} ${viewport.width}: compact bottom nav must be visible.`);
     assert.deepEqual(audit.nav.visibleSurfaces.map((surface) => surface.name), ["command-rail", "bottom-dock"], `${label} ${viewport.width}: mobile must have one identity/action header and one primary dock.`);
@@ -1157,9 +1193,13 @@ function assertCase(result) {
       assert.equal(audit.mobileDrawer?.collapsed, true, `${label} ${viewport.width}: Escape must close the compact drawer.`);
       assert.equal(audit.mobileDrawer?.focusRestored, true, `${label} ${viewport.width}: Escape must restore focus to the More control.`);
       assert.deepEqual(audit.dashboardCollisions, [], `${label} ${viewport.width}: dashboard brief, decisions and console must remain separate in the mobile document flow.`);
-      assert.equal(audit.dashboard.reviewAllVisible, true, `${label} ${viewport.width}: decision preview must link to the complete queue.`);
+      if (!audit.dashboard.workforceQueueMounted) assert.equal(audit.dashboard.reviewAllVisible, true, `${label} ${viewport.width}: legacy decision preview must link to the complete queue.`);
       assert.equal(audit.dashboard.petRendererCount, 0, `${label} ${viewport.width}: the removed Phantom pet must not render on the dashboard.`);
       if (viewport.width <= 680) {
+        if (audit.dashboard.workforceQueueMounted) {
+          assert.equal(audit.dashboard.briefMetricColumns, 2, `${label} ${viewport.width}: current dashboard signals must retain the intended readable two-column phone grid.`);
+          assert.ok(audit.dashboard.briefMetricMinWidth >= (viewport.width - 64) / 2, `${label} ${viewport.width}: each current signal card must retain useful phone width.`);
+        } else {
         assert.equal(audit.dashboard.intelBandColumns, 1, `${label} ${viewport.width}: phone Business Signals must not retain the desktop header/card columns.`);
         assert.equal(audit.dashboard.intelGridColumns, 1, `${label} ${viewport.width}: phone Business Signals cards must form one readable list.`);
         assert.ok(
@@ -1167,7 +1207,8 @@ function assertCase(result) {
           `${label} ${viewport.width}: each Business Signals summary must retain a useful phone width.`
         );
         assert.equal(audit.dashboard.decisionListHorizontalOverflow, false, `${label} ${viewport.width}: decision preview must not create a sideways phone scroller.`);
-        assert.equal(audit.dashboard.visibleDecisionCards, 1, `${label} ${viewport.width}: phone home must show one priority decision before Phantom.`);
+        if (!audit.dashboard.workforceQueueMounted) assert.equal(audit.dashboard.visibleDecisionCards, 1, `${label} ${viewport.width}: legacy phone home must show one priority decision before Phantom.`);
+        }
       }
       assert.ok(
         audit.dashboard.intelTop === null || (audit.dashboard.heroTop !== null && audit.dashboard.intelTop > audit.dashboard.heroTop + 20),
@@ -1177,6 +1218,9 @@ function assertCase(result) {
   }
   if (viewport.width > 900) {
     assert.equal(audit.nav.desktopVisible, true, `${label} ${viewport.width}: the persistent desktop registry must be visible.`);
+    assert.equal(audit.nav.sidebarAriaHidden, null, `${label} ${viewport.width}: desktop registry must clear compact aria-hidden state after a breakpoint change.`);
+    assert.equal(audit.nav.sidebarModal, null, `${label} ${viewport.width}: desktop registry must clear compact modal semantics after a breakpoint change.`);
+    assert.equal(audit.nav.appMainInert, false, `${label} ${viewport.width}: desktop workspace must not remain inert after a compact drawer closes.`);
     assert.equal(audit.nav.commandRailVisible, true, `${label} ${viewport.width}: the desktop identity/action header must be visible.`);
     assert.equal(audit.nav.breadcrumbVisible, true, `${label} ${viewport.width}: the current section must remain visible in the desktop breadcrumb.`);
     assert.equal(audit.nav.headerRouteButtonCount, 0, `${label} ${viewport.width}: desktop header must not duplicate the sidebar registry.`);
@@ -1195,14 +1239,14 @@ function assertCase(result) {
       assert.deepEqual(audit.dashboardCollisions, [], `${label} ${viewport.width}: dashboard hero, workforce and decision surfaces must not overlap.`);
       assert.equal(audit.dashboard.workforceVisible, true, `${label} ${viewport.width}: the workforce heartbeat must remain visible on desktop.`);
       assert.ok(
-        audit.dashboard.heroBottom !== null && audit.dashboard.workforceTop !== null && audit.dashboard.workforceTop >= audit.dashboard.heroBottom,
-        `${label} ${viewport.width}: the workforce heartbeat must begin after the hero instead of covering it.`
+        (audit.dashboard.workforceQueueMounted ? audit.dashboard.briefBottom : audit.dashboard.heroBottom) !== null && audit.dashboard.workforceTop !== null && audit.dashboard.workforceTop >= (audit.dashboard.workforceQueueMounted ? audit.dashboard.briefBottom : audit.dashboard.heroBottom),
+        `${label} ${viewport.width}: the workforce heartbeat must begin after the visible dashboard summary instead of covering it.`
       );
       if (viewport.width <= 1320) {
         assert.equal(audit.dashboard.missionRailVisible, false, `${label} ${viewport.width}: the mission stream must default to its drawer at compact desktop widths.`);
         assert.ok(
-          audit.dashboard.centerWidth !== null && audit.dashboard.centerWidth >= viewport.width - 4,
-          `${label} ${viewport.width}: the overview center must use the full compact desktop viewport.`
+          audit.dashboard.centerWidth !== null && audit.dashboard.centerWidth >= (audit.dashboard.workforceQueueMounted ? audit.dashboard.availableCenterWidth : viewport.width) - 4,
+          `${label} ${viewport.width}: the overview center must use the allocated content width beside the persistent registry.`
         );
       }
       assert.equal(audit.dashboardGateway?.triggered, true, `${label} ${viewport.width}: the footer Gateway control must be available.`);
@@ -1382,7 +1426,8 @@ async function main() {
         "PhantomBot model picker opens, fits, closes, and restores focus",
         "PhantomBot session controls expose a modal keyboard boundary",
         "PhantomBot compact task rail traps focus and restores the stage",
-        "phone Business Signals use one readable column",
+        "current dashboard signals retain readable phone cards; legacy signals use one column where present",
+        "current work queue exposes recovery/navigation without fabricating unavailable action counts",
         "PhantomPlay card actions stay fully visible inside game cards",
         "PhantomStore phone view puts product art before prompt chrome",
         "PhantomStore products render with full-frame media blocks",

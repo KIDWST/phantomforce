@@ -1,4 +1,4 @@
-import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261203-281";
+import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261204-282";
 /* PhantomForce — Creator Hub: ideas, drafts, publishing, and planning for
    turning Media Lab assets or local uploads into real post records.
 
@@ -10,24 +10,25 @@ import {
   freshEditState, applyFilterPreset, renderBaseFrame,
   addBokehSpot, removeBokehSpotNear, removeBokehSpotAt, nearestBokehSpot, moveBokehSpot, resizeBokehSpot,
   setBokehMask, freshTextStyle, TEXT_FONTS, TEXT_PRESETS, applyTextPreset,
-} from "./imagefilters.js?v=phantom-live-20261203-281";
-import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261203-281";
-import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261203-281";
-import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261203-281";
-import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261203-281";
-import { renderAudienceContentEvidence } from "./social-audience-insights.js?v=phantom-live-20261203-281";
-import { createPublishAttemptController } from "./social-publish-attempt.js?v=phantom-live-20261203-281";
+} from "./imagefilters.js?v=phantom-live-20261204-282";
+import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261204-282";
+import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261204-282";
+import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261204-282";
+import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261204-282";
+import { renderAudienceContentEvidence } from "./social-audience-insights.js?v=phantom-live-20261204-282";
+import { createPublishAttemptController } from "./social-publish-attempt.js?v=phantom-live-20261204-282";
 import {
   freshComposition, compositionSnapshot, restoreComposition, addImageLayer, replaceImageLayerSource, addTextLayer, addColorLayer,
   duplicateLayer, removeSelectedLayers, moveLayerOrder, selectedLayers, selectLayer, selectAllLayers,
   loadCompositionImages, renderComposition, drawCompositionOverlay, drawDetectedSubjectOverlay, canvasPoint, hitTestLayer, hitTestResizeHandle,
   setCanvasPreset, zoomComposition, canvasPointToLayer, layerPointToCanvas,
   imageEditSnapshot, restoreImageEditSnapshot, pushEditorSnapshot,
-} from "./content-editor.js?v=phantom-live-20261203-281";
+} from "./content-editor.js?v=phantom-live-20261204-282";
 import {
   currentTenantId, currentWs, ctx, session, store, visible, workspaceStorageGetItem, workspaceStorageRemoveItem, workspaceStorageSetItem, wsName,
-} from "./store.js?v=phantom-live-20261203-281";
-import { socialConnectorsFromResponse, socialAccountConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261203-281";
+} from "./store.js?v=phantom-live-20261204-282";
+import { socialConnectorsFromResponse, socialAccountConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261204-282";
+import { mountDeliverablesHandoff } from "./deliverables-handoff.js?v=phantom-live-20261204-282";
 
 const CH_KEY = "pf.contenthub.v2";
 const CH_LEGACY_SEED_QUARANTINE_KEY = "pf.contenthub.legacySeedQuarantine.v1";
@@ -526,16 +527,26 @@ export function purgeRecycledContentAssets(ids = []) {
    (seeded at save time) or get re-fetched from the sync backend on demand.
    Without this, a big render "saves" but can never be seen again. */
 const contentAssetUrlCache = new Map();
+let contentAssetCacheIdentity = null, contentAssetCacheToken = '', contentAssetCacheEpoch = 0;
+function contentAssetCacheKey(id) {
+  const token = typeof session?.token === 'function' ? session.token() : '';
+  if (contentAssetCacheIdentity !== ctx.session || contentAssetCacheToken !== token) {
+    contentAssetUrlCache.clear(); contentAssetCacheIdentity = ctx.session; contentAssetCacheToken = token; contentAssetCacheEpoch++;
+  }
+  return JSON.stringify([currentTenantId(), contentAssetCacheEpoch, id]);
+}
 export function contentAssetDisplayUrl(asset) {
   if (!asset) return "";
-  return asset.url || contentAssetUrlCache.get(asset.id) || "";
+  return asset.url || contentAssetUrlCache.get(contentAssetCacheKey(asset.id)) || "";
 }
 export async function hydrateContentAssetUrl(asset) {
+  const cacheKey = asset ? contentAssetCacheKey(asset.id) : '';
   const known = contentAssetDisplayUrl(asset);
   if (known || !asset?.syncedId) return known;
   const result = await fetchSyncedAssetFile(asset.syncedId);
+  if (contentAssetCacheKey(asset.id) !== cacheKey) return '';
   if (result.ok && result.dataUrl) {
-    contentAssetUrlCache.set(asset.id, result.dataUrl);
+    contentAssetUrlCache.set(cacheKey, result.dataUrl);
     return result.dataUrl;
   }
   return "";
@@ -550,7 +561,7 @@ export function registerContentAsset(asset, options = {}) {
      oversized data URLs to "", so the biggest renders were never backed up
      and their previews were unrecoverable. */
   const originalUrl = typeof asset.url === "string" && asset.url.startsWith("data:") ? asset.url : "";
-  if (originalUrl && !finalAsset.url) contentAssetUrlCache.set(finalAsset.id, originalUrl);
+  if (originalUrl && !finalAsset.url) contentAssetUrlCache.set(contentAssetCacheKey(finalAsset.id), originalUrl);
   const uploadUrl = finalAsset.url && finalAsset.url.startsWith("data:") ? finalAsset.url : originalUrl;
   if (!options.skipSync && !finalAsset.syncedId && uploadUrl) {
     queueAssetSync(finalAsset.id, uploadUrl);
@@ -1023,15 +1034,16 @@ let chLbKeyHandler = null;
 let chSelectAnchor = null;
 let chLibraryKeyHandler = null;
 let chLastDeleted = null;
+let chHandoffController = null;
 
 export function renderContentHub(el, opts = {}) {
+  chHandoffController?.destroy(); chHandoffController = null;
   syncCreatorTenant();
   let requestedAssetId = "";
   try {
     const requestedTab = workspaceStorageGetItem(CH_OPEN_TAB_KEY, { migrateGlobal: false });
     if (requestedTab === "production") chState.tab = "drafts";
-    else if (requestedTab === "library") chState.tab = "publish";
-    else if (requestedTab && ["ideas", "drafts", "publish", "calendar"].includes(requestedTab)) chState.tab = requestedTab;
+    else if (requestedTab && ["ideas", "drafts", "library", "publish", "calendar"].includes(requestedTab)) chState.tab = requestedTab;
     if (requestedTab) workspaceStorageRemoveItem(CH_OPEN_TAB_KEY);
     requestedAssetId = workspaceStorageGetItem(CH_OPEN_ASSET_KEY, { migrateGlobal: false }) || "";
     if (requestedAssetId) workspaceStorageRemoveItem(CH_OPEN_ASSET_KEY);
@@ -1040,7 +1052,7 @@ export function renderContentHub(el, opts = {}) {
   const data = loadContent();
   const mediaAssets = loadContentAssets();
   if (requestedAssetId) {
-    const requestedAsset = mediaAssets.find((asset) => asset.id === requestedAssetId && (asset.url || contentAssetUrlCache.get(asset.id) || asset.syncedId));
+    const requestedAsset = mediaAssets.find((asset) => asset.id === requestedAssetId && (contentAssetDisplayUrl(asset) || asset.syncedId));
     if (requestedAsset) {
       savePublishState({ ...loadPublishState(), sourceKey: `asset:${requestedAsset.id}` });
       chState.tab = "publish";
@@ -1051,8 +1063,8 @@ export function renderContentHub(el, opts = {}) {
   const ideas = activeIdeas();
   const scheduled = data.posts.filter((p) => p.status === "scheduled" && !isRemoved(`schedule:${p.id}`)).length;
   const publishDrafts = loadPublishDrafts();
-  if (!["ideas", "drafts", "publish", "calendar"].includes(chState.tab)) chState.tab = "publish";
-  const tabs = [["ideas", "Ideas"], ["drafts", "Drafts"], ["publish", "Publish"], ["calendar", "Planner"]];
+  if (!["ideas", "drafts", "library", "publish", "calendar"].includes(chState.tab)) chState.tab = "publish";
+  const tabs = [["ideas", "Ideas"], ["drafts", "Drafts"], ["library", "Deliverables"], ["publish", "Publish"], ["calendar", "Planner"]];
   el.innerHTML = `
     <div class="ch">
       <section class="ch-workbar">
@@ -1072,6 +1084,7 @@ export function renderContentHub(el, opts = {}) {
   const body = el.querySelector("[data-ch-body]");
   const t = chState.tab;
   if (t === "ideas") renderCreatorIdeas(body, data, esc, el, opts);
+  else if (t === "library") renderContentLibrary(body, data, esc, el, opts);
   else if (t === "publish") renderPostPublish(body, data, esc, el, opts);
   else if (t === "drafts") renderDraftQueue(body, data, esc, el, opts);
   else if (t === "calendar") renderContentPlanner(body, data, esc, el, opts);
@@ -2053,6 +2066,7 @@ function renderContentLibrary(body, data, esc, root, opts) {
           <button class="ch-tool" data-ch-select-all type="button" title="Ctrl+A" ${shownAssets.length || shownPosts.length ? "" : "disabled"}>Select visible <kbd class="ch-kbd">Ctrl+A</kbd></button>
           <button class="ch-tool" data-ch-clear-selected type="button" ${chSelection.size ? "" : "disabled"}>Clear</button>
           <button class="ch-tool" data-ch-download-selected type="button" ${chSelection.size ? "" : "disabled"}>Download selected</button>
+          <button class="ch-tool" data-ch-metricool-handoff type="button" ${selectedAssets ? "" : "disabled"}>Prepare Metricool handoff</button>
           <button class="ch-tool" data-ch-download-all type="button" ${shownAssets.length || shownPosts.length ? "" : "disabled"}>Download all</button>
           <button class="ch-tool" data-ch-export-selected type="button" ${chSelection.size ? "" : "disabled"}>Export</button>
           <button class="ch-tool" data-ch-save-selected type="button" ${selectedAssets ? "" : "disabled"}>Save</button>
@@ -2071,7 +2085,15 @@ function renderContentLibrary(body, data, esc, root, opts) {
       : `<p class="empty-line">No post source media yet. Save media in Media Lab, select from PC, or open Publish to build a post.</p>`}
       ${stats.trimmed ? `<p class="ch-src">Space saver active: ${stats.trimmed} older/heavier preview${stats.trimmed === 1 ? "" : "s"} kept as metadata only.</p>` : ""}
     </section>
+    <div data-ch-deliverables-handoff></div>
     <div class="ch-grid ch-grid-lg">${shownPosts.map((p) => postCard(p, esc, { creator: true })).join("")}</div>`;
+  const handoffTenant = currentTenantId(), handoffIdentity = ctx.session;
+  chHandoffController = mountDeliverablesHandoff(body.querySelector('[data-ch-deliverables-handoff]'), {
+    tenantId: handoffTenant, getTenant: currentTenantId, getToken: () => session.token(), getSessionId: () => ctx.session?.sessionId || '', getIdentity: () => ctx.session,
+    isActive: () => root.isConnected && currentTenantId() === handoffTenant && ctx.session === handoffIdentity,
+    getAssets: loadContentAssets, getDisplayUrl: contentAssetDisplayUrl,
+    selectedIds: () => selectedLibraryItems(loadContent(), loadContentAssets()).filter(item => item.kind === 'asset').map(item => item.id),
+  });
   wireLibraryActions(body, data, assets, shownAssets, shownPosts, esc, root, opts);
   wirePostCards(body, data, esc, root, opts);
 }
@@ -2524,14 +2546,15 @@ function lightboxMarkup(lb, esc) {
             <button class="ch-lb-x" type="button" data-ch-lb-close aria-label="Close">${svgIc("close")}</button>
           </div>
         </header>
+        <p class="ch-lb-workflow-hint">Frame → Adjust → Save as copy. Your original stays unchanged.</p>
         ${lb.showTutorial ? tutorialMarkup() : ""}
         <div class="ch-lb-body">
           <div class="ch-lb-canvas-wrap">
-            ${lb.loadError ? `<div class="ch-lb-load-error"><b>Couldn't load this image</b><span>${esc(lb.loadError)}</span></div>` : ""}
+            ${lb.loadError ? `<div class="ch-lb-load-error"><b>Couldn't load this image</b><span>${esc(lb.loadError)}</span><button class="btn btn-quiet" type="button" data-ch-lb-retry-image>Retry image</button></div>` : ""}
             <div class="ch-editor-toolbar" role="toolbar" aria-label="Canvas tools">
               <div class="ch-editor-toolgroup">
-                <button type="button" data-ch-editor-undo ${lb.editorUndo.length ? "" : "disabled"} title="Undo (Ctrl+Z)">${svgIc("undo")}</button>
-                <button type="button" data-ch-editor-redo ${lb.editorRedo.length ? "" : "disabled"} title="Redo (Ctrl+R)">${svgIc("redo")}</button>
+                <button type="button" data-ch-editor-undo ${lb.editorUndo.length ? "" : "disabled"} title="Undo (Ctrl/Cmd+Z)" aria-label="Undo">${svgIc("undo")}</button>
+                <button type="button" data-ch-editor-redo ${lb.editorRedo.length ? "" : "disabled"} title="Redo (Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y)" aria-label="Redo">${svgIc("redo")}</button>
               </div>
               <div class="ch-editor-toolgroup ch-editor-presets">
                 <button type="button" data-ch-canvas-preset="1280x720">16:9 Thumbnail</button>
@@ -2586,8 +2609,8 @@ function lightboxMarkup(lb, esc) {
             </details>
             </div>` : `<div class="ch-layer-tool-empty">Select an image layer to use Effects and AI.</div>`}
             <div class="ch-lb-actions">
-              <button class="btn btn-primary" type="button" data-ch-lb-save>${svgIc("check")} Save</button>
-              <button class="btn btn-quiet" type="button" data-ch-lb-save-copy>Save as copy</button>
+              <button class="btn btn-primary" type="button" data-ch-lb-save-copy disabled>${svgIc("check")} Save as copy</button>
+              <button class="btn btn-quiet" type="button" data-ch-lb-save disabled>Update original</button>
               <button class="btn btn-quiet" type="button" data-ch-lb-download>${svgIc("download")} Download</button>
               <button class="ml-link" type="button" data-ch-lb-reset>Reset</button>
             </div>
@@ -2600,12 +2623,12 @@ function tutorialMarkup() {
   const rows = [
     ["Build in layers", "Add an image, background, text, or color from Layers. Reorder, hide, duplicate, or delete anything without flattening your work."],
     ["Move and resize", "Click a layer on the canvas, drag to move it, and use the corner handles to resize. Shift-click selects more than one layer."],
-    ["Zoom and shortcuts", "Scroll over the canvas to zoom. Ctrl+Z undoes, Ctrl+R redoes, Ctrl+A selects all layers, and Delete removes selected layers."],
+    ["Zoom and shortcuts", "Scroll over the canvas to zoom. Ctrl/Cmd+Z undoes; Ctrl/Cmd+Shift+Z or Ctrl/Cmd+Y redoes. Ctrl/Cmd+A selects all layers; Delete removes selected layers."],
     ["Describe an edit", "Type what you want and hit Generate. This appears only when AI Edit is connected, so the editor never shows a dead control."],
     ["Remove background", "Runs for real when background removal is connected, shows a before/after, then Apply or Cancel."],
     ["Subject bokeh", "Click \"AI detect subject\" — it uses your local background-removal engine to find the real subject shape, so gaps like the space between a cat's ears blur correctly. Then use \"Add focus spots\" to touch up anything it missed; drag a spot to move it, click to select and resize, right-click to remove it."],
     ["Camera controls", "Adjust, transform, presets, bokeh, and cutout remain non-destructive. Use layer text for movable headlines and labels."],
-    ["Save vs. Save as copy", "Save updates this asset in place. Save as copy keeps the original and creates a new one."],
+    ["Save as copy or update original", "Save as copy keeps your original and creates a new file. Update original replaces this library asset with your edit."],
   ];
   return `
     <div class="ch-lb-tutorial">
@@ -2637,7 +2660,7 @@ function wireLightbox(root, opts) {
       event.preventDefault();
       const changed = event.shiftKey ? editorRedo(lb) : editorUndo(lb);
       if (changed) rerender();
-    } else if (mod && key === "r") {
+    } else if (mod && (key === "y" || key === "r")) {
       event.preventDefault();
       if (editorRedo(lb)) rerender();
     } else if (mod && key === "a") {
@@ -2666,6 +2689,9 @@ function wireLightbox(root, opts) {
   const selectedLayer = selectedImageLayer(lb);
   const s = selectedImageEditState(lb) || freshEditState();
   const canvas = root.querySelector("[data-ch-lb-canvas]");
+  let imageReady = false;
+  const exportButtons = () => [...root.querySelectorAll('[data-ch-lb-save],[data-ch-lb-save-copy],[data-ch-lb-download]')];
+  exportButtons().forEach(button => { button.disabled = true; });
   const overlay = root.querySelector("[data-ch-editor-overlay]");
   const editorStage = root.querySelector("[data-ch-editor-stage]");
   const editorSurface = root.querySelector("[data-ch-editor-surface]");
@@ -2726,18 +2752,21 @@ function wireLightbox(root, opts) {
   // with no visible error. loadImageForEditing() requests CORS, then falls
   // back to a same-origin media proxy so this never happens silently.
   const requestedImageUrl = activeLightboxImageUrl(lb);
-  loadImageForEditing(requestedImageUrl)
+  root.querySelector('[data-ch-lb-retry-image]')?.addEventListener('click', () => { lb.failedImageUrl = ''; lb.loadError = ''; rerender(); });
+  if (lb.failedImageUrl !== requestedImageUrl) loadImageForEditing(requestedImageUrl)
     .then(async (img) => {
       if (chLightbox !== lb || activeLightboxImageUrl(lb) !== requestedImageUrl) return;
       lb.loadError = "";
       canvas._img = img;
       await loadCompositionImages(lb.composition, loadImageForEditing);
       if (chLightbox !== lb) return;
+      imageReady = true; exportButtons().forEach(button => { button.disabled = false; });
       repaint();
     })
     .catch((error) => {
       if (chLightbox !== lb) return;
       lb.loadError = error.message || "Could not load this image.";
+      lb.failedImageUrl = requestedImageUrl;
       rerender();
     });
   onResize = () => { repaint(); positionMarkers(); };
@@ -3355,7 +3384,9 @@ function wireLightbox(root, opts) {
   const exportFormat = () => exportsTransparent() ? "image/png" : "image/webp";
   const exportExt = () => exportsTransparent() ? "png" : "webp";
   const repaintWithImg = (img) => { canvas._img = img; repaint(); };
+  const canExportLoadedImage = () => imageReady && !lb.loadError && canvas._img && canvas._img.naturalWidth > 0 && chLightbox === lb;
   root.querySelector("[data-ch-lb-download]").onclick = async () => {
+    if (!canExportLoadedImage()) return;
     const exported = await exportCanvas(canvas, repaintWithImg, exportFormat(), 0.92);
     if (chLightbox !== lb) return;
     if (!exported.ok) { opts.notify?.("Content Hub", `Couldn't download "${asset.title}": ${exported.error}`); return; }
@@ -3365,6 +3396,7 @@ function wireLightbox(root, opts) {
     link.click();
   };
   root.querySelector("[data-ch-lb-save]").onclick = async () => {
+    if (!canExportLoadedImage()) return;
     const exported = await exportCanvas(canvas, repaintWithImg, exportFormat(), 0.9);
     if (chLightbox !== lb) return;
     if (!exported.ok) { opts.notify?.("Content Hub", `Couldn't save "${asset.title}": ${exported.error}`); return; }
@@ -3376,6 +3408,7 @@ function wireLightbox(root, opts) {
     opts.notify?.("Content Hub", `saved your edit to "${asset.title}".`);
   };
   root.querySelector("[data-ch-lb-save-copy]").onclick = async () => {
+    if (!canExportLoadedImage()) return;
     const exported = await exportCanvas(canvas, repaintWithImg, exportFormat(), 0.9);
     if (chLightbox !== lb) return;
     if (!exported.ok) { opts.notify?.("Content Hub", `Couldn't save a copy of "${asset.title}": ${exported.error}`); return; }
@@ -3463,7 +3496,7 @@ function wireLibraryActions(body, data, assets, shownAssets, shownPosts, esc, ro
       if (!asset || !asset.url) return;
       event.preventDefault();
       event.stopImmediatePropagation();
-      if (asset.type === "image") openAssetInMediaLabEditor(asset, opts);
+      if (asset.type === "image") { chLightbox = freshLightbox(asset); rerender(); }
       else { chLightbox = { asset, state: null, viewOnly: true }; rerender(); }
       return;
     }
@@ -3543,6 +3576,10 @@ function wireLibraryActions(body, data, assets, shownAssets, shownPosts, esc, ro
     const selected = selectedLibraryItems(data, loadContentAssets());
     downloadLibraryItems(selected, "selected");
     opts.notify?.("Content Hub", `Downloaded/exported ${selected.length} selected item${selected.length === 1 ? "" : "s"}.`);
+  });
+  body.querySelector('[data-ch-metricool-handoff]')?.addEventListener('click', () => {
+    void chHandoffController?.prepare();
+    body.querySelector('[data-ch-deliverables-handoff]')?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
   });
   body.querySelector("[data-ch-download-all]")?.addEventListener("click", () => {
     downloadLibraryItems(shownItems, "shown");
