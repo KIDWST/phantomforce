@@ -201,6 +201,10 @@
     "node": ">=22"
   },
   "overrides": {
-    "deepmerge-ts": "8.0.1"
+    "deepmerge-ts": "8.0.1",
+    "@prisma/config": { "effect": "3.22.1" },
+    "fast-uri@^3": "3.1.7",
+    "fast-uri@^4": "4.1.4",
+    "ws@^8": "8.23.0"
   }
 }
