@@ -38,7 +38,7 @@ import { getRembgStatus, getMediaEngineHealth } from "./mediabackend.js?v=phanto
 import { mountAmbient } from "./ambient.js?v=phantom-live-20261205-286";
 import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261205-286";
 import { registerContentAsset, renderContentHub } from "./contenthub.js?v=phantom-live-20261205-286";
-import { renderChicagoShotsStudio } from "./chicagoshots-studio.js?v=phantom-live-20261205-286";
+import { renderChicagoShotsStudio } from "./chicagoshots-studio.js?v=phantom-live-20261205-286-funnel";
 import { renderOperationsInbox } from "./operations-inbox.js?v=phantom-live-20261205-286";
 import { renderCustomRecordsWorkspace } from "./custom-records-workspace.js?v=phantom-live-20261205-286";
 import {

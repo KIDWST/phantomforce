@@ -308,6 +308,7 @@ import {
 import { getChicagoShotsNexProspexCrm } from "./phantom-ai/chicagoshots-nexprospex-crm.js";
 import { buildChicagoShotsReplyDrafts } from "./phantom-ai/chicagoshots-studio.js";
 import { createChicagoShotsInquiry, getChicagoShotsInquiry, listChicagoShotsInquiries } from "./phantom-ai/chicagoshots-inquiry-store.js";
+import { summarizeChicagoShotsCampaignFunnel } from "./phantom-ai/chicagoshots-campaign-funnel.js";
 import { CHICAGOSHOTS_WORKSPACE_ID, addChicagoShotsInquiryToCrm, findChicagoShotsInquiryContacts } from "./phantom-ai/chicagoshots-inquiry-crm.js";
 import { createChicagoShotsCampaign, listChicagoShotsCampaigns, updateChicagoShotsCampaignDeliverable } from "./phantom-ai/chicagoshots-campaign-store.js";
 import { buildLiveSmokePreflightReport } from "./phantom-ai/live-smoke-preflight.js";
@@ -9292,7 +9293,7 @@ app.get("/phantom-ai/ops/chicagoshots/studio", {onSend:async(request,reply,paylo
             assets_total: assets.filter((asset) => asset.campaign_id === campaign.id).length,
             inquiries_total: attributedInquiries.length,
             new_inquiries: attributedInquiries.filter((inquiry) => inquiry.status === "new").length,
-            booked_inquiries: attributedInquiries.filter((inquiry) => inquiry.status === "booked").length,
+            ...summarizeChicagoShotsCampaignFunnel(attributedInquiries, campaign.id),
           },
         };
       }),

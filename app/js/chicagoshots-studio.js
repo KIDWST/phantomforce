@@ -310,6 +310,24 @@ function runwayMarkup(production, workspace) {
     </section>`;
 }
 
+const CAMPAIGN_SOURCE_LABELS = {
+  facebook: "Facebook", instagram: "Instagram", youtube: "YouTube", tiktok: "TikTok",
+  linkedin: "LinkedIn", google: "Google", email: "Email", referral: "Referral",
+  direct: "Direct", other: "Other", untagged: "Untagged",
+};
+
+function campaignFunnelMarkup(outcomes) {
+  if (!Array.isArray(outcomes?.inquiry_sources)) return "";
+  return '<details class="cs-campaign-funnel"><summary>Inquiries by source</summary>' +
+    (outcomes.inquiry_sources.length
+      ? '<div class="cs-campaign-counts">' + outcomes.inquiry_sources.map((row) =>
+          '<span>' + esc(Object.hasOwn(CAMPAIGN_SOURCE_LABELS, row.source) ? CAMPAIGN_SOURCE_LABELS[row.source] : "Other") +
+          ': ' + Number(row.inquiries || 0) + ' total · ' + Number(row.qualified || 0) +
+          ' qualified · ' + Number(row.marked_booked || 0) + ' marked booked</span>').join("") + '</div>'
+      : '<p>No matched inquiries in the current snapshot.</p>') +
+    '<p>Based on up to 200 recent saved inquiries across ChicagoShots. Marked booked is an inquiry status, not proof of payment. Collected revenue is not shown here.</p></details>';
+}
+
 function campaignMarkup(data) {
   const campaigns = Array.isArray(data.campaigns) ? data.campaigns : [];
   const channelOptions = ["Instagram", "TikTok", "YouTube", "Facebook", "LinkedIn", "Podcast", "Website"];
@@ -343,6 +361,7 @@ function campaignMarkup(data) {
             <p>${esc(campaign.targetOutcome)}</p>
             <div class="cs-campaign-progress" aria-label="${progress}% review-ready"><i style="--progress:${progress}%"></i></div>
             <div class="cs-campaign-counts"><span>${assetCount} assets</span><span>${inquiryCount} attributed inquiries</span><span>${reviewReady} review-ready</span><span>${inProgress} in progress</span><span>${deliverables.length} tasks</span></div>
+            ${campaignFunnelMarkup(campaign.outcomes)}
             <div class="cs-campaign-deliverables">
               ${deliverables.map((deliverable) => {
                 const action = campaignAction(deliverable);

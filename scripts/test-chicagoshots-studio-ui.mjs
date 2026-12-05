@@ -76,6 +76,9 @@ run(`
   wire(inboxRoot);
 `);
 
+assert.match(run('campaignFunnelMarkup({ inquiry_sources: [{ source: "instagram", inquiries: 3, qualified: 1, marked_booked: 1 }] })'), /Instagram: 3 total.*1 qualified.*1 marked booked/u);
+assert.match(run("campaignFunnelMarkup({ inquiry_sources: [] })"), /No matched inquiries.*Collected revenue is not shown here/su);
+assert.equal(run("campaignFunnelMarkup(undefined)"), "");
 assert.match(run("websiteInboxMarkup({ inquiries: { new: 0, recent: [] } })"), /No website inquiries yet/u);
 assert.match(run("websiteInboxMarkup({})"), /website inbox is unavailable/u);
 assert.match(run("socialMarkup({ socials: { available: false, connected: null, total: null, providers: [] } })"), /Unavailable/u);
