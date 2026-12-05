@@ -1,4 +1,4 @@
-import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261204-284";
+import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261205-285";
 /* PhantomForce — Creator Hub: ideas, drafts, publishing, and planning for
    turning Media Lab assets or local uploads into real post records.
 
@@ -10,25 +10,27 @@ import {
   freshEditState, applyFilterPreset, renderBaseFrame,
   addBokehSpot, removeBokehSpotNear, removeBokehSpotAt, nearestBokehSpot, moveBokehSpot, resizeBokehSpot,
   setBokehMask, freshTextStyle, TEXT_FONTS, TEXT_PRESETS, applyTextPreset,
-} from "./imagefilters.js?v=phantom-live-20261204-284";
-import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261204-284";
-import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261204-284";
-import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261204-284";
-import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261204-284";
-import { renderAudienceContentEvidence } from "./social-audience-insights.js?v=phantom-live-20261204-284";
-import { createPublishAttemptController } from "./social-publish-attempt.js?v=phantom-live-20261204-284";
+} from "./imagefilters.js?v=phantom-live-20261205-285";
+import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261205-285";
+import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261205-285";
+import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261205-285";
+import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261205-285";
+import { renderAudienceContentEvidence } from "./social-audience-insights.js?v=phantom-live-20261205-285";
+import { createPublishAttemptController } from "./social-publish-attempt.js?v=phantom-live-20261205-285";
 import {
   freshComposition, compositionSnapshot, restoreComposition, addImageLayer, replaceImageLayerSource, addTextLayer, addColorLayer,
   duplicateLayer, removeSelectedLayers, moveLayerOrder, selectedLayers, selectLayer, selectAllLayers,
   loadCompositionImages, renderComposition, drawCompositionOverlay, drawDetectedSubjectOverlay, canvasPoint, hitTestLayer, hitTestResizeHandle,
   setCanvasPreset, zoomComposition, canvasPointToLayer, layerPointToCanvas,
   imageEditSnapshot, restoreImageEditSnapshot, pushEditorSnapshot,
-} from "./content-editor.js?v=phantom-live-20261204-284";
+} from "./content-editor.js?v=phantom-live-20261205-285";
 import {
   currentTenantId, currentWs, ctx, session, store, visible, workspaceStorageGetItem, workspaceStorageRemoveItem, workspaceStorageSetItem, wsName,
-} from "./store.js?v=phantom-live-20261204-284";
-import { socialConnectorsFromResponse, socialAccountConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261204-284";
-import { mountDeliverablesHandoff } from "./deliverables-handoff.js?v=phantom-live-20261204-284";
+} from "./store.js?v=phantom-live-20261205-285";
+import { socialConnectorsFromResponse, socialAccountConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261205-285";
+import { mountDeliverablesHandoff } from "./deliverables-handoff.js?v=phantom-live-20261205-285";
+import { mountContentDraftWorkspace, remapDraftMedia } from "./content-draft-composer.js?v=phantom-live-20261205-285";
+import { createContentDraft, normalizeContentDraft } from "./content-draft-variants.js?v=phantom-live-20261205-285";
 
 const CH_KEY = "pf.contenthub.v2";
 const CH_LEGACY_SEED_QUARANTINE_KEY = "pf.contenthub.legacySeedQuarantine.v1";
@@ -52,6 +54,8 @@ const CH_OPEN_TAB_KEY = "pf.contenthub.openTab.v1";
 const CH_OPEN_ASSET_KEY = "pf.contenthub.openAsset.v1";
 const CH_PUBLISH_STATE_KEY = "pf.contenthub.publish.state.v1";
 const CH_PUBLISH_DRAFTS_KEY = "pf.contenthub.publish.drafts.v1";
+const CH_COMPOSITION_KEY = "pf.contenthub.composition.v1";
+const CH_COMPOSITION_DRAFTS_KEY = "pf.contenthub.composition.drafts.v1";
 const CH_PLANNER_ITEMS_KEY = "pf.contenthub.planner.items.v1";
 const CH_MEDIA_RETENTION_KEY = "pf.medialab.retentionDays.v1";
 const DAY = 864e5;
@@ -220,6 +224,71 @@ function savePublishDrafts(rows = []) {
   }).slice(0, 50);
   try { workspaceStorageSetItem(CH_PUBLISH_DRAFTS_KEY, JSON.stringify(clean)); } catch {}
   return clean;
+}
+function creatorScope() { return JSON.stringify([currentTenantId(), session.token?.(), session.get?.(), ctx.session]); }
+function assertCreatorScope(scope) { if (scope !== creatorScope()) throw Object.assign(new Error("The workspace or sign-in changed. Reopen Drafts."), { name: "AbortError" }); }
+function compositionUserKey(key) {
+  const identity = ctx.session || session.get?.() || {};
+  const actorId = identity.userId || identity.authUserId || (identity.database === true ? '' : `local:${identity.sessionId || identity.id || 'anonymous'}`);
+  return `${key}:${encodeURIComponent(actorId || 'unverified')}`;
+}
+function loadCompositionDrafts() { try { const value = JSON.parse(workspaceStorageGetItem(compositionUserKey(CH_COMPOSITION_DRAFTS_KEY)) || '[]'); return Array.isArray(value) ? value.slice(0, 50) : []; } catch { return []; } }
+function saveCompositionDraft(input) {
+  const draft = normalizeContentDraft(input), prior = loadCompositionDrafts().find(row => row.id === draft.id);
+  if (!prior && loadCompositionDrafts().length >= 50) throw new Error('This browser has 50 saved drafts. Delete an unused draft before saving another.');
+  const platforms = Object.keys(draft.networks).filter(n => draft.networks[n].enabled);
+  const source = loadContentAssets().find(asset => asset.id === draft.shared.mediaIds[0] || asset.syncedId === draft.shared.mediaIds[0]);
+  workspaceStorageSetItem(compositionUserKey(CH_COMPOSITION_DRAFTS_KEY), JSON.stringify([{ ...prior, ...draft, status: 'draft', platforms, caption: draft.shared.caption, sourceKey: draft.shared.mediaIds[0] ? `asset:${draft.shared.mediaIds[0]}` : '', sourceTitle: source?.title || 'Shared draft', localOnly: !draft.serverDraftRevision, externalSent: false }, ...loadCompositionDrafts().filter(row => row.id !== draft.id)].slice(0, 50)));
+  const persisted = loadCompositionDrafts().find(row => row.id === draft.id);
+  if (!persisted || persisted.revision !== draft.revision || JSON.stringify([persisted.shared, persisted.networks]) !== JSON.stringify([draft.shared, draft.networks])) throw new Error('The browser draft backup could not be saved. Free browser storage before continuing.');
+}
+function loadWorkingComposition() { try { return JSON.parse(workspaceStorageGetItem(compositionUserKey(CH_COMPOSITION_KEY)) || 'null'); } catch { return null; } }
+function saveWorkingComposition(draft) { const key = compositionUserKey(CH_COMPOSITION_KEY), value = JSON.stringify(draft); workspaceStorageSetItem(key, value); if (workspaceStorageGetItem(key) !== value) throw new Error('Working edits are in memory; the browser backup could not be saved.'); }
+function deleteCompositionDraft(id) { workspaceStorageSetItem(compositionUserKey(CH_COMPOSITION_DRAFTS_KEY), JSON.stringify(loadCompositionDrafts().filter(row => row.id !== id))); }
+let compositionAssets = { scope: '', assets: [] };
+if (typeof window !== 'undefined') for (const event of ['pf:business-switch-start', 'pf:session-change', 'pagehide']) window.addEventListener(event, () => { compositionAssets = { scope: '', assets: [] }; });
+function compositionCatalog() {
+  const scope = creatorScope(); if (compositionAssets.scope !== scope) compositionAssets = { scope, assets: [] };
+  const rows = new Map(loadContentAssets().map(asset => [asset.syncedId || asset.id, { ...asset, localId: asset.id, id: asset.syncedId || asset.id }]));
+  for (const stored of compositionAssets.assets) if (!rows.has(stored.id)) rows.set(stored.id, { id: stored.id, syncedId: stored.id, title: stored.original_name, type: stored.mime_type.startsWith('video/') ? 'video' : 'image', source: 'Workspace originals' });
+  return [...rows.values()];
+}
+async function loadCompositionAssets(admit) {
+  admit(); const scope = creatorScope(), result = await listSyncedAssets(); admit(); assertCreatorScope(scope);
+  if (!result.ok) throw new Error('Workspace originals could not be checked. Local draft edits are preserved.');
+  if (result.assets.some(asset => asset.owner_scope !== currentTenantId())) throw new Error('The original media listing belongs to another workspace.');
+  compositionAssets = { scope, assets: result.assets };
+  return result.assets;
+}
+function canonicalizeCompositionDraft(draft) { return remapDraftMedia(draft, loadContentAssets().filter(asset => asset.syncedId).map(asset => [asset.id, asset.syncedId])); }
+async function prepareCompositionDraft(draft, admit) {
+  admit(); const scope = creatorScope(), selected = [...new Set([draft.shared, ...Object.values(draft.networks)].flatMap(part => [...(part.mediaIds || []), ...(part.thumbnailId ? [part.thumbnailId] : [])]))];
+  if (!selected.length) return normalizeContentDraft(draft);
+  const listed = await loadCompositionAssets(admit), byId = new Map(listed.map(row => [row.id, row])), mappings = [], updates = [];
+  for (const id of selected) {
+    admit(); let stored = byId.get(id);
+    const candidates = loadContentAssets().filter(asset => asset.id === id || asset.syncedId === id);
+    const local = candidates.find(asset => asset.id === id) || candidates[0];
+    if (stored && local?.id === id && local.syncedId !== id) throw new Error('This media identifier is ambiguous. Reselect the exact workspace original.');
+    if (!stored && local?.syncedId) stored = byId.get(local.syncedId);
+    if (!stored) {
+      if (!local) throw new Error('An original is unavailable on this device and in the workspace. Reselect it; no replacement was chosen.');
+      const url = contentAssetDisplayUrl(local);
+      if (!url?.startsWith('data:')) throw new Error('An original is not backed up. Restore or re-upload that exact file.');
+      const encoded = url.slice(url.indexOf(',') + 1), decodedBytes = /;base64,/.test(url) ? encoded.length * 3 / 4 - (encoded.endsWith('==') ? 2 : encoded.endsWith('=') ? 1 : 0) : new TextEncoder().encode(decodeURIComponent(encoded)).byteLength;
+      if (decodedBytes > 12 * 1024 * 1024) throw new Error('Metricool private transfer supports originals up to 12 MiB. Choose a smaller original or upload it manually in Metricool.');
+      const result = await syncAssetUpload(url, local.title); admit(); assertCreatorScope(scope);
+      if (!result.ok || !result.asset?.id || result.asset.owner_scope !== currentTenantId() || !Number.isSafeInteger(result.asset.version) || !/^[a-f0-9]{64}$/.test(result.asset.checksum_sha256 || '')) throw new Error('An original could not be backed up and verified. No workspace draft was saved.');
+      stored = result.asset; byId.set(stored.id, stored); updates.push({ id: local.id, serverId: stored.id });
+    }
+    if (stored.owner_scope !== currentTenantId() || stored.status !== 'active' || Date.parse(stored.expires_at) <= Date.now()) throw new Error('An original is archived or expired. Restore or re-upload it before saving a reusable draft.');
+    if (stored.size_bytes > 12 * 1024 * 1024) throw new Error('This saved original exceeds the 12 MiB Metricool transfer limit. Choose a smaller original or upload it manually in Metricool.');
+    mappings.push([id, stored.id]);
+  }
+  const prepared = remapDraftMedia(draft, mappings, true); admit(); assertCreatorScope(scope);
+  if (updates.length) saveContentAssets(loadContentAssets().map(asset => { const update = updates.find(row => row.id === asset.id); return update ? { ...asset, syncedId: update.serverId } : asset; }));
+  compositionAssets = { scope, assets: [...byId.values()] };
+  return prepared;
 }
 
 /* Legacy demo fingerprints, used only to quarantine untouched old samples.
@@ -578,10 +647,12 @@ export function registerContentAsset(asset, options = {}) {
    working. syncedId marks an asset as already backed up so it's never
    re-uploaded on every re-render. */
 async function queueAssetSync(assetId, urlOverride = "") {
+  const scope = creatorScope();
   const asset = loadContentAssets().find((item) => item.id === assetId);
   const uploadUrl = (asset?.url && asset.url.startsWith("data:") ? asset.url : "") || urlOverride;
   if (!asset || asset.syncedId || !uploadUrl || !uploadUrl.startsWith("data:")) return;
   const result = await syncAssetUpload(uploadUrl, asset.title);
+  if (scope !== creatorScope() || result.asset?.owner_scope !== currentTenantId()) return;
   if (!result.ok) return;
   const fresh = loadContentAssets();
   const target = fresh.find((item) => item.id === assetId);
@@ -590,6 +661,7 @@ async function queueAssetSync(assetId, urlOverride = "") {
 }
 
 async function ensurePublishAssetSynced(source) {
+  const scope = creatorScope();
   if (!source) return "";
   if (source.kind !== "asset") {
     if (["image", "carousel", "story", "video", "reel", "short"].includes(source.type)) {
@@ -602,7 +674,9 @@ async function ensurePublishAssetSynced(source) {
   const uploadUrl = contentAssetDisplayUrl(asset);
   if (!uploadUrl?.startsWith("data:")) throw new Error("This media is not backed up yet. Restore or re-upload it before publishing live.");
   const result = await syncAssetUpload(uploadUrl, asset.title || "publish-media");
+  assertCreatorScope(scope);
   if (!result.ok || !result.asset?.id) throw new Error(result.error || "Media could not be uploaded for publishing.");
+  if (result.asset.owner_scope !== currentTenantId()) throw new Error('The media upload belongs to another workspace.');
   const fresh = loadContentAssets();
   saveContentAssets(fresh.map((item) => item.id === asset.id ? { ...item, syncedId: result.asset.id } : item));
   return result.asset.id;
@@ -633,11 +707,12 @@ function syncCreatorTenant() {
    server). This is what makes a photo edited on one device show up on
    another — same account, same synced pool. */
 async function pullSyncedAssetsOnce(el, opts) {
-  const tenant = currentTenantId();
+  const tenant = creatorScope();
   if (assetPullState.tenant !== tenant) assetPullState = { tenant, pulled: false, pulling: false };
   if (assetPullState.pulled || assetPullState.pulling) return;
   assetPullState.pulling = true;
   const listResult = await listSyncedAssets();
+  if (tenant !== creatorScope()) return;
   if (!listResult.ok) { assetPullState.pulling = false; assetPullState.pulled = true; return; }
 
   const known = new Set(loadContentAssets().map((item) => item.syncedId).filter(Boolean));
@@ -645,7 +720,9 @@ async function pullSyncedAssetsOnce(el, opts) {
   let mergedAny = false;
 
   for (const remote of missing) {
+    if (remote.owner_scope !== currentTenantId()) continue;
     const fileResult = await fetchSyncedAssetFile(remote.id);
+    if (tenant !== creatorScope()) return;
     if (!fileResult.ok) continue;
     registerContentAsset({
       id: `synced-${remote.id}`,
@@ -943,21 +1020,21 @@ const livePublishingUi = { scope: "", state: "idle", reason: "", loading: false,
 const serverPublicationUi = { scope: "", identity: "", generation: 0, state: "idle", publications: [], loading: false, lastAt: 0, reason: "" };
 
 function syncLivePublishingStatus(root, opts) {
-  const scope = currentTenantId();
+  const scope = creatorScope();
   if (livePublishingUi.scope !== scope) Object.assign(livePublishingUi, { scope, state: "idle", reason: "", loading: false, supportedChannels: [], lastAt: 0 });
   if (livePublishingUi.loading || (livePublishingUi.state !== "idle" && Date.now() - livePublishingUi.lastAt < 30_000)) return;
   livePublishingUi.loading = true;
   fetchContentPublishingStatus().then((status) => {
-    if (scope !== currentTenantId() || livePublishingUi.scope !== scope) return;
+    if (scope !== creatorScope() || livePublishingUi.scope !== scope) return;
     livePublishingUi.state = status.state === "ready" && status.publishReady && status.trackingReady ? "ready" : "configuration_required";
     livePublishingUi.supportedChannels = Array.isArray(status.supportedChannels) ? status.supportedChannels : [];
     livePublishingUi.reason = status.reason || "Connect and verify the social publishing executor in Connections.";
   }).catch((error) => {
-    if (scope !== currentTenantId() || livePublishingUi.scope !== scope) return;
+    if (scope !== creatorScope() || livePublishingUi.scope !== scope) return;
     livePublishingUi.state = "error";
     livePublishingUi.reason = error?.message || "Publishing status could not be checked.";
   }).finally(() => {
-    if (scope !== currentTenantId() || livePublishingUi.scope !== scope) return;
+    if (scope !== creatorScope() || livePublishingUi.scope !== scope) return;
     livePublishingUi.loading = false;
     livePublishingUi.lastAt = Date.now();
     if (root?.isConnected) renderContentHub(root, opts);
@@ -994,11 +1071,11 @@ function applyServerPublicationHistory(publications) {
   return content;
 }
 function syncServerPublications(root, opts) {
-  const scope = currentTenantId(), identity = session.token?.() || "";
+  const scope = creatorScope(), identity = session.token?.() || "";
   if (serverPublicationUi.scope !== scope || serverPublicationUi.identity !== identity) Object.assign(serverPublicationUi, { scope, identity, generation: serverPublicationUi.generation + 1, state: "idle", publications: [], loading: false, lastAt: 0, reason: "" });
   if (serverPublicationUi.loading || (serverPublicationUi.state === "ready" && Date.now() - serverPublicationUi.lastAt < 30_000)) return;
   const generation = serverPublicationUi.generation;
-  const current = () => scope === currentTenantId() && identity === (session.token?.() || "") && generation === serverPublicationUi.generation;
+  const current = () => scope === creatorScope() && identity === (session.token?.() || "") && generation === serverPublicationUi.generation;
   serverPublicationUi.loading = true;
   listContentPublications().then((publications) => {
     if (!current()) return;
@@ -1025,9 +1102,11 @@ let chSelectAnchor = null;
 let chLibraryKeyHandler = null;
 let chLastDeleted = null;
 let chHandoffController = null;
+let chDraftController = null;
 
 export function renderContentHub(el, opts = {}) {
   chHandoffController?.destroy(); chHandoffController = null;
+  chDraftController?.destroy(); chDraftController = null;
   syncCreatorTenant();
   let requestedAssetId = "";
   try {
@@ -1189,25 +1268,30 @@ function renderCreatorIdeas(body, data, esc, root, opts) {
   wireRemovals(body, opts, root);
 }
 function renderDraftQueue(body, data, esc, root, opts) {
-  const drafts = activeIdeas().slice(1, 5).filter((idea) => !isRemoved(`draft:${idea.id}`));
-  body.innerHTML = `
-    <div class="ch-card">
-      <div class="ch-card-h"><h3>Draft queue</h3><span class="ch-src">Safe drafts move on autopilot; risky claims stop for review</span></div>
-      <div class="ch-draft-list">
-        ${drafts.length ? drafts.map((idea, i) => `<article class="ch-draft ch-removable">
-          ${removeButton(`draft:${idea.id}`, `Remove ${idea.title} draft`)}
-          <span class="ch-draft-step">${i + 1}</span>
-          <div>
-            <h4>${esc(idea.title)}</h4>
-            <p>${esc(idea.angle)}</p>
-            <div class="ch-draft-meta"><span>${esc(idea.format)}</span><span>Autopilot copy pass</span><span>Asset direction</span></div>
-          </div>
-          <button class="btn" data-ch-action="approve-draft" data-idea-id="${idea.id}">Prepare autopilot</button>
-        </article>`).join("") : `<p class="empty-line">No draft items are waiting. Removed items stay local to this browser.</p>`}
-      </div>
-    </div>`;
-  wireCreatorActions(body, opts, root);
-  wireRemovals(body, opts, root);
+  chDraftController = mountContentDraftWorkspace(body, {
+    getScope: creatorScope, getTenant: currentTenantId, getToken: () => session.token?.() || '', getSessionId: () => ctx.session?.sessionId || ctx.session?.id || '', getIdentity: () => ctx.session,
+    publisherEnabled: currentTenantId() === 'client-chicagoshots' && ctx.session?.database === true && (['owner', 'admin'].includes(ctx.session.orgRole) || ctx.session.isSuperAdmin === true),
+    loadDrafts: loadCompositionDrafts, legacyDrafts: loadPublishDrafts, saveDraft: saveCompositionDraft, deleteDraft: deleteCompositionDraft, loadWorking: loadWorkingComposition, saveWorking: saveWorkingComposition, getAssets: compositionCatalog, canonicalizeDraft: canonicalizeCompositionDraft, prepareDraft: prepareCompositionDraft, loadAssets: loadCompositionAssets, openDraftId: chState.openDraftId || '',
+    onNative(id) { const native = loadPublishDrafts().find(row => row.id === id); if (native) savePublishState({ ...native }); chState.tab = 'publish'; renderContentHub(root, opts); },
+    mergeRemoteDrafts(rows) { for (const saved of rows) { const local = loadCompositionDrafts().find(row => row.id === saved.draftId); if (!local || (local.serverDraftRevision || 0) < saved.revision) saveCompositionDraft({ ...saved.draft, id: saved.draftId, serverDraftRevision: saved.revision }); } },
+    async importFiles(files, admit) {
+      const added = [];
+      for (const file of files) { admit(); if (!/^(image|video)\//.test(file.type)) throw new Error('Choose image or video originals.'); const url = await readFileAsDataUrl(file); admit(); const result = registerContentAsset({ id: `draft-${Date.now()}-${Math.random().toString(36).slice(2)}`, type: file.type.startsWith('video/') ? 'video' : 'image', title: file.name, url, source: 'PC upload', saved: true }, { skipSync: true }); if (!result.asset) throw new Error('The original could not be saved to Media Pool.'); added.push(result.asset); }
+      return added;
+    },
+    async prepareMedia(ids, admit) {
+      const prepared = [], listed = await loadCompositionAssets(admit); admit();
+      for (const localId of ids) {
+        admit(); const stored = listed.find(row => row.id === localId);
+        if (!stored || stored.owner_scope !== currentTenantId() || !Number.isSafeInteger(stored.version)) throw new Error('The original asset version could not be verified. Refresh Media Pool and try again.');
+        if (!['image/jpeg', 'image/png', 'image/gif', 'video/mp4'].includes(stored.mime_type)) throw new Error('This original format is not supported for Metricool transfer. Use JPEG, PNG, GIF or MP4. The original was not converted.');
+        if (stored.size_bytes > 12 * 1024 * 1024) throw new Error('Metricool private transfer currently supports originals up to 12 MiB. Keep this larger original as a draft.');
+        prepared.push({ localId, assetId: stored.id, assetVersion: stored.version });
+      }
+      return prepared;
+    },
+  });
+  chState.openDraftId = '';
 }
 function loadPlannerItems() {
   try {
@@ -1307,7 +1391,7 @@ function renderContentPlanner(body, data, esc, root, opts) {
   wirePostCards(body, data, esc, root, opts);
 }
 function publishSources(data, assets) {
-  const assetRows = assets.slice(0, 24).map((asset) => ({
+  const assetRows = assets.map((asset) => ({
     key: `asset:${asset.id}`,
     kind: "asset",
     asset,
@@ -1336,7 +1420,7 @@ function publishSources(data, assets) {
 }
 function publishSourceFromState(data, assets, state) {
   const sources = publishSources(data, assets);
-  return sources.find((source) => source.key === state.sourceKey) || sources[0] || null;
+  return sources.find((source) => source.key === state.sourceKey) || null;
 }
 function publishThumbnailSources(assets) {
   return assets
@@ -1438,8 +1522,9 @@ function captionForPlatform(caption, platformId) {
 }
 function publishSourceRail(sources, state, esc) {
   if (!sources.length) return `<p class="empty-line">No Media Pool source yet. Open Media Lab, create or upload media there, then organize the post here.</p>`;
-  const activeKey = state.sourceKey || sources[0].key;
-  return sources.map((source) => `<button type="button" class="ch-pub-source ${activeKey === source.key ? "is-on" : ""}" data-ch-pub-source="${esc(source.key)}">
+  const activeKey = state.sourceKey;
+  const shown = [...sources.filter(source => source.key === activeKey), ...sources.filter(source => source.key !== activeKey)].slice(0, 24);
+  return shown.map((source) => `<button type="button" class="ch-pub-source ${activeKey === source.key ? "is-on" : ""}" data-ch-pub-source="${esc(source.key)}">
     <span class="ch-pub-source-thumb">${sourceMediaMarkup(source, esc, "tiny")}</span>
     <span><b>${esc(source.title.slice(0, 54))}${source.title.length > 54 ? "..." : ""}</b><i>${esc(source.sub)}</i></span>
   </button>`).join("");
@@ -1563,6 +1648,7 @@ function publishQueueMarkup(drafts, esc) {
     <b>${esc(draft.sourceTitle || "Manual post")}</b>
     <p>${esc((draft.caption || "").slice(0, 150))}${(draft.caption || "").length > 150 ? "..." : ""}</p>
     <i>${draft.platforms.map((id) => esc(plat(id).name)).join(" · ")} · ${draft.status === "scheduled" ? "scheduled" : draft.status === "posted" || draft.status === "manual-posted" ? "manual record · no platform metrics" : draft.status === "publishing" ? "waiting for platform receipts" : draft.status === "blocked" ? "publishing requirements need attention" : ["published", "partial", "failed"].includes(draft.status) ? "verified server result" : "draft"}</i>
+    <button type="button" class="ch-tool" data-ch-pub-resume="${esc(draft.id)}">${draft.status === 'draft' ? 'Resume draft' : 'Duplicate as draft'}</button>
     ${(draft.channelResults || []).length ? `<div class="ch-pub-result-row">${draft.channelResults.map((row) => `<span title="${esc(row.publicUrl || row.errorMessage || row.submissionReceiptId || "Awaiting provider")}">${esc(plat(row.channel).name)} · ${esc(row.status)}</span>`).join("")}</div>` : ""}
     ${draft.serverPublicationId && (draft.channelResults || []).some((row) => row.status === "submitted" && row.provider === "meta_pages_native") ? `<button type="button" class="ch-tool" data-ch-pub-check="${esc(draft.serverPublicationId)}">Check publication</button>` : ""}
     ${draft.serverPublicationId && (draft.status === "scheduled" || draft.serverStatus === "scheduled") ? `<button type="button" class="ch-tool" data-ch-pub-cancel="${esc(draft.serverPublicationId)}">Cancel scheduled post</button>` : ""}
@@ -1606,6 +1692,10 @@ function renderPostPublish(body, data, esc, root, opts) {
       serverStatus: publication.status,
       platforms: publication.channels,
       caption: publication.caption,
+      sourceKey: publication.sourceAssetId ? `asset:${assets.find(asset => asset.syncedId === publication.sourceAssetId || asset.id === publication.sourceAssetId)?.id || publication.sourceAssetId}` : '',
+      thumbnailKey: publication.thumbnailAssetId ? `asset:${assets.find(asset => asset.syncedId === publication.thumbnailAssetId || asset.id === publication.thumbnailAssetId)?.id || publication.thumbnailAssetId}` : '',
+      postType: publication.postType || 'auto',
+      scheduleAt: publication.scheduledFor ? localDateTimeValue(Date.parse(publication.scheduledFor)) : localDateTimeValue(),
       sourceTitle: `${publication.channels.length}-channel campaign`,
       channelResults: publication.channelResults || [],
       externalSent: Boolean(publication.externalSent),
@@ -1714,7 +1804,7 @@ function renderPostPublish(body, data, esc, root, opts) {
       <div class="ch-card-h"><h3>Post status</h3><span class="ch-src">drafts · approvals · submissions · platform receipts</span></div>
       <div class="ch-pub-queue-grid">${publishQueueMarkup(drafts, esc)}</div>
     </section>`;
-  wirePostPublish(body, data, assets, esc, root, opts);
+  wirePostPublish(body, data, assets, esc, root, opts, drafts);
 }
 function readPublishForm(body, fallback = loadPublishState()) {
   const selected = [...body.querySelectorAll("[data-ch-pub-platform].is-on")].map((button) => button.dataset.chPubPlatform);
@@ -1748,9 +1838,12 @@ function refreshPublishPreview(body, data, assets, esc) {
   if (count) count.textContent = `One clean preview · ${platforms.length} destination${platforms.length === 1 ? "" : "s"}`;
   return state;
 }
-function wirePostPublish(body, data, assets, esc, root, opts) {
+function wirePostPublish(body, data, assets, esc, root, opts, drafts = []) {
   const notify = (msg) => opts.notify?.("Creator Hub", msg);
+  body.querySelectorAll('[data-ch-pub-resume]').forEach(button => button.addEventListener('click', () => { const native = drafts.find(row => row.id === button.dataset.chPubResume) || loadPublishDrafts().find(row => row.id === button.dataset.chPubResume); if (!native) return; savePublishState({ ...native }); chState.tab = 'publish'; notify('Native draft restored. Its saved platforms and shared caption are unchanged.'); renderContentHub(root, opts); }));
+  const safelyImportPublishFiles = files => { const scope = creatorScope(); return importPublishFiles(files).catch(error => { if (scope === creatorScope() && error.name !== "AbortError") notify(error.message || "Files could not be added."); }); };
   const importPublishFiles = async (files = []) => {
+    const scope = creatorScope(), prior = readPublishForm(body);
     const usable = [...files].filter((file) => file?.type?.startsWith("image/") || file?.type?.startsWith("video/"));
     if (!usable.length) {
       notify("Drop or select an image/video file.");
@@ -1760,6 +1853,7 @@ function wirePostPublish(body, data, assets, esc, root, opts) {
     for (let i = 0; i < usable.length; i++) {
       const file = usable[i];
       const url = await readFileAsDataUrl(file);
+      assertCreatorScope(scope);
       const result = registerContentAsset({
         id: `pc-post-${Date.now()}-${i}`,
         type: file.type.startsWith("video/") ? "video" : "image",
@@ -1774,7 +1868,12 @@ function wirePostPublish(body, data, assets, esc, root, opts) {
       }, { skipSync: true });
       imported.push(result.asset);
     }
-    const state = readPublishForm(body);
+    assertCreatorScope(scope);
+    const state = prior;
+    if (imported.length > 1) {
+      const draft = createContentDraft({ caption: state.caption, shared: { caption: state.caption, mediaIds: imported.map(asset => asset.id) }, platforms: state.platforms });
+      saveCompositionDraft(draft); saveWorkingComposition(draft); chState.openDraftId = draft.id; chState.tab = 'drafts'; renderContentHub(root, opts); return;
+    }
     const first = imported[0];
     savePublishState({
       ...state,
@@ -1851,7 +1950,7 @@ function wirePostPublish(body, data, assets, esc, root, opts) {
   const fileInput = body.querySelector("[data-ch-pub-file]");
   body.querySelector("[data-ch-pub-pc]")?.addEventListener("click", () => fileInput?.click());
   fileInput?.addEventListener("change", async () => {
-    await importPublishFiles(fileInput.files || []);
+    await safelyImportPublishFiles(fileInput.files || []);
     fileInput.value = "";
   });
   const drop = body.querySelector("[data-ch-pub-drop]");
@@ -1864,7 +1963,7 @@ function wirePostPublish(body, data, assets, esc, root, opts) {
   drop?.addEventListener("drop", (event) => {
     event.preventDefault();
     drop.classList.remove("is-over");
-    importPublishFiles(event.dataTransfer?.files || []);
+    void safelyImportPublishFiles(event.dataTransfer?.files || []);
   });
   body.querySelector("[data-ch-pub-enhance-brief]")?.addEventListener("click", (event) => {
     event.preventDefault();
@@ -1884,6 +1983,7 @@ function wirePostPublish(body, data, assets, esc, root, opts) {
     renderContentHub(root, opts);
   });
   const saveDraft = async (status) => {
+    const scope = creatorScope();
     let state = readPublishForm(body);
     const source = publishSourceFromState(data, assets, state);
     const thumbnailSource = publishThumbnailFromState(assets, state);
@@ -1896,6 +1996,7 @@ function wirePostPublish(body, data, assets, esc, root, opts) {
     } catch (error) {
       syncError = error?.message || "publication_backend_unavailable";
     }
+    if (scope !== creatorScope()) return;
     draft.serverPublicationId = publication?.id || "";
     draft.serverStatus = publication?.status || "";
     draft.localOnly = !publication;
@@ -1912,7 +2013,7 @@ function wirePostPublish(body, data, assets, esc, root, opts) {
   body.querySelector("[data-ch-pub-save]")?.addEventListener("click", () => void saveDraft("draft"));
   body.querySelector("[data-ch-pub-post-now]")?.addEventListener("click", () => void saveDraft("posted"));
   const submitApprovedPost = async (scheduled = false) => {
-    const tenant = currentTenantId(), identity = session.token?.();
+    const tenant = currentTenantId(), identity = session.token?.(), authorityScope = creatorScope();
     let state = readPublishForm(body);
     const source = publishSourceFromState(data, assets, state);
     const thumbnailSource = publishThumbnailFromState(assets, state);
@@ -1927,16 +2028,16 @@ function wirePostPublish(body, data, assets, esc, root, opts) {
       const completed = await publishAttempts.execute(draft, scheduled, async (frozen) => {
         if (scheduled && (!Number.isFinite(Date.parse(frozen.scheduledFor)) || Date.parse(frozen.scheduledFor) <= Date.now())) throw new Error("Choose a future time before approving this scheduled post.");
         const serverSourceAssetId = await ensurePublishAssetSynced(source);
-        if (tenant !== currentTenantId() || identity !== session.token?.()) throw new Error("The business changed. Refresh the composer.");
+        if (authorityScope !== creatorScope() || tenant !== currentTenantId() || identity !== session.token?.()) throw new Error("The business changed. Refresh the composer.");
         const serverThumbnailAssetId = thumbnailSource ? await ensurePublishAssetSynced(thumbnailSource) : "";
-        if (tenant !== currentTenantId() || identity !== session.token?.()) throw new Error("The business changed. Refresh the composer.");
+        if (authorityScope !== creatorScope() || tenant !== currentTenantId() || identity !== session.token?.()) throw new Error("The business changed. Refresh the composer.");
         const mediaFormat = ["image", "carousel", "story", "video", "reel", "short"].includes(frozen.postType) || ["image", "video"].includes(frozen.sourceType);
         if (mediaFormat && !serverSourceAssetId) throw new Error("Choose and upload the original media before publishing live.");
         return { serverSourceAssetId, serverThumbnailAssetId };
       }, approveAndSubmitContentPublication);
       draft = completed.draft;
       const result = completed.result;
-      if (tenant !== currentTenantId() || identity !== session.token?.()) return;
+      if (authorityScope !== creatorScope() || tenant !== currentTenantId() || identity !== session.token?.()) return;
       const publication = result.publication || {};
       draft.serverPublicationId = publication.id || "";
       draft.serverStatus = publication.status || "publishing";
@@ -1959,7 +2060,7 @@ function wirePostPublish(body, data, assets, esc, root, opts) {
         notify(`${accepted} channel submission${accepted === 1 ? "" : "s"} accepted. PhantomForce is waiting for platform publication verification.`);
       }
     } catch (error) {
-      if (tenant !== currentTenantId() || identity !== session.token?.()) return;
+      if (authorityScope !== creatorScope() || tenant !== currentTenantId() || identity !== session.token?.()) return;
       if (!error.frozenDraft) {
         notify(error?.message || "The saved attempt could not be checked safely.");
         renderContentHub(root, opts);
@@ -2000,12 +2101,12 @@ function wirePostPublish(body, data, assets, esc, root, opts) {
     if (root?.isConnected) renderContentHub(root, opts);
   }));
   body.querySelectorAll("[data-ch-pub-cancel]").forEach((button) => button.addEventListener("click", async () => {
-    const tenant = currentTenantId(), identity = session.token?.();
+    const tenant = currentTenantId(), identity = session.token?.(), authorityScope = creatorScope();
     button.disabled = true;
     button.textContent = "Cancelling…";
     try {
       const publication = await cancelContentPublication(button.dataset.chPubCancel);
-      if (tenant !== currentTenantId() || identity !== session.token?.()) return;
+      if (authorityScope !== creatorScope() || tenant !== currentTenantId() || identity !== session.token?.()) return;
       serverPublicationUi.generation++;
       serverPublicationUi.loading = false;
       serverPublicationUi.state = "ready";
@@ -2015,7 +2116,7 @@ function wirePostPublish(body, data, assets, esc, root, opts) {
       try { if (publishAttempts.current()?.publicationId === publication.id) publishAttempts.clear(); } catch { /* The server cancellation remains authoritative. */ }
       notify("Scheduled post cancelled on the server. It will not be sent by this schedule.");
     } catch (error) {
-      if (tenant !== currentTenantId() || identity !== session.token?.()) return;
+      if (authorityScope !== creatorScope() || tenant !== currentTenantId() || identity !== session.token?.()) return;
       notify(error?.message || "The server did not cancel this schedule. It has been kept for review.");
     }
     if (root?.isConnected) renderContentHub(root, opts);
@@ -3690,8 +3791,9 @@ function wireCreatorActions(body, opts, root) {
   body.querySelectorAll("[data-ch-action]").forEach((btn) => btn.addEventListener("click", () => {
     const idea = activeIdeas().find((row) => row.id === btn.dataset.ideaId) || savedIdeas().find((row) => row.id === btn.dataset.ideaId) || activeIdeas()[Number(btn.dataset.ideaI || 0)];
     if (!idea) return;
-    const action = btn.dataset.chAction === "approve-draft" ? "Draft prep reviewed" : "Draft prep started";
-    opts.notify?.("Content Hub", `${action} for ${idea.title}. Safe preparation can continue automatically; no live post was sent.`);
+    const draft = createContentDraft({ shared: { caption: idea.angle || idea.title }, sourceTitle: idea.title });
+    saveCompositionDraft(draft); saveWorkingComposition(draft); chState.openDraftId = draft.id; chState.tab = 'drafts';
+    opts.notify?.("Content Hub", `Draft created from ${idea.title}. Choose networks and review before scheduling.`);
     if (root) renderContentHub(root, opts);
   }));
   body.querySelectorAll("[data-ch-idea-save]").forEach((btn) => btn.addEventListener("click", () => {

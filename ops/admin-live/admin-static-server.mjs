@@ -1043,6 +1043,14 @@ createServer(async (req, res) => {
     res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
     res.setHeader("Cross-Origin-Opener-Policy", "unsafe-none");
   }
+  if (urlPath === "/app/metricool-publisher-callback.html") {
+    res.setHeader("Cache-Control", "private, no-store");
+    res.setHeader("Pragma", "no-cache");
+    res.setHeader("Referrer-Policy", "no-referrer");
+    res.setHeader("X-Frame-Options", "DENY");
+    res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
+    res.setHeader("Cross-Origin-Opener-Policy", "unsafe-none");
+  }
   if (urlPath === "/app/intake.html") {
     res.setHeader("Referrer-Policy", "no-referrer");
     res.setHeader("Content-Security-Policy", "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'");
@@ -1114,7 +1122,7 @@ createServer(async (req, res) => {
     const info = await stat(target);
     if (info.isDirectory()) target = path.join(target, "index.html");
   } catch {
-    if (!["/app/google-mailbox-callback.html", "/app/meta-callback.html", "/app/instagram-callback.html", "/app/social-callback.html", "/app/intake.html"].includes(urlPath) && req.url?.startsWith("/app/") && !(await fileExists(target))) {
+    if (!["/app/google-mailbox-callback.html", "/app/meta-callback.html", "/app/instagram-callback.html", "/app/social-callback.html", "/app/metricool-publisher-callback.html", "/app/intake.html"].includes(urlPath) && req.url?.startsWith("/app/") && !(await fileExists(target))) {
       target = path.join(repoRoot, "app", "index.html");
     }
   }
@@ -1139,6 +1147,7 @@ createServer(async (req, res) => {
     "cache-control": ext === ".html" ? "no-store" : "public, max-age=30",
     ...securityHeaders(),
     ...(["/app/google-mailbox-callback.html", "/app/meta-callback.html", "/app/instagram-callback.html", "/app/social-callback.html"].includes(urlPath) ? { "cache-control": "private, no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY" } : {}),
+    ...(urlPath === "/app/metricool-publisher-callback.html" ? { "cache-control": "private, no-store", "referrer-policy": "no-referrer", "x-frame-options": "DENY" } : {}),
     ...(urlPath === "/app/intake.html" ? { "referrer-policy": "no-referrer", "x-frame-options": "DENY" } : {}),
   });
   createReadStream(target).pipe(res);

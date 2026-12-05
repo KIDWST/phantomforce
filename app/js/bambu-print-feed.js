@@ -1,6 +1,6 @@
-import { PRINT_DEFAULTS, validatePrintCosts } from "./print-opportunity-core.js?v=phantom-live-20261204-284";
-import { createPrintQuoteUiState, printQuoteWorkflowView, bindPrintQuoteWorkflow } from "./print-quote-ui.js?v=phantom-live-20261204-284";
-import { printDecisionLabView } from "./print-decision-lab.js?v=phantom-live-20261204-284";
+import { PRINT_DEFAULTS, validatePrintCosts } from "./print-opportunity-core.js?v=phantom-live-20261205-285";
+import { createPrintQuoteUiState, printQuoteWorkflowView, bindPrintQuoteWorkflow } from "./print-quote-ui.js?v=phantom-live-20261205-285";
+import { printDecisionLabView } from "./print-decision-lab.js?v=phantom-live-20261205-285";
 
 export const BAMBU_BUSINESS = "occasionally-odd";
 const API = "/api/business-workspaces/print-runs";

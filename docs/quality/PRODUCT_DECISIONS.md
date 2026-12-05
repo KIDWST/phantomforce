@@ -126,3 +126,7 @@ AI status must distinguish configured credentials, service health and completed 
 ## 2026-12-04 - Employee admission and available observations
 
 Invitation creation exposes the returned link for explicit private sharing, without claiming email delivery. Account links must work for restored sessions without automatic logout. Admission preserves existing roles; owner/removal operations use current database authority and atomic invariants. Analytics headlines show the selected metric's latest available dated observation while keeping newer nulls and gaps visible. The account report remains14 days, actual video content coverage is unresolved, and source-only rollback requires the compatible reader for new fragment links. See EMPLOYEE_ANALYTICS_READINESS_20261204.md.
+
+## 2026-12-05 - Saved multi-platform content drafts
+
+Put compose-once, per-network versions directly in Drafts while retaining Ideas, Deliverables, native Publish and Planner. Save editable compositions independently of scheduling. Preserve each network's caption, ordered originals, format and time. Require a separate explicit Metricool publishing authorization and exact review/confirmation; existing analytics consent remains read-only. Count each destination against the shared Free allowance without inventing used/remaining totals. An unknown provider outcome requires review rather than an automatic new send. Preserve local editing for other businesses and members. See METRICOOL_MULTI_PLATFORM_DRAFTS_20261205.md.

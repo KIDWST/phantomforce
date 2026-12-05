@@ -1,8 +1,66 @@
 {
   "schemaVersion": 1,
-  "lastUpdated": "2026-12-04",
+  "lastUpdated": "2026-12-05",
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
+    {
+      "id": "saved-multi-platform-drafts-and-explicit-scheduling",
+      "status": "active",
+      "title": "Real saved drafts with separate reviewed Metricool publishing",
+      "ownerDecision": "December 5, 2026: Put Metricool multi-platform composition in Drafts. Preserve shared content and per-network edits, exact ordered original identities, local business/member editing, every editor and native publishing lane. Saving does not publish. Analytics consent stays read-only; require separate publishing consent and exact final review. Free publication cost is shared across destinations; unknown usage remains unknown. Never automatically retry an ambiguous remote send. Backout must retain a compatible delivery reader while approved remote jobs may still fetch their private media.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/contenthub.js",
+          "pattern": "mountContentDraftWorkspace",
+          "description": "Drafts mounts the actual saved composition workspace."
+        },
+        {
+          "file": "app/js/contenthub.js",
+          "pattern": "CH_COMPOSITION_DRAFTS_KEY[\\s\\S]*userId",
+          "description": "New local backups remain bound to the signed-in user."
+        },
+        {
+          "file": "app/js/content-draft-variants.js",
+          "pattern": "remaining: null, usageKnown: false",
+          "description": "The shared free-plan preview never invents remaining usage."
+        },
+        {
+          "file": "app/js/content-draft-composer.js",
+          "pattern": "Confirm this exact schedule[\\s\\S]*Confirm and schedule",
+          "description": "Exact review and explicit confirmation remain separate from saving."
+        },
+        {
+          "file": "app/js/content-draft-composer.js",
+          "pattern": "Check or finish this request",
+          "description": "Uncertain delivery reuses the approved request rather than a new nonce."
+        },
+        {
+          "file": "app/js/metricool-publisher-client.js",
+          "pattern": "deleteDraft:[\\s\\S]*/drafts/delete",
+          "description": "Deleting a saved draft uses an explicit scoped operation."
+        },
+        {
+          "file": "server/src/connectors/metricool-publisher-client.ts",
+          "pattern": "scope: \"mcp:read mcp:write\"",
+          "description": "Publishing has its own explicit write consent."
+        },
+        {
+          "file": "server/src/connectors/metricool-publisher-service.ts",
+          "pattern": "Claim precedes every possible non-idempotent call",
+          "description": "Durable claims precede remote scheduling."
+        },
+        {
+          "file": "server/src/connectors/metricool-publisher-media.ts",
+          "pattern": "assetBytes: 12 \\* 1024 \\* 1024[\\s\\S]*encryptedBytes: 256 \\* 1024 \\* 1024",
+          "description": "Private media remains explicitly bounded."
+        },
+        {
+          "file": "server/src/business-workspaces/metricool-publisher-media-routes.ts",
+          "pattern": "prepareViewFence[\\s\\S]*assertCurrent",
+          "description": "Private media is checked again at the final response boundary."
+        }
+      ]
+    },
     {
       "id": "employee-invitation-and-latest-evidence",
       "status": "active",

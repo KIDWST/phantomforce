@@ -22,6 +22,7 @@ import { registerCommerceRoutes } from "./business-workspaces/commerce-routes.js
 import { registerOperationsInboxRoutes } from "./business-workspaces/operations-inbox-routes.js";
 import { registerAnalyticsSourceRoutes } from "./business-workspaces/analytics-source-routes.js";
 import { registerMetricoolAnalyticsRoutes } from "./business-workspaces/metricool-routes.js";
+import { registerMetricoolPublisherRoutes } from "./business-workspaces/metricool-publisher-routes.js";
 import { registerNativeGmailRoutes } from "./business-workspaces/native-gmail-routes.js";
 import { registerNativeYouTubeRoutes } from "./business-workspaces/native-youtube-routes.js";
 import { createNativeYouTubeWorkspaceProjections } from "./business-workspaces/native-youtube-workspace-projections.js";
@@ -763,16 +764,41 @@ const runningCommit = (() => {
   }
 })();
 
+/** Only classify the fixed publishing namespace; no decoded path is used for routing. */
+function metricoolPublisherPathKind(input: unknown) {
+  const raw = typeof input === "string" ? input.slice(0, 8192) : "";
+  let decoded = raw;
+  for (let layer = 0; layer < 3; layer++) decoded = decoded.replace(/%([a-f0-9]{2})/giu, (_match, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
+  const privatePath = /^\/api\/business-workspaces\/metricool-publisher(?:[/?#]|$)/iu.test(decoded);
+  const canonicalPrefix = /^\/api\/business-workspaces\/metricool-publisher(?:[/?#]|$)/u.test(raw);
+  const mediaPath = /^\/api\/business-workspaces\/metricool-publisher\/media(?:[/?#]|$)/iu.test(decoded);
+  const canonicalMedia = /^\/api\/business-workspaces\/metricool-publisher\/media(?:[/?#]|$)/u.test(raw);
+  return { privatePath, canonicalStatic: canonicalPrefix && (!mediaPath || canonicalMedia) };
+}
+async function quarantineMetricoolPublisherPath(request: FastifyRequest, reply: FastifyReply) {
+  const kind = metricoolPublisherPathKind(request.url);
+  if (!kind.privatePath || kind.canonicalStatic && !request.is404) return;
+  // Default 404 messages interpolate raw URLs outside request serializers.
+  // Refuse only noncanonical/private-not-found paths, without routing them to credentials or media.
+  reply.code(404).header("cache-control", "private, no-store, max-age=0").header("pragma", "no-cache")
+    .header("referrer-policy", "no-referrer").header("x-content-type-options", "nosniff")
+    .header("content-security-policy", "default-src 'none'; sandbox").header("content-type", "application/json; charset=utf-8");
+  return request.method === "HEAD" ? reply.send() : reply.send({ ok: false, error: "Publishing route unavailable." });
+}
+
 const app = Fastify({
+  disableRequestLogging: request => metricoolPublisherPathKind(request.url).privatePath,
   logger: process.env.PHANTOMFORCE_SERVER_LOGGER === "false" ? false : {
     redact: ["req.headers.authorization", "req.headers.cookie", "req.body", "clientSecret", "accessToken", "refreshToken", "code", "state"],
     serializers: { req(request) {
       const url = String(request.url || "");
-      return { method: request.method, url: /^(?:\/api\/(?:native-google|native-meta|public\/workspace-websites|business-workspaces\/(?:websites|mailboxes|facebook-pages|instagram))|\/phantom-ai\/ops\/social-(?:oauth|analytics))(?:\/|\?|$)/u.test(url) ? url.split("?")[0] : url,
+      const publisherPrivate = metricoolPublisherPathKind(url).privatePath;
+      return { method: request.method, url: publisherPrivate ? "/api/business-workspaces/metricool-publisher/[redacted]" : /^(?:\/api\/(?:native-google|native-meta|public\/workspace-websites|business-workspaces\/(?:websites|mailboxes|facebook-pages|instagram))|\/phantom-ai\/ops\/social-(?:oauth|analytics))(?:\/|\?|$)/u.test(url) ? url.split("?")[0] : url,
         hostname: request.hostname, remoteAddress: request.ip, remotePort: request.socket?.remotePort };
     } },
   },
 });
+app.addHook("onRequest", quarantineMetricoolPublisherPath);
 const nativeGmailService = await createNativeGmailService({ log: app.log, categories: tenantId => listOperationsInboxCategories(tenantId) });
 const nativeMetaController = await createNativeMetaController({ log: app.log, categories: tenantId => listOperationsInboxCategories(tenantId) });
 const legacySocialGeneration = process.env.PHANTOMFORCE_LEGACY_SOCIAL_MAINTENANCE_GENERATION;
@@ -1102,6 +1128,7 @@ const workspaceWebsiteAnalytics = createWorkspaceWebsiteAnalytics();
 registerAnalyticsSourceRoutes(app, { additionalAdaptersFactory: actor => [...nativeYouTubeProjections.analyticsAdaptersFactory(actor), ...workspaceIntakeProjections.analyticsAdaptersFactory(actor), ...chicagoShotsWebsiteAnalytics.analyticsAdaptersFactory(actor), ...workspaceWebsiteAnalytics.analyticsAdaptersFactory(actor), ...nativeFacebookProjections.analyticsAdaptersFactory(actor), ...nativeInstagramProjections.analyticsAdaptersFactory(actor), createCustomRecordAnalyticsAdapter(actor, { authorize: createCustomRecordAuthority(actor) })] });
 registerNativeGmailRoutes(app, { runtime: nativeGmailService.runtime });
 registerMetricoolAnalyticsRoutes(app);
+registerMetricoolPublisherRoutes(app);
 registerNativeYouTubeRoutes(app, { runtime: () => nativeGmailService.youtubeRuntime() });
 registerNativeGoogleOperatorRoutes(app, { store: nativeGmailService.store, update: nativeGmailService.update, canEdit: nativeGmailService.canEdit, repairRequired: nativeGmailService.repairRequired, maintenanceReady: nativeGmailService.maintenanceReady });
 registerNativeFacebookPagesRoutes(app, { service: nativeMetaController.service, unconfiguredList: nativeMetaController.unconfiguredList });

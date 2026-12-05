@@ -91,6 +91,26 @@ try {
   const relay = await get("/app/google-mailbox-callback.html?code=fixture-code&state=fixture-state");
   assert.equal(relay.status, 200); assert.equal(relay.headers["referrer-policy"], "no-referrer"); assert.equal(relay.headers["cache-control"], "private, no-store");
   assert.equal(relay.headers["x-frame-options"], "DENY"); assert.ok(relay.headers["content-security-policy"].includes("default-src 'none'"));
+  const publisherCode = "publisher-private-fixture-code", publisherState = "P".repeat(43), publisherPath = "/app/metricool-publisher-callback.html?code=" + publisherCode + "&state=" + publisherState;
+  const publisherMissing = await get(publisherPath);
+  assert.equal(publisherMissing.status, 404, "Missing publisher relay cannot boot the authenticated SPA.");
+  const publisherHtml = await readFile("app/metricool-publisher-callback.html", "utf8");
+  await put("app/metricool-publisher-callback.html", publisherHtml);
+  const publisherRelay = await get(publisherPath);
+  assert.equal(publisherRelay.status, 200); assert.equal(publisherRelay.body, publisherHtml);
+  for (const response of [publisherMissing, publisherRelay]) {
+    assert.equal(response.headers["cache-control"], "private, no-store");
+    assert.equal(response.headers["pragma"], "no-cache");
+    assert.equal(response.headers["referrer-policy"], "no-referrer");
+    assert.equal(response.headers["x-frame-options"], "DENY");
+    assert.equal(response.headers["cross-origin-opener-policy"], "unsafe-none", "Publisher popup retains its opener.");
+    for (const directive of ["default-src 'none'", "script-src 'self'", "base-uri 'none'", "form-action 'none'", "frame-ancestors 'none'"])
+      assert.ok(response.headers["content-security-policy"]?.split(";").map(value => value.trim()).includes(directive));
+    assert.ok(!response.body.includes(publisherCode) && !response.body.includes(publisherState));
+    assert.ok(!response.body.includes("PUBLIC_APP"));
+  }
+  assert.ok(publisherHtml.includes('js/metricool-publisher-callback.js'), "Publisher callback runs its same-origin external script under the HTTP CSP.");
+  for (const secret of [publisherCode, publisherState]) assert.ok(!output.includes(secret), "Actual gateway does not log publisher callback material.");
   assert.ok(!output.includes("fixture-code")); assert.ok(!output.includes("fixture-state"));
   assert.equal((await get("/app/meta-callback.html?code=meta-fixture-code&state=meta-fixture-state")).status, 404);
   await put("app/meta-callback.html", "PUBLIC_META_OAUTH_RELAY");

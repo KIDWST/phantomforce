@@ -258,3 +258,11 @@ Last updated: 2026-07-19
 
 - Build284 source addresses the lost invitation link, signed-in account-link route, concurrent invite/last-owner changes and old invitation re-admission after removal. Real isolated PostgreSQL76 and owned browser checks verify those invariants; genuine employee enrollment and training remain distinct work.
 - Build284 source separates the latest available metric headline from a newer null returned date and accepts valid signed YouTube view adjustments. Account refresh remains14 days; a30-day request would require coordinated UI/backend coverage handling and a compatible source-backout reader.
+
+## December 5 draft publishing acceptance
+
+- Verify the newly authorized production Metricool publishing connection advertises a supported structured scheduling contract. Opaque legacy payloads remain unavailable; no guessed provider call is permitted.
+- Real provider acceptance requires an explicitly approved future post. This release creates no real schedule or authorization; synthetic receipts are not publication evidence.
+- Private original transfer is limited to12MiB and schedules within7 days. Larger/longer-horizon media stays in drafts or uses the existing manual Metricool handoff.
+- New publisher/media source must remain available while approved remote jobs may fetch their expiring delivery copies. Exact build284 source backout does not supply that reader or cancel remote posts.
+- The separate original per-video analytics coverage issue remains unresolved; this composer feature does not prove upstream metrics completeness.
