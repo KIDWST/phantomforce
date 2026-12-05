@@ -1062,15 +1062,18 @@ fn collect_zip(
         let entry = archive
             .by_index(index)
             .map_err(|error| format!("Could not inspect ZIP entry {index}: {error}"))?;
+        let name = entry
+            .name()
+            .map_err(|error| format!("Could not decode ZIP entry {index} name: {error}"))?;
         if entry.is_symlink() {
-            return Err(format!("ZIP symlinks are not allowed: {}", entry.name()));
+            return Err(format!("ZIP symlinks are not allowed: {name}"));
         }
         if entry.is_dir() {
             continue;
         }
         let relative = entry
             .enclosed_name()
-            .ok_or_else(|| format!("ZIP contains an unsafe path: {}", entry.name()))?;
+            .ok_or_else(|| format!("ZIP contains an unsafe path: {name}"))?;
         let relative = safe_relative_path(&relative)?;
         if should_skip(&relative) {
             *skipped += 1;
@@ -1079,7 +1082,7 @@ fn collect_zip(
         if entry.size() > MAX_IMPORT_FILE_BYTES {
             return Err(format!(
                 "ZIP entry {} exceeds the 2 GB per-file limit.",
-                entry.name()
+                name
             ));
         }
         if entry.size() > 0
@@ -1088,7 +1091,7 @@ fn collect_zip(
         {
             return Err(format!(
                 "ZIP entry {} has an unsafe expansion ratio.",
-                entry.name()
+                name
             ));
         }
         plans.push((index, relative, entry.size()));
@@ -1630,7 +1633,10 @@ mod tests {
             zip.start_file("my-game/project.godot", SimpleFileOptions::default())
                 .unwrap();
             zip.write_all(b"[application]").unwrap();
-            zip.start_file("my-game/scenes/main.tscn", SimpleFileOptions::default())
+            zip.start_file(
+                "my-game/scenes/main.tscn",
+                SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated),
+            )
                 .unwrap();
             zip.write_all(b"scene").unwrap();
             zip.finish().unwrap();
