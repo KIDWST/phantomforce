@@ -44,9 +44,28 @@ await symlink(outside, path.join(fixture, "app", "outside-link"), process.platfo
 const reserve = createServer(); reserve.listen(0, "127.0.0.1"); await once(reserve, "listening"); const port = reserve.address().port;
 await new Promise(resolve => reserve.close(resolve));
 const genericRelayHtml = await readFile("app/social-callback.html", "utf8"), callbackCsp = "default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
-let genericCallbackMode = "relay", websiteMode = 404; const genericProxyPaths = [], websiteProxyRequests = [];
+let genericCallbackMode = "relay", websiteMode = 404, publisherMode = 404, healthProbes = 0; const genericProxyPaths = [], websiteProxyRequests = [], publisherProxyRequests = [];
 const websiteBase = "/api/public/workspace-websites/Fixture_brand-1/" + "W".repeat(43);
+const publisherApiBase = "/api/business-workspaces/metricool-publisher", publisherCap = "C".repeat(43), publisherToken = "T".repeat(43);
+const publisherMediaTail = "/" + publisherCap + "/" + publisherToken + "/original.mp4";
+const publisherApiPaths = [publisherApiBase + "/media" + publisherMediaTail,
+  publisherApiBase + "/%6dedia" + publisherMediaTail, publisherApiBase + "/%256dedia" + publisherMediaTail, publisherApiBase + "/%25256dedia" + publisherMediaTail,
+  publisherApiBase.replace("metricool", "%6detricool") + "/media" + publisherMediaTail,
+  publisherApiBase.replace("metricool", "%256detricool") + "/media" + publisherMediaTail,
+  publisherApiBase.replace("metricool", "%25256detricool") + "/media" + publisherMediaTail,
+  publisherApiBase.replace("metricool-publisher", "METRICOOL-PUBLISHER") + "/MEDIA" + publisherMediaTail,
+  publisherApiBase + "/media" + publisherMediaTail + "/extra"];
+const publisherUpstreamPaths = new Set([...publisherApiPaths, publisherApiBase, publisherApiBase + "/schedule"]);
 const api = createServer((req, response) => {
+  if (req.url === "/health") { healthProbes++; response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }); response.end(JSON.stringify({ ok: true, syntheticHealthOnly: true })); return; }
+  if (publisherUpstreamPaths.has(req.url.split("?")[0])) {
+    publisherProxyRequests.push({ method: req.method, path: req.url, authorization: req.headers.authorization });
+    // The owned API health above stays healthy even for transport-error cases;
+    // recoverAdminApi must therefore never launch a real native API.
+    if (publisherMode === "transport-error") { req.socket.destroy(); return; }
+    response.writeHead(publisherMode, { "content-type": "application/json", "cache-control": "private, no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff" });
+    response.end(JSON.stringify({ ok: publisherMode === 200, syntheticPublisherFixture: true, ...(publisherMode === 200 ? {} : { error: "Publisher fixture unavailable." }) })); return;
+  }
   if (req.url.split("?")[0] === "/phantom-ai/ops/social-oauth/callback") {
     genericProxyPaths.push(req.url);
     // Health remains available so the fixture cannot trigger a real launcher.
@@ -74,12 +93,12 @@ const ready = new Promise((resolve, reject) => {
   child.stdout.on("data", chunk => { output += String(chunk); if (output.includes("phantomforce-admin-static serving")) { clearTimeout(timer); resolve(); } });
   child.stderr.on("data", chunk => { output += String(chunk); });
 });
-function get(route, { method = "GET", headers } = {}) {
+function get(route, { method = "GET", headers, body } = {}) {
   return new Promise((resolve, reject) => {
     const req = request({ host: "127.0.0.1", port, path: route, method, headers }, response => {
       const chunks = []; response.on("data", chunk => chunks.push(chunk)); response.on("end", () => resolve({ status: response.statusCode, headers: response.headers, body: Buffer.concat(chunks).toString("utf8") }));
     });
-    req.setTimeout(3000, () => req.destroy(new Error("Fixture request timed out"))); req.on("error", reject); req.end();
+    req.setTimeout(3000, () => req.destroy(new Error("Fixture request timed out"))); req.on("error", reject); req.end(body);
   });
 }
 try {
@@ -109,6 +128,49 @@ try {
     assert.ok(!response.body.includes(publisherCode) && !response.body.includes(publisherState));
     assert.ok(!response.body.includes("PUBLIC_APP"));
   }
+  let publisherPrivacyCases = 0;
+  function publisherApiPrivacy(response, label, method = "GET") {
+    assert.ok(response.headers["cache-control"]?.split(",").map(value => value.trim()).includes("no-store"), label + " remains uncacheable");
+    assert.equal(response.headers["referrer-policy"], "no-referrer", label + " does not weaken the native media policy at the gateway");
+    assert.equal(response.headers["x-content-type-options"], "nosniff", label + " retains nosniff");
+    assert.equal(response.headers["x-frame-options"], "DENY", label + " remains frame-denied");
+    assert.ok(response.headers["content-security-policy"]?.includes("default-src 'none'"), label + " receives the private API CSP");
+    assert.equal(response.headers["access-control-allow-origin"], undefined, label + " does not invent cross-origin approval");
+    assert.equal(response.headers["access-control-allow-credentials"], undefined, label + " does not grant browser credentials");
+    for (const secret of [publisherCap, publisherToken]) assert.ok(!response.body.includes(secret), label + " does not reflect bearer credentials");
+    assert.ok(!response.body.includes("PUBLIC_APP"), label + " never falls back to the app shell");
+    if (method === "HEAD") assert.equal(response.body, "", label + " retains HEAD semantics");
+    publisherPrivacyCases++;
+  }
+  for (const mode of [200, 401, 404, 503, "transport-error"]) {
+    publisherMode = mode;
+    for (const route of publisherApiPaths) for (const method of ["GET", "HEAD"]) {
+      const response = await get(route, { method }), label = `Publisher ${method} ${mode}`;
+      assert.equal(response.status, mode === "transport-error" ? 502 : mode, label + " preserves upstream/transport status");
+      publisherApiPrivacy(response, label, method);
+      assert.deepEqual(publisherProxyRequests.at(-1), { method, path: route, authorization: undefined }, label + " forwards only the original admitted path and never adds authorization");
+    }
+  }
+  for (const mode of [200, 401, 404, 503, "transport-error"]) {
+    publisherMode = mode;
+    for (const method of ["GET", "HEAD"]) {
+      const response = await get(publisherApiBase, { method });
+      assert.equal(response.status, mode === "transport-error" ? 502 : mode, "Publisher status does not bypass the actual API result");
+      publisherApiPrivacy(response, `Publisher status ${method} ${mode}`, method);
+    }
+  }
+  const beforeOversized = publisherProxyRequests.length;
+  const oversized = await get(publisherApiBase + "/schedule", { method: "POST", headers: { "content-type": "application/json" }, body: Buffer.alloc(6_000_001, 32) });
+  assert.equal(oversized.status, 413); publisherApiPrivacy(oversized, "Publisher body-limit413", "POST");
+  assert.equal(publisherProxyRequests.length, beforeOversized, "Rejected oversized publishing bodies do not reach the API");
+  const unrelated = "/api/business-workspaces/metricool-publisher-other";
+  const ordinary = await get(unrelated);
+  assert.equal(ordinary.status, 200); assert.equal(JSON.parse(ordinary.body).fixtureProxyPath, unrelated);
+  assert.equal(ordinary.headers["referrer-policy"], "strict-origin-when-cross-origin", "Neighboring business routes retain the existing gateway default");
+  assert.ok(healthProbes > 0, "Transport-error recovery checked only the owned healthy synthetic API");
+  const gatewayHealth = JSON.parse((await get("/health")).body);
+  assert.equal(gatewayHealth.api_recovery_last_result, "never", "The HTTP fixture never started a native API recovery launcher");
+  for (const secret of [publisherCap, publisherToken]) assert.ok(!output.includes(secret), "Gateway stdout/stderr does not leak media bearer paths");
   assert.ok(publisherHtml.includes('js/metricool-publisher-callback.js'), "Publisher callback runs its same-origin external script under the HTTP CSP.");
   for (const secret of [publisherCode, publisherState]) assert.ok(!output.includes(secret), "Actual gateway does not log publisher callback material.");
   assert.ok(!output.includes("fixture-code")); assert.ok(!output.includes("fixture-state"));
@@ -202,5 +264,5 @@ try {
     const response = await get(route); assert.equal(response.status, 403, route); assert.ok(!response.body.includes("PRIVATE_FIXTURE"), route);
   }
   for (const privateValue of [instagramCode, instagramState, instagramDetail]) assert.ok(!output.includes(privateValue), "Actual server stdout/stderr never logs Instagram callback code, state or provider details.");
-  console.log("PASS static privacy: actual HTTP server with synthetic files and actual Instagram/generic-social relays plus canonical API alias; " + websitePrivacyCases + " website GET/OPTIONS upstream403/404/503/transport502 cases preserve no-referrer/no-store without route widening; uncacheable/referrer-free/frame-denied callback and missing-file404 protections; public assets/downloads/mod configs preserved; private roots, Windows/encoding aliases, traversal, directory-index and outside/private junctions denied.");
+  console.log("PASS static privacy: actual HTTP server with synthetic files and actual Instagram/generic-social relays plus canonical API alias; " + websitePrivacyCases + " website GET/OPTIONS upstream403/404/503/transport502 cases and " + publisherPrivacyCases + " publisher canonical/encoded/case GET/HEAD upstream200/401/404/503/transport502 plus body413 cases preserve no-referrer/no-store without route/auth widening; uncacheable/referrer-free/frame-denied callback and missing-file404 protections; public assets/downloads/mod configs preserved; private roots, Windows/encoding aliases, traversal, directory-index and outside/private junctions denied.");
 } finally { child.kill(); await exited; await new Promise(resolve => api.close(resolve)); }

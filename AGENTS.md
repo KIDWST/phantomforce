@@ -104,6 +104,11 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **2026-12-05 - Publishing gateway privacy:** build
+  `phantom-live-20261205-286` preserves publisher no-referrer/no-store headers
+  through gateway success, denial and transport errors. All build285 draft,
+  publisher and media backend behavior remains intact. See
+  `docs/quality/METRICOOL_MULTI_PLATFORM_DRAFTS_20261205.md`.
 - **2026-12-05 - Multi-platform content drafts:** build
   `phantom-live-20261205-285` adds real saved shared/per-network compositions,
   exact originals and separate explicit Metricool publishing consent/review.

@@ -10,6 +10,11 @@
       "ownerDecision": "December 5, 2026: Put Metricool multi-platform composition in Drafts. Preserve shared content and per-network edits, exact ordered original identities, local business/member editing, every editor and native publishing lane. Saving does not publish. Analytics consent stays read-only; require separate publishing consent and exact final review. Free publication cost is shared across destinations; unknown usage remains unknown. Never automatically retry an ambiguous remote send. Backout must retain a compatible delivery reader while approved remote jobs may still fetch their private media.",
       "requiredPatterns": [
         {
+          "file": "ops/admin-live/admin-static-server.mjs",
+          "pattern": "isMetricoolPublisherApiPath[\\s\\S]*private, no-store[\\s\\S]*no-referrer",
+          "description": "The outer gateway preserves publisher privacy before relay and error handling."
+        },
+        {
           "file": "app/js/contenthub.js",
           "pattern": "mountContentDraftWorkspace",
           "description": "Drafts mounts the actual saved composition workspace."

@@ -323,9 +323,20 @@ async function readRequestBody(req, limit = 6_000_000) {
   return chunks.length ? Buffer.concat(chunks) : undefined;
 }
 
+function isMetricoolPublisherApiPath(value) {
+  let decoded = String(value || "").slice(0, 8192);
+  for (let layer = 0; layer < 3; layer++) decoded = decoded.replace(/%([a-f0-9]{2})/giu, (_match, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
+  return /^\/api\/business-workspaces\/metricool-publisher(?:[/?#]|$)/iu.test(decoded);
+}
+
 async function proxyToApi(req, res) {
   const target = `${apiOrigin}${req.url || "/"}`;
   const apiPath = (req.url || "/").split("?")[0];
+  // Classify only; never decode or widen the upstream route. Set these before
+  // body reads so relay, denial, body-limit and transport errors retain them.
+  if (isMetricoolPublisherApiPath(apiPath)) {
+    for (const [name, value] of Object.entries({ "cache-control": "private, no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", "x-frame-options": "DENY", "content-security-policy": "default-src 'none'; sandbox" })) res.setHeader(name, value);
+  }
   const metaApi = apiPath.startsWith("/api/native-meta/");
   const publicWebsiteSignals = /^\/api\/public\/workspace-websites\/[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\/[A-Za-z0-9_-]{43}\/(?:install\.js|events)$/u.test(apiPath);
   // Keep the collector's privacy policy on successful responses and errors.

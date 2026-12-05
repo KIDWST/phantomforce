@@ -40,3 +40,11 @@ Source backout must preserve the new publisher/media backend while any remote sc
 Manual canonical preflight, change-memory, focused checks, an independent source-only checkpoint, normal fast-forward Sync and read-only served-source/authority verification are required before claiming this candidate live.
 
 References: [Metricool multiposting](https://help.metricool.com/multiposting-edit-per-social-network-85out), [Free-plan limits](https://help.metricool.com/main-differences-between-free-and-paid-plans-bl0v9), [MCP access](https://help.metricool.com/mcp-limits-and-plan-requirements-h72jg).
+
+## Gateway follow-up: build286
+
+Build285 reached canonical production at commit ddc6e2986384471c5e7ec211a883e818f72cff76. The read-only served-source verifier passed all40 public assets and protected publisher401 checks, but11 private-media/encoded-path checks exposed the gateway replacing the correct native API no-referrer policy with its default. Direct API status, body, no-store and no-referrer were correct; the error was isolated to outer response-header precedence.
+
+Build286 adds a bounded publisher-namespace privacy policy before gateway body reads, retained across upstream responses, denials, body-limit and transport errors. Classification never changes the upstream path, proxy allowlist, authority or retry behavior. Publisher/backend code and saved drafts are unchanged; app cache references advance together. The actual HTTP static-server fixture passed101 new publisher cases, including canonical/encoded/case paths, GET/HEAD, upstream200/401/404/503, transport502 and body-limit413; neighboring defaults and existing privacy tests pass. The unchanged draft logic passed242 checks and the actual build286 browser repeated188. Existing source-only M35 records remain immutable.
+
+Unlike the pre-feature build284, build285 and build286 both include the same compatible publisher/media delivery reader. Exact source backout to285 preserves that reader and current private artifacts, while restoring the weaker outer referrer policy. A source proof still does not inspect, cancel, restore or prove the state of real provider jobs. Final live verification and source-doctor limitations are recorded in the process vault.
