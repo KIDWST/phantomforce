@@ -10,26 +10,27 @@ import {
   addMemory, toggleMemoryRemember, forgetMemory, forgetChatHistory, memoryStats, memoryRetention, chatHistoryStats, chatHistoryRetention,
   session, currentTenantId,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261205-286";
+} from "./store.js?v=phantom-live-20261205-287";
 import {
   isDatabaseSession, canManageActiveOrg, fetchServerApprovals, fetchOrgRuns, decideServerRun,
   activeOrgId,
   fetchOrgAuditEvents,
   fetchOrgCrm, saveOrgCrmSettings, createOrgCrmContact, pullOrgCrmContacts, updateOrgCrmContact, deleteOrgCrmContact,
+  captureOrgCrmScope, isOrgCrmScopeCurrent, assertOrgCrmScope,
   proposeWorkGraphAction, fetchWorkGraphActions,
-} from "./orgs.js?v=phantom-live-20261205-286";
+} from "./orgs.js?v=phantom-live-20261205-287";
 import {
   proposalServerAvailable, loadProposals,
   createProposal as createServerProposal,
   updateProposal as updateServerProposal,
   deleteProposal as deleteServerProposal,
-} from "./proposalpipeline.js?v=phantom-live-20261205-286";
+} from "./proposalpipeline.js?v=phantom-live-20261205-287";
 import {
   approvalServerAvailable, loadWorkspaceApprovals,
   createWorkspaceApproval as createServerWorkspaceApproval,
   decideWorkspaceApproval as decideServerWorkspaceApproval,
   deleteWorkspaceApproval as deleteServerWorkspaceApproval,
-} from "./approvalpipeline.js?v=phantom-live-20261205-286";
+} from "./approvalpipeline.js?v=phantom-live-20261205-287";
 import {
   financeServerAvailable, loadFinanceLedger,
   createFinanceTransaction as createServerFinanceTransaction,
@@ -37,10 +38,10 @@ import {
   reconcileFinanceLedgerTransaction as reconcileServerFinanceTransaction,
   voidFinanceLedgerTransaction as voidServerFinanceTransaction,
   financeContentKey,
-} from "./financeledger.js?v=phantom-live-20261205-286";
-import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261205-286";
-import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261205-286";
-import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261205-286";
+} from "./financeledger.js?v=phantom-live-20261205-287";
+import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261205-287";
+import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261205-287";
+import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261205-287";
 
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const title = (s) => String(s || "").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -174,9 +175,120 @@ function canEditRelationships() {
   return !isDatabaseSession() || canManageActiveOrg();
 }
 
+let crmUiEpoch = 0;
+const crmPending = new Map(), crmFailures = new Map();
+function crmUiScope(ws = leadWorkspaceId()) {
+  if (ws !== leadWorkspaceId()) throw new Error("Open this contact's organization before saving changes.");
+  return { ws, epoch: crmUiEpoch, database: isDatabaseSession(), native: isDatabaseSession() ? captureOrgCrmScope(ws) : null,
+    signature: JSON.stringify([currentTenantId(), currentWs(), session.get?.(), session.token?.()]) };
+}
+function crmUiCurrent(scope) {
+  return Boolean(scope && scope.epoch === crmUiEpoch && scope.ws === leadWorkspaceId() && scope.database === isDatabaseSession()
+    && scope.signature === JSON.stringify([currentTenantId(), currentWs(), session.get?.(), session.token?.()]) && (!scope.database || isOrgCrmScopeCurrent(scope.native)));
+}
+function assertCrmUiScope(scope) { if (!crmUiCurrent(scope)) throw Object.assign(new Error("CRM organization or sign-in changed. Reopen this view."), { name: "AbortError" }); }
+if (typeof window !== "undefined") for (const event of ["pf:business-switch-start", "pf:session-change", "pagehide"]) window.addEventListener(event, () => {
+  crmUiEpoch++; crmPending.clear(); crmFailures.clear();
+  relationshipsUi.editorValues = null; relationshipsUi.settingsValues = null;
+  relationshipsUi.busy = false; relationshipsUi.importBusy = false;
+  leadsUi.loadedOrg = ""; leadsUi.loadingOrg = ""; leadsUi.researching = false; leadsUi.notice = ''; leadsUi.prompt = ''; operatorUi.notice = ''; crmLoadRequest = null;
+});
+function bindCrmActions(el, handlers, scope) {
+  bindActions(el, Object.fromEntries(Object.entries(handlers).map(([name, fn]) => [name, (...args) => { if (crmUiCurrent(scope)) return fn(...args); }])));
+}
+function crmFocus(form) {
+  const active = typeof document !== "undefined" ? document.activeElement : null;
+  return active && form?.contains(active) && active.name ? { form: form.matches?.('[data-crm-settings-form]') ? 'settings' : 'contact', name: active.name, start: active.selectionStart, end: active.selectionEnd } : null;
+}
+function crmFormValues(form) { return Object.fromEntries(new FormData(form).entries()); }
+function restoreCrmForm(form, values) {
+  if (!form || !values) return;
+  form.querySelectorAll('[name]').forEach(field => { if (Object.hasOwn(values, field.name)) field.value = values[field.name]; });
+}
+function crmMutationMarkup() {
+  const ws = leadWorkspaceId(), failures = [...crmFailures.entries()].filter(([, item]) => item.scope.ws === ws && crmUiCurrent(item.scope));
+  return failures.length ? `<section class="ops-notice" role="alert" aria-label="CRM changes need attention">${failures.map(([key, item]) => `<p>${esc(item.message)} ${item.retryable ? `<button type="button" class="btn" data-crm-retry="${esc(key)}">Retry saved change</button>` : ''}</p>`).join('')}<button class="btn" type="button" data-crm-reload>Reload saved contacts</button></section>` : '';
+}
+function wireCrmMutations(el, rerender, scope) {
+  el.querySelectorAll('[data-crm-retry]').forEach(button => button.addEventListener('click', () => {
+    if (!crmUiCurrent(scope)) return; const failed = crmFailures.get(button.dataset.crmRetry); if (failed?.retryable) void runCrmMutation(failed.operation);
+  }));
+  el.querySelector('[data-crm-reload]')?.addEventListener('click', () => { if (!crmUiCurrent(scope)) return; leadsUi.loadedOrg = ''; leadsUi.reloadRequested = true; leadsUi.notice = 'Reloading saved CRM contacts. Review them before retrying an uncertain new contact.'; rerender(); });
+  for (const operation of crmPending.values()) if (operation.scope.ws === scope.ws) {
+    el.querySelectorAll('[data-id], [data-follow-consent]').forEach(control => { if ((control.dataset.id || control.dataset.followConsent) === operation.contactId) { control.disabled = true; control.setAttribute('aria-busy', 'true'); } });
+  }
+  if (relationshipsUi.busy) el.querySelectorAll('[data-crm-contact-form], [data-crm-settings-form]').forEach(form => form.querySelectorAll('input, select, textarea, button').forEach(control => { control.disabled = true; }));
+  if (relationshipsUi.importBusy) { const input = el.querySelector('[data-crm-import]'); if (input) input.disabled = true; }
+  if (crmFailures.get(`${scope.ws}:contact:new`)?.uncertain) { const form = el.querySelector('[data-crm-contact-form]'); if (form && !form.dataset.contactId) { const submit = form.querySelector('[type="submit"]'); if (submit) submit.disabled = true; } }
+  const focus = relationshipsUi.restoreFocus;
+  if (focus && crmUiCurrent(scope)) {
+    relationshipsUi.restoreFocus = null;
+    const form = el.querySelector(focus.form === 'settings' ? '[data-crm-settings-form]' : '[data-crm-contact-form]');
+    const field = [...(form?.querySelectorAll('[name]') || [])].find(item => item.name === focus.name);
+    field?.focus({ preventScroll: true }); if (typeof focus.start === 'number') { try { field?.setSelectionRange(focus.start, focus.end); } catch {} }
+  }
+}
+async function runCrmMutation(operation) {
+  const { scope, key, request, commit, rerender = () => {}, form = null } = operation;
+  if (!crmUiCurrent(scope) || !canEditRelationships() || crmPending.has(key) || operation.create && crmFailures.get(key)?.uncertain) return { ok: false, stale: !crmUiCurrent(scope), busy: crmPending.has(key) };
+  crmPending.set(key, operation); crmFailures.delete(key);
+  if (form) relationshipsUi.busy = true;
+  const focused = crmFocus(form);
+  let acknowledged = false;
+  rerender();
+  try {
+    const result = await request(); assertCrmUiScope(scope);
+    if (!result?.ok) {
+      const failure = Object.assign(new Error(typeof result?.error === 'string' ? result.error : 'CRM could not confirm this change.'), { result }); throw failure;
+    }
+    acknowledged = true;
+    commit(result); assertCrmUiScope(scope); store.save();
+    crmFailures.delete(key);
+    return { ok: true, result };
+  } catch (error) {
+    if (!crmUiCurrent(scope)) return { ok: false, stale: true };
+    const uncertainCreate = operation.create && (acknowledged || error.result?.uncertain || !error.result);
+    const message = acknowledged ? 'The server acknowledged this change, but the local view could not be updated. Reload saved contacts before making another change.' : uncertainCreate ? 'Attention: the new contact response was not confirmed. Reload saved contacts and check for it before creating another. The intended contact is retained.' : `CRM change was not saved: ${error.message || 'try again'}. The intended edit is retained.`;
+    crmFailures.set(key, { scope, operation, message, uncertain: uncertainCreate || acknowledged, retryable: !acknowledged && !uncertainCreate && ![401, 403].includes(error.result?.status) });
+    leadsUi.notice = message;
+    return { ok: false, error, uncertain: uncertainCreate };
+  } finally {
+    if (crmPending.get(key) === operation) crmPending.delete(key);
+    if (crmUiCurrent(scope)) {
+      if (form) relationshipsUi.busy = false;
+      if (focused) relationshipsUi.restoreFocus = focused;
+      rerender();
+    }
+  }
+}
+function patchCrmLead(lead, patch, { scope, rerender, category = 'Relationships', activity = '', after } = {}) {
+  if (!lead || !scope || lead.ws !== scope.ws || !crmUiCurrent(scope)) return Promise.resolve({ ok: false, stale: true });
+  const id = lead.id, changes = structuredClone(patch), beforeVersion = lead.updatedAt || '';
+  return runCrmMutation({ key: `${scope.ws}:contact:${id}`, contactId: id, scope, rerender,
+    request: () => {
+      assertCrmUiScope(scope);
+      const current = store.state.leads.find(row => row.id === id && row.ws === scope.ws);
+      if (!current || beforeVersion && current.updatedAt && current.updatedAt !== beforeVersion) return { ok: false, status: 409, error: 'This contact changed. Reload it before applying the retained change.' };
+      return scope.database ? updateOrgCrmContact(id, changes, { scope: scope.native }) : { ok: true, contact: { ...crmPayload(current), ...changes, id, ws: scope.ws } };
+    },
+    commit: result => {
+      const target = store.state.leads.find(row => row.id === id && row.ws === scope.ws);
+      if (!target || result.contact.id !== id || result.contact.ws !== scope.ws) throw new Error('The original contact is no longer available. Reload CRM.');
+      if (target.updatedAt && result.contact.updatedAt && Date.parse(target.updatedAt) > Date.parse(result.contact.updatedAt)) throw new Error('A newer contact is already visible. Reload before applying another change.');
+      applyContactView(target, result.contact, scope.ws);
+      after?.(target);
+      if (activity) pushActivity(category, typeof activity === 'function' ? activity(target) : activity, scope.ws);
+      leadsUi.notice = scope.database ? 'CRM change saved to this organization.' : 'CRM change saved locally in this browser. No server change was made.';
+    },
+  });
+}
+
 function syncRelationshipUiScope(ws) {
-  if (relationshipsUi.scope === ws) return;
-  relationshipsUi.scope = ws;
+  const key = JSON.stringify([ws, crmUiEpoch, session.get?.(), session.token?.()]);
+  if (relationshipsUi.scope === key) return;
+  if (relationshipsUi.scope) { leadsUi.notice = ''; leadsUi.prompt = ''; operatorUi.notice = ''; }
+  relationshipsUi.scope = key;
+  relationshipsUi.editorValues = null; relationshipsUi.settingsValues = null; relationshipsUi.restoreFocus = null;
   const savedView = workspaceStorageGetItem(CRM_VIEW_STORAGE_KEY, { migrateGlobal: false });
   relationshipsUi.view = ["leads", "clients", "followups"].includes(savedView) ? savedView : "leads";
   relationshipsUi.editorOpen = false;
@@ -469,20 +581,22 @@ export function invalidateOrgCrmCache(ws) {
 
 function syncServerCrm(ws, rerender) {
   if (!isDatabaseSession() || leadsUi.loadedOrg === ws || leadsUi.loadingOrg === ws) return;
-  const request = { workspace: ws };
+  const scope = crmUiScope(ws), request = { workspace: ws, scope };
   crmLoadRequest = request;
   leadsUi.loadingOrg = ws;
-  fetchOrgCrm().then((payload) => {
-    if (crmLoadRequest !== request || !payload?.ok) return;
+  fetchOrgCrm({ scope: scope.native }).then((payload) => {
+    if (crmLoadRequest !== request || !crmUiCurrent(scope)) return;
+    if (!payload?.ok) { leadsUi.loadedOrg = ws; leadsUi.notice = 'Saved CRM contacts could not be refreshed. Earlier records have not been confirmed current.'; rerender(); return; }
     const other = store.state.leads.filter((lead) => lead.ws !== ws);
     store.state.leads = [...(payload.contacts || []), ...other];
     store.state.crmSettings[ws] = payload.settings || workspaceCrmSettings(ws);
     leadsUi.autopilot = payload.autopilot && typeof payload.autopilot === "object" ? payload.autopilot : null;
     leadsUi.loadedOrg = ws;
+    if (leadsUi.reloadRequested) { leadsUi.reloadRequested = false; for (const [key, failure] of crmFailures) if (failure.scope === scope || failure.scope.ws === ws && crmUiCurrent(failure.scope) && failure.uncertain) crmFailures.delete(key); }
     store.save();
     rerender();
   }).catch(() => {
-    if (crmLoadRequest === request) leadsUi.notice = "CRM database is offline, using local organization memory.";
+    if (crmLoadRequest === request && crmUiCurrent(scope)) { leadsUi.loadedOrg = ws; leadsUi.notice = "Saved CRM contacts could not be refreshed. Earlier records have not been confirmed current."; rerender(); }
   }).finally(() => {
     if (crmLoadRequest === request) {
       crmLoadRequest = null;
@@ -501,8 +615,8 @@ function setCrmSelection(id) {
   crmSelection.replace(leadsUi.selectedId ? [leadsUi.selectedId] : []);
 }
 
-function applyCrmCommand(prompt) {
-  const settings = workspaceCrmSettings();
+async function applyCrmCommand(prompt, scope, rerender) {
+  const settings = structuredClone(workspaceCrmSettings(scope.ws));
   const amount = String(prompt || "").match(/\b(?:pull|find|add|get)\s+(\d{1,5})\b/i)?.[1];
   const perDay = /\b(per|a|each)\s+day\b|\bdaily\b/i.test(prompt);
   if (!amount || !perDay) return "";
@@ -516,8 +630,11 @@ function applyCrmCommand(prompt) {
     lastNaturalCommand: String(prompt || "").trim(),
     updatedAt: new Date().toISOString(),
   };
-  if (isDatabaseSession()) saveOrgCrmSettings(settings).catch(() => {});
-  return `Daily client pull set to ${settings.dailyPullTarget.toLocaleString()} for ${leadWorkspaceName()}.`;
+  const result = await runCrmMutation({ key: `${scope.ws}:settings`, scope, rerender,
+    request: () => scope.database ? saveOrgCrmSettings(settings, { scope: scope.native }) : { ok: true, settings },
+    commit: result => { if (!result.settings) throw new Error('Saved settings were not returned.'); store.state.crmSettings[scope.ws] = result.settings; leadsUi.notice = `Daily client pull saved${scope.database ? '' : ' locally in this browser'}: ${settings.dailyPullTarget.toLocaleString()} for ${leadWorkspaceName(scope.ws)}.`; },
+  });
+  return result.ok ? leadsUi.notice : '';
 }
 
 function crmPullIntent(prompt) {
@@ -558,10 +675,6 @@ function setLeadConsentStatus(lead, status) {
   if (!lead) return;
   lead.tags = (lead.tags || []).filter((item) => !/^consent:/i.test(String(item)));
   lead.tags.push(`consent:${status}`);
-}
-
-function persistOperationalLead(lead) {
-  if (lead && isDatabaseSession()) updateOrgCrmContact(lead.id, crmPayload(lead)).catch(() => {});
 }
 
 function filteredCrmContacts() {
@@ -652,6 +765,7 @@ function crmContactCard(l) {
 }
 
 function renderLeads(el, rerender) {
+  const scope = crmUiScope();
   const ws = leadWorkspaceId();
   syncCrmSelectionScope(ws);
   syncServerCrm(ws, rerender);
@@ -737,8 +851,7 @@ function renderLeads(el, rerender) {
         ` : productStateHtml("empty", { title: "No contact selected", detail: "Choose a contact to open its organization-scoped CRM profile." })}
       </aside>
     </div>`;
-  const find = (id) => visible(store.state.leads).find((l) => l.id === id);
-  const persistLead = (lead) => { if (lead && isDatabaseSession()) updateOrgCrmContact(lead.id, crmPayload(lead)).catch(() => {}); };
+  const find = (id) => store.state.leads.find((l) => l.ws === scope.ws && l.id === id);
   el.querySelector("[data-crm-search]")?.addEventListener("input", (event) => { leadsUi.query = event.currentTarget.value; leadsUi.page = 1; rerender(); });
   el.querySelector("[data-crm-status]")?.addEventListener("change", (event) => { leadsUi.status = event.currentTarget.value; leadsUi.page = 1; rerender(); });
   el.querySelectorAll("[data-crm-segment]").forEach((button) => button.addEventListener("click", () => { leadsUi.segment = button.dataset.crmSegment || "all"; leadsUi.page = 1; rerender(); }));
@@ -750,6 +863,7 @@ function renderLeads(el, rerender) {
   if (form) {
     form.addEventListener("submit", async (event) => {
       event.preventDefault();
+      if (!crmUiCurrent(scope) || !canEditRelationships() || leadsUi.researching || crmFailures.get(`${scope.ws}:research`)?.uncertain) return;
       const input = form.querySelector("[data-lead-prompt]");
       const prompt = input?.value?.trim() || "";
       leadsUi.prompt = prompt;
@@ -759,15 +873,19 @@ function renderLeads(el, rerender) {
         return;
       }
       const pull = crmPullIntent(prompt);
-      if (pull && isDatabaseSession()) {
-        applyCrmCommand(prompt);
+      if (pull && scope.database) {
+        if (/\b(per|a|each)\s+day\b|\bdaily\b/i.test(prompt)) {
+          const savedCommand = await applyCrmCommand(prompt, scope, rerender);
+          if (!savedCommand || !crmUiCurrent(scope) || crmFailures.has(`${scope.ws}:settings`)) return;
+        }
         leadsUi.researching = true;
         leadsUi.notice = `Pulling ${pull.count.toLocaleString()} CRM candidate${pull.count === 1 ? "" : "s"} into ${leadWorkspaceName()}...`;
         rerender();
         try {
-          const result = await pullOrgCrmContacts(pull);
+          const result = await pullOrgCrmContacts(pull, { scope: scope.native });
+          assertCrmUiScope(scope);
           if (result?.ok) {
-            const ws = leadWorkspaceId();
+            const ws = scope.ws;
             const other = store.state.leads.filter((lead) => lead.ws !== ws);
             const merged = [...(result.contacts || []), ...store.state.leads.filter((lead) => lead.ws === ws && !result.contacts?.some((c) => c.id === lead.id))];
             store.state.leads = [...merged, ...other];
@@ -789,27 +907,29 @@ function renderLeads(el, rerender) {
             pushActivity("Easy CRM", `pulled ${Number(result.created || 0).toLocaleString()} CRM candidate${result.created === 1 ? "" : "s"} for ${leadWorkspaceName()}.`, ws);
             store.save();
           } else {
-            leadsUi.notice = String(result?.error || "Public research is not connected. No placeholder contacts were added.");
+            leadsUi.notice = result?.uncertain ? 'Attention: research was not confirmed. Reload saved contacts and check them before pulling again.' : String(result?.error || "Public research is not connected. No placeholder contacts were added.");
+            if (result?.uncertain) crmFailures.set(`${scope.ws}:research`, { scope, message: leadsUi.notice, uncertain: true, retryable: false });
           }
         } catch (error) {
-          leadsUi.notice = `CRM pull failed: ${error instanceof Error ? error.message : "unknown error"}`;
+          if (crmUiCurrent(scope)) leadsUi.notice = `CRM pull was not confirmed: ${error instanceof Error ? error.message : "unknown error"}. Reload saved contacts before pulling again.`;
         } finally {
-          leadsUi.researching = false;
-          rerender();
+          if (crmUiCurrent(scope)) { leadsUi.researching = false; rerender(); }
         }
         return;
       }
-      const commandNotice = applyCrmCommand(prompt);
+      const commandNotice = await applyCrmCommand(prompt, scope, rerender);
+      if (!crmUiCurrent(scope) || crmFailures.has(`${scope.ws}:settings`)) return;
       leadsUi.notice = commandNotice || "Public research requires a signed-in organization and a connected provider. No placeholder or invented contacts were added. You can still capture a real contact manually.";
       store.save();
       rerender();
     });
   }
-  bindActions(el, {
+  bindCrmActions(el, {
     select: (id) => { setCrmSelection(id); rerender(); },
     add: () => {
       if (!canEditRelationships()) return;
       relationshipsUi.editingId = "";
+      relationshipsUi.editorValues = null;
       relationshipsUi.editorOpen = true;
       relationshipsUi.settingsOpen = false;
       rerender();
@@ -817,6 +937,7 @@ function renderLeads(el, rerender) {
     edit: (id) => {
       if (!canEditRelationships() || !find(id)) return;
       relationshipsUi.editingId = id;
+      relationshipsUi.editorValues = null;
       relationshipsUi.editorOpen = true;
       relationshipsUi.settingsOpen = false;
       rerender();
@@ -824,49 +945,37 @@ function renderLeads(el, rerender) {
     remove: async (id) => {
       const l = find(id);
       if (!l || !canEditRelationships() || !window.confirm(`Remove ${l.name || l.company} from this organization's CRM?`)) return;
-      if (isDatabaseSession()) {
-        const result = await deleteOrgCrmContact(id).catch((error) => ({ ok: false, error: error?.message || "crm_contact_delete_failed" }));
-        if (!result?.ok) {
-          leadsUi.notice = `Could not remove contact: ${String(result?.error || "unknown error")}`;
-          rerender();
-          return;
-        }
-      }
-      store.state.leads = store.state.leads.filter((item) => item.id !== id || item.ws !== currentWs());
-      if (leadsUi.selectedId === id) setCrmSelection("");
-      pushActivity("Relationships", `removed relationship: ${l.name || l.company}.`, l.ws);
-      store.save(); rerender();
+      return runCrmMutation({ key: `${scope.ws}:contact:${id}`, contactId: id, scope, rerender,
+        request: () => scope.database ? deleteOrgCrmContact(id, { scope: scope.native }) : { ok: true },
+        commit: () => { store.state.leads = store.state.leads.filter(item => item.id !== id || item.ws !== scope.ws); if (leadsUi.selectedId === id) setCrmSelection(''); pushActivity('Relationships', `removed relationship: ${l.name || l.company}.`, scope.ws); leadsUi.notice = scope.database ? 'Contact removal saved.' : 'Contact removed locally in this browser.'; },
+      });
     },
     "copy-outreach": (id, btn) => copyText(btn, leadDraftText(find(id))),
     "email-audit": () => { setRelationshipView("followups"); rerender(); },
-    advance: (id) => { const l = find(id); l.status = "follow-up"; persistLead(l); store.save(); rerender(); },
+    advance: id => patchCrmLead(find(id), { status: 'follow-up' }, { scope, rerender }),
     propose: (id) => {
       const l = find(id);
+      if (!l) return;
       const pkg = PACKAGES.find((p) => p.price >= l.value) || PACKAGES[2];
       const p = { id: uid("prop"), ws: l.ws, client: l.company, contact: l.name, pkg: pkg.id, price: pkg.price, retainer: "keeper", status: "draft", pain: l.notes || "Capture the pain in one sentence.", scope: ["Build scoped to the outcome", "Lead capture + follow-up wiring", "Review engine", "30-day watch"], timeline: "2 weeks build, launch week 3", updated: new Date().toISOString() };
-      store.state.proposals.unshift(p);
-      l.status = "proposal"; l.proposalId = p.id; l.next = "Proposal drafted — review it in Proposal Forge";
-      persistLead(l);
-      pushActivity("Proposal Forge", `opened a ${pkg.name} draft for ${l.company}. Nothing was sent.`, l.ws);
-      if (proposalServerAvailable()) createServerProposal({ ...p, leadId: l.id }).then((result) => {
-        if (!result?.proposal) return;
-        Object.assign(p, result.proposal);
-        l.proposalId = result.proposal.id;
-        proposalUi.notice = "Server proposal saved. Nothing was sent.";
-        store.save();
-      }).catch((error) => { proposalUi.notice = error?.message || "Server proposal save failed; the local draft remains available."; });
-      store.save(); rerender();
+      return patchCrmLead(l, { status: 'proposal', nextStep: 'Proposal drafted — review it in Proposal Forge' }, { scope, rerender, category: 'Proposal Forge', activity: `opened a ${pkg.name} draft for ${l.company}. Nothing was sent.`, after: target => {
+        store.state.proposals.unshift(p); target.proposalId = p.id;
+        if (proposalServerAvailable()) createServerProposal({ ...p, leadId: l.id }).then(result => {
+          if (!crmUiCurrent(scope) || !result?.proposal) return;
+          Object.assign(p, result.proposal); target.proposalId = result.proposal.id; proposalUi.notice = 'Server proposal saved. Nothing was sent.'; store.save();
+        }).catch(error => { if (crmUiCurrent(scope)) proposalUi.notice = error?.message || 'Server proposal save failed; the local draft remains available.'; });
+      } });
     },
-    won: (id) => { const l = find(id); l.status = "won"; l.next = "Kick off delivery"; const p = visible(store.state.proposals).find((x) => x.id === l.proposalId); if (p) p.status = "won"; persistLead(l); pushActivity("Client CRM", `marked ${l.company} as won.`, l.ws); store.save(); rerender(); },
-    lost: (id) => { const l = find(id); l.status = "lost"; l.next = "Re-engage in 90 days"; const p = visible(store.state.proposals).find((x) => x.id === l.proposalId); if (p) p.status = "lost"; persistLead(l); store.save(); rerender(); },
-    revive: (id) => { const l = find(id); l.status = "follow-up"; l.next = "Warm re-engage with a proof point"; persistLead(l); store.save(); rerender(); },
+    won: id => patchCrmLead(find(id), { status: 'won', nextStep: 'Kick off delivery' }, { scope, rerender, category: 'Client CRM', activity: l => `marked ${l.company} as won.`, after: l => { const p = store.state.proposals.find(x => x.ws === scope.ws && x.id === l.proposalId); if (p) p.status = 'won'; } }),
+    lost: id => patchCrmLead(find(id), { status: 'lost', nextStep: 'Re-engage in 90 days' }, { scope, rerender, after: l => { const p = store.state.proposals.find(x => x.ws === scope.ws && x.id === l.proposalId); if (p) p.status = 'lost'; } }),
+    revive: id => patchCrmLead(find(id), { status: 'follow-up', nextStep: 'Warm re-engage with a proof point' }, { scope, rerender }),
     review: (id) => {
       const l = find(id);
       store.state.reviews.unshift({ id: uid("rev"), ws: l.ws, client: `${l.name} — ${l.company}`, status: "draft", channel: "Google", draft: `${l.name.split(" ")[0]} — glad this one landed. A short review helps the next owner find us; two sentences is plenty. Link below.`, link: "review-link-ready", received: null, quote: null });
       pushActivity("Offers to review", `drafted a review request for ${l.company}.`, l.ws);
       store.save(); rerender();
     },
-  });
+  }, scope);
 }
 
 /* ============================ PROPOSAL FORGE ============================ */
@@ -1158,6 +1267,7 @@ function crmContactEmailTrail(lead) {
 }
 
 function renderFollowUp(el, rerender) {
+  const scope = crmUiScope();
   const ws = leadWorkspaceId();
   const all = store.state.leads.filter((lead) => lead.ws === ws && isFollowUpRelationship(lead));
   const records = followUpLeads();
@@ -1208,7 +1318,7 @@ function renderFollowUp(el, rerender) {
       }).join("") || productStateHtml("empty", { title: "No follow-ups in this view", detail: "Change the filter or add a lead with a next step and due date." })}
     </div>
     ${records.length ? `<footer class="crm-pager"><span>${(pageStart + 1).toLocaleString()}–${Math.min(pageStart + pageSize, records.length).toLocaleString()} of ${records.length.toLocaleString()}</span><div><button class="btn btn-quiet" type="button" data-follow-page="prev" ${operatorUi.followPage <= 1 ? "disabled" : ""}>← Previous</button><b>${operatorUi.followPage} / ${pageCount}</b><button class="btn btn-quiet" type="button" data-follow-page="next" ${operatorUi.followPage >= pageCount ? "disabled" : ""}>Next →</button></div></footer>` : ""}`;
-  const find = (id) => visible(store.state.leads).find((lead) => lead.id === id);
+  const find = id => store.state.leads.find(lead => lead.ws === scope.ws && lead.id === id);
   el.querySelector("[data-follow-query]")?.addEventListener("input", (event) => { operatorUi.followQuery = event.currentTarget.value; operatorUi.followPage = 1; rerender(); });
   el.querySelector("[data-follow-filter]")?.addEventListener("change", (event) => { operatorUi.followFilter = event.currentTarget.value; operatorUi.followPage = 1; rerender(); });
   el.querySelectorAll("[data-follow-page]").forEach((button) => button.addEventListener("click", () => {
@@ -1217,17 +1327,18 @@ function renderFollowUp(el, rerender) {
   }));
   el.querySelectorAll("[data-follow-consent]").forEach((select) => {
     select.onchange = () => {
+      if (!crmUiCurrent(scope) || !canEditRelationships()) return;
       const lead = find(select.dataset.followConsent);
-      setLeadConsentStatus(lead, select.value);
-      persistOperationalLead(lead);
-      pushActivity("Follow-up Desk", `set outreach permission for ${lead?.name || lead?.company} to ${select.value}.`, lead?.ws);
-      store.save();
+      if (!lead) return;
+      const value = select.value, tags = [...(lead.tags || []).filter(item => !/^consent:/i.test(String(item))), `consent:${value}`];
+      void patchCrmLead(lead, { tags }, { scope, rerender, category: 'Follow-up Desk', activity: `set outreach permission for ${lead.name || lead.company} to ${value}.` });
     };
   });
   const commsMount = el.querySelector("[data-crm-comms]");
   if (commsMount) renderComms(commsMount, rerender);
-  bindActions(el, {
+  bindCrmActions(el, {
     "draft-followup": (id) => {
+      if (!canEditRelationships()) return;
       const lead = find(id); if (!lead) return;
       const existing = visible(store.state.communications).find((item) => item.leadId === id && item.status === "draft");
       const channel = lead.email ? "email" : lead.phone ? "sms" : "social";
@@ -1241,22 +1352,13 @@ function renderFollowUp(el, rerender) {
     },
     "done-followup": (id) => {
       const lead = find(id); if (!lead) return;
-      lead.lastTouch = new Date().toISOString();
-      lead.due = new Date(Date.now() + 7 * 86400000).toISOString();
-      if (!["won", "proposal"].includes(lead.status)) lead.status = "follow-up";
-      lead.next = "Check response and choose the next safe step";
-      persistOperationalLead(lead);
-      pushActivity("Follow-up Desk", `recorded a completed touch for ${lead.name || lead.company}.`, lead.ws);
-      store.save(); rerender();
+      return patchCrmLead(lead, { lastTouchAt: new Date().toISOString(), dueAt: new Date(Date.now() + 7 * 86400000).toISOString(), status: ['won', 'proposal'].includes(lead.status) ? lead.status : 'follow-up', nextStep: 'Check response and choose the next safe step' }, { scope, rerender, category: 'Follow-up Desk', activity: `recorded a completed touch for ${lead.name || lead.company}.` });
     },
     "snooze-followup": (id) => {
       const lead = find(id); if (!lead) return;
-      lead.due = new Date(Date.now() + 3 * 86400000).toISOString();
-      persistOperationalLead(lead);
-      pushActivity("Follow-up Desk", `snoozed ${lead.name || lead.company} for three days.`, lead.ws);
-      store.save(); rerender();
+      return patchCrmLead(lead, { dueAt: new Date(Date.now() + 3 * 86400000).toISOString() }, { scope, rerender, category: 'Follow-up Desk', activity: `snoozed ${lead.name || lead.company} for three days.` });
     },
-  });
+  }, scope);
 }
 
 function syncServerCommunicationActions(ws, rerender) {
@@ -1457,6 +1559,7 @@ function renderComms(el, rerender) {
 }
 
 function renderClients(el, rerender) {
+  const scope = crmUiScope();
   const ws = leadWorkspaceId();
   const clients = store.state.leads.filter((lead) => lead.ws === ws && isActiveClient(lead)).slice().sort((a, b) => String(a.company || a.name).localeCompare(String(b.company || b.name)));
   const selected = clients.find((lead) => lead.id === operatorUi.clientId) || clients[0] || null;
@@ -1490,12 +1593,13 @@ function renderClients(el, rerender) {
       </section>
     </div>`;
   const find = (id) => visible(store.state.leads).find((lead) => lead.ws === ws && lead.id === id);
-  bindActions(el, {
+  bindCrmActions(el, {
     "select-client": (id) => { operatorUi.clientId = id; rerender(); },
     "email-audit": () => { setRelationshipView("followups"); rerender(); },
     "edit-client": (id) => {
       if (!find(id) || !canEditRelationships()) return;
       relationshipsUi.editingId = id;
+      relationshipsUi.editorValues = null;
       relationshipsUi.editorOpen = true;
       relationshipsUi.settingsOpen = false;
       rerender();
@@ -1503,21 +1607,13 @@ function renderClients(el, rerender) {
     "client-followup": (id) => {
       const lead = find(id); if (!lead || !canEditRelationships()) return;
       const prefs = relationshipPreferences();
-      lead.due = new Date(Date.now() + prefs.followUpDays * 86400000).toISOString();
-      lead.next = lead.next || "Check in and confirm the next milestone";
-      persistOperationalLead(lead);
-      setRelationshipView("followups");
-      store.save(); rerender();
+      return patchCrmLead(lead, { dueAt: new Date(Date.now() + prefs.followUpDays * 86400000).toISOString(), ...(!lead.next ? { nextStep: 'Check in and confirm the next milestone' } : {}) }, { scope, rerender, after: () => setRelationshipView('followups') });
     },
     "return-to-lead": (id) => {
       const lead = find(id); if (!lead || !canEditRelationships()) return;
-      lead.status = "follow-up"; lead.type = "prospect"; lead.crmStage = "Follow-up";
-      persistOperationalLead(lead);
-      setCrmSelection(id);
-      setRelationshipView("leads");
-      store.save(); rerender();
+      return patchCrmLead(lead, { status: 'follow-up', type: 'prospect', crmStage: 'Follow-up' }, { scope, rerender, after: () => { setCrmSelection(id); setRelationshipView('leads'); } });
     },
-  });
+  }, scope);
 }
 
 function syncCrmEmailConnection(ws, rerender) {
@@ -1549,7 +1645,8 @@ function syncCrmEmailConnection(ws, rerender) {
 
 function renderRelationships(el, rerender) {
   const ws = leadWorkspaceId();
-  const repaint = () => renderRelationships(el, rerender);
+  const scope = crmUiScope(ws);
+  const repaint = () => { if (crmUiCurrent(scope) && el.isConnected !== false) renderRelationships(el, rerender); };
   syncRelationshipUiScope(ws);
   syncCrmSelectionScope(ws);
   syncServerCrm(ws, repaint);
@@ -1624,6 +1721,7 @@ function renderRelationships(el, rerender) {
         <button class="btn" type="button" ${emailConnected ? "data-crm-settings" : `data-open-ws="settings" data-settings-target="media" data-settings-focus="Email"`}>${autopilotRunning ? "Autopilot settings" : emailConnected ? "Finish once" : emailAvailable ? `Connect ${preferredEmail}` : "Connection settings"}</button>
       </section>
       ${leadsUi.notice ? `<div class="ops-notice" role="status" aria-live="polite">${esc(leadsUi.notice)}</div>` : ""}
+      ${crmMutationMarkup()}
       ${relationshipsUi.editorOpen ? contactEditorHtml(editing, prefs, canEdit) : ""}
       ${relationshipsUi.settingsOpen ? relationshipSettingsHtml(settings, prefs, canEdit) : ""}
       <div class="crm-view-tabs" role="tablist" aria-label="Relationship view">
@@ -1638,76 +1736,79 @@ function renderRelationships(el, rerender) {
   else if (relationshipsUi.view === "followups") renderFollowUp(body, repaint);
   else renderLeads(body, repaint);
   el.querySelectorAll("[data-relationship-tab]").forEach((button) => button.addEventListener("click", () => {
+    if (!crmUiCurrent(scope)) return;
     setRelationshipView(button.dataset.relationshipTab);
     repaint();
   }));
   el.querySelector("[data-crm-add]")?.addEventListener("click", () => {
+    if (!crmUiCurrent(scope) || !canEditRelationships()) return;
+    relationshipsUi.editorValues = null;
     relationshipsUi.editorOpen = true;
     relationshipsUi.editingId = "";
     relationshipsUi.settingsOpen = false;
     repaint();
   });
   el.querySelectorAll("[data-crm-settings]").forEach((button) => button.addEventListener("click", () => {
+    if (!crmUiCurrent(scope)) return;
     relationshipsUi.settingsOpen = !relationshipsUi.settingsOpen;
     relationshipsUi.editorOpen = false;
     relationshipsUi.editingId = "";
     repaint();
   }));
   el.querySelector("[data-crm-editor-close]")?.addEventListener("click", () => {
+    if (!crmUiCurrent(scope)) return;
+    relationshipsUi.editorValues = null;
     relationshipsUi.editorOpen = false;
     relationshipsUi.editingId = "";
     repaint();
   });
   el.querySelector("[data-crm-settings-close]")?.addEventListener("click", () => {
+    if (!crmUiCurrent(scope)) return;
+    relationshipsUi.settingsValues = null;
     relationshipsUi.settingsOpen = false;
     repaint();
   });
   el.querySelector("[data-crm-export]")?.addEventListener("click", () => exportRelationshipCsv(records, leadWorkspaceName(ws)));
 
   const contactForm = el.querySelector("[data-crm-contact-form]");
+  if (relationshipsUi.editorValues?.id === (contactForm?.dataset.contactId || '')) restoreCrmForm(contactForm, relationshipsUi.editorValues.values);
+  contactForm?.addEventListener('input', () => { if (crmUiCurrent(scope)) relationshipsUi.editorValues = { id: contactForm.dataset.contactId || '', values: crmFormValues(contactForm) }; });
   contactForm?.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (!canEdit || relationshipsUi.busy) return;
+    if (!crmUiCurrent(scope) || !canEditRelationships() || relationshipsUi.busy) return;
     const contactId = contactForm.dataset.contactId || "";
     const existing = records.find((record) => record.id === contactId) || null;
     const payload = relationshipFormPayload(contactForm, existing);
     if (!payload.name) return;
-    relationshipsUi.busy = true;
-    contactForm.querySelectorAll("input, select, textarea, button").forEach((control) => { control.disabled = true; });
-    try {
-      let saved;
-      if (isDatabaseSession()) {
-        const result = existing
-          ? await updateOrgCrmContact(existing.id, payload)
-          : await createOrgCrmContact(payload);
-        if (!result?.ok || !result?.contact) throw new Error(typeof result?.error === "string" ? result.error : "The CRM could not save this relationship.");
-        saved = result.contact;
-      } else {
-        saved = { id: existing?.id || uid("lead"), ...payload };
-      }
-      const target = existing || { id: saved.id, ws, proposalId: null, owner: "CRM" };
+    relationshipsUi.editorValues = { id: contactId, values: crmFormValues(contactForm) };
+    const baseline = existing ? crmPayload(existing) : null;
+    const changes = existing ? Object.fromEntries(Object.entries(payload).filter(([key, value]) => JSON.stringify(value) !== JSON.stringify(baseline[key]))) : payload;
+    const localId = existing?.id || uid('lead');
+    return runCrmMutation({ key: `${ws}:contact:${existing?.id || 'new'}`, contactId, create: !existing, scope, rerender: repaint, form: contactForm,
+      request: () => scope.database ? (existing ? updateOrgCrmContact(existing.id, changes, { scope: scope.native }) : createOrgCrmContact(payload, { scope: scope.native })) : { ok: true, contact: { ...payload, id: localId, ws } },
+      commit: result => {
+      const saved = result.contact;
+      const target = existing ? store.state.leads.find(row => row.ws === ws && row.id === existing.id) : { id: saved.id, ws, proposalId: null, owner: 'CRM' };
+      if (!target) throw new Error('The original contact is no longer available. Reload saved contacts.');
       applyContactView(target, saved, ws);
       if (!existing) store.state.leads.unshift(target);
       setCrmSelection(target.id);
       operatorUi.clientId = isActiveClient(target) ? target.id : operatorUi.clientId;
       setRelationshipView(isActiveClient(target) ? "clients" : "leads");
-      leadsUi.notice = `${target.name || target.company} ${existing ? "updated" : "added"} in ${leadWorkspaceName(ws)}.`;
+      leadsUi.notice = `${target.name || target.company} ${existing ? "updated" : "added"}${scope.database ? '' : ' locally in this browser'} in ${leadWorkspaceName(ws)}.`;
       pushActivity("Relationships", `${existing ? "updated" : "created"} ${target.name || target.company}.`, ws);
       relationshipsUi.editorOpen = false;
       relationshipsUi.editingId = "";
-      store.save();
-    } catch (error) {
-      leadsUi.notice = `CRM save failed: ${error instanceof Error ? error.message : "unknown error"}`;
-    } finally {
-      relationshipsUi.busy = false;
-      repaint();
-    }
+      relationshipsUi.editorValues = null;
+    } });
   });
 
   const settingsForm = el.querySelector("[data-crm-settings-form]");
+  restoreCrmForm(settingsForm, relationshipsUi.settingsValues);
+  settingsForm?.addEventListener('input', () => { if (crmUiCurrent(scope)) relationshipsUi.settingsValues = crmFormValues(settingsForm); });
   settingsForm?.addEventListener("submit", async (event) => {
     event.preventDefault();
-    if (!canEdit || relationshipsUi.busy) return;
+    if (!crmUiCurrent(scope) || !canEditRelationships() || relationshipsUi.busy) return;
     const data = new FormData(settingsForm);
     const crmPreferences = {
       pipelineName: cleanCrmLabel(data.get("pipelineName"), CRM_DEFAULTS.pipelineName, 70),
@@ -1751,56 +1852,61 @@ function renderRelationships(el, rerender) {
         updatedAt: new Date().toISOString(),
       },
     };
-    relationshipsUi.busy = true;
-    try {
-      if (isDatabaseSession()) {
-        const result = await saveOrgCrmSettings(updated);
-        if (!result?.ok || !result?.settings) throw new Error(typeof result?.error === "string" ? result.error : "CRM settings could not be saved.");
-        store.state.crmSettings[ws] = result.settings;
-        leadsUi.loadedOrg = "";
-        leadsUi.autopilot = null;
-      } else store.state.crmSettings[ws] = updated;
-      leadsUi.notice = `CRM defaults saved for ${leadWorkspaceName(ws)}.`;
+    relationshipsUi.settingsValues = crmFormValues(settingsForm);
+    return runCrmMutation({ key: `${ws}:settings`, scope, rerender: repaint, form: settingsForm,
+      request: () => scope.database ? saveOrgCrmSettings(updated, { scope: scope.native }) : { ok: true, settings: updated },
+      commit: result => {
+      if (!result.settings) throw new Error('The CRM did not return saved settings.');
+      store.state.crmSettings[ws] = result.settings;
+      leadsUi.autopilot = null;
+      leadsUi.notice = `CRM defaults saved${scope.database ? '' : ' locally in this browser'} for ${leadWorkspaceName(ws)}.`;
       relationshipsUi.settingsOpen = false;
-      store.save();
-    } catch (error) {
-      leadsUi.notice = `CRM settings failed: ${error instanceof Error ? error.message : "unknown error"}`;
-    } finally {
-      relationshipsUi.busy = false;
-      repaint();
-    }
+      relationshipsUi.settingsValues = null;
+    } });
   });
 
   el.querySelector("[data-crm-import]")?.addEventListener("change", async (event) => {
     const file = event.currentTarget.files?.[0];
-    if (!file || !canEdit || relationshipsUi.importBusy) return;
-    const imports = parseRelationshipCsv(await file.text());
+    if (!file || !crmUiCurrent(scope) || !canEditRelationships() || relationshipsUi.importBusy || crmFailures.get(`${scope.ws}:import`)?.uncertain) return;
+    relationshipsUi.importBusy = true;
+    let imports;
+    try { imports = parseRelationshipCsv(await file.text()); assertCrmUiScope(scope); }
+    catch (error) { if (crmUiCurrent(scope)) { relationshipsUi.importBusy = false; leadsUi.notice = 'The CSV could not be read in this organization. No import was started.'; repaint(); } return; }
     if (!imports.length) {
       leadsUi.notice = "No valid contacts were found. Include a Name or Contact column in the CSV.";
+      relationshipsUi.importBusy = false;
       repaint();
       return;
     }
-    if (!window.confirm(`Import ${imports.length} relationship${imports.length === 1 ? "" : "s"} into ${leadWorkspaceName(ws)}?`)) return;
-    relationshipsUi.importBusy = true;
+    if (!window.confirm(`Import ${imports.length} relationship${imports.length === 1 ? "" : "s"} into ${leadWorkspaceName(ws)}?`)) { relationshipsUi.importBusy = false; return; }
+    if (!crmUiCurrent(scope)) return;
+    repaint();
     let created = 0;
     let failed = 0;
+    let uncertain = false;
+    const batchId = uid('crm-import');
     for (const payload of imports) {
-      try {
-        let view;
-        if (isDatabaseSession()) {
-          const result = await createOrgCrmContact(payload);
-          if (!result?.ok || !result?.contact) throw new Error("create failed");
-          view = result.contact;
-        } else view = { id: uid("lead"), ...payload };
+      const localId = uid('lead');
+      const result = await runCrmMutation({ key: `${ws}:import:${batchId}:${created + failed}`, scope, create: true, rerender: repaint,
+        request: () => scope.database ? createOrgCrmContact(payload, { scope: scope.native }) : { ok: true, contact: { ...payload, id: localId, ws } },
+        commit: result => {
+        const view = result.contact;
         store.state.leads.unshift(applyContactView({ id: view.id, ws, proposalId: null, owner: "CRM" }, view, ws));
-        created += 1;
-      } catch { failed += 1; }
+        leadsUi.notice = `Saved imported relationship: ${view.name || view.organization || view.company}.`;
+      } });
+      if (!crmUiCurrent(scope)) return;
+      if (result.ok) created++;
+      else { failed++; uncertain = Boolean(result.uncertain); if (uncertain || [401,403].includes(result.error?.result?.status)) break; }
     }
+    if (!crmUiCurrent(scope)) return;
     relationshipsUi.importBusy = false;
-    leadsUi.notice = `Imported ${created} relationship${created === 1 ? "" : "s"}${failed ? ` · ${failed} failed validation or save` : ""}.`;
-    pushActivity("Relationships", `imported ${created} CRM relationship${created === 1 ? "" : "s"}.`, ws);
+    const unattempted = imports.length - created - failed;
+    leadsUi.notice = `Confirmed ${created} imported relationship${created === 1 ? "" : "s"}${scope.database ? '' : ' locally in this browser'}${failed ? ` · ${failed} not confirmed` : ""}${unattempted ? ` · ${unattempted} not attempted` : ''}.${uncertain ? ' Attention: import stopped after an uncertain response. Reload and check saved contacts before importing again.' : ''}`;
+    if (uncertain) crmFailures.set(`${ws}:import`, { scope, message: leadsUi.notice, uncertain: true, retryable: false });
+    if (created) pushActivity("Relationships", `imported ${created} CRM relationship${created === 1 ? "" : "s"}.`, ws);
     store.save(); repaint();
   });
+  wireCrmMutations(el, repaint, scope);
 }
 
 function renderLegacyClientsRoute(el, rerender) {
@@ -3240,7 +3346,7 @@ function renderMemory(el, rerender) {
       if (!brainPanel.open || brainPanel.dataset.mounted) return;
       brainPanel.dataset.mounted = "1";
       const mount = brainPanel.querySelector("[data-memory-brain-mount]");
-      import("./brain.js?v=phantom-live-20261205-286")
+      import("./brain.js?v=phantom-live-20261205-287")
         .then((mod) => { if (mount && mount.isConnected) mod.renderPhantomBrain(mount); })
         .catch(() => { if (mount) mount.innerHTML = `<p class="ws-note">The brain panel could not load. Check that the backend on the admin PC is running, then reopen this section.</p>`; });
     });

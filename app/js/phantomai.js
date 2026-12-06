@@ -14,16 +14,17 @@ import {
   workspaceStorageGetItem,
   workspaceStorageSetItem,
   session,
-} from "./store.js?v=phantom-live-20261205-286";
-import { mountAgentConsole } from "./agentops.js?v=phantom-live-20261205-286";
-import { renderAutomation } from "./brandops.js?v=phantom-live-20261205-286";
-import { handleCommand, handleSmartCommand, handleInvoiceRequest } from "./command.js?v=phantom-live-20261205-286";
-import { esc } from "./workspaces.js?v=phantom-live-20261205-286";
-import { analyzeFile, humanSize } from "./docanalyzer.js?v=phantom-live-20261205-286";
-import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261205-286";
-import { getMediaRetentionDays, setMediaRetentionDays, MEDIA_RETENTION_OPTIONS, loadContentAssets, contentAssetDisplayUrl, registerContentAsset } from "./contenthub.js?v=phantom-live-20261205-286";
-import { setCompanionState } from "./companion.js?v=phantom-live-20261205-286";
-import { mountPhantomPresence } from "./phantom-presence.js?v=phantom-live-20261205-286";
+  ctx,
+} from "./store.js?v=phantom-live-20261205-287";
+import { mountAgentConsole } from "./agentops.js?v=phantom-live-20261205-287";
+import { renderAutomation } from "./brandops.js?v=phantom-live-20261205-287";
+import { handleCommand, handleSmartCommand, handleInvoiceRequest } from "./command.js?v=phantom-live-20261205-287";
+import { esc } from "./workspaces.js?v=phantom-live-20261205-287";
+import { analyzeFile, humanSize } from "./docanalyzer.js?v=phantom-live-20261205-287";
+import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261205-287";
+import { getMediaRetentionDays, setMediaRetentionDays, MEDIA_RETENTION_OPTIONS, loadContentAssets, contentAssetDisplayUrl, registerContentAsset } from "./contenthub.js?v=phantom-live-20261205-287";
+import { setCompanionState } from "./companion.js?v=phantom-live-20261205-287";
+import { mountPhantomPresence } from "./phantom-presence.js?v=phantom-live-20261205-287";
 import {
   getOperatorBrainChoices,
   getOperatorBrainMesh,
@@ -31,12 +32,12 @@ import {
   getOperatorInfrastructureStatus,
   hydrateOperatorBrainMesh,
   setOperatorBrainChoice,
-} from "./settings.js?v=phantom-live-20261205-286";
+} from "./settings.js?v=phantom-live-20261205-287";
 import {
   buildPromptIntegrityEnvelope,
   MAX_PROMPT_CHARS,
   promptSizeError,
-} from "./prompt-integrity.js?v=phantom-live-20261205-286";
+} from "./prompt-integrity.js?v=phantom-live-20261205-287";
 
 const TABS = ["chat", "automations", "media", "memory", "activity"];
 const TASKS_KEY = "pf.phantombot.tasks.v1";
@@ -101,6 +102,22 @@ let archivedExpanded = false;
 let sessionStartedAt = Date.now();
 let sessionClockTimer = 0;
 let activePhantomAiTab = "chat";
+let phantomMountOptions = {}, phantomRequestEpoch = 0;
+if (typeof window !== 'undefined') for (const event of ['pf:business-switch-start', 'pf:session-change', 'pagehide']) window.addEventListener(event, () => {
+  phantomRequestEpoch++;
+  runningRequest?.controller?.abort?.();
+});
+function capturePhantomRequestScope() {
+  const tenant = currentTenantId(), identity = ctx.session, token = session.token(), sessionId = identity?.sessionId || '', userId = identity?.userId, role = identity?.orgRole, orgId = identity?.orgId, epoch = phantomRequestEpoch;
+  return () => epoch === phantomRequestEpoch && tenant === currentTenantId() && identity === ctx.session && token === session.token() && sessionId === (ctx.session?.sessionId || '') && userId === ctx.session?.userId && role === ctx.session?.orgRole && orgId === ctx.session?.orgId;
+}
+function openPhantomSavedTask(result, isCurrent, callback) {
+  const ref = result?.nextTask;
+  try {
+    if (isCurrent() !== true || typeof callback !== 'function' || typeof result?.isTaskFocusCurrent !== 'function' || result.isTaskFocusCurrent() !== true || !ref || typeof ref.taskId !== 'string' || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu.test(ref.taskId) || !Number.isSafeInteger(ref.expectedRevision) || ref.expectedRevision < 1) return false;
+    return callback(Object.freeze({ taskId: ref.taskId, expectedRevision: ref.expectedRevision })) !== false;
+  } catch { return false; }
+}
 
 function applyQueuedOperatorPrompt() {
   if (!queuedOperatorPrompt || !chatBindings?.input) return false;
@@ -1841,6 +1858,8 @@ function mountChatTab() {
   const submitPrompt = async (rawPrompt, attachments = []) => {
     const prompt = String(rawPrompt || "").replace(/\u0000/g, "").trim();
     if ((!prompt && !attachments.length) || runningRequest) return;
+    const requestIsCurrent = capturePhantomRequestScope(), onOpenTask = phantomMountOptions.onOpenTask;
+    let taskHandoff = null;
     const sizeError = promptSizeError(prompt);
     if (sizeError) {
       setComposerStatus(sizeError, "error", 6000);
@@ -1878,6 +1897,7 @@ function mountChatTab() {
         messageId: message.id,
         conversationId: task.id,
       });
+      if (!requestIsCurrent() || runningRequest?.id !== requestId) return;
       if (isEngineeringPrompt(prompt) && session.token()) {
         const started = await operatorApi("/phantom-ai/hermes-acp/sessions", {
           method: "POST",
@@ -1887,11 +1907,13 @@ function mountChatTab() {
             prompt_integrity: promptIntegrity,
           }),
         });
+        if (!requestIsCurrent() || runningRequest?.id !== requestId) return;
         message.operator = { ...started.session, run: null };
         message.say = operatorStatusText(message.operator);
         persistTaskState();
         paint(true);
         await watchOperatorMessage(task, message, paint, started.streaming);
+        if (!requestIsCurrent() || runningRequest?.id !== requestId) return;
         rememberConversation({
           prompt: displayQ,
           reply: message.say,
@@ -1933,7 +1955,7 @@ function mountChatTab() {
           await streamHermesChat(hermesBody, {
             signal: streamController.signal,
             onEvent: async (event, payload) => {
-              if (runningRequest?.id !== requestId) return;
+              if (!requestIsCurrent() || runningRequest?.id !== requestId) return;
               receivedLiveOutput = true;
               updateHermesActivity(message, event, payload);
               if (payload.session_id) message.aiRuntime.sessionId = cleanText(payload.session_id, 180);
@@ -1953,13 +1975,14 @@ function mountChatTab() {
               }
             },
           });
+          if (!requestIsCurrent() || runningRequest?.id !== requestId) return;
           if (!message.say) throw new Error("Hermes completed without a usable response.");
           result = {
             say: message.say,
             aiRuntime: message.aiRuntime,
           };
         } catch (error) {
-          if (error?.name === "AbortError" || runningRequest?.id !== requestId) return;
+          if (!requestIsCurrent() || error?.name === "AbortError" || runningRequest?.id !== requestId) return;
           if (receivedLiveOutput && message.say) {
             message.aiRuntime.state = "interrupted";
             message.aiRuntime.stage = "Interrupted after partial response";
@@ -1972,6 +1995,7 @@ function mountChatTab() {
                 method: "POST",
                 body: JSON.stringify(hermesBody),
               });
+              if (!requestIsCurrent() || runningRequest?.id !== requestId) return;
               result = {
                 say: hermes?.result?.say || "",
                 aiRuntime: {
@@ -1988,6 +2012,7 @@ function mountChatTab() {
                 },
               };
             } catch (fallbackError) {
+              if (!requestIsCurrent() || runningRequest?.id !== requestId) return;
               setComposerStatus(`Hermes unavailable; using the Phantom fallback. ${cleanText(fallbackError?.message || "", 140)}`, "error", 6000);
             }
           }
@@ -1995,11 +2020,15 @@ function mountChatTab() {
       }
       if (!result?.say) {
         result = await handleSmartCommand(outbound, { effort: task.effort || "instant" })
-          .catch(() => handleCommand(outbound));
+          .catch(failure => !requestIsCurrent() ? null : failure?.noLocalFallback ? { say: 'The saved result could not be confirmed. Check current work before trying again.', noLocalFallback: true } : handleCommand(outbound));
       }
       const targetTask = taskState.tasks.find((item) => item.id === task.id);
       const targetMessage = targetTask?.messages.find((item) => item.id === message.id);
-      if (!targetMessage || runningRequest?.id !== requestId) return;
+      if (!requestIsCurrent() || !targetMessage || runningRequest?.id !== requestId) return;
+      if (typeof result?.isTaskFocusCurrent === 'function' && !result.isTaskFocusCurrent()) {
+        targetMessage.say = 'The saved result could not be confirmed for this request. Check current work before trying again.';
+        targetMessage.pending = false; targetMessage.error = true; return;
+      }
       targetMessage.say = cleanText(result?.say || "I could not return a usable answer. Try that again.", 128000);
       targetMessage.cards = Array.isArray(result?.cards) ? [...result.cards] : [];
       targetMessage.media = (Array.isArray(result?.media) ? result.media : []).map((item) => {
@@ -2027,17 +2056,20 @@ function mountChatTab() {
       targetTask.updatedAt = new Date().toISOString();
       rememberConversation({ prompt: displayQ, reply: targetMessage.say, mode: "phantombot-task", route: result?.open || "" });
       if (readRepliesAloud && !targetMessage.error) speakText(targetMessage.say);
+      if (result?.nextTask) taskHandoff = result;
     } catch (error) {
-      if (error?.name === "AbortError" || runningRequest?.id !== requestId) return;
+      if (!requestIsCurrent() || error?.name === "AbortError" || runningRequest?.id !== requestId) return;
       const targetTask = taskState.tasks.find((item) => item.id === task.id);
       const targetMessage = targetTask?.messages.find((item) => item.id === message.id);
       if (targetMessage) {
-        targetMessage.say = "PhantomBot could not complete that request. Nothing was sent or changed. Try again in a moment.";
+        targetMessage.say = "PhantomBot could not confirm the result. Check saved work before trying an action again.";
         targetMessage.pending = false;
         targetMessage.error = true;
       }
     } finally {
-      if (runningRequest?.id === requestId) runningRequest = null;
+      const ownsRequest = runningRequest?.id === requestId;
+      if (ownsRequest) runningRequest = null;
+      if (!requestIsCurrent() || !ownsRequest) return;
       setBusy(false);
       const finished = taskState.tasks
         .find((item) => item.id === task.id)?.messages
@@ -2045,6 +2077,7 @@ function mountChatTab() {
       setCompanionState(finished?.error ? "error" : "success");
       persistTaskState();
       if (taskState.activeId === task.id) paint(true);
+      if (taskHandoff) openPhantomSavedTask(taskHandoff, requestIsCurrent, onOpenTask);
     }
   };
 
@@ -2183,7 +2216,7 @@ function mountMemoryTab() {
   const mount = pane("memory")?.querySelector("[data-phantomai-memory-mount]");
   if (!mount || mount.dataset.mounted) return;
   mount.dataset.mounted = "1";
-  import("./brain.js?v=phantom-live-20261205-286")
+  import("./brain.js?v=phantom-live-20261205-287")
     .then((module) => { if (mount.isConnected) module.renderPhantomBrain(mount); })
     .catch(() => { mount.innerHTML = `<p class="ws-note">Memory could not load. Try again in a moment.</p>`; });
 }
@@ -2666,7 +2699,8 @@ function bindKeyboardShortcuts() {
   }, { passive: true });
 }
 
-export function mountPhantomAI(root) {
+export function mountPhantomAI(root, options = {}) {
+  if (root) phantomMountOptions = { onOpenTask: typeof options.onOpenTask === 'function' ? options.onOpenTask : null };
   if (!root || root.dataset.phantomaiMounted) return;
   root.dataset.phantomaiMounted = "1";
   rootEl = root;

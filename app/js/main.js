@@ -7,50 +7,51 @@ import {
   loadPhantomLoop, savePhantomLoop, loopProviderName, LOOP_PROVIDERS, TOOL_SPINE,
   loadPhantomLaneConfig, savePhantomLaneConfig, PHANTOM_LANES, PHANTOM_LANE_TARGETS, phantomLaneTargetName,
   workspaceStorageGetItem, databaseSessionFromLogin,
-} from "./store.js?v=phantom-live-20261205-286";
-import { mountWorkforceQueue } from "./workforce-queue.js?v=phantom-live-20261205-286";
-import { createBusinessConnectionFocus } from "./business-connection-focus.js?v=phantom-live-20261205-286";
-import { createBusinessWorkflowFocus } from "./business-workflow-focus.js?v=phantom-live-20261205-286";
+} from "./store.js?v=phantom-live-20261205-287";
+import { mountWorkforceQueue } from "./workforce-queue.js?v=phantom-live-20261205-287";
+import { createWorkforceClient } from "./workforce-client.js?v=phantom-live-20261205-287";
+import { createBusinessConnectionFocus } from "./business-connection-focus.js?v=phantom-live-20261205-287";
+import { createBusinessWorkflowFocus } from "./business-workflow-focus.js?v=phantom-live-20261205-287";
 import {
   loadOrganizationPulse, loadBrainContract, pulseAttentionItems, brainContractAttentionItems, cachedOrganizationPulse,
-} from "./organizationpulse.js?v=phantom-live-20261205-286";
-import { handleCommand, handleSmartCommand } from "./command.js?v=phantom-live-20261205-286";
-import { WORKSPACE_DEFS, missionWidgets, esc, selectAccountingTab } from "./workspaces.js?v=phantom-live-20261205-286";
-import { renderOrganizationPanel } from "./organization.js?v=phantom-live-20261205-286";
-import { captureGateLinkTokens } from "./account-access-gate.js?v=phantom-live-20261205-286";
-import { createPhantomCharacter } from "./character.js?v=phantom-live-20261205-286";
-import { renderUnifiedAnalytics } from "./analytics-hub.js?v=phantom-live-20261205-286";
-import { renderMediaStudio } from "./medialab.js?v=phantom-live-20261205-286";
-import { createPhantomStage3D } from "./phantom-3d.js?v=phantom-live-20261205-286";
-import { renderFlowMap, flowSummary } from "./flowmap.js?v=phantom-live-20261205-286";
-import { mountPhantomWire, mountAgentConsole } from "./agentops.js?v=phantom-live-20261205-286";
-import { activatePhantomAiTab, mountPhantomAI, queuePhantomAiPrompt } from "./phantomai.js?v=phantom-live-20261205-286";
-import { renderPhantomHunter } from "./phantomhunter.js?v=phantom-live-20261205-286";
-import { renderAutomation, renderDeveloperAutopilotPanel, renderDeveloperAgentRunsPanel, selectAutomationSection } from "./brandops.js?v=phantom-live-20261205-286";
-import { renderPlanner } from "./planner.js?v=phantom-live-20261205-286";
-import { renderVacationMode, cachedVacationStatus } from "./vacation.js?v=phantom-live-20261205-286";
-import { renderSiteStudio } from "./sitestudio.js?v=phantom-live-20261205-286";
-import { renderPromptLibrary } from "./promptlibrary.js?v=phantom-live-20261205-286";
-import { setCompanionState, setCompanionMode, companionMode, refreshCompanionCore } from "./companion.js?v=phantom-live-20261205-286";
-import { mountDesktopContextWidget } from "./desktop-context.js?v=phantom-live-20261205-286";
-import { getOperatorInfrastructureStatus, getOperatorSettings, hydrateOperatorRuntimeSettings, renderOperatorMiniSettings, renderOperatorSettings } from "./settings.js?v=phantom-live-20261205-286";
-import { getRembgStatus, getMediaEngineHealth } from "./mediabackend.js?v=phantom-live-20261205-286";
-import { mountAmbient } from "./ambient.js?v=phantom-live-20261205-286";
-import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261205-286";
-import { registerContentAsset, renderContentHub } from "./contenthub.js?v=phantom-live-20261205-286";
-import { renderChicagoShotsStudio } from "./chicagoshots-studio.js?v=phantom-live-20261205-286";
-import { renderOperationsInbox } from "./operations-inbox.js?v=phantom-live-20261205-286";
-import { renderCustomRecordsWorkspace } from "./custom-records-workspace.js?v=phantom-live-20261205-286";
+} from "./organizationpulse.js?v=phantom-live-20261205-287";
+import { handleCommand, handleSmartCommand } from "./command.js?v=phantom-live-20261205-287";
+import { WORKSPACE_DEFS, missionWidgets, esc, selectAccountingTab } from "./workspaces.js?v=phantom-live-20261205-287";
+import { renderOrganizationPanel } from "./organization.js?v=phantom-live-20261205-287";
+import { captureGateLinkTokens } from "./account-access-gate.js?v=phantom-live-20261205-287";
+import { createPhantomCharacter } from "./character.js?v=phantom-live-20261205-287";
+import { renderUnifiedAnalytics } from "./analytics-hub.js?v=phantom-live-20261205-287";
+import { renderMediaStudio } from "./medialab.js?v=phantom-live-20261205-287";
+import { createPhantomStage3D } from "./phantom-3d.js?v=phantom-live-20261205-287";
+import { renderFlowMap, flowSummary } from "./flowmap.js?v=phantom-live-20261205-287";
+import { mountPhantomWire, mountAgentConsole } from "./agentops.js?v=phantom-live-20261205-287";
+import { activatePhantomAiTab, mountPhantomAI, queuePhantomAiPrompt } from "./phantomai.js?v=phantom-live-20261205-287";
+import { renderPhantomHunter } from "./phantomhunter.js?v=phantom-live-20261205-287";
+import { renderAutomation, renderDeveloperAutopilotPanel, renderDeveloperAgentRunsPanel, selectAutomationSection } from "./brandops.js?v=phantom-live-20261205-287";
+import { renderPlanner } from "./planner.js?v=phantom-live-20261205-287";
+import { renderVacationMode, cachedVacationStatus } from "./vacation.js?v=phantom-live-20261205-287";
+import { renderSiteStudio } from "./sitestudio.js?v=phantom-live-20261205-287";
+import { renderPromptLibrary } from "./promptlibrary.js?v=phantom-live-20261205-287";
+import { setCompanionState, setCompanionMode, companionMode, refreshCompanionCore } from "./companion.js?v=phantom-live-20261205-287";
+import { mountDesktopContextWidget } from "./desktop-context.js?v=phantom-live-20261205-287";
+import { getOperatorInfrastructureStatus, getOperatorSettings, hydrateOperatorRuntimeSettings, renderOperatorMiniSettings, renderOperatorSettings } from "./settings.js?v=phantom-live-20261205-287";
+import { getRembgStatus, getMediaEngineHealth } from "./mediabackend.js?v=phantom-live-20261205-287";
+import { mountAmbient } from "./ambient.js?v=phantom-live-20261205-287";
+import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261205-287";
+import { registerContentAsset, renderContentHub } from "./contenthub.js?v=phantom-live-20261205-287";
+import { renderChicagoShotsStudio } from "./chicagoshots-studio.js?v=phantom-live-20261205-287";
+import { renderOperationsInbox } from "./operations-inbox.js?v=phantom-live-20261205-287";
+import { renderCustomRecordsWorkspace } from "./custom-records-workspace.js?v=phantom-live-20261205-287";
 import {
   databaseLogout, databaseStart2faSetup, databaseConfirm2fa, databaseRegenerate2faBackupCodes, databaseDisable2fa,
   switchOrg, fetchAuthMe, fetchEntitlementsSummary,
-} from "./orgs.js?v=phantom-live-20261205-286";
-import { renderPhantomStore } from "./phantomstore.js?v=phantom-live-20261205-286";
-import { renderPhantomPlay } from "./phantomplay.js?v=phantom-live-20261205-286";
+} from "./orgs.js?v=phantom-live-20261205-287";
+import { renderPhantomStore } from "./phantomstore.js?v=phantom-live-20261205-287";
+import { renderPhantomPlay } from "./phantomplay.js?v=phantom-live-20261205-287";
 // PhantomPlay V2 platform shell (Home/Solo/Friends/Workspace/Dev Hub) - opt-in
 // while it hardens: set localStorage "pf.phantomplay.v2" = "1" (the V2 shell has
 // a "Classic view" button to switch back). Classic stays the default experience.
-import { renderPhantomPlay as renderPhantomPlayV2 } from "./phantomplay-v2.js?v=phantom-live-20261205-286";
+import { renderPhantomPlay as renderPhantomPlayV2 } from "./phantomplay-v2.js?v=phantom-live-20261205-287";
 const phantomPlayV2Opted = () => { try { return localStorage.getItem("pf.phantomplay.v2") === "1"; } catch { return false; } };
 import {
   customizeNavigation,
@@ -58,18 +59,18 @@ import {
   renderBusinessBrand,
   currentCustomization,
   currentCustomizationCapabilities,
-} from "./customization.js?v=phantom-live-20261205-286";
-import { mountMissionControl } from "./missioncontrol.js?v=phantom-live-20261205-286";
-import { initCommandOS, applyCommandExecutionMode } from "./command-os.js?v=phantom-live-20261205-286";
-import { createRouteRegistry } from "./product-grammar.js?v=phantom-live-20261205-286";
-import { BUSINESS_PROFILES, getBusinessProfile, businessNavigation, businessCanOpenRoute } from "./business-profiles.js?v=phantom-live-20261205-286";
-import { renderBusinessHub } from "./business-hub.js?v=phantom-live-20261205-286";
-import { renderCommerceWorkspace } from "./commerce-workspace.js?v=phantom-live-20261205-286";
-import { installBusinessRequestBoundary } from "./business-boundary.js?v=phantom-live-20261205-286";
-import { workspaceChoices, createWorkspaceCatalog, workspaceOptionMarkup, createWorkspaceAccessOpener, closeWorkspaceAccess, setDatabaseOrganizationSwitching } from "./workspace-access.js?v=phantom-live-20261205-286";
+} from "./customization.js?v=phantom-live-20261205-287";
+import { mountMissionControl } from "./missioncontrol.js?v=phantom-live-20261205-287";
+import { initCommandOS, applyCommandExecutionMode } from "./command-os.js?v=phantom-live-20261205-287";
+import { createRouteRegistry } from "./product-grammar.js?v=phantom-live-20261205-287";
+import { BUSINESS_PROFILES, getBusinessProfile, businessNavigation, businessCanOpenRoute } from "./business-profiles.js?v=phantom-live-20261205-287";
+import { renderBusinessHub } from "./business-hub.js?v=phantom-live-20261205-287";
+import { renderCommerceWorkspace } from "./commerce-workspace.js?v=phantom-live-20261205-287";
+import { installBusinessRequestBoundary } from "./business-boundary.js?v=phantom-live-20261205-287";
+import { workspaceChoices, createWorkspaceCatalog, workspaceOptionMarkup, createWorkspaceAccessOpener, closeWorkspaceAccess, setDatabaseOrganizationSwitching } from "./workspace-access.js?v=phantom-live-20261205-287";
 
-import { bindWorkspaceRoutes, createWorkspaceContinuity } from "./workspace-continuity.js?v=phantom-live-20261205-286";
-import { workspaceNavigationLabel, workspaceDisplayName } from "./workspace-experience.js?v=phantom-live-20261205-286";
+import { bindWorkspaceRoutes, createWorkspaceContinuity } from "./workspace-continuity.js?v=phantom-live-20261205-287";
+import { workspaceNavigationLabel, workspaceDisplayName } from "./workspace-experience.js?v=phantom-live-20261205-287";
 
 installBusinessRequestBoundary();
 const workspaceContinuity = createWorkspaceContinuity({ getRoot: () => document.querySelector("[data-console]"), getTenant: currentTenantId,
@@ -112,33 +113,33 @@ const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").match
 const isPhoneView = () => window.matchMedia("(max-width: 720px)").matches;
 const isMobileView = () => window.matchMedia("(max-width: 900px)").matches;
 const WORKSPACE_STYLE_BUNDLES = Object.freeze({
-  analytics: ["/app/analytics-sources.css?v=phantom-live-20261205-286", "/app/workflow-activity.css?v=phantom-live-20261205-286"],
-  "business-channels": ["/app/website-sources.css?v=phantom-live-20261205-286", "/app/intake-workflows.css?v=phantom-live-20261205-286"],
-  "business-records": ["/app/custom-records.css?v=phantom-live-20261205-286"],
-  intelligence: ["/app/competitor-intelligence.css?v=phantom-live-20261205-286"],
+  analytics: ["/app/analytics-sources.css?v=phantom-live-20261205-287", "/app/workflow-activity.css?v=phantom-live-20261205-287"],
+  "business-channels": ["/app/website-sources.css?v=phantom-live-20261205-287", "/app/intake-workflows.css?v=phantom-live-20261205-287"],
+  "business-records": ["/app/custom-records.css?v=phantom-live-20261205-287"],
+  intelligence: ["/app/competitor-intelligence.css?v=phantom-live-20261205-287"],
   phantomplay: [
-    "/app/phantomplay.css?v=phantom-live-20261205-286",
-    "/app/phantomplay-v2.css?v=phantom-live-20261205-286",
+    "/app/phantomplay.css?v=phantom-live-20261205-287",
+    "/app/phantomplay-v2.css?v=phantom-live-20261205-287",
   ],
-  phantomstore: ["/app/phantomstore.css?v=phantom-live-20261205-286"],
+  phantomstore: ["/app/phantomstore.css?v=phantom-live-20261205-287"],
   phantomai: [
-    "/app/phantombot-next.css?v=phantom-live-20261205-286",
-    "/app/creator-studio.css?v=phantom-live-20261205-286",
-    "/app/content-drafts.css?v=phantom-live-20261205-286",
-    "/app/automation-next.css?v=phantom-live-20261205-286",
-    "/app/intake-workflows.css?v=phantom-live-20261205-286",
+    "/app/phantombot-next.css?v=phantom-live-20261205-287",
+    "/app/creator-studio.css?v=phantom-live-20261205-287",
+    "/app/content-drafts.css?v=phantom-live-20261205-287",
+    "/app/automation-next.css?v=phantom-live-20261205-287",
+    "/app/intake-workflows.css?v=phantom-live-20261205-287",
   ],
   phantomhunter: [
-    "/app/phantomhunter.css?v=phantom-live-20261205-286",
-    "/app/phantomhunter-connect.css?v=phantom-live-20261205-286",
+    "/app/phantomhunter.css?v=phantom-live-20261205-287",
+    "/app/phantomhunter-connect.css?v=phantom-live-20261205-287",
   ],
-  media: ["/app/creator-studio.css?v=phantom-live-20261205-286", "/app/content-drafts.css?v=phantom-live-20261205-286"],
-  content: ["/app/creator-studio.css?v=phantom-live-20261205-286", "/app/content-drafts.css?v=phantom-live-20261205-286"],
-  chicagoshots: ["/app/chicagoshots-studio.css?v=phantom-live-20261205-286"],
-  comms: ["/app/operations-inbox.css?v=phantom-live-20261205-286", "/app/gmail-mailboxes.css?v=phantom-live-20261205-286"],
-  settings: ["/app/gmail-mailboxes.css?v=phantom-live-20261205-286", "/app/facebook-pages.css?v=phantom-live-20261205-286", "/app/instagram.css?v=phantom-live-20261205-286"],
-  "business-overview": ["/app/workspace-pulse.css?v=phantom-live-20261205-286", "/app/intake-workflows.css?v=phantom-live-20261205-286"],
-  automation: ["/app/intake-workflows.css?v=phantom-live-20261205-286"],
+  media: ["/app/creator-studio.css?v=phantom-live-20261205-287", "/app/content-drafts.css?v=phantom-live-20261205-287"],
+  content: ["/app/creator-studio.css?v=phantom-live-20261205-287", "/app/content-drafts.css?v=phantom-live-20261205-287"],
+  chicagoshots: ["/app/chicagoshots-studio.css?v=phantom-live-20261205-287"],
+  comms: ["/app/operations-inbox.css?v=phantom-live-20261205-287", "/app/gmail-mailboxes.css?v=phantom-live-20261205-287"],
+  settings: ["/app/gmail-mailboxes.css?v=phantom-live-20261205-287", "/app/facebook-pages.css?v=phantom-live-20261205-287", "/app/instagram.css?v=phantom-live-20261205-287"],
+  "business-overview": ["/app/workspace-pulse.css?v=phantom-live-20261205-287", "/app/intake-workflows.css?v=phantom-live-20261205-287"],
+  automation: ["/app/intake-workflows.css?v=phantom-live-20261205-287"],
 });
 
 const workspaceStylePromises = new Map();
@@ -225,7 +226,7 @@ function showWorkspaceTransition(transition, phase = "loading") {
   transition.node.setAttribute("role", phase === "error" ? "alert" : "status");
   transition.node.setAttribute("aria-live", phase === "error" ? "assertive" : "polite");
   transition.node.innerHTML = `<div class="workspace-transition-card">
-    <div class="workspace-transition-mark" aria-hidden="true"><img src="/app/assets/brand-phantom.png?v=phantom-live-20261205-286" alt=""><i></i><i></i></div>
+    <div class="workspace-transition-mark" aria-hidden="true"><img src="/app/assets/brand-phantom.png?v=phantom-live-20261205-287" alt=""><i></i><i></i></div>
     <p>${phase === "error" ? "PHANTOM RECOVERY" : "PHANTOM ROUTING"}</p>
     <h2>${phase === "error" ? "This workspace needs another moment." : `Preparing ${esc(transition.title)}`}</h2>
     <span>${phase === "error" ? "Nothing unfinished was shown. Try the transition again." : "Assembling your workspace."}</span>
@@ -566,7 +567,7 @@ function renderCustomerAuthBlocked(card, message = "Account sign-in is temporari
 }
 
 function maybeUpgradeGateToDatabaseLogin(card, options = {}) {
-  void import("./account-access-gate.js?v=phantom-live-20261205-286").then(({ mountAccountAccessGate }) => {
+  void import("./account-access-gate.js?v=phantom-live-20261205-287").then(({ mountAccountAccessGate }) => {
     if (!gate.hidden) mountAccountAccessGate({ card, gate, onEnter: enterPhantom, workspaceProfileChoices, normalizeWorkspaceProfile, saveWorkspaceProfile, ...options });
   }).catch(() => renderCustomerAuthBlocked(card, "Sign-in could not load. Refresh this page to retry."));
 }
@@ -1732,7 +1733,7 @@ const MODES = {
   admin:   { label: "Ops",     icon: "cog",   placeholder: "", open: "adminos" },
 };
 let activeMode = "ask";
-const POSE_VERSION = "phantom-live-20261205-286";
+const POSE_VERSION = "phantom-live-20261205-287";
 let phantom3d = null;
 let phantomBootSettled = false;
 let stageReactionTimer = 0;
@@ -2206,6 +2207,10 @@ let enterpriseWorkQueue = null;
 let enterpriseWorkQueueHost = null;
 let enterpriseWorkQueueTenant = null;
 let enterpriseWorkQueueIdentity = null;
+let plannerWorkQueue = null;
+function destroyPlannerWorkQueue() {
+  plannerWorkQueue?.destroy?.(); plannerWorkQueue = null;
+}
 function destroyEnterpriseWorkQueue() {
   enterpriseWorkQueue?.destroy();
   enterpriseWorkQueue = null;
@@ -2213,9 +2218,17 @@ function destroyEnterpriseWorkQueue() {
   enterpriseWorkQueueTenant = null;
   enterpriseWorkQueueIdentity = null;
 }
+function focusEnterpriseOrdinaryTask(controller, page) {
+  if (page !== 'phantomai') return;
+  const focus = ordinaryTaskFocus.take();
+  if (focus?.isCurrent() && typeof controller?.focusTask === 'function') {
+    activatePhantomAiTab('activity');
+    void controller.focusTask({ taskId: focus.taskId, expectedRevision: focus.expectedRevision }, { isCurrent: focus.isCurrent });
+  }
+}
 function mountEnterpriseWorkQueue(host, page = null) {
   if (!host) return null;
-  if (enterpriseWorkQueueHost === host && enterpriseWorkQueueTenant === currentTenantId() && enterpriseWorkQueueIdentity === ctx.session) return enterpriseWorkQueue;
+  if (enterpriseWorkQueueHost === host && enterpriseWorkQueueTenant === currentTenantId() && enterpriseWorkQueueIdentity === ctx.session) { focusEnterpriseOrdinaryTask(enterpriseWorkQueue, page); return enterpriseWorkQueue; }
   destroyEnterpriseWorkQueue();
   const tenantId = currentTenantId(), identity = ctx.session;
   enterpriseWorkQueueHost = host;
@@ -2227,11 +2240,13 @@ function mountEnterpriseWorkQueue(host, page = null) {
     isActive: () => host.isConnected && !businessSwitchPending && ctx.session === identity && activePageId === page,
     canManage: () => Boolean(ctx.session?.database && ctx.session.orgId === tenantId && ['owner', 'admin'].includes(ctx.session.orgRole)),
     onOpenWorkflow: ref => navigateBusinessWorkflow(ref),
+    onOpenTask: ref => navigateOrdinaryTask(ref),
     onNavigate: route => routeWorkspace(route),
   });
+  focusEnterpriseOrdinaryTask(enterpriseWorkQueue, page);
   return enterpriseWorkQueue;
 }
-for (const event of ['pf:business-switch-start', 'pf:session-change', 'pagehide']) window.addEventListener(event, destroyEnterpriseWorkQueue);
+for (const event of ['pf:business-switch-start', 'pf:session-change', 'pagehide']) window.addEventListener(event, () => { destroyEnterpriseWorkQueue(); destroyPlannerWorkQueue(); });
 function renderWorkforceHeartbeat() {
   return mountEnterpriseWorkQueue($('[data-workforce-heartbeat]'));
 }
@@ -2251,11 +2266,16 @@ let decisionFeedTenant = "";
 let decisionFeedAt = 0;
 let decisionFeedInFlight = null;
 let decisionBusyId = "";
+let decisionFeedScope = null, decisionReadScope = null, decisionBusyScope = null;
+for (const event of ['pf:business-switch-start', 'pf:session-change', 'pagehide']) window.addEventListener(event, () => {
+  decisionFeed = null; decisionFeedTenant = ''; decisionFeedAt = 0; decisionFeedInFlight = null; decisionReadScope = decisionFeedScope = decisionBusyScope = null; decisionBusyId = ''; renderDecisions();
+});
 
 async function fetchDecisions(force = false) {
   const tenant = currentTenantId();
-  if (!force && decisionFeed && decisionFeedTenant === tenant && Date.now() - decisionFeedAt < 60000) return decisionFeed;
-  if (decisionFeedInFlight) return decisionFeedInFlight;
+  if (!force && decisionFeed && decisionFeedScope?.() && decisionFeedTenant === tenant && Date.now() - decisionFeedAt < 60000) return decisionFeed;
+  if (decisionFeedInFlight && decisionReadScope?.()) return decisionFeedInFlight;
+  const isCurrent = captureCommandScope(); decisionReadScope = isCurrent;
   decisionFeedInFlight = (async () => {
     const token = session.token();
     const headers = token ? { Authorization: `Bearer ${token}` } : {};
@@ -2264,10 +2284,10 @@ async function fetchDecisions(force = false) {
     try {
       const r = await fetch(`/phantom-ai/decisions?tenant_id=${encodeURIComponent(tenant)}`, { headers, signal: ctrl.signal });
       const d = await r.json().catch(() => null);
-      if (r.ok && d?.ok) { decisionFeed = d; decisionFeedTenant = tenant; decisionFeedAt = Date.now(); }
+      if (isCurrent() && r.ok && d?.ok && d.tenantId === tenant) { decisionFeed = d; decisionFeedTenant = tenant; decisionFeedAt = Date.now(); decisionFeedScope = isCurrent; }
     } catch { /* keep last known feed; never invent cards */ }
-    finally { clearTimeout(timer); decisionFeedInFlight = null; }
-    return decisionFeed;
+    finally { clearTimeout(timer); if (decisionReadScope === isCurrent) { decisionFeedInFlight = null; decisionReadScope = null; } }
+    return isCurrent() && decisionFeedScope?.() ? decisionFeed : null;
   })();
   return decisionFeedInFlight;
 }
@@ -2294,7 +2314,7 @@ function curtainDecisionText(value, fallback = "") {
 function renderDecisions() {
   const deck = $("[data-decisions]");
   if (!deck) return;
-  const feed = decisionFeed && decisionFeedTenant === currentTenantId() ? decisionFeed : null;
+  const feed = decisionFeed && decisionFeedScope?.() && decisionFeedTenant === currentTenantId() ? decisionFeed : null;
   const open = feed?.open || [];
   if (!open.length) { deck.hidden = true; deck.innerHTML = ""; return; }
   deck.hidden = false;
@@ -2329,38 +2349,59 @@ function renderDecisions() {
     </div>`;
 }
 
+async function openDecisionTask(decision, isCurrent) {
+  if (!isCurrent() || !decision?.followThrough?.actionId || !ctx.session) return false;
+  const client = createWorkforceClient({ tenantId: currentTenantId(), getTenant: currentTenantId, getToken: () => session.token(), getSessionId: () => ctx.session?.sessionId || '', getIdentity: () => ctx.session, isActive: isCurrent });
+  try {
+    const action = await client.action(decision.followThrough.actionId);
+    if (!isCurrent() || action.type !== 'task.create' || action.status !== 'verified_complete' || action.receipt?.artifactType !== 'task') return false;
+    const task = await client.task(action.receipt.artifactId);
+    if (!isCurrent() || task.origin !== 'ordinary' || task.actionId !== action.id || task.creationReceiptId !== action.receipt.id) return false;
+    return navigateOrdinaryTask({ taskId: task.id, expectedRevision: task.revision });
+  } catch { return false; }
+  finally { client.destroy(); }
+}
 async function decideDecision(id, action) {
   const card = (decisionFeed?.open || []).find((d) => d.id === id);
-  if (!card || decisionBusyId) return;
+  if (!card || decisionBusyId || !decisionFeedScope?.() || decisionFeedTenant !== currentTenantId()) return;
+  const isCurrent = captureCommandScope(), tenant = currentTenantId();
   let note = "";
   if (action === "modify") {
     note = window.prompt("What should change about this recommendation?", "") || "";
     if (!note.trim()) return; // owner backed out — leave the card open
   }
-  decisionBusyId = id;
+  if (!isCurrent()) return;
+  decisionBusyId = id; decisionBusyScope = isCurrent;
   renderDecisions();
   try {
     const token = session.token();
     const r = await fetch(`/phantom-ai/decisions/${encodeURIComponent(id)}/decide`, {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      body: JSON.stringify({ action, note: note || undefined, tenant_id: currentTenantId() }),
+      body: JSON.stringify({ action, note: note || undefined, tenant_id: tenant }),
     });
     const d = await r.json().catch(() => null);
+    if (!isCurrent()) return;
     if (!r.ok || !d?.ok) throw new Error(d?.error || "Decision could not be recorded.");
+    if (d.decision?.id !== id || d.decision?.tenantId !== tenant) throw new Error('The saved decision could not be verified.');
     await fetchDecisions(true);
+    if (!isCurrent()) return;
+    if ((action === 'approve' || action === 'modify') && d.decision.followThrough?.actionId) {
+      if (!await openDecisionTask(d.decision, isCurrent) && isCurrent()) routeWorkspace('phantomai');
+      return;
+    }
     const route = d.decision?.followThrough?.route;
     if ((action === "approve" || action === "modify") && route) routeWorkspace(route);
   } catch (error) {
-    speak(`That decision didn't record: ${error?.message || "server unreachable"}. The card stays open.`, "", "alert");
+    if (isCurrent()) speak('The decision result could not be confirmed. Refresh the queue before trying again.', '', 'alert');
   } finally {
-    decisionBusyId = "";
-    renderDecisions();
+    if (decisionBusyScope === isCurrent) { decisionBusyId = ''; decisionBusyScope = null; renderDecisions(); }
   }
 }
 
 async function decideAllDecisions() {
-  if (decisionBusyId || !(decisionFeed?.open || []).length) return;
+  if (decisionBusyId || !(decisionFeed?.open || []).length || !decisionFeedScope?.() || decisionFeedTenant !== currentTenantId()) return;
+  const isCurrent = captureCommandScope(), tenant = currentTenantId(); decisionBusyScope = isCurrent;
   decisionBusyId = "all";
   renderDecisions();
   try {
@@ -2368,18 +2409,20 @@ async function decideAllDecisions() {
     const response = await fetch("/phantom-ai/decisions/decide-all", {
       method: "POST",
       headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      body: JSON.stringify({ tenant_id: currentTenantId() }),
+      body: JSON.stringify({ tenant_id: tenant }),
     });
     const payload = await response.json().catch(() => null);
-    if (!response.ok || !payload?.ok) throw new Error(payload?.error || "Decision queue could not be completed.");
+    if (!isCurrent()) return;
+    if (!response.ok || !payload?.ok || payload.tenant_id !== tenant || payload.external_actions_executed !== false) throw new Error(payload?.error || "Decision queue could not be confirmed for this business.");
     await Promise.all([fetchDecisions(true), fetchWorkforceHeartbeat(true)]);
-    speak(`${payload.verified_internal_actions || 0} recommendation${payload.verified_internal_actions === 1 ? "" : "s"} turned into verified follow-up work. No external action was sent.`, "", "bright");
+    if (!isCurrent()) return;
+    const count = payload.verified_internal_actions;
+    speak(Number.isSafeInteger(count) && count >= 0 ? `${count} follow-up task record${count === 1 ? '' : 's'} created. Review their current status in the work queue.` : 'Decision results recorded. Review the current work queue for follow-up tasks.', '', 'bright');
     renderWorkforceHeartbeat();
   } catch (error) {
-    speak(`The decision queue did not complete: ${error?.message || "server unreachable"}. Unverified items remain visible.`, "", "alert");
+    if (isCurrent()) speak('The batch result could not be confirmed. Refresh the saved work before trying again.', '', 'alert');
   } finally {
-    decisionBusyId = "";
-    renderDecisions();
+    if (decisionBusyScope === isCurrent) { decisionBusyId = ''; decisionBusyScope = null; renderDecisions(); }
   }
 }
 
@@ -3118,7 +3161,20 @@ function bindCardRemovers(root, onRemove) {
     };
   });
 }
+let commandScopeEpoch = 0;
+for (const event of ['pf:business-switch-start', 'pf:session-change', 'pagehide']) window.addEventListener(event, () => { commandScopeEpoch++; });
+function captureCommandScope() {
+  const tenantId = currentTenantId(), identity = ctx.session, token = session.token(), sessionId = ctx.session?.sessionId, userId = ctx.session?.userId, role = ctx.session?.orgRole, orgId = ctx.session?.orgId, epoch = commandScopeEpoch;
+  return () => epoch === commandScopeEpoch && !businessSwitchPending && currentTenantId() === tenantId && ctx.session === identity && session.token() === token && ctx.session?.sessionId === sessionId && ctx.session?.userId === userId && ctx.session?.orgRole === role && ctx.session?.orgId === orgId;
+}
+function openCommandResult(result, isCurrent) {
+  if (!isCurrent() || typeof result?.isTaskFocusCurrent === 'function' && !result.isTaskFocusCurrent()) return false;
+  if (result?.nextTask) return navigateOrdinaryTask(result.nextTask);
+  if (result?.open) return routeWorkspace(result.open);
+  return false;
+}
 function runCommand(raw) {
+  const commandIsCurrent = captureCommandScope();
   phantomHasActed = true;
   if (briefingTimer) {
     clearTimeout(briefingTimer);
@@ -3148,22 +3204,27 @@ function runCommand(raw) {
   ghostFlare("listening");
   stageReact("listen", 620);
   setTimeout(() => {
+    if (!commandIsCurrent()) return;
     const stopProgress = startChatProgress(text);
     if (loopArmed) setCompanionState("looping");
     stageReact("think", 780);
     setTimeout(async () => {
+      if (!commandIsCurrent()) { stopProgress(); return; }
       let r;
       try {
         r = await handleSmartCommand(text);
-      } catch {
-        r = handleCommand(text);
+      } catch (failure) {
+        if (!commandIsCurrent()) return;
+        r = failure?.noLocalFallback ? { say: 'The saved result could not be confirmed. Check current work before trying again.', open: null } : handleCommand(text);
       } finally {
         stopProgress();
       }
+      if (!commandIsCurrent() || typeof r?.isTaskFocusCurrent === 'function' && !r.isTaskFocusCurrent()) return;
       if (loopArmed) {
         speak("Finishing the response...", "thinking");
         await new Promise((resolve) => setTimeout(resolve, reduceMotion ? 0 : 420));
       }
+      if (!commandIsCurrent()) return;
       // The thinking state already covers request latency. Once a result is
       // complete, show it immediately so intent labels or answer length can
       // never make a finished response feel slow.
@@ -3174,7 +3235,7 @@ function runCommand(raw) {
       rememberConversation({ prompt: raw, reply: r.say, mode: activeMode, route: r.open || "" });
       renderConsole();
       stageReact("answer", 1100);
-      if (r.open) setTimeout(() => routeWorkspace(r.open), reduceMotion ? 150 : 750);
+      if (r.open || r.nextTask) setTimeout(() => openCommandResult(r, commandIsCurrent), reduceMotion ? 150 : 750);
     }, reduceMotion ? 40 : 90);
   }, reduceMotion ? 20 : 60);
 }
@@ -3424,6 +3485,7 @@ const mediaOpts = () => ({
   notify: (who, text) => { pushActivity(who, text); store.save(); },
   openSettings: () => routeWorkspace("settings"),
   openWorkspace: (id) => routeWorkspace(id),
+  onOpenTask: ref => navigateOrdinaryTask(ref),
   runAI: (prompt, options = {}) => {
     const queued = queuePhantomAiPrompt(prompt, { ...options, source: options.source || "PhantomForce Autopilot" });
     if (queued) routeWorkspace("phantomai");
@@ -4004,7 +4066,7 @@ function renderDeveloperContent(body, { workforce, workforceError, rembg, mediaH
   wireDeveloperSection(body, opts, localModels);
   const productionCoreMount = body.querySelector("[data-production-core-panel]");
   const canMountCore = () => body.isConnected && currentTenantId() === developerTenant && session.token() === developerToken && isOwnerOperator();
-  if (productionCoreMount) void import("./production-core.js?v=phantom-live-20261205-286").then(({ mountProductionCorePanel }) => {
+  if (productionCoreMount) void import("./production-core.js?v=phantom-live-20261205-287").then(({ mountProductionCorePanel }) => {
     if (canMountCore()) return mountProductionCorePanel(productionCoreMount);
   }).catch(() => { if (canMountCore()) productionCoreMount.textContent = "Production Core could not load. Reopen Developer to retry."; });
   const autopilotMount = body.querySelector("[data-dev-autopilot]");
@@ -4119,6 +4181,24 @@ const businessWorkflowFocus = createBusinessWorkflowFocus({
   getScope: () => ctx.session ? { tenantId: currentTenantId(), sessionId: ctx.session.sessionId || '', identity: JSON.stringify([session.token?.() || '', ctx.session.sessionId || '', ctx.session.userId || '']) } : null,
   navigate: routeWorkspace,
 });
+const ordinaryTaskFocus = createBusinessWorkflowFocus({
+  route: () => isOwnerOperator() ? 'planner' : 'phantomai',
+  getScope: () => ctx.session ? { tenantId: currentTenantId(), sessionId: ctx.session.sessionId || '', identity: JSON.stringify([session.token?.() || '', ctx.session.sessionId || '', ctx.session.userId || '', ctx.session.orgId || '', ctx.session.orgRole || '', isOwnerOperator()]) } : null,
+  navigate: routeWorkspace,
+});
+function navigateOrdinaryTask(ref) {
+  if (!ctx.session || businessSwitchPending || !ref || !Number.isSafeInteger(ref.expectedRevision) || ref.expectedRevision < 1) return false;
+  return ordinaryTaskFocus.open({ kind: 'task', taskId: ref.taskId, expectedRevision: ref.expectedRevision });
+}
+function renderPlannerPage(body) {
+  destroyPlannerWorkQueue();
+  const isCurrent = captureCommandScope(), focus = ordinaryTaskFocus.take();
+  plannerWorkQueue = renderPlanner(body, { ...mediaOpts(), isActive: () => body.isConnected && activePageId === 'planner' && isCurrent(), onOpenWorkflow: navigateBusinessWorkflow,
+    initialTaskFocus: focus?.isCurrent() ? { taskId: focus.taskId, expectedRevision: focus.expectedRevision } : undefined,
+    isTaskFocusCurrent: focus?.isCurrent,
+  }) || null;
+  return plannerWorkQueue;
+}
 function navigateBusinessWorkflow(ref) {
   if (!ctx.session || businessSwitchPending) return false;
   if (ref === undefined) { businessWorkflowFocus.clear(); routeWorkspace('business-overview'); return true; }
@@ -4164,7 +4244,7 @@ function renderActiveBusinessWorkspace(body, section) {
   if (options.profile.id === "occasionally-odd" && COMMERCE_SECTIONS.has(section)) return renderCommerceWorkspace(body, options);
   if (section === "social") {
     const focus = businessConnectionFocus.take('social');
-    return ensureWorkspaceStyles("settings").then(() => import("./social-settings.js?v=phantom-live-20261205-286")).then(({ renderSocialSettings }) => {
+    return ensureWorkspaceStyles("settings").then(() => import("./social-settings.js?v=phantom-live-20261205-287")).then(({ renderSocialSettings }) => {
       if (body.isConnected && currentTenantId() === options.businessId) renderSocialSettings(body, { standalone: true, selectedProvider: focus?.isCurrent() ? focus.provider : '', isConnectionFocusCurrent: focus?.isCurrent, onOpenInbox: () => routeWorkspace("comms") });
     }).catch(() => { if (body.isConnected && currentTenantId() === options.businessId) body.textContent = "Social accounts could not load. Refresh to try again."; });
   }
@@ -4250,7 +4330,7 @@ const CUSTOM = {
     return renderOperatorSettings(body, { ...mediaOpts(), ...(focus?.isCurrent() ? { initialTab: 'media', connectionFocus: 'Email', selectedProvider: 'gmail', isConnectionFocusCurrent: focus.isCurrent } : {}), onWorkspaceApplied: () => { refreshCustomizedNavigation(); void refreshNavEntitlements(); renderMobileBottomNav(); } });
   } },
   automation: { title: "Automations", kicker: "PhantomBot control plane — workflows, decisions, and exceptions", custom: true, wide: true, render: (body) => renderAutomation(body, mediaOpts()) },
-  planner: { title: "Planner", kicker: "AI planning, calendar blocks, and automation prep", custom: true, wide: true, render: (body) => renderPlanner(body, mediaOpts()) },
+  planner: { title: "Work planner", kicker: "Tasks, follow-ups, calendar blocks and preparation", custom: true, wide: true, render: renderPlannerPage },
   vacation: { title: "Away Mode", kicker: "Your business stays covered while you are away", custom: true, wide: true, render: (body) => renderVacationMode(body, mediaOpts()) },
   promptlibrary: { title: "Prompt Library", kicker: "Saved prompts, ready to reuse", custom: true, wide: true, render: (body) => renderPromptLibrary(body, mediaOpts()) },
   customize: { title: "Workspace Studio", kicker: "Make this organization feel purpose-built", custom: true, wide: true, adminOnly: true, render: (body) => renderOperatorSettings(body, { ...mediaOpts(), initialTab: "workspace", onWorkspaceApplied: () => { refreshCustomizedNavigation(); void refreshNavEntitlements(); renderMobileBottomNav(); } }) },
@@ -4458,7 +4538,7 @@ const CUSTOM = {
             </footer>
           </section>
         </div>`;
-      mountPhantomAI(body.firstElementChild);
+      mountPhantomAI(body.firstElementChild, { onOpenTask: navigateOrdinaryTask });
       mountEnterpriseWorkQueue(body.querySelector("[data-enterprise-ai-queue]"), "phantomai");
     },
   },
@@ -4524,6 +4604,7 @@ async function checkBuildFreshness() {
 }
 
 function renderDashboardPage(pushHash = true) {
+  destroyPlannerWorkQueue(); ordinaryTaskFocus.routeChanged('dashboard');
   cancelWorkspaceTransition();
   activePageId = null;
   activeNav = "dashboard";
@@ -4565,6 +4646,7 @@ async function renderWorkspacePage(id, pushHash = true) {
     markNavTabOpen(navHit.id);
   }
   destroyEnterpriseWorkQueue();
+  destroyPlannerWorkQueue();
   activePageId = key;
   clearOverlayOnly();
   root.className = `console console-workspace ${def.wide ? "console-workspace-wide" : ""}`.trim();
@@ -4616,6 +4698,7 @@ function routeWorkspace(id, pushHash = true) {
   }
   businessConnectionFocus.routeChanged(key);
   businessWorkflowFocus.routeChanged(key);
+  ordinaryTaskFocus.routeChanged(key);
   if (key !== "settings") {
     try { sessionStorage.removeItem("pf.settings.connection.focus.v1"); } catch {}
   }
@@ -4756,11 +4839,14 @@ function wirePhantomConsole(body) {
     const v = input.value.trim();
     if (!v) return;
     input.value = "";
-    const r = await handleSmartCommand(v).catch(() => handleCommand(v));
+    const isCurrent = captureCommandScope();
+    const r = await handleSmartCommand(v).catch(failure => isCurrent() && !failure?.noLocalFallback ? handleCommand(v) : null);
+    if (!r || !isCurrent() || typeof r.isTaskFocusCurrent === 'function' && !r.isTaskFocusCurrent()) return;
     phantomHistory.push({ q: v, say: r.say, cards: r.cards, media: r.media });
     rememberConversation({ prompt: v, reply: r.say, mode: "phantom-console", route: r.open || "" });
     paint();
     renderConsole();
+    if (r.nextTask) openCommandResult(r, isCurrent);
   });
   setTimeout(() => focusWithoutScroll(input), 60);
 }

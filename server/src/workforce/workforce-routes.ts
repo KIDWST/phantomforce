@@ -7,7 +7,7 @@ import { requireAccessSession,type AccessSession } from "../access/session.js";
 import { bindBusinessRequest,selectedBusinessTenant } from "../business-workspaces/business-scope.js";
 import { readHostedIntakeWorkflowSubmission,prepareHostedIntakeSubmissionViewFence,validWorkspaceIntakeTenant } from "../business-workspaces/workspace-intake-store.js";
 import { createWorkforceAuthority,workforceActorFromSession,type WorkforceActor,type WorkforceAuthority } from "./workforce-authority.js";
-import { decideAllSafeWorkActions,decideWorkAction,decideHostedIntakeFollowupTask,listHostedIntakeFollowups,getWorkGraphDocument,getWorkGraphHeartbeat,proposeWorkAction,publicWorkGraphAction,prepareWorkGraphViewFence,type WorkGraphAction } from "./work-graph.js";
+import { decideAllSafeWorkActions,decideWorkAction,decideHostedIntakeFollowupTask,listWorkGraphTasks,getWorkGraphTask,decideOrdinaryWorkGraphTask,listHostedIntakeFollowups,getWorkGraphDocument,getWorkGraphHeartbeat,proposeWorkAction,publicWorkGraphAction,prepareWorkGraphViewFence,type WorkGraphAction } from "./work-graph.js";
 import { HostedIntakeEnableInput,HostedIntakePauseInput,HostedIntakeRunInput } from "./hosted-intake-workflows-store.js";
 import { projectHostedIntakeWorkflowRun } from "./hosted-intake-workflows-service.js";
 
@@ -76,6 +76,15 @@ export function registerWorkforceRoutes(app:FastifyInstance,options:WorkforceRou
   app.post("/api/workforce/actions/decide-all-safe",postOptions,route("manage",async(ctx,request)=>{
     empty.parse(fields(request,ctx,request.body));const result=await decideAllSafeWorkActions({tenantId:ctx.actor.tenantId,actor:ctx.actor.userId,root:graphRoot,...graphAccess(ctx)});
     return {body:{ok:true,tenant_id:ctx.actor.tenantId,completed:result.result.completed.map(publicWorkGraphAction),skipped_external:result.result.skippedExternal,execution_implemented:true,...truth(result.result.completed)},guards:[await prepareWorkGraphViewFence(result)]};}));
+  app.get("/api/workforce/tasks",readOptions,route("read",async(ctx,request)=>{
+    const query=z.object({status:z.enum(["all","open","done"]).default("all")}).strict().parse(fields(request,ctx,request.query)),result=await listWorkGraphTasks({tenantId:ctx.actor.tenantId,actorId:ctx.actor.userId,canManage:ctx.canManage,status:query.status,root:graphRoot,...graphAccess(ctx)});
+    const {tenantId,...body}=result;return {body:{ok:true,tenant_id:tenantId,...body},guards:[await prepareWorkGraphViewFence(result)]};}));
+  app.get("/api/workforce/tasks/:taskId",readOptions,route("read",async(ctx,request)=>{
+    empty.parse(fields(request,ctx,request.query));const id=taskId.parse(request.params).taskId,result=await getWorkGraphTask({tenantId:ctx.actor.tenantId,actorId:ctx.actor.userId,taskId:id,canManage:ctx.canManage,root:graphRoot,...graphAccess(ctx)});
+    const {tenantId,...body}=result;return {body:{ok:true,tenant_id:tenantId,...body},guards:[await prepareWorkGraphViewFence(result)]};}));
+  app.post("/api/workforce/tasks/:taskId/status",postOptions,route("manage",async(ctx,request)=>{
+    empty.parse(fields(request,ctx,request.query));const body=taskDecision.parse(fields(request,ctx,request.body)),id=taskId.parse(request.params).taskId,result=await decideOrdinaryWorkGraphTask({tenantId:ctx.actor.tenantId,actorId:ctx.actor.userId,taskId:id,...body,root:graphRoot,...graphAccess(ctx)});
+    const {tenantId,...view}=result;return {body:{ok:true,tenant_id:tenantId,...view},guards:[await prepareWorkGraphViewFence(result)]};}));
   app.post("/api/workforce/tasks/:taskId/decision",postOptions,route("manage",async(ctx,request)=>{
     const body=taskDecision.parse(fields(request,ctx,request.body)),id=taskId.parse(request.params).taskId,
       runs=await listHostedIntakeFollowups({tenantId:ctx.actor.tenantId,root:graphRoot,...graphAccess(ctx)}),target=runs.find(row=>row.taskId===id);

@@ -6,8 +6,8 @@
    when the backend doesn't advertise database auth, none of these
    surfaces render and the app behaves exactly as before. */
 
-import { ctx, session } from "./store.js?v=phantom-live-20261205-286";
-import { accountErrorMessage, accountSignInResult } from "./account-errors.js?v=phantom-live-20261205-286";
+import { ctx, session } from "./store.js?v=phantom-live-20261205-287";
+import { accountErrorMessage, accountSignInResult } from "./account-errors.js?v=phantom-live-20261205-287";
 
 export const isDatabaseSession = () => !!ctx.session?.database;
 export const isCustomerOrgSession = () => !!(ctx.session?.database || ctx.session?.localCustomer);
@@ -21,7 +21,7 @@ function authHeaders(extra = {}) {
   return { ...extra, ...(token ? { Authorization: `Bearer ${token}` } : {}) };
 }
 
-async function api(path, { method = "GET", body, signal, businessTenant } = {}) {
+async function api(path, { method = "GET", body, signal, businessTenant, legacyCrmEnvelope = false } = {}) {
   const identity = ctx.session, token = session.token();
   const current = () => !businessTenant || (ctx.session === identity && activeOrgId() === businessTenant && session.token() === token);
   if (businessTenant !== undefined && (!businessTenant || !current())) return { status: 403, ok: false, json: { error: "workforce_scope_changed" } };
@@ -34,7 +34,7 @@ async function api(path, { method = "GET", body, signal, businessTenant } = {}) 
   });
   const json = await response.json().catch(() => ({}));
   if (!current()) return { status: 403, ok: false, json: { error: "workforce_scope_changed" } };
-  if (businessTenant && response.ok && json.tenant_id !== businessTenant) return { status: 502, ok: false, json: { error: "workforce_scope_mismatch" } };
+  if (businessTenant && response.ok && (json.tenant_id !== undefined || !legacyCrmEnvelope) && json.tenant_id !== businessTenant) return { status: 502, ok: false, json: { error: "workforce_scope_mismatch" } };
   return { status: response.status, ok: response.ok, json };
 }
 
@@ -300,11 +300,46 @@ export async function createStripeBillingPortal() {
     : { ok: false, status, error: json?.error || "stripe_portal_failed", message: json?.message || "Billing portal could not start." };
 }
 
-export async function fetchOrgCrm() {
-  const orgId = activeOrgId();
-  if (!orgId) return null;
-  const { ok, json } = await api(`/orgs/${encodeURIComponent(orgId)}/crm`);
-  return ok ? json : null;
+let crmScopeEpoch = 0;
+const crmRequests = new Set();
+if (typeof window !== "undefined") for (const name of ["pf:business-switch-start", "pf:session-change", "pagehide"]) window.addEventListener(name, () => {
+  crmScopeEpoch++;
+  for (const controller of crmRequests) controller.abort();
+  crmRequests.clear();
+});
+function crmIdentity() { return JSON.stringify([ctx.session, session.get?.(), session.token?.()]); }
+export function captureOrgCrmScope(orgId = activeOrgId()) {
+  if (!isDatabaseSession() || !orgId || orgId !== activeOrgId()) throw Object.assign(new Error("Open CRM in its original organization before saving."), { name: "AbortError", code: "CRM_SCOPE_CHANGED" });
+  return Object.freeze({ orgId, epoch: crmScopeEpoch, identity: ctx.session, signature: crmIdentity() });
+}
+export function isOrgCrmScopeCurrent(scope) { return Boolean(scope && scope.epoch === crmScopeEpoch && scope.orgId === activeOrgId() && scope.identity === ctx.session && scope.signature === crmIdentity()); }
+export function assertOrgCrmScope(scope) {
+  if (!isOrgCrmScopeCurrent(scope)) throw Object.assign(new Error("The organization or sign-in changed. Reopen CRM before saving."), { name: "AbortError", code: "CRM_SCOPE_CHANGED" });
+}
+async function crmApi(suffix, { scope = captureOrgCrmScope(), method = "GET", body, timeoutMs = 30000 } = {}) {
+  assertOrgCrmScope(scope);
+  const captured = body === undefined ? undefined : structuredClone(body), controller = new AbortController();
+  crmRequests.add(controller); const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const { ok, status, json } = await api(`/orgs/${encodeURIComponent(scope.orgId)}/crm${suffix}`, { businessTenant: scope.orgId, legacyCrmEnvelope: true, method, body: captured, signal: controller.signal });
+    assertOrgCrmScope(scope);
+    if (!ok || json?.ok !== true) return { ok: false, status, uncertain: method !== "GET" && (status >= 500 || ok), error: status === 401 ? "Sign in again before saving CRM changes." : status === 403 ? "Your current account cannot make this CRM change." : typeof json?.error === "string" ? json.error : "The CRM response could not be verified." };
+    return { ...json, ok: true, status };
+  } catch (error) {
+    assertOrgCrmScope(scope);
+    return { ok: false, status: 0, uncertain: method !== "GET", error: "CRM could not confirm this request. Check the saved contact before retrying." };
+  } finally { clearTimeout(timer); crmRequests.delete(controller); }
+}
+function crmContactResult(result, scope, contactId = "") {
+  if (!result.ok) return result;
+  if (!result.contact || result.contact.ws !== scope.orgId || typeof result.contact.id !== "string" || !result.contact.id || contactId && result.contact.id !== contactId) return { ok: false, status: 502, uncertain: true, error: "CRM returned a different contact or organization. Reload before retrying." };
+  return result;
+}
+export async function fetchOrgCrm(options = {}) {
+  const scope = options.scope || captureOrgCrmScope();
+  const result = await crmApi("", { ...options, scope });
+  if (result.ok && (!Array.isArray(result.contacts) || result.contacts.some(contact => contact.ws !== scope.orgId))) return { ok: false, status: 502, error: "CRM returned contacts for a different organization." };
+  return result;
 }
 
 export async function fetchOrgBrainPackage() {
@@ -314,40 +349,25 @@ export async function fetchOrgBrainPackage() {
   return ok ? json : null;
 }
 
-export async function saveOrgCrmSettings(settings) {
-  const orgId = activeOrgId();
-  if (!orgId) return { ok: false, error: "no_active_org" };
-  const { ok, json } = await api(`/orgs/${encodeURIComponent(orgId)}/crm/settings`, { method: "POST", body: settings });
-  return ok ? json : { ok: false, error: json?.error || "crm_settings_failed" };
+export async function saveOrgCrmSettings(settings, options = {}) { return crmApi("/settings", { ...options, method: "POST", body: settings }); }
+
+export async function createOrgCrmContact(contact, options = {}) {
+  const scope = options.scope || captureOrgCrmScope();
+  return crmContactResult(await crmApi("/contacts", { ...options, scope, method: "POST", body: contact }), scope);
 }
 
-export async function createOrgCrmContact(contact) {
-  const orgId = activeOrgId();
-  if (!orgId) return { ok: false, error: "no_active_org" };
-  const { ok, json } = await api(`/orgs/${encodeURIComponent(orgId)}/crm/contacts`, { method: "POST", body: contact });
-  return ok ? json : { ok: false, error: json?.error || "crm_contact_create_failed" };
+export async function pullOrgCrmContacts(payload, options = {}) {
+  const scope = options.scope || captureOrgCrmScope(), result = await crmApi("/pull", { ...options, scope, method: "POST", body: payload, timeoutMs: 120000 });
+  if (result.ok && (!Array.isArray(result.contacts) || result.contacts.some(contact => contact.ws !== scope.orgId))) return { ok: false, status: 502, error: "CRM returned research for a different organization." };
+  return result;
 }
 
-export async function pullOrgCrmContacts(payload) {
-  const orgId = activeOrgId();
-  if (!orgId) return { ok: false, error: "no_active_org" };
-  const { ok, json } = await api(`/orgs/${encodeURIComponent(orgId)}/crm/pull`, { method: "POST", body: payload });
-  return ok ? json : { ...json, ok: false, error: json?.message || json?.error || "crm_pull_failed" };
+export async function updateOrgCrmContact(contactId, patch, options = {}) {
+  const scope = options.scope || captureOrgCrmScope(), id = String(contactId);
+  return crmContactResult(await crmApi(`/contacts/${encodeURIComponent(id)}`, { ...options, scope, method: "PATCH", body: patch }), scope, id);
 }
 
-export async function updateOrgCrmContact(contactId, patch) {
-  const orgId = activeOrgId();
-  if (!orgId) return { ok: false, error: "no_active_org" };
-  const { ok, json } = await api(`/orgs/${encodeURIComponent(orgId)}/crm/contacts/${encodeURIComponent(contactId)}`, { method: "PATCH", body: patch });
-  return ok ? json : { ok: false, error: json?.error || "crm_contact_update_failed" };
-}
-
-export async function deleteOrgCrmContact(contactId) {
-  const orgId = activeOrgId();
-  if (!orgId) return { ok: false, error: "no_active_org" };
-  const { ok, json } = await api(`/orgs/${encodeURIComponent(orgId)}/crm/contacts/${encodeURIComponent(contactId)}`, { method: "DELETE" });
-  return ok ? json : { ok: false, error: json?.error || "crm_contact_delete_failed" };
-}
+export async function deleteOrgCrmContact(contactId, options = {}) { return crmApi(`/contacts/${encodeURIComponent(String(contactId))}`, { ...options, method: "DELETE" }); }
 
 /* ---------------- server approval queue (agent runs) ---------------- */
 

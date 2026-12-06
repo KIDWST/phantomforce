@@ -1,7 +1,7 @@
-import { createGmailMailboxClient, createGmailPopupFlow } from "./gmail-mailbox-client.js?v=phantom-live-20261205-286";
-import { mailboxEscape as esc } from "./gmail-mailbox-inbox.js?v=phantom-live-20261205-286";
-import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261205-286";
-import { gmailMailboxSetupState } from "./gmail-mailbox-setup-state.js?v=phantom-live-20261205-286";
+import { createGmailMailboxClient, createGmailPopupFlow } from "./gmail-mailbox-client.js?v=phantom-live-20261205-287";
+import { mailboxEscape as esc } from "./gmail-mailbox-inbox.js?v=phantom-live-20261205-287";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261205-287";
+import { gmailMailboxSetupState } from "./gmail-mailbox-setup-state.js?v=phantom-live-20261205-287";
 const mounted = new WeakMap();
 export function renderGmailMailboxSettings(root, options = {}) {
   mounted.get(root)?.destroy();

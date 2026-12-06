@@ -5,7 +5,7 @@ import { fileURLToPath } from "node:url";
 import { ActionSchema, type ActionPolicy, type ActionType } from "@phantomforce/contracts";
 import { getEmailDeliveryConnectorStatus, submitEmailDelivery, type EmailProviderEvent } from "../connectors/email-delivery-connector.js";
 import { assertHostedIntakeSourceProof } from "../business-workspaces/workspace-intake-store.js";
-import { graphChecksum, graphDigest, validateWorkGraph, assertWorkGraphCapacity, workGraphError, workGraphTenant, HostedFollowupMetadataSchema, HostedIntakeTaskStatusMetadataSchema, WORK_GRAPH_LIMITS, type HostedIntakeRecipeBinding } from "./work-graph-schema.js";
+import { graphChecksum, graphDigest, validateWorkGraph, assertWorkGraphCapacity, workGraphError, workGraphTenant, HostedFollowupMetadataSchema, HostedIntakeTaskStatusMetadataSchema, OrdinaryTaskManualStatusSchema, ordinaryTaskStatusPayloadDigest, ordinaryTaskStatusSummary, WORK_GRAPH_LIMITS, type HostedIntakeRecipeBinding } from "./work-graph-schema.js";
 import { graphHead, withWorkGraphGate, publishWorkGraph, recoverHostedIntakeGraph, type HostedIntakeGraphRecoveryPlan } from "./work-graph-storage.js";
 import { assertWorkforceRecoveryLease, type WorkforceRecoveryLease } from "./workforce-recovery-lease.js";
 import type { z } from "zod";
@@ -15,6 +15,7 @@ function captureInput<T extends WorkGraphAuthority>(input: T): T { const { admit
 function authority(input: WorkGraphAuthority = {}) { const admit = input.admit || (async () => {}), assertCurrent = input.assertCurrent || (() => {}); return { admit: async () => { await admit(); assertCurrent(); }, assertCurrent }; }
 type HostedFollowupMetadata = z.infer<typeof HostedFollowupMetadataSchema>;
 type HostedIntakeTaskStatusMetadata = z.infer<typeof HostedIntakeTaskStatusMetadataSchema>;
+type OrdinaryTaskManualStatus = z.infer<typeof OrdinaryTaskManualStatusSchema>;
 
 export type WorkGraphStatus =
   | "awaiting_approval"
@@ -84,6 +85,7 @@ export type WorkGraphTask = {
   actionId: string;
   title: string;
   status: "open" | "done";
+  manualStatus?: OrdinaryTaskManualStatus;
   version?: number;
   updatedAt?: string;
   dueAt: string | null;
@@ -713,6 +715,53 @@ export async function recordWorkGraphEmailProviderEvent(options: {
     });
     return { action, event, replayed: false, applied: true };
   }, options.root, options);
+}
+
+export type OrdinaryTaskDecisionReceipt = { requestId: string; decision: "handle" | "reopen"; receiptId: string; recordedAt: string; revision: number; status: "open" | "done"; externalSend: false };
+export type WorkGraphTaskSummary = { id: string; actionId: string; title: string; status: "open" | "done"; revision: number; priority: "low" | "medium" | "high"; dueAt: string | null; project: string | null; createdAt: string; updatedAt: string; origin: "ordinary" | "hosted_intake" | "unavailable"; canManage: boolean; creationReceiptId: string | null; lastDecision: OrdinaryTaskDecisionReceipt | null; intakeFocus?: { kind: "task"; taskId: string; expectedRevision: number } };
+export type WorkGraphTaskDetail = WorkGraphTaskSummary & { decisionHistory: OrdinaryTaskDecisionReceipt[] };
+function ordinaryTaskDecisionReceipt(entry: OrdinaryTaskManualStatus["decisions"][number]): OrdinaryTaskDecisionReceipt { return { requestId: entry.requestId, decision: entry.decision, receiptId: entry.receiptId, recordedAt: entry.recordedAt, revision: entry.revision, status: entry.status, externalSend: false }; }
+function taskOrigin(document: WorkGraphDocument, task: WorkGraphTask): WorkGraphTaskSummary["origin"] {
+  const parent = document.actions.find(row => row.id === task.actionId);
+  if (parent?.metadata?.hostedIntakeFollowup?.step === "task") return "hosted_intake";
+  return parent?.type === "task.create" && parent.status === "verified_complete" && parent.receipt?.artifactType === "task" && parent.receipt.artifactId === task.id && parent.policy.surface === "internal" && parent.policy.requiresApproval === false ? "ordinary" : "unavailable";
+}
+function taskProjection(document: WorkGraphDocument, task: WorkGraphTask, canManage: boolean, detail: true): WorkGraphTaskDetail;
+function taskProjection(document: WorkGraphDocument, task: WorkGraphTask, canManage: boolean, detail?: false): WorkGraphTaskSummary;
+function taskProjection(document: WorkGraphDocument, task: WorkGraphTask, canManage: boolean, detail = false): WorkGraphTaskSummary | WorkGraphTaskDetail {
+  const parent = document.actions.find(row => row.id === task.actionId), origin = taskOrigin(document, task), entries = task.manualStatus?.decisions || [], last = entries.at(-1);
+  return { id: task.id, actionId: task.actionId, title: task.title, status: task.status, revision: task.version ?? 1, priority: task.priority, dueAt: task.dueAt, project: task.project, createdAt: task.createdAt, updatedAt: task.updatedAt || task.createdAt, origin, canManage: canManage && origin === "ordinary", creationReceiptId: parent?.receipt?.id || null, lastDecision: last ? ordinaryTaskDecisionReceipt(last) : null, ...(origin === "hosted_intake" ? { intakeFocus: { kind: "task" as const, taskId: task.id, expectedRevision: task.version ?? 1 } } : {}), ...(detail ? { decisionHistory: entries.map(ordinaryTaskDecisionReceipt) } : {}) };
+}
+export async function listWorkGraphTasks(input: { tenantId: string; actorId: string; canManage: boolean; status?: "all" | "open" | "done"; root?: string } & WorkGraphAuthority) {
+  const fields = captureInput(input); if (!["all", "open", "done"].includes(fields.status || "all") || typeof fields.canManage !== "boolean") workGraphError("INPUT");
+  const document = await getWorkGraphDocument(fields.tenantId, fields.actorId, fields.root, fields), tasks = document.tasks.filter(task => !fields.status || fields.status === "all" || task.status === fields.status).slice().sort((a, b) => String(a.dueAt || "9999").localeCompare(String(b.dueAt || "9999")) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id)).map(task => taskProjection(document, task, fields.canManage));
+  const view = { tenantId: document.tenantId, canManage: fields.canManage, taskLifecycleVersion: 1 as const, document_version: document.version, checksum: document.checksum, generated_at: now(), total: tasks.length, tasks, coverage: { kind: "complete" as const, limit: WORK_GRAPH_LIMITS.artifacts, returned: tasks.length, total: tasks.length } };
+  if (Buffer.byteLength(JSON.stringify(view)) > 3 * 1024 * 1024) workGraphError("CAPACITY"); return copyWitness(document, view);
+}
+export async function getWorkGraphTask(input: { tenantId: string; actorId: string; taskId: string; canManage: boolean; root?: string } & WorkGraphAuthority) {
+  const fields = captureInput(input); if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu.test(fields.taskId) || typeof fields.canManage !== "boolean") workGraphError("INPUT");
+  const document = await getWorkGraphDocument(fields.tenantId, fields.actorId, fields.root, fields), task = document.tasks.find(row => row.id === fields.taskId); if (!task) throw Object.assign(new Error("Task unavailable."), { code: "WORKFORCE_NOT_FOUND", statusCode: 404 });
+  const view = { tenantId: document.tenantId, canManage: fields.canManage, taskLifecycleVersion: 1 as const, document_version: document.version, checksum: document.checksum, generated_at: now(), task: taskProjection(document, task, fields.canManage, true) };
+  if (Buffer.byteLength(JSON.stringify(view)) > 3 * 1024 * 1024) workGraphError("CAPACITY"); return copyWitness(document, view);
+}
+export type OrdinaryTaskDecisionInput = { tenantId: string; actorId: string; taskId: string; decision: "handle" | "reopen"; expectedRevision: number; requestId: string; root?: string; admit: () => Promise<void>; assertCurrent: () => void };
+export async function decideOrdinaryWorkGraphTask(input: OrdinaryTaskDecisionInput) {
+  const fields = captureInput(input);
+  if (typeof fields.admit !== "function" || typeof fields.assertCurrent !== "function" || typeof fields.actorId !== "string" || !/^[\x21-\x7e]{1,180}$/u.test(fields.actorId)) workGraphError("AUTHORITY");
+  if (!/^[A-Za-z0-9_-]{43}$/u.test(fields.requestId) || !/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu.test(fields.taskId) || !["handle", "reopen"].includes(fields.decision) || !Number.isSafeInteger(fields.expectedRevision) || fields.expectedRevision < 1 || fields.expectedRevision >= Number.MAX_SAFE_INTEGER) workGraphError("INPUT");
+  const saved = await mutateDocument(fields.tenantId, fields.actorId, document => {
+    fields.assertCurrent(); const task = document.tasks.find(row => row.id === fields.taskId); if (!task || taskOrigin(document, task) !== "ordinary") workGraphError("AUTHORITY");
+    const payloadDigest = ordinaryTaskStatusPayloadDigest(document.tenantId, task.id, fields.actorId, fields.requestId, fields.decision, fields.expectedRevision), existing = document.tasks.flatMap(row => row.manualStatus?.decisions || []).find(row => row.requestId === fields.requestId);
+    if (existing) { if (existing.payloadDigest !== payloadDigest || existing.actorId !== fields.actorId || existing.taskId !== task.id) workGraphError("CONFLICT"); return { tenantId: document.tenantId, taskLifecycleVersion: 1 as const, task: taskProjection(document, task, true, true), decision: ordinaryTaskDecisionReceipt(existing), replayed: true, externalSend: false as const }; }
+    const revision = task.version ?? 1, status = fields.decision === "handle" ? "done" : "open"; if (revision !== fields.expectedRevision || task.status === status || Date.now() < Date.parse(task.updatedAt || task.createdAt)) workGraphError("CONFLICT");
+    const parent = document.actions.find(row => row.id === task.actionId)!;
+    const audit = appendAudit(document, { actor: fields.actorId, actionId: parent.id, correlationId: parent.correlationId, eventType: "verified_complete", summary: ordinaryTaskStatusSummary(fields.decision, payloadDigest) });
+    const entry: OrdinaryTaskManualStatus["decisions"][number] = { taskId: task.id, actorId: fields.actorId, requestId: fields.requestId, decision: fields.decision, expectedRevision: fields.expectedRevision, previousStatus: task.status, revision: revision + 1, status, recordedAt: audit.createdAt, receiptId: randomUUID(), auditId: audit.id, payloadDigest, externalSend: false };
+    const journal = task.manualStatus || { schemaVersion: 1 as const, baseRevision: revision, baseStatus: task.status, decisions: [] };
+    task.manualStatus = { ...journal, decisions: [...journal.decisions, entry] }; task.status = status; task.version = revision + 1; task.updatedAt = audit.createdAt;
+    return { tenantId: document.tenantId, taskLifecycleVersion: 1 as const, task: taskProjection(document, task, true, true), decision: ordinaryTaskDecisionReceipt(entry), replayed: false, externalSend: false as const };
+  }, fields.root, fields);
+  return copyWitness(saved, saved.result);
 }
 
 export type HostedIntakeTaskDecisionReceipt = { actionId: string; requestId: string; decision: "handle" | "reopen"; taskRevision: number; status: "open" | "done"; recordedAt: string; receiptId: string; externalSend: false };

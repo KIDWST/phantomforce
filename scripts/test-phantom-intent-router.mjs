@@ -311,8 +311,9 @@ assert.equal(shouldAiRemember("I remember my first bike."), false, "autobiograph
 assert.equal(shouldAiRemember("Remember when we discussed pizza?"), false, "a recall question must not become saved memory");
 assert.equal(shouldAiRemember("Remember for later that my brand color is green."), true, "explicit future memory must remain durable");
 store.state.approvals = [
-  { id: "decision-1", status: "pending", title: "Approve campaign direction", detail: "Review the final creative direction.", requestedBy: "Media Lab" },
-  { id: "decision-2", status: "pending", title: "Approve campaign budget", detail: "Review the planned credit allocation.", requestedBy: "Media Lab" },
+  { id: "decision-1", ws: "phantomforce", status: "pending", title: "Approve campaign direction", detail: "Review the final creative direction.", requestedBy: "Media Lab" },
+  { id: "decision-2", ws: "phantomforce", status: "pending", title: "Approve campaign budget", detail: "Review the planned credit allocation.", requestedBy: "Media Lab" },
+  { id: "decision-foreign", ws: "other-business", status: "pending", title: "Foreign approval must stay out", requestedBy: "Other business" },
 ];
 let decisionFetchCalled = false;
 globalThis.fetch = async () => {
@@ -420,8 +421,8 @@ assert.match(candidate.say, /task|plan|talk/i, "candidate should offer choices")
 const task = handleCommand("create a task to fix the chat box spacing");
 assert.equal(task.intent.primaryIntent, "create_task");
 assert.equal(store.state.tasks.length, 1, "explicit task requests should create one task");
-assert.match(task.say, /Done — created task/i, "task creation should show compact proof");
-assert.match(task.say, /No external actions/i, "task proof should state safety");
+assert.match(task.say, /Saved a local task draft/i, "legacy task creation must identify browser-only storage");
+assert.match(task.say, /not the workspace task list/i, "a local draft cannot claim native workspace persistence");
 
 const phantomLoop = handleCommand("build me a dashboard");
 assert.equal(phantomLoop.intent.primaryIntent, "looper_build");

@@ -1,0 +1,54 @@
+import assert from "node:assert/strict";
+import { randomBytes, randomUUID } from "node:crypto";
+import { mkdtemp, readFile } from "node:fs/promises";
+import { join } from "node:path";
+import { tmpdir } from "node:os";
+import Fastify from "fastify";
+import type { AccessSession } from "../src/access/session.js";
+import { createWorkforceAuthority } from "../src/workforce/workforce-authority.js";
+import { registerWorkforceRoutes } from "../src/workforce/workforce-routes.js";
+import { proposeWorkAction } from "../src/workforce/work-graph.js";
+
+const root=await mkdtemp(join(tmpdir(),"pf-ordinary-task-http-")),tenant="client-chicagoshots",origin="https://app.phantomforce.online",nonce=()=>randomBytes(32).toString("base64url"),file=join(root,tenant+".json");
+let checks=0,providerCalls=0,role="owner",canWrite=true,loginValid=true,maintenance=true,late:undefined|(()=>Promise<void>);
+const equal=(a:unknown,b:unknown,message="")=>{assert.deepEqual(a,b,message);checks++;},ok=(value:unknown,message="")=>{assert.ok(value,message);checks++;};
+const ids={owner:"synthetic-owner-session-000",member:"synthetic-member-session-00",foreign:"synthetic-foreign-session-0"};
+function session(id:string):AccessSession{return {id:"db:"+id,userId:id===ids.owner?"owner-user":id===ids.member?"member-user":"foreign-user",authSessionId:id,label:"Synthetic DB session",role:"client",canManageAccess:false,memberships:[{orgId:id===ids.foreign?"occasionally-odd":tenant,orgName:"Synthetic",role:id===ids.owner?role:"member"}]};}
+const authority=createWorkforceAuthority({loadLogin:async id=>loginValid&&Object.values(ids).includes(id)?session(id):undefined,loadEnablingUser:async(userId,tenantId)=>({userId,tenantId,role,canWrite})});
+const app=Fastify({logger:false});
+app.addHook("preSerialization",async()=>{const run=late;late=undefined;await run?.();});
+registerWorkforceRoutes(app,{authority,graphRoot:root,maintenanceReady:()=>maintenance,authorize:(request,reply)=>{const id=String(request.headers.authorization||"").replace(/^Bearer /u,"");if(Object.values(ids).includes(id))return session(id);reply.code(401).send({ok:false});}});
+const headers=(id=ids.owner)=>({authorization:"Bearer "+id,"x-phantomforce-business":tenant,origin,"content-type":"application/json"}),json=(response:{body:string})=>JSON.parse(response.body),access={admit:async()=>{},assertCurrent:()=>{}};
+const action={type:"task.create",proposedBy:"user",rationale:"Explicit synthetic task",policy:{surface:"internal",reversible:true,requiresApproval:false},payload:{title:"Current durable task",priority:"high",project:"Synthetic operations"}} as const;
+const realFetch=globalThis.fetch;globalThis.fetch=(async()=>{providerCalls++;throw Error("Providers are forbidden in this fixture");}) as typeof fetch;
+try{
+ equal((await app.inject({url:"/api/workforce/tasks"})).statusCode,401);
+ equal((await app.inject({url:"/api/workforce/tasks",headers:headers(ids.foreign)})).statusCode,403);
+ equal((await app.inject({url:"/api/workforce/tasks?status=unknown",headers:headers()})).statusCode,400);
+ const created=await app.inject({method:"POST",url:"/api/workforce/actions",headers:headers(),payload:{action,idempotency_key:nonce()}});equal(created.statusCode,200);const createdAction=json(created).action,taskId=createdAction.receipt.artifactId,url="/api/workforce/tasks/"+taskId;
+ let response=await app.inject({url:"/api/workforce/tasks",headers:headers()}),body=json(response);equal(response.statusCode,200);equal(body.taskLifecycleVersion,1);equal(body.coverage,{kind:"complete",limit:1000,returned:1,total:1});equal(body.total,1);equal(body.tasks[0].origin,"ordinary");equal(body.tasks[0].revision,1);equal(body.tasks[0].canManage,true);ok(!Object.hasOwn(body.tasks[0],"decisionHistory"));ok(/no-store/u.test(String(response.headers["cache-control"])));ok(/^[a-f0-9]{64}$/u.test(body.checksum));ok(body.document_version>0);
+ response=await app.inject({url,headers:headers(ids.member)});equal(response.statusCode,200);equal(json(response).task.canManage,false);equal(json(response).task.decisionHistory,[]);
+ const command={decision:"handle",expectedRevision:1,requestId:nonce()};
+ equal((await app.inject({method:"POST",url:url+"/status",headers:headers(ids.member),payload:command})).statusCode,403);
+ equal((await app.inject({method:"POST",url:url+"/status",headers:{...headers(),origin:"https://evil.example"},payload:command})).statusCode,403);
+ equal((await app.inject({method:"POST",url:url+"/status",headers:headers(),payload:{...command,tenant_id:"occasionally-odd"}})).statusCode,403);
+ equal((await app.inject({method:"POST",url:url+"/status",headers:headers(),payload:{...command,requestId:"weak"}})).statusCode,400);
+ equal((await app.inject({method:"POST",url:url+"/status",headers:headers(),payload:{...command,unexpected:true}})).statusCode,400);
+ equal((await app.inject({method:"POST",url:url+"/status?unexpected=true",headers:headers(),payload:command})).statusCode,400);
+ canWrite=false;equal((await app.inject({method:"POST",url:url+"/status",headers:headers(),payload:command})).statusCode,403);response=await app.inject({url,headers:headers()});equal(response.statusCode,200);equal(json(response).task.canManage,false);canWrite=true;
+ maintenance=false;equal((await app.inject({method:"POST",url:url+"/status",headers:headers(),payload:command})).statusCode,503);equal((await app.inject({url,headers:headers()})).statusCode,200);maintenance=true;
+ response=await app.inject({method:"POST",url:url+"/status",headers:headers(),payload:command});equal(response.statusCode,200);body=json(response);equal([body.task.status,body.task.revision,body.decision.status,body.replayed,body.externalSend],["done",2,"done",false,false]);const originalReceipt=body.decision,bytes=await readFile(file);
+ response=await app.inject({method:"POST",url:url+"/status",headers:headers(),payload:command});equal(response.statusCode,200);equal(json(response).replayed,true);equal(await readFile(file),bytes);
+ equal((await app.inject({method:"POST",url:url+"/status",headers:headers(),payload:{decision:"reopen",expectedRevision:1,requestId:nonce()}})).statusCode,409);
+ response=await app.inject({method:"POST",url:url+"/status",headers:headers(),payload:{decision:"reopen",expectedRevision:2,requestId:nonce()}});equal(response.statusCode,200);equal([json(response).task.status,json(response).task.revision],["open",3]);
+ response=await app.inject({method:"POST",url:url+"/status",headers:headers(),payload:command});equal(response.statusCode,200);equal(json(response).decision,originalReceipt);equal([json(response).task.status,json(response).task.revision,json(response).replayed],["open",3,true]);equal(json(response).task.decisionHistory.length,2);
+ equal((await app.inject({url:"/api/workforce/tasks?status=done",headers:headers()})).json().total,0);
+ equal((await app.inject({url:"/api/workforce/tasks/"+randomUUID(),headers:headers()})).statusCode,404);
+ equal((await app.inject({method:"POST",url:url+"/decision",headers:headers(),payload:{decision:"handle",expectedRevision:3,requestId:nonce()}})).statusCode,404,"Ordinary tasks cannot enter protected intake decisions");
+ response=await app.inject({url:"/api/workforce/actions/"+createdAction.id,headers:headers()});equal(json(response).action.receipt,createdAction.receipt,"Manual status leaves original creation receipt intact");
+ late=async()=>{role="member";};response=await app.inject({url,headers:headers()});equal(response.statusCode,403,"Late demotion purges already prepared private task response");ok(!response.body.includes("Current durable task"));role="owner";
+ late=async()=>{loginValid=false;};response=await app.inject({url:"/api/workforce/tasks",headers:headers()});equal(response.statusCode,403);ok(!response.body.includes("Current durable task"));loginValid=true;
+ late=async()=>{await proposeWorkAction({tenantId:tenant,actor:"owner-user",root,...access,idempotencyKey:nonce(),action:{...action,payload:{...action.payload,title:"Concurrent sibling"}}});};response=await app.inject({url,headers:headers()});equal(response.statusCode,409,"Final response refuses stale graph head after another writer");ok(!response.body.includes("Current durable task"));
+ const lostCommand={decision:"handle",expectedRevision:3,requestId:nonce()};late=async()=>{role="member";};response=await app.inject({method:"POST",url:url+"/status",headers:headers(),payload:lostCommand});equal(response.statusCode,403,"Post-publish authority loss returns no stale success");role="owner";response=await app.inject({method:"POST",url:url+"/status",headers:headers(),payload:lostCommand});equal(response.statusCode,200);equal(json(response).replayed,true);equal(json(response).task.revision,4);
+ equal(providerCalls,0);console.log(JSON.stringify({ok:true,suite:"ordinary-task-http",checks,providerCalls,nativeServerStarted:false}));
+}finally{globalThis.fetch=realFetch;await app.close();}

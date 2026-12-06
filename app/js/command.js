@@ -12,12 +12,13 @@ import {
   recentChatTurns, addMemory,
   ctx, session, loadPhantomLoop, savePhantomLoop, loopProviderName, modelDisplayLabel,
   getPhantomLaneTarget, loadPhantomLaneConfig, workspaceStorageGetItem, workspaceStorageSetItem, wsName,
-} from "./store.js?v=phantom-live-20261205-286";
-import { classifyPhantomIntent as classifyRaw, deriveActionContract } from "./intent-router.js?v=phantom-live-20261205-286";
-import { baseSiteDraft, ensureSiteDesign, applyWebsitePrompt } from "./workspaces.js?v=phantom-live-20261205-286";
-import { parseInvoiceRequest, createInvoiceFromDraft, invoiceCard, fmtMoneyMinor } from "./invoices.js?v=phantom-live-20261205-286";
-import { buildPromptIntegrityEnvelope } from "./prompt-integrity.js?v=phantom-live-20261205-286";
-import { buildAiRuntimeRequest, waitForAiRuntimeSave } from "./ai-runtime.js?v=phantom-live-20261205-286";
+} from "./store.js?v=phantom-live-20261205-287";
+import { classifyPhantomIntent as classifyRaw, deriveActionContract } from "./intent-router.js?v=phantom-live-20261205-287";
+import { baseSiteDraft, ensureSiteDesign, applyWebsitePrompt } from "./workspaces.js?v=phantom-live-20261205-287";
+import { parseInvoiceRequest, createInvoiceFromDraft, invoiceCard, fmtMoneyMinor } from "./invoices.js?v=phantom-live-20261205-287";
+import { buildPromptIntegrityEnvelope } from "./prompt-integrity.js?v=phantom-live-20261205-287";
+import { buildAiRuntimeRequest, waitForAiRuntimeSave } from "./ai-runtime.js?v=phantom-live-20261205-287";
+import { createWorkforceClient } from "./workforce-client.js?v=phantom-live-20261205-287";
 const classifyPhantomIntent = (text) => deriveActionContract(classifyRaw(text));
 
 /* Cross-surface handoff: chat tells the Websites page which project to focus
@@ -1009,7 +1010,7 @@ function createTaskDraft(draft) {
   };
   store.state.tasks = Array.isArray(store.state.tasks) ? store.state.tasks : [];
   store.state.tasks.unshift(t);
-  pushActivity("Task Router", `created task "${t.title}".`, ws);
+  pushActivity("Task Router", `saved local task draft "${t.title}".`, ws);
   store.save();
   return t;
 }
@@ -1514,8 +1515,8 @@ function intentResponse(intent, text, settings = null) {
   if (intent.primaryIntent === "create_task") {
     const t = createTaskDraft(intent.taskDraft);
     return {
-      say: `Done — created task "${t.title}". Priority: ${t.priority === "high" ? "High" : "Normal"}. Source: explicit request. No external actions.`,
-      cards: [card("Task", t.title, t.detail, [openAction("Open Workers", "workforce")], `Priority: ${t.priority}`)],
+      say: `Saved a local task draft: "${t.title}". It is stored in this browser, not the workspace task list.`,
+      cards: [card("Local task draft", t.title, t.detail, [openAction("Open Workers", "workforce")], `Priority: ${t.priority}`)],
       open: null,
     };
   }
@@ -1981,6 +1982,23 @@ export async function handleSmartCommand(raw, options = {}) {
   const text = (raw || "").trim();
   const intent = classifyPhantomIntent(text);
   const settings = loadRuntimeAiSettings();
+
+  if (intent.primaryIntent === "create_task" && ctx.session?.database) {
+    const captured = { tenant: currentTenantId(), token: session.token(), identity: ctx.session, sessionId: ctx.session.sessionId || '', userId: ctx.session.userId, orgId: ctx.session.orgId, role: ctx.session.orgRole };
+    const current = () => captured.tenant === currentTenantId() && captured.token === session.token() && captured.identity === ctx.session && captured.sessionId === (ctx.session?.sessionId || '') && captured.userId === ctx.session?.userId && captured.orgId === ctx.session?.orgId && captured.role === ctx.session?.orgRole;
+    const attention = message => ({ say: message, cards: [], open: null, noLocalFallback: true, intent });
+    let client;
+    try {
+      if (!captured.token || captured.orgId !== captured.tenant || !['owner', 'admin'].includes(captured.role)) return attention("An owner or admin with current workspace write access can save this task. No local draft was created.");
+      client = createWorkforceClient({ tenantId: captured.tenant, getTenant: currentTenantId, getToken: () => session.token(), getSessionId: () => ctx.session?.sessionId || '', getIdentity: () => ctx.session, isActive: current });
+      const result = await client.createTask({ title: intent.taskDraft?.title || 'New task', priority: /high priority|urgent|asap/i.test(intent.taskDraft?.detail || text) ? 'high' : 'medium' });
+      if (!current()) return attention("Workspace or sign-in changed. Reopen the current workspace task list to check the saved result.");
+      if (!result.task) return { ...attention("The task request was saved for review. A task has not been confirmed yet."), cards: [card("Task request", result.action.payload.title, "Review the request in the work queue.", [])] };
+      return { say: `Task saved: "${result.task.title}". Current status: ${result.task.status === 'done' ? 'Done' : 'Open'}.`, cards: [card("Saved workspace task", result.task.title, "This is an internal task. Saving it does not perform the follow-up.", [])], open: 'planner', nextTask: { taskId: result.task.id, expectedRevision: result.task.revision }, isTaskFocusCurrent: current, noLocalFallback: true, intent };
+    } catch {
+      return attention(current() ? "The save response could not be verified. Check the saved workspace task list before creating another task." : "Workspace or sign-in changed. Reopen the current workspace task list to check the saved result.");
+    } finally { client?.destroy(); }
+  }
 
   /* Media generation is a first-class action, not a chat question. Dispatch
      it before Hermes text routing so no text-only provider can answer with a

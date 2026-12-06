@@ -4,6 +4,54 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "acknowledged-crm-and-durable-task-lifecycle",
+      "status": "active",
+      "title": "CRM saves and daily task status follow durable evidence",
+      "ownerDecision": "December 5, 2026: Continue PhantomForce as a useful daily business workspace. CRM edits and follow-ups must wait for the exact saved contact, preserve failed edits and never infer success. Ordinary tasks use the existing WorkGraph with current manager authority, exact task revisions and replayable original request receipts. Saving a task is not finishing the work. AI and command handoffs must resolve exact task identity and remain in the original workspace/sign-in lifetime. Preserve hosted intake protections, local draft labeling, all editors and existing publishing. Customer businesses use their permitted Studio assistant; do not grant internal Planner access.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/orgs.js",
+          "pattern": "captureOrgCrmScope[\\s\\S]*assertOrgCrmScope[\\s\\S]*function crmContactResult[\\s\\S]*contact\\.ws !== scope\\.orgId",
+          "description": "CRM transport accepts only the captured organization and exact saved contact acknowledgment."
+        },
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "async function runCrmMutation[\\s\\S]*await request\\(\\); assertCrmUiScope\\(scope\\)[\\s\\S]*commit\\(result\\); assertCrmUiScope\\(scope\\)",
+          "description": "CRM local commits pass through the acknowledged, scoped mutation path."
+        },
+        {
+          "file": "server/src/workforce/work-graph.ts",
+          "pattern": "function taskOrigin[\\s\\S]*decideOrdinaryWorkGraphTask[\\s\\S]*existing\\.payloadDigest !== payloadDigest[\\s\\S]*revision !== fields\\.expectedRevision",
+          "description": "Only original ordinary task lineage can enter exact-revision, actor-bound idempotent status changes."
+        },
+        {
+          "file": "server/src/workforce/workforce-routes.ts",
+          "pattern": "\"/api/workforce/tasks/:taskId/status\"[\\s\\S]*route\\(\"manage\"[\\s\\S]*decideOrdinaryWorkGraphTask",
+          "description": "Native manager authority is required for ordinary task status."
+        },
+        {
+          "file": "app/js/workforce-client.js",
+          "pattern": "async retryTaskDecision[\\s\\S]*async createTask[\\s\\S]*ordinary-task:[\\s\\S]*current\\.creationReceiptId !== created\\.receipt\\.id",
+          "description": "Uncertain status writes reuse the original request; exact created task receipt identity is verified."
+        },
+        {
+          "file": "app/js/main.js",
+          "pattern": "function captureCommandScope[\\s\\S]*ctx\\.session\\?\\.sessionId === sessionId[\\s\\S]*function openCommandResult[\\s\\S]*result\\?\\.nextTask",
+          "description": "Original identity/session and delayed command results gate task navigation."
+        },
+        {
+          "file": "app/js/main.js",
+          "pattern": "route: \\(\\) => isOwnerOperator\\(\\) \\? 'planner' : 'phantomai'",
+          "description": "Task handoffs retain permitted operator/customer navigation."
+        },
+        {
+          "file": "scripts/test-ordinary-task-navigation.mjs",
+          "pattern": "captureCommandScope[\\s\\S]*openDecisionTask",
+          "description": "Production handoff functions are exercised with exact and stale native identities."
+        }
+      ]
+    },
+    {
       "id": "saved-multi-platform-drafts-and-explicit-scheduling",
       "status": "active",
       "title": "Real saved drafts with separate reviewed Metricool publishing",
@@ -418,7 +466,7 @@
         },
         {
           "file": "app/js/business-workflow-focus.js",
-          "pattern": "targetRoute = 'business-overview'[\\s\\S]*generation === revision[\\s\\S]*same\\(captured\\)",
+          "pattern": "route = 'business-overview'[\\s\\S]*allowedRoutes\\.includes\\(destination\\)[\\s\\S]*targetRoute = destination[\\s\\S]*generation === revision[\\s\\S]*same\\(captured\\)",
           "description": "Typed task/review focus is one-shot and tied to the original workspace and sign-in."
         },
         {
@@ -5261,12 +5309,12 @@
       "id": "autopilot-attention-and-connection-recovery",
       "status": "active",
       "title": "Needs Attention is an operator queue and connection failures explain their recovery",
-      "ownerDecision": "PhantomForce should feel AI-operated: users monitor while Phantom triages real organization records and brain signals, completes safe internal work individually or in one bulk pass, and leaves consequential external actions behind explicit owner approval gates. Every attention item must retain an easy AI or truthful manual path. Retryable internal failures use real run endpoints, platform-wide automation repair remains owner-only, and broken connection cards must never be disabled dead ends—they state the reason, the exact next step, and whether the platform owner is required.",
+      "ownerDecision": "PhantomForce should feel AI-operated: users monitor while Phantom triages real organization records and brain signals, completes safe internal work individually or in one bulk pass, and leaves consequential external actions behind explicit owner approval gates. Every attention item must retain an easy AI or truthful manual path. Retryable internal failures use real run endpoints, platform-wide automation repair remains owner-only, and broken connection cards must never be disabled dead ends—they state the reason, the exact next step, and whether the platform owner is required. December 5 correction: retrieved recommendations are a snapshot. Replace unsupported already-triaged/complete-all claims with Request next steps while retaining the safe preparation dispatch and existing consequential-action gates.",
       "requiredPatterns": [
         {
           "file": "app/js/planner.js",
-          "pattern": "Do not send, publish, deploy, spend, delete, change credentials, or approve[\\s\\S]*AI complete all safe work[\\s\\S]*Needs attention—already triaged",
-          "description": "Planner retains one-click safe operation, real triage, and explicit consequential-action gates."
+          "pattern": "Do not send, publish, deploy, spend, delete, change credentials, or approve[\\s\\S]*Request next steps[\\s\\S]*Consequential actions still require approval[\\s\\S]*opts\\.runAI\\(operatorPrompt",
+          "description": "Planner retains user-requested preparation, actual request dispatch and explicit consequential-action gates without claiming automatic triage or completion."
         },
         {
           "file": "app/js/planner.js",
@@ -5295,7 +5343,7 @@
         },
         {
           "file": "scripts/test-autopilot-attention.mjs",
-          "pattern": "one-click safe bulk completion[\\s\\S]*actual submission pipeline[\\s\\S]*owner escalation action[\\s\\S]*Approval signals must stay owner-gated",
+          "pattern": "explicit preparation request without claiming completion[\\s\\S]*actual submission pipeline[\\s\\S]*owner escalation action[\\s\\S]*Approval signals must stay owner-gated",
           "description": "A focused release gate protects the AI-operated attention and recovery contract."
         }
       ],
@@ -5304,6 +5352,11 @@
           "file": "app/js/planner.js",
           "pattern": "Today needs attention here",
           "description": "Planner cannot regress to a passive attention list without operator actions."
+        },
+        {
+          "file": "app/js/planner.js",
+          "pattern": "AI complete all safe work|Needs attention—already triaged|Everything is under control",
+          "description": "Unverified activity and task completion must not return as static Planner claims."
         }
       ]
     },

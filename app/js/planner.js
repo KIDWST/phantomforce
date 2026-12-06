@@ -1,11 +1,12 @@
 import {
   store, uid, visible, moneyView, todaysPlan, currentWs, wsName, pushActivity,
-  workspaceStorageGetItem, workspaceStorageSetItem, session,
-} from "./store.js?v=phantom-live-20261205-286";
+  workspaceStorageGetItem, workspaceStorageSetItem, session, ctx, currentTenantId,
+} from "./store.js?v=phantom-live-20261205-287";
+import { mountWorkforceQueue } from "./workforce-queue.js?v=phantom-live-20261205-287";
 import {
   brainContractAttentionItems, cachedBrainContract, cachedOrganizationPulse,
   loadBrainContract, loadOrganizationPulse, organizationPulseState,
-} from "./organizationpulse.js?v=phantom-live-20261205-286";
+} from "./organizationpulse.js?v=phantom-live-20261205-287";
 
 const PLANNER_ITEMS_KEY = "pf.aiPlanner.items.v1";
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
@@ -16,25 +17,33 @@ const addDays = (base, days) => {
   return date;
 };
 const plannerRuntime = { notice: "", tone: "", running: false };
+const plannerViews = new WeakMap();
+let plannerRuntimeScope = null;
+const plannerScope = () => ({ tenantId: currentTenantId(), token: session.token(), identity: ctx.session, sessionId: ctx.session?.sessionId || '' });
+const samePlannerScope = (a, b) => a && b && a.tenantId === b.tenantId && a.token === b.token && a.identity === b.identity && a.sessionId === b.sessionId;
+const assertPlannerScope = scope => { if (!samePlannerScope(scope, plannerScope())) throw Object.assign(new Error('Workspace or sign-in changed.'), { name: 'AbortError' }); };
 
-function authHeaders(json = false) {
-  const token = typeof session?.token === "function" ? session.token() : "";
-  const sessionId = typeof session?.get === "function" ? session.get()?.sessionId : "";
+function authHeaders(json = false, scope = plannerScope()) {
+  const { token, sessionId, tenantId } = scope;
   return {
+    "x-phantomforce-business": tenantId,
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...(sessionId ? { "x-phantomforce-session": sessionId } : {}),
     ...(json ? { "Content-Type": "application/json" } : {}),
   };
 }
 
-async function plannerApi(path, options = {}) {
-  const response = await fetch(path, { ...options, headers: { ...authHeaders(Boolean(options.body)), ...(options.headers || {}) } });
+async function plannerApi(path, options = {}, scope = plannerScope()) {
+  assertPlannerScope(scope);
+  const response = await fetch(path, { ...options, headers: { ...(options.headers || {}), ...authHeaders(Boolean(options.body), scope) } });
+  assertPlannerScope(scope);
   const payload = await response.json().catch(() => ({}));
+  assertPlannerScope(scope);
   if (!response.ok) throw new Error(typeof payload?.error === "string" ? payload.error : `Operation failed (${response.status}).`);
   return payload;
 }
 
-function hydratePlannerIntelligence(paint, { force = false } = {}) {
+function hydratePlannerIntelligence(paint, { force = false, isCurrent = () => true } = {}) {
   const state = organizationPulseState();
   if (!session.token() || plannerRuntime.running) return;
   const needsLoad = force || !cachedOrganizationPulse() || !cachedBrainContract();
@@ -44,6 +53,7 @@ function hydratePlannerIntelligence(paint, { force = false } = {}) {
     loadOrganizationPulse({ force }).catch(() => null),
     loadBrainContract({ force }).catch(() => null),
   ]).finally(() => {
+    if (!isCurrent()) return;
     plannerRuntime.running = false;
     paint();
   });
@@ -120,15 +130,15 @@ function aiPrepQueue(signals) {
   });
   if (signals.dueTasks.length) items.push({
     id: "tasks",
-    title: "Turn loose tasks into a work block",
-    detail: `${signals.dueTasks.length} task${signals.dueTasks.length === 1 ? "" : "s"} are ready. Batch them into one focused block.`,
+    title: "Review local task drafts",
+    detail: `${signals.dueTasks.length} task${signals.dueTasks.length === 1 ? "" : "s"} are saved locally. Review them as planning drafts.`,
     open: "workforce",
     priority: "medium",
   });
   if (!signals.activeAutomations.length) items.push({
     id: "automations",
-    title: "Turn on baseline automation coverage",
-    detail: "Stock automation bundles exist, but none are active in this workspace.",
+    title: "Review automation setup",
+    detail: "No active automation configuration appears in these saved browser records. Open Automations to verify available runtime.",
     open: "automation",
     priority: "high",
   });
@@ -180,7 +190,7 @@ function manualAttentionAction(item) {
     task.status = "done";
     task.completedAt = now;
     task.updatedAt = now;
-    pushActivity("Planner", `manually completed task "${task.title}".`, currentWs());
+    pushActivity("Planner", `marked local task draft "${task.title}" done.`, currentWs());
     store.save();
     return true;
   }
@@ -191,31 +201,33 @@ function manualAttentionAction(item) {
     lead.lastContactAt = now;
     lead.due = isoDay(addDays(new Date(), 7));
     lead.next = "Review the next touch in one week";
-    pushActivity("Planner", `recorded a completed follow-up for ${lead.name}.`, currentWs());
+    pushActivity("Planner", `recorded a local follow-up note for ${lead.name}.`, currentWs());
     store.save();
     return true;
   }
   return false;
 }
 
-async function retryFailedRuns() {
+async function retryFailedRuns(scope) {
+  assertPlannerScope(scope);
   const pulse = cachedOrganizationPulse();
   const failed = pulse?.agentRuns?.available
     ? (pulse.agentRuns.recent || []).filter((run) => run.state === "failed")
     : [];
-  const results = await Promise.allSettled(failed.map((run) => plannerApi(`/phantom-ai/runs/${encodeURIComponent(run.id)}/retry`, { method: "POST" })));
+  const results = await Promise.allSettled(failed.map((run) => plannerApi(`/phantom-ai/runs/${encodeURIComponent(run.id)}/retry`, { method: "POST" }, scope)));
+  assertPlannerScope(scope);
   return { attempted: failed.length, succeeded: results.filter((result) => result.status === "fulfilled").length };
 }
 
-async function runDirectRepair(item) {
+async function runDirectRepair(item, scope) {
   if (item.repairId) {
-    await plannerApi(`/phantom-ai/automations/${encodeURIComponent(item.repairId)}/run`, { method: "POST" });
-    return "Workflow rerun finished and its proof was refreshed.";
+    await plannerApi(`/phantom-ai/automations/${encodeURIComponent(item.repairId)}/run`, { method: "POST" }, scope);
+    return "Workflow rerun request accepted. Check its run result before treating the work as complete.";
   }
   if (item.retryFailedRuns) {
-    const result = await retryFailedRuns();
+    const result = await retryFailedRuns(scope);
     return result.attempted
-      ? `${result.succeeded}/${result.attempted} failed run${result.attempted === 1 ? "" : "s"} safely retried.`
+      ? `${result.succeeded}/${result.attempted} retry request${result.attempted === 1 ? "" : "s"} accepted. Check the saved run results.`
       : "No retryable failed runs remain.";
   }
   return "";
@@ -229,11 +241,11 @@ function attentionCard(item) {
       <small>${esc(item.kind || "signal")} · ${esc(item.source || "Phantom")}</small>
       <b>${esc(item.title)}</b>
       <p>${esc(item.detail || "Phantom has enough context to prepare the next safe step.")}</p>
-      <span>${item.approvalRequired ? "Owner gate preserved" : item.aiAction === "handle" ? "AI can handle" : "AI can prepare"}</span>
+      <span>${item.approvalRequired ? "Existing approval gate" : "Preparation or an explicit request is needed"}</span>
     </div>
     <div class="planner-attention-actions">
-      ${directRepair ? `<button class="btn btn-primary" type="button" data-pl-repair="${esc(item.id)}">${item.retryFailedRuns ? "Retry safely" : "Repair now"}</button>` : `<button class="btn btn-primary" type="button" data-pl-ai="${esc(item.id)}">${item.aiAction === "handle" ? "AI handle" : "AI prepare"}</button>`}
-      ${manual ? `<button class="btn btn-quiet" type="button" data-pl-manual="${esc(item.id)}">${item.manualAction === "done" ? "Mark done" : "Follow-up done"}</button>` : ""}
+      ${directRepair ? `<button class="btn btn-primary" type="button" data-pl-repair="${esc(item.id)}">${item.retryFailedRuns ? "Request retries" : "Request rerun"}</button>` : `<button class="btn btn-primary" type="button" data-pl-ai="${esc(item.id)}">Request preparation</button>`}
+      ${manual ? `<button class="btn btn-quiet" type="button" data-pl-manual="${esc(item.id)}">${item.manualAction === "done" ? "Mark local draft done" : "Record local follow-up note"}</button>` : ""}
       <button class="btn btn-quiet" type="button" data-open-ws="${esc(item.open || "phantomai")}">Open</button>
     </div>
   </article>`;
@@ -265,7 +277,7 @@ function plannerItemCard(item) {
       ${item.notes ? `<p>${esc(item.notes)}</p>` : ""}
     </div>
     <div class="planner-item-actions">
-      <button class="btn btn-quiet" type="button" data-pl-done="${esc(item.id)}">${item.status === "done" ? "Reopen" : "Done"}</button>
+      <button class="btn btn-quiet" type="button" data-pl-done="${esc(item.id)}">${item.status === "done" ? "Reopen local draft" : "Mark local draft done"}</button>
       <button class="btn btn-quiet" type="button" data-pl-delete="${esc(item.id)}">Remove</button>
     </div>
   </article>`;
@@ -277,7 +289,7 @@ function weekBoard(items, signals) {
     id: item.id,
     date: item.due || item.date || item.at,
     title: item.title || item.name || item.next || "Business item",
-    type: item.name ? "CRM" : "Task",
+    type: item.name ? "CRM" : "Local task draft",
   })).filter((item) => item.date);
   return `<section class="planner-card planner-week">
     <div class="planner-card-head">
@@ -303,7 +315,7 @@ function weekBoard(items, signals) {
 
 function plannerForm() {
   return `<section class="planner-card planner-add">
-    <div class="planner-card-head"><div><p>Manual or AI-prepped</p><h3>Add a planning block</h3></div></div>
+    <div class="planner-card-head"><div><p>Local browser draft</p><h3>Add a planning block</h3></div></div>
     <form data-pl-form>
       <label>Title<input data-pl-title required placeholder="Review ChicagoShots follow-ups" /></label>
       <label>Type<select data-pl-type><option>Focus</option><option>CRM</option><option>Accounting</option><option>Security</option><option>Content</option><option>Website</option></select></label>
@@ -316,37 +328,45 @@ function plannerForm() {
 }
 
 export function renderPlanner(el, opts = {}) {
+  const scope = plannerScope();
+  if (!samePlannerScope(plannerRuntimeScope, scope)) { Object.assign(plannerRuntime, { notice: '', tone: '', running: false }); plannerRuntimeScope = scope; }
+  let view = plannerViews.get(el);
+  if (view && (!samePlannerScope(view.scope, scope) || !view.host.isConnected)) { view.controller?.destroy(); plannerViews.delete(el); view = null; }
+  if (!view) { view = { scope, host: el.ownerDocument.createElement('div'), controller: null, options: opts, initialConsumed: false }; plannerViews.set(el, view); }
+  view.options = opts;
+  const current = () => plannerViews.get(el) === view && el.isConnected && samePlannerScope(scope, plannerScope()) && (view.options.isActive?.() ?? true);
   const notify = opts.notify || (() => {});
-  const paint = () => renderPlanner(el, opts);
+  const paint = () => { if (current()) renderPlanner(el, view.options); };
   const items = loadPlannerItems();
   const signals = plannerSignals();
   const prep = aiPrepQueue(signals);
   const plan = todaysPlan();
   const attention = attentionQueue(plan, { ownerOperator: opts.isOwnerOperator === true });
   const pulse = cachedOrganizationPulse();
-  const serverRunning = pulse?.agentRuns?.available ? Number(pulse.agentRuns.running || 0) : 0;
+  const serverRunning = pulse?.agentRuns?.available === true && Number.isSafeInteger(pulse.agentRuns.running) && pulse.agentRuns.running >= 0 ? pulse.agentRuns.running : null;
   const aiReady = typeof opts.runAI === "function";
   const workspaceLabel = wsName(currentWs());
 
-  el.innerHTML = `<div class="planner">
+  view.host.remove();
+  el.innerHTML = `<div class="planner"><div data-pl-taskdesk></div>
     <section class="planner-hero">
       <div>
         <p>AI planner · ${esc(workspaceLabel)}</p>
-        <h2>Monitor the business. Phantom runs the routine.</h2>
-        <span>Phantom watches approvals, CRM, accounting, tasks, schedules, content, sites, and system health—then handles safe work and brings only consequential decisions back to you.</span>
+        <h2>Plan the next step. Keep saved work visible.</h2>
+        <span>Manage saved workspace tasks above, review retrieved signals, and prepare explicit requests. Provider actions keep their existing approval gates.</span>
       </div>
       <div class="planner-metrics">
-        ${metricCard("Needs attention", attention.length, attention.length ? "real records + live signals" : "all clear")}
-        ${metricCard("AI running", serverRunning, serverRunning ? "working in background" : "ready for work")}
-        ${metricCard("Owner decisions", signals.approvals.length, "never auto-approved")}
-        ${metricCard("Automations", signals.activeAutomations.length, `${signals.stockAutomations.length} stocked`)}
+        ${metricCard("Saved attention items", attention.length, "browser records and retrieved snapshots")}
+        ${metricCard("Reported running", serverRunning === null ? "Unknown" : serverRunning, serverRunning === null ? "Live activity not verified" : "last retrieved run snapshot")}
+        ${metricCard("Saved approvals", signals.approvals.length, "saved entries; current approval is checked separately")}
+        ${metricCard("Configured automations", signals.activeAutomations.length, "configuration is not proof of execution")}
       </div>
     </section>
     <section class="planner-autopilot ${attention.length ? "has-work" : "is-clear"}" aria-label="Phantom Autopilot">
-      <div class="planner-autopilot-state"><span class="planner-autopilot-orb" aria-hidden="true"></span><div><p>Phantom Autopilot</p><h3>${attention.length ? `${attention.length} item${attention.length === 1 ? "" : "s"} triaged` : "Everything is under control"}</h3><span>${attention.length ? "Safe internal work can run together. External actions stay queued for your approval." : "Phantom is watching live organization records and will surface only real work."}</span></div></div>
+      <div class="planner-autopilot-state"><span class="planner-autopilot-orb" aria-hidden="true"></span><div><p>Review saved signals</p><h3>${attention.length ? `${attention.length} item${attention.length === 1 ? "" : "s"} to review` : "No items in this snapshot"}</h3><span>Recommendations are not completed work. App connections and execution are checked separately.</span></div></div>
       <div class="planner-autopilot-actions">
-        <button class="btn btn-primary" type="button" data-pl-run-all ${!attention.length || !aiReady || plannerRuntime.running ? "disabled" : ""}>${plannerRuntime.running ? "Working…" : "AI complete all safe work"}</button>
-        <button class="btn btn-quiet" type="button" data-pl-refresh ${plannerRuntime.running ? "disabled" : ""}>Recheck everything</button>
+        <button class="btn btn-primary" type="button" data-pl-run-all ${!attention.length || !aiReady || plannerRuntime.running ? "disabled" : ""}>${plannerRuntime.running ? "Working…" : "Request next steps"}</button>
+        <button class="btn btn-quiet" type="button" data-pl-refresh ${plannerRuntime.running ? "disabled" : ""}>Refresh snapshots</button>
       </div>
     </section>
     ${plannerRuntime.notice ? `<div class="planner-operation-notice is-${esc(plannerRuntime.tone || "info")}" role="status">${esc(plannerRuntime.notice)}</div>` : ""}
@@ -354,17 +374,17 @@ export function renderPlanner(el, opts = {}) {
       <div class="planner-main">
         <section class="planner-card planner-brief">
           <div class="planner-card-head">
-            <div><p>AI operating queue</p><h3>Needs attention—already triaged</h3></div>
-            <span class="planner-live-state"><i></i>${session.token() ? "Live organization brain" : "Local workspace monitor"}</span>
+            <div><p>Saved recommendations</p><h3>Items to review</h3></div>
+            <span class="planner-live-state"><i></i>${pulse ? "Retrieved organization snapshot" : "Organization snapshot not checked"}</span>
           </div>
           <div class="planner-brief-list planner-attention-list">
-            ${attention.length ? attention.map(attentionCard).join("") : `<div class="planner-clear"><b>No work needs you right now.</b><span>Phantom will continue monitoring connections, failed runs, approvals, clients, finance, security, and scheduled work.</span></div>`}
+            ${attention.length ? attention.map(attentionCard).join("") : `<div class="planner-clear"><b>No recommendations in the current snapshot.</b><span>This does not verify that all work is complete or that app connections are ready.</span></div>`}
           </div>
         </section>
         ${weekBoard(items, signals)}
         <section class="planner-card">
-          <div class="planner-card-head"><div><p>Automation stock</p><h3>Baseline coverage for this organization</h3></div><button class="btn btn-quiet" type="button" data-open-ws="automation">Open Automations</button></div>
-          <div class="planner-auto-grid">${signals.stockAutomations.map(automationBundleCard).join("")}</div>
+          <div class="planner-card-head"><div><p>Saved automation configuration</p><h3>Configuration records for this workspace</h3></div><button class="btn btn-quiet" type="button" data-open-ws="automation">Open Automations</button></div>
+          <div class="planner-auto-grid">${signals.stockAutomations.length ? signals.stockAutomations.map(automationBundleCard).join("") : '<p class="planner-empty">No saved bundles appear here. Check Automations for current setup and execution.</p>'}</div>
         </section>
       </div>
       <aside class="planner-side">
@@ -376,39 +396,42 @@ export function renderPlanner(el, opts = {}) {
         </section>
         ${plannerForm()}
         <section class="planner-card">
-          <div class="planner-card-head"><div><p>Saved plan</p><h3>Workspace blocks</h3></div></div>
-          <div class="planner-item-list">${items.length ? items.map(plannerItemCard).join("") : `<p class="planner-empty">Nothing saved yet. Use AI prep or add a planning block.</p>`}</div>
+          <div class="planner-card-head"><div><p>Local planning drafts</p><h3>Browser workspace blocks</h3></div></div>
+          <div class="planner-item-list">${items.length ? items.map(plannerItemCard).join("") : `<p class="planner-empty">No local planning drafts saved. These browser blocks are separate from the durable task list above.</p>`}</div>
         </section>
       </aside>
     </section>
   </div>`;
 
   el.querySelector("[data-pl-refresh]")?.addEventListener("click", () => {
+    if (!current()) return;
     plannerRuntime.notice = "Rechecking live records, system health, and the organization brain…";
     plannerRuntime.tone = "info";
-    hydratePlannerIntelligence(paint, { force: true });
+    hydratePlannerIntelligence(paint, { force: true, isCurrent: current });
     paint();
   });
 
   el.querySelector("[data-pl-run-all]")?.addEventListener("click", async () => {
-    if (!attention.length || !aiReady || plannerRuntime.running) return;
+    if (!current() || !attention.length || !aiReady || plannerRuntime.running) return;
     plannerRuntime.running = true;
-    plannerRuntime.notice = `Phantom is handling ${attention.length} attention item${attention.length === 1 ? "" : "s"}. Consequential actions will wait for approval.`;
+    plannerRuntime.notice = `Requesting next steps for ${attention.length} saved attention item${attention.length === 1 ? "" : "s"}. Consequential actions still require approval.`;
     plannerRuntime.tone = "working";
     paint();
     const direct = attention.filter((item) => item.repairId || item.retryFailedRuns);
-    const directResults = await Promise.allSettled(direct.map(runDirectRepair));
+    const directResults = await Promise.allSettled(direct.map(item => runDirectRepair(item, scope)));
+    if (!current()) return;
     const repaired = directResults.filter((result) => result.status === "fulfilled").length;
     const queued = opts.runAI(operatorPrompt(attention, "bulk"), { autoSubmit: true, source: "Needs attention" });
     plannerRuntime.running = false;
-    plannerRuntime.notice = `${repaired ? `${repaired} retryable system item${repaired === 1 ? "" : "s"} restarted. ` : ""}${queued ? "PhantomBot is completing the remaining safe work now; owner gates are preserved." : "Open PhantomBot to complete the prepared work."}`;
+    plannerRuntime.notice = `${repaired ? `${repaired} retryable system item${repaired === 1 ? "" : "s"} requests accepted. ` : ""}${queued ? "Preparation was requested. Check the resulting records before treating work as complete." : "Open PhantomBot to review the preparation request."}`;
     plannerRuntime.tone = queued ? "success" : "warn";
-    pushActivity("Phantom Autopilot", `started a bulk safe-work pass for ${attention.length} attention item${attention.length === 1 ? "" : "s"}.`, currentWs());
+    pushActivity("Phantom Autopilot", `started a bulk preparation request for ${attention.length} attention item${attention.length === 1 ? "" : "s"}.`, currentWs());
     store.save();
   });
 
   el.querySelectorAll("[data-pl-ai]").forEach((button) => {
     button.onclick = () => {
+      if (!current()) return;
       const item = attention.find((candidate) => candidate.id === button.dataset.plAi);
       if (!item || !aiReady) return;
       opts.runAI(operatorPrompt([item]), { autoSubmit: true, source: "Needs attention" });
@@ -417,6 +440,7 @@ export function renderPlanner(el, opts = {}) {
 
   el.querySelectorAll("[data-pl-prep-ai]").forEach((button) => {
     button.onclick = () => {
+      if (!current()) return;
       const item = prep.find((candidate) => candidate.id === button.dataset.plPrepAi);
       if (!item || !aiReady) return;
       opts.runAI(operatorPrompt([{ ...item, kind: "AI prep", source: "Planner recommendation", aiAction: "prepare" }]), { autoSubmit: true, source: "AI prep queue" });
@@ -425,9 +449,10 @@ export function renderPlanner(el, opts = {}) {
 
   el.querySelectorAll("[data-pl-manual]").forEach((button) => {
     button.onclick = () => {
+      if (!current()) return;
       const item = attention.find((candidate) => candidate.id === button.dataset.plManual);
       if (!item || !manualAttentionAction(item)) return;
-      plannerRuntime.notice = `Recorded “${item.title}” as manually handled.`;
+      plannerRuntime.notice = `Updated the local browser record for “${item.title}”.`;
       plannerRuntime.tone = "success";
       notify("Planner", plannerRuntime.notice);
       paint();
@@ -436,6 +461,7 @@ export function renderPlanner(el, opts = {}) {
 
   el.querySelectorAll("[data-pl-repair]").forEach((button) => {
     button.onclick = async () => {
+      if (!current()) return;
       const item = attention.find((candidate) => candidate.id === button.dataset.plRepair);
       if (!item || plannerRuntime.running) return;
       plannerRuntime.running = true;
@@ -443,13 +469,17 @@ export function renderPlanner(el, opts = {}) {
       plannerRuntime.tone = "working";
       paint();
       try {
-        plannerRuntime.notice = await runDirectRepair(item);
+        const result = await runDirectRepair(item, scope);
+        if (!current()) return;
+        plannerRuntime.notice = result;
         plannerRuntime.tone = "success";
         await Promise.all([loadOrganizationPulse({ force: true }).catch(() => null), loadBrainContract({ force: true }).catch(() => null)]);
       } catch (error) {
-        plannerRuntime.notice = error instanceof Error ? error.message : "The repair could not finish.";
+        if (!current()) return;
+        plannerRuntime.notice = error instanceof Error ? error.message : "The rerun request could not be verified.";
         plannerRuntime.tone = "warn";
       } finally {
+        if (!current()) return;
         plannerRuntime.running = false;
         paint();
       }
@@ -458,6 +488,7 @@ export function renderPlanner(el, opts = {}) {
 
   el.querySelector("[data-pl-form]")?.addEventListener("submit", (event) => {
     event.preventDefault();
+    if (!current()) return;
     const item = {
       id: uid("plan"),
       title: el.querySelector("[data-pl-title]")?.value.trim().slice(0, 120) || "Planner block",
@@ -476,6 +507,7 @@ export function renderPlanner(el, opts = {}) {
 
   el.querySelectorAll("[data-pl-suggest]").forEach((btn) => {
     btn.onclick = () => {
+      if (!current()) return;
       const suggestion = prep.find((item) => item.id === btn.dataset.plSuggest);
       if (!suggestion) return;
       const item = {
@@ -497,6 +529,7 @@ export function renderPlanner(el, opts = {}) {
 
   el.querySelectorAll("[data-pl-done]").forEach((btn) => {
     btn.onclick = () => {
+      if (!current()) return;
       const next = items.map((item) => item.id === btn.dataset.plDone ? { ...item, status: item.status === "done" ? "open" : "done", updatedAt: new Date().toISOString() } : item);
       savePlannerItems(next);
       paint();
@@ -504,9 +537,22 @@ export function renderPlanner(el, opts = {}) {
   });
   el.querySelectorAll("[data-pl-delete]").forEach((btn) => {
     btn.onclick = () => {
+      if (!current()) return;
       savePlannerItems(items.filter((item) => item.id !== btn.dataset.plDelete));
       paint();
     };
   });
-  hydratePlannerIntelligence(paint);
+  el.querySelector('[data-pl-taskdesk]')?.appendChild(view.host);
+  if (!view.controller && /^[A-Za-z0-9][A-Za-z0-9_-]{0,119}$/u.test(scope.tenantId)) view.controller = mountWorkforceQueue(view.host, {
+    tasksOnly: true, tenantId: scope.tenantId, getTenant: currentTenantId, getToken: () => session.token(), getSessionId: () => ctx.session?.sessionId || '', getIdentity: () => ctx.session,
+    isActive: current,
+    canManage: () => Boolean(ctx.session?.database && ctx.session.orgId === scope.tenantId && ['owner', 'admin'].includes(ctx.session.orgRole)),
+    onNavigate: route => { if (current()) view.options.onNavigate?.(route); },
+    onOpenWorkflow: ref => { if (current()) view.options.onOpenWorkflow?.(ref); },
+    onTasksSnapshot: value => { if (current()) view.options.onTasksSnapshot?.(value); },
+  });
+  if (!view.controller) view.host.textContent = 'Choose an authorized workspace to read saved tasks.';
+  if (!view.initialConsumed && opts.initialTaskFocus) { view.initialConsumed = true; view.controller?.focusTask(opts.initialTaskFocus, { isCurrent: opts.isTaskFocusCurrent }); }
+  hydratePlannerIntelligence(paint, { isCurrent: current });
+  return Object.freeze({ refreshTasks: () => current() && view.controller?.refreshTasks(), focusTask: (ref, options) => current() && view.controller?.focusTask(ref, options), destroy() { if (plannerViews.get(el) === view) { view.controller?.destroy(); plannerViews.delete(el); } } });
 }

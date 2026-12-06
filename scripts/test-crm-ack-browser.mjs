@@ -1,0 +1,196 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// Real CRM rendering, org API client and production CSS. Only the store and
+// unrelated workspace adapters are synthetic. Fresh owned hidden Chrome;
+// loopback HTTP, CSP and CDP deny every provider or external request.
+const root = fileURLToPath(new URL('../', import.meta.url));
+const artifacts = path.join(root, 'tmp', 'crm-ack-browser', new Date().toISOString().replace(/[:.]/gu, '-'));
+const chrome = [process.env.CHROME_PATH, 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', '/usr/bin/google-chrome', '/usr/bin/chromium'].filter(Boolean).find(existsSync);
+assert.ok(chrome, 'An owned hidden Chrome is required.'); mkdirSync(artifacts, { recursive: true });
+const orgA = 'synthetic-org-A', orgB = 'synthetic-org-B', followId = 'follow-1', stamp = '2026-12-05T01:00:00.000Z';
+const documents = new Map(), requests = [], external = [], serverErrors = [], layouts = [];
+let origin, browser, cdp, checks = 0;
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+const check = (condition, label) => { assert.ok(condition, label); checks++; };
+const clone = value => structuredClone(value);
+function savedContact(id, ws, patch = {}) {
+  return { id, ws, name: id === followId ? 'Saved follow-up person' : id === 'client-1' ? 'Saved active client' : 'Saved new prospect', company: 'Synthetic company', organization: 'Synthetic company', email: id + '@example.test', phone: '', status: 'follow-up', type: 'prospect', value: 750, next: 'Original saved next step', nextStep: 'Original saved next step', notes: 'Original saved notes', source: 'Synthetic fixture', website: '', avatarUrl: '', socials: {}, tags: ['lane:synthetic', 'consent:unknown'], fitScore: null, qualification: [], outreach: '', crmStage: 'Follow-up', due: new Date(Date.now() - 86400000).toISOString(), lastTouch: '', createdAt: stamp, updatedAt: stamp, ...patch };
+}
+function doc(key) {
+  if (!documents.has(key)) documents.set(key, { tenants: new Map([[orgA, [savedContact(followId, orgA), savedContact('lead-new', orgA, { status: 'new', due: '', crmStage: 'Prospect' }), savedContact('client-1', orgA, { status: 'won', type: 'client', crmStage: 'Active Client' })]], [orgB, [savedContact('other-1', orgB, { name: 'Different organization person' })]]]), next: null, held: [] });
+  return documents.get(key);
+}
+const storeStub = `
+export const store=qa.store,ctx={get session(){return qa.identity}},session={token:()=>qa.token,get:()=>qa.native};
+export const currentWs=()=>qa.tenant,currentTenantId=()=>qa.tenant,visible=rows=>rows.filter(row=>row.ws===qa.tenant),isAdmin=()=>qa.identity.role==='admin',isOwnerOperator=()=>false,isLocalDevHost=()=>false;
+export const wsName=id=>id===${JSON.stringify(orgA)}?'Synthetic organization A':'Synthetic organization B';
+export const uid=prefix=>prefix+'-synthetic-'+(++qa.sequence),pushActivity=(who,text,ws=qa.tenant)=>{qa.store.state.activity.unshift({who,text,ws,at:new Date().toISOString()});qa.activityWrites.push({who,text,ws})};
+export const workspaceStorageGetItem=key=>qa.storage[qa.tenant+':'+key]??null,workspaceStorageSetItem=(key,value)=>{qa.storage[qa.tenant+':'+key]=value};
+export const fmtMoney=value=>'$'+Number(value||0).toLocaleString(),fmtDate=value=>new Date(value).toLocaleDateString(),fmtDateTime=value=>new Date(value).toLocaleString(),ago=()=> 'recently',daysUntil=value=>Math.ceil((Date.parse(value)-Date.now())/86400000),statusLabel=value=>String(value||'').replace(/-/g,' ');
+export const PACKAGES=[{id:'core',name:'Synthetic package',price:1500}],RETAINERS=[],FINANCE_CATEGORIES=[],FINANCE_CONNECTORS=[],MEMORY_CATEGORY_LABELS={},MEMORY_RETENTION_DAYS=30,CHAT_HISTORY_RETENTION_DAYS=10;
+export const resolveApproval=()=>{},moneyView=()=>({}),addMemory=()=>{},toggleMemoryRemember=()=>{},forgetMemory=()=>{},forgetChatHistory=()=>{},memoryStats=()=>({}),memoryRetention=()=>'',chatHistoryStats=()=>({}),chatHistoryRetention=()=>'';
+`;
+const adapters = new Map([
+  ['/app/js/proposalpipeline.js', `export const proposalServerAvailable=()=>false,loadProposals=async()=>({ok:true,document:{proposals:[]}}),createProposal=async()=>{throw Error('Unexpected proposal write')},updateProposal=createProposal,deleteProposal=createProposal;`],
+  ['/app/js/approvalpipeline.js', `export const approvalServerAvailable=()=>false,loadWorkspaceApprovals=async()=>({ok:true,document:{approvals:[]}}),createWorkspaceApproval=async()=>{throw Error('Unexpected approval write')},decideWorkspaceApproval=createWorkspaceApproval,deleteWorkspaceApproval=createWorkspaceApproval;`],
+  ['/app/js/financeledger.js', `export const financeServerAvailable=()=>false,loadFinanceLedger=async()=>({ok:true}),createFinanceTransaction=async()=>{throw Error('Unexpected finance write')},importFinanceLedger=createFinanceTransaction,reconcileFinanceLedgerTransaction=createFinanceTransaction,voidFinanceLedgerTransaction=createFinanceTransaction,financeContentKey=()=>'';`],
+  ['/app/js/production-core.js', `export const mountProductionCorePanel=()=>{throw Error('Unexpected production panel')};`],
+  ['/app/js/connection-center.js', `export const getEmailConnectionSnapshot=async()=>({state:'available',provider:'Synthetic inbox',message:'Synthetic native source only',sendReady:false,trackingReady:false,replySyncReady:false});`],
+]);
+function html(key) {
+  return `<!doctype html><html lang="en" data-command-os="2040" data-business="${orgA}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${['phantom', 'command-os', 'business-workspaces', 'enterprise-workspace', 'workspace-mobile-integrity'].map(name => `<link rel="stylesheet" href="/app/${name}.css">`).join('')}<style>body{margin:0;background:#0b121b;display:block!important;overflow:visible!important;height:auto!important;min-height:100vh!important}main{box-sizing:border-box;min-width:0;max-width:1600px;width:100%;margin:auto;padding:14px}</style></head><body><main id="mount"></main><script>
+window.qa={key:${JSON.stringify(key)},tenant:${JSON.stringify(orgA)},token:'synthetic-crm-token-A',sequence:0,storage:{[${JSON.stringify(orgA + ':pf.relationships.view.v1')} ]:'followups'},signals:[],activityWrites:[],saves:[],routes:[]};
+qa.identity={database:true,orgId:qa.tenant,orgRole:'owner',role:'admin',userId:'synthetic-owner',sessionId:'synthetic-crm-session-A',memberships:[{orgId:qa.tenant,orgName:'Synthetic organization A'}]};qa.native=structuredClone(qa.identity);
+qa.store={state:{leads:[],activity:[],crmSettings:{},communications:[],proposals:[],approvals:[],bookings:[],reviews:[],workspaces:[{id:qa.tenant,name:'Synthetic organization A'}]},save(){qa.saves.push({tenant:qa.tenant,leads:structuredClone(this.state.leads),activity:structuredClone(this.state.activity)})}};
+const fetchNative=window.fetch.bind(window);window.fetch=(url,options={})=>{qa.signals.push({url:String(url),signal:options.signal});return fetchNative(url,{...options,headers:{...options.headers,'x-fixture-case':qa.key}})};
+</script><script type="module">
+import {WORKSPACE_DEFS} from '/app/js/workspaces.js';
+qa.render=()=>WORKSPACE_DEFS.leads.render(document.querySelector('#mount'),qa.render);qa.render();qa.ready=true;
+qa.switch=(kind)=>{window.dispatchEvent(new Event(kind==='org'?'pf:business-switch-start':'pf:session-change'));if(kind==='org')qa.tenant=${JSON.stringify(orgB)};qa.identity={...qa.identity,orgId:qa.tenant,sessionId:'synthetic-crm-session-B'};qa.native=structuredClone(qa.identity);qa.token='synthetic-crm-token-B';qa.render()};
+</script></body></html>`;
+}
+function applyPatch(saved, body) {
+  const updated = { ...saved, ...clone(body), updatedAt: new Date().toISOString() };
+  for (const [wire, view] of [['organization', 'company'], ['nextStep', 'next'], ['dueAt', 'due'], ['lastTouchAt', 'lastTouch']]) if (Object.hasOwn(body, wire)) updated[view] = body[wire] || '';
+  return updated;
+}
+const server = createServer((request, response) => { void (async () => {
+  const url = new URL(request.url, origin);
+  const json = (status, value) => { if (!response.destroyed) { response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); } };
+  if (url.pathname === '/qa') { const key = url.searchParams.get('case'); doc(key); response.writeHead(200, { 'content-type': 'text/html', 'content-security-policy': "default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'", 'referrer-policy': 'no-referrer' }); response.end(html(key)); return; }
+  if (url.pathname === '/app/js/store.js' || adapters.has(url.pathname)) { response.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' }); response.end(url.pathname === '/app/js/store.js' ? storeStub : adapters.get(url.pathname)); return; }
+  if (url.pathname.startsWith('/app/')) {
+    const target = path.resolve(root, '.' + decodeURIComponent(url.pathname)); if (!target.startsWith(path.join(root, 'app') + path.sep)) return json(403, {});
+    try { assert.ok(statSync(target).isFile()); response.writeHead(200, { 'content-type': target.endsWith('.js') ? 'text/javascript' : target.endsWith('.woff2') ? 'font/woff2' : 'text/css', 'cache-control': 'no-store' }); response.end(readFileSync(target)); } catch { json(404, {}); } return;
+  }
+  if (url.pathname === '/favicon.ico') { response.writeHead(204); response.end(); return; }
+  const key = request.headers['x-fixture-case'], data = doc(key), tenant = request.headers['x-phantomforce-business']; let raw = '';
+  for await (const chunk of request) { raw += chunk; assert.ok(raw.length <= 65536, 'Synthetic CRM request is bounded.'); }
+  const body = raw ? JSON.parse(raw) : undefined; requests.push({ key, tenant, method: request.method, path: url.pathname, body });
+  assert.ok([orgA, orgB].includes(tenant), 'All native requests carry the current fixture organization.'); assert.ok(request.headers['x-phantomforce-session']);
+  if (url.pathname === '/api/workforce/actions' && request.method === 'GET') return json(200, { ok: true, tenant_id: tenant, actions: [] });
+  if (url.pathname === `/orgs/${tenant}/crm` && request.method === 'GET') {
+    const result = { ok: true, contacts: clone(data.tenants.get(tenant)), settings: { dailyPullTarget: 5, sourceMode: 'manual', brain: { crmPreferences: { followUpDays: 3 } } }, autopilot: { state: 'paused', blockers: ['Synthetic inbox not connected'], outcomes: {} } };
+    if (data.holdRead) { data.holdRead = false; data.held.push(() => json(200, result)); return; }
+    return json(200, result);
+  }
+  if (url.pathname === `/orgs/${tenant}/crm/contacts` && request.method === 'POST') {
+    const next = data.next || {}; data.next = null;
+    const finish = () => {
+      let created;
+      if (!next.status || next.status === 200 || next.commitOnFailure) { created = applyPatch(savedContact('created-' + (data.created = (data.created || 0) + 1), tenant, { status: 'new', due: '', next: '', nextStep: '' }), body); data.tenants.get(tenant).push(created); }
+      return next.status && next.status !== 200 ? json(next.status, { ok: false, error: 'Synthetic create response unavailable' }) : json(200, { ok: true, contact: created });
+    };
+    if (next.hold) { data.held.push(finish); return; } finish(); return;
+  }
+  const match = /^\/orgs\/([^/]+)\/crm\/contacts\/([^/]+)$/u.exec(url.pathname);
+  assert.ok(match && request.method === 'PATCH', 'Only explicit CRM PATCH mutations are exercised.'); assert.equal(match[1], tenant);
+  const id = decodeURIComponent(match[2]), rows = data.tenants.get(tenant), index = rows.findIndex(row => row.id === id); assert.ok(index >= 0, 'The exact contact belongs to the requested organization.');
+  const next = data.next || {}; data.next = null;
+  const finish = () => {
+    if (next.status && next.status !== 200) return json(next.status, { ok: false, error: 'Synthetic CRM save unavailable' });
+    const updated = applyPatch(rows[index], body); rows[index] = updated;
+    return json(200, { ok: true, contact: next.foreign ? { ...updated, ws: orgB } : updated });
+  };
+  if (next.hold) { data.held.push(finish); return; } finish();
+})().catch(error => { serverErrors.push(error.message); if (!response.headersSent) response.writeHead(500); response.end(); }); });
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); origin = `http://127.0.0.1:${server.address().port}`;
+function connect(url) {
+  const socket = new WebSocket(url), calls = new Map(), interceptions = new Set(), errors = [], protocol = []; let sequence = 0;
+  const opened = new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); });
+  async function send(method, params = {}) { await opened; return new Promise((resolve, reject) => { const id = ++sequence, timer = setTimeout(() => { calls.delete(id); reject(Error('Owned browser command timed out: ' + method)); }, 20000); calls.set(id, { resolve, reject, timer }); socket.send(JSON.stringify({ id, method, params })); }); }
+  socket.addEventListener('message', event => {
+    const message = JSON.parse(String(event.data));
+    if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text);
+    if (message.method === 'Fetch.requestPaused') {
+      const value = message.params, allowed = value.request.url.startsWith(origin + '/') || value.request.url === 'about:blank' || value.request.url.startsWith('data:'); if (!allowed) external.push(value.request.url);
+      const task = send(allowed ? 'Fetch.continueRequest' : 'Fetch.failRequest', allowed ? { requestId: value.requestId } : { requestId: value.requestId, errorReason: 'BlockedByClient' }).catch(error => { if (!(error.code === -32602 && error.message === 'Invalid InterceptionId.')) protocol.push(error); }).finally(() => interceptions.delete(task)); interceptions.add(task);
+    }
+    const call = calls.get(message.id); if (call) { calls.delete(message.id); clearTimeout(call.timer); message.error ? call.reject(Object.assign(Error(message.error.message), { code: message.error.code })) : call.resolve(message.result); }
+  });
+  return { send, errors, async settle() { while (interceptions.size) await Promise.all([...interceptions]); if (protocol.length) throw protocol[0]; }, close() { socket.close(); } };
+}
+async function evaluate(expression) { const result = await cdp.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text); return result.result?.value; }
+async function until(expression, label) { for (let i = 0; i < 150; i++) { if (await evaluate(`Boolean(${expression})`)) return; await pause(35); } throw Error(label || expression); }
+const callsFor = key => requests.filter(row => row.key === key), patches = key => callsFor(key).filter(row => row.method === 'PATCH');
+async function held(key) { for (let i = 0; i < 120; i++) { if (doc(key).held.length) return; await pause(20); } throw Error('Synthetic held PATCH did not start: ' + key); }
+async function release(key) { for (const finish of doc(key).held.splice(0)) finish(); await until('!document.querySelector("[aria-busy=true]")', 'CRM mutation remained busy.'); }
+async function visit(width, key) { await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: width < 700 }); await cdp.send('Page.navigate', { url: origin + '/qa?case=' + encodeURIComponent(key) }); await until('window.qa?.ready&&qa.store.state.leads.some(row=>row.id==="follow-1")&&document.querySelector(".crm-mail-status.is-available")', 'Actual CRM did not mount and hydrate native contacts.'); }
+async function click(selector) {
+  const point = await evaluate(`(()=>{const node=document.querySelector(${JSON.stringify(selector)});if(!node||node.disabled)throw Error('Unavailable control: '+${JSON.stringify(selector)});node.scrollIntoView({block:'center'});const r=node.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2,hit=document.elementFromPoint(x,y);if(!r.width||!r.height||!(node===hit||node.contains(hit)))throw Error('Control not hit-testable: '+${JSON.stringify(selector)});return{x,y}})()`);
+  await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 }); await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
+}
+async function change(selector, value, event = 'change') { await evaluate(`(()=>{const node=document.querySelector(${JSON.stringify(selector)});if(!node||node.disabled)throw Error('Unavailable field: '+${JSON.stringify(selector)});node.focus();node.value=${JSON.stringify(value)};node.dispatchEvent(new Event(${JSON.stringify(event)},{bubbles:true}))})()`); }
+const saved = () => evaluate('structuredClone(qa.store.state.leads.find(row=>row.id==="follow-1"))');
+async function capture(label) {
+  await evaluate('window.scrollTo(0,0)'); const layout = await evaluate('({width:innerWidth,scrollWidth:document.documentElement.scrollWidth})'); check(layout.scrollWidth <= layout.width + 1, label + ' has no page overflow.');
+  const shot = await cdp.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true }); writeFileSync(path.join(artifacts, label + '.png'), Buffer.from(shot.data, 'base64')); layouts.push({ label, ...layout });
+}
+
+try {
+  const profile = path.join(artifacts, 'owned-profile'); mkdirSync(profile); browser = spawn(chrome, ['--headless=new', '--remote-debugging-port=0', '--remote-allow-origins=*', '--user-data-dir=' + profile, '--disable-gpu', '--disable-extensions', '--disable-background-networking', '--disable-component-update', '--no-first-run', '--no-default-browser-check', 'about:blank'], { windowsHide: true, stdio: 'ignore' });
+  const portFile = path.join(profile, 'DevToolsActivePort'); for (let i = 0; i < 100 && !existsSync(portFile); i++) await pause(60); check(existsSync(portFile), 'Fresh owned hidden Chrome starts.');
+  const debug = 'http://127.0.0.1:' + readFileSync(portFile, 'utf8').split('\n')[0], target = await fetch(debug + '/json/new?about:blank', { method: 'PUT' }).then(response => response.json()); cdp = connect(target.webSocketDebuggerUrl);
+  await cdp.send('Page.enable'); await cdp.send('Runtime.enable'); await cdp.send('Emulation.setFocusEmulationEnabled', { enabled: true }); await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
+  for (const width of [320, 390, 1440]) {
+    const key = 'journey-' + width; await visit(width, key); check(callsFor(key).some(row => row.path === `/orgs/${orgA}/crm` && row.method === 'GET') && patches(key).length === 0, width + ' hydrates actual saved contacts without a write.'); await capture('followups-' + width);
+    let before = await saved(), activities = await evaluate('qa.activityWrites.length'); doc(key).next = { hold: true };
+    await evaluate('qa.capturedDone=document.querySelector("[data-act=done-followup][data-id=follow-1]")'); await click('[data-act="done-followup"][data-id="follow-1"]'); await held(key);
+    check(JSON.stringify(await saved()) === JSON.stringify(before) && await evaluate('qa.activityWrites.length') === activities, width + ' a pending completed touch changes no saved field or activity.');
+    check(await evaluate('document.querySelector("[data-act=done-followup][data-id=follow-1]").disabled'), width + ' pending touch disables the affected contact controls.'); await evaluate('qa.capturedDone.click()'); await pause(30); check(patches(key).length === 1, width + ' a captured repeated touch cannot create a second PATCH.');
+    const touchBody = patches(key)[0].body; check(Object.keys(touchBody).sort().join(',') === 'dueAt,lastTouchAt,nextStep,status' && Number.isFinite(Date.parse(touchBody.lastTouchAt)), width + ' touch sends only its intended lifecycle fields.'); await release(key);
+    await until('qa.store.state.leads.find(row=>row.id==="follow-1").lastTouch', 'Touch ACK was not applied.'); check((await saved()).lastTouch === touchBody.lastTouchAt && await evaluate('qa.activityWrites.length') === activities + 1, width + ' matching touch ACK commits fields and activity once.');
+    before = await saved(); activities = await evaluate('qa.activityWrites.length'); doc(key).next = { hold: true, status: 503 }; await click('[data-act="snooze-followup"][data-id="follow-1"]'); await held(key);
+    const snooze = patches(key).at(-1).body; check(Object.keys(snooze).join(',') === 'dueAt' && JSON.stringify(await saved()) === JSON.stringify(before), width + ' snooze sends a partial due-date patch and waits for ACK.'); await release(key); await until('document.querySelector("[data-crm-retry]")', 'Failed snooze did not retain a retry.');
+    check(JSON.stringify(await saved()) === JSON.stringify(before) && await evaluate('qa.activityWrites.length') === activities, width + ' failed snooze preserves saved state and activity.');
+    const count = patches(key).length; doc(key).next = { hold: true }; await click('[data-crm-retry]'); await held(key); check(patches(key).length === count + 1 && JSON.stringify(patches(key).at(-1).body) === JSON.stringify(snooze), width + ' explicit retry reuses the exact retained partial change.'); await release(key); await until('!document.querySelector("[data-crm-retry]")', 'Successful retry did not clear its error.');
+    check((await saved()).due === snooze.dueAt && await evaluate('qa.activityWrites.length') === activities + 1, width + ' acknowledged retry applies one snooze and one activity record.');
+    before = await saved(); doc(key).next = { hold: true }; await change('[data-follow-consent="follow-1"]', 'opt-in'); await held(key);
+    check(JSON.stringify(await saved()) === JSON.stringify(before) && await evaluate('document.querySelector("[data-follow-consent=follow-1]").value==="unknown"&&document.querySelector("[data-follow-consent=follow-1]").disabled'), width + ' permission stays at its saved value until the native acknowledgement.');
+    const consent = patches(key).at(-1).body; check(Object.keys(consent).join(',') === 'tags' && consent.tags.join(',') === 'lane:synthetic,consent:opt-in', width + ' permission updates only its tags and preserves unrelated tags.'); await release(key); await until('document.querySelector("[data-follow-consent=follow-1]").value==="opt-in"', 'Permission ACK was not rendered.');
+    await click('[data-relationship-tab="leads"]'); await click('[data-act="select"][data-id="follow-1"]'); await click('[data-act="edit"][data-id="follow-1"]');
+    await change('[data-crm-contact-form] [name="name"]', 'Retained synthetic edited name', 'input'); await change('[data-crm-contact-form] [name="notes"]', 'Typed notes retained after native validation failure', 'input');
+    await evaluate('qa.oldForm=document.querySelector("[data-crm-contact-form]");const field=qa.oldForm.querySelector("[name=name]");field.focus();field.setSelectionRange(3,8)'); doc(key).next = { hold: true, status: 400 }; before = await saved(); activities = await evaluate('qa.activityWrites.length');
+    await cdp.send('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, text: '\r' }); await cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 }); await held(key);
+    check(JSON.stringify(await saved()) === JSON.stringify(before) && await evaluate('qa.activityWrites.length') === activities, width + ' editor submit leaves saved contact and activity unchanged while pending.');
+    const editCount = patches(key).length; await evaluate('qa.oldForm.dispatchEvent(new SubmitEvent("submit",{bubbles:true,cancelable:true}))'); await pause(20); check(patches(key).length === editCount, width + ' repeated form submission cannot duplicate its pending PATCH.'); await release(key); await until('document.querySelector("[data-crm-retry]")', 'Failed editor did not retain a retry.');
+    check(await evaluate('document.querySelector("[data-crm-contact-form] [name=name]").value==="Retained synthetic edited name"&&document.querySelector("[data-crm-contact-form] [name=notes]").value==="Typed notes retained after native validation failure"'), width + ' native failure retains all typed editor fields.');
+    check(await evaluate('document.activeElement.name==="name"&&document.activeElement.selectionStart===3&&document.activeElement.selectionEnd===8'), width + ' failed save restores the actual focused field and caret selection.'); await capture('retained-editor-' + width);
+    await click('[data-crm-retry]'); await until('!document.querySelector("[data-crm-contact-form]")', 'Acknowledged edit did not close its form.'); check((await saved()).name === 'Retained synthetic edited name' && await evaluate('qa.activityWrites.length') === activities + 1, width + ' retry commits the retained edit only after ACK.');
+  }
+  for (const kind of ['org', 'session']) {
+    const key = 'held-scope-' + kind; await visit(390, key); const before = await saved(), activities = await evaluate('qa.activityWrites.length'); doc(key).next = { hold: true }; await click('[data-act="done-followup"][data-id="follow-1"]'); await held(key);
+    await evaluate(`qa.pendingSignal=qa.signals.filter(row=>row.url.includes('/crm/contacts/')).at(-1).signal;qa.switch(${JSON.stringify(kind)})`); await until(kind === 'org' ? 'document.querySelector("[data-crm-account]")?.dataset.crmAccount==="synthetic-org-B"&&qa.store.state.leads.some(row=>row.id==="other-1")' : 'document.querySelector("[data-crm-account]")&&qa.identity.sessionId==="synthetic-crm-session-B"', 'Changed scope did not render.');
+    for (const finish of doc(key).held.splice(0)) finish(); await pause(70);
+    check(await evaluate('qa.pendingSignal.aborted') && await evaluate('qa.activityWrites.length') === activities, kind + ' switch aborts the actual held PATCH and drops late activity.');
+    const remaining = await saved(); check(!remaining || JSON.stringify(remaining) === JSON.stringify(before), kind + ' switch cannot apply the old contact ACK to local memory.');
+    check(patches(key).length === 1 && patches(key)[0].tenant === orgA, kind + ' switch dispatches no mutation in the replacement scope.');
+    if (kind === 'org') check(await evaluate('!document.querySelector("#mount").textContent.includes("Saved follow-up person")&&document.querySelector("#mount").textContent.includes("Different organization person")'), 'Changed organization shows no old contact content.');
+  }
+  const foreign = 'foreign-lead'; await visit(390, foreign); await evaluate('qa.foreignControl=document.querySelector("[data-act=done-followup][data-id=follow-1]");qa.store.state.leads.find(row=>row.id==="follow-1").ws="synthetic-org-B";qa.foreignControl.click()'); await pause(50);
+  check(patches(foreign).length === 0 && await evaluate('qa.activityWrites.length===0'), 'A captured control whose contact belongs to another organization cannot PATCH the current organization.');
+
+  const uncertain = 'uncertain-create'; await visit(390, uncertain); await click('[data-crm-add]'); await change('[data-crm-contact-form] [name="name"]', 'Uncertain synthetic new contact', 'input'); await change('[data-crm-contact-form] [name="email"]', 'uncertain@example.test', 'input');
+  doc(uncertain).next = { hold: true, status: 503, commitOnFailure: true }; await evaluate('qa.oldCreateForm=document.querySelector("[data-crm-contact-form]");qa.oldCreateForm.requestSubmit()'); await held(uncertain);
+  check(await evaluate('!qa.store.state.leads.some(row=>row.name==="Uncertain synthetic new contact")&&qa.activityWrites.length===0'), 'A pending new contact is not inserted or announced before an acknowledged create.');
+  await release(uncertain); await until('document.querySelector("[data-crm-contact-form] [type=submit]")?.disabled&&document.querySelector("[data-crm-reload]")', 'Uncertain create did not block duplicate submission.');
+  check(doc(uncertain).tenants.get(orgA).filter(row => row.name === 'Uncertain synthetic new contact').length === 1 && await evaluate('!qa.store.state.leads.some(row=>row.name==="Uncertain synthetic new contact")&&!document.querySelector("[data-crm-retry]")&&document.querySelector("[data-crm-contact-form] [name=name]").value==="Uncertain synthetic new contact"'), 'An unconfirmed create keeps the typed form, avoids a false local ACK, and offers reload rather than an unsafe create retry.');
+  await evaluate('qa.oldCreateForm.dispatchEvent(new SubmitEvent("submit",{bubbles:true,cancelable:true}));document.querySelector("[data-crm-contact-form]").dispatchEvent(new SubmitEvent("submit",{bubbles:true,cancelable:true}))'); await pause(30);
+  check(callsFor(uncertain).filter(row => row.method === 'POST').length === 1, 'Captured and current form submissions cannot duplicate an uncertain new contact.');
+  doc(uncertain).holdRead = true; await click('[data-crm-reload]'); await held(uncertain);
+  check(await evaluate('document.querySelector("[data-crm-contact-form] [type=submit]").disabled'), 'A requested reload leaves creation blocked until its fresh native response arrives.');
+  await release(uncertain); await until('qa.store.state.leads.some(row=>row.name==="Uncertain synthetic new contact")&&!document.querySelector("[data-crm-contact-form] [type=submit]").disabled', 'Successful explicit reload did not resolve uncertain creation.');
+  check(await evaluate('qa.store.state.leads.filter(row=>row.name==="Uncertain synthetic new contact").length===1&&qa.activityWrites.length===0') && callsFor(uncertain).filter(row => row.method === 'POST').length === 1, 'Explicit reload finds the one saved contact without inventing a receipt, activity, or second POST.');
+
+  await cdp.settle(); check(!external.length && !serverErrors.length && !cdp.errors.length, 'No external request, synthetic server error or uncaught product error occurred.');
+  check(requests.every(row => row.method === 'GET' || row.method === 'PATCH' && /^\/orgs\/synthetic-org-[AB]\/crm\/contacts\//u.test(row.path) || row.method === 'POST' && row.path === `/orgs/${orgA}/crm/contacts`), 'Only native metadata reads and explicit exact-contact mutations were exercised.');
+  const result = { ok: true, suite: 'crm-ack-browser', checks, viewports: [320, 390, 1440], actualCrmRender: true, actualOrgClient: true, hiddenOwnedProfile: true, loopbackOnly: true, noProviderCalls: true, layouts, artifacts };
+  writeFileSync(path.join(artifacts, 'report.json'), JSON.stringify(result, null, 2)); console.log(JSON.stringify(result));
+} finally {
+  cdp?.close(); browser?.kill(); for (const data of documents.values()) for (const finish of data.held.splice(0)) finish(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
+}

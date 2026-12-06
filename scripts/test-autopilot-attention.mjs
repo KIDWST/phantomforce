@@ -16,7 +16,10 @@ const pulse = read("server/src/phantom-ai/organization-pulse.ts");
 const signals = read("server/src/phantom-ai/signals.ts");
 const styles = read("app/admin-next.css");
 
-assert.match(planner, /AI complete all safe work/, "Planner must expose one-click safe bulk completion.");
+assert.match(planner, /Request next steps/, "Planner must expose an explicit preparation request without claiming completion.");
+assert.doesNotMatch(planner, /AI complete all safe work|Everything is under control|Phantom is handling/, "Saved recommendations and queued requests must not claim execution.");
+assert.match(planner, /Reported running[\s\S]*serverRunning === null \? "Unknown"/u, "Unavailable run snapshots must stay unknown rather than claim zero running.");
+assert.match(planner, /Local planning drafts[\s\S]*Browser workspace blocks/u, "Browser planning blocks must remain distinct from durable tasks.");
 assert.match(planner, /data-pl-ai[\s\S]*data-pl-manual[\s\S]*data-pl-repair/, "Attention cards must support AI, manual, and direct-repair paths.");
 assert.match(planner, /loadOrganizationPulse[\s\S]*loadBrainContract[\s\S]*brainContractAttentionItems/, "Planner attention must be hydrated from live organization intelligence.");
 assert.match(planner, /\/phantom-ai\/automations\/\$\{encodeURIComponent\(item\.repairId\)\}\/run/, "Safe automation repair must use the real execution endpoint.");

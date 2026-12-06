@@ -7,6 +7,7 @@ const STATES = ['awaiting_approval', 'executing', 'verified_complete', 'blocked'
 const EVENTS = ['pf:business-switch-start', 'pf:session-change', 'pagehide'];
 const listeners = new Set();
 let signal = null;
+let taskSignal = null;
 const invalid = () => { throw Object.assign(new Error('Work queue data could not be verified. Refresh before continuing.'), { code: 'workforce_invalid' }); };
 const object = v => v && typeof v === 'object' && !Array.isArray(v) ? v : invalid();
 const text = (v, max = 1200) => typeof v === 'string' && v.length <= max ? v : invalid();
@@ -53,17 +54,56 @@ export function parseWorkforceHeartbeat(raw, tenantId) {
   const result = freeze({ tenantId, generatedAt: date(h.generatedAt), version: integer(h.version), checksum: h.checksum, ...parsed, openTaskCount: integer(object(h.nothingSlips).openTaskCount), safeBulkCount, canApproveAllSafe: h.canApproveAllSafe });
   return result;
 }
+const positive = value => { integer(value); if (value < 1) invalid(); return value; };
+const NONCE = /^[A-Za-z0-9_-]{43}$/u;
+export function workforceRequestId() {
+  const bytes = new Uint8Array(32); globalThis.crypto.getRandomValues(bytes);
+  return btoa(String.fromCharCode(...bytes)).replaceAll('+', '-').replaceAll('/', '_').replace(/=+$/u, '');
+}
+function taskReceipt(raw) {
+  object(raw); if (!NONCE.test(raw.requestId) || !['handle', 'reopen'].includes(raw.decision) || raw.externalSend !== false || raw.status !== (raw.decision === 'handle' ? 'done' : 'open')) invalid();
+  return { requestId: raw.requestId, decision: raw.decision, receiptId: id(raw.receiptId), recordedAt: date(raw.recordedAt), revision: positive(raw.revision), status: raw.status, externalSend: false };
+}
+export function parseWorkforceTask(raw, tenantId, detail = false) {
+  object(raw); if (raw.tenantId !== undefined && raw.tenantId !== tenantId || !['open', 'done'].includes(raw.status) || !['low', 'medium', 'high'].includes(raw.priority) || !['ordinary', 'hosted_intake', 'unavailable'].includes(raw.origin)) invalid();
+  const result = { id: id(raw.id), tenantId, actionId: id(raw.actionId), title: text(raw.title, 32000), status: raw.status, revision: positive(raw.revision), priority: raw.priority,
+    dueAt: nullable(raw.dueAt, value => text(value, 120)), project: nullable(raw.project, value => text(value, 4000)), createdAt: date(raw.createdAt), updatedAt: date(raw.updatedAt),
+    origin: raw.origin, canManage: bool(raw.canManage), creationReceiptId: nullable(raw.creationReceiptId, id), lastDecision: nullable(raw.lastDecision, taskReceipt) };
+  if (result.canManage && result.origin !== 'ordinary' || result.lastDecision && (result.lastDecision.revision !== result.revision || result.lastDecision.status !== result.status)) invalid();
+  if (raw.intakeFocus !== undefined) { const focus = object(raw.intakeFocus); if (result.origin !== 'hosted_intake' || focus.kind !== 'task' || focus.taskId !== result.id || focus.expectedRevision !== result.revision) invalid(); result.intakeFocus = { kind: 'task', taskId: result.id, expectedRevision: result.revision }; }
+  if (result.origin === 'hosted_intake' && !result.intakeFocus) invalid();
+  if (detail) {
+    if (!Array.isArray(raw.decisionHistory) || raw.decisionHistory.length > 2000) invalid();
+    const seen = new Set(); let previous = 0;
+    result.decisionHistory = raw.decisionHistory.map(item => { const receipt = taskReceipt(item); if (seen.has(receipt.requestId) || receipt.revision <= previous || receipt.revision > result.revision) invalid(); seen.add(receipt.requestId); previous = receipt.revision; return receipt; });
+    const last = result.decisionHistory.at(-1) || null;
+    if (JSON.stringify(last) !== JSON.stringify(result.lastDecision)) invalid();
+  }
+  return freeze(result);
+}
+function taskEnvelope(raw, tenantId) {
+  object(raw); if (raw.ok !== true || raw.tenant_id !== tenantId || raw.taskLifecycleVersion !== 1 || !HASH.test(raw.checksum)) invalid();
+  return { tenantId, canManage: bool(raw.canManage), version: positive(raw.document_version), checksum: raw.checksum, generatedAt: date(raw.generated_at), taskLifecycleVersion: 1 };
+}
+export function parseWorkforceTasks(raw, tenantId) {
+  const base = taskEnvelope(raw, tenantId), coverage = object(raw.coverage);
+  if (!Array.isArray(raw.tasks) || raw.tasks.length > 1000 || coverage.kind !== 'complete' || coverage.limit !== 1000 || coverage.returned !== raw.tasks.length || coverage.total !== raw.total || raw.total !== raw.tasks.length) invalid();
+  const seen = new Set(), tasks = raw.tasks.map(row => { const task = parseWorkforceTask(row, tenantId); if (seen.has(task.id) || !base.canManage && task.canManage) invalid(); seen.add(task.id); return task; });
+  return freeze({ ...base, tasks, total: integer(raw.total), coverage: { kind: 'complete', limit: 1000, returned: tasks.length, total: raw.total } });
+}
 const same = (a, b) => Boolean(a && b && a.tenantId === b.tenantId && a.token === b.token && a.sessionId === b.sessionId && a.identity === b.identity);
 function notify() { for (const listener of listeners) { try { listener(); } catch {} } }
 export function subscribeWorkforceQueueSignal(listener) { listeners.add(listener); return () => listeners.delete(listener); }
 export function getWorkforceQueueSignal(scope) { return same(signal?.scope, scope) ? signal.summary : null; }
+export function getWorkforceTaskSignal(scope) { return same(taskSignal?.scope, scope) ? taskSignal.summary : null; }
 export function createWorkforceClient({ tenantId, getTenant, getToken, getSessionId = () => '', getIdentity = () => null, isActive = () => true, eventTarget = globalThis.window, fetcher = globalThis.fetch, onInvalidate = () => {} }) {
   if (!TENANT.test(tenantId)) invalid();
   const captured = { tenantId, token: getToken(), sessionId: getSessionId(), identity: getIdentity() };
-  let disposed = false, heartbeatRequest = null; const requests = new Set(), issued = new WeakSet();
+  let disposed = false, heartbeatRequest = null, taskRequest = null; const requests = new Set(), issued = new WeakSet(), issuedTasks = new WeakSet(), pendingTasks = new Map();
   const active = () => { try { return !disposed && isActive() && tenantId === getTenant() && same(captured, { tenantId, token: getToken(), sessionId: getSessionId(), identity: getIdentity() }); } catch { return false; } };
   function clearSignal() { if (same(signal?.scope, captured)) { signal = null; notify(); } }
-  function destroy() { if (disposed) return; disposed = true; for (const c of requests) c.abort(); clearSignal(); for (const e of EVENTS) eventTarget?.removeEventListener(e, invalidate); }
+  function clearTasks() { if (same(taskSignal?.scope, captured)) { taskSignal = null; notify(); } }
+  function destroy() { if (disposed) return; disposed = true; for (const c of requests) c.abort(); pendingTasks.clear(); clearSignal(); clearTasks(); for (const e of EVENTS) eventTarget?.removeEventListener(e, invalidate); }
   function invalidate() { destroy(); onInvalidate(); }
   for (const e of EVENTS) eventTarget?.addEventListener(e, invalidate);
   const changed = () => Object.assign(new Error('Workspace or sign-in changed. Reopen the work queue.'), { code: 'workforce_scope_changed' });
@@ -94,7 +134,48 @@ export function createWorkforceClient({ tenantId, getTenant, getToken, getSessio
     } catch (error) { clearSignal(); throw error; } finally { heartbeatRequest = null; } })(); return heartbeatRequest;
   }
   async function action(actionId) { id(actionId); const raw = await request('/api/workforce/actions/' + actionId), result = parseWorkforceAction(raw.action, tenantId); if (result.id !== actionId) invalid(); issued.add(result); return result; }
-  return Object.freeze({ active, destroy, heartbeat, action,
+  async function task(taskId) {
+    id(taskId); const raw = await request('/api/workforce/tasks/' + taskId), base = taskEnvelope(raw, tenantId), result = parseWorkforceTask(raw.task, tenantId, true);
+    if (result.id !== taskId || !base.canManage && result.canManage) invalid(); issuedTasks.add(result); return result;
+  }
+  async function tasks() {
+    if (taskRequest) return taskRequest;
+    taskRequest = (async () => { try {
+      const result = parseWorkforceTasks(await request('/api/workforce/tasks?status=all'), tenantId); if (!active()) throw changed();
+      result.tasks.forEach(row => issuedTasks.add(row));
+      const ordinary = result.tasks.filter(row => row.origin === 'ordinary'), open = ordinary.filter(row => row.status === 'open');
+      const due = value => value.dueAt && /T.*(?:Z|[+-]\d{2}:\d{2})$/u.test(value.dueAt) && Number.isFinite(Date.parse(value.dueAt)) ? Date.parse(value.dueAt) : Infinity;
+      const next = [...open].sort((a, b) => due(a) - due(b) || ['high', 'medium', 'low'].indexOf(a.priority) - ['high', 'medium', 'low'].indexOf(b.priority) || a.createdAt.localeCompare(b.createdAt) || a.id.localeCompare(b.id))[0] || null;
+      taskSignal = { scope: captured, summary: freeze({ tenantId, version: result.version, generatedAt: result.generatedAt, ordinaryOpen: open.length, ordinaryDone: ordinary.length - open.length, nextTask: next ? { taskId: next.id, expectedRevision: next.revision, title: next.title, dueAt: next.dueAt, priority: next.priority } : null }) }; notify(); return result;
+    } catch (error) { clearTasks(); throw error; } finally { taskRequest = null; } })(); return taskRequest;
+  }
+  async function sendTaskDecision(attempt) {
+    clearTasks(); clearSignal();
+    try {
+      const raw = await request('/api/workforce/tasks/' + attempt.taskId + '/status', attempt.body);
+      if (raw.taskLifecycleVersion !== 1 || raw.externalSend !== false || typeof raw.replayed !== 'boolean') invalid();
+      const current = parseWorkforceTask(raw.task, tenantId, true), receipt = taskReceipt(raw.decision);
+      if (current.id !== attempt.taskId || current.origin !== 'ordinary' || receipt.requestId !== attempt.body.requestId || receipt.decision !== attempt.body.decision || receipt.revision !== attempt.body.expectedRevision + 1 || current.revision < receipt.revision || !current.decisionHistory.some(row => JSON.stringify(row) === JSON.stringify(receipt))) invalid();
+      pendingTasks.delete(attempt.taskId); issuedTasks.add(current); return freeze({ task: current, decision: receipt, replayed: raw.replayed, externalSend: false });
+    } catch (error) { if (error.status === 409 || error.status === 400 || error.status === 404) pendingTasks.delete(attempt.taskId); throw error; }
+  }
+  return Object.freeze({ active, destroy, heartbeat, action, tasks, task,
+    pendingTaskDecision(taskId) { return pendingTasks.has(taskId); },
+    async decideTask(reviewed, decision) {
+      if (!issuedTasks.has(reviewed) || reviewed.tenantId !== tenantId || reviewed.origin !== 'ordinary' || !reviewed.canManage || !['handle', 'reopen'].includes(decision) || reviewed.status !== (decision === 'handle' ? 'open' : 'done') || pendingTasks.has(reviewed.id)) invalid();
+      const attempt = { taskId: reviewed.id, body: { decision, expectedRevision: reviewed.revision, requestId: workforceRequestId() } }; pendingTasks.set(reviewed.id, attempt); return sendTaskDecision(attempt);
+    },
+    async retryTaskDecision(taskId) { id(taskId); const attempt = pendingTasks.get(taskId); if (!attempt) invalid(); return sendTaskDecision(attempt); },
+    async createTask(payload, requestId = workforceRequestId()) {
+      object(payload); if (!NONCE.test(requestId) || !text(payload.title, 300).trim() || !['low', 'medium', 'high'].includes(payload.priority)) invalid();
+      const fields = { title: payload.title, priority: payload.priority, ...(payload.due ? { due: date(payload.due) } : {}), ...(payload.project ? { project: text(payload.project, 180) } : {}) };
+      clearTasks(); clearSignal(); const raw = await request('/api/workforce/actions', { action: { type: 'task.create', proposedBy: 'user', rationale: 'Create the internal task explicitly requested by the user.', policy: { surface: 'internal', reversible: true, requiresApproval: false }, payload: fields }, idempotency_key: 'ordinary-task:' + requestId });
+      const created = parseWorkforceAction(raw.action, tenantId); if (created.type !== 'task.create' || created.payload.title !== fields.title || created.policy.surface !== 'internal') invalid();
+      if (created.status !== 'verified_complete') return freeze({ action: created, task: null });
+      if (created.receipt?.artifactType !== 'task' || !UUID.test(created.receipt.artifactId)) invalid();
+      const current = await task(created.receipt.artifactId); if (current.actionId !== created.id || current.creationReceiptId !== created.receipt.id) invalid();
+      return freeze({ action: created, task: current });
+    },
     async decide(reviewed, decision) {
       if (!issued.has(reviewed) || reviewed.tenantId !== tenantId || reviewed.policy.surface !== 'internal' || reviewed.type === 'intake.review' || reviewed.status !== 'awaiting_approval' || !['approve', 'reject'].includes(decision)) invalid();
       const raw = await request('/api/workforce/actions/' + id(reviewed.id) + '/decision', { decision }), result = parseWorkforceAction(raw.action, tenantId);
