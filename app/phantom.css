@@ -8074,7 +8074,7 @@ kbd { font: 600 10px "Spline Sans Mono", monospace; padding: 2px 6px; border-rad
   aspect-ratio: 1;
   pointer-events: none;
   opacity: 0;
-  background: url("/app/assets/brand-phantom.png?v=phantom-live-20261205-287") center / contain no-repeat;
+  background: url("/app/assets/brand-phantom.png?v=phantom-live-20261206-288") center / contain no-repeat;
   filter: saturate(1.2) drop-shadow(0 0 28px rgba(65, 255, 161, 0.28));
   transform: translateY(10px) scale(0.96);
   transition: opacity 0.28s ease, transform 0.28s ease;
@@ -13625,6 +13625,11 @@ body .phantom .workspace-page :where(
 .ops-timeline .btn { grid-column: 3; grid-row: 2; }
 .ops-notifications > article.is-read { opacity: .58; }
 .ops-runtime-grid { grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); }
+
+/* ChicagoShots consultations; setup stays behind the live booking list. */
+.qb-enable input[type=checkbox]{width:18px;height:18px;flex:0 0 18px;padding:0}.qb-message{white-space:pre-wrap}
+.quick-booking{min-width:0}.quick-booking h2{margin:0}.quick-booking>details{border-top:1px solid var(--business-line);margin-top:18px;padding-top:14px}.quick-booking summary{cursor:pointer;font-weight:650}.quick-booking fieldset{border:0;padding:0;margin:20px 0 0;min-width:0}.quick-booking legend{font-weight:650;margin-bottom:12px}.qb-fields{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px}.qb-fields label{display:grid;gap:6px;min-width:0}.quick-booking input,.quick-booking select{box-sizing:border-box;min-width:0;max-width:100%;font:inherit;color:inherit;background:var(--business-panel);border:1px solid var(--business-line);border-radius:5px;padding:9px}.qb-week{display:grid;gap:8px;margin:16px 0}.qb-week>div{display:grid;grid-template-columns:minmax(90px,1fr) minmax(80px,1fr) auto minmax(80px,1fr) auto;align-items:center;gap:8px}.qb-enable{display:flex;align-items:center;gap:9px;margin:18px 0}.qb-actions{display:flex;gap:12px;flex-wrap:wrap;margin:14px 0}.qb-appointment{display:flex;align-items:start;justify-content:space-between;gap:16px;border-top:1px solid var(--business-line);padding:17px 0;overflow-wrap:anywhere}.qb-appointment p{margin:8px 0}.qb-badge{display:inline-block;font-size:11px;margin-left:12px;padding:3px 7px;border:1px solid var(--business-line);border-radius:4px}.qb-badge.is-attention{color:#f4c679}.qb-badge.is-confirmed{color:#91d8b1}.quick-booking button:focus-visible,.quick-booking summary:focus-visible{outline:2px solid var(--business-accent);outline-offset:3px}
+@media(max-width:600px){.qb-fields{grid-template-columns:1fr}.qb-week>div{grid-template-columns:minmax(0,1fr) auto minmax(0,1fr)}.qb-week select{grid-column:1/-1}.qb-week button{grid-column:1/-1;justify-self:start}.qb-appointment{flex-direction:column}.quick-booking button{min-height:40px}}
 
 @media (max-width: 1000px) {
   .ops-toolbar { grid-template-columns: 1fr 1fr; }

@@ -21,6 +21,12 @@ assert(requiresWrite("HEAD", "/anything") === false, "HEAD is free");
 assert(requiresWrite("POST", "/auth/demo-login") === false, "login is free");
 assert(requiresWrite("POST", "/api/public/chicagoshots/inquiries") === false, "public ChicagoShots inquiry intake is route-guarded");
 assert(requiresWrite("POST", "/api/public/chicagoshots/inquiries/anything") === true, "ChicagoShots public intake exemption is exact");
+assert(!requiresWrite("POST", "/api/public/chicagoshots/quick-booking/bookings"), "Exact public booking reaches its availability and receipt boundary");
+assert(!requiresWrite("POST", "/api/public/chicagoshots/quick-booking/requests"), "Exact preferred-time request reaches its own bounded intake boundary");
+for (const path of ["/api/public/chicagoshots/quick-booking", "/api/public/chicagoshots/quick-booking/slots", "/api/public/chicagoshots/quick-booking/bookings/private", "/api/public/chicagoshots/quick-booking/settings"]) assert(requiresWrite("POST", path), "Public booking exemption is exact");
+for (const method of ["PUT", "PATCH", "DELETE"]) assert(requiresWrite(method, "/api/public/chicagoshots/quick-booking/bookings"), "Public booking exemption only accepts POST");
+for (const path of ["/api/public/chicagoshots/quick-booking/requests/private", "/api/public/chicagoshots/quick-booking/requests-anything"]) assert(requiresWrite("POST", path), "Preferred-time intake is exact");
+for (const method of ["PUT", "PATCH", "DELETE"]) assert(requiresWrite(method, "/api/public/chicagoshots/quick-booking/requests"), "Preferred-time intake only accepts POST");
 for (const [prefix, action] of [["workspace-intake", "submissions"], ["workspace-websites", "events"]]) {
   const path = "/api/public/" + prefix + "/hot-flash-docs/" + "A".repeat(43) + "/" + action;
   assert(!requiresWrite("POST", path), "Exact anonymous receipt reaches its route-owned validation");

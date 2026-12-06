@@ -1,8 +1,46 @@
 {
   "schemaVersion": 1,
-  "lastUpdated": "2026-12-05",
+  "lastUpdated": "2026-12-06",
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
+    {
+      "id": "chicagoshots-durable-quick-booking",
+      "status": "active",
+      "title": "ChicagoShots quick calls persist in Bookings and Calendar without false confirmation",
+      "ownerDecision": "December 6, 2026: Add quick booking to ChicagoShots.com linked to PhantomForce and calendar. Preserve detailed shoot inquiries and existing shoot plans. Preferred times are durable requests awaiting confirmation; only a verified exact provider event receipt can confirm a calendar reservation. Google Calendar requires its own app and owner grant, selected owned calendar and explicit enabled availability. Preserve native authority, original retries, pending unknown outcomes and all current media/editor/Metricool capability.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/index.ts",
+          "pattern": "registerQuickBookingRoutes\\(app\\)",
+          "description": "Native booking routes are registered in the production API."
+        },
+        {
+          "file": "app/js/business-hub.js",
+          "pattern": "quickBookingVisible[\\s\\S]*calendar[\\s\\S]*bookings[\\s\\S]*data-quick-booking-mount",
+          "description": "ChicagoShots Bookings and Calendar mount the real consultation view."
+        },
+        {
+          "file": "server/src/business-workspaces/quick-booking-service.ts",
+          "pattern": "Your preferred time was saved[\\s\\S]*status: \"requested\"[\\s\\S]*status: \"pending\"",
+          "description": "Preferred-time requests remain distinct from provider reservations and unknown pending writes."
+        },
+        {
+          "file": "server/src/connectors/native-calendar-client.ts",
+          "pattern": "verifiedEvent[\\s\\S]*phantomforceBooking[\\s\\S]*phantomforceDigest",
+          "description": "Calendar confirmations must match stable event and original request lineage."
+        },
+        {
+          "file": "ops/admin-live/admin-static-server.mjs",
+          "pattern": "isQuickBookingApiPath[\\s\\S]*private, no-store",
+          "description": "The live gateway keeps booking responses private before transport/error handling."
+        },
+        {
+          "file": "app/js/quick-booking.js",
+          "pattern": "captured === JSON.stringify",
+          "description": "The booking workspace retains the captured native connection and consent lifetime."
+        }
+      ]
+    },
     {
       "id": "acknowledged-crm-and-durable-task-lifecycle",
       "status": "active",

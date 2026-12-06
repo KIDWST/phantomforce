@@ -39,6 +39,10 @@ export function requiresWrite(method: string, url: string): boolean {
   // only records an inquiry and an approval-required response draft.
   if (path === "/api/public/chicagoshots/inquiries" || path === "/api/public/chicagoshots/website-events") return false;
   if (m === "POST" && path === "/api/public/chicagoshots/feedback") return false; // Origin-validated private feedback intake; never quote publication.
+  // Only the exact public booking submission bypasses account entitlement.
+  // Its route validates the active owner-approved schedule, busy windows and
+  // bounded input before recording any appointment.
+  if (m === "POST" && /^\/api\/public\/chicagoshots\/quick-booking\/(?:bookings|requests)$/u.test(path)) return false;
   // Anonymous website signals and hosted messages have exact public routes.
   // Each route owns origin, active installation/form, rate and input checks.
   if (m === "POST" && /^\/api\/public\/workspace-websites\/[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\/[A-Za-z0-9_-]{43}\/events$/u.test(path)) return false;

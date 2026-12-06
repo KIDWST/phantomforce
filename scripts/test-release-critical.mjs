@@ -65,6 +65,8 @@ const checks = [
   "test:finance-ledger",
   "test:occasionally-odd-inquiries",
   "test:chicagoshots-website",
+  "test:quick-booking",
+  "test:quick-booking:browser",
   "test:chicagoshots-feedback",
   "test:commerce-order-lifecycle",
   "test:content-asset-storage",

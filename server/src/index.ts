@@ -52,6 +52,7 @@ import { createNativeMetaController } from "./connectors/native-meta-controller.
 import { registerNativeMetaOperatorRoutes } from "./connectors/native-meta-operator-routes.js";
 import { registerNativeMetaCallbackRoutes } from "./connectors/native-meta-callback-routes.js";
 import { registerChicagoShotsFeedbackRoutes } from "./business-workspaces/chicagoshots-feedback-routes.js";
+import { registerQuickBookingRoutes } from "./business-workspaces/quick-booking-routes.js";
 import { closeOperationsInboxRetentionSweep, purgeOperationsInboxSource, sweepOperationsInboxRetention, listOperationsInboxCategories } from "./business-workspaces/operations-inbox.js";
 import { registerPrintRunRoutes } from "./business-workspaces/print-run-routes.js";
 import { startBambuCollector } from "./business-workspaces/bambu-collector.js";
@@ -1130,6 +1131,7 @@ registerNativeGmailRoutes(app, { runtime: nativeGmailService.runtime });
 registerMetricoolAnalyticsRoutes(app);
 registerMetricoolPublisherRoutes(app);
 registerNativeYouTubeRoutes(app, { runtime: () => nativeGmailService.youtubeRuntime() });
+registerQuickBookingRoutes(app);
 registerNativeGoogleOperatorRoutes(app, { store: nativeGmailService.store, update: nativeGmailService.update, canEdit: nativeGmailService.canEdit, repairRequired: nativeGmailService.repairRequired, maintenanceReady: nativeGmailService.maintenanceReady });
 registerNativeFacebookPagesRoutes(app, { service: nativeMetaController.service, unconfiguredList: nativeMetaController.unconfiguredList });
 registerNativeInstagramRoutes(app, { service: nativeMetaController.instagramService, unconfiguredList: nativeMetaController.unconfiguredInstagramList });

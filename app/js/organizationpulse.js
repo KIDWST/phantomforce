@@ -1,5 +1,5 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261205-287";
-import { createLatestOperation, normalizeOperationStatus } from "./product-grammar.js?v=phantom-live-20261205-287";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261206-288";
+import { createLatestOperation, normalizeOperationStatus } from "./product-grammar.js?v=phantom-live-20261206-288";
 
 const PULSE_TTL_MS = 45_000;
 const BRAIN_CONTRACT_TTL_MS = 45_000;

@@ -1,0 +1,65 @@
+import assert from "node:assert/strict";
+import { generateKeyPairSync, sign, randomBytes } from "node:crypto";
+import { createNativeCalendarClient, nativeCalendarSetupStatus, configuredNativeCalendarClient, NATIVE_CALENDAR_REDIRECT, NATIVE_CALENDAR_SCOPES } from "../src/connectors/native-calendar-client.js";
+import { QuickBookingError, type QuickBookingRecord } from "../src/business-workspaces/quick-booking-schema.js";
+const now = Date.parse("2026-12-07T12:00:00Z"), config = { clientId: "synthetic.apps.googleusercontent.com", clientSecret: "synthetic-secret", redirectUri: NATIVE_CALENDAR_REDIRECT as typeof NATIVE_CALENDAR_REDIRECT }, nonce = randomBytes(32).toString("base64url");
+const key = generateKeyPairSync("rsa", { modulusLength: 2048 }), jwk = { ...key.publicKey.export({ format: "jwk" }), kid: "synthetic", use: "sig", alg: "RS256" };
+function jwt(selectedNonce = nonce) { const head = Buffer.from(JSON.stringify({ alg: "RS256", typ: "JWT", kid: "synthetic" })).toString("base64url"), payload = Buffer.from(JSON.stringify({ iss: "https://accounts.google.com", aud: config.clientId, sub: "synthetic-principal", email: "synthetic@example.test", email_verified: true, nonce: selectedNonce, iat: now / 1000, exp: now / 1000 + 3600 })).toString("base64url"); const text = head + "." + payload; return text + "." + sign("RSA-SHA256", Buffer.from(text), key.privateKey).toString("base64url"); }
+const booking: QuickBookingRecord = { id: randomBytes(32).toString("base64url"), keyHash: "a".repeat(64), contentHash: "b".repeat(64), slotId: randomBytes(32).toString("base64url"), start: "2026-12-08T15:00:00.000Z", end: "2026-12-08T15:15:00.000Z", timezone: "America/Chicago", name: "Synthetic visitor", email: "visitor@example.test", phone: "", message: "Synthetic message", projectType: "sports", calendarId: "synthetic@example.test", googleSubject: "synthetic-principal", epoch: randomBytes(32).toString("base64url"), status: "pending", createdAt: new Date(now).toISOString(), updatedAt: new Date(now).toISOString(), providerEventId: "pf" + "a".repeat(64), verifiedAt: null, htmlLink: null, lastError: null };
+const event = () => ({ id: booking.providerEventId, status: "confirmed", start: { dateTime: "2026-12-08T09:00:00-06:00" }, end: { dateTime: "2026-12-08T09:15:00-06:00" }, extendedProperties: { private: { phantomforceBooking: booking.id, phantomforceDigest: booking.contentHash } }, htmlLink: "https://calendar.google.com/calendar/event?eid=synthetic" });
+let mode = "valid", fetchCalls = 0, guardCalls = 0, capturedBody: any, lastUrl = "";
+const guard = async () => { guardCalls++; };
+const response = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+const fetcher: typeof fetch = async (input, init) => { fetchCalls++; const url = String(input); lastUrl = url; assert.equal(init?.redirect, "error"); assert.equal(init?.cache, "no-store");
+  if (url === "https://www.googleapis.com/oauth2/v3/certs") return response({ keys: [jwk] });
+  if (url === "https://oauth2.googleapis.com/token") { const body = new URLSearchParams(String(init?.body)), refresh = body.get("grant_type") === "refresh_token";
+    assert.equal(body.get("client_id"), config.clientId); assert.equal(body.get("client_secret"), config.clientSecret);
+    return response({ token_type: "Bearer", access_token: "synthetic-access", expires_in: 3600, ...(mode !== "missing-scope" || !refresh ? { scope: (mode === "reduced-scope" ? ["openid", "email"] : NATIVE_CALENDAR_SCOPES).join(" ") } : {}), ...(!refresh ? { refresh_token: "synthetic-refresh", id_token: jwt(mode === "wrong-nonce" ? "x".repeat(43) : nonce) } : {}) }); }
+  assert.equal((init?.headers as any).authorization, "Bearer synthetic-access");
+  if (url.includes("/users/me/calendarList?")) return response({ items: [{ id: booking.calendarId, summary: "Synthetic calendar", timeZone: "America/Chicago", accessRole: mode === "writer" ? "writer" : "owner" }], ...(mode === "paged" ? { nextPageToken: "not-complete" } : {}) });
+  if (url.endsWith("/freeBusy")) { capturedBody = JSON.parse(String(init?.body)); return response({ timeMin: mode === "wrong-range" ? "2026-01-01T00:00:00Z" : capturedBody.timeMin, timeMax: capturedBody.timeMax,
+    calendars: { [booking.calendarId]: { errors: mode === "errors" ? [{ reason: "forbidden" }] : [], busy: mode === "bad-busy" ? [{ start: "not-a-date", end: booking.end }] : [{ start: "2026-12-08T09:00:00-06:00", end: "2026-12-08T15:15:00Z" }] } } }); }
+  if (init?.method === "POST") { capturedBody = JSON.parse(String(init.body)); assert.equal(capturedBody.id, booking.providerEventId); assert(!("attendees" in capturedBody));
+    if (mode === "conflict") return response({ error: { code: 409 } }, 409);
+    if (mode === "bad-receipt") return response({ ...event(), extendedProperties: { private: { phantomforceBooking: "wrong", phantomforceDigest: booking.contentHash } } });
+    return response({ ...event(), ...(mode === "long-link" ? { htmlLink: "https://calendar.google.com/calendar/event?eid=" + "a".repeat(3000) } : {}) }); }
+  if (mode === "missing") return response({ error: { code: 404 } }, 404);
+  return response(event());
+};
+const client = createNativeCalendarClient({ fetcher, now: () => now, configuration: () => config });
+let checks = 0; const check = (v: unknown, label: string) => { assert(v, label); checks++; };
+const reject = async (work: () => unknown) => { await assert.rejects(async () => work()); checks++; };
+check(!nativeCalendarSetupStatus(() => null).configured, "unconfigured app cannot claim ready");
+check(nativeCalendarSetupStatus(() => configuredNativeCalendarClient({ PHANTOMFORCE_CALENDAR_GOOGLE_CLIENT: "malformed" })).reason === "calendar_client_invalid", "invalid setup sanitized");
+const url = new URL(client.authorizationUrl({ state: "s".repeat(43), nonce, challenge: "c".repeat(43) }));
+check(url.origin === "https://accounts.google.com" && url.pathname === "/o/oauth2/v2/auth", "fixed authorize endpoint");
+check(url.searchParams.get("redirect_uri") === NATIVE_CALENDAR_REDIRECT && url.searchParams.get("code_challenge_method") === "S256", "approved callback with PKCE");
+check(url.searchParams.get("scope") === NATIVE_CALENDAR_SCOPES.join(" ") && !url.search.includes("gmail"), "dedicated Calendar consent does not borrow Gmail scope");
+const exchanged = await client.exchange({ clientId: config.clientId, verifier: "v".repeat(64), nonce, code: "synthetic-code" }, guard);
+check(exchanged.subject === "synthetic-principal" && exchanged.email === "synthetic@example.test", "real OIDC verifier checks synthetic signed principal");
+check(exchanged.tokens.scopes.includes(NATIVE_CALENDAR_SCOPES[2]), "explicit calendar permission retained");
+mode = "wrong-nonce"; await reject(() => client.exchange({ clientId: config.clientId, verifier: "v".repeat(64), nonce, code: "synthetic-code" }, guard));
+mode = "reduced-scope"; await reject(() => client.exchange({ clientId: config.clientId, verifier: "v".repeat(64), nonce, code: "synthetic-code" }, guard));
+mode = "missing-scope"; const refreshed = await client.refresh(config.clientId, "synthetic-refresh", exchanged.tokens.scopes, guard);
+check(refreshed.scopes.join(" ") === exchanged.tokens.scopes.join(" ") && refreshed.refreshToken === "synthetic-refresh", "refresh omittedscope uses only exact prior saved grant");
+await reject(() => client.refresh(config.clientId, "synthetic-refresh", ["openid"], guard));
+mode = "valid"; check((await client.calendars("synthetic-access", guard))[0]!.accessRole === "owner", "owner-only calendar inventory");
+mode = "writer"; await reject(() => client.calendars("synthetic-access", guard));
+mode = "paged"; await reject(() => client.calendars("synthetic-access", guard));
+mode = "valid"; const busy = await client.busy("synthetic-access", booking.calendarId, booking.start, booking.end, guard); check(busy.length === 1, "emptyerrors array accepted with offsetdate interval");
+check(capturedBody.items.length === 1 && capturedBody.items[0].id === booking.calendarId, "freeBusy requests only selected calendar");
+mode = "wrong-range"; await reject(() => client.busy("synthetic-access", booking.calendarId, booking.start, booking.end, guard));
+mode = "errors"; await reject(() => client.busy("synthetic-access", booking.calendarId, booking.start, booking.end, guard));
+mode = "bad-busy"; await reject(() => client.busy("synthetic-access", booking.calendarId, booking.start, booking.end, guard));
+mode = "valid"; const created = await client.create("synthetic-access", booking, guard); check(created?.providerEventId === booking.providerEventId, "event response exactID/start/end/contentproof verified");
+check(lastUrl.endsWith("?sendUpdates=none") && capturedBody.visibility === "private" && !capturedBody.reminders.useDefault, "no customer invitations or unsolicited reminders");
+check(capturedBody.extendedProperties.private.phantomforceDigest === booking.contentHash, "provider event bound to exact durable approval digest");
+mode = "long-link"; check((await client.create("synthetic-access", booking, guard))?.htmlLink === null, "oversized optional provider link dropped before durable receipt");
+mode = "bad-receipt"; await reject(() => client.create("synthetic-access", booking, guard));
+mode = "conflict"; check((await client.create("synthetic-access", booking, guard))?.providerEventId === booking.providerEventId, "existing deterministic event reconciled after409");
+mode = "missing"; check(await client.lookup("synthetic-access", booking, guard) === null, "missingunknown event never becomes fabricated confirmation");
+const before = fetchCalls; await reject(() => client.calendars("synthetic-access", async () => { throw new QuickBookingError("BOOKING_AUTHORITY", 403); })); check(fetchCalls === before, "fresh revocation guard prevents actual transport invocation");
+const timed = createNativeCalendarClient({ configuration: () => config, now: () => now, timeoutMs: 5, fetcher: async () => new Promise<Response>(() => {}) });
+await reject(() => timed.calendars("synthetic-access", guard));
+check(guardCalls > fetchCalls, "provider reads and writes have before/after authority hooks");
+console.log(`PASS ${checks} native Calendar transport checks; synthetic JWT/HTTP only, no Google calls or grants.`);

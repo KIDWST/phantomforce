@@ -272,6 +272,7 @@ async function fileExists(filePath) {
 
 function shouldProxy(urlPath) {
   return urlPath === "/api/public/chicagoshots/inquiries"
+    || /^\/api\/public\/chicagoshots\/quick-booking(?:\/(?:slots|bookings|requests))?$/u.test(urlPath)
     || urlPath === "/api/public/occasionally-odd/inquiries"
     || urlPath === "/api/public/chicagoshots/website-events"
     || urlPath === "/api/public/chicagoshots/feedback"
@@ -329,12 +330,18 @@ function isMetricoolPublisherApiPath(value) {
   return /^\/api\/business-workspaces\/metricool-publisher(?:[/?#]|$)/iu.test(decoded);
 }
 
+function isQuickBookingApiPath(value) {
+  let decoded = String(value || "").slice(0, 8192);
+  for (let layer = 0; layer < 3; layer++) decoded = decoded.replace(/%([a-f0-9]{2})/giu, (_match, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
+  return /^\/api\/(?:business-workspaces\/quick-booking|public\/chicagoshots\/quick-booking)(?:[/?#]|$)/iu.test(decoded);
+}
+
 async function proxyToApi(req, res) {
   const target = `${apiOrigin}${req.url || "/"}`;
   const apiPath = (req.url || "/").split("?")[0];
   // Classify only; never decode or widen the upstream route. Set these before
   // body reads so relay, denial, body-limit and transport errors retain them.
-  if (isMetricoolPublisherApiPath(apiPath)) {
+  if (isMetricoolPublisherApiPath(apiPath) || isQuickBookingApiPath(apiPath)) {
     for (const [name, value] of Object.entries({ "cache-control": "private, no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", "x-frame-options": "DENY", "content-security-policy": "default-src 'none'; sandbox" })) res.setHeader(name, value);
   }
   const metaApi = apiPath.startsWith("/api/native-meta/");
