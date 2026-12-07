@@ -1,14 +1,14 @@
-import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261206-288";
-import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261206-288";
-import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261206-288";
-import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261206-288";
-import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261206-288";
-import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261206-288";
-import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261206-288";
-import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261206-288";
-import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261206-288";
-import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261206-288";
-import { renderQuickBooking } from "./quick-booking.js?v=phantom-live-20261206-288";
+import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261207-289";
+import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261207-289";
+import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261207-289";
+import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261207-289";
+import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261207-289";
+import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261207-289";
+import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261207-289";
+import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261207-289";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261207-289";
+import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261207-289";
+import { renderProjectBookingSettings } from "./project-booking-settings.js?v=phantom-live-20261207-289";
 
 const mounted = new WeakMap();
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -90,13 +90,13 @@ export function renderBusinessHub(root, options = {}) {
   let intakeController = null, websiteController = null, channelController = null;
   let customSummaryController = null, customSummaryRoot = null, mountObserver = null;
   let pulseController = null, pulseRoot = null;
-  let quickBookingController = null, quickBookingRoot = null;
+  let projectBookingController = null, projectBookingRoot = null;
   let workflowController = null, workflowRoot = null;
   let editorRoot = null, editorState = null;
   const disclosures = new Map();
   const recordControllers = new Set();
   let websiteSelectionFocused = false, intakeSelectionFocused = false;
-  state.disposeChildren = () => { for (const controller of recordControllers) controller.abort(); recordControllers.clear(); quickBookingController?.destroy(); workflowController?.destroy(); pulseController?.destroy(); channelController?.destroy(); websiteController?.destroy(); intakeController?.destroy(); customSummaryController?.destroy(); mountObserver?.disconnect(); globalThis.window?.removeEventListener?.('pf:business-switch-failed', restoreSummary); globalThis.window?.removeEventListener?.('pf:session-change', invalidate); globalThis.window?.removeEventListener?.('pagehide', invalidate); };
+  state.disposeChildren = () => { for (const controller of recordControllers) controller.abort(); recordControllers.clear(); projectBookingController?.destroy(); workflowController?.destroy(); pulseController?.destroy(); channelController?.destroy(); websiteController?.destroy(); intakeController?.destroy(); customSummaryController?.destroy(); mountObserver?.disconnect(); globalThis.window?.removeEventListener?.('pf:business-switch-failed', restoreSummary); globalThis.window?.removeEventListener?.('pf:session-change', invalidate); globalThis.window?.removeEventListener?.('pagehide', invalidate); };
   const active = () => !state.disposed && mounted.get(root) === state && currentWs() === businessId && identity() === capturedIdentity;
   function invalidate() { state.disposed = true; state.disposeChildren(); state.records = []; state.editor = null; if (mounted.get(root) === state) { mounted.delete(root); root.replaceChildren(); } }
   async function recordRequest(path = '', method = 'GET', body) {
@@ -108,10 +108,11 @@ export function renderBusinessHub(root, options = {}) {
   const currentRecord = (id) => state.records.find((record) => record.id === id && recordScope(record) === businessId);
   const navigate = (route) => { if (active()) options.navigate?.(route); };
   const notify = (message) => { state.notice = message; options.notify?.(profile.name, message); };
-  function mountQuickBooking(slot) {
-    quickBookingController?.destroy(); quickBookingRoot = slot;
-    quickBookingController = renderQuickBooking(slot, { getTenant: () => currentWs(), getToken: () => session.token?.() || '', getSessionId: () => ctx.session?.sessionId || '',
-      getIdentity: () => JSON.stringify([ctx.session?.userId || '', ctx.session?.orgRole || '', ctx.session?.role || '']), isActive: active });
+  function mountProjectBooking(slot) {
+    projectBookingController?.destroy(); projectBookingRoot = slot;
+    projectBookingController = renderProjectBookingSettings(slot, { getTenant: () => currentWs(), getToken: () => session.token?.() || '', getSessionId: () => ctx.session?.sessionId || '',
+      getIdentity: () => JSON.stringify([ctx.session?.userId || '', ctx.session?.orgRole || '', ctx.session?.role || '']), isActive: active,
+      onDenied: () => { if (active()) invalidate(); }, onOpenAiSettings: () => navigate('settings') });
   }
   function mountWorkflows(slot) {
     workflowController?.destroy(); workflowRoot = slot;
@@ -172,8 +173,8 @@ export function renderBusinessHub(root, options = {}) {
   function restoreSummary() {
     queueMicrotask(() => {
       if (!active()) return;
-      const bookingSlot = root.querySelector('[data-quick-booking-mount]');
-      if (bookingSlot && !bookingSlot.querySelector('[data-quick-booking]')) mountQuickBooking(bookingSlot);
+      const bookingSlot = root.querySelector('[data-project-booking-mount]');
+      if (bookingSlot && !bookingSlot.querySelector('[data-project-booking]')) mountProjectBooking(bookingSlot);
       const workflowSlot = root.querySelector('[data-intake-workflows-mount]');
       if (workflowSlot && !workflowSlot.querySelector('[data-intake-workflows]')) mountWorkflows(workflowSlot);
       const dailySlot = root.querySelector('[data-workspace-pulse-mount]');
@@ -200,7 +201,7 @@ export function renderBusinessHub(root, options = {}) {
       if (records.some((record) => recordScope(record) !== businessId)) throw new Error("A response did not match this business. Nothing from that response was loaded.");
       const wasManager = state.canManage;
       state.records = records; state.canManage = payload.canManage === true; state.status = "ready";
-      if (wasManager && !state.canManage) { quickBookingController?.destroy(); workflowController?.destroy(); pulseController?.destroy(); customSummaryController?.destroy(); }
+      if (wasManager && !state.canManage) { projectBookingController?.destroy(); workflowController?.destroy(); pulseController?.destroy(); customSummaryController?.destroy(); }
       if (!state.canManage) state.editor = null;
     } catch (error) {
       if (!active()) return;
@@ -208,7 +209,7 @@ export function renderBusinessHub(root, options = {}) {
       state.records = []; state.status = "error"; state.error = error.message || "Workspace records could not load.";
     }
     paint();
-    if (refreshSummary) { void customSummaryController?.refresh(); void pulseController?.refresh(); void quickBookingController?.refresh(); }
+    if (refreshSummary) { void customSummaryController?.refresh(); void pulseController?.refresh(); void projectBookingController?.refresh(); }
   }
 
   async function save(item, existingId = "", expectedVersion) {
@@ -357,7 +358,7 @@ export function renderBusinessHub(root, options = {}) {
     if (state.status !== "ready") return workList();
     const dated = visibleRecords().filter((record) => record.due).sort((a, b) => a.due.localeCompare(b.due));
     const unscheduled = visibleRecords().filter((record) => !record.due && record.status !== "complete");
-    return `<section class="business-panel business-calendar"><div class="business-panel-heading"><h1>Calendar</h1><button type="button" class="business-button business-button-primary" data-new-business-work ${state.canManage ? "" : "disabled"}>+ Shoot plan</button></div>${dated.length ? `<div class="business-agenda">${dated.map((record) => `<article class="business-agenda-row"><time datetime="${esc(record.due)}">${esc(dateLabel(record.due))}</time><div><strong>${esc(record.title)}</strong><p>${esc(record.customer || "Client not assigned")} · ${esc(titleCase(record.kind))}</p></div><span>${esc(titleCase(record.status))}</span><button type="button" class="business-button" data-edit-record="${esc(record.id)}" ${state.canManage ? "" : "disabled"}>Open plan</button></article>`).join("")}</div>` : '<div class="business-empty"><h3>No scheduled work</h3><p>Add a shoot plan or give a project a target date.</p></div>'}${unscheduled.length ? `<p class="business-muted">${unscheduled.length} open ${unscheduled.length === 1 ? "plan needs" : "plans need"} a date.</p>` : ""}<p class="business-muted business-calendar-source">${profile.id === "client-chicagoshots" && remote ? "Saved shoot plans and deadlines. Consultation requests and Google Calendar availability are managed above." : 'Saved bookings and project deadlines. External calendars are managed in <button type="button" class="business-text-button" data-business-route="settings">Connections</button>.'}</p></section>`;
+    return `<section class="business-panel business-calendar"><div class="business-panel-heading"><h1>Calendar</h1><button type="button" class="business-button business-button-primary" data-new-business-work ${state.canManage ? "" : "disabled"}>+ Shoot plan</button></div>${dated.length ? `<div class="business-agenda">${dated.map((record) => `<article class="business-agenda-row"><time datetime="${esc(record.due)}">${esc(dateLabel(record.due))}</time><div><strong>${esc(record.title)}</strong><p>${esc(record.customer || "Client not assigned")} · ${esc(titleCase(record.kind))}</p></div><span>${esc(titleCase(record.status))}</span><button type="button" class="business-button" data-edit-record="${esc(record.id)}" ${state.canManage ? "" : "disabled"}>Open plan</button></article>`).join("")}</div>` : '<div class="business-empty"><h3>No scheduled work</h3><p>Add a shoot plan or give a project a target date.</p></div>'}${unscheduled.length ? `<p class="business-muted">${unscheduled.length} open ${unscheduled.length === 1 ? "plan needs" : "plans need"} a date.</p>` : ""}<p class="business-muted business-calendar-source">${profile.id === "client-chicagoshots" && remote ? "Saved shoot plans and deadlines. Review project requests above and confirm the scope and dates before scheduling." : 'Saved bookings and project deadlines. External calendars are managed in <button type="button" class="business-text-button" data-business-route="settings">Connections</button>.'}</p></section>`;
   }
 
   function assetsView() {
@@ -391,7 +392,7 @@ export function renderBusinessHub(root, options = {}) {
     const retainWorkflow = workflowRoot && workflowController?.active();
     const retainedEditor = editorRoot?.isConnected && state.editor && state.editor === editorState ? editorRoot : null;
     if (!active()) return;
-    const quickBookingVisible = remote && profile.id === 'client-chicagoshots' && ['calendar', 'bookings'].includes(state.section);
+    const projectBookingVisible = remote && profile.id === 'client-chicagoshots' && ['calendar', 'bookings'].includes(state.section);
     retainedEditor?.remove();
     channelController?.destroy(); channelController = null;
     websiteController?.destroy(); websiteController = null;
@@ -401,15 +402,15 @@ export function renderBusinessHub(root, options = {}) {
       ${state.error ? `<div class="business-alert" role="alert">${esc(state.error)}</div>` : ""}${state.notice ? `<div class="business-notice" role="status">${esc(state.notice)}</div>` : ""}
       ${state.section !== "channels" && state.status === "ready" && !state.canManage ? '<div class="business-notice">View-only access. Your business administrator manages records.</div>' : ""}
       ${editorView()}
-      ${quickBookingVisible ? '<div data-quick-booking-mount></div>' : ''}
+      ${projectBookingVisible ? '<div data-project-booking-mount></div>' : ''}
       ${state.section === "overview" ? `<div class="business-page-heading"><div><p class="business-eyebrow">${esc(profile.name)} / Work overview</p><h1>${profile.id === "client-chicagoshots" ? "Studio desk" : profile.id === "hot-flash-docs" ? 'Episode desk' : profile.id === 'gridiron-queens' ? 'Coverage desk' : profile.id === "occasionally-odd" ? "Workroom" : "Project desk"}</h1><p class="business-muted">${profile.id === "client-chicagoshots" ? "Shoots, edits, and client handoffs — in priority order." : "Deadlines, reviews, and the next steps for your saved work."}</p></div></div>${enterprise ? `${metrics()}<div class="business-overview-grid"><div class="business-work-primary">${focusView()}${workList()}</div>${remote ? '<aside class="business-operating-rail" aria-label="Decisions and workspace status"><div data-workspace-pulse-mount></div></aside>' : ''}</div>${remote ? `<details class="business-secondary" data-business-disclosure="workflows"${disclosures.get('workflows') || options.initialWorkflowFocus && (options.isWorkflowFocusCurrent?.() ?? true) ? ' open' : ''}><summary>Incoming workflows, setup & receipts</summary><div data-intake-workflows-mount></div></details><details class="business-secondary" data-business-disclosure="records"${disclosures.get('records') ? ' open' : ''}><summary>Custom records overview</summary><div data-custom-records-summary></div></details>` : ''}` : `${remote ? '<div data-workspace-pulse-mount></div><div data-intake-workflows-mount></div>' : ''}${metrics()}${focusView()}${remote ? '<div data-custom-records-summary></div>' : ''}${workList()}`}` : state.section === "calendar" ? calendarView() : state.section === "templates" ? templatesView() : state.section === "assets" ? assetsView() : state.section === "channels" ? channelsView() : workList()}
     </div>`;
     if (retainedEditor) root.querySelector('.business-editor')?.replaceWith(retainedEditor);
     editorRoot = root.querySelector('.business-editor'); editorState = state.editor;
     bind();
-    const bookingSlot = root.querySelector('[data-quick-booking-mount]');
-    if (bookingSlot) { if (quickBookingRoot && quickBookingController?.active() && quickBookingRoot.querySelector('[data-quick-booking]')) bookingSlot.replaceWith(quickBookingRoot); else mountQuickBooking(bookingSlot); }
-    else { quickBookingController?.destroy(); quickBookingController = null; quickBookingRoot = null; }
+    const bookingSlot = root.querySelector('[data-project-booking-mount]');
+    if (bookingSlot) { if (projectBookingRoot && projectBookingController?.active() && projectBookingRoot.querySelector('[data-project-booking]')) bookingSlot.replaceWith(projectBookingRoot); else mountProjectBooking(bookingSlot); }
+    else { projectBookingController?.destroy(); projectBookingController = null; projectBookingRoot = null; }
     const workflowSlot = root.querySelector('[data-intake-workflows-mount]');
     if (workflowSlot) { if (retainWorkflow) workflowSlot.replaceWith(workflowRoot); else mountWorkflows(workflowSlot); }
     else { workflowController?.destroy(); workflowController = null; workflowRoot = null; }

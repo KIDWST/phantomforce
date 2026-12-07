@@ -104,6 +104,16 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **2026-12-07 - Custom project bookings and verified calendar:** build
+  `phantom-live-20261207-289` replaces the rejected call UI with one editable
+  project form and immutable original briefs in Bookings, Calendar and Inbox.
+  Advisory AI, draft rates/30% deposit and source-bound quotes are composed
+  with separate full-project native Google reservations. Booked requires a
+  current verified provider receipt through publication; a date request is not
+  a reservation. Calendar app/consent, tenant AI credentials and merchant
+  activation remain separate. Automatic AI and deposit collection are off.
+  Retain all prior journals, editors, current authority and exact retry receipts.
+  See `docs/quality/CHICAGOSHOTS_PROJECT_BOOKING_20261207.md`.
 - **2026-12-06 - ChicagoShots quick calls:** build
   `phantom-live-20261206-288` adds durable preferred-time requests to Bookings
   and Calendar, plus opt-in native Google availability and verified appointment

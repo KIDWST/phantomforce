@@ -63,6 +63,13 @@ export function createQuickBookingClient(options) {
     try {
       const response = await fetcher(PREFIX + path, { method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', referrerPolicy: 'no-referrer', signal: controller.signal,
         headers: { 'x-phantomforce-business': tenantId, ...(getToken() ? { Authorization: `Bearer ${getToken()}` } : {}), ...(getSessionId() ? { 'x-phantomforce-session': getSessionId() } : {}), ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+      if (!active()) { destroy(); throw changed(); }
+      if (response.status === 401 || response.status === 403) {
+        // Denial is known before an error body can stall or fail to parse.
+        try { const canceled = response.body?.cancel?.(); void canceled?.catch?.(() => {}); } catch {}
+        const error = Object.assign(new Error(response.status === 401 ? 'Sign in again to check booking access.' : 'Current workspace access is required.'), { status: response.status });
+        destroy(); throw error;
+      }
       const reader = response.body?.getReader?.(), chunks = []; let size = 0;
       if (reader) { try { for (;;) { const part = await reader.read(); if (!active()) { destroy(); throw changed(); } if (part.done) break; size += part.value.byteLength; if (size > 2 * 1024 * 1024) { await reader.cancel(); throw invalid(); } chunks.push(part.value); } } finally { reader.releaseLock(); } }
       else { const bytes = new TextEncoder().encode(await response.text()); if (bytes.length > 2 * 1024 * 1024) throw invalid(); chunks.push(bytes); size = bytes.length; }
@@ -82,7 +89,7 @@ export function createQuickBookingClient(options) {
         return { version: raw.version, attemptId: raw.attemptId, state: raw.state, authorizationUrl: url.href, expiresAt: expiry(raw.expiresAt), callbackOrigin: callback.origin };
       }
       return quickBookingEnvelope(raw, tenantId);
-    } catch (error) { if (!active()) { destroy(); throw changed(); } if (error.status || error.code) throw error; throw new Error('Booking status could not be confirmed. Refresh before retrying.'); }
+    } catch (error) { if (!active()) { destroy(); if ([401,403].includes(error.status)) throw error; throw changed(); } if (error.status || error.code) throw error; throw new Error('Booking status could not be confirmed. Refresh before retrying.'); }
     finally { clearTimeout(timer); requests.delete(controller); }
   }
   return { active, destroy, load: () => request(), more: offset => { if (!integer(offset, 1, 2000)) throw invalid(); return request('/bookings?offset=' + offset); }, start: expectedVersion => request('/start', { expectedVersion }),

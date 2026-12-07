@@ -54,6 +54,21 @@ try {
     const response = await fetch(origin + '/api/public/chicagoshots/quick-booking' + suffix); await response.arrayBuffer();
     check(seen.length === before, 'Unlisted public paths cannot reach the upstream API');
   }
+  for (const route of ['/api/public/chicagoshots/booking-form', '/api/business-workspaces/project-booking', '/api/business-workspaces/project-booking/denied', '/api/business-workspaces/project-intelligence/submissions/fixture', '/api/business-workspaces/project-pricing/denied', '/api/business-workspaces/project-calendar/denied']) {
+    const response = await fetch(origin + route); privacy(response);
+    check((await response.json()).synthetic === true, 'Project form paths reach their native API rather than a static SPA');
+  }
+  {
+    const before = seen.length;
+    const response = await fetch(origin + '/api/public/chicagoshots/booking-form/submissions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: syntheticBody });
+    privacy(response); await response.arrayBuffer();
+    check(seen.length === before + 1 && seen.at(-1).method === 'POST' && seen.at(-1).bytes === syntheticBody, 'The project submission is relayed once with exact original bytes');
+  }
+  for (const suffix of ['/draft', '/publish', '/submissions/private', '-other']) {
+    const before = seen.length;
+    const response = await fetch(origin + '/api/public/chicagoshots/booking-form' + suffix); await response.arrayBuffer();
+    check(seen.length === before, 'Public project form paths do not expose management or private submissions');
+  }
   check(!output.includes('SYNTHETIC_NAME_ONLY') && !output.includes('SYNTHETIC_PRIVATE_DETAIL'), 'The gateway does not log customer booking fields');
   console.log(`PASS quick-booking gateway: ${checks} checks; real isolated HTTP, exact routes, single write relay, private response headers.`);
 } finally {

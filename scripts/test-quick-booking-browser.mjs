@@ -14,10 +14,6 @@ const check = (condition, name) => { assert.ok(condition, name); checks++; };
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, 'http://localhost');
   const json = (code, value) => { res.writeHead(code, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(value)); };
-  if (url.pathname === '/qa-hub') {
-    res.writeHead(200, { 'content-type': 'text/html' });
-    res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app/phantom.css"><link rel="stylesheet" href="/app/business-workspaces.css"><style>body{margin:0;background:#090f15}main{max-width:1100px;margin:auto;padding:14px;box-sizing:border-box}</style><main id="mount"></main><script type="module">window.qa={tenant:'${tenant}',identity:'owner',session:'synthetic',role:'owner'};const{renderBusinessHub}=await import('/app/js/business-hub.js');qa.mount=()=>qa.controller=renderBusinessHub(document.querySelector('#mount'),{section:${JSON.stringify(url.searchParams.get('section') || 'bookings')}});qa.mount();</script>`); return;
-  }
   if (url.pathname === '/app/js/store.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(`export const currentWs=()=>qa.tenant;export const ctx={get session(){return{database:true,sessionId:qa.session,userId:qa.identity,orgRole:qa.role}}};export const session={token:()=>''};export const store={state:{businessWorkItems:[]}};export const uid=()=> 'synthetic-id';export const pushActivity=()=>{};`); return; }
   if (url.pathname === '/qa') {
     res.writeHead(200, { 'content-type': 'text/html' });
@@ -88,17 +84,9 @@ try {
   dto = bookingFixture(); await visit(390); held = true; await evaluate(`document.querySelector('[data-qb-refresh]').click()`); for (let i=0;i<100&&!finish;i++) await pause(20);
   await evaluate(`qa.identity='another-login';qa.events.dispatchEvent(new Event('pf:session-change'))`); finish(); finish = null; await pause(80);
   check(await evaluate(`!document.querySelector('[data-quick-booking]')`), 'Sign-in change clears private rows and discards late response');
-  dto = bookingFixture();
-  for (const section of ['calendar','bookings']) {
-    await cdp.send('Page.navigate', { url: origin + '/qa-hub?section=' + section }); await settled(); await until(`document.querySelector('[data-business-hub]')?.getAttribute('aria-busy')==='false'`);
-    check(await evaluate(`document.body.textContent.includes('Existing dated shoot plan')&&document.body.textContent.includes('Request · needs confirmation')`), 'Actual ' + section + ' preserves shoot plans beside consultation requests');
-    const before = calls.length;
-    await evaluate(`qa.panel=document.querySelector('[data-quick-booking]');const input=document.querySelector('[data-business-search]');if(input){input.value='Existing';input.dispatchEvent(new Event('input',{bubbles:true}))}`); await pause(40);
-    check(await evaluate(`qa.panel===document.querySelector('[data-quick-booking]')`) && calls.length === before, 'Actual Hub repaint retains consultation controller without another fetch');
-    await evaluate(`window.dispatchEvent(new Event('pf:business-switch-start'));window.dispatchEvent(new Event('pf:business-switch-failed'))`); await settled();
-    check(await evaluate(`!!document.querySelector('[data-quick-booking]')&&document.body.textContent.includes('Existing dated shoot plan')`), 'Failed switch remounts cleared consultation panel and retains shoot plans');
-    await capture('hub-'+section+'-390');
-  }
+  // The owner replaced the primary consultation journey with an editable project
+  // form on December 7. Actual Hub lifecycle/draft/authority checks now run in
+  // test-project-booking-browser.mjs; standalone legacy receipt checks stay here.
   check(blocked.length === 0 && cdp.errors.length === 0, 'No external requests or execution errors');
   console.log(JSON.stringify({ ok: true, checks, artifacts, syntheticOnly: true, realEvents: 0, providerRequests: 0 }));
 } catch (error) { if (cdp) try { const shot = await cdp.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: true }); writeFileSync(path.join(artifacts, 'failure.png'), Buffer.from(shot.data, 'base64')); } catch {} throw error; }

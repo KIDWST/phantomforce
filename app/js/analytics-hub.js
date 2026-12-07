@@ -4,13 +4,13 @@
 import {
   store, session, currentTenantId, moneyView, fmtMoney,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261206-288";
-import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261206-288";
-import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261206-288";
-import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261206-288";
-import { createAnalyticsSourceClient, readAnalyticsBrowserSources, analyticsImportKey } from "./analytics-source-client.js?v=phantom-live-20261206-288";
-import { mountWorkflowActivity } from "./workflow-activity.js?v=phantom-live-20261206-288";
-import { renderMetricoolAnalytics } from "./metricool-analytics.js?v=phantom-live-20261206-288";
+} from "./store.js?v=phantom-live-20261207-289";
+import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261207-289";
+import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261207-289";
+import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261207-289";
+import { createAnalyticsSourceClient, readAnalyticsBrowserSources, analyticsImportKey } from "./analytics-source-client.js?v=phantom-live-20261207-289";
+import { mountWorkflowActivity } from "./workflow-activity.js?v=phantom-live-20261207-289";
+import { renderMetricoolAnalytics } from "./metricool-analytics.js?v=phantom-live-20261207-289";
 
 // V2 intentionally resets the old operations-first selection once so this
 // release opens on social media. After that, an explicit user choice sticks.

@@ -19,6 +19,12 @@ try {
   const yt = adapter("native-youtube", 1000), fb = adapter("native-facebook", 1000), ig = adapter("native-instagram", 1000), intake = adapter("hosted-intake", 200), inputs = [{ unavailable: source("native-youtube"), adapter: yt }, { unavailable: source("native-facebook"), adapter: fb }, { unavailable: source("hosted-intake"), adapter: intake }, { unavailable: source("native-instagram"), adapter: ig }];
   const base = await getOperationsInbox(tenant, { root: join(temporary, "inbox"), sources: [], projectors: [] }), composed = composePrivateInboxAdapters(inputs), full = await composed.read();
   equal(mergeOperationsInboxEphemeral(tenant, base, full).items.length, 3200, "Full bounded YouTube/Facebook/Instagram/hosted projections coexist without dropping peers");
+  const withProjects = composePrivateInboxAdapters([...inputs, { unavailable: source("native-project-booking"), adapter: adapter("native-project-booking", 100) }]), projectView = await withProjects.read();
+  equal(mergeOperationsInboxEphemeral(tenant, base, projectView).items.length, 3300, "All existing private sources plus one hundred actual project requests coexist");
+  (await withProjects.prepareView!(projectView)).assertCurrent(); equal(projectView.items.length, 3300);
+  const projectOver = await composePrivateInboxAdapters([...inputs, { unavailable: source("native-project-booking"), adapter: adapter("native-project-booking", 101) }]).read();
+  equal(projectOver.items.length, 3200, "Oversized project source fails independently without removing existing provider sources"); equal(projectOver.sources.find(row => row.id === "native-project-booking")?.available, false);
+  assert.throws(() => mergeOperationsInboxEphemeral(tenant, base, { items: [...projectView.items, item("native-project-booking", 101)], sources: projectView.sources }), { code: "INBOX_CAPACITY" }); checks++;
   const tooMany = await composePrivateInboxAdapters([inputs[0], { unavailable: source("native-facebook"), adapter: adapter("native-facebook", 1001) }, inputs[2]]).read();
   equal(tooMany.items.length, 1200, "Over-cap Facebook adapter fails closed without deleting YouTube/intake from this response"); equal(tooMany.sources.find(row => row.id === "native-facebook")?.available, false);
   const igOver = await composePrivateInboxAdapters([...inputs.slice(0,3), { unavailable: source("native-instagram"), adapter: adapter("native-instagram",1001) }]).read();
@@ -61,5 +67,5 @@ try {
     equal((await app.inject({ method: "POST", url: "/api/business-workspaces/inbox/sync", headers: { "x-phantomforce-business": tenant, origin: "https://app.phantomforce.online" }, payload: {} })).statusCode, 403, "Shared read access does not grant generic sync or writes");
     member = false; equal((await app.inject({ method: "GET", url: "/api/business-workspaces/inbox", headers: { "x-phantomforce-business": tenant } })).statusCode, 403, "Missing current membership suppresses the whole private response");
   } finally { release?.(); await app.close(); }
-  console.log(JSON.stringify({ ok: true, suite: "private-inbox-fences", checks, aggregatePrivateCap: 3200, gmailSeparate: true, isolatedSourceFailure: true, finalSynchronousFence: true, noProviderCalls: true }));
+  console.log(JSON.stringify({ ok: true, suite: "private-inbox-fences", checks, aggregatePrivateCap: 3300, gmailSeparate: true, isolatedSourceFailure: true, finalSynchronousFence: true, noProviderCalls: true }));
 } finally { await rm(temporary, { recursive: true, force: true }); }

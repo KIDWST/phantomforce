@@ -63,6 +63,13 @@ export async function runQuickBookingClientChecks() {
     f = fixture(async () => Response.json({ ok: false, error: 'PRIVATE_TOKEN_SHOULD_NOT_SURFACE' }, { status }));
     try { await f.client.save(bookingFixture().settings, 3); assert.fail(); } catch (error) { check(error.status === status && !error.message.includes('PRIVATE_TOKEN'), 'fixed safe error for ' + status); } f.client.destroy();
   }
+  for (const status of [401,403]) {
+    let read = false, canceled = false;
+    f = fixture(async () => ({ status, ok: false, body: { cancel() { canceled = true; return new Promise(() => {}); }, getReader() { read = true; throw Error('Denial must not read body'); } }, text() { read = true; return new Promise(() => {}); } }));
+    const outcome = await Promise.race([f.client.load().then(() => false, error => error.status === status), new Promise(resolve => setTimeout(() => resolve(false),100))]);
+    check(outcome && canceled && !read && !f.client.active() && f.invalidated() === 1, 'held legacy denial clears before body or cancellation settles');
+    f = fixture(async () => new Response('<html>PRIVATE</html>', { status })); await rejected(f.client.load()); check(!f.client.active() && f.invalidated() === 1, 'HTML legacy denial is authoritative');
+  }
   f = fixture(async () => new Response('x'.repeat(2 * 1024 * 1024 + 1))); await rejected(f.client.load()); f.client.destroy();
   f = fixture(async () => Response.json({ ok: true, tenant_id: tenant, version: 4, attemptId: 'attempt', state: 'state', expiresAt: Date.now() + 600000, authorizationUrl: 'https://accounts.google.com/o/oauth2/v2/auth?state=state&redirect_uri=https%3A%2F%2Fapp.phantomforce.online%2Fapp%2Fgoogle-mailbox-callback.html' }));
   f.events.location = { origin: 'https://admin.phantomforce.online' };

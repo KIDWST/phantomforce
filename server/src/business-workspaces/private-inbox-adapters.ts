@@ -13,7 +13,7 @@ export function composePrivateInboxAdapters(inputs: { unavailable: OperationsInb
     const snapshots = await Promise.all(sources.map(async ({ unavailable: source, adapter }): Promise<Part> => {
       try {
         const value = await adapter[method]();
-        if (!Array.isArray(value.sources) || value.sources.length !== 1 || value.sources[0]?.id !== source.id || !Array.isArray(value.items) || value.items.length > (source.id === "hosted-intake" ? 200 : 1000) || value.items.some(item => item.source !== source.id)) throw Error("invalid_private_inbox_snapshot");
+        if (!Array.isArray(value.sources) || value.sources.length !== 1 || value.sources[0]?.id !== source.id || !Array.isArray(value.items) || value.items.length > (source.id === "hosted-intake" ? 200 : source.id === "native-project-booking" ? 100 : 1000) || value.items.some(item => item.source !== source.id)) throw Error("invalid_private_inbox_snapshot");
         return { value, adapter, unavailable: source, failed: false };
       } catch { return { value: unavailable(source), adapter, unavailable: source, failed: true }; }
     }));

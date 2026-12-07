@@ -1,0 +1,46 @@
+/** Actual project + Calendar route composition; no real grant, event or listener. */
+import assert from "node:assert/strict";
+import Fastify from "fastify";
+import { randomBytes } from "node:crypto";
+import { mkdtemp } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { registerProjectBookingRoutes,PROJECT_BOOKING_PRIVATE_PATH as bookings,PROJECT_BOOKING_PUBLIC_PATH as publicPath } from "../src/business-workspaces/project-booking-routes.js";
+import { registerProjectCalendarRoutes,PROJECT_CALENDAR_PATH as calendar } from "../src/business-workspaces/project-calendar-routes.js";
+import { createProjectCalendarStore } from "../src/business-workspaces/project-calendar-storage.js";
+import { NATIVE_CALENDAR_SCOPES } from "../src/connectors/native-calendar-client.js";
+const base=await mkdtemp(join(tmpdir(),"pf-project-calendar-composed-")),root=join(base,"projects"),calendarRoot=join(base,"calendar"),encryption=()=>({secret:"synthetic-"+"x".repeat(64),keyId:"synthetic"}),now=Date.parse("2026-12-07T12:00Z"),nonce=()=>randomBytes(32).toString("base64url");
+const actor={tenantId:"client-chicagoshots" as const,userId:"synthetic-owner",authSessionId:"synthetic-session"},session={id:"db:"+actor.authSessionId,userId:actor.userId,authSessionId:actor.authSessionId,orgId:actor.tenantId,businessTenantId:actor.tenantId,memberships:[{orgId:actor.tenantId,orgName:"Synthetic",role:"owner"}]};
+let role="owner",canWrite=true,present=true,lookups=0,inserts=0,lateDisconnect=false,checks=0;
+const check=(value:unknown,label:string)=>{assert(value,label);checks++;},load=async()=>({...session,memberships:[{...session.memberships[0],role}]} as any),store=createProjectCalendarStore({root:calendarRoot,encryption,authorize:()=>true});
+const configuration={clientId:"synthetic.apps.googleusercontent.com",clientSecret:"synthetic-secret",redirectUri:"https://app.phantomforce.online/app/google-mailbox-callback.html" as const};
+const clientFactory:any=(config:()=>typeof configuration|null)=>({setup:()=>({configured:!!config(),reason:config()?null:"calendar_client_unconfigured"}),configuration:config,calendars:async()=>[{id:"synthetic@example.test",name:"Synthetic calendar",timezone:"America/Chicago",accessRole:"owner"}],busy:async()=>[],create:async()=>{inserts++;return{created:true};},lookup:async(_token:string,row:any)=>{lookups++;return present?{providerEventId:row.providerEventId,verifiedAt:new Date(now).toISOString(),htmlLink:"https://calendar.google.com/calendar/event?eid=synthetic"}:null;}});
+const common={encryption,now:()=>now,loadCurrentSession:load,canWrite:async()=>canWrite,authorize:(request:any,reply:any)=>{if(request.headers.authorization==="Bearer synthetic-auth")return structuredClone(session) as any;reply.code(401).send({ok:false});return undefined;}},provider={root:calendarRoot,encryption,now:()=>now,authorizeStanding:async()=>role==="owner"&&canWrite,clientFactory,environmentConfiguration:()=>null};
+const app=Fastify({logger:false});
+app.addHook("onSend",async request=>{if(lateDisconnect&&request.url.startsWith(bookings)&&request.method==="POST"){lateDisconnect=false;await store.transaction(actor,"disconnect",async tx=>{await tx.save({...tx.doc,settings:{calendarId:""}});});}});
+registerProjectBookingRoutes(app,{...common,root,calendar:provider});registerProjectCalendarRoutes(app,{...common,...provider,projectRoot:root});
+const headers={authorization:"Bearer synthetic-auth",origin:"https://app.phantomforce.online","content-type":"application/json","x-phantomforce-business":actor.tenantId,"x-phantomforce-session":actor.authSessionId};
+try{
+ const form=(await app.inject({url:publicPath})).json().form;
+ const sent=await app.inject({method:"POST",url:publicPath+"/submissions",headers:{origin:"https://chicagoshots.com","content-type":"application/json"},payload:{idempotencyKey:"synthetic-composed-original",formId:form.formId,formVersion:form.version,formDigest:form.digest,answers:{project_type:"Sports or athlete",project_brief:"Synthetic multi-day production.",name:"Synthetic",email:"synthetic@example.test"},website:"",startedAt:now-10000}});
+ const id=sent.json().submission.id,command={expectedVersion:1,requestId:nonce(),stage:"booked"};
+ let response=await app.inject({method:"POST",url:bookings+"/submissions/"+id+"/status",headers,payload:command});
+ check(response.statusCode===409&&response.json().code==="PROJECT_BOOKING_CALENDAR_REQUIRED","actual project route refuses Booked before native calendar grant");
+ await store.transaction(actor,"application",async tx=>{await tx.save({...tx.doc,application:{clientId:configuration.clientId,clientSecret:configuration.clientSecret},connection:{ownerUserId:actor.userId,clientId:configuration.clientId,subject:"synthetic-subject",email:"synthetic@example.test",tokens:{accessToken:"synthetic-token",refreshToken:"synthetic-refresh",expiresAt:now+3600000,scopes:[...NATIVE_CALENDAR_SCOPES]},calendars:[{id:"synthetic@example.test",name:"Synthetic",timezone:"America/Chicago",accessRole:"owner"}],connectedAt:new Date(now).toISOString()},settings:{calendarId:"synthetic@example.test"}});});
+ let state=(await app.inject({url:calendar,headers})).json();
+ response=await app.inject({method:"POST",url:calendar+"/submissions/"+id+"/reserve",headers,payload:{expectedVersion:state.version,requestId:nonce(),start:"2027-01-02T09:00:00-06:00",end:"2027-01-04T17:00:00-06:00",timezone:"America/Chicago",bufferMinutes:30}});
+ check(response.statusCode===200&&response.json().reservation.status==="confirmed"&&inserts===1,"actual calendar route reserves the full explicit project interval with canonical source");
+ const priorLookups=lookups;present=false;
+ response=await app.inject({method:"POST",url:bookings+"/submissions/"+id+"/status",headers,payload:command});
+ check(response.statusCode===409&&response.json().code==="PROJECT_BOOKING_CALENDAR_REQUIRED"&&lookups>priorLookups,"actual Booked transition rechecks provider instead of trusting browser or cached confirmation");
+ present=true;role="member";response=await app.inject({method:"POST",url:bookings+"/submissions/"+id+"/status",headers,payload:command});check(response.statusCode===403,"native manager revocation denies confirmation");role="owner";
+ lateDisconnect=true;response=await app.inject({method:"POST",url:bookings+"/submissions/"+id+"/status",headers,payload:command});
+ check(response.statusCode===409&&response.json().code==="PROJECT_BOOKING_VIEW_CHANGED","calendar head changed after durable decision cannot publish stale success");
+ response=await app.inject({method:"POST",url:bookings+"/submissions/"+id+"/status",headers,payload:command});
+ check(response.statusCode===200&&response.json().replayed&&inserts===1,"exact original acknowledgement retry recovers internal historical decision without another event");
+ check(response.json().submissions.find((s:any)=>s.id===id).stage==="booked","canonical decision was durable before lost response");
+ const original=(await app.inject({url:bookings+"/submissions/"+id,headers})).json().submission;
+ response=await app.inject({method:"POST",url:bookings+"/submissions/"+id+"/status",headers,payload:{expectedVersion:original.revision,requestId:nonce(),stage:"booked"}});check(response.statusCode===409,"a new confirmation is blocked after disconnect despite historical Booked stage");
+ check(!response.body.includes("synthetic-token")&&!response.body.includes("synthetic-secret"),"no native credential reaches failure responses");
+ console.log(`PASS ${checks} composed project/Calendar booking checks; no real providers or listeners.`);
+}finally{await app.close();}

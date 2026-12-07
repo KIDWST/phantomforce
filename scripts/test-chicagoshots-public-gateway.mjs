@@ -5,6 +5,9 @@ for(const route of ['/api/public/other','/api/public/occasionally-odd/inquiries/
 const booking='/api/public/chicagoshots/quick-booking';
 for(const route of [booking,booking+'/slots',booking+'/bookings',booking+'/requests'])assert.equal(context.shouldProxy(route),true);
 for(const route of [booking+'-anything',booking+'/private',booking+'/bookings/private',booking+'/requests/private',booking+'/requests-anything',booking+'/slots/extra',booking+'/settings',booking+'/start'])assert.equal(context.shouldProxy(route),false);
+const projectForm='/api/public/chicagoshots/booking-form';
+for(const route of [projectForm,projectForm+'/submissions'])assert.equal(context.shouldProxy(route),true);
+for(const route of [projectForm+'-other',projectForm+'/draft',projectForm+'/publish',projectForm+'/settings',projectForm+'/submissions/private',projectForm+'/submissions/extra'])assert.equal(context.shouldProxy(route),false);
 const website='/api/public/workspace-websites/hot-flash-docs/'+'A'.repeat(43);
 for(const action of ['install.js','events'])assert.equal(context.shouldProxy(website+'/'+action),true);
 for(const route of [website,website+'/private',website+'/events/extra',website+'/install.js/extra',website.replace('A'.repeat(43),'short')+'/events'])assert.equal(context.shouldProxy(route),false);

@@ -273,6 +273,7 @@ async function fileExists(filePath) {
 function shouldProxy(urlPath) {
   return urlPath === "/api/public/chicagoshots/inquiries"
     || /^\/api\/public\/chicagoshots\/quick-booking(?:\/(?:slots|bookings|requests))?$/u.test(urlPath)
+    || /^\/api\/public\/chicagoshots\/booking-form(?:\/submissions)?$/u.test(urlPath)
     || urlPath === "/api/public/occasionally-odd/inquiries"
     || urlPath === "/api/public/chicagoshots/website-events"
     || urlPath === "/api/public/chicagoshots/feedback"
@@ -333,7 +334,7 @@ function isMetricoolPublisherApiPath(value) {
 function isQuickBookingApiPath(value) {
   let decoded = String(value || "").slice(0, 8192);
   for (let layer = 0; layer < 3; layer++) decoded = decoded.replace(/%([a-f0-9]{2})/giu, (_match, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
-  return /^\/api\/(?:business-workspaces\/quick-booking|public\/chicagoshots\/quick-booking)(?:[/?#]|$)/iu.test(decoded);
+  return /^\/api\/(?:business-workspaces\/(?:quick-booking|project-booking|project-intelligence|project-pricing|project-calendar)|public\/chicagoshots\/(?:quick-booking|booking-form))(?:[/?#]|$)/iu.test(decoded);
 }
 
 async function proxyToApi(req, res) {

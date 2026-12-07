@@ -53,6 +53,11 @@ import { registerNativeMetaOperatorRoutes } from "./connectors/native-meta-opera
 import { registerNativeMetaCallbackRoutes } from "./connectors/native-meta-callback-routes.js";
 import { registerChicagoShotsFeedbackRoutes } from "./business-workspaces/chicagoshots-feedback-routes.js";
 import { registerQuickBookingRoutes } from "./business-workspaces/quick-booking-routes.js";
+import { registerProjectBookingRoutes } from "./business-workspaces/project-booking-routes.js";
+import { registerProjectIntelligenceRoutes } from "./business-workspaces/project-intelligence-routes.js";
+import { registerProjectPricingRoutes } from "./business-workspaces/project-pricing-routes.js";
+import { registerProjectCalendarRoutes } from "./business-workspaces/project-calendar-routes.js";
+import { createProjectBookingProjections } from "./business-workspaces/project-booking-projections.js";
 import { closeOperationsInboxRetentionSweep, purgeOperationsInboxSource, sweepOperationsInboxRetention, listOperationsInboxCategories } from "./business-workspaces/operations-inbox.js";
 import { registerPrintRunRoutes } from "./business-workspaces/print-run-routes.js";
 import { startBambuCollector } from "./business-workspaces/bambu-collector.js";
@@ -1114,11 +1119,13 @@ const nativeYouTubeProjections = createNativeYouTubeWorkspaceProjections({ runti
 const nativeFacebookProjections = createNativeFacebookWorkspaceProjections({ service: nativeMetaController.service, unconfiguredList: nativeMetaController.unconfiguredList });
 const nativeInstagramProjections = createNativeInstagramWorkspaceProjections({ service: nativeMetaController.instagramService, unconfiguredList: nativeMetaController.unconfiguredInstagramList });
 const workspaceIntakeProjections = createWorkspaceIntakeProjections({ categories: tenantId => listOperationsInboxCategories(tenantId) });
+const projectBookingProjections = createProjectBookingProjections();
 registerWorkspaceIntakeRoutes(app);
 registerWebsiteSourceRoutes(app);
 registerCustomRecordRoutes(app);
 registerWorkspaceCustomizationRoutes(app, { tenantForSession: customizationTenantForSession, entitlements: customizationEntitlements });
 registerOperationsInboxRoutes(app, { ephemeralFactory: actor => composePrivateInboxAdapters([
+  ...(actor.tenantId === "client-chicagoshots" ? [{ adapter: projectBookingProjections.inboxFactory(actor), unavailable: { id: "native-project-booking", label: "Project booking requests", available: false, connectionState: "unavailable", analyticsState: "not_applicable" as const, inboxState: "error" as const, detail: "Project booking requests could not be verified. Other inbox sources remain available.", lastSyncedAt: null } }] : []),
   { adapter: nativeYouTubeProjections.inboxFactory(actor), unavailable: { id: "native-youtube", label: "YouTube comments", available: false, connectionState: "unavailable", analyticsState: "not_connected", inboxState: "error", detail: "Private YouTube comments could not be verified. Other sources remain available.", lastSyncedAt: null } },
   { adapter: workspaceIntakeProjections.inboxFactory(actor), unavailable: { id: "hosted-intake", label: "Hosted contact form", available: false, connectionState: "unavailable", analyticsState: "not_connected", inboxState: "error", detail: "Private contact submissions could not be verified. Other sources remain available.", lastSyncedAt: null } },
   { adapter: nativeFacebookProjections.inboxFactory(actor), unavailable: { id: "native-facebook", label: "Facebook Pages", available: false, connectionState: "unavailable", analyticsState: "not_connected", inboxState: "error", detail: "Private Facebook activity could not be verified. Other sources remain available.", lastSyncedAt: null } },
@@ -1132,6 +1139,10 @@ registerMetricoolAnalyticsRoutes(app);
 registerMetricoolPublisherRoutes(app);
 registerNativeYouTubeRoutes(app, { runtime: () => nativeGmailService.youtubeRuntime() });
 registerQuickBookingRoutes(app);
+registerProjectBookingRoutes(app);
+registerProjectIntelligenceRoutes(app);
+registerProjectPricingRoutes(app);
+registerProjectCalendarRoutes(app);
 registerNativeGoogleOperatorRoutes(app, { store: nativeGmailService.store, update: nativeGmailService.update, canEdit: nativeGmailService.canEdit, repairRequired: nativeGmailService.repairRequired, maintenanceReady: nativeGmailService.maintenanceReady });
 registerNativeFacebookPagesRoutes(app, { service: nativeMetaController.service, unconfiguredList: nativeMetaController.unconfiguredList });
 registerNativeInstagramRoutes(app, { service: nativeMetaController.instagramService, unconfiguredList: nativeMetaController.unconfiguredInstagramList });
