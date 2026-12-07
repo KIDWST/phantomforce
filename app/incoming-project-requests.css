@@ -1,0 +1,11 @@
+[data-incoming-projects]{min-width:0;max-width:100%;box-sizing:border-box}
+[data-incoming-projects] .pb-actions{display:flex;flex-wrap:wrap;gap:8px}
+[data-incoming-projects] .incoming-project-row{display:grid;grid-template-columns:100px minmax(0,1fr) auto;gap:14px;align-items:start;padding:18px 0;border-bottom:1px solid var(--business-line,#ffffff20);min-width:0}
+[data-incoming-projects] .incoming-project-row :is(time,p){font-size:12px;line-height:1.55;color:var(--business-muted,#abb9c8);overflow-wrap:anywhere;margin:5px 0}
+[data-incoming-projects] .incoming-project-row strong{font-size:14px;overflow-wrap:anywhere}
+[data-incoming-projects] .incoming-project-brief{margin-top:24px;padding-top:20px;border-top:1px solid var(--business-line,#ffffff20);min-width:0}
+[data-incoming-projects] .incoming-project-brief :is(h3,p){overflow-wrap:anywhere}
+[data-incoming-projects] .incoming-project-brief dl{display:grid;grid-template-columns:minmax(120px,1fr) minmax(0,2fr);gap:12px 20px;font-size:13px;line-height:1.6}
+[data-incoming-projects] .incoming-project-brief :is(dt,dd){margin:0;overflow-wrap:anywhere;white-space:pre-wrap;min-width:0}
+[data-incoming-projects] .incoming-project-brief dt{color:var(--business-muted,#abb9c8)}
+@media(max-width:600px){[data-incoming-projects] .incoming-project-row{grid-template-columns:minmax(0,1fr);gap:5px}[data-incoming-projects] .incoming-project-row button{justify-self:start;min-height:40px}[data-incoming-projects] .incoming-project-brief dl{grid-template-columns:minmax(0,1fr);gap:5px}[data-incoming-projects] .incoming-project-brief dd{margin-bottom:13px}}

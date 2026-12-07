@@ -10,7 +10,7 @@ import {
   addMemory, toggleMemoryRemember, forgetMemory, forgetChatHistory, memoryStats, memoryRetention, chatHistoryStats, chatHistoryRetention,
   session, currentTenantId,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261207-289";
+} from "./store.js?v=phantom-live-20261207-290";
 import {
   isDatabaseSession, canManageActiveOrg, fetchServerApprovals, fetchOrgRuns, decideServerRun,
   activeOrgId,
@@ -18,19 +18,19 @@ import {
   fetchOrgCrm, saveOrgCrmSettings, createOrgCrmContact, pullOrgCrmContacts, updateOrgCrmContact, deleteOrgCrmContact,
   captureOrgCrmScope, isOrgCrmScopeCurrent, assertOrgCrmScope,
   proposeWorkGraphAction, fetchWorkGraphActions,
-} from "./orgs.js?v=phantom-live-20261207-289";
+} from "./orgs.js?v=phantom-live-20261207-290";
 import {
   proposalServerAvailable, loadProposals,
   createProposal as createServerProposal,
   updateProposal as updateServerProposal,
   deleteProposal as deleteServerProposal,
-} from "./proposalpipeline.js?v=phantom-live-20261207-289";
+} from "./proposalpipeline.js?v=phantom-live-20261207-290";
 import {
   approvalServerAvailable, loadWorkspaceApprovals,
   createWorkspaceApproval as createServerWorkspaceApproval,
   decideWorkspaceApproval as decideServerWorkspaceApproval,
   deleteWorkspaceApproval as deleteServerWorkspaceApproval,
-} from "./approvalpipeline.js?v=phantom-live-20261207-289";
+} from "./approvalpipeline.js?v=phantom-live-20261207-290";
 import {
   financeServerAvailable, loadFinanceLedger,
   createFinanceTransaction as createServerFinanceTransaction,
@@ -38,10 +38,10 @@ import {
   reconcileFinanceLedgerTransaction as reconcileServerFinanceTransaction,
   voidFinanceLedgerTransaction as voidServerFinanceTransaction,
   financeContentKey,
-} from "./financeledger.js?v=phantom-live-20261207-289";
-import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261207-289";
-import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261207-289";
-import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261207-289";
+} from "./financeledger.js?v=phantom-live-20261207-290";
+import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261207-290";
+import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261207-290";
+import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261207-290";
 
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const title = (s) => String(s || "").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -56,7 +56,7 @@ const crmSelection = createScopedSelection("");
 const proposalUi = { loadedTenant: "", loadingTenant: "", notice: "" };
 const approvalUi = { loadedTenant: "", loadingTenant: "", runLoadedTenant: "", runLoadingTenant: "", notice: "", serverAudit: [], serverRuns: [] };
 const auditUi = { orgId: "", state: "idle", events: [], error: "", refreshedAt: "", query: "" };
-const financeUi = { loadedTenant: "", loadingTenant: "", notice: "", serverSummary: null };
+const financeUi = { loadedTenant: "", loadingTenant: "", notice: "", serverSummary: null, scope: "", state: "idle", connectors: null, manualDraft: null, pendingTransaction: null, pendingImport: null, busy: false, denied:false,invoiceState:"idle",invoices:null,invoiceError:"",invoicePage:0 };
 const operatorUi = { followQuery: "", followFilter: "action", followPage: 1, clientId: "", auditQuery: "", notice: "" };
 const relationshipsUi = {
   view: "leads", scope: "", editorOpen: false, editingId: "", settingsOpen: false,
@@ -72,7 +72,18 @@ const workerUi = { filter: "all", notice: "", selectedId: "", tab: "overview", p
 // not here.
 const workerWebUi = { pan: { x: 0, y: 0 }, zoom: 1, search: "", _needsFit: true };
 let workerWebEscapeHandler = null;
-const workerRuntime = { state: "idle", workforce: null, error: "" };
+const workerRuntime = { state: "idle", workforce: null, error: "", scope: "", sequence: 0, controller: null, checkedAt: "" };
+const workerRuntimeScope = () => { const account=session.get()||{};return JSON.stringify([currentTenantId(),session.token(),account.sessionId,account.userId,account.orgId,account.orgRole,account.role]); };
+function invalidateWorkerRuntime() {
+  workerRuntime.controller?.abort();
+  Object.assign(workerRuntime,{state:"idle",workforce:null,error:"",checkedAt:"",controller:null,sequence:workerRuntime.sequence+1});
+}
+function ensureWorkerRuntimeScope() {
+  const scope=workerRuntimeScope();
+  if(workerRuntime.scope!==scope){invalidateWorkerRuntime();workerRuntime.scope=scope;}
+  return scope;
+}
+for(const event of["pf:business-switch-start","pf:session-change","pagehide"])globalThis.window?.addEventListener?.(event,invalidateWorkerRuntime);
 const LOCAL_CORE_WORKERS = [
   { name: "Phantom Router", note: "Command and workspace routing loaded" },
   { name: "Memory Keeper", note: "Local memory and receipts ready" },
@@ -81,24 +92,38 @@ const LOCAL_CORE_WORKERS = [
 const MEMORY_DAY = 86400000;
 
 async function loadWorkerRuntime() {
+  const scope=ensureWorkerRuntimeScope();
   if (workerRuntime.state === "loading") return;
+  const sequence=++workerRuntime.sequence,controller=new AbortController(),account=session.get()||{};
+  const current=()=>workerRuntime.scope===scope&&scope===workerRuntimeScope()&&sequence===workerRuntime.sequence;
+  workerRuntime.controller=controller;
   workerRuntime.state = "loading";
   workerRuntime.error = "";
+  workerRuntime.workforce = null;
+  workerRuntime.checkedAt = "";
   try {
     const token = session.token();
     const response = await fetch("/phantom-ai/agents/status?window_hours=24", {
-      headers: token ? { Authorization: `Bearer ${token}` } : {},
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), "x-phantomforce-business": currentTenantId(), ...(account.sessionId ? {"x-phantomforce-session":account.sessionId} : {}) },
+      signal:AbortSignal.any([controller.signal,AbortSignal.timeout(20_000)]),cache:"no-store",referrerPolicy:"no-referrer",
     });
+    if(!current()){void response.body?.cancel().catch(()=>{});return;}
+    if([401,403].includes(response.status)){void response.body?.cancel().catch(()=>{});throw new Error("Current access could not be verified. Reopen this workspace or sign in again.");}
     const payload = await response.json().catch(() => null);
-    if (!response.ok || !payload?.ok || !payload.workforce) {
-      throw new Error(payload?.error?.message || payload?.error || `Worker status failed (${response.status}).`);
+    if(!current())return;
+    if (!response.ok || payload?.ok!==true || !payload.workforce || !Array.isArray(payload.workforce.workers) || payload.workforce.workers.length>1000 || !payload.workforce.workers.every(worker=>worker&&typeof worker==="object"&&typeof worker.name==="string"&&worker.name.length<=300&&typeof worker.state==="string"&&worker.state.length<=80)) {
+      throw new Error("Worker status is unavailable. Retry to check the current source.");
     }
     workerRuntime.workforce = payload.workforce;
+    workerRuntime.checkedAt = new Date().toISOString();
     workerRuntime.state = "ready";
   } catch (error) {
+    if(!current())return;
     workerRuntime.workforce = null;
     workerRuntime.state = "error";
     workerRuntime.error = error instanceof Error ? error.message : "Worker status is unavailable.";
+  } finally {
+    if(current())workerRuntime.controller=null;
   }
 }
 
@@ -2669,23 +2694,29 @@ function renderAuditLog(el, rerender) {
 }
 
 function renderRuntime(el, rerender) {
+  const scope=ensureWorkerRuntimeScope(),current=()=>scope===workerRuntimeScope()&&scope===workerRuntime.scope&&el.isConnected;
   const status = workerRuntime.state;
-  const workforce = workerRuntime.workforce;
+  const workforce = status==="ready"?workerRuntime.workforce:null;
   const tools = store.state.toolSpine || [];
-  const lastEvent = visible(store.state.activity).find((item) => item.toolId) || visible(store.state.activity)[0];
+  const workers=Array.isArray(workforce?.workers)?workforce.workers:[];
+  const count=workers.length;
   el.innerHTML = `
     <section class="ops-summary" aria-label="Runtime health">
-      <article><span>Gateway</span><b>${status === "ready" ? "Online" : status === "error" ? "Degraded" : "Checking"}</b><i>${status === "error" ? esc(workerRuntime.error) : "live organization probe"}</i></article>
-      <article><span>Workers</span><b>${workforce?.summary?.total ?? workforce?.workers?.length ?? "-"}</b><i>${workforce ? "server reported" : "waiting for server"}</i></article>
-      <article><span>Last evidence</span><b>${lastEvent ? ago(lastEvent.at) : "None"}</b><i>${lastEvent ? esc(lastEvent.who) : "no runtime activity"}</i></article>
+      <article><span>Worker status source</span><b>${status === "ready" ? "Available" : status === "error" ? "Unavailable" : "Checking"}</b><i>${status === "error" ? esc(workerRuntime.error) : "authenticated read-only status"}</i></article>
+      <article><span>Worker entries</span><b>${workforce ? count : "Unknown"}</b><i>${workforce ? "server-reported definitions and states" : "no current verified response"}</i></article>
+      <article><span>Last status check</span><b>${workforce&&workerRuntime.checkedAt ? esc(ago(workerRuntime.checkedAt)) : "Not verified"}</b><i>status response, not an execution receipt</i></article>
     </section>
-    <div class="ws-toolbar"><p class="ws-note">Business health and system health stay separate. This view reports runtime evidence, device context, connector readiness, and degraded states without exposing secrets.</p><button class="btn" data-act="refresh-runtime">Refresh status</button></div>
+    <div class="ws-toolbar"><p class="ws-note">Business health and system health stay separate. A returned worker state describes the server snapshot; it does not prove a running process or completed work.</p><button class="btn" data-act="refresh-runtime" ${status==="loading"?"disabled":""}>${status==="error"?"Retry status":"Refresh status"}</button></div>
+    ${workforce?`<section class="ops-runtime-observed" aria-label="Server worker snapshot"><h3>Server worker snapshot</h3>${workers.length?`<div class="card-grid">${workers.map(worker=>`<article class="record"><div class="record-top"><h4>${esc(worker.name||"Worker entry")}</h4><span class="chip">Reported: ${esc(worker.state||"Unknown")}</span></div><p class="record-notes">${esc(worker.role||"")}</p><p class="record-sub">${esc(worker.metric_source||worker.data_source||"Server status only; no execution receipt shown.")}</p></article>`).join("")}</div>`:'<p class="ws-note">The current source returned no worker entries.</p>'}</section>`:""}
+    <h3>Workspace capabilities</h3>
+    <p class="ws-note">These are product capability definitions. Their presence does not verify installation, credentials, a connected service or active execution.</p>
     <div class="card-grid ops-runtime-grid">
-      <article class="record"><div class="record-top"><h4>This device</h4>${chip("active")}</div>${kv("Browser", esc(navigator.userAgentData?.brands?.map((item) => item.brand).join(", ") || navigator.userAgent.split(" ").at(-1) || "Browser"))}${kv("Platform", esc(navigator.userAgentData?.platform || navigator.platform || "Unknown"))}${kv("Online", navigator.onLine ? "Yes" : "No")}</article>
-      ${tools.map((tool) => `<article class="record"><div class="record-top"><h4>${esc(tool.name)}</h4>${chip(tool.mode)}</div><p class="record-notes">${esc(tool.role)}</p><p class="record-sub">${esc(tool.path || "Protected system")} · ${tool.visibleToClients ? "customer-visible" : "admin-only"}</p></article>`).join("")}
+      <article class="record"><div class="record-top"><h4>This device</h4><span class="chip">Browser open</span></div>${kv("Browser", esc(navigator.userAgentData?.brands?.map((item) => item.brand).join(", ") || navigator.userAgent.split(" ").at(-1) || "Browser"))}${kv("Platform", esc(navigator.userAgentData?.platform || navigator.platform || "Unknown"))}${kv("Network hint", navigator.onLine ? "Online · browser only" : "Offline · browser only")}</article>
+      ${tools.map((tool) => `<article class="record"><div class="record-top"><h4>${esc(tool.name)}</h4><span class="chip">Defined</span></div><p class="record-notes">${esc(tool.role)}</p><p class="record-sub">${tool.visibleToClients ? "customer-visible capability" : "admin-only capability"}</p></article>`).join("")}
     </div>`;
-  bindActions(el, { "refresh-runtime": () => { workerRuntime.state = "idle"; loadWorkerRuntime().finally(() => rerender()); rerender(); } });
-  if (workerRuntime.state === "idle") loadWorkerRuntime().finally(() => rerender());
+  const refresh=()=>loadWorkerRuntime().finally(()=>{if(current())rerender();});
+  bindActions(el, { "refresh-runtime": () => { if(!current())return;invalidateWorkerRuntime();refresh();rerender(); } });
+  if (workerRuntime.state === "idle") refresh();
 }
 
 /* =============================== MONEY =============================== */
@@ -2757,7 +2788,60 @@ function connectorLabel(connector) {
   return "Ready to connect";
 }
 
-async function requestAccountingConnection(id) {
+function financeScopeKey() { const account=session.get()||{}; return JSON.stringify([currentTenantId(),session.token(),account.sessionId,account.userId,account.orgId,account.orgRole,account.database,account.localCustomer]); }
+function ensureFinanceScope() {
+  const key=financeScopeKey();
+  if(financeUi.scope!==key)Object.assign(financeUi,{scope:key,loadedTenant:"",loadingTenant:"",notice:"",serverSummary:null,state:"idle",connectors:null,manualDraft:null,pendingTransaction:null,pendingImport:null,busy:false,denied:false,invoiceState:"idle",invoices:null,invoiceError:"",invoicePage:0});
+  return key;
+}
+const financeScopeCurrent = scope => scope===financeUi.scope&&scope===financeScopeKey();
+const financeManager = () => !(isDatabaseSession() && !canManageActiveOrg()) && !(session.get()?.localCustomer && !canManageActiveOrg());
+export function savedInvoiceView(raw,tenant) {
+  const text=(v,max)=>typeof v==="string"&&v.length<=max&&!/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(v),minor=v=>Number.isSafeInteger(v)&&Math.abs(v)<=100000000000,date=v=>text(v,10)&&/^\d{4}-\d{2}-\d{2}$/u.test(v)&&Number.isFinite(Date.parse(v))&&new Date(v).toISOString().slice(0,10)===v;
+  if(raw?.ok!==true||raw.tenant_id!==tenant||raw.tenantId!==tenant||!Number.isSafeInteger(raw.version)||raw.version<1||!Array.isArray(raw.invoices)||raw.invoices.length>5000)throw new Error("Saved invoices could not be verified. Refresh to check them.");
+  const ids=new Set();
+  return raw.invoices.map(row=>{if(!row||!text(row.id,90)||!row.id||ids.has(row.id)||row.tenantId!==tenant||!text(row.number,90)||!["draft","sent","paid","void"].includes(row.status)||!text(row.clientName,160)||!text(row.clientEmail,160)||!text(row.clientAddress,400)||!date(row.issueDate)||!date(row.dueDate)||!text(row.currency,3)||!/^[A-Z]{3}$/u.test(row.currency)||!["subtotalMinor","taxMinor","discountMinor","totalMinor"].every(key=>minor(row[key]))||!Number.isFinite(row.taxRatePct)||row.taxRatePct<0||row.taxRatePct>100||!text(row.notes,800)||!["manual","phantom_ai","document_analysis"].includes(row.source)||!text(row.updatedAt,80)||!Number.isFinite(Date.parse(row.updatedAt))||!Array.isArray(row.lineItems)||!row.lineItems.length||row.lineItems.length>100||!row.lineItems.every(line=>line&&text(line.description,180)&&Number.isFinite(line.quantity)&&line.quantity>=.01&&line.quantity<=100000&&minor(line.unitPriceMinor)&&minor(line.amountMinor)))throw new Error("Saved invoices could not be verified. Refresh to check them.");ids.add(row.id);return{...row,lineItems:row.lineItems.map(line=>({...line}))};});
+}
+function invoiceAmount(value,currency) {try{return new Intl.NumberFormat(undefined,{style:"currency",currency}).format(value/100);}catch{return currency+" "+(value/100).toFixed(2);}}
+function savedInvoicesMarkup() {
+  const state=financeUi.invoiceState,rows=financeUi.invoices||[],page=financeUi.invoicePage,shown=rows.slice(page*20,page*20+20);
+  return `<section class="finance-panel" data-saved-invoices><div class="finance-panel-head"><h3>Saved invoices</h3><button type="button" class="btn btn-quiet" data-act="invoice-refresh" ${state==="loading"?"disabled":""}>${state==="error"?"Retry invoices":"Refresh invoices"}</button></div><p class="ws-note">Invoices are saved documents. “Sent” and “Paid” are recorded statuses; this list does not verify delivery or a payment-provider receipt.</p>${state==="idle"||state==="loading"?'<p role="status">Loading saved invoices…</p>':state==="error"?`<p role="alert">${esc(financeUi.invoiceError||"Saved invoices are unavailable. Retry to check them.")}</p>`:!rows.length?'<p>No saved invoices yet. Invoices you create in PhantomBot appear here after they are saved.</p>':`<p>Showing ${page*20+1}–${page*20+shown.length} of ${rows.length} saved invoices. Each amount keeps its invoice currency.</p>${shown.map(row=>`<details data-saved-invoice="${esc(row.id)}"><summary>${esc(row.number)} · ${esc(row.clientName)} · ${esc(invoiceAmount(row.totalMinor,row.currency))} ${esc(row.currency)} · ${esc(row.status==="draft"?"Draft":row.status==="void"?"Void":row.status==="sent"?"Sent · recorded":"Paid · recorded")}</summary><p>Issued ${esc(row.issueDate)} · Due ${esc(row.dueDate)}</p><p class="ws-note">${esc(row.clientEmail)}${row.clientAddress?" · "+esc(row.clientAddress):""}</p><div role="list" aria-label="Invoice line items">${row.lineItems.map(line=>`<p role="listitem">${esc(line.description)} · ${line.quantity} × ${esc(invoiceAmount(line.unitPriceMinor,row.currency))} = ${esc(invoiceAmount(line.amountMinor,row.currency))}</p>`).join("")}</div><p>Subtotal ${esc(invoiceAmount(row.subtotalMinor,row.currency))} · Tax ${esc(invoiceAmount(row.taxMinor,row.currency))} (${row.taxRatePct}%) · Discount ${esc(invoiceAmount(row.discountMinor,row.currency))}</p><p><strong>Total ${esc(invoiceAmount(row.totalMinor,row.currency))} ${esc(row.currency)}</strong></p>${row.notes?`<p class="ws-note">${esc(row.notes)}</p>`:""}<p class="ws-note">Saved source: ${esc(row.source==="phantom_ai"?"PhantomBot":row.source==="document_analysis"?"Document analysis":"Manual entry")} · Updated ${esc(new Date(row.updatedAt).toLocaleString())}</p></details>`).join("")}<div class="finance-toolbar">${page?'<button type="button" class="btn btn-quiet" data-act="invoice-newer">Newer invoices</button>':""}${(page+1)*20<rows.length?'<button type="button" class="btn btn-quiet" data-act="invoice-older">Older invoices</button>':""}</div>`}</section>`;
+}
+async function loadSavedInvoices(rerender,force=false) {
+  const scope=ensureFinanceScope(),tenant=currentTenantId();
+  if(!financeServerAvailable()||financeUi.invoiceState==="loading"||!force&&financeUi.invoiceState!=="idle")return;
+  financeUi.invoiceState="loading";financeUi.invoiceError="";rerender();
+  try{
+    const account=session.get()||{},response=await fetch("/api/invoices?tenant_id="+encodeURIComponent(tenant),{cache:"no-store",redirect:"error",referrerPolicy:"no-referrer",signal:AbortSignal.timeout(15000),headers:{Authorization:"Bearer "+session.token(),...(account.sessionId?{"x-phantomforce-session":account.sessionId}:{}),"x-phantomforce-business":tenant}});
+    if(!financeScopeCurrent(scope))return;
+    if([401,403].includes(response.status)){try{void response.body?.cancel().catch(()=>{});}catch{}Object.assign(financeUi,{state:"error",denied:true,invoices:null,manualDraft:null,pendingTransaction:null,pendingImport:null,connectors:null});throw new Error("Current workspace access is required to read saved invoices.");}
+    if(!response.ok)throw new Error("Saved invoices are unavailable. Retry to check them.");
+    const reader=response.body?.getReader(),chunks=[];let size=0;
+    if(reader){try{for(;;){const part=await reader.read();if(!financeScopeCurrent(scope)){void reader.cancel().catch(()=>{});return;}if(part.done)break;size+=part.value.byteLength;if(size>64*1024*1024){void reader.cancel().catch(()=>{});throw new Error("The saved invoice response is too large to display. No records were omitted.");}chunks.push(part.value);}}finally{reader.releaseLock();}}
+    else{const bytes=new TextEncoder().encode(await response.text());size=bytes.length;if(size>64*1024*1024)throw new Error("The saved invoice response is too large to display. No records were omitted.");chunks.push(bytes);}
+    if(!financeScopeCurrent(scope))return;
+    const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.length;}
+    const rows=savedInvoiceView(JSON.parse(new TextDecoder("utf-8",{fatal:true}).decode(bytes)),tenant);
+    financeUi.invoices=rows;financeUi.invoiceState="ready";financeUi.invoicePage=0;financeUi.denied=false;
+  }catch(error){if(!financeScopeCurrent(scope))return;financeUi.invoiceState="error";financeUi.invoices=null;financeUi.invoiceError=error instanceof Error&&/^(Saved invoices|Current workspace access|The saved invoice)/u.test(error.message)?error.message:"Saved invoices are unavailable. Retry to check them.";}
+  finally{if(financeScopeCurrent(scope))rerender();}
+}
+function financePayload(payload,tenant) {
+  const doc=payload?.document;
+  if(payload?.ok!==true||payload.tenant_id!==tenant||!doc||doc.tenantId!==tenant||!Number.isSafeInteger(doc.version)||doc.version<0||!Array.isArray(doc.transactions)||!doc.transactions.every(row=>row&&row.tenantId===tenant&&Number.isSafeInteger(row.amountMinor)&&typeof row.testMode==="boolean"&&typeof row.description==="string"&&typeof row.date==="string"&&Number.isFinite(Date.parse(row.date))))throw new Error("Saved accounting records could not be verified. Refresh before continuing.");
+  return doc;
+}
+async function loadFinanceConnections(tenant,scope) {
+  try {
+    const token=session.token(),account=session.get()||{},response=await fetch("/api/connections/status?tenant_id="+encodeURIComponent(tenant),{cache:"no-store",headers:{...(token?{Authorization:"Bearer "+token}:{}),...(account.sessionId?{"x-phantomforce-session":account.sessionId}:{})}});
+    if(!financeScopeCurrent(scope))return;
+    const payload=await response.json();if(!financeScopeCurrent(scope))return;
+    if(!response.ok||payload?.ok!==true||payload.tenant_id!==tenant||!Array.isArray(payload.connectors))throw new Error();
+    financeUi.connectors=payload.connectors.filter(row=>["finance-bank","finance-card"].includes(row?.id)&&["available","connected","configuration_required"].includes(row.state)).map(row=>({id:row.id,state:row.state}));
+  } catch { if(financeScopeCurrent(scope))financeUi.connectors=null; }
+}
+
+async function requestAccountingConnection(id,scope) {
   const connectorId = id === "card" ? "finance-card" : "finance-bank";
   const token = session.token();
   const sessionId = session.get()?.sessionId || "";
@@ -2767,8 +2851,10 @@ async function requestAccountingConnection(id) {
     body: JSON.stringify({ tenant_id: currentTenantId(), connector_id: connectorId }),
   });
   const payload = await response.json().catch(() => ({}));
+  if(!financeScopeCurrent(scope)||!financeManager())throw new Error("The workspace or sign-in changed. Reopen accounting.");
   if (!response.ok) throw new Error(typeof payload?.error === "string" ? payload.error : `Connection request failed (${response.status}).`);
-  if (payload.authorizationUrl) window.open(payload.authorizationUrl, "_blank", "noopener,noreferrer");
+  if(payload.tenant_id!==currentTenantId())throw new Error("The account connection could not be verified.");
+  if (payload.authorizationUrl) {const url=new URL(payload.authorizationUrl);if(url.protocol!=="https:"||url.username||url.password)throw new Error("The secure sign-in link could not be verified.");window.open(url.href, "_blank", "noopener,noreferrer");}
   return payload;
 }
 
@@ -2830,80 +2916,92 @@ function legacyFinanceTransactions(ws) {
 }
 
 async function loadAuthoritativeFinance(ws, rerender) {
-  const tenant = currentTenantId();
+  const scope=ensureFinanceScope(),tenant = currentTenantId();
   if (!financeServerAvailable() || financeUi.loadingTenant === tenant || financeUi.loadedTenant === tenant) return;
   financeUi.loadingTenant = tenant;
+  financeUi.state = "loading";
   financeUi.notice = "Loading saved accounting records…";
   rerender();
   try {
-    let payload = await loadFinanceLedger();
+    const reads=await Promise.allSettled([loadFinanceLedger(),loadFinanceConnections(tenant,scope)]);
+    if(!financeScopeCurrent(scope))return;
+    if(reads[0].status!=="fulfilled")throw reads[0].reason;
+    let payload=reads[0].value;financePayload(payload,tenant);
     const legacy = legacyFinanceTransactions(ws);
-    if ((payload.document?.transactions?.length || 0) === 0 && legacy.length) {
+    if (payload.document.transactions.length === 0 && legacy.length && financeManager()) {
       const key = await financeContentKey(JSON.stringify(legacy));
+      if(!financeScopeCurrent(scope)||!financeManager())return;
       payload = await importServerFinanceLedger({
         idempotencyKey: `legacy-browser:${key}`,
         sourceName: "Browser-ledger migration",
         transactions: legacy,
       });
+      if(!financeScopeCurrent(scope))return;financePayload(payload,tenant);
       financeUi.notice = `Saved ${payload.batch?.created || 0} existing browser record${payload.batch?.created === 1 ? "" : "s"} in the server ledger.`;
     } else {
       financeUi.notice = "Saved ledger records are synchronized.";
     }
     applyServerFinanceDocument(payload.document, ws);
+    financeUi.state="ready";
+    if(financeUi.pendingTransaction&&payload.document.transactions.some(row=>row.sourceReference===financeUi.pendingTransaction.transaction.sourceReference)){financeUi.pendingTransaction=null;financeUi.manualDraft=null;financeUi.notice="The original transaction is saved in the current ledger.";}
   } catch (error) {
+    if(!financeScopeCurrent(scope))return;
+    financeUi.state="error";financeUi.serverSummary=null;
     financeUi.notice = error instanceof Error ? error.message : "The saved ledger could not be loaded.";
   } finally {
-    financeUi.loadedTenant = tenant;
-    financeUi.loadingTenant = "";
-    rerender();
+    if(financeScopeCurrent(scope)){financeUi.loadedTenant = tenant;financeUi.loadingTenant = "";rerender();}
   }
 }
 
 function renderMoney(el, rerender) {
+  const scope=ensureFinanceScope();
   const m = moneyView();
   const ws = currentWs() === "phantomforce" ? "phantomforce" : currentWs();
   const serverBacked = financeServerAvailable();
-  const readOnly = isDatabaseSession() && !canManageActiveOrg();
-  const recent = m.transactions.slice(0, 18);
-  const actualCount = m.transactions.length;
+  const readOnly = !financeManager(),verified=serverBacked&&financeUi.state==="ready"&&!financeUi.denied,canWrite=verified&&!readOnly&&!financeUi.busy;
+  const recent = verified?m.transactions.slice(0, 18):[];
+  const actualCount = verified?m.transactions.length:null;
+  const draft=financeUi.manualDraft||{date:todayInput(),description:"",direction:"income",amount:"",category:"Uncategorized",account:""};
   const proposalGoal = m.opportunity;
   el.innerHTML = `
     <section class="finance-shell">
-      <div class="finance-toolbar">
-        <span class="finance-authority ${serverBacked ? "is-live" : "is-local"}">${serverBacked ? "Server-backed ledger" : "Sign in to save records on the server"}</span>
+      <div class="finance-toolbar ws-toolbar">
+        <span class="finance-authority ${verified ? "is-live" : "is-local"}">${verified ? "Saved ledger loaded" : serverBacked ? financeUi.state==="loading"?"Checking saved ledger":"Saved ledger unavailable" : "Sign in to load saved accounting records"}</span>
         ${financeUi.notice ? `<span class="finance-notice">${esc(financeUi.notice)}</span>` : ""}
-        ${serverBacked ? `<button class="btn btn-quiet" type="button" data-act="finance-refresh">Refresh</button>` : ""}
-        <button class="btn" type="button" data-act="export" aria-label="Export accounting transactions as CSV">Export CSV</button>
+        ${serverBacked ? `<button class="btn btn-quiet" type="button" data-act="finance-refresh" ${financeUi.state==="loading"||financeUi.busy?"disabled":""}>${financeUi.state==="error"?"Retry saved ledger":"Refresh"}</button>` : ""}
+        <button class="btn" type="button" data-act="export" aria-label="Export accounting transactions as CSV" ${!verified||financeUi.busy?"disabled":""}>Export CSV</button>
       </div>
       <div class="stat-row finance-stats">
-        <div class="stat"><span>Recorded cash inflow</span><b>${fmtMoney(m.cashIn)}</b><i>${actualCount ? "positive ledger entries" : "no inflow recorded"}</i></div>
-        <div class="stat"><span>Recorded cash outflow</span><b>${fmtMoney(m.cashOut)}</b><i>${actualCount ? "expenses and withdrawals" : "no outflow recorded"}</i></div>
-        <div class="stat"><span>Net recorded cashflow</span><b>${moneySigned(m.netCash)}</b><i>${actualCount ? "recorded inflow minus outflow" : "no transactions yet"}</i></div>
-        <div class="stat"><span>Book balance</span><b>${moneySigned(m.ledgerBalance)}</b><i>${m.uncategorizedCount} uncategorized</i></div>
+        <div class="stat"><span>Recorded cash inflow</span><b>${verified?fmtMoney(m.cashIn):"Unavailable"}</b><i>${!verified?"Saved records have not been checked":actualCount ? "positive ledger entries" : "no inflow recorded"}</i></div>
+        <div class="stat"><span>Recorded cash outflow</span><b>${verified?fmtMoney(m.cashOut):"Unavailable"}</b><i>${!verified?"Saved records have not been checked":actualCount ? "expenses and withdrawals" : "no outflow recorded"}</i></div>
+        <div class="stat"><span>Net recorded cashflow</span><b>${verified?moneySigned(m.netCash):"Unavailable"}</b><i>${!verified?"Saved records have not been checked":actualCount ? "recorded inflow minus outflow" : "no transactions yet"}</i></div>
+        <div class="stat"><span>Book balance</span><b>${verified?moneySigned(m.ledgerBalance):"Unavailable"}</b><i>${verified?m.uncategorizedCount+" uncategorized":"Saved records have not been checked"}</i></div>
       </div>
       <p class="ws-note">Totals reflect recorded entries, including manual entries and imported files. Inflow may include transfers or loans; it is not verified customer revenue. Reconciliation records your review and does not independently verify payment.</p>
+      ${savedInvoicesMarkup()}
 
       <div class="finance-grid">
         <section class="finance-panel">
           <div class="finance-panel-head">
             <h3>Accounts & imports</h3>
-            <span>${m.readySources} source${m.readySources === 1 ? "" : "s"} ready</span>
+            <span>${verified?"Manual entry & CSV available":"Check saved ledger first"}</span>
           </div>
           <div class="finance-connectors">
-            ${m.connectors.map((connector) => `
+            ${m.connectors.map((connector) => {const saved=financeUi.connectors?.find(row=>row.id==="finance-"+connector.id),externalReady=Boolean(saved&&["available","connected"].includes(saved.state));return `
               <article class="finance-connector finance-${esc(connector.status)}">
                 <span class="finance-connector-kind">${esc(connector.type)}</span>
                 <b>${esc(connector.name)}</b>
                 <p>${connector.id === "manual"
-                  ? "Manual entry and CSV import are active right now."
-                  : "Choose Connect. PhantomForce handles the secure provider handoff and account protection behind the scenes."}</p>
+                  ? verified?"Record entries or import a CSV after reviewing the source.":"Retry the saved ledger before recording or importing entries."
+                  : !saved?"Connection status could not be verified. Refresh to check.":saved.state==="configuration_required"?"Secure account sign-in needs platform setup. Manual entries and CSV are separate.":"Use the provider's secure sign-in. Account authorization does not prove that transactions have synced."}</p>
                 <div class="finance-connector-foot">
-                  <i>${esc(connectorLabel(connector))}</i>
+                  <i>${connector.id==="manual"?(verified?"Available":"Not checked"):!saved?"Status unavailable":saved.state==="configuration_required"?"Setup required":saved.state==="connected"?"Account connected":"Ready for sign-in"}</i>
                   ${connector.id === "manual"
-                    ? `<label class="btn btn-quiet finance-import ${readOnly ? "is-disabled" : ""}">Import CSV<input type="file" accept=".csv,text/csv" data-finance-import hidden ${readOnly ? "disabled" : ""} /></label>`
-                    : `<button class="btn ${connector.status === "connected" ? "btn-quiet" : "btn-primary"}" data-act="connector" data-id="${esc(connector.id)}" type="button">${connector.status === "connected" ? "Manage" : "Connect"}</button>`}
+                    ? `<label class="btn btn-quiet finance-import ${!canWrite ? "is-disabled" : ""}">Import CSV<input type="file" accept=".csv,text/csv" data-finance-import hidden ${!canWrite ? "disabled" : ""} /></label>`
+                    : `<button class="btn ${saved?.state === "connected" ? "btn-quiet" : "btn-primary"}" data-act="connector" data-id="${esc(connector.id)}" type="button" ${!canWrite||!externalReady?"disabled":""}>${saved?.state === "connected" ? "Manage" : "Connect"}</button>`}
                 </div>
-              </article>`).join("")}
+              </article>`;}).join("")}
+            ${financeUi.pendingImport?`<button type="button" class="btn btn-quiet" data-act="finance-retry-import" ${!canWrite?"disabled":""}>Retry original CSV import</button>`:""}
           </div>
         </section>
 
@@ -2913,13 +3011,14 @@ function renderMoney(el, rerender) {
             <span>manual record</span>
           </div>
           <form class="finance-entry" data-finance-form>
-            <label><span>Date</span><input type="date" name="date" value="${todayInput()}" required /></label>
-            <label><span>Description</span><input type="text" name="description" placeholder="Stripe payout, Adobe, contractor..." required /></label>
-            <label><span>Direction</span><select name="direction"><option value="income">Cash in</option><option value="expense">Cash out</option></select></label>
-            <label><span>Amount</span><input type="number" name="amount" min="0.01" step="0.01" placeholder="0.00" required /></label>
-            <label><span>Category</span><select name="category">${financeCategoryOptions()}</select></label>
-            <label><span>Account</span><input type="text" name="account" placeholder="Business checking / card" /></label>
-            <button class="btn btn-primary" type="submit" ${readOnly ? "disabled" : ""}>${readOnly ? "Read only" : "Add transaction"}</button>
+            <label><span>Date</span><input type="date" name="date" value="${esc(draft.date)}" required /></label>
+            <label><span>Description</span><input type="text" name="description" value="${esc(draft.description)}" placeholder="Stripe payout, Adobe, contractor..." required /></label>
+            <label><span>Direction</span><select name="direction"><option value="income"${draft.direction==="income"?" selected":""}>Cash in</option><option value="expense"${draft.direction==="expense"?" selected":""}>Cash out</option></select></label>
+            <label><span>Amount</span><input type="number" name="amount" value="${esc(draft.amount)}" min="0.01" step="0.01" placeholder="0.00" required /></label>
+            <label><span>Category</span><select name="category">${financeCategoryOptions(draft.category)}</select></label>
+            <label><span>Account</span><input type="text" name="account" value="${esc(draft.account)}" placeholder="Business checking / card" /></label>
+            <button class="btn btn-primary" type="submit" ${!canWrite ? "disabled" : ""}>${readOnly ? "Read only" : financeUi.pendingTransaction?"Retry original transaction":"Add transaction"}</button>
+            ${!verified?'<p class="ws-note">Your draft stays here. Retry the saved ledger before recording it.</p>':""}
           </form>
         </section>
       </div>
@@ -2927,7 +3026,7 @@ function renderMoney(el, rerender) {
       <section class="finance-panel">
         <div class="finance-panel-head">
           <h3>Accounting transaction reader</h3>
-          <span>${actualCount} recorded entr${actualCount === 1 ? "y" : "ies"}</span>
+          <span>${verified?actualCount+" recorded entr"+(actualCount===1?"y":"ies"):"Saved entries unavailable"}</span>
         </div>
         <div class="finance-table" role="table" aria-label="Business transactions">
           ${recent.map((tx) => `
@@ -2941,7 +3040,7 @@ function renderMoney(el, rerender) {
               <span class="finance-reconciliation">${tx.reconciliationStatus === "reconciled" ? "Reconciled" : "Unreconciled"}</span>
               ${serverBacked && tx.reconciliationStatus !== "reconciled" && !readOnly ? `<button class="btn btn-quiet" data-act="reconcile-tx" data-id="${esc(tx.id)}" type="button">Reconcile</button>` : ""}
               ${!readOnly ? `<button class="record-x" data-act="delete-tx" data-id="${esc(tx.id)}" type="button" aria-label="Void transaction">×</button>` : ""}
-            </article>`).join("") || empty("No transactions yet. Connect a bank/card, import a CSV export, or add the first one manually.")}
+            </article>`).join("") || empty(verified?"No transactions yet. Import a CSV export or add the first one manually.":"Saved transactions could not be checked. Retry to load them; unavailable records are not an empty ledger.")}
         </div>
       </section>
 
@@ -2961,6 +3060,15 @@ function renderMoney(el, rerender) {
   // Read the live object on every handler run. Capturing it once goes stale as
   // soon as anything else re-derives finance state, and the write is lost.
   const financeNow = () => store.state.finance;
+  const writable=()=>financeScopeCurrent(scope)&&financeUi.state==="ready"&&!financeUi.denied&&financeServerAvailable()&&financeManager()&&!financeUi.busy;
+  const readDraft=form=>Object.fromEntries(["date","description","direction","amount","category","account"].map(key=>[key,String(new FormData(form).get(key)||"")]));
+  async function saveImport() {
+    if(!writable()||!financeUi.pendingImport)return;
+    const pending=financeUi.pendingImport;financeUi.busy=true;financeUi.notice="Importing the original CSV…";rerender();
+    try {const payload=await importServerFinanceLedger(pending);if(!financeScopeCurrent(scope))return;financePayload(payload,ws);applyServerFinanceDocument(payload.document,ws);financeUi.pendingImport=null;financeUi.notice=`Imported ${payload.batch?.created||0}; skipped ${payload.batch?.duplicates||0} duplicates.`;pushActivity("Accounting Ledger","imported the reviewed CSV records.",ws);}
+    catch(error){if(financeScopeCurrent(scope)){financeUi.state="error";financeUi.notice=error instanceof Error?error.message:"CSV import could not be confirmed. Retry the saved ledger first.";}}
+    finally{if(financeScopeCurrent(scope)){financeUi.busy=false;rerender();}}
+  }
   const ensureAccount = (name) => {
     const finance = financeNow();
     const label = (name || "Manual ledger").trim().slice(0, 80);
@@ -2971,60 +3079,69 @@ function renderMoney(el, rerender) {
   };
   const form = el.querySelector("[data-finance-form]");
   if (form) {
+    form.addEventListener("input",()=>{if(financeScopeCurrent(scope)&&!financeUi.pendingTransaction)financeUi.manualDraft=readDraft(form);});
+    if(financeUi.pendingTransaction)form.querySelectorAll("input,select").forEach(input=>input.disabled=true);
     form.onsubmit = async (event) => {
       event.preventDefault();
+      if(!writable())return;
+      if(!financeUi.pendingTransaction)financeUi.manualDraft=readDraft(form);
       const data = new FormData(form);
-      const rawAmount = Number(data.get("amount"));
+      const rawAmount = Number(financeUi.manualDraft?.amount);
       if (!Number.isFinite(rawAmount) || rawAmount <= 0) return;
-      const direction = data.get("direction") === "expense" ? -1 : 1;
-      const account = ensureAccount(String(data.get("account") || "Manual ledger"));
+      const direction = financeUi.manualDraft?.direction === "expense" ? -1 : 1;
+      const account = ensureAccount(String(financeUi.manualDraft?.account || "Manual ledger"));
       const localId = uid("txn");
-      const transaction = {
-        date: financeDate(data.get("date")),
-        description: String(data.get("description") || "Manual transaction").slice(0, 160),
+      const transaction = financeUi.pendingTransaction?.transaction || {
+        date: financeDate(financeUi.manualDraft?.date),
+        description: String(financeUi.manualDraft?.description || "Manual transaction").slice(0, 160),
         amountMinor: Math.round(direction * rawAmount * 100),
         currency: "USD",
-        category: String(data.get("category") || "Uncategorized"),
+        category: String(financeUi.manualDraft?.category || "Uncategorized"),
         account,
         source: "manual",
         sourceReference: `manual:${localId}`,
         testMode: false,
       };
+      financeUi.pendingTransaction={transaction};
       if (!serverBacked) {
         financeUi.notice = "Sign in before recording accounting data so it can be saved and recovered.";
         rerender();
         return;
       }
       financeUi.notice = "Recording transaction…";
+      financeUi.busy=true;
       rerender();
       try {
         const payload = await createServerFinanceTransaction(transaction);
+        if(!financeScopeCurrent(scope))return;financePayload(payload,ws);
         applyServerFinanceDocument(payload.document, ws);
+        financeUi.pendingTransaction=null;financeUi.manualDraft=null;
         financeUi.notice = payload.duplicate ? "Duplicate transaction skipped." : "Transaction saved in the server ledger.";
         pushActivity("Accounting Ledger", `recorded a ${direction > 0 ? "cash-in" : "cash-out"} transaction: ${moneySigned(direction * rawAmount)}.`, ws);
       } catch (error) {
+        if(!financeScopeCurrent(scope))return;financeUi.state="error";
         financeUi.notice = error instanceof Error ? error.message : "Transaction could not be recorded.";
       }
-      rerender();
+      if(financeScopeCurrent(scope)){financeUi.busy=false;rerender();}
     };
   }
   const importInput = el.querySelector("[data-finance-import]");
   if (importInput) {
     importInput.onchange = async () => {
+      if(!writable())return;
       const file = importInput.files?.[0];
       if (!file) return;
       const text = await file.text();
+      if(!writable())return;
       const rows = parseFinanceCsv(text, ws);
       if (!serverBacked) {
         financeUi.notice = "Sign in before importing accounting data so duplicate protection and recovery stay active.";
         rerender();
         return;
       }
-      financeUi.notice = `Importing ${rows.length} row${rows.length === 1 ? "" : "s"}…`;
-      rerender();
-      try {
-        const key = await financeContentKey(text);
-        const payload = await importServerFinanceLedger({
+      const key = await financeContentKey(text);
+      if(!writable())return;
+      financeUi.pendingImport={
           idempotencyKey: `csv:${key}`,
           sourceName: file.name,
           transactions: rows.map((transaction) => ({
@@ -3037,20 +3154,14 @@ function renderMoney(el, rerender) {
             sourceReference: transaction.externalId,
             testMode: false,
           })),
-        });
-        applyServerFinanceDocument(payload.document, ws);
-        financeUi.notice = `Imported ${payload.batch?.created || 0}; skipped ${payload.batch?.duplicates || 0} duplicate${payload.batch?.duplicates === 1 ? "" : "s"}.`;
-        pushActivity("Accounting Ledger", `imported ${payload.batch?.created || 0} transaction${payload.batch?.created === 1 ? "" : "s"} from ${file.name}.`, ws);
-      } catch (error) {
-        financeUi.notice = error instanceof Error ? error.message : "CSV import failed.";
-      }
-      rerender();
+      };await saveImport();
     };
   }
   el.querySelectorAll("[data-act='delete-tx']").forEach((button) => {
     button.onclick = async (event) => {
       event.preventDefault();
       event.stopPropagation();
+      if(!writable())return;
       const id = event.currentTarget?.dataset?.id || button.getAttribute("data-id") || "";
       const tx = (financeNow().transactions || []).find((item) => String(item.id) === id);
       if (tx && !confirm(`Void "${tx.description}" (${moneySigned(tx.amount)})? It will leave actual totals but remain in the audit history.`)) return;
@@ -3060,32 +3171,45 @@ function renderMoney(el, rerender) {
         return;
       }
       try {
+        financeUi.busy=true;
         const payload = await voidServerFinanceTransaction(id);
+        if(!financeScopeCurrent(scope))return;financePayload(payload,ws);
         applyServerFinanceDocument(payload.document, ws);
         financeUi.notice = "Transaction voided; its audit history was preserved.";
         if (tx) pushActivity("Accounting Ledger", `voided a transaction: ${tx.description} (${moneySigned(tx.amount)}).`, ws);
       } catch (error) {
+        if(!financeScopeCurrent(scope))return;financeUi.state="error";
         financeUi.notice = error instanceof Error ? error.message : "Transaction could not be voided.";
       }
-      rerender();
+      if(financeScopeCurrent(scope)){financeUi.busy=false;rerender();}
     };
   });
   bindActions(el, {
+    "invoice-refresh":()=>{if(financeScopeCurrent(scope))void loadSavedInvoices(rerender,true);},
+    "invoice-newer":()=>{if(financeScopeCurrent(scope)&&financeUi.invoicePage>0){financeUi.invoicePage--;rerender();}},
+    "invoice-older":()=>{if(financeScopeCurrent(scope)&&(financeUi.invoicePage+1)*20<(financeUi.invoices?.length||0)){financeUi.invoicePage++;rerender();}},
     "finance-refresh": async () => {
+      if(!financeScopeCurrent(scope)||financeUi.busy||financeUi.state==="loading")return;
       financeUi.loadedTenant = "";
       await loadAuthoritativeFinance(ws, rerender);
     },
     "reconcile-tx": async (id) => {
+      if(!writable())return;
       try {
+        financeUi.busy=true;
         const payload = await reconcileServerFinanceTransaction(id, "reconciled");
+        if(!financeScopeCurrent(scope))return;financePayload(payload,ws);
         applyServerFinanceDocument(payload.document, ws);
         financeUi.notice = "Transaction marked reconciled with actor and time recorded.";
       } catch (error) {
+        if(!financeScopeCurrent(scope))return;financeUi.state="error";
         financeUi.notice = error instanceof Error ? error.message : "Transaction could not be reconciled.";
       }
-      rerender();
+      if(financeScopeCurrent(scope)){financeUi.busy=false;rerender();}
     },
+    "finance-retry-import":()=>void saveImport(),
     connector: async (id) => {
+      if(!writable()||!financeUi.connectors?.some(row=>row.id==="finance-"+id&&["available","connected"].includes(row.state)))return;
       const finance = financeNow();
       let connector = finance.connectors.find((item) => item.ws === ws && item.id === id);
       if (!connector) {
@@ -3102,7 +3226,8 @@ function renderMoney(el, rerender) {
       financeUi.notice = `Opening ${connector.name} connection…`;
       rerender();
       try {
-        const payload = await requestAccountingConnection(id);
+        const payload = await requestAccountingConnection(id,scope);
+        if(!financeScopeCurrent(scope))return;
         // rerender() normalizes and replaces the finance document, so reacquire
         // the current connector instead of mutating the pre-render reference.
         const currentFinance = financeNow();
@@ -3119,18 +3244,20 @@ function renderMoney(el, rerender) {
         pushActivity("Accounting Ledger", `${currentConnector.name} connection requested.`, ws);
         store.save();
       } catch (error) {
+        if(!financeScopeCurrent(scope))return;
         financeUi.notice = error instanceof Error ? error.message : "The secure connection could not start.";
       }
       rerender();
     },
     export: (id, btn) => {
+      if(!financeScopeCurrent(scope)||financeUi.state!=="ready")return;
       const header = "date,description,amount,category,account,source";
       const rows = m.transactions.map((tx) => [tx.date, tx.description, tx.amount, tx.category, tx.account, tx.source]
         .map((cell) => `"${String(cell ?? "").replace(/"/g, '""')}"`).join(","));
       copyText(btn, [header, ...rows].join("\n"));
     },
   });
-  void loadAuthoritativeFinance(ws, rerender);
+  void loadSavedInvoices(rerender);void loadAuthoritativeFinance(ws, rerender);
 }
 
 let accountingTab = "overview";
@@ -3346,7 +3473,7 @@ function renderMemory(el, rerender) {
       if (!brainPanel.open || brainPanel.dataset.mounted) return;
       brainPanel.dataset.mounted = "1";
       const mount = brainPanel.querySelector("[data-memory-brain-mount]");
-      import("./brain.js?v=phantom-live-20261207-289")
+      import("./brain.js?v=phantom-live-20261207-290")
         .then((mod) => { if (mount && mount.isConnected) mod.renderPhantomBrain(mount); })
         .catch(() => { if (mount) mount.innerHTML = `<p class="ws-note">The brain panel could not load. Check that the backend on the admin PC is running, then reopen this section.</p>`; });
     });
@@ -4723,6 +4850,7 @@ function renderWorkerMapDetail(worker, subagents, cellsBySubagent, rootCells) {
 }
 
 function renderWorkforce(el, rerender) {
+  ensureWorkerRuntimeScope();
   const allWorkers = buildWorkerRoster();
   const workers = isAdmin() ? allWorkers : allWorkers.filter((worker) => worker.client_visible);
   const validFilters = ["all", "employees", "subagents", "cells", "approval", ...WORKFORCE_FILTERS.slice(1).map((dept) => dept.toLowerCase().replace(/\s+/g, "-"))];
@@ -5153,7 +5281,7 @@ export const WORKSPACE_DEFS = {
   money: { title: "Quotes & Money", kicker: "Cash, offers, and review", render: renderAccounting },
   memory: { title: "Memory", kicker: "Context intelligence database", render: renderMemory },
   workforce: { title: "Workforce", kicker: "Business ops network", render: renderWorkforce },
-  runtime: { title: "Runtime & Devices", kicker: "Live workers, devices, and connectors", render: renderRuntime },
+  runtime: { title: "Runtime & Devices", kicker: "Worker evidence, device context and capability definitions", render: renderRuntime },
   audit: { title: "Audit Log", kicker: "Tenant-scoped actor and execution evidence", render: renderAuditLog },
   auditlog: { title: "Organization Audit", kicker: "Verified organization receipts", render: renderOrganizationAuditLog, adminOnly: true },
   notifications: { title: "Notifications", kicker: "Prioritized business attention queue", render: renderNotifications },

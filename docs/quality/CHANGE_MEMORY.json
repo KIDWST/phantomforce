@@ -4,6 +4,24 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "workspace-source-visibility-and-render-recovery",
+      "status": "active",
+      "title": "Saved work reaches its pages and failed sources stay distinguishable from empty data",
+      "ownerDecision": "December 7, 2026: The owner rejected stopping at individual finished panels and asked for every PhantomForce tab to be useful and populated from real sources. Preserve saved uploaded files, invoices, original project requests and acknowledged plans. Do not invent business records, captions, approvals or provider results to fill pages. Background reads must not trap navigation or retry continuously.",
+      "requiredPatterns": [
+        { "file": "app/js/main.js", "pattern": "await def\\.render\\(body", "description": "Lazy renderer failures reach the route recovery and retry instead of a blank page." },
+        { "file": "app/js/main.js", "pattern": "!force && activeWorkspaceTransition", "description": "Old-page store notifications cannot cancel an explicit navigation." },
+        { "file": "app/js/business-hub.js", "pattern": "renderWorkspaceFiles[\\s\\S]*Open saved plan", "description": "Files uses its real native sources and a template save can open its exact acknowledged record." },
+        { "file": "app/js/workspaces.js", "pattern": "Saved invoices", "description": "Durable native invoices have a visible consumer." },
+        { "file": "app/js/contenthub.js", "pattern": "Retry saved post history", "description": "Failed post-history reads expose an explicit bounded retry." },
+        { "file": "app/js/medialab.js", "pattern": "export function disposeMediaStudio", "description": "Navigation can detach the old editor without merging native draft scopes." },
+        { "file": "app/js/phantomhunter.js", "pattern": "NO SCAN RESULT", "description": "An unrun or unavailable scan cannot look like a verified pass." }
+      ],
+      "forbiddenPatterns": [
+        { "file": "app/js/phantomhunter.js", "pattern": "VERIFIED EXPOSURE", "description": "Do not restore verified-result language to idle or failed repository reads." }
+      ]
+    },
+    {
       "id": "chicagoshots-single-custom-project-form",
       "status": "active",
       "title": "One editable project booking form replaces the rejected call scheduler",
@@ -3309,23 +3327,23 @@
     {
       "id": "websites-default-public-site-starter",
       "status": "active",
-      "title": "Website Studio starts from the PhantomForce public site",
-      "ownerDecision": "Website Studio is for editing phantomforce.online first. It must not revert to a generic start screen or the old Termina store starter.",
+      "title": "PhantomForce's explicit public-site starter stays within PhantomForce",
+      "ownerDecision": "Website Studio in PhantomForce is for editing phantomforce.online first. Preserve that explicit starter and avoid the old Termina store starter. December 7 whole-app scope correction: other businesses must not inherit or automatically create the PhantomForce site, products or activity merely by opening Websites. Keep authored sites and historical drafts; offer business-specific draft/reference actions and require an explicit starter choice.",
       "requiredPatterns": [
         {
           "file": "app/js/sitestudio.js",
-          "pattern": "const defaultPublicSite = !text;",
-          "description": "Blank Website Studio create opens the default public-site flow."
+          "pattern": "const sourceTemplates=[^\\r\\n]*getBusinessProfile\\(currentWs\\(\\)\\)\\.id===\"phantomforce\"&&isOwnerOperator\\(\\)",
+          "description": "The public-site suggestion is limited to the PhantomForce operator workspace."
         },
         {
           "file": "app/js/sitestudio.js",
-          "pattern": "applySiteTemplate\\(draft, \"phantomforce\"\\);",
-          "description": "New blank site applies the PhantomForce public-site starter."
+          "pattern": "data-ss-template[\\s\\S]*sourceTemplates\\(\\)[\\s\\S]*applySiteTemplate\\(site, templateId\\)",
+          "description": "Applying a public-site starter requires an explicit in-scope template action."
         },
         {
           "file": "app/js/sitestudio.js",
-          "pattern": "Edit the public site\\.",
-          "description": "Empty UI says Edit the public site, not Start a website."
+          "pattern": "Edit the PhantomForce public site\\.",
+          "description": "PhantomForce keeps its accepted public-site entry."
         },
         {
           "file": "app/js/workspaces.js",
@@ -4625,8 +4643,8 @@
         },
         {
           "file": "app/js/workspaces.js",
-          "pattern": "data-act=\"connector\"[\\s\\S]{0,220}connector.status === \"connected\" \\? \"Manage\" : \"Connect\"",
-          "description": "Accounting bank and card cards use Connect, never setup instructions."
+          "pattern": "data-act=\"connector\"[\\s\\S]{0,240}saved\\?\\.state === \"connected\" \\? \"Manage\" : \"Connect\"",
+          "description": "Accounting bank and card cards use Connect/Manage from the current verified connector state, never a browser-local status or technical setup action."
         },
         {
           "file": "server/src/index.ts",

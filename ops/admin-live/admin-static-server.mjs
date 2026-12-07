@@ -334,7 +334,7 @@ function isMetricoolPublisherApiPath(value) {
 function isQuickBookingApiPath(value) {
   let decoded = String(value || "").slice(0, 8192);
   for (let layer = 0; layer < 3; layer++) decoded = decoded.replace(/%([a-f0-9]{2})/giu, (_match, hex) => String.fromCharCode(Number.parseInt(hex, 16)));
-  return /^\/api\/(?:business-workspaces\/(?:quick-booking|project-booking|project-intelligence|project-pricing|project-calendar)|public\/chicagoshots\/(?:quick-booking|booking-form))(?:[/?#]|$)/iu.test(decoded);
+  return /^\/api\/(?:business-workspaces\/(?:quick-booking|project-booking|project-intelligence|project-pricing|project-calendar|project-handoff)|public\/chicagoshots\/(?:quick-booking|booking-form))(?:[/?#]|$)/iu.test(decoded);
 }
 
 async function proxyToApi(req, res) {

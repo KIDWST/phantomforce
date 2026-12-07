@@ -1,4 +1,4 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261207-289";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261207-290";
 
 const states = new WeakMap();
 const terminal = new Set(["completed", "partial", "failed", "cancelled"]);
@@ -84,9 +84,11 @@ function findingCard(finding) {
   </article>`;
 }
 
-function resultPanel(scan) {
+function resultPanel(scan, state = {}) {
   if (!scan) {
-    return `<section class="hunter-web-results is-idle"><div class="hunter-web-result-icon">✓</div><div><span>VERIFIED EXPOSURE</span><h2>Ready to check this repository</h2><p>Only provider-confirmed active keys can appear here.</p></div></section>`;
+    const title = state.loading ? 'Checking repository availability' : state.error ? 'Repository status is unavailable' : !state.web?.repository?.connected ? 'Connect a repository to begin' : 'No check has been run yet';
+    const detail = state.loading ? 'No scan result is available yet.' : state.error ? 'Retry the source above to load its connection and saved checks.' : !state.web?.repository?.connected ? 'Choose a code source above, then explicitly start a check.' : 'Start a check to see its coverage and confirmed results.';
+    return `<section class="hunter-web-results is-idle"><div class="hunter-web-result-icon">—</div><div><span>NO SCAN RESULT</span><h2>${esc(title)}</h2><p>${esc(detail)}</p></div></section>`;
   }
   const findings = scan.findings || scan.active_findings || [];
   const running = !terminal.has(scan.status);
@@ -123,7 +125,7 @@ function resultPanel(scan) {
   return `<section class="hunter-web-results ${limited ? "needs-attention" : findings.length ? "has-exposure" : "is-clean"}">
     <div class="hunter-web-result-head">
       <div class="hunter-web-result-icon">${running ? "↻" : limited || findings.length ? "!" : "✓"}</div>
-      <div><span>VERIFIED EXPOSURE · ${esc(scan.id.slice(0, 8).toUpperCase())}</span><h2>${esc(title)}</h2><p>${esc(detail)}</p></div>
+      <div><span>${running ? 'CHECK IN PROGRESS' : 'SAVED CHECK'} · ${esc(scan.id.slice(0, 8).toUpperCase())}</span><h2>${esc(title)}</h2><p>${esc(detail)}</p>${state.error ? '<p>Repository refresh failed. This is the last saved check.</p>' : ''}</div>
       ${!running ? `<button type="button" data-hunter-export>Export</button>` : ""}
     </div>
     ${running ? `<div class="hunter-web-progress"><i style="width:${percent}%"></i></div>` : ""}
@@ -131,10 +133,11 @@ function resultPanel(scan) {
   </section>`;
 }
 
-function historyPanel(scans) {
+function historyPanel(scans, state = {}) {
+  const empty = state.loading ? 'Loading saved checks…' : state.error || !state.web ? 'Saved checks could not be verified. Retry the source above.' : 'No previous checks yet.';
   return `<section class="hunter-web-history">
     <header><div><span>RECENT CHECKS</span><h2>Repository history</h2></div></header>
-    <div>${scans.length ? scans.map((scan) => `<button type="button" data-hunter-scan="${esc(scan.id)}"><span>${esc(shortTime(scan.created_at))}</span><b>${esc(scan.status)}</b><strong>${Number(scan.summary?.verified_active || scan.findings?.length || 0)} active</strong></button>`).join("") : `<p>No previous checks yet.</p>`}</div>
+    <div>${scans.length ? scans.map((scan) => `<button type="button" data-hunter-scan="${esc(scan.id)}"><span>${esc(shortTime(scan.created_at))}</span><b>${esc(scan.status)}</b><strong>${Number(scan.summary?.verified_active || scan.findings?.length || 0)} active</strong></button>`).join("") : `<p>${esc(empty)}</p>`}</div>
   </section>`;
 }
 
@@ -150,15 +153,15 @@ function render(root) {
     ${state.loading ? `<section class="hunter-web-loading">Loading the workspace repository…</section>` : ""}
     ${state.error ? `<section class="hunter-web-error"><b>PhantomHunter needs attention</b><span>${esc(state.error)}</span><button type="button" data-hunter-retry>Retry</button></section>` : ""}
     ${state.notice ? `<section class="hunter-web-notice"><b>${esc(state.noticeTitle || "Update")}</b><span>${esc(state.notice)}</span></section>` : ""}
-    ${state.web ? repoCard(state.web.repository) : ""}
-    ${state.web ? `<section class="hunter-web-action ${connected ? "" : "disabled"}">
+    ${state.web && !state.loading && !state.error ? repoCard(state.web.repository) : ""}
+    ${state.web && !state.loading && !state.error ? `<section class="hunter-web-action ${connected ? "" : "disabled"}">
       <div><span>ONE ACTION</span><h2>Check this repository now</h2><p>Read-only scan. PhantomHunter will not rotate, revoke, publish, or change anything.</p></div>
       <label><input type="checkbox" data-hunter-attest ${state.attested ? "checked" : ""}><i></i><span>I am authorized</span></label>
       <button type="button" data-hunter-launch ${!connected || state.running ? "disabled" : ""}>${state.running ? "Checking…" : "Scan now"}<i>→</i></button>
     </section>` : ""}
-    ${toolStrip(state.web?.hunter)}
-    ${resultPanel(state.activeScan)}
-    ${historyPanel(visibleScans)}
+    ${!state.loading && !state.error ? toolStrip(state.web?.hunter) : ''}
+    ${resultPanel(state.activeScan, state)}
+    ${historyPanel(visibleScans, state)}
   </div>`;
   bind(root);
 }

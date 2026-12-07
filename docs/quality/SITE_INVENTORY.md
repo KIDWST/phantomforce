@@ -1,6 +1,15 @@
 # PhantomForce Site Inventory
 
-Last updated: 2026-07-19
+Last updated: 2026-12-07
+
+December 7 whole-app followthrough: awaited lazy rendering/retry and navigation
+continuity; actual Files/originals/Asset Cloud paging; scoped retained editors;
+partial-source Studio; native saved invoice visibility; exact template save
+followthrough; incoming project request visibility and source-bound production
+handoff; business-aware explicit website starters; bounded Content Hub recovery.
+See WORKSPACE_COMPLETENESS_20261207.md and WORKSPACE_AUDIT_20261207.md for current
+coverage and unresolved provider/workflow requirements. A rendered page does not
+prove a connected service or a completed business outcome.
 
 December 3 charts follow-up: build280 makes the Metricool domain a graphs-first
 dashboard. Compact source selection, per-network values and date-aware charts

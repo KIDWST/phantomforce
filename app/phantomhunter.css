@@ -4,3 +4,5 @@
 .hunter-web-notice span{color:#9ab0a7;flex:1}
 .hunter-web-results.needs-attention{border-color:rgba(255,190,92,.34);background:linear-gradient(135deg,rgba(39,28,10,.66),#0b100d)}
 .hunter-web-results.needs-attention .hunter-web-result-icon{background:rgba(255,190,92,.12);color:#ffc66d}
+.hunter-web-results.is-idle .hunter-web-result-icon{background:var(--hp);color:var(--hm)}
+.hunter-web-error{min-width:0;flex-wrap:wrap}.hunter-web-error>span{min-width:0;overflow-wrap:anywhere}.hunter-web-error>button{flex-shrink:0}@media(max-width:620px){.hunter-web-error{align-items:flex-start}.hunter-web-error>span{flex:1 1 100%}}

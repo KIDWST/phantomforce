@@ -208,7 +208,14 @@
     "test:enterprise-workspace": "node scripts/test-enterprise-shell-browser.mjs && node scripts/test-enterprise-business-worklist-browser.mjs && node scripts/test-workforce-client.mjs && node --import tsx server/scripts/test-workforce-queue-bridge.ts && node scripts/test-workforce-queue-browser.mjs",
     "test:operator-readiness": "node scripts/test-ai-readiness.mjs && node scripts/test-ai-readiness-browser.mjs && node scripts/test-ai-runtime-ui.mjs && node scripts/test-organization-scope.mjs && node scripts/test-organization-scope-browser.mjs && node scripts/test-organization-settings.mjs",
     "test:employee-onboarding": "node scripts/test-invitation-access-gate.mjs && node scripts/test-organization-scope.mjs && node scripts/test-organization-scope-browser.mjs && node scripts/test-account-access-browser.mjs && node scripts/test-auth-boundaries.mjs && node scripts/test-account-errors.mjs",
-    "test:employee-invitations:postgres": "node --import tsx server/scripts/test-employee-invitation-postgres.ts"
+    "test:employee-invitations:postgres": "node --import tsx server/scripts/test-employee-invitation-postgres.ts",
+    "test:workspace-source-visibility": "node scripts/test-workspace-files.mjs && node scripts/test-workspace-asset-pagination.mjs && node scripts/test-studio-scope.mjs && node scripts/test-medialab-assets-scope.mjs && node scripts/test-contenthub-source-recovery.mjs && node scripts/test-hunter-availability.mjs && node scripts/test-site-publish-scope.mjs && node scripts/test-phantomstore-availability.mjs && node scripts/test-runtime-state.mjs",
+    "test:workspace-source-visibility:browser": "node scripts/test-workspace-files-browser.mjs && node scripts/test-business-hub-followthrough.mjs && node scripts/test-medialab-assets-browser.mjs && node scripts/test-contenthub-source-browser.mjs && node scripts/test-money-ledger-state-browser.mjs",
+    "test:workspace-rendering:browser": "node scripts/audit-workspace-completeness.mjs --render-fault && node scripts/audit-workspace-completeness.mjs --direct-records",
+    "audit:workspace-completeness": "node scripts/audit-workspace-completeness.mjs --actions",
+    "test:site-workspace:browser": "node scripts/test-site-studio-scope-browser.mjs",
+    "test:runtime-state:browser": "node scripts/test-runtime-state-browser.mjs",
+    "test:project-handoff": "node --import tsx server/scripts/test-project-handoff.ts && node scripts/test-project-handoff-client.mjs"
   },
   "engines": {
     "node": ">=22"

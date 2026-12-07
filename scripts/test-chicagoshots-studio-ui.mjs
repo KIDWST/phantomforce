@@ -46,12 +46,14 @@ const requests = [];
 const opened = [];
 const invalidated = [];
 const inboxRoot = {
+  isConnected: true,
   querySelector: (selector) => selector === "[data-cs-inbox]"
     ? { addEventListener: (_event, listener) => { inboxClick = listener; } }
     : null,
-  querySelectorAll: () => [],
+  querySelectorAll: (selector) => selector === '[data-cs-inbox]' ? [inboxRoot.querySelector(selector)] : [],
 };
 const environment = createContext({
+  AbortController,
   AbortSignal,
   inboxRoot,
   opened,
@@ -66,8 +68,9 @@ const environment = createContext({
   },
 });
 const run = (script) => runInContext(script, environment);
-run(studio.replace(/^import [^\r\n]+\r?\n/gm, "").replace("export function", "function"));
+run(studio.replace(/^import [^\r\n]+\r?\n/gm, "").replace(/^export function /gm, "function "));
 run(`
+  beginStudioLease(inboxRoot, { openWorkspace: (route) => opened.push(route) });
   const unlinked = { id: "inquiry/1", projectType: "Elite <sports>", eventDate: "2026-12-05", location: "Chicago", status: "new", name: "Test customer" };
   const linked = { ...unlinked, id: "2", crm_contact_id: "contact-2", status: "booked" };
   const inbox = { new: 1, recent: [unlinked, linked], can_add_to_crm: true };

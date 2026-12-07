@@ -54,7 +54,7 @@ try {
     const response = await fetch(origin + '/api/public/chicagoshots/quick-booking' + suffix); await response.arrayBuffer();
     check(seen.length === before, 'Unlisted public paths cannot reach the upstream API');
   }
-  for (const route of ['/api/public/chicagoshots/booking-form', '/api/business-workspaces/project-booking', '/api/business-workspaces/project-booking/denied', '/api/business-workspaces/project-intelligence/submissions/fixture', '/api/business-workspaces/project-pricing/denied', '/api/business-workspaces/project-calendar/denied']) {
+  for (const route of ['/api/public/chicagoshots/booking-form', '/api/business-workspaces/project-booking', '/api/business-workspaces/project-booking/denied', '/api/business-workspaces/project-intelligence/submissions/fixture', '/api/business-workspaces/project-pricing/denied', '/api/business-workspaces/project-calendar/denied', '/api/business-workspaces/project-handoff/submissions/fixture']) {
     const response = await fetch(origin + route); privacy(response);
     check((await response.json()).synthetic === true, 'Project form paths reach their native API rather than a static SPA');
   }

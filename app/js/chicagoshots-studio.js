@@ -1,5 +1,5 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261207-289";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261207-289";
+import { currentWs, session } from "./store.js?v=phantom-live-20261207-290";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261207-290";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -13,6 +13,26 @@ const inquiryCrmStates = new Map();
 let studioRoot = null;
 let studioOpts = {};
 let studioState = { status: "idle", data: null, error: "", upload: null, uploadCampaignId: "" };
+let studioLease = null;
+let studioEpoch = 0;
+const studioIdentity = () => { const current = session.get?.() || {}; return JSON.stringify([currentWs(), session.token?.() || '', current.sessionId || '', current.userId || '', current.orgRole || '', current.role || '']); };
+const studioCurrent = lease => Boolean(lease && lease === studioLease && lease.epoch === studioEpoch && lease.identity === studioIdentity() && lease.workspace === currentWs() && lease.root?.isConnected !== false);
+function captureStudio() { if (!studioCurrent(studioLease)) throw new Error('The workspace or sign-in changed. Reopen Studio.'); return studioLease; }
+function beginStudioLease(root, opts = {}) {
+  if (studioLease && (studioLease.root !== root || studioLease.identity !== studioIdentity())) disposeChicagoShotsStudio();
+  studioRoot = root; studioOpts = opts;
+  if (!studioLease) { const current = session.get?.() || {}; studioLease = { epoch: ++studioEpoch, root, workspace: currentWs(), identity: studioIdentity(), token: session.token?.() || '', sessionId: current.sessionId || '', controllers: new Set(), sequence: 0 }; }
+  return studioLease;
+}
+export function disposeChicagoShotsStudio(root) {
+  if (root && root !== studioRoot) return;
+  studioEpoch++; const previous = studioLease; studioLease = null;
+  for (const controller of previous?.controllers || []) controller.abort();
+  for (const url of thumbUrls.values()) URL.revokeObjectURL(url);
+  thumbUrls.clear(); inquiryCrmStates.clear(); studioState = { status: 'idle', data: null, error: '', upload: null, uploadCampaignId: '' };
+  studioRoot?.replaceChildren?.(); studioRoot = null; studioOpts = {};
+}
+for (const event of ['pf:business-switch-start','pf:session-change','pagehide']) globalThis.window?.addEventListener?.(event, () => disposeChicagoShotsStudio());
 
 function esc(value) {
   return String(value ?? "").replace(/[&<>"']/g, (character) => ({
@@ -20,24 +40,32 @@ function esc(value) {
   })[character]);
 }
 
-function authHeaders(extra = {}) {
-  const token = session.token();
-  const current = session.get?.();
+function authHeaders(extra = {}, lease = captureStudio()) {
+  if (!studioCurrent(lease)) throw new Error('Current Studio access is required.');
   return {
     ...extra,
-    ...(token ? { Authorization: `Bearer ${token}` } : {}),
-    ...(current?.sessionId ? { "x-phantomforce-session": current.sessionId } : {}),
+    'x-phantomforce-business': lease.workspace,
+    ...(lease.token ? { Authorization: `Bearer ${lease.token}` } : {}),
+    ...(lease.sessionId ? { "x-phantomforce-session": lease.sessionId } : {}),
   };
 }
 
-async function api(path, options = {}) {
-  const response = await fetch(path, {
+async function api(path, options = {}, lease = captureStudio(), decode = response => response.json().catch(() => ({}))) {
+  if (!studioCurrent(lease)) throw new Error('Current Studio access is required.');
+  const controller = new AbortController(); lease.controllers.add(controller);
+  try { const response = await fetch(path, {
     ...options,
-    headers: authHeaders(options.headers || {}),
+    headers: authHeaders(options.headers || {}, lease),
+    signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000), ...(options.signal ? [options.signal] : [])]), cache: 'no-store', referrerPolicy: 'no-referrer',
   });
-  const payload = await response.json().catch(() => ({}));
+  if (!studioCurrent(lease)) { void response.body?.cancel().catch(() => {}); throw new Error('The Studio view changed.'); }
+  if ([401,403].includes(response.status)) { void response.body?.cancel().catch(() => {}); disposeChicagoShotsStudio(lease.root); lease.root.innerHTML = '<section class="cs-state" role="alert"><h2>Studio access changed.</h2><p>Sign in again or reopen Studio to verify your current access.</p></section>'; throw new Error('Current Studio access is required.'); }
+  const payload = await decode(response);
+  if (!studioCurrent(lease)) throw new Error('The Studio view changed.');
+  if (payload?.tenant_id && payload.tenant_id !== lease.workspace) throw new Error('The response belongs to another workspace.');
   if (!response.ok || payload?.ok === false) throw new Error(payload?.error || `Request failed (${response.status}).`);
   return payload;
+  } finally { lease.controllers.delete(controller); }
 }
 
 function money(value) {
@@ -85,38 +113,50 @@ function campaignAction(deliverable) {
   return { label: deliverable.status === "published" ? "Published" : "Approved", next: "", disabled: true };
 }
 
-function notify(message) {
-  studioOpts.notify?.("ChicagoShots Studio", message);
+function notify(message, lease = studioLease) {
+  if (studioCurrent(lease)) studioOpts.notify?.("ChicagoShots Studio", message);
 }
 
 async function copyCampaignLink(tag, name) {
+  const lease = captureStudio();
   const link = `https://chicagoshots.com/?pf_campaign=${encodeURIComponent(tag)}&utm_campaign=${encodeURIComponent(tag)}#contact`;
   try {
     await navigator.clipboard.writeText(link);
-    notify(`${name} tracked inquiry link copied. Add the channel source when you publish.`);
+    notify(`${name} tracked inquiry link copied. Add the channel source when you publish.`, lease);
   } catch {
-    notify(`Copy this tracked link: ${link}`);
+    notify(`Copy this tracked link: ${link}`, lease);
   }
 }
 
 async function loadStudio(force = false) {
+  const lease = captureStudio();
   const workspace = currentWs();
   const sameWorkspace = studioState.workspace === workspace;
   if (sameWorkspace && (studioState.status === "loading" || (studioState.status === "ready" && !force))) return;
+  const sequence = ++lease.sequence;
   if (!sameWorkspace) inquiryCrmStates.clear();
   const crmStatesAtLoad = new Map(inquiryCrmStates);
   studioState = { ...studioState, workspace, status: "loading", error: "" };
   rerender();
   try {
-    const [data, website, production] = await Promise.all([
+    const [desk, websiteResult, productionResult] = await Promise.allSettled([
       api("/phantom-ai/ops/chicagoshots/studio?limit=12"),
-      api("/phantom-ai/ops/chicagoshots/website-metrics").catch(()=>({ok:false})),
+      api("/phantom-ai/ops/chicagoshots/website-metrics"),
       api("/api/business-workspaces/records", {
         headers: { "x-phantomforce-business": workspace },
         signal: AbortSignal.timeout(10_000),
-      }).catch(() => null),
+      }),
     ]);
-    if (studioState.workspace !== workspace || currentWs() !== workspace) return;
+    if (!studioCurrent(lease) || sequence !== lease.sequence) return;
+    const website = websiteResult.status === 'fulfilled' ? websiteResult.value : null;
+    const production = productionResult.status === 'fulfilled' ? productionResult.value : null;
+    if (desk.status !== 'fulfilled') {
+      if (production?.ok === true && production.tenant_id === workspace && Array.isArray(production.records)) {
+        studioState = { ...studioState, status: 'partial', data: { production, website }, error: '' }; rerender(); return;
+      }
+      throw new Error('Studio sources unavailable');
+    }
+    const data = desk.value;
     data.website = website;
     data.production = production;
     for (const [id, state] of crmStatesAtLoad) {
@@ -124,8 +164,8 @@ async function loadStudio(force = false) {
     }
     studioState = { ...studioState, status: "ready", data, error: "" };
   } catch (error) {
-    if (studioState.workspace !== workspace || currentWs() !== workspace) return;
-    studioState = { ...studioState, status: "error", error: error?.message || "ChicagoShots Studio could not load." };
+    if (!studioCurrent(lease) || sequence !== lease.sequence) return;
+    studioState = { ...studioState, status: "error", error: "Studio sources could not be verified. Retry to load your current production desk." };
   }
   rerender();
 }
@@ -139,16 +179,18 @@ function readFileAsDataUrl(file) {
   });
 }
 
-async function uploadOne(file, campaignId) {
+async function uploadOne(file, campaignId, lease) {
   const image = await readFileAsDataUrl(file);
+  if (!studioCurrent(lease)) return;
   return api("/phantom-ai/content/assets", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ tenant_id: TENANT_ID, campaign_id: campaignId || undefined, image, filename: file.name }),
-  });
+  }, lease);
 }
 
 async function uploadBatch(files, campaignId = "") {
+  const lease = captureStudio();
   const selected = [...files].filter((file) => /^(image|video|audio)\//.test(file.type));
   if (!selected.length) {
     notify("Choose image, video, or audio files.");
@@ -157,28 +199,32 @@ async function uploadBatch(files, campaignId = "") {
   const oversized = selected.filter((file) => file.size > MAX_INLINE_FILE_BYTES);
   const queue = selected.filter((file) => file.size <= MAX_INLINE_FILE_BYTES);
   const campaign = (studioState.data?.campaigns || []).find((item) => item.id === campaignId);
-  studioState.upload = { total: selected.length, completed: 0, failed: oversized.length, current: "Preparing batch", campaignName: campaign?.name || "General media library" };
+  const progress = { total: selected.length, completed: 0, failed: oversized.length, current: "Preparing batch", campaignName: campaign?.name || "General media library" };
+  studioState.upload = progress;
   rerender();
 
   const failures = oversized.map((file) => `${file.name} is over the 12 MB cross-device staging limit`);
   let cursor = 0;
   const worker = async () => {
-    while (cursor < queue.length) {
+    while (cursor < queue.length && studioCurrent(lease)) {
       const file = queue[cursor++];
-      studioState.upload.current = file.name;
+      progress.current = file.name;
       rerender();
       try {
-        await uploadOne(file, campaignId);
-        studioState.upload.completed += 1;
+        await uploadOne(file, campaignId, lease);
+        if (!studioCurrent(lease)) return;
+        progress.completed += 1;
       } catch (error) {
-        studioState.upload.failed += 1;
+        if (!studioCurrent(lease)) return;
+        progress.failed += 1;
         failures.push(`${file.name}: ${error?.message || "upload failed"}`);
       }
       rerender();
     }
   };
   await Promise.all(Array.from({ length: Math.min(3, queue.length) }, worker));
-  const success = studioState.upload.completed;
+  if (!studioCurrent(lease)) return;
+  const success = progress.completed;
   studioState.upload = null;
   notify(`${success} file${success === 1 ? "" : "s"} staged in ${campaign?.name || "the general media library"}${failures.length ? `; ${failures.length} need attention` : " with automatic preview thumbnails"}.`);
   if (failures.length) console.warn("[ChicagoShots Studio] Files not staged", failures);
@@ -186,6 +232,7 @@ async function uploadBatch(files, campaignId = "") {
 }
 
 async function queueReplyDrafts() {
+  const lease = captureStudio();
   const button = studioRoot?.querySelector("[data-cs-queue-replies]");
   if (button) button.disabled = true;
   try {
@@ -193,29 +240,35 @@ async function queueReplyDrafts() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ limit: 8 }),
-    });
+    }, lease);
+    if (!studioCurrent(lease)) return;
     notify(`${payload.queued?.length || 0} reply draft${payload.queued?.length === 1 ? "" : "s"} added to Approvals. Nothing was sent.`);
     await loadStudio(true);
   } catch (error) {
+    if (!studioCurrent(lease)) return;
     notify(error?.message || "Reply drafts could not be queued.");
     if (button) button.disabled = false;
   }
 }
 
 async function refreshLocalLibrary() {
+  const lease = captureStudio();
   const button = studioRoot?.querySelector("[data-cs-scan-folder]");
   if (button) button.disabled = true;
   try {
-    const payload = await api("/phantom-ai/local-assets/refresh", { method: "POST" });
+    const payload = await api("/phantom-ai/local-assets/refresh", { method: "POST" }, lease);
+    if (!studioCurrent(lease)) return;
     notify(`${Number(payload.count || 0).toLocaleString()} full-size files indexed from ${payload.root_label || "the local media folder"}.`);
     await loadStudio(true);
   } catch (error) {
+    if (!studioCurrent(lease)) return;
     notify(error?.message || "The local media folder could not be refreshed.");
     if (button) button.disabled = false;
   }
 }
 
 async function updateCampaignDeliverable(campaignId, deliverableId, status) {
+  const lease = captureStudio();
   const key = `${campaignId}:${deliverableId}`;
   studioState.campaignUpdating = key;
   rerender();
@@ -224,13 +277,15 @@ async function updateCampaignDeliverable(campaignId, deliverableId, status) {
       method: "PATCH",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ status }),
-    });
+    }, lease);
+    if (!studioCurrent(lease)) return;
     notify(payload.approval_queued
       ? `${payload.deliverable?.name || "Deliverable"} is in Approvals. Nothing was published.`
       : `${payload.deliverable?.name || "Deliverable"} is now ${campaignStatusLabel(payload.deliverable?.status).toLowerCase()}.`);
     studioState.campaignUpdating = "";
     await loadStudio(true);
   } catch (error) {
+    if (!studioCurrent(lease)) return;
     studioState.campaignUpdating = "";
     notify(error?.message || "The campaign milestone could not be updated.");
     rerender();
@@ -238,6 +293,7 @@ async function updateCampaignDeliverable(campaignId, deliverableId, status) {
 }
 
 async function createCampaign(form) {
+  const lease = captureStudio();
   const values = new FormData(form);
   studioState.campaignCreating = true;
   rerender();
@@ -252,12 +308,14 @@ async function createCampaign(form) {
         target_outcome: values.get("target_outcome"),
         channels: values.getAll("channels"),
       }),
-    });
+    }, lease);
+    if (!studioCurrent(lease)) return;
     studioState.campaignCreating = false;
     studioState.showCampaignForm = false;
     notify(`${payload.campaign?.name || "Campaign"} is ready with a complete production blueprint. Nothing was published.`);
     await loadStudio(true);
   } catch (error) {
+    if (!studioCurrent(lease)) return;
     studioState.campaignCreating = false;
     notify(error?.message || "The campaign could not be created.");
     rerender();
@@ -265,6 +323,7 @@ async function createCampaign(form) {
 }
 
 async function beginSocialConnection(providerId, providerName) {
+  captureStudio();
   if (!["youtube", "facebook", "instagram", "tiktok", "x", "linkedin", "pinterest"].includes(providerId)) return;
   studioOpts.openWorkspace?.("business-social");
   notify(`Connect ${providerName} in this workspace's Social accounts. Its verified account flow will guide authorization.`);
@@ -506,6 +565,7 @@ function updateInquiryCrmRow(inquiry, canAdd) {
 }
 
 async function addInquiryToCrm(id) {
+  const lease = captureStudio();
   const workspace = currentWs();
   const inbox = studioState.status === "ready" && studioState.workspace === workspace ? studioState.data?.inquiries : null;
   const inquiry = inbox?.recent?.find((item) => item.id === id);
@@ -514,15 +574,15 @@ async function addInquiryToCrm(id) {
   inquiryCrmStates.set(id, { pending: true });
   updateInquiryCrmRow(inquiry, true);
   try {
-    const receipt = await api(`/phantom-ai/ops/chicagoshots/inquiries/${encodeURIComponent(id)}/crm`, { method: "POST", signal: AbortSignal.timeout(20_000) });
-    if (studioState.workspace !== workspace) return;
+    const receipt = await api(`/phantom-ai/ops/chicagoshots/inquiries/${encodeURIComponent(id)}/crm`, { method: "POST", signal: AbortSignal.timeout(20_000) }, lease);
+    if (!studioCurrent(lease)) return;
     if (receipt.ok !== true || !["created", "existing"].includes(receipt.result) || typeof receipt.contactId !== "string" || !receipt.contactId) {
       throw new Error("Missing CRM receipt.");
     }
     inquiryCrmStates.set(id, { result: receipt.result, contactId: receipt.contactId });
     invalidateOrgCrmCache(workspace);
   } catch {
-    if (studioState.workspace !== workspace) return;
+    if (!studioCurrent(lease)) return;
     inquiryCrmStates.set(id, { failed: true });
   }
   const currentInbox = studioState.data?.inquiries;
@@ -580,7 +640,9 @@ function renderReady(data) {
 }
 
 function wire(root) {
-  root.querySelector("[data-cs-inbox]")?.addEventListener("click", (event) => {
+  const lease = captureStudio();
+  const on = (selector, event, action) => root.querySelectorAll(selector).forEach(node => node.addEventListener(event, (...args) => { if (studioCurrent(lease)) return action(...args); }));
+  on("[data-cs-inbox]", "click", (event) => {
     const add = event.target.closest("[data-cs-inquiry-add]");
     if (add?.dataset.csInquiryAdd) void addInquiryToCrm(add.dataset.csInquiryAdd);
     if (event.target.closest("[data-cs-inbox-crm]")) {
@@ -590,63 +652,64 @@ function wire(root) {
   });
   const input = root.querySelector("[data-cs-upload-input]");
   const campaignSelect = root.querySelector("[data-cs-upload-campaign]");
-  campaignSelect?.addEventListener("change", () => {
+  on("[data-cs-upload-campaign]", "change", () => {
     studioState.uploadCampaignId = campaignSelect.value;
     rerender();
   });
-  root.querySelectorAll("[data-cs-upload-open]").forEach((button) => button.addEventListener("click", () => input?.click()));
-  input?.addEventListener("change", () => {
+  on("[data-cs-upload-open]", "click", () => input?.click());
+  on("[data-cs-upload-input]", "change", () => {
     const files = input.files;
     input.value = "";
     void uploadBatch(files || [], studioState.uploadCampaignId);
   });
-  root.querySelector("[data-cs-queue-replies]")?.addEventListener("click", () => void queueReplyDrafts());
-  root.querySelector("[data-cs-scan-folder]")?.addEventListener("click", () => void refreshLocalLibrary());
-  root.querySelector("[data-cs-refresh]")?.addEventListener("click", () => void loadStudio(true));
-  root.querySelector("[data-cs-new-campaign]")?.addEventListener("click", () => {
+  on("[data-cs-queue-replies]", "click", () => void queueReplyDrafts());
+  on("[data-cs-scan-folder]", "click", () => void refreshLocalLibrary());
+  on("[data-cs-refresh]", "click", () => void loadStudio(true));
+  on("[data-cs-new-campaign]", "click", () => {
     studioState.showCampaignForm = !studioState.showCampaignForm;
     rerender();
   });
-  root.querySelector("[data-cs-cancel-campaign]")?.addEventListener("click", () => {
+  on("[data-cs-cancel-campaign]", "click", () => {
     studioState.showCampaignForm = false;
     rerender();
   });
-  root.querySelector("[data-cs-campaign-form]")?.addEventListener("submit", (event) => {
+  on("[data-cs-campaign-form]", "submit", (event) => {
     event.preventDefault();
     if (!event.currentTarget.reportValidity()) return;
     void createCampaign(event.currentTarget);
   });
-  root.querySelectorAll("[data-cs-campaign]").forEach((button) => button.addEventListener("click", () => {
+  on("[data-cs-campaign]", "click", (event) => { const button = event.currentTarget;
     if (!button.dataset.csCampaign || !button.dataset.csDeliverable || !button.dataset.csNextStatus) return;
     void updateCampaignDeliverable(button.dataset.csCampaign, button.dataset.csDeliverable, button.dataset.csNextStatus);
-  }));
-  root.querySelectorAll("[data-cs-copy-campaign]").forEach((button) => button.addEventListener("click", () => {
+  });
+  on("[data-cs-copy-campaign]", "click", (event) => { const button = event.currentTarget;
     if (!button.dataset.csCopyCampaign) return;
     void copyCampaignLink(button.dataset.csCopyCampaign, button.dataset.csCampaignName || "Campaign");
-  }));
-  root.querySelectorAll("[data-cs-connect]").forEach((button) => button.addEventListener("click", () => {
+  });
+  on("[data-cs-connect]", "click", (event) => { const button = event.currentTarget;
     void beginSocialConnection(button.dataset.csConnect, button.dataset.csProviderName || button.dataset.csConnect);
-  }));
-  hydrateThumbnails(root);
+  });
+  void hydrateThumbnails(root, lease);
 }
 
-async function hydrateThumbnails(root) {
+async function hydrateThumbnails(root, lease) {
   const cards = [...root.querySelectorAll("[data-cs-thumb]")];
   let cursor = 0;
   const worker = async () => {
-    while (cursor < cards.length) {
+    while (cursor < cards.length && studioCurrent(lease)) {
       const card = cards[cursor++];
       const id = card.dataset.csThumb;
       if (!id || !card.isConnected) continue;
       let url = thumbUrls.get(id);
       if (!url) {
         try {
-          const response = await fetch(`/phantom-ai/content/assets/${encodeURIComponent(id)}/thumbnail?tenant_id=${encodeURIComponent(TENANT_ID)}`, { headers: authHeaders() });
-          if (!response.ok) continue;
-          url = URL.createObjectURL(await response.blob());
+          const blob = await api(`/phantom-ai/content/assets/${encodeURIComponent(id)}/thumbnail?tenant_id=${encodeURIComponent(TENANT_ID)}`, {}, lease, response => { if (!response.ok) throw new Error('Preview unavailable'); return response.blob(); });
+          if (!studioCurrent(lease)) return;
+          url = URL.createObjectURL(blob);
           thumbUrls.set(id, url);
         } catch { continue; }
       }
+      if (!studioCurrent(lease) || !card.isConnected) continue;
       card.style.backgroundImage = `url("${url}")`;
       card.classList.add("is-ready");
     }
@@ -655,7 +718,14 @@ async function hydrateThumbnails(root) {
 }
 
 function rerender() {
-  if (!studioRoot?.isConnected) return;
+  if (!studioCurrent(studioLease) || !studioRoot?.isConnected) return;
+  if (studioState.status === 'partial' && studioState.data) {
+    studioRoot.innerHTML = `<section class="cs-state cs-state-partial"><p class="cs-eyebrow">CHICAGOSHOTS / PRODUCTION DESK</p><h2>Your production work is available.</h2><p>Your saved production work is below. Retry to load the remaining Studio data.</p><button class="cs-button cs-button-primary" type="button" data-cs-refresh>Retry Studio sources</button></section>${runwayMarkup(studioState.data.production, studioState.workspace)}<section class="cs-panel"><header><h3>Continue working</h3></header><button class="cs-button" type="button" data-cs-open-production>Open projects</button><button class="cs-button" type="button" data-cs-open-library>Open deliverables library</button><button class="cs-button" type="button" data-cs-open-crm>Open CRM</button></section>`;
+    const lease = studioLease;
+    studioRoot.querySelector('[data-cs-refresh]')?.addEventListener('click', () => { if (studioCurrent(lease)) void loadStudio(true); });
+    for (const [selector,route] of [['[data-cs-open-production]','business-projects'],['[data-cs-open-library]','content'],['[data-cs-open-crm]','leads']]) studioRoot.querySelector(selector)?.addEventListener('click', () => { if (studioCurrent(lease)) studioOpts.openWorkspace?.(route); });
+    return;
+  }
   if (studioState.status === "ready" && studioState.data) {
     studioRoot.innerHTML = renderReady(studioState.data);
     wire(studioRoot);
@@ -670,8 +740,7 @@ function rerender() {
 }
 
 export function renderChicagoShotsStudio(root, opts = {}) {
-  studioRoot = root;
-  studioOpts = opts;
+  beginStudioLease(root, opts);
   if (studioState.status === "loading" && studioState.workspace === currentWs()) rerender();
   void loadStudio(true);
 }

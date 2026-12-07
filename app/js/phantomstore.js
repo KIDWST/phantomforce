@@ -1,4 +1,4 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261207-289";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261207-290";
 
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]));
 const CATEGORIES = ["All", "AI Tool", "Agent", "CLI", "Library", "Extension", "Model", "Template", "Dataset"];
@@ -154,6 +154,9 @@ async function hydrate() {
       ? `Live sync is offline. Showing read-only PhantomStore products. ${error.message}`
       : "Live sync is offline. Showing read-only PhantomStore products.";
     ui.snapshot = presentSnapshot(localFallbackSnapshot());
+    ui.aiSnapshot = null;
+    ui.aiSelectedArtifactId = "";
+    ui.aiLoading = false;
   } finally {
     ui.loading = false;
     render();
@@ -199,7 +202,7 @@ function filterCount(filter, products = allProducts()) {
 }
 
 function liveProducts() {
-  return allProducts().filter((product) => product.status === "available");
+  return allProducts().filter((product) => ui.snapshot?.readOnlyFallback || product.status === "available");
 }
 
 function sellerActiveProducts(sellerId) {
@@ -237,6 +240,7 @@ function visibleSellers() {
 }
 
 function reviewList(reviews = []) {
+  if (ui.snapshot?.readOnlyFallback) return '<p class="ps-library-note">Current reviews could not be verified.</p>';
   return reviews.length ? `<div class="ps-reviews">${reviews.slice(0, 2).map((review) => `
     <blockquote>
       <b>${esc(review.rating || 0)} / 5 · ${esc(review.title || "Review")}</b>
@@ -493,11 +497,11 @@ function libraryEntry(productId) {
 }
 
 function hasActiveProductAccess(productId) {
-  return libraryEntry(productId)?.entitlement?.status === "active";
+  return !ui.snapshot?.readOnlyFallback && libraryEntry(productId)?.entitlement?.status === "active";
 }
 
 function hasInternalAdminProductAccess() {
-  return ui.snapshot?.internalAdminUnrestricted === true;
+  return !ui.snapshot?.readOnlyFallback && ui.snapshot?.internalAdminUnrestricted === true;
 }
 
 function fallbackProductImage(product = {}) {
@@ -524,6 +528,7 @@ function workspaceProductArt(product = {}) {
 }
 
 function productCard(product) {
+  const fallback = ui.snapshot?.readOnlyFallback === true;
   const seller = product.seller || {};
   const buyUrl = safeHref(product.buyUrl);
   const isBuying = ui.buyingProductId === product.id;
@@ -533,8 +538,8 @@ function productCard(product) {
   const artUrl = imageUrl || fallbackImageUrl;
   const workspaceArt = workspaceProductArt(product);
   const referenceUrl = safeAssetHref(product.referenceImageUrl);
-  const owned = libraryEntry(product.id);
-  const activeAccess = owned?.entitlement?.status === "active";
+  const owned = fallback ? null : libraryEntry(product.id);
+  const activeAccess = hasActiveProductAccess(product.id);
   return `<article class="ps-product ${product.featured ? "is-featured" : ""} ${product.workspaceProductId ? "is-ai-workspace" : ""}">
     <div class="ps-product-media${imageUrl ? "" : " is-fallback"}">${workspaceArt || (artUrl ? `<img src="${esc(artUrl)}" alt="${esc(product.name)} key art" loading="lazy" />` : `<div class="ps-product-fallback"><span>${esc(productInitials(product))}</span><b>${esc(product.category || "PhantomStore")}</b></div>`)}${referenceUrl ? `<span class="ps-media-note">${imageUrl ? "AI key art from the real product UI" : "Branded fallback until product art is connected"} · <a href="${esc(referenceUrl)}" target="_blank" rel="noopener noreferrer">View real UI</a></span>` : ""}</div>
     <header>
@@ -547,14 +552,15 @@ function productCard(product) {
     </header>
     <p>${esc(product.summary)}</p>
     <div class="ps-product-proof">
-      <b>${esc(product.rating || "New")} / 5</b>
-      <span>${Number(product.reviewCount || 0)} product reviews</span>
+      ${fallback ? '<b>Availability unverified</b><span>Local catalog preview</span>' : `<b>${esc(product.rating || "New")} / 5</b><span>${Number(product.reviewCount || 0)} product reviews</span>`}
       <span>Seller: ${esc(seller.name || "Seller")}</span>
     </div>
     <div class="ps-tags">${(product.badges || product.tags || []).map((tag) => `<em>${esc(tag)}</em>`).join("")}</div>
     <small>${esc(product.qualityNote || "")}</small>
     <div class="ps-card-actions">
-      ${product.workspaceProductId
+      ${fallback
+        ? `<button type="button" class="ps-primary" data-ps-buy="${esc(product.id)}" ${buyUrl ? "" : "disabled"}>View product details</button>`
+        : product.workspaceProductId
         ? activeAccess
           ? `<button type="button" class="ps-primary" data-ps-launch-ai="${esc(product.workspaceProductId)}" ${available ? "" : "disabled"}>Open owned app</button>`
           : `<button type="button" class="ps-primary" data-ps-buy="${esc(product.id)}" ${available ? "" : "disabled"}>${isBuying ? "Opening secure checkout…" : "Buy & unlock"}</button>`
@@ -607,6 +613,7 @@ function libraryCard(entry) {
 
 function renderLibrary() {
   const library = Array.isArray(ui.snapshot?.library) ? ui.snapshot.library : [];
+  if (ui.snapshot?.readOnlyFallback) return `<section class="ps-library"><div class="ps-section-head"><div><p class="ps-kicker">ACCOUNT LIBRARY</p><h2>Your library</h2></div></div>${emptyState("Ownership could not be verified", "Your purchases and saved product data are preserved. Reconnect to load account ownership and installation history.")}<button type="button" class="ps-secondary" data-ps-refresh>Retry account library</button></section>`;
   return `<section class="ps-library">
     <div class="ps-section-head">
       <div><p class="ps-kicker">OWNED PRODUCTS</p><h2>Your library</h2></div>
@@ -618,6 +625,7 @@ function renderLibrary() {
 }
 
 function sellerCard(seller) {
+  const fallback = ui.snapshot?.readOnlyFallback === true;
   const websiteUrl = safeHref(seller.websiteUrl);
   const supportUrl = safeHref(seller.supportUrl);
   const active = sellerActiveProducts(seller.id);
@@ -627,10 +635,10 @@ function sellerCard(seller) {
         <p class="ps-kicker">${esc(seller.handle || "@seller")}</p>
         <h3>${esc(seller.name)}</h3>
       </div>
-      <span>${esc(seller.rating || "New")} / 5</span>
+      <span>${fallback ? "Catalog listing" : `${esc(seller.rating || "New")} / 5`}</span>
     </header>
     <p>${esc(seller.tagline || seller.summary || "")}</p>
-    <small>${active.length || Number(seller.productCount || 0)} active products / ${Number(seller.reviewCount || 0)} seller reviews</small>
+    <small>${active.length || Number(seller.productCount || 0)} ${fallback ? "listed products · availability unverified" : `active products / ${Number(seller.reviewCount || 0)} seller reviews`}</small>
     ${active.length ? `<div class="ps-seller-products">${active.slice(0, 4).map((product) => `<button type="button" data-ps-product-filter="${esc(MARKET_FILTERS.find((filter) => filter.label === productDomain(product))?.id || "all")}"><b>${esc(product.name)}</b><span>${esc(productDomain(product))}</span></button>`).join("")}</div>` : ""}
     ${reviewList(seller.reviews || [])}
     <div class="ps-card-actions">
@@ -643,7 +651,7 @@ function sellerCard(seller) {
 function marketFilterBar(products = allProducts()) {
   return `<div class="ps-filterbar" aria-label="Product lanes">
     ${MARKET_FILTERS.map((filter) => `<button type="button" class="${ui.productFilter === filter.id ? "is-active" : ""}" data-ps-product-filter="${esc(filter.id)}">
-      <b>${esc(filter.label)}</b><span>${esc(filter.hint)} / ${filterCount(filter, products)}</span>
+      <b>${esc(filter.label)}</b><span>${esc(ui.snapshot?.readOnlyFallback && filter.id === "all" ? "All listed products" : filter.hint)} / ${filterCount(filter, products)}</span>
     </button>`).join("")}
   </div>`;
 }
@@ -653,10 +661,10 @@ function storeFrontStats(products = allProducts(), sellers = activeSellerProfile
   const reviews = products.reduce((sum, product) => sum + Number(product.reviewCount || 0), 0);
   const lanes = MARKET_FILTERS.filter((filter) => filter.id !== "all" && filterCount(filter, products)).length;
   return `<div class="ps-feature-strip" aria-label="Storefront stats">
-    <span><b>${productCount}</b><i>live products</i></span>
-    <span><b>${sellers.length}</b><i>active sellers</i></span>
-    <span><b>${lanes}</b><i>buyer lanes</i></span>
-    <span><b>${reviews}</b><i>reviews</i></span>
+    <span><b>${productCount}</b><i>${ui.snapshot?.readOnlyFallback ? "catalog previews" : "live products"}</i></span>
+    <span><b>${sellers.length}</b><i>${ui.snapshot?.readOnlyFallback ? "listed publishers" : "active sellers"}</i></span>
+    <span><b>${lanes}</b><i>${ui.snapshot?.readOnlyFallback ? "catalog lanes" : "buyer lanes"}</i></span>
+    <span><b>${ui.snapshot?.readOnlyFallback ? "Offline" : reviews}</b><i>${ui.snapshot?.readOnlyFallback ? "checkout" : "reviews"}</i></span>
   </div>`;
 }
 
@@ -679,6 +687,7 @@ function productMatch(product) {
 
 function storeSpotlight(product, products = []) {
   if (!product) return "";
+  const fallback = ui.snapshot?.readOnlyFallback === true;
   const artUrl = safeAssetHref(product.imageUrl) || fallbackProductImage(product);
   const buyUrl = safeHref(product.buyUrl);
   const match = productMatch(product);
@@ -686,21 +695,23 @@ function storeSpotlight(product, products = []) {
   const activeAccess = hasActiveProductAccess(product.id);
   return `<section class="ps-spotlight" aria-label="Featured desktop product">
     <div class="ps-spotlight-copy">
-      <div class="ps-spotlight-label"><p class="ps-kicker">FEATURED</p><span>Verified delivery</span></div>
+      <div class="ps-spotlight-label"><p class="ps-kicker">FEATURED</p><span>${fallback ? "Local catalog preview" : "Verified delivery"}</span></div>
       <h2>${esc(product.name || "PhantomBot")}</h2>
       <p>${esc(product.description || product.summary || "")}</p>
-      <div class="ps-workflow-match" title="${match}% match for this workspace">
+      ${fallback ? "" : `<div class="ps-workflow-match" title="${match}% match for this workspace">
         <span><i>↗</i><b>${match}%</b><small>workflow match</small></span>
         <svg viewBox="0 0 180 42" role="img" aria-label="Workflow match rising"><polyline points="2,35 28,30 54,31 78,20 102,24 130,10 154,14 178,4"></polyline></svg>
-      </div>
+      </div>`}
       <div class="ps-spotlight-facts">
-        <span><b>${esc(product.priceLabel || "Preview")}</b><i>price</i></span>
-        <span><b>${esc(product.delivery || "Digital download")}</b><i>delivery</i></span>
+        <span><b>${esc(product.priceLabel || "Preview")}</b><i>${fallback ? "listed price" : "price"}</i></span>
+        <span><b>${esc(product.delivery || "Digital download")}</b><i>${fallback ? "listed delivery" : "delivery"}</i></span>
         <span><b>${esc(product.version || "preview")}</b><i>version</i></span>
-        <span><b>${esc(statusLabel(product.status))}</b><i>status</i></span>
+        <span><b>${fallback ? "Availability unverified" : esc(statusLabel(product.status))}</b><i>status</i></span>
       </div>
       <div class="ps-card-actions">
-        ${product.workspaceProductId
+        ${fallback
+          ? `<button type="button" class="ps-primary" data-ps-buy="${esc(product.id)}" ${buyUrl ? "" : "disabled"}>View product details</button>`
+          : product.workspaceProductId
           ? activeAccess
             ? `<button type="button" class="ps-primary" data-ps-launch-ai="${esc(product.workspaceProductId)}" ${product.status === "available" ? "" : "disabled"}>Open owned app</button>`
             : `<button type="button" class="ps-primary" data-ps-buy="${esc(product.id)}" ${product.status === "available" ? "" : "disabled"}>Buy & unlock</button>`
@@ -730,8 +741,8 @@ function renderSellers() {
     <div class="ps-market-hero ps-sellers-hero">
       <div>
         <p class="ps-kicker">SELLERS</p>
-        <h2>Active makers only.</h2>
-        <p>Seller profiles show up when they have live products, developer status, or a seller role. No empty storefronts, no fake shelf space.</p>
+        <h2>${ui.snapshot?.readOnlyFallback ? "Listed publishers" : "Active makers only."}</h2>
+        <p>${ui.snapshot?.readOnlyFallback ? "Browse local publisher and product information. Current listings, reviews and availability require the marketplace service." : "Seller profiles show up when they have live products, developer status, or a seller role. No empty storefronts, no fake shelf space."}</p>
       </div>
       ${storeFrontStats(products, sellers)}
     </div>
@@ -800,12 +811,12 @@ function renderDiscover() {
   const allLiveProducts = liveProducts();
   const spotlight = featuredDesktopProduct(products);
   return `<section class="ps-discover">
-    ${ui.snapshot?.readOnlyFallback ? `<div class="ps-fallback-note"><b>Live sync is offline.</b><span>Showing the local PhantomStore product catalog. Product pages still open; installs, reviews, and checkout tracking reconnect with the server.</span></div>` : ""}
+    ${ui.snapshot?.readOnlyFallback ? `<div class="ps-fallback-note"><b>Local product catalog</b><span>Availability unverified. Browse product details; checkout, account ownership and current reviews are unavailable until the marketplace reconnects.</span><button type="button" class="ps-secondary" data-ps-refresh>Retry marketplace</button></div>` : ""}
     <div class="ps-market-hero ps-storefront">
       <div>
         <p class="ps-kicker">PHANTOMSTORE</p>
         <h2>Tools that ship.</h2>
-        <p>Verified publishers, visible versions, clear ownership, and protected checkout.</p>
+        <p>${ui.snapshot?.readOnlyFallback ? "Local product previews. Current prices, delivery and ownership need verification." : "Verified publishers, visible versions, clear ownership, and protected checkout."}</p>
       </div>
       ${storeFrontStats(allLiveProducts, sellers)}
     </div>
@@ -820,7 +831,7 @@ function renderDiscover() {
     <div class="ps-section-head ps-section-gap">
       <div>
         <p class="ps-kicker">PRODUCTS / ${esc(MARKET_FILTERS.find((filter) => filter.id === ui.productFilter)?.label || "All")}</p>
-        <h2>Ready to buy</h2>
+        <h2>${ui.snapshot?.readOnlyFallback ? "Local product catalog" : "Ready to buy"}</h2>
       </div>
       <span>${products.length} products</span>
     </div>
@@ -837,11 +848,11 @@ function renderDiscover() {
       <div>
         <p class="ps-kicker">AI MARKETPLACE</p>
         <h2>PhantomStore</h2>
-        <p>Buy PhantomForce products, browse seller proof, and find AI tools, agents, templates, models, and operator utilities approved for discovery. This is not Site Builder. This is not Store Builder. PhantomStore is its own AI marketplace.</p>
+        <p>${ui.snapshot?.readOnlyFallback ? "Browse local product descriptions and publisher links while the marketplace service is unavailable." : "Buy PhantomForce products, browse seller proof, and find AI tools, agents, templates, models, and operator utilities approved for discovery."} This is not Site Builder. This is not Store Builder. PhantomStore is its own AI marketplace.</p>
       </div>
       <div class="ps-market-rules">
-        <span>Seller + product reviews</span>
-        <span>Products ready to buy</span>
+        <span>${ui.snapshot?.readOnlyFallback ? "Reviews unverified" : "Seller + product reviews"}</span>
+        <span>${ui.snapshot?.readOnlyFallback ? "Checkout offline" : "Products ready to buy"}</span>
         <span>No code auto-runs</span>
         <span>Source link required</span>
         <span>Admin review before listing</span>
@@ -1005,15 +1016,18 @@ function selectedAiUseCase(product = selectedAiProduct()) {
 }
 
 function renderAiHubCard(product) {
+  const fallback = ui.snapshot?.readOnlyFallback === true;
   const active = hasActiveProductAccess(product.id);
   const internalAdminAccess = hasInternalAdminProductAccess();
   const useCases = Array.isArray(product.useCases) ? product.useCases : [];
   return `<article class="ps-ai-hub-card ${active ? "is-owned" : "is-locked"}" style="--ai-accent:${esc(product.accent || "#42e9ff")}">
     ${workspaceProductArt(product)}
-    <div class="ps-ai-hub-card-copy"><p class="ps-kicker">${internalAdminAccess ? "INTERNAL ADMIN ACCESS" : active ? "OWNED ACCOUNT APP" : esc(product.priceLabel || "PAID LICENSE")}</p><h3>${esc(product.name)}</h3><p>${esc(product.summary)}</p></div>
+    <div class="ps-ai-hub-card-copy"><p class="ps-kicker">${fallback ? "LOCAL CATALOG PREVIEW" : internalAdminAccess ? "INTERNAL ADMIN ACCESS" : active ? "OWNED ACCOUNT APP" : esc(product.priceLabel || "PAID LICENSE")}</p><h3>${esc(product.name)}</h3><p>${esc(product.summary)}</p></div>
     <div class="ps-ai-usecase-strip">${useCases.slice(0, 3).map((useCase) => `<span><b>${esc(useCase.title)}</b><small>${esc(useCase.audience)}</small></span>`).join("")}</div>
     <div class="ps-tags">${(product.badges || []).map((tag) => `<em>${esc(tag)}</em>`).join("")}</div>
-    ${active
+    ${fallback
+      ? `<button type="button" class="ps-secondary" data-ps-buy="${esc(product.id)}" ${safeHref(product.buyUrl) ? "" : "disabled"}>View product details</button>`
+      : active
       ? `<button type="button" class="ps-primary" data-ps-launch-ai="${esc(product.workspaceProductId)}">Open ${esc(product.name.replace("PHANTOM ", ""))}</button>`
       : `<button type="button" class="ps-primary" data-ps-buy="${esc(product.id)}">${ui.buyingProductId === product.id ? "Opening secure checkout…" : `Buy once · ${esc(product.priceLabel || "unlock")}`}</button>`}
     ${ui.buyNoticeProductId === product.id && ui.buyMessage ? `<div class="ps-buy-note">${esc(ui.buyMessage)}</div>` : ""}
@@ -1021,15 +1035,16 @@ function renderAiHubCard(product) {
 }
 
 function renderAiHub() {
+  const fallback = ui.snapshot?.readOnlyFallback === true;
   const products = aiWorkspaceListings();
   const internalAdminAccess = hasInternalAdminProductAccess();
   const activeProductCount = products.filter((product) => hasActiveProductAccess(product.id)).length;
   return `<section class="ps-ai-hub">
     <header class="ps-ai-hub-head">
-      <div><p class="ps-kicker">${internalAdminAccess ? "INTERNAL PRODUCT SUITE" : "TEN ACCOUNT-OWNED APPLICATIONS"}</p><h2>${internalAdminAccess ? "Every PhantomForce workspace is ready to use." : "Buy once. Unlock on desktop and web."}</h2></div>
-      <span>${internalAdminAccess ? `${activeProductCount} available` : `${activeProductCount} owned / ${products.length}`}</span>
+      <div><p class="ps-kicker">${fallback ? "LOCAL WORKSPACE CATALOG" : internalAdminAccess ? "INTERNAL PRODUCT SUITE" : "TEN ACCOUNT-OWNED APPLICATIONS"}</p><h2>${fallback ? "Browse workspace previews" : internalAdminAccess ? "Every PhantomForce workspace is ready to use." : "Buy once. Unlock on desktop and web."}</h2></div>
+      <span>${fallback ? "Ownership unverified" : internalAdminAccess ? `${activeProductCount} available` : `${activeProductCount} owned / ${products.length}`}</span>
     </header>
-    <p class="ps-ai-hub-copy">${internalAdminAccess ? "This is the internal PhantomForce builder layer. Product workspaces open directly without checkout; customer ownership and billing remain enforced on app.phantomforce.online." : "Every product has its own operational cockpit, real use-case workflows, private versioned work, inspectable calculations, and a permanent account library. Workspace APIs reject access until a verified purchase entitlement is active."}</p>
+    <p class="ps-ai-hub-copy">${fallback ? "Product descriptions remain available. Reconnect to verify account access, open owned workspaces or load purchase options." : internalAdminAccess ? "This is the internal PhantomForce builder layer. Product workspaces open directly without checkout; customer ownership and billing remain enforced on app.phantomforce.online." : "Every product has its own operational cockpit, real use-case workflows, private versioned work, inspectable calculations, and a permanent account library. Workspace APIs reject access until a verified purchase entitlement is active."}</p>
     <div class="ps-ai-hub-grid">${products.map(renderAiHubCard).join("")}</div>
   </section>`;
 }
@@ -1148,9 +1163,7 @@ function render() {
         <h1>Marketplace</h1>
       </div>
       <div class="ps-trust-strip" aria-label="Marketplace trust">
-        <span><b>✓</b>Reviewed listings</span>
-        <span><b>◇</b>Protected checkout</span>
-        <span><b>↺</b>Owned library</span>
+        ${ui.snapshot?.readOnlyFallback ? '<span>Local catalog</span><span>Availability unverified</span><span>Checkout offline</span>' : '<span><b>✓</b>Reviewed listings</span><span><b>◇</b>Protected checkout</span><span><b>↺</b>Owned library</span>'}
       </div>
     </header>
     <nav class="ps-tabs" aria-label="PhantomStore sections">
@@ -1252,24 +1265,27 @@ async function recordInstall(id) {
 }
 
 async function recordBuy(id) {
+  const snapshot = ui.snapshot;
+  const product = ui.snapshot?.products?.find((item) => item.id === id);
+  if (!product) return;
   ui.buyingProductId = id;
   ui.buyNoticeProductId = id;
-  ui.buyMessage = "Preparing checkout...";
-  render();
   if (ui.snapshot?.readOnlyFallback) {
-    const product = ui.snapshot?.products?.find((item) => item.id === id);
     const url = safeHref(product?.buyUrl);
-    ui.buyMessage = url ? "Opening the product page from the local catalog." : "This product is not ready for purchase yet.";
+    ui.buyMessage = url ? "Opening the product page from the local catalog. Availability and checkout are not verified here." : "Product details are unavailable. Reconnect to verify this listing.";
     if (url) window.open(url, "_blank", "noopener,noreferrer");
     ui.buyingProductId = "";
     render();
     return;
   }
+  if (product.status !== "available") { ui.buyingProductId = ""; ui.buyMessage = "This product is not currently available for purchase."; render(); return; }
+  ui.buyMessage = "Preparing checkout...";
+  render();
   try {
-    const product = ui.snapshot?.products?.find((item) => item.id === id);
     const result = product?.workspaceProductId
       ? await api(`/api/phantomstore/products/${encodeURIComponent(id)}/checkout-session`, { method: "POST" })
       : await api(`/api/phantomstore/products/${encodeURIComponent(id)}/buy`, { method: "POST" });
+    if (ui.snapshot !== snapshot || ui.snapshot?.readOnlyFallback) { ui.buyingProductId = ""; ui.buyMessage = "The marketplace view changed. Reconnect and verify this product before continuing."; render(); return; }
     if (product) product.buyClicks = result.buyClicks;
     if (product?.workspaceProductId) {
       ui.buyMessage = "Secure Stripe Checkout is ready. Access unlocks only after its signed paid webhook returns.";

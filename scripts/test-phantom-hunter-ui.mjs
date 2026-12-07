@@ -17,7 +17,7 @@ const buildId = index.match(/phantom-live-\d{8}-\d+/u)?.[0];
 assert(buildId, "Index must carry the PhantomHunter build identity.");
 const escapedBuildId = buildId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
-assert(index.includes('data-nav-id="phantomhunter"'), "The operating rail must expose PhantomHunter.");
+assert(index.includes('data-nav-bottom') && main.includes('id: "phantomhunter"'), "The dynamic utility rail must register PhantomHunter without bypassing workspace navigation access.");
 assert(main.includes('renderPhantomHunter') && main.includes('id: "phantomhunter"'), "Main routing must register the PhantomHunter workspace.");
 assert(new RegExp(`/app/phantomhunter\\.css\\?v=${escapedBuildId}`).test(main), "The workspace must load its cache-busted visual system.");
 assert(new RegExp(`import \\{ currentTenantId, friendlyBackendError, session \\} from "\\./store\\.js\\?v=${escapedBuildId}"`).test(hunter), "PhantomHunter must use the shared authenticated session contract.");

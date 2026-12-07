@@ -1,6 +1,16 @@
 # PhantomForce Quality Backlog
 
-Last updated: 2026-07-19
+Last updated: 2026-12-07
+
+## December 7 owner checkpoint
+
+The current whole-workspace audit and repaired journeys are recorded in
+WORKSPACE_AUDIT_20261207.md and WORKSPACE_COMPLETENESS_20261207.md. Fixed source
+visibility, missing invoice consumer, interrupted lazy navigation, skipped file
+pages, false empty states, wrong-business starters and Content Hub's failed-read
+loop do not close remaining real provider/credential/calendar/merchant setup.
+Continue with source-backed workflow coverage; do not replace unavailable data
+with samples or treat body length as functional readiness.
 
 ## Verified Issues
 

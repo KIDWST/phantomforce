@@ -6,8 +6,8 @@
    when the backend doesn't advertise database auth, none of these
    surfaces render and the app behaves exactly as before. */
 
-import { ctx, session } from "./store.js?v=phantom-live-20261207-289";
-import { accountErrorMessage, accountSignInResult } from "./account-errors.js?v=phantom-live-20261207-289";
+import { ctx, session } from "./store.js?v=phantom-live-20261207-290";
+import { accountErrorMessage, accountSignInResult } from "./account-errors.js?v=phantom-live-20261207-290";
 
 export const isDatabaseSession = () => !!ctx.session?.database;
 export const isCustomerOrgSession = () => !!(ctx.session?.database || ctx.session?.localCustomer);
@@ -412,9 +412,15 @@ export async function fetchServerRun(runId) {
 
 /* Registers a build from the local site record and requests an
    approval-gated publish. Returns the run so the UI can show REAL state. */
-export async function requestServerPublish(site) {
+export async function requestServerPublish(site, { isCurrent = () => true } = {}) {
   const orgId = activeOrgId();
   if (!orgId) return { ok: false, error: "no_active_org" };
+  const identity = ctx.session, token = session.token();
+  const scope = () => JSON.stringify([ctx.session?.sessionId || '', ctx.session?.userId || '', ctx.session?.orgRole || '', ctx.session?.role || '']);
+  const capturedScope = scope();
+  const current = () => ctx.session === identity && activeOrgId() === orgId && session.token() === token && scope() === capturedScope && isCurrent();
+  const changed = () => ({ ok: false, error: 'site_publish_scope_changed' });
+  if (!current()) return changed();
   const snapshot = {
     ...(site.serverSiteId ? { siteId: site.serverSiteId } : {}),
     title: site.title,
@@ -454,14 +460,17 @@ export async function requestServerPublish(site) {
       paymentsConnected: false,
     },
   };
-  const build = await api(`/orgs/${encodeURIComponent(orgId)}/sites/builds`, { method: "POST", body: snapshot });
+  if (!current()) return changed();
+  const build = await api(`/orgs/${encodeURIComponent(orgId)}/sites/builds`, { method: "POST", body: snapshot, businessTenant: orgId, legacyCrmEnvelope: true });
+  if (!current()) return changed();
   if (!build.ok) return { ok: false, error: build.json?.error || `build_failed_${build.status}`, detail: build.json };
   if (!build.json.validated) return { ok: false, error: "build_validation_failed", buildLog: build.json.buildLog };
 
   const publish = await api(
     `/orgs/${encodeURIComponent(orgId)}/sites/${encodeURIComponent(build.json.site.id)}/publish-request`,
-    { method: "POST", body: { buildId: build.json.build.id } },
+    { method: "POST", body: { buildId: build.json.build.id }, businessTenant: orgId, legacyCrmEnvelope: true },
   );
+  if (!current()) return changed();
   if (!publish.ok) return { ok: false, error: publish.json?.error || `publish_request_failed_${publish.status}`, detail: publish.json };
   return {
     ok: true,

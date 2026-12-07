@@ -104,6 +104,8 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+
+- **December 7, 2026 - Whole-workspace followthrough (build290).** Awaited lazy render/recovery and navigation continuity; real Files/media/invoice source visibility and paging; scoped retained editors; bounded Content Hub recovery; business-aware explicit website drafts; exact template acknowledgement and source-linked project production handoff; evidence-based repository/runtime/store states. See `docs/quality/WORKSPACE_COMPLETENESS_20261207.md` and `WORKSPACE_AUDIT_20261207.md`. Hidden loopback/native-store verification uses synthetic records only. Provider/Calendar/merchant/AI credentials remain separate actual setup. Never seed fake business records or claim all integrations active.
 - **2026-12-07 - Custom project bookings and verified calendar:** build
   `phantom-live-20261207-289` replaces the rejected call UI with one editable
   project form and immutable original briefs in Bookings, Calendar and Inbox.

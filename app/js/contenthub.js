@@ -1,4 +1,4 @@
-import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261207-289";
+import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261207-290";
 /* PhantomForce — Creator Hub: ideas, drafts, publishing, and planning for
    turning Media Lab assets or local uploads into real post records.
 
@@ -10,27 +10,27 @@ import {
   freshEditState, applyFilterPreset, renderBaseFrame,
   addBokehSpot, removeBokehSpotNear, removeBokehSpotAt, nearestBokehSpot, moveBokehSpot, resizeBokehSpot,
   setBokehMask, freshTextStyle, TEXT_FONTS, TEXT_PRESETS, applyTextPreset,
-} from "./imagefilters.js?v=phantom-live-20261207-289";
-import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261207-289";
-import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261207-289";
-import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261207-289";
-import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261207-289";
-import { renderAudienceContentEvidence } from "./social-audience-insights.js?v=phantom-live-20261207-289";
-import { createPublishAttemptController } from "./social-publish-attempt.js?v=phantom-live-20261207-289";
+} from "./imagefilters.js?v=phantom-live-20261207-290";
+import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261207-290";
+import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261207-290";
+import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261207-290";
+import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261207-290";
+import { renderAudienceContentEvidence } from "./social-audience-insights.js?v=phantom-live-20261207-290";
+import { createPublishAttemptController } from "./social-publish-attempt.js?v=phantom-live-20261207-290";
 import {
   freshComposition, compositionSnapshot, restoreComposition, addImageLayer, replaceImageLayerSource, addTextLayer, addColorLayer,
   duplicateLayer, removeSelectedLayers, moveLayerOrder, selectedLayers, selectLayer, selectAllLayers,
   loadCompositionImages, renderComposition, drawCompositionOverlay, drawDetectedSubjectOverlay, canvasPoint, hitTestLayer, hitTestResizeHandle,
   setCanvasPreset, zoomComposition, canvasPointToLayer, layerPointToCanvas,
   imageEditSnapshot, restoreImageEditSnapshot, pushEditorSnapshot,
-} from "./content-editor.js?v=phantom-live-20261207-289";
+} from "./content-editor.js?v=phantom-live-20261207-290";
 import {
   currentTenantId, currentWs, ctx, session, store, visible, workspaceStorageGetItem, workspaceStorageRemoveItem, workspaceStorageSetItem, wsName,
-} from "./store.js?v=phantom-live-20261207-289";
-import { socialConnectorsFromResponse, socialAccountConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261207-289";
-import { mountDeliverablesHandoff } from "./deliverables-handoff.js?v=phantom-live-20261207-289";
-import { mountContentDraftWorkspace, remapDraftMedia } from "./content-draft-composer.js?v=phantom-live-20261207-289";
-import { createContentDraft, normalizeContentDraft } from "./content-draft-variants.js?v=phantom-live-20261207-289";
+} from "./store.js?v=phantom-live-20261207-290";
+import { socialConnectorsFromResponse, socialAccountConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261207-290";
+import { mountDeliverablesHandoff } from "./deliverables-handoff.js?v=phantom-live-20261207-290";
+import { mountContentDraftWorkspace, remapDraftMedia } from "./content-draft-composer.js?v=phantom-live-20261207-290";
+import { createContentDraft, normalizeContentDraft } from "./content-draft-variants.js?v=phantom-live-20261207-290";
 
 const CH_KEY = "pf.contenthub.v2";
 const CH_LEGACY_SEED_QUARANTINE_KEY = "pf.contenthub.legacySeedQuarantine.v1";
@@ -184,7 +184,7 @@ function defaultPublishState() {
     postType: "auto",
     brief: "",
     tone: "clean",
-    cta: "Book a 15-minute setup call",
+    cta: "",
     caption: "",
     thumbnailKey: "",
     scheduleAt: localDateTimeValue(),
@@ -683,6 +683,7 @@ async function ensurePublishAssetSynced(source) {
 }
 
 let assetPullState = { tenant: "", pulled: false, pulling: false };
+if (typeof window !== "undefined") for (const event of ["pf:business-switch-start", "pf:session-change", "pagehide"]) window.addEventListener(event, () => { assetPullState.cancelled = true; assetPullState.controller?.abort(); chHandoffController?.destroy(); chDraftController?.destroy(); if (assetPullState.root?.isConnected) { const empty = document.createElement('div'); empty.dataset.chDeliverablesHandoff = ''; assetPullState.root.replaceChildren(empty); } });
 let chRenderedTenant = "";
 function syncCreatorTenant() {
   const tenant = currentTenantId();
@@ -706,41 +707,53 @@ function syncCreatorTenant() {
    skipSync so pulling never triggers a re-upload right back to the
    server). This is what makes a photo edited on one device show up on
    another — same account, same synced pool. */
-async function pullSyncedAssetsOnce(el, opts) {
-  const tenant = creatorScope();
-  if (assetPullState.tenant !== tenant) assetPullState = { tenant, pulled: false, pulling: false };
-  if (assetPullState.pulled || assetPullState.pulling) return;
-  assetPullState.pulling = true;
-  const listResult = await listSyncedAssets();
-  if (tenant !== creatorScope()) return;
-  if (!listResult.ok) { assetPullState.pulling = false; assetPullState.pulled = true; return; }
-
-  const known = new Set(loadContentAssets().map((item) => item.syncedId).filter(Boolean));
-  const missing = listResult.assets.filter((remote) => !known.has(remote.id));
-  let mergedAny = false;
-
-  for (const remote of missing) {
-    if (remote.owner_scope !== currentTenantId()) continue;
-    const fileResult = await fetchSyncedAssetFile(remote.id);
-    if (tenant !== creatorScope()) return;
-    if (!fileResult.ok) continue;
-    registerContentAsset({
-      id: `synced-${remote.id}`,
-      type: remote.mime_type.startsWith("video/") ? "video" : "image",
-      title: remote.original_name.replace(/\.[^.]+$/, "") || "Synced photo",
-      prompt: "Synced from another device.",
-      source: "Cross-device sync",
-      url: fileResult.dataUrl,
-      createdAt: Date.parse(remote.created_at) || Date.now(),
-      saved: true,
-      syncedId: remote.id,
-    }, { skipSync: true });
-    mergedAny = true;
+async function readDeliverablesSource(path, scope, controller) {
+  assertCreatorScope(scope);
+  if (controller.signal.aborted) throw Object.assign(new Error('The saved-media request was cancelled.'), { name: 'AbortError' });
+  const token = session.token?.(), nativeSession = ctx.session?.sessionId || ctx.session?.id || '';
+  const response = await fetch(path, { credentials: 'same-origin', cache: 'no-store', redirect: 'error', signal: controller.signal,
+    headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(nativeSession ? { 'x-phantomforce-session': nativeSession } : {}), 'x-phantomforce-business': currentTenantId() } });
+  assertCreatorScope(scope);
+  if (controller.signal.aborted) throw Object.assign(new Error('The saved-media request was cancelled.'), { name: 'AbortError' });
+  if ([401,403].includes(response.status)) {
+    try { void response.body?.cancel().catch(() => {}); } catch {}
+    assetPullState.denied = true; assetPullState.error = 'Current workspace access is required. Sign in again, then retry saved files.';
+    chSelection.clear(); chLightbox = null; chHandoffController?.destroy(); chDraftController?.destroy();
+    if (assetPullState.root?.isConnected) assetPullState.root.replaceChildren(Object.assign(document.createElement('p'), { textContent: assetPullState.error, role: 'alert' }));
+    throw Object.assign(new Error(assetPullState.error), { status: response.status });
   }
-
-  assetPullState.pulling = false;
-  assetPullState.pulled = true;
-  if (mergedAny && document.body.contains(el)) renderContentHub(el, opts);
+  if (!response.ok) { try { void response.body?.cancel().catch(() => {}); } catch {} throw new Error('Saved media is unavailable. Retry saved files; local working files were preserved.'); }
+  const reader = response.body?.getReader(),chunks=[];let size=0;
+  if (!reader) throw new Error('Saved media could not be verified. Retry saved files.');
+  try { for (;;) { const part=await reader.read(); assertCreatorScope(scope); if(controller.signal.aborted)throw Object.assign(new Error('The saved-media request was cancelled.'),{name:'AbortError'}); if (part.done) break;size+=part.value.byteLength;if(size>24*1024*1024)throw new Error('This saved media response is too large to load.');chunks.push(part.value); } }
+  finally { void reader.cancel().catch(() => {}); }
+  const bytes=new Uint8Array(size);let offset=0;for(const chunk of chunks){bytes.set(chunk,offset);offset+=chunk.byteLength;}
+  const data=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));assertCreatorScope(scope);
+  if(data?.ok!==true||data.tenant_id!==currentTenantId())throw new Error('Saved media could not be verified for this workspace.');return data;
+}
+async function pullSyncedAssetsOnce(el, opts, force = false) {
+  const scope = creatorScope(), nativeTenant = currentTenantId();
+  if (assetPullState.tenant !== scope) { assetPullState.controller?.abort(); assetPullState = { tenant: scope, pulled: false, pulling: false, error: '', denied: false }; }
+  if (assetPullState.pulling || !force && (assetPullState.pulled || assetPullState.error)) return;
+  const state = assetPullState, controller = new AbortController();state.controller=controller;state.root=el;state.pulling=true;state.error='';state.denied=false;state.cancelled=false;
+  const timer=setTimeout(()=>controller.abort(),20000);let mergedAny=false,failed=0;
+  try {
+    const result=await readDeliverablesSource(`/phantom-ai/content/assets?tenant_id=${encodeURIComponent(nativeTenant)}`,scope,controller);assertCreatorScope(scope);
+    if(!Array.isArray(result.assets)||result.assets.length>1000)throw new Error('The saved-media list could not be verified.');
+    const known=new Set(loadContentAssets().map(item=>item.syncedId).filter(Boolean));
+    for(const remote of result.assets.filter(remote=>!known.has(remote.id))){
+      assertCreatorScope(scope);
+      if(remote.owner_scope!==nativeTenant||typeof remote.id!=='string'||remote.id.length>300||!/^image\//u.test(remote.mime_type)&&!/^video\//u.test(remote.mime_type))continue;
+      try {
+        const file=await readDeliverablesSource(`/phantom-ai/content/assets/${encodeURIComponent(remote.id)}/file?tenant_id=${encodeURIComponent(nativeTenant)}`,scope,controller);assertCreatorScope(scope);
+        if(file.asset?.id!==remote.id||file.asset?.owner_scope!==nativeTenant||file.asset?.mime_type!==remote.mime_type||Number.isSafeInteger(remote.version)&&file.asset?.version!==remote.version||!String(file.image||'').toLowerCase().startsWith('data:'+remote.mime_type.toLowerCase()+';base64,'))throw new Error('The saved original could not be verified.');
+        const added=registerContentAsset({id:`synced-${remote.id}`,type:remote.mime_type.startsWith('video/')?'video':'image',title:String(remote.original_name||'Saved media').replace(/\.[^.]+$/u,''),prompt:'',source:'Cross-device sync',url:file.image,createdAt:Date.parse(remote.created_at)||Date.now(),saved:true,syncedId:remote.id},{skipSync:true});
+        if(added?.asset){known.add(remote.id);mergedAny=true;}else failed++;
+      } catch(error) { assertCreatorScope(scope);if([401,403].includes(error.status))throw error;failed++; }
+    }
+    state.pulled=failed===0;state.error=failed?`${failed} saved file${failed===1?' could':'s could'} not be loaded. Retry saved files to recover missing originals.`:'';
+  } catch(error) { if(scope!==creatorScope()||state!==assetPullState||state.cancelled)return;state.pulled=false;state.error=state.denied?state.error:'Saved media could not be checked. Retry saved files; local working files were preserved.'; }
+  finally {clearTimeout(timer);if(scope===creatorScope()&&state===assetPullState){state.pulling=false;state.controller=null;if(!state.cancelled&&el.isConnected&&(state.denied||['library','publish'].includes(chState.tab))&&(mergedAny||state.error||force))renderContentHub(el,opts);}}
 }
 export function contentAssetStats(items = loadContentAssets()) {
   const bytes = items.reduce((sum, asset) => sum + assetBytes(asset), 0);
@@ -1073,7 +1086,7 @@ function applyServerPublicationHistory(publications) {
 function syncServerPublications(root, opts) {
   const scope = creatorScope(), identity = session.token?.() || "";
   if (serverPublicationUi.scope !== scope || serverPublicationUi.identity !== identity) Object.assign(serverPublicationUi, { scope, identity, generation: serverPublicationUi.generation + 1, state: "idle", publications: [], loading: false, lastAt: 0, reason: "" });
-  if (serverPublicationUi.loading || (serverPublicationUi.state === "ready" && Date.now() - serverPublicationUi.lastAt < 30_000)) return;
+  if (serverPublicationUi.loading || (serverPublicationUi.state !== "idle" && Date.now() - serverPublicationUi.lastAt < 30_000)) return;
   const generation = serverPublicationUi.generation;
   const current = () => scope === creatorScope() && identity === (session.token?.() || "") && generation === serverPublicationUi.generation;
   serverPublicationUi.loading = true;
@@ -1087,6 +1100,7 @@ function syncServerPublications(root, opts) {
   }).catch((error) => {
     if (!current()) return;
     serverPublicationUi.state = "error";
+    serverPublicationUi.lastAt = Date.now();
     serverPublicationUi.reason = error?.message || "Publication history could not be loaded.";
   }).finally(() => {
     if (!current()) return;
@@ -1108,6 +1122,11 @@ export function renderContentHub(el, opts = {}) {
   chHandoffController?.destroy(); chHandoffController = null;
   chDraftController?.destroy(); chDraftController = null;
   syncCreatorTenant();
+  if (assetPullState.tenant === creatorScope() && assetPullState.denied) {
+    el.innerHTML = '<section class="ch-card"><p role="alert">Current workspace access is required. Sign in again, then retry saved files. Local drafts were preserved.</p><button type="button" class="ch-tool" data-ch-sync-assets>Retry saved files</button></section>';
+    el.querySelector('[data-ch-sync-assets]').addEventListener('click', event => { event.currentTarget.disabled = true; void pullSyncedAssetsOnce(el, opts, true); });
+    return;
+  }
   let requestedAssetId = "";
   try {
     const requestedTab = workspaceStorageGetItem(CH_OPEN_TAB_KEY, { migrateGlobal: false });
@@ -1493,26 +1512,12 @@ function publishScheduleIso(value) {
   const d = value ? new Date(value) : new Date(Date.now() + 4 * 3600e3);
   return Number.isFinite(d.getTime()) ? d.toISOString() : new Date(Date.now() + 4 * 3600e3).toISOString();
 }
-function toneLead(tone) {
-  return ({
-    hype: "This is what it looks like when the busy work stops winning.",
-    coach: "Here is the simple way to get the work moving without chasing every task yourself.",
-    premium: "A cleaner operating layer for the business owners who cannot afford messy follow-up.",
-    local: "For the local business owner who needs leads, content, and follow-up handled without drama.",
-    clean: "PhantomForce turns content, follow-up, and daily operations into one controlled workflow.",
-  })[tone] || "PhantomForce turns content, follow-up, and daily operations into one controlled workflow.";
-}
 function suggestPublishCaption(state, source, platformIds) {
-  const sourceText = (state.brief || source?.copy || source?.title || "").trim();
-  const cta = (state.cta || "Book a 15-minute setup call").trim();
-  const platforms = platformIds.map((id) => plat(id).name).join(", ");
-  const detail = sourceText
-    ? `\n\nBuilt around: ${sourceText.replace(/\s+/g, " ").slice(0, 170)}`
-    : "";
-  const hashtagSet = new Set(["#PhantomForce", "#SmallBusiness", "#ContentWorkflow"]);
-  if (platformIds.includes("instagram") || platformIds.includes("tiktok")) hashtagSet.add("#AIContent");
-  if (platformIds.includes("linkedin")) hashtagSet.add("#Operations");
-  return `${toneLead(state.tone)}${detail}\n\nAI-assisted. Human-approved. Ready for ${platforms || "your channels"}.\n\n${cta}.\n\n${[...hashtagSet].join(" ")}`;
+  const sourceCopy = source?.kind === "post" ? source.post?.caption : source?.asset?.prompt || source?.asset?.title || "";
+  const sourceText = String(state.brief || sourceCopy || "").trim();
+  if (!sourceText) return "";
+  const cta = String(state.cta || "").trim();
+  return [sourceText, cta].filter(Boolean).join("\n\n");
 }
 function captionForPlatform(caption, platformId) {
   const clean = String(caption || "").trim();
@@ -1533,13 +1538,13 @@ function publishUnifiedPreview(platformIds, state, source, accounts, esc, thumbn
   const ids = normalizePlatformIds(platformIds, ["instagram"]);
   const primary = plat(ids[0]);
   const linked = ids.filter((id) => socialStatus(accounts[id] || {}) === "linked").length;
-  const caption = state.caption || suggestPublishCaption(state, source, ids);
+  const caption = state.caption?.trim() ? state.caption : "Your caption preview appears here. Write your own caption or use Write caption after adding a brief or source.";
   const formats = [...new Set(ids.map((id) => TYPES[publishTypeFor(id, source, state.postType)] || publishTypeFor(id, source, state.postType)))];
   return `<article class="ch-pub-preview-card ch-pub-preview-unified" style="--pc:${primary.color}">
     <div class="ch-pub-preview-top">
       <span class="ch-pub-preview-destinations">${ids.map((id) => `<i class="ch-post-plat" style="background:${plat(id).color}" title="${esc(plat(id).name)}">${PGLYPH[id] || "●"}</i>`).join("")}</span>
       <span><b>Universal post preview</b><i>${ids.map((id) => esc(plat(id).name)).join(" · ")}</i></span>
-      <em>${linked}/${ids.length} ready</em>
+      <em>Draft preview</em>
     </div>
     <div class="ch-pub-preview-media">${sourceMediaMarkup(thumbnailSource || source, esc)}</div>
     <div class="ch-pub-preview-actions"><span>${svgIc("heart")}</span><span>${svgIc("chat")}</span><span>${svgIc("share")}</span><span>${svgIc("save")}</span></div>
@@ -1562,16 +1567,17 @@ function draftStatusLabel(status) {
 }
 function enhancedPublishBrief(state, source) {
   const seed = (state.brief || source?.copy || source?.title || "").trim();
+  if (!seed) return "";
   const format = PUBLISH_FORMATS.find(([id]) => id === state.postType)?.[1] || "Auto-fit";
   const platforms = normalizePlatformIds(state.platforms, ["instagram"]).map((id) => plat(id).name).join(", ");
-  const angle = seed || "Show the business value clearly and make the next step easy.";
+  const angle = seed;
   return [
     `Post goal: ${angle.replace(/\s+/g, " ").slice(0, 180)}`,
     `Format: ${format}`,
     `Destinations: ${platforms}`,
     "Hook: Lead with the outcome, not the tool.",
     "Body: Explain the offer in plain language and tie it to a real customer problem.",
-    `CTA: ${(state.cta || "Book a 15-minute setup call").trim()}`,
+    ...(state.cta?.trim() ? [`CTA: ${state.cta.trim()}`] : []),
   ].join("\n");
 }
 function buildPublishDraft(state, source, status, thumbnailSource = null) {
@@ -1582,7 +1588,7 @@ function buildPublishDraft(state, source, status, thumbnailSource = null) {
     id: `publish-${createdAt}-${Math.random().toString(36).slice(2, 7)}`,
     status,
     platforms: normalizePlatformIds(state.platforms, ["instagram"]),
-    caption: state.caption || suggestPublishCaption(state, source, state.platforms),
+    caption: state.caption || "",
     brief: state.brief || "",
     tone: state.tone || "clean",
     cta: state.cta || "",
@@ -1627,7 +1633,7 @@ function addPublishPosts(data, draft, status) {
       hue: draft.sourceHue || 155,
       thumbnailUrl: draft.thumbnailUrl || "",
       thumbnailTitle: draft.thumbnailTitle || "",
-      hashtags: (draft.caption.match(/#[A-Za-z0-9_]+/g) || ["#PhantomForce"]).slice(0, 6),
+      hashtags: (draft.caption.match(/#[A-Za-z0-9_]+/g) || []).slice(0, 6),
       mentions: [],
       metrics: blankMetrics(),
       comments: [],
@@ -1720,6 +1726,7 @@ function renderPostPublish(body, data, esc, root, opts) {
       <div class="ch-card ch-pub-composer">
         <div class="ch-card-h">
           <div><h3>Publish</h3><span class="ch-src">create a post · choose media · post everywhere when connected</span></div>
+          ${serverPublicationUi.state === "error" ? '<button type="button" class="ch-tool" data-ch-pub-history-retry>Retry saved post history</button>' : ''}
           <button type="button" class="ch-tool" data-ch-new-post>New post</button>
           <span class="ch-pub-safe">${linkedCount ? `${linkedCount} profile${linkedCount === 1 ? "" : "s"} saved` : "Manual preview mode"}</span>
         </div>
@@ -1776,7 +1783,7 @@ function renderPostPublish(body, data, esc, root, opts) {
         <div class="ch-pub-section ch-pub-ai-box">
           <div class="ch-pub-row">
             <label class="ch-pub-brief-field"><span>What do you want to post? <button type="button" data-ch-pub-enhance-brief>AI enhance</button></span><textarea data-ch-pub-brief data-ch-pub-field rows="4" placeholder="Describe the offer, clip, image, campaign, customer, or angle...">${esc(state.brief || "")}</textarea></label>
-            <label><span>Call to action</span><input data-ch-pub-cta data-ch-pub-field value="${esc(state.cta || "")}" placeholder="Book a 15-minute setup call"/></label>
+            <label><span>Call to action · optional</span><input data-ch-pub-cta data-ch-pub-field value="${esc(state.cta || "")}" placeholder="Add your own next step"/></label>
           </div>
           <div class="ch-pub-tone-row">
             ${PUBLISH_TONES.map(([id, label]) => `<button type="button" class="ch-chip ${state.tone === id ? "is-on" : ""}" data-ch-pub-tone="${id}">${esc(label)}</button>`).join("")}
@@ -1840,6 +1847,7 @@ function refreshPublishPreview(body, data, assets, esc) {
 }
 function wirePostPublish(body, data, assets, esc, root, opts, drafts = []) {
   const notify = (msg) => opts.notify?.("Creator Hub", msg);
+  body.querySelector('[data-ch-pub-history-retry]')?.addEventListener('click', event => { event.currentTarget.disabled = true; serverPublicationUi.state = 'idle'; syncServerPublications(root, opts); });
   body.querySelectorAll('[data-ch-pub-resume]').forEach(button => button.addEventListener('click', () => { const native = drafts.find(row => row.id === button.dataset.chPubResume) || loadPublishDrafts().find(row => row.id === button.dataset.chPubResume); if (!native) return; savePublishState({ ...native }); chState.tab = 'publish'; notify('Native draft restored. Its saved platforms and shared caption are unchanged.'); renderContentHub(root, opts); }));
   const safelyImportPublishFiles = files => { const scope = creatorScope(); return importPublishFiles(files).catch(error => { if (scope === creatorScope() && error.name !== "AbortError") notify(error.message || "Files could not be added."); }); };
   const importPublishFiles = async (files = []) => {
@@ -1969,15 +1977,17 @@ function wirePostPublish(body, data, assets, esc, root, opts, drafts = []) {
     event.preventDefault();
     const state = readPublishForm(body);
     const source = publishSourceFromState(data, loadContentAssets(), state);
-    savePublishState({ ...state, brief: enhancedPublishBrief(state, source) });
+    const brief = enhancedPublishBrief(state, source);
+    if (!brief) { notify("Add your own description or choose a source first."); return; }
+    savePublishState({ ...state, brief });
     notify("Description enhanced. Now write the caption or schedule it.");
     renderContentHub(root, opts);
   });
   body.querySelector("[data-ch-pub-ai]")?.addEventListener("click", () => {
     let state = readPublishForm(body);
     const source = publishSourceFromState(data, assets, state);
-    if (!state.brief.trim()) state = savePublishState({ ...state, brief: enhancedPublishBrief(state, source) });
     const caption = suggestPublishCaption(state, source, state.platforms);
+    if (!caption) { notify("Add your own brief or choose a source before drafting a caption."); return; }
     savePublishState({ ...state, caption });
     notify("Caption drafted. Review before posting or scheduling.");
     renderContentHub(root, opts);
@@ -1987,7 +1997,7 @@ function wirePostPublish(body, data, assets, esc, root, opts, drafts = []) {
     let state = readPublishForm(body);
     const source = publishSourceFromState(data, assets, state);
     const thumbnailSource = publishThumbnailFromState(assets, state);
-    if (!state.caption.trim()) state = savePublishState({ ...state, caption: suggestPublishCaption(state, source, state.platforms) });
+    if (status !== "draft" && !state.caption.trim()) { notify("Write and review your caption before recording a manual post."); return; }
     const draft = buildPublishDraft(state, source, status, thumbnailSource);
     let publication = null;
     let syncError = "";
@@ -2017,7 +2027,7 @@ function wirePostPublish(body, data, assets, esc, root, opts, drafts = []) {
     let state = readPublishForm(body);
     const source = publishSourceFromState(data, assets, state);
     const thumbnailSource = publishThumbnailFromState(assets, state);
-    if (!state.caption.trim()) state = savePublishState({ ...state, caption: suggestPublishCaption(state, source, state.platforms) });
+    if (!state.caption.trim()) { notify("Write and review your caption before approving a post or schedule."); return; }
     let draft = buildPublishDraft(state, source, scheduled ? "scheduled" : "approval", thumbnailSource);
     const button = body.querySelector(scheduled ? "[data-ch-pub-schedule-post]" : "[data-ch-pub-live]");
     if (button) {
@@ -2180,12 +2190,13 @@ function renderContentLibrary(body, data, esc, root, opts) {
         </div>
         <input data-ch-upload-input type="file" accept="image/*,video/*" multiple hidden />
       </div>
+      <div class="ch-library-sync"><button class="ch-tool" data-ch-sync-assets type="button" ${assetPullState.pulling ? "disabled" : ""}>${assetPullState.pulling ? "Checking saved files…" : assetPullState.error ? "Retry saved files" : "Refresh saved files"}</button>${assetPullState.error ? `<p role="alert">${esc(assetPullState.error)}</p>` : assetPullState.pulling ? '<p role="status">Checking saved media for this workspace…</p>' : ''}</div>
       ${chState.selectMode || chSelection.size ? `<div class="ch-select-summary ch-library-selection" role="status">
           <b>${chSelection.size ? `${chSelection.size} selected` : "Selection tools"}</b>
           <span>${selectedAssets} media · ${selectedPosts} posts. Shift/Ctrl selects ranges.</span>
         </div>` : '<p class="ch-library-selection-hint">Select media to prepare a handoff or use the other file and editing actions.</p>'}
       ${shownAssets.length ? `<div class="ch-asset-grid">${shownAssets.map((asset) => contentAssetCard(asset, esc)).join("")}</div>`
-      : `<p class="empty-line">No deliverables yet. Add photos or videos from your device, or save a creation from Media Lab.</p>`}
+      : `<p class="empty-line">${assetPullState.pulling ? "Checking saved originals for this workspace…" : assetPullState.error ? "Saved originals could not be verified. Retry saved files; files already on this device were preserved." : "No deliverables yet. Add photos or videos from your device, or save a creation from Media Lab."}</p>`}
       ${stats.trimmed ? `<p class="ch-src">Space saver active: ${stats.trimmed} older/heavier preview${stats.trimmed === 1 ? "" : "s"} kept as metadata only.</p>` : ""}
     </section>
     <div data-ch-deliverables-handoff></div>
@@ -2198,6 +2209,7 @@ function renderContentLibrary(body, data, esc, root, opts) {
     selectedIds: () => selectedLibraryItems(loadContent(), loadContentAssets()).filter(item => item.kind === 'asset').map(item => item.id),
   });
   wireLibraryActions(body, data, assets, shownAssets, shownPosts, esc, root, opts);
+  body.querySelector('[data-ch-sync-assets]')?.addEventListener('click', event => { event.currentTarget.disabled = true; void pullSyncedAssetsOnce(root, opts, true); });
   wirePostCards(body, data, esc, root, opts);
 }
 function contentAssetCard(asset, esc) {

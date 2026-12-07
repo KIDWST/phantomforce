@@ -6,28 +6,27 @@
  * instead of sending people out to another product.
  */
 
-import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261207-289";
-import { currentTenantId, ctx, session as accessSession, workspaceStorageGetItem, workspaceStorageRemoveItem, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261207-289";
+import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261207-290";
+import { currentTenantId, ctx, session as accessSession, workspaceStorageGetItem, workspaceStorageRemoveItem, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261207-290";
 import {
   PLATFORMS, registerContentAsset, loadSocialAccounts, saveSocialAccounts, socialStatus,
   loadContentAssets, saveContentAssets, contentAssetDisplayUrl, hydrateContentAssetUrl,
   loadRecycledContentAssets, recycleContentAssets, restoreRecycledContentAssets, purgeRecycledContentAssets,
-} from "./contenthub.js?v=phantom-live-20261207-289";
-import { freshEditState, applyFilterPreset, paintEdit, heuristicAiEdit, addBokehSpot, removeBokehSpotNear, estimateSubjectPoint } from "./imagefilters.js?v=phantom-live-20261207-289";
+} from "./contenthub.js?v=phantom-live-20261207-290";
+import { freshEditState, applyFilterPreset, paintEdit, heuristicAiEdit, addBokehSpot, removeBokehSpotNear, estimateSubjectPoint } from "./imagefilters.js?v=phantom-live-20261207-290";
 import {
   addImageLayer, addTextLayer, alignSelectedLayers, applyLayerDragWithSnap, cloneImageEditState, compositionSnapshot, distributeSelectedLayers, duplicateLayer,
   canvasPoint, drawCompositionOverlay, freshComposition, hitTestLayer, hitTestResizeHandle,
   loadCompositionImages, moveLayerOrder, moveLayerToIndex, pushEditorSnapshot, removeSelectedLayers,
   renderComposition, restoreComposition, selectAllLayers, selectLayer, selectedLayers,
-} from "./content-editor.js?v=phantom-live-20261207-289";
-import { loadImageForEditing, exportCanvas, requestAiEdit, requestRemoveBackground } from "./mediabackend.js?v=phantom-live-20261207-289";
-import { createMediaJob, listMediaJobs, retryMediaJob, transitionMediaJob } from "./mediageneration.js?v=phantom-live-20261207-289";
-import { mountVideoEditor } from "./videocut.js?v=phantom-live-20261207-289";
+} from "./content-editor.js?v=phantom-live-20261207-290";
+import { loadImageForEditing, exportCanvas, requestAiEdit, requestRemoveBackground } from "./mediabackend.js?v=phantom-live-20261207-290";
+import { createMediaJob, listMediaJobs, retryMediaJob, transitionMediaJob } from "./mediageneration.js?v=phantom-live-20261207-290";
+import { mountVideoEditor } from "./videocut.js?v=phantom-live-20261207-290";
 import {
-  assetsAvailable, assetBlobUrl, listAssets, recordAssetUsage, saveToAssetCloud,
-  uploadAsset, patchAsset, assetLifecycle,
-  listLocalAssets, refreshLocalAssets, localAssetBlobUrl, localAssetThumbnailBlobUrl,
-} from "./orgs.js?v=phantom-live-20261207-289";
+  assetsAvailable, listAssets, recordAssetUsage, saveToAssetCloud,
+  listLocalAssets, refreshLocalAssets,
+} from "./orgs.js?v=phantom-live-20261207-290";
 
 const CFG_KEY = "pf.medialab.v1";
 const EDIT_INTENT_KEY = "pf.medialab.editIntent.v1";
@@ -1331,6 +1330,106 @@ const assetCatalogueState = {
   upload: { active: false, done: 0, total: 0, failed: [] },
 };
 let assetCatalogueFetchSeq = 0;
+const MEDIA_PAGE_LIMIT = 120, MEDIA_MAX_PAGES = 20, MEDIA_MAX_ROWS = 2000;
+const mediaScopeDrafts = new Map(), mediaRequests = new Set(), mediaRoots = new Map();
+let mediaActiveScope = "", mediaGeneration = 0;
+function nativeMediaScope() { return JSON.stringify([currentTenantId(), accessSession.token?.() || "", accessSession.get?.()?.sessionId || "", ctx.session]); }
+function captureMediaScope() { return { key: nativeMediaScope(), generation: mediaGeneration }; }
+function mediaScopeCurrent(scope) { return scope.key === nativeMediaScope() && scope.key === mediaActiveScope && scope.generation === mediaGeneration; }
+function pauseScopedVideo(host) {
+  if (!host) return;
+  host.querySelector('[data-vc-export-cancel]')?.click();
+  const play = host.querySelector('[data-vc-play]'); if (play?.textContent === "❚❚") play.click();
+  host.querySelectorAll('video,audio').forEach(node => node.pause()); host.remove();
+}
+function saveMediaDraftScope() {
+  if (!mediaActiveScope) return;
+  mediaScopeDrafts.set(mediaActiveScope, { session, gen: { ...genState }, editState, mlComposition, mlLayerEffects, mlEditHistory, mlEditFuture, mlAssetPicker, mlLayerClipboard, mlLastEditId, vcHost, vcMounted,
+    catalogue: { ...assetCatalogueState, cloud: [], local: [], queryKey: "", loadingKey: "", selected: new Set(), detailKey: "", nextCursor: null, pages: 0, error: "", upload: { active: false, done: 0, total: 0, failed: [] } } });
+}
+export function disposeMediaStudio(root) {
+  if (!mediaRoots.has(root)) return;
+  pauseScopedVideo(vcHost); saveMediaDraftScope(); mediaRoots.delete(root);
+  mediaRequests.forEach(controller => controller.abort()); mediaRequests.clear(); mediaGeneration++; assetCatalogueFetchSeq++; localAssetsFetchSeq++;
+  pendingJobControllers.forEach(controller => controller.abort()); pendingJobControllers.clear();
+  if (mlEditKeyHandler) document.removeEventListener('keydown', mlEditKeyHandler);
+  if (mlEditResizeHandler) window.removeEventListener('resize', mlEditResizeHandler);
+  root.replaceChildren();
+}
+function syncMediaStudioScope() {
+  const next = nativeMediaScope(); if (next === mediaActiveScope) return;
+  pauseScopedVideo(vcHost); saveMediaDraftScope(); mediaRequests.forEach(controller => controller.abort()); mediaRequests.clear();
+  mediaGeneration++; assetCatalogueFetchSeq++; localAssetsFetchSeq++; pendingJobControllers.forEach(controller => controller.abort()); pendingJobControllers.clear();
+  if (mlEditKeyHandler) document.removeEventListener('keydown', mlEditKeyHandler);
+  if (mlEditResizeHandler) window.removeEventListener('resize', mlEditResizeHandler);
+  const saved = mediaScopeDrafts.get(next); mediaActiveScope = next;
+  session = saved?.session || { assets: [], tab: "generate", edit: null, editMode: null };
+  if (saved) Object.assign(genState, saved.gen); else Object.assign(genState, { prompt: "", negative: "", ref: null });
+  editState = saved?.editState || { ...freshEditState(), loadedUrl: null }; mlComposition = saved?.mlComposition || freshComposition(); mlLayerEffects = saved?.mlLayerEffects || { base: editState };
+  mlEditHistory = saved?.mlEditHistory || []; mlEditFuture = saved?.mlEditFuture || []; mlAssetPicker = saved?.mlAssetPicker || { search: "", source: "all" }; mlLayerClipboard = saved?.mlLayerClipboard || [];
+  mlLastEditId = saved?.mlLastEditId; vcHost = saved?.vcHost || null; vcMounted = saved?.vcMounted || null; activeDrawer = null; mlInlineAssetsSyncedKind = null;
+  Object.assign(localAssetsState, { loaded: false, loading: false, assets: [], count: 0, message: "", viewHash: "" });
+  Object.assign(assetCatalogueState, saved?.catalogue || { queryKey: "", loadingKey: "", cloud: [], local: [], browserLocal: [], search: "", kind: "all", source: "all", view: "library", sort: "newest", display: "grid", selected: new Set(), detailKey: "", message: "", localMessage: "", upload: { active: false, done: 0, total: 0, failed: [] } }, { nextCursor: null, pages: 0, capped: false, error: "" });
+  mlAssetCache = { tenant: "", loading: false, loaded: false, assets: [], error: "" }; pendingJobs = []; recentMediaJobs = []; pendingJobsLoadedTenant = "";
+  return true;
+}
+if (typeof window !== "undefined") for (const event of ["pf:business-switch-start", "pf:session-change", "pagehide"]) window.addEventListener(event, () => {
+  for (const root of [...mediaRoots.keys()]) disposeMediaStudio(root);
+});
+
+/** Fixed native asset requests retain status and never read denied private bodies. */
+async function mediaAssetRequest(path, { method = "GET", body, blob = false } = {}, scope = captureMediaScope()) {
+  if (!mediaScopeCurrent(scope)) throw Object.assign(new Error("The workspace or sign-in changed. Reopen Media Lab."), { name: "AbortError" });
+  const controller = new AbortController(); mediaRequests.add(controller); const token = accessSession.token?.(), nativeSession = accessSession.get?.()?.sessionId || ctx.session?.sessionId;
+  const timer = setTimeout(() => controller.abort(), 15000);
+  try {
+    const response = await fetch(path, { method, credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal,
+      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(nativeSession ? { "x-phantomforce-session": nativeSession } : {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+    if (!mediaScopeCurrent(scope)) throw Object.assign(new Error("Scope changed"), { name: "AbortError" });
+    if ([401, 403].includes(response.status)) {
+      try { void response.body?.cancel().catch(() => {}); } catch {}
+      assetCatalogueState.cloud = []; assetCatalogueState.local = []; assetCatalogueState.selected.clear(); assetCatalogueState.detailKey = ""; assetCatalogueState.nextCursor = null;
+      assetCatalogueState.error = "Current workspace access is required. Reopen Media Lab after signing in.";
+      assetCatalogueState.denied = true;
+      mediaRequests.forEach(other => { if (other !== controller) other.abort(); });
+      for (const [root, entry] of mediaRoots) if (entry.scope.key === scope.key) { const body = root.querySelector('[data-ml-body]'); if (body) { body.replaceChildren(); body.textContent = assetCatalogueState.error; } }
+      throw Object.assign(new Error(assetCatalogueState.error), { status: response.status });
+    }
+    if (!response.ok) { try { void response.body?.cancel().catch(() => {}); } catch {} throw Object.assign(new Error("The asset source is unavailable. Retry to check saved files."), { status: response.status }); }
+    let result;
+    if (blob) result = await response.blob();
+    else {
+      const reader = response.body?.getReader(), chunks = []; let size = 0;
+      if (!reader) throw new Error("The asset response could not be verified.");
+      try { for (;;) { const part = await reader.read(); if (!mediaScopeCurrent(scope)) throw Object.assign(new Error('Scope changed'), { name: 'AbortError' }); if (part.done) break; size += part.value.byteLength; if (size > 2 * 1024 * 1024) throw new Error('The asset response is too large. Narrow the search.'); chunks.push(part.value); } }
+      finally { void reader.cancel().catch(() => {}); }
+      const bytes = new Uint8Array(size); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.byteLength; }
+      result = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+      if (!result || typeof result !== 'object' || result.ok === false) throw new Error('The saved asset source is unavailable. Retry the listing.');
+    }
+    if (!mediaScopeCurrent(scope)) throw Object.assign(new Error("Scope changed"), { name: "AbortError" });
+    return result;
+  } finally { clearTimeout(timer); mediaRequests.delete(controller); }
+}
+const scopedMediaBlobs = new Map();
+async function mediaBlobUrl(path) {
+  const scope = captureMediaScope(), key = scope.key + path;
+  if (!mediaScopeCurrent(scope)) return null;
+  if (scopedMediaBlobs.has(key)) return scopedMediaBlobs.get(key);
+  try { const blob = await mediaAssetRequest(path, { blob: true }, scope); if (!mediaScopeCurrent(scope)) return null; const url = URL.createObjectURL(blob); scopedMediaBlobs.set(key, url); return url; } catch { return null; }
+}
+function assetBlobUrl(id, variant = "thumbnail") { const org = ctx.session?.orgId; return org ? mediaBlobUrl(`/orgs/${encodeURIComponent(org)}/assets/${encodeURIComponent(id)}/${variant === 'file' ? 'file' : 'thumbnail'}`) : Promise.resolve(null); }
+function localAssetBlobUrl(id) { return mediaBlobUrl(`/phantom-ai/local-assets/${encodeURIComponent(id)}/file`); }
+function localAssetThumbnailBlobUrl(id) { return mediaBlobUrl(`/phantom-ai/local-assets/${encodeURIComponent(id)}/thumbnail`); }
+async function mediaAssetMutation(suffix, body) {
+  const scope = captureMediaScope(), org = ctx.session?.orgId;
+  if (!org || !mediaScopeCurrent(scope)) return { ok: false, error: 'The current business is unavailable.' };
+  try { return { ...(await mediaAssetRequest(`/orgs/${encodeURIComponent(org)}/assets${suffix}`, { method: 'POST', body }, scope)), ok: true }; }
+  catch (error) { return { ok: false, status: error.status, error: error.message }; }
+}
+function uploadAsset(dataUrl, name, options = {}) { return mediaAssetMutation('', { data_url: dataUrl, name, source: options.source, tags: options.tags, on_duplicate: options.onDuplicate }); }
+function patchAsset(id, patch) { return mediaAssetMutation('/' + encodeURIComponent(id), patch); }
+function assetLifecycle(id, action) { return mediaAssetMutation('/' + encodeURIComponent(id) + '/lifecycle', { action }); }
 /* test/diagnostics hook: how much of the local-assets panel came from cache */
 const mlLocalStats = { paintedFromCache: false, thumbCacheHits: 0 };
 if (typeof window !== "undefined") window.__mlLocalStats = mlLocalStats;
@@ -1348,7 +1447,7 @@ let mlInlineAssetsSyncedKind = null;
 let mlLastEditId = undefined;
 
 function localAssetsCacheKey() {
-  return `${localAssetsState.kind}::${String(localAssetsState.search || "").trim().toLowerCase()}`;
+  return `${hashStr(nativeMediaScope())}::${localAssetsState.kind}::${String(localAssetsState.search || "").trim().toLowerCase()}`;
 }
 function localAssetsCacheReadAll() {
   try { return JSON.parse(sessionStorage.getItem(LOCAL_ASSETS_CACHE_KEY) || "{}") || {}; } catch { return {}; }
@@ -1411,11 +1510,12 @@ function normalizePendingJob(job) {
 }
 
 async function hydratePendingJobs(root, opts) {
+  const scope = captureMediaScope();
   const tenant = currentTenantId();
-  if (pendingJobsLoadedTenant === tenant) return;
-  pendingJobsLoadedTenant = tenant;
+  if (pendingJobsLoadedTenant === scope.key) return;
+  pendingJobsLoadedTenant = scope.key;
   try {
-    const jobs = (await listMediaJobs()).map(normalizePendingJob);
+    const jobs = (await listMediaJobs()).map(normalizePendingJob); if (!mediaScopeCurrent(scope)) return;
     pendingJobs = jobs.filter((job) => job.status === "queued" || job.status === "running");
     recentMediaJobs = jobs
       .filter((job) => job.status === "failed" || job.status === "cancelled")
@@ -1423,11 +1523,17 @@ async function hydratePendingJobs(root, opts) {
       .slice(0, 6);
     if (root?.isConnected) renderMediaStudio(root, opts);
   } catch {
+    if (!mediaScopeCurrent(scope)) return;
     pendingJobsLoadedTenant = "";
   }
 }
 
 export function renderMediaStudio(el, opts = {}) {
+  if (opts.mediaScope && !mediaScopeCurrent(opts.mediaScope)) return;
+  if (syncMediaStudioScope()) delete el.dataset.mlInitialTab;
+  const mediaScope = captureMediaScope(), originalOpts = opts;
+  opts = { ...opts, mediaScope, notify: (...args) => { if (mediaScopeCurrent(mediaScope)) originalOpts.notify?.(...args); }, openWorkspace: (...args) => { if (mediaScopeCurrent(mediaScope)) originalOpts.openWorkspace?.(...args); } };
+  mediaRoots.set(el, { scope: mediaScope, opts });
   if (opts.initialTab && el.dataset.mlInitialTab !== opts.initialTab) {
     session.tab = opts.initialTab;
     el.dataset.mlInitialTab = opts.initialTab;
@@ -1648,6 +1754,7 @@ function paintLocalAssets(el, opts) {
   renderMediaStudio(el, opts);
 }
 async function loadLocalAssetsForDrawer(el, opts, refresh = false) {
+  const scope = captureMediaScope();
   const seq = ++localAssetsFetchSeq; // newest request wins; stale responses are dropped
   const cacheKey = localAssetsCacheKey();
   const cached = localAssetsCacheGet(cacheKey);
@@ -1666,7 +1773,7 @@ async function loadLocalAssetsForDrawer(el, opts, refresh = false) {
   const result = refresh
     ? await refreshLocalAssets().then(() => listLocalAssets(query))
     : await listLocalAssets(query);
-  if (seq !== localAssetsFetchSeq) return;
+  if (seq !== localAssetsFetchSeq || !mediaScopeCurrent(scope)) return;
   localAssetsState.loading = false;
   localAssetsState.loaded = true;
   applyLocalAssetsResult(result);
@@ -1839,7 +1946,7 @@ function catalogueDetailHtml(row, esc) {
 }
 function assetCatalogueHtml(esc) {
   const allKindRows = catalogueRows({ ignoreKind: true });
-  const rows = catalogueRows();
+  const rows = assetCatalogueState.denied ? [] : catalogueRows();
   const detail = catalogueRow(assetCatalogueState.detailKey);
   const counts = allKindRows.reduce((memo, row) => ({ ...memo, [row.kind]: (memo[row.kind] || 0) + 1 }), {});
   const selected = [...assetCatalogueState.selected].map(catalogueRow).filter(Boolean);
@@ -1857,7 +1964,7 @@ function assetCatalogueHtml(esc) {
       <input type="file" hidden multiple webkitdirectory directory accept="${CATALOGUE_ACCEPT}" data-catalog-folder-input/>
     </header>
     ${upload.active || upload.total ? `<div class="ml-catalog-upload-status ${upload.failed.length ? "has-errors" : ""}"><span>${upload.active ? "Importing" : "Import complete"}</span><b>${upload.done}/${upload.total}</b><i style="--progress:${upload.total ? Math.round((upload.done / upload.total) * 100) : 0}%"></i>${upload.failed.length ? `<em>${upload.failed.length} skipped or failed</em>` : ""}</div>` : ""}
-    ${assetCatalogueState.message ? `<div class="ml-catalog-notice">${esc(assetCatalogueState.message)}</div>` : ""}
+    ${assetCatalogueState.message ? `<div class="ml-catalog-notice">${esc(assetCatalogueState.message)}</div>` : ""}${assetCatalogueState.error ? `<div class="ml-catalog-notice" role="alert">${esc(assetCatalogueState.error)} <button type="button" data-catalog-retry>Retry saved files</button></div>` : ""}
     <div class="ml-catalog-stats" role="group" aria-label="Asset type filters">
       ${[["all", allKindRows.length, "All assets"], ["image", counts.image || 0, "Images"], ["video", counts.video || 0, "Video"], ["audio", counts.audio || 0, "Audio"]].map(([kind, count, label]) => `<button type="button" data-catalog-kind="${kind}" class="${assetCatalogueState.kind === kind ? "is-on" : ""}"><span>${label}</span><b>${count}</b></button>`).join("")}
     </div>
@@ -1874,54 +1981,50 @@ function assetCatalogueHtml(esc) {
       </aside>
       <main class="ml-catalog-results">
         <div class="ml-catalog-results-head"><div><b>${loading ? "Updating catalogue" : `${rows.length} asset${rows.length === 1 ? "" : "s"}`}</b><span>${assetCatalogueState.view === "library" ? "Ready to use" : assetCatalogueState.view}</span></div>${selected.length ? `<div class="ml-catalog-bulk"><b>${selected.length} selected</b><button type="button" data-catalog-clear-selection>Clear</button>${selected.some((row) => row.sourceType === "cloud") ? `<button type="button" data-catalog-bulk-favorite>${svgIc("heart")} Favorite</button><button type="button" data-catalog-bulk-trash>${svgIc("trash")} Trash</button>` : ""}</div>` : ""}</div>
-        ${loading && !rows.length ? `<div class="ml-catalog-empty is-loading"><i></i><b>Loading your assets</b><span>Connecting Asset Cloud, Media Pool, and the local library.</span></div>` : rows.length ? `<div class="ml-catalog-grid">${rows.map((row) => catalogueAssetCard(row, esc)).join("")}</div>` : `<div class="ml-catalog-empty">${svgIc("image")}<b>No assets match this view</b><span>Upload files, sync a local folder, or clear the current filters.</span><button type="button" data-catalog-upload>Upload files</button></div>`}
+        ${assetCatalogueState.nextCursor ? `<p><button type="button" data-catalog-load-more ${loading ? "disabled" : ""}>Load more saved assets</button> · ${assetCatalogueState.cloud.length} loaded</p>` : assetCatalogueState.capped ? `<p role="status">Showing a bounded selection of saved files. Search to narrow the library.</p>` : ""}${loading && !rows.length ? `<div class="ml-catalog-empty is-loading"><i></i><b>Loading your assets</b><span>Connecting Asset Cloud, Media Pool, and the local library.</span></div>` : rows.length ? `<div class="ml-catalog-grid">${rows.map((row) => catalogueAssetCard(row, esc)).join("")}</div>` : `<div class="ml-catalog-empty">${svgIc("image")}<b>${assetCatalogueState.error ? "Saved files could not be verified" : "No assets match this view"}</b><span>Upload files, sync a local folder, or clear the current filters.</span><button type="button" data-catalog-upload>Upload files</button></div>`}
       </main>
       <aside class="ml-catalog-detail ${detail ? "is-open" : ""}" aria-label="Asset details">${catalogueDetailHtml(detail, esc)}</aside>
     </div>
   </div>`;
 }
-async function loadAssetCatalogue(root, opts, force = false) {
-  const key = assetCatalogueQueryKey();
-  if (!force && assetCatalogueState.queryKey === key) return;
-  const seq = ++assetCatalogueFetchSeq;
-  assetCatalogueState.loadingKey = key;
+async function loadAssetCatalogue(root, opts, force = false, more = false) {
+  const scope = captureMediaScope(), key = assetCatalogueQueryKey();
+  if (!mediaScopeCurrent(scope) || assetCatalogueState.loadingKey || !force && !more && assetCatalogueState.queryKey === key) return;
+  if (more && (!assetCatalogueState.nextCursor || assetCatalogueState.capped)) return;
+  const seq = ++assetCatalogueFetchSeq, sameQuery = assetCatalogueState.queryKey === key, cursor = more ? assetCatalogueState.nextCursor : null;
+  if (!sameQuery || !more) { assetCatalogueState.cloud = []; assetCatalogueState.local = []; assetCatalogueState.pages = 0; assetCatalogueState.cursors = []; assetCatalogueState.nextCursor = null; assetCatalogueState.capped = false; }
+  assetCatalogueState.loadingKey = key; assetCatalogueState.error = '';
   if (root?.isConnected) renderMediaStudio(root, opts);
-  const cloudQuery = {
-    view: assetCatalogueState.view,
-    sort: assetCatalogueState.sort,
-    search: assetCatalogueState.search || undefined,
-    limit: 120,
-  };
-  const localQuery = {
-    kind: "all",
-    search: assetCatalogueState.search || undefined,
-    limit: 120,
-  };
-  const [cloudResult, localResult] = await Promise.all([
-    assetsAvailable() && ["all", "cloud"].includes(assetCatalogueState.source)
-      ? listAssets(cloudQuery).catch(() => ({ assets: [] }))
-      : Promise.resolve({ assets: [] }),
-    assetCatalogueState.view === "library" && ["all", "local"].includes(assetCatalogueState.source)
-      ? listLocalAssets(localQuery).catch(() => ({ ok: false, assets: [], count: 0 }))
-      : Promise.resolve({ ok: true, assets: [], count: 0 }),
+  const query = { view: assetCatalogueState.view, sort: assetCatalogueState.sort, search: assetCatalogueState.search || undefined, limit: MEDIA_PAGE_LIMIT, ...(cursor ? { cursor } : {}) };
+  const params = new URLSearchParams(Object.entries(query).filter(([,v]) => v !== undefined).map(([k,v]) => [k,String(v)]));
+  const orgId = ctx.session?.orgId, cloudEnabled = assetsAvailable() && ['all','cloud'].includes(assetCatalogueState.source), localEnabled = !more && assetCatalogueState.view === 'library' && ['all','local'].includes(assetCatalogueState.source);
+  const results = await Promise.allSettled([
+    cloudEnabled ? mediaAssetRequest(`/orgs/${encodeURIComponent(orgId)}/assets?${params}`, {}, scope) : Promise.resolve({ assets: [], next_cursor: null }),
+    localEnabled ? mediaAssetRequest(`/phantom-ai/local-assets?${new URLSearchParams({kind:'all',search:assetCatalogueState.search || '',limit:String(MEDIA_PAGE_LIMIT)})}`, {}, scope) : Promise.resolve(null),
   ]);
-  if (seq !== assetCatalogueFetchSeq) return;
-  assetCatalogueState.cloud = (cloudResult.assets || []).filter((asset) => ["image", "video", "audio"].includes(String(asset.kind || "")));
-  assetCatalogueState.local = localResult.assets || [];
-  assetCatalogueState.localRootLabel = localResult.root_label || "Local library";
-  const selectedFolderCount = assetCatalogueState.browserLocal.length;
-  const indexedCount = localResult.count || assetCatalogueState.local.length || 0;
-  assetCatalogueState.localMessage = localResult.ok === false
-    ? (selectedFolderCount
-      ? `${selectedFolderCount} selected-folder file${selectedFolderCount === 1 ? " is" : "s are"} available for this session.`
-      : (localResult.detail || "Connect a local library in the desktop server to browse large files without uploading them."))
-    : selectedFolderCount
-      ? `${selectedFolderCount} selected-folder file${selectedFolderCount === 1 ? "" : "s"} and ${indexedCount} server-indexed file${indexedCount === 1 ? "" : "s"} available.`
-      : `${indexedCount} file${indexedCount === 1 ? "" : "s"} indexed on this PC.`;
-  assetCatalogueState.queryKey = key;
-  assetCatalogueState.loadingKey = "";
-  assetCatalogueState.selected = new Set([...assetCatalogueState.selected].filter((item) => catalogueRow(item)));
-  if (!catalogueRow(assetCatalogueState.detailKey)) assetCatalogueState.detailKey = "";
+  if (!mediaScopeCurrent(scope) || seq !== assetCatalogueFetchSeq) return;
+  const [cloud, local] = results, errors = [];
+  if (cloud.status === 'fulfilled') {
+    const value = cloud.value, next = value.next_cursor ?? null;
+    if (!Array.isArray(value.assets) || value.assets.length > MEDIA_PAGE_LIMIT || !(next === null || typeof next === 'string' && next.length > 0 && next.length <= 2048 && /^[\x21-\x7e]+$/u.test(next)) || next && (next === cursor || assetCatalogueState.cursors?.includes(next))) errors.push('The next asset page could not be verified. Retry the listing.');
+    else {
+      const rows = new Map((more ? assetCatalogueState.cloud : []).map(row => [row.id,row]));
+      for (const row of value.assets) if (row && typeof row.id === 'string' && ['image','video','audio'].includes(String(row.kind || ''))) rows.set(row.id,row);
+      assetCatalogueState.cloud = [...rows.values()].slice(0, MEDIA_MAX_ROWS); assetCatalogueState.pages = (assetCatalogueState.pages || 0) + (cloudEnabled ? 1 : 0);
+      assetCatalogueState.capped = rows.size > MEDIA_MAX_ROWS || !!next && (rows.size >= MEDIA_MAX_ROWS || assetCatalogueState.pages >= MEDIA_MAX_PAGES);
+      assetCatalogueState.nextCursor = assetCatalogueState.capped ? null : next;
+      if (cursor) (assetCatalogueState.cursors ||= []).push(cursor);
+    }
+  } else errors.push(cloud.reason?.message || 'Asset Cloud is unavailable. Retry to check saved files.');
+  if (local.status === 'fulfilled' && local.value) {
+    if (local.value.ok === false || !Array.isArray(local.value.assets)) errors.push('The local library is unavailable. Selected-folder files are still on this device.');
+    else { assetCatalogueState.local = local.value.assets; assetCatalogueState.localRootLabel = local.value.root_label || 'Local library'; assetCatalogueState.localMessage = `${local.value.count ?? local.value.assets.length} file(s) indexed on this PC.`; }
+  } else if (local.status === 'rejected') errors.push(local.reason?.message || 'The local library is unavailable.');
+  const denied = results.some(result => result.status === 'rejected' && [401,403].includes(result.reason?.status));
+  if (denied) { assetCatalogueState.cloud = []; assetCatalogueState.local = []; assetCatalogueState.nextCursor = null; assetCatalogueState.selected.clear(); assetCatalogueState.detailKey = ''; }
+  assetCatalogueState.denied = denied; assetCatalogueState.error = [...new Set(errors)].join(' '); assetCatalogueState.queryKey = key; assetCatalogueState.loadingKey = '';
+  assetCatalogueState.selected = new Set([...assetCatalogueState.selected].filter(item => catalogueRow(item)));
+  if (!catalogueRow(assetCatalogueState.detailKey)) assetCatalogueState.detailKey = '';
   if (root?.isConnected) renderMediaStudio(root, opts);
 }
 function renderAssetCatalogue(body, cfg, opts, root) {
@@ -2011,6 +2114,7 @@ function paintCataloguePreview(node, row, url, detail = false) {
   if (image) image.addEventListener("error", () => { image.src = catalogueFallbackThumbnail(row); }, { once: true });
 }
 async function hydrateAssetCataloguePreviews(body) {
+  const scope = captureMediaScope();
   const cards = [...body.querySelectorAll("[data-catalog-thumb]")];
   let next = 0;
   const worker = async () => {
@@ -2020,7 +2124,7 @@ async function hydrateAssetCataloguePreviews(body) {
       if (!row) continue;
       if (row.kind === "audio" && row.sourceType !== "local") continue;
       const url = await catalogueUrl(row, true);
-      if (node.isConnected && url) paintCataloguePreview(node, row, url, false);
+      if (mediaScopeCurrent(scope) && node.isConnected && url) paintCataloguePreview(node, row, url, false);
     }
   };
   await Promise.all(Array.from({ length: Math.min(6, cards.length) }, () => worker()));
@@ -2028,7 +2132,7 @@ async function hydrateAssetCataloguePreviews(body) {
   const detailRow = detailNode ? catalogueRow(detailNode.dataset.catalogDetailPreview) : null;
   if (detailNode && detailRow) {
     const url = await catalogueUrl(detailRow);
-    if (detailNode.isConnected && url) paintCataloguePreview(detailNode, detailRow, url, true);
+    if (mediaScopeCurrent(scope) && detailNode.isConnected && url) paintCataloguePreview(detailNode, detailRow, url, true);
   }
 }
 function fileAsDataUrl(file) {
@@ -2045,6 +2149,7 @@ function supportedCatalogueFile(file) {
   return /\.(png|jpe?g|webp|gif|svg|mp4|webm|mov|mp3|wav|ogg)$/i.test(String(file.name || ""));
 }
 async function uploadCatalogueFiles(files, root, opts, source = "upload") {
+  const scope = captureMediaScope();
   const candidates = [...(files || [])].filter((file) => file && file.size > 0);
   if (!candidates.length) return;
   if (!assetsAvailable()) {
@@ -2058,7 +2163,7 @@ async function uploadCatalogueFiles(files, root, opts, source = "upload") {
   assetCatalogueState.upload = { active: true, done: unsupported.length, total: picked.length, failed: unsupported };
   assetCatalogueState.message = candidates.length > 250 ? "The first 250 files were queued. Upload additional files in a second pass." : "";
   renderMediaStudio(root, opts);
-  for (const file of accepted) {
+  for (const file of accepted) { if (!mediaScopeCurrent(scope)) return;
     if (file.size > CATALOGUE_UPLOAD_LIMIT) {
       assetCatalogueState.upload.failed.push(`${file.name} (over 12 MB)`);
       assetCatalogueState.upload.done += 1;
@@ -2066,11 +2171,12 @@ async function uploadCatalogueFiles(files, root, opts, source = "upload") {
       continue;
     }
     try {
-      const dataUrl = await fileAsDataUrl(file);
+      const dataUrl = await fileAsDataUrl(file); if (!mediaScopeCurrent(scope)) return;
       const kind = catalogueKind(file.type.split("/")[0]);
       const result = await uploadAsset(dataUrl, file.name, { source, tags: ["media-lab", kind], onDuplicate: "skip" });
-      if (!result.ok) assetCatalogueState.upload.failed.push(file.name);
+      if (!mediaScopeCurrent(scope)) return; if (!result.ok) assetCatalogueState.upload.failed.push(file.name);
     } catch {
+      if (!mediaScopeCurrent(scope)) return;
       assetCatalogueState.upload.failed.push(file.name);
     }
     assetCatalogueState.upload.done += 1;
@@ -2121,10 +2227,12 @@ function syncCatalogueFolder(files, root, opts) {
   renderMediaStudio(root, opts);
 }
 async function importCatalogueRow(row, root, opts) {
-  const url = await catalogueUrl(row);
+  const scope = captureMediaScope();
+  const url = await catalogueUrl(row); if (!mediaScopeCurrent(scope)) return;
   if (!url) return opts.notify?.("Asset Catalogue", "That local file could not be opened for import.");
   try {
     const blob = await fetch(url).then((response) => response.blob());
+    if (!mediaScopeCurrent(scope)) return;
     if (blob.size > CATALOGUE_UPLOAD_LIMIT) {
       opts.notify?.("Asset Catalogue", "That file is over 12 MB. Keep it in the indexed local library for editing without copying it to Asset Cloud.");
       return;
@@ -2136,7 +2244,8 @@ async function importCatalogueRow(row, root, opts) {
   }
 }
 async function openCatalogueRow(row, mode, root, opts) {
-  const url = await catalogueUrl(row);
+  const scope = captureMediaScope();
+  const url = await catalogueUrl(row); if (!mediaScopeCurrent(scope)) return;
   if (!url) return opts.notify?.("Asset Catalogue", "That asset is not available in this session.");
   if (mode === "reference") {
     if (row.kind !== "image") return;
@@ -2159,14 +2268,17 @@ async function openCatalogueRow(row, mode, root, opts) {
   if (mode !== "download") renderMediaStudio(root, opts);
 }
 async function mutateCatalogueAsset(row, action, root, opts) {
+  const scope = captureMediaScope();
   if (!row || row.sourceType !== "cloud") return;
   const result = action === "favorite"
     ? await patchAsset(row.id, { favorite: !row.favorite })
     : await assetLifecycle(row.id, action);
-  assetCatalogueState.message = result.ok ? "Asset updated." : (result.error || "The asset could not be updated.");
+  if (!mediaScopeCurrent(scope)) return; assetCatalogueState.message = result.ok ? "Asset updated." : (result.error || "The asset could not be updated.");
   resetAssetCatalogueQuery(root, opts, true);
 }
 function wireAssetCatalogue(body, root, opts) {
+  const scope = captureMediaScope();
+  for (const event of ["click", "submit", "change"]) body.addEventListener(event, e => { if (!mediaScopeCurrent(scope)) { e.preventDefault(); e.stopImmediatePropagation(); } }, true);
   const uploadInput = body.querySelector("[data-catalog-upload-input]");
   const folderInput = body.querySelector("[data-catalog-folder-input]");
   body.querySelectorAll("[data-catalog-upload]").forEach((button) => button.onclick = () => uploadInput?.click());
@@ -2174,11 +2286,10 @@ function wireAssetCatalogue(body, root, opts) {
   if (uploadInput) uploadInput.onchange = () => uploadCatalogueFiles(uploadInput.files, root, opts, "upload");
   if (folderInput) folderInput.onchange = () => syncCatalogueFolder(folderInput.files, root, opts);
   body.querySelector("[data-catalog-refresh]")?.addEventListener("click", async () => {
-    assetCatalogueState.message = "Refreshing connected libraries...";
-    renderMediaStudio(root, opts);
-    await refreshLocalAssets().catch(() => null);
-    resetAssetCatalogueQuery(root, opts, true);
+    await loadAssetCatalogue(root, opts, true);
   });
+  body.querySelector('[data-catalog-load-more]')?.addEventListener('click', () => void loadAssetCatalogue(root, opts, false, true));
+  body.querySelector('[data-catalog-retry]')?.addEventListener('click', () => void loadAssetCatalogue(root, opts, true));
   const search = body.querySelector("[data-catalog-search]");
   if (search) {
     let timer = null;
@@ -2214,26 +2325,27 @@ function wireAssetCatalogue(body, root, opts) {
     const row = catalogueRow(form.dataset.catalogMetaForm);
     const data = new FormData(form);
     const result = await patchAsset(row.id, { title: String(data.get("title") || "").trim(), tags: String(data.get("tags") || "").split(",").map((tag) => tag.trim()).filter(Boolean).slice(0, 20) });
-    assetCatalogueState.message = result.ok ? "Asset details saved." : (result.error || "Details could not be saved.");
+    if (!mediaScopeCurrent(scope)) return; assetCatalogueState.message = result.ok ? "Asset details saved." : (result.error || "Details could not be saved.");
     resetAssetCatalogueQuery(root, opts, true);
   };
   body.querySelector("[data-catalog-bulk-favorite]")?.addEventListener("click", async () => {
     const cloudRows = [...assetCatalogueState.selected].map(catalogueRow).filter((row) => row?.sourceType === "cloud");
     await Promise.all(cloudRows.map((row) => patchAsset(row.id, { favorite: true })));
-    assetCatalogueState.message = `${cloudRows.length} asset${cloudRows.length === 1 ? "" : "s"} added to favorites.`;
+    if (!mediaScopeCurrent(scope)) return; assetCatalogueState.message = `${cloudRows.length} asset${cloudRows.length === 1 ? "" : "s"} added to favorites.`;
     resetAssetCatalogueQuery(root, opts, true);
   });
   body.querySelector("[data-catalog-bulk-trash]")?.addEventListener("click", async () => {
     const cloudRows = [...assetCatalogueState.selected].map(catalogueRow).filter((row) => row?.sourceType === "cloud");
     if (!cloudRows.length || !window.confirm(`Move ${cloudRows.length} selected asset${cloudRows.length === 1 ? "" : "s"} to Trash?`)) return;
     await Promise.all(cloudRows.map((row) => assetLifecycle(row.id, "trash")));
-    assetCatalogueState.message = `${cloudRows.length} asset${cloudRows.length === 1 ? "" : "s"} moved to Trash.`;
+    if (!mediaScopeCurrent(scope)) return; assetCatalogueState.message = `${cloudRows.length} asset${cloudRows.length === 1 ? "" : "s"} moved to Trash.`;
     resetAssetCatalogueQuery(root, opts, true);
   });
 }
 async function useLocalAsset(assetId, mode, el, opts) {
+  const scope = captureMediaScope();
   const asset = localAssetsState.assets.find((item) => item.id === assetId);
-  const url = await localAssetBlobUrl(assetId);
+  const url = await localAssetBlobUrl(assetId); if (!mediaScopeCurrent(scope)) return;
   if (!url) {
     opts.notify?.("Media Lab", "That local asset cannot be opened in the browser editor.");
     return;
@@ -2261,13 +2373,14 @@ function paintLocalThumb(node, asset, url) {
     : `<img src="${url}" alt=""/>`;
 }
 async function hydrateLocalAssetThumbs(el) {
+  const scope = captureMediaScope();
   const nodes = [...el.querySelectorAll("[data-local-thumb][data-previewable='1']")].slice(0, 24);
   const pending = [];
   for (const node of nodes) {
     const id = node.dataset.localThumb;
     const asset = localAssetsState.assets.find((item) => item.id === id);
     if (!id || !asset || asset.kind === "audio") continue;
-    const cachedUrl = localThumbUrlCache.get(id);
+    const cachedUrl = localThumbUrlCache.get(scope.key + id);
     if (cachedUrl) {
       mlLocalStats.thumbCacheHits += 1;
       paintLocalThumb(node, asset, cachedUrl);
@@ -2282,7 +2395,7 @@ async function hydrateLocalAssetThumbs(el) {
       const job = pending[next++];
       const url = await localAssetBlobUrl(job.id).catch(() => null);
       if (!url) continue;
-      localThumbUrlCache.set(job.id, url);
+      localThumbUrlCache.set(scope.key + job.id, url);
       if (job.node.isConnected) paintLocalThumb(job.node, job.asset, url);
     }
   };
@@ -3194,6 +3307,7 @@ function paintJobLog(body, esc) {
 }
 
 async function runGenerate(body, cfg, opts, root, esc, existingLifecycleJob = null) {
+  const scope = captureMediaScope();
   let pendingJob = null;
   let lifecycleJob = null;
   let lifecycleController = null;
@@ -3203,7 +3317,7 @@ async function runGenerate(body, cfg, opts, root, esc, existingLifecycleJob = nu
      off by default) — the owner already knows they're spending their own
      credits on their own account, so don't ask every single time unless
      they've explicitly turned that friction on for themselves or their team. */
-  const health = await checkEngineHealth(cfg).catch(() => engineHealth);
+  const health = await checkEngineHealth(cfg).catch(() => engineHealth); if (!mediaScopeCurrent(scope)) return;
   const spendLane = !!(health.media?.[genState.provider] || health.engine?.cliFallbackEnabled);
   let approved = true;
   if (spendLane && cfg.requireApproval) {
@@ -3230,7 +3344,7 @@ async function runGenerate(body, cfg, opts, root, esc, existingLifecycleJob = nu
         parameters: { ...req.params, style: req.style, preset: req.preset },
         referenceAssetIds: [],
       });
-    lifecycleJob = await transitionMediaJob(lifecycleJob.id, "running");
+    if (!mediaScopeCurrent(scope)) return; lifecycleJob = await transitionMediaJob(lifecycleJob.id, "running"); if (!mediaScopeCurrent(scope)) return;
   } catch (error) {
     logJob("warn", `Could not create a durable render job: ${error?.message || "backend unavailable"}`);
     opts.notify?.("Media Factory", "Render did not start because its durable job record could not be created.");
@@ -3247,6 +3361,7 @@ async function runGenerate(body, cfg, opts, root, esc, existingLifecycleJob = nu
      never disturb the mounted busy view with a full re-render. */
   const busyStartedAt = Date.now();
   const busyTick = () => {
+    if (!mediaScopeCurrent(scope)) return;
     const liveBody = liveMediaLabBody(body);
     if (!liveBody) return;
     const s = Math.round((Date.now() - busyStartedAt) / 1000);
@@ -3259,7 +3374,7 @@ async function runGenerate(body, cfg, opts, root, esc, existingLifecycleJob = nu
   };
   const busyTimer = setInterval(busyTick, 1000);
   try {
-    const out = await generate(cfg, req, lifecycleController.signal);
+    const out = await generate(cfg, req, lifecycleController.signal); if (!mediaScopeCurrent(scope)) return;
     if (out.approvalRequired) {
       // the backend refused to render without an explicit approval — honor it
       logJob("warn", "Awaiting your approval before this render can use credits");
@@ -3335,7 +3450,7 @@ async function runGenerate(body, cfg, opts, root, esc, existingLifecycleJob = nu
       saveCfg(cfg);
     }
   } catch (error) {
-    const cancelled = lifecycleController?.signal.aborted;
+    if (!mediaScopeCurrent(scope)) return; const cancelled = lifecycleController?.signal.aborted;
     if (!lifecycleSettled && lifecycleJob) {
       await transitionMediaJob(lifecycleJob.id, cancelled ? "cancelled" : "failed", {
         errorCode: cancelled ? "cancelled_by_user" : "generation_exception",
@@ -3347,6 +3462,7 @@ async function runGenerate(body, cfg, opts, root, esc, existingLifecycleJob = nu
     opts.notify?.("Media Factory", cancelled ? "Render cancelled — no result was saved." : "Render failed before a verified output was returned.");
   } finally {
     clearInterval(busyTimer);
+    if (!mediaScopeCurrent(scope)) return;
     if (lifecycleJob) pendingJobControllers.delete(lifecycleJob.id);
     if (pendingJob) pendingJobs = pendingJobs.filter((job) => job.id !== pendingJob.id);
     pendingJobsLoadedTenant = "";
@@ -3463,6 +3579,7 @@ async function poolAssetUrl(asset, opts) {
   return url;
 }
 function renderMediaPool(body, cfg, opts, root) {
+  const scope = captureMediaScope();
   const esc = opts.esc || ((s) => String(s));
   const assets = loadContentAssets();
   const recycled = loadRecycledContentAssets();
@@ -3474,7 +3591,7 @@ function renderMediaPool(body, cfg, opts, root) {
       : `<div class="ml-empty" data-ml-dropzone="edit" data-ml-dropzone-label="Drop to add media">${svgIc("image")}<b>Media Pool is empty</b><i>Generate in Create — finished renders land here automatically and stay for ${30} days. Publish, edit, or reuse them any time.</i></div>`}
     ${poolRecycleBinHtml(recycled, esc)}`;
   const openPoolAssetForEdit = async (asset) => {
-    const url = await poolAssetUrl(asset, opts);
+    const url = await poolAssetUrl(asset, opts); if (!mediaScopeCurrent(scope)) return;
     if (!url) return;
     session.edit = { url, type: asset.type, id: asset.id };
     session.tab = "edit";
@@ -3511,7 +3628,7 @@ function renderMediaPool(body, cfg, opts, root) {
       return;
     }
     if (act === "download") {
-      const url = await poolAssetUrl(asset, opts);
+      const url = await poolAssetUrl(asset, opts); if (!mediaScopeCurrent(scope)) return;
       if (url) downloadAsset({ ...asset, url });
       return;
     }
@@ -3520,7 +3637,7 @@ function renderMediaPool(body, cfg, opts, root) {
       return;
     }
     if (act === "ref") {
-      const url = await poolAssetUrl(asset, opts);
+      const url = await poolAssetUrl(asset, opts); if (!mediaScopeCurrent(scope)) return;
       if (!url) return;
       genState.ref = url;
       session.tab = "generate";
@@ -3551,9 +3668,9 @@ function renderMediaPool(body, cfg, opts, root) {
   /* pull trimmed previews back from the sync backend and patch tiles in place */
   (async () => {
     for (const asset of assets.filter((a) => !contentAssetDisplayUrl(a) && a.syncedId)) {
-      const url = await hydrateContentAssetUrl(asset);
+      const url = await hydrateContentAssetUrl(asset); if (!mediaScopeCurrent(scope)) return;
       const slot = body.querySelector(`[data-pool-media="${CSS.escape(asset.id)}"]`);
-      if (!url || !slot || !slot.isConnected) continue;
+      if (!mediaScopeCurrent(scope) || !url || !slot || !slot.isConnected) continue;
       slot.innerHTML = asset.type === "video"
         ? `<video src="${esc(url)}" muted playsinline preload="metadata"></video>`
         : `<img src="${esc(url)}" alt="${esc(asset.title)}" loading="lazy"/>`;
@@ -3950,6 +4067,7 @@ function assetCachePanelHtml(esc) {
     </details>`;
 }
 async function loadEditorAssetCache(root, opts, force = false) {
+  const scope = captureMediaScope();
   const tenant = currentTenantId();
   if (!assetsAvailable()) {
     mlAssetCache = { tenant, loading: false, loaded: true, assets: [], error: "" };
@@ -3959,19 +4077,21 @@ async function loadEditorAssetCache(root, opts, force = false) {
   mlAssetCache = { tenant, loading: true, loaded: false, assets: [], error: "" };
   let result;
   try {
-    result = await listAssets({
+    result = await mediaAssetRequest(`/orgs/${encodeURIComponent(ctx.session.orgId)}/assets?${new URLSearchParams({
       kind: "image",
       view: "library",
       sort: "newest",
-      search: mlAssetPicker.search || undefined,
-      limit: 48,
-    });
+      search: mlAssetPicker.search || "",
+      limit: "48",
+    })}`, {}, scope);
+    if (!mediaScopeCurrent(scope)) return;
     const assets = await Promise.all((result.assets || []).slice(0, 48).map(async (asset) => ({
       ...asset,
       previewUrl: await assetBlobUrl(asset.id, "thumbnail") || await assetBlobUrl(asset.id, "file"),
     })));
-    mlAssetCache = { tenant, loading: false, loaded: true, assets: assets.filter((asset) => !!asset.previewUrl), error: "" };
+    if (!mediaScopeCurrent(scope)) return; mlAssetCache = { tenant, loading: false, loaded: true, assets: assets.filter((asset) => !!asset.previewUrl), error: "" };
   } catch (error) {
+    if (!mediaScopeCurrent(scope)) return;
     mlAssetCache = { tenant, loading: false, loaded: true, assets: [], error: error?.message || "Asset Cloud could not load." };
   }
   if (root?.isConnected) renderMediaStudio(root, opts);
@@ -4016,10 +4136,11 @@ function handleVideoExport(result, opts) {
    one clip so it can hand straight back to the timeline instead of routing
    the admin out to the Create tab. Returns {url,type,title} or null. */
 async function generateInlineClip(cfg, opts, prompt, modality) {
+  const scope = captureMediaScope();
   const trimmed = String(prompt || "").trim();
   if (!trimmed) return null;
   const laneId = normalizeLaneId(PRIMARY_MEDIA_LANE);
-  const health = await checkEngineHealth(cfg).catch(() => engineHealth);
+  const health = await checkEngineHealth(cfg).catch(() => engineHealth); if (!mediaScopeCurrent(scope)) return;
   const spendLane = !!(health.media?.[laneId] || health.engine?.cliFallbackEnabled);
   let approved = true;
   if (spendLane && cfg.requireApproval) {
@@ -4037,7 +4158,7 @@ async function generateInlineClip(cfg, opts, prompt, modality) {
     ref: null, params: { aspect: "16:9", count: 1, quality: "standard", duration },
   };
   try {
-    const out = await generate(cfg, req);
+    const out = await generate(cfg, req); if (!mediaScopeCurrent(scope)) return null;
     if (out.approvalRequired) {
       opts.notify?.("PhantomCut", out.message || "This render needs your approval before it can use credits.");
       return null;
@@ -4089,6 +4210,7 @@ async function localItemsForVideoEditor(kind) {
   }
 }
 function ensureVideoEditor(opts) {
+  const capsuleKey = mediaActiveScope;
   if (!vcHost) {
     vcHost = document.createElement("div");
     vcHost.className = "ml-videocut-host";
@@ -4098,7 +4220,7 @@ function ensureVideoEditor(opts) {
       esc: opts.esc || ((s) => String(s)),
       notify: opts.notify,
       aspect: "16:9",
-      tenantId: currentTenantId(),
+      tenantId: currentTenantId() + ':' + hashStr(String(ctx.session?.userId || ctx.session?.sessionId || accessSession.get?.()?.sessionId || 'local')),
       sources: {
         poolImages: () => poolMediaRows("image"),
         poolVideos: () => poolMediaRows("video"),
@@ -4106,7 +4228,7 @@ function ensureVideoEditor(opts) {
         localBlobUrl: (id) => localAssetBlobUrl(id),
         generateClip: (prompt, modality) => generateInlineClip(loadCfg(), opts, prompt, modality),
       },
-      onExported: (result) => handleVideoExport(result, opts),
+      onExported: (result) => { if (capsuleKey === nativeMediaScope() && capsuleKey === mediaActiveScope) handleVideoExport(result, opts); },
     });
   }
   return vcHost;
@@ -4119,6 +4241,7 @@ function editModeBar(active, esc) {
   </div>`;
 }
 function renderEdit(body, cfg, opts, root) {
+  const scope = captureMediaScope();
   const esc = opts.esc || ((s) => String(s));
   /* external entry points (drag & drop, Media Pool "Edit", Content Hub, local
      asset picks) set session.edit — decypher photo vs. video from what was
@@ -4288,10 +4411,10 @@ function renderEdit(body, cfg, opts, root) {
   const markerLayer = body.querySelector("[data-ml-bokeh-markers]");
   loadEditorAssetCache(root, opts);
   const repaint = () => {
-    if (!canvas._img) return;
+    if (!mediaScopeCurrent(scope) || !body.isConnected || !canvas._img) return;
     ensureEditorComposition();
     loadCompositionImages(mlComposition, loadImageForEditing).finally(() => {
-      if (!canvas.isConnected || !canvas._img) return;
+      if (!mediaScopeCurrent(scope) || !canvas.isConnected || !canvas._img) return;
       renderComposition(canvas, canvas._img, editState, mlComposition, mlLayerEffects);
       fitEditorCanvas(canvas);
       if (overlay) drawCompositionOverlay(overlay, canvas, mlComposition, mlSnapGuides);
@@ -4438,7 +4561,7 @@ function renderEdit(body, cfg, opts, root) {
     const targetUrl = session.edit.url;
     loadImageForEditing(targetUrl)
       .then((img) => {
-        if (session.edit?.url !== targetUrl) return; // user picked a different image while this was loading
+        if (!mediaScopeCurrent(scope) || session.edit?.url !== targetUrl) return; // user picked a different image while this was loading
         mlEditLoadError = null;
         canvas._img = img;
         editState.loadedUrl = targetUrl;
@@ -4446,7 +4569,7 @@ function renderEdit(body, cfg, opts, root) {
         repaint();
       })
       .catch((error) => {
-        if (session.edit?.url !== targetUrl) return;
+        if (!mediaScopeCurrent(scope) || session.edit?.url !== targetUrl) return;
         mlEditLoadError = error.message || "Could not load this image for editing — the source is on another host and the backend proxy couldn't reach it either.";
         renderMediaStudio(root, opts);
       });
@@ -4528,7 +4651,9 @@ function renderEdit(body, cfg, opts, root) {
     if (!canvas._img) return;
     button.disabled = true; button.textContent = "Removing…";
     const exported = await exportCanvas(canvas, (img) => { canvas._img = img; repaint(); }, "image/png");
+    if (!mediaScopeCurrent(scope) || !body.isConnected) return;
     const result = exported.ok ? await requestRemoveBackground(exported.url) : { ok: false, message: exported.error };
+    if (!mediaScopeCurrent(scope) || !body.isConnected) return;
     if (result.ok) {
       rememberEdit();
       session.edit = { ...session.edit, url: result.image };
@@ -4897,8 +5022,10 @@ function renderEdit(body, cfg, opts, root) {
     runai.disabled = true; runai.textContent = "…";
     rememberEdit();
     const exported = await exportCanvas(canvas, (img) => { canvas._img = img; repaint(); }, "image/png");
+    if (!mediaScopeCurrent(scope) || !body.isConnected) return;
     const aspect = canvas.width / Math.max(1, canvas.height) > 1.55 ? "16:9" : canvas.width / Math.max(1, canvas.height) < 0.7 ? "9:16" : canvas.width / Math.max(1, canvas.height) < 0.9 ? "4:5" : "1:1";
     const result = exported.ok ? await requestAiEdit({ dataUrl: exported.url, prompt, provider: "cinematic", aspect }) : { ok: false, message: exported.error };
+    if (!mediaScopeCurrent(scope) || !body.isConnected) return;
     if (result.ok && result.url) {
       session.edit = { ...session.edit, url: result.url };
       resetEdit();
@@ -4915,9 +5042,10 @@ function renderEdit(body, cfg, opts, root) {
   if (language) language.onchange = () => { editState.promptLanguage = language.value; };
   body.querySelector("[data-ml-resetedit]").onclick = () => { resetEdit(); renderMediaStudio(root, opts); };
   body.querySelector("[data-ml-changeedit]").onclick = () => { session.edit = null; mlBokehPicking = false; renderMediaStudio(root, opts); };
-  const repaintWithImg = (img) => { canvas._img = img; repaint(); };
+  const repaintWithImg = (img) => { if (!mediaScopeCurrent(scope)) return; canvas._img = img; repaint(); };
   const duplicateCurrentEdit = async () => {
     const exported = await exportCanvas(canvas, repaintWithImg, "image/webp", 0.9);
+    if (!mediaScopeCurrent(scope) || !body.isConnected) return;
     if (!exported.ok) { opts.notify?.("Media Factory", `Couldn't duplicate this image: ${exported.error}`); return; }
     const at = Date.now();
     const asset = { id: `dup-${at}`, type: "image", url: exported.url, saved: true, at, meta: { edited: true, prompt: editState.text || "Duplicated image" } };
@@ -4929,6 +5057,7 @@ function renderEdit(body, cfg, opts, root) {
   body.querySelectorAll("[data-ml-duplicate-edit]").forEach((button) => button.onclick = duplicateCurrentEdit);
   body.querySelector("[data-ml-savedit]").onclick = async () => {
     const exported = await exportCanvas(canvas, repaintWithImg, "image/webp", 0.9);
+    if (!mediaScopeCurrent(scope) || !body.isConnected) return;
     if (!exported.ok) { if (opts.notify) opts.notify("Media Factory", `Couldn't save this edit: ${exported.error}`); return; }
     const at = Date.now();
     const asset = { id: `edit-${at}`, type: "image", url: exported.url, saved: true, at, meta: { edited: true, prompt: editState.text || "Edited image" } };
@@ -4943,12 +5072,14 @@ function renderEdit(body, cfg, opts, root) {
   };
   body.querySelector("[data-ml-dledit]").onclick = async () => {
     const exported = await exportCanvas(canvas, repaintWithImg, "image/webp", 0.92);
+    if (!mediaScopeCurrent(scope) || !body.isConnected) return;
     if (!exported.ok) { if (opts.notify) opts.notify("Media Factory", `Couldn't download this edit: ${exported.error}`); return; }
     downloadAsset({ url: exported.url, type: "image", id: "edit" });
   };
   body.querySelector("[data-ml-layeredit]")?.addEventListener("click", async () => {
     if (!canvas._img) return;
     const exported = await exportCanvas(canvas, repaintWithImg, "image/webp", 0.9);
+    if (!mediaScopeCurrent(scope) || !body.isConnected) return;
     if (!exported.ok) { if (opts.notify) opts.notify("Media Factory", `Couldn't open the layer editor: ${exported.error}`); return; }
     const at = Date.now();
     const title = editState.text ? `Layer edit - ${editState.text.slice(0, 36)}` : "Layer edit draft";
@@ -5001,7 +5132,7 @@ function resetEdit() {
 }
 
 /* ---- helpers ---- */
-function readImage(fileObj, cb) { if (!fileObj) return; const r = new FileReader(); r.onload = () => cb(r.result); r.readAsDataURL(fileObj); }
+function readImage(fileObj, cb) { if (!fileObj) return; const scope = captureMediaScope(); const r = new FileReader(); r.onload = () => { if (mediaScopeCurrent(scope)) cb(r.result); }; r.readAsDataURL(fileObj); }
 function downloadAsset(a) {
   const link = document.createElement("a");
   link.href = a.url; link.download = `phantomforce-${a.id}.${a.type === "video" ? "webm" : "webp"}`;

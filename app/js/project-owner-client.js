@@ -1,5 +1,5 @@
 /* Shared native owner transport for project review and proposed pricing. */
-const BASES = new Set(['/api/business-workspaces/project-intelligence', '/api/business-workspaces/project-pricing', '/api/business-workspaces/project-calendar']);
+const BASES = new Set(['/api/business-workspaces/project-intelligence', '/api/business-workspaces/project-pricing', '/api/business-workspaces/project-calendar', '/api/business-workspaces/project-handoff']);
 const CALENDAR_ERRORS = { PROJECT_CALENDAR_BUSY:'This interval conflicts with a saved reservation or a busy calendar event. Choose another interval.', PROJECT_CALENDAR_CONFLICT:'The calendar or original request changed. Refresh and review the current source.', PROJECT_CALENDAR_CONNECTION_REQUIRED:'Connect and select the original owned Google Calendar before checking this reservation.', PROJECT_CALENDAR_SETUP_REQUIRED:'Configure a Google Calendar application before connecting.', PROJECT_CALENDAR_INPUT:'Check the project calendar fields.', PROJECT_CALENDAR_CAPACITY:'Calendar capacity has been reached. Existing reservations were preserved.' };
 const EVENTS = ['pf:business-switch-start', 'pf:session-change', 'pagehide'];
 export const projectOwnerOpaque = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/u.test(value);

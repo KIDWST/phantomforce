@@ -1,0 +1,20 @@
+/* Files owns its table layout, including direct routes before Home styles load. */
+[data-workspace-files]{min-width:0;max-width:100%;box-sizing:border-box}
+[data-workspace-files]>.business-panel-heading{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start}
+[data-workspace-files]>.business-panel-heading>div:first-child{flex:1 1 200px;min-width:0}
+[data-workspace-files] .pb-actions{display:flex;flex-wrap:wrap;gap:8px}
+[data-workspace-files] [data-files-search]{display:flex;gap:8px;align-items:end;flex-wrap:wrap;margin:20px 0}
+[data-workspace-files] [data-files-search] label{flex:1 1 220px;min-width:0;display:grid;gap:6px}
+[data-workspace-files] [data-files-search] input{width:100%;min-width:0;box-sizing:border-box}
+[data-workspace-files]>section{min-width:0;margin-top:24px}
+[data-workspace-files]>section>h2{font-size:17px;margin:0 0 7px}
+[data-workspace-files]>section>p{font-size:12px;line-height:1.55;color:var(--business-muted,#b0bdcb)}
+[data-workspace-files] .business-record-table-wrap{overflow:auto;max-height:430px;max-width:100%;border:1px solid var(--business-line,#ffffff20);border-radius:8px;overscroll-behavior:contain}
+[data-workspace-files] .business-record-table{border-collapse:collapse;width:100%;min-width:650px;font-size:12px;text-align:left;table-layout:fixed}
+[data-workspace-files] .business-record-table th{position:sticky;top:0;z-index:1;background:var(--business-background,#111923);color:var(--business-ink,#edf3f8);font-weight:600}
+[data-workspace-files] .business-record-table :is(th,td){padding:12px;border-bottom:1px solid var(--business-line,#ffffff12);vertical-align:middle;overflow-wrap:anywhere;line-height:1.45}
+[data-workspace-files] .business-record-table :is(th,td):first-child{width:34%}
+[data-workspace-files] .business-record-table :is(th,td):last-child{width:120px}
+[data-workspace-files] [data-files-more]{margin-top:12px}
+[data-workspace-files] :is(button,input,[tabindex]):focus-visible{outline:2px solid var(--business-accent,#b4f56b);outline-offset:3px}
+@media(max-width:600px){[data-workspace-files] .business-record-table-wrap{max-height:350px}[data-workspace-files] [data-files-search]{align-items:stretch}[data-workspace-files] .business-record-table{min-width:580px}[data-workspace-files]>.business-panel-heading>.pb-actions{width:100%}[data-workspace-files] .business-button{min-height:40px}}

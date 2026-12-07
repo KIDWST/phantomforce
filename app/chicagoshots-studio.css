@@ -245,6 +245,12 @@
 .cs-footer button { border:0; background:none; color:#ff776d; cursor:pointer; font-weight:700; }
 .cs-state { min-height:520px; display:grid; place-content:center; justify-items:start; padding:48px; border:1px solid var(--cs-line); background:#090b0a; }
 .cs-state h2 { max-width:680px; margin:0; font:700 clamp(42px,7vw,88px)/.92 "Bricolage Grotesque",sans-serif; letter-spacing:-.055em; }
+.cs-state.cs-state-partial { min-height:0; padding:24px; gap:12px; }
+.cs-state-partial h2 { max-width:none; font-size:clamp(24px,3vw,32px); line-height:1.15; letter-spacing:-.03em; }
+.cs-state.cs-state-partial>p:not(.cs-eyebrow) { margin:0; max-width:75ch; font-size:14px; line-height:1.5; }
+.cs-state-partial>.cs-eyebrow { margin:0; }
+.cs-state-partial .cs-button { min-height:40px; }
+@media(max-width:620px){.cs-state.cs-state-partial{padding:20px;}.cs-state-partial h2{font-size:26px;}}
 .cs-state>p:not(.cs-eyebrow) { max-width:620px; color:#8e9993; font-size:16px; }
 .cs-state.is-loading>i { width:240px; height:3px; margin-top:18px; overflow:hidden; background:#202622; }
 .cs-state.is-loading>i:after { content:""; display:block; width:40%; height:100%; background:var(--cs-red); animation:cs-load 1.1s infinite ease-in-out; }

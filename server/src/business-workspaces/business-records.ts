@@ -1,7 +1,9 @@
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { lstatSync, readFileSync, renameSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { businessError, businessProfile, validBusinessTenant } from "./business-scope.js";
 
@@ -32,8 +34,11 @@ export const BusinessRecordPatch = BusinessRecordInput.omit({ kind: true }).part
 export type BusinessRecord = z.infer<typeof BusinessRecordInput> & {
   id: string; tenantId: string; businessId: string; ws: string;
   version: number; createdAt: string; updatedAt: string; updatedBy: string;
+  projectRequestSource?: z.infer<typeof ProjectPlanSource>;
 };
-type Document = { schemaVersion: 1; tenantId: string; records: BusinessRecord[] };
+const ProjectPlanSource = z.object({ submissionId: z.string().regex(/^[A-Za-z0-9_-]{43}$/), formId: z.string().regex(/^[A-Za-z0-9_-]{43}$/), formVersion: z.number().int().positive().safe(), formDigest: z.string().regex(/^[a-f0-9]{64}$/), contentHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
+const ProjectPlanReceipt = z.object({ requestId: z.string().regex(/^[A-Za-z0-9_-]{43}$/), actorId: z.string().min(1).max(180), commandHash: z.string().regex(/^[a-f0-9]{64}$/), source: ProjectPlanSource, planId: z.string().uuid(), createdAt: z.string().datetime() }).strict();
+type Document = { schemaVersion: 1; tenantId: string; records: BusinessRecord[]; projectHandoffs?: z.infer<typeof ProjectPlanReceipt>[] };
 const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../.local/business-workspaces");
 const locks = new Map<string, Promise<unknown>>();
 
@@ -55,16 +60,25 @@ async function readDocument(tenantId: string, root?: string): Promise<Document> 
     throw error; // Corrupt or ambiguous data is never silently reset.
   }
 }
-async function mutate<T>(tenantId: string, root: string | undefined, operation: (document: Document) => T) {
+async function mutate<T>(tenantId: string, root: string | undefined, operation: (document: Document) => T, guard?: { admit(): Promise<void>; assertCurrent(): void }) {
   const path = documentPath(tenantId, root);
   const previous = locks.get(path) ?? Promise.resolve();
   const current = previous.catch(() => undefined).then(async () => {
+    await guard?.admit(); guard?.assertCurrent();
     const document = await readDocument(tenantId, root);
+    await guard?.admit(); guard?.assertCurrent();
     const result = operation(document);
     await mkdir(dirname(path), { recursive: true });
     const temporary = path + "." + randomUUID() + ".tmp";
     await writeFile(temporary, JSON.stringify(document, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
-    await rename(temporary, path);
+    await guard?.admit(); guard?.assertCurrent();
+    for (let attempt = 0; ; attempt++) {
+      try { if (guard) renameSync(temporary, path); else await rename(temporary, path); break; }
+      catch (error) {
+        if (!guard || attempt >= 3 || !["EPERM", "EBUSY"].includes(String((error as NodeJS.ErrnoException).code))) throw error;
+        await delay(20); await guard.admit(); guard.assertCurrent();
+      }
+    }
     return result;
   });
   locks.set(path, current);
@@ -142,4 +156,55 @@ export async function updateBusinessRecord(tenantId: string, id: string, input: 
     document.records[index] = record;
     return record;
   });
+}
+
+/** Server-only immutable request link. Generic record input/patch schemas deliberately cannot set it. */
+function projectLink(document: Document, source: z.infer<typeof ProjectPlanSource>) {
+  const rows = document.records.filter(row => row.projectRequestSource?.submissionId === source.submissionId);
+  if (rows.length > 1) throw businessError("PROJECT_HANDOFF_CONFLICT", "The original project link needs review.", 409);
+  const plan = rows[0];
+  const digest = createHash("sha256").update(`${document.tenantId}:project-request-plan:${source.submissionId}`).digest("hex"), expectedId = `${digest.slice(0,8)}-${digest.slice(8,12)}-4${digest.slice(13,16)}-a${digest.slice(17,20)}-${digest.slice(20,32)}`;
+  if (plan && (plan.id !== expectedId || plan.tenantId !== document.tenantId || plan.businessId !== document.tenantId || plan.ws !== document.tenantId || !Number.isSafeInteger(plan.version) || plan.version < 1 || plan.kind !== "project" || JSON.stringify(ProjectPlanSource.parse(plan.projectRequestSource)) !== JSON.stringify(source))) throw businessError("PROJECT_HANDOFF_CONFLICT", "The original project changed. Refresh before continuing.", 409);
+  return plan || null;
+}
+export async function readProjectProductionPlan(tenantId: string, rawSource: unknown, root?: string) {
+  const source = ProjectPlanSource.parse(rawSource), document = await readDocument(tenantId, root);
+  return projectLink(document, source);
+}
+export async function createProjectProductionPlan(input: { tenantId: string; source: unknown; actorId: string; requestId: string; commandHash: string; plan: unknown; root?: string; admit(): Promise<void>; assertCurrent(): void }) {
+  const tenantId = input.tenantId, source = ProjectPlanSource.parse(structuredClone(input.source)), actorId = input.actorId, requestId = input.requestId, commandHash = input.commandHash,
+    parsed = BusinessRecordInput.parse(structuredClone(input.plan)), root = input.root, guard = { admit: input.admit, assertCurrent: input.assertCurrent };
+  if (tenantId !== "client-chicagoshots" || parsed.kind !== "project" || parsed.status !== "draft") throw businessError("PROJECT_HANDOFF_CONFLICT", "Project handoffs create only a draft in ChicagoShots.", 409);
+  const proposed = ProjectPlanReceipt.parse({ requestId, actorId, commandHash, source, planId: "00000000-0000-4000-8000-000000000000", createdAt: new Date().toISOString() });
+  return mutate(tenantId, root, document => {
+    const receipts = z.array(ProjectPlanReceipt).max(10000).parse(document.projectHandoffs || []);
+    if (new Set(receipts.map(row => row.requestId)).size !== receipts.length) throw businessError("PROJECT_HANDOFF_CONFLICT", "Project handoff receipts need review.", 409);
+    const old = receipts.find(row => row.requestId === requestId), linked = projectLink(document, source);
+    if (old) {
+      if (old.actorId !== actorId || old.commandHash !== commandHash || JSON.stringify(old.source) !== JSON.stringify(source) || !linked || linked.id !== old.planId) throw businessError("PROJECT_HANDOFF_CONFLICT", "This request belongs to a different project handoff.", 409);
+      return { record: linked, created: false, receipt: old };
+    }
+    if (receipts.length >= 10000 || !linked && document.records.length >= 10000) throw businessError("PROJECT_HANDOFF_CAPACITY", "Saved plan capacity has been reached.", 409);
+    let record = linked;
+    if (!record) {
+      const digest = createHash("sha256").update(`${tenantId}:project-request-plan:${source.submissionId}`).digest("hex"), id = `${digest.slice(0,8)}-${digest.slice(8,12)}-4${digest.slice(13,16)}-a${digest.slice(17,20)}-${digest.slice(20,32)}`;
+      if (document.records.some(row => row.id === id)) throw businessError("PROJECT_HANDOFF_CONFLICT", "The original plan identity needs review.", 409);
+      assertWorkflowPolicy(parsed, tenantId); const now = new Date().toISOString();
+      record = { ...parsed, id, tenantId, businessId: tenantId, ws: tenantId, version: 1, createdAt: now, updatedAt: now, updatedBy: actorId, projectRequestSource: source };
+      document.records.push(record);
+    }
+    const receipt = { ...proposed, planId: record.id }; document.projectHandoffs = [...receipts, receipt];
+    return { record, created: !linked, receipt };
+  }, guard);
+}
+/** Native single-owner-process final view guard; unrelated concurrent processes are unsupported by this legacy store. */
+export function projectProductionPlanViewFence(tenantId: string, sourceId: string, expected: BusinessRecord | null, root?: string) {
+  const path = documentPath(tenantId, root), identity = expected ? JSON.stringify(expected) : null;
+  return { assertCurrent() { let document: Document; try { const stat = lstatSync(path); if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 64 * 1024 * 1024) throw Error(); document = JSON.parse(readFileSync(path, "utf8")); } catch (error) { if (!expected && (error as NodeJS.ErrnoException).code === "ENOENT") return; throw businessError("PROJECT_HANDOFF_VIEW_CHANGED", "The saved plan view changed.", 409); }
+    if (document.schemaVersion !== 1 || document.tenantId !== tenantId || !Array.isArray(document.records)) throw businessError("PROJECT_HANDOFF_VIEW_CHANGED", "The saved plan view changed.", 409);
+    const matches = document.records.filter(row => row.projectRequestSource?.submissionId === sourceId);
+    if (matches.length > 1) throw businessError("PROJECT_HANDOFF_VIEW_CHANGED", "The saved plan view changed.", 409);
+    const current = matches[0] || null;
+    if (identity !== (current ? JSON.stringify(current) : null)) throw businessError("PROJECT_HANDOFF_VIEW_CHANGED", "The saved plan view changed.", 409);
+  } };
 }

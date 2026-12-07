@@ -1,16 +1,17 @@
 /* PhantomForce Websites -- one website preview, one prompt, unlimited domains. */
 
 import {
-  store, uid, visible, currentWs, wsName, pushActivity, ago, fmtMoney, workspaceStorageGetItem,
-} from "./store.js?v=phantom-live-20261207-289";
+  store, uid, visible, currentWs, wsName, pushActivity, ago, fmtMoney, workspaceStorageGetItem, session, isOwnerOperator,
+} from "./store.js?v=phantom-live-20261207-290";
 import {
   esc, baseSiteDraft, ensureSiteDesign, ensureSiteStore, applyWebsitePrompt, renderWebsitePreview,
   SITE_TEMPLATES, applySiteTemplate, cadenceSuffix,
-} from "./workspaces.js?v=phantom-live-20261207-289";
+} from "./workspaces.js?v=phantom-live-20261207-290";
 import {
   isDatabaseSession, requestServerPublish, fetchServerRun, fetchServerSites,
   addServerSiteDomain, verifyServerSiteDomain, rollbackServerSite,
-} from "./orgs.js?v=phantom-live-20261207-289";
+} from "./orgs.js?v=phantom-live-20261207-290";
+import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261207-290";
 
 const siteUi = {
   activeSiteId: null, device: "desktop", selectedSection: -1,
@@ -22,7 +23,40 @@ const siteUi = {
   drawers: { regions: true, effects: true, assets: false },
   cartOpen: false, checkoutOpen: false, confirmation: null,
   serverLoading: new Set(), notice: null,
+  scope: "", retainedSelection: null,
 };
+let siteLease=null;
+function siteScopeKey(){const account=session.get()||{};return JSON.stringify([currentWs(),session.token(),account.sessionId,account.userId,account.orgId,account.orgRole,account.role,account.canManageAccess,account.isSuperAdmin]);}
+const siteCurrent=lease=>Boolean(lease&&siteLease===lease&&lease.alive&&lease.root.isConnected&&lease.scope===siteScopeKey());
+export function disposeSiteStudio(root){
+  const lease=siteLease;if(!lease||root&&lease.root!==root)return;lease.alive=false;siteLease=null;
+  for(const event of["pf:business-switch-start","pf:session-change","pagehide"])window.removeEventListener(event,lease.dispose);
+  for(const event of["click","submit","input","change","drop"])lease.root.removeEventListener(event,lease.guard,true);
+  lease.root.querySelectorAll("*").forEach(node=>{node.onclick=null;node.onchange=null;node.onsubmit=null;node.oninput=null;});
+  if(lease.scope!==siteScopeKey()){siteUi.proposal=null;siteUi.confirmation=null;siteUi.notice=null;}
+  lease.root.replaceChildren();
+}
+function mountSiteScope(el){
+  const scope=siteScopeKey();
+  if(siteLease?.root===el&&siteLease.scope===scope&&siteLease.alive)return siteLease;
+  disposeSiteStudio();
+  if(siteUi.scope!==scope)Object.assign(siteUi,{scope,activeSiteId:null,selectedSection:-1,panel:"website",previewMode:"draft",compareIndex:-1,proposal:null,cartOpen:false,checkoutOpen:false,confirmation:null,notice:null,retainedSelection:null,serverLoading:new Set()});
+  Object.assign(publicSourceUi,{loading:false,loaded:false,selected:"/index.html",error:"",files:{}});
+  const lease={root:el,scope,alive:true};siteLease=lease;
+  lease.guard=event=>{if(!siteCurrent(lease)){event.preventDefault();event.stopImmediatePropagation();}};
+  lease.dispose=()=>disposeSiteStudio(el);
+  for(const event of["click","submit","input","change","drop"])el.addEventListener(event,lease.guard,true);
+  for(const event of["pf:business-switch-start","pf:session-change","pagehide"])window.addEventListener(event,lease.dispose);
+  return lease;
+}
+const sourceTemplates=()=>getBusinessProfile(currentWs()).id==="phantomforce"&&isOwnerOperator()?Object.values(SITE_TEMPLATES):[];
+export function isUneditedSiteStarter(site){
+  const template=SITE_TEMPLATES.phantomforce;
+  return Boolean(site&&!site.siteStudioOrigin&&!site.serverSiteId&&!site.serverPublish&&site.title===template.title&&site.templateId===template.id&&(!site.history||!site.history.length)&&(!site.store?.orders||!site.store.orders.length)&&(!site.store?.cart||!Object.keys(site.store.cart).length)&&site.store?.paymentsConnected!==true
+    &&JSON.stringify(site.sections)===JSON.stringify(template.sections)&&JSON.stringify(site.copy||{})===JSON.stringify(template.copy)
+    &&Object.entries(template.design).every(([key,value])=>JSON.stringify(site.design?.[key])===JSON.stringify(value))
+    &&Array.isArray(site.catalog)&&site.catalog.length===template.products.length&&site.catalog.every((product,index)=>Object.entries(template.products[index]).every(([key,value])=>product[key]===value)));
+}
 const PHANTOMFORCE_PUBLIC_SOURCE = {
   domain: "phantomforce.online",
   previewUrl: "https://phantomforce.online/",
@@ -207,18 +241,20 @@ function publishState(site) {
 
 /* Non-terminal server publishes refresh their real state on render. */
 const TERMINAL_PUBLISH_STATES = new Set(["succeeded", "rejected", "expired", "failed", "cancelled"]);
-async function refreshServerPublish(site, rerender) {
+async function refreshServerPublish(site, rerender,lease) {
+  if(!siteCurrent(lease)||site.ws!==currentWs())return;
   const sp = site.serverPublish;
   if (!sp || TERMINAL_PUBLISH_STATES.has(sp.state)) return;
   const run = await fetchServerRun(sp.runId).catch(() => null);
-  if (!run || run.state === sp.state) return;
+  if (!siteCurrent(lease)||!run || run.state === sp.state) return;
+  const record=run.state==="succeeded"?(await fetchServerSites().catch(()=>[])).find(item=>item.id===sp.serverSiteId):null;
+  if(!siteCurrent(lease))return;
   sp.state = run.state;
   sp.reason = run.rejection_reason || null;
   sp.error = run.error || null;
   if (run.state === "succeeded") {
     sp.publicPath = `/public/sites/${sp.serverSiteId}`;
     site.url = sp.publicPath;
-    const record = (await fetchServerSites().catch(() => [])).find((item) => item.id === sp.serverSiteId);
     if (record) site.serverRecord = record;
     pushActivity("Websites", `${site.title} is LIVE — deployment verified by the server (run ${run.id}).`, site.ws);
   }
@@ -226,7 +262,8 @@ async function refreshServerPublish(site, rerender) {
   rerender();
 }
 
-async function hydrateServerRecord(site, rerender, force = false) {
+async function hydrateServerRecord(site, rerender, force = false,lease) {
+  if(!siteCurrent(lease)||site.ws!==currentWs())return;
   if (!isDatabaseSession() || !site?.serverSiteId) return;
   if (!force && site.serverRecord) return;
   if (siteUi.serverLoading.has(site.id)) return;
@@ -234,13 +271,15 @@ async function hydrateServerRecord(site, rerender, force = false) {
   siteUi.serverLoading.add(siteId);
   try {
     const record = (await fetchServerSites()).find((item) => item.id === site.serverSiteId);
-    if (record && siteUi.activeSiteId === siteId) {
+    if (siteCurrent(lease)&&record && siteUi.activeSiteId === siteId) {
       site.serverRecord = record;
       store.save();
       rerender();
     }
+  } catch {
+    if(siteCurrent(lease))siteUi.notice={kind:"error",text:"Saved website deployment details are unavailable. Your draft is preserved."};
   } finally {
-    siteUi.serverLoading.delete(siteId);
+    if(siteCurrent(lease))siteUi.serverLoading.delete(siteId);
   }
 }
 
@@ -281,17 +320,6 @@ function setSiteDomain(site, value) {
 function normalizeSite(site) {
   ensureSiteDesign(site);
   ensureSiteStore(site);
-  const legacyTerminaStarter = /termina\s*-\s*terminal workflow manager store/i.test(String(site.title || ""))
-    || siteDomain(site) === "termina.phantomforce.online";
-  if (legacyTerminaStarter && site.design.migrationVersion !== "phantomforce-public-v1") {
-    snapshotSite(site, "legacy Termina starter");
-    applySiteTemplate(site, "phantomforce");
-    setSiteDomain(site, PHANTOMFORCE_PUBLIC_SOURCE.domain);
-    site.design.migrationVersion = "phantomforce-public-v1";
-    site.updated = new Date().toISOString();
-    pushActivity("Websites", "migrated the retired Termina starter to the PhantomForce public-site workspace.", site.ws);
-    store.save();
-  }
   site.domains = Array.isArray(site.domains) ? site.domains : [];
   const domain = siteDomain(site);
   if (domain && !site.domains.includes(domain)) site.domains.unshift(domain);
@@ -299,13 +327,14 @@ function normalizeSite(site) {
 }
 
 function isPhantomForcePublicSite(site) {
-  if (!site) return false;
+  if (!site || isUneditedSiteStarter(site) || !sourceTemplates().length) return false;
   const design = ensureSiteDesign(site);
   return siteDomain(site) === PHANTOMFORCE_PUBLIC_SOURCE.domain
     || design.sourceKind === "phantomforce_public_source";
 }
 
-async function loadPublicSiteSource(rerender) {
+async function loadPublicSiteSource(rerender,lease) {
+  if(!siteCurrent(lease)||!sourceTemplates().length)return;
   if (publicSourceUi.loading) return;
   publicSourceUi.loading = true;
   publicSourceUi.error = "";
@@ -315,16 +344,17 @@ async function loadPublicSiteSource(rerender) {
       if (!response.ok) throw new Error(`${path} returned ${response.status}`);
       return [path, await response.text()];
     }));
+    if(!siteCurrent(lease))return;
     publicSourceUi.files = Object.fromEntries(pairs);
     publicSourceUi.loaded = true;
     if (!PHANTOMFORCE_PUBLIC_SOURCE.files.includes(publicSourceUi.selected)) {
       publicSourceUi.selected = PHANTOMFORCE_PUBLIC_SOURCE.files[0];
     }
   } catch (error) {
+    if(!siteCurrent(lease))return;
     publicSourceUi.error = error?.message || "Could not read the local public site source.";
   } finally {
-    publicSourceUi.loading = false;
-    rerender?.();
+    if(siteCurrent(lease)){publicSourceUi.loading = false;rerender?.();}
   }
 }
 
@@ -469,7 +499,7 @@ function publicSourcePreviewMarkup(site) {
           <span></span><span></span><span></span>
           <b>${esc(PHANTOMFORCE_PUBLIC_SOURCE.domain)}</b>
           <div class="ss-preview-toggle" role="group" aria-label="Preview source">
-            <button type="button" class="${draft ? "" : "is-active"}" data-ss-preview-mode="live">Live</button>
+            <button type="button" class="${draft ? "" : "is-active"}" data-ss-preview-mode="live">Source preview</button>
             <button type="button" class="${draft ? "is-active" : ""}" data-ss-preview-mode="draft">Draft</button>
             <button type="button" data-ss-hot-reload>Reload</button>
             <button type="button" class="ss-editor-toggle" data-ss-editor-toggle aria-expanded="${siteUi.editorOpen ? "true" : "false"}">${siteUi.editorOpen ? "Hide AI" : "Show AI"}</button>
@@ -628,24 +658,21 @@ function confirmationMarkup(confirmation) {
     </div>`;
 }
 
-function createWebsite(seed = "") {
+function createWebsite(seed = "", options = {}) {
   const text = String(seed || "").trim();
-  const defaultPublicSite = !text;
-  const domain = domainFromText(defaultPublicSite ? "phantomforce.online" : text);
-  const title = defaultPublicSite ? "PhantomForce" : domain ? domainTitle(domain) : wsName(currentWs());
+  const profile=getBusinessProfile({id:currentWs(),name:wsName(currentWs())});
+  const domain = options.domain || domainFromText(text);
+  const title = options.title || (domain ? domainTitle(domain) : profile.name);
   const draft = baseSiteDraft(title, "Website");
   draft.id = uid("site");
   draft.ws = currentWs() === "phantomforce" ? "phantomforce" : currentWs();
   draft.status = "draft";
   draft.updated = new Date().toISOString();
   draft.domains = [];
+  draft.siteStudioOrigin=options.reference?"owner_reference":"owner_created";
   setSiteDomain(draft, domain);
-  if (defaultPublicSite) {
-    applySiteTemplate(draft, "phantomforce");
-    setSiteDomain(draft, "phantomforce.online");
-  } else {
-    applyWebsiteChange(draft, text, false);
-  }
+  if(text&&!options.reference)applyWebsiteChange(draft,text,false);
+  if(!text&&profile.id==="client-chicagoshots")Object.assign(draft.design,{brand:profile.name,headline:"Films and photographs from ChicagoShots",subhead:"A private website draft. Add your approved work and project details.",offer:"Describe your project, location and preferred dates.",cta:"Request a project"});
   store.state.sites.unshift(draft);
   siteUi.activeSiteId = draft.id;
   pushActivity("Websites", `created ${draft.title}.`, draft.ws);
@@ -772,24 +799,28 @@ function serverLifecycleMarkup(site) {
     </section>`;
 }
 
-function emptyMarkup() {
+function retainedStarterMarkup(retained) {
+  return retained.length?`<details class="ss-project-settings" data-ss-retained><summary>Earlier public-site starter drafts · ${retained.length}</summary><p>These saved starters have no edit or deployment history. Their original contents are preserved. They do not establish that this workspace owns or published the referenced domain.</p>${retained.map(site=>`<button type="button" class="btn btn-quiet" data-ss-retained-site="${esc(site.id)}">Review saved starter: ${esc(site.title)}</button>`).join("")}</details>`:"";
+}
+function emptyMarkup(retained=[]) {
+  const profile=getBusinessProfile({id:currentWs(),name:wsName(currentWs())});
   return `
     <section class="ss-simple is-empty">
-      <div class="ss-simple-empty">
+      <div class="ss-simple ss-workspace-start">
         <div class="ss-simple-empty-copy">
-          <p>phantomforce.online</p>
-          <h3>Edit the public site.</h3>
-          <span>Start from the PhantomForce public site, then keep refining copy, sections, store items, and checkout proof from here.</span>
+          <p>${esc(profile.name)} / Websites</p>
+          <h2>${sourceTemplates().length?"Edit the PhantomForce public site.":"Your website starts here."}</h2>
+          <span>${sourceTemplates().length?"Start with a private draft of the PhantomForce public-site source. Review changes here before requesting publishing approval.":"Create a private draft or keep a reference to a website you already use. Publishing remains a separate approved action."}</span>
         </div>
+        ${sourceTemplates().length?`<div class="ss-template-row"><p>Suggested for PhantomForce · phantomforce.online</p>${sourceTemplates().map(template=>`<button class="btn btn-primary" type="button" data-ss-template="${esc(template.id)}">Open PhantomForce public-site draft</button>`).join("")}</div>`:""}
+        <div class="ss-simple-domain"><form data-ss-create-form><label><span>Website name</span><input name="title" value="${esc(profile.name)}" maxlength="160" required></label><button class="btn btn-primary" type="submit">Create website draft</button></form></div>
+        <div class="ss-simple-domain"><form data-ss-reference-form><label><span>Existing website domain</span><input name="domain" placeholder="yourdomain.com" maxlength="253" required></label><button class="btn btn-quiet" type="submit">Add website reference</button></form><p>A reference records the domain. Its content and deployment are not imported or changed.</p></div>
         <form class="ss-simple-prompt" data-ss-prompt-form>
-          <textarea data-ss-prompt rows="8" placeholder="Describe what to change on phantomforce.online..."></textarea>
-          <button class="btn btn-primary" type="submit">Open PhantomForce site</button>
-          <div class="ss-template-row">
-            <p>Public-site starter:</p>
-            ${Object.values(SITE_TEMPLATES).map((template) => `<button class="btn btn-quiet" type="button" data-ss-template="${esc(template.id)}">${esc(template.label)}</button>`).join("")}
-          </div>
+          <textarea data-ss-prompt rows="4" placeholder="Describe a new website draft for ${esc(profile.name)}..."></textarea>
+          <button class="btn btn-primary" type="submit">Prepare website draft</button>
         </form>
       </div>
+      ${retainedStarterMarkup(retained)}
     </section>`;
 }
 
@@ -812,10 +843,10 @@ function shellMarkup(active, sites, products) {
               <span>${sites.length} website${sites.length === 1 ? "" : "s"}</span>
             </div>
             <div class="ss-simple-actions">
-              <details class="ss-template-picker">
+              ${sourceTemplates().length?`<details class="ss-template-picker">
                 <summary>Templates</summary>
-                <div>${Object.values(SITE_TEMPLATES).map((template) => `<button type="button" data-ss-template="${esc(template.id)}">${esc(template.label)}</button>`).join("")}</div>
-              </details>
+                <div>${sourceTemplates().map((template) => `<button type="button" data-ss-template="${esc(template.id)}">${esc(template.label)}</button>`).join("")}</div>
+              </details>`:""}
               <button class="btn btn-quiet" type="button" data-act="ss-new-site">New website</button>
               <button class="btn btn-quiet" type="button" data-act="ss-remove-site" data-id="${esc(active.id)}">Delete</button>
             </div>
@@ -913,12 +944,11 @@ function shellMarkup(active, sites, products) {
 }
 
 export function renderSiteStudio(el) {
-  const rerender = () => renderSiteStudio(el);
-  let sites = visible(store.state.sites).map(normalizeSite);
-  if (!sites.length) {
-    createWebsite("");
-    sites = visible(store.state.sites).map(normalizeSite);
-  }
+  const lease=mountSiteScope(el),current=()=>siteCurrent(lease);
+  const rerender = () => {if(current())renderSiteStudio(el);};
+  const scopedAction=action=>async(...args)=>{if(!current())return;try{await action(...args);}catch{if(current()){siteUi.notice={kind:"error",text:"The website action could not be confirmed. Your saved draft is preserved. Refresh before trying again."};rerender();}}};
+  const saved=visible(store.state.sites),retained=saved.filter(isUneditedSiteStarter);
+  const sites=saved.filter(site=>!isUneditedSiteStarter(site)||site.id===siteUi.retainedSelection).map(normalizeSite);
   /* chat handoff: when Phantom just built or edited a site from the chat,
      it leaves a one-shot focus hint so this page opens ON that project —
      one website system, two doors. */
@@ -935,10 +965,17 @@ export function renderSiteStudio(el) {
   const active = sites.find((site) => site.id === siteUi.activeSiteId) || null;
 
   if (!active) {
-    el.innerHTML = emptyMarkup();
+    el.innerHTML = emptyMarkup(retained);
   } else {
-    el.innerHTML = shellMarkup(active, sites, productsFor(active));
+    el.innerHTML = shellMarkup(active, sites, productsFor(active))+retainedStarterMarkup(retained.filter(site=>site.id!==active.id));
+    if(isUneditedSiteStarter(active)){siteUi.previewMode="draft";const warning=document.createElement("p");warning.className="ss-lifecycle-notice";warning.textContent="Preserved starter draft. The referenced domain has not been verified for this workspace. No deployment or payment connection is implied.";el.prepend(warning);}
   }
+  el.querySelectorAll('[data-ss-retained-site]').forEach(button=>button.onclick=()=>{if(!current())return;const id=button.dataset.ssRetainedSite;if(!retained.some(site=>site.id===id))return;siteUi.retainedSelection=id;siteUi.activeSiteId=id;siteUi.previewMode="draft";rerender();});
+  const createForm=el.querySelector('[data-ss-create-form]');
+  if(createForm)createForm.onsubmit=event=>{event.preventDefault();if(!current()||!createForm.reportValidity())return;createWebsite("",{title:String(new FormData(createForm).get("title")||"").trim()});siteUi.previewMode="draft";rerender();};
+  const referenceForm=el.querySelector('[data-ss-reference-form]');
+  if(referenceForm)referenceForm.onsubmit=event=>{event.preventDefault();if(!current()||!referenceForm.reportValidity())return;const input=referenceForm.elements.domain,value=input.value.trim(),domain=domainFromText(value);input.setCustomValidity(domain&&domain===slugText(value)?"":"Enter a website domain, such as yourdomain.com.");if(!referenceForm.reportValidity())return;createWebsite("",{domain,title:domainTitle(domain),reference:true});siteUi.notice={kind:"info",text:"Website reference saved. Content and deployment were not imported or changed."};siteUi.previewMode="draft";rerender();};
+  if(referenceForm)referenceForm.elements.domain.addEventListener("input",()=>{if(current())referenceForm.elements.domain.setCustomValidity("");});
 
   el.querySelectorAll("[data-ss-switch]").forEach((select) => {
     select.onchange = () => {
@@ -961,6 +998,7 @@ export function renderSiteStudio(el) {
   el.querySelectorAll("[data-ss-template]").forEach((button) => {
     button.onclick = () => {
       const templateId = button.dataset.ssTemplate;
+      if(!current()||!sourceTemplates().some(template=>template.id===templateId))return;
       const site = active || createWebsite("");
       snapshotSite(site, `apply ${templateId} starter`);
       if (!applySiteTemplate(site, templateId)) return;
@@ -995,10 +1033,11 @@ export function renderSiteStudio(el) {
   el.querySelectorAll("[data-act='ss-remove-site']").forEach((button) => {
     button.onclick = () => {
       const target = store.state.sites.find((site) => site.id === button.dataset.id);
+      if(!target||target.ws!==currentWs())return;
       // Deleting a whole site is irreversible and sat one misclick away.
       if (target && !confirm(`Delete the website "${target.title}"? This removes its content and revision history and cannot be undone.`)) return;
-      store.state.sites = store.state.sites.filter((site) => site.id !== button.dataset.id);
-      siteUi.activeSiteId = store.state.sites[0]?.id || null;
+      store.state.sites = store.state.sites.filter((site) => site.id !== button.dataset.id||site.ws!==currentWs());
+      siteUi.activeSiteId = visible(store.state.sites)[0]?.id || null;
       siteUi.cartOpen = false;
       siteUi.checkoutOpen = false;
       siteUi.confirmation = null;
@@ -1086,6 +1125,7 @@ export function renderSiteStudio(el) {
   const drawerEls = el.querySelectorAll("[data-ss-drawer]");
   drawerEls.forEach((drawer) => {
     drawer.addEventListener("toggle", () => {
+      if(!current())return;
       const key = drawer.dataset.ssDrawer;
       if (key) siteUi.drawers[key] = drawer.open;
       const bar = el.querySelector("[data-ss-drawers-toggle]");
@@ -1162,7 +1202,7 @@ export function renderSiteStudio(el) {
     };
   });
   el.querySelectorAll("[data-ss-source-load]").forEach((button) => {
-    button.onclick = () => loadPublicSiteSource(rerender);
+    button.onclick = () => {void loadPublicSiteSource(rerender,lease);};
   });
 
   const productAdd = el.querySelector("[data-ss-product-add]");
@@ -1347,13 +1387,14 @@ export function renderSiteStudio(el) {
   };
 
   const publishBtn = el.querySelector("[data-act='ss-request-publish']");
-  if (publishBtn && active) publishBtn.onclick = async () => {
+  if (publishBtn && active) publishBtn.onclick = scopedAction(async () => {
     snapshotSite(active, "publish requested");
     if (isDatabaseSession()) {
       /* the REAL pipeline: server-side build + validation, then an
          approval-gated publish run — nothing goes live until approved */
       publishBtn.disabled = true;
-      const result = await requestServerPublish(active);
+      const result = await requestServerPublish(active,{isCurrent:current});
+      if(!current())return;
       if (result.ok) {
         active.serverSiteId = result.serverSiteId;
         active.serverPublish = {
@@ -1389,56 +1430,60 @@ export function renderSiteStudio(el) {
     siteUi.notice = { kind: "info", text: "Approval requested. This local workspace cannot claim a live deployment." };
     store.save();
     rerender();
-  };
-  if (active) refreshServerPublish(active, rerender);
-  if (active) hydrateServerRecord(active, rerender);
+  });
+  if (active) void refreshServerPublish(active, rerender,lease);
+  if (active) void hydrateServerRecord(active, rerender,false,lease);
 
   const connectDomain = el.querySelector("[data-act='ss-connect-domain']");
-  if (connectDomain && active) connectDomain.onclick = async () => {
+  if (connectDomain && active) connectDomain.onclick = scopedAction(async () => {
     const domain = siteDomain(active);
     if (!domain || !active.serverSiteId) return;
     connectDomain.disabled = true;
     const result = await addServerSiteDomain(active.serverSiteId, domain);
+    if(!current())return;
     if (result.ok) {
       siteUi.notice = { kind: "info", text: result.domain.instructions || "Domain registered. Add the verification TXT record, then verify DNS." };
       active.serverRecord = null;
-      await hydrateServerRecord(active, rerender, true);
+      await hydrateServerRecord(active, rerender, true,lease);
     } else {
       siteUi.notice = { kind: "error", text: ["upgrade_required", "feature_not_available"].includes(result.error) ? "Custom domains require an eligible plan." : `Domain connection failed: ${result.error}.` };
       rerender();
     }
-  };
+  });
   el.querySelectorAll("[data-ss-verify-domain]").forEach((button) => {
-    button.onclick = async () => {
+    button.onclick = scopedAction(async () => {
       if (!active?.serverSiteId) return;
       button.disabled = true;
       const result = await verifyServerSiteDomain(active.serverSiteId, button.dataset.ssVerifyDomain);
+      if(!current())return;
       siteUi.notice = result.ok
         ? { kind: result.domain.state === "verified" ? "info" : "error", text: result.check?.detail || `Domain state: ${result.domain.state}.` }
         : { kind: "error", text: `Domain verification failed: ${result.error}.` };
       active.serverRecord = null;
-      await hydrateServerRecord(active, rerender, true);
-    };
+      await hydrateServerRecord(active, rerender, true,lease);
+    });
   });
   const rollbackLive = el.querySelector("[data-act='ss-rollback-live']");
-  if (rollbackLive && active) rollbackLive.onclick = async () => {
+  if (rollbackLive && active) rollbackLive.onclick = scopedAction(async () => {
     if (!active.serverSiteId || !confirm("Rollback the public site to its previous verified deployment?")) return;
     rollbackLive.disabled = true;
     const result = await rollbackServerSite(active.serverSiteId);
+    if(!current())return;
     if (result.ok) {
       siteUi.notice = { kind: "info", text: `Rollback verified. Deployment ${result.deployment.id} is now live.` };
       active.serverRecord = null;
-      await hydrateServerRecord(active, rerender, true);
+      await hydrateServerRecord(active, rerender, true,lease);
     } else {
       siteUi.notice = { kind: "error", text: `Rollback failed: ${result.error}. The current deployment was not changed.` };
       rerender();
     }
-  };
+  });
 
   /* ---- section selection + toolbar ---- */
   const preview = el.querySelector("[data-ss-preview]");
   if (preview) {
     preview.addEventListener("click", (event) => {
+      if(!current())return;
       const chip = event.target.closest("[data-ss-sec]");
       if (!chip) return;
       const index = Number(chip.dataset.ssSec);
@@ -1488,6 +1533,7 @@ export function renderSiteStudio(el) {
   const promptInput = el.querySelector("[data-ss-prompt]");
   if (promptInput && preview && active && !isPhantomForcePublicSite(active)) {
     promptInput.addEventListener("input", () => {
+      if(!current())return;
       const clone = JSON.parse(JSON.stringify(active));
       applyWebsiteChange(clone, promptInput.value, false);
       preview.innerHTML = renderWebsitePreview(clone, productsFor(clone), { selected: siteUi.selectedSection, cart: clone.store?.cart || {} });
