@@ -12,13 +12,13 @@ import {
   recentChatTurns, addMemory,
   ctx, session, loadPhantomLoop, savePhantomLoop, loopProviderName, modelDisplayLabel,
   getPhantomLaneTarget, loadPhantomLaneConfig, workspaceStorageGetItem, workspaceStorageSetItem, wsName,
-} from "./store.js?v=phantom-live-20261207-290";
-import { classifyPhantomIntent as classifyRaw, deriveActionContract } from "./intent-router.js?v=phantom-live-20261207-290";
-import { baseSiteDraft, ensureSiteDesign, applyWebsitePrompt } from "./workspaces.js?v=phantom-live-20261207-290";
-import { parseInvoiceRequest, createInvoiceFromDraft, invoiceCard, fmtMoneyMinor } from "./invoices.js?v=phantom-live-20261207-290";
-import { buildPromptIntegrityEnvelope } from "./prompt-integrity.js?v=phantom-live-20261207-290";
-import { buildAiRuntimeRequest, waitForAiRuntimeSave } from "./ai-runtime.js?v=phantom-live-20261207-290";
-import { createWorkforceClient } from "./workforce-client.js?v=phantom-live-20261207-290";
+} from "./store.js?v=phantom-live-20261209-291";
+import { classifyPhantomIntent as classifyRaw, deriveActionContract } from "./intent-router.js?v=phantom-live-20261209-291";
+import { baseSiteDraft, ensureSiteDesign, applyWebsitePrompt } from "./workspaces.js?v=phantom-live-20261209-291";
+import { parseInvoiceRequest, createInvoiceFromDraft, invoiceCard, fmtMoneyMinor } from "./invoices.js?v=phantom-live-20261209-291";
+import { buildPromptIntegrityEnvelope } from "./prompt-integrity.js?v=phantom-live-20261209-291";
+import { buildAiRuntimeRequest, waitForAiRuntimeSave } from "./ai-runtime.js?v=phantom-live-20261209-291";
+import { createWorkforceClient } from "./workforce-client.js?v=phantom-live-20261209-291";
 const classifyPhantomIntent = (text) => deriveActionContract(classifyRaw(text));
 
 /* Cross-surface handoff: chat tells the Websites page which project to focus
@@ -2041,5 +2041,5 @@ export async function handleSmartCommand(raw, options = {}) {
 export function commandSuggestions() {
   return isAdmin()
     ? ["Catch me up", "What do you remember?", "Stage Protect Sweep", "Reputation Radar", "Social Trend Lab", "Generate a video"]
-    : ["What's happening on my account?", "Show my deliverables", "Draft a review request", "Book a call with my team", "Run a security check"];
+    : ["What's happening on my account?", "Show my deliverables", "Draft a review request", "Show client follow-ups", "Run a security check"];
 }

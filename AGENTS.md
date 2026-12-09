@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 9, 2026 - Internal client-request desk (build291).** December 8 owner clarification: PhantomForce is staff analytics and client interaction, not a client booking portal. Client forms remain on ChicagoShots. Mount the dedicated internal request desk instead of the form builder, remove duplicate setup from Calendar, retire generic booking navigation, and retain original briefs, manual AI analysis, exact internal stages/project links and read-only quote/calendar/history evidence. See `docs/quality/INTERNAL_REQUEST_BOUNDARY_20261208.md`. Do not restore the superseded client-form editor or consultation prompts to the primary PF workflow.
+
 - **December 7, 2026 - Whole-workspace followthrough (build290).** Awaited lazy render/recovery and navigation continuity; real Files/media/invoice source visibility and paging; scoped retained editors; bounded Content Hub recovery; business-aware explicit website drafts; exact template acknowledgement and source-linked project production handoff; evidence-based repository/runtime/store states. See `docs/quality/WORKSPACE_COMPLETENESS_20261207.md` and `WORKSPACE_AUDIT_20261207.md`. Hidden loopback/native-store verification uses synthetic records only. Provider/Calendar/merchant/AI credentials remain separate actual setup. Never seed fake business records or claim all integrations active.
 - **2026-12-07 - Custom project bookings and verified calendar:** build
   `phantom-live-20261207-289` replaces the rejected call UI with one editable

@@ -69,11 +69,11 @@ export const BUSINESS_PROFILES = freeze(withCustomRecords({
     accent: "#c5fb62", background: "#111c35", logo: "CS", supportEmail: "",
     assistantName: "Studio assistant", assistantPlaceholder: "Find work, review an edit, or understand ChicagoShots performance…",
     nouns: { customer: "Team / client", customers: "Teams & clients", work: "Productions", assets: "Footage & deliverables" },
-    labels: { dashboard: "Overview", leads: "CRM", bookings: "Shoot calendar", media: "Editing room", content: "Deliverables library", analytics: "Analytics", sites: "Portfolio & booking site", money: "Invoices", phantomai: "Studio assistant", automation: "Studio approvals", comms: "Inbox" },
+    labels: { dashboard: "Overview", leads: "CRM", bookings: "Client requests", media: "Editing room", content: "Deliverables library", analytics: "Analytics", sites: "ChicagoShots website", money: "Invoices", phantomai: "Studio assistant", automation: "Studio approvals", comms: "Inbox" },
     primaryRoutes: ["dashboard", "comms", "chicagoshots", "leads", "business-bookings", "business-calendar", "business-projects", "business-deliverables", "money", "business-gear", "business-social", "analytics"],
     sharedRoutes: ["dashboard", "leads", "money", "media", "content", "sites", "analytics", "comms", "phantomai", "automation", "settings", "notifications", "memory", "phantomhunter"],
-    navigation: [nav("chicagoshots", "Studio", "spark"), nav("business-social", "Social accounts", "users"), nav("business-bookings", "Bookings", "clock"), nav("business-calendar", "Calendar", "calendar"), nav("business-projects", "Projects", "site"), nav("business-deliverables", "Deliverables", "film"), nav("business-gear", "Gear", "grid"), nav("business-templates", "Templates", "grid"), nav("business-assets", "Files", "media"), nav("business-channels", "Channels", "shield")],
-    sections: [{ id: "overview", label: "Overview" }, { id: "bookings", label: "Bookings" }, { id: "calendar", label: "Calendar" }, { id: "projects", label: "Projects" }, { id: "deliverables", label: "Deliverables" }, { id: "gear", label: "Gear" }, { id: "templates", label: "Templates" }, { id: "assets", label: "Files" }, { id: "channels", label: "Channels" }],
+    navigation: [nav("chicagoshots", "Studio", "spark"), nav("business-social", "Social accounts", "users"), nav("business-bookings", "Client requests", "clock"), nav("business-calendar", "Calendar", "calendar"), nav("business-projects", "Projects", "site"), nav("business-deliverables", "Deliverables", "film"), nav("business-gear", "Gear", "grid"), nav("business-templates", "Templates", "grid"), nav("business-assets", "Files", "media"), nav("business-channels", "Channels", "shield")],
+    sections: [{ id: "overview", label: "Overview" }, { id: "bookings", label: "Client requests" }, { id: "calendar", label: "Calendar" }, { id: "projects", label: "Projects" }, { id: "deliverables", label: "Deliverables" }, { id: "gear", label: "Gear" }, { id: "templates", label: "Templates" }, { id: "assets", label: "Files" }, { id: "channels", label: "Channels" }],
     workflows: [
       workflow("shoot", "Shoot plan", "Shoot plans", ["draft", "briefing", "scheduled", "captured", "complete"], "Prepare a media day or game-day shoot with the team."),
       workflow("project", "Media project", "Media projects", ["draft", "briefing", "production", "editing", "review", "complete"], "Keep the client brief, shoot, edits, and final handoff together."),
@@ -169,6 +169,7 @@ export function businessAssistantContext(workspaceOrId) {
 
 export function businessCanOpenRoute(workspaceOrId, route) {
   const profile = getBusinessProfile(workspaceOrId);
+  if (route === "bookings") return false;
   if (route === "chicagoshots") return profile.id === "client-chicagoshots";
   if (route === "business-crm") return profile.id === "client-chicagoshots";
   if (!String(route).startsWith("business-")) return true;
@@ -181,7 +182,7 @@ export function businessNavigation(workspaceOrId, baseNavigation = [], { operato
   const profile = getBusinessProfile(workspaceOrId);
   const duplicateRelationships = new Set(baseNavigation.some((item) => item.id === "leads") ? ["clients", "followup", "business-crm"] : []);
   if (profile.navigation.some(item => item.id === "business-customers")) duplicateRelationships.add("leads");
-  const supplied = [...baseNavigation.filter((item) => !duplicateRelationships.has(item.id) && businessCanOpenRoute(profile.id, item.id)
+  const supplied = [...baseNavigation.filter((item) => item.id !== "bookings" && !duplicateRelationships.has(item.id) && businessCanOpenRoute(profile.id, item.id)
     && (operator || !profile.sharedRoutes || profile.sharedRoutes.includes(item.id) || profile.navigation.some((route) => route.id === item.id)))];
   for (const item of profile.navigation) if (!supplied.some((existing) => existing.id === item.id)) supplied.push({ ...item });
   if (operator && !supplied.some(item => item.id === "business-overview")) supplied.push(nav("business-overview", "Business overview"));
@@ -190,4 +191,11 @@ export function businessNavigation(workspaceOrId, baseNavigation = [], { operato
       const rank = (item) => { const index = profile.primaryRoutes.indexOf(item.id); return index < 0 ? profile.primaryRoutes.length : index; };
       return rank(a) - rank(b);
     });
+}
+
+/** Old intake shortcuts now resolve to staff review, never a client booking form.
+ * Normal workspace access/entitlement checks still run on the destination. */
+export function internalWorkspaceRoute(id, workspaceOrId) {
+  if (id !== "bookings") return id;
+  return getBusinessProfile(workspaceOrId).id === "client-chicagoshots" ? "business-bookings" : "comms";
 }

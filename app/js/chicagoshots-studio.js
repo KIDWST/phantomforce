@@ -1,5 +1,5 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261207-290";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261207-290";
+import { currentWs, session } from "./store.js?v=phantom-live-20261209-291";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261209-291";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -362,10 +362,10 @@ function runwayMarkup(production, workspace) {
     : [];
   return `
     <section class="cs-runway" aria-labelledby="cs-runway-title">
-      <header><h3 id="cs-runway-title">Upcoming shoots</h3><button class="cs-button" type="button" data-open-ws="business-bookings">Open bookings</button></header>
+      <header><h3 id="cs-runway-title">Upcoming shoots</h3><button class="cs-button" type="button" data-open-ws="business-bookings">Review client requests</button></header>
       ${upcoming.length
         ? `<div class="cs-runway-shoots">${upcoming.map((record) => `<article><time datetime="${esc(record.due)}">${esc(eventDay.format(calendarDay(record.due)))}</time><div><b>${esc(record.title)}</b>${record.customer ? `<span>${esc(record.customer)}</span>` : ""}</div></article>`).join("")}</div>`
-        : `<p class="cs-empty">${available ? "No upcoming shoots are scheduled." : "Shoot plans are unavailable. Open bookings to check the schedule."}</p>`}
+        : `<p class="cs-empty">${available ? "No upcoming shoots are scheduled." : "Shoot plans are unavailable. Open Calendar to review your internal schedule."}</p>`}
     </section>`;
 }
 

@@ -1,6 +1,13 @@
 # PhantomForce Site Inventory
 
-Last updated: 2026-12-07
+Last updated: 2026-12-09
+
+December 9 internal boundary: PhantomForce reviews incoming client requests;
+ChicagoShots collects them. Client requests replaces the form builder and public
+preview/publish/setup panels. Calendar remains the internal production schedule.
+Old booking shortcuts resolve to staff review/Inbox. Saved originals, manual
+analysis, internal stages, linked plans and historical evidence are retained.
+See INTERNAL_REQUEST_BOUNDARY_20261208.md for focused source/browser verification.
 
 December 7 whole-app followthrough: awaited lazy rendering/retry and navigation
 continuity; actual Files/originals/Asset Cloud paging; scoped retained editors;

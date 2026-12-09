@@ -1,14 +1,14 @@
 /* Provider-verified social accounts. Public references never imply authorization. */
-import { createGenericSocialOAuthClient, createGenericSocialPopupFlow, createGenericSocialAccountFlows, GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261207-290";
-import { currentTenantId, session as accessSession } from "./store.js?v=phantom-live-20261207-290";
-import { loadSocialAccounts, saveSocialAccounts } from "./contenthub.js?v=phantom-live-20261207-290";
-import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261207-290";
-import { renderYouTubeWorkspaceSettings } from "./youtube-workspace-settings.js?v=phantom-live-20261207-290";
-import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261207-290";
-import { renderInstagramSettings } from "./instagram-settings.js?v=phantom-live-20261207-290";
-import { renderFacebookPagesSettings } from "./facebook-pages-settings.js?v=phantom-live-20261207-290";
-import { openMetaProviderSetup } from "./meta-provider-setup.js?v=phantom-live-20261207-290";
-import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261207-290";
+import { createGenericSocialOAuthClient, createGenericSocialPopupFlow, createGenericSocialAccountFlows, GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261209-291";
+import { currentTenantId, session as accessSession } from "./store.js?v=phantom-live-20261209-291";
+import { loadSocialAccounts, saveSocialAccounts } from "./contenthub.js?v=phantom-live-20261209-291";
+import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261209-291";
+import { renderYouTubeWorkspaceSettings } from "./youtube-workspace-settings.js?v=phantom-live-20261209-291";
+import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261209-291";
+import { renderInstagramSettings } from "./instagram-settings.js?v=phantom-live-20261209-291";
+import { renderFacebookPagesSettings } from "./facebook-pages-settings.js?v=phantom-live-20261209-291";
+import { openMetaProviderSetup } from "./meta-provider-setup.js?v=phantom-live-20261209-291";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261209-291";
 
 const API = "/phantom-ai/ops/social-oauth";
 const esc = (value = "") => String(value).replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);

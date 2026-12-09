@@ -1,6 +1,12 @@
 # PhantomForce Quality Backlog
 
-Last updated: 2026-12-07
+Last updated: 2026-12-09
+
+December 9 scope correction: remove client-facing booking-form management from
+PhantomForce's main request/Calendar journey. Retain the ChicagoShots public form
+and actual request/analysis/project data; expose an internal Client requests desk.
+See INTERNAL_REQUEST_BOUNDARY_20261208.md. This supersedes older quality rules
+that required the public form editor in PhantomForce's Bookings and Calendar UI.
 
 ## December 7 owner checkpoint
 
