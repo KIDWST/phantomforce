@@ -178,7 +178,7 @@ try {
     assert.equal(await evaluate('qa.posts().length'), 0, 'Fresh workspaces cannot manufacture thirty-four social posts');
     assert.equal(await evaluate('qa.drafts().length'), 0);
     assert.ok(await evaluate(`!document.body.textContent.includes('officialchicagoshots')`), 'An unrelated workspace cannot inherit a ChicagoShots account handle');
-    assert.ok(await evaluate(`document.querySelector('.ch-tabs').textContent.includes('0 scheduled')`));
+    assert.equal(await evaluate(`document.querySelector('[data-ch-tab="calendar"] .ch-tab-count').textContent`), '0');
     await layout(`creator-empty-${width}`);
     await evaluate(`qa.mount('analytics')`);
     await waitFor(`/No (individual content evidence|current post comparisons) yet/.test(document.body.textContent)`, 'Empty analytics evidence did not resolve');

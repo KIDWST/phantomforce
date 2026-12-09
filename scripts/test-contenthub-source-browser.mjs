@@ -6,8 +6,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url)),artifacts=path.join(root,'tmp/content-source-browser',new Date().toISOString().replace(/[:.]/g,'-'));mkdirSync(artifacts,{recursive:true});
 const chrome=[process.env.CHROME_PATH,'C:/Program Files/Google/Chrome/Application/chrome.exe','/usr/bin/chromium'].filter(Boolean).find(existsSync);assert.ok(chrome);
+const build = readFileSync(path.join(root, 'app/js/contenthub.js'), 'utf8').match(/store\.js\?v=(phantom-live-\d{8}-\d+)/u)[1];
 const html=`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app/phantom.css"><link rel="stylesheet" href="/app/creator-studio.css"><main id="content"></main><script type="module">
-import{renderContentHub}from'/app/js/contenthub.js?v=phantom-live-20261207-289';import{ctx,session,workspaceStorageSetItem}from'/app/js/store.js?v=phantom-live-20261207-289';
+import{renderContentHub}from'/app/js/contenthub.js?v=${build}';import{ctx,session}from'/app/js/store.js?v=${build}';
 const originalFetch=window.fetch.bind(window),tenant='client-chicagoshots',image='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
 window.qa={checks:[],requests:[],mode:'offline',deniedRead:false};const check=(value,label)=>{if(!value)throw Error(label);qa.checks.push(label);},q=s=>document.querySelector(s),wait=ms=>new Promise(resolve=>setTimeout(resolve,ms)),until=async(fn,label)=>{for(let i=0;i<150;i++){if(fn())return;await wait(20);}throw Error(label);};
 const row={id:'synthetic-original',owner_scope:tenant,original_name:'Actual saved source.png',mime_type:'image/png',version:1,created_at:'2026-12-07T10:00:00Z'};
@@ -18,6 +19,8 @@ window.fetch=async(url,init={})=>{const target=String(url);if(!target.startsWith
 try{
  localStorage.clear();sessionStorage.clear();session.set({sessionId:'synthetic-content',token:'synthetic-content',userId:'synthetic-owner'});ctx.session={database:true,orgId:tenant,orgRole:'owner',userId:'synthetic-owner',sessionId:'synthetic-content'};
  const mount=()=>renderContentHub(q('#content'),{esc:s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),notify:()=>{}});mount();
+ check(q('[data-ch-tab="library"]').getAttribute('aria-pressed')==='true'&&q('[data-ch-library-kind="all"] strong').textContent==='—','ChicagoShots lands on the library, marking counts unknown during loading');
+ q('[data-ch-tab="publish"]').click();
  await until(()=>q('[data-ch-pub-caption]'),'Publish did not mount');await wait(50);
  check(q('[data-ch-pub-caption]').value===''&&q('[data-ch-pub-cta]').value==='','new post has no invented caption or call invitation');
  check(q('.ch-pub-preview-caption').textContent.includes('Your caption preview appears here')&&!q('.ch-pub-preview-card').textContent.includes('Human-approved')&&!q('.ch-pub-preview-card').textContent.includes('#PhantomForce'),'blank preview has an honest placeholder without invented approval or branding');
@@ -31,6 +34,8 @@ try{
  const reads=qa.requests.filter(row=>row.url.startsWith('/phantom-ai/content/assets')).length;await wait(100);check(qa.requests.filter(row=>row.url.startsWith('/phantom-ai/content/assets')).length===reads,'failed source does not automatically retry on repaint');
  qa.mode='good';q('[data-ch-sync-assets]').click();await until(()=>q('[data-ch-asset-id="synced-synthetic-original"]'),'Retry did not recover exact saved original');
  check(!!q('[data-ch-asset-id="synced-synthetic-original"] img')&&!q('[data-ch-sync-assets]').textContent.includes('Retry'),'explicit Retry shows actual returned original with preview');
+ check(q('[data-ch-library-kind="image"] strong').textContent==='1'&&q('[data-ch-library-kind="video"] strong').textContent==='0','library counts follow real returned media types');
+ q('[data-ch-library-kind="video"]').click();check(!q('[data-ch-asset-id]')&&q('.ch-library-empty').textContent.includes('No videos in this view'),'video count filters thumbnails');q('[data-ch-library-kind="all"]').click();
  qa.mode='denied';q('[data-ch-sync-assets]').click();await until(()=>!q('[data-ch-asset-id]')&&q('[data-ch-sync-assets]'),'current denial did not purge private output');check(!qa.deniedRead&&q('#content').textContent.includes('Current workspace access is required'),'current held403 clears private DOM without reading denied body');
  check(qa.requests.every(row=>row.method==='GET'),'fixture makes no publication/upload/provider write');qa.ok=true;
 }catch(error){qa.error=error.stack;qa.ok=false;}window.fixtureDone=true;

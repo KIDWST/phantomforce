@@ -1,0 +1,215 @@
+.pf-gear {
+  --gear-accent: #c5fb62;
+  --gear-background: #0d1726;
+  --gear-panel: #152239;
+  --gear-border: #30415c;
+  --gear-muted: #b3c1d9;
+  display: grid;
+  gap: 20px;
+  min-width: 0;
+}
+
+.pf-gear :is(h1, h2, h3, p, dl, dd) { margin: 0; }
+.pf-gear :is(h1, h2, h3) { color: #f5f7ff; }
+.pf-gear h1 { font-size: clamp(1.55rem, 3vw, 2.3rem); letter-spacing: -.035em; }
+.pf-gear h2 { font-size: 1.125rem; }
+.pf-gear h3 { font-size: 1rem; }
+
+.pf-gear-header,
+.pf-gear-breakdown > header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.pf-gear-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.pf-gear-metrics {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 10px;
+}
+.pf-gear-metrics > div {
+  padding: clamp(12px, 2vw, 22px);
+  border: 1px solid var(--gear-border);
+  border-radius: 12px;
+  background: linear-gradient(140deg, #1d3149, var(--gear-panel) 65%);
+}
+.pf-gear-metrics dt { color: var(--gear-muted); font-size: .85rem; font-weight: 650; }
+.pf-gear-metrics dd {
+  color: #f5f7ff;
+  font-size: clamp(1.5rem, 3vw, 2.45rem);
+  font-weight: 750;
+  font-variant-numeric: tabular-nums;
+  letter-spacing: -.04em;
+}
+.pf-gear-metrics > div:nth-child(2) dd { color: var(--gear-accent); }
+.pf-gear-metrics > div:nth-child(3) dd { color: #a8cfef; }
+.pf-gear-metrics > div:nth-child(4) dd { color: #ffd19c; }
+
+.pf-gear-breakdown {
+  display: grid;
+  gap: 14px;
+  padding: clamp(12px, 2vw, 20px);
+  border: 1px solid var(--gear-border);
+  border-radius: 12px;
+  background: var(--gear-panel);
+}
+.pf-gear-categories,
+.pf-gear-groups,
+.pf-gear-cards {
+  display: grid;
+  gap: 10px;
+}
+.pf-gear-categories { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.pf-gear .pf-gear-category {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  gap: 7px 8px;
+  align-items: center;
+  padding: 10px;
+  border: 1px solid var(--gear-border);
+  border-radius: 9px;
+  background: var(--gear-background);
+  color: #f5f7ff;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.pf-gear-category strong { font-size: 1.1rem; font-variant-numeric: tabular-nums; }
+.pf-gear .pf-gear-category[aria-pressed="true"],
+.pf-gear .pf-gear-category:hover,
+.pf-gear [data-gear-filter="all"][aria-pressed="true"] { border-color: var(--gear-accent); }
+.pf-gear-symbol {
+  display: grid;
+  width: 1.9rem;
+  height: 1.9rem;
+  place-items: center;
+  border-radius: 7px;
+  background: #23364d;
+  color: #c2d9f3;
+  font-size: 1rem;
+  line-height: 1;
+}
+.pf-gear :is([data-gear-filter="pc"], [data-gear-category="pc"]) .pf-gear-symbol {
+  color: #aee0ff;
+  background: #22425b;
+}
+.pf-gear :is([data-gear-filter="film"], [data-gear-category="film"]) .pf-gear-symbol {
+  color: #dffc9a;
+  background: #34472d;
+}
+.pf-gear :is([data-gear-filter="props"], [data-gear-category="props"]) .pf-gear-symbol {
+  color: #ffd8a6;
+  background: #553d34;
+}
+.pf-gear-track {
+  grid-column: 1 / -1;
+  height: 3px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: #26374d;
+}
+.pf-gear-track > span {
+  display: block;
+  width: var(--gear-bar, 0%);
+  height: 100%;
+  background: var(--gear-accent);
+}
+
+.pf-gear-filters {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(155px, .28fr);
+  gap: 10px;
+}
+.pf-gear-filters :is(input, select) { width: 100%; }
+.pf-gear-groups {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 395px), 1fr));
+  align-items: start;
+  gap: 14px;
+}
+.pf-gear-group {
+  display: grid;
+  gap: 10px;
+  padding: 13px;
+  border: 1px solid var(--gear-border);
+  border-radius: 12px;
+  background: var(--gear-background);
+}
+.pf-gear-cards { grid-template-columns: repeat(auto-fit, minmax(min(100%, 195px), 1fr)); }
+.pf-gear-card {
+  display: grid;
+  align-content: start;
+  justify-items: start;
+  gap: 10px;
+  min-width: 0;
+  padding: 13px;
+  border: 1px solid var(--gear-border);
+  border-radius: 10px;
+  background: var(--gear-panel);
+  overflow-wrap: anywhere;
+}
+.pf-gear-card header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+}
+.pf-gear-status {
+  padding: 3px 8px;
+  border-radius: 999px;
+  background: #27384f;
+  color: #d1ddf0;
+  font-size: .75rem;
+  font-weight: 650;
+}
+.pf-gear-status[data-gear-status="available"] { background: #30452d; color: #deff9a; }
+.pf-gear-status:is([data-gear-status="reserved"], [data-gear-status="checked-out"]) { background: #243e59; color: #b5dbfc; }
+.pf-gear-status[data-gear-status="maintenance"] { background: #4c3a30; color: #ffcf9f; }
+.pf-gear-card dl { display: grid; gap: 4px; width: 100%; }
+.pf-gear-card dl > div { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1.4fr); gap: 8px; }
+.pf-gear-card dt,
+.pf-gear-card .pf-gear-quantity { color: var(--gear-muted); }
+.pf-gear-card :is(dt, dd, .pf-gear-notes) { font-size: .83rem; line-height: 1.45; }
+.pf-gear-notes summary { color: var(--gear-muted); cursor: pointer; }
+.pf-gear-notes > p { margin-top: 6px; white-space: pre-wrap; }
+
+.pf-gear-empty {
+  display: grid;
+  justify-items: start;
+  gap: 10px;
+  padding: 22px;
+  border: 1px dashed var(--gear-border);
+  border-radius: 10px;
+  color: var(--gear-muted);
+}
+
+.pf-gear-import form, .pf-gear-import fieldset {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  min-width: 0;
+}
+.pf-gear-import fieldset { width: 100%; }
+.pf-gear-import [data-gear-import-file] { display: block; max-width: 100%; }
+.pf-gear-import-row {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 6px;
+  cursor: pointer;
+}
+.pf-gear-import-row small { display: block; color: var(--gear-muted); }
+
+@media (max-width: 960px) {
+  .pf-gear-categories { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 650px) {
+  .pf-gear-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pf-gear-categories { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .pf-gear .pf-gear-category { gap: 5px; padding: 8px; font-size: .82rem; }
+  .pf-gear-category .pf-gear-symbol { width: 1.35rem; height: 1.35rem; }
+  .pf-gear-filters { grid-template-columns: minmax(0, 1fr); }
+}

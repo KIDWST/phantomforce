@@ -12,7 +12,8 @@ assert.match(mediaLab, /id: PRIMARY_MEDIA_LANE[\s\S]*name: "Higgsfield Video"[\s
 assert.match(mediaLab, /image:\s*normalizeLaneId\(savedRouting\.image \|\| IMAGE_MEDIA_LANE\)[\s\S]*\? IMAGE_MEDIA_LANE/u, "Saved image routing must migrate away from Higgsfield/cinematic.");
 assert.match(mediaLab, /video:\s*normalizeLaneId\(savedRouting\.video \|\| PRIMARY_MEDIA_LANE\)/u, "Saved video routing must default to Higgsfield.");
 assert.match(mediaLab, /"seedance_2_0"[\s\S]*"seedance_2_0_pro"[\s\S]*"kling3_0"[\s\S]*"soul_v2"[\s\S]*"cinema"[\s\S]*"cast"[\s\S]*"location"[\s\S]*"marketing_studio_video"/u, "Higgsfield video model choices must remain selectable.");
-assert.match(mediaLab, /if \(req\.provider === IMAGE_MEDIA_LANE\)[\s\S]*generateChatGptImageRequest/u, "Image generation must use the ChatGPT image request path.");
+assert.match(mediaLab, /if \(req\.provider === IMAGE_MEDIA_LANE && ownerLane\)[\s\S]*generateChatGptImageRequest/u, "Owner image generation must use the private ChatGPT image request path.");
+assert.match(mediaLab, /if \(!isOwnerMediaWorkspace\(\) && !health\.media\?\.\[genState\.provider\]/u, "A business needs its own media generation connection.");
 const higgsfieldStart = mediaLab.indexOf("id: PRIMARY_MEDIA_LANE");
 const higgsfieldEnd = mediaLab.indexOf('id: "claude"', higgsfieldStart);
 const higgsfieldBlock = higgsfieldStart >= 0 && higgsfieldEnd > higgsfieldStart

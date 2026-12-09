@@ -177,7 +177,7 @@ try {
     check(callsFor(key)[0].path === prefix + '/accounts' && videoCalls(key).map(row => row.body.network).join(',') === supported.join(','), width + ' checks actual inventory before sequential network requests.');
     check(await evaluate('qa.context.connection.version===11&&qa.busy.at(-1)===false'), width + ' advances the parent native version and settles busy state.');
     check(await evaluate('JSON.stringify([...document.querySelector("[data-video-range]").options].map(option=>option.value))===JSON.stringify(["14","30","90","365"])'), width + ' offers the supported explicit publication windows.');
-    check(await evaluate('document.body.textContent.includes("35 matching returned videos")&&document.body.textContent.includes("truncated")&&document.body.textContent.includes("not a complete account archive")'), width + ' describes bounded returned rows and never claims a complete archive.');
+    check(await evaluate('document.body.textContent.includes("35 matching returned videos")&&document.body.textContent.includes("truncated")&&document.body.textContent.includes("Showing videos returned by Metricool for the selected window")'), width + ' describes the report windows and bounded returned rows.');
     await capture('library-' + width);
     const reads = callsFor(key).length;
     await evaluate('document.querySelector("[data-video-search]").focus()'); await change('[data-video-search]', 'Zero views', 'input');
@@ -224,9 +224,12 @@ try {
 
   for (const width of [320, 1440]) {
     const key = 'integration-' + width; doc(key).daily = true; await visit(width, key);
-    await until('document.querySelector("[data-video-library]")?.getAttribute("aria-busy")==="false"&&document.querySelectorAll("[data-video-row]").length===25', 'Default parent Videos did not settle through nested parent repaints.');
-    check(callsFor(key)[0].method === 'GET' && videoCalls(key).length === 3 && videoCalls(key).every(row => row.body.days === 30), width + ' parent defaults to automatic30-day videos for the three connected networks.');
-    check(await evaluate('document.querySelector("[data-metricool-action=surface-videos]").getAttribute("aria-pressed")==="true"&&document.querySelector(".metricool-overview").hidden&&!document.querySelector("[data-video-library]").parentElement.hidden'), width + ' parent opens Videos and keeps account charts secondary.');
+    await until('document.querySelector("[data-metricool-action=surface-overview]")?.getAttribute("aria-pressed")==="true"&&document.querySelectorAll(".metricool-chart").length===3', 'Default account charts did not load.');
+    check(await evaluate('[...document.querySelectorAll(".metricool-chart")].every(node=>node.getBoundingClientRect().width>0)&&!document.querySelector("[data-video-library]")'), width + ' parent opens visible account charts and leaves video reports unloaded.');
+    check(callsFor(key)[0].method === 'GET' && videoCalls(key).length === 0, width + ' visible saved charts require no video report requests.');
+    await evaluate('document.querySelector("[data-metricool-action=surface-videos]").click()');
+    await until('document.querySelector("[data-video-library]")?.getAttribute("aria-busy")==="false"&&document.querySelectorAll("[data-video-row]").length===25', 'Published videos did not settle through nested parent repaints.');
+    check(videoCalls(key).length === 3 && videoCalls(key).every(row => row.body.days === 30), width + ' opening Published videos loads 30-day reports for the connected networks.');
     await capture('parent-videos-' + width, '[data-metricool-analytics]');
     const beforeSwitch = callsFor(key).length;
     await change('[data-video-search]', 'YouTube highest', 'input'); await evaluate('qa.retainedVideoRoot=document.querySelector("[data-video-library]").parentElement;document.querySelector("[data-metricool-action=surface-overview]").click()');
@@ -240,7 +243,7 @@ try {
 
   const empty = 'empty-window'; Object.assign(doc(empty), { networks: ['youtube'], empty: true }); await visit(390, empty);
   await until('document.querySelector("[data-video-library]")?.getAttribute("aria-busy")==="false"&&document.body.textContent.includes("No video rows were returned")', 'Empty returned window did not settle.');
-  check(await evaluate('document.querySelectorAll("[data-video-row]").length===0&&document.body.textContent.includes("does not mean the accounts have no published videos")&&document.body.textContent.includes("0 returned")'), 'An empty window is honest about coverage and never invents zero-performance videos.');
+  check(await evaluate('document.querySelectorAll("[data-video-row]").length===0&&document.body.textContent.includes("No video rows were returned for this window")&&document.body.textContent.includes("0 returned")'), 'An empty window is honest about coverage and never invents zero-performance videos.');
   await capture('empty-window-390');
 
   const failure = 'isolated-failure'; doc(failure).failed.add('instagram'); await visit(390, failure);

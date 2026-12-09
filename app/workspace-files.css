@@ -2,6 +2,11 @@
 [data-workspace-files]{min-width:0;max-width:100%;box-sizing:border-box}
 [data-workspace-files]>.business-panel-heading{display:flex;flex-wrap:wrap;gap:14px;align-items:flex-start}
 [data-workspace-files]>.business-panel-heading>div:first-child{flex:1 1 200px;min-width:0}
+[data-workspace-files] .workspace-files-sources{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));gap:12px;margin:18px 0}
+[data-workspace-files] .workspace-files-sources article{display:grid;gap:7px;padding:16px;border:1px solid var(--business-line,#ffffff20);border-radius:10px;background:var(--business-background,#111923)}
+[data-workspace-files] .workspace-files-sources strong{font-size:36px;line-height:1;font-variant-numeric:tabular-nums}
+[data-workspace-files] .workspace-files-sources small{color:var(--business-muted,#b0bdcb)}
+[data-workspace-files] .workspace-files-sources button{justify-self:start;padding:0}
 [data-workspace-files] .pb-actions{display:flex;flex-wrap:wrap;gap:8px}
 [data-workspace-files] [data-files-search]{display:flex;gap:8px;align-items:end;flex-wrap:wrap;margin:20px 0}
 [data-workspace-files] [data-files-search] label{flex:1 1 220px;min-width:0;display:grid;gap:6px}

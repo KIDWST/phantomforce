@@ -1,10 +1,10 @@
 /* Workspace channel status uses saved metadata only. Every request is scoped
  * to one current workspace/login; this module never syncs provider activity. */
-import { createGmailMailboxClient } from './gmail-mailbox-client.js?v=phantom-live-20261209-292';
-import { createYouTubeWorkspaceClient } from './youtube-workspace-client.js?v=phantom-live-20261209-292';
-import { createFacebookPagesClient } from './facebook-pages-client.js?v=phantom-live-20261209-292';
-import { createInstagramClient } from './instagram-client.js?v=phantom-live-20261209-292';
-import { summarizeGmail, summarizeYouTube, summarizeFacebook, summarizeInstagram, summarizeGeneric } from './channel-readiness-state.js?v=phantom-live-20261209-292';
+import { createGmailMailboxClient } from './gmail-mailbox-client.js?v=phantom-live-20261209-293';
+import { createYouTubeWorkspaceClient } from './youtube-workspace-client.js?v=phantom-live-20261209-293';
+import { createFacebookPagesClient } from './facebook-pages-client.js?v=phantom-live-20261209-293';
+import { createInstagramClient } from './instagram-client.js?v=phantom-live-20261209-293';
+import { summarizeGmail, summarizeYouTube, summarizeFacebook, summarizeInstagram, summarizeGeneric } from './channel-readiness-state.js?v=phantom-live-20261209-293';
 
 const PROVIDERS = Object.freeze(['gmail', 'youtube', 'facebook', 'instagram', 'tiktok', 'x', 'linkedin', 'pinterest']);
 const GENERIC = new Set(['tiktok', 'x', 'linkedin', 'pinterest']);
@@ -98,7 +98,8 @@ export function createChannelReadinessClient(options) {
     if (value.tenant_id !== tenantId) throw invalid();
     // Native providers in the generic catalog are never a fallback for native metadata.
     return { ok: true, tenant_id: tenantId, can_manage_accounts: value.can_manage_accounts,
-      social_connections: { providers: Array.isArray(value.social_connections?.providers) ? value.social_connections.providers.filter(row => GENERIC.has(row?.provider)) : null } };
+      social_connections: { schemaVersion: value.social_connections?.schemaVersion,
+        providers: Array.isArray(value.social_connections?.providers) ? value.social_connections.providers.filter(row => GENERIC.has(row?.provider)) : null } };
   }
   function refresh() {
     try { requireActive(); } catch (error) { return Promise.reject(error); }

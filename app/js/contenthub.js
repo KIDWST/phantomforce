@@ -1,4 +1,4 @@
-import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261209-292";
+import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261209-293";
 /* PhantomForce — Creator Hub: ideas, drafts, publishing, and planning for
    turning Media Lab assets or local uploads into real post records.
 
@@ -10,27 +10,27 @@ import {
   freshEditState, applyFilterPreset, renderBaseFrame,
   addBokehSpot, removeBokehSpotNear, removeBokehSpotAt, nearestBokehSpot, moveBokehSpot, resizeBokehSpot,
   setBokehMask, freshTextStyle, TEXT_FONTS, TEXT_PRESETS, applyTextPreset,
-} from "./imagefilters.js?v=phantom-live-20261209-292";
-import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261209-292";
-import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261209-292";
-import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261209-292";
-import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261209-292";
-import { renderAudienceContentEvidence } from "./social-audience-insights.js?v=phantom-live-20261209-292";
-import { createPublishAttemptController } from "./social-publish-attempt.js?v=phantom-live-20261209-292";
+} from "./imagefilters.js?v=phantom-live-20261209-293";
+import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261209-293";
+import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261209-293";
+import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261209-293";
+import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261209-293";
+import { renderAudienceContentEvidence } from "./social-audience-insights.js?v=phantom-live-20261209-293";
+import { createPublishAttemptController } from "./social-publish-attempt.js?v=phantom-live-20261209-293";
 import {
   freshComposition, compositionSnapshot, restoreComposition, addImageLayer, replaceImageLayerSource, addTextLayer, addColorLayer,
   duplicateLayer, removeSelectedLayers, moveLayerOrder, selectedLayers, selectLayer, selectAllLayers,
   loadCompositionImages, renderComposition, drawCompositionOverlay, drawDetectedSubjectOverlay, canvasPoint, hitTestLayer, hitTestResizeHandle,
   setCanvasPreset, zoomComposition, canvasPointToLayer, layerPointToCanvas,
   imageEditSnapshot, restoreImageEditSnapshot, pushEditorSnapshot,
-} from "./content-editor.js?v=phantom-live-20261209-292";
+} from "./content-editor.js?v=phantom-live-20261209-293";
 import {
   currentTenantId, currentWs, ctx, session, store, visible, workspaceStorageGetItem, workspaceStorageRemoveItem, workspaceStorageSetItem, wsName,
-} from "./store.js?v=phantom-live-20261209-292";
-import { socialConnectorsFromResponse, socialAccountConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261209-292";
-import { mountDeliverablesHandoff } from "./deliverables-handoff.js?v=phantom-live-20261209-292";
-import { mountContentDraftWorkspace, remapDraftMedia } from "./content-draft-composer.js?v=phantom-live-20261209-292";
-import { createContentDraft, normalizeContentDraft } from "./content-draft-variants.js?v=phantom-live-20261209-292";
+} from "./store.js?v=phantom-live-20261209-293";
+import { socialConnectorsFromResponse, socialAccountConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261209-293";
+import { mountDeliverablesHandoff } from "./deliverables-handoff.js?v=phantom-live-20261209-293";
+import { mountContentDraftWorkspace, remapDraftMedia } from "./content-draft-composer.js?v=phantom-live-20261209-293";
+import { createContentDraft, normalizeContentDraft } from "./content-draft-variants.js?v=phantom-live-20261209-293";
 
 const CH_KEY = "pf.contenthub.v2";
 const CH_LEGACY_SEED_QUARANTINE_KEY = "pf.contenthub.legacySeedQuarantine.v1";
@@ -684,22 +684,24 @@ async function ensurePublishAssetSynced(source) {
 
 let assetPullState = { tenant: "", pulled: false, pulling: false };
 if (typeof window !== "undefined") for (const event of ["pf:business-switch-start", "pf:session-change", "pagehide"]) window.addEventListener(event, () => { assetPullState.cancelled = true; assetPullState.controller?.abort(); chHandoffController?.destroy(); chDraftController?.destroy(); if (assetPullState.root?.isConnected) { const empty = document.createElement('div'); empty.dataset.chDeliverablesHandoff = ''; assetPullState.root.replaceChildren(empty); } });
-let chRenderedTenant = "";
+let chRenderedScope = "";
+const contentHubMounts = new WeakMap();
+const contentHomeTab = () => currentTenantId() === "client-chicagoshots" ? "library" : "publish";
 function syncCreatorTenant() {
-  const tenant = currentTenantId();
-  if (chRenderedTenant && chRenderedTenant !== tenant) {
+  const scope = creatorScope();
+  if (chRenderedScope && chRenderedScope !== scope) {
     chSelection.clear();
     chLightbox = null;
     chSelectAnchor = null;
     chLastDeleted = null;
     if (chLbKeyHandler) { document.removeEventListener("keydown", chLbKeyHandler); chLbKeyHandler = null; }
     if (chLibraryKeyHandler) { document.removeEventListener("keydown", chLibraryKeyHandler); chLibraryKeyHandler = null; }
-    chState.tab = "publish";
+    chState.tab = contentHomeTab();
     chState.platform = "all";
     chState.ctype = "all";
     chState.eng = "likes";
   }
-  chRenderedTenant = tenant;
+  chRenderedScope = scope;
 }
 
 /* Runs once per Content Hub mount: pulls the list of server-synced assets
@@ -736,7 +738,7 @@ async function pullSyncedAssetsOnce(el, opts, force = false) {
   if (assetPullState.tenant !== scope) { assetPullState.controller?.abort(); assetPullState = { tenant: scope, pulled: false, pulling: false, error: '', denied: false }; }
   if (assetPullState.pulling || !force && (assetPullState.pulled || assetPullState.error)) return;
   const state = assetPullState, controller = new AbortController();state.controller=controller;state.root=el;state.pulling=true;state.error='';state.denied=false;state.cancelled=false;
-  const timer=setTimeout(()=>controller.abort(),20000);let mergedAny=false,failed=0;
+  const timer=setTimeout(()=>controller.abort(),20000);let failed=0;
   try {
     const result=await readDeliverablesSource(`/phantom-ai/content/assets?tenant_id=${encodeURIComponent(nativeTenant)}`,scope,controller);assertCreatorScope(scope);
     if(!Array.isArray(result.assets)||result.assets.length>1000)throw new Error('The saved-media list could not be verified.');
@@ -748,12 +750,12 @@ async function pullSyncedAssetsOnce(el, opts, force = false) {
         const file=await readDeliverablesSource(`/phantom-ai/content/assets/${encodeURIComponent(remote.id)}/file?tenant_id=${encodeURIComponent(nativeTenant)}`,scope,controller);assertCreatorScope(scope);
         if(file.asset?.id!==remote.id||file.asset?.owner_scope!==nativeTenant||file.asset?.mime_type!==remote.mime_type||Number.isSafeInteger(remote.version)&&file.asset?.version!==remote.version||!String(file.image||'').toLowerCase().startsWith('data:'+remote.mime_type.toLowerCase()+';base64,'))throw new Error('The saved original could not be verified.');
         const added=registerContentAsset({id:`synced-${remote.id}`,type:remote.mime_type.startsWith('video/')?'video':'image',title:String(remote.original_name||'Saved media').replace(/\.[^.]+$/u,''),prompt:'',source:'Cross-device sync',url:file.image,createdAt:Date.parse(remote.created_at)||Date.now(),saved:true,syncedId:remote.id},{skipSync:true});
-        if(added?.asset){known.add(remote.id);mergedAny=true;}else failed++;
+        if(added?.asset)known.add(remote.id);else failed++;
       } catch(error) { assertCreatorScope(scope);if([401,403].includes(error.status))throw error;failed++; }
     }
     state.pulled=failed===0;state.error=failed?`${failed} saved file${failed===1?' could':'s could'} not be loaded. Retry saved files to recover missing originals.`:'';
   } catch(error) { if(scope!==creatorScope()||state!==assetPullState||state.cancelled)return;state.pulled=false;state.error=state.denied?state.error:'Saved media could not be checked. Retry saved files; local working files were preserved.'; }
-  finally {clearTimeout(timer);if(scope===creatorScope()&&state===assetPullState){state.pulling=false;state.controller=null;if(!state.cancelled&&el.isConnected&&(state.denied||['library','publish'].includes(chState.tab))&&(mergedAny||state.error||force))renderContentHub(el,opts);}}
+  finally {clearTimeout(timer);if(scope===creatorScope()&&state===assetPullState){state.pulling=false;state.controller=null;if(!state.cancelled&&el.isConnected&&(state.denied||['library','publish'].includes(chState.tab)))renderContentHub(el,opts);}}
 }
 export function contentAssetStats(items = loadContentAssets()) {
   const bytes = items.reduce((sum, asset) => sum + assetBytes(asset), 0);
@@ -1122,6 +1124,12 @@ export function renderContentHub(el, opts = {}) {
   chHandoffController?.destroy(); chHandoffController = null;
   chDraftController?.destroy(); chDraftController = null;
   syncCreatorTenant();
+  const scope = creatorScope();
+  if (contentHubMounts.get(el) !== scope) {
+    contentHubMounts.set(el, scope);
+    chState.tab = contentHomeTab();
+    chState.ctype = "all";
+  }
   if (assetPullState.tenant === creatorScope() && assetPullState.denied) {
     el.innerHTML = '<section class="ch-card"><p role="alert">Current workspace access is required. Sign in again, then retry saved files. Local drafts were preserved.</p><button type="button" class="ch-tool" data-ch-sync-assets>Retry saved files</button></section>';
     el.querySelector('[data-ch-sync-assets]').addEventListener('click', event => { event.currentTarget.disabled = true; void pullSyncedAssetsOnce(el, opts, true); });
@@ -1131,7 +1139,10 @@ export function renderContentHub(el, opts = {}) {
   try {
     const requestedTab = workspaceStorageGetItem(CH_OPEN_TAB_KEY, { migrateGlobal: false });
     if (requestedTab === "production") chState.tab = "drafts";
-    else if (requestedTab && ["ideas", "drafts", "library", "publish", "calendar"].includes(requestedTab)) chState.tab = requestedTab;
+    else if (requestedTab && ["ideas", "drafts", "library", "publish", "calendar"].includes(requestedTab)) {
+      chState.tab = requestedTab;
+      if (requestedTab === "library") chState.ctype = "all";
+    }
     if (requestedTab) workspaceStorageRemoveItem(CH_OPEN_TAB_KEY);
     requestedAssetId = workspaceStorageGetItem(CH_OPEN_ASSET_KEY, { migrateGlobal: false }) || "";
     if (requestedAssetId) workspaceStorageRemoveItem(CH_OPEN_ASSET_KEY);
@@ -1147,21 +1158,19 @@ export function renderContentHub(el, opts = {}) {
       chState.ctype = "all";
     }
   }
-  const mediaStats = contentAssetStats(mediaAssets);
-  const ideas = activeIdeas();
   const scheduled = data.posts.filter((p) => p.status === "scheduled" && !isRemoved(`schedule:${p.id}`)).length;
   const publishDrafts = loadPublishDrafts();
-  if (!["ideas", "drafts", "library", "publish", "calendar"].includes(chState.tab)) chState.tab = "publish";
-  const tabs = [["ideas", "Ideas"], ["drafts", "Drafts"], ["library", "Deliverables"], ["publish", "Publish"], ["calendar", "Planner"]];
+  if (!["ideas", "drafts", "library", "publish", "calendar"].includes(chState.tab)) chState.tab = contentHomeTab();
+  const tabs = [["ideas", "Ideas"], ["drafts", "Drafts", publishDrafts.length], ["library", "Deliverables"], ["publish", "Publish"], ["calendar", "Planner", scheduled]];
+  if (currentTenantId() === "client-chicagoshots") tabs.unshift(...tabs.splice(2, 2));
   el.innerHTML = `
     <div class="ch">
       <section class="ch-workbar">
-        <div><h3>Creator Hub</h3><span>${esc(wsName(currentWs()))} · ${esc(tabs.find(([id]) => id === chState.tab)?.[1] || "Publish")}</span></div>
-        <div class="ch-tenant-actions"><span class="ch-tenant-pill">Isolated workspace</span><button class="btn btn-primary" data-open-ws="media">Open Media Pool</button></div>
+        <div><h3>${currentTenantId() === "client-chicagoshots" ? "Deliverables library" : "Creator Hub"}</h3></div>
+        <div class="ch-tenant-actions"><button class="btn" data-open-ws="media">Open Media Lab</button></div>
       </section>
-      <div class="ch-tabs">
-        ${tabs.map(([id, l]) => `<button class="ch-tab ${chState.tab === id ? "is-active" : ""}" data-ch-tab="${id}">${l}</button>`).join("")}
-        <span class="ch-src">${ideas.length} ideas · ${publishDrafts.length} post drafts · ${scheduled} scheduled · ${mediaAssets.length} Media Pool items · ${formatBytes(mediaStats.bytes)}/${formatBytes(mediaStats.budgetBytes)}</span>
+      <div class="ch-tabs" aria-label="Deliverables views">
+        ${tabs.map(([id, label, count]) => `<button type="button" class="ch-tab ${chState.tab === id ? "is-active" : ""}" aria-pressed="${chState.tab === id}" data-ch-tab="${id}">${label}${Number.isInteger(count) ? ` <span class="ch-tab-count">${count}</span>` : ""}</button>`).join("")}
       </div>
       <div class="ch-body" data-ch-body></div>
     </div>
@@ -2135,6 +2144,10 @@ function wirePostPublish(body, data, assets, esc, root, opts, drafts = []) {
 function renderContentLibrary(body, data, esc, root, opts) {
   const assets = loadContentAssets();
   const stats = contentAssetStats(assets);
+  const savedVideos = assets.filter(({ type }) => type === "video").length;
+  const savedPhotos = assets.filter(({ type }) => type === "image").length;
+  const sourcesPending = (assetPullState.pulling || assetPullState.error) && !assets.length;
+  const mediaFilters = [["all", "All media", stats.count], ["image", "Photos", savedPhotos], ["video", "Videos", savedVideos]];
   const assetFilter = (asset) => chState.ctype === "all" || asset.type === chState.ctype || (asset.type === "video" && ["reel", "short"].includes(chState.ctype));
   const shownAssets = assets.filter(assetFilter);
   const rows = data.posts.filter((p) => !isRemoved(`post:${p.id}`)).slice(0, 18);
@@ -2148,13 +2161,15 @@ function renderContentLibrary(body, data, esc, root, opts) {
       <div class="ch-card-h ch-library-head">
         <div>
           <h3>Deliverables</h3>
-          <span class="ch-src">Photos and videos from Media Lab or your device.</span>
-          <span class="ch-library-retention">${CONTENT_ASSET_LIMITS.retentionDays ? `Library retention: ${CONTENT_ASSET_LIMITS.retentionDays} days. Download files you need to keep.` : 'No library expiry set. Browser storage limits still apply.'}</span>
         </div>
-        <div class="ch-storage">
+        <div class="ch-storage" title="${CONTENT_ASSET_LIMITS.retentionDays ? `Browser previews kept for ${CONTENT_ASSET_LIMITS.retentionDays} days` : "Browser preview storage"}">
+          <span>Preview storage</span>
           <span>${formatBytes(stats.bytes)} / ${formatBytes(stats.budgetBytes)}</span>
           <i><b style="width:${stats.percent}%"></b></i>
         </div>
+      </div>
+      <div class="ch-library-totals" role="group" aria-label="Media type">
+        ${mediaFilters.map(([id, label, count]) => `<button type="button" aria-pressed="${chState.ctype === id}" data-ch-library-kind="${id}"><span>${label}</span><strong>${sourcesPending ? "—" : count}</strong><i aria-hidden="true" style="--share:${stats.count ? count / stats.count * 100 : 0}%"></i></button>`).join("")}
       </div>
       <div class="ch-library-actions ch-library-workbench" data-ch-library-actions>
         <div class="ch-library-primary">
@@ -2194,13 +2209,13 @@ function renderContentLibrary(body, data, esc, root, opts) {
       ${chState.selectMode || chSelection.size ? `<div class="ch-select-summary ch-library-selection" role="status">
           <b>${chSelection.size ? `${chSelection.size} selected` : "Selection tools"}</b>
           <span>${selectedAssets} media · ${selectedPosts} posts. Shift/Ctrl selects ranges.</span>
-        </div>` : '<p class="ch-library-selection-hint">Select media to prepare a handoff or use the other file and editing actions.</p>'}
+        </div>` : ""}
       ${shownAssets.length ? `<div class="ch-asset-grid">${shownAssets.map((asset) => contentAssetCard(asset, esc)).join("")}</div>`
-      : `<p class="empty-line">${assetPullState.pulling ? "Checking saved originals for this workspace…" : assetPullState.error ? "Saved originals could not be verified. Retry saved files; files already on this device were preserved." : "No deliverables yet. Add photos or videos from your device, or save a creation from Media Lab."}</p>`}
+      : `<div class="ch-library-empty"><b>${assetPullState.pulling ? "Checking saved originals…" : assetPullState.error ? "Saved originals could not be verified." : assets.length ? `No ${chState.ctype === "video" ? "videos" : "photos"} in this view` : "No deliverables yet"}</b>${!sourcesPending && !assets.length ? '<p>Add a photo or video to preview it, prepare a client handoff, or make a post.</p><button type="button" class="ch-tool ch-tool-primary" data-ch-library-add>Add media</button>' : ""}</div>`}
       ${stats.trimmed ? `<p class="ch-src">Space saver active: ${stats.trimmed} older/heavier preview${stats.trimmed === 1 ? "" : "s"} kept as metadata only.</p>` : ""}
     </section>
     <div data-ch-deliverables-handoff></div>
-    <div class="ch-grid ch-grid-lg">${shownPosts.map((p) => postCard(p, esc, { creator: true })).join("")}</div>`;
+    ${shownPosts.length ? `<section class="ch-card ch-library-post-history"><h3>Post history</h3><div class="ch-grid ch-grid-lg">${shownPosts.map((p) => postCard(p, esc, { creator: true })).join("")}</div></section>` : ""}`;
   const handoffTenant = currentTenantId(), handoffIdentity = ctx.session;
   chHandoffController = mountDeliverablesHandoff(body.querySelector('[data-ch-deliverables-handoff]'), {
     tenantId: handoffTenant, getTenant: currentTenantId, getToken: () => session.token(), getSessionId: () => ctx.session?.sessionId || '', getIdentity: () => ctx.session,
@@ -2209,14 +2224,20 @@ function renderContentLibrary(body, data, esc, root, opts) {
     selectedIds: () => selectedLibraryItems(loadContent(), loadContentAssets()).filter(item => item.kind === 'asset').map(item => item.id),
   });
   wireLibraryActions(body, data, assets, shownAssets, shownPosts, esc, root, opts);
+  body.querySelectorAll("[data-ch-library-kind]").forEach((button) => button.onclick = () => {
+    chState.ctype = button.dataset.chLibraryKind;
+    renderContentHub(root, opts);
+    root.querySelector(`[data-ch-library-kind="${chState.ctype}"]`)?.focus();
+  });
+  body.querySelector('[data-ch-library-add]')?.addEventListener('click', () => body.querySelector('[data-ch-upload-input]')?.click());
   body.querySelector('[data-ch-sync-assets]')?.addEventListener('click', event => { event.currentTarget.disabled = true; void pullSyncedAssetsOnce(root, opts, true); });
   wirePostCards(body, data, esc, root, opts);
 }
 function contentAssetCard(asset, esc) {
-  const hasUrl = !!asset.url;
+  const url = contentAssetDisplayUrl(asset);
+  const hasUrl = !!url;
   const typeLabel = asset.type === "video" ? "Video" : "Image";
-  const prompt = asset.prompt || "No prompt saved.";
-  const meta = asset.type === "video" ? "Media Lab video" : "Media Lab image";
+  const meta = asset.source || typeLabel;
   const key = selectionKey("asset", asset.id);
   const selected = chSelection.has(key);
   const flags = [asset.saved ? "saved" : "", asset.batchLabel ? asset.batchLabel : "", asset.aiEditPlan ? "AI edit plan" : ""].filter(Boolean);
@@ -2225,15 +2246,15 @@ function contentAssetCard(asset, esc) {
     <span class="ch-select-box" data-ch-select-hit aria-hidden="true">${selected ? "✓" : ""}</span>
     <span class="ch-asset-thumb ${hasUrl ? "has-real-media" : "is-missing-media"}" style="${hasUrl ? "" : assetBg(asset)}">
       ${hasUrl ? (asset.type === "video"
-        ? `<video src="${esc(asset.url)}" muted playsinline preload="metadata"></video>`
-        : `<img src="${esc(asset.url)}" alt="${esc(asset.title)}" loading="lazy"/>`) : `<em>${asset.syncedId ? "synced · loading preview" : "preview unavailable"}</em>`}
+        ? `<video src="${esc(url)}" muted playsinline preload="metadata"></video>`
+        : `<img src="${esc(url)}" alt="${esc(asset.title)}" loading="lazy"/>`) : `<em>${asset.syncedId ? "Open to load preview" : "Preview unavailable"}</em>`}
       ${asset.type === "video" ? `<span class="ch-post-play">▶</span>` : ""}
       <b>${typeLabel}</b>
     </span>
     <span class="ch-asset-body">
       <strong>${esc(asset.title)}</strong>
       <small>${esc(meta)} · ${expiresText(asset)} · ${formatBytes(assetBytes(asset))}${flags.length ? ` · ${flags.map((flag) => esc(flag)).join(" · ")}` : ""}</small>
-      <span>${esc(prompt)}</span>
+      ${asset.prompt ? `<span>${esc(asset.prompt)}</span>` : ""}
     </span>
   </article>`;
 }

@@ -2,10 +2,10 @@
    The browser never asks for developer credentials. Connect is enabled only
    when the server can create a real, signed authorization handoff. */
 
-import { renderSocialSettings } from "./social-settings.js?v=phantom-live-20261209-292";
-import { currentTenantId, session } from "./store.js?v=phantom-live-20261209-292";
-import { renderGmailMailboxSettings } from "./gmail-mailbox-settings.js?v=phantom-live-20261209-292";
-import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261209-292";
+import { renderSocialSettings } from "./social-settings.js?v=phantom-live-20261209-293";
+import { currentTenantId, session } from "./store.js?v=phantom-live-20261209-293";
+import { renderGmailMailboxSettings } from "./gmail-mailbox-settings.js?v=phantom-live-20261209-293";
+import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261209-293";
 
 const emptyConnectionState = () => ({ loaded: false, loadedAt: 0, loading: false, error: "", connectors: [], emailExecution: null, notice: "", busyId: "" });
 let connectionState = emptyConnectionState();
@@ -316,6 +316,7 @@ export function renderConnectionCenter(el, opts = {}) {
       <div class="set-connect-hero-actions">${focusMode ? `<button class="btn btn-quiet" type="button" data-connections-clear-focus>Show all connections</button>` : ""}<button class="btn btn-primary" type="button" data-connections-diagnose ${connectionState.loading ? "disabled" : ""}>${connectionState.loading ? "Checking…" : focusMode ? "Recheck inbox" : "Diagnose & recheck all"}</button>${focusMode ? "" : `<button class="btn btn-quiet" type="button" data-connections-refresh ${connectionState.loading ? "disabled" : ""}>Refresh</button>`}</div>
     </section>
     ${focusMode ? "" : `<section class="set-connect-health" aria-label="Connection health"><span><b>${health.active}</b><i>Active</i></span><span><b>${health.ready}</b><i>Ready to connect</i></span><span class="${health.attention ? "is-attention" : "is-clear"}"><b>${health.attention}</b><i>Needs owner</i></span><span><b>${health.checking}</b><i>Checking</i></span></section>`}
+    ${!focusMode && currentTenantId() === 'client-chicagoshots' ? '<section class="set-section"><h3>Channel settings</h3><p class="set-note">Check social and mailbox status, website tracking, and intake connections.</p><button type="button" class="btn" data-workspace-channel-settings>Open channel settings</button></section>' : ''}
     ${connectionState.notice ? `<div class="set-social-notice">${esc(connectionState.notice)}</div>` : ""}
     ${connectionState.error ? `<div class="set-social-notice">${esc(connectionState.error)}</div>` : ""}
     <div data-gmail-mailbox-settings></div>
@@ -336,6 +337,9 @@ export function renderConnectionCenter(el, opts = {}) {
   });
 
   el.querySelector("[data-connections-refresh]")?.addEventListener("click", () => void refreshConnections({ force: true }));
+  el.querySelector('[data-workspace-channel-settings]')?.addEventListener('click', () => {
+    if (currentTenantId() === 'client-chicagoshots') (opts.openWorkspace || opts.navigate)?.('business-channels');
+  });
   el.querySelector("[data-connections-diagnose]")?.addEventListener("click", () => void diagnoseConnections());
   el.querySelector("[data-connections-clear-focus]")?.addEventListener("click", () => {
     if (typeof opts.onClearFocus === "function") opts.onClearFocus();

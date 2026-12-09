@@ -1,8 +1,8 @@
 /* The existing Facebook card owns this child controller. No legacy account
  * catalog or browser persistence carries these Page identities or OAuth data. */
-import { currentTenantId, session } from "./store.js?v=phantom-live-20261209-292";
-import { createFacebookPagesClient, createFacebookPopupFlow, facebookPostReactionCandidateId } from "./facebook-pages-client.js?v=phantom-live-20261209-292";
-import { createAnalyticsSourceClient } from "./analytics-source-client.js?v=phantom-live-20261209-292";
+import { currentTenantId, session } from "./store.js?v=phantom-live-20261209-293";
+import { createFacebookPagesClient, createFacebookPopupFlow, facebookPostReactionCandidateId } from "./facebook-pages-client.js?v=phantom-live-20261209-293";
+import { createAnalyticsSourceClient } from "./analytics-source-client.js?v=phantom-live-20261209-293";
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const date = value => Number.isFinite(Date.parse(value || "")) ? new Date(value).toLocaleString() : "Not synced yet";
 const safeLink = value => { try { const url = new URL(value); return url.protocol === "https:" && !url.username && !url.password && ["facebook.com", "fb.com"].some(host => url.hostname === host || url.hostname.endsWith("." + host)) ? url.href : ""; } catch { return ""; } };
@@ -10,12 +10,18 @@ export function renderFacebookPagesSettings(el, opts = {}) {
   const getTenant = opts.getTenant || currentTenantId, tenantId = getTenant(), now = opts.now || Date.now; let disposed = false, flow, loadVersion = 0, analyticsClient = null, expiryTimer = null;
   const state = { data: null, loading: true, busy: "", error: "", notice: "", confirm: "", reconnectId: "", reconnectFeatures: null, selectionVersions: new Map(), reactions: new Map(), draft: { appKey: "", comments: true, analytics: true, liveUpdates: false, autoSync: false, share: false } };
   const client = createFacebookPagesClient({ tenantId, getTenant, getToken: opts.getToken || (() => session.token?.() || ""), getSessionId: opts.getSessionId || (() => session.get?.()?.sessionId || ""),
-    fetcher: opts.fetcher, eventTarget: opts.eventTarget, isActive: () => !disposed && el.isConnected, onInvalidate: () => { flow?.destroy(); analyticsClient?.destroy(); clearTimeout(expiryTimer); state.data = null; state.selectionVersions.clear(); state.reactions.clear(); if (!disposed) { disposed = true; el.replaceChildren(); } } });
+    fetcher: opts.fetcher, eventTarget: opts.eventTarget, isActive: () => !disposed && el.isConnected, onInvalidate: () => { flow?.destroy(); analyticsClient?.destroy(); clearTimeout(expiryTimer); state.data = null; state.selectionVersions.clear(); state.reactions.clear(); if (!disposed) { disposed = true; el.replaceChildren(); opts.onConnectionStatus?.(null); } } });
   flow = createFacebookPopupFlow({ client, windowObject: opts.windowObject, wait: opts.wait, onNotice: notice => { if (client.active()) { state.notice = notice; paint(); } } });
   const records = () => state.data?.records || [], attempts = () => state.data?.pendingAuthorizations || [];
   const controller = { refresh, destroy() { if (disposed) return; disposed = true; flow.destroy(); analyticsClient?.destroy(); clearTimeout(expiryTimer); client.destroy(); state.data = null; state.selectionVersions.clear(); state.reactions.clear(); el.replaceChildren(); } };
   async function refresh() { if (!client.active()) return; const generation = ++loadVersion; state.loading = true; state.error = ""; paint(); try { const value = await client.load(); if (client.active() && generation === loadVersion) { state.data = value; for (const [id, saved] of state.reactions) { const row = value.records.find(row => row.recordId === id); if (!row?.access.read || row.version !== saved.version) state.reactions.delete(id); else if (saved.data && row.cacheRevision !== saved.data.cacheRevision) { saved.data = null; saved.posts = []; saved.loading = false; saved.error = "Saved Page data changed. Reload post reactions."; saved.generation++; } } opts.onCount?.(value.records.filter(row => row.access.read).length); } }
-    catch (error) { if (client.active() && generation === loadVersion) { state.data = null; state.error = error.message; opts.onCount?.(0); } } finally { if (client.active() && generation === loadVersion) { state.loading = false; paint(); } } }
+    catch (error) { if (client.active() && generation === loadVersion) { state.data = null; state.error = error.message; opts.onCount?.(0); } } finally { if (client.active() && generation === loadVersion) {
+      state.loading = false; paint();
+      opts.onConnectionStatus?.(state.data ? {
+        authorized: records().filter(record => record.access.read).length,
+        setupRequired: state.data.readiness.state === "configuration_required",
+      } : null);
+    } } }
   function receive(receipt) {
     if (!receipt?.attempt || !client.active()) return;
     state.selectionVersions.set(receipt.attempt.attemptId, receipt.connectionVersion);

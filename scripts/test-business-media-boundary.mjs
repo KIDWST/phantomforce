@@ -19,6 +19,11 @@ let upstreamCalls = 0;
 const api = createServer((req, res) => {
   upstreamCalls += 1;
   res.setHeader("content-type", "application/json");
+  if (/^\/api\/(?:media-generation|content-publications)(?:\/|\?|$)/u.test(req.url) && !req.headers.authorization) {
+    res.writeHead(401);
+    res.end(JSON.stringify({ error: "auth_required" }));
+    return;
+  }
   res.end(JSON.stringify(req.url === "/session" ? { session: { id: "owner-test", canManageAccess: true } } : { ok: true, path: req.url, scope: req.headers["x-phantomforce-business"], authenticated: req.headers.authorization === "Bearer proxy-fixture" }));
 });
 api.listen(0, "127.0.0.1");
@@ -58,7 +63,32 @@ try {
     assert.equal(response.status, 200);
     assert.deepEqual(await response.json(), { ok: true, path, scope: "occasionally-odd", authenticated: true });
   }
-  console.log(JSON.stringify({ suite: "business-media-boundary", passed: 27, providersCalled: 0 }));
+  const routes = [
+    ["GET", "/api/media-generation/jobs?tenant_id=client-chicagoshots"],
+    ["POST", "/api/media-generation/jobs"],
+    ["PATCH", "/api/media-generation/jobs/private-job"],
+    ["POST", "/api/media-generation/jobs/private-job/retry"],
+    ["GET", "/api/content-publications?tenant_id=client-chicagoshots"],
+    ["POST", "/api/content-publications"],
+    ["POST", "/api/content-publications/private-post/approve"],
+    ["POST", "/api/content-publications/private-post/reconcile"],
+    ["DELETE", "/api/content-publications/private-post"],
+  ];
+  for (const [method, path] of routes) {
+    const denied = await fetch(base + path, { method });
+    assert.equal(denied.status, 401, `${method} ${path} delegates authorization to the API`);
+    assert.deepEqual(await denied.json(), { error: "auth_required" });
+    const forwarded = await fetch(base + path, { method, headers: { Authorization: "Bearer proxy-fixture", "x-phantomforce-business": "client-chicagoshots" } });
+    assert.equal(forwarded.status, 200);
+    assert.deepEqual(await forwarded.json(), { ok: true, path, scope: "client-chicagoshots", authenticated: true });
+  }
+  const requestsBeforeUnknownRoutes = upstreamCalls;
+  for (const path of ["/api/media-generation/jobs-other", "/api/media-generation/jobs/private-job/other", "/api/content-publications/private-post/other"]) {
+    const response = await fetch(base + path);
+    assert.equal(response.ok, false);
+  }
+  assert.equal(upstreamCalls, requestsBeforeUnknownRoutes, "Only exact media and publishing operations are proxied");
+  console.log(JSON.stringify({ suite: "business-media-boundary", forwardedMediaAndPublishingRoutes: routes.length, providersCalled: 0 }));
 } finally {
   child.kill();
   await new Promise((resolve) => api.close(resolve));

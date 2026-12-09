@@ -62,6 +62,7 @@ export function mountMetricoolVideoLibrary(root, options) {
   const active = () => !disposed && (options.isActive?.() ?? true) && client.active();
   const current = () => options.getContext();
   const canRead = value => value?.canManage && value.canWrite && value.connection.selectedBrand && !value.connection.pending;
+  const canRefresh = () => canRead(context) && (options.canRefresh?.() ?? true);
   function destroy() { if (disposed) return; disposed = true; generation++; reports.clear(); errors.clear(); root.replaceChildren(); }
   function button(label, action, key, disabled = false) { const node = el('button', 'btn', label); node.type = 'button'; node.disabled = disabled; node.dataset.videoFocus = key; node.addEventListener('click', action); return node; }
   function sync() {
@@ -73,7 +74,7 @@ export function mountMetricoolVideoLibrary(root, options) {
     if (selected && ![...reports.values()].some(report => report.rows.some(row => row.id === selected))) selected = '';
   }
   async function refresh(network) {
-    sync(); if (!active() || busy || !canRead(context)) return;
+    sync(); if (!active() || busy || !canRefresh()) return;
     const own = ++generation, brandId = scope, range = days; busy = true; notice = ''; progress = 'Checking connected accounts…'; paint(); options.onBusy?.(true);
     const live = () => active() && generation === own && current()?.connection.selectedBrand?.id === brandId;
     try {
@@ -92,8 +93,7 @@ export function mountMetricoolVideoLibrary(root, options) {
           if (!live() || failure.name === 'AbortError') return;
           let metadata; try { metadata = await client.load(); } catch { reports.clear(); errors.clear(); selected = ''; notice = 'Current access could not be verified. Reopen Analytics.'; break; }
           if (!live()) return; options.onMetadata(metadata); sync(); if (!live() || !canRead(context)) break;
-          reports.delete(target); if (selected && ![...reports.values()].some(report => report.rows.some(row => row.id === selected))) selected = '';
-          errors.set(target, failure.status === 409 ? 'The connection changed. Retry after checking its current status.' : failure.status === 429 ? 'Metricool is limiting requests. Try this network again later.' : 'The video report was not returned. Retry this network.');
+          errors.set(target, failure.status === 409 ? 'The connection changed. Retry after checking its current status.' : failure.status === 429 ? 'Metricool is limiting requests. Try this network again later.' : failure.code === 'metricool_timeout' ? 'The report timed out.' : 'The video report was not returned.');
           if ([409, 429].includes(failure.status)) break;
         }
         paint();
@@ -123,19 +123,26 @@ export function mountMetricoolVideoLibrary(root, options) {
     const focused = document.activeElement, focusKey = root.contains(focused) ? focused?.dataset.videoFocus : '', caret = focusKey && typeof focused.selectionStart === 'number' ? [focused.selectionStart, focused.selectionEnd] : null;
     const section = el('section', 'metricool-video-library'); section.dataset.videoLibrary = ''; section.setAttribute('aria-label', 'Published video library'); section.setAttribute('aria-busy', String(busy));
     const header = el('header', 'metricool-video-heading'), heading = el('div'); heading.append(el('p', 'metricool-eyebrow', 'Content performance'), el('h3', '', 'Published videos')); header.append(heading);
-    if (canRead(context)) { const reload = button(busy ? 'Loading…' : '↻ Refresh videos', () => void refresh(), 'refresh-all', busy); reload.dataset.videoRefresh = 'all'; header.append(reload); } section.append(header);
+    if (canRead(context)) { const reload = button(busy ? 'Loading…' : '↻ Refresh videos', () => void refresh(), 'refresh-all', busy || !canRefresh()); reload.dataset.videoRefresh = 'all'; header.append(reload); } section.append(header);
     const controls = el('div', 'metricool-video-controls'), [searchField, searchInput] = field('Find a video', 'input', 'search'); searchInput.type = 'search'; searchInput.placeholder = 'Search titles and captions'; searchInput.value = search; searchInput.dataset.videoSearch = ''; searchInput.addEventListener('input', () => { search = searchInput.value; page = 0; paint(); }); controls.append(searchField);
     const [platformField, platformInput] = field('Network', 'select', 'platform'); platformInput.dataset.videoPlatform = ''; for (const key of ['all', ...Object.keys(NETWORKS)]) { const option = el('option', '', key === 'all' ? 'All networks' : NETWORKS[key]); option.value = key; platformInput.append(option); } platformInput.value = platform; platformInput.addEventListener('change', () => { platform = platformInput.value; page = 0; paint(); }); controls.append(platformField);
-    const [rangeField, rangeInput] = field('Report window', 'select', 'range'); rangeInput.dataset.videoRange = ''; rangeInput.disabled = busy || !canRead(context); for (const range of RANGES) { const option = el('option', '', 'Last ' + range + ' days'); option.value = String(range); rangeInput.append(option); } rangeInput.value = String(days); rangeInput.addEventListener('change', () => { days = Number(rangeInput.value); page = 0; reports.clear(); errors.clear(); selected = ''; void refresh(); }); controls.append(rangeField);
+    const [rangeField, rangeInput] = field('Report window', 'select', 'range'); rangeInput.dataset.videoRange = ''; rangeInput.disabled = busy || !canRefresh(); for (const range of RANGES) { const option = el('option', '', 'Last ' + range + ' days'); option.value = String(range); rangeInput.append(option); } rangeInput.value = String(days); rangeInput.addEventListener('change', () => { days = Number(rangeInput.value); page = 0; reports.clear(); errors.clear(); selected = ''; void refresh(); }); controls.append(rangeField);
     const [sortField, sortInput] = field('Sort', 'select', 'sort'); sortInput.dataset.videoSort = ''; for (const [key, label] of [['newest', 'Newest published'], ['oldest', 'Oldest published'], ['views', 'Reported views']]) { const option = el('option', '', label); option.value = key; sortInput.append(option); } sortInput.value = sort; sortInput.addEventListener('change', () => { sort = sortInput.value; page = 0; paint(); }); controls.append(sortField); section.append(controls);
-    const status = el('p', 'metricool-video-status', progress || notice || (!canRead(context) ? 'Video reports require current account access in the PhantomForce app. Overview retains any authorized saved account reports.' : 'Reports cover the provider’s returned content window, not a complete account archive.')); status.setAttribute('role', 'status'); section.append(status);
+    const status = el('p', 'metricool-video-status', progress || notice || (!canRead(context) ? 'Video reports require current account access in the PhantomForce app.' : !canRefresh() ? 'Wait for the account reports to finish refreshing.' : 'Showing videos returned by Metricool for the selected window.')); status.setAttribute('role', 'status'); section.append(status);
     section.append(el('p', 'metricool-video-note', 'Available history depends on your Metricool plan and network. A longer report window does not unlock older data.'));
     const coverage = el('div', 'metricool-video-coverage');
-    for (const key of context?.connection.networks || []) { const report = reports.get(key), block = el('div', 'metricool-video-coverage-item'); block.append(el('strong', '', NETWORKS[key]), el('span', '', errors.get(key) || (report ? report.rows.length + ' returned' + (report.truncated ? ' · truncated' : report.coverage.unavailableConnectors.length ? ' · partial coverage' : '') + ' · ' + report.from + ' – ' + report.to : busy ? 'Waiting for report' : 'Not loaded'))); if (errors.has(key) && canRead(context)) { const retry = button('Retry', () => void refresh(key), 'retry-' + key, busy); retry.dataset.videoRefresh = key; block.append(retry); } coverage.append(block); } section.append(coverage);
+    for (const key of context?.connection.networks || []) {
+      const report = reports.get(key), error = errors.get(key), block = el('div', 'metricool-video-coverage-item');
+      const returned = report && (report.rows.length + ' returned' + (report.truncated ? ' · truncated' : report.coverage.unavailableConnectors.length ? ' · partial coverage' : '') + ' · ' + report.from + ' – ' + report.to);
+      block.append(el('strong', '', NETWORKS[key]), el('span', '', error ? error + (returned ? ' Previous report: ' + returned : '') : returned || (busy ? 'Waiting for report' : 'Available to request')));
+      if (error && canRead(context)) { const retry = button('Retry', () => void refresh(key), 'retry-' + key, busy || !canRefresh()); retry.dataset.videoRefresh = key; block.append(retry); }
+      coverage.append(block);
+    }
+    section.append(coverage);
     const rows = selectMetricoolVideos([...reports.values()], { search, platform, sort }), pageCount = Math.ceil(rows.length / 25); page = Math.min(page, Math.max(0, pageCount - 1));
-    section.append(el('p', 'metricool-video-result-count', rows.length + ' matching returned videos' + (reports.size ? ' · ' + reports.size + ' network reports' : '')));
+    if (reports.size) section.append(el('p', 'metricool-video-result-count', rows.length + ' matching returned videos · ' + reports.size + ' network reports'));
     const layout = el('div', 'metricool-video-layout' + (selected ? ' has-selection' : '')), list = el('div', 'metricool-video-list');
-    if (!rows.length) list.append(el('p', 'metricool-video-empty', reports.size ? search || platform !== 'all' ? 'No returned videos match these filters.' : 'No video rows were returned for this window. This does not mean the accounts have no published videos. Try a wider publication window or refresh a network.' : busy ? 'Loading the connected networks one at a time. Returned videos will appear here.' : 'Refresh videos to request published-content reports from your connected networks.'));
+    if (!rows.length) list.append(el('p', 'metricool-video-empty', busy ? 'Returned videos will appear as each network finishes.' : reports.size ? search || platform !== 'all' ? 'No returned videos match these filters.' : 'No video rows were returned for this window. Try a wider publication window or refresh a network.' : errors.size ? 'Retry an individual network to load its report.' : 'Refresh videos to request published-content reports from your connected networks.'));
     else {
       const region = el('div', 'metricool-video-table-wrap'); region.tabIndex = 0; region.setAttribute('role', 'region'); region.setAttribute('aria-label', 'Video performance table');
       const table = el('table', 'metricool-video-table'), head = el('thead'), headings = el('tr'); for (const label of ['Video', 'Published', 'Views', 'Watch time', 'Interactions']) { const th = el('th', '', label); th.scope = 'col'; headings.append(th); } head.append(headings); const body = el('tbody');
@@ -145,6 +152,14 @@ export function mountMetricoolVideoLibrary(root, options) {
     layout.append(list); const selectedRow = [...reports.values()].flatMap(report => report.rows).find(row => row.id === selected); if (selectedRow) layout.append(detail(selectedRow)); section.append(layout); root.replaceChildren(section);
     if (focusKey) { const next = [...root.querySelectorAll('[data-video-focus]')].find(node => node.dataset.videoFocus === focusKey); next?.focus({ preventScroll: true }); if (caret && next?.setSelectionRange) next.setSelectionRange(...caret); }
   }
-  const controller = { active, destroy, refresh, update() { if (!active()) return destroy(); sync(); paint(); if (!initialized && canRead(context)) { initialized = true; if (options.hydrateOnOpen !== false) queueMicrotask(() => { if (active()) void refresh(); }); } } };
+  const controller = { active, destroy, refresh, update() {
+    if (!active()) return destroy();
+    sync(); paint();
+    if (!initialized && canRefresh() && options.hydrateOnOpen !== false) queueMicrotask(() => {
+      if (!active() || initialized || !canRefresh()) return;
+      initialized = true;
+      void refresh();
+    });
+  } };
   controller.update(); return controller;
 }

@@ -6,27 +6,27 @@
  * instead of sending people out to another product.
  */
 
-import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261209-292";
-import { currentTenantId, ctx, session as accessSession, workspaceStorageGetItem, workspaceStorageRemoveItem, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261209-292";
+import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261209-293";
+import { currentTenantId, ctx, session as accessSession, workspaceStorageGetItem, workspaceStorageRemoveItem, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261209-293";
 import {
   PLATFORMS, registerContentAsset, loadSocialAccounts, saveSocialAccounts, socialStatus,
   loadContentAssets, saveContentAssets, contentAssetDisplayUrl, hydrateContentAssetUrl,
   loadRecycledContentAssets, recycleContentAssets, restoreRecycledContentAssets, purgeRecycledContentAssets,
-} from "./contenthub.js?v=phantom-live-20261209-292";
-import { freshEditState, applyFilterPreset, paintEdit, heuristicAiEdit, addBokehSpot, removeBokehSpotNear, estimateSubjectPoint } from "./imagefilters.js?v=phantom-live-20261209-292";
+} from "./contenthub.js?v=phantom-live-20261209-293";
+import { freshEditState, applyFilterPreset, paintEdit, heuristicAiEdit, addBokehSpot, removeBokehSpotNear, estimateSubjectPoint } from "./imagefilters.js?v=phantom-live-20261209-293";
 import {
   addImageLayer, addTextLayer, alignSelectedLayers, applyLayerDragWithSnap, cloneImageEditState, compositionSnapshot, distributeSelectedLayers, duplicateLayer,
   canvasPoint, drawCompositionOverlay, freshComposition, hitTestLayer, hitTestResizeHandle,
   loadCompositionImages, moveLayerOrder, moveLayerToIndex, pushEditorSnapshot, removeSelectedLayers,
   renderComposition, restoreComposition, selectAllLayers, selectLayer, selectedLayers,
-} from "./content-editor.js?v=phantom-live-20261209-292";
-import { loadImageForEditing, exportCanvas, requestAiEdit, requestRemoveBackground } from "./mediabackend.js?v=phantom-live-20261209-292";
-import { createMediaJob, listMediaJobs, retryMediaJob, transitionMediaJob } from "./mediageneration.js?v=phantom-live-20261209-292";
-import { mountVideoEditor } from "./videocut.js?v=phantom-live-20261209-292";
+} from "./content-editor.js?v=phantom-live-20261209-293";
+import { loadImageForEditing, exportCanvas, requestAiEdit, requestRemoveBackground } from "./mediabackend.js?v=phantom-live-20261209-293";
+import { createMediaJob, listMediaJobs, retryMediaJob, transitionMediaJob } from "./mediageneration.js?v=phantom-live-20261209-293";
+import { mountVideoEditor } from "./videocut.js?v=phantom-live-20261209-293";
 import {
   assetsAvailable, listAssets, recordAssetUsage, saveToAssetCloud,
   listLocalAssets, refreshLocalAssets,
-} from "./orgs.js?v=phantom-live-20261209-292";
+} from "./orgs.js?v=phantom-live-20261209-293";
 
 const CFG_KEY = "pf.medialab.v1";
 const EDIT_INTENT_KEY = "pf.medialab.editIntent.v1";
@@ -565,9 +565,12 @@ export function saveCfg(cfg) {
 }
 const provider = (cfg, id) => cfg.providers.find((p) => p.id === id);
 const providersFor = (cfg, modality) => cfg.providers.filter((p) => p.enabled && p.modalities.includes(modality));
+function isOwnerMediaWorkspace(tenant = currentTenantId()) {
+  return ["phantomforce", "phantomforce-owner", "phantomforce-internal"].includes(tenant);
+}
 function genBase(cfg) {
   if (cfg.endpointBase) return cfg.endpointBase.replace(/\/+$/, "");
-  if (!["phantomforce", "phantomforce-owner"].includes(currentTenantId())) return "/api/business-workspaces/media";
+  if (!isOwnerMediaWorkspace()) return "/api/business-workspaces/media";
   return (location.hostname === "127.0.0.1" || location.hostname === "localhost")
     ? "http://127.0.0.1:8788" : "https://ai.phantomforce.online";
 }
@@ -577,12 +580,14 @@ function genBase(cfg) {
    - Media service: same-origin /api/creative-engine/status for connected boxes.
    - API lane: the ai-proxy with a server-side media key.
    - Legacy bridge lane: same-origin Media Lab draft/status route for older boxes. */
-let engineHealth = { at: 0, engine: null, studio: false, proxy: false, media: {}, bridge: false, bridgeAuth: false, hasToken: false };
+let engineHealth = { scope: "", at: 0, engine: null, studio: false, proxy: false, media: {}, bridge: false, bridgeAuth: false, hasToken: false };
 let lastRenderIssue = null;   // most recent failed render — the doctor reports it over a rosy probe
 async function checkEngineHealth(cfg, force = false) {
   const now = Date.now();
-  if (!force && now - engineHealth.at < 60000) return engineHealth;
-  const next = { at: now, engine: null, studio: false, studioCli: null, studioCliDetail: "", proxy: false, media: {}, bridge: false, bridgeAuth: false, hasToken: !!accessSession.token() };
+  const scope = nativeMediaScope(), tenant = currentTenantId();
+  const ownerLane = isOwnerMediaWorkspace(tenant);
+  if (!force && scope === engineHealth.scope && now - engineHealth.at < 60000) return engineHealth;
+  const next = { scope, at: now, engine: null, studio: false, studioCli: null, studioCliDetail: "", proxy: false, media: {}, bridge: false, bridgeAuth: false, hasToken: !!accessSession.token() };
   const probe = async (url, ms, headers) => {
     const ctrl = new AbortController();
     const t = setTimeout(() => ctrl.abort(), ms);
@@ -590,9 +595,9 @@ async function checkEngineHealth(cfg, force = false) {
     finally { clearTimeout(t); }
   };
   const token = accessSession.token();
-  const auth = token ? { Authorization: `Bearer ${token}` } : undefined;
+  const auth = { ...(token ? { Authorization: `Bearer ${token}` } : {}), "x-phantomforce-business": tenant };
   const jobs = [
-    (async () => {
+    ...(ownerLane ? [(async () => {
       const r = await probe("/api/creative-engine/status", 9000, auth);
       const d = await r.json().catch(() => null);
       if (r.ok && d && d.transport) next.engine = d;
@@ -600,7 +605,7 @@ async function checkEngineHealth(cfg, force = false) {
     (async () => {
       const r = await probe("/health", 3000);
       const d = await r.json().catch(() => null);
-      if (r.ok && d && d.ok && /admin-static/i.test(String(d.service || "")) && ["phantomforce", "phantomforce-owner"].includes(currentTenantId())) {
+      if (r.ok && d && d.ok && /admin-static/i.test(String(d.service || ""))) {
         next.studio = true;
         next.studioCli = null;
         next.studioCliDetail = "";
@@ -614,15 +619,16 @@ async function checkEngineHealth(cfg, force = false) {
       // 401/403 JSON = Hermes answered, session just isn't authorized;
       // the proxy's 502 "Admin API unavailable." = Hermes is truly down.
       if ((r.status === 401 || r.status === 403) && !/unavailable/i.test(String(d.error || ""))) next.bridge = true;
-    })(),
+    })()] : []),
     (async () => {   // API lane: remote ai-proxy
-      const r = await probe(`${genBase(cfg)}/health`, 5000);
+      const base = genBase(cfg);
+      const r = await probe(`${base}/health`, 5000, base.startsWith("/") ? auth : undefined);
       const d = await r.json().catch(() => null);
       if (d && d.ok) { next.proxy = true; next.media = d.media || {}; }
     })(),
   ];
   await Promise.allSettled(jobs);
-  engineHealth = next;
+  if (scope === nativeMediaScope()) engineHealth = next;
   return next;
 }
 function renderLaneReady(health, providerId = PRIMARY_MEDIA_LANE) {
@@ -851,7 +857,8 @@ async function generate(cfg, req, externalSignal = null) {
   const p = provider(cfg, req.provider) || {};
   const spec = buildGenerationSpec(req);
   const health = await checkEngineHealth(cfg).catch(() => engineHealth);
-  if (req.provider === IMAGE_MEDIA_LANE) {
+  const ownerLane = isOwnerMediaWorkspace();
+  if (req.provider === IMAGE_MEDIA_LANE && ownerLane) {
     const out = await generateChatGptImageRequest(req, spec, externalSignal);
     if (out.assets?.length || out.approvalRequired) return out;
     const assets = [];
@@ -865,7 +872,7 @@ async function generate(cfg, req, externalSignal = null) {
   const url = p.endpoint || (backendLane ? "/generate" : `${base}/generate`);
   /* LEGACY DIRECT QUEUE: no newer backend on this origin, but the older
      same-origin draft route answers. */
-  if (req.provider === PRIMARY_MEDIA_LANE && !backendLane && !health.media[PRIMARY_MEDIA_LANE] && health.bridge) {
+  if (ownerLane && req.provider === PRIMARY_MEDIA_LANE && !backendLane && !health.media[PRIMARY_MEDIA_LANE] && health.bridge) {
     const draft = await draftCinematicRequest({ ...req, prompt: spec.provider_prompt, model: spec.model }, spec);
     if (draft) {
       const assets = [];
@@ -904,6 +911,7 @@ async function generate(cfg, req, externalSignal = null) {
       "Content-Type": "application/json",
       ...(token ? { Authorization: `Bearer ${token}` } : {}),
       ...(p.localKey ? { "x-provider-key": p.localKey } : {}),
+      ...(url.startsWith("/") ? { "x-phantomforce-business": providerReq.tenant_id } : {}),
     };
     const r = await fetch(url, {
       method: "POST",
@@ -945,7 +953,7 @@ async function generate(cfg, req, externalSignal = null) {
     fallbackReason = err?.name === "AbortError" ? "provider_timeout" : "provider_unreachable";
   }
   finally { clearTimeout(timer); }
-  const draft = await draftCinematicRequest(providerReq, spec);
+  const draft = ownerLane ? await draftCinematicRequest(providerReq, spec) : null;
   const assets = [];
   for (let i = 0; i < (providerReq.params.count || 1); i++) assets.push(previewAsset(providerReq, i, { spec, fallbackReason, draft }));
   return { assets, live: false, spec, fallbackReason, fallbackDetail, fallbackLane: url, draft };
@@ -1250,6 +1258,25 @@ function previewAsset(req, i, context = {}) {
    STUDIO
    ========================================================================= */
 let session = { assets: [], tab: "generate", edit: null, editMode: null };
+let requestedStudioView = null;
+
+export function requestMediaStudioView(tab, { assetId } = {}) {
+  if (!NAV_TABS.some(([id]) => id === tab)) return;
+  requestedStudioView = {
+    key: nativeMediaScope(), tab,
+    assetId: typeof assetId === "string" && /^[A-Za-z0-9_-]{1,160}$/u.test(assetId) ? assetId : "",
+  };
+}
+
+function consumeStudioView() {
+  const intent = requestedStudioView;
+  requestedStudioView = null;
+  if (!intent || intent.key !== nativeMediaScope()) return;
+  session.tab = intent.tab;
+  if (intent.tab === "assets") {
+    Object.assign(assetCatalogueState, { source: "cloud", search: "", kind: "all", view: "library", focusAssetId: intent.assetId, detailKey: "" });
+  }
+}
 /* pool size for the tab badge — kept from register/render results so the
    topbar never has to parse the (potentially multi-MB) pool store itself */
 let mlPoolCount = 0;
@@ -1287,11 +1314,11 @@ function consumePromptIntent(opts = {}) {
 }
 
 const NAV_TABS = [
-  ["generate", "Create"],
-  ["pending", "Pending"],
+  ["assets", "Assets"],
   ["library", "Media Pool"],
   ["edit", "Edit"],
-  ["assets", "Assets"],
+  ["generate", "Create"],
+  ["pending", "Render queue"],
 ];
 const NAV_DRAWERS = [
   ["templates", "Templates", "layout"],
@@ -1352,6 +1379,8 @@ export function disposeMediaStudio(root) {
   pauseScopedVideo(vcHost); saveMediaDraftScope(); mediaRoots.delete(root);
   mediaRequests.forEach(controller => controller.abort()); mediaRequests.clear(); mediaGeneration++; assetCatalogueFetchSeq++; localAssetsFetchSeq++;
   pendingJobControllers.forEach(controller => controller.abort()); pendingJobControllers.clear();
+  pendingJobsLoadedTenant = "";
+  pendingJobsError = "";
   if (mlEditKeyHandler) document.removeEventListener('keydown', mlEditKeyHandler);
   if (mlEditResizeHandler) window.removeEventListener('resize', mlEditResizeHandler);
   root.replaceChildren();
@@ -1363,14 +1392,14 @@ function syncMediaStudioScope() {
   if (mlEditKeyHandler) document.removeEventListener('keydown', mlEditKeyHandler);
   if (mlEditResizeHandler) window.removeEventListener('resize', mlEditResizeHandler);
   const saved = mediaScopeDrafts.get(next); mediaActiveScope = next;
-  session = saved?.session || { assets: [], tab: "generate", edit: null, editMode: null };
+  session = saved?.session || { assets: [], tab: currentTenantId() === "client-chicagoshots" ? "assets" : "generate", edit: null, editMode: null };
   if (saved) Object.assign(genState, saved.gen); else Object.assign(genState, { prompt: "", negative: "", ref: null });
   editState = saved?.editState || { ...freshEditState(), loadedUrl: null }; mlComposition = saved?.mlComposition || freshComposition(); mlLayerEffects = saved?.mlLayerEffects || { base: editState };
   mlEditHistory = saved?.mlEditHistory || []; mlEditFuture = saved?.mlEditFuture || []; mlAssetPicker = saved?.mlAssetPicker || { search: "", source: "all" }; mlLayerClipboard = saved?.mlLayerClipboard || [];
   mlLastEditId = saved?.mlLastEditId; vcHost = saved?.vcHost || null; vcMounted = saved?.vcMounted || null; activeDrawer = null; mlInlineAssetsSyncedKind = null;
   Object.assign(localAssetsState, { loaded: false, loading: false, assets: [], count: 0, message: "", viewHash: "" });
-  Object.assign(assetCatalogueState, saved?.catalogue || { queryKey: "", loadingKey: "", cloud: [], local: [], browserLocal: [], search: "", kind: "all", source: "all", view: "library", sort: "newest", display: "grid", selected: new Set(), detailKey: "", message: "", localMessage: "", upload: { active: false, done: 0, total: 0, failed: [] } }, { nextCursor: null, pages: 0, capped: false, error: "" });
-  mlAssetCache = { tenant: "", loading: false, loaded: false, assets: [], error: "" }; pendingJobs = []; recentMediaJobs = []; pendingJobsLoadedTenant = "";
+  Object.assign(assetCatalogueState, saved?.catalogue || { queryKey: "", loadingKey: "", cloud: [], local: [], browserLocal: [], search: "", kind: "all", source: "all", view: "library", sort: "newest", display: "grid", selected: new Set(), detailKey: "", message: "", localMessage: "", upload: { active: false, done: 0, total: 0, failed: [] } }, { nextCursor: null, pages: 0, capped: false, error: "", focusAssetId: "" });
+  mlAssetCache = { tenant: "", loading: false, loaded: false, assets: [], error: "" }; pendingJobs = []; recentMediaJobs = []; pendingJobsLoadedTenant = ""; pendingJobsError = "";
   return true;
 }
 if (typeof window !== "undefined") for (const event of ["pf:business-switch-start", "pf:session-change", "pagehide"]) window.addEventListener(event, () => {
@@ -1384,7 +1413,7 @@ async function mediaAssetRequest(path, { method = "GET", body, blob = false } = 
   const timer = setTimeout(() => controller.abort(), 15000);
   try {
     const response = await fetch(path, { method, credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal,
-      headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(nativeSession ? { "x-phantomforce-session": nativeSession } : {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+      headers: { "x-phantomforce-business": currentTenantId(), ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(nativeSession ? { "x-phantomforce-session": nativeSession } : {}), ...(body === undefined ? {} : { "Content-Type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
     if (!mediaScopeCurrent(scope)) throw Object.assign(new Error("Scope changed"), { name: "AbortError" });
     if ([401, 403].includes(response.status)) {
       try { void response.body?.cancel().catch(() => {}); } catch {}
@@ -1486,6 +1515,7 @@ function localAssetsSnapshotHash() {
 let pendingJobs = [];
 let recentMediaJobs = [];
 let pendingJobsLoadedTenant = "";
+let pendingJobsError = "";
 const pendingJobControllers = new Map();
 
 function normalizePendingJob(job) {
@@ -1511,9 +1541,9 @@ function normalizePendingJob(job) {
 
 async function hydratePendingJobs(root, opts) {
   const scope = captureMediaScope();
-  const tenant = currentTenantId();
   if (pendingJobsLoadedTenant === scope.key) return;
   pendingJobsLoadedTenant = scope.key;
+  pendingJobsError = "";
   try {
     const jobs = (await listMediaJobs()).map(normalizePendingJob); if (!mediaScopeCurrent(scope)) return;
     pendingJobs = jobs.filter((job) => job.status === "queued" || job.status === "running");
@@ -1522,9 +1552,10 @@ async function hydratePendingJobs(root, opts) {
       .sort((a, b) => b.finishedAt - a.finishedAt)
       .slice(0, 6);
     if (root?.isConnected) renderMediaStudio(root, opts);
-  } catch {
+  } catch (error) {
     if (!mediaScopeCurrent(scope)) return;
-    pendingJobsLoadedTenant = "";
+    pendingJobsError = error?.status ? error.message : "Render queue could not be checked. Try again.";
+    if (root?.isConnected && session.tab === "pending") renderMediaStudio(root, opts);
   }
 }
 
@@ -1538,10 +1569,12 @@ export function renderMediaStudio(el, opts = {}) {
     session.tab = opts.initialTab;
     el.dataset.mlInitialTab = opts.initialTab;
   }
+  consumeStudioView();
   consumeEditIntent(opts);
   consumePromptIntent(opts);
   const esc = opts.esc || ((s) => String(s));
   const cfg = loadCfg();
+  mlPoolCount = loadContentAssets().length;
   hydratePendingJobs(el, opts);
   if (session.tab === "briefs") session.tab = "pending";
   if (session.tab !== "edit") mlInlineAssetsSyncedKind = null;
@@ -1945,16 +1978,17 @@ function catalogueDetailHtml(row, esc) {
     </div>`;
 }
 function assetCatalogueHtml(esc) {
-  const allKindRows = catalogueRows({ ignoreKind: true });
+  const allKindRows = assetCatalogueState.denied ? [] : catalogueRows({ ignoreKind: true });
   const rows = assetCatalogueState.denied ? [] : catalogueRows();
   const detail = catalogueRow(assetCatalogueState.detailKey);
   const counts = allKindRows.reduce((memo, row) => ({ ...memo, [row.kind]: (memo[row.kind] || 0) + 1 }), {});
   const selected = [...assetCatalogueState.selected].map(catalogueRow).filter(Boolean);
   const upload = assetCatalogueState.upload;
-  const loading = !!assetCatalogueState.loadingKey;
+  const loading = !!assetCatalogueState.loadingKey || assetCatalogueState.queryKey !== assetCatalogueQueryKey();
+  const unavailable = assetCatalogueState.error && !rows.length;
   return `<div class="ml-asset-catalogue ${assetCatalogueState.display === "list" ? "is-list" : ""}" data-ml-catalog-drop>
     <header class="ml-catalog-command">
-      <div><span>Workspace library</span><h2>Asset Catalogue</h2><p>Upload, organize, preview, and reuse your photos, video, and audio from one place.</p></div>
+      <div><h2>Asset Catalogue</h2></div>
       <div class="ml-catalog-command-actions">
         <button type="button" data-catalog-upload>${svgIc("upload")} Upload files</button>
         <button type="button" data-catalog-sync>${svgIc("folder")} Sync a folder</button>
@@ -1966,7 +2000,7 @@ function assetCatalogueHtml(esc) {
     ${upload.active || upload.total ? `<div class="ml-catalog-upload-status ${upload.failed.length ? "has-errors" : ""}"><span>${upload.active ? "Importing" : "Import complete"}</span><b>${upload.done}/${upload.total}</b><i style="--progress:${upload.total ? Math.round((upload.done / upload.total) * 100) : 0}%"></i>${upload.failed.length ? `<em>${upload.failed.length} skipped or failed</em>` : ""}</div>` : ""}
     ${assetCatalogueState.message ? `<div class="ml-catalog-notice">${esc(assetCatalogueState.message)}</div>` : ""}${assetCatalogueState.error ? `<div class="ml-catalog-notice" role="alert">${esc(assetCatalogueState.error)} <button type="button" data-catalog-retry>Retry saved files</button></div>` : ""}
     <div class="ml-catalog-stats" role="group" aria-label="Asset type filters">
-      ${[["all", allKindRows.length, "All assets"], ["image", counts.image || 0, "Images"], ["video", counts.video || 0, "Video"], ["audio", counts.audio || 0, "Audio"]].map(([kind, count, label]) => `<button type="button" data-catalog-kind="${kind}" class="${assetCatalogueState.kind === kind ? "is-on" : ""}"><span>${label}</span><b>${count}</b></button>`).join("")}
+      ${[["all", allKindRows.length, "All assets"], ["image", counts.image || 0, "Images"], ["video", counts.video || 0, "Video"], ["audio", counts.audio || 0, "Audio"]].map(([kind, count, label]) => `<button type="button" data-catalog-kind="${kind}" class="${assetCatalogueState.kind === kind ? "is-on" : ""}" aria-pressed="${assetCatalogueState.kind === kind}"><span>${label}</span><b>${loading && !allKindRows.length || unavailable ? "—" : count}</b></button>`).join("")}
     </div>
     <div class="ml-catalog-toolbar">
       <label class="ml-catalog-search">${svgIc("search")}<input type="search" data-catalog-search value="${esc(assetCatalogueState.search)}" placeholder="Search names, tags, and sources"/></label>
@@ -1989,7 +2023,8 @@ function assetCatalogueHtml(esc) {
 }
 async function loadAssetCatalogue(root, opts, force = false, more = false) {
   const scope = captureMediaScope(), key = assetCatalogueQueryKey();
-  if (!mediaScopeCurrent(scope) || assetCatalogueState.loadingKey || !force && !more && assetCatalogueState.queryKey === key) return;
+  const focusAssetId = assetCatalogueState.focusAssetId;
+  if (!mediaScopeCurrent(scope) || assetCatalogueState.loadingKey || !force && !more && !focusAssetId && assetCatalogueState.queryKey === key) return;
   if (more && (!assetCatalogueState.nextCursor || assetCatalogueState.capped)) return;
   const seq = ++assetCatalogueFetchSeq, sameQuery = assetCatalogueState.queryKey === key, cursor = more ? assetCatalogueState.nextCursor : null;
   if (!sameQuery || !more) { assetCatalogueState.cloud = []; assetCatalogueState.local = []; assetCatalogueState.pages = 0; assetCatalogueState.cursors = []; assetCatalogueState.nextCursor = null; assetCatalogueState.capped = false; }
@@ -1997,13 +2032,16 @@ async function loadAssetCatalogue(root, opts, force = false, more = false) {
   if (root?.isConnected) renderMediaStudio(root, opts);
   const query = { view: assetCatalogueState.view, sort: assetCatalogueState.sort, search: assetCatalogueState.search || undefined, limit: MEDIA_PAGE_LIMIT, ...(cursor ? { cursor } : {}) };
   const params = new URLSearchParams(Object.entries(query).filter(([,v]) => v !== undefined).map(([k,v]) => [k,String(v)]));
-  const orgId = ctx.session?.orgId, cloudEnabled = assetsAvailable() && ['all','cloud'].includes(assetCatalogueState.source), localEnabled = !more && assetCatalogueState.view === 'library' && ['all','local'].includes(assetCatalogueState.source);
+  const orgId = ctx.session?.orgId;
+  const cloudEnabled = assetsAvailable() && ["all", "cloud"].includes(assetCatalogueState.source);
+  const localEnabled = !more && isOwnerMediaWorkspace() && assetCatalogueState.view === "library" && ["all", "local"].includes(assetCatalogueState.source);
   const results = await Promise.allSettled([
     cloudEnabled ? mediaAssetRequest(`/orgs/${encodeURIComponent(orgId)}/assets?${params}`, {}, scope) : Promise.resolve({ assets: [], next_cursor: null }),
     localEnabled ? mediaAssetRequest(`/phantom-ai/local-assets?${new URLSearchParams({kind:'all',search:assetCatalogueState.search || '',limit:String(MEDIA_PAGE_LIMIT)})}`, {}, scope) : Promise.resolve(null),
+    cloudEnabled && focusAssetId ? mediaAssetRequest(`/orgs/${encodeURIComponent(orgId)}/assets/${encodeURIComponent(focusAssetId)}`, {}, scope) : Promise.resolve(null),
   ]);
   if (!mediaScopeCurrent(scope) || seq !== assetCatalogueFetchSeq) return;
-  const [cloud, local] = results, errors = [];
+  const [cloud, local, focused] = results, errors = [];
   if (cloud.status === 'fulfilled') {
     const value = cloud.value, next = value.next_cursor ?? null;
     if (!Array.isArray(value.assets) || value.assets.length > MEDIA_PAGE_LIMIT || !(next === null || typeof next === 'string' && next.length > 0 && next.length <= 2048 && /^[\x21-\x7e]+$/u.test(next)) || next && (next === cursor || assetCatalogueState.cursors?.includes(next))) errors.push('The next asset page could not be verified. Retry the listing.');
@@ -2020,6 +2058,16 @@ async function loadAssetCatalogue(root, opts, force = false, more = false) {
     if (local.value.ok === false || !Array.isArray(local.value.assets)) errors.push('The local library is unavailable. Selected-folder files are still on this device.');
     else { assetCatalogueState.local = local.value.assets; assetCatalogueState.localRootLabel = local.value.root_label || 'Local library'; assetCatalogueState.localMessage = `${local.value.count ?? local.value.assets.length} file(s) indexed on this PC.`; }
   } else if (local.status === 'rejected') errors.push(local.reason?.message || 'The local library is unavailable.');
+  if (focusAssetId && focusAssetId === assetCatalogueState.focusAssetId) {
+    assetCatalogueState.focusAssetId = "";
+    const asset = focused.status === "fulfilled" ? focused.value?.asset : null;
+    if (asset?.id === focusAssetId && ["image", "video", "audio"].includes(asset.kind)) {
+      if (!assetCatalogueState.cloud.some((row) => row.id === focusAssetId)) assetCatalogueState.cloud.unshift(asset);
+      assetCatalogueState.detailKey = `cloud:${focusAssetId}`;
+    } else {
+      errors.push("The selected file could not be opened.");
+    }
+  }
   const denied = results.some(result => result.status === 'rejected' && [401,403].includes(result.reason?.status));
   if (denied) { assetCatalogueState.cloud = []; assetCatalogueState.local = []; assetCatalogueState.nextCursor = null; assetCatalogueState.selected.clear(); assetCatalogueState.detailKey = ''; }
   assetCatalogueState.denied = denied; assetCatalogueState.error = [...new Set(errors)].join(' '); assetCatalogueState.queryKey = key; assetCatalogueState.loadingKey = '';
@@ -2033,7 +2081,7 @@ function renderAssetCatalogue(body, cfg, opts, root) {
   wireAssetCatalogue(body, root, opts);
   hydrateAssetCataloguePreviews(body);
   const key = assetCatalogueQueryKey();
-  if (assetCatalogueState.queryKey !== key && assetCatalogueState.loadingKey !== key) {
+  if ((assetCatalogueState.queryKey !== key || assetCatalogueState.focusAssetId) && !assetCatalogueState.loadingKey) {
     queueMicrotask(() => loadAssetCatalogue(root, opts));
   }
 }
@@ -2586,10 +2634,8 @@ function renderPending(body, cfg, opts, root) {
             <button class="ml-pool-act is-danger" type="button" data-ml-cancel-job="${esc(job.id)}">Cancel</button>
           </article>`).join("")}
       </div>`
-    : `<div class="ml-idle">
-      <b>No pending media.</b>
-      <i>Generate an image or video when you are ready. Active jobs wait here, then move into Media Pool when they finish.</i>
-    </div>`;
+    : pendingJobsError ? `<div class="ml-idle" role="alert"><b>${esc(pendingJobsError)}</b><button type="button" class="ml-pool-act" data-ml-queue-retry>Retry queue</button></div>`
+      : `<div class="ml-idle"><b>No pending media.</b><i>Active renders appear here.</i></div>`;
   const recentHtml = recentMediaJobs.length
     ? `<section class="ml-recent-jobs" aria-label="Recent media attempts">
         <div class="ml-section-head"><div><span>Recent attempts</span><b>Retry without rebuilding the brief</b></div></div>
@@ -2608,6 +2654,11 @@ function renderPending(body, cfg, opts, root) {
       </section>`
     : "";
   body.innerHTML = `<div class="ml-pending-stack">${activeHtml}${recentHtml}</div>`;
+  body.querySelector("[data-ml-queue-retry]")?.addEventListener("click", (event) => {
+    event.currentTarget.disabled = true;
+    pendingJobsLoadedTenant = "";
+    void hydratePendingJobs(root, opts);
+  });
   body.querySelectorAll("[data-ml-cancel-job]").forEach((button) => {
     button.addEventListener("click", async () => {
       const jobId = button.dataset.mlCancelJob;
@@ -2731,6 +2782,7 @@ function renderGenerate(body, cfg, opts, root) {
         </label>
 
         ${!genState.provider ? `<button class="ml-settings-needed" data-ml-open-settings type="button">${svgIc("gear")} Connect Media Lab</button>` : ""}
+        <p class="ml-render-error" data-ml-render-error role="alert" hidden></p>
 
         <button class="ml-generate ml-hero" data-ml-generate ${!genState.provider ? "disabled" : ""}>
           <span class="ml-generate-glow" aria-hidden="true"></span>
@@ -3172,7 +3224,11 @@ function wireGenerate(body, cfg, opts, root, esc) {
   }
 
   const genBtn = body.querySelector("[data-ml-generate]");
-  if (genBtn) genBtn.onclick = () => runGenerate(body, cfg, opts, root, esc);
+  if (genBtn) genBtn.onclick = async () => {
+    genBtn.disabled = true;
+    try { await runGenerate(body, cfg, opts, root, esc); }
+    finally { if (genBtn.isConnected) genBtn.disabled = !genState.provider; }
+  };
 
   /* Engine Doctor: silent fallbacks looked like a dumb brain. Say EXACTLY
      what state the pipeline is in and what fixes it. */
@@ -3313,11 +3369,24 @@ async function runGenerate(body, cfg, opts, root, esc, existingLifecycleJob = nu
   let lifecycleController = null;
   let lifecycleSettled = false;
   if (!genState.prompt.trim()) { const t = body.querySelector("[data-ml-prompt]"); if (t) { t.focus(); t.classList.add("shake"); setTimeout(() => t.classList.remove("shake"), 500); } return; }
+  const errorSlot = body.querySelector("[data-ml-render-error]");
+  const showError = (message) => {
+    if (!errorSlot?.isConnected) return;
+    errorSlot.textContent = message;
+    errorSlot.hidden = !message;
+  };
+  showError("");
   /* Approval is opt-in (Settings > "Require approval before paid generation",
      off by default) — the owner already knows they're spending their own
      credits on their own account, so don't ask every single time unless
      they've explicitly turned that friction on for themselves or their team. */
   const health = await checkEngineHealth(cfg).catch(() => engineHealth); if (!mediaScopeCurrent(scope)) return;
+  if (!isOwnerMediaWorkspace() && !health.media?.[genState.provider] && !provider(cfg, genState.provider)?.endpoint) {
+    const message = "Connect a media generation provider for this workspace to render. You can upload and edit your files now.";
+    showError(message);
+    opts.notify?.("Media Lab", message);
+    return;
+  }
   const spendLane = !!(health.media?.[genState.provider] || health.engine?.cliFallbackEnabled);
   let approved = true;
   if (spendLane && cfg.requireApproval) {
@@ -3346,8 +3415,12 @@ async function runGenerate(body, cfg, opts, root, esc, existingLifecycleJob = nu
       });
     if (!mediaScopeCurrent(scope)) return; lifecycleJob = await transitionMediaJob(lifecycleJob.id, "running"); if (!mediaScopeCurrent(scope)) return;
   } catch (error) {
-    logJob("warn", `Could not create a durable render job: ${error?.message || "backend unavailable"}`);
-    opts.notify?.("Media Factory", "Render did not start because its durable job record could not be created.");
+    if (!mediaScopeCurrent(scope)) return;
+    const message = error?.status ? error.message : "Could not save the render request. Try again.";
+    logJob("warn", message);
+    showError(message);
+    paintJobLog(body, esc);
+    opts.notify?.("Media Lab", message);
     return;
   }
   lifecycleController = new AbortController();

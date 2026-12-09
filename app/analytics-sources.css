@@ -59,3 +59,11 @@
 @media(max-width:1100px){.metricool-video-layout.has-selection{grid-template-columns:minmax(0,1fr)}.metricool-video-detail{position:static;grid-row:1}.metricool-video-metrics{grid-template-columns:repeat(3,minmax(0,1fr))}}
 @media(max-width:640px){.metricool-analytics .metricool-video-library{padding:14px!important}.metricool-video-controls{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}.metricool-video-field:first-child{grid-column:1/-1}.metricool-video-field:last-child{grid-column:1/-1}.metricool-video-heading .btn{width:100%}.metricool-video-table thead{display:none}.metricool-video-table,.metricool-video-table tbody{display:block;width:100%}.metricool-video-table tr{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));padding:12px;border-bottom:1px solid #344c63;gap:10px}.metricool-video-table td{display:block;padding:0;border:0;min-width:0;font-size:12px}.metricool-video-table td:first-child{grid-column:1/-1;margin-bottom:2px}.metricool-video-table td:not(:first-child)::before{content:attr(data-label);display:block;color:#7f9db7;font-size:10px;font-weight:650;margin-bottom:3px}.metricool-video-metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.metricool-video-metrics dd{font-size:18px}.metricool-video-pagination{flex-wrap:wrap}.metricool-video-pagination span{order:3;flex:1 1 100%;text-align:center}.metricool-video-detail{padding:14px}.metricool-video-coverage-item{width:100%;align-items:flex-start}.metricool-video-coverage-item span{flex:1;min-width:0}}
 .metricool-video-library .metricool-video-detail h3,.metricool-video-library .metricool-video-caption{white-space:normal;overflow-wrap:anywhere;word-break:normal;min-width:0;max-width:100%}
+.metricool-analytics .metricool-report-date {
+  margin: -5px 0 11px !important;
+  color: #a8bfd4;
+  font-size: 12px !important;
+  line-height: 1.4 !important;
+  font-variant-numeric: tabular-nums;
+}
+.metricool-analytics .metricool-report-date.is-stale { color: #f2c193; }

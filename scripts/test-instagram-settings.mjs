@@ -40,7 +40,7 @@ check(mounts === 1, 'Existing Instagram card mounts one native controller');
 check(root.querySelectorAll('[data-social-card="instagram"]').length === 1, 'No duplicate Instagram provider card');
 check(!root.querySelector('[data-social-open="instagram"]') && !root.querySelector('[data-social-disconnect="instagram"]'), 'Native Instagram does not retain generic OAuth or disconnect actions');
 check(!root.innerHTML.includes('UNTRUSTED_LEGACY_INSTAGRAM_IDENTITY'), 'Legacy catalog cannot claim native account identity');
-check(root.innerHTML.includes('0 other social accounts connected'), 'Other-platform aggregate cannot misstate native connection count');
+check(root.innerHTML.includes('Visible authorized accounts') && root.innerHTML.includes('Provider statuses verified') && !root.innerHTML.includes('other social accounts connected'), 'Native Instagram is included in the direct-connection summary');
 check(Boolean(root.querySelector('[data-social-open="tiktok"]')), 'Unrelated social provider controls remain');
 await controller.refresh(); await controller.refresh(); check(mounts === 1 && destroyed === 0, 'Status repaint preserves live native controller and in-memory scope');
 root.querySelector('[data-social-refresh]').onclick(); await settle(); check(refreshed === 1, 'Global manual refresh includes native saved status');

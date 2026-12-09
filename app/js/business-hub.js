@@ -1,18 +1,19 @@
-import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261209-292";
-import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261209-292";
-import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261209-292";
-import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261209-292";
-import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261209-292";
-import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261209-292";
-import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261209-292";
-import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261209-292";
-import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261209-292";
-import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261209-292";
-import { renderProjectRequestDesk } from "./project-request-desk.js?v=phantom-live-20261209-292";
-import { renderWorkspaceCalendar } from "./workspace-calendar.js?v=phantom-live-20261209-292";
-import { renderWorkspaceFiles } from "./workspace-files.js?v=phantom-live-20261209-292";
-import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=phantom-live-20261209-292";
-import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-live-20261209-292";
+import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261209-293";
+import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261209-293";
+import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261209-293";
+import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261209-293";
+import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261209-293";
+import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261209-293";
+import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261209-293";
+import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261209-293";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261209-293";
+import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261209-293";
+import { renderProjectRequestDesk } from "./project-request-desk.js?v=phantom-live-20261209-293";
+import { renderWorkspaceCalendar } from "./workspace-calendar.js?v=phantom-live-20261209-293";
+import { renderWorkspaceFiles } from "./workspace-files.js?v=phantom-live-20261209-293";
+import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=phantom-live-20261209-293";
+import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-live-20261209-293";
+import { gearEditorMetadata, gearMatches, gearPageFor, readGearImport, renderGearEditorFields, renderGearInventory } from "./gear-inventory.js?v=phantom-live-20261209-293";
 
 const mounted = new WeakMap();
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -90,7 +91,7 @@ export function renderBusinessHub(root, options = {}) {
   const state = {
     businessId, disposed: false, section,
     status: remote && !["channels", "assets"].includes(section) && !requestDeskOnly ? "loading" : "ready", records: remote ? [] : scoped(store.state.businessWorkItems, businessId),
-    canManage: !remote && canManageLocalBusiness(ctx.session), search: "", filter: "all", focus: "all", type: "all", page: 1, selectedId: "", error: "", notice: "", savedReceipt: null, busy: false, editor: null,
+    canManage: !remote && canManageLocalBusiness(ctx.session), search: "", filter: "all", focus: "all", type: "all", gearCategory: "all", page: 1, selectedId: "", error: "", notice: "", savedReceipt: null, busy: false, editor: null,
   };
   mounted.set(root, state);
   let intakeController = null, websiteController = null, channelController = null;
@@ -108,7 +109,12 @@ export function renderBusinessHub(root, options = {}) {
   let websiteSelectionFocused = false, intakeSelectionFocused = false;
   state.disposeChildren = () => { for (const controller of recordControllers) controller.abort(); recordControllers.clear(); studioDeliverablesController?.destroy(); calendarController?.destroy(); incomingController?.destroy(); filesController?.destroy(); projectBookingController?.destroy(); workflowController?.destroy(); pulseController?.destroy(); channelController?.destroy(); websiteController?.destroy(); intakeController?.destroy(); customSummaryController?.destroy(); mountObserver?.disconnect(); globalThis.window?.removeEventListener?.('pf:business-switch-failed', restoreSummary); globalThis.window?.removeEventListener?.('pf:session-change', invalidate); globalThis.window?.removeEventListener?.('pagehide', invalidate); };
   const active = () => !state.disposed && mounted.get(root) === state && currentWs() === businessId && identity() === capturedIdentity;
-  function invalidate() { state.disposed = true; state.disposeChildren(); state.records = []; state.editor = null; if (mounted.get(root) === state) { mounted.delete(root); root.replaceChildren(); } }
+  const navigate = (route) => {
+    if (!active()) return;
+    if (route === 'settings' && state.section === 'channels' && options.openChannelSettingsParent) return options.openChannelSettingsParent();
+    return options.navigate?.(route);
+  };
+  function invalidate() { state.disposed = true; state.disposeChildren(); state.records = []; state.editor = null; state.gearImport = null; if (mounted.get(root) === state) { mounted.delete(root); root.replaceChildren(); } }
   async function recordRequest(path = '', method = 'GET', body) {
     if (!active()) throw new Error('The workspace or sign-in changed. Reopen this work.');
     const controller = new AbortController(); recordControllers.add(controller);
@@ -121,7 +127,6 @@ export function renderBusinessHub(root, options = {}) {
     state.records = [record, ...state.records.filter(row => row.id !== record.id)]; state.selectedId = record.id;
     if (open) { state.canManage = true; openEditor({ record }); } else paint();
   }
-  const navigate = (route) => { if (active()) options.navigate?.(route); };
   const notify = (message) => { state.notice = message; options.notify?.(profile.name, message); };
   function mountProjectBooking(slot) {
     projectBookingController?.destroy(); projectBookingRoot = slot;
@@ -221,7 +226,7 @@ export function renderBusinessHub(root, options = {}) {
       const wasManager = state.canManage;
       state.records = records; state.canManage = payload.canManage === true; state.status = "ready";
       if (wasManager && !state.canManage) { projectBookingController?.destroy(); workflowController?.destroy(); pulseController?.destroy(); customSummaryController?.destroy(); }
-      if (!state.canManage) state.editor = null;
+      if (!state.canManage) { state.editor = null; state.gearImport = null; }
     } catch (error) {
       if (!active()) return;
       if ([401,403].includes(error.status)) { invalidate(); if (root.isConnected) { const warning=root.ownerDocument.createElement('p'); warning.className='business-alert'; warning.setAttribute('role','alert'); warning.textContent='Current workspace access is required. Reopen this workspace after checking access.'; root.replaceChildren(warning); } return; }
@@ -254,7 +259,15 @@ export function renderBusinessHub(root, options = {}) {
     if (!active()) return;
     state.records = [saved, ...state.records.filter((record) => record.id !== saved.id)];
     state.savedReceipt = Object.freeze({ id: saved.id, title: saved.title, version: saved.version || null, kind: saved.kind, businessId, source: remote ? 'server' : 'local', identity: capturedIdentity });
-    if (enterprise) {
+    if (state.section === "gear" && saved.kind === "gear") {
+      state.selectedId = saved.id;
+      let records = gearMatches(gearRecords(), state);
+      if (!records.some(record => record.id === saved.id)) {
+        state.search = ""; state.filter = "all"; state.gearCategory = "all";
+        records = gearMatches(gearRecords(), state);
+      }
+      state.page = gearPageFor(records, saved.id);
+    } else if (enterprise) {
       state.selectedId = saved.id;
       if (!existingId) { state.search = ''; state.filter = 'all'; state.type = 'all'; state.focus = 'all'; }
       const index = visibleRecords().findIndex(record => record.id === saved.id);
@@ -270,7 +283,7 @@ export function renderBusinessHub(root, options = {}) {
     if (!record) state.savedReceipt = null;
     state.editor = record ? { ...record, metadata: { ...record.metadata } } : {
       kind: kind || template?.kind || sectionKinds(state.section, profile)[0], title: template?.title || "", status: "draft", customer: "", due: "", notes: template?.notes || "",
-      metadata: { templateId: template?.id || "", checklist: template?.checklist || [], channel: "", ...(profile.id === "occasionally-odd" ? { quantity: 1 } : {}), ...(template?.id === "special-freebie" ? { isFreebie: true } : {}) },
+      metadata: { templateId: template?.id || "", checklist: template?.checklist || [], channel: "", ...(state.section === "gear" && state.gearCategory !== "all" ? { gearCategory: state.gearCategory } : {}), ...(profile.id === "occasionally-odd" ? { quantity: 1 } : {}), ...(template?.id === "special-freebie" ? { isFreebie: true } : {}) },
     };
     state.error = ""; paint(); root.querySelector('[data-business-editor] input[name="title"]')?.focus();
     root.querySelector("[data-business-editor] input[name=title]")?.focus();
@@ -350,7 +363,15 @@ export function renderBusinessHub(root, options = {}) {
     </article>`;
   }
 
+  function gearRecords() {
+    return state.records.filter(record => recordScope(record) === businessId && record.kind === "gear");
+  }
+  function focusGearAction(id) {
+    const edit = [...root.querySelectorAll("[data-edit-record]")].find(button => button.dataset.editRecord === id);
+    (edit || root.querySelector("[data-new-business-work]"))?.focus();
+  }
   function workList() {
+    if (profile.id === "client-chicagoshots" && state.section === "gear") return renderGearInventory(gearRecords(), state, { canRefresh: remote });
     if (enterprise) return enterpriseWorkList();
     const records = visibleRecords();
     const kinds = sectionKinds(state.section, profile);
@@ -375,7 +396,19 @@ export function renderBusinessHub(root, options = {}) {
   function templatesView() {
     const receipt = state.savedReceipt, record = receipt && receipt.identity === capturedIdentity && receipt.businessId === businessId && currentRecord(receipt.id);
     const acknowledged = record && record.kind === receipt.kind && (receipt.source === 'local' || record.version === receipt.version);
-    return `<section class="business-panel"><div class="business-panel-heading"><h1>Templates</h1></div>${acknowledged ? `<div class="business-notice"><strong>${esc(receipt.title)}</strong><p>${receipt.source === 'server' ? 'Saved in this workspace.' : 'Saved as a local browser draft.'}</p><button type="button" class="business-button business-button-primary" data-open-saved-plan="${esc(receipt.id)}">Open saved plan</button></div>` : ''}<div class="business-template-grid">${profile.templates.map((item) => `<article class="business-template-card"><h3>${esc(item.title)}</h3><p>${esc(item.description)}</p><ul>${item.checklist.map((step) => `<li>${esc(step)}</li>`).join("")}</ul><button type="button" class="business-text-button" data-business-template="${esc(item.id)}" ${!state.canManage || state.status !== "ready" ? "disabled" : ""}>Use template <span aria-hidden="true">↗</span></button></article>`).join("") || '<p class="business-muted">No templates configured.</p>'}</div></section>`;
+    const available = state.canManage && state.status === 'ready';
+    const emailAvailable = available && remote && profile.id === 'client-chicagoshots';
+    return `<section class="business-panel">
+      <div class="business-panel-heading"><h1>Templates</h1></div>
+      ${acknowledged ? `<div class="business-notice"><strong>${esc(receipt.title)}</strong><p>${receipt.source === 'server' ? 'Saved in this workspace.' : 'Saved as a local browser draft.'}</p><button type="button" class="business-button business-button-primary" data-open-saved-plan="${esc(receipt.id)}">Open saved plan</button></div>` : ''}
+      ${emailAvailable ? '<div data-template-email-mount></div>' : ''}
+      <div class="business-template-grid">${profile.templates.map((item) => `<article class="business-template-card">
+        <h3>${esc(item.title)}</h3><p>${esc(item.description)}</p>
+        <ul>${item.checklist.map(step => `<li>${esc(step)}</li>`).join('')}</ul>
+        <div class="template-email-card-actions"><button type="button" class="business-text-button" data-business-template="${esc(item.id)}" ${available ? '' : 'disabled'}>Use template <span aria-hidden="true">↗</span></button>
+        ${emailAvailable ? `<button type="button" class="business-button business-button-small" data-template-email-open="${esc(item.id)}">Personalize email</button>` : ''}</div>
+      </article>`).join('') || '<p class="business-muted">No templates configured.</p>'}</div>
+    </section>`;
   }
 
   function calendarView() {
@@ -393,7 +426,7 @@ export function renderBusinessHub(root, options = {}) {
   }
 
   function channelsView() {
-    return `<section class="business-panel"><div class="business-panel-heading"><h1>Channels</h1><button type="button" class="business-button" data-business-route="settings">Manage connections →</button></div>${profile.channels.length ? `<details class="business-channel-shortcuts"><summary>Workspace shortcuts</summary><div class="business-channel-grid">${profile.channels.map((channel) => `<article class="business-channel-card"><span class="business-channel-icon" aria-hidden="true">${esc(channel.name.slice(0, 1))}</span><div><h3>${esc(channel.name)}</h3><p>${esc(channel.detail)}</p></div><button type="button" class="business-button business-button-small" data-business-route="${esc(channel.route)}">Open →</button></article>`).join("")}</div></details>` : ''}${profile.supportEmail ? `<div class="business-support"><span>Customer contact</span><a href="mailto:${esc(profile.supportEmail)}">${esc(profile.supportEmail)}</a></div>` : ""}</section>${remote ? '<div data-intake-workflows-mount></div><div data-channel-readiness-mount></div><div data-website-source-mount></div><div data-workspace-intake-settings></div>' : '<p class="business-muted">Sign in to check connections and manage this workspace’s website and contact form.</p>'}`;
+    return `<section class="business-panel"><div class="business-panel-heading"><h1>${profile.id === 'client-chicagoshots' ? 'Channel settings' : 'Channels'}</h1><button type="button" class="business-button" data-business-route="settings">Manage connections →</button></div>${profile.channels.length ? `<details class="business-channel-shortcuts"><summary>Workspace shortcuts</summary><div class="business-channel-grid">${profile.channels.map((channel) => `<article class="business-channel-card"><span class="business-channel-icon" aria-hidden="true">${esc(channel.name.slice(0, 1))}</span><div><h3>${esc(channel.name)}</h3><p>${esc(channel.detail)}</p></div><button type="button" class="business-button business-button-small" data-business-route="${esc(channel.route)}">Open →</button></article>`).join("")}</div></details>` : ''}${profile.supportEmail ? `<div class="business-support"><span>Customer contact</span><a href="mailto:${esc(profile.supportEmail)}">${esc(profile.supportEmail)}</a></div>` : ""}</section>${remote ? '<div data-intake-workflows-mount></div><div data-channel-readiness-mount></div><div data-website-source-mount></div><div data-workspace-intake-settings></div>' : '<p class="business-muted">Sign in to check connections and manage this workspace’s website and contact form.</p>'}`;
   }
 
   function editorView() {
@@ -402,14 +435,14 @@ export function renderBusinessHub(root, options = {}) {
     const metadata = item.metadata || {};
     const isOdd = profile.id === "occasionally-odd";
     const flow = profile.workflows.find((workflow) => workflow.kind === item.kind);
-    return `<section class="business-editor business-panel" aria-labelledby="business-editor-heading"><div class="business-panel-heading"><div><p class="business-eyebrow">${item.id ? "Edit" : "New draft"} · ${esc(profile.name)}</p><h2 id="business-editor-heading">${esc(item.id ? item.title : flow?.label || "New work")}</h2></div><button type="button" class="business-button business-button-subtle" data-business-cancel>Close</button></div><form data-business-editor>
-      <div class="business-form-grid"><label class="business-form-wide">Title<input name="title" required maxlength="180" value="${esc(item.title)}" placeholder="${esc(isOdd ? "Custom autumn porch sign" : profile.id === "client-chicagoshots" ? "Team media-day shoot" : "Client website launch")}"></label>
+    const isGear = profile.id === "client-chicagoshots" && item.kind === "gear";
+    return `<section class="business-editor business-panel" aria-labelledby="business-editor-heading"><div class="business-panel-heading"><div><p class="business-eyebrow">${item.id ? "Edit" : isGear ? "Add gear" : "New draft"} · ${esc(profile.name)}</p><h2 id="business-editor-heading">${esc(item.id ? item.title : flow?.label || "New work")}</h2></div><button type="button" class="business-button business-button-subtle" data-business-cancel>Close</button></div><form data-business-editor>
+      <div class="business-form-grid">${isGear ? renderGearEditorFields(item) : `<label class="business-form-wide">Title<input name="title" required maxlength="180" value="${esc(item.title)}" placeholder="${esc(isOdd ? "Custom autumn porch sign" : profile.id === "client-chicagoshots" ? "Team media-day shoot" : "Client website launch")}"></label>
       <label>Workflow<select name="kind" ${item.id ? "disabled" : ""}>${profile.workflows.map((workflow) => `<option value="${esc(workflow.kind)}" ${item.kind === workflow.kind ? "selected" : ""}>${esc(workflow.label)}</option>`).join("")}</select></label><label>${esc(profile.nouns.customer)}<input name="customer" maxlength="180" value="${esc(item.customer)}" placeholder="Optional"></label>
       <label>Target date<input name="due" type="date" value="${esc(String(item.due || "").slice(0, 10))}"></label><label>Channel / delivery destination<input name="channel" maxlength="120" value="${esc(metadata.channel)}" placeholder="Optional"></label>
-      ${profile.id === "client-chicagoshots" && item.kind === "gear" ? `<label>Equipment status<select name="gearStatus">${flow.stages.map((status) => `<option value="${esc(status)}" ${item.status === status ? "selected" : ""}>${esc(titleCase(status))}</option>`).join("")}</select></label><label>Asset tag / serial reference<input name="assetTag" maxlength="120" value="${esc(metadata.assetTag)}"></label><label>Storage / shoot location<input name="location" maxlength="180" value="${esc(metadata.location)}"></label><label>Assigned to<input name="checkoutTo" maxlength="180" value="${esc(metadata.checkoutTo)}"></label>` : ""}
       ${isOdd ? `<label>Quantity<input name="quantity" type="number" min="1" max="100000" step="1" value="${esc(metadata.quantity || 1)}"></label><label>Design rights<select name="rightsStatus"><option value="">Choose when relevant</option><option value="original" ${metadata.rightsStatus === "original" ? "selected" : ""}>Original design / permission not required</option><option value="pending" ${metadata.rightsStatus === "pending" ? "selected" : ""}>Permission required · pending</option><option value="authorized" ${metadata.rightsStatus === "authorized" ? "selected" : ""}>Written authorization held</option></select></label><label class="business-form-wide">Authorization reference<input name="rightsReference" maxlength="500" value="${esc(metadata.rightsReference)}" placeholder="Agreement reference, approved use, and expiry — never credentials"></label>` : ""}
       <label class="business-form-wide">Brief & notes<textarea name="notes" rows="7" maxlength="6000" placeholder="Requirements, deliverables, milestones, and review notes">${esc(item.notes)}</textarea></label>
-      ${metadata.checklist?.length ? `<fieldset class="business-form-wide business-checklist"><legend>Template checklist</legend>${metadata.checklist.map((step) => `<div>○ ${esc(step)}</div>`).join("")}</fieldset>` : ""}</div>
+      ${metadata.checklist?.length ? `<fieldset class="business-form-wide business-checklist"><legend>Template checklist</legend>${metadata.checklist.map((step) => `<div>○ ${esc(step)}</div>`).join("")}</fieldset>` : ""}`}</div>
       <div class="business-form-footer"><p>${remote ? `Saved to ${esc(profile.name)}.` : "Saved as a local draft in this browser."}</p><button type="submit" class="business-button business-button-primary" ${state.busy ? "disabled" : ""}>${state.busy ? "Saving…" : "Save"}</button></div><p class="business-form-error" role="alert" data-business-form-error></p>
     </form></section>`;
   }
@@ -449,7 +482,7 @@ export function renderBusinessHub(root, options = {}) {
     const filesSlot = root.querySelector('[data-workspace-files-mount]');
     if (filesSlot) {
       if (filesRoot && filesController?.active()) filesSlot.replaceWith(filesRoot);
-      else { filesRoot = filesSlot; filesController = renderWorkspaceFiles(filesSlot, { getTenant: () => currentWs(), getToken: () => session.token?.() || '', getSessionId: () => ctx.session?.sessionId || '', getIdentity: () => JSON.stringify([ctx.session?.userId || '', ctx.session?.orgRole || '', ctx.session?.role || '']), database: ctx.session?.database === true, isActive: active, onDenied: () => { if (active()) invalidate(); }, onOpenLibrary: source => navigate(source === 'cloud' ? 'media' : 'content') }); }
+      else { filesRoot = filesSlot; filesController = renderWorkspaceFiles(filesSlot, { getTenant: () => currentWs(), getToken: () => session.token?.() || '', getSessionId: () => ctx.session?.sessionId || '', getIdentity: () => JSON.stringify([ctx.session?.userId || '', ctx.session?.orgRole || '', ctx.session?.role || '']), database: ctx.session?.database === true, isActive: active, onDenied: () => { if (active()) invalidate(); }, onOpenLibrary: options.onOpenFileLibrary || (source => navigate(source === 'cloud' ? 'media' : 'content')) }); }
     } else { filesController?.destroy(); filesController = null; filesRoot = null; }
     const calendarSlot = root.querySelector('[data-workspace-calendar-mount]');
     if (calendarSlot) {
@@ -480,7 +513,100 @@ export function renderBusinessHub(root, options = {}) {
     }
   }
 
+  function bindGearImport() {
+    const permitted = () => active() && remote && state.canManage && state.section === "gear";
+    root.querySelector("[data-gear-import-open]")?.addEventListener("click", () => {
+      if (!permitted()) return;
+      state.notice = "";
+      state.gearImport = { rows: [], selected: new Set(), filename: "", error: "", readId: 0, reading: false, busy: false };
+      paint();
+      root.querySelector("[data-gear-import-file]")?.focus();
+    });
+    const preview = state.gearImport;
+    if (!preview) return;
+    const current = () => permitted() && state.gearImport === preview;
+    root.querySelector("[data-gear-import-close]")?.addEventListener("click", () => {
+      if (!current() || preview.busy) return;
+      state.gearImport = null;
+      paint();
+      root.querySelector("[data-gear-import-open]")?.focus();
+    });
+    root.querySelector("[data-gear-import-file]")?.addEventListener("change", async event => {
+      const file = event.currentTarget.files?.[0];
+      if (!file || !current() || preview.busy) return;
+      const read = ++preview.readId;
+      preview.reading = true;
+      preview.rows = [];
+      preview.selected.clear();
+      preview.filename = file.name;
+      preview.error = "";
+      paint();
+      let rows = [];
+      let failure = "";
+      try { rows = await readGearImport(file); }
+      catch (error) { failure = error.message; }
+      if (!current() || read !== preview.readId) return;
+      preview.reading = false;
+      preview.rows = rows;
+      preview.filename = file.name;
+      preview.error = failure;
+      preview.selected = new Set(rows.flatMap((row, index) => row.confirmed ? [index] : []));
+      paint();
+      (root.querySelector("[data-gear-import-form] input[type=checkbox]") || root.querySelector("[data-gear-import-file]"))?.focus();
+    });
+    const form = root.querySelector("[data-gear-import-form]");
+    form?.addEventListener("change", event => {
+      const control = event.target;
+      if (!current() || control.name !== "gearImportRow") return;
+      const index = Number(control.value);
+      if (control.checked) preview.selected.add(index);
+      else preview.selected.delete(index);
+      const submit = form.querySelector("[type=submit]");
+      submit.disabled = !preview.selected.size;
+      submit.textContent = `Import ${preview.selected.size}${preview.selected.size === 1 ? " item" : " items"}`;
+    });
+    form?.addEventListener("submit", async event => {
+      event.preventDefault();
+      if (!current() || preview.reading || preview.busy || !preview.selected.size) return;
+      const records = preview.rows.filter((_, index) => preview.selected.has(index)).map(row => row.record);
+      preview.busy = true;
+      preview.error = "";
+      paint();
+      try {
+        const { imported, skipped } = await recordRequest("/gear-import", "POST", records);
+        if (!current()) return;
+        if (!Number.isSafeInteger(imported) || !Number.isSafeInteger(skipped) || imported < 0 || skipped < 0 || imported + skipped !== records.length) {
+          throw new Error("The import receipt could not be verified. Retry to check the selected items.");
+        }
+        state.gearImport = null;
+        state.search = ""; state.filter = "all"; state.gearCategory = "all"; state.page = 1;
+        notify(skipped ? `Imported ${imported}. ${skipped} already saved.` : `Imported ${imported} gear ${imported === 1 ? "item" : "items"}.`);
+        await refresh({ refreshSummary: false });
+        if (active()) root.querySelector("[data-gear-import-open]")?.focus({ preventScroll: true });
+      } catch (error) {
+        if (!current()) return;
+        preview.busy = false;
+        preview.error = error.message;
+        paint();
+        if ([401, 403].includes(error.status)) await refresh({ refreshSummary: false });
+      }
+    });
+  }
+
   function bind() {
+    if (state.section === "gear") bindGearImport();
+    root.querySelector("[data-gear-refresh]")?.addEventListener("click", async () => {
+      if (!active()) return;
+      await refresh({ refreshSummary: false });
+      if (active()) root.querySelector("[data-gear-refresh]")?.focus({ preventScroll: true });
+    });
+    root.querySelectorAll("[data-gear-filter]").forEach(button => button.addEventListener("click", () => {
+      if (!active()) return;
+      state.gearCategory = button.dataset.gearFilter;
+      state.page = 1;
+      paint();
+      [...root.querySelectorAll("[data-gear-filter]")].find(node => node.dataset.gearFilter === state.gearCategory)?.focus({ preventScroll: true });
+    }));
     const heading = root.querySelector('.business-record-console>.business-panel-heading');
     if (heading) { const reload = root.ownerDocument.createElement('button'); reload.type = 'button'; reload.className = 'business-button'; reload.dataset.businessReload = ''; reload.textContent = 'Refresh'; reload.disabled = state.status === 'loading'; reload.addEventListener('click', () => { if (active()) void refresh({refreshSummary:false}).then(() => { if (active()) root.querySelector('[data-business-reload]')?.focus({preventScroll:true}); }); }); heading.append(reload); }
     root.querySelectorAll("[data-business-focus]").forEach((button) => button.addEventListener("click", () => {
@@ -497,6 +623,16 @@ export function renderBusinessHub(root, options = {}) {
     root.querySelectorAll("[data-business-route]").forEach((button) => button.addEventListener("click", () => navigate(button.dataset.businessRoute)));
     root.querySelectorAll("[data-new-business-work]").forEach((button) => button.addEventListener("click", () => openEditor()));
     root.querySelectorAll("[data-business-template]").forEach((button) => button.addEventListener("click", () => openEditor({ template: profile.templates.find((item) => item.id === button.dataset.businessTemplate) })));
+    root.querySelectorAll('[data-template-email-open]').forEach(button => button.addEventListener('click', async () => {
+      if (!active() || !state.canManage) return;
+      const mount = root.querySelector('[data-template-email-mount]');
+      const template = profile.templates.find(item => item.id === button.dataset.templateEmailOpen);
+      if (!mount || !template) return;
+      try {
+        const { mountTemplateEmail } = await import('./template-email.js?v=phantom-live-20261209-293');
+        if (active() && state.canManage && mount.isConnected) mountTemplateEmail(mount, template, { isActive: () => active() && state.canManage, navigate, returnFocus: button });
+      } catch { if (active() && mount.isConnected) mount.textContent = 'Could not open the email composer. Try again.'; }
+    }));
     root.querySelector('[data-open-saved-plan]')?.addEventListener('click', event => {
       const receipt = state.savedReceipt;
       if (!active() || !state.canManage || !receipt || receipt.identity !== identity() || receipt.businessId !== businessId || event.currentTarget.dataset.openSavedPlan !== receipt.id) return;
@@ -511,7 +647,12 @@ export function renderBusinessHub(root, options = {}) {
       if (options.onAsk) options.onAsk(prompt, { businessId, profile }); else navigate("phantomai");
     }));
     const close = root.querySelector('[data-business-cancel]');
-    if (close && !close.dataset.businessBound) { close.dataset.businessBound = 'true'; close.addEventListener('click', () => { state.editor = null; paint(); [...root.querySelectorAll('[data-select-business-record]')].find(button => button.dataset.selectBusinessRecord === state.selectedId)?.focus(); }); }
+    if (close && !close.dataset.businessBound) { close.dataset.businessBound = 'true'; close.addEventListener('click', () => {
+      const editorId = state.editor?.id;
+      state.editor = null; paint();
+      if (state.section === "gear") focusGearAction(editorId);
+      else [...root.querySelectorAll('[data-select-business-record]')].find(button => button.dataset.selectBusinessRecord === state.selectedId)?.focus();
+    }); }
     root.querySelector("[data-business-retry]")?.addEventListener("click", refresh);
     root.querySelector("[data-business-filter]")?.addEventListener("change", (event) => { if (!active()) return; state.filter = event.target.value; state.page = 1; paint(); root.querySelector('[data-business-filter]')?.focus(); });
     root.querySelector('[data-business-type]')?.addEventListener('change', event => { if (!active()) return; state.type = event.target.value; state.page = 1; paint(); root.querySelector('[data-business-type]')?.focus(); });
@@ -541,13 +682,21 @@ export function renderBusinessHub(root, options = {}) {
         kind: editor.id ? editor.kind : String(data.get("kind") || ""), title: String(data.get("title") || "").trim(), status: editor.status || "draft", customer: String(data.get("customer") || "").trim(), due: String(data.get("due") || ""), notes: String(data.get("notes") || "").trim(),
         metadata: { ...editor.metadata, channel: String(data.get("channel") || "").trim(), ...(profile.id === "occasionally-odd" ? { quantity: Number(data.get("quantity") || 1), rightsStatus: String(data.get("rightsStatus") || ""), rightsReference: String(data.get("rightsReference") || "").trim() } : {}) },
       };
-      if (profile.id === "client-chicagoshots" && item.kind === "gear") {
+      if (profile.id === "client-chicagoshots" && item.kind === "gear" && data.has("gearCategory")) {
         item.status = String(data.get("gearStatus") || editor.status || "draft");
-        for (const key of ["assetTag", "location", "checkoutTo"]) item.metadata[key] = String(data.get(key) || "").trim();
+        item.customer = editor.customer || "";
+        item.metadata = gearEditorMetadata(data, editor.metadata);
       }
       if (!item.metadata.rightsStatus) delete item.metadata.rightsStatus;
       state.busy = true; const submit = form.querySelector('[type="submit"]'); submit.disabled = true; submit.textContent = "Saving…";
-      try { await save(item, editor.id, editor.version); state.busy = false; if (active()) paint(); }
+      try {
+        await save(item, editor.id, editor.version);
+        state.busy = false;
+        if (active()) {
+          paint();
+          if (state.section === "gear") focusGearAction(state.selectedId);
+        }
+      }
       catch (error) { if (active()) form.querySelector("[data-business-form-error]").textContent = error.message; }
       finally { state.busy = false; if (submit.isConnected) { submit.disabled = false; submit.textContent = "Save"; } }
     }); }

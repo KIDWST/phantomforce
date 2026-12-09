@@ -26,6 +26,8 @@ export const BusinessRecordInput = z.object({
     assetTag: z.string().max(120).optional(),
     location: z.string().max(180).optional(),
     checkoutTo: z.string().max(180).optional(),
+    gearCategory: z.enum(["pc", "film", "lighting", "audio", "rigging", "power-media", "props", "other", "uncategorized"]).optional(),
+    gearQuantity: z.number().int().min(0).max(1_000_000).nullable().optional(),
   }).strict().optional().default({}),
 }).strict();
 export const BusinessRecordPatch = BusinessRecordInput.omit({ kind: true }).partial().extend({
@@ -115,6 +117,57 @@ function assertWorkflowPolicy(record: z.infer<typeof BusinessRecordInput>, tenan
 export async function listBusinessRecords(tenantId: string, root?: string) {
   return (await readDocument(tenantId, root)).records;
 }
+
+const GearImportInput = z.array(BusinessRecordInput).min(1).max(50);
+const normalizeGearIdentity = (value: string) => value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
+
+export async function importBusinessGear(tenantId: string, input: unknown, actor: string, root?: string) {
+  if (tenantId !== "client-chicagoshots") {
+    throw businessError("BUSINESS_GEAR_SCOPE", "Open the ChicagoShots gear inventory to import equipment.", 403);
+  }
+  const parsed = GearImportInput.safeParse(input);
+  if (!parsed.success || parsed.data.some(row => row.kind !== "gear" || !row.metadata.gearCategory)) {
+    throw businessError("BUSINESS_GEAR_IMPORT_INVALID", "Review the equipment names, categories and fields.", 400);
+  }
+  const records = parsed.data;
+  for (const record of records) assertWorkflowPolicy(record, tenantId);
+
+  return mutate(tenantId, root, document => {
+    const ids = new Set(document.records.map(row => row.id));
+    const tags = new Set<string>();
+    const names = new Set<string>();
+    const namesWithoutTag = new Set<string>();
+    const index = (row: BusinessRecord) => {
+      const tag = normalizeGearIdentity(row.metadata?.assetTag || "");
+      const name = normalizeGearIdentity(row.title);
+      ids.add(row.id);
+      names.add(name);
+      if (tag) tags.add(tag);
+      else namesWithoutTag.add(name);
+    };
+    for (const row of document.records) if (row.kind === "gear") index(row);
+
+    let imported = 0;
+    const now = new Date().toISOString();
+    for (const row of records) {
+      const tag = normalizeGearIdentity(row.metadata.assetTag || "");
+      const name = normalizeGearIdentity(row.title);
+      const key = tag ? "tag:" + tag : "name:" + name;
+      const hash = createHash("sha256").update(tenantId + ":gear-import:" + key).digest("hex");
+      const id = [hash.slice(0, 8), hash.slice(8, 12), "4" + hash.slice(13, 16), "a" + hash.slice(17, 20), hash.slice(20, 32)].join("-");
+      if (ids.has(id) || (tag ? tags.has(tag) || namesWithoutTag.has(name) : names.has(name))) continue;
+      if (document.records.length >= 10_000) {
+        throw businessError("BUSINESS_GEAR_IMPORT_CAPACITY", "The workspace has reached its record limit.", 409);
+      }
+      const added = { ...row, id, tenantId, businessId: tenantId, ws: tenantId, version: 1, createdAt: now, updatedAt: now, updatedBy: actor };
+      index(added);
+      document.records.push(added);
+      imported++;
+    }
+    return { imported, skipped: records.length - imported };
+  });
+}
+
 export async function createBusinessRecord(tenantId: string, input: unknown, actor: string, root?: string) {
   return (await createBusinessRecordOnce(tenantId, input, actor, undefined, root)).record;
 }

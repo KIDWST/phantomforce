@@ -1,19 +1,21 @@
 /* Provider-verified social accounts. Public references never imply authorization. */
-import { createGenericSocialOAuthClient, createGenericSocialPopupFlow, createGenericSocialAccountFlows, GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261209-292";
-import { currentTenantId, session as accessSession } from "./store.js?v=phantom-live-20261209-292";
-import { loadSocialAccounts, saveSocialAccounts } from "./contenthub.js?v=phantom-live-20261209-292";
-import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261209-292";
-import { renderYouTubeWorkspaceSettings } from "./youtube-workspace-settings.js?v=phantom-live-20261209-292";
-import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261209-292";
-import { renderInstagramSettings } from "./instagram-settings.js?v=phantom-live-20261209-292";
-import { renderFacebookPagesSettings } from "./facebook-pages-settings.js?v=phantom-live-20261209-292";
-import { openMetaProviderSetup } from "./meta-provider-setup.js?v=phantom-live-20261209-292";
-import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261209-292";
+import { createGenericSocialOAuthClient, createGenericSocialPopupFlow, createGenericSocialAccountFlows, GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261209-293";
+import { currentTenantId, session as accessSession } from "./store.js?v=phantom-live-20261209-293";
+import { loadSocialAccounts, saveSocialAccounts } from "./contenthub.js?v=phantom-live-20261209-293";
+import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261209-293";
+import { renderYouTubeWorkspaceSettings } from "./youtube-workspace-settings.js?v=phantom-live-20261209-293";
+import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261209-293";
+import { renderInstagramSettings } from "./instagram-settings.js?v=phantom-live-20261209-293";
+import { renderFacebookPagesSettings } from "./facebook-pages-settings.js?v=phantom-live-20261209-293";
+import { openMetaProviderSetup } from "./meta-provider-setup.js?v=phantom-live-20261209-293";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261209-293";
+import { createMetricoolAnalyticsClient } from "./metricool-analytics.js?v=phantom-live-20261209-293";
 
 const API = "/phantom-ai/ops/social-oauth";
 const esc = (value = "") => String(value).replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const scopeKey = () => JSON.stringify([currentTenantId(), accessSession.token?.() || "", accessSession.get?.()?.sessionId || "", accessSession.get?.()?.userId || ""]);
 const genericProviders = new Set(["tiktok", "x", "linkedin", "pinterest"]);
+const nativeProviders = ["instagram", "facebook", "youtube"];
 let mounted = null;
 function canManageSocialProviderApps() {
   const user = accessSession.get?.();
@@ -25,6 +27,8 @@ export function renderSocialSettings(el, opts = {}) {
   const tenantId = currentTenantId(), scope = scopeKey(), owner = canManageSocialProviderApps();
   const requests = new Set();
   const state = { loaded: false, loading: false, canManage: false, error: "", notice: "", connectors: [], selections: [], setup: null, setupError: "", setupOpen: "", busy: "", pending: "", handoff: null, handoffs: [], confirmDisconnect: "" };
+  const nativeStatus = new Map(), showMetricool = opts.standalone && tenantId === "client-chicagoshots";
+  let metricoolClient, metricoolRequest, metricoolStatus = "Checking Metricool…";
   let disposed = false, oauthClient = null, oauthFlow = null, accountFlows = null, statusRequest = null, youtubeController = null, facebookController = null, instagramController = null;
   const selectedProvider = ['youtube', 'facebook', 'instagram', 'tiktok', 'x', 'linkedin', 'pinterest'].includes(opts.selectedProvider) ? opts.selectedProvider : '';
   let selectionFocused = false;
@@ -33,7 +37,7 @@ export function renderSocialSettings(el, opts = {}) {
     getIdentity: () => JSON.stringify([accessSession.token?.() || "", accessSession.get?.()?.sessionId || "", accessSession.get?.()?.userId || ""]) });
   const controller = { refresh: refreshSocialOAuthStatus, destroy() {
     if (disposed) return; disposed = true;
-    oauthFlow?.destroy(); accountFlows?.destroy(); oauthClient?.destroy();
+    oauthFlow?.destroy(); accountFlows?.destroy(); oauthClient?.destroy(); metricoolClient?.destroy();
     requests.forEach(request => request.abort());
     youtubeController?.destroy(); youtubeController = null;
     facebookController?.destroy(); facebookController = null;
@@ -43,9 +47,59 @@ export function renderSocialSettings(el, opts = {}) {
     window.removeEventListener("pf:business-switch-start", controller.destroy);
     window.removeEventListener("pf:session-change", controller.destroy);
     window.removeEventListener("pagehide", controller.destroy);
-    state.connectors = []; state.selections = []; state.handoff = null; state.handoffs = []; el.innerHTML = "";
+    state.connectors = []; state.selections = []; state.handoff = null; state.handoffs = []; nativeStatus.clear(); metricoolStatus = ""; el.innerHTML = "";
   } };
   mounted = controller;
+
+  async function checkMetricool() {
+    if (!showMetricool || !active() || metricoolRequest) return;
+    metricoolStatus = "Checking Metricool…";
+    updateConnectionSummary();
+    if (!metricoolClient?.active()) metricoolClient = createMetricoolAnalyticsClient({ ...platformSetupScope(), isActive: active });
+    metricoolRequest = metricoolClient.load();
+    try {
+      const { connection, reports } = await metricoolRequest;
+      if (active()) {
+        metricoolStatus = connection.state === "disconnected" ? "Connect Metricool in Analytics"
+          : connection.state === "attention" ? "Metricool needs attention"
+          : connection.pending ? "Metricool sign-in in progress"
+          : connection.selectedBrand ? `${reports.length} saved network ${reports.length === 1 ? "report" : "reports"}`
+          : "Select your brand in Analytics";
+      }
+    } catch (error) {
+      if (active()) metricoolStatus = error.status === 403 ? "Workspace owner or admin access required" : "Metricool status unavailable";
+    } finally {
+      metricoolRequest = null;
+      updateConnectionSummary();
+    }
+  }
+
+  function updateConnectionSummary() {
+    if (!active()) return;
+    const generic = state.connectors.filter(row => genericProviders.has(row.id));
+    const observed = [...nativeStatus.values()].filter(Boolean);
+    const checked = generic.length + observed.length;
+    const authorized = generic.flatMap(row => row.multiAccount ? row.accounts : [row]).filter(row => row.configured).length
+      + observed.reduce((total, row) => total + row.authorized, 0);
+    const setupRequired = generic.filter(row => row.multiAccount ? row.setup.state === "configuration_required" : !row.oauthConfigured).length
+      + observed.filter(row => row.setupRequired).length;
+    const values = {
+      "social-authorized": checked ? authorized : "—",
+      "social-setup-needed": checked ? setupRequired : "—",
+      "social-providers-checked": checked,
+      "social-metricool-status": metricoolStatus,
+    };
+    for (const [name, value] of Object.entries(values)) {
+      const node = el.querySelector(`[data-${name}]`);
+      if (node) node.textContent = String(value);
+    }
+  }
+
+  function onNativeConnectionStatus(provider, summary) {
+    if (!active()) return;
+    nativeStatus.set(provider, summary);
+    updateConnectionSummary();
+  }
 
   async function api(path, body, scoped = true) {
     if (!active()) throw new Error("The business changed. Reopen Social accounts.");
@@ -175,8 +229,10 @@ export function renderSocialSettings(el, opts = {}) {
   }
   function modernCard(account, connector) {
     const rows = connector.accounts, pending = modernAttempts(connector), managed = state.canManage && state.loaded, configured = connector.oauthConfigured;
-    return `<article class="social-account-card" data-social-card="${esc(account.id)}"><div class="social-account-heading"><span class="social-platform-dot" style="background:${account.color}"></span><h2>${esc(account.name)}</h2><span class="social-account-state">${rows.length} saved</span></div>
-      <p class="social-account-note">${connector.setup.state === "review_pending" ? "Provider review is still required." : !configured ? "Provider setup is required before sign-in." : connector.setup.canConnect === false && connector.setup.remainingSlots > 0 && managed ? "Provider setup needs review before sign-in can open." : "Each account has its own authorization and controls."}</p>
+    const setupLabel = connector.setup.state === "review_pending" ? "Provider review pending" : !configured ? "App setup required"
+      : connector.setup.canConnect === false && connector.setup.remainingSlots > 0 && managed ? "Provider setup needs review" : "Ready to connect";
+    return `<article class="social-account-card" data-social-card="${esc(account.id)}"><div class="social-account-heading"><span class="social-platform-dot" style="background:${account.color}"></span><h2>${esc(account.name)}</h2><span class="social-account-state">${rows.length ? rows.length + " saved" : setupLabel}</span></div>
+      ${rows.length && setupLabel !== "Ready to connect" ? `<p class="social-account-note">${setupLabel}</p>` : ""}
       ${rows.map(row => { const identity = row.savedConnection.selectedAssetName || row.savedConnection.accountHandle || row.savedConnection.accountName || "Saved account", key = `${row.connectionId}:${row.revision}`, unfinished = pending.some(attempt => attempt.connectionId === row.connectionId && !["completed", "cancelled"].includes(attempt.phase));
         return `<section class="social-selection" data-social-connection="${esc(row.connectionId)}"><p class="social-account-identity">${esc(identity)}</p><span class="social-account-state ${row.configured ? "is-connected" : ""}">${row.connectionStatus === "REAUTH_REQUIRED" ? "Reconnect needed" : row.connectionStatus === "DEGRADED" ? "Needs attention" : row.connectionStatus === "LIMITED_PERMISSIONS" ? "Limited permissions" : row.configured ? "Connected" : "Saved; authorization needs review"}</span><div class="social-capabilities"><span>${row.configured && ["FULL", "ANALYTICS_READY"].includes(row.capabilityStatus) ? "Analytics authorized" : "Analytics permission needed"}</span><span>${row.configured && ["FULL", "PUBLISH_READY"].includes(row.capabilityStatus) ? "Publishing permission granted" : "Publishing permission needed"}</span></div>
         ${!row.canReconnect ? `<p class="social-account-note">${esc(row.reconnectReason || "The original provider app needs review before reconnecting.")}</p>` : ""}${managed ? `<div class="social-account-actions"><button class="btn" data-social-open="${esc(account.id)}" data-connection-id="${esc(row.connectionId)}" ${state.busy || unfinished || !configured || !row.canReconnect ? "disabled" : ""}>Reconnect</button><button class="btn btn-quiet" data-social-disconnect="${esc(account.id)}" data-connection-id="${esc(row.connectionId)}" data-revision="${row.revision}" ${state.busy ? "disabled" : ""}>Disconnect</button></div>` : ""}
@@ -250,21 +306,33 @@ export function renderSocialSettings(el, opts = {}) {
     const previousYouTube = el.querySelector("[data-native-youtube-settings]");
     const previousInstagram = el.querySelector("[data-native-instagram-settings]");
     const previousFacebook = el.querySelector("[data-native-facebook-settings]");
-    const accounts = loadSocialAccounts(), connected = state.connectors.flatMap(item => item.multiAccount ? item.accounts : [item]).filter(item => !["youtube", "facebook", "instagram"].includes(item.id) && item.configured).length, heading = opts.standalone ? "h1" : "h3";
-    const connectionCount = accounts.some(item => ["youtube", "facebook", "instagram"].includes(item.id)) ? `${connected} other social accounts connected` : `${connected} connected`;
-    el.innerHTML = `<section class="social-accounts" aria-busy="${state.loading}"><header class="social-accounts-heading"><div><${heading}>Social accounts</${heading}><span>${state.loaded ? connectionCount : state.error ? "Connection check failed" : "Checking connections"}</span></div><button class="btn" data-social-refresh ${state.loading ? "disabled" : ""}>${state.loading ? "Checking…" : "Refresh"}</button></header>${state.error ? `<p class="social-account-alert" role="alert">${esc(state.error)}</p>` : ""}${state.notice ? `<p class="social-account-notice" role="status">${esc(state.notice)}</p>` : ""}<div class="social-accounts-grid">${accounts.map(card).join("")}</div></section>`;
-    el.querySelector("[data-social-refresh]")?.addEventListener("click", () => { void refreshSocialOAuthStatus(); void accountFlows?.check(); void refreshSetup(); void youtubeController?.refresh(); void facebookController?.refresh(); void instagramController?.refresh(); });
+    const listed = loadSocialAccounts();
+    const accounts = [...nativeProviders.flatMap(id => listed.filter(account => account.id === id)), ...listed.filter(account => !nativeProviders.includes(account.id))];
+    const heading = opts.standalone ? "h1" : "h3";
+    el.innerHTML = `<section class="social-accounts" aria-busy="${state.loading}">
+      <header class="social-accounts-heading"><${heading}>Social accounts</${heading}><button class="btn" data-social-refresh ${state.loading ? "disabled" : ""}>${state.loading ? "Checking…" : "Refresh status"}</button></header>
+      <dl class="social-account-summary" aria-label="Direct social connections">
+        <div><dt>Visible authorized accounts</dt><dd data-social-authorized>—</dd></div>
+        <div><dt>Providers requiring app setup</dt><dd data-social-setup-needed>—</dd></div>
+        <div><dt>Provider statuses verified</dt><dd><span data-social-providers-checked>0</span><small> / ${accounts.length}</small></dd></div>
+      </dl>
+      ${showMetricool ? `<section class="social-metricool"><div><h2>Metricool analytics</h2><p data-social-metricool-status role="status"></p></div><a class="btn" href="?analytics=metricool#page/analytics">Open analytics</a></section>` : ""}
+      ${state.error ? `<p class="social-account-alert" role="alert">${esc(state.error)}</p>` : ""}${state.notice ? `<p class="social-account-notice" role="status">${esc(state.notice)}</p>` : ""}
+      <h2 class="social-direct-heading">Direct social connections</h2>
+      <div class="social-accounts-grid">${accounts.map(card).join("")}</div></section>`;
+    updateConnectionSummary();
+    el.querySelector("[data-social-refresh]")?.addEventListener("click", () => { void refreshSocialOAuthStatus(); void accountFlows?.check(); void refreshSetup(); void youtubeController?.refresh(); void facebookController?.refresh(); void instagramController?.refresh(); void checkMetricool(); });
     const youtubeMount = el.querySelector("[data-native-youtube-settings]");
     if (youtubeMount && previousYouTube && youtubeController) youtubeMount.replaceWith(previousYouTube);
-    else if (youtubeMount) youtubeController = renderYouTubeWorkspaceSettings(youtubeMount, { ...opts,
+    else if (youtubeMount) youtubeController = renderYouTubeWorkspaceSettings(youtubeMount, { ...opts, onConnectionStatus: summary => onNativeConnectionStatus("youtube", summary),
       onOpenProviderSetup: owner ? (opts.onOpenProviderSetup || (trigger => openGmailProviderSetup({ trigger, ...platformSetupScope() }))) : undefined });
     const facebookMount = el.querySelector("[data-native-facebook-settings]");
     if (facebookMount && previousFacebook && facebookController) facebookMount.replaceWith(previousFacebook);
-    else if (facebookMount) facebookController = renderFacebookPagesSettings(facebookMount, { ...opts,
+    else if (facebookMount) facebookController = renderFacebookPagesSettings(facebookMount, { ...opts, onConnectionStatus: summary => onNativeConnectionStatus("facebook", summary),
       onOpenPlatformSetup: owner ? (opts.onOpenMetaProviderSetup || (trigger => openMetaProviderSetup({ trigger, ...platformSetupScope() }))) : undefined });
     const instagramMount = el.querySelector("[data-native-instagram-settings]");
     if (instagramMount && previousInstagram && instagramController) instagramMount.replaceWith(previousInstagram);
-    else if (instagramMount) instagramController = renderInstagramSettings(instagramMount, { ...opts,
+    else if (instagramMount) instagramController = renderInstagramSettings(instagramMount, { ...opts, onConnectionStatus: summary => onNativeConnectionStatus("instagram", summary),
       onOpenPlatformSetup: owner ? (opts.onOpenMetaProviderSetup || (trigger => openMetaProviderSetup({ trigger, ...platformSetupScope() }))) : undefined });
     el.querySelector("[data-social-continue]")?.addEventListener("click", () => oauthFlow.continue());
     el.querySelector("[data-social-check]")?.addEventListener("click", () => { void oauthFlow.check(); });
@@ -301,6 +369,6 @@ export function renderSocialSettings(el, opts = {}) {
       selectionFocused = focusBusinessConnection(el.querySelector(`[data-social-card="${selectedProvider}"]`), { isCurrent: () => active() && (opts.isConnectionFocusCurrent?.() ?? true), scroll: !selectionFocused }) || selectionFocused;
     }
   }
-  paint(); void refreshSocialOAuthStatus(); if (owner) void refreshSetup();
+  paint(); void refreshSocialOAuthStatus(); void checkMetricool(); if (owner) void refreshSetup();
   return controller;
 }

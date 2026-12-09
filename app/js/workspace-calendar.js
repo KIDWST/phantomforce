@@ -1,5 +1,5 @@
-import {createProjectCalendarClient,renderProjectCalendarConnection,projectCalendarTimeChoices} from './project-calendar.js?v=phantom-live-20261209-292';
-import {projectOwnerEscape as esc} from './project-owner-client.js?v=phantom-live-20261209-292';
+import {createProjectCalendarClient,renderProjectCalendarConnection,projectCalendarTimeChoices} from './project-calendar.js?v=phantom-live-20261209-293';
+import {projectOwnerEscape as esc} from './project-owner-client.js?v=phantom-live-20261209-293';
 const mounted=new WeakMap(),EVENTS=['pf:business-switch-start','pf:session-change','pagehide'];
 const date=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/u.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
 const add=(day,amount)=>new Date(Date.parse(day+'T12:00:00Z')+amount*86400000).toISOString().slice(0,10);
@@ -18,7 +18,7 @@ export function workspaceCalendarItems(records,status,feed,month,zone='America/C
   for(const row of status?.reservations||[]){if(row.status==='confirmed'&&ids.has(row.providerEventId))continue;rows.push({...row,key:'receipt:'+row.id,source:'receipt',title:'Saved project reservation',day:zonedDay(row.start,zone),endDay:add(zonedDay(Date.parse(row.end)-1,zone),1),allDay:false,note:row.status==='confirmed'?'Saved receipt · last verified '+new Date(row.verifiedAt).toLocaleDateString():'Saved attempt · '+row.status});}
   return rows.filter(row=>row.day<month.last&&row.endDay>month.first).sort((a,b)=>a.day.localeCompare(b.day)||String(a.start||'').localeCompare(String(b.start||''))||a.title.localeCompare(b.title));
 }
-function styles(root){const doc=root.ownerDocument;if(!doc?.head)return;for(const name of ['workspace-calendar','project-calendar','project-review']){const href=new URL(`../${name}.css?v=phantom-live-20261209-292`,import.meta.url).href;if(![...doc.head.querySelectorAll('link[rel=stylesheet]')].some(link=>link.href===href)){const link=doc.createElement('link');link.rel='stylesheet';link.href=href;doc.head.append(link);}}}
+function styles(root){const doc=root.ownerDocument;if(!doc?.head)return;for(const name of ['workspace-calendar','project-calendar','project-review']){const href=new URL(`../${name}.css?v=phantom-live-20261209-293`,import.meta.url).href;if(![...doc.head.querySelectorAll('link[rel=stylesheet]')].some(link=>link.href===href)){const link=doc.createElement('link');link.rel='stylesheet';link.href=href;doc.head.append(link);}}}
 export function renderWorkspaceCalendar(root,options){
   mounted.get(root)?.destroy();styles(root);let disposed=false,client,connection,native=null,nativeVerified=false,nativeError='',feed=null,pulling=false,error='',month='',selected='',view='month',sequence=0;
   const scope=()=>JSON.stringify([options.getTenant(),options.getToken?.()||'',options.getSessionId?.()||'',options.getIdentity?.()||'']),captured=scope(),target=options.eventTarget??globalThis.window;

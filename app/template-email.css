@@ -1,0 +1,14 @@
+.template-email{margin:0 0 18px;padding:clamp(14px,2.5vw,26px);border:1px solid #c2ff6460;border-radius:12px;background:#111b29}
+.template-email header,.template-email-actions{display:flex;justify-content:space-between;gap:10px;align-items:flex-start;flex-wrap:wrap}
+.template-email header :is(h2,p){margin:0}
+.template-email header p,.template-email-note{color:#aebcd4;font-size:.9rem;margin-top:6px}
+.template-email-form fieldset{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;border:0;padding:0;margin:16px 0 0;min-width:0}
+.template-email-form label{display:grid;gap:6px;min-width:0}
+.template-email-form label:has(textarea),.template-email-form label:has([name=subject]){grid-column:1/-1}
+.template-email-form fieldset>button{justify-self:start;grid-column:1/-1}
+.template-email-form :is(input,textarea,select){width:100%;min-width:0;box-sizing:border-box;color:#edf3fa;background:#0c1421;border:1px solid #40516a;border-radius:8px;padding:9px 11px;font:inherit}
+.template-email-form :is(input,textarea,select):focus-visible{outline:2px solid #c2ff64;outline-offset:2px}
+.template-email-form [role=status]:empty{display:none}
+.template-email-actions{justify-content:flex-start;margin-top:12px}
+.business-template-card .template-email-card-actions{display:flex;flex-wrap:wrap;gap:12px}
+@media(max-width:620px){.template-email-form fieldset{grid-template-columns:1fr}}

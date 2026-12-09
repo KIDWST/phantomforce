@@ -26,7 +26,7 @@ assert.equal(businessCanOpenRoute('client-chicagoshots','business-crm'),true, 'E
 assert.equal(businessCanOpenRoute('occasionally-odd','business-crm'),false, 'Studio CRM bookmarks cannot open in commerce.');
 for (const items of [studio,platform,odd]) {
   assert.equal(items.find(r=>r.id==='dashboard').label,'Overview');
-  for (const [id,label] of [['business-templates','Templates'],['business-assets','Files'],['business-channels','Channels']]) {
+  for (const [id,label] of [['business-templates','Templates'],['business-assets',items===studio?'Source files':'Files'],['business-channels',items===studio?'Channel settings':'Channels']]) {
     assert.equal(items.find(r=>r.id===id)?.label,label, 'Supporting tools remain discoverable in navigation.');
   }
   assert.equal(new Set(items.map(r=>r.id)).size,items.length, 'Every destination appears once.');

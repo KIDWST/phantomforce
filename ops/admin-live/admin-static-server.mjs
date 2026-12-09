@@ -303,6 +303,8 @@ function shouldProxy(urlPath) {
     || urlPath.startsWith("/api/managed-growth")
     || urlPath.startsWith("/api/production-core")
     || urlPath.startsWith("/api/connections")
+    || /^\/api\/media-generation\/jobs(?:\/[A-Za-z0-9_-]{1,100}(?:\/retry)?)?$/u.test(urlPath)
+    || /^\/api\/content-publications(?:\/[A-Za-z0-9_-]{1,100}(?:\/(?:approve|reconcile))?)?$/u.test(urlPath)
     || urlPath.startsWith("/api/finance")
     || urlPath.startsWith("/api/invoices")
     || urlPath.startsWith("/phantom-ai/")

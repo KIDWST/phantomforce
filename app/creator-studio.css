@@ -3159,6 +3159,24 @@ details.ch-lb-section .ch-lb-slider:last-child, details.ch-lb-section .ch-lb-chi
 
 /* Deliverables: keep the frequent actions visible and the full toolset nearby. */
 .ch-created-media .ch-library-head h3{font-size:22px;line-height:1.25;letter-spacing:-.025em;margin:0 0 5px}
+.ch-library-totals { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.ch-library-totals button {
+  display: grid; gap: 8px; padding: clamp(10px, 2vw, 18px); text-align: left;
+  border: 1px solid var(--line); border-radius: 12px; background: var(--panel); color: var(--ink);
+  cursor: pointer;
+}
+.ch-library-totals button[aria-pressed="true"] { border-color: var(--neon); background: color-mix(in srgb, var(--neon) 6%, var(--panel)); }
+.ch-library-totals button:focus-visible { outline: 2px solid var(--neon); outline-offset: 3px; }
+.ch-library-totals span { font-size: 0.85rem; color: var(--dim); }
+.ch-library-totals strong { font: 700 clamp(1.4rem, 3vw, 2.3rem) / 1 "Spline Sans Mono", monospace; }
+.ch-library-totals i { height: 3px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.ch-library-totals i::before { content: ""; display: block; width: var(--share); height: 100%; background: var(--neon); }
+.ch-tab .ch-tab-count { margin-inline-start: 0.2em; font-variant-numeric: tabular-nums; }
+.ch-library-empty { text-align: center; padding: 28px 12px; background: var(--panel); border: 1px dashed var(--line); border-radius: 12px; }
+.ch-library-empty b { font-size: 1.1rem; }
+.ch-library-empty p { margin: 8px auto 14px; color: var(--dim); }
+.ch-library-post-history h3 { margin: 0 0 12px; }
+.ml-render-error { margin: 2px 0; padding: 10px 12px; border: 1px solid #edb769; border-radius: 8px; color: #ffe0b3; font-size: 0.875rem; }
 .ch-created-media .ch-library-retention{display:block;margin-top:5px;max-width:72ch;font-size:11px;line-height:1.5;color:var(--dim)}
 .ch-created-media .ch-library-workbench{display:flex;align-items:center;justify-content:space-between;gap:12px;padding:12px 0;margin:0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);border-radius:0;background:transparent}
 .ch-library-primary,.ch-library-secondary{display:flex;align-items:center;gap:8px;flex-wrap:wrap;min-width:0}.ch-library-secondary{margin-left:auto}

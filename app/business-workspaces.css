@@ -301,9 +301,45 @@ word-break:normal !important;
 .social-profile-reference form{margin-top:14px;}
 .social-account-alert, .social-account-notice{padding:12px 16px;border-radius:8px;background:#ffffff06;font-size:13px;overflow-wrap:anywhere;}
 .social-account-alert{color:#ffc4bc;border:1px solid #e08c8033;}
+.social-accounts .social-account-summary {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 12px;
+  margin: 0 0 16px;
+}
+.social-account-summary > div, .social-metricool {
+  min-width: 0;
+  padding: 16px;
+  border: 1px solid #ffffff1c;
+  border-radius: 12px;
+  background: #172638;
+}
+.social-account-summary dt { color: #b4c6d7; font-size: 12px; line-height: 1.4; }
+.social-account-summary dd {
+  margin: 6px 0 0;
+  font-size: clamp(24px, 3vw, 36px);
+  font-weight: 700;
+  line-height: 1.05;
+  font-variant-numeric: tabular-nums;
+}
+.social-account-summary small { color: #b4c6d7; font-size: .55em; }
+.social-metricool {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 12px;
+  border-color: #4f725e;
+  background: #162b29;
+}
+.social-accounts .social-metricool h2, .social-accounts .social-direct-heading { margin: 0; font-size: 16px; }
+.social-accounts .social-metricool p { margin: 4px 0 0; color: #c1d8cb; font-size: 13px; }
+.social-accounts .social-direct-heading { margin: 24px 0 12px; }
 @media (max-width:700px){
 .social-accounts{padding:16px 10px;}
 .social-accounts-grid{grid-template-columns:minmax(0,1fr);}
+.social-accounts .social-account-summary{gap:6px;}
+.social-account-summary > div{padding:9px;}
 .social-account-card{padding:16px;}
 .social-accounts :is(input,select){font-size:16px;}
 .social-accounts-heading :is(h1,h3){font-size:22px;}

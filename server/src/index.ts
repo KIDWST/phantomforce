@@ -16,7 +16,7 @@ import {
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { authorizedBusinessWorkspaces, databaseBusinessWorkspaces, bindBusinessRequest, businessAssistantContext, businessCanManage, businessError, businessHermesEnvironment, businessProfile, selectedBusinessTenant } from "./business-workspaces/business-scope.js";
-import { createBusinessRecord, listBusinessRecords, updateBusinessRecord } from "./business-workspaces/business-records.js";
+import { createBusinessRecord, importBusinessGear, listBusinessRecords, updateBusinessRecord } from "./business-workspaces/business-records.js";
 import { registerOccasionallyOddInquiries } from "./business-workspaces/occasionally-odd-inquiries.js";
 import { registerCommerceRoutes } from "./business-workspaces/commerce-routes.js";
 import { registerOperationsInboxRoutes } from "./business-workspaces/operations-inbox-routes.js";
@@ -1171,6 +1171,16 @@ app.get("/api/business-workspaces/records", async (request, reply) => {
   if (!session) return reply;
   const tenantId = selectedBusinessTenant(session, (request.query as { tenant_id?: string })?.tenant_id);
   return { ok: true, tenant_id: tenantId, canManage: businessCanManage(session, tenantId), records: await listBusinessRecords(tenantId) };
+});
+
+app.post("/api/business-workspaces/records/gear-import", async (request, reply) => {
+  reply.header("Cache-Control", "private, no-store");
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const tenantId = selectedBusinessTenant(session);
+  if (!businessCanManage(session, tenantId)) return reply.code(403).send({ ok: false, error: "Business owner or administrator access is required." });
+  const receipt = await importBusinessGear(tenantId, request.body, session.userId || session.id);
+  return { ok: true, tenant_id: tenantId, ...receipt };
 });
 
 app.post("/api/business-workspaces/records", async (request, reply) => {
@@ -13000,7 +13010,17 @@ app.post("/phantom-ai/chat", async (request, reply) => {
     prompt_integrity?: unknown;
     runtime_config?: unknown;
     runtime_surface?: unknown;
+    template_email_draft?: unknown;
   };
+  const templateEmail = body.template_email_draft === true;
+  if (templateEmail) {
+    reply.header("cache-control", "no-store");
+    const tenant = session.businessTenantId || asDatabaseSession(session)?.orgId;
+    if (tenant !== "client-chicagoshots") return reply.code(403).send({ ok: false, error: "template_workspace_required" });
+    if (typeof body.message !== "string" || !body.message.trim() || body.message.length > 2000) {
+      return reply.code(400).send({ ok: false, error: "invalid_template_email" });
+    }
+  }
   const providerChoice = parsePhantomAiChatProvider(body.provider);
 
   if (providerChoice === "openrouter_glm" && !session.canManageAccess) {
@@ -13057,7 +13077,7 @@ app.post("/phantom-ai/chat", async (request, reply) => {
     session,
     "chat",
   );
-  const runtimeConfigRequested = body.runtime_config === true;
+  const runtimeConfigRequested = !templateEmail && body.runtime_config === true;
   let runtimeConfigState: Awaited<ReturnType<typeof getAiRuntimeConfig>> | null = null;
   let runtimeTenantId = normalized.tenant_id;
   if (runtimeConfigRequested) {
@@ -13088,11 +13108,11 @@ app.post("/phantom-ai/chat", async (request, reply) => {
     : parseAdminPhantomAiModelLane(body.admin_model ?? body.model_lane ?? body.provider);
   const adminProviderRoute = adminPhantomAiProviderRoute(adminModelLane);
   const adminModelLabel = adminPhantomAiModelLabel(adminModelLane);
-  const adminExecutionMode = body.execution_mode === "auto" ? "auto" : "approval";
-  const adminRouteTier = parseAdminPhantomAiRouteTier(body.route_tier);
+  const adminExecutionMode = !templateEmail && body.execution_mode === "auto" ? "auto" : "approval";
+  const adminRouteTier = templateEmail ? "advisory" : parseAdminPhantomAiRouteTier(body.route_tier);
   const requestedModelId = runtimeRoute && fallbackPrimaryProviderId
     ? parseRequestedAdminModel(aiRuntimeProviderModel(runtimeRoute, fallbackPrimaryProviderId))
-    : parseRequestedAdminModel(body.requested_model);
+    : templateEmail ? undefined : parseRequestedAdminModel(body.requested_model);
   const maxProviderMs = parseAdminMaxProviderMs(body.max_provider_ms);
   const allowProviderFallback = runtimeRoute
     ? runtimeRoute.fallback_enabled && runtimeRoute.mode !== "single"
@@ -13106,14 +13126,14 @@ app.post("/phantom-ai/chat", async (request, reply) => {
   const allowedAdminProviders: AdminProviderId[] | undefined = ghostModeActive
     ? ["local_ollama"]
     : requestedAllowedAdminProviders;
-  const recentConversation = parseRecentConversation(body.conversation_history);
+  const recentConversation = templateEmail ? [] : parseRecentConversation(body.conversation_history);
   const actionFreeConversationTier = adminRouteTier === "instant" && isSafeInstantConversationRequest(normalized)
     ? "instant"
     : adminRouteTier === "reasoning" && isSafeReasoningConversationRequest(normalized)
       ? "reasoning"
       : adminRouteTier === "advisory" && isSafeAdvisoryConversationRequest(normalized)
         ? "advisory"
-      : null;
+      : templateEmail ? "advisory" : null;
   const actionFreeConversation = Boolean(actionFreeConversationTier);
   const businessContextRelevant = (actionFreeConversationTier === "advisory" || !actionFreeConversation)
     && needsBusinessContext(normalized.user_request, normalized.task_type);
@@ -13193,7 +13213,7 @@ app.post("/phantom-ai/chat", async (request, reply) => {
   } catch { /* awareness is additive only */ }
 
   const chatMemoryKey = buildChatMemoryKey(session, normalized);
-  const privacyFirstLocationReply = await buildPrivacyFirstLocationReply(normalized.user_request, session, chatMemoryKey);
+  const privacyFirstLocationReply = templateEmail ? null : await buildPrivacyFirstLocationReply(normalized.user_request, session, chatMemoryKey);
 
   if (privacyFirstLocationReply) {
     return privacyFirstLocationReply;
@@ -13203,7 +13223,7 @@ app.post("/phantom-ai/chat", async (request, reply) => {
     const actionFreeRequestedLane = runtimeConfig ? adminModelLane : "local_ollama";
     const actionFreeRequestedProviderId = adminPhantomAiProviderIdForLane(actionFreeRequestedLane);
     const actionFreeModelId = requestedModelId || process.env.PHANTOM_INSTANT_CHAT_MODEL || "qwen3:4b";
-    const toolReply = buildInstantChatToolReply(
+    const toolReply = templateEmail ? null : buildInstantChatToolReply(
       normalized.user_request,
       recentConversation,
       actionFreeModelId,
@@ -13282,7 +13302,9 @@ app.post("/phantom-ai/chat", async (request, reply) => {
         } : null,
       };
     }
-    const actionFreeContext = actionFreeConversationTier === "advisory"
+    const actionFreeContext = templateEmail
+      ? "Compose editable email copy from the brief alone. Return only a JSON object with string fields subject and body. Use only supplied facts."
+      : actionFreeConversationTier === "advisory"
       ? [
           normalized.business_summary,
           ...normalized.module_data.map((module) => [
@@ -13324,6 +13346,12 @@ app.post("/phantom-ai/chat", async (request, reply) => {
     // A saved single-provider choice is a hard user decision. If that
     // provider is unavailable, surface its actionable failure instead of
     // manufacturing a local prose fallback that could look model-backed.
+    if (templateEmail) {
+      if (allProvidersFailed || !providerCalled || resultStatus !== "called" || !resultOutput.trim()) {
+        return reply.code(503).send({ ok: false, error: "local_template_writer_unavailable" });
+      }
+      return reply.send({ ok: true, tenant_id: "client-chicagoshots", draft_text: resultOutput.slice(0, 8000) });
+    }
     const localFallback = allProvidersFailed && runtimeConfig?.mode !== "single"
       ? buildInstantChatFallbackReply(normalized.user_request, normalized.business_name, recentConversation)
       : null;

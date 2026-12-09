@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict';
 import { createChannelReadinessClient, channelReadinessCards } from '../app/js/channel-readiness.js';
 import { createChannelMetadataFixtures, createChannelMetadataGetFetcher, CHANNEL_METADATA_DEFAULTS } from './fixtures/channel-readiness-metadata.mjs';
+import { genericSocialAccountsFixture } from './fixtures/generic-social-accounts.mjs';
 
 let checks = 0;
 const check = (value, label) => { assert.ok(value, label); checks++; };
@@ -51,6 +52,18 @@ function fixture(scenario = 'healthy_attention', override) {
   check(cards.includes('Connection setup ready') && cards.includes('No saved connections reported'), 'Ready setup and an empty returned connection list remain distinct');
   check(!cards.includes('readable connection') && !cards.includes('Bounded saved coverage'), 'An empty configured workspace claims no read activity');
   check(view.providers.every(value => !value.counts.workspaceTotalsKnown)&&cards.includes('Counts reflect visible connections.')&&!cards.includes('does not report every connection'), 'Returned counts do not claim a complete workspace inventory or imply known omission');
+  f.client.destroy();
+}
+
+{
+  const f = fixture('manager_empty', (url, init, next) => url === '/phantom-ai/ops/social-analytics/status'
+    ? json(genericSocialAccountsFixture({ tenantId: ctx.tenantId, now: ctx.now }))
+    : next(url, init));
+  const view = await f.client.refresh();
+  const generic = view.providers.slice(4);
+  check(generic.every(provider => provider.load.state === 'ready'), 'Version 3 account envelopes are verified rather than parsed as legacy rows');
+  check(generic.every(provider => provider.counts.savedVisible === 2 && provider.counts.attentionVisible === 1 && provider.counts.pendingVisible === 1), 'The scoped client retains distinct saved accounts, reconnect needs and pending sign-ins');
+  check(!JSON.stringify(view).includes('synthetic-private-'), 'Version 3 summaries exclude individual account identities');
   f.client.destroy();
 }
 

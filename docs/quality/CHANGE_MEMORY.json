@@ -6066,6 +6066,20 @@
           "description": "Relationships exposes both evidence layers and keeps consent visibly unknown."
         }
       ]
+    },
+    {
+      "id": "chicagoshots-visual-workspace",
+      "status": "active",
+      "title": "ChicagoShots opens on real inventory, performance and media",
+      "ownerDecision": "Gear separates the workstation, film equipment and props. Analytics opens on account metrics and graphs. Media Lab and Deliverables open on saved media. Source files leads into their libraries, channel status lives in Connections, and Website opens on ChicagoShots.com and its recorded traffic. Personalized template mail stays editable and queues through the existing approval flow.",
+      "requiredPatterns": [
+        { "file": "app/js/gear-inventory.js", "pattern": "PC & workstation[\\s\\S]*Camera & lenses[\\s\\S]*Props & sets[\\s\\S]*Inventory by category", "description": "The inventory keeps distinct gear categories and counts." },
+        { "file": "app/js/metricool-analytics.js", "pattern": "surface = options.initialView \\|\\| 'overview'", "description": "Account charts open before individual video reports." },
+        { "file": "app/js/contenthub.js", "pattern": "contentHomeTab = \\(\\) => currentTenantId\\(\\) === \\\"client-chicagoshots\\\" \\? \\\"library\\\"", "description": "ChicagoShots Deliverables opens in its media library." },
+        { "file": "app/js/chicagoshots-website-desk.js", "pattern": "https://chicagoshots.com/[\\s\\S]*/phantom-ai/ops/chicagoshots/website-metrics", "description": "The website desk links to the public site and reads its private traffic report." },
+        { "file": "app/js/connection-center.js", "pattern": "data-workspace-channel-settings", "description": "Channel settings stay reachable through Connections." },
+        { "file": "server/src/workforce/work-graph.ts", "pattern": "action.idempotencyKey.startsWith\\(\\\"template-email:\\\"\\)[\\s\\S]*currentTemplateEmailRecipient\\(action\\)", "description": "Template delivery verifies the current CRM recipient and consent before provider submission." }
+      ]
     }
   ]
 }

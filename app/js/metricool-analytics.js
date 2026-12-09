@@ -1,7 +1,7 @@
 /* Native, read-only Metricool authorization and bounded reports. All private
  * state is scoped to this mount/login and stays in memory. */
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261209-292';
-import { mountMetricoolVideoLibrary, parseMetricoolVideos } from './metricool-video-library.js?v=phantom-live-20261209-292';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261209-293';
+import { mountMetricoolVideoLibrary, parseMetricoolVideos } from './metricool-video-library.js?v=phantom-live-20261209-293';
 const TENANT = 'client-chicagoshots', ENDPOINT = '/api/business-workspaces/metricool', APP_ORIGIN = 'https://app.phantomforce.online';
 const NETWORKS = Object.freeze({ instagram: 'Instagram', facebook: 'Facebook', youtube: 'YouTube', tiktok: 'TikTok' });
 const mounted = new WeakMap(), DAY = 86400000;
@@ -78,7 +78,10 @@ export function createMetricoolAnalyticsClient(options) {
   async function request(path = '', body) {
     if (!active()) { invalidate(); throw scopeChanged(); }
     const controller = new AbortController(); controllers.add(controller); let timer, reader;
-    const deadline = new Promise((_, reject) => { timer = setTimeout(() => { controller.abort(); void reader?.cancel().catch(() => {}); reject(new Error('Metricool timed out. Check the connection before trying again.')); }, 20000); });
+    const deadline = new Promise((_, reject) => { timer = setTimeout(() => {
+      reject(Object.assign(new Error('Metricool timed out. Try the report again.'), { code: 'metricool_timeout' }));
+      controller.abort(); void reader?.cancel().catch(() => {});
+    }, 20000); });
     try {
       return await Promise.race([(async () => {
         const response = await fetcher(ENDPOINT + path, { method: body === undefined ? 'GET' : 'POST', cache: 'no-store', signal: controller.signal,
@@ -100,7 +103,8 @@ export function createMetricoolAnalyticsClient(options) {
     } catch (error) {
       if (error?.status === 401 || error?.status === 403) { stop(error); throw error; }
       if (!active()) { invalidate(); throw scopeChanged(); }
-      if (error?.status === 409) throw error;
+      if (error?.status === 409 || error?.code === 'metricool_timeout') throw error;
+      if (error?.status === 429) throw Object.assign(new Error('Metricool is limiting requests. Try again in a few minutes.'), { status: 429 });
       throw Object.assign(new Error('Metricool data could not be verified. Check the connection before trying again.'), Number.isInteger(error?.status) ? { status: error.status } : {});
     } finally { clearTimeout(timer); controllers.delete(controller); void reader?.cancel().catch(() => {}); }
   }
@@ -149,7 +153,7 @@ export function renderMetricoolAnalytics(container, options) {
   mounted.get(container)?.destroy();
   const document = container.ownerDocument, windowObject = options.windowObject || globalThis.window, getTenant = options.getTenant, canMutate = windowObject.location.origin === APP_ORIGIN;
   let disposed = false, client, popup, observer, generation = 0, data = null, busy = false, error = '', notice = '', view = 'all',
-    busyNetwork = '', settingsOpen = false, focusTargets = new Map(), hydrationChecked = false, surface = options.initialView || 'videos', videoMount = null, videoBusy = false;
+    busyNetwork = '', settingsOpen = false, focusTargets = new Map(), hydrationChecked = false, surface = options.initialView || 'overview', videoMount = null, videoBusy = false;
   const failures = new Map(), selectedMetrics = new Map(), inspectionDates = new Map();
   const element = (tag, className, content) => { const node = document.createElement(tag); if (className) node.className = className; if (content !== undefined) node.textContent = content; return node; };
   const active = () => !disposed && mounted.get(container) === controller && container.isConnected && (options.isActive?.() ?? true) && (client?.active() ?? getTenant() === TENANT);
@@ -178,10 +182,9 @@ export function renderMetricoolAnalytics(container, options) {
     finally { if (active() && generation === own) { busy = false; paint(); if (focusKey) focus(focusKey); hydrate(); } }
   }
   function hydrate() {
-    if (hydrationChecked || !active() || busy || !data?.connection.selectedBrand || !data.canManage || !canMutate || data.connection.pending) return;
+    if (hydrationChecked || surface !== 'overview' || !active() || busy || videoBusy || !data?.connection.selectedBrand || !data.canManage || !canMutate || data.connection.pending) return;
     hydrationChecked = true;
     if (options.hydrateOnOpen === false) return;
-    if (surface === 'videos') return;
     if (data.connection.networks === undefined || data.connection.networks.some(key => !data.reports.some(report => report.network === key))) void refresh(undefined, { restoreFocus: false });
   }
   function checkConnection() { popup.close(); void run(() => client.load(), '', 'check'); }
@@ -315,7 +318,7 @@ export function renderMetricoolAnalytics(container, options) {
       if (!data.canManage) panel.append(element('p', 'metricool-readonly', 'Read-only access.'));
       if (c.selectedBrand) {
         const surfaces = element('nav', 'metricool-network-nav metricool-surface-nav'); surfaces.setAttribute('aria-label', 'Analytics view');
-        for (const [key, label] of [['videos', 'Videos'], ['overview', 'Account overview']]) { const control = button(label, () => { surface = key; paint(); focus('surface-' + key); if (key === 'overview') { hydrationChecked = false; hydrate(); } }, 'surface-' + key, false); control.setAttribute('aria-pressed', String(surface === key)); surfaces.append(control); } panel.append(surfaces);
+        for (const [key, label] of [['overview', 'Account overview'], ['videos', 'Published videos']]) { const control = button(label, () => { surface = key; paint(); focus('surface-' + key); if (key === 'overview') hydrate(); }, 'surface-' + key, false); control.setAttribute('aria-pressed', String(surface === key)); surfaces.append(control); } panel.append(surfaces);
         const overview = element('section', 'metricool-overview');
         overview.hidden = surface !== 'overview';
         const available = keys(); if (!available.includes(view)) view = 'all';
@@ -332,19 +335,22 @@ export function renderMetricoolAnalytics(container, options) {
           if (failures.has(key)) { const failure = element('p', 'metricool-network-error', failures.get(key)); failure.setAttribute('role', 'alert'); card.append(failure); }
           if (busyNetwork === key) { const progress = element('p', 'an-source-note', 'Refreshing… Saved values stay visible until the request completes.'); progress.setAttribute('role', 'status'); card.append(progress); }
           if (report) {
+            const observed = new Date(report.observedAt);
+            const stale = Date.now() - observed.valueOf() >= 48 * 60 * 60 * 1000;
+            const freshness = element('p', 'metricool-report-date' + (stale ? ' is-stale' : ''), 'Through ' + report.to + (report.partial ? ' · Partial' : '') + (stale ? ' · Saved ' + observed.toLocaleDateString() : ''));
+            card.append(freshness);
             chart(report, key, card);
             const raw = element('details', 'metricool-raw-data'); raw.append(element('summary', '', 'View data table')); reportBody(report, raw); card.append(raw);
           } else card.append(element('p', 'metricool-empty-report', 'No saved report yet.' + (canWrite ? ' Refresh this account to load its returned analytics.' : '')));
-          const actions = element('div', 'an-source-actions');
           cards.append(card);
         }
         overview.append(cards); panel.append(overview);
         if (surface === 'videos' || videoMount) {
           if (!videoMount) { const root = element('div'); videoMount = { root, controller: null }; panel.append(root); container.replaceChildren(panel);
             videoMount.controller = mountMetricoolVideoLibrary(root, { client, getContext: () => data ? { ...data, canWrite: canMutate && data.canManage } : null,
-              isActive: active, hydrateOnOpen: options.hydrateOnOpen, onMetadata(value) { if (active()) { apply(value); paint(); } },
+              isActive: active, hydrateOnOpen: options.hydrateOnOpen, canRefresh: () => surface === 'videos' && !busy, onMetadata(value) { if (active()) { apply(value); paint(); } },
               onVersion(version) { if (active() && data) data = Object.freeze({ ...data, connection: Object.freeze({ ...data.connection, version }) }); },
-              onBusy(value) { if (videoMount?.root !== root) return; videoBusy = value; if (active()) paint(); } });
+              onBusy(value) { if (videoMount?.root !== root) return; videoBusy = value; if (active()) { paint(); if (!value) hydrate(); } } });
           } else panel.append(videoMount.root);
           videoMount.root.hidden = surface !== 'videos'; videoMount.controller?.update();
         }

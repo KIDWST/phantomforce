@@ -1,14 +1,14 @@
 /* Native channel connections use their own versioned records. No provider data
    is copied into the legacy social-account catalog or browser persistence. */
-import { currentTenantId, session } from "./store.js?v=phantom-live-20261209-292";
-import { createYouTubeWorkspaceClient, createYouTubePopupFlow } from "./youtube-workspace-client.js?v=phantom-live-20261209-292";
+import { currentTenantId, session } from "./store.js?v=phantom-live-20261209-293";
+import { createYouTubeWorkspaceClient, createYouTubePopupFlow } from "./youtube-workspace-client.js?v=phantom-live-20261209-293";
 
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const date = value => { const time = Date.parse(value || ""); return Number.isFinite(time) ? new Date(time).toLocaleString() : "Not synced yet"; };
 export function renderYouTubeWorkspaceSettings(el, opts = {}) {
   const getTenant = opts.getTenant || currentTenantId, tenantId = getTenant(); let disposed = false, flow = null;
   const state = { loading: true, data: null, error: "", notice: "", busy: "", confirm: "" };
-  const client = createYouTubeWorkspaceClient({ tenantId, getTenant, getToken: opts.getToken || (() => session.token?.() || ""), getSessionId: opts.getSessionId || (() => session.get?.()?.sessionId || ""), isActive: () => !disposed && el.isConnected, onInvalidate: () => { flow?.destroy(); state.data = null; state.error = ""; if (!disposed) { disposed = true; el.replaceChildren(); } } });
+  const client = createYouTubeWorkspaceClient({ tenantId, getTenant, getToken: opts.getToken || (() => session.token?.() || ""), getSessionId: opts.getSessionId || (() => session.get?.()?.sessionId || ""), isActive: () => !disposed && el.isConnected, onInvalidate: () => { flow?.destroy(); state.data = null; state.error = ""; if (!disposed) { disposed = true; el.replaceChildren(); opts.onConnectionStatus?.(null); } } });
   flow = createYouTubePopupFlow({ client, onNotice: notice => { if (client.active()) { state.notice = notice; paint(); } } });
   const rows = () => Array.isArray(state.data?.records) ? state.data.records : [];
   const controller = { refresh, destroy() { if (disposed) return; disposed = true; flow.destroy(); client.destroy(); state.data = null; el.replaceChildren(); } };
@@ -17,7 +17,13 @@ export function renderYouTubeWorkspaceSettings(el, opts = {}) {
     state.loading = true; state.error = ""; paint();
     try { const data = await client.load(); if (client.active()) state.data = data; }
     catch (error) { if (client.active()) { state.data = null; state.error = error.message; } }
-    finally { if (client.active()) { state.loading = false; paint(); } }
+    finally { if (client.active()) {
+      state.loading = false; paint();
+      opts.onConnectionStatus?.(state.data ? {
+        authorized: rows().filter(record => record.hasConnection && record.readReady && record.status === "connected").length,
+        setupRequired: state.data.readiness?.state === "configuration_required",
+      } : null);
+    } }
   }
   async function action(key, run, notice) {
     if (!client.active() || state.busy) return;

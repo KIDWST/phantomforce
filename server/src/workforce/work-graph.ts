@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { ActionSchema, type ActionPolicy, type ActionType } from "@phantomforce/contracts";
+import { prisma } from "../access/prisma-runtime.js";
 import { getEmailDeliveryConnectorStatus, submitEmailDelivery, type EmailProviderEvent } from "../connectors/email-delivery-connector.js";
 import { assertHostedIntakeSourceProof } from "../business-workspaces/workspace-intake-store.js";
 import { graphChecksum, graphDigest, validateWorkGraph, assertWorkGraphCapacity, workGraphError, workGraphTenant, HostedFollowupMetadataSchema, HostedIntakeTaskStatusMetadataSchema, OrdinaryTaskManualStatusSchema, ordinaryTaskStatusPayloadDigest, ordinaryTaskStatusSummary, WORK_GRAPH_LIMITS, type HostedIntakeRecipeBinding } from "./work-graph-schema.js";
@@ -313,6 +314,14 @@ function verifiedReceipt(action: WorkGraphAction, summary: string, artifactType:
   };
 }
 
+async function currentTemplateEmailRecipient(action: WorkGraphAction): Promise<boolean> {
+  const { crmContactId, to, draftId } = action.payload;
+  if (action.tenantId !== "client-chicagoshots" || !prisma || draftId || typeof crmContactId !== "string" || !Array.isArray(to) || to.length !== 1) return false;
+  const contact = await prisma.contact.findFirst({ where: { id: crmContactId, orgId: action.tenantId }, select: { email: true, tags: true } }).catch(() => null);
+  const permission = contact?.tags.filter(tag => tag.startsWith("consent:"));
+  return Boolean(contact?.email && contact.email === to[0] && permission?.length === 1 && permission[0] === "consent:opt-in");
+}
+
 function blockedReceipt(action: WorkGraphAction, reason: string, remediation: string): WorkGraphReceipt {
   return {
     id: randomUUID(),
@@ -446,7 +455,9 @@ async function executeAction(document: WorkGraphDocument, action: WorkGraphActio
     document.notes.unshift(note); action.receipt = verifiedReceipt(action, "Saved the reviewed internal outcome. Nothing was sent or published.", "note", note.id);
   } else if (action.type === "email.send") {
     const connector = getEmailDeliveryConnectorStatus();
-    if (!connector.sendReady) {
+    if (action.idempotencyKey.startsWith("template-email:") && !await currentTemplateEmailRecipient(action)) {
+      action.receipt = blockedReceipt(action, "Could not verify the template recipient's current address and consent.", "Review the contact’s email and permission in CRM before approving a new draft.");
+    } else if (!connector.sendReady) {
       action.receipt = blockedReceipt(
         action,
         "No verified email delivery connector is active for this organization.",

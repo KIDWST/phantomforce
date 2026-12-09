@@ -1,17 +1,33 @@
-import { currentTenantId, session } from "./store.js?v=phantom-live-20261209-292";
+import { ctx, currentTenantId, session } from "./store.js?v=phantom-live-20261209-293";
 
 function headers() {
   const token = session.token();
+  const nativeSession = session.get?.()?.sessionId || ctx.session?.sessionId;
   return {
     "Content-Type": "application/json",
+    "x-phantomforce-business": currentTenantId(),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
+    ...(nativeSession ? { "x-phantomforce-session": nativeSession } : {}),
   };
 }
 
 async function request(path, options = {}) {
-  const response = await fetch(path, { ...options, headers: { ...headers(), ...(options.headers || {}) } });
+  const tenant = currentTenantId(), native = ctx.session, token = session.token();
+  const response = await fetch(path, {
+    credentials: "same-origin", cache: "no-store", redirect: "error", signal: AbortSignal.timeout(15000),
+    ...options, headers: { ...headers(), ...(options.headers || {}) },
+  });
   const payload = await response.json().catch(() => null);
-  if (!response.ok || !payload?.ok) throw new Error(payload?.error || `media_generation_http_${response.status}`);
+  if (tenant !== currentTenantId() || native !== ctx.session || token !== session.token() || payload?.tenant_id && payload.tenant_id !== tenant) {
+    throw new DOMException("The workspace or sign-in changed. Reopen Media Lab.", "AbortError");
+  }
+  if (!response.ok || !payload?.ok) {
+    const message = response.status === 401 ? "Sign in again to create or check render jobs."
+      : payload?.error === "media_lab_access_required" ? "This workspace does not have permission to run renders."
+      : response.status === 403 ? "Render jobs are blocked for this workspace. Check your workspace access."
+      : "Render jobs are temporarily unavailable. Try again.";
+    throw Object.assign(new Error(message), { status: response.status });
+  }
   return payload;
 }
 

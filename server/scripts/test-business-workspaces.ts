@@ -175,7 +175,28 @@ try {
   const clientLogin = await app.inject({ method: "POST", url: "/auth/demo-login", payload: { sessionId: "client-chicagoshots" } });
   const unauthorized = await app.inject({ method: "GET", url: "/api/business-workspaces/records", headers: { authorization: "Bearer " + clientLogin.json().token, "x-phantomforce-business": "occasionally-odd" } });
   assert.equal(unauthorized.statusCode, 403);
-  console.log("PASS business workspaces: " + checks + " assertions; authenticated switching, membership/role denial, three-way records, concurrency, stale writes, corruption refusal, AI keys/context, demo social authority denial, asset/Studio boundaries, rights and campaign policy.");
+  const gearImportUrl = "/api/business-workspaces/records/gear-import";
+  const tagged = { kind: "gear", title: "Synthetic editing PC", metadata: { gearCategory: "pc", assetTag: "FIXTURE-PC", gearQuantity: 1 } };
+  const gearImport = (payload: object[], scope = "client-chicagoshots") => app.inject({ method: "POST", url: gearImportUrl, headers: headers(scope), payload });
+  const invalidBatch = await gearImport([tagged, { ...tagged, metadata: { gearCategory: "invented" } }]);
+  assert.equal(invalidBatch.statusCode, 400, invalidBatch.body);
+  assert.equal((await listBusinessRecords("client-chicagoshots")).length, 0, "Invalid rows cannot partially import.");
+  const wrongScope = await gearImport([tagged], "gridiron-queens");
+  assert.equal(wrongScope.statusCode, 403, wrongScope.body);
+  const nonManager = await app.inject({ method: "POST", url: gearImportUrl, headers: { authorization: "Bearer " + clientLogin.json().token, "x-phantomforce-business": "client-chicagoshots" }, payload: [tagged] });
+  assert.equal(nonManager.statusCode, 403, nonManager.body);
+  const batch = [tagged, { ...tagged, title: "Another name for the same tagged item", metadata: { ...tagged.metadata, assetTag: "fixture-pc" } }];
+  const [importedGear, retriedGear] = await Promise.all([gearImport(batch), gearImport(batch)]);
+  assert.equal(importedGear.statusCode, 200, importedGear.body);
+  assert.equal(retriedGear.statusCode, 200, retriedGear.body);
+  assert.deepEqual([importedGear.json().imported, retriedGear.json().imported].sort(), [0, 1]);
+  assert.deepEqual([importedGear.json().skipped, retriedGear.json().skipped].sort(), [1, 2]);
+  const [savedGear] = await listBusinessRecords("client-chicagoshots");
+  await updateBusinessRecord("client-chicagoshots", savedGear.id, { expectedVersion: 1, title: "Renamed by owner", metadata: { assetTag: "OWNER-PC" } }, "owner");
+  const afterEdit = await gearImport([tagged]);
+  assert.deepEqual(afterEdit.json(), { ok: true, tenant_id: "client-chicagoshots", imported: 0, skipped: 1 });
+  assert.deepEqual((await listBusinessRecords("client-chicagoshots")).map(row => row.title), ["Renamed by owner"]);
+  console.log("PASS business workspaces: " + checks + " core assertions plus authenticated HTTP checks, including atomic and retry-safe Gear import.");
 } finally {
   await app.close();
 }
