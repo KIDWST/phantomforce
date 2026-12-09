@@ -1,16 +1,18 @@
-import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261209-291";
-import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261209-291";
-import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261209-291";
-import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261209-291";
-import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261209-291";
-import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261209-291";
-import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261209-291";
-import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261209-291";
-import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261209-291";
-import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261209-291";
-import { renderProjectRequestDesk } from "./project-request-desk.js?v=phantom-live-20261209-291";
-import { renderWorkspaceFiles } from "./workspace-files.js?v=phantom-live-20261209-291";
-import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=phantom-live-20261209-291";
+import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261209-292";
+import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261209-292";
+import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261209-292";
+import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261209-292";
+import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261209-292";
+import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261209-292";
+import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261209-292";
+import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261209-292";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261209-292";
+import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261209-292";
+import { renderProjectRequestDesk } from "./project-request-desk.js?v=phantom-live-20261209-292";
+import { renderWorkspaceCalendar } from "./workspace-calendar.js?v=phantom-live-20261209-292";
+import { renderWorkspaceFiles } from "./workspace-files.js?v=phantom-live-20261209-292";
+import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=phantom-live-20261209-292";
+import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-live-20261209-292";
 
 const mounted = new WeakMap();
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -95,14 +97,16 @@ export function renderBusinessHub(root, options = {}) {
   let customSummaryController = null, customSummaryRoot = null, mountObserver = null;
   let pulseController = null, pulseRoot = null;
   let projectBookingController = null, projectBookingRoot = null;
+  let calendarController = null, calendarRoot = null;
   let filesController = null, filesRoot = null;
   let incomingController = null, incomingRoot = null;
+  let studioDeliverablesController = null, studioDeliverablesRoot = null;
   let workflowController = null, workflowRoot = null;
   let editorRoot = null, editorState = null;
   const disclosures = new Map();
   const recordControllers = new Set();
   let websiteSelectionFocused = false, intakeSelectionFocused = false;
-  state.disposeChildren = () => { for (const controller of recordControllers) controller.abort(); recordControllers.clear(); incomingController?.destroy(); filesController?.destroy(); projectBookingController?.destroy(); workflowController?.destroy(); pulseController?.destroy(); channelController?.destroy(); websiteController?.destroy(); intakeController?.destroy(); customSummaryController?.destroy(); mountObserver?.disconnect(); globalThis.window?.removeEventListener?.('pf:business-switch-failed', restoreSummary); globalThis.window?.removeEventListener?.('pf:session-change', invalidate); globalThis.window?.removeEventListener?.('pagehide', invalidate); };
+  state.disposeChildren = () => { for (const controller of recordControllers) controller.abort(); recordControllers.clear(); studioDeliverablesController?.destroy(); calendarController?.destroy(); incomingController?.destroy(); filesController?.destroy(); projectBookingController?.destroy(); workflowController?.destroy(); pulseController?.destroy(); channelController?.destroy(); websiteController?.destroy(); intakeController?.destroy(); customSummaryController?.destroy(); mountObserver?.disconnect(); globalThis.window?.removeEventListener?.('pf:business-switch-failed', restoreSummary); globalThis.window?.removeEventListener?.('pf:session-change', invalidate); globalThis.window?.removeEventListener?.('pagehide', invalidate); };
   const active = () => !state.disposed && mounted.get(root) === state && currentWs() === businessId && identity() === capturedIdentity;
   function invalidate() { state.disposed = true; state.disposeChildren(); state.records = []; state.editor = null; if (mounted.get(root) === state) { mounted.delete(root); root.replaceChildren(); } }
   async function recordRequest(path = '', method = 'GET', body) {
@@ -123,6 +127,7 @@ export function renderBusinessHub(root, options = {}) {
     projectBookingController?.destroy(); projectBookingRoot = slot;
     projectBookingController = renderProjectRequestDesk(slot, { getTenant: () => currentWs(), getToken: () => session.token?.() || '', getSessionId: () => ctx.session?.sessionId || '',
       getIdentity: () => JSON.stringify([ctx.session?.userId || '', ctx.session?.orgRole || '', ctx.session?.role || '']), isActive: active,
+      initialSubmissionId: (options.isRequestFocusCurrent?.() ?? true) ? options.initialSubmissionId : undefined,
       onDenied: () => { if (active()) invalidate(); }, onOpenAiSettings: () => navigate('settings'),
       onPlanSaved: record => acceptLinkedProductionPlan(record), onOpenPlan: record => acceptLinkedProductionPlan(record, true) });
   }
@@ -374,6 +379,7 @@ export function renderBusinessHub(root, options = {}) {
   }
 
   function calendarView() {
+    if (remote && profile.id === 'client-chicagoshots') return '<div data-workspace-calendar-mount></div>';
     if (state.status !== "ready") return workList();
     const dated = visibleRecords().filter((record) => record.due).sort((a, b) => a.due.localeCompare(b.due));
     const unscheduled = visibleRecords().filter((record) => !record.due && record.status !== "complete");
@@ -424,11 +430,17 @@ export function renderBusinessHub(root, options = {}) {
       ${editorView()}
       ${projectBookingVisible ? '<div data-project-booking-mount></div>' : ''}
       ${remote && profile.id === 'client-chicagoshots' && state.section === 'projects' && (state.status === 'ready' ? state.canManage : canManageLocalBusiness(ctx.session)) ? '<div data-incoming-projects-mount></div>' : ''}
+      ${remote && ctx.session?.database === true && ['owner','admin'].includes(ctx.session?.orgRole) && profile.id === 'client-chicagoshots' && state.section === 'deliverables' ? '<div data-studio-deliverables-mount></div>' : ''}
       ${requestDeskOnly ? '' : state.section === "overview" ? `<div class="business-page-heading"><div><p class="business-eyebrow">${esc(profile.name)} / Work overview</p><h1>${profile.id === "client-chicagoshots" ? "Studio desk" : profile.id === "hot-flash-docs" ? 'Episode desk' : profile.id === 'gridiron-queens' ? 'Coverage desk' : profile.id === "occasionally-odd" ? "Workroom" : "Project desk"}</h1><p class="business-muted">${profile.id === "client-chicagoshots" ? "Shoots, edits, and client handoffs — in priority order." : "Deadlines, reviews, and the next steps for your saved work."}</p></div></div>${enterprise ? `${metrics()}<div class="business-overview-grid"><div class="business-work-primary">${focusView()}${workList()}</div>${remote ? '<aside class="business-operating-rail" aria-label="Decisions and workspace status"><div data-workspace-pulse-mount></div></aside>' : ''}</div>${remote ? `<details class="business-secondary" data-business-disclosure="workflows"${disclosures.get('workflows') || options.initialWorkflowFocus && (options.isWorkflowFocusCurrent?.() ?? true) ? ' open' : ''}><summary>Incoming workflows, setup & receipts</summary><div data-intake-workflows-mount></div></details><details class="business-secondary" data-business-disclosure="records"${disclosures.get('records') ? ' open' : ''}><summary>Custom records overview</summary><div data-custom-records-summary></div></details>` : ''}` : `${remote ? '<div data-workspace-pulse-mount></div><div data-intake-workflows-mount></div>' : ''}${metrics()}${focusView()}${remote ? '<div data-custom-records-summary></div>' : ''}${workList()}`}` : state.section === "calendar" ? calendarView() : state.section === "templates" ? templatesView() : state.section === "assets" ? assetsView() : state.section === "channels" ? channelsView() : workList()}
     </div>`;
     if (retainedEditor) root.querySelector('.business-editor')?.replaceWith(retainedEditor);
     editorRoot = root.querySelector('.business-editor'); editorState = state.editor;
     bind();
+    const studioDeliverablesSlot = root.querySelector('[data-studio-deliverables-mount]');
+    if (studioDeliverablesSlot) {
+      if (studioDeliverablesRoot && studioDeliverablesController?.active()) studioDeliverablesSlot.replaceWith(studioDeliverablesRoot);
+      else { studioDeliverablesRoot = studioDeliverablesSlot; studioDeliverablesController = renderStudioDeliverables(studioDeliverablesSlot, { getTenant: () => currentWs(), getToken: () => session.token?.() || '', getSessionId: () => ctx.session?.sessionId || '', getIdentity: () => JSON.stringify([ctx.session?.userId || '', ctx.session?.orgRole || '', ctx.session?.role || '']), isActive: active, onDenied: () => { if (active()) invalidate(); }, onOpenStudio: () => navigate('chicagoshots'), onOpenLibrary: () => navigate('content') }); }
+    } else { studioDeliverablesController?.destroy(); studioDeliverablesController = null; studioDeliverablesRoot = null; }
     const incomingSlot = root.querySelector('[data-incoming-projects-mount]');
     if (incomingSlot) {
       if (incomingRoot && incomingController?.active()) incomingSlot.replaceWith(incomingRoot);
@@ -439,6 +451,11 @@ export function renderBusinessHub(root, options = {}) {
       if (filesRoot && filesController?.active()) filesSlot.replaceWith(filesRoot);
       else { filesRoot = filesSlot; filesController = renderWorkspaceFiles(filesSlot, { getTenant: () => currentWs(), getToken: () => session.token?.() || '', getSessionId: () => ctx.session?.sessionId || '', getIdentity: () => JSON.stringify([ctx.session?.userId || '', ctx.session?.orgRole || '', ctx.session?.role || '']), database: ctx.session?.database === true, isActive: active, onDenied: () => { if (active()) invalidate(); }, onOpenLibrary: source => navigate(source === 'cloud' ? 'media' : 'content') }); }
     } else { filesController?.destroy(); filesController = null; filesRoot = null; }
+    const calendarSlot = root.querySelector('[data-workspace-calendar-mount]');
+    if (calendarSlot) {
+      if (calendarRoot && calendarController?.active()) { calendarSlot.replaceWith(calendarRoot); calendarController.update(); }
+      else { calendarRoot = calendarSlot; calendarController = renderWorkspaceCalendar(calendarSlot, { getTenant: () => currentWs(), getToken: () => session.token?.() || '', getSessionId: () => ctx.session?.sessionId || '', getIdentity: () => JSON.stringify([ctx.session?.userId || '', ctx.session?.orgRole || '', ctx.session?.role || '']), isActive: active, getRecords: () => state.records, getRecordsState: () => state.status, canCreatePlan: () => state.canManage && state.status === 'ready', onDenied: () => { if (active()) invalidate(); }, onCreatePlan: () => openEditor({kind:'shoot'}), onOpenRecord: record => { if (state.canManage) openEditor({record}); } }); }
+    } else { calendarController?.destroy(); calendarController = null; calendarRoot = null; }
     const bookingSlot = root.querySelector('[data-project-booking-mount]');
     if (bookingSlot) { if (projectBookingRoot && projectBookingController?.active() && projectBookingRoot.querySelector('[data-project-request-desk]')) bookingSlot.replaceWith(projectBookingRoot); else mountProjectBooking(bookingSlot); }
     else { projectBookingController?.destroy(); projectBookingController = null; projectBookingRoot = null; }

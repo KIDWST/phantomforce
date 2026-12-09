@@ -79,7 +79,7 @@ function nexprospexRoot() {
     || CURRENT_NEXPROSPEX_ROOT;
 }
 
-function sourcePaths() {
+export function chicagoShotsNexProspexSourcePaths() {
   const root = nexprospexRoot();
   return {
     root,
@@ -156,7 +156,7 @@ function scalar(db: DatabaseSync, sql: string) {
   return num(row?.value);
 }
 
-function loadSqliteCrm(paths: ReturnType<typeof sourcePaths>, contactLimit: number) {
+function loadSqliteCrm(paths: ReturnType<typeof chicagoShotsNexProspexSourcePaths>, contactLimit: number) {
   const db = new DatabaseSync(paths.sqlite, { readOnly: true });
   try {
     const contactRows = db.prepare(`
@@ -249,7 +249,7 @@ function loadSqliteCrm(paths: ReturnType<typeof sourcePaths>, contactLimit: numb
   }
 }
 
-async function loadJsonFallback(paths: ReturnType<typeof sourcePaths>, contactLimit: number) {
+async function loadJsonFallback(paths: ReturnType<typeof chicagoShotsNexProspexSourcePaths>, contactLimit: number) {
   const [leadRows, orgRows] = await Promise.all([
     readJsonArray(paths.leads),
     readJsonArray(paths.organizations),
@@ -280,7 +280,7 @@ async function loadJsonFallback(paths: ReturnType<typeof sourcePaths>, contactLi
 }
 
 export async function getChicagoShotsNexProspexCrm(limit = 25) {
-  const paths = sourcePaths();
+  const paths = chicagoShotsNexProspexSourcePaths();
   const contactLimit = Math.max(1, Math.min(MAX_CONTACTS, Math.floor(limit || 25)));
   const sqliteAvailable = existsSync(paths.sqlite);
   const data = sqliteAvailable

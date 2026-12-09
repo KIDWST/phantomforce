@@ -24,7 +24,7 @@ const plan = {
   projectRequestSource: { submissionId, formId: source.formId, formVersion: source.formVersion, formDigest: source.formDigest, contentHash: source.contentHash },
 };
 const unrelated = { ...plan, id: '11111111-1111-4111-8111-111111111111', title: 'Unrelated first plan', projectRequestSource: undefined };
-const shoot = { ...unrelated, id: '33333333-3333-4333-8333-333333333333', kind: 'shoot', title: 'Existing dated shoot plan', status: 'scheduled', due: '2026-12-18' };
+const shoot = { ...unrelated, id: '33333333-3333-4333-8333-333333333333', kind: 'shoot', title: 'Existing dated shoot plan', status: 'scheduled', due: new Date().toISOString().slice(0,7)+'-18' };
 const apiCalls = [], blocked = [], results = [];
 let origin, browser, cdp, checks = 0, mode = 'good', held = null;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -131,6 +131,8 @@ const forbidden = [
   '[data-pc-application]', '[data-pc-connect]', '[data-pc-complete]', '[data-pc-calendar-form]', '[data-pc-calendars]', '[data-pc-settings]', '[data-pc-connection]',
   '[data-pc-form]', '[data-price-settings]', '[data-price-form]', '[data-price-editor]', '[data-price-approve]', '[data-price-action]', '[data-price-quote-form]',
 ].join(',');
+const calendarConnectionSelectors = new Set(['[data-pc-application]','[data-pc-connect]','[data-pc-complete]','[data-pc-calendar-form]','[data-pc-calendars]','[data-pc-settings]','[data-pc-connection]']);
+const calendarForbidden = forbidden.split(',').filter(selector=>!calendarConnectionSelectors.has(selector)).join(',');
 
 try {
   for (const workspace of ['client-chicagoshots', 'chicagoshots']) check(internalWorkspaceRoute('bookings', workspace) === 'business-bookings', 'Legacy booking shortcut opens ChicagoShots internal requests: ' + workspace);
@@ -162,8 +164,10 @@ try {
     const before = apiCalls.length;
     await visit(section, width);
     if (section === 'calendar') {
+      await until('!!document.querySelector("[data-workspace-calendar]")&&document.querySelectorAll("[data-wcal-day]").length===42');
       check(await evaluate('!document.querySelector("[data-project-request-desk]")'), 'Calendar does not duplicate the Requests desk: ' + width);
-      check(await evaluate('!document.querySelector(' + JSON.stringify(forbidden) + ')'), 'Calendar has no client form, rate-card or calendar application controls: ' + width);
+      check(await evaluate('!document.querySelector(' + JSON.stringify(calendarForbidden) + ')'), 'Calendar has no client submission, rate-card or reservation form: ' + width);
+      check(await evaluate('!!document.querySelector("[data-wcal-connection]")&&!!document.querySelector("[data-pc-settings]")'), 'Calendar exposes only its native Google connection controls: ' + width);
       check(await evaluate('document.body.textContent.includes("Existing dated shoot plan")'), 'Calendar retains actual existing dated production records: ' + width);
       check(apiCalls.slice(before).some(call => call.path === '/api/business-workspaces/records'), 'Calendar reads its real production-record source: ' + width);
       check(apiCalls.slice(before).every(call => call.method === 'GET'), 'Calendar hydration makes no mutation: ' + width);

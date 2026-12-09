@@ -10,7 +10,7 @@ import {
   addMemory, toggleMemoryRemember, forgetMemory, forgetChatHistory, memoryStats, memoryRetention, chatHistoryStats, chatHistoryRetention,
   session, currentTenantId,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261209-291";
+} from "./store.js?v=phantom-live-20261209-292";
 import {
   isDatabaseSession, canManageActiveOrg, fetchServerApprovals, fetchOrgRuns, decideServerRun,
   activeOrgId,
@@ -18,19 +18,19 @@ import {
   fetchOrgCrm, saveOrgCrmSettings, createOrgCrmContact, pullOrgCrmContacts, updateOrgCrmContact, deleteOrgCrmContact,
   captureOrgCrmScope, isOrgCrmScopeCurrent, assertOrgCrmScope,
   proposeWorkGraphAction, fetchWorkGraphActions,
-} from "./orgs.js?v=phantom-live-20261209-291";
+} from "./orgs.js?v=phantom-live-20261209-292";
 import {
   proposalServerAvailable, loadProposals,
   createProposal as createServerProposal,
   updateProposal as updateServerProposal,
   deleteProposal as deleteServerProposal,
-} from "./proposalpipeline.js?v=phantom-live-20261209-291";
+} from "./proposalpipeline.js?v=phantom-live-20261209-292";
 import {
   approvalServerAvailable, loadWorkspaceApprovals,
   createWorkspaceApproval as createServerWorkspaceApproval,
   decideWorkspaceApproval as decideServerWorkspaceApproval,
   deleteWorkspaceApproval as deleteServerWorkspaceApproval,
-} from "./approvalpipeline.js?v=phantom-live-20261209-291";
+} from "./approvalpipeline.js?v=phantom-live-20261209-292";
 import {
   financeServerAvailable, loadFinanceLedger,
   createFinanceTransaction as createServerFinanceTransaction,
@@ -38,10 +38,12 @@ import {
   reconcileFinanceLedgerTransaction as reconcileServerFinanceTransaction,
   voidFinanceLedgerTransaction as voidServerFinanceTransaction,
   financeContentKey,
-} from "./financeledger.js?v=phantom-live-20261209-291";
-import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261209-291";
-import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261209-291";
-import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261209-291";
+} from "./financeledger.js?v=phantom-live-20261209-292";
+import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261209-292";
+import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261209-292";
+import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261209-292";
+import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261209-292";
+import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261209-292";
 
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const title = (s) => String(s || "").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -52,6 +54,7 @@ const empty = (msg) => `<div class="ws-empty">${esc(msg)}</div>`;
 const wsTag = (id) => (isAdmin() && currentWs() === "phantomforce") ? `<span class="ws-tag">${esc(wsName(id))}</span>` : "";
 const memoryUi = { query: "", category: "all", brainOpen: false };
 const leadsUi = { prompt: "", notice: "", selectedId: "", query: "", status: "all", segment: "all", page: 1, loadedOrg: "", loadingOrg: "", autopilot: null, researching: false };
+let studioContactsController = null, studioContactsRoot = null;
 const crmSelection = createScopedSelection("");
 const proposalUi = { loadedTenant: "", loadingTenant: "", notice: "" };
 const approvalUi = { loadedTenant: "", loadingTenant: "", runLoadedTenant: "", runLoadingTenant: "", notice: "", serverAudit: [], serverRuns: [] };
@@ -816,7 +819,11 @@ function renderLeads(el, rerender) {
     ["coaches-programs", "Coaches"],
     ["creative-partners", "Partners"],
   ];
+  const studioSourceVisible = ws === 'client-chicagoshots' && isDatabaseSession() && ['owner','admin'].includes(session.get?.()?.orgRole);
+  const retainedStudioSource = studioSourceVisible && studioContactsController?.active() ? studioContactsRoot : null;
+  retainedStudioSource?.remove();
   el.innerHTML = `
+    ${studioSourceVisible ? '<div data-studio-contacts-mount></div>' : ''}
     <section class="crm-discovery">
       <div class="crm-discovery-mark" aria-hidden="true">✦</div>
       <form class="lead-intel-form" data-lead-form>
@@ -837,8 +844,8 @@ function renderLeads(el, rerender) {
       <div class="crm-list-wrap">
         <div class="crm-list-head"><span>Organization</span><span>Fit</span><span>Value / due</span></div>
         <div class="crm-list">${pageLeads.map(crmContactCard).join("") || productStateHtml("empty", {
-        title: "No CRM contacts yet",
-        detail: "Use Prospect finder to source public organizations or add a relationship manually.",
+        title: "No native CRM contacts yet",
+        detail: studioSourceVisible ? "Use Prospect finder or add a relationship manually. Studio source contacts remain in their separate read-only library above." : "Use Prospect finder to source public organizations or add a relationship manually.",
         actionLabel: "New contact",
         actionAttribute: "data-act=add",
       })}</div>
@@ -876,6 +883,11 @@ function renderLeads(el, rerender) {
         ` : productStateHtml("empty", { title: "No contact selected", detail: "Choose a contact to open its organization-scoped CRM profile." })}
       </aside>
     </div>`;
+  const studioSourceSlot = el.querySelector('[data-studio-contacts-mount]');
+  if (studioSourceSlot) {
+    if (retainedStudioSource) studioSourceSlot.replaceWith(retainedStudioSource);
+    else { studioContactsController?.destroy(); studioContactsRoot = studioSourceSlot; studioContactsController = renderStudioContacts(studioSourceSlot, { getTenant: () => leadWorkspaceId(), getToken: () => session.token?.() || '', getSessionId: () => session.get?.()?.sessionId || '', getIdentity: () => JSON.stringify(session.get?.() || {}), isActive: () => crmUiCurrent(scope) && el.isConnected, onDenied: () => { if (crmUiCurrent(scope)) { crmUiEpoch++; leadsUi.loadedOrg = ''; (el.closest('[data-crm-account]') || el).replaceChildren(); } } }); }
+  } else { studioContactsController?.destroy(); studioContactsController = null; studioContactsRoot = null; }
   const find = (id) => store.state.leads.find((l) => l.ws === scope.ws && l.id === id);
   el.querySelector("[data-crm-search]")?.addEventListener("input", (event) => { leadsUi.query = event.currentTarget.value; leadsUi.page = 1; rerender(); });
   el.querySelector("[data-crm-status]")?.addEventListener("change", (event) => { leadsUi.status = event.currentTarget.value; leadsUi.page = 1; rerender(); });
@@ -2759,12 +2771,15 @@ function parseFinanceCsv(text, ws) {
   const debitIdx = idx("debit", "withdrawal", "charge");
   const categoryIdx = idx("category", "type");
   const accountIdx = idx("account", "card");
+  const currencyIdx = idx("currency");
   return lines.slice(1).map((line) => {
     const cells = parseCsvLine(line);
     let amount = amountIdx >= 0 ? parseCurrency(cells[amountIdx]) : 0;
     if (!amount && (creditIdx >= 0 || debitIdx >= 0)) amount = parseCurrency(cells[creditIdx]) - parseCurrency(cells[debitIdx]);
     const description = cells[descIdx] || "Imported transaction";
     const account = cells[accountIdx] || "CSV import";
+    const currency = (cells[currencyIdx] || "USD").toUpperCase();
+    if (!/^[A-Z]{3}$/u.test(currency)) throw new Error("Check the currency column for three-letter currency codes.");
     const category = FINANCE_CATEGORIES.includes(cells[categoryIdx]) ? cells[categoryIdx] : "Uncategorized";
     const date = financeDate(cells[dateIdx]);
     return {
@@ -2773,10 +2788,11 @@ function parseFinanceCsv(text, ws) {
       date,
       description: description.slice(0, 160),
       amount,
+      currency,
       category,
       account: account.slice(0, 80),
       source: "csv",
-      externalId: `csv:${date}:${amount}:${description}:${account}`.toLowerCase(),
+      externalId: `csv:${date}:${amount}:${description}:${account}${currency === "USD" ? "" : ":" + currency}`.toLowerCase(),
       createdAt: new Date().toISOString(),
     };
   }).filter((tx) => tx.amount !== 0);
@@ -2791,7 +2807,7 @@ function connectorLabel(connector) {
 function financeScopeKey() { const account=session.get()||{}; return JSON.stringify([currentTenantId(),session.token(),account.sessionId,account.userId,account.orgId,account.orgRole,account.database,account.localCustomer]); }
 function ensureFinanceScope() {
   const key=financeScopeKey();
-  if(financeUi.scope!==key)Object.assign(financeUi,{scope:key,loadedTenant:"",loadingTenant:"",notice:"",serverSummary:null,state:"idle",connectors:null,manualDraft:null,pendingTransaction:null,pendingImport:null,busy:false,denied:false,invoiceState:"idle",invoices:null,invoiceError:"",invoicePage:0});
+  if(financeUi.scope!==key)Object.assign(financeUi,{scope:key,loadedTenant:"",loadingTenant:"",notice:"",serverSummary:null,state:"idle",connectors:null,manualDraft:null,pendingTransaction:null,pendingImport:null,busy:false,denied:false,invoiceState:"idle",invoices:null,invoiceError:"",invoicePage:0,currency:"USD",txPage:0,txFilter:"all",manageOpen:false,question:""});
   return key;
 }
 const financeScopeCurrent = scope => scope===financeUi.scope&&scope===financeScopeKey();
@@ -2869,6 +2885,7 @@ function applyServerFinanceDocument(document, ws) {
       date: financeDate(transaction.date),
       description: String(transaction.description || "Transaction").slice(0, 160),
       amount: Number(transaction.amountMinor) / 100,
+      currency: /^[A-Z]{3}$/u.test(transaction.currency) ? transaction.currency : "USD",
       category: FINANCE_CATEGORIES.includes(transaction.category) ? transaction.category : "Uncategorized",
       account: String(transaction.account || "Manual ledger").slice(0, 80),
       source: transaction.source || "manual",
@@ -2907,7 +2924,7 @@ function legacyFinanceTransactions(ws) {
       date: financeDate(transaction.date),
       description: transaction.description,
       amountMinor: Math.round(Number(transaction.amount) * 100),
-      currency: "USD",
+      currency: transaction.currency || "USD",
       category: transaction.category,
       account: transaction.account,
       sourceReference: transaction.externalId || `legacy:${transaction.id}`,
@@ -2959,28 +2976,50 @@ function renderMoney(el, rerender) {
   const ws = currentWs() === "phantomforce" ? "phantomforce" : currentWs();
   const serverBacked = financeServerAvailable();
   const readOnly = !financeManager(),verified=serverBacked&&financeUi.state==="ready"&&!financeUi.denied,canWrite=verified&&!readOnly&&!financeUi.busy;
-  const recent = verified?m.transactions.slice(0, 18):[];
-  const actualCount = verified?m.transactions.length:null;
-  const draft=financeUi.manualDraft||{date:todayInput(),description:"",direction:"income",amount:"",category:"Uncategorized",account:""};
-  const proposalGoal = m.opportunity;
+  const ledger = verified ? m.transactions : [];
+  const invoiceReady = financeUi.invoiceState === "ready" && !financeUi.denied;
+  const invoices = invoiceReady ? financeUi.invoices : null;
+  const currencies = [...new Set(["USD", ...ledger.map(row => row.currency || "USD"), ...(invoices || []).map(row => row.currency)])].sort();
+  const currency = currencies.includes(financeUi.currency) ? financeUi.currency : "USD";
+  const overview = projectFinanceOverview(ledger, invoices, currency);
+  const inCurrency = ledger.filter(row => (row.currency || "USD") === currency);
+  const filtered = financeUi.txFilter === "review" ? inCurrency.filter(row => row.reconciliationStatus !== "reconciled") : inCurrency;
+  const pageSize = 18;
+  const page = Math.min(financeUi.txPage, Math.max(0, Math.ceil(filtered.length / pageSize) - 1));
+  const recent = filtered.slice(page * pageSize, (page + 1) * pageSize);
+  const draft=financeUi.manualDraft||{date:overview.today,description:"",direction:"income",amount:"",currency,category:"Uncategorized",account:""};
   el.innerHTML = `
     <section class="finance-shell">
       <div class="finance-toolbar ws-toolbar">
         <span class="finance-authority ${verified ? "is-live" : "is-local"}">${verified ? "Saved ledger loaded" : serverBacked ? financeUi.state==="loading"?"Checking saved ledger":"Saved ledger unavailable" : "Sign in to load saved accounting records"}</span>
-        ${financeUi.notice ? `<span class="finance-notice">${esc(financeUi.notice)}</span>` : ""}
+        ${financeUi.notice && financeUi.notice !== "Saved ledger records are synchronized." ? `<span class="finance-notice">${esc(financeUi.notice)}</span>` : ""}
         ${serverBacked ? `<button class="btn btn-quiet" type="button" data-act="finance-refresh" ${financeUi.state==="loading"||financeUi.busy?"disabled":""}>${financeUi.state==="error"?"Retry saved ledger":"Refresh"}</button>` : ""}
         <button class="btn" type="button" data-act="export" aria-label="Export accounting transactions as CSV" ${!verified||financeUi.busy?"disabled":""}>Export CSV</button>
       </div>
-      <div class="stat-row finance-stats">
-        <div class="stat"><span>Recorded cash inflow</span><b>${verified?fmtMoney(m.cashIn):"Unavailable"}</b><i>${!verified?"Saved records have not been checked":actualCount ? "positive ledger entries" : "no inflow recorded"}</i></div>
-        <div class="stat"><span>Recorded cash outflow</span><b>${verified?fmtMoney(m.cashOut):"Unavailable"}</b><i>${!verified?"Saved records have not been checked":actualCount ? "expenses and withdrawals" : "no outflow recorded"}</i></div>
-        <div class="stat"><span>Net recorded cashflow</span><b>${verified?moneySigned(m.netCash):"Unavailable"}</b><i>${!verified?"Saved records have not been checked":actualCount ? "recorded inflow minus outflow" : "no transactions yet"}</i></div>
-        <div class="stat"><span>Book balance</span><b>${verified?moneySigned(m.ledgerBalance):"Unavailable"}</b><i>${verified?m.uncategorizedCount+" uncategorized":"Saved records have not been checked"}</i></div>
+      <div class="finance-overview-head">
+        <div><h3>Cash flow &amp; receivables</h3><p class="ws-note">Saved ledger totals through ${esc(overview.today)} · Chicago time</p></div>
+        <label>Currency <select data-finance-currency aria-label="Reporting currency">${currencies.map(code => `<option ${code === currency ? "selected" : ""}>${esc(code)}</option>`).join("")}</select></label>
       </div>
-      <p class="ws-note">Totals reflect recorded entries, including manual entries and imported files. Inflow may include transfers or loans; it is not verified customer revenue. Reconciliation records your review and does not independently verify payment.</p>
-      ${savedInvoicesMarkup()}
-
-      <div class="finance-grid">
+      <div class="stat-row finance-stats">
+        <div class="stat"><span>Net cash flow</span><b>${verified ? esc(invoiceAmount(overview.net, currency)) : "—"}</b><i>${verified ? overview.count + " recorded entries through today" : "Ledger unavailable"}</i></div>
+        <div class="stat"><span>Recorded cash inflow</span><b>${verified ? esc(invoiceAmount(overview.incoming, currency)) : "—"}</b><i>Positive ledger entries</i></div>
+        <div class="stat"><span>Recorded cash outflow</span><b>${verified ? esc(invoiceAmount(overview.outgoing, currency)) : "—"}</b><i>Negative ledger entries</i></div>
+        <div class="stat"><span>Open invoices</span><b>${invoiceReady ? esc(invoiceAmount(overview.receivable, currency)) : "—"}</b><i>${invoiceReady ? overview.overdueCount + " past due · saved invoice status" : "Saved invoices unavailable"}</i></div>
+      </div>
+      <div class="finance-grid finance-insights">
+        <section class="finance-panel"><h3>Six months of activity</h3>${verified ? cashFlowMarkup(overview, currency) : '<p class="ws-note">Refresh to verify the saved ledger.</p>'}
+          <p class="ws-note">Cash flow includes saved transfers and loans. Use payment receipts to verify customer payments. Reconciliation marks an entry as reviewed.</p>
+        </section>
+        <section class="finance-panel finance-assistant">
+          <h3>Ask Phantom about your finances</h3>
+          <p class="ws-note">Review spending, prepare an invoice draft, or ask about overdue balances using the saved totals above.</p>
+          <form data-finance-question><label><span>Finance question</span><textarea required maxlength="600" name="question" placeholder="What needs attention in my cash flow this month?">${esc(financeUi.question)}</textarea></label>
+          <button type="submit" class="btn btn-primary">Open in PhantomBot</button></form>
+        </section>
+      </div>
+      <details class="finance-panel finance-management" data-finance-manage ${financeUi.manageOpen || financeUi.pendingImport || financeUi.pendingTransaction ? "open" : ""}>
+        <summary>Import, connect accounts, or add a transaction</summary>
+        <div class="finance-grid">
         <section class="finance-panel">
           <div class="finance-panel-head">
             <h3>Accounts & imports</h3>
@@ -3015,18 +3054,21 @@ function renderMoney(el, rerender) {
             <label><span>Description</span><input type="text" name="description" value="${esc(draft.description)}" placeholder="Stripe payout, Adobe, contractor..." required /></label>
             <label><span>Direction</span><select name="direction"><option value="income"${draft.direction==="income"?" selected":""}>Cash in</option><option value="expense"${draft.direction==="expense"?" selected":""}>Cash out</option></select></label>
             <label><span>Amount</span><input type="number" name="amount" value="${esc(draft.amount)}" min="0.01" step="0.01" placeholder="0.00" required /></label>
+            <label><span>Currency</span><input type="text" name="currency" value="${esc(draft.currency || "USD")}" maxlength="3" pattern="[A-Za-z]{3}" required /></label>
             <label><span>Category</span><select name="category">${financeCategoryOptions(draft.category)}</select></label>
             <label><span>Account</span><input type="text" name="account" value="${esc(draft.account)}" placeholder="Business checking / card" /></label>
             <button class="btn btn-primary" type="submit" ${!canWrite ? "disabled" : ""}>${readOnly ? "Read only" : financeUi.pendingTransaction?"Retry original transaction":"Add transaction"}</button>
             ${!verified?'<p class="ws-note">Your draft stays here. Retry the saved ledger before recording it.</p>':""}
           </form>
         </section>
-      </div>
+        </div>
+      </details>
 
       <section class="finance-panel">
         <div class="finance-panel-head">
-          <h3>Accounting transaction reader</h3>
-          <span>${verified?actualCount+" recorded entr"+(actualCount===1?"y":"ies"):"Saved entries unavailable"}</span>
+          <h3>Transactions</h3>
+          <span>${verified ? filtered.length + " entries · " + currency : "Saved entries unavailable"}</span>
+          ${verified ? `<label>Review <select data-finance-filter aria-label="Transaction filter"><option value="all">All transactions</option><option value="review" ${financeUi.txFilter === "review" ? "selected" : ""}>Awaiting reconciliation</option></select></label>` : ""}
         </div>
         <div class="finance-table" role="table" aria-label="Business transactions">
           ${recent.map((tx) => `
@@ -3036,32 +3078,49 @@ function renderMoney(el, rerender) {
                 <b>${esc(tx.description)}</b>
                 <i>${esc(tx.account)} · ${esc(tx.category)} · ${esc(tx.source)}</i>
               </div>
-              <strong>${moneySigned(tx.amount)}</strong>
+              <strong>${esc(invoiceAmount(Math.round(tx.amount * 100), tx.currency || "USD"))}</strong>
               <span class="finance-reconciliation">${tx.reconciliationStatus === "reconciled" ? "Reconciled" : "Unreconciled"}</span>
               ${serverBacked && tx.reconciliationStatus !== "reconciled" && !readOnly ? `<button class="btn btn-quiet" data-act="reconcile-tx" data-id="${esc(tx.id)}" type="button">Reconcile</button>` : ""}
               ${!readOnly ? `<button class="record-x" data-act="delete-tx" data-id="${esc(tx.id)}" type="button" aria-label="Void transaction">×</button>` : ""}
-            </article>`).join("") || empty(verified?"No transactions yet. Import a CSV export or add the first one manually.":"Saved transactions could not be checked. Retry to load them; unavailable records are not an empty ledger.")}
+            </article>`).join("") || empty(verified ? financeUi.txFilter === "review" ? "No entries awaiting reconciliation." : "No transactions in this currency. Import a CSV or add an entry above." : "Saved entries are unavailable. Refresh to check the ledger.")}
         </div>
+        ${filtered.length > pageSize ? `<div class="finance-toolbar"><button type="button" class="btn btn-quiet" data-act="tx-prev" ${page === 0 ? "disabled" : ""}>Previous</button><span>${page * pageSize + 1}–${page * pageSize + recent.length} of ${filtered.length}</span><button type="button" class="btn btn-quiet" data-act="tx-next" ${(page + 1) * pageSize >= filtered.length ? "disabled" : ""}>Next</button></div>` : ""}
       </section>
-
-      <section class="finance-goal-note">
-        <div>
-          <p class="overlay-kicker">GOALS, NOT ACCOUNTING</p>
-          <h3>Potential revenue belongs with missions.</h3>
-          <p>Open quotes and won proposals guide business goals, but they do not count as accounting cash until a bank/card/manual transaction confirms movement.</p>
-        </div>
-        <div class="finance-goal-stats">
-          <span><b>${fmtMoney(proposalGoal.pipeline)}</b><i>open quote potential</i></span>
-          <span><b>${fmtMoney(proposalGoal.wonValue)}</b><i>won proposal value</i></span>
-          <span><b>${fmtMoney(proposalGoal.retainerMonthly)}/mo</b><i>retainer goal</i></span>
-        </div>
-      </section>
+      ${savedInvoicesMarkup()}
     </section>`;
+  el.querySelector("[data-finance-manage]").ontoggle = event => {
+    if (event.currentTarget.isConnected && financeScopeCurrent(scope)) financeUi.manageOpen = event.currentTarget.open;
+  };
+  el.querySelector("[data-finance-currency]").onchange = event => {
+    if (!financeScopeCurrent(scope)) return;
+    financeUi.currency = event.currentTarget.value;
+    financeUi.txPage = 0;
+    rerender();
+  };
+  const filter = el.querySelector("[data-finance-filter]");
+  if (filter) filter.onchange = event => {
+    if (!financeScopeCurrent(scope)) return;
+    financeUi.txFilter = event.currentTarget.value;
+    financeUi.txPage = 0;
+    rerender();
+  };
+  const questionForm = el.querySelector("[data-finance-question]");
+  questionForm.oninput = event => {
+    if (financeScopeCurrent(scope)) financeUi.question = event.target.value;
+  };
+  questionForm.onsubmit = event => {
+    event.preventDefault();
+    const question = new FormData(event.currentTarget).get("question")?.trim();
+    if (!question || !financeScopeCurrent(scope)) return;
+    window.dispatchEvent(new CustomEvent("pf:ask-finance", { detail: {
+      tenantId: currentTenantId(), prompt: financePrompt(question, overview, currency, verified, invoiceReady),
+    } }));
+  };
   // Read the live object on every handler run. Capturing it once goes stale as
   // soon as anything else re-derives finance state, and the write is lost.
   const financeNow = () => store.state.finance;
   const writable=()=>financeScopeCurrent(scope)&&financeUi.state==="ready"&&!financeUi.denied&&financeServerAvailable()&&financeManager()&&!financeUi.busy;
-  const readDraft=form=>Object.fromEntries(["date","description","direction","amount","category","account"].map(key=>[key,String(new FormData(form).get(key)||"")]));
+  const readDraft=form=>Object.fromEntries(["date","description","direction","amount","currency","category","account"].map(key=>[key,String(new FormData(form).get(key)||"")]));
   async function saveImport() {
     if(!writable()||!financeUi.pendingImport)return;
     const pending=financeUi.pendingImport;financeUi.busy=true;financeUi.notice="Importing the original CSV…";rerender();
@@ -3085,7 +3144,6 @@ function renderMoney(el, rerender) {
       event.preventDefault();
       if(!writable())return;
       if(!financeUi.pendingTransaction)financeUi.manualDraft=readDraft(form);
-      const data = new FormData(form);
       const rawAmount = Number(financeUi.manualDraft?.amount);
       if (!Number.isFinite(rawAmount) || rawAmount <= 0) return;
       const direction = financeUi.manualDraft?.direction === "expense" ? -1 : 1;
@@ -3095,7 +3153,7 @@ function renderMoney(el, rerender) {
         date: financeDate(financeUi.manualDraft?.date),
         description: String(financeUi.manualDraft?.description || "Manual transaction").slice(0, 160),
         amountMinor: Math.round(direction * rawAmount * 100),
-        currency: "USD",
+        currency: String(financeUi.manualDraft?.currency || "USD").toUpperCase(),
         category: String(financeUi.manualDraft?.category || "Uncategorized"),
         account,
         source: "manual",
@@ -3131,9 +3189,19 @@ function renderMoney(el, rerender) {
       if(!writable())return;
       const file = importInput.files?.[0];
       if (!file) return;
-      const text = await file.text();
-      if(!writable())return;
-      const rows = parseFinanceCsv(text, ws);
+      let text, rows;
+      try {
+        text = await file.text();
+        if (!writable()) return;
+        rows = parseFinanceCsv(text, ws);
+        if (!rows.length) throw new Error("The CSV contains no transaction amounts to import.");
+      } catch (error) {
+        if (financeScopeCurrent(scope)) {
+          financeUi.notice = error instanceof Error ? error.message : "The CSV could not be read.";
+          rerender();
+        }
+        return;
+      }
       if (!serverBacked) {
         financeUi.notice = "Sign in before importing accounting data so duplicate protection and recovery stay active.";
         rerender();
@@ -3148,7 +3216,7 @@ function renderMoney(el, rerender) {
             date: transaction.date,
             description: transaction.description,
             amountMinor: Math.round(transaction.amount * 100),
-            currency: "USD",
+            currency: transaction.currency,
             category: transaction.category,
             account: transaction.account,
             sourceReference: transaction.externalId,
@@ -3186,6 +3254,8 @@ function renderMoney(el, rerender) {
   });
   bindActions(el, {
     "invoice-refresh":()=>{if(financeScopeCurrent(scope))void loadSavedInvoices(rerender,true);},
+    "tx-prev": () => { if (financeScopeCurrent(scope) && page > 0) { financeUi.txPage = page - 1; rerender(); } },
+    "tx-next": () => { if (financeScopeCurrent(scope) && (page + 1) * pageSize < filtered.length) { financeUi.txPage = page + 1; rerender(); } },
     "invoice-newer":()=>{if(financeScopeCurrent(scope)&&financeUi.invoicePage>0){financeUi.invoicePage--;rerender();}},
     "invoice-older":()=>{if(financeScopeCurrent(scope)&&(financeUi.invoicePage+1)*20<(financeUi.invoices?.length||0)){financeUi.invoicePage++;rerender();}},
     "finance-refresh": async () => {
@@ -3251,10 +3321,19 @@ function renderMoney(el, rerender) {
     },
     export: (id, btn) => {
       if(!financeScopeCurrent(scope)||financeUi.state!=="ready")return;
-      const header = "date,description,amount,category,account,source";
-      const rows = m.transactions.map((tx) => [tx.date, tx.description, tx.amount, tx.category, tx.account, tx.source]
-        .map((cell) => `"${String(cell ?? "").replace(/"/g, '""')}"`).join(","));
-      copyText(btn, [header, ...rows].join("\n"));
+      const header = "date,description,amount,currency,category,account,source";
+      const csvCell = value => {
+        const text = String(value ?? "").replace(/[\r\n]+/g, " ");
+        const safeText = typeof value === "string" && /^[\s]*[=+@-]/u.test(text) ? "'" + text : text;
+        return '"' + safeText.replace(/"/g, '""') + '"';
+      };
+      const rows = ledger.map(tx => [tx.date, tx.description, tx.amount, tx.currency || "USD", tx.category, tx.account, tx.source].map(csvCell).join(","));
+      const url = URL.createObjectURL(new Blob([[header, ...rows].join("\r\n")], { type: "text/csv;charset=utf-8" }));
+      const download = document.createElement("a");
+      download.href = url;
+      download.download = "phantomforce-ledger-" + overview.today + ".csv";
+      download.click();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
     },
   });
   void loadSavedInvoices(rerender);void loadAuthoritativeFinance(ws, rerender);
@@ -3269,9 +3348,9 @@ function renderAccounting(el, rerender) {
   el.innerHTML = `
     <section class="accounting-hub">
       <nav class="accounting-tabs" aria-label="Accounting sections">
-        <button type="button" data-accounting-tab="overview" class="${accountingTab === "overview" ? "is-active" : ""}">Overview</button>
-        <button type="button" data-accounting-tab="offers" class="${accountingTab === "offers" ? "is-active" : ""}">Offers</button>
-        <button type="button" data-accounting-tab="review" class="${accountingTab === "review" ? "is-active" : ""}">Offers to review</button>
+        <button type="button" data-accounting-tab="overview" aria-pressed="${accountingTab === "overview"}" class="${accountingTab === "overview" ? "is-active" : ""}">Cash flow</button>
+        <button type="button" data-accounting-tab="offers" aria-pressed="${accountingTab === "offers"}" class="${accountingTab === "offers" ? "is-active" : ""}">Quotes</button>
+        <button type="button" data-accounting-tab="review" aria-pressed="${accountingTab === "review"}" class="${accountingTab === "review" ? "is-active" : ""}">Review</button>
       </nav>
       <div class="accounting-tab-body" data-accounting-tab-body></div>
     </section>`;
@@ -3473,7 +3552,7 @@ function renderMemory(el, rerender) {
       if (!brainPanel.open || brainPanel.dataset.mounted) return;
       brainPanel.dataset.mounted = "1";
       const mount = brainPanel.querySelector("[data-memory-brain-mount]");
-      import("./brain.js?v=phantom-live-20261209-291")
+      import("./brain.js?v=phantom-live-20261209-292")
         .then((mod) => { if (mount && mount.isConnected) mod.renderPhantomBrain(mount); })
         .catch(() => { if (mount) mount.innerHTML = `<p class="ws-note">The brain panel could not load. Check that the backend on the admin PC is running, then reopen this section.</p>`; });
     });

@@ -33,10 +33,14 @@ function snapshot(tenant) {
     { id: 'youtube-comments', label: 'YouTube comments', available: true, connectionState: 'connected', inboxState: 'ready', detail: 'A bounded recent window of published video comments. Cached comments are retained for up to 30 days; refreshing renews observed items.' },
   ] };
 }
+function projectRequests(tenant) {
+  return { ok: true, tenant_id: tenant, version: 1, canManage: true, published: { formId: 'F'.repeat(43), version: 1, digest: 'a'.repeat(64), enabled: true, title: 'Synthetic website form', intro: '', submitLabel: 'Send request', successMessage: 'Received', fields: [] }, draft: null,
+    submissions: [{ id: 'S'.repeat(43), status: 'requested', stage: 'new', revision: 1, createdAt: now, formVersion: 1, formDigest: 'a'.repeat(64), answerCount: 3, summary: { name: 'SYNTHETIC_REQUEST_CONTACT', projectType: 'Sports coverage', brief: 'PRIVATE_SAVED_BRIEF <img src=x onerror="window.qaInjected=true">', dateStart: '2026-12-11' } }], counts: { totalSubmissions: 1, returnedSubmissions: 1, offset: 0, nextOffset: null } };
+}
 function html(tenant, mode) {
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app/phantom.css"><link rel="stylesheet" href="/app/operations-inbox.css"><style>body{margin:0;background:#090f15}#qa-mount{padding:16px;min-width:0;width:100%;max-width:100%}</style></head><body><main id="qa-mount"></main><script type="module">
     import {renderOperationsInbox} from '/app/js/operations-inbox.js';
-    window.qa={tenant:${JSON.stringify(tenant)},mode:${JSON.stringify(mode)},mount(){const prior=document.querySelector('#qa-mount');const mount=document.createElement('main');mount.id='qa-mount';prior.replaceWith(mount);this.controller=renderOperationsInbox(mount,{getTenant:()=>this.tenant,getToken:()=> 'fixture-token-not-real',workspaceName:this.tenant,navigate:route=>this.lastRoute=route,renderDrafts:(target)=>target.innerHTML='<p data-qa-drafts>Existing communication drafts preserved</p>'});},switchTenant(tenant){window.dispatchEvent(new Event('pf:business-switch-start'));this.tenant=tenant;this.mount();}};qa.mount();
+    window.qa={tenant:${JSON.stringify(tenant)},mode:${JSON.stringify(mode)},mount(){const prior=document.querySelector('#qa-mount');const mount=document.createElement('main');mount.id='qa-mount';prior.replaceWith(mount);this.controller=renderOperationsInbox(mount,{getTenant:()=>this.tenant,getToken:()=> 'fixture-token-not-real',workspaceName:this.tenant,navigate:route=>this.lastRoute=route,onOpenRequest:ref=>this.lastRequest=ref,onOpenConnection:provider=>this.lastConnection=provider,renderDrafts:(target)=>target.innerHTML='<p data-qa-drafts>Existing communication drafts preserved</p>'});},switchTenant(tenant){window.dispatchEvent(new Event('pf:business-switch-start'));this.tenant=tenant;this.mount();}};qa.mount();
   </script></body></html>`;
 }
 const server = createServer(async (request, response) => {
@@ -56,6 +60,7 @@ const server = createServer(async (request, response) => {
   requests.push({ path: url.pathname, method: request.method, tenant, body });
   if (!tenant || request.headers.authorization !== 'Bearer fixture-token-not-real') return json(401, { ok: false });
   if (request.method === 'GET' && url.pathname === '/api/business-workspaces/mailboxes') return json(200, { ok: true, tenant_id: tenant, mailboxes: [], readiness: { state: 'configuration_required', canConnect: false } });
+  if (request.method === 'GET' && url.pathname === '/api/business-workspaces/project-booking/submissions') return json(200, projectRequests(tenant));
   const mode = modes.get(tenant), data = documentFor(tenant), prefix = '/api/business-workspaces/inbox';
   if (request.method === 'GET' && url.pathname === prefix) {
     if (mode === 'error') return json(503, { ok: false, error: 'fixture_error' });
@@ -91,9 +96,9 @@ function connect(url) {
   const socket = new WebSocket(url), calls = new Map(), handlers = new Map(), errors = []; let number = 0;
   const opened = new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); });
   socket.addEventListener('message', event => { const message = JSON.parse(String(event.data)); if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text); if (message.method) handlers.get(message.method)?.(message.params); const call = calls.get(message.id); if (!call) return; calls.delete(message.id); clearTimeout(call.timer); message.error ? call.reject(new Error(message.error.message)) : call.resolve(message.result); });
-  return { errors, on: (name, handler) => handlers.set(name, handler), close: () => socket.close(), async send(method, params = {}) { await opened; const id = ++number; return new Promise((resolve, reject) => { const timer = setTimeout(() => { calls.delete(id); reject(new Error(`Browser timeout: ${method}`)); }, 20000); calls.set(id, { resolve, reject, timer }); socket.send(JSON.stringify({ id, method, params })); }); } };
+  return { errors, on: (name, handler) => handlers.set(name, handler), close() { for (const call of calls.values()) { clearTimeout(call.timer); call.reject(new Error('Owned browser fixture closed')); } calls.clear(); socket.close(); }, async send(method, params = {}) { await opened; const id = ++number; return new Promise((resolve, reject) => { const timer = setTimeout(() => { calls.delete(id); reject(new Error(`Browser timeout: ${method}`)); }, 20000); calls.set(id, { resolve, reject, timer }); socket.send(JSON.stringify({ id, method, params })); }); } };
 }
-let browser, cdp;
+let browser, cdp, closing = false;
 async function evaluate(expression) { const result = await cdp.send('Runtime.evaluate', { expression: `{\n${expression}\n}`, awaitPromise: true, returnByValue: true }); if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text); return result.result?.value; }
 async function waitFor(expression, label) { for (let attempt = 0; attempt < 100; attempt++) { if (await evaluate(expression).catch(() => false)) return; await sleep(60); } throw new Error(label); }
 async function navigate(width, mode, tenant = `fixture-${mode}-${width}`) {
@@ -113,9 +118,9 @@ try {
   const debugOrigin = `http://127.0.0.1:${readFileSync(portFile, 'utf8').split('\n')[0]}`;
   const target = await fetch(`${debugOrigin}/json/new?about:blank`, { method: 'PUT' }).then(result => result.json()); cdp = connect(target.webSocketDebuggerUrl);
   await cdp.send('Page.enable'); await cdp.send('Runtime.enable'); await cdp.send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
-  cdp.on('Fetch.requestPaused', event => { const allowed = event.request.url.startsWith(`${origin}/`) || event.request.url === 'about:blank' || event.request.url.startsWith('data:'); if (!allowed) external.push(event.request.url); void cdp.send(allowed ? 'Fetch.continueRequest' : 'Fetch.failRequest', allowed ? { requestId: event.requestId } : { requestId: event.requestId, errorReason: 'BlockedByClient' }); });
+  cdp.on('Fetch.requestPaused', event => { const allowed = event.request.url.startsWith(`${origin}/`) || event.request.url === 'about:blank' || event.request.url.startsWith('data:'); if (!allowed) external.push(event.request.url); void cdp.send(allowed ? 'Fetch.continueRequest' : 'Fetch.failRequest', allowed ? { requestId: event.requestId } : { requestId: event.requestId, errorReason: 'BlockedByClient' }).catch(error => { if (!closing) cdp.errors.push(error.message); }); });
   for (const width of [320, 390, 1440]) {
-    await navigate(width, 'empty'); assert.equal(await evaluate(`document.querySelectorAll('[data-oi-item]').length`), 0); assert.ok(await evaluate(`document.body.textContent.includes('Your inbox is ready for activity')`)); await layout(`empty-${width}`);
+    await navigate(width, 'empty'); assert.equal(await evaluate(`document.querySelectorAll('[data-oi-item]').length`), 0); assert.ok(await evaluate(`document.body.textContent.includes('No saved activity loaded')`)); await layout(`empty-${width}`);
     const tenant = await navigate(width, 'manager');
     await evaluate(`document.querySelector('.oi-sources summary').click()`); assert.ok(await evaluate(`document.body.textContent.includes('Partial inbox coverage') && document.body.textContent.includes('Inbox sync not available') && document.body.textContent.includes('Connection needed')`)); await layout(`sources-${width}`);
     await evaluate(`document.querySelector('.oi-categories summary').click();const f=document.querySelector('[data-oi-new-category]');f.elements.name.value='Sponsorship';f.requestSubmit()`);
@@ -142,9 +147,21 @@ try {
   const conflict = await navigate(390, 'conflict'); await evaluate(`document.querySelector('[data-oi-item="website-one"]').click();const f=document.querySelector('[data-oi-triage]');f.elements.status.value='resolved';f.requestSubmit()`);
   await waitFor(`document.querySelector('[role="alert"]')?.textContent.includes('changed elsewhere')`, 'Version conflict did not surface'); assert.equal(await evaluate(`document.querySelector('.oi-detail .oi-status').textContent`), 'New'); assert.equal(documentFor(conflict).items[0].status, 'new');
   const delayedTenant = await navigate(390, 'delayed'); await waitFor(`document.body.textContent.includes('Loading this workspace')`, 'Delay fixture did not start');
-  await evaluate(`qa.switchTenant('fixture-brand-b')`); await waitFor(`document.body.textContent.includes('Your inbox is ready for activity')`, 'Second workspace did not load'); pending.get(delayedTenant)?.(); await sleep(150); assert.equal(await evaluate(`document.querySelectorAll('[data-oi-item]').length`), 0); assert.ok(await evaluate(`!document.body.textContent.includes('A website inquiry')`));
-  assert.ok(requests.filter(request => request.path.startsWith('/api/')).every(request => request.tenant && request.tenant.startsWith('fixture-')), 'Every API request needs its explicit fixture business boundary');
+  await evaluate(`qa.switchTenant('fixture-brand-b')`); await waitFor(`document.body.textContent.includes('No saved activity loaded')`, 'Second workspace did not load'); pending.get(delayedTenant)?.(); await sleep(150); assert.equal(await evaluate(`document.querySelectorAll('[data-oi-item]').length`), 0); assert.ok(await evaluate(`!document.body.textContent.includes('A website inquiry')`));
+  for (const width of [320, 390, 1440]) {
+    await navigate(width, 'requests', 'client-chicagoshots'); await waitFor(`document.body.textContent.includes('1 saved request')`, 'Canonical request count did not load');
+    assert.ok(await evaluate(`document.querySelector('.oi-source-cards').textContent.includes('Gmail setup required')`), 'Zero-mailbox platform blocker is visible before opening settings');
+    await evaluate(`document.querySelector('[data-oi-requests]').click()`); await waitFor(`document.querySelectorAll('[data-oi-item]').length===1`, 'Request-only view did not isolate source');
+    await evaluate(`document.querySelector('[data-oi-item]').click()`); assert.ok(await evaluate(`document.querySelector('.oi-detail').textContent.includes('PRIVATE_SAVED_BRIEF')&&!document.querySelector('.oi-detail img')&&!window.qaInjected`), 'Actual canonical brief summary is escaped');
+    assert.equal(await evaluate(`!!document.querySelector('[data-oi-triage]')`), false, 'Canonical project requests cannot use generic triage');
+    await evaluate(`document.querySelector('[data-oi-open-request]').click()`); assert.equal(await evaluate(`qa.lastRequest?.submissionId`), 'S'.repeat(43), 'Exact saved request is handed off for protected original review');
+    await evaluate(`document.querySelector('[data-oi-connections]').click()`); assert.equal(await evaluate(`qa.lastConnection`), 'gmail', 'Email action targets the existing Gmail setup');
+    await layout('incoming-requests-' + width);
+  }
+  assert.ok(!requests.some(request => request.tenant === 'client-chicagoshots' && request.method !== 'GET'), 'Incoming request/source inspection performs no saves, syncs, submissions or sending');
+  await evaluate(`qa.switchTenant('fixture-after-requests')`); await waitFor(`!document.body.textContent.includes('PRIVATE_SAVED_BRIEF')&&!document.querySelector('[data-oi-open-request]')`, 'Request identities survived workspace transition');
+  assert.ok(requests.filter(request => request.path.startsWith('/api/')).every(request => request.tenant && (request.tenant.startsWith('fixture-') || request.tenant === 'client-chicagoshots')), 'Every API request needs its explicit synthetic fixture business boundary');
   assert.equal(external.length, 0, `Unexpected external browser requests: ${external.join(', ')}`); assert.deepEqual(cdp.errors, []);
   const summary = { ok: true, suite: 'operations-inbox-browser', viewports: [320, 390, 1440], layouts: results.length, createAndRenameCategory: true, manualItems: true, triage: true, optimisticConflictRollback: true, memberReadOnly: true, sourceCoverage: true, staleSwitch: true, requests: requests.length, artifactDirectory: runDir };
   writeFileSync(path.join(runDir, 'summary.json'), JSON.stringify(summary, null, 2)); console.log(JSON.stringify(summary));
-} finally { for (const release of pending.values()) release(); cdp?.close(); browser?.kill(); await new Promise(resolve => server.close(resolve)); }
+} finally { closing = true; for (const release of pending.values()) release(); cdp?.close(); browser?.kill(); server.closeAllConnections?.(); await new Promise(resolve => server.close(resolve)); }

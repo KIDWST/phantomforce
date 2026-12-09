@@ -1,5 +1,5 @@
 /* Shared native owner transport for project review and proposed pricing. */
-const BASES = new Set(['/api/business-workspaces/project-intelligence', '/api/business-workspaces/project-pricing', '/api/business-workspaces/project-calendar', '/api/business-workspaces/project-handoff']);
+const BASES = new Set(['/api/business-workspaces/project-intelligence', '/api/business-workspaces/project-pricing', '/api/business-workspaces/project-calendar', '/api/business-workspaces/project-handoff', '/api/business-workspaces/chicagoshots-sources']);
 const CALENDAR_ERRORS = { PROJECT_CALENDAR_BUSY:'This interval conflicts with a saved reservation or a busy calendar event. Choose another interval.', PROJECT_CALENDAR_CONFLICT:'The calendar or original request changed. Refresh and review the current source.', PROJECT_CALENDAR_CONNECTION_REQUIRED:'Connect and select the original owned Google Calendar before checking this reservation.', PROJECT_CALENDAR_SETUP_REQUIRED:'Configure a Google Calendar application before connecting.', PROJECT_CALENDAR_INPUT:'Check the project calendar fields.', PROJECT_CALENDAR_CAPACITY:'Calendar capacity has been reached. Existing reservations were preserved.' };
 const EVENTS = ['pf:business-switch-start', 'pf:session-change', 'pagehide'];
 export const projectOwnerOpaque = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/u.test(value);
@@ -24,7 +24,10 @@ export function createProjectOwnerTransport(base, options) {
   function check(){if(!active())onScope();}
   EVENTS.forEach(event=>eventTarget?.addEventListener(event,onScope));eventTarget?.addEventListener('storage',check);
   async function request(path='',body){
-    if(!/^(?:\/[A-Za-z0-9_/-]*)?(?:\?offset=\d+)?$/u.test(path))throw projectOwnerContract();
+    if(base.endsWith('/chicagoshots-sources')){
+      const [route,query='']=path.split('?');const params=new URLSearchParams(query),keys=[...params.keys()];
+      if(body!==undefined||!['/contacts','/deliverables'].includes(route)||new Set(keys).size!==keys.length||keys.some(key=>!['offset','limit','q','snapshot'].includes(key))||params.toString().length>1200||route==='/deliverables'&&keys.length||params.has('offset')&&!/^\d{1,5}$/u.test(params.get('offset'))||params.has('limit')&&!/^\d{1,2}$/u.test(params.get('limit'))||params.has('q')&&params.get('q').length>180||params.has('snapshot')&&!/^[a-f0-9]{64}$/u.test(params.get('snapshot')))throw projectOwnerContract();
+    }else if(!/^(?:\/[A-Za-z0-9_/-]*)?(?:\?offset=\d+)?$/u.test(path))throw projectOwnerContract();
     if(!active()){onScope();throw projectOwnerContract();}
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20000);requests.add(controller);
     try{

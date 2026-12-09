@@ -7,7 +7,7 @@
       "id": "internal-analysis-not-client-booking-portal",
       "status": "active",
       "title": "PhantomForce reviews client requests; business websites collect them",
-      "ownerDecision": "December 8, 2026: No booking forms on PhantomForce. It is the internal statistics analyst and client-interaction tool for staff. Preserve client-facing ChicagoShots form/backend and all existing records while removing their authoring/intake/setup UI from the PhantomForce request and Calendar pages.",
+      "ownerDecision": "December 8–9, 2026: ChicagoShots hosts the client form. PhantomForce hosts internal statistics, client interaction and request review. Preserve the ChicagoShots form, backend and saved originals. The staff Calendar shows production dates and offers its own scoped Google Calendar connection.",
       "requiredPatterns": [
         {
           "file": "app/js/business-profiles.js",
@@ -40,6 +40,29 @@
           "file": "app/js/project-request-desk.js",
           "pattern": "renderProjectBookingSettings\\(|renderProjectPricing\\(|renderProjectCalendar\\(",
           "description": "Internal request review mounts only saved evidence, not public/client authoring or scheduling controls."
+        }
+      ]
+    },
+    {
+      "id": "chicagoshots-operating-workspace",
+      "status": "active",
+      "title": "ChicagoShots pages use saved business sources",
+      "ownerDecision": "December 9, 2026: Show comparable growth periods, original website submissions in Inbox, existing Studio prospect records in CRM, native production and Google dates in Calendar, and saved cash flow and invoice evidence in Quotes & Money.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/chicagoshots-dashboard.js",
+          "pattern": "projectMetricoolChart[\\s\\S]*contacts\\(\\{ limit: 0 \\}\\)",
+          "description": "Growth uses observed channel periods and an aggregate-only Studio read."
+        },
+        {
+          "file": "app/js/business-hub.js",
+          "pattern": "renderStudioDeliverables[\\s\\S]*data-workspace-calendar-mount",
+          "description": "Workspaces mount the saved campaign source and calendar separately."
+        },
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "renderStudioContacts[\\s\\S]*projectFinanceOverview",
+          "description": "CRM retains original Studio contacts and cash flow uses saved ledger records."
         }
       ]
     },
@@ -3606,12 +3629,12 @@
         },
         {
           "file": "app/js/workspaces.js",
-          "pattern": "Accounting transaction reader",
+          "pattern": "<h3>Transactions</h3>[\\s\\S]*Business transactions",
           "description": "Accounting surface has a transaction-reader section."
         },
         {
           "file": "app/js/workspaces.js",
-          "pattern": "Inflow may include transfers or loans; it is not verified customer revenue",
+          "pattern": "Cash flow includes saved transfers and loans\\. Use payment receipts to verify customer payments",
           "description": "Recorded inflow distinguishes bookkeeping from verified customer payments."
         },
         {
@@ -4792,8 +4815,8 @@
         },
         {
           "file": "app/js/workspaces.js",
-          "pattern": "data-accounting-tab=\"overview\"[\\s\\S]*data-accounting-tab=\"offers\"[\\s\\S]*>Offers<[\\s\\S]*data-accounting-tab=\"review\"[\\s\\S]*>Offers to review<",
-          "description": "Accounting owns Overview, Offers, and Offers to review."
+          "pattern": "data-accounting-tab=\"overview\"[^<]*>Cash flow<[\\s\\S]*data-accounting-tab=\"offers\"[^<]*>Quotes<[\\s\\S]*data-accounting-tab=\"review\"[^<]*>Review<",
+          "description": "Quotes & Money keeps cash flow, quotes, and review within the finance workspace."
         },
         {
           "file": "app/js/analytics-hub.js",

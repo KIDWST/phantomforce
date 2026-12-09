@@ -41,6 +41,8 @@ function storePath(override?: string) {
   return resolve(override || process.env.PHANTOMFORCE_CHICAGOSHOTS_CAMPAIGN_FILE || defaultPath);
 }
 
+export const chicagoShotsCampaignSourcePath = storePath;
+
 function cleanText(value: unknown, max: number) {
   return String(value ?? "").replace(/\s+/gu, " ").trim().slice(0, max);
 }
@@ -146,9 +148,11 @@ async function writeDocument(document: CampaignDocument, override?: string) {
 
 export async function listChicagoShotsCampaigns(root?: string) {
   const document = await readDocument(root);
+  const starters = new Map(seedCampaigns().map(row => [row.id, JSON.stringify(row)]));
   return document.campaigns
     .slice()
-    .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt));
+    .sort((left, right) => Date.parse(right.updatedAt) - Date.parse(left.updatedAt))
+    .map(row => ({...row, provenance: starters.get(row.id) === JSON.stringify(row) ? 'starter_template' as const : 'saved_plan' as const}));
 }
 
 export async function createChicagoShotsCampaign(input: {

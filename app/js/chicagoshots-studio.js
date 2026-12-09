@@ -1,5 +1,5 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261209-291";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261209-291";
+import { currentWs, session } from "./store.js?v=phantom-live-20261209-292";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261209-292";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -344,9 +344,9 @@ function heroMarkup(data) {
         </div>
       </div>
       <div class="cs-command-score" aria-label="ChicagoShots command score">
-        <span>ACTIVE PIPELINE</span>
+        <span>NEXPROSPEX ESTIMATE</span>
         <b>${money(crm.open_pipeline_value)}</b>
-        <i>${Number(crm.contacts_total || 0).toLocaleString()} tracked contacts · ${data.socials?.available === false ? "social status unavailable" : `${Number(data.socials?.connected || 0)} socials live`}</i>
+        <i>${Number(crm.contacts_total || 0).toLocaleString()} source contacts · legacy estimated opportunity value, not sales</i>
       </div>
     </section>`;
 }
@@ -375,8 +375,8 @@ function campaignMarkup(data) {
   return `
     <section class="cs-campaign-engine" aria-labelledby="cs-campaign-title">
       <header class="cs-campaign-head">
-        <div><p class="cs-eyebrow">GROWTH CAMPAIGNS</p><h3 id="cs-campaign-title">Every shoot becomes a revenue system.</h3></div>
-        <div><b>${campaigns.length}</b><span>active campaign engines</span><button type="button" data-cs-new-campaign>${studioState.showCampaignForm ? "Close builder" : "New campaign"}</button></div>
+        <div><p class="cs-eyebrow">PRODUCTION CAMPAIGNS</p><h3 id="cs-campaign-title">Production plans & deliverables</h3></div>
+        <div><b>${campaigns.filter(row => row.provenance === 'saved_plan').length}</b><span>saved campaign plans · ${campaigns.filter(row => row.provenance !== 'saved_plan').length} starter templates</span><button type="button" data-cs-new-campaign>${studioState.showCampaignForm ? "Close builder" : "New campaign"}</button></div>
       </header>
       ${studioState.showCampaignForm ? `<form class="cs-campaign-builder" data-cs-campaign-form>
         <header><div><span>NEW CAMPAIGN ENGINE</span><h4>Choose the lane. PhantomForce builds the operating plan.</h4></div><button type="button" data-cs-cancel-campaign aria-label="Close campaign builder">×</button></header>
@@ -398,7 +398,7 @@ function campaignMarkup(data) {
           const inquiryCount = Number(campaign.outcomes?.inquiries_total || 0);
           const progress = deliverables.length ? Math.round((reviewReady / deliverables.length) * 100) : 0;
           return `<article class="cs-campaign-card">
-            <header><div><span>${esc(campaign.dateLabel)}</span><h4>${esc(campaign.name)}</h4><i>${esc(campaign.serviceLine)}</i></div><strong>${progress}%</strong></header>
+            <header><div><span>${campaign.provenance === 'saved_plan' ? 'Saved plan' : 'Starter template · work not verified'} · ${esc(campaign.dateLabel)}</span><h4>${esc(campaign.name)}</h4><i>${esc(campaign.serviceLine)}</i></div><strong>${progress}%</strong></header>
             <p>${esc(campaign.targetOutcome)}</p>
             <div class="cs-campaign-progress" aria-label="${progress}% review-ready"><i style="--progress:${progress}%"></i></div>
             <div class="cs-campaign-counts"><span>${assetCount} assets</span><span>${inquiryCount} attributed inquiries</span><span>${reviewReady} review-ready</span><span>${inProgress} in progress</span><span>${deliverables.length} tasks</span></div>
@@ -425,7 +425,7 @@ function metricsMarkup(data) {
   const crm = data.crm?.summary || {};
   return `
     <section class="cs-metrics" aria-label="Business metrics">
-      <article><span>CRM contacts</span><b>${Number(crm.contacts_total || 0).toLocaleString()}</b><i>${Number(crm.verified_contacts || 0).toLocaleString()} verified</i></article>
+      <article><span>NexProspex contacts</span><b>${Number(crm.contacts_total || 0).toLocaleString()}</b><i>${Number(crm.verified_contacts || 0).toLocaleString()} meet the source confidence threshold</i></article>
       <article><span>Organizations</span><b>${Number(crm.organizations_total || 0).toLocaleString()}</b><i>${Number(crm.immediate_opportunities || 0).toLocaleString()} priority opportunities</i></article>
       <article class="is-alert"><span>Follow-ups due</span><b>${Number(crm.follow_ups_due_or_ready || 0).toLocaleString()}</b><i>${Number(crm.follow_ups_overdue || 0).toLocaleString()} overdue in NexProspex</i></article>
       <article><span>Media staged</span><b>${Number(data.media?.assets_total || 0).toLocaleString()}</b><i>${bytes(data.media?.bytes_total || 0)} cross-device</i></article>
@@ -595,7 +595,7 @@ function crmMarkup(data) {
   const contacts = data.crm?.contacts || [];
   return `
     <section class="cs-panel cs-crm-panel">
-      <header><div><p class="cs-eyebrow">03 · CONVERT</p><h3>NexProspex live desk</h3></div><button class="cs-link" type="button" data-open-ws="leads">Open CRM →</button></header>
+      <header><div><p class="cs-eyebrow">03 · RELATIONSHIPS</p><h3>NexProspex source contacts</h3></div><button class="cs-link" type="button" data-open-ws="leads">Review in CRM →</button></header>
       <div class="cs-crm-proof"><span><b>${Number(data.crm?.summary?.active_sequences || 0)}</b> active sequences</span><span><b>${Number(data.crm?.summary?.responses_received || 0)}</b> responses detected</span><span><b>${Number(data.crm?.summary?.suppressed_contacts || 0)}</b> suppressed safely</span></div>
       <div class="cs-reply-head"><div><b>Automatic response drafts</b><span>PhantomForce writes them; you approve them; nothing auto-sends.</span></div><button class="cs-button cs-button-primary" type="button" data-cs-queue-replies ${drafts.every((draft) => draft.already_queued) ? "disabled" : ""}>Queue next 8 for review</button></div>
       <div class="cs-replies">
@@ -605,7 +605,7 @@ function crmMarkup(data) {
         </article>`).join("") || `<p class="cs-empty">No follow-up candidates are available from the current NexProspex source.</p>`}
       </div>
       <div class="cs-top-leads">
-        <h4>Priority pipeline</h4>
+        <h4>Source priorities · estimated values</h4>
         ${contacts.slice(0, 5).map((contact) => `<article><div><b>${esc(contact.organization)}</b><span>${esc(contact.name)} · ${esc(contact.role)}</span></div><i>${esc(contact.priority_tier)}</i><strong>${contact.pipeline_value ? money(contact.pipeline_value) : `Score ${contact.priority_score}`}</strong></article>`).join("")}
       </div>
     </section>`;

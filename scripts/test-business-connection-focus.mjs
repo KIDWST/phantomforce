@@ -142,7 +142,7 @@ for (const provider of ['youtube', 'facebook', 'instagram', 'tiktok', 'x', 'link
   const style = new Promise((resolve, reject) => { rejectStyle = reject; });
   const context = { ctx, window, businessSwitchPending: false, COMMERCE_SECTIONS: new Set(), currentTenantId: () => tenant, currentWs: () => tenant,
     createBusinessConnectionFocus: options => createBusinessConnectionFocus({ ...options, eventTarget: window }), routeWorkspace: route => { routes.push(route); return true; },
-    createBusinessWorkflowFocus: options => (workflowFocus = createBusinessWorkflowFocus({ ...options, eventTarget: window })), session: { token: () => token },
+    createBusinessWorkflowFocus: options => { const helper = createBusinessWorkflowFocus({ ...options, eventTarget: window }); if (!options.route) workflowFocus = helper; return helper; }, session: { token: () => token },
     sessionStorage: { removeItem: key => storageRemovals.push(key) }, activeBusinessProfile: () => ({ id: 'client-chicagoshots' }),
     ensureWorkspaceStyles: name => { styleCalls.push(name); return name === 'business-overview' ? style : Promise.resolve(); },
     renderBusinessHub: (body, options) => { hubs.push(options); return { synchronousHub: true }; },

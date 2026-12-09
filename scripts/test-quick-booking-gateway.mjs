@@ -58,6 +58,11 @@ try {
     const response = await fetch(origin + route); privacy(response);
     check((await response.json()).synthetic === true, 'Project form paths reach their native API rather than a static SPA');
   }
+  for (const route of ['/api/business-workspaces/chicagoshots-sources/contacts?limit=0', '/api/business-workspaces/chicagoshots-sources/deliverables/denied']) {
+    const response = await fetch(origin + route);
+    privacy(response);
+    check((await response.json()).synthetic === true, 'Studio sources reach the native API with the private response headers');
+  }
   {
     const before = seen.length;
     const response = await fetch(origin + '/api/public/chicagoshots/booking-form/submissions', { method: 'POST', headers: { 'content-type': 'application/json' }, body: syntheticBody });

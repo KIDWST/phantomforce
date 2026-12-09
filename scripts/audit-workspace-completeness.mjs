@@ -31,6 +31,7 @@ const faultMode=process.argv.includes('--render-fault');let faultReady=false,hol
 const directMode=process.argv.includes('--direct-records');let recordKind='project';
 const legacyBookingsMode=process.argv.includes('--legacy-bookings');
 const studioPartial=process.argv.includes('--studio-partial');
+const operatingOverview=process.argv.includes('--operating-overview');
 const actionSelectors={dashboard:['[data-new-business-work]','[data-business-desk-entry]'],comms:['[data-gm-view="mail"]'],chicagoshots:['[data-open-ws="business-bookings"]'],leads:['[data-crm-add]'],'business-bookings':['[data-new-business-work]'],'business-calendar':['[data-new-business-work]'],'business-projects':['[data-new-business-work]'],'business-deliverables':['[data-new-business-work]'],'business-gear':['[data-new-business-work]'],'business-templates':['[data-business-template]'],'business-assets':['[data-files-upload]','[data-business-route="content"]'],'business-channels':['[data-channel-open="gmail"]','[data-business-route="settings"]'],'business-records':['[data-cr-refresh]'],media:['[data-ml-tab="assets"]','[data-ml-tab="pending"]','[data-ml-tab="library"]','[data-ml-tab="edit"]'],content:['[data-ch-tab="ideas"]','[data-ch-tab="drafts"]','[data-ch-tab="library"]','[data-ch-tab="calendar"]'],money:['[data-accounting-tab="offers"]','[data-accounting-tab="review"]','[data-accounting-tab="overview"]'],'business-social':['[data-ig-inbox]'],analytics:['[data-an-shared-refresh]','[data-metricool-action="check"]'],sites:['[data-ss-panel="store"]','[data-ss-panel="website"]'],phantomai:['[data-phantomai-tab="memory"]','[data-phantomai-tab="automations"]','[data-phantomai-tab="media"]'],automation:['[data-au-tab="configured"]','[data-au-tab="recipes"]','[data-au-tab="logs"]'],phantomhunter:['[data-hunter-retry]'],memory:['[data-memory-cat="preference"]'],settings:['[data-set-tab="chat"]','[data-set-tab="loop"]'],promptlibrary:['[data-pl-add-open]'],intelligence:['[data-ci-retry]'],runtime:['[data-act="refresh-runtime"]'],adminos:['[data-admin-jump="settings"]'],developer:['[data-open-ws="workforce"]'],planner:['[data-pl-refresh]'],vacation:['[data-retry]'],phantomstore:['[data-ps-tab="library"]','[data-ps-tab="submit"]'],bookings:['[data-act="add"]']};
 const channelPaths=new Map([['/api/business-workspaces/mailboxes','gmail'],['/api/business-workspaces/youtube','youtube'],['/api/business-workspaces/facebook-pages','facebook'],['/api/business-workspaces/instagram','instagram'],['/phantom-ai/ops/social-analytics/status','generic']]);
 function identity(scope){return{id:'synthetic-'+scope.key,label:'Isolated audit owner',orgId:scope.tenant,orgRole:'owner',workspaceProfile:'business',businessProfile:scope.profile,isSuperAdmin:scope.operator,canManageAccess:scope.operator,memberships:[{orgId:scope.tenant,orgName:scope.operator?'PhantomForce':'ChicagoShots',role:'owner'}]};}
@@ -56,6 +57,24 @@ const server=createServer((req,res)=>{
  if(u.pathname==='/sessions')return ok({auth:{databaseAuthEnabled:true,customerAuthEnabled:true},sessions:[]});
  if(u.pathname==='/api/business-workspaces')return ok({workspaces:[{tenantId:scope.tenant,businessId:scope.profile,name:scope.operator?'PhantomForce':'ChicagoShots',role:'owner'}]});
  if(u.pathname==='/auth/me')return ok({user:{id:'synthetic-owner',email:'audit@example.invalid'},session:identity(scope),memberships:identity(scope).memberships});
+ if(operatingOverview&&u.pathname==='/api/business-workspaces/metricool'){
+   const brand={id:'synthetic-brand',name:'Synthetic channel data'};
+   const report={network:'instagram',from:'2026-11-25',to:'2026-12-08',observedAt:'2026-12-09T15:00:00Z',partial:false,
+     columns:[{id:'date',label:'Date'},{id:'IGEV05',label:'Views'},{id:'IGEV01',label:'Followers'}],
+     rows:Array.from({length:14},(_,index)=>[new Date(Date.UTC(2026,10,25+index)).toISOString().slice(0,10),index<7?10:12,index<7?100:120])};
+   return ok({ok:true,tenant_id:tenant,canManage:true,connection:{state:'ready',version:1,selectedBrand:brand,brands:[brand],networks:['instagram'],lastRefreshedAt:report.observedAt,pending:false},report,reports:[report]});
+ }
+ if(operatingOverview&&u.pathname==='/api/business-workspaces/chicagoshots-sources/contacts')return ok({
+   ok:true,tenant_id:tenant,canManage:true,
+   source:{id:'nexprospex',kind:'sqlite',readOnly:true,observedAt:'2026-12-09T15:00:00Z',snapshotId:'a'.repeat(64),valueBasis:'legacy_estimate'},
+   summary:{contactsTotal:31,organizationsTotal:24,sourceConfidenceCount:30,estimatedPipelineValue:12100},
+   counts:{total:31,matched:31,returned:0,offset:0,nextOffset:null},contacts:[],
+ });
+ if(operatingOverview&&u.pathname==='/api/finance/ledger')return ok({ok:true,tenant_id:tenant,document:{tenantId:tenant,version:1,transactions:[
+   {id:'synthetic-ledger-entry',tenantId:tenant,amountMinor:19000,currency:'USD',testMode:false,description:'Synthetic cash entry',date:'2026-12-01',reconciliationStatus:'unreconciled'},
+   {id:'synthetic-euro-entry',tenantId:tenant,amountMinor:25000,currency:'EUR',testMode:false,description:'Synthetic euro entry',date:'2026-12-02',reconciliationStatus:'reconciled'},
+ ]}});
+ if(operatingOverview&&u.pathname==='/api/invoices')return ok({ok:true,tenant_id:tenant,tenantId:tenant,version:1,invoices:[]});
  if(channelPaths.has(u.pathname))return ok(createChannelMetadataFixtures('manager_empty',{tenantId:tenant,now:Date.now()})[channelPaths.get(u.pathname)]);
  if(u.pathname==='/api/business-workspaces/records')return ok({ok:true,tenant_id:tenant,canManage:true,records:directMode?[{id:'synthetic-direct-record',businessId:tenant,version:1,title:'Synthetic direct-route production plan',kind:recordKind,status:'draft',due:'2026-12-15',customer:'Synthetic direct-route client',metadata:{notes:'Synthetic source only. No live customer or provider read.'}}]:studioPartial?[{id:'synthetic-surviving-shoot',businessId:tenant,ws:tenant,version:1,title:'Synthetic saved shoot survives source failure',kind:'shoot',status:'scheduled',due:'2099-12-15',customer:'Synthetic fixture only',metadata:{notes:'Synthetic saved source. No live customer or provider read.'}}]:[]});
  if(u.pathname==='/api/business-workspaces/custom-records/summary')return ok({ok:true,tenant_id:tenant,types:[],recent:[],updatedAt:new Date().toISOString()});
@@ -97,6 +116,23 @@ try{
  const profile=path.join(artifacts,'browser-profile');mkdirSync(profile);browser=spawn(chromePath,['--headless=new','--remote-debugging-port=0','--remote-allow-origins=*','--user-data-dir='+profile,'--disable-gpu','--disable-extensions','--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check','about:blank'],{windowsHide:true,stdio:'ignore'});const portFile=path.join(profile,'DevToolsActivePort');for(let i=0;i<100&&!existsSync(portFile);i++)await pause(80);assert.ok(existsSync(portFile));const debug='http://127.0.0.1:'+readFileSync(portFile,'utf8').split('\n')[0],target=await fetch(debug+'/json/new?about:blank',{method:'PUT'}).then(r=>r.json());cdp=connect(target.webSocketDebuggerUrl);await cdp.send('Page.enable');await cdp.send('Runtime.enable');await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*'}]});await cdp.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
  const seed="(()=>{if(location.pathname!=='/app/index.html')return;const key=new URLSearchParams(location.search).get('auditScope'),scope="+JSON.stringify(scopes)+".find(s=>s.key===key);if(!scope)return;localStorage.clear();sessionStorage.clear();localStorage.setItem('pf.session.v3',JSON.stringify({role:'admin',name:'Isolated audit owner',label:'Synthetic workspace audit',ws:scope.tenant,sessionId:'synthetic-'+key,database:true,orgId:scope.tenant,orgRole:'owner',workspaceProfile:'business',businessProfile:scope.profile,isSuperAdmin:scope.operator,canManageAccess:scope.operator,memberships:[{orgId:scope.tenant,orgName:scope.operator?'PhantomForce':'ChicagoShots',role:'owner'}]}));sessionStorage.setItem('pf.live.sessionToken.v1','synthetic-'+key);window.__auditPrompts=[];window.prompt=message=>{__auditPrompts.push(String(message));return null};window.confirm=()=>false;window.open=()=>null;const realFetch=window.fetch.bind(window);window.fetch=(input,init)=>{const url=new URL(typeof input==='string'?input:input.url,location.href);if(url.origin!==location.origin)return Promise.resolve(new Response('{\"ok\":false}',{status:503,headers:{'content-type':'application/json'}}));return realFetch(input,init)};})();";
  await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed});
+ if(operatingOverview)for(const width of[390,1440]){
+  const scope='chicagoshots-owner',beforeErrors=pageErrors.length;
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope});
+  await until("document.querySelector('.cs-growth-card')?.innerText.includes('+20%')&&document.querySelector('.cs-desk-links')?.innerText.includes('12,100')",'Growth dashboard did not load verifiable source summaries');
+  const dash=await auditState();assert.equal(dash.overflow,0);
+  results.push({scope,width,route:'dashboard',health:'passed',screenshot:await capture('growth-'+width),state:dash});
+  await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope+'#page/money'});
+  await until("document.querySelector('.finance-stats')?.innerText.includes('$190.00')&&document.querySelector('[data-finance-filter]')",'Finance did not load the source ledger');
+  await evaluate("(()=>{const currency=document.querySelector('[data-finance-currency]');currency.value='EUR';currency.dispatchEvent(new Event('change'));})()");
+  await until("document.querySelector('.finance-stats').innerText.includes('€250.00')&&document.querySelector('.finance-table').innerText.includes('Synthetic euro entry')");
+  const money=await auditState();assert.equal(money.overflow,0);
+  results.push({scope,width,route:'money',health:'passed',screenshot:await capture('finance-'+width),state:money});
+  await evaluate("(()=>{const form=document.querySelector('[data-finance-question]');form.elements.question.value='Review the recorded cash flow';form.requestSubmit();})()");
+  await until("document.querySelector('[data-phantomai-chat-input]')?.value.includes('€250.00 net flow')",'Finance did not prefill scoped source context in PhantomBot');
+  assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+ }
  if(legacyBookingsMode)for(const scope of inventory)for(const width of[1440,390]){
   const expected=scope.profile==='client-chicagoshots'?'business-bookings':'comms';
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
@@ -107,7 +143,7 @@ try{
   assert.ok(await evaluate('window.__legacyRouteBody===document.querySelector("[data-workspace-page-body]")'),'Legacy route normalization must not cause repeated remounts');
   const state=await auditState();assert.ok(state.bodyLength>60&&state.overflow===0);results.push({scope:scope.key,width,route:'legacy-bookings',destination:expected,health:'rendered',...state,screenshot:await capture(scope.key+'-'+width+'-legacy-bookings')});
  }
- if(!faultMode&&!directMode&&!legacyBookingsMode)for(const scope of inventory)for(const width of[1440,390]){
+ if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview)for(const scope of inventory)for(const width of[1440,390]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key});await until("!document.querySelector('[data-phantom]')?.hidden&&document.querySelectorAll('[data-nav-id]').length>0",'Shell did not open: '+scope.key);await pause(850);
   const nav=await evaluate("(()=>{const seen=new Set();return [...document.querySelectorAll('.sidebar [data-nav-id]')].filter(e=>!e.disabled&&!e.hasAttribute('aria-disabled')&&!seen.has(e.dataset.navId)&&seen.add(e.dataset.navId)).map(e=>({id:e.dataset.navId,label:e.textContent.trim()}));})()");writeFileSync(path.join(artifacts,scope.key+'-'+width+'-nav.json'),JSON.stringify(nav,null,2));console.log(JSON.stringify({progress:'inventory',scope:scope.key,width,routes:nav.map(n=>n.id),fixtureOnly:true}));
   for(const [index,item]of nav.entries()){

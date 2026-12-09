@@ -1,4 +1,4 @@
-import { operationStatusMeta } from "./product-grammar.js?v=phantom-live-20261209-291";
+import { operationStatusMeta } from "./product-grammar.js?v=phantom-live-20261209-292";
 
 /* PhantomForce Phantom — data core.
    Everything runs locally in the browser (localStorage). No sends, no posts,
@@ -488,6 +488,7 @@ function normalizeFinance(finance) {
       date: tx.date || new Date().toISOString().slice(0, 10),
       description: String(tx.description || "Transaction").slice(0, 160),
       amount: Number.isFinite(amount) ? amount : 0,
+      currency: /^[A-Z]{3}$/u.test(tx.currency) ? tx.currency : "USD",
       category: FINANCE_CATEGORIES.includes(tx.category) ? tx.category : "Uncategorized",
       account: String(tx.account || "Manual ledger").slice(0, 80),
       source: tx.source || "manual",

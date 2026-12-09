@@ -72,7 +72,7 @@ for (const foreign of [payload({ tenant_id: 'brand-b' }), payload({ items: [item
   f.resolve(3, payload()); await syncing; f.client.destroy();
 }
 
-for (const [status, expected] of [[409, /changed elsewhere/], [403, /role cannot/], [401, /Sign in again/], [500, /could not be updated/]]) {
+for (const [status, expected] of [[409, /changed elsewhere/], [403, /Current workspace access/], [401, /Current workspace access/], [500, /could not be updated/]]) {
   const f = fixture(), loading = f.client.load(); f.resolve(0, { ok: false, error: 'Never expose private provider diagnostics' }, status);
   await assert.rejects(loading, expected); checks++; f.client.destroy();
 }

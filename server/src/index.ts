@@ -58,6 +58,7 @@ import { registerProjectIntelligenceRoutes } from "./business-workspaces/project
 import { registerProjectPricingRoutes } from "./business-workspaces/project-pricing-routes.js";
 import { registerProjectCalendarRoutes } from "./business-workspaces/project-calendar-routes.js";
 import { registerProjectHandoffRoutes } from "./business-workspaces/project-handoff-routes.js";
+import { registerChicagoShotsSourceRoutes } from "./business-workspaces/chicagoshots-source-routes.js";
 import { createProjectBookingProjections } from "./business-workspaces/project-booking-projections.js";
 import { closeOperationsInboxRetentionSweep, purgeOperationsInboxSource, sweepOperationsInboxRetention, listOperationsInboxCategories } from "./business-workspaces/operations-inbox.js";
 import { registerPrintRunRoutes } from "./business-workspaces/print-run-routes.js";
@@ -1145,6 +1146,7 @@ registerProjectIntelligenceRoutes(app);
 registerProjectPricingRoutes(app);
 registerProjectCalendarRoutes(app);
 registerProjectHandoffRoutes(app);
+registerChicagoShotsSourceRoutes(app);
 registerNativeGoogleOperatorRoutes(app, { store: nativeGmailService.store, update: nativeGmailService.update, canEdit: nativeGmailService.canEdit, repairRequired: nativeGmailService.repairRequired, maintenanceReady: nativeGmailService.maintenanceReady });
 registerNativeFacebookPagesRoutes(app, { service: nativeMetaController.service, unconfiguredList: nativeMetaController.unconfiguredList });
 registerNativeInstagramRoutes(app, { service: nativeMetaController.instagramService, unconfiguredList: nativeMetaController.unconfiguredInstagramList });
