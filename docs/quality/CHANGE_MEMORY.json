@@ -6089,7 +6089,8 @@
       "requiredPatterns": [
         { "file": "app/js/social-settings.js", "pattern": "const networks = brand \\? metricoolData.connection.networks[\\s\\S]*data-social-metricool-network-count[\\s\\S]*Optional direct connections", "description": "Metricool linked accounts are visible before optional direct setup even without any saved reports." },
         { "file": "app/js/social-settings.js", "pattern": "metricoolClient.accounts\\(saved.version\\)[\\s\\S]*checkMetricool\\(\\{ refresh: true \\}\\)", "description": "Refresh rechecks existing Metricool accounts with the verified grant." },
-        { "file": "app/js/contenthub.js", "pattern": "Publish with Metricool[\\s\\S]*metricoolFirst && t === 'publish'\\) renderDraftQueue", "description": "Normal ChicagoShots Publish opens the existing Metricool scheduling composer." }
+        { "file": "app/js/contenthub.js", "pattern": "Publish with Metricool[\\s\\S]*metricoolFirst && t === 'publish'\\) renderDraftQueue", "description": "Normal ChicagoShots Publish opens the existing Metricool scheduling composer." },
+        { "file": "app/js/chicagoshots-studio.js", "pattern": "Publish with Metricool[\\s\\S]*data-cs-open-publishing[\\s\\S]*data-cs-open-social", "description": "Studio links to Metricool publishing and the authoritative Social Accounts view." }
       ]
     }
   ]

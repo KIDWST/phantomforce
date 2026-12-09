@@ -1,9 +1,8 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261209-294";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261209-294";
+import { currentWs, session } from "./store.js?v=phantom-live-20261209-295";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261209-295";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
-const CONNECTED = new Set(["CONNECTED", "LIMITED_PERMISSIONS"]);
 const OPEN_INQUIRY = new Set(["new", "reviewing", "qualified"]);
 const INQUIRY_LABELS = { new: "New", reviewing: "Reviewing", qualified: "Qualified", booked: "Booked", closed: "Closed" };
 const chicagoDay = new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeZone: "America/Chicago" });
@@ -322,13 +321,6 @@ async function createCampaign(form) {
   }
 }
 
-async function beginSocialConnection(providerId, providerName) {
-  captureStudio();
-  if (!["youtube", "facebook", "instagram", "tiktok", "x", "linkedin", "pinterest"].includes(providerId)) return;
-  studioOpts.openWorkspace?.("business-social");
-  notify(`Connect ${providerName} in this workspace's Social accounts. Its verified account flow will guide authorization.`);
-}
-
 function heroMarkup(data) {
   const crm = data.crm?.summary || {};
   return `
@@ -339,7 +331,7 @@ function heroMarkup(data) {
         <p>Bring footage in once, package it for every channel, keep every lead moving, and hold the final send behind your approval.</p>
         <div class="cs-hero-actions">
           <button type="button" class="cs-button cs-button-primary" data-cs-upload-open>Upload a batch</button>
-          <button type="button" class="cs-button" data-open-ws="content">Build social posts</button>
+          <button type="button" class="cs-button" data-cs-open-publishing>Build social posts</button>
           <a class="cs-button" href="https://chicagoshots.com" target="_blank" rel="noreferrer">Open live site</a>
         </div>
       </div>
@@ -464,22 +456,15 @@ function mediaMarkup(data) {
     </section>`;
 }
 
-function socialMarkup(data) {
-  const providers = data.socials?.providers || [];
+function socialMarkup() {
   return `
-    <section class="cs-panel">
-      <header><div><p class="cs-eyebrow">02 · DISTRIBUTE</p><h3>One post, every connected channel</h3></div><button class="cs-link" type="button" data-open-ws="content">Open publisher →</button></header>
-      <div class="cs-social-summary"><b>${data.socials?.available === false ? "Unavailable" : `${data.socials?.connected || 0} / ${data.socials?.total || providers.length}`}</b><span>provider connections live for ChicagoShots</span></div>
-      <div class="cs-social-grid">
-        ${providers.map((provider) => {
-          const connected = CONNECTED.has(provider.connectionStatus);
-          return `<article class="${connected ? "is-connected" : ""}">
-            <i></i><div><b>${esc(provider.name || provider.provider)}</b><span>${connected ? esc(provider.username || provider.selectedAssetName || "Connected") : esc(provider.customerMessage || "Not connected")}</span></div>
-            ${connected ? `<em>LIVE</em>` : `<button type="button" data-cs-connect="${esc(provider.provider)}" data-cs-provider-name="${esc(provider.name || provider.provider)}">Connect</button>`}
-          </article>`;
-        }).join("") || `<p class="cs-empty">Social status is not available yet. Refresh after the provider service starts.</p>`}
+    <section class="cs-panel cs-metricool-panel">
+      <header><h3>Publish with Metricool</h3></header>
+      <p>Review and schedule posts for your Metricool brand. See linked profiles in Social accounts.</p>
+      <div class="cs-metricool-actions">
+        <button class="cs-button cs-button-primary" type="button" data-cs-open-publishing>Open publishing</button>
+        <button class="cs-button" type="button" data-cs-open-social>Social accounts</button>
       </div>
-      <div class="cs-safe-line"><span>Draft</span><i>→</i><span>Review</span><i>→</i><span>Approve</span><i>→</i><span>Provider receipt</span></div>
     </section>`;
 }
 
@@ -634,7 +619,7 @@ function renderReady(data) {
     ${runwayMarkup(data.production, studioState.workspace)}
     ${campaignMarkup(data)}
     ${metricsMarkup(data)}
-    <div class="cs-grid">${mediaMarkup(data)}${socialMarkup(data)}${crmMarkup(data)}${siteMarkup(data)}</div>
+    <div class="cs-grid">${mediaMarkup(data)}${socialMarkup()}${crmMarkup(data)}${siteMarkup(data)}</div>
     <footer class="cs-footer"><b>ChicagoShots runs on PhantomForce.</b><span>NexProspex is read-only. Reply drafts require approval.</span><button type="button" data-cs-refresh>Refresh all</button></footer>
   </div>`;
 }
@@ -686,9 +671,8 @@ function wire(root) {
     if (!button.dataset.csCopyCampaign) return;
     void copyCampaignLink(button.dataset.csCopyCampaign, button.dataset.csCampaignName || "Campaign");
   });
-  on("[data-cs-connect]", "click", (event) => { const button = event.currentTarget;
-    void beginSocialConnection(button.dataset.csConnect, button.dataset.csProviderName || button.dataset.csConnect);
-  });
+  on("[data-cs-open-publishing]", "click", () => studioOpts.onOpenScheduling?.());
+  on("[data-cs-open-social]", "click", () => studioOpts.openWorkspace?.("business-social"));
   void hydrateThumbnails(root, lease);
 }
 
@@ -736,7 +720,7 @@ function rerender() {
     studioRoot.querySelector("[data-cs-retry]")?.addEventListener("click", () => void loadStudio(true));
     return;
   }
-  studioRoot.innerHTML = `<div class="cs-state is-loading"><p class="cs-eyebrow">PHANTOMFORCE × CHICAGOSHOTS</p><h2>Bringing the studio online…</h2><p>Loading media, social connections, publishing, and the live NexProspex pipeline.</p><i></i></div>`;
+  studioRoot.innerHTML = `<div class="cs-state is-loading"><p class="cs-eyebrow">PHANTOMFORCE × CHICAGOSHOTS</p><h2>Bringing the studio online…</h2><p>Loading media, production work, and the NexProspex pipeline.</p><i></i></div>`;
 }
 
 export function renderChicagoShotsStudio(root, opts = {}) {

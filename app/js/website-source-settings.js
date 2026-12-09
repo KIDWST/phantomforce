@@ -1,4 +1,4 @@
-import { createWebsiteSourceClient } from './website-source-client.js?v=phantom-live-20261209-294';
+import { createWebsiteSourceClient } from './website-source-client.js?v=phantom-live-20261209-295';
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const date = value => value ? new Date(value).toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }) : 'Not received yet';
 const states = { paused: 'Paused', waiting: 'Waiting for signals', receiving: 'Signals received' };

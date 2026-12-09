@@ -134,7 +134,7 @@ for (const provider of ['youtube', 'facebook', 'instagram', 'tiktok', 'x', 'link
   // replaced; deferred imports/stylesheet failures never run the application.
   const main = readFileSync(new URL('../app/js/main.js', import.meta.url), 'utf8');
   const scopeStart = main.indexOf('const businessConnectionFocus = createBusinessConnectionFocus('), scopeEnd = main.indexOf('window.addEventListener("pf:open-custom-records"', scopeStart);
-  const renderStart = main.indexOf('function renderActiveBusinessWorkspace('), renderEnd = main.indexOf('\nconst CUSTOM =', renderStart);
+  const renderStart = main.indexOf('function openMetricoolScheduling('), renderEnd = main.indexOf('\nconst CUSTOM =', renderStart);
   const settingsStart = main.indexOf('settings: { title: "Business Manager Settings"'), settingsBody = main.indexOf('render: (body) => {', settingsStart) + 'render: (body) => {'.length, settingsEnd = main.indexOf('\n  } },', settingsBody);
   check(scopeStart > 0 && scopeEnd > scopeStart && renderEnd > renderStart && settingsEnd > settingsBody, 'Actual main handoff boundaries remain available');
   check(/"business-overview":\s*\["\/app\/workspace-pulse\.css\?v=/.test(main), 'Overview has its own lazy stylesheet bundle');

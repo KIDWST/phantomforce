@@ -17,11 +17,12 @@ assert.match(studio, /outcomes\?\.assets_total[\s\S]*attributed inquiries/u);
 assert.match(studio, /copyCampaignLink[\s\S]*pf_campaign[\s\S]*data-cs-copy-campaign/u);
 assert.match(studio, /Attribution shows real matched inquiries only\./u);
 assert.match(studio, /reply-drafts\/queue[\s\S]*Nothing was sent/u);
-assert.match(studio, /beginSocialConnection[\s\S]{0,320}openWorkspace\?\.\("business-social"\)/u);
+assert.match(main, /function openMetricoolScheduling\(\)[\s\S]{0,320}workspaceStorageSetItem\('pf\.contenthub\.openTab\.v1', 'publish'\);\s+routeWorkspace\('content'\)/u);
+assert.match(main, /renderChicagoShotsStudio\(body, \{ \.\.\.mediaOpts\(\), onOpenScheduling: openMetricoolScheduling \}\)/u);
 assert.doesNotMatch(studio, /popup\.opener = null|social-oauth\/start/u, "Studio must route to the one authenticated Social account flow.");
 assert.match(studio, /content\/assets\/\$\{encodeURIComponent\(id\)\}\/thumbnail/u);
 assert.match(studio, /local-assets\/refresh[\s\S]*Rescan camera folder/u);
-assert.match(studio, /GROWTH CAMPAIGNS[\s\S]*Every shoot becomes a revenue system/u);
+assert.match(studio, /PRODUCTION CAMPAIGNS[\s\S]*Production plans & deliverables/u);
 assert.match(studio, /data-cs-new-campaign[\s\S]*Campaign blueprint[\s\S]*Sports \+ athletes/u);
 assert.match(studio, /data-cs-campaign-form[\s\S]*Create campaign engine/u);
 assert.match(studio, /api\("\/phantom-ai\/ops\/chicagoshots\/campaigns"[\s\S]*method: "POST"/u);
@@ -38,19 +39,24 @@ assert.match(server, /content\/assets\/:id\/thumbnail[\s\S]*x-phantom-thumbnail-
 assert.match(storage, /video\/quicktime[\s\S]*video\/webm/u);
 assert.match(storage, /campaign_id:\s*string \| null[\s\S]*schemaVersion:\s*3/u);
 assert.doesNotMatch(studio, /external_send\s*:\s*true/u);
-assert.match(css, /\.cs-hero[\s\S]*\.cs-campaign-engine[\s\S]*\.cs-campaign-builder[\s\S]*\.cs-social-grid[\s\S]*\.cs-crm-panel[\s\S]*@media/u);
+assert.match(css, /\.cs-hero[\s\S]*\.cs-campaign-engine[\s\S]*\.cs-campaign-builder[\s\S]*\.cs-metricool-panel[\s\S]*\.cs-crm-panel[\s\S]*@media/u);
 
 let answerRequest;
 let inboxClick;
 const requests = [];
 const opened = [];
 const invalidated = [];
+const studioClicks = new Map();
 const inboxRoot = {
   isConnected: true,
   querySelector: (selector) => selector === "[data-cs-inbox]"
     ? { addEventListener: (_event, listener) => { inboxClick = listener; } }
     : null,
-  querySelectorAll: (selector) => selector === '[data-cs-inbox]' ? [inboxRoot.querySelector(selector)] : [],
+  querySelectorAll: (selector) => {
+    if (selector === '[data-cs-inbox]') return [inboxRoot.querySelector(selector)];
+    if (['[data-cs-open-social]', '[data-cs-open-publishing]'].includes(selector)) return [{ addEventListener: (_event, listener) => studioClicks.set(selector, listener) }];
+    return [];
+  },
 };
 const environment = createContext({
   AbortController,
@@ -75,14 +81,15 @@ run(`
   const linked = { ...unlinked, id: "2", crm_contact_id: "contact-2", status: "booked" };
   const inbox = { new: 1, recent: [unlinked, linked], can_add_to_crm: true };
   studioState = { status: "ready", workspace: currentWs(), data: { inquiries: inbox } };
-  studioOpts = { openWorkspace: (route) => opened.push(route) };
+  studioOpts = { openWorkspace: (route) => opened.push(route), onOpenScheduling: () => opened.push('publish') };
   wire(inboxRoot);
 `);
 
 assert.match(run("websiteInboxMarkup({ inquiries: { new: 0, recent: [] } })"), /No website inquiries yet/u);
 assert.match(run("websiteInboxMarkup({})"), /website inbox is unavailable/u);
-assert.match(run("socialMarkup({ socials: { available: false, connected: null, total: null, providers: [] } })"), /Unavailable/u);
-assert.doesNotMatch(run("socialMarkup({ socials: { available: false, connected: null, total: null, providers: [] } })"), /<b>0 \/ 0<\/b>/u, "Unavailable social custody is never displayed as a verified zero connections.");
+const metricool = run("socialMarkup({ socials: { available: true, connected: 0, total: 7, providers: [{ name: 'Unlinked native account' }] } })");
+assert.match(metricool, /Publish with Metricool[\s\S]*data-cs-open-publishing[\s\S]*data-cs-open-social/u);
+assert.doesNotMatch(metricool, /0 \/ 7|Unlinked native account|data-cs-connect/u, 'Native inventory cannot appear as the Metricool account list.');
 assert.match(run("websiteInboxMarkup(studioState.data)"), /Elite &lt;sports&gt;[\s\S]*Requested date[\s\S]*Chicago[\s\S]*Add to CRM[\s\S]*In CRM/u);
 assert.doesNotMatch(run("websiteInboxMarkup({ inquiries: { ...inbox, can_add_to_crm: false } })"), /data-cs-inquiry-add/u);
 assert.equal(run('inquiryPriority(unlinked, calendarDay("2026-11-28"))'), 0);
@@ -116,7 +123,11 @@ assert.deepEqual(opened, ["leads"]);
 assert.deepEqual(invalidated, ["chicagoshots-org-test", "chicagoshots-org-test"]);
 
 const requestsBeforeSocial = requests.length;
-await run('beginSocialConnection("tiktok", "TikTok")'); await run('beginSocialConnection("instagram", "Instagram")');
-assert.deepEqual(opened, ["leads", "business-social", "business-social"], "Generic and native provider entries retain one workspace connection surface.");
+studioClicks.get('[data-cs-open-publishing]')();
+studioClicks.get('[data-cs-open-social]')();
+assert.deepEqual(opened, ["leads", "publish", "business-social"], "Studio opens the shared Metricool publishing and Social accounts flows.");
+inboxRoot.isConnected = false;
+studioClicks.get('[data-cs-open-publishing]')();
+assert.equal(opened.length, 3, 'Detached Studio cannot launch publishing.');
 assert.equal(requests.length, requestsBeforeSocial, "Studio entry cannot exchange or open a detached provider authorization itself.");
 console.log("ChicagoShots Studio UI checks passed.");

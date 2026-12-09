@@ -1,15 +1,15 @@
 /* Provider-verified social accounts. Public references never imply authorization. */
-import { createGenericSocialOAuthClient, createGenericSocialPopupFlow, createGenericSocialAccountFlows, GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261209-294";
-import { currentTenantId, session as accessSession } from "./store.js?v=phantom-live-20261209-294";
-import { loadSocialAccounts, saveSocialAccounts } from "./contenthub.js?v=phantom-live-20261209-294";
-import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261209-294";
-import { renderYouTubeWorkspaceSettings } from "./youtube-workspace-settings.js?v=phantom-live-20261209-294";
-import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261209-294";
-import { renderInstagramSettings } from "./instagram-settings.js?v=phantom-live-20261209-294";
-import { renderFacebookPagesSettings } from "./facebook-pages-settings.js?v=phantom-live-20261209-294";
-import { openMetaProviderSetup } from "./meta-provider-setup.js?v=phantom-live-20261209-294";
-import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261209-294";
-import { createMetricoolAnalyticsClient } from "./metricool-analytics.js?v=phantom-live-20261209-294";
+import { createGenericSocialOAuthClient, createGenericSocialPopupFlow, createGenericSocialAccountFlows, GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261209-295";
+import { currentTenantId, session as accessSession } from "./store.js?v=phantom-live-20261209-295";
+import { loadSocialAccounts, saveSocialAccounts } from "./contenthub.js?v=phantom-live-20261209-295";
+import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261209-295";
+import { renderYouTubeWorkspaceSettings } from "./youtube-workspace-settings.js?v=phantom-live-20261209-295";
+import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261209-295";
+import { renderInstagramSettings } from "./instagram-settings.js?v=phantom-live-20261209-295";
+import { renderFacebookPagesSettings } from "./facebook-pages-settings.js?v=phantom-live-20261209-295";
+import { openMetaProviderSetup } from "./meta-provider-setup.js?v=phantom-live-20261209-295";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261209-295";
+import { createMetricoolAnalyticsClient } from "./metricool-analytics.js?v=phantom-live-20261209-295";
 
 const API = "/phantom-ai/ops/social-oauth";
 const esc = (value = "") => String(value).replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -350,6 +350,7 @@ export function renderSocialSettings(el, opts = {}) {
             <a class="btn btn-quiet" href="https://app.metricool.com/" target="_blank" rel="noopener noreferrer">Manage in Metricool ↗</a></div></header>
         <dl class="social-metricool-counts"><div><dt>Linked networks in PhantomForce</dt><dd data-social-metricool-network-count>—</dd></div><div><dt>Saved reports</dt><dd data-social-metricool-reports>—</dd></div></dl>
         <div data-social-metricool-networks></div>
+        <p class="social-metricool-coverage">PhantomForce reads ${new Intl.ListFormat('en').format(Object.values(metricoolNetworks))} from Metricool. View other networks in Metricool.</p>
       </section>
       <details class="social-direct-settings" data-social-direct${directOpen ? ' open' : ''}><summary>Optional direct connections</summary><p>Use direct connections for native Inbox features such as comments.</p>${direct}</details>`
       : `<h2 class="social-direct-heading">Direct social connections</h2>${direct}`}</section>`;

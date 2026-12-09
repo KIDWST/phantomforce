@@ -63,6 +63,7 @@ try{const profile=path.join(artifacts,'browser-profile');mkdirSync(profile);brow
   await cdp.send('Page.navigate',{url:`${origin}/qa?tenant=client-chicagoshots`});
   await until(`document.querySelector('[data-social-metricool-network-count]')?.textContent==='3'&&document.querySelector('.social-accounts')?.getAttribute('aria-busy')==='false'`);
   check(await evaluate(`document.querySelector('[data-social-metricool-brand]').textContent==='ChicagoShots'&&document.querySelectorAll('[data-social-metricool-networks] li').length===3&&document.querySelector('[data-social-metricool-reports]').textContent==='0'`),'Provider network inventory displays with zero saved reports');
+  check(await evaluate(`document.querySelector('.social-metricool-coverage').textContent.includes('Instagram, Facebook, YouTube, and TikTok')&&!document.querySelector('[data-social-metricool-networks]').textContent.includes('TikTok')`),'Supported networks are distinct from the selected brand’s actual linked networks');
   check(await evaluate(`!document.querySelector('[data-social-direct]').open&&document.querySelector('[data-social-direct]').contains(document.querySelector('[data-social-setup-needed]'))`),'Direct setup stays beneath the collapsed disclosure');
   await capture('metricool-first-'+width);
   await evaluate(`document.querySelector('[data-social-direct] summary').click(); document.querySelector('[data-social-refresh]').click()`);

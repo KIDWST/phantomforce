@@ -350,6 +350,7 @@ word-break:normal !important;
 .social-metricool-counts dd { margin: 4px 0 0; font-weight: 700; font-size: clamp(22px, 4vw, 34px); line-height: 1.05; font-variant-numeric: tabular-nums; }
 .social-metricool ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); gap: 8px; list-style: none; padding: 0; margin: 0; }
 .social-metricool li { display: grid; gap: 3px; min-width: 0; }
+.social-metricool-coverage { margin: 0; color: #c1d8cb; font-size: 12px; }
 .social-direct-settings { margin-top: 16px; border: 1px solid #ffffff1c; border-radius: 10px; padding: 12px; }
 .social-direct-settings summary { cursor: pointer; font-weight: 600; }
 .social-direct-settings > p { font-size: 13px; color: #b4c6d7; }

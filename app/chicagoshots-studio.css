@@ -6,7 +6,7 @@
 .cs-eyebrow { margin:0 0 10px; color:#ff776d; font:700 11px/1.2 "Spline Sans Mono",monospace; letter-spacing:.16em; }
 .cs-hero h2 { max-width:780px; margin:0; font:700 clamp(46px,7.5vw,104px)/.88 "Bricolage Grotesque",sans-serif; letter-spacing:-.065em; }
 .cs-hero-copy>p:not(.cs-eyebrow) { max-width:670px; margin:24px 0 0; color:#abb3af; font-size:18px; line-height:1.55; }
-.cs-hero-actions,.cs-site-actions { display:flex; flex-wrap:wrap; gap:9px; margin-top:28px; }
+.cs-hero-actions,.cs-site-actions,.cs-metricool-actions { display:flex; flex-wrap:wrap; gap:9px; margin-top:28px; }
 .cs-button,.cs-link { min-height:42px; display:inline-flex; align-items:center; justify-content:center; border:1px solid var(--cs-line); background:#161a18; color:var(--cs-cream); padding:0 16px; border-radius:2px; cursor:pointer; font-weight:700; text-decoration:none; }
 .cs-button:hover,.cs-link:hover { border-color:rgba(255,255,255,.35); background:#202622; }
 .cs-button-primary { border-color:var(--cs-red); background:var(--cs-red); color:white; }
@@ -130,20 +130,7 @@
 .cs-assets article div:last-child { min-width:0; display:grid; gap:4px; }
 .cs-assets b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
 .cs-assets i { color:#748079; font-size:10px; font-style:normal; }
-.cs-social-summary { display:flex; align-items:end; gap:12px; margin-bottom:18px; }
-.cs-social-summary b { font:700 46px/1 "Bricolage Grotesque",sans-serif; }
-.cs-social-summary span { max-width:170px; color:#859089; font-size:12px; }
-.cs-social-grid { display:grid; gap:8px; }
-.cs-social-grid article { display:grid; grid-template-columns:9px 1fr auto; gap:11px; align-items:center; padding:12px 13px; border:1px solid rgba(255,255,255,.075); background:#090b0a; }
-.cs-social-grid article>i { width:8px; height:8px; border-radius:50%; background:#4e5752; }
-.cs-social-grid article.is-connected>i { background:#53f5a4; box-shadow:0 0 12px rgba(83,245,164,.45); }
-.cs-social-grid article div { display:grid; gap:2px; }
-.cs-social-grid article b { font-size:13px; }
-.cs-social-grid article span { color:#7f8a84; font-size:11px; }
-.cs-social-grid article em { color:#64dfa8; font:700 9px "Spline Sans Mono",monospace; font-style:normal; }
-.cs-social-grid article button { border:1px solid rgba(255,255,255,.16); background:#151917; color:#e9f4ee; padding:7px 10px; cursor:pointer; font-size:11px; font-weight:700; }
-.cs-safe-line { display:flex; align-items:center; justify-content:center; gap:10px; margin-top:18px; padding-top:17px; border-top:1px solid var(--cs-line); color:#8d9791; font:600 10px "Spline Sans Mono",monospace; text-transform:uppercase; }
-.cs-safe-line i { color:#ff776d; font-style:normal; }
+.cs-metricool-panel > p { color:#abb3af; line-height:1.5; }
 .cs-crm-panel { grid-column:1 / -1; }
 .cs-crm-proof { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-bottom:20px; }
 .cs-crm-proof span { padding:12px; background:#090b0a; color:#818c86; font-size:12px; }
@@ -256,5 +243,5 @@
 .cs-state.is-loading>i:after { content:""; display:block; width:40%; height:100%; background:var(--cs-red); animation:cs-load 1.1s infinite ease-in-out; }
 @keyframes cs-load { from{transform:translateX(-100%)} to{transform:translateX(350%)} }
 @media (max-width:1100px) { .cs-hero{grid-template-columns:1fr}.cs-command-score{min-height:150px;border-left:0;border-top:1px solid var(--cs-line)}.cs-metrics{grid-template-columns:repeat(3,1fr)}.cs-grid{grid-template-columns:1fr}.cs-crm-panel{grid-column:auto} }
-@media (max-width:720px) { .cs-hero{min-height:0;padding:30px 22px}.cs-hero h2{font-size:52px}.cs-command-score{padding:22px}.cs-campaign-engine{padding:22px}.cs-campaign-head{grid-template-columns:1fr}.cs-campaign-head>div:last-child{justify-items:start}.cs-campaign-builder{padding:17px}.cs-campaign-builder>header{gap:14px}.cs-campaign-form-grid{grid-template-columns:1fr}.cs-campaign-form-grid label.is-wide{grid-column:auto}.cs-campaign-builder>footer{align-items:stretch;flex-direction:column}.cs-campaign-builder>footer button{width:100%}.cs-campaign-card{padding:16px}.cs-campaign-task{grid-template-columns:8px minmax(0,1fr)}.cs-campaign-task button{grid-column:2;justify-self:start}.cs-attribution-row{align-items:flex-start!important;flex-direction:column}.cs-campaign-engine>footer{align-items:flex-start;flex-direction:column}.cs-campaign-engine>footer b{text-align:left}.cs-metrics{grid-template-columns:repeat(2,1fr)}.cs-panel{padding:20px}.cs-assets{grid-template-columns:1fr}.cs-reply-head{align-items:stretch;flex-direction:column}.cs-crm-proof{grid-template-columns:1fr}.cs-top-leads article{grid-template-columns:1fr auto}.cs-top-leads strong{grid-column:2;grid-row:1;text-align:right}.cs-top-leads i{grid-column:1/-1}.cs-footer{align-items:flex-start;flex-direction:column}.cs-safe-line{flex-wrap:wrap} }
+@media (max-width:720px) { .cs-hero{min-height:0;padding:30px 22px}.cs-hero h2{font-size:52px}.cs-command-score{padding:22px}.cs-campaign-engine{padding:22px}.cs-campaign-head{grid-template-columns:1fr}.cs-campaign-head>div:last-child{justify-items:start}.cs-campaign-builder{padding:17px}.cs-campaign-builder>header{gap:14px}.cs-campaign-form-grid{grid-template-columns:1fr}.cs-campaign-form-grid label.is-wide{grid-column:auto}.cs-campaign-builder>footer{align-items:stretch;flex-direction:column}.cs-campaign-builder>footer button{width:100%}.cs-campaign-card{padding:16px}.cs-campaign-task{grid-template-columns:8px minmax(0,1fr)}.cs-campaign-task button{grid-column:2;justify-self:start}.cs-attribution-row{align-items:flex-start!important;flex-direction:column}.cs-campaign-engine>footer{align-items:flex-start;flex-direction:column}.cs-campaign-engine>footer b{text-align:left}.cs-metrics{grid-template-columns:repeat(2,1fr)}.cs-panel{padding:20px}.cs-assets{grid-template-columns:1fr}.cs-reply-head{align-items:stretch;flex-direction:column}.cs-crm-proof{grid-template-columns:1fr}.cs-top-leads article{grid-template-columns:1fr auto}.cs-top-leads strong{grid-column:2;grid-row:1;text-align:right}.cs-top-leads i{grid-column:1/-1}.cs-footer{align-items:flex-start;flex-direction:column} }
 @media (max-width:720px) { .cs-upload-route{align-items:stretch;flex-direction:column}.cs-upload-route b{padding:0}.cs-local-library{align-items:stretch;flex-direction:column}.cs-local-library button{text-align:left} }
