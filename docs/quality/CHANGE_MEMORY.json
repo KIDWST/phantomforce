@@ -6080,6 +6080,17 @@
         { "file": "app/js/connection-center.js", "pattern": "data-workspace-channel-settings", "description": "Channel settings stay reachable through Connections." },
         { "file": "server/src/workforce/work-graph.ts", "pattern": "action.idempotencyKey.startsWith\\(\\\"template-email:\\\"\\)[\\s\\S]*currentTemplateEmailRecipient\\(action\\)", "description": "Template delivery verifies the current CRM recipient and consent before provider submission." }
       ]
+    },
+    {
+      "id": "chicagoshots-metricool-primary",
+      "status": "active",
+      "title": "ChicagoShots uses its existing Metricool accounts first",
+      "ownerDecision": "Show the verified Metricool brand inventory before optional native connections. A separate native app count must never stand in for the accounts linked in Metricool. The main Publish action uses the existing separate Metricool publishing grant and review flow.",
+      "requiredPatterns": [
+        { "file": "app/js/social-settings.js", "pattern": "const networks = brand \\? metricoolData.connection.networks[\\s\\S]*data-social-metricool-network-count[\\s\\S]*Optional direct connections", "description": "Metricool linked accounts are visible before optional direct setup even without any saved reports." },
+        { "file": "app/js/social-settings.js", "pattern": "metricoolClient.accounts\\(saved.version\\)[\\s\\S]*checkMetricool\\(\\{ refresh: true \\}\\)", "description": "Refresh rechecks existing Metricool accounts with the verified grant." },
+        { "file": "app/js/contenthub.js", "pattern": "Publish with Metricool[\\s\\S]*metricoolFirst && t === 'publish'\\) renderDraftQueue", "description": "Normal ChicagoShots Publish opens the existing Metricool scheduling composer." }
+      ]
     }
   ]
 }

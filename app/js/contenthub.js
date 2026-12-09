@@ -1,4 +1,4 @@
-import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261209-293";
+import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261209-294";
 /* PhantomForce — Creator Hub: ideas, drafts, publishing, and planning for
    turning Media Lab assets or local uploads into real post records.
 
@@ -10,27 +10,27 @@ import {
   freshEditState, applyFilterPreset, renderBaseFrame,
   addBokehSpot, removeBokehSpotNear, removeBokehSpotAt, nearestBokehSpot, moveBokehSpot, resizeBokehSpot,
   setBokehMask, freshTextStyle, TEXT_FONTS, TEXT_PRESETS, applyTextPreset,
-} from "./imagefilters.js?v=phantom-live-20261209-293";
-import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261209-293";
-import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261209-293";
-import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261209-293";
-import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261209-293";
-import { renderAudienceContentEvidence } from "./social-audience-insights.js?v=phantom-live-20261209-293";
-import { createPublishAttemptController } from "./social-publish-attempt.js?v=phantom-live-20261209-293";
+} from "./imagefilters.js?v=phantom-live-20261209-294";
+import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261209-294";
+import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261209-294";
+import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261209-294";
+import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261209-294";
+import { renderAudienceContentEvidence } from "./social-audience-insights.js?v=phantom-live-20261209-294";
+import { createPublishAttemptController } from "./social-publish-attempt.js?v=phantom-live-20261209-294";
 import {
   freshComposition, compositionSnapshot, restoreComposition, addImageLayer, replaceImageLayerSource, addTextLayer, addColorLayer,
   duplicateLayer, removeSelectedLayers, moveLayerOrder, selectedLayers, selectLayer, selectAllLayers,
   loadCompositionImages, renderComposition, drawCompositionOverlay, drawDetectedSubjectOverlay, canvasPoint, hitTestLayer, hitTestResizeHandle,
   setCanvasPreset, zoomComposition, canvasPointToLayer, layerPointToCanvas,
   imageEditSnapshot, restoreImageEditSnapshot, pushEditorSnapshot,
-} from "./content-editor.js?v=phantom-live-20261209-293";
+} from "./content-editor.js?v=phantom-live-20261209-294";
 import {
   currentTenantId, currentWs, ctx, session, store, visible, workspaceStorageGetItem, workspaceStorageRemoveItem, workspaceStorageSetItem, wsName,
-} from "./store.js?v=phantom-live-20261209-293";
-import { socialConnectorsFromResponse, socialAccountConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261209-293";
-import { mountDeliverablesHandoff } from "./deliverables-handoff.js?v=phantom-live-20261209-293";
-import { mountContentDraftWorkspace, remapDraftMedia } from "./content-draft-composer.js?v=phantom-live-20261209-293";
-import { createContentDraft, normalizeContentDraft } from "./content-draft-variants.js?v=phantom-live-20261209-293";
+} from "./store.js?v=phantom-live-20261209-294";
+import { socialConnectorsFromResponse, socialAccountConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261209-294";
+import { mountDeliverablesHandoff } from "./deliverables-handoff.js?v=phantom-live-20261209-294";
+import { mountContentDraftWorkspace, remapDraftMedia } from "./content-draft-composer.js?v=phantom-live-20261209-294";
+import { createContentDraft, normalizeContentDraft } from "./content-draft-variants.js?v=phantom-live-20261209-294";
 
 const CH_KEY = "pf.contenthub.v2";
 const CH_LEGACY_SEED_QUARANTINE_KEY = "pf.contenthub.legacySeedQuarantine.v1";
@@ -244,6 +244,17 @@ function saveCompositionDraft(input) {
 }
 function loadWorkingComposition() { try { return JSON.parse(workspaceStorageGetItem(compositionUserKey(CH_COMPOSITION_KEY)) || 'null'); } catch { return null; } }
 function saveWorkingComposition(draft) { const key = compositionUserKey(CH_COMPOSITION_KEY), value = JSON.stringify(draft); workspaceStorageSetItem(key, value); if (workspaceStorageGetItem(key) !== value) throw new Error('Working edits are in memory; the browser backup could not be saved.'); }
+function startMetricoolMediaDraft(asset) {
+  const draft = createContentDraft({ shared: { mediaIds: [asset.syncedId || asset.id] } });
+  const working = loadWorkingComposition();
+  if (working?.id) {
+    const saved = loadCompositionDrafts().find(row => row.id === working.id);
+    const hasEdits = working.revision > 1 || working.publisherAttempt || working.shared?.mediaIds?.length;
+    if (hasEdits && (!saved || !saved.publisherAttempt && (working.publisherAttempt || working.revision > saved.revision))) saveCompositionDraft(working);
+  }
+  saveWorkingComposition(draft);
+  chState.openDraftId = '';
+}
 function deleteCompositionDraft(id) { workspaceStorageSetItem(compositionUserKey(CH_COMPOSITION_DRAFTS_KEY), JSON.stringify(loadCompositionDrafts().filter(row => row.id !== id))); }
 let compositionAssets = { scope: '', assets: [] };
 if (typeof window !== 'undefined') for (const event of ['pf:business-switch-start', 'pf:session-change', 'pagehide']) window.addEventListener(event, () => { compositionAssets = { scope: '', assets: [] }; });
@@ -687,6 +698,8 @@ if (typeof window !== "undefined") for (const event of ["pf:business-switch-star
 let chRenderedScope = "";
 const contentHubMounts = new WeakMap();
 const contentHomeTab = () => currentTenantId() === "client-chicagoshots" ? "library" : "publish";
+const usesMetricoolPublishing = () => currentTenantId() === 'client-chicagoshots';
+const nativePublishTab = () => usesMetricoolPublishing() ? 'direct' : 'publish';
 function syncCreatorTenant() {
   const scope = creatorScope();
   if (chRenderedScope && chRenderedScope !== scope) {
@@ -755,7 +768,7 @@ async function pullSyncedAssetsOnce(el, opts, force = false) {
     }
     state.pulled=failed===0;state.error=failed?`${failed} saved file${failed===1?' could':'s could'} not be loaded. Retry saved files to recover missing originals.`:'';
   } catch(error) { if(scope!==creatorScope()||state!==assetPullState||state.cancelled)return;state.pulled=false;state.error=state.denied?state.error:'Saved media could not be checked. Retry saved files; local working files were preserved.'; }
-  finally {clearTimeout(timer);if(scope===creatorScope()&&state===assetPullState){state.pulling=false;state.controller=null;if(!state.cancelled&&el.isConnected&&(state.denied||['library','publish'].includes(chState.tab)))renderContentHub(el,opts);}}
+  finally {clearTimeout(timer);if(scope===creatorScope()&&state===assetPullState){state.pulling=false;state.controller=null;if(!state.cancelled&&el.isConnected&&(state.denied||['library',nativePublishTab()].includes(chState.tab)))renderContentHub(el,opts);}}
 }
 export function contentAssetStats(items = loadContentAssets()) {
   const bytes = items.reduce((sum, asset) => sum + assetBytes(asset), 0);
@@ -1052,7 +1065,7 @@ function syncLivePublishingStatus(root, opts) {
     if (scope !== creatorScope() || livePublishingUi.scope !== scope) return;
     livePublishingUi.loading = false;
     livePublishingUi.lastAt = Date.now();
-    if (root?.isConnected) renderContentHub(root, opts);
+    if (root?.isConnected && (!usesMetricoolPublishing() || chState.tab === nativePublishTab())) renderContentHub(root, opts);
   });
 }
 
@@ -1107,7 +1120,7 @@ function syncServerPublications(root, opts) {
   }).finally(() => {
     if (!current()) return;
     serverPublicationUi.loading = false;
-    if (root?.isConnected) renderContentHub(root, opts);
+    if (root?.isConnected && (!usesMetricoolPublishing() || [nativePublishTab(), 'calendar'].includes(chState.tab))) renderContentHub(root, opts);
   });
 }
 const CONTENT_TYPE_FILTERS = [["all", "All"], ["reel", "Reels"], ["video", "Video"], ["carousel", "Carousels"], ["text", "Posts"], ["image", "Images"]];
@@ -1125,6 +1138,7 @@ export function renderContentHub(el, opts = {}) {
   chDraftController?.destroy(); chDraftController = null;
   syncCreatorTenant();
   const scope = creatorScope();
+  const metricoolFirst = usesMetricoolPublishing();
   if (contentHubMounts.get(el) !== scope) {
     contentHubMounts.set(el, scope);
     chState.tab = contentHomeTab();
@@ -1135,9 +1149,9 @@ export function renderContentHub(el, opts = {}) {
     el.querySelector('[data-ch-sync-assets]').addEventListener('click', event => { event.currentTarget.disabled = true; void pullSyncedAssetsOnce(el, opts, true); });
     return;
   }
-  let requestedAssetId = "";
+  let requestedTab = "", requestedAssetId = "";
   try {
-    const requestedTab = workspaceStorageGetItem(CH_OPEN_TAB_KEY, { migrateGlobal: false });
+    requestedTab = workspaceStorageGetItem(CH_OPEN_TAB_KEY, { migrateGlobal: false });
     if (requestedTab === "production") chState.tab = "drafts";
     else if (requestedTab && ["ideas", "drafts", "library", "publish", "calendar"].includes(requestedTab)) {
       chState.tab = requestedTab;
@@ -1152,17 +1166,32 @@ export function renderContentHub(el, opts = {}) {
   const mediaAssets = loadContentAssets();
   if (requestedAssetId) {
     const requestedAsset = mediaAssets.find((asset) => asset.id === requestedAssetId && (contentAssetDisplayUrl(asset) || asset.syncedId));
-    if (requestedAsset) {
+    if (requestedTab === 'library') {
+      const url = contentAssetDisplayUrl(requestedAsset);
+      if (url) {
+        const asset = { ...requestedAsset, url };
+        chLightbox = asset.type === 'image' ? freshLightbox(asset) : { asset, state: null, viewOnly: true };
+      } else opts.notify?.('Deliverables', 'The selected media preview could not be opened.');
+    } else if (metricoolFirst && requestedTab === 'publish') {
+      chLightbox = null;
+      try {
+        if (!requestedAsset) throw new Error('The selected media could not be found in this workspace.');
+        startMetricoolMediaDraft(requestedAsset);
+      } catch (error) { opts.notify?.('Publish with Metricool', error.message); }
+    } else if (requestedAsset) {
       savePublishState({ ...loadPublishState(), sourceKey: `asset:${requestedAsset.id}` });
-      chState.tab = "publish";
+      chState.tab = nativePublishTab();
       chState.ctype = "all";
     }
   }
   const scheduled = data.posts.filter((p) => p.status === "scheduled" && !isRemoved(`schedule:${p.id}`)).length;
   const publishDrafts = loadPublishDrafts();
-  if (!["ideas", "drafts", "library", "publish", "calendar"].includes(chState.tab)) chState.tab = contentHomeTab();
-  const tabs = [["ideas", "Ideas"], ["drafts", "Drafts", publishDrafts.length], ["library", "Deliverables"], ["publish", "Publish"], ["calendar", "Planner", scheduled]];
-  if (currentTenantId() === "client-chicagoshots") tabs.unshift(...tabs.splice(2, 2));
+  const tabIds = ["ideas", "drafts", "library", "publish", "calendar", ...(metricoolFirst ? ['direct'] : [])];
+  if (!tabIds.includes(chState.tab)) chState.tab = contentHomeTab();
+  if (metricoolFirst && chState.tab === 'drafts') chState.tab = 'publish';
+  const activeTab = chState.tab === 'direct' ? 'publish' : chState.tab;
+  const tabs = metricoolFirst ? [["library", "Deliverables"], ["publish", "Publish"], ["ideas", "Ideas"], ["calendar", "Planner", scheduled]]
+    : [["ideas", "Ideas"], ["drafts", "Drafts", publishDrafts.length], ["library", "Deliverables"], ["publish", "Publish"], ["calendar", "Planner", scheduled]];
   el.innerHTML = `
     <div class="ch">
       <section class="ch-workbar">
@@ -1170,20 +1199,25 @@ export function renderContentHub(el, opts = {}) {
         <div class="ch-tenant-actions"><button class="btn" data-open-ws="media">Open Media Lab</button></div>
       </section>
       <div class="ch-tabs" aria-label="Deliverables views">
-        ${tabs.map(([id, label, count]) => `<button type="button" class="ch-tab ${chState.tab === id ? "is-active" : ""}" aria-pressed="${chState.tab === id}" data-ch-tab="${id}">${label}${Number.isInteger(count) ? ` <span class="ch-tab-count">${count}</span>` : ""}</button>`).join("")}
+        ${tabs.map(([id, label, count]) => `<button type="button" class="ch-tab ${activeTab === id ? "is-active" : ""}" aria-pressed="${activeTab === id}" data-ch-tab="${id}">${label}${Number.isInteger(count) ? ` <span class="ch-tab-count">${count}</span>` : ""}</button>`).join("")}
       </div>
+      ${metricoolFirst && activeTab === 'publish' ? `<section class="ch-card ch-card-h" aria-label="Publishing method">
+        <div><h3>${chState.tab === 'direct' ? 'Direct publishing' : 'Publish with Metricool'}</h3><p class="ch-src">${chState.tab === 'direct' ? 'Manage direct posts and their receipts.' : 'Use the social profiles connected to your Metricool brand to review and schedule posts.'}</p></div>
+        <button class="btn" type="button" data-ch-publish-method="${chState.tab === 'direct' ? 'publish' : 'direct'}">${chState.tab === 'direct' ? 'Back to Metricool publishing' : 'Direct publishing'}</button>
+      </section>` : ''}
       <div class="ch-body" data-ch-body></div>
     </div>
     ${chLightbox ? lightboxMarkup(chLightbox, esc) : ""}`;
   el.querySelectorAll("[data-ch-tab]").forEach((b) => b.onclick = () => { chState.tab = b.dataset.chTab; renderContentHub(el, opts); });
+  el.querySelector('[data-ch-publish-method]')?.addEventListener('click', event => { chState.tab = event.currentTarget.dataset.chPublishMethod; renderContentHub(el, opts); el.querySelector('[data-ch-publish-method]')?.focus(); });
   el.querySelectorAll("[data-ch-type] button").forEach((b) => b.onclick = () => { chState.ctype = b.dataset.v; renderContentHub(el, opts); });
   pullSyncedAssetsOnce(el, opts);
   const body = el.querySelector("[data-ch-body]");
   const t = chState.tab;
   if (t === "ideas") renderCreatorIdeas(body, data, esc, el, opts);
   else if (t === "library") renderContentLibrary(body, data, esc, el, opts);
-  else if (t === "publish") renderPostPublish(body, data, esc, el, opts);
-  else if (t === "drafts") renderDraftQueue(body, data, esc, el, opts);
+  else if (t === nativePublishTab()) renderPostPublish(body, data, esc, el, opts);
+  else if (t === "drafts" || metricoolFirst && t === 'publish') renderDraftQueue(body, data, esc, el, opts);
   else if (t === "calendar") renderContentPlanner(body, data, esc, el, opts);
   if (chLightbox) wireLightbox(el, opts);
   hydrateTrimmedMedia(el, esc);
@@ -1299,8 +1333,9 @@ function renderDraftQueue(body, data, esc, root, opts) {
   chDraftController = mountContentDraftWorkspace(body, {
     getScope: creatorScope, getTenant: currentTenantId, getToken: () => session.token?.() || '', getSessionId: () => ctx.session?.sessionId || ctx.session?.id || '', getIdentity: () => ctx.session,
     publisherEnabled: currentTenantId() === 'client-chicagoshots' && ctx.session?.database === true && (['owner', 'admin'].includes(ctx.session.orgRole) || ctx.session.isSuperAdmin === true),
+    metricoolFirst: usesMetricoolPublishing(),
     loadDrafts: loadCompositionDrafts, legacyDrafts: loadPublishDrafts, saveDraft: saveCompositionDraft, deleteDraft: deleteCompositionDraft, loadWorking: loadWorkingComposition, saveWorking: saveWorkingComposition, getAssets: compositionCatalog, canonicalizeDraft: canonicalizeCompositionDraft, prepareDraft: prepareCompositionDraft, loadAssets: loadCompositionAssets, openDraftId: chState.openDraftId || '',
-    onNative(id) { const native = loadPublishDrafts().find(row => row.id === id); if (native) savePublishState({ ...native }); chState.tab = 'publish'; renderContentHub(root, opts); },
+    onNative(id) { const native = loadPublishDrafts().find(row => row.id === id); if (native) savePublishState({ ...native }); chState.tab = nativePublishTab(); renderContentHub(root, opts); },
     mergeRemoteDrafts(rows) { for (const saved of rows) { const local = loadCompositionDrafts().find(row => row.id === saved.draftId); if (!local || (local.serverDraftRevision || 0) < saved.revision) saveCompositionDraft({ ...saved.draft, id: saved.draftId, serverDraftRevision: saved.revision }); } },
     async importFiles(files, admit) {
       const added = [];
@@ -1371,8 +1406,9 @@ function renderContentPlanner(body, data, esc, root, opts) {
   body.innerHTML = `
     <section class="ch-planner-hero ch-card">
       <div><p class="ch-planner-kicker">BUSINESS PLANNER</p><h3>Everything that needs a time and place.</h3><span>Content, calls, follow-ups, meetings, and deadlines in one week.</span></div>
-      <div class="ch-planner-metrics"><span><b>${visibleRows.length}</b><i>This week</i></span><span><b>${waiting}</b><i>Upcoming</i></span><span><b>${PLANNER_CONNECTORS.length}</b><i>Accounts ready to connect</i></span></div>
+      <div class="ch-planner-metrics"><span><b>${visibleRows.length}</b><i>This week</i></span><span><b>${waiting}</b><i>Upcoming</i></span>${usesMetricoolPublishing() ? '' : `<span><b>${PLANNER_CONNECTORS.length}</b><i>Accounts ready to connect</i></span>`}</div>
     </section>
+    ${usesMetricoolPublishing() ? `<section class="ch-card ch-card-h" aria-label="Metricool planning"><div><h3>Metricool planning</h3><p class="ch-src">Review new schedules here. Manage existing Metricool posts in its planner.</p></div><div class="ch-action-row"><button class="btn" type="button" data-ch-plan-metricool>Publish with Metricool</button><a class="btn" href="https://app.metricool.com/" target="_blank" rel="noopener noreferrer">Open Metricool</a></div></section>` : ''}
     <section class="ch-planner-layout">
       <div class="ch-card ch-planner-calendar">
         <div class="ch-card-h ch-planner-head"><div><h3>${weekStart.toLocaleDateString([], { month: "long", day: "numeric" })} – ${new Date(weekEnd.getTime() - DAY).toLocaleDateString([], { month: "short", day: "numeric" })}</h3><span class="ch-src">Your week at a glance</span></div><div class="ch-planner-nav"><button type="button" data-planner-week="-1" aria-label="Previous week">←</button><button type="button" data-planner-today>Today</button><button type="button" data-planner-week="1" aria-label="Next week">→</button></div></div>
@@ -1402,6 +1438,7 @@ function renderContentPlanner(body, data, esc, root, opts) {
       </div>
     </section>`;
   body.querySelectorAll("[data-planner-week]").forEach((button) => { button.onclick = () => { plannerState.weekOffset += Number(button.dataset.plannerWeek); renderContentHub(root, opts); }; });
+  body.querySelector('[data-ch-plan-metricool]')?.addEventListener('click', () => { chState.tab = 'publish'; renderContentHub(root, opts); root.querySelector('[data-ch-tab="publish"]')?.focus(); });
   body.querySelector("[data-planner-today]")?.addEventListener("click", () => { plannerState.weekOffset = 0; renderContentHub(root, opts); });
   body.querySelector("[data-planner-form]")?.addEventListener("submit", (event) => {
     event.preventDefault();
@@ -1857,7 +1894,7 @@ function refreshPublishPreview(body, data, assets, esc) {
 function wirePostPublish(body, data, assets, esc, root, opts, drafts = []) {
   const notify = (msg) => opts.notify?.("Creator Hub", msg);
   body.querySelector('[data-ch-pub-history-retry]')?.addEventListener('click', event => { event.currentTarget.disabled = true; serverPublicationUi.state = 'idle'; syncServerPublications(root, opts); });
-  body.querySelectorAll('[data-ch-pub-resume]').forEach(button => button.addEventListener('click', () => { const native = drafts.find(row => row.id === button.dataset.chPubResume) || loadPublishDrafts().find(row => row.id === button.dataset.chPubResume); if (!native) return; savePublishState({ ...native }); chState.tab = 'publish'; notify('Native draft restored. Its saved platforms and shared caption are unchanged.'); renderContentHub(root, opts); }));
+  body.querySelectorAll('[data-ch-pub-resume]').forEach(button => button.addEventListener('click', () => { const native = drafts.find(row => row.id === button.dataset.chPubResume) || loadPublishDrafts().find(row => row.id === button.dataset.chPubResume); if (!native) return; savePublishState({ ...native }); chState.tab = nativePublishTab(); notify('Native draft restored. Its saved platforms and shared caption are unchanged.'); renderContentHub(root, opts); }));
   const safelyImportPublishFiles = files => { const scope = creatorScope(); return importPublishFiles(files).catch(error => { if (scope === creatorScope() && error.name !== "AbortError") notify(error.message || "Files could not be added."); }); };
   const importPublishFiles = async (files = []) => {
     const scope = creatorScope(), prior = readPublishForm(body);

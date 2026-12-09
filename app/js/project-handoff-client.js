@@ -1,4 +1,4 @@
-import {createProjectOwnerTransport,projectOwnerOpaque as opaque,projectOwnerDigest as digest,projectOwnerText as text,projectOwnerInteger as integer,projectOwnerStamp as stamp,projectOwnerFreeze as freeze,projectOwnerContract as invalid} from './project-owner-client.js?v=phantom-live-20261209-293';
+import {createProjectOwnerTransport,projectOwnerOpaque as opaque,projectOwnerDigest as digest,projectOwnerText as text,projectOwnerInteger as integer,projectOwnerStamp as stamp,projectOwnerFreeze as freeze,projectOwnerContract as invalid} from './project-owner-client.js?v=phantom-live-20261209-294';
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
 export function projectHandoffView(raw,id){
  if(!raw||raw.ok!==true||raw.tenant_id!=='client-chicagoshots'||typeof raw.canManage!=='boolean'||raw.externalActions!==false||typeof raw.created!=='boolean'||!opaque(id))throw invalid();const s=raw.source;

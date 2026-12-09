@@ -92,6 +92,7 @@ async function socialFixture(provider, { current = true, userMoves = false } = {
     loadSocialAccounts: () => ['youtube', 'facebook', 'instagram', 'tiktok', 'x', 'linkedin', 'pinterest'].map(id => ({ id, name: id, color: '#ffffff' })), saveSocialAccounts() { actions.push('save'); },
     socialConnectorsFromResponse: () => [], GENERIC_SOCIAL_CHANGED_EVENT: 'pf:social-connection-change',
     createGenericSocialOAuthClient: () => ({ destroy() {} }), createGenericSocialPopupFlow: () => ({ destroy() {}, connect() { actions.push('oauth'); }, check() { actions.push('check'); } }),
+    createMetricoolAnalyticsClient: options => ({ active: options.isActive, async load() { return { connection: { state: 'disconnected', selectedBrand: null }, reports: [] }; }, destroy() {} }),
     renderYouTubeWorkspaceSettings: () => ({ refresh() {}, destroy() {} }), renderFacebookPagesSettings: () => ({ refresh() {}, destroy() {} }), renderInstagramSettings: () => ({ refresh() {}, destroy() {} }),
     openGmailProviderSetup() { actions.push('dialog'); }, openMetaProviderSetup() { actions.push('dialog'); },
     fetch: async (url, options) => { calls.push({ url, options }); await response; return { ok: true, json: async () => ({ ok: true, tenant_id: tenant, can_manage_accounts: true }) }; },
@@ -137,13 +138,14 @@ for (const provider of ['youtube', 'facebook', 'instagram', 'tiktok', 'x', 'link
   const settingsStart = main.indexOf('settings: { title: "Business Manager Settings"'), settingsBody = main.indexOf('render: (body) => {', settingsStart) + 'render: (body) => {'.length, settingsEnd = main.indexOf('\n  } },', settingsBody);
   check(scopeStart > 0 && scopeEnd > scopeStart && renderEnd > renderStart && settingsEnd > settingsBody, 'Actual main handoff boundaries remain available');
   check(/"business-overview":\s*\["\/app\/workspace-pulse\.css\?v=/.test(main), 'Overview has its own lazy stylesheet bundle');
-  const window = new EventTarget(), routes = [], hubs = [], settings = [], socials = [], styleCalls = [], imports = [], storageRemovals = [];
+  const window = new EventTarget(), routes = [], hubs = [], settings = [], socials = [], styleCalls = [], imports = [], storageRemovals = [], storageWrites = [];
   const ctx = { session: { sessionId: 'synthetic-login', userId: 'synthetic-user' } }; let tenant = 'client-chicagoshots', token = 'synthetic-token', rejectStyle, workflowFocus;
   const style = new Promise((resolve, reject) => { rejectStyle = reject; });
   const context = { ctx, window, businessSwitchPending: false, COMMERCE_SECTIONS: new Set(), currentTenantId: () => tenant, currentWs: () => tenant,
     createBusinessConnectionFocus: options => createBusinessConnectionFocus({ ...options, eventTarget: window }), routeWorkspace: route => { routes.push(route); return true; },
     createBusinessWorkflowFocus: options => { const helper = createBusinessWorkflowFocus({ ...options, eventTarget: window }); if (!options.route) workflowFocus = helper; return helper; }, session: { token: () => token },
     sessionStorage: { removeItem: key => storageRemovals.push(key) }, activeBusinessProfile: () => ({ id: 'client-chicagoshots' }),
+    workspaceStorageSetItem: (key, value) => storageWrites.push([key, value]),
     ensureWorkspaceStyles: name => { styleCalls.push(name); return name === 'business-overview' ? style : Promise.resolve(); },
     renderBusinessHub: (body, options) => { hubs.push(options); return { synchronousHub: true }; },
     renderOperatorSettings: (body, options) => { settings.push(options); }, mediaOpts: () => ({ isOwnerOperator: false }),
@@ -166,6 +168,8 @@ for (const provider of ['youtube', 'facebook', 'instagram', 'tiktok', 'x', 'link
   imports.shift()({ renderSocialSettings: (body, options) => socials.push(options) }); await work; equal(socials.at(-1).selectedProvider, 'instagram'); check(socials.at(-1).isConnectionFocusCurrent());
   qa.open('youtube'); const stale = qa.render(body, 'social'); for (let i = 0; i < 5; i++) await Promise.resolve(); ctx.session = { ...ctx.session };
   imports.shift()({ renderSocialSettings: (body, options) => socials.push(options) }); await stale; equal(socials.at(-1).selectedProvider, '', 'A late module import cannot focus an old login target');
+  socials.at(-1).onOpenScheduling(); equal(routes.at(-1), 'content'); equal(storageWrites, [['pf.contenthub.openTab.v1', 'publish']]);
+  body.isConnected = false; socials.at(-1).onOpenScheduling(); equal(storageWrites.length, 1, 'A detached Social Accounts view cannot route a new scheduling visit'); body.isConnected = true;
   qa.open('website'); tenant = 'hot-flash-docs'; qa.render(body, 'channels'); equal(hubs.at(-1).initialChannelFocus, '', 'A website handoff cannot cross workspaces');
   qa.open('intake'); tenant = 'gridiron-queens'; qa.render(body, 'channels'); equal(hubs.at(-1).initialChannelFocus, '', 'An intake handoff cannot cross workspaces');
 

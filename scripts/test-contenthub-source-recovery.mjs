@@ -13,7 +13,7 @@ const context={console,URL,AbortController,Uint8Array,TextDecoder,setTimeout,cle
  plat:id=>({id,name:id,color:'#333'}),svgIc:()=>'',socialStatus:()=> 'linked',publishTypeFor:()=> 'text',sourceMediaMarkup:()=>'<span>Media placeholder</span>',contentAssetDisplayUrl:asset=>asset?.url||'',publishScheduleIso:()=> '2027-01-01T16:00:00Z',
  creatorScope:()=>scope,assertCreatorScope:value=>{if(value!==scope)throw Object.assign(Error('Scope changed'),{name:'AbortError'});},currentTenantId:()=>tenant,
  ctx:{session:{sessionId:'native-A'}},session:{token:()=> 'synthetic'},assetPullState:{tenant:'',pulling:false,pulled:false},chSelection:new Set(['private-selection']),chLightbox:{private:true},chHandoffController:{destroy(){purges++;}},chDraftController:{destroy(){purges++;}},
- document:{createElement:()=>({})},chState:{tab:'library'},loadContentAssets:()=>assets,saveContentAssets:rows=>assets=rows,syncAssetUpload:async()=>syncResult,
+ document:{createElement:()=>({})},chState:{tab:'library'},nativePublishTab:()=>tenant==='client-chicagoshots'?'direct':'publish',loadContentAssets:()=>assets,saveContentAssets:rows=>assets=rows,syncAssetUpload:async()=>syncResult,
  registerContentAsset:(row,options)=>{assert.equal(options.skipSync,true);assets.push(row);return{asset:row};},renderContentHub(){renders++;},
 };
 vm.createContext(context);vm.runInContext(names.map(name=>functions.get(name)).join('\n'),context);

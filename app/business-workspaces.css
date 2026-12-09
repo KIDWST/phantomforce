@@ -324,14 +324,35 @@ word-break:normal !important;
 }
 .social-account-summary small { color: #b4c6d7; font-size: .55em; }
 .social-metricool {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 12px;
+  display: grid;
+  gap: 16px;
   border-color: #4f725e;
   background: #162b29;
 }
+.social-metricool header, .social-metricool-actions {
+  display: flex;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.social-metricool header { justify-content: space-between; }
+.social-metricool header strong { display: block; margin-top: 6px; font-size: 22px; overflow-wrap: anywhere; }
+.social-metricool header strong:empty, .social-metricool [data-social-metricool-networks]:empty { display: none; }
+.social-metricool-actions :is(a, button) { text-decoration: none; align-content: center; }
+.social-metricool-counts {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+  margin: 0;
+}
+.social-metricool-counts div, .social-metricool li { padding: 12px; border: 1px solid #ffffff26; border-radius: 8px; background: #10201f; }
+.social-metricool-counts dt, .social-metricool li span { color: #c1d8cb; font-size: 12px; line-height: 1.35; }
+.social-metricool-counts dd { margin: 4px 0 0; font-weight: 700; font-size: clamp(22px, 4vw, 34px); line-height: 1.05; font-variant-numeric: tabular-nums; }
+.social-metricool ul { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 140px), 1fr)); gap: 8px; list-style: none; padding: 0; margin: 0; }
+.social-metricool li { display: grid; gap: 3px; min-width: 0; }
+.social-direct-settings { margin-top: 16px; border: 1px solid #ffffff1c; border-radius: 10px; padding: 12px; }
+.social-direct-settings summary { cursor: pointer; font-weight: 600; }
+.social-direct-settings > p { font-size: 13px; color: #b4c6d7; }
 .social-accounts .social-metricool h2, .social-accounts .social-direct-heading { margin: 0; font-size: 16px; }
 .social-accounts .social-metricool p { margin: 4px 0 0; color: #c1d8cb; font-size: 13px; }
 .social-accounts .social-direct-heading { margin: 24px 0 12px; }

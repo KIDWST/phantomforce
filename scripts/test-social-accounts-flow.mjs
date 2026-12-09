@@ -8,11 +8,13 @@ import {createMetricoolAnalyticsClient} from '../app/js/metricool-analytics.js';
 const source=readFileSync(new URL('../app/js/social-settings.js',import.meta.url),'utf8'),settle=async()=>{for(let n=0;n<6;n++)await new Promise(resolve=>setImmediate(resolve));},response=(payload,ok=true)=>new Response(JSON.stringify(payload),{status:ok?200:503});
 const provider=(extra={})=>({provider:'tiktok',name:'TikTok',globallyAvailable:true,connectionStatus:'AVAILABLE_TO_CONNECT',capabilityStatus:'NOT_CONNECTED',...extra}),status=(tenant,row=provider(),extra={})=>({ok:true,tenant_id:tenant,can_manage_accounts:true,social_connections:{providers:[row]},...extra});
 const attemptId='A'.repeat(43),state='S'.repeat(43),origin='https://app.phantomforce.online',redirectUri=origin+'/app/social-callback.html';
+const studioBrand={id:'fixture-brand',name:'Fixture Brand'};
+const studioReport={network:'instagram',from:'2026-11-24',to:'2026-12-07',observedAt:'2026-12-08T17:00:00Z',columns:[],rows:[],partial:false};
+const studioMetricool=(connection={},report=studioReport)=>response({ok:true,tenant_id:'client-chicagoshots',canManage:true,connection:{state:'ready',version:1,brands:[studioBrand],selectedBrand:studioBrand,networks:['instagram','facebook','youtube'],lastRefreshedAt:'2026-12-08T17:00:00Z',pending:false,...connection},report});
 class Root{isConnected=true;nodes=[];set innerHTML(value){this.html=value;const root=this;this.nodes=[...value.matchAll(/<([a-z][\w-]*)\b([^>]*)>/gi)].map(([,tag,attrs])=>{const attributes=Object.fromEntries([...attrs.matchAll(/([\w-]+)(?:="([^"]*)")?/g)].map(([,key,value])=>[key,value||'']));return{tag,attributes,isConnected:true,dataset:Object.fromEntries(Object.entries(attributes).filter(([key])=>key.startsWith('data-')).map(([key,value])=>[key.slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase()),value])),disabled:'disabled'in attributes,fields:{},addEventListener(name,fn){this['on'+name]=fn;},replaceWith(previous){root.nodes[root.nodes.indexOf(this)]=previous;},querySelector(){return{};},reset(){}};});}get innerHTML(){return this.html;}querySelectorAll(selector){const[,attr,value]=selector.match(/^\[([^=\]]+)(?:="([^"]*)")?\]$/)||[];return this.nodes.filter(node=>attr in node.attributes&&(value===undefined||node.attributes[attr]===value));}querySelector(selector){return this.querySelectorAll(selector)[0]||null;}async click(selector){const node=this.querySelector(selector);assert.ok(node,selector);assert.equal(node.disabled,false);await node.onclick?.();await settle();}}
 function harness(owner=false,tenant='business-a'){
  const h={tenant,token:'fixture-auth-a',requests:[],listeners:new Map(),accounts:[{id:'tiktok',name:'TikTok',color:'#000',enabled:false},{id:'instagram',name:'Instagram',color:'#e1306c',enabled:false}],saves:0,blocked:true,native:{mounts:0,refreshed:0,destroyed:0},phase:'pending'};
- const brand={id:'fixture-brand',name:'Fixture Brand'};
- h.fetcher=async url=>url==='/api/business-workspaces/metricool' ? response({ok:true,tenant_id:h.tenant,canManage:true,connection:{state:'ready',version:1,brands:[brand],selectedBrand:brand,networks:['instagram'],lastRefreshedAt:'2026-12-08T17:00:00Z',pending:false},report:{network:'instagram',from:'2026-11-24',to:'2026-12-07',observedAt:'2026-12-08T17:00:00Z',columns:[],rows:[],partial:false}}) : response(status(h.tenant));
+ h.fetcher=async url=>url==='/api/business-workspaces/metricool' ? studioMetricool() : response(status(h.tenant));
  const windowObject={location:{origin,hostname:'app.phantomforce.online'},open(){if(h.blocked)return null;return h.popup={closed:false,location:{replace(url){h.popup.url=url;}},close(){h.popup.closed=true;}};},addEventListener(name,fn){if(!h.listeners.has(name))h.listeners.set(name,new Set());h.listeners.get(name).add(fn);},removeEventListener(name,fn){h.listeners.get(name)?.delete(fn);if(!h.listeners.get(name)?.size)h.listeners.delete(name);},dispatchEvent(event){for(const fn of [...h.listeners.get(event.type)||[]])void fn(event);return true;}};
  const context={currentTenantId:()=>h.tenant,accessSession:{token:()=>h.token,get:()=>({canManageAccess:owner,sessionId:'fixture-current-login',userId:'fixture-current-owner'})},loadSocialAccounts:()=>h.accounts.map(row=>({...row})),saveSocialAccounts:rows=>{h.accounts=rows;h.saves++;},socialConnectorsFromResponse,GENERIC_SOCIAL_CHANGED_EVENT,
  renderInstagramSettings:(_el,options)=>{h.native.mounts++;h.native.options=options;return{refresh(){h.native.refreshed++;},destroy(){h.native.destroyed++;}};},renderFacebookPagesSettings:()=>({refresh(){},destroy(){}}),renderYouTubeWorkspaceSettings:()=>({refresh(){},destroy(){}}),openMetaProviderSetup:options=>h.native.setupOptions=options,openGmailProviderSetup(){},
@@ -42,13 +44,32 @@ await settle();
 const metricoolRead=studio.requests.find(request=>request.url==='/api/business-workspaces/metricool');
 assert.equal(metricoolRead.method,'GET');
 assert.equal(metricoolRead.headers['x-phantomforce-business'],'client-chicagoshots');
-assert.match(studio.root.querySelector('[data-social-metricool-status]').textContent,/1 saved network report/);
+assert.equal(studio.root.querySelector('[data-social-metricool-status]').textContent,'Metricool connected');
+assert.equal(studio.root.querySelector('[data-social-metricool-brand]').textContent,'Fixture Brand');
+assert.equal(studio.root.querySelector('[data-social-metricool-network-count]').textContent,'3');
+assert.equal(studio.root.querySelector('[data-social-metricool-reports]').textContent,'1');
+assert.match(studio.root.querySelector('[data-social-metricool-networks]').innerHTML,/Instagram[\s\S]*Facebook[\s\S]*YouTube/);
+assert.match(studio.root.innerHTML,/<details class="social-direct-settings" data-social-direct><summary>Optional direct connections/);
+assert.ok(studio.root.innerHTML.indexOf('data-social-metricool-network-count') < studio.root.innerHTML.indexOf('data-social-setup-needed'));
 assert.equal(studio.root.querySelector('[data-social-authorized]').textContent,'0','Metricool reports do not count as a direct social authorization');
 studio.native.options.onConnectionStatus({authorized:2,setupRequired:false});
 assert.equal(studio.root.querySelector('[data-social-authorized]').textContent,'2');
 assert.equal(studio.root.querySelector('[data-social-providers-checked]').textContent,'2');
 studio.native.options.onConnectionStatus(null);
 assert.equal(studio.root.querySelector('[data-social-providers-checked]').textContent,'1','A failed native status check cannot count as verified');
+async function checkStudioMetricool(fixture) {
+ studio.fetcher=async url=>url.startsWith('/api/business-workspaces/metricool') ? fixture() : response(status(studio.tenant));
+ await studio.root.click('[data-social-refresh]');
+ return ['status','network-count','reports'].map(key=>studio.root.querySelector(`[data-social-metricool-${key}]`).textContent);
+}
+assert.deepEqual(await checkStudioMetricool(()=>studioMetricool({state:'authorized'},null)),['Metricool connected','3','0'],'Brand networks remain visible before any report exists');
+assert.deepEqual(await checkStudioMetricool(()=>studioMetricool({state:'attention'})),['Refresh accounts to check Metricool. Saved coverage is shown below.','3','1']);
+const inventoryRefresh=studio.requests.find(request=>request.url==='/api/business-workspaces/metricool/accounts');
+assert.equal(inventoryRefresh.method,'POST');assert.deepEqual(JSON.parse(inventoryRefresh.body),{expectedVersion:1});
+assert.deepEqual(await checkStudioMetricool(()=>studioMetricool({networks:undefined})),['Metricool connected','—','1'],'Older report evidence does not prove the current inventory');
+assert.match(studio.root.querySelector('[data-social-metricool-networks]').innerHTML,/Instagram[\s\S]*Saved report/);
+assert.deepEqual(await checkStudioMetricool(()=>studioMetricool({networks:[],state:'authorized'},null)),['Metricool connected','0','0']);
+assert.deepEqual(await checkStudioMetricool(()=>new Response('{}',{status:403})),['Workspace owner or admin access required','—','—']);
 studio.controller.destroy();
 const hub = readFileSync(new URL('../app/js/contenthub.js', import.meta.url), 'utf8');
 assert.doesNotMatch(hub, /markAnalyticsOAuthConnected|startAnalyticsOAuthPolling/, 'Analytics must use the same verified connection flow, never a second popup authority.');

@@ -1,4 +1,4 @@
-import { createProjectOwnerTransport,projectOwnerOpaque as opaque,projectOwnerDigest as digest,projectOwnerText as text,projectOwnerInteger as integer,projectOwnerStamp as stamp,projectOwnerEscape as esc,projectOwnerFreeze as freeze,projectOwnerNonce as nonce,projectOwnerContract as invalid } from './project-owner-client.js?v=phantom-live-20261209-293';
+import { createProjectOwnerTransport,projectOwnerOpaque as opaque,projectOwnerDigest as digest,projectOwnerText as text,projectOwnerInteger as integer,projectOwnerStamp as stamp,projectOwnerEscape as esc,projectOwnerFreeze as freeze,projectOwnerNonce as nonce,projectOwnerContract as invalid } from './project-owner-client.js?v=phantom-live-20261209-294';
 const mounted=new WeakMap(),PROVIDERS={deepseek_api:'DeepSeek',openrouter_glm:'OpenRouter',local_ollama:'Local model'};
 const list=(value,max,length)=>Array.isArray(value)&&value.length<=max&&value.every(item=>text(item,length));
 export function projectIntelligenceView(raw,submissionId){

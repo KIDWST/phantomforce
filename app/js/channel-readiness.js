@@ -1,10 +1,10 @@
 /* Workspace channel status uses saved metadata only. Every request is scoped
  * to one current workspace/login; this module never syncs provider activity. */
-import { createGmailMailboxClient } from './gmail-mailbox-client.js?v=phantom-live-20261209-293';
-import { createYouTubeWorkspaceClient } from './youtube-workspace-client.js?v=phantom-live-20261209-293';
-import { createFacebookPagesClient } from './facebook-pages-client.js?v=phantom-live-20261209-293';
-import { createInstagramClient } from './instagram-client.js?v=phantom-live-20261209-293';
-import { summarizeGmail, summarizeYouTube, summarizeFacebook, summarizeInstagram, summarizeGeneric } from './channel-readiness-state.js?v=phantom-live-20261209-293';
+import { createGmailMailboxClient } from './gmail-mailbox-client.js?v=phantom-live-20261209-294';
+import { createYouTubeWorkspaceClient } from './youtube-workspace-client.js?v=phantom-live-20261209-294';
+import { createFacebookPagesClient } from './facebook-pages-client.js?v=phantom-live-20261209-294';
+import { createInstagramClient } from './instagram-client.js?v=phantom-live-20261209-294';
+import { summarizeGmail, summarizeYouTube, summarizeFacebook, summarizeInstagram, summarizeGeneric } from './channel-readiness-state.js?v=phantom-live-20261209-294';
 
 const PROVIDERS = Object.freeze(['gmail', 'youtube', 'facebook', 'instagram', 'tiktok', 'x', 'linkedin', 'pinterest']);
 const GENERIC = new Set(['tiktok', 'x', 'linkedin', 'pinterest']);
@@ -183,7 +183,8 @@ export function renderChannelReadiness(root, options) {
   let disposed = false, client;
   const controller = { refresh: () => client.refresh(), destroy() { if (disposed) return; disposed = true; client?.destroy(); if (mounted.get(root) === controller) { mounted.delete(root); root.replaceChildren(); } } };
   mounted.set(root, controller);
-  root.innerHTML = `<section class="business-panel channel-readiness" data-channel-readiness aria-labelledby="channel-readiness-title"><div class="business-panel-heading"><div><p class="business-eyebrow">Workspace channels</p><h2 id="channel-readiness-title">Connection status</h2></div><button type="button" class="business-button business-button-small" data-channel-refresh>Refresh status</button></div><p class="business-muted">Saved connection metadata for this workspace. A status check does not sync provider activity.</p><p class="channel-readiness-progress" role="status" data-channel-progress></p><div class="channel-readiness-grid" data-channel-grid></div>${options.onOpenInbox || options.onOpenAnalytics ? `<footer class="channel-readiness-links">${options.onOpenInbox ? '<button type="button" class="business-text-button" data-channel-inbox>Open Inbox</button>' : ''}${options.onOpenAnalytics ? '<button type="button" class="business-text-button" data-channel-analytics>Open Analytics</button>' : ''}</footer>` : ''}</section>`;
+  const metricool = options.getTenant() === 'client-chicagoshots';
+  root.innerHTML = `<section class="business-panel channel-readiness" data-channel-readiness aria-labelledby="channel-readiness-title"><div class="business-panel-heading"><div><p class="business-eyebrow">Workspace channels</p><h2 id="channel-readiness-title">${metricool ? 'Direct connection status' : 'Connection status'}</h2></div><button type="button" class="business-button business-button-small" data-channel-refresh>Refresh status</button></div><p class="business-muted">${metricool ? 'Direct connections support native features such as Inbox comments. <a href="#page/business-social">View Metricool accounts</a>.' : 'Saved connection metadata for this workspace. A status check does not sync provider activity.'}</p><p class="channel-readiness-progress" role="status" data-channel-progress></p><div class="channel-readiness-grid" data-channel-grid></div>${options.onOpenInbox || options.onOpenAnalytics ? `<footer class="channel-readiness-links">${options.onOpenInbox ? '<button type="button" class="business-text-button" data-channel-inbox>Open Inbox</button>' : ''}${options.onOpenAnalytics ? '<button type="button" class="business-text-button" data-channel-analytics>Open Analytics</button>' : ''}</footer>` : ''}</section>`;
   const panel = root.querySelector('[data-channel-readiness]'), button = root.querySelector('[data-channel-refresh]'), progress = root.querySelector('[data-channel-progress]'), grid = root.querySelector('[data-channel-grid]');
   const current = () => !disposed && mounted.get(root) === controller;
   const paint = view => {

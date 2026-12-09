@@ -1,21 +1,22 @@
 /* Provider-verified social accounts. Public references never imply authorization. */
-import { createGenericSocialOAuthClient, createGenericSocialPopupFlow, createGenericSocialAccountFlows, GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261209-293";
-import { currentTenantId, session as accessSession } from "./store.js?v=phantom-live-20261209-293";
-import { loadSocialAccounts, saveSocialAccounts } from "./contenthub.js?v=phantom-live-20261209-293";
-import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261209-293";
-import { renderYouTubeWorkspaceSettings } from "./youtube-workspace-settings.js?v=phantom-live-20261209-293";
-import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261209-293";
-import { renderInstagramSettings } from "./instagram-settings.js?v=phantom-live-20261209-293";
-import { renderFacebookPagesSettings } from "./facebook-pages-settings.js?v=phantom-live-20261209-293";
-import { openMetaProviderSetup } from "./meta-provider-setup.js?v=phantom-live-20261209-293";
-import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261209-293";
-import { createMetricoolAnalyticsClient } from "./metricool-analytics.js?v=phantom-live-20261209-293";
+import { createGenericSocialOAuthClient, createGenericSocialPopupFlow, createGenericSocialAccountFlows, GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261209-294";
+import { currentTenantId, session as accessSession } from "./store.js?v=phantom-live-20261209-294";
+import { loadSocialAccounts, saveSocialAccounts } from "./contenthub.js?v=phantom-live-20261209-294";
+import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261209-294";
+import { renderYouTubeWorkspaceSettings } from "./youtube-workspace-settings.js?v=phantom-live-20261209-294";
+import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261209-294";
+import { renderInstagramSettings } from "./instagram-settings.js?v=phantom-live-20261209-294";
+import { renderFacebookPagesSettings } from "./facebook-pages-settings.js?v=phantom-live-20261209-294";
+import { openMetaProviderSetup } from "./meta-provider-setup.js?v=phantom-live-20261209-294";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261209-294";
+import { createMetricoolAnalyticsClient } from "./metricool-analytics.js?v=phantom-live-20261209-294";
 
 const API = "/phantom-ai/ops/social-oauth";
 const esc = (value = "") => String(value).replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const scopeKey = () => JSON.stringify([currentTenantId(), accessSession.token?.() || "", accessSession.get?.()?.sessionId || "", accessSession.get?.()?.userId || ""]);
 const genericProviders = new Set(["tiktok", "x", "linkedin", "pinterest"]);
 const nativeProviders = ["instagram", "facebook", "youtube"];
+const metricoolNetworks = { instagram: "Instagram", facebook: "Facebook", youtube: "YouTube", tiktok: "TikTok" };
 let mounted = null;
 function canManageSocialProviderApps() {
   const user = accessSession.get?.();
@@ -28,7 +29,7 @@ export function renderSocialSettings(el, opts = {}) {
   const requests = new Set();
   const state = { loaded: false, loading: false, canManage: false, error: "", notice: "", connectors: [], selections: [], setup: null, setupError: "", setupOpen: "", busy: "", pending: "", handoff: null, handoffs: [], confirmDisconnect: "" };
   const nativeStatus = new Map(), showMetricool = opts.standalone && tenantId === "client-chicagoshots";
-  let metricoolClient, metricoolRequest, metricoolStatus = "Checking Metricool…";
+  let metricoolClient, metricoolRequest, metricoolData = null, metricoolStatus = "Checking Metricool…";
   let disposed = false, oauthClient = null, oauthFlow = null, accountFlows = null, statusRequest = null, youtubeController = null, facebookController = null, instagramController = null;
   const selectedProvider = ['youtube', 'facebook', 'instagram', 'tiktok', 'x', 'linkedin', 'pinterest'].includes(opts.selectedProvider) ? opts.selectedProvider : '';
   let selectionFocused = false;
@@ -47,27 +48,38 @@ export function renderSocialSettings(el, opts = {}) {
     window.removeEventListener("pf:business-switch-start", controller.destroy);
     window.removeEventListener("pf:session-change", controller.destroy);
     window.removeEventListener("pagehide", controller.destroy);
-    state.connectors = []; state.selections = []; state.handoff = null; state.handoffs = []; nativeStatus.clear(); metricoolStatus = ""; el.innerHTML = "";
+    state.connectors = []; state.selections = []; state.handoff = null; state.handoffs = []; nativeStatus.clear(); metricoolData = null; metricoolStatus = ""; el.innerHTML = "";
   } };
   mounted = controller;
 
-  async function checkMetricool() {
+  async function checkMetricool({ refresh = false } = {}) {
     if (!showMetricool || !active() || metricoolRequest) return;
     metricoolStatus = "Checking Metricool…";
     updateConnectionSummary();
     if (!metricoolClient?.active()) metricoolClient = createMetricoolAnalyticsClient({ ...platformSetupScope(), isActive: active });
-    metricoolRequest = metricoolClient.load();
+    const saved = metricoolData?.connection;
+    const canRefresh = refresh && metricoolData?.canManage && saved && !saved.pending && ['authorized', 'ready', 'attention'].includes(saved.state);
+    metricoolRequest = canRefresh ? metricoolClient.accounts(saved.version).catch(error => {
+      if (active() && error.status === 409) return metricoolClient.load();
+      throw error;
+    }) : metricoolClient.load();
     try {
-      const { connection, reports } = await metricoolRequest;
+      const result = await metricoolRequest;
       if (active()) {
+        const { connection } = result;
+        metricoolData = result;
         metricoolStatus = connection.state === "disconnected" ? "Connect Metricool in Analytics"
-          : connection.state === "attention" ? "Metricool needs attention"
           : connection.pending ? "Metricool sign-in in progress"
-          : connection.selectedBrand ? `${reports.length} saved network ${reports.length === 1 ? "report" : "reports"}`
+          : connection.state === "attention" ? "Refresh accounts to check Metricool. Saved coverage is shown below."
+          : connection.selectedBrand ? "Metricool connected"
           : "Select your brand in Analytics";
       }
     } catch (error) {
-      if (active()) metricoolStatus = error.status === 403 ? "Workspace owner or admin access required" : "Metricool status unavailable";
+      if (active()) {
+        if (error.status === 401 || error.status === 403) metricoolData = null;
+        metricoolStatus = error.status === 403 ? "Workspace owner or admin access required"
+          : metricoolData ? "Metricool status unavailable. Showing saved coverage." : "Metricool status unavailable";
+      }
     } finally {
       metricoolRequest = null;
       updateConnectionSummary();
@@ -83,16 +95,28 @@ export function renderSocialSettings(el, opts = {}) {
       + observed.reduce((total, row) => total + row.authorized, 0);
     const setupRequired = generic.filter(row => row.multiAccount ? row.setup.state === "configuration_required" : !row.oauthConfigured).length
       + observed.filter(row => row.setupRequired).length;
+    const brand = metricoolData?.connection.selectedBrand;
+    const networks = brand ? metricoolData.connection.networks : undefined;
     const values = {
       "social-authorized": checked ? authorized : "—",
       "social-setup-needed": checked ? setupRequired : "—",
       "social-providers-checked": checked,
       "social-metricool-status": metricoolStatus,
+      "social-metricool-brand": brand?.name || "",
+      "social-metricool-network-count": networks?.length ?? "—",
+      "social-metricool-reports": brand ? metricoolData.reports.length : "—",
     };
     for (const [name, value] of Object.entries(values)) {
       const node = el.querySelector(`[data-${name}]`);
       if (node) node.textContent = String(value);
     }
+    const list = el.querySelector('[data-social-metricool-networks]');
+    if (!list) return;
+    const reported = new Set(metricoolData?.reports.map(report => report.network));
+    const known = networks ?? [...reported];
+    list.innerHTML = known.length ? `<ul aria-label="Metricool networks">${known.map(network => `<li><strong>${metricoolNetworks[network]}</strong><span>${networks ? 'Linked via Metricool' : 'Saved report'}</span></li>`).join('')}</ul>`
+      : brand && networks ? '<p>The saved brand has no linked networks supported here.</p>'
+      : brand ? '<p>Refresh accounts to check the linked networks.</p>' : '';
   }
 
   function onNativeConnectionStatus(provider, summary) {
@@ -309,19 +333,29 @@ export function renderSocialSettings(el, opts = {}) {
     const listed = loadSocialAccounts();
     const accounts = [...nativeProviders.flatMap(id => listed.filter(account => account.id === id)), ...listed.filter(account => !nativeProviders.includes(account.id))];
     const heading = opts.standalone ? "h1" : "h3";
-    el.innerHTML = `<section class="social-accounts" aria-busy="${state.loading}">
-      <header class="social-accounts-heading"><${heading}>Social accounts</${heading}><button class="btn" data-social-refresh ${state.loading ? "disabled" : ""}>${state.loading ? "Checking…" : "Refresh status"}</button></header>
-      <dl class="social-account-summary" aria-label="Direct social connections">
+    const directOpen = el.querySelector('[data-social-direct]')?.open ?? Boolean(selectedProvider);
+    const direct = `<dl class="social-account-summary" aria-label="Direct social connections">
         <div><dt>Visible authorized accounts</dt><dd data-social-authorized>—</dd></div>
         <div><dt>Providers requiring app setup</dt><dd data-social-setup-needed>—</dd></div>
         <div><dt>Provider statuses verified</dt><dd><span data-social-providers-checked>0</span><small> / ${accounts.length}</small></dd></div>
       </dl>
-      ${showMetricool ? `<section class="social-metricool"><div><h2>Metricool analytics</h2><p data-social-metricool-status role="status"></p></div><a class="btn" href="?analytics=metricool#page/analytics">Open analytics</a></section>` : ""}
       ${state.error ? `<p class="social-account-alert" role="alert">${esc(state.error)}</p>` : ""}${state.notice ? `<p class="social-account-notice" role="status">${esc(state.notice)}</p>` : ""}
-      <h2 class="social-direct-heading">Direct social connections</h2>
-      <div class="social-accounts-grid">${accounts.map(card).join("")}</div></section>`;
+      <div class="social-accounts-grid">${accounts.map(card).join("")}</div>`;
+    el.innerHTML = `<section class="social-accounts" aria-busy="${state.loading}">
+      <header class="social-accounts-heading"><${heading}>Social accounts</${heading}><button class="btn" data-social-refresh ${state.loading ? "disabled" : ""}>${state.loading ? "Checking…" : showMetricool ? "Refresh accounts" : "Refresh status"}</button></header>
+      ${showMetricool ? `<section class="social-metricool" aria-label="Metricool">
+        <header><div><h2>Metricool</h2><strong data-social-metricool-brand></strong><p data-social-metricool-status role="status"></p></div>
+          <div class="social-metricool-actions"><a class="btn" href="?analytics=metricool#page/analytics">Open analytics</a>
+            ${opts.onOpenScheduling ? '<button class="btn" type="button" data-social-metricool-scheduling>Open scheduling</button>' : ''}
+            <a class="btn btn-quiet" href="https://app.metricool.com/" target="_blank" rel="noopener noreferrer">Manage in Metricool ↗</a></div></header>
+        <dl class="social-metricool-counts"><div><dt>Linked networks in PhantomForce</dt><dd data-social-metricool-network-count>—</dd></div><div><dt>Saved reports</dt><dd data-social-metricool-reports>—</dd></div></dl>
+        <div data-social-metricool-networks></div>
+      </section>
+      <details class="social-direct-settings" data-social-direct${directOpen ? ' open' : ''}><summary>Optional direct connections</summary><p>Use direct connections for native Inbox features such as comments.</p>${direct}</details>`
+      : `<h2 class="social-direct-heading">Direct social connections</h2>${direct}`}</section>`;
     updateConnectionSummary();
-    el.querySelector("[data-social-refresh]")?.addEventListener("click", () => { void refreshSocialOAuthStatus(); void accountFlows?.check(); void refreshSetup(); void youtubeController?.refresh(); void facebookController?.refresh(); void instagramController?.refresh(); void checkMetricool(); });
+    el.querySelector("[data-social-refresh]")?.addEventListener("click", () => { void checkMetricool({ refresh: true }); void refreshSocialOAuthStatus(); void accountFlows?.check(); void refreshSetup(); void youtubeController?.refresh(); void facebookController?.refresh(); void instagramController?.refresh(); });
+    el.querySelector('[data-social-metricool-scheduling]')?.addEventListener('click', () => { if (active()) opts.onOpenScheduling(); });
     const youtubeMount = el.querySelector("[data-native-youtube-settings]");
     if (youtubeMount && previousYouTube && youtubeController) youtubeMount.replaceWith(previousYouTube);
     else if (youtubeMount) youtubeController = renderYouTubeWorkspaceSettings(youtubeMount, { ...opts, onConnectionStatus: summary => onNativeConnectionStatus("youtube", summary),

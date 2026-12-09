@@ -133,12 +133,13 @@ for (const [tenant, identity, enabled] of [
   ['client-gridironqueens', { database: true, orgRole: 'admin' }, false],
 ]) {
   let mounted;
-  const noop = () => [], context = vm.createContext({ currentTenantId: () => tenant, ctx: { session: identity }, session: { token: () => 'synthetic' }, chState: {},
+  const noop = () => [], context = vm.createContext({ currentTenantId: () => tenant, usesMetricoolPublishing: () => tenant === 'client-chicagoshots', ctx: { session: identity }, session: { token: () => 'synthetic' }, chState: {},
     creatorScope: () => 'synthetic-scope', mountContentDraftWorkspace: (_body, options) => { mounted = options; return {}; },
     loadCompositionDrafts: noop, loadPublishDrafts: noop, saveCompositionDraft() {}, deleteCompositionDraft() {}, loadWorkingComposition() {}, saveWorkingComposition() {}, compositionCatalog: noop, canonicalizeCompositionDraft: value => value, prepareCompositionDraft: async value => value, loadCompositionAssets: async () => [],
   });
   vm.runInContext(fn('renderDraftQueue'), context); context.renderDraftQueue({}, {}, value => value, {}, {});
   equal(mounted.publisherEnabled, enabled, 'Actual ContentHub mode respects the exact ChicagoShots/native manager boundary.');
+  equal(mounted.metricoolFirst, tenant === 'client-chicagoshots', 'The ChicagoShots entry remains Metricool-first without granting missing publishing access.');
   assert.equal(mounted.legacyDrafts, context.loadPublishDrafts, 'Native legacy drafts remain a separate source instead of becoming private publisher records.'); checks++;
 }
 console.log(`Content draft integration: ${checks} checks passed (actual Content Hub functions; synthetic storage and held native saves).`);

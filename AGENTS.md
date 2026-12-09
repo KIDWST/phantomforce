@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 9, 2026 - ChicagoShots Metricool (build294).** Social Accounts leads with the selected Metricool brand and its verified network inventory. Publish, Planner, and Media Lab asset handoffs open the Metricool composer. Separate direct connections and provider permissions stay visible for the workflows that use them.
+
 - **December 9, 2026 - ChicagoShots visual workspace (build293).** Gear has scoped category counts and a duplicate-safe import preview. Analytics leads with account charts. Media Lab, Deliverables and Source files show saved assets. Website displays ChicagoShots traffic. Channel settings is under Connections. Templates can draft an email locally and queue a reviewed CRM message. See `docs/quality/CHICAGOSHOTS_VISUAL_WORKSPACE_20261209.md` for provider dependencies.
 
 - **December 9, 2026 - ChicagoShots operating workspace (build292).** Week-over-week Metricool reporting, exact website requests in Inbox, read-only NexProspex contacts and Studio production evidence, a staff month calendar with native Google connection, and ledger-backed cash flow, invoices and PhantomBot review. Original Studio records are retained. Google Calendar still requires its workspace authorization.

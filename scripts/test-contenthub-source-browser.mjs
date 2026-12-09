@@ -7,21 +7,30 @@ import { fileURLToPath } from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url)),artifacts=path.join(root,'tmp/content-source-browser',new Date().toISOString().replace(/[:.]/g,'-'));mkdirSync(artifacts,{recursive:true});
 const chrome=[process.env.CHROME_PATH,'C:/Program Files/Google/Chrome/Application/chrome.exe','/usr/bin/chromium'].filter(Boolean).find(existsSync);assert.ok(chrome);
 const build = readFileSync(path.join(root, 'app/js/contenthub.js'), 'utf8').match(/store\.js\?v=(phantom-live-\d{8}-\d+)/u)[1];
-const html=`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app/phantom.css"><link rel="stylesheet" href="/app/creator-studio.css"><main id="content"></main><script type="module">
-import{renderContentHub}from'/app/js/contenthub.js?v=${build}';import{ctx,session}from'/app/js/store.js?v=${build}';
+const html=`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app/phantom.css"><link rel="stylesheet" href="/app/creator-studio.css"><link rel="stylesheet" href="/app/content-drafts.css"><main id="content"></main><script type="module">
+import{renderContentHub}from'/app/js/contenthub.js?v=${build}';import{ctx,session,workspaceStorageGetItem,workspaceStorageSetItem}from'/app/js/store.js?v=${build}';import{createContentDraft}from'/app/js/content-draft-variants.js?v=${build}';
 const originalFetch=window.fetch.bind(window),tenant='client-chicagoshots',image='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
 window.qa={checks:[],requests:[],mode:'offline',deniedRead:false};const check=(value,label)=>{if(!value)throw Error(label);qa.checks.push(label);},q=s=>document.querySelector(s),wait=ms=>new Promise(resolve=>setTimeout(resolve,ms)),until=async(fn,label)=>{for(let i=0;i<150;i++){if(fn())return;await wait(20);}throw Error(label);};
 const row={id:'synthetic-original',owner_scope:tenant,original_name:'Actual saved source.png',mime_type:'image/png',version:1,created_at:'2026-12-07T10:00:00Z'};
 window.fetch=async(url,init={})=>{const target=String(url);if(!target.startsWith('/'))return originalFetch(url,init);qa.requests.push({url:target,method:init.method||'GET'});
  if(target.startsWith('/phantom-ai/content/assets')){if(qa.mode==='offline')return new Response('source offline',{status:503});if(qa.mode==='denied')return{ok:false,status:403,body:{cancel(){return Promise.resolve();}},json(){qa.deniedRead=true;return new Promise(()=>{});}};return Response.json({ok:true,tenant_id:tenant,...(target.includes('/file?')?{asset:row,image}:{assets:[row]})});}
+ if(target==='/api/business-workspaces/metricool-publisher')return Response.json({ok:true,tenant_id:tenant,canManage:true,connection:{version:0,state:'disconnected',brands:[],accounts:[]},submissions:[]});
  if(target.startsWith('/phantom-ai/ops/social-publishing'))return Response.json({ok:true,tenant_id:tenant,publications:[],connectors:[]});
  return new Response('synthetic unavailable',{status:503});};
 try{
  localStorage.clear();sessionStorage.clear();session.set({sessionId:'synthetic-content',token:'synthetic-content',userId:'synthetic-owner'});ctx.session={database:true,orgId:tenant,orgRole:'owner',userId:'synthetic-owner',sessionId:'synthetic-content'};
- const mount=()=>renderContentHub(q('#content'),{esc:s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),notify:()=>{}});mount();
+ const notices=[];
+ const mount=()=>renderContentHub(q('#content'),{esc:s=>String(s).replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])),notify:(title,message)=>notices.push(message)});mount();
+ const handoff=(tab,assetId)=>{workspaceStorageSetItem('pf.contenthub.openTab.v1',tab);workspaceStorageSetItem('pf.contenthub.openAsset.v1',assetId);mount();};
  check(q('[data-ch-tab="library"]').getAttribute('aria-pressed')==='true'&&q('[data-ch-library-kind="all"] strong').textContent==='—','ChicagoShots lands on the library, marking counts unknown during loading');
  q('[data-ch-tab="publish"]').click();
- await until(()=>q('[data-ch-pub-caption]'),'Publish did not mount');await wait(50);
+ await until(()=>q('.draft-publisher-setup'),'Metricool Publish did not mount');
+ check(q('[aria-label="Publishing method"] h3').textContent==='Publish with Metricool'&&q('.draft-publisher-setup').open&&!q('[data-ch-pub-caption]')&&!qa.requests.some(row=>row.url.startsWith('/api/content-publications?')),'Publish opens the existing Metricool composer and reads no direct publishing history');
+ check(q('[data-draft-review]').disabled&&!q('.draft-confirm'),'A disconnected Metricool publisher cannot review or submit a schedule');
+ q('[data-ch-tab="calendar"]').click();check(!!q('[data-ch-plan-metricool]'),'Planner exposes the Metricool scheduling path');q('[data-ch-plan-metricool]').click();
+ await until(()=>q('.draft-publisher-setup'),'Planner did not open Metricool Publish');
+ q('[data-ch-publish-method="direct"]').click();
+ await until(()=>q('[data-ch-pub-caption]'),'Direct publishing did not mount');await wait(50);
  check(q('[data-ch-pub-caption]').value===''&&q('[data-ch-pub-cta]').value==='','new post has no invented caption or call invitation');
  check(q('.ch-pub-preview-caption').textContent.includes('Your caption preview appears here')&&!q('.ch-pub-preview-card').textContent.includes('Human-approved')&&!q('.ch-pub-preview-card').textContent.includes('#PhantomForce'),'blank preview has an honest placeholder without invented approval or branding');
  q('[data-ch-pub-ai]').click();check(q('[data-ch-pub-caption]').value==='','Write caption without brief/source does not invent content');
@@ -36,6 +45,20 @@ try{
  check(!!q('[data-ch-asset-id="synced-synthetic-original"] img')&&!q('[data-ch-sync-assets]').textContent.includes('Retry'),'explicit Retry shows actual returned original with preview');
  check(q('[data-ch-library-kind="image"] strong').textContent==='1'&&q('[data-ch-library-kind="video"] strong').textContent==='0','library counts follow real returned media types');
  q('[data-ch-library-kind="video"]').click();check(!q('[data-ch-asset-id]')&&q('.ch-library-empty').textContent.includes('No videos in this view'),'video count filters thumbnails');q('[data-ch-library-kind="all"]').click();
+ const workingKey='pf.contenthub.composition.v1:synthetic-owner',draftsKey='pf.contenthub.composition.drafts.v1:synthetic-owner';
+ const pending=createContentDraft({shared:{caption:'Existing campaign'},publisherAttempt:{expectedVersion:3,requestId:'A'.repeat(43),reviewId:'R'.repeat(43),digest:'f'.repeat(64),tenantId:tenant,userId:'synthetic-owner',sessionId:'synthetic-content'}});
+ workspaceStorageSetItem(workingKey,JSON.stringify(pending));
+ handoff('publish','synced-synthetic-original');
+ await until(()=>q('[data-draft-media="synthetic-original"]')?.checked,'Media Lab or Phantom AI handoff did not select the saved original in Metricool');
+ check(q('[aria-label="Publishing method"] h3').textContent==='Publish with Metricool'&&q('.draft-media-order li span').textContent==='Actual saved source'&&q('[data-draft-field="caption"]').value==='','Publish handoff opens a fresh Metricool draft with the exact workspace original');
+ const working=JSON.parse(workspaceStorageGetItem(workingKey)),previous=JSON.parse(workspaceStorageGetItem(draftsKey)).find(draft=>draft.id===pending.id);
+ check(working.id!==pending.id&&working.shared.mediaIds.join()===row.id&&previous.shared.caption===pending.shared.caption&&JSON.stringify(previous.publisherAttempt)===JSON.stringify(pending.publisherAttempt)&&!!q('[data-draft-resume="'+pending.id+'"]'),'Opening another draft preserves the previous scheduling attempt in saved drafts');
+ handoff('publish','other-workspace-original');
+ await until(()=>q('[data-draft-media="synthetic-original"]')?.checked,'A missing source interrupted the current Metricool draft');
+ check(q('[data-draft-media="synthetic-original"]').checked&&notices.at(-1).includes('could not be found')&&JSON.parse(workspaceStorageGetItem(workingKey)).id===working.id,'An unavailable asset cannot replace the current draft or fall back to direct publishing');
+ handoff('library','synced-synthetic-original');
+ check(q('[data-ch-tab="library"]').getAttribute('aria-pressed')==='true'&&!!q('[data-ch-lb-canvas]')&&!q('[data-draft-review]'),'Quick editor handoff opens the selected image in Deliverables');
+ q('button[data-ch-lb-close]').click();
  qa.mode='denied';q('[data-ch-sync-assets]').click();await until(()=>!q('[data-ch-asset-id]')&&q('[data-ch-sync-assets]'),'current denial did not purge private output');check(!qa.deniedRead&&q('#content').textContent.includes('Current workspace access is required'),'current held403 clears private DOM without reading denied body');
  check(qa.requests.every(row=>row.method==='GET'),'fixture makes no publication/upload/provider write');qa.ok=true;
 }catch(error){qa.error=error.stack;qa.ok=false;}window.fixtureDone=true;
