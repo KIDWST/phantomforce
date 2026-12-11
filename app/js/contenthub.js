@@ -1,4 +1,4 @@
-import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261209-295";
+import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261211-296";
 /* PhantomForce — Creator Hub: ideas, drafts, publishing, and planning for
    turning Media Lab assets or local uploads into real post records.
 
@@ -10,27 +10,27 @@ import {
   freshEditState, applyFilterPreset, renderBaseFrame,
   addBokehSpot, removeBokehSpotNear, removeBokehSpotAt, nearestBokehSpot, moveBokehSpot, resizeBokehSpot,
   setBokehMask, freshTextStyle, TEXT_FONTS, TEXT_PRESETS, applyTextPreset,
-} from "./imagefilters.js?v=phantom-live-20261209-295";
-import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261209-295";
-import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261209-295";
-import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261209-295";
-import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261209-295";
-import { renderAudienceContentEvidence } from "./social-audience-insights.js?v=phantom-live-20261209-295";
-import { createPublishAttemptController } from "./social-publish-attempt.js?v=phantom-live-20261209-295";
+} from "./imagefilters.js?v=phantom-live-20261211-296";
+import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261211-296";
+import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261211-296";
+import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261211-296";
+import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261211-296";
+import { renderAudienceContentEvidence } from "./social-audience-insights.js?v=phantom-live-20261211-296";
+import { createPublishAttemptController } from "./social-publish-attempt.js?v=phantom-live-20261211-296";
 import {
   freshComposition, compositionSnapshot, restoreComposition, addImageLayer, replaceImageLayerSource, addTextLayer, addColorLayer,
   duplicateLayer, removeSelectedLayers, moveLayerOrder, selectedLayers, selectLayer, selectAllLayers,
   loadCompositionImages, renderComposition, drawCompositionOverlay, drawDetectedSubjectOverlay, canvasPoint, hitTestLayer, hitTestResizeHandle,
   setCanvasPreset, zoomComposition, canvasPointToLayer, layerPointToCanvas,
   imageEditSnapshot, restoreImageEditSnapshot, pushEditorSnapshot,
-} from "./content-editor.js?v=phantom-live-20261209-295";
+} from "./content-editor.js?v=phantom-live-20261211-296";
 import {
   currentTenantId, currentWs, ctx, session, store, visible, workspaceStorageGetItem, workspaceStorageRemoveItem, workspaceStorageSetItem, wsName,
-} from "./store.js?v=phantom-live-20261209-295";
-import { socialConnectorsFromResponse, socialAccountConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261209-295";
-import { mountDeliverablesHandoff } from "./deliverables-handoff.js?v=phantom-live-20261209-295";
-import { mountContentDraftWorkspace, remapDraftMedia } from "./content-draft-composer.js?v=phantom-live-20261209-295";
-import { createContentDraft, normalizeContentDraft } from "./content-draft-variants.js?v=phantom-live-20261209-295";
+} from "./store.js?v=phantom-live-20261211-296";
+import { socialConnectorsFromResponse, socialAccountConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261211-296";
+import { mountDeliverablesHandoff } from "./deliverables-handoff.js?v=phantom-live-20261211-296";
+import { mountContentDraftWorkspace, remapDraftMedia } from "./content-draft-composer.js?v=phantom-live-20261211-296";
+import { createContentDraft, normalizeContentDraft } from "./content-draft-variants.js?v=phantom-live-20261211-296";
 
 const CH_KEY = "pf.contenthub.v2";
 const CH_LEGACY_SEED_QUARANTINE_KEY = "pf.contenthub.legacySeedQuarantine.v1";
@@ -4656,7 +4656,19 @@ function analyticsAudienceEvidence(insights = {}) {
   return renderAudienceContentEvidence(visibleAudienceInsights(insights));
 }
 
-function analyticsReadinessCopy({ hasLiveMetrics, configuredCount, oauthReadyCount, totalCount }) {
+function analyticsReadinessCopy({ hasLiveMetrics, configuredCount }) {
+  if (analyticsConnectorState.verificationError) return {
+    tone: "setup",
+    title: "Channel status is unavailable",
+    body: "Try the status check again.",
+    action: '<button class="btn" type="button" data-an-retry>Retry status check</button>',
+  };
+  if (!analyticsConnectorState.loaded) return {
+    tone: "setup",
+    title: "Checking direct accounts…",
+    body: "",
+    action: "",
+  };
   if (hasLiveMetrics) {
     return {
       tone: "live",
@@ -4673,32 +4685,21 @@ function analyticsReadinessCopy({ hasLiveMetrics, configuredCount, oauthReadyCou
       action: `<button class="btn btn-primary" type="button" data-an-sync-all>${analyticsConnectorState.loading ? "Syncing…" : "Sync live feed"}</button>`,
     };
   }
-  if (oauthReadyCount) {
-    return {
-      tone: "ready",
-      title: "Accounts are ready to connect.",
-      body: "Use the signed-in browser once per channel. Meta uses your personal login only to find Pages and Instagram business assets; personal profile posting is blocked.",
-      action: `<button class="btn btn-primary" type="button" data-an-connect-all>${analyticsConnectorState.loading ? "Connecting…" : "Connect all accounts"}</button>`,
-    };
-  }
   return {
     tone: "setup",
-    title: "Social providers need one-time setup.",
-    body: canManageSocialOAuthApps()
-      ? "Configure each provider app once in Connection Settings. Then authorize the account in Social accounts."
-      : "A workspace owner must configure the provider apps before account sign-in can open.",
-    action: `<button class="btn btn-primary" type="button" data-an-provider-setup>${canManageSocialOAuthApps() ? "Configure providers" : "Open connection settings"}</button>`,
+    title: "No direct accounts reporting",
+    body: "Social accounts shows which providers support direct reporting for this workspace.",
+    action: '<button class="btn" type="button" data-an-provider-setup>Manage social accounts</button>',
   };
 }
 
-function analyticsReadinessPanel({ displayAccounts, liveApiRows, configuredCount, oauthReadyCount, hasLiveMetrics, esc }) {
-  const totalCount = displayAccounts.length || 1;
-  const copy = analyticsReadinessCopy({ hasLiveMetrics, configuredCount, oauthReadyCount, totalCount });
+function analyticsReadinessPanel({ configuredCount, hasLiveMetrics }) {
+  const copy = analyticsReadinessCopy({ hasLiveMetrics, configuredCount });
   return `<section class="an-readiness an-readiness-slim is-${copy.tone}" aria-label="Social live feed readiness">
     <div class="an-readiness-main">
-      <p class="ch-eyebrow">Live feed setup</p>
+      <p class="ch-eyebrow">Direct account status</p>
       <h3>${copy.title}</h3>
-      <p>${copy.body}</p>
+      ${copy.body ? `<p>${copy.body}</p>` : ""}
     </div>
     <div class="an-readiness-action">${copy.action}</div>
   </section>`;
@@ -4711,7 +4712,11 @@ function wireAnalyticsActions(el, accounts, opts) {
     analyticsNotice = account ? `Syncing ${account.name}…` : "Syncing the selected account…";
     await refreshLiveAnalytics(el, accounts, opts, { force: true, accountKey: button.dataset.anSync });
   });
-  for (const selector of ["[data-an-provider-setup]", "[data-an-oauth]", "[data-an-connect-all]"]) {
+  el.querySelector("[data-an-retry]")?.addEventListener("click", event => {
+    event.currentTarget.disabled = true;
+    void refreshLiveAnalytics(el, accounts, opts, { force: true });
+  });
+  for (const selector of ["[data-an-provider-setup]", "[data-an-oauth]"]) {
     el.querySelectorAll(selector).forEach(button => button.onclick = () => {
       window.location.hash = "#page/business-social";
     });
@@ -4776,7 +4781,7 @@ export function renderAnalytics(el, opts = {}, renderOptions = {}) {
       <div class="an-visual-grid an-top-visual-grid">
         <section class="ch-card an-trend-card">
           <div class="ch-card-h"><div><p class="ch-eyebrow">Performance trend</p><h3>Daily platform history</h3></div><span class="an-live-label">${hasLiveApiMetrics ? "Platform data" : hasLiveMetrics ? "Saved reports" : "Waiting for social data"}</span></div>
-          ${analyticsChart(chartRows, { title: hasLiveMetrics ? "No daily history reported" : "No social analytics connected yet", body: hasLiveMetrics ? "Current totals and lifetime video counts appear below. A daily trend requires dated daily metrics." : "Connect a social account and live platform data will fill this chart. Local uploads are not counted here." })}
+          ${analyticsChart(chartRows, { title: hasLiveMetrics ? "No daily history reported" : "No direct account reports", body: hasLiveMetrics ? "Current totals and lifetime video counts appear below. A daily trend requires dated daily metrics." : "This chart uses platform reports. Local uploads are not counted here." })}
         </section>
         <section class="ch-card an-coverage-card">
           <p class="ch-eyebrow">Data coverage</p>
@@ -4786,23 +4791,19 @@ export function renderAnalytics(el, opts = {}, renderOptions = {}) {
       <div class="ch-kpis an-kpis">
         ${hasLiveMetrics
           ? analyticsMetricKpis(totals, displayAccounts.length)
-          : `${kpi("Live channels", `0/${displayAccounts.length}`, "platform reporting")}${kpi("Ready", K(oauthReadyCount), "connections available")}${kpi("Connected", K(configuredCount), "accounts reporting")}${kpi("Next step", "Connect", "choose a platform below")}`}
+          : analyticsConnectorState.loaded && !analyticsConnectorState.verificationError
+            ? `${kpi("Reports available", K(liveRows.length), "platform reporting")}${kpi("Connected", K(configuredCount), "direct accounts")}${kpi("Ready", K(oauthReadyCount), "connections available")}`
+            : ""}
       </div>
       <section class="an-hero">
         <div>
           <p class="ch-eyebrow">Social media analytics</p>
-          <h3>${hasLiveApiMetrics ? "Official social analytics are reporting." : "Connect your social accounts to start the live feed."}</h3>
-          <p>${hasLiveApiMetrics ? "Connected accounts report the metrics shown below. Views, impressions, reach and likes retain their own definitions and reporting windows. Local media files, drafts, and uploads are not counted as social performance." : hasLiveMetrics ? "Saved reports are available below with their reporting limits. They do not establish a live connection. Connect an account for current platform data." : "Connect YouTube, Instagram, Facebook, TikTok, X, LinkedIn, or Pinterest once. PhantomForce syncs real metrics and keeps publishing approval-gated."}</p>
-        </div>
-      </section>
-      <section class="an-toolbar" aria-label="Live analytics actions">
-        <div class="an-hero-actions">
-          ${analyticsReadinessCopy({ hasLiveMetrics: hasLiveApiMetrics, configuredCount, oauthReadyCount, totalCount: displayAccounts.length || 1 }).action}
-          <span class="an-src">${svgIc("up")} ${liveApiRows.length}/${displayAccounts.length} live · ${configuredCount}/${displayAccounts.length} connected · ${oauthReadyCount}/${displayAccounts.length} ready</span>
+          <h3>${hasLiveApiMetrics ? "Official social analytics are reporting." : hasLiveMetrics ? "Saved social reports" : "Direct account reports"}</h3>
+          ${hasLiveMetrics ? `<p>${hasLiveApiMetrics ? "Views, impressions, reach and likes retain their own definitions and reporting windows." : "Saved reports show the last available measurements."}</p>` : ""}
         </div>
       </section>
       ${analyticsNotice || analyticsConnectorState.error ? `<div class="an-flash">${esc(analyticsNotice || analyticsConnectorState.error)}</div>` : ""}
-      ${analyticsReadinessPanel({ displayAccounts, liveApiRows, configuredCount, oauthReadyCount, hasLiveMetrics: hasLiveApiMetrics, esc })}
+      ${analyticsReadinessPanel({ configuredCount, hasLiveMetrics: hasLiveApiMetrics })}
       <section class="ch-card an-engagement-card">
         <div class="ch-card-h"><div><p class="ch-eyebrow">Channel comparison</p><h3>Interactions by reporting scope</h3></div></div>
         <div class="ch-bars">${analyticsInteractionComparison(feedRows, esc)}</div>
@@ -4811,7 +4812,7 @@ export function renderAnalytics(el, opts = {}, renderOptions = {}) {
       ${analyticsAudienceEvidence(audienceInsightsState.data || {}, esc)}
       <div class="an-section-head" data-an-sources><div><p class="ch-eyebrow">Sources</p><h3>Social account connections</h3></div><span>Reported metrics and coverage</span></div>
       <section class="an-channel-list" aria-label="Social analytics channels">
-        ${feedRows.map((row) => accountAnalyticsRow(row, esc)).join("")}
+        ${feedRows.filter((row) => row.feed || analyticsConnectorState.loaded && !analyticsConnectorState.verificationError && connectorStatus(row.account.id)?.configured).map((row) => accountAnalyticsRow(row, esc)).join("")}
       </section>
     </div>`;
   wireAnalyticsActions(el, accounts, opts);

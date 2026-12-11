@@ -1,5 +1,5 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261209-295";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261209-295";
+import { currentWs, session } from "./store.js?v=phantom-live-20261211-296";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261211-296";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;

@@ -16,9 +16,9 @@ assert.match(settings, /PhantomForce brain[\s\S]*PhantomBot brain/u, "The connec
 assert.match(settings, /data-bridge-ai-form[\s\S]*Build with PhantomBot[\s\S]*data-bridge-custom-manual/u, "New bridge setup must offer AI-guided and manual paths.");
 assert.match(settings, /Keep the bridge in setup until a real authenticated health check proves it is active/u, "AI-guided setup must preserve connection truth.");
 
-assert.match(connections, /Active first[\s\S]*Configured connections/u, "Configured connections must be shown before the connector catalogue.");
+assert.match(connections, /Configured connections[\s\S]*connectionOverview\(\)[\s\S]*Browse account providers/u, "Configured connections must be shown before the connector catalogue.");
 assert.match(connections, /\.sort\(\(a, b\)[\s\S]*connected: 0/u, "Active connections must sort before checking or attention states.");
-assert.match(connections, /Brain routes[\s\S]*What powers your workspace/u, "Connector control must show brain routes at the top.");
+assert.match(connections, /<details class="set-connect-group" data-connection-brain-routes><summary>Brain routes<\/summary>[\s\S]*brainRoutes\.map\(brainRouteCard\)/u, "Brain routes remain available through their own disclosure.");
 
 assert.match(phantomBot, /BRIDGE_PROMPT_KEY[\s\S]*Bridge setup brief is ready/u, "PhantomBot must receive the guided bridge setup brief.");
 assert.match(css, /\.set-bridge-product-grid[\s\S]*\.set-connect-active-grid/u, "Bridge and active-connector layouts must have dedicated responsive styling.");

@@ -63,7 +63,7 @@ export function customerConnectionCatalog(tenantId: string) {
         ? "No action needed."
         : brokerConfigured
           ? "Sign in with the provider and approve the requested access."
-          : "Platform owner: configure the secure account broker URL and signing secret, then run Diagnose & recheck all.",
+          : "Configure the secure account broker URL and signing secret, then select Check connection status.",
       ownerActionRequired: !connected && !brokerConfigured,
       requestedAt: request?.requestedAt || null,
       connected,

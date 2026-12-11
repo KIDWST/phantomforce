@@ -10,7 +10,7 @@ import {
   addMemory, toggleMemoryRemember, forgetMemory, forgetChatHistory, memoryStats, memoryRetention, chatHistoryStats, chatHistoryRetention,
   session, currentTenantId,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261209-295";
+} from "./store.js?v=phantom-live-20261211-296";
 import {
   isDatabaseSession, canManageActiveOrg, fetchServerApprovals, fetchOrgRuns, decideServerRun,
   activeOrgId,
@@ -18,19 +18,19 @@ import {
   fetchOrgCrm, saveOrgCrmSettings, createOrgCrmContact, pullOrgCrmContacts, updateOrgCrmContact, deleteOrgCrmContact,
   captureOrgCrmScope, isOrgCrmScopeCurrent, assertOrgCrmScope,
   proposeWorkGraphAction, fetchWorkGraphActions,
-} from "./orgs.js?v=phantom-live-20261209-295";
+} from "./orgs.js?v=phantom-live-20261211-296";
 import {
   proposalServerAvailable, loadProposals,
   createProposal as createServerProposal,
   updateProposal as updateServerProposal,
   deleteProposal as deleteServerProposal,
-} from "./proposalpipeline.js?v=phantom-live-20261209-295";
+} from "./proposalpipeline.js?v=phantom-live-20261211-296";
 import {
   approvalServerAvailable, loadWorkspaceApprovals,
   createWorkspaceApproval as createServerWorkspaceApproval,
   decideWorkspaceApproval as decideServerWorkspaceApproval,
   deleteWorkspaceApproval as deleteServerWorkspaceApproval,
-} from "./approvalpipeline.js?v=phantom-live-20261209-295";
+} from "./approvalpipeline.js?v=phantom-live-20261211-296";
 import {
   financeServerAvailable, loadFinanceLedger,
   createFinanceTransaction as createServerFinanceTransaction,
@@ -38,12 +38,12 @@ import {
   reconcileFinanceLedgerTransaction as reconcileServerFinanceTransaction,
   voidFinanceLedgerTransaction as voidServerFinanceTransaction,
   financeContentKey,
-} from "./financeledger.js?v=phantom-live-20261209-295";
-import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261209-295";
-import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261209-295";
-import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261209-295";
-import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261209-295";
-import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261209-295";
+} from "./financeledger.js?v=phantom-live-20261211-296";
+import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261211-296";
+import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261211-296";
+import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261211-296";
+import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261211-296";
+import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261211-296";
 
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const title = (s) => String(s || "").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -1662,7 +1662,7 @@ function syncCrmEmailConnection(ws, rerender) {
     fallbackTimer = window.setTimeout(() => resolve({
       state: "error",
       provider: "",
-      message: "Inbox status could not be verified. Open Settings to reconnect safely.",
+      message: "The inbox status check timed out. Use Connection settings to check again.",
       sendReady: false,
       trackingReady: false,
       replySyncReady: false,
@@ -1672,7 +1672,7 @@ function syncCrmEmailConnection(ws, rerender) {
     Object.assign(crmEmailUi, snapshot);
   }).catch(() => {
     crmEmailUi.state = "error";
-    crmEmailUi.message = "Inbox status could not be checked. Open Settings to reconnect safely.";
+    crmEmailUi.message = "Inbox status is unavailable. Use Connection settings to check again.";
   }).finally(() => {
     window.clearTimeout(fallbackTimer);
     crmEmailUi.loading = false;
@@ -1714,8 +1714,10 @@ function renderRelationships(el, rerender) {
   const emailConnected = crmEmailUi.state === "connected";
   const emailAvailable = crmEmailUi.state === "available";
   const emailChecking = crmEmailUi.state === "checking" && crmEmailUi.loading;
+  const emailStatusUnavailable = crmEmailUi.state === "error";
   const preferredEmail = settings.brain?.autopilot?.preferredEmailProvider === "outlook" ? "Outlook" : "Gmail";
-  const setupBlockerCount = autopilotRunning ? 0 : Math.max(autopilotBlockers.length, emailConnected ? 0 : 1);
+  const inboxSetupNeeded = emailAvailable || crmEmailUi.state === "configuration_required";
+  const setupBlockerCount = autopilotRunning ? 0 : Math.max(autopilotBlockers.length, Number(inboxSetupNeeded));
   const emailTitle = autopilotRunning
     ? "Autopilot running — only exceptions need you"
     : emailConnected
@@ -1724,7 +1726,7 @@ function renderRelationships(el, rerender) {
       ? "Inbox ready to connect"
       : emailChecking
         ? "Checking inbox connection"
-        : `${preferredEmail} connection required`;
+        : emailStatusUnavailable ? "Inbox status unavailable" : `${preferredEmail} connection required`;
   const emailDetail = autopilotRunning
     ? "PhantomBot qualifies, sends under the standing account policy, watches provider receipts, schedules follow-ups, and stops on replies, opt-outs, or bounces."
     : autopilotBlockers[0]
@@ -3552,7 +3554,7 @@ function renderMemory(el, rerender) {
       if (!brainPanel.open || brainPanel.dataset.mounted) return;
       brainPanel.dataset.mounted = "1";
       const mount = brainPanel.querySelector("[data-memory-brain-mount]");
-      import("./brain.js?v=phantom-live-20261209-295")
+      import("./brain.js?v=phantom-live-20261211-296")
         .then((mod) => { if (mount && mount.isConnected) mod.renderPhantomBrain(mount); })
         .catch(() => { if (mount) mount.innerHTML = `<p class="ws-note">The brain panel could not load. Check that the backend on the admin PC is running, then reopen this section.</p>`; });
     });

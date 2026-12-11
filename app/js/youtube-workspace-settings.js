@@ -1,7 +1,7 @@
 /* Native channel connections use their own versioned records. No provider data
    is copied into the legacy social-account catalog or browser persistence. */
-import { currentTenantId, session } from "./store.js?v=phantom-live-20261209-295";
-import { createYouTubeWorkspaceClient, createYouTubePopupFlow } from "./youtube-workspace-client.js?v=phantom-live-20261209-295";
+import { currentTenantId, session } from "./store.js?v=phantom-live-20261211-296";
+import { createYouTubeWorkspaceClient, createYouTubePopupFlow } from "./youtube-workspace-client.js?v=phantom-live-20261211-296";
 
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const date = value => { const time = Date.parse(value || ""); return Number.isFinite(time) ? new Date(time).toLocaleString() : "Not synced yet"; };

@@ -14,6 +14,9 @@ const chrome = [process.env.CHROME_PATH, 'C:\\Program Files\\Google\\Chrome\\App
 assert.ok(chrome, 'Chrome is required for the isolated fixture.');
 const tenant = 'client-chicagoshots', prefix = '/api/business-workspaces/metricool', state = 'S'.repeat(43), attemptId = 'A'.repeat(43),
   brands = [{ id: 'synthetic-other-brand', name: 'Other synthetic brand' }, { id: 'synthetic-chicagoshots-brand', name: 'ChicagoShots fixture <img src=x>' }];
+const legacyDomainKey = `pf.analytics.lastDomain.v2::workspace::${tenant}`;
+const chicagoShotsDomainKey = `pf.analytics.lastDomain.v3::workspace::${tenant}`;
+const otherDomainKey = 'pf.analytics.lastDomain.v2::workspace::phantomforce';
 let origin, browser, cdp, checks = 0; const documents = new Map(), requests = [], external = [], serverErrors = [], layouts = [];
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms)), check = (value, label) => { assert.ok(value, label); checks++; };
 function doc(key) { if (!documents.has(key)) documents.set(key, { version: 0, state: 'disconnected', brands: [], selectedBrand: null, report: null, reports: [], pending: false, canManage: true, status: 200, held: [] }); return documents.get(key); }
@@ -33,19 +36,27 @@ ${full ? "import {renderUnifiedAnalytics} from '/app/js/analytics-hub.js';" : ''
 const handlers=new Map();window.qa={tenant:${JSON.stringify(tenant)},token:'synthetic-metricool-login',session:'synthetic-metricool-session',identity:'synthetic-metricool-owner',key:${JSON.stringify(key)},order:[],signals:[],headersReceived:0,bodyReads:0,popup:null,
  facade:{location:{origin:${JSON.stringify(host)}},open(){qa.order.push('popup');qa.popup={closed:false,location:{replace(url){qa.popup.url=url}},close(){qa.popup.closed=true}};return qa.popup},addEventListener(name,fn){if(!handlers.has(name))handlers.set(name,new Set());handlers.get(name).add(fn)},removeEventListener(name,fn){handlers.get(name)?.delete(fn)}},
  emit(name,value){for(const fn of [...(handlers.get(name)||[])])fn(value)},callback(patch={}){qa.emit('message',{origin:qa.facade.location.origin,source:qa.popup,data:{type:'phantomforce:metricool:callback',state:${JSON.stringify(state)},code:'synthetic-owned-code'},...patch})},
- mount(){qa.controller=${full ? 'renderUnifiedAnalytics' : 'renderMetricoolAnalytics'}(document.querySelector('#mount'),{getTenant:()=>qa.tenant,getToken:()=>qa.token,getSessionId:()=>qa.session,getIdentity:()=>qa.identity,initialDomain:${full ? 'undefined' : "'metricool'"},workspaceName:'ChicagoShots',initialView:'overview',hydrateOnOpen:${key.startsWith('auto-')},windowObject:qa.facade,fetcher:(url,options)=>{qa.order.push(url);qa.signals.push(options.signal);return fetch(url,{...options,headers:{...options.headers,'x-fixture-case':qa.key}}).then(response=>{qa.headersReceived++;const stream=response.body;if(stream){const getReader=stream.getReader.bind(stream);Object.defineProperty(stream,'getReader',{value(...args){qa.bodyReads++;return getReader(...args)}})}return response})}})}};qa.mount();
+ mount(){qa.controller=${full ? 'renderUnifiedAnalytics' : 'renderMetricoolAnalytics'}(document.querySelector('#mount'),{getTenant:()=>qa.tenant,getToken:()=>qa.token,getSessionId:()=>qa.session,getIdentity:()=>qa.identity,initialDomain:${full ? 'undefined' : "'metricool'"},workspaceName:'ChicagoShots',initialView:'overview',hydrateOnOpen:${key.startsWith('auto-')},windowObject:qa.facade,fetcher:(url,options)=>{qa.order.push(url);qa.signals.push(options.signal);return fetch(url,{...options,headers:{...options.headers,'x-fixture-case':qa.key}}).then(response=>{qa.headersReceived++;const stream=response.body;if(stream){const getReader=stream.getReader.bind(stream);Object.defineProperty(stream,'getReader',{value(...args){qa.bodyReads++;return getReader(...args)}})}return response})}})}};
+${key === 'full-legacy-preference' ? `localStorage.setItem(${JSON.stringify(legacyDomainKey)},'social');` : ''}qa.mount();
 </script></body></html>`; }
 const server = createServer((request, response) => { void (async () => {
   const url = new URL(request.url, origin), json = (status, value) => { if (!response.destroyed) { response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); } };
   if (url.pathname === '/qa') { const key = url.searchParams.get('case'), host = url.searchParams.get('host') || 'https://app.phantomforce.online'; doc(key); response.writeHead(200, { 'content-type': 'text/html' }); response.end(html(key, host)); return; }
-  const stubs = { '/app/js/store.js': 'export const store={};export const session={token:()=>qa.token,get:()=>({sessionId:qa.session})};export const currentTenantId=()=>qa.tenant;export const moneyView=()=>({});export const fmtMoney=String;export const workspaceStorageGetItem=()=>null;export const workspaceStorageSetItem=()=>{};', '/app/js/contenthub.js': 'export const renderAnalytics=()=>{};export const productAnalyticsRows=()=>[];export const K=String;export const kpi=()=>"";', '/app/js/managedgrowth.js': 'export const mountManagedGrowthReport=()=>{};', '/app/js/competitor-intelligence.js': 'export const renderCompetitorIntelligence=()=>{};' };
+  const stubs = {
+    '/app/js/store.js': `export const store={};export const session={token:()=>qa.token,get:()=>({sessionId:qa.session})};export const currentTenantId=()=>qa.tenant;export const moneyView=()=>({transactions:[],cashIn:0,cashOut:0,pipeline:0,wonValue:0,netCash:0});export const fmtMoney=String;
+const key=base=>base+'::workspace::'+encodeURIComponent(currentTenantId());
+export const workspaceStorageGetItem=base=>localStorage.getItem(key(base));export const workspaceStorageSetItem=(base,value)=>localStorage.setItem(key(base),value);`,
+    '/app/js/contenthub.js': 'export const renderAnalytics=root=>{root.dataset.directSocialAnalytics=""};export const productAnalyticsRows=()=>[];export const K=String;export const kpi=()=>"";',
+    '/app/js/managedgrowth.js': 'export const mountManagedGrowthReport=()=>{};',
+    '/app/js/competitor-intelligence.js': 'export const renderCompetitorIntelligence=()=>{};',
+  };
   if (stubs[url.pathname]) { response.writeHead(200, { 'content-type': 'text/javascript' }); response.end(stubs[url.pathname]); return; }
   if (url.pathname.startsWith('/app/')) { const target = path.resolve(root, '.' + decodeURIComponent(url.pathname)); if (!target.startsWith(path.join(root, 'app') + path.sep)) return json(403, {});
     try { if (!statSync(target).isFile()) throw Error(); response.writeHead(200, { 'content-type': target.endsWith('.js') ? 'text/javascript' : 'text/css', 'cache-control': 'no-store' }); response.end(readFileSync(target)); } catch { json(404, {}); } return; }
   if (url.pathname === '/favicon.ico') { response.writeHead(204); response.end(); return; }
   const key = request.headers['x-fixture-case'], data = doc(key); let raw = ''; for await (const chunk of request) raw += chunk; const body = raw ? JSON.parse(raw) : undefined;
   requests.push({ key, path: url.pathname, method: request.method, body });
-  if (url.pathname === '/api/business-workspaces/analytics/sources') { assert.equal(request.method, 'GET'); assert.equal(request.headers.authorization, 'Bearer synthetic-metricool-login'); return json(200, {ok:true,tenant_id:tenant,canManage:true,revision:1,sources:[],candidates:[]}); }
+  if (url.pathname === '/api/business-workspaces/analytics/sources') { assert.equal(request.method, 'GET'); assert.equal(request.headers.authorization, 'Bearer synthetic-metricool-login'); return json(200, {ok:true,tenant_id:request.headers['x-phantomforce-business'],canManage:true,revision:1,sources:[],candidates:[]}); }
   if (!url.pathname.startsWith(prefix) || request.headers['x-phantomforce-business'] !== tenant || request.headers.authorization !== 'Bearer synthetic-metricool-login' || request.headers['x-phantomforce-session'] !== 'synthetic-metricool-session') return json(403, { ok: false });
   if (data.status !== 200) return json(data.status, { ok: false, error: 'PRIVATE_PROVIDER_DETAIL_NEVER_RENDER' });
   if (request.method === 'GET' && url.pathname === prefix) {
@@ -234,6 +245,32 @@ try {
     check(callsFor(full).filter(row=>row.path===prefix).length===before, width + ' shared-source parent repaint preserves mounted private charts without refetch');
     await capture('full-parent-' + width);
   }
+  const preference = 'full-legacy-preference';
+  ready(preference);
+  await visit(390, preference);
+  await until('document.querySelectorAll(".metricool-chart svg").length===3', 'Legacy preference still masks the Metricool charts');
+  check(await evaluate(`document.querySelector('[data-an-domain]').value==='metricool' && !document.querySelector('[data-direct-social-analytics]')`), 'An old ChicagoShots native selection opens Metricool without mounting direct social analytics');
+  const chooseDomain = domain => evaluate(`{const source=document.querySelector('[data-an-domain]');source.value=${JSON.stringify(domain)};source.dispatchEvent(new Event('change'));}`);
+  check(await evaluate(`document.querySelector('[data-an-domain] option[value="social"]').textContent==='Direct social analytics'`), 'The source selector distinguishes direct social analytics from Metricool');
+  await chooseDomain('social');
+  await evaluate('qa.mount()');
+  check(await evaluate(`document.querySelector('[data-an-domain]').value==='social' && document.querySelector('[data-direct-social-analytics]')`), 'An explicit ChicagoShots direct selection stays selected when Analytics is reopened');
+  check(await evaluate(`localStorage.getItem(${JSON.stringify(chicagoShotsDomainKey)})==='social' && localStorage.getItem(${JSON.stringify(legacyDomainKey)})==='social'`), 'The new selection is scoped and keeps the original preference intact');
+
+  await evaluate(`history.replaceState(null,'','?case=full-legacy-preference&analytics=metricool#page/analytics');qa.mount()`);
+  await until('document.querySelectorAll(".metricool-chart svg").length===3', 'An explicit Metricool link must open Metricool over a saved direct selection');
+  await chooseDomain('social');
+  await evaluate('qa.mount()');
+  check(await evaluate(`location.search==='?case=full-legacy-preference' && location.hash==='#page/analytics' && document.querySelector('[data-an-domain]').value==='social'`), 'A source change takes over from the Metricool link while preserving the page and its other parameters');
+
+  await evaluate(`localStorage.removeItem(${JSON.stringify(chicagoShotsDomainKey)});localStorage.setItem(${JSON.stringify(legacyDomainKey)},'money');qa.mount()`);
+  check(await evaluate(`document.querySelector('[data-an-domain]').value==='money'`), 'ChicagoShots retains a distinct earlier report choice');
+
+  const metricoolReads = callsFor(preference).filter(row => row.path === prefix).length;
+  await evaluate(`qa.tenant='phantomforce';localStorage.setItem(${JSON.stringify(otherDomainKey)},'intelligence');qa.mount()`);
+  await until(`document.querySelector('[data-an-domain]').value==='intelligence' && document.body.textContent.includes('0 shared custom sources')`, 'Another workspace lost its existing selection');
+  check(await evaluate(`!document.querySelector('[data-an-domain] option[value="metricool"]')`) && callsFor(preference).filter(row => row.path === prefix).length === metricoolReads, 'The ChicagoShots source and its requests stay out of other workspaces');
+  await evaluate(`[${[legacyDomainKey, chicagoShotsDomainKey, otherDomainKey].map(key => JSON.stringify(key)).join(',')}].forEach(key=>localStorage.removeItem(key))`);
   await cdp.settle(); check(!external.length && !serverErrors.length && !cdp.errors.length, 'All requests stayed loopback; no provider, server or uncaught product errors');
   check(await evaluate('localStorage.length===0&&sessionStorage.length===0'), 'No report, native login or OAuth state entered browser storage');
   check(requests.every(row => row.path === '/api/business-workspaces/analytics/sources' || row.path === prefix || ['/start', '/complete', '/accounts', '/select', '/refresh', '/disconnect'].some(suffix => row.path === prefix + suffix)), 'The fixture exercised no posting, scheduling or unrelated endpoints');

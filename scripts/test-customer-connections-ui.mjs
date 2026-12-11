@@ -13,7 +13,7 @@ const customerView = read("server/src/connectors/social-customer-view.ts");
 const customerSurface = [center, social, accounting, planner, account].join("\n");
 
 assert.match(settings, /label: "Connections"/u);
-assert.match(center, /One-click connections/u);
+assert.match(center, /Check connection status/u);
 assert.match(center, /data-connection-start/u);
 assert.match(center, /\/api\/connections\/start/u);
 assert.match(center, /configuration_required/u);
@@ -27,7 +27,7 @@ assert.match(center, /data-connection-group="\$\{esc\(group\)\}"/u,
   "A CRM deep link must be able to open and focus the Email connector group.");
 assert.match(center, /focusMode = focusGroup === "Email"[\s\S]*Inbox automation · Focused setup[\s\S]*Show all connections/u,
   "A CRM email deep link must become a focused inbox-automation flow with a clear return path.");
-assert.match(center, /connectionGroups\(focusGroup, \{ onlyFocus: focusMode \}\)/u,
+assert.match(center, /connectionGroups\(focusGroup, \{ onlyFocus: focusMode, expanded: expandedGroups \}\)/u,
   "Focused inbox setup must omit unrelated connector groups.");
 assert.match(settings, /settings settings-operator \$\{connectionFocus \? "is-connection-focus" : ""\}/u,
   "Focused inbox setup must remove the unrelated settings category rail.");
@@ -70,11 +70,15 @@ let tenant = "fixture-a";
 let authIdentity = "fixture-session-a";
 let nextFetch;
 let fetchCount = 0;
-const api = runInNewContext(center.replace(/^import .*;\r?$/gmu, "").replace(/^export /gmu, "") + "\n({ getEmailConnectionSnapshot });", {
+let mailboxMounts = 0;
+let socialMounts = 0;
+const api = runInNewContext(center.replace(/^import .*;\r?$/gmu, "").replace(/^export /gmu, "") + "\n({ getEmailConnectionSnapshot, renderConnectionCenter });", {
   session: { token: () => authIdentity, get: () => ({ sessionId: authIdentity }) },
   currentTenantId: () => tenant,
   AbortSignal,
   Date,
+  renderGmailMailboxSettings: () => { mailboxMounts++; return { destroy() {}, refresh() {} }; },
+  renderSocialSettings: () => { socialMounts++; return { destroy() {} }; },
   fetch: (...args) => { fetchCount += 1; return nextFetch(...args); },
 });
 const readyResponse = (provider) => ({
@@ -113,4 +117,43 @@ assert.equal(failed.replySyncReady, false);
 assert.doesNotMatch(failed.message, /token expired/iu);
 nextFetch = async () => readyResponse("Recovered inbox");
 assert.equal((await api.getEmailConnectionSnapshot()).provider, "Recovered inbox", "An auth failure must be retried instead of becoming a permanent loaded cache.");
-console.log("Customer connection UI and behavioral isolation checks passed: stale response discarded, auth cache invalidated, failed readiness cleared, recovery retried.");
+
+const mount = { isConnected: true, innerHTML: "", querySelector: () => null, querySelectorAll: () => [] };
+nextFetch = async () => ({ ok: true, json: async () => ({
+  connectors: [
+    { id: "email-gmail", group: "Email", state: "connected", brokerConfigured: true, name: "Fixture Gmail" },
+    { id: "calendar-google", group: "Calendar", state: "configuration_required", brokerConfigured: false, name: "Fixture Google Calendar" },
+    { id: "payments-stripe", group: "Payments", state: "available", brokerConfigured: true, name: "Fixture Stripe" },
+    { id: "code-github", group: "Developer", state: "unknown", brokerConfigured: false, name: "Fixture GitHub" },
+  ],
+  email_execution: { sendReady: true, trackingReady: true, replySyncReady: true },
+}) });
+await api.getEmailConnectionSnapshot({ force: true });
+api.renderConnectionCenter(mount);
+assert.match(mount.innerHTML, /Configured connections[\s\S]*Fixture Gmail[\s\S]*<details class="set-connect-group" data-connection-catalog><summary>Browse account providers<\/summary>/u);
+assert.match(mount.innerHTML, /data-connection-mailboxes><summary>Gmail and email automation/u);
+assert.match(mount.innerHTML, /data-connection-social><summary>Social account settings/u);
+assert.match(mount.innerHTML, /<b>1<\/b><i>Connected accounts<\/i>/u);
+assert.doesNotMatch(mount.innerHTML, /Needs owner|\d+ available|Ready to connect|data-connection-start="(?:calendar-google|code-github)"/u);
+assert.match(mount.innerHTML, /data-connection-start="payments-stripe"/u);
+assert.equal(mailboxMounts, 0, "General connection status does not mount optional Gmail setup.");
+assert.equal(socialMounts, 0, "General connection status does not mount optional OAuth setup.");
+
+api.renderConnectionCenter(mount, { focusGroup: "Email" });
+assert.match(mount.innerHTML, /data-connection-group="Email" open/u);
+assert.doesNotMatch(mount.innerHTML, /Fixture Google Calendar|Fixture Stripe|Fixture GitHub|Browse account providers/u);
+assert.equal(mailboxMounts, 1, "Focused email still mounts native Gmail controls.");
+
+nextFetch = async () => { throw Object.assign(new Error("Private timeout"), { name: "TimeoutError" }); };
+const timeout = await api.getEmailConnectionSnapshot({ force: true });
+assert.equal(timeout.state, "error");
+assert.match(timeout.message, /Check again/u);
+assert.doesNotMatch(timeout.message, /reconnect|Private timeout/iu);
+api.renderConnectionCenter(mount);
+assert.match(mount.innerHTML, /role="alert">The status check timed out/u);
+assert.doesNotMatch(mount.innerHTML, /Connected accounts|Fixture Gmail|data-connection-start=/u);
+
+nextFetch = async () => ({ ok: true, json: async () => ({ unexpected: true }) });
+const malformed = await api.getEmailConnectionSnapshot({ force: true });
+assert.equal(malformed.state, "error", "Missing inventory stays unverified instead of appearing empty.");
+console.log("Customer connection UI, optional providers, focused inbox, error recovery and tenant isolation checks passed.");

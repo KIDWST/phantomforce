@@ -33,7 +33,7 @@ assert.match(main, /isOwnerOperator: isOwnerOperator\(\)[\s\S]*runAI:[\s\S]*queu
 assert.match(store, /export function todaysPlan[\s\S]*recordId[\s\S]*manualAction: "follow-up-done"[\s\S]*manualAction: "done"/, "Local attention must carry executable record identities and manual actions.");
 assert.match(store, /kind: "approval"[\s\S]*approvalRequired: true[\s\S]*kind: "task"[\s\S]*approvalRequired: false/, "Owner approvals and safe internal tasks must remain distinct.");
 
-assert.match(connections, /Diagnose & recheck all[\s\S]*set-connect-health/, "Connections must have a one-click full diagnosis and health summary.");
+assert.match(connections, /Check connection status[\s\S]*set-connect-health[\s\S]*data-connections-diagnose[\s\S]*refreshConnections\(\{ force: true \}\)/, "Connections must allow an explicit status retry and show verified health.");
 assert.match(connections, /Ask platform owner/, "Connection blockers must expose an owner escalation action rather than becoming dead buttons.");
 assert.match(connections, /connector\.resolution \|\| "The platform owner must finish the secure connection service setup\."/, "Connection blockers must explain the exact resolution.");
 assert.match(connections, /connectionOpts\.isOwnerOperator[\s\S]*openWorkspace\("developer"\)/, "Only the platform owner may open platform connection diagnostics.");

@@ -1,6 +1,6 @@
-import { createMetricoolAnalyticsClient } from './metricool-analytics.js?v=phantom-live-20261209-295';
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261209-295';
-import { createStudioSourceClient } from './studio-source-library.js?v=phantom-live-20261209-295';
+import { createMetricoolAnalyticsClient } from './metricool-analytics.js?v=phantom-live-20261211-296';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261211-296';
+import { createStudioSourceClient } from './studio-source-library.js?v=phantom-live-20261211-296';
 
 const tenant = 'client-chicagoshots';
 const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -73,6 +73,16 @@ function card(row) {
     '<p>' + dates[2] + '–' + dates[3] + ' vs ' + dates[0] + '–' + dates[1] + '</p></article>';
 }
 
+function growthStatus(connection, loading) {
+  if (loading) return 'Loading saved channel reports…';
+  if (!connection) return 'Saved channel reports are unavailable. Try refreshing the summary.';
+  if (connection.pending) return 'Metricool sign-in is in progress. View it in Analytics.';
+  if (connection.state === 'disconnected') return 'Metricool setup is available in Analytics.';
+  if (!connection.selectedBrand) return 'Choose your Metricool brand in Analytics.';
+  if (connection.state === 'attention') return 'Check Metricool status in Analytics.';
+  return 'Refresh channel reports in Analytics to load comparable daily data.';
+}
+
 export function mountChicagoShotsDashboard(root, options) {
   const { getTenant, getToken, getSessionId, getIdentity, isActive, fetcher = fetch } = options;
   const token = getToken(), sessionId = getSessionId(), identity = getIdentity();
@@ -96,13 +106,10 @@ export function mountChicagoShotsDashboard(root, options) {
     if (!current()) return;
     const rows = (social?.reports || []).map(dashboardMetricoolGrowth).filter(Boolean);
     const socialDetail = social?.connection.selectedBrand?.name || 'Metricool';
-    const sourceStatus = loading ? 'Loading saved channel reports…' :
-      social?.connection.state === 'disconnected' ? 'Connect Metricool in Analytics to load channel growth.' :
-        social ? 'Select a brand and refresh its channels in Analytics to load comparable daily reports.' :
-          'Saved channel reports could not be verified. Check the Analytics connection.';
+    const sourceStatus = growthStatus(social?.connection, loading);
     root.innerHTML = '<div class="cs-growth-head"><div><h2>Audience growth</h2><p>' + escape(socialDetail) +
       ' · Latest 7 days versus the preceding 7 days</p></div><div><button class="btn btn-quiet" type="button" data-cs-growth-refresh' +
-      (loading ? ' disabled' : '') + '>Refresh summary</button> <button class="btn" type="button" data-open-ws="analytics">Open Analytics</button></div></div>' +
+      (loading ? ' disabled' : '') + '>Refresh summary</button> <a class="btn" href="?analytics=metricool#page/analytics">Open Metricool analytics</a></div></div>' +
       (rows.length ? '<div class="cs-growth-grid">' + rows.map(card).join('') + '</div>' : '<p class="cs-growth-empty" role="status">' + escape(sourceStatus) + '</p>') +
       '<div class="cs-desk-links"><button type="button" data-open-ws="leads"><span>Studio contacts</span><strong>' +
       (studio ? number.format(studio.contactsTotal) : 'Open CRM') + '</strong><small>' +

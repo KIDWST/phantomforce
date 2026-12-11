@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 11, 2026 - Workspace connection prompts (build296).** ChicagoShots Analytics defaults to Metricool and honors new source choices. Social Accounts loads Metricool first and offers direct provider controls on demand. Connections keeps configured services visible and puts provider discovery behind an explicit choice. Direct analytics distinguishes status checks from provider sign-in. Provider grants remain scoped to their existing workflows.
+
 - **December 9, 2026 - ChicagoShots Studio Metricool (build295).** Studio opens Metricool scheduling and links to the authoritative Social Accounts view. Social Accounts shows which networks the adapter reads alongside the selected brand inventory.
 
 - **December 9, 2026 - ChicagoShots Metricool (build294).** Social Accounts leads with the selected Metricool brand and its verified network inventory. Publish, Planner, and Media Lab asset handoffs open the Metricool composer. Separate direct connections and provider permissions stay visible for the workflows that use them.

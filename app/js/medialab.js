@@ -6,27 +6,27 @@
  * instead of sending people out to another product.
  */
 
-import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261209-295";
-import { currentTenantId, ctx, session as accessSession, workspaceStorageGetItem, workspaceStorageRemoveItem, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261209-295";
+import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261211-296";
+import { currentTenantId, ctx, session as accessSession, workspaceStorageGetItem, workspaceStorageRemoveItem, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261211-296";
 import {
   PLATFORMS, registerContentAsset, loadSocialAccounts, saveSocialAccounts, socialStatus,
   loadContentAssets, saveContentAssets, contentAssetDisplayUrl, hydrateContentAssetUrl,
   loadRecycledContentAssets, recycleContentAssets, restoreRecycledContentAssets, purgeRecycledContentAssets,
-} from "./contenthub.js?v=phantom-live-20261209-295";
-import { freshEditState, applyFilterPreset, paintEdit, heuristicAiEdit, addBokehSpot, removeBokehSpotNear, estimateSubjectPoint } from "./imagefilters.js?v=phantom-live-20261209-295";
+} from "./contenthub.js?v=phantom-live-20261211-296";
+import { freshEditState, applyFilterPreset, paintEdit, heuristicAiEdit, addBokehSpot, removeBokehSpotNear, estimateSubjectPoint } from "./imagefilters.js?v=phantom-live-20261211-296";
 import {
   addImageLayer, addTextLayer, alignSelectedLayers, applyLayerDragWithSnap, cloneImageEditState, compositionSnapshot, distributeSelectedLayers, duplicateLayer,
   canvasPoint, drawCompositionOverlay, freshComposition, hitTestLayer, hitTestResizeHandle,
   loadCompositionImages, moveLayerOrder, moveLayerToIndex, pushEditorSnapshot, removeSelectedLayers,
   renderComposition, restoreComposition, selectAllLayers, selectLayer, selectedLayers,
-} from "./content-editor.js?v=phantom-live-20261209-295";
-import { loadImageForEditing, exportCanvas, requestAiEdit, requestRemoveBackground } from "./mediabackend.js?v=phantom-live-20261209-295";
-import { createMediaJob, listMediaJobs, retryMediaJob, transitionMediaJob } from "./mediageneration.js?v=phantom-live-20261209-295";
-import { mountVideoEditor } from "./videocut.js?v=phantom-live-20261209-295";
+} from "./content-editor.js?v=phantom-live-20261211-296";
+import { loadImageForEditing, exportCanvas, requestAiEdit, requestRemoveBackground } from "./mediabackend.js?v=phantom-live-20261211-296";
+import { createMediaJob, listMediaJobs, retryMediaJob, transitionMediaJob } from "./mediageneration.js?v=phantom-live-20261211-296";
+import { mountVideoEditor } from "./videocut.js?v=phantom-live-20261211-296";
 import {
   assetsAvailable, listAssets, recordAssetUsage, saveToAssetCloud,
   listLocalAssets, refreshLocalAssets,
-} from "./orgs.js?v=phantom-live-20261209-295";
+} from "./orgs.js?v=phantom-live-20261211-296";
 
 const CFG_KEY = "pf.medialab.v1";
 const EDIT_INTENT_KEY = "pf.medialab.editIntent.v1";
@@ -318,14 +318,15 @@ function ensureSocialOAuthCompletionListener() {
 }
 function socialStatusLabel(account) {
   const connector = socialConnectorFor(account.id);
-  if (connector?.configured) return "live authorized";
   if (socialOAuthState.loading) return "checking connection";
+  if (socialOAuthState.error) return "status unavailable";
+  if (connector?.configured) return "live authorized";
   const st = socialStatus(account);
   if (account.connectMode === "live-api" && account.analytics?.live) return "live OAuth";
   if (st === "linked") return "handle saved — not connected";
   if (account.handle) return "handle saved — not connected";
   if (st === "pending") return "connecting";
-  return "ready to connect";
+  return connector?.oauthConfigured ? "sign-in available" : "no verified direct account";
 }
 function socialPostingState(account) {
   const connector = socialConnectorFor(account.id);
@@ -337,15 +338,11 @@ function socialPostingState(account) {
   if (st === "linked") return "OAuth needed";
   if (account.handle) return "handle ready";
   if (st === "pending") return "connecting";
-  return "connect account";
+  return "no saved analytics";
 }
 function socialActionLabel(account) {
   const connector = socialConnectorFor(account.id);
-  if (account.connectMode === "live-api" && account.analytics?.live) return `Sync ${account.name}`;
-  if (connector?.configured) return `Reconnect ${account.name}`;
-  if (socialOAuthState.loading) return "Checking…";
-  if (!connector?.oauthConfigured) return canManageSocialProviderApps() ? `Set up ${account.name}` : "Owner setup required";
-  return `Connect ${account.name}`;
+  return connector?.configured && !socialOAuthState.error ? `Manage ${account.name}` : "Social account settings";
 }
 function clampHermesText(value = "", limit = 180) {
   const text = String(value || "").replace(/\s+/g, " ").trim();
@@ -5219,32 +5216,9 @@ function downloadAsset(a) {
    owner-only surface area — it lives exclusively in the Developer tab
    (main.js buildDevPrograms). This tab never re-exposes it. */
 
-function socialOAuthManagedPanel(esc) {
-  const readyCount = socialOAuthState.connectors.filter((connector) => connector.oauthConfigured).length;
-  const authorizedCount = socialOAuthState.connectors.filter((connector) => connector.configured).length;
-  const totalCount = socialOAuthState.connectors.length || PLATFORMS.length;
-  const preflight = socialOAuthState.preflight || {};
-  const nextLabel = authorizedCount ? "Sync live feed" : "Connect accounts";
-  const nextDetail = authorizedCount || preflight.nextGlobalAction === "sync_live_feed"
-    ? "Authorized accounts can now pull official metrics."
-    : readyCount || preflight.nextGlobalAction === "connect_signed_in_account"
-      ? "Use the browser account you are already signed into; PhantomForce stores the resulting token server-side."
-      : "Choose Connect. PhantomForce handles secure sign-in and account protection; nothing else is needed from you.";
-  return `<div class="set-social-command">
-    <div>
-      <span>Account sign-in</span>
-      <b>${esc(String(authorizedCount))}/${esc(String(totalCount))} live connections</b>
-      <p>${esc(nextLabel)} · ${esc(nextDetail)}</p>
-    </div>
-    <button class="set-social-bolt" data-social-quick-connect type="button" title="Open workspace Social accounts">
-      ${svgIc("spark")}
-      <span>Connect accounts</span>
-    </button>
-  </div>`;
-}
-
 export function renderMediaSettings(el, opts = {}) {
   const nextScope = currentSocialScope();
+  const profileDetailsOpen = nextScope === mediaSettingsScope && el.querySelector("[data-social-media-details]")?.open;
   if (nextScope !== mediaSettingsScope) { socialOAuthState = { loaded: false, loading: false, error: "", connectors: [], preflight: null }; socialNotice = ""; }
   mediaSettingsScope = nextScope;
   mediaSettingsMount = el;
@@ -5255,9 +5229,6 @@ export function renderMediaSettings(el, opts = {}) {
   const esc = opts.esc || ((s) => String(s));
   const cfg = loadCfg();
   const socialAccounts = loadSocialAccounts();
-  const linkedCount = socialAccounts.filter((account) => socialStatus(account) === "linked" || account.handle).length;
-  const oauthReadyCount = socialOAuthState.connectors.filter((connector) => connector.oauthConfigured).length;
-  const authorizedCount = socialOAuthState.connectors.filter((connector) => connector.configured).length;
   const routeRow = (modality, label) => {
     const provs = providersFor(cfg, modality === "enhance" ? "enhance" : modality);
     return `<label class="set-route"><span>${label}</span>
@@ -5287,17 +5258,18 @@ export function renderMediaSettings(el, opts = {}) {
       <div class="set-section set-social-section">
         <div class="set-sec-head">
           <div>
-            <h3>Connect accounts</h3>
-            <p class="set-note">Choose Connect, sign in, and approve. PhantomForce handles the secure provider handoff, account protection, and connection health.</p>
+            <h3>Social accounts</h3>
           </div>
-          <span class="set-safe-pill">${authorizedCount}/${socialAccounts.length} live · ${oauthReadyCount}/${socialAccounts.length} ready</span>
+          <button class="btn" data-social-quick-connect type="button">Manage social accounts</button>
         </div>
-        ${socialNotice ? `<div class="set-social-notice">${esc(socialNotice)}</div>` : ""}
-        ${socialOAuthState.error ? `<div class="set-social-notice">Connection check: ${esc(socialOAuthState.error)}</div>` : ""}
-        ${socialOAuthManagedPanel(esc)}
-        <div class="set-social-grid">
-          ${socialAccounts.map((account) => socialCard(account, esc)).join("")}
-        </div>
+        <details data-social-media-details${profileDetailsOpen ? " open" : ""}>
+          <summary>Direct account and public profile details</summary>
+          ${socialNotice ? `<div class="set-social-notice">${esc(socialNotice)}</div>` : ""}
+          ${socialOAuthState.error ? `<div class="set-social-notice">${esc(socialOAuthState.error)}</div>` : ""}
+          <div class="set-social-grid">
+            ${socialAccounts.map((account) => socialCard(account, esc)).join("")}
+          </div>
+        </details>
       </div>
     </div>`;
 
@@ -5344,7 +5316,7 @@ export function renderMediaSettings(el, opts = {}) {
       account.lastConnectAt = new Date().toISOString();
       delete account.hermesProof;
       if (socialBridgePollTimer) { clearInterval(socialBridgePollTimer); socialBridgePollTimer = 0; }
-      socialNotice = `${account.name} handle saved as a public reference. Choose Connect for live data and approved publishing.`;
+      socialNotice = `${account.name} handle saved as a public reference.`;
       saveAndRender();
     };
   });
@@ -5358,17 +5330,17 @@ function socialCard(account, esc) {
   const lastConnect = connector?.configured
     ? `Authorized account: ${connector.savedConnection?.accountHandle || connector.savedConnection?.accountName || connector.handle || account.name}`
     : connector?.oauthConfigured
-      ? "OAuth app ready. Click connect and approve once."
+      ? "Provider sign-in available in Social accounts."
       : status === "linked"
     ? (profile ? `Public handle saved: ${profile}` : "Public handle saved")
   : status === "pending"
       ? "Sign-in page opened. Save the visible handle below."
       : account.handle
         ? `Public handle ready: ${account.handle}`
-        : "Choose Connect to continue";
+        : "No public reference saved.";
   const providerUnavailableCopy = canManageSocialProviderApps() ? "Provider setup required" : "Owner setup required";
   const oauthDetail = connector
-    ? `<div class="set-social-hermes-proof">${svgIc(connector.configured ? "check" : connector.oauthConfigured ? "lock" : "spark")} ${esc(connector.configured ? "Connected" : connector.oauthConfigured ? "Ready to connect" : providerUnavailableCopy)}</div>`
+    && !socialOAuthState.error ? `<div class="set-social-hermes-proof">${svgIc(connector.configured ? "check" : connector.oauthConfigured ? "lock" : "spark")} ${esc(connector.configured ? "Connected" : connector.oauthConfigured ? "Sign-in available" : providerUnavailableCopy)}</div>`
     : socialOAuthState.loading ? `<div class="set-social-hermes-proof">${svgIc("refresh")} Checking…</div>` : "";
   const targetHint = account.id === "facebook"
     ? `<div class="set-social-hermes-proof">${svgIc("lock")} Facebook connects to a selected Page, not your personal profile. Reconnect to choose a different Page in Meta.</div>`

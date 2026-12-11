@@ -4,17 +4,18 @@
 import {
   store, session, currentTenantId, moneyView, fmtMoney,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261209-295";
-import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261209-295";
-import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261209-295";
-import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261209-295";
-import { createAnalyticsSourceClient, readAnalyticsBrowserSources, analyticsImportKey } from "./analytics-source-client.js?v=phantom-live-20261209-295";
-import { mountWorkflowActivity } from "./workflow-activity.js?v=phantom-live-20261209-295";
-import { renderMetricoolAnalytics } from "./metricool-analytics.js?v=phantom-live-20261209-295";
+} from "./store.js?v=phantom-live-20261211-296";
+import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261211-296";
+import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261211-296";
+import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261211-296";
+import { createAnalyticsSourceClient, readAnalyticsBrowserSources, analyticsImportKey } from "./analytics-source-client.js?v=phantom-live-20261211-296";
+import { mountWorkflowActivity } from "./workflow-activity.js?v=phantom-live-20261211-296";
+import { renderMetricoolAnalytics } from "./metricool-analytics.js?v=phantom-live-20261211-296";
 
-// V2 intentionally resets the old operations-first selection once so this
-// release opens on social media. After that, an explicit user choice sticks.
 const LAST_DOMAIN_KEY = "pf.analytics.lastDomain.v2";
+// ChicagoShots starts on its existing Metricool connection. Keep its earlier
+// preference separate so the former native default does not carry over.
+const CHICAGOSHOTS_LAST_DOMAIN_KEY = "pf.analytics.lastDomain.v3";
 const DOMAIN_COLORS = { pulse: "#63e2a9", store: "#39c98f", games: "#7c6cf0", custom: "#4ea1ff", social: "#ffb86b", money: "#f4c95d", intelligence: "#ff687d" };
 
 function esc(value = "") {
@@ -54,7 +55,10 @@ function availableDomains(sources = [], tenantId = currentTenantId()) {
     { id: "games", label: "Game Analytics" },
   ];
   if (tenantId !== "occasionally-odd") domains.push({ id: "workflows", label: "Internal workflows" });
-  if (tenantId === "client-chicagoshots") domains.splice(1, 0, { id: "metricool", label: "Metricool analytics" });
+  if (tenantId === "client-chicagoshots") {
+    domains[0].label = "Direct social analytics";
+    domains.unshift({ id: "metricool", label: "Metricool analytics" });
+  }
   for (const source of sources.filter(source => !source.archived)) domains.push({ id: `custom:${source.id}`, label: source.label });
   return domains;
 }
@@ -62,6 +66,7 @@ function availableDomains(sources = [], tenantId = currentTenantId()) {
 function preferredInitialDomain(domains, saved) {
   const ids = new Set(domains.map((domain) => domain.id));
   if (saved && ids.has(saved)) return saved;
+  if (ids.has("metricool")) return "metricool";
   return ids.has("social") ? "social" : (domains[0]?.id || "social");
 }
 
@@ -431,14 +436,19 @@ function browserReview(state) {
 export function renderUnifiedAnalytics(body, options = {}) {
   mounts.get(body)?.destroy();
   const getTenant = options.getTenant || currentTenantId, getToken = options.getToken || (() => session.token()), getSessionId = options.getSessionId || (() => session.get()?.sessionId || "");
-  const tenantId = getTenant(), state = { status: "loading", data: null, error: "", notice: "", canManage: false, busy: false, range: "30", view: "overview", selected: options.initialDomain || "social", workspaceName: options.workspaceName || tenantId, addDraft: null, pointDraft: null, addOpen: false, reviewOpen: false, legacy: null, reviewSelection: new Set(), reviewConsent: false };
+  const tenantId = getTenant();
+  const domainKey = tenantId === "client-chicagoshots" ? CHICAGOSHOTS_LAST_DOMAIN_KEY : LAST_DOMAIN_KEY;
+  const metricoolLink = tenantId === "client-chicagoshots" && !options.initialDomain && new URLSearchParams(globalThis.location?.search || "").get("analytics") === "metricool";
+  const savedDomain = workspaceStorageGetItem(domainKey, { migrateGlobal: false });
+  const legacyDomain = domainKey === CHICAGOSHOTS_LAST_DOMAIN_KEY && !savedDomain
+    ? workspaceStorageGetItem(LAST_DOMAIN_KEY, { migrateGlobal: false }) : null;
+  const initialDomain = options.initialDomain || (metricoolLink ? "metricool" : savedDomain || (legacyDomain !== "social" ? legacyDomain : null));
+  const state = { status: "loading", data: null, error: "", notice: "", canManage: false, busy: false, range: "30", view: "overview", selected: initialDomain, workspaceName: options.workspaceName || tenantId, addDraft: null, pointDraft: null, addOpen: false, reviewOpen: false, legacy: null, reviewSelection: new Set(), reviewConsent: false };
   let disposed = false, generation = 0, resizeObserver, workflowMount, metricoolMount;
   const active = () => !disposed && mounts.get(body) === controller && body.isConnected;
   function destroy() { if (disposed) return; disposed = true; generation++; resizeObserver?.disconnect(); workflowMount?.controller.destroy(); workflowMount = null; metricoolMount?.controller.destroy(); metricoolMount = null; state.data = null; state.legacy = null; state.addDraft = state.pointDraft = state.editDraft = null; state.reviewSelection.clear(); state.client?.destroy(); if (mounts.get(body) === controller) { mounts.delete(body); body.replaceChildren(); } }
   const controller = { destroy, refresh: () => load() }; mounts.set(body, controller);
   state.client = createAnalyticsSourceClient({ tenantId, getTenant, getToken, getSessionId, getIdentity: options.getIdentity, fetcher: options.fetcher, eventTarget: options.eventTarget, isActive: active, onInvalidate: destroy });
-  if (!options.initialDomain) state.selected = workspaceStorageGetItem(LAST_DOMAIN_KEY, { migrateGlobal: false }) || (tenantId === "client-chicagoshots" ? "metricool" : "social");
-  if (!options.initialDomain && tenantId === "client-chicagoshots" && new URLSearchParams(globalThis.location?.search || "").get("analytics") === "metricool") state.selected = "metricool";
   async function load() {
     const request = ++generation; state.status = "loading"; state.data = null; state.canManage = false; paint();
     try { const data = await state.client.load(); if (!active() || request !== generation) return;
@@ -456,9 +466,10 @@ export function renderUnifiedAnalytics(body, options = {}) {
   };
   function paint() {
     if (!active()) return;
-    const domains = availableDomains(state.data?.sources || [], tenantId), wanted = tenantId === "occasionally-odd" && state.selected === "workflows" ? "social" : state.selected;
-    // Preserve a requested custom source while loading; never show stale values.
-    const selected = state.status === "ready" ? preferredInitialDomain(domains, wanted) : wanted;
+    const domains = availableDomains(state.data?.sources || [], tenantId);
+    // Keep a requested custom source while its availability is being checked.
+    const awaitingCustom = state.status !== "ready" && state.selected?.startsWith("custom:");
+    const selected = awaitingCustom ? state.selected : preferredInitialDomain(domains, state.selected);
     const metricoolView = selected === "metricool" && tenantId === "client-chicagoshots";
     if (state.status === "ready") state.selected = selected;
     // Keep the private read-only component and its verified in-memory snapshot
@@ -503,7 +514,20 @@ export function renderUnifiedAnalytics(body, options = {}) {
     </div>`;
     body.querySelector("[data-an-range]").value = state.range; body.querySelector("[data-an-view]").value = state.view;
     for (const selector of ["[data-an-range]", "[data-an-view]"]) body.querySelector(selector).disabled = selected === "metricool";
-    body.querySelector("[data-an-domain]").onchange = event => { state.selected = event.currentTarget.value; if (active()) workspaceStorageSetItem(LAST_DOMAIN_KEY, state.selected); paint(); };
+    body.querySelector("[data-an-domain]").onchange = event => {
+      if (!state.client.active()) return;
+      state.selected = event.currentTarget.value;
+      workspaceStorageSetItem(domainKey, state.selected);
+      if (metricoolLink) {
+        // An explicit choice takes over from the incoming link on later visits.
+        const url = new URL(globalThis.location.href);
+        if (url.searchParams.get("analytics") === "metricool") {
+          url.searchParams.delete("analytics");
+          try { globalThis.history.replaceState(globalThis.history.state, "", url); } catch {}
+        }
+      }
+      paint();
+    };
     for (const [selector, key] of [["[data-an-range]", "range"], ["[data-an-view]", "view"]]) body.querySelector(selector).onchange = event => { state[key] = event.currentTarget.value; paint(); };
     body.querySelector("[data-an-shared-refresh]").onclick = () => { if (!state.busy) void load(); };
     body.querySelector("[data-an-add-source]")?.addEventListener("click", () => { state.addOpen = !state.addOpen; paint(); body.querySelector('[name="label"]')?.focus(); });

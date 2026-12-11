@@ -58,17 +58,28 @@ try{const profile=path.join(artifacts,'browser-profile');mkdirSync(profile);brow
  await visit(390,'full');check(await evaluate(`document.querySelector('[data-social-open="tiktok"]:not([data-connection-id])').disabled`),'Sixteen saved accounts disables adding another');check(await evaluate(`[...document.querySelectorAll('[data-social-open="tiktok"][data-connection-id]')].every(b=>!b.disabled)`),'Capacity still permits exact reconnects');
  await visit(390,'member');check(await evaluate(`!document.querySelector('[data-social-open]')&&!document.querySelector('[data-social-disconnect]')`),'Read-only access has no account mutations');
  await visit(390,'switch');await evaluate(`document.querySelector('[data-social-open="tiktok"]:not([data-connection-id])').click()`);for(let n=0;n<100&&!providerHolds.length;n++)await pause(30);await evaluate(`qa.tenant='another-workspace';window.dispatchEvent(new Event('pf:business-switch-start'))`);await providerHolds.shift()();await pause(100);check(await evaluate(`document.querySelector('#mount').textContent===''`),'Workspace switch clears identities and captured popups');check(!requests.some(r=>r.tenant==='fixture--switch--390'&&r.path.endsWith('/complete')),'Old popup cannot exchange under another workspace');
+ const studioRequests = path => requests.filter(row => row.tenant === 'client-chicagoshots' && row.path === path).length;
  for(const width of [390,1440]){
+  const directStatusPath = '/phantom-ai/ops/social-analytics/status';
+  const initialDirectChecks = studioRequests(directStatusPath);
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:900,deviceScaleFactor:1,mobile:width<500});
   await cdp.send('Page.navigate',{url:`${origin}/qa?tenant=client-chicagoshots`});
   await until(`document.querySelector('[data-social-metricool-network-count]')?.textContent==='3'&&document.querySelector('.social-accounts')?.getAttribute('aria-busy')==='false'`);
   check(await evaluate(`document.querySelector('[data-social-metricool-brand]').textContent==='ChicagoShots'&&document.querySelectorAll('[data-social-metricool-networks] li').length===3&&document.querySelector('[data-social-metricool-reports]').textContent==='0'`),'Provider network inventory displays with zero saved reports');
   check(await evaluate(`document.querySelector('.social-metricool-coverage').textContent.includes('Instagram, Facebook, YouTube, and TikTok')&&!document.querySelector('[data-social-metricool-networks]').textContent.includes('TikTok')`),'Supported networks are distinct from the selected brand’s actual linked networks');
-  check(await evaluate(`!document.querySelector('[data-social-direct]').open&&document.querySelector('[data-social-direct]').contains(document.querySelector('[data-social-setup-needed]'))`),'Direct setup stays beneath the collapsed disclosure');
+  check(await evaluate(`!document.querySelector('[data-social-direct]').open&&!document.querySelector('[data-social-setup-needed]')`),'Direct setup is deferred until the disclosure is opened');
+  check(studioRequests(directStatusPath) === initialDirectChecks,'The default Social accounts page leaves direct providers idle');
   await capture('metricool-first-'+width);
-  await evaluate(`document.querySelector('[data-social-direct] summary').click(); document.querySelector('[data-social-refresh]').click()`);
-  await until(`document.querySelector('.social-accounts')?.getAttribute('aria-busy')==='false'`);
-  check(await evaluate(`document.querySelector('[data-social-direct]').open&&document.querySelector('[data-social-setup-needed]').getBoundingClientRect().height>0`),'Optional direct controls survive refresh when opened');
+  const initialMetricoolRefreshes = studioRequests('/api/business-workspaces/metricool/accounts');
+  await evaluate(`document.querySelector('[data-social-metricool-refresh]').click()`);
+  await until(`!document.querySelector('[data-social-metricool-refresh]').disabled`);
+  check(studioRequests('/api/business-workspaces/metricool/accounts') === initialMetricoolRefreshes + 1 && studioRequests(directStatusPath) === initialDirectChecks,'Metricool refresh leaves the unopened direct providers idle');
+  await evaluate(`const summary=document.querySelector('[data-social-direct] summary');summary.focus();summary.click()`);
+  await until(`document.querySelector('[data-social-direct-content]')?.getAttribute('aria-busy')==='false'`);
+  check(await evaluate(`document.querySelector('[data-social-direct]').open&&document.querySelector('[data-social-setup-needed]').getBoundingClientRect().height>0&&document.activeElement===document.querySelector('[data-social-direct] summary')`),'Opening direct settings checks their status and preserves keyboard focus');
+  await evaluate(`document.querySelector('[data-social-refresh]').click()`);
+  await until(`document.querySelector('[data-social-direct-content]')?.getAttribute('aria-busy')==='false'`);
+  check(studioRequests(directStatusPath) === initialDirectChecks + 2 && studioRequests('/api/business-workspaces/metricool/accounts') === initialMetricoolRefreshes + 1,'Direct settings and Metricool refresh operate independently');
  }
  check(blocked.length===0,'All provider documents are intercepted; no provider network request');check(cdp.errors.length===0&&popupCdp.errors.length===0,'No browser execution errors');console.log(JSON.stringify({ok:true,suite:'multiple-social-account-settings-browser',checks,artifacts,actualPopup:true,actualStaticRelay:true,noProviderCalls:true}));
 }catch(error){if(cdp)try{const state=await evaluate(`({url:location.href,tenant:window.qa?.tenant,loaded:!!window.qa?.controller,popup:window.qa?.popup?{closed:qa.popup.closed}:null,text:document.querySelector('#mount')?.textContent,records:document.querySelectorAll('[data-social-open]').length,attempts:document.querySelectorAll('[data-social-continue]').length})`);writeFileSync(path.join(artifacts,'failure-state.json'),JSON.stringify({state,blocked,providerHolds:providerHolds.length,errors:cdp.errors,requests:requests.map(({tenant,path,method})=>({tenant,path,method}))},null,2));const shot=await cdp.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});writeFileSync(path.join(artifacts,'failure.png'),Buffer.from(shot.data,'base64'));}catch{}throw error;}finally{cdp?.close();popupCdp?.close();browser?.kill();server.close();}

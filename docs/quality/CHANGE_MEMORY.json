@@ -1,8 +1,33 @@
 {
   "schemaVersion": 1,
-  "lastUpdated": "2026-12-09",
+  "lastUpdated": "2026-12-11",
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
+    {
+      "id": "workspace-connection-prompts-follow-verified-workflow",
+      "status": "active",
+      "title": "Show the preferred reporting source and keep optional setup secondary",
+      "ownerDecision": "December 11, 2026: PhantomForce repeatedly asked the owner to connect accounts across the workspace. ChicagoShots opens Metricool analytics even when the previous default was stored. New explicit source choices persist. Keep direct connections available for native workflows. Present current connection problems and status retries only where there is evidence.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/analytics-hub.js",
+          "pattern": "CHICAGOSHOTS_LAST_DOMAIN_KEY[\\s\\S]*Direct social analytics[\\s\\S]*if \\(ids.has\\(\"metricool\"\\)\\) return \"metricool\"",
+          "description": "ChicagoShots keeps its Metricool entry separate from the legacy direct account preference."
+        },
+        {
+          "file": "app/js/social-settings.js",
+          "pattern": "directStarted = !showMetricool \\|\\| Boolean\\(selectedProvider\\)[\\s\\S]*data-social-metricool-refresh[\\s\\S]*Optional direct connections",
+          "description": "Metricool and optional direct accounts keep independent controls and direct deep links."
+        }
+      ],
+      "forbiddenPatterns": [
+        {
+          "file": "app/js/contenthub.js",
+          "pattern": "Connect all accounts|Connect your social accounts to start the live feed",
+          "description": "Direct reporting opens the account manager or retries status instead of offering a blanket connection."
+        }
+      ]
+    },
     {
       "id": "internal-analysis-not-client-booking-portal",
       "status": "active",
@@ -465,7 +490,7 @@
         },
         {
           "file": "app/js/analytics-hub.js",
-          "pattern": "tenantId === \"client-chicagoshots\" \\? \"metricool\" : \"social\"",
+          "pattern": "tenantId === \"client-chicagoshots\" \\? CHICAGOSHOTS_LAST_DOMAIN_KEY : LAST_DOMAIN_KEY[\\s\\S]*preferredInitialDomain\\(domains, state\\.selected\\)",
           "description": "Ordinary ChicagoShots Analytics navigation defaults to connected graphs without a special URL."
         },
         {
@@ -4870,7 +4895,7 @@
         },
         {
           "file": "app/js/connection-center.js",
-          "pattern": "One-click connections[\\s\\S]*data-connection-start[\\s\\S]*/api/connections/start",
+          "pattern": "Check connection status[\\s\\S]*data-connection-start[\\s\\S]*/api/connections/start",
           "description": "The connection center uses a direct Connect action backed by the server."
         },
         {
@@ -5522,7 +5547,7 @@
         },
         {
           "file": "app/js/connection-center.js",
-          "pattern": "Active first[\\s\\S]*Configured connections[\\s\\S]*Available connectors[\\s\\S]*Add a business account",
+          "pattern": "Configured connections[\\s\\S]*data-connection-catalog[\\s\\S]*Browse account providers",
           "description": "Configured services stay above the available connector catalog."
         },
         {
@@ -5691,7 +5716,7 @@
         },
         {
           "file": "app/js/connection-center.js",
-          "pattern": "connector\\.resolution[\\s\\S]*Diagnose & recheck all[\\s\\S]*connectionOpts\\.isOwnerOperator",
+          "pattern": "connector\\.resolution[\\s\\S]*Check connection status[\\s\\S]*connectionOpts\\.isOwnerOperator",
           "description": "Connection diagnosis stays actionable, reasoned, and owner-scoped."
         },
         {
@@ -5901,7 +5926,7 @@
       "requiredPatterns": [
         {
           "file": "app/js/connection-center.js",
-          "pattern": "function connectionGroups\\(focusGroup = \\\"\\\", \\{ onlyFocus = false \\} = \\{\\}\\)[\\s\\S]*is-focus-mode[\\s\\S]*Inbox automation · Focused setup[\\s\\S]*Show all connections[\\s\\S]*onClearFocus",
+          "pattern": "function connectionGroups\\(focusGroup = \\\"\\\", \\{ onlyFocus = false, expanded = \\[\\] \\} = \\{\\}\\)[\\s\\S]*is-focus-mode[\\s\\S]*Inbox automation · Focused setup[\\s\\S]*Show all connections[\\s\\S]*onClearFocus",
           "description": "The connection center retains its explicit email-only focus mode and owner-controlled expansion path."
         },
         {

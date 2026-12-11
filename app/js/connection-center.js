@@ -2,10 +2,10 @@
    The browser never asks for developer credentials. Connect is enabled only
    when the server can create a real, signed authorization handoff. */
 
-import { renderSocialSettings } from "./social-settings.js?v=phantom-live-20261209-295";
-import { currentTenantId, session } from "./store.js?v=phantom-live-20261209-295";
-import { renderGmailMailboxSettings } from "./gmail-mailbox-settings.js?v=phantom-live-20261209-295";
-import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261209-295";
+import { renderSocialSettings } from "./social-settings.js?v=phantom-live-20261211-296";
+import { currentTenantId, session } from "./store.js?v=phantom-live-20261211-296";
+import { renderGmailMailboxSettings } from "./gmail-mailbox-settings.js?v=phantom-live-20261211-296";
+import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261211-296";
 
 const emptyConnectionState = () => ({ loaded: false, loadedAt: 0, loading: false, error: "", connectors: [], emailExecution: null, notice: "", busyId: "" });
 let connectionState = emptyConnectionState();
@@ -14,6 +14,7 @@ let connectionRequest = null;
 let connectionMount = null;
 let connectionOpts = {};
 let mailboxController = null;
+let socialController = null;
 
 function currentConnectionScopeKey() {
   // Auth identity is compared only in memory, never persisted or displayed.
@@ -24,6 +25,7 @@ function ensureConnectionScope() {
   const scope = currentConnectionScopeKey();
   if (scope !== connectionScopeKey) {
     mailboxController?.destroy(); mailboxController = null;
+    socialController?.destroy(); socialController = null;
     connectionScopeKey = scope;
     connectionState = emptyConnectionState();
     connectionRequest = null;
@@ -63,14 +65,16 @@ async function connectionApi(path, options = {}) {
 }
 
 function connectionErrorMessage(error) {
-  if (Number(error?.status) === 401 || Number(error?.status) === 403) {
-    return "Sign in with an account-backed workspace to configure inbox automation.";
+  if (Number(error?.status) === 401) {
+    return "Sign in to check connections for this workspace.";
   }
+  if (Number(error?.status) === 403) return "Your account does not have permission to manage these connections.";
+  if (error?.code === "CONNECTION_BROKER_CONFIGURATION_REQUIRED") return "The platform owner needs to enable account sign-in for this provider.";
   if (error?.name === "TimeoutError" || error?.name === "AbortError") {
-    return "Inbox status could not be verified. Open Settings to reconnect safely.";
+    return "The status check timed out. Check again in a moment.";
   }
-  if (Number(error?.status) >= 500 || Number(error?.status) === 0) {
-    return "The connection service is temporarily unavailable. Try again from Settings.";
+  if (Number(error?.status) >= 500 || Number(error?.status) === 0 || error?.name === "TypeError") {
+    return "The connection service is temporarily unavailable. Check again in a moment.";
   }
   const message = error instanceof Error ? error.message : "";
   if (/authorization|bearer|token|credential|secret|api[_ -]?key/i.test(message)) {
@@ -89,24 +93,28 @@ async function refreshConnections({ force = false } = {}) {
     const tenant = encodeURIComponent(currentTenantId());
     const payload = await connectionApi(`/api/connections/status?tenant_id=${tenant}`, { signal: AbortSignal.timeout(4_000) });
     if (!isCurrentConnectionScope(scope)) return null;
+    if (!Array.isArray(payload?.connectors) || payload.connectors.some((item) => !item || typeof item !== "object")) {
+      throw new Error("Account status could not be verified. Check again in a moment.");
+    }
     connectionState = {
       ...connectionState,
       loaded: true,
       loadedAt: Date.now(),
       loading: false,
       error: "",
-      connectors: Array.isArray(payload.connectors) ? payload.connectors : [],
+      connectors: payload.connectors,
       emailExecution: payload.email_execution && typeof payload.email_execution === "object" ? payload.email_execution : null,
     };
   } catch (error) {
     if (!isCurrentConnectionScope(scope)) return null;
     // A failed verification cannot keep a stale "ready" snapshot.
-    connectionState = { ...emptyConnectionState(), loaded: true, error: connectionErrorMessage(error) };
+    connectionState = { ...emptyConnectionState(), loaded: true, notice: connectionState.notice, busyId: connectionState.busyId, error: connectionErrorMessage(error) };
   }
   if (connectionMount?.isConnected) renderConnectionCenter(connectionMount, connectionOpts);
   return connectionState;
   })();
   connectionRequest = request;
+  if (connectionMount?.isConnected) renderConnectionCenter(connectionMount, connectionOpts);
   try { return await request; }
   finally { if (connectionRequest === request) connectionRequest = null; }
 }
@@ -146,48 +154,34 @@ export async function getEmailConnectionSnapshot({ force = false } = {}) {
   };
 }
 
+function providerSignInAvailable(connector) {
+  return connector?.brokerConfigured !== false && ["available", "connected"].includes(connector?.state);
+}
+
 function connectionCard(connector) {
   const connected = connector.state === "connected";
   const needsConfiguration = connector.state === "configuration_required";
-  const status = connected ? "Connected" : needsConfiguration ? "Needs configuration" : "Ready to connect";
+  const canStart = providerSignInAvailable(connector);
+  const status = connected ? "Connected" : needsConfiguration ? "Needs configuration" : canStart ? "Sign-in available" : "Unavailable";
   const button = connected ? "Reconnect" : needsConfiguration ? (connectionOpts.isOwnerOperator ? "Open owner setup" : "Ask platform owner") : "Connect";
   const busy = connectionState.busyId === connector.id;
+  const disabled = connectionState.loading || Boolean(connectionState.busyId);
   return `<article class="set-connect-card is-${esc(connector.state || "disconnected")}">
     <div class="set-connect-card-top">
       <span class="set-connect-mark" aria-hidden="true">${connected ? "✓" : "+"}</span>
       <span><b>${esc(connector.name)}</b><i>${esc(connector.detail)}</i></span>
     </div>
-    <div class="set-connect-state"><span>${esc(status)}</span><i>${esc(connector.customerMessage || "Choose Connect to continue.")}</i>${needsConfiguration ? `<small>${esc(connector.resolution || "The platform owner must finish the secure connection service setup.")}</small>` : ""}</div>
-    <button class="btn ${connected || needsConfiguration ? "btn-quiet" : "btn-primary"}" type="button" ${needsConfiguration ? `data-connection-fix="${esc(connector.id)}"` : `data-connection-start="${esc(connector.id)}"`} ${busy ? "disabled" : ""}>${busy ? "Opening…" : esc(button)}</button>
+    <div class="set-connect-state"><span>${esc(status)}</span>${connector.customerMessage ? `<i>${esc(connector.customerMessage)}</i>` : ""}${needsConfiguration && connectionOpts.isOwnerOperator ? `<small>${esc(connector.resolution || "The platform owner must finish the secure connection service setup.")}</small>` : ""}</div>
+    ${needsConfiguration || canStart ? `<button class="btn ${connected || needsConfiguration ? "btn-quiet" : "btn-primary"}" type="button" ${needsConfiguration ? `data-connection-fix="${esc(connector.id)}"` : `data-connection-start="${esc(connector.id)}"`} ${disabled ? "disabled" : ""}>${busy ? "Opening…" : esc(button)}</button>` : ""}
   </article>`;
 }
 
 function connectionHealth() {
-  const external = connectionState.connectors || [];
-  const brains = Array.isArray(connectionOpts.brainRoutes) ? connectionOpts.brainRoutes : [];
   const configured = Array.isArray(connectionOpts.configuredConnections) ? connectionOpts.configuredConnections : [];
-  const all = [...brains, ...configured];
   return {
-    active: external.filter((item) => item.state === "connected").length + all.filter((item) => item.state === "connected").length,
-    ready: external.filter((item) => item.state === "available").length,
-    attention: external.filter((item) => item.state === "configuration_required").length + all.filter((item) => item.state === "attention").length,
-    checking: all.filter((item) => item.state === "checking").length,
-    total: external.length + all.length,
+    active: connectionState.connectors.filter((item) => item.state === "connected").length,
+    attention: configured.filter((item) => item.state === "attention").length,
   };
-}
-
-async function diagnoseConnections() {
-  const scope = ensureConnectionScope();
-  connectionState.notice = "Checking every brain route, bridge, API provider, and business account…";
-  if (connectionMount?.isConnected) renderConnectionCenter(connectionMount, connectionOpts);
-  await refreshConnections({ force: true });
-  if (!isCurrentConnectionScope(scope)) return;
-  if (connectionState.error) return;
-  const health = connectionHealth();
-  connectionState.notice = health.attention
-    ? `${health.active} active · ${health.ready} ready to connect · ${health.attention} need owner setup. Every blocker now shows its exact next step.`
-    : `${health.active} active · ${health.ready} ready to connect · no broken configured connections detected.`;
-  if (connectionMount?.isConnected) renderConnectionCenter(connectionMount, connectionOpts);
 }
 
 function overviewStatus(state) {
@@ -236,14 +230,11 @@ function connectionOverview() {
       return (priority[a.state] ?? 3) - (priority[b.state] ?? 3) || String(a.name).localeCompare(String(b.name));
     });
   return `<div class="set-connect-overview">
-    <section class="set-connect-brains">
-      <header class="set-connect-section-head"><div><p class="set-eyebrow">Brain routes</p><h3>What powers your workspace</h3></div><span>${brainRoutes.length} routes</span></header>
-      <div class="set-connect-brain-grid">${brainRoutes.map(brainRouteCard).join("") || `<p class="set-empty-state">Brain routing is loading.</p>`}</div>
-    </section>
     <section class="set-connect-active">
-      <header class="set-connect-section-head"><div><p class="set-eyebrow">Active first</p><h3>Configured connections</h3></div><span>${configured.filter((item) => item.state === "connected").length} active</span></header>
-      <div class="set-connect-active-grid">${configured.map(configuredConnectionCard).join("") || `<p class="set-empty-state">No connections are active yet. Use Bridges or choose Connect below.</p>`}</div>
+      <header class="set-connect-section-head"><h3>Configured connections</h3></header>
+      <div class="set-connect-active-grid">${configured.map(configuredConnectionCard).join("") || `<p class="set-empty-state">${connectionState.error ? "Account status is unavailable." : connectionState.loading || !connectionState.loaded ? "Checking account status…" : "No connected accounts or configured services were reported."}</p>`}</div>
     </section>
+    ${brainRoutes.length ? `<details class="set-connect-group" data-connection-brain-routes><summary>Brain routes</summary><div class="set-connect-brain-grid">${brainRoutes.map(brainRouteCard).join("")}</div></details>` : ""}
   </div>`;
 }
 
@@ -260,23 +251,21 @@ function emailAutomationOverview() {
     { label: "Reply sync", ready: execution.replySyncReady === true, detail: execution.replySyncReady === true ? "Reply sync configured" : "Webhook required" },
   ];
   const ready = !checking && !connectionState.error && readiness.every((item) => item.ready);
-  const status = checking ? "Checking" : connectionState.error ? "Unverified" : ready ? "Configured" : "Needs owner";
+  const needsOwner = !ready && (!execution.sendReady || !execution.trackingReady || !execution.replySyncReady || !connected && !available);
+  const status = checking ? "Checking" : connectionState.error ? "Unverified" : ready ? "Configured" : needsOwner ? "Needs owner" : "Inbox sign-in available";
   return `<section class="set-connect-brains set-email-readiness" aria-label="Email automation readiness">
-    <header class="set-connect-section-head"><div><p class="set-eyebrow">CRM email autopilot</p><h3>${ready ? "Inbox automation is configured" : "Finish email once. Then run by exception."}</h3></div><span>${esc(status)}</span></header>
+    <header class="set-connect-section-head"><div><p class="set-eyebrow">CRM email autopilot</p><h3>Email automation</h3></div><span>${esc(status)}</span></header>
     <p class="set-note">${checking ? "Checking inbox authorization, sending, delivery tracking, and reply sync." : ready ? "Approved sends, delivery events, replies, and follow-ups can use verified provider receipts." : "PhantomForce will not send or claim replies until the inbox account and every delivery service are verified."}</p>
-    <div class="set-connect-brain-grid">${readiness.map((item) => `<article class="set-connect-brain is-${item.ready && !checking && !connectionState.error ? "connected" : "attention"}"><span class="set-connect-live-dot" aria-hidden="true"></span><div><p>${esc(item.label)}</p><b>${esc(item.detail)}</b></div><span class="set-connect-state-pill">${checking ? "Checking" : connectionState.error ? "Unverified" : item.ready ? "Configured" : "Needed"}</span></article>`).join("")}</div>
-    <button class="btn ${ready ? "btn-quiet" : "btn-primary"}" type="button" data-connection-focus-group="Email">${ready ? "Manage email" : "Open email setup"}</button>
+    ${checking || connectionState.error ? "" : `<div class="set-connect-brain-grid">${readiness.map((item) => `<article class="set-connect-brain is-${item.ready ? "connected" : "attention"}"><span class="set-connect-live-dot" aria-hidden="true"></span><div><p>${esc(item.label)}</p><b>${esc(item.detail)}</b></div><span class="set-connect-state-pill">${item.ready ? "Configured" : "Needed"}</span></article>`).join("")}</div>`}
+    ${!checking && !connectionState.error && email.length ? `<button class="btn btn-quiet" type="button" data-connection-focus-group="Email">${ready ? "Manage email" : "Open email setup"}</button>` : ""}
   </section>`;
 }
 
 const CONNECTION_GROUP_ORDER = Object.freeze(["Email", "Calendar", "Payments", "Accounting", "CRM", "Developer"]);
 
-function connectionGroups(focusGroup = "", { onlyFocus = false } = {}) {
+function connectionGroups(focusGroup = "", { onlyFocus = false, expanded = [] } = {}) {
   const grouped = new Map();
-  connectionState.connectors.filter((connector) => {
-    if (onlyFocus && connector.group !== focusGroup) return false;
-    return onlyFocus || connector.state !== "connected";
-  }).forEach((connector) => {
+  connectionState.connectors.filter((connector) => !onlyFocus || connector.group === focusGroup).forEach((connector) => {
     const group = connector.group || "Accounts";
     if (!grouped.has(group)) grouped.set(group, []);
     grouped.get(group).push(connector);
@@ -293,54 +282,93 @@ function connectionGroups(focusGroup = "", { onlyFocus = false } = {}) {
     };
     return rank(groupA) - rank(groupB) || groupA.localeCompare(groupB);
   });
-  return groups.map(([group, connectors], index) => `<details class="set-connect-group" data-connection-focused="${group === focusGroup}" data-connection-group="${esc(group)}" ${index === 0 ? "open" : ""}>
-    <summary class="set-connect-group-head"><h3>${esc(group)}</h3><span>${connectors.length} available</span></summary>
-    <div class="set-connect-grid">${connectors.sort((a, b) => (a.state === "available" ? 0 : 1) - (b.state === "available" ? 0 : 1)).map(connectionCard).join("")}</div>
+  return groups.map(([group, connectors]) => `<details class="set-connect-group" data-connection-focused="${group === focusGroup}" data-connection-group="${esc(group)}" ${group === focusGroup || expanded.includes(group) ? "open" : ""}>
+    <summary class="set-connect-group-head"><h3>${esc(group)}</h3></summary>
+    <div class="set-connect-grid">${connectors.sort((a, b) => (a.state === "configuration_required" ? 1 : 0) - (b.state === "configuration_required" ? 1 : 0)).map(connectionCard).join("")}</div>
   </details>`).join("");
 }
 
 export function renderConnectionCenter(el, opts = {}) {
   ensureConnectionScope();
-  const existingMailboxMount = el.querySelector("[data-gmail-mailbox-settings]");
-  const preserveMailbox = Boolean(existingMailboxMount?.childElementCount && mailboxController);
-  if (!preserveMailbox) { mailboxController?.destroy(); mailboxController = null; }
+  const sameMount = connectionMount === el;
+  const existingMailboxMount = sameMount && el.querySelector("[data-gmail-mailbox-settings]");
+  const existingSocialMount = sameMount && el.querySelector("[data-social-connection-settings]");
+  if (!existingMailboxMount) { mailboxController?.destroy(); mailboxController = null; }
+  if (!existingSocialMount) { socialController?.destroy(); socialController = null; }
   connectionMount = el;
   connectionOpts = opts;
   const health = connectionHealth();
   const focusGroup = String(connectionOpts.focusGroup || "").trim();
   const focusMode = focusGroup === "Email";
-  const socialMountId = `social-connect-${Math.random().toString(36).slice(2)}`;
+  const catalogOpen = Boolean(focusGroup || sameMount && el.querySelector("[data-connection-catalog]")?.open);
+  const mailboxOpen = opts.selectedProvider === "gmail" || Boolean(sameMount && el.querySelector("[data-connection-mailboxes]")?.open);
+  const socialOpen = Boolean(sameMount && el.querySelector("[data-connection-social]")?.open);
+  const routesOpen = Boolean(sameMount && el.querySelector("[data-connection-brain-routes]")?.open);
+  const expandedGroups = sameMount ? Array.from(el.querySelectorAll("[data-connection-group][open]"), (group) => group.dataset.connectionGroup) : [];
+  const groups = connectionGroups(focusGroup, { onlyFocus: focusMode, expanded: expandedGroups });
+  const checkButton = connectionState.loading ? "Checking…" : focusMode ? "Recheck inbox" : "Check connection status";
+  const openWorkspace = opts.openWorkspace || opts.navigate;
+  const chicagoShots = currentTenantId() === "client-chicagoshots";
+  const useWorkspaceSocial = chicagoShots && typeof openWorkspace === "function";
+  const mailbox = `<div data-gmail-mailbox-settings></div>${emailAutomationOverview()}`;
   el.innerHTML = `<div class="set-connection-center ${focusMode ? "is-focus-mode" : ""}">
     <section class="set-section set-connect-hero">
-      <div><p class="set-eyebrow">${focusMode ? "Inbox automation · Focused setup" : "One-click connections · Command center"}</p><h3>${focusMode ? "Connect once. Phantom handles the follow-up loop." : "Everything connected to PhantomForce"}</h3><p class="set-note">${focusMode ? "Verify this account's inbox, secure sender, delivery events, and replies without leaving the CRM path." : "Phantom continuously checks every brain route, bridge, API provider, and business account. Broken configured services rise first with the exact owner or user action required."}</p></div>
-      <div class="set-connect-hero-actions">${focusMode ? `<button class="btn btn-quiet" type="button" data-connections-clear-focus>Show all connections</button>` : ""}<button class="btn btn-primary" type="button" data-connections-diagnose ${connectionState.loading ? "disabled" : ""}>${connectionState.loading ? "Checking…" : focusMode ? "Recheck inbox" : "Diagnose & recheck all"}</button>${focusMode ? "" : `<button class="btn btn-quiet" type="button" data-connections-refresh ${connectionState.loading ? "disabled" : ""}>Refresh</button>`}</div>
+      <div><h3>${focusMode ? "Inbox automation · Focused setup" : "Connections"}</h3></div>
+      <div class="set-connect-hero-actions">${focusMode ? `<button class="btn btn-quiet" type="button" data-connections-clear-focus>Show all connections</button>` : ""}<button class="btn btn-quiet" type="button" data-connections-diagnose ${connectionState.loading ? "disabled" : ""}>${checkButton}</button></div>
     </section>
-    ${focusMode ? "" : `<section class="set-connect-health" aria-label="Connection health"><span><b>${health.active}</b><i>Active</i></span><span><b>${health.ready}</b><i>Ready to connect</i></span><span class="${health.attention ? "is-attention" : "is-clear"}"><b>${health.attention}</b><i>Needs owner</i></span><span><b>${health.checking}</b><i>Checking</i></span></section>`}
-    ${!focusMode && currentTenantId() === 'client-chicagoshots' ? '<section class="set-section"><h3>Channel settings</h3><p class="set-note">Check social and mailbox status, website tracking, and intake connections.</p><button type="button" class="btn" data-workspace-channel-settings>Open channel settings</button></section>' : ''}
-    ${connectionState.notice ? `<div class="set-social-notice">${esc(connectionState.notice)}</div>` : ""}
-    ${connectionState.error ? `<div class="set-social-notice">${esc(connectionState.error)}</div>` : ""}
-    <div data-gmail-mailbox-settings></div>
-    ${emailAutomationOverview()}
-    ${focusMode ? "" : connectionOverview()}
-    <header class="set-connect-catalog-head"><p class="set-eyebrow">${focusMode ? "Choose an inbox" : "Available connectors"}</p><h3>${focusMode ? "Email account" : "Add a business account"}</h3><p>${focusMode ? "Gmail leads the list for this workspace. Other providers remain available without mixing in unrelated setup." : "Choose a provider, sign in on its secure page, and return here to confirm it is active."}</p></header>
-    ${connectionGroups(focusGroup, { onlyFocus: focusMode })}
-    ${focusMode ? "" : `<section class="set-connect-social"><div id="${socialMountId}"></div></section>`}
+    ${!focusMode && !connectionState.error && connectionState.loaded && !connectionState.loading ? `<section class="set-connect-health" aria-label="Connection health"><span><b>${health.active}</b><i>Connected accounts</i></span>${health.attention ? `<span class="is-attention"><b>${health.attention}</b><i>Configured services needing attention</i></span>` : ""}</section>` : ""}
+    ${connectionState.notice ? `<div class="set-social-notice" role="status">${esc(connectionState.notice)}</div>` : ""}
+    ${connectionState.error ? `<div class="set-social-notice" role="alert">${esc(connectionState.error)}</div>` : ""}
+    ${focusMode ? mailbox : connectionOverview()}
+    ${!focusMode && chicagoShots ? `<section class="set-section"><h3>Workspace channels</h3><div class="set-connect-hero-actions">${useWorkspaceSocial ? '<button type="button" class="btn btn-quiet" data-workspace-social-accounts>Social accounts</button>' : ""}<button type="button" class="btn btn-quiet" data-workspace-channel-settings>Channel settings</button></div></section>` : ""}
+    ${focusMode ? groups : `<details class="set-connect-group" data-connection-mailboxes${mailboxOpen ? " open" : ""}><summary>Gmail and email automation</summary>${mailbox}</details>
+      <details class="set-connect-group" data-connection-catalog${catalogOpen ? " open" : ""}><summary>Browse account providers</summary>${groups}</details>
+      ${useWorkspaceSocial ? "" : `<details class="set-connect-group" data-connection-social${socialOpen ? " open" : ""}><summary>Social account settings</summary><div data-social-connection-settings></div></details>`}`}
   </div>`;
 
-  if (preserveMailbox) el.querySelector("[data-gmail-mailbox-settings]").replaceWith(existingMailboxMount);
-  else mailboxController = renderGmailMailboxSettings(el.querySelector("[data-gmail-mailbox-settings]"), {
-    ...opts, getTenant: currentTenantId, getToken: () => session.token(), getSessionId: () => session.get()?.sessionId || "", getIdentity: currentConnectionScopeKey,
-    navigate: opts.openWorkspace || opts.navigate, onOpenProviderSetup: opts.onOpenProviderSetup || ((trigger) => { if (opts.isOwnerOperator) openGmailProviderSetup({ trigger,
-      getTenant: currentTenantId, getToken: () => session.token(), getSessionId: () => session.get()?.sessionId || "", getIdentity: currentConnectionScopeKey,
-      onSaved: () => void refreshConnections({ force: true }),
-    }); }),
-  });
+  const mailboxDisclosure = el.querySelector("[data-connection-mailboxes]");
+  if (existingMailboxMount && mailboxController) el.querySelector("[data-gmail-mailbox-settings]").replaceWith(existingMailboxMount);
+  function mountMailbox() {
+    if (mailboxController) return;
+    mailboxController = renderGmailMailboxSettings(el.querySelector("[data-gmail-mailbox-settings]"), {
+      ...opts, getTenant: currentTenantId, getToken: () => session.token(), getSessionId: () => session.get()?.sessionId || "", getIdentity: currentConnectionScopeKey,
+      navigate: openWorkspace, onOpenProviderSetup: opts.onOpenProviderSetup || ((trigger) => { if (opts.isOwnerOperator) openGmailProviderSetup({ trigger,
+        getTenant: currentTenantId, getToken: () => session.token(), getSessionId: () => session.get()?.sessionId || "", getIdentity: currentConnectionScopeKey,
+        onSaved: () => void refreshConnections({ force: true }),
+      }); }),
+    });
+  }
+  if (focusMode || mailboxOpen) mountMailbox();
+  mailboxDisclosure?.addEventListener("toggle", () => { if (mailboxDisclosure.isConnected && mailboxDisclosure.open) mountMailbox(); });
 
-  el.querySelector("[data-connections-refresh]")?.addEventListener("click", () => void refreshConnections({ force: true }));
-  el.querySelector('[data-workspace-channel-settings]')?.addEventListener('click', () => {
-    if (currentTenantId() === 'client-chicagoshots') (opts.openWorkspace || opts.navigate)?.('business-channels');
+  const socialDisclosure = el.querySelector("[data-connection-social]");
+  if (socialDisclosure) {
+    if (existingSocialMount && socialController) el.querySelector("[data-social-connection-settings]").replaceWith(existingSocialMount);
+    const mountSocial = () => { socialController ||= renderSocialSettings(el.querySelector("[data-social-connection-settings]"), opts); };
+    if (socialOpen) mountSocial();
+    socialDisclosure.addEventListener("toggle", () => { if (socialDisclosure.isConnected && socialDisclosure.open) mountSocial(); });
+  } else {
+    socialController?.destroy(); socialController = null;
+  }
+  if (routesOpen) el.querySelector("[data-connection-brain-routes]")?.setAttribute("open", "");
+
+  el.querySelector("[data-workspace-social-accounts]")?.addEventListener("click", () => {
+    if (currentTenantId() === "client-chicagoshots") openWorkspace?.("business-social");
   });
-  el.querySelector("[data-connections-diagnose]")?.addEventListener("click", () => void diagnoseConnections());
+  el.querySelector('[data-workspace-channel-settings]')?.addEventListener('click', () => {
+    if (currentTenantId() === 'client-chicagoshots') openWorkspace?.('business-channels');
+  });
+  el.querySelector("[data-connections-diagnose]")?.addEventListener("click", () => {
+    const scope = currentConnectionScopeKey();
+    connectionState.notice = "";
+    const restoreFocus = globalThis.document?.activeElement === el.querySelector("[data-connections-diagnose]");
+    void refreshConnections({ force: true }).then(() => {
+      if (restoreFocus && isCurrentConnectionScope(scope) && connectionMount === el && globalThis.document?.activeElement === document.body) {
+        el.querySelector("[data-connections-diagnose]")?.focus({ preventScroll: true });
+      }
+    });
+    if (focusMode || mailboxDisclosure?.open) void mailboxController?.refresh();
+  });
   el.querySelector("[data-connections-clear-focus]")?.addEventListener("click", () => {
     if (typeof opts.onClearFocus === "function") opts.onClearFocus();
     else renderConnectionCenter(el, { ...opts, focusGroup: "" });
@@ -349,6 +377,8 @@ export function renderConnectionCenter(el, opts = {}) {
     button.addEventListener("click", () => {
       const group = el.querySelector(`[data-connection-group="${button.dataset.connectionFocusGroup || "Email"}"]`);
       if (!group) return;
+      const catalog = el.querySelector("[data-connection-catalog]");
+      if (catalog) catalog.open = true;
       group.open = true;
       group.scrollIntoView({ behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth", block: "center" });
       group.querySelector("summary")?.focus({ preventScroll: true });
@@ -372,6 +402,8 @@ export function renderConnectionCenter(el, opts = {}) {
     button.addEventListener("click", async () => {
       const scope = ensureConnectionScope();
       const connectorId = button.dataset.connectionStart || "";
+      const connector = connectionState.connectors.find((item) => item.id === connectorId);
+      if (connectionState.loading || connectionState.busyId || !providerSignInAvailable(connector)) return;
       connectionState.busyId = connectorId;
       connectionState.notice = "Opening secure connection…";
       renderConnectionCenter(el, opts);
@@ -381,8 +413,12 @@ export function renderConnectionCenter(el, opts = {}) {
           body: JSON.stringify({ tenant_id: currentTenantId(), connector_id: connectorId }),
         });
         if (!isCurrentConnectionScope(scope)) return;
-        if (payload.authorizationUrl) window.open(payload.authorizationUrl, "_blank", "noopener,noreferrer");
-        connectionState.notice = payload.customerMessage || "Secure provider sign-in opened. Return here after approval.";
+        if (typeof payload.authorizationUrl !== "string" || !payload.authorizationUrl) {
+          connectionState.notice = "Provider sign-in could not be opened. Check connection status and try again.";
+          return;
+        }
+        window.open(payload.authorizationUrl, "_blank", "noopener,noreferrer");
+        connectionState.notice = payload.customerMessage || "Complete provider sign-in, then return to check connection status.";
         connectionState.loaded = false;
         await refreshConnections({ force: true });
       } catch (error) {
@@ -396,7 +432,5 @@ export function renderConnectionCenter(el, opts = {}) {
     });
   });
 
-  const socialMount = el.querySelector(`#${socialMountId}`);
-  if (socialMount && !focusMode) renderSocialSettings(socialMount, opts);
   if (!connectionState.loaded && !connectionState.loading) void refreshConnections();
 }
