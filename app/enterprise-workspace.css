@@ -212,7 +212,11 @@ html[data-command-os="2040"] body .phantom.command-os-enabled .dashboard-brief-m
 .cs-growth-card h3 { font-size: 16px; line-height: 1.2; }
 .cs-growth :is(p, small) { margin: 0; color: var(--growth-muted); font-size: 12px; }
 .cs-growth-actions { justify-content: start; }
-.cs-growth-actions .btn { min-height: 42px; white-space: normal; }
+.cs-growth-actions .cs-button { min-height: 40px; padding-inline: 12px; border-radius: 6px; background: var(--growth-surface); font-size: 13px; white-space: normal; }
+.cs-growth-actions .cs-button:hover { border-color: var(--growth-accent); }
+.cs-growth .cs-growth-feedback { font-size: 12px; line-height: 1.45; }
+.cs-growth-feedback:empty { display: none; }
+.cs-growth .cs-growth-feedback[data-level="error"] { color: #ffa2a9; }
 .cs-growth-selector {
   display: flex;
   flex-wrap: wrap;
@@ -242,6 +246,7 @@ html[data-command-os="2040"] body .phantom.command-os-enabled .dashboard-brief-m
 .cs-growth-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr));
+  align-items: start;
   gap: 10px;
 }
 .cs-growth-card, .cs-growth-empty {

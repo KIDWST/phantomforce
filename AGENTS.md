@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - Studio report refresh (build304).** Studio pulls missing or stale reports from linked Metricool accounts on open. Refresh from Metricool requests a fresh report for each connected account and displays refresh failures alongside saved results.
+
 - **December 12, 2026 - Studio becomes ChicagoShots Home (build303).** Studio combines saved Metricool trends, website performance, and workload counts. Campaign, media and publishing tools remain in Studio. The verified platform owner can still open the Command center from the menu.
 
 - **December 12, 2026 - Black and red workspace and Google event editing (build302).** The PhantomForce and ChicagoShots workspaces use charcoal surfaces and red interaction accents. Calendar supports ordinary timed and all-day Google events with verified writes, retry-safe creates, and revision-checked edits.

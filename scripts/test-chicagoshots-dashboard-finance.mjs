@@ -43,13 +43,14 @@ const calls = [];
 const controls = {};
 const brand = { id: 'saved-brand', name: 'ChicagoShots & Co' };
 const eventTarget = new EventTarget();
-const mount = {
+const createMount = () => ({
   isConnected: true, ownerDocument: { activeElement: null }, classList: { add() {} },
   querySelector: selector => selector.includes('refresh') ? (controls.refresh ??= {}) : null,
   querySelectorAll: () => Object.keys({ views: 0, reach: 0, audience: 0 }).map(key =>
     controls[key] ??= { dataset: { csGrowthMetric: key } }),
   replaceChildren() { this.innerHTML = ''; },
-};
+});
+const mount = createMount();
 const controller = mountChicagoShotsDashboard(mount, {
   getTenant: () => 'client-chicagoshots', getToken: () => access.token,
   getSessionId: () => 'test-session', getIdentity: () => access.identity,
@@ -77,11 +78,72 @@ assert.equal(calls.length, 1, 'Metric changes only use the saved local report.')
 await controller.refresh();
 assert.equal(calls.length, 2);
 assert(calls.every(([url, options]) => url === '/api/business-workspaces/metricool' && options.method === 'GET' &&
-  options.headers.Authorization === 'Bearer test-token'), 'Studio uses authenticated saved report reads only.');
+  options.headers.Authorization === 'Bearer test-token'), 'A preview host only reads saved reports.');
 eventTarget.dispatchEvent(new Event('pf:business-switch-start'));
 assert.equal(controller.active(), false);
 assert.equal(mount.innerHTML, '');
 
+const connected = ['instagram', 'facebook', 'youtube'];
+const staleInstagram = { ...reachReport, partial: true, rows: [reachReport.rows.at(-1)] };
+const freshAt = '2026-12-12T19:00:00Z';
+const freshReport = network => {
+  const id = { instagram: 'IGEV05', facebook: 'FBEV49', youtube: 'YTEV02' }[network];
+  return { network, from: '2026-11-28', to: '2026-12-11', observedAt: freshAt, partial: false,
+    columns: [{ id: 'date', label: 'Date' }, { id, label: 'Views' }],
+    rows: Array.from({ length: 14 }, (_, index) => [new Date(Date.UTC(2026, 10, 28 + index)).toISOString().slice(0, 10), 40 + index]) };
+};
+const endpoint = '/api/business-workspaces/metricool';
+const providerCalls = [];
+const savedReports = new Map([['instagram', staleInstagram]]);
+const liveMount = createMount();
+let version = 2, limited = false;
+const liveOptions = {
+  getTenant: () => 'client-chicagoshots', getToken: () => access.token,
+  getSessionId: () => 'live-test-session', getIdentity: () => access.identity,
+  isActive: () => true, eventTarget, now: () => Date.parse(freshAt),
+  windowObject: { location: { origin: 'https://app.phantomforce.online' } },
+  fetcher: async (url, options) => {
+    const body = options.body ? JSON.parse(options.body) : null;
+    providerCalls.push({ url, method: options.method, body });
+    if (url !== endpoint) {
+      assert.equal(options.method, 'POST');
+      assert.equal(body.expectedVersion, version, 'Use the last authorized revision for every write.');
+      version++;
+    }
+    if (url === endpoint + '/refresh') {
+      if (limited && body.network === 'facebook') return new Response('{}', { status: 429 });
+      savedReports.set(body.network, freshReport(body.network));
+    }
+    return Response.json({ ok: true, tenant_id: 'client-chicagoshots', canManage: true,
+      connection: { state: 'ready', version, brands: [brand], selectedBrand: brand, pending: false,
+        lastRefreshedAt: freshAt, networks: connected }, report: savedReports.get('instagram'),
+      reports: [...savedReports.values()] });
+  },
+};
+const live = mountChicagoShotsDashboard(liveMount, liveOptions);
+await new Promise(resolve => setImmediate(resolve));
+assert.deepEqual(providerCalls.map(({ url, body }) => [url.slice(endpoint.length), body?.network]), [
+  ['', undefined], ['/accounts', undefined], ['/refresh', 'instagram'], ['/refresh', 'facebook'], ['/refresh', 'youtube'],
+]);
+assert.match(liveMount.innerHTML, /3 reports refreshed/);
+assert.match(liveMount.innerHTML, /Facebook[\s\S]*14 of 14 days reported/);
+assert.doesNotMatch(liveMount.innerHTML, /No saved channel report yet/);
+assert.match(liveMount.innerHTML, /Refresh from Metricool/);
+limited = true;
+providerCalls.length = 0;
+await live.refresh();
+assert.deepEqual(providerCalls.map(({ url, body }) => [url.slice(endpoint.length), body?.network]), [
+  ['', undefined], ['/accounts', undefined], ['/refresh', 'instagram'], ['/refresh', 'facebook'], ['', undefined],
+]);
+assert.match(liveMount.innerHTML, /Refresh stopped/);
+assert.match(liveMount.innerHTML, /Metricool is limiting requests/);
+assert.match(liveMount.innerHTML, /YouTube[\s\S]*14 of 14 days reported/, 'A valid saved sibling survives the rate limit.');
+live.dispose();
+providerCalls.length = 0;
+const revisit = mountChicagoShotsDashboard(createMount(), liveOptions);
+await new Promise(resolve => setImmediate(resolve));
+assert.deepEqual(providerCalls.map(({ method }) => method), ['GET']);
+revisit.dispose();
 
 const tx = (date, amount, currency = 'USD', reconciliationStatus = 'reconciled') => ({ date, amount, currency, reconciliationStatus });
 const t = new Date('2026-12-10T02:00:00Z');

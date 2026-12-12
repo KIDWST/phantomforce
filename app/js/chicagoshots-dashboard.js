@@ -1,5 +1,5 @@
-import { createMetricoolAnalyticsClient } from './metricool-analytics.js?v=phantom-live-20261212-303';
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261212-303';
+import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261212-304';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261212-304';
 
 const tenant = 'client-chicagoshots';
 const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -15,6 +15,9 @@ const channels = {
   tiktok: { name: 'TikTok' },
 };
 const metrics = { views: 'Views', reach: 'Reach', audience: 'Audience' };
+const oneDay = 24 * 60 * 60 * 1000;
+const automaticRetryDelay = 15 * 60 * 1000;
+let lastAutomaticRefresh;
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 const dayText = value => day.format(new Date(value + 'T00:00:00Z'));
 const nonnegative = value => Number.isFinite(value) && value >= 0;
@@ -88,20 +91,30 @@ function chartMarkup(series, row) {
     '">Daily values</summary><ul>' + daily + '</ul></details>';
 }
 
-function card(network, report, row, metric) {
+function card(network, report, row, metric, failure) {
   const name = channels[network].name;
   const series = row?.trends[metric];
   const observed = report?.observedAt ? 'Saved ' + savedAt.format(new Date(report.observedAt)) + ' CT' +
     (report.partial ? ' · Partial report' : '') : '';
   const detail = series?.latest ? 'Latest ' + dayText(series.latest.date) + ' · ' + number.format(series.latest.value) : 'No daily values reported';
-  return '<article class="cs-growth-card"><header><h3>' + name + '</h3>' +
-    (observed ? '<small>' + observed + '</small>' : '') + '</header>' +
-    (series?.coverage ? '<div class="cs-growth-measures">' +
+  const single = series?.coverage === 1;
+  let summary;
+  if (single) {
+    summary = '<div class="cs-growth-measure"><span>' + escape(series.label) + '</span><strong>' +
+      number.format(series.latest.value) + '</strong><small>Reported ' + dayText(series.latest.date) + '</small></div>';
+  } else if (series?.coverage) {
+    summary = '<div class="cs-growth-measures">' +
       metricMarkup(series.label, series.comparison, metric === 'audience' ? 'Week ending ' + dayText(row.dates[3]) : 'Latest 7 days') +
-      '</div>' + chartMarkup(series, row) +
-      '<p class="cs-growth-coverage">' + series.coverage + ' of 14 days reported · ' + detail + '</p>' :
-      '<p class="cs-growth-no-measure">' + (series ? detail + ' · 0 of 14 days' :
-        report ? 'No comparable ' + metrics[metric].toLowerCase() + ' in this saved report.' : 'No saved channel report yet.') + '</p>') +
+      '</div>' + chartMarkup(series, row);
+  } else {
+    summary = '<p class="cs-growth-no-measure">' + (series ? detail + ' · 0 of 14 days' :
+      report ? 'No comparable ' + metrics[metric].toLowerCase() + ' in this saved report.' : 'No saved channel report yet.') + '</p>';
+  }
+  return '<article class="cs-growth-card"><header><h3>' + name + '</h3>' +
+    (observed ? '<small>' + observed + '</small>' : '') + '</header>' + summary +
+    (series?.coverage ? '<p class="cs-growth-coverage">' + series.coverage + ' of 14 days reported' +
+      (single ? ' · Weekly comparison unavailable' : ' · ' + detail) + '</p>' : '') +
+    (failure ? '<p class="cs-growth-feedback" data-level="error">' + escape(failure) + '</p>' : '') +
     '</article>';
 }
 
@@ -113,20 +126,30 @@ function growthStatus(connection, loading, denied) {
   if (connection.state === 'disconnected') return 'Connect Metricool in Analytics to see channel performance.';
   if (!connection.selectedBrand) return 'Choose your Metricool brand in Analytics.';
   if (connection.state === 'attention') return 'Check Metricool status in Analytics.';
-  return 'Refresh channel reports in Analytics to load daily measurements.';
+  if (connection.networks?.length === 0) return 'No supported accounts are connected to this brand.';
+  return 'Refresh reports to load daily measurements from Metricool.';
 }
 
 export function mountChicagoShotsDashboard(root, options) {
-  const { getTenant, getToken, getSessionId, getIdentity, isActive, fetcher = fetch } = options;
+  const { getTenant, getToken, getSessionId, getIdentity, isActive, fetcher = fetch,
+    windowObject = root.ownerDocument.defaultView, now = Date.now } = options;
   const token = getToken(), sessionId = getSessionId(), identity = getIdentity();
-  const eventTarget = options.eventTarget ?? root.ownerDocument.defaultView;
-  let disposed = false, loading = false, denied = false, metric = 'views';
+  const eventTarget = options.eventTarget ?? windowObject;
+  const canContactProvider = windowObject?.location?.origin === METRICOOL_APP_ORIGIN;
+  let disposed = false, loading = false, denied = false, metric = 'views', progress = '', feedback = '', failedRefresh = false;
   let social = null;
+  const failures = new Map();
   const current = () => !disposed && root.isConnected && isActive() && getTenant() === tenant &&
     getToken() === token && getSessionId() === sessionId && getIdentity() === identity;
   root.classList.add('cs-growth');
   const clientOptions = { getTenant, getToken, getSessionId, getIdentity, isActive: current, fetcher, eventTarget };
   const client = createMetricoolAnalyticsClient(clientOptions);
+  const canRefresh = () => canContactProvider && social?.canManage &&
+    Boolean(social.connection.selectedBrand) && !social.connection.pending;
+  const reportNeedsRefresh = (network, snapshot) => {
+    const report = snapshot.reports.find(item => item.network === network);
+    return !report || now() - Date.parse(report.observedAt) >= oneDay;
+  };
   const invalidate = () => { dispose(); root.replaceChildren(); };
   const events = ['pf:business-switch-start', 'pf:session-change', 'pagehide'];
   for (const event of events) eventTarget?.addEventListener(event, invalidate);
@@ -135,6 +158,7 @@ export function mountChicagoShotsDashboard(root, options) {
     if (disposed) return;
     disposed = true;
     social = null;
+    failures.clear();
     client.destroy();
     for (const event of events) eventTarget?.removeEventListener(event, invalidate);
   }
@@ -153,17 +177,20 @@ export function mountChicagoShotsDashboard(root, options) {
       ).join('') + '</div>' : '';
     const socialDetail = social?.connection.selectedBrand?.name || 'Metricool';
     const canShow = social?.connection.selectedBrand && networks.length;
+    const status = progress === 'accounts' ? 'Checking connected accounts…' :
+      progress ? 'Refreshing ' + channels[progress].name + '…' : feedback;
     root.innerHTML = '<div class="cs-growth-head"><div><h2>Social performance</h2><p>' + escape(socialDetail) +
       ' · Saved reports · 7-day comparisons</p></div><div class="cs-growth-actions">' +
-      (denied ? '' : '<button class="btn btn-quiet" type="button" data-cs-growth-refresh' +
-      (loading ? ' disabled' : '') + '>Reload saved reports</button>') +
-      '<a class="btn" href="?analytics=metricool#page/analytics">Open Metricool analytics</a></div></div>' + selector +
-      (canShow ? '<div class="cs-growth-grid">' + networks.map(network => card(network, reports.get(network), projections.get(network), metric)).join('') + '</div>'
+      (denied ? '' : '<button class="cs-button" type="button" data-cs-growth-refresh' +
+      (loading ? ' disabled' : '') + '>' + (canRefresh() ? 'Refresh from Metricool' : 'Check reports') + '</button>') +
+      '<a class="cs-button" href="?analytics=metricool#page/analytics">Metricool analytics</a></div></div>' + selector +
+      '<p class="cs-growth-feedback" role="status"' + (failedRefresh ? ' data-level="error"' : '') + '>' + escape(status) + '</p>' +
+      (canShow ? '<div class="cs-growth-grid">' + networks.map(network => card(network, reports.get(network), projections.get(network), metric, failures.get(network))).join('') + '</div>'
         : '<p class="cs-growth-empty" role="status">' + escape(growthStatus(social?.connection, loading, denied)) + '</p>');
     const refresh = root.querySelector('[data-cs-growth-refresh]');
     if (refresh) refresh.onclick = async () => {
       const restore = root.ownerDocument.activeElement === refresh;
-      await load();
+      await load({ refresh: true });
       if (restore && current() && root.ownerDocument.activeElement === root.ownerDocument.body)
         root.querySelector('[data-cs-growth-refresh]')?.focus({ preventScroll: true });
     };
@@ -177,13 +204,35 @@ export function mountChicagoShotsDashboard(root, options) {
     }
   }
 
-  async function load() {
+  async function load({ refresh = false, hydrate = false } = {}) {
     if (loading || denied || !current()) return;
     loading = true;
+    feedback = '';
+    failedRefresh = false;
+    failures.clear();
     paint();
     try {
       const next = await client.load();
-      if (current()) social = next;
+      if (!current()) return;
+      social = next;
+      if (!canRefresh()) return;
+      const { id: brandId } = social.connection.selectedBrand;
+      const recentAttempt = lastAutomaticRefresh?.brandId === brandId && lastAutomaticRefresh?.sessionId === sessionId &&
+        now() - lastAutomaticRefresh.at < automaticRetryDelay;
+      const networks = social.connection.networks;
+      const needsRefresh = !networks || networks.some(network => reportNeedsRefresh(network, social));
+      if (!refresh && (!hydrate || !needsRefresh || recentAttempt)) return;
+      lastAutomaticRefresh = { brandId, sessionId, at: now() };
+      const result = await refreshMetricoolReports(client, social, {
+        isActive: current,
+        shouldRefresh: refresh ? undefined : reportNeedsRefresh,
+        onUpdate(value) { social = value; paint(); },
+        onProgress(network) { progress = network; paint(); },
+        onNetworkFailure(network, message) { failures.set(network, message); },
+      });
+      if (!current() || !result) return;
+      failedRefresh = Boolean(result.error);
+      feedback = [result.notice, result.error].filter(Boolean).join(' ');
     } catch (error) {
       if (current()) {
         social = null;
@@ -191,10 +240,11 @@ export function mountChicagoShotsDashboard(root, options) {
       }
     } finally {
       loading = false;
+      progress = '';
       paint();
     }
   }
 
-  void load();
-  return { root, active: current, refresh: load, dispose };
+  void load({ hydrate: true });
+  return { root, active: current, refresh: () => load({ refresh: true }), dispose };
 }

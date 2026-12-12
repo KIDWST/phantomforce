@@ -1,8 +1,9 @@
 /* Native, read-only Metricool authorization and bounded reports. All private
  * state is scoped to this mount/login and stays in memory. */
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261212-303';
-import { mountMetricoolVideoLibrary, parseMetricoolVideos } from './metricool-video-library.js?v=phantom-live-20261212-303';
-const TENANT = 'client-chicagoshots', ENDPOINT = '/api/business-workspaces/metricool', APP_ORIGIN = 'https://app.phantomforce.online';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261212-304';
+import { mountMetricoolVideoLibrary, parseMetricoolVideos } from './metricool-video-library.js?v=phantom-live-20261212-304';
+const TENANT = 'client-chicagoshots', ENDPOINT = '/api/business-workspaces/metricool';
+export const METRICOOL_APP_ORIGIN = 'https://app.phantomforce.online';
 const NETWORKS = Object.freeze({ instagram: 'Instagram', facebook: 'Facebook', youtube: 'YouTube', tiktok: 'TikTok' });
 const mounted = new WeakMap(), DAY = 86400000;
 const invalid = () => { throw new Error('Metricool returned an unverified response. Check the connection again.'); };
@@ -126,7 +127,7 @@ export function createMetricoolPopupFlow({ client, windowObject = globalThis.win
   return { get pending() { return current !== null; }, close,
     async start(version) {
       if (disposed || current || !client.active()) throw scopeChanged();
-      if (windowObject.location.origin !== APP_ORIGIN) throw new Error('Open Analytics in the PhantomForce app to connect Metricool.');
+      if (windowObject.location.origin !== METRICOOL_APP_ORIGIN) throw new Error('Open Analytics in the PhantomForce app to connect Metricool.');
       let popup; try { popup = windowObject.open('about:blank', 'pf-metricool-' + crypto.randomUUID(), 'popup,width=720,height=760'); } catch {}
       if (!popup) throw new Error('Sign-in was blocked. Allow pop-ups for this application and try again.');
       const flow = { popup, state: '', attemptId: '', listener: null, timer: null, accepted: false }; current = flow;
@@ -149,9 +150,98 @@ export function createMetricoolPopupFlow({ client, windowObject = globalThis.win
     }, destroy() { disposed = true; close(); } };
 }
 
+/** Refreshes confirmed networks in order, carrying the current custody version through each request. */
+export async function refreshMetricoolReports(client, snapshot, {
+  network, shouldRefresh, isActive = () => true, onUpdate, onProgress, onNetworkFailure,
+} = {}) {
+  const result = { completed: 0, failed: 0, notice: '', error: '', blocked: null };
+  const brandId = snapshot?.connection.selectedBrand?.id;
+  let data = snapshot;
+  const sameBrand = () => data?.connection.selectedBrand?.id === brandId && data.canManage && !data.connection.pending;
+  if (!isActive() || !brandId || !sameBrand() || (network && !data.connection.networks?.includes(network))) return result;
+  const update = value => {
+    data = value;
+    onUpdate?.(value);
+  };
+  const changed = () => new Error('The selected brand or access changed. Check the connection before refreshing.');
+  async function recheck() {
+    let current;
+    try { current = await client.load(); }
+    catch (failure) {
+      throw Object.assign(new Error('Current access could not be checked.'), { recheckFailed: true, name: failure.name });
+    }
+    if (isActive()) update(current);
+  }
+
+  try {
+    if (!network) {
+      onProgress?.('accounts');
+      // A previous report does not establish current connected account inventory.
+      const inventory = await client.accounts(data.connection.version);
+      if (!isActive()) return result;
+      update(inventory);
+      if (!sameBrand()) throw changed();
+    }
+    const targets = network ? [network] : (data.connection.networks || []).slice();
+    if (!targets.length) result.notice = data.connection.networks === undefined
+      ? 'Metricool did not confirm connected accounts. No reports were refreshed.'
+      : 'No supported accounts are connected to this brand. No reports were refreshed.';
+    for (const target of targets) {
+      if (!isActive() || !sameBrand()) break;
+      if (!data.connection.networks?.includes(target) || (shouldRefresh && !shouldRefresh(target, data))) continue;
+      onProgress?.(target);
+      let value;
+      try {
+        value = await client.refresh(data.connection.version, target);
+      } catch (failure) {
+        if (!isActive() || failure.name === 'AbortError') return result;
+        if ([401, 403].includes(failure.status)) throw failure;
+        if ([409, 429].includes(failure.status)) result.blocked = failure.status;
+        // A failed provider operation can still advance the private version.
+        await recheck();
+        if (!isActive()) return result;
+        if (!sameBrand()) throw changed();
+        onNetworkFailure?.(target, failure.status === 409 ? 'The connection changed. Review this saved report before retrying.'
+          : failure.status === 429 ? 'Metricool is limiting requests. This saved report was not refreshed.'
+            : 'Refresh failed. Showing the last saved report when available.', failure);
+        result.failed++;
+        if (result.blocked) {
+          result.error = 'Refresh stopped. Check the connection before trying the remaining accounts.';
+          break;
+        }
+        continue;
+      }
+      if (!isActive()) return result;
+      update(value);
+      if (!sameBrand()) throw changed();
+      result.completed++;
+    }
+    if (isActive() && result.completed + result.failed) {
+      const { completed, failed } = result;
+      result.notice = String(completed) + (completed === 1 ? ' report' : ' reports') + ' refreshed.' +
+        (failed ? ' ' + failed + (failed === 1 ? ' account needs' : ' accounts need') + ' attention.' : '');
+    }
+  } catch (failure) {
+    if (!isActive() || failure.name === 'AbortError') return result;
+    if ([409, 429].includes(failure.status)) result.blocked = failure.status;
+    // Keep only reports read under current authority after a batch-level failure.
+    try {
+      if (failure.recheckFailed || [401, 403].includes(failure.status)) throw failure;
+      await recheck();
+      if (isActive()) result.error = 'Accounts could not all be refreshed. Showing currently authorized saved reports.';
+    } catch {
+      if (isActive()) {
+        update(null);
+        result.error = 'Current Metricool access could not be verified. Check the connection again.';
+      }
+    }
+  }
+  return result;
+}
+
 export function renderMetricoolAnalytics(container, options) {
   mounted.get(container)?.destroy();
-  const document = container.ownerDocument, windowObject = options.windowObject || globalThis.window, getTenant = options.getTenant, canMutate = windowObject.location.origin === APP_ORIGIN;
+  const document = container.ownerDocument, windowObject = options.windowObject || globalThis.window, getTenant = options.getTenant, canMutate = windowObject.location.origin === METRICOOL_APP_ORIGIN;
   let disposed = false, client, popup, observer, generation = 0, data = null, busy = false, error = '', notice = '', view = 'all',
     busyNetwork = '', settingsOpen = false, focusTargets = new Map(), hydrationChecked = false, surface = options.initialView || 'overview', videoMount = null, videoBusy = false;
   const failures = new Map(), selectedMetrics = new Map(), inspectionDates = new Map();
@@ -191,56 +281,21 @@ export function renderMetricoolAnalytics(container, options) {
   async function refresh(network, { restoreFocus = true } = {}) {
     if (!active() || busy || videoBusy || !data?.canManage || !canMutate || !data.connection.selectedBrand || popup.pending) return;
     if (network && !data.connection.networks?.includes(network)) return;
-    const own = ++generation, brandId = data.connection.selectedBrand.id, focusKey = network ? 'refresh-' + network : 'refresh-all';
+    const own = ++generation, focusKey = network ? 'refresh-' + network : 'refresh-all';
     const live = () => active() && generation === own;
-    const sameBrand = () => data?.connection.selectedBrand?.id === brandId && data.canManage && !data.connection.pending;
-    let completed = 0, failed = 0;
     busy = true; error = notice = ''; busyNetwork = network || 'accounts'; paint();
     try {
-      if (!network) {
-        // One explicit gesture checks current inventory before refreshing its
-        // actual connected accounts. No network is inferred from an old report.
-        const inventory = await client.accounts(data.connection.version);
-        if (!live()) return; apply(inventory);
-        if (!sameBrand()) throw new Error('The selected brand or access changed. Check the connection before refreshing.');
-      }
-      const targets = network ? [network] : (data.connection.networks || []).slice();
-      if (!targets.length) notice = data.connection.networks === undefined
-        ? 'Metricool did not confirm connected accounts. No reports were refreshed.'
-        : 'No supported accounts are connected to this brand. No reports were refreshed.';
-      for (const target of targets) {
-        if (!live() || !sameBrand()) break;
-        if (!data.connection.networks?.includes(target)) continue;
-        busyNetwork = target; failures.delete(target); paint();
-        try {
-          const value = await client.refresh(data.connection.version, target);
-          if (!live()) return; apply(value);
-          if (!sameBrand()) throw new Error('The selected brand or access changed. Check the connection before refreshing.');
-          completed++;
-        } catch (failure) {
-          if (!live() || failure.name === 'AbortError') return;
-          // Even an account-specific provider failure may have advanced the
-          // custody version. Re-read current authorized native metadata before
-          // retaining siblings or issuing another account's exact-version call.
-          let current; try { current = await client.load(); } catch (failure) { throw Object.assign(new Error('Current access could not be checked.'), { recheckFailed: true, name: failure.name }); }
-          if (!live()) return; apply(current);
-          if (!sameBrand()) throw new Error('The selected brand or access changed. Check the connection before refreshing.');
-          failures.set(target, failure.status === 409 ? 'The connection changed. Review this saved report before retrying.'
-            : failure.status === 429 ? 'Metricool is limiting requests. This saved report was not refreshed.'
-              : 'Refresh failed. Any saved report below is unchanged.');
-          failed++;
-          if ([409, 429].includes(failure.status)) { error = 'Refresh stopped. Check the connection before trying the remaining accounts.'; break; }
-        }
-        if (live()) paint();
-      }
-      if (live() && completed + failed) notice = `${completed} ${completed === 1 ? 'report' : 'reports'} refreshed${failed ? `; ${failed} ${failed === 1 ? 'account needs' : 'accounts need'} attention` : ''}.`;
-    } catch (failure) {
-      if (live() && failure.name !== 'AbortError') {
-        // An inventory error or failed authority recheck must not leave a
-        // formerly authorized snapshot visible without current evidence.
-        try { if (failure.recheckFailed) throw failure; const current = await client.load(); if (!live()) return; apply(current); error = 'Accounts could not all be refreshed. Showing currently authorized saved reports.'; }
-        catch { if (live()) { data = null; failures.clear(); error = 'Current Metricool access could not be verified. Check the connection again.'; } }
-      }
+      const result = await refreshMetricoolReports(client, data, {
+        network, isActive: live,
+        onUpdate(value) {
+          if (value) apply(value);
+          else { data = null; failures.clear(); }
+          paint();
+        },
+        onProgress(target) { busyNetwork = target; failures.delete(target); paint(); },
+        onNetworkFailure(target, message) { failures.set(target, message); paint(); },
+      });
+      if (live()) ({ notice, error } = result);
     } finally { if (live()) { busy = false; busyNetwork = ''; paint(); if (restoreFocus) focus(focusKey); } }
   }
   function chooseView(next) { view = next; paint(); focus('view-' + next); }
@@ -369,7 +424,7 @@ export function renderMetricoolAnalytics(container, options) {
       settings.append(settingsControls);
       if (!canMutate) {
         settings.append(element('p', 'an-source-note', 'To connect or change Metricool, open the PhantomForce app, select ChicagoShots and choose Metricool in Analytics.'));
-        const link = element('a', 'btn', 'Open Analytics in PhantomForce app'); link.href = APP_ORIGIN + '/app/#ws/analytics'; settings.append(link);
+        const link = element('a', 'btn', 'Open Analytics in PhantomForce app'); link.href = METRICOOL_APP_ORIGIN + '/app/#ws/analytics'; settings.append(link);
       }
       if (canWrite && c.brands.length) {
         const form = element('form', 'an-shared-form'); form.setAttribute('aria-label', 'Choose Metricool brand');

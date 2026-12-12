@@ -262,7 +262,7 @@ for (const failureMode of ['partial', 'conflict', 'rate', 'denied', 'recheck-una
   if (failureMode === 'partial') {
     equal(refreshed, ['instagram', 'facebook', 'youtube'], 'A provider failure does not prevent the following sibling refresh');
     check(root.textContent.includes('instagram refreshed private row') && root.textContent.includes('facebook saved private row') && root.textContent.includes('youtube refreshed private row'), 'Successful siblings and a clearly labeled saved failed-account report coexist');
-    check(root.textContent.includes('2 reports refreshed; 1 account needs attention') && root.textContent.includes('Refresh failed.'), 'Partial refresh results are explicit without fake freshness');
+    check(root.textContent.includes('2 reports refreshed. 1 account needs attention') && root.textContent.includes('Refresh failed.'), 'Partial refresh results are explicit without fake freshness');
     act(root, 'view-facebook').dispatchEvent(new Event('click')); equal(all(root).filter(node => node.tagName === 'TD').map(node => node.textContent), ['facebook saved private row', '0', 'Unavailable']);
   } else if (['conflict', 'rate'].includes(failureMode)) {
     equal(refreshed, ['instagram', 'facebook'], 'A custody conflict or rate limit stops additional account mutations'); check(root.textContent.includes('Refresh stopped.') && root.textContent.includes('instagram refreshed private row'));

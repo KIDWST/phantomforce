@@ -1,6 +1,6 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261212-303";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261212-303";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261212-303";
+import { currentWs, session } from "./store.js?v=phantom-live-20261212-304";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261212-304";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261212-304";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
