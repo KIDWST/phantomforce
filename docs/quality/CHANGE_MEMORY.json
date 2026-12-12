@@ -18,6 +18,16 @@
           "file": "app/js/workspace-calendar.js",
           "pattern": "async function sync\\([\\s\\S]*visibilitychange",
           "description": "The verified Google month refreshes automatically and pauses while hidden."
+        },
+        {
+          "file": "app/workspace-calendar.css",
+          "pattern": "data-page-ws=\"business-calendar\"[\\s\\S]*overflow: clip !important[\\s\\S]*grid-template-rows: repeat\\(6, minmax\\(0, 1fr\\)\\)",
+          "description": "Calendar fits the available shell track, with six shrinkable rows and no outer scrollbar."
+        },
+        {
+          "file": "app/enterprise-workspace.css",
+          "pattern": "mobile-bottom-nav > \\.mobile-bottom-item \\{[\\s\\S]*appearance: none;[\\s\\S]*background: var\\(--business-panel",
+          "description": "The compact navigation uses the workspace surface for every tile."
         }
       ],
       "forbiddenPatterns": [

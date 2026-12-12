@@ -683,6 +683,17 @@ function auditPage() {
       stickyTopbarVisible: isVisible(stickyTopbar),
       systemLineVisible: isVisible(systemLine),
       mobileVisible: isVisible(mobileNav),
+      mobileTabs: [...(mobileNav?.querySelectorAll(".mobile-bottom-item") || [])].filter(isVisible).map((button) => {
+        const style = getComputedStyle(button);
+        return {
+          appearance: style.appearance,
+          background: style.backgroundColor,
+          borderStyle: style.borderTopStyle,
+          active: button.classList.contains("is-active"),
+          current: button.getAttribute("aria-current"),
+          more: button.hasAttribute("data-mobile-more"),
+        };
+      }),
       visibleSurfaces: navSurfaces,
       mobileTop: mobileRect ? Math.round(mobileRect.top) : null,
       mobileBottom: mobileRect ? Math.round(mobileRect.bottom) : null,
@@ -1173,6 +1184,15 @@ function assertCase(result) {
   }
   if (viewport.width <= 900) {
     assert.equal(audit.nav.mobileVisible, true, `${label} ${viewport.width}: compact bottom nav must be visible.`);
+    const tabs = audit.nav.mobileTabs;
+    assert.ok(tabs.length > 1 && tabs.some(tab => tab.more) &&
+      tabs.every(tab => tab.appearance === "none" && tab.borderStyle === "solid" && tab.background !== "rgba(0, 0, 0, 0)"),
+      `${label} ${viewport.width}: every dock tab must use its own styled surface.`);
+    const idleBackground = tabs.find(tab => !tab.active)?.background;
+    assert.ok(idleBackground && tabs.every(tab => tab.active
+      ? tab.background !== idleBackground && (tab.more || tab.current === "page")
+      : tab.background === idleBackground),
+      `${label} ${viewport.width}: dock routes and More must share one palette and mark the current route.`);
     assert.deepEqual(audit.nav.visibleSurfaces.map((surface) => surface.name), ["command-rail", "bottom-dock"], `${label} ${viewport.width}: mobile must have one identity/action header and one primary dock.`);
     assert.equal(audit.nav.mobileHomebarVisible, false, `${label} ${viewport.width}: the obsolete compact homebar must stay hidden.`);
     assert.equal(audit.nav.stickyTopbarVisible, false, `${label} ${viewport.width}: the obsolete topbar must stay hidden.`);

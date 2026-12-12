@@ -9,7 +9,7 @@ import {calendarFixture,calendarAuthorization,tenant} from './test-project-calen
 const root=fileURLToPath(new URL('../',import.meta.url)),artifacts=path.join(root,'tmp/workspace-calendar',new Date().toISOString().replace(/[:.]/g,'-'));mkdirSync(artifacts,{recursive:true});
 const build=readFileSync(path.join(root,'app/index.html'),'utf8').match(/window\.PHANTOM_BUILD = "([^"]+)"/u)?.[1];assert(build);
 const chrome=[process.env.CHROME_PATH,'C:/Program Files/Google/Chrome/Application/chrome.exe','/usr/bin/chromium'].filter(Boolean).find(existsSync);assert(chrome);
-let dto,taskState,feedError=false,statusError=false,deny=false,browser,cdp,origin,checks=0;
+let dto,taskState,feedError=false,statusError=false,deny=false,denseEvents=false,browser,cdp,origin,checks=0;
 const calls=[],blocked=[],errors=[],heldEvents=new Map();
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const check=(value,label)=>{assert(value,label);checks++;};
@@ -30,7 +30,7 @@ const dueTaskFixture=()=>({ok:true,tenant_id:tenant,canManage:true,state:taskSta
     {id:'minor-edit',title:'Send today’s final cut',dueDate:today,daysLeft:0,shortForm:null,longForm:null},
     {id:'convention',title:'Convention Video 2SF 1LF',dueDate:taskDay(5),daysLeft:5,shortForm:2,longForm:1},
   ]:[]});
-const reset=()=>{dto=calendarFixture();taskState='ready';feedError=statusError=deny=false;heldEvents.clear();};reset();
+const reset=()=>{dto=calendarFixture();taskState='ready';feedError=statusError=deny=denseEvents=false;heldEvents.clear();};reset();
 const eventCalls=()=>calls.filter(call=>call.url.endsWith('/events'));
 const delayEvents=value=>{
   const gate={started:false,release:null};
@@ -46,7 +46,19 @@ async function waitForRequest(predicate){
 const json=(res,status,value)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(value));};
 const server=createServer(async(req,res)=>{
  const url=new URL(req.url,'http://localhost');
- if(url.pathname==='/qa'){res.writeHead(200,{'content-type':'text/html'});res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app/phantom.css"><link rel="stylesheet" href="/app/business-workspaces.css"><link rel="stylesheet" href="/app/enterprise-workspace.css"><style>body{margin:0;background:#0b1218}main{max-width:1440px;margin:auto;padding:14px;box-sizing:border-box}</style><main id="mount"></main><script type="module">import{renderBusinessHub}from'/app/js/business-hub.js';import{ctx,session}from'/app/js/store.js?v=${build}';ctx.session={database:true,orgId:'${tenant}',orgRole:'owner',role:'admin',userId:'synthetic',sessionId:'synthetic'};session.set({...ctx.session,token:'synthetic'});window.qa={ctx,session,opened:0,mount(){qa.hub=renderBusinessHub(document.querySelector('#mount'),{businessId:'${tenant}',section:'calendar',navigate:route=>qa.opened=route});}};qa.mount();</script>`);return;}
+ if(url.pathname==='/qa'){res.writeHead(200,{'content-type':'text/html'});res.end(`<!doctype html><html data-command-os="2040" data-business="client-chicagoshots">
+ <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+ <link rel="stylesheet" href="/app/phantom.css"><link rel="stylesheet" href="/app/command-os.css">
+ <link rel="stylesheet" href="/app/business-workspaces.css"><link rel="stylesheet" href="/app/enterprise-workspace.css">
+ <div class="phantom command-os-enabled" data-phantom>
+  <header class="os-command-rail"><span>ChicagoShots</span></header><aside class="sidebar"></aside>
+  <div class="app-main"><main class="console console-workspace console-workspace-wide" data-page-ws="business-calendar">
+   <section class="workspace-page workspace-page-wide workspace-page-first" data-workspace-page="business-calendar">
+    <div id="mount" class="workspace-page-body"></div>
+   </section>
+  </main></div>
+  <footer class="os-system-line"></footer><nav class="mobile-bottom-nav"><button type="button">More</button></nav>
+ </div><script type="module">import{renderBusinessHub}from'/app/js/business-hub.js';import{ctx,session}from'/app/js/store.js?v=${build}';ctx.session={database:true,orgId:'${tenant}',orgRole:'owner',role:'admin',userId:'synthetic',sessionId:'synthetic'};session.set({...ctx.session,token:'synthetic'});window.qa={ctx,session,opened:0,mount(){qa.hub=renderBusinessHub(document.querySelector('#mount'),{businessId:'${tenant}',section:'calendar',navigate:route=>qa.opened=route});}};qa.mount();</script>`);return;}
  if(url.pathname.startsWith('/app/')){const file=path.resolve(root,'.'+url.pathname);if(!file.startsWith(path.resolve(root,'app')+path.sep)||!existsSync(file)){res.writeHead(404);res.end();return;}res.writeHead(200,{'content-type':file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'application/octet-stream'});res.end(readFileSync(file));return;}
  if(url.pathname==='/favicon.ico'){res.writeHead(204);res.end();return;}
  const body=req.method==='POST'?JSON.parse(await new Promise(resolve=>{let text='';req.on('data',part=>text+=part);req.on('end',()=>resolve(text||'{}'));})):null;calls.push({url:url.pathname,query:url.search,method:req.method,body});
@@ -64,6 +76,9 @@ const server=createServer(async(req,res)=>{
     {id:'synthetic-google-timed-'+requestedMonth,title:requestedMonth===month?'Synthetic Google shoot':'Synthetic next-month shoot',start:requestedMonth+'-15T15:00:00Z',end:requestedMonth+'-15T18:00:00Z',allDay:false,location:'Synthetic studio',htmlLink:'https://calendar.google.com/calendar/event?eid=synthetic'},
     {id:'synthetic-all-day-'+requestedMonth,title:'Synthetic all-day edit',start:requestedMonth+'-16',end:requestedMonth+'-17',allDay:true},
    ];
+   if(denseEvents&&requestedMonth===month){
+    for(let i=0;i<15;i++)events.push({id:'crowded-'+i,title:'Synthetic crowded item '+i,start:eventDay,end:allDay,allDay:true});
+   }
    if(gate&&requestedMonth===month){
     const previousEnd=new Date(Date.parse(following+'-01T12:00:00Z')-86400000).toISOString().slice(0,10);
     events.push({id:'stale-cross-month',title:'Stale cross-month event',start:previousEnd,end:following+'-03',allDay:true});
@@ -84,8 +99,8 @@ async function evaluate(expression){const result=await cdp.send('Runtime.evaluat
 async function until(expression){for(let i=0;i<160;i++){if(await evaluate(expression))return;await pause(25);}throw Error('Calendar did not settle: '+expression);}
 const ready=()=>until("!!document.querySelector('[data-wcal-status]')&&!!document.querySelector('[data-wcal-day]')");
 let visitId=0;
-async function visit(width){
- await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:1000,deviceScaleFactor:1,mobile:false});
+async function visit(width,height=1000){
+ await cdp.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
  await cdp.send('Page.navigate',{url:origin+'/qa?case='+ ++visitId});
  await until("new URL(location.href).searchParams.get('case')==="+JSON.stringify(String(visitId)));
  await ready();
@@ -102,10 +117,10 @@ const initialEvents=()=>until(hasText(cell(eventDay),'Synthetic Google shoot'));
 async function screenshot(name){const result=await cdp.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});writeFileSync(path.join(artifacts,name+'.png'),Buffer.from(result.data,'base64'));}
 try{
  const profile=path.join(artifacts,'owned-profile');mkdirSync(profile);browser=spawn(chrome,['--headless=new','--remote-debugging-port=0','--remote-allow-origins=*',`--user-data-dir=${profile}`,'--disable-gpu','--disable-extensions','--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check','about:blank'],{windowsHide:true,stdio:'ignore'});const portFile=path.join(profile,'DevToolsActivePort');for(let i=0;i<120&&!existsSync(portFile);i++)await pause(50);assert(existsSync(portFile));const debug='http://127.0.0.1:'+readFileSync(portFile,'utf8').split('\n')[0],target=await fetch(debug+'/json/new?about:blank',{method:'PUT'}).then(response=>response.json());cdp=connect(target.webSocketDebuggerUrl);await cdp.send('Page.enable');await cdp.send('Runtime.enable');await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*'}]});
- for(const width of[320,390,1440]){
+ for(const [width,height] of[[320,568],[390,700],[640,635],[1440,900]]){
   reset();
   const before=calls.length;
-  await visit(width);
+  await visit(width,height);
   await initialEvents();
   await until(hasText(cell(today)+' .wcal-task','Send today’s final cut'));
   check(await evaluate('innerWidth')===width,'Actual viewport '+width);
@@ -157,10 +172,34 @@ try{
   await until("document.querySelector('[data-wcal-settings]').hidden");
   check(await evaluate('document.activeElement==='+node('[data-wcal-status]')),'Escape closes settings and restores dot focus '+width);
   check(await evaluate('document.documentElement.scrollWidth<=innerWidth+1'),'No horizontal overflow '+width);
+  const geometry=await evaluate("(()=>{const main=document.querySelector('.console'), grid=document.querySelector('.wcal-days'), dock=innerWidth<=900?document.querySelector('.mobile-bottom-nav'):document.querySelector('.os-system-line');const shell=main.getBoundingClientRect(),days=grid.getBoundingClientRect();return {viewport:innerHeight,scrollHeight:main.scrollHeight,clientHeight:main.clientHeight,scrollY:window.scrollY,overflow:getComputedStyle(main).overflowY,daysHeight:days.height,shellTop:shell.top,shellBottom:shell.bottom,lastDayBottom:grid.lastElementChild.getBoundingClientRect().bottom,dockTop:dock.getBoundingClientRect().top}})()");
+  check(geometry.scrollHeight<=geometry.clientHeight+1 && geometry.scrollY===0 && geometry.overflow==='clip' &&
+    geometry.daysHeight>200 && geometry.shellBottom<=height+1 && geometry.lastDayBottom<=geometry.dockTop+1,
+    'All six weeks fit above the bottom bar without a page scrollbar '+width+'x'+height+' '+JSON.stringify(geometry));
+  if(width===640){
+   const point=await evaluate("(()=>{const r=document.querySelector('.wcal-days').getBoundingClientRect();return {x:r.left+r.width/2,y:r.top+r.height/2}})()");
+   await cdp.send('Input.dispatchMouseEvent',{type:'mouseWheel',...point,deltaX:0,deltaY:900});
+   await pause(100);
+   check(await evaluate("window.scrollY===0 && document.querySelector('.console').scrollTop===0"),
+     'Wheel input on the split-screen month does not move the page');
+  }
   await evaluate('document.activeElement.blur();window.scrollTo({top:0,behavior:"instant"})');
   await until('!'+visible('[data-wcal-tooltip]'));
   await screenshot('calendar-'+width);
  }
+
+ reset();denseEvents=true;
+ await visit(640,490);
+ await until(hasText(cell(eventDay),'Synthetic crowded item'));
+ await click(cell(eventDay));
+ check(await evaluate("(()=>{const a=document.querySelector('.wcal-days + .wcal-agenda');const main=document.querySelector('.console');return a.tabIndex===0&&a.scrollHeight>a.clientHeight&&a.getBoundingClientRect().bottom<=main.getBoundingClientRect().bottom})()"),
+   'A busy day uses its own keyboard-accessible detail area inside the fixed Calendar');
+ await selectAgenda();
+ check(await evaluate("(()=>{const agenda=document.querySelector('.wcal-agenda-list');agenda.scrollTop=agenda.scrollHeight;return agenda.tabIndex===0&&agenda.scrollTop>0&&document.querySelector('.console').scrollTop===0})()"),
+   'A long month agenda can reach its last entries without moving the page');
+ await evaluate("qa.hub.dispose();const box=document.createElement('div');box.style.height='1500px';document.querySelector('#mount').append(box);document.querySelector('.workspace-page').dataset.workspacePage='business-projects';document.querySelector('.console').dataset.pageWs='business-projects'");
+ check(await evaluate("(()=>{const main=document.querySelector('.console');return getComputedStyle(main).overflowY==='auto'&&main.scrollHeight>main.clientHeight})()"),
+   'Leaving Calendar restores the normal overflow behavior for other workspace pages');
 
  reset();
  await visit(390);

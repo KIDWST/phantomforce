@@ -1,7 +1,7 @@
-import {renderWorkspaceCalendarTasks, workspaceCalendarTaskLabel} from './workspace-calendar-tasks.js?v=phantom-live-20261212-300';
-import {renderDueTaskNotifications} from './due-task-notifications.js?v=phantom-live-20261212-300';
-import {createProjectCalendarClient, renderProjectCalendarConnection, projectCalendarTimeChoices} from './project-calendar.js?v=phantom-live-20261212-300';
-import {projectOwnerEscape as esc} from './project-owner-client.js?v=phantom-live-20261212-300';
+import {renderWorkspaceCalendarTasks, workspaceCalendarTaskLabel} from './workspace-calendar-tasks.js?v=phantom-live-20261212-301';
+import {renderDueTaskNotifications} from './due-task-notifications.js?v=phantom-live-20261212-301';
+import {createProjectCalendarClient, renderProjectCalendarConnection, projectCalendarTimeChoices} from './project-calendar.js?v=phantom-live-20261212-301';
+import {projectOwnerEscape as esc} from './project-owner-client.js?v=phantom-live-20261212-301';
 
 const mounted = new WeakMap();
 const scopeEvents = ['pf:business-switch-start', 'pf:session-change', 'pagehide'];
@@ -54,7 +54,7 @@ function loadStyles(root) {
   const doc = root.ownerDocument;
   if (!doc.head) return;
   for (const name of ['workspace-calendar', 'project-calendar', 'project-review']) {
-    const href = new URL(`../${name}.css?v=phantom-live-20261212-300`, import.meta.url).href;
+    const href = new URL(`../${name}.css?v=phantom-live-20261212-301`, import.meta.url).href;
     if ([...doc.head.querySelectorAll('link[rel=stylesheet]')].some(link => link.href === href)) continue;
     const link = doc.createElement('link');
     link.rel = 'stylesheet';
@@ -257,7 +257,7 @@ export function renderWorkspaceCalendar(root, options) {
     const clock = new Intl.DateTimeFormat(undefined, { timeZone: currentZone(), hour: 'numeric', minute: '2-digit' });
     const selectedItems = itemsOn(selected);
     const list = rows => `<ul>${rows.map(row => eventRow(row, clock)).join('')}</ul>`;
-    const agenda = day => `<section class="wcal-agenda" aria-label="${esc(dateLabel.format(utcDay(day)))}">
+    const agenda = day => `<section class="wcal-agenda"${view === 'month' ? ' tabindex="0"' : ''} aria-label="${esc(dateLabel.format(utcDay(day)))}">
       <h2>${esc(dateLabel.format(utcDay(day)))}</h2>${list(itemsOn(day))}</section>`;
     const cell = day => {
       const rows = itemsOn(day);
@@ -276,7 +276,7 @@ export function renderWorkspaceCalendar(root, options) {
       ? `<div class="wcal-weekdays" aria-hidden="true">${weekdays.map(label => `<span>${label}</span>`).join('')}</div>
          <div class="wcal-days" role="group" aria-label="${esc(range.label)} dates">${range.days.map(cell).join('')}</div>
          ${selectedItems.length ? agenda(selected) : ''}`
-      : `<div class="wcal-agenda-list">${range.days.filter(day => day >= range.first && day < range.last && itemsOn(day).length).map(agenda).join('') ||
+      : `<div class="wcal-agenda-list" role="region" aria-label="Monthly agenda" tabindex="0">${range.days.filter(day => day >= range.first && day < range.last && itemsOn(day).length).map(agenda).join('') ||
           (visibleFeed && !visibleFeed.truncated ? '<p class="wcal-empty">Nothing scheduled this month.</p>' : '')}</div>`;
     if (focusedDay) find(`[data-wcal-day="${focusedDay}"]`)?.focus({ preventScroll: true });
   }

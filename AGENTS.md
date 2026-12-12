@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - Calendar viewport and compact dock (build301).** The connected Calendar fits between the app bars in narrow and full windows. Long lists stay reachable in the agenda or day panel. The compact dock uses the workspace navy surface on all tabs and retains the active accent.
+
 - **December 12, 2026 - Live Google calendar (build300).** ChicagoShots opens directly to its selected Google calendar and dated Tasks. It refreshes the visible month automatically and keeps Google setup and phone alerts behind a sync indicator.
 
 - **December 12, 2026 - Google sign-in recovery (build299).** Calendar accepts Google's equivalent email scope. An interrupted authorization can open a fresh Google sign-in with the saved client and exact permissions, and successful sign-in updates the to-do list.
