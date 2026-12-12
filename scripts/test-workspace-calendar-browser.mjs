@@ -10,6 +10,8 @@ const root=fileURLToPath(new URL('../',import.meta.url)),artifacts=path.join(roo
 const build=readFileSync(path.join(root,'app/index.html'),'utf8').match(/window\.PHANTOM_BUILD = "([^"]+)"/u)?.[1];assert(build);
 const chrome=[process.env.CHROME_PATH,'C:/Program Files/Google/Chrome/Application/chrome.exe','/usr/bin/chromium'].filter(Boolean).find(existsSync);assert(chrome);
 let dto,taskState,feedError=false,statusError=false,deny=false,denseEvents=false,browser,cdp,origin,checks=0;
+let createUnconfirmed=false,editConflict=false;
+const storedEvents=new Map();
 const calls=[],blocked=[],errors=[],heldEvents=new Map();
 const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 const check=(value,label)=>{assert(value,label);checks++;};
@@ -30,7 +32,7 @@ const dueTaskFixture=()=>({ok:true,tenant_id:tenant,canManage:true,state:taskSta
     {id:'minor-edit',title:'Send today’s final cut',dueDate:today,daysLeft:0,shortForm:null,longForm:null},
     {id:'convention',title:'Convention Video 2SF 1LF',dueDate:taskDay(5),daysLeft:5,shortForm:2,longForm:1},
   ]:[]});
-const reset=()=>{dto=calendarFixture();taskState='ready';feedError=statusError=deny=denseEvents=false;heldEvents.clear();};reset();
+const reset=()=>{dto=calendarFixture();taskState='ready';feedError=statusError=deny=denseEvents=createUnconfirmed=editConflict=false;heldEvents.clear();storedEvents.clear();};reset();
 const eventCalls=()=>calls.filter(call=>call.url.endsWith('/events'));
 const delayEvents=value=>{
   const gate={started:false,release:null};
@@ -67,6 +69,24 @@ const server=createServer(async(req,res)=>{
   if(url.pathname.endsWith('/due-tasks/notifications'))return json(res,200,{ok:true,tenant_id:tenant,canManage:true,available:false,deviceFingerprints:[]});
   if(url.pathname.endsWith('/due-tasks'))return json(res,200,dueTaskFixture());
   if(req.method==='GET')return json(res,statusError?503:200,statusError?{ok:false}:dto);
+  if(url.pathname.endsWith('/events/create')){
+   const id='synthetic-created-'+body.requestId;
+   const event={...body.event,id,etag:'"created-v1"'};
+   storedEvents.set(id,event);
+   if(createUnconfirmed){createUnconfirmed=false;return json(res,503,{ok:false,code:'PROJECT_CALENDAR_EVENT_UNCONFIRMED'});}
+   return json(res,200,{...dto,event});
+  }
+  if(url.pathname.endsWith('/events/update')){
+   const before=storedEvents.get(body.eventId);
+   if(!before||before.etag!==body.etag||editConflict){
+    if(before&&editConflict)storedEvents.set(before.id,{...before,title:'Google’s newer title',etag:'"changed-remotely"'});
+    editConflict=false;
+    return json(res,409,{ok:false,code:'PROJECT_CALENDAR_EVENT_CONFLICT'});
+   }
+   const event={...body.event,id:before.id,etag:'"updated-v2"'};
+   storedEvents.set(event.id,event);
+   return json(res,200,{...dto,event});
+  }
   if(url.pathname.endsWith('/events')){
    if(feedError)return json(res,503,{ok:false});
    const requestedMonth=body.from.slice(0,7),gate=heldEvents.get(requestedMonth);
@@ -76,6 +96,7 @@ const server=createServer(async(req,res)=>{
     {id:'synthetic-google-timed-'+requestedMonth,title:requestedMonth===month?'Synthetic Google shoot':'Synthetic next-month shoot',start:requestedMonth+'-15T15:00:00Z',end:requestedMonth+'-15T18:00:00Z',allDay:false,location:'Synthetic studio',htmlLink:'https://calendar.google.com/calendar/event?eid=synthetic'},
     {id:'synthetic-all-day-'+requestedMonth,title:'Synthetic all-day edit',start:requestedMonth+'-16',end:requestedMonth+'-17',allDay:true},
    ];
+   events.push(...[...storedEvents.values()].filter(event=>event.start.startsWith(requestedMonth)));
    if(denseEvents&&requestedMonth===month){
     for(let i=0;i<15;i++)events.push({id:'crowded-'+i,title:'Synthetic crowded item '+i,start:eventDay,end:allDay,allDay:true});
    }
@@ -188,6 +209,87 @@ try{
   await screenshot('calendar-'+width);
  }
 
+ reset();
+ await visit(320,568);
+ await initialEvents();
+ await until("document.querySelector('[data-wcal-status]').dataset.state==='green'");
+ const newEvent='[data-wcal-new-event]', modal='[data-wcal-event-editor][open]', save='[data-wcal-event-save]';
+ const editorInput=name=>modal+' [name="'+name+'"]';
+ const enter=(name,value)=>evaluate("(()=>{const input="+node(editorInput(name))+";input.value="+JSON.stringify(value)+";input.dispatchEvent(new Event('input',{bubbles:true}));})()");
+ check(await evaluate("(()=>{const b="+node(newEvent)+";const r=b.getBoundingClientRect(),t=b.querySelector('.wcal-event-button-label');return r.width>=42&&r.height>=42&&getComputedStyle(t).display==='none'&&document.documentElement.scrollWidth<=innerWidth})()"),
+  'Narrow toolbar uses an accessible 42px icon button without horizontal overflow');
+ await click(newEvent);
+ await until(visible(modal));
+ check(await evaluate("document.activeElement==="+node(editorInput('title'))+"&&"+hasText('[data-wcal-event-destination]',dto.calendars[0].name)),
+  'Editor focuses the title and identifies the selected Google calendar');
+ await cdp.send('Input.dispatchKeyEvent',{type:'keyDown',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+ await cdp.send('Input.dispatchKeyEvent',{type:'keyUp',key:'Escape',code:'Escape',windowsVirtualKeyCode:27});
+ await until("!document.querySelector("+JSON.stringify(modal)+")");
+ check(await evaluate('document.activeElement==='+node(newEvent)),'Escape closes the editor and restores toolbar focus');
+ const day=month+'-22',lastDay=month+'-23';
+ await click(cell(day));
+ await click('[data-wcal-add-event="'+day+'"]');
+ await until(visible(modal));
+ check(await evaluate(node(editorInput('start'))+'.value==='+JSON.stringify(day)),
+  'Adding from an empty day prefills the selected date');
+ await enter('title','  New Google calendar shoot  ');
+ await enter('location','Studio 2');
+ await click(editorInput('allDay'));
+ await enter('end',lastDay);
+ await screenshot('calendar-event-editor-320');
+ createUnconfirmed=true;
+ await click(save);
+ await until(hasText('[data-wcal-event-error]','did not confirm'));
+ const lastCreate=()=>calls.filter(call=>call.url.endsWith('/events/create')).at(-1).body;
+ const firstCreate=lastCreate();
+ check(firstCreate.expectedVersion===dto.version&&/^[0-9a-f-]{36}$/u.test(firstCreate.requestId)&&
+  firstCreate.event.start===day&&firstCreate.event.end===month+'-24'&&firstCreate.event.allDay===true,
+  'Create sends a stable UUID, real calendar version and exclusive Google all-day end');
+ check(await evaluate(node(editorInput('title'))+'.value==="  New Google calendar shoot  "'),
+  'Unconfirmed create leaves the original draft open');
+ const createRefresh=delayEvents(month);
+ await click(save);
+ await waitForRequest(()=>createRefresh.started);
+ await until("!document.querySelector("+JSON.stringify(modal)+")");
+ check(JSON.stringify(lastCreate())===JSON.stringify(firstCreate)&&storedEvents.size===1,
+  'An uncertain save retries the same UUID and payload without duplicating the event');
+ check(await evaluate(hasText('.wcal-agenda','New Google calendar shoot')+"&&"+hasText('[data-wcal-event-announcement]','Event saved to Google Calendar')),
+  'Confirmed creation appears before the next Google month fetch returns');
+ createRefresh.release();
+ heldEvents.delete(month);
+ await until("document.querySelector('[data-wcal-status]').dataset.state==='green'");
+ await selectAgenda();
+ const eventId='synthetic-created-'+firstCreate.requestId;
+ const edit='[data-wcal-edit-event="'+eventId+'"]';
+ await click(edit);
+ await until(visible(modal));
+ check(await evaluate(node(editorInput('end'))+'.value==='+JSON.stringify(lastDay)),
+  'Editing shows the human-inclusive last day');
+ await enter('title','Updated Google calendar shoot');
+ await click(editorInput('allDay'));
+ await enter('startTime','14:00');
+ await enter('endTime','15:30');
+ await enter('end',day);
+ await click(save);
+ await until("!document.querySelector("+JSON.stringify(modal)+")");
+ await until(hasText('.wcal-agenda-list','Updated Google calendar shoot'));
+ const lastUpdate=()=>calls.filter(call=>call.url.endsWith('/events/update')).at(-1).body;
+ check(lastUpdate().expectedVersion===dto.version&&lastUpdate().eventId===eventId&&lastUpdate().etag==='"created-v1"'&&
+  lastUpdate().event.allDay===false&&/^.+T14:00:00[+-]\d{2}:\d{2}$/u.test(lastUpdate().event.start),
+  'Edit uses the ETag and sends timed values in the selected Google calendar time zone');
+ check(await evaluate("!document.querySelector('[data-wcal-edit-event^=synthetic-google-timed]')"),
+  'Feed rows without an ETag have no edit control');
+ await click(edit);
+ await enter('title','My pending draft');
+ editConflict=true;
+ await click(save);
+ await until(hasText('[data-wcal-event-error]','changed in Google Calendar'));
+ check(lastUpdate().etag==='"updated-v2"'&&await evaluate(node(editorInput('title'))+'.value==="My pending draft"'),
+  'An ETag conflict preserves the pending draft and identifies the concurrent change');
+ await click('[data-wcal-editor-cancel]');
+ await until(hasText('.wcal-agenda-list','Google’s newer title'));
+ check(await evaluate('document.activeElement==='+node(edit)),'Closing after a refresh restores focus to the replacement edit control');
+
  reset();denseEvents=true;
  await visit(640,490);
  await until(hasText(cell(eventDay),'Synthetic crowded item'));
@@ -266,6 +368,6 @@ try{
  await evaluate("qa.native.connectTasks()");
  check(calls.at(-1).url.endsWith('/start')&&calls.at(-1).body.includeTasks===true,'existing Calendar can explicitly add Tasks permission');
  reset();await visit(390);await evaluate("qa.ctx.session={...qa.ctx.session,userId:'replacement',sessionId:'replacement'};window.dispatchEvent(new Event('pf:session-change'))");check(await evaluate("!document.querySelector('[data-workspace-calendar]')"),'native login replacement clears Calendar lifetime');
- check(calls.filter(call=>call.method==='POST').every(call=>['events','start','complete','settings'].some(action=>call.url.endsWith('/'+action))),'fixture performs only event reads and owned synthetic linking, no event writes');check(errors.length===0&&blocked.length===0,'no execution errors or external requests');
+ check(calls.filter(call=>call.method==='POST').every(call=>['events','events/create','events/update','start','complete','settings'].some(action=>call.url.endsWith('/'+action))),'fixture calls only approved Calendar routes on the isolated loopback');check(errors.length===0&&blocked.length===0,'no execution errors or external requests');
  const report={ok:true,suite:'workspace-calendar-browser',checks,artifacts,syntheticOnly:true,providerCalls:0,calendarWrites:0,userBrowser:false};writeFileSync(path.join(artifacts,'report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify(report));
 }finally{cdp?.close();if(browser&&browser.exitCode===null){browser.kill();await new Promise(resolve=>browser.once('exit',resolve));}server.closeAllConnections();await new Promise(resolve=>server.close(resolve));}

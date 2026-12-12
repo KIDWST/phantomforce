@@ -26,6 +26,8 @@ const plan = {
 const unrelated = { ...plan, id: '11111111-1111-4111-8111-111111111111', title: 'Unrelated first plan', projectRequestSource: undefined };
 const shoot = { ...unrelated, id: '33333333-3333-4333-8333-333333333333', kind: 'shoot', title: 'Existing dated shoot plan', status: 'scheduled', due: new Date().toISOString().slice(0,7)+'-18' };
 const apiCalls = [], blocked = [], results = [];
+const readOnly = call => call.method === 'GET' ||
+  (call.method === 'POST' && call.path === '/api/business-workspaces/project-calendar/events');
 let origin, browser, cdp, checks = 0, mode = 'good', held = null;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 function check(value, name) { assert(value, name); checks++; results.push(name); }
@@ -81,6 +83,16 @@ mount(){qa.controller=renderBusinessHub(document.querySelector('#mount'),{sectio
     if (url.pathname.startsWith('/api/business-workspaces/project-handoff')) return json(200, { ok: true, tenant_id: tenant, canManage: true, source, plan, created: false, externalActions: false });
     if (url.pathname.startsWith('/api/business-workspaces/project-intelligence')) return json(200, intelligenceFixture(true));
     if (url.pathname.startsWith('/api/business-workspaces/project-pricing')) return json(200, url.pathname.endsWith('/quotes') ? quoteListFixture([quoteFixture()]) : pricingFixture(true));
+    if (url.pathname === '/api/business-workspaces/project-calendar/events') {
+      const view = calendarFixture();
+      const calendar = view.calendars[0];
+      const firstDay = body.from.slice(0, 10);
+      const nextDay = new Date(Date.parse(firstDay) + 86400000).toISOString().slice(0, 10);
+      return json(200, { ...view, eventFeed: { calendarId: calendar.id, calendarName: calendar.name,
+        timezone: calendar.timezone, from: body.from, to: body.to, observedAt: new Date().toISOString(),
+        events: [{ id: 'synthetic-google-event', title: 'Synthetic Google event', allDay: true,
+          start: firstDay, end: nextDay, etag: '"v1"' }], limit: 500, truncated: false } });
+    }
     if (url.pathname.startsWith('/api/business-workspaces/project-calendar')) return json(200, calendarFixture('ready', [reservationFixture()]));
     if (url.pathname.startsWith('/api/business-workspaces/quick-booking')) return json(200, bookingFixture());
     return json(503, { ok: false, error: 'synthetic_fixture_unavailable' });
@@ -167,10 +179,12 @@ try {
       await until('!!document.querySelector("[data-workspace-calendar]")&&document.querySelectorAll("[data-wcal-day]").length===42');
       check(await evaluate('!document.querySelector("[data-project-request-desk]")'), 'Calendar does not duplicate the Requests desk: ' + width);
       check(await evaluate('!document.querySelector(' + JSON.stringify(calendarForbidden) + ')'), 'Calendar has no client submission, rate-card or reservation form: ' + width);
-      check(await evaluate('!!document.querySelector("[data-wcal-connection]")&&!!document.querySelector("[data-pc-settings]")'), 'Calendar exposes only its native Google connection controls: ' + width);
-      check(await evaluate('document.body.textContent.includes("Existing dated shoot plan")'), 'Calendar retains actual existing dated production records: ' + width);
-      check(apiCalls.slice(before).some(call => call.path === '/api/business-workspaces/records'), 'Calendar reads its real production-record source: ' + width);
-      check(apiCalls.slice(before).every(call => call.method === 'GET'), 'Calendar hydration makes no mutation: ' + width);
+      await until('document.body.textContent.includes("Synthetic Google event")');
+      check(await evaluate('!!document.querySelector("[data-wcal-settings][hidden] [data-pc-settings]")'), 'Calendar keeps its native Google connection behind the status control: ' + width);
+      check(await evaluate('!document.body.textContent.includes("Existing dated shoot plan")'), 'Calendar shows Google dates without internal production records: ' + width);
+      check(apiCalls.slice(before).some(call => call.path === '/api/business-workspaces/project-calendar/events') &&
+        !apiCalls.slice(before).some(call => call.path === '/api/business-workspaces/records'), 'Calendar hydrates the selected Google event feed: ' + width);
+      check(apiCalls.slice(before).every(readOnly), 'Calendar hydration makes no mutation: ' + width);
       check(!apiCalls.slice(before).some(call => call.path.startsWith('/api/business-workspaces/project-booking')), 'Calendar never mounts the removed client booking panel: ' + width);
       check(await evaluate('document.documentElement.scrollWidth<=innerWidth+1'), 'Calendar fits viewport: ' + width);
       await capture(section + '-' + width);
@@ -232,7 +246,7 @@ try {
     check(await evaluate('!document.querySelector("[data-project-request-desk]")&&!document.body.textContent.includes("Synthetic client")'), 'Late previous ' + label + ' response cannot restore private requests');
   }
 
-  check(apiCalls.every(call => call.method === 'GET'), 'All passive page mounts remain read-only');
+  check(apiCalls.every(readOnly), 'All passive page mounts remain read-only');
   check(apiCalls.every(call => call.business === tenant && call.session === 'synthetic-session'), 'Every private source read uses exact captured native tenant and session');
   check(blocked.length === 0, 'No remote provider, user profile or production endpoint requested');
   check(cdp.errors.length === 0, 'Actual Hub and request modules complete without browser exceptions');

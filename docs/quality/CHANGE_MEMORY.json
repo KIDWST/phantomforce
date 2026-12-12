@@ -7,7 +7,7 @@
       "id": "chicagoshots-google-calendar-first",
       "status": "active",
       "title": "Keep the ChicagoShots Calendar focused on Google dates",
-      "ownerDecision": "December 12, 2026: The owner replaced the Calendar dashboard with a live Google calendar. Google events and upcoming Tasks belong on dates. The sync indicator opens connection and alert settings. Internal plans and reservation receipts stay in their own workflows.",
+      "ownerDecision": "December 12, 2026: The owner replaced the Calendar dashboard with a live Google calendar. Google events and upcoming Tasks belong on dates. Owners can add and edit ordinary events on the selected Google calendar. The sync indicator opens connection and alert settings. Internal plans and reservation receipts stay in their own workflows.",
       "requiredPatterns": [
         {
           "file": "app/js/workspace-calendar.js",
@@ -28,13 +28,36 @@
           "file": "app/enterprise-workspace.css",
           "pattern": "mobile-bottom-nav > \\.mobile-bottom-item \\{[\\s\\S]*appearance: none;[\\s\\S]*background: var\\(--business-panel",
           "description": "The compact navigation uses the workspace surface for every tile."
+        },
+        {
+          "file": "app/js/project-calendar.js",
+          "pattern": "/events/create[\\s\\S]*/events/update",
+          "description": "Ordinary event writes go through the selected Google calendar, with retained request IDs and event revisions."
+        },
+        {
+          "file": "server/src/connectors/project-calendar-client.ts",
+          "pattern": "\"if-match\": command\\.etag",
+          "description": "A stale edit cannot overwrite a more recent Google Calendar event."
         }
       ],
       "forbiddenPatterns": [
         {
           "file": "app/js/workspace-calendar.js",
           "pattern": "data-wcal-pull|data-wcal-create|wcal-legend|Saved project reservation",
-          "description": "Manual pulls, internal shoot shortcuts and reservation receipts do not belong on the Google dates surface."
+          "description": "Manual pull controls, the old internal shoot shortcut and reservation receipts do not belong on the Google dates surface."
+        }
+      ]
+    },
+    {
+      "id": "black-red-workspace-palette",
+      "status": "active",
+      "title": "Use near-black surfaces and red accents across the operating workspace",
+      "ownerDecision": "December 12, 2026: Use black and red across PhantomForce and the ChicagoShots workspace. Use readable neutral text and reserve semantic colors for states such as Google sync.",
+      "requiredPatterns": [
+        {
+          "file": "app/business-workspaces.css",
+          "pattern": "--pf-workspace-canvas: #0b0b0d;[\\s\\S]*--pf-workspace-accent: #ff5a64;",
+          "description": "The shared workspace palette uses black materials, grayscale text and red interaction accents."
         }
       ]
     },

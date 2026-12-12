@@ -31,6 +31,7 @@ html body .phantom .app-main > .console.console-workspace[data-page-ws="business
   min-height: 0;
   max-width: none;
   padding: clamp(8px, 1.7vw, 22px);
+  background: var(--pf-workspace-canvas, #0b0b0d);
 }
 
 [data-workspace-calendar-mount] {
@@ -59,10 +60,14 @@ html:not([data-command-os="2040"]) body .phantom .console-workspace:has([data-wo
 }
 
 .workspace-calendar {
-  --wcal-line: var(--business-line, #334158);
-  --wcal-muted: var(--business-muted, #a8b8d0);
-  --wcal-panel: var(--business-panel, #17243e);
-  --wcal-accent: var(--business-accent, #8db7ff);
+  --wcal-canvas: var(--pf-workspace-canvas, #0b0b0d);
+  --wcal-panel: var(--pf-workspace-surface, #141416);
+  --wcal-raised: var(--pf-workspace-raised, #1c1c1f);
+  --wcal-line: var(--pf-workspace-line, #303034);
+  --wcal-text: var(--pf-workspace-text, #f5f4f5);
+  --wcal-muted: var(--pf-workspace-muted, #a7a7af);
+  --wcal-accent: var(--pf-workspace-accent, #ff5a64);
+  --wcal-accent-fill: var(--pf-workspace-accent-fill, #be2539);
   --wcal-event: #93b9ff;
   --wcal-task: #c5f786;
   --wcal-settings-clearance: 56px;
@@ -72,6 +77,8 @@ html:not([data-command-os="2040"]) body .phantom .console-workspace:has([data-wo
   min-height: 0;
   min-width: 0;
   gap: clamp(6px, 1.5dvh, 16px);
+  color: var(--wcal-text);
+  color-scheme: dark;
   line-height: 1.4;
 }
 
@@ -125,18 +132,27 @@ html:not([data-command-os="2040"]) body .phantom .console-workspace:has([data-wo
 
 .wcal-icon-button { display: grid; width: 42px; place-items: center; font-size: 25px; }
 .wcal-label-button { padding: 0 10px; white-space: nowrap; }
+.wcal-month-controls .wcal-label-button { border-color: var(--wcal-line); }
 .wcal-icon-button:hover,
-.wcal-label-button:hover { background: color-mix(in srgb, var(--wcal-accent) 12%, transparent); }
+.wcal-label-button:hover {
+  background: color-mix(in srgb, var(--wcal-accent) 12%, var(--wcal-panel));
+  color: var(--wcal-accent);
+}
+.wcal-icon-button:active,
+.wcal-label-button:active,
+.wcal-status[aria-expanded="true"] { border-color: var(--wcal-accent); }
 .wcal-label-button:disabled { opacity: .55; cursor: wait; }
 .wcal-view-choice {
   padding: 2px;
   border: 1px solid var(--wcal-line);
   border-radius: 9px;
+  background: var(--wcal-panel);
 }
 .wcal-view-choice .wcal-label-button { min-height: 36px; }
 .wcal-view-choice .wcal-label-button[aria-pressed="true"] {
-  border-color: var(--wcal-line);
-  background: color-mix(in srgb, var(--wcal-accent) 15%, transparent);
+  border-color: var(--wcal-accent-fill);
+  background: var(--wcal-accent-fill);
+  color: var(--wcal-text);
 }
 
 .wcal-sync-control { position: relative; }
@@ -155,7 +171,7 @@ html:not([data-command-os="2040"]) body .phantom .console-workspace:has([data-wo
   padding: 8px 11px;
   border: 1px solid var(--wcal-line);
   border-radius: 8px;
-  background: var(--wcal-panel);
+  background: var(--wcal-raised);
   color: inherit;
   font-size: 13px;
   font-weight: 500;
@@ -164,6 +180,12 @@ html:not([data-command-os="2040"]) body .phantom .console-workspace:has([data-wo
 .wcal-status[aria-expanded="false"]:is(:hover, :focus-visible) + .wcal-tooltip { visibility: visible; }
 
 .wcal-settings {
+  --business-accent: var(--wcal-accent);
+  --business-background: var(--wcal-canvas);
+  --business-panel: var(--wcal-raised);
+  --business-ink: var(--wcal-text);
+  --business-line: var(--wcal-line);
+  --business-muted: var(--wcal-muted);
   position: absolute;
   z-index: 5;
   inset: calc(100% + 8px) 0 auto auto;
@@ -177,6 +199,7 @@ html:not([data-command-os="2040"]) body .phantom .console-workspace:has([data-wo
   border: 1px solid var(--wcal-line);
   border-radius: 12px;
   background: var(--wcal-panel);
+  accent-color: var(--wcal-accent);
   box-shadow: 0 14px 40px #0006;
 }
 .wcal-settings-header { justify-content: space-between; gap: 8px; }
@@ -184,6 +207,12 @@ html:not([data-command-os="2040"]) body .phantom .console-workspace:has([data-wo
 .wcal-settings-status,
 .wcal-task-settings { font-size: .875rem; color: var(--wcal-muted); }
 .wcal-settings .project-calendar { padding: 0; border: 0; background: none; }
+.wcal-settings .business-button-primary,
+.wcal-settings .business-button-primary:hover:not(:disabled) {
+  border-color: var(--wcal-accent-fill);
+  background: var(--wcal-accent-fill);
+  color: var(--wcal-text);
+}
 .wcal-task-settings { display: grid; gap: 8px; padding-top: 12px; border-top: 1px solid var(--wcal-line); }
 .wcal-task-settings [data-wcal-notifications-mount]:not(:empty) { margin-top: 8px; }
 .wcal-phone-alerts p { margin-top: 6px; }
@@ -236,13 +265,13 @@ html:not([data-command-os="2040"]) body .phantom .console-workspace:has([data-wo
   font: inherit;
   line-height: 1.2;
 }
-.wcal-day:hover,
+.wcal-day.is-outside { color: var(--wcal-muted); background: var(--wcal-canvas); }
+.wcal-day:hover { background: var(--wcal-raised); }
 .wcal-day[aria-pressed="true"] {
-  background: color-mix(in srgb, var(--wcal-accent) 9%, var(--wcal-panel));
+  background: color-mix(in srgb, var(--wcal-accent) 13%, var(--wcal-panel));
+  box-shadow: inset 0 0 0 1px var(--wcal-accent);
 }
-.wcal-day[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--wcal-accent); }
 .wcal-day:focus-visible { outline-offset: -3px; }
-.wcal-day.is-outside { color: var(--wcal-muted); background: color-mix(in srgb, var(--wcal-panel) 89%, black); }
 .wcal-day > b {
   display: grid;
   place-items: center;
@@ -252,7 +281,7 @@ html:not([data-command-os="2040"]) body .phantom .console-workspace:has([data-wo
   font-size: 13px;
   font-weight: 650;
 }
-.wcal-day.is-today > b { background: var(--wcal-accent); color: #0a1827; }
+.wcal-day.is-today > b { background: var(--wcal-accent); color: var(--wcal-canvas); }
 .wcal-day-items { display: grid; gap: 3px; min-width: 0; }
 .wcal-day-item {
   overflow: hidden;
@@ -315,6 +344,7 @@ html:not([data-command-os="2040"]) body .phantom .console-workspace:has([data-wo
 }
 .wcal-item-kind,
 .wcal-item div > span { color: var(--wcal-muted); font-size: 12px; }
+.wcal-item-kind { color: var(--wcal-event); }
 .wcal-item div > span { display: block; }
 .wcal-item.wcal-task .wcal-item-kind { color: var(--wcal-task); }
 .wcal-item strong { font-weight: 650; }

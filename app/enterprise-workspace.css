@@ -462,9 +462,9 @@ html[data-command-os="2040"] body .phantom.command-os-enabled :is(.nav-item, .os
     font-size: 9px !important;
   }
   html[data-command-os="2040"] body .phantom.command-os-enabled .mobile-bottom-nav > .mobile-bottom-item.is-active {
-    background: color-mix(in srgb, var(--business-panel, #17243e), var(--business-ink, #edf1f7) 8%) !important;
+    background: var(--pf-workspace-active, color-mix(in srgb, var(--business-panel, #17243e), var(--business-ink, #edf1f7) 8%)) !important;
     color: var(--business-accent, #aaff56) !important;
-    box-shadow: inset 0 1px rgba(103, 165, 255, .45) !important;
+    box-shadow: inset 0 1px color-mix(in srgb, var(--business-accent, #67a5ff) 64%, transparent) !important;
   }
   html[data-command-os="2040"] body .phantom.command-os-enabled .mobile-bottom-nav > .mobile-bottom-item .ic {
     color: inherit;
@@ -478,4 +478,31 @@ html[data-command-os="2040"] body .phantom.command-os-enabled :is(.nav-item, .os
 }
 @media (prefers-reduced-motion: reduce) {
   html[data-command-os="2040"] body .phantom.command-os-enabled > .sidebar { transition: none !important; scroll-behavior: auto !important; }
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) {
+  --enterprise-border: var(--pf-workspace-line);
+  --enterprise-surface: var(--pf-workspace-surface);
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .cs-dashboard-summary :is(.cs-growth-card, .cs-growth-empty, .cs-desk-links > button) {
+  background: var(--pf-workspace-surface);
+  border-color: var(--pf-workspace-line);
+  border-radius: 9px;
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .cs-dashboard-summary :is(.cs-desk-links > button:hover, .cs-desk-links > button:focus-visible) {
+  border-color: var(--pf-workspace-accent);
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .cs-growth-chart > .is-current {
+  background: var(--pf-workspace-accent);
+}
+
+@media (max-width: 900px) {
+  html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) body .phantom.command-os-enabled .mobile-bottom-item span {
+    font-size: clamp(9px, 2.6vw, 11px) !important;
+    font-weight: 600;
+    letter-spacing: 0;
+  }
 }

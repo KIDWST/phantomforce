@@ -6,6 +6,25 @@ export { ProjectActorSchema as ProjectCalendarActorSchema, projectHash as calend
 export type ProjectCalendarActor = z.infer<typeof ProjectActorSchema>;
 export const ProjectCalendarApplicationSchema=z.object({clientId:z.string().max(300).regex(/^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/u),clientSecret:z.string().min(8).max(4096).regex(/^[\x21-\x7e]+$/u)}).strict();
 const stamp=z.string().datetime(),version=z.number().int().nonnegative().safe();
+const eventDate = z.string().date();
+const eventInstant = z.string().max(40).datetime({ offset: true });
+export const ProjectCalendarEventId = z.string().min(1).max(1024).regex(/^[A-Za-z0-9_-]+$/u);
+export const ProjectCalendarEventEtag = z.string().max(256).regex(/^"[\x21\x23-\x7e]+"$/u);
+const eventFields = { title: projectLine(300, 1), location: projectLine(500).default("") };
+const eventWrite = z.discriminatedUnion("allDay", [
+ z.object({ ...eventFields, allDay: z.literal(true), start: eventDate, end: eventDate }).strict(),
+ z.object({ ...eventFields, allDay: z.literal(false), start: eventInstant, end: eventInstant }).strict(),
+]).refine(event => {
+ const start = Date.parse(event.start), end = Date.parse(event.end);
+ return Number.isFinite(start) && Number.isFinite(end) && end > start;
+}, { path: ["end"], message: "End must be after start." });
+export type ProjectCalendarEventWrite = z.infer<typeof eventWrite>;
+export const ProjectCalendarEventCreateSchema = z.object({
+ expectedVersion: version, requestId: z.string().uuid().transform(id => id.toLowerCase()), event: eventWrite,
+}).strict();
+export const ProjectCalendarEventUpdateSchema = z.object({
+ expectedVersion: version, eventId: ProjectCalendarEventId, etag: ProjectCalendarEventEtag, event: eventWrite,
+}).strict();
 export const ProjectCalendarIntervalSchema=z.object({expectedVersion:version,requestId:ProjectOpaque,start:z.string().datetime({offset:true}),end:z.string().datetime({offset:true}),timezone:bookingTimezone,bufferMinutes:z.number().int().min(0).max(1440)}).strict().superRefine((v,c)=>{
  const a=Date.parse(v.start),b=Date.parse(v.end);if(b<=a||b-a>14*86400000)c.addIssue({code:"custom",message:"Choose a positive project interval of at most 14 days."});
  if(!Number.isFinite(a)||!Number.isFinite(b))return;
@@ -22,7 +41,7 @@ export const ProjectCalendarDocumentSchema=z.object({schemaVersion:z.literal(1),
  connection:z.object({ownerUserId:projectLine(180,1),clientId:projectLine(300,1),subject:projectLine(300,1),email:z.string().email().max(240),tokens:CalendarTokensSchema,calendars:z.array(QuickBookingCalendarSchema).max(100),connectedAt:stamp}).strict().nullable(),reservations:z.array(ProjectCalendarReservationSchema).max(1000)}).strict();
 export type ProjectCalendarDocument=z.infer<typeof ProjectCalendarDocumentSchema>;
 export type CanonicalProjectSubmission=Readonly<ProjectSubmission>;
-export class ProjectCalendarError extends Error{constructor(public readonly code:string,public readonly statusCode=503){super(({PROJECT_CALENDAR_INPUT:"Check the project calendar fields.",PROJECT_CALENDAR_AUTHORITY:"Current ChicagoShots manager access is required.",PROJECT_CALENDAR_CONFLICT:"The calendar or original request changed. Refresh before continuing.",PROJECT_CALENDAR_BUSY:"This project interval overlaps another reservation or a busy calendar event.",PROJECT_CALENDAR_TASKS_ACCOUNT_MISMATCH:"Sign in with the Google account already connected to this calendar.",PROJECT_CALENDAR_SETUP_REQUIRED:"Configure a Google Calendar application before connecting.",PROJECT_CALENDAR_CONNECTION_REQUIRED:"Connect and select the original owned Google Calendar.",PROJECT_CALENDAR_CAPACITY:"Project calendar capacity has been reached. Existing reservations were preserved."} as Record<string,string>)[code]||"The project calendar could not be verified. Existing reservations were preserved.");this.name="ProjectCalendarError";}}
+export class ProjectCalendarError extends Error{constructor(public readonly code:string,public readonly statusCode=503){super(({PROJECT_CALENDAR_INPUT:"Check the project calendar fields.",PROJECT_CALENDAR_AUTHORITY:"Current ChicagoShots manager access is required.",PROJECT_CALENDAR_CONFLICT:"The calendar or original request changed. Refresh before continuing.",PROJECT_CALENDAR_EVENT_CONFLICT:"Google Calendar has a different version of this event. Refresh the calendar and reopen the event before editing.",PROJECT_CALENDAR_EVENT_NOT_EDITABLE:"This event can only be edited in Google Calendar.",PROJECT_CALENDAR_EVENT_REQUEST_CONFLICT:"This save request belongs to a different event. Refresh the calendar before trying again.",PROJECT_CALENDAR_EVENT_UNCONFIRMED:"PhantomForce could not confirm the Google Calendar save. Refresh the calendar before trying again.",PROJECT_CALENDAR_BUSY:"This project interval overlaps another reservation or a busy calendar event.",PROJECT_CALENDAR_TASKS_ACCOUNT_MISMATCH:"Sign in with the Google account already connected to this calendar.",PROJECT_CALENDAR_SETUP_REQUIRED:"Configure a Google Calendar application before connecting.",PROJECT_CALENDAR_CONNECTION_REQUIRED:"Connect and select the original owned Google Calendar.",PROJECT_CALENDAR_CAPACITY:"Project calendar capacity has been reached. Existing reservations were preserved."} as Record<string,string>)[code]||"The project calendar could not be verified. Existing reservations were preserved.");this.name="ProjectCalendarError";}}
 export function calendarFail(code="PROJECT_CALENDAR_UNAVAILABLE",status=503):never{throw new ProjectCalendarError(code,status);}
 export function reservationCommand(row:Pick<ProjectCalendarReservation,"actorId"|"requestVersion"|"source"|"requestId"|"start"|"end"|"timezone"|"bufferMinutes">){return projectHash(["project-calendar-command-v1",row.actorId,row.requestVersion,row.source,row.requestId,row.start,row.end,row.timezone,row.bufferMinutes]);}
 export function reservationEventDigest(row:Pick<ProjectCalendarReservation,"id"|"source"|"start"|"end"|"timezone"|"bufferMinutes"|"calendarId"|"googleSubject"|"clientId"|"epoch">){return projectHash(["project-calendar-event-binding-v1",row.id,row.source,row.start,row.end,row.timezone,row.bufferMinutes,row.calendarId,row.googleSubject,row.clientId,row.epoch]);}

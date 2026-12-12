@@ -1,0 +1,131 @@
+.wcal-event-controls,
+.wcal-agenda-heading,
+.wcal-event-title,
+.wcal-event-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.wcal-agenda-heading,
+.wcal-event-title {
+  justify-content: space-between;
+}
+
+.wcal-agenda-heading { margin-bottom: 4px; }
+.wcal-agenda-heading h2 { margin: 0; }
+.wcal-event-primary {
+  border-color: var(--wcal-accent-fill);
+  background: var(--wcal-accent-fill);
+  color: var(--wcal-text);
+}
+.wcal-event-primary:hover {
+  background: color-mix(in srgb, var(--wcal-accent-fill) 86%, white);
+  color: var(--wcal-text);
+}
+
+.wcal-event-controls [data-wcal-new-event] {
+  display: inline-flex;
+  min-width: 42px;
+  min-height: 42px;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+}
+.wcal-event-plus { font-size: 1.3rem; line-height: 1; }
+.wcal-event-controls [data-wcal-new-event][hidden] { display: none; }
+.wcal-event-add-day,
+.wcal-event-edit { min-height: 34px; border-color: var(--wcal-line); }
+.wcal-item:has(.wcal-event-edit) { grid-template-columns: auto minmax(0, 1fr) auto; }
+.wcal-item .wcal-event-edit { justify-self: end; }
+
+.wcal-event-editor {
+  box-sizing: border-box;
+  width: min(32rem, calc(100% - 24px));
+  max-height: calc(100dvh - 24px);
+  overflow: auto;
+  padding: clamp(16px, 4vw, 24px);
+  border: 1px solid var(--wcal-line);
+  border-radius: 14px;
+  background: var(--wcal-panel);
+  color: var(--wcal-text);
+  color-scheme: dark;
+  box-shadow: 0 18px 64px #0009;
+}
+.wcal-event-editor::backdrop { background: #050507b8; }
+.wcal-event-editor form,
+.wcal-event-editor fieldset,
+.wcal-event-editor label,
+.wcal-event-dates > div {
+  display: grid;
+  gap: 6px;
+  min-width: 0;
+}
+.wcal-event-editor form,
+.wcal-event-editor fieldset { gap: 14px; }
+.wcal-event-editor fieldset { margin: 0; padding: 0; border: 0; }
+.wcal-event-editor h2 { margin: 0; font-size: clamp(1.2rem, 4vw, 1.5rem); line-height: 1.2; }
+.wcal-event-editor p { margin: 0; overflow-wrap: anywhere; }
+.wcal-event-title p,
+.wcal-event-timezone,
+.wcal-event-editor small { color: var(--wcal-muted); font-size: .82rem; }
+.wcal-event-title p { margin-top: 5px; }
+.wcal-event-title .wcal-icon-button { flex: none; border-color: var(--wcal-line); }
+
+.wcal-event-editor label { font-size: .875rem; font-weight: 600; }
+.wcal-event-editor label:has(small) { display: block; }
+.wcal-event-editor label small { font-weight: 400; }
+.wcal-event-editor label[hidden],
+.wcal-event-editor p[hidden] { display: none; }
+.wcal-event-editor input:not([type="checkbox"]),
+.wcal-event-editor select {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: 1px solid var(--wcal-line);
+  border-radius: 8px;
+  background: var(--wcal-raised);
+  color: var(--wcal-text);
+  font: inherit;
+  font-size: 1rem;
+  font-weight: 450;
+}
+.wcal-event-editor label:has(small) input { display: block; margin-top: 6px; }
+.wcal-event-editor .wcal-event-all-day {
+  display: flex;
+  align-items: center;
+  justify-self: start;
+  gap: 8px;
+  min-height: 34px;
+}
+.wcal-event-all-day input { width: 18px; height: 18px; margin: 0; accent-color: var(--wcal-accent); }
+.wcal-event-dates { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.wcal-event-dates > div { align-content: start; gap: 10px; }
+.wcal-event-actions { justify-content: end; padding-top: 12px; border-top: 1px solid var(--wcal-line); }
+.wcal-event-actions button { min-height: 44px; }
+.wcal-event-actions button:not(.wcal-event-primary) { border-color: var(--wcal-line); }
+.wcal-event-feedback {
+  padding: 10px 12px;
+  border: 1px solid var(--wcal-accent-fill);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--wcal-accent) 10%, var(--wcal-panel));
+}
+.wcal-event-announcement {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 620px) {
+  .wcal-event-controls { grid-area: status; justify-self: end; gap: 4px; }
+  .wcal-heading:has([data-wcal-new-event]:not([hidden])) h1 { padding-inline-end: 90px; }
+  .wcal-event-button-label { display: none; }
+  .wcal-event-edit { min-height: 42px; }
+  .wcal-event-dates input:not([type="checkbox"]) { padding-inline: 6px; }
+}

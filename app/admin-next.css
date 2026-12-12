@@ -2085,3 +2085,122 @@ html[data-command-os="2040"] .phantom.command-os-enabled .mobile-admin-homebar {
   html[data-command-os="2040"] .phantom.command-os-enabled .os-menu-popover { position: fixed !important; top: 54px !important; left: 12px !important; right: 12px !important; width: auto !important; max-height: calc(100dvh - 70px); overflow-y: auto; }
   html[data-command-os="2040"] .phantom.command-os-enabled > .os-system-line { display: none !important; }
 }
+
+/* Black and red workspace materials, shared by PhantomForce and ChicagoShots. */
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]),
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) body,
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .phantom.command-os-enabled,
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .phantom.command-os-enabled :is(.app-main, .console.console-workspace, .workspace-page) {
+  background: var(--pf-workspace-canvas) !important;
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) body .phantom.command-os-enabled :is(.bg-glow, .bg-grid) {
+  display: none;
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .phantom.command-os-enabled {
+  --dim-2: var(--pf-workspace-muted);
+  font-optical-sizing: auto;
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .phantom.command-os-enabled ::selection {
+  background: var(--pf-workspace-accent-fill);
+  color: #fff;
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .phantom.command-os-enabled * {
+  scrollbar-color: #505056 var(--pf-workspace-canvas);
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .phantom.command-os-enabled :focus-visible {
+  outline-color: var(--pf-workspace-accent) !important;
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) body .phantom.command-os-enabled .sidebar .nav-item.is-active {
+  color: var(--pf-workspace-text) !important;
+  background: var(--pf-workspace-active) !important;
+  border-color: #582a31 !important;
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .phantom.command-os-enabled :is(.sidebar .nav-item.is-active svg, .enterprise-search > .ic) {
+  color: var(--pf-workspace-accent);
+  opacity: 1;
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .phantom.command-os-enabled :is(.os-workspace-access, .os-profile) {
+  border-color: var(--pf-workspace-line) !important;
+  background: var(--pf-workspace-raised) !important;
+  color: var(--pf-workspace-text) !important;
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .phantom.command-os-enabled :is(.os-workspace-access, .os-profile):hover {
+  border-color: var(--pf-line-strong) !important;
+  color: var(--pf-workspace-accent) !important;
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .phantom.command-os-enabled .os-profile > span {
+  border-color: var(--pf-line-strong);
+  background: var(--pf-workspace-active);
+  color: var(--pf-workspace-accent);
+}
+
+html[data-command-os="2040"][data-business="phantomforce"] .phantom.command-os-enabled img.os-business-logo[src$="/brand-phantom.png"] {
+  filter: grayscale(1) sepia(1) saturate(6) hue-rotate(322deg) brightness(1.25);
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .phantom.command-os-enabled .workforce-heartbeat .wfq-taskdesk {
+  --wfq-line: var(--pf-workspace-line);
+  background: var(--pf-workspace-raised);
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .phantom.command-os-enabled :is(.overlay-panel, .notif-menu, .cmdk-panel, .user-menu, .os-menu-popover) {
+  border-color: var(--pf-workspace-line) !important;
+  background: var(--pf-workspace-raised) !important;
+  box-shadow: 0 20px 48px #0008 !important;
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .phantom.command-os-enabled .workspace-page-head {
+  border-color: var(--pf-workspace-line) !important;
+  background: transparent !important;
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .phantom.command-os-enabled .workspace-page-head::before {
+  box-shadow: none;
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) body .phantom.command-os-enabled .workspace-page-head h1 {
+  font: 690 clamp(25px, 2.5vw, 34px)/1.12 "Bricolage Grotesque", "Instrument Sans", system-ui, sans-serif !important;
+  letter-spacing: -.035em !important;
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .phantom.command-os-enabled :is(.dashboard-brief, .plan-card, .queue-card, .quick-card, .desktop-context-card, .decision-card, .btn-quiet) {
+  border-color: var(--pf-workspace-line) !important;
+  background: var(--pf-workspace-surface) !important;
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .phantom.command-os-enabled .workspace-page :where(input, textarea, select) {
+  border-color: var(--pf-workspace-line) !important;
+  background: var(--pf-workspace-surface) !important;
+  box-shadow: none !important;
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .phantom.command-os-enabled .workspace-page :where(input, textarea, select):focus {
+  border-color: var(--pf-workspace-accent) !important;
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .phantom.command-os-enabled .workspace-page :where(input, textarea)::placeholder {
+  color: var(--pf-workspace-muted) !important;
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .phantom.command-os-enabled :is(.btn-primary, .workspace-page .primary, .workspace-page button[data-primary], .business-button-primary) {
+  background: var(--pf-workspace-accent-fill) !important;
+  border-color: transparent !important;
+  color: #fff !important;
+  box-shadow: none !important;
+}
+
+html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .phantom.command-os-enabled :is(.btn-primary, .workspace-page .primary, .workspace-page button[data-primary], .business-button-primary):hover:not(:disabled) {
+  background: #cd2c40 !important;
+  filter: none;
+  transform: none;
+}

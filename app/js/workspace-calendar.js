@@ -1,7 +1,8 @@
-import {renderWorkspaceCalendarTasks, workspaceCalendarTaskLabel} from './workspace-calendar-tasks.js?v=phantom-live-20261212-301';
-import {renderDueTaskNotifications} from './due-task-notifications.js?v=phantom-live-20261212-301';
-import {createProjectCalendarClient, renderProjectCalendarConnection, projectCalendarTimeChoices} from './project-calendar.js?v=phantom-live-20261212-301';
-import {projectOwnerEscape as esc} from './project-owner-client.js?v=phantom-live-20261212-301';
+import {renderWorkspaceCalendarTasks, workspaceCalendarTaskLabel} from './workspace-calendar-tasks.js?v=phantom-live-20261212-302';
+import {renderDueTaskNotifications} from './due-task-notifications.js?v=phantom-live-20261212-302';
+import {createProjectCalendarClient, renderProjectCalendarConnection, projectCalendarTimeChoices} from './project-calendar.js?v=phantom-live-20261212-302';
+import {renderWorkspaceCalendarEditor} from './workspace-calendar-editor.js?v=phantom-live-20261212-302';
+import {projectOwnerEscape as esc} from './project-owner-client.js?v=phantom-live-20261212-302';
 
 const mounted = new WeakMap();
 const scopeEvents = ['pf:business-switch-start', 'pf:session-change', 'pagehide'];
@@ -53,8 +54,8 @@ export function workspaceCalendarItems(feed, tasks, month, zone = chicago) {
 function loadStyles(root) {
   const doc = root.ownerDocument;
   if (!doc.head) return;
-  for (const name of ['workspace-calendar', 'project-calendar', 'project-review']) {
-    const href = new URL(`../${name}.css?v=phantom-live-20261212-301`, import.meta.url).href;
+  for (const name of ['workspace-calendar', 'project-calendar', 'project-review', 'workspace-calendar-editor']) {
+    const href = new URL(`../${name}.css?v=phantom-live-20261212-302`, import.meta.url).href;
     if ([...doc.head.querySelectorAll('link[rel=stylesheet]')].some(link => link.href === href)) continue;
     const link = doc.createElement('link');
     link.rel = 'stylesheet';
@@ -73,10 +74,11 @@ export function renderWorkspaceCalendar(root, options) {
     options.getSessionId?.(), options.getIdentity?.()]);
   const captured = scope();
   const wallClock = () => options.now?.() ?? Date.now();
-  let disposed = false, client, connection, tasks, notifications;
+  let disposed = false, client, connection, tasks, notifications, editor;
   let native = null, verified = false, connectionFailed = false;
   let snapshot = null, eventAttempt = null, tasksAttempt = null, failure = null, syncing = false;
-  let month, selected, shownRange, view = 'month';
+  let month, selected, shownRange, view = 'month', dayChosen = false;
+  let syncCompletion, writingEvent = false;
   const active = () => !disposed && mounted.get(root) === controller && (options.isActive?.() ?? true) && scope() === captured;
 
   const controller = {
@@ -96,6 +98,7 @@ export function renderWorkspaceCalendar(root, options) {
       connection?.destroy();
       notifications?.destroy();
       tasks?.destroy();
+      editor?.reset();
       snapshot = native = null;
       if (mounted.get(root) === controller) {
         mounted.delete(root);
@@ -120,11 +123,16 @@ export function renderWorkspaceCalendar(root, options) {
             <button type="button" class="wcal-label-button" data-wcal-view="month" aria-pressed="true">Month</button>
             <button type="button" class="wcal-label-button" data-wcal-view="agenda" aria-pressed="false">Agenda</button>
           </div>
-          <div class="wcal-sync-control">
+          <div class="wcal-event-controls">
+            <button type="button" class="wcal-label-button wcal-event-primary" data-wcal-new-event aria-label="New event" hidden>
+              <span class="wcal-event-plus" aria-hidden="true">+</span><span class="wcal-event-button-label">New event</span>
+            </button>
+            <div class="wcal-sync-control">
             <button type="button" class="wcal-icon-button wcal-status" data-wcal-status data-state="yellow"
                 aria-label="Google Calendar settings" aria-describedby="wcal-sync-tooltip"
                 aria-controls="wcal-settings" aria-expanded="false"><span aria-hidden="true"></span></button>
-            <span id="wcal-sync-tooltip" class="wcal-tooltip" data-wcal-tooltip role="tooltip"></span>
+              <span id="wcal-sync-tooltip" class="wcal-tooltip" data-wcal-tooltip role="tooltip"></span>
+            </div>
           </div>
         </div>
         <div class="wcal-settings" data-wcal-settings id="wcal-settings" aria-label="Google Calendar settings" hidden>
@@ -138,13 +146,17 @@ export function renderWorkspaceCalendar(root, options) {
         </div>
       </header>
       <div data-wcal-body></div>
+      <dialog class="wcal-event-editor" data-wcal-event-editor aria-labelledby="wcal-event-editor-title"></dialog>
+      <p class="wcal-event-announcement" data-wcal-event-announcement role="status"></p>
     </section>`;
   const find = selector => root.querySelector(selector);
   const body = find('[data-wcal-body]');
   const status = find('[data-wcal-status]');
   const settings = find('[data-wcal-settings]');
   const syncNowButton = find('[data-wcal-sync-now]');
-  const currentZone = () => native?.calendars.find(row => row.id === native.settings.calendarId)?.timezone || chicago;
+  const newEvent = find('[data-wcal-new-event]');
+  const selectedCalendar = () => native?.calendars.find(row => row.id === native.settings.calendarId);
+  const currentZone = () => selectedCalendar()?.timezone || chicago;
   const today = () => zonedDay(wallClock(), currentZone());
   const connectionKey = value => value?.canManage && value.connection
     ? JSON.stringify([value.connection.email, value.settings.calendarId,
@@ -185,7 +197,7 @@ export function renderWorkspaceCalendar(root, options) {
     if (!settings.hidden && !settings.contains(event.target) && !status.contains(event.target)) showSettings(false);
   }
   function settingsKey(event) {
-    if (event.key !== 'Escape' || settings.hidden) return;
+    if (event.defaultPrevented || event.key !== 'Escape' || settings.hidden) return;
     event.preventDefault();
     showSettings(false);
     status.focus();
@@ -223,8 +235,12 @@ export function renderWorkspaceCalendar(root, options) {
     const name = row.htmlLink
       ? `<a href="${esc(row.htmlLink)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`
       : esc(text);
+    const edit = row.etag && canReadEvents()
+      ? `<button type="button" class="wcal-label-button wcal-event-edit" data-wcal-edit-event="${esc(row.id)}"
+          aria-label="Edit ${esc(text)}">Edit</button>`
+      : '';
     return `<li class="wcal-item wcal-${row.source}"><span class="wcal-item-kind">${esc(rowTime)}</span>
-      <div><strong>${name}</strong>${row.location ? `<span>${esc(row.location)}</span>` : ''}</div></li>`;
+      <div><strong>${name}</strong>${row.location ? `<span>${esc(row.location)}</span>` : ''}</div>${edit}</li>`;
   }
 
   function paint() {
@@ -232,7 +248,8 @@ export function renderWorkspaceCalendar(root, options) {
     const todayStamp = today();
     month ??= todayStamp.slice(0, 7);
     selected ??= todayStamp;
-    const focusedDay = body.contains(doc.activeElement) ? doc.activeElement.dataset.wcalDay : null;
+    const focused = body.contains(doc.activeElement) ? doc.activeElement.dataset : {};
+    const focusedDay = focused.wcalDay;
     const range = bounds();
     const key = calendarKey(range);
     const visibleFeed = selectedFeed(key);
@@ -243,7 +260,8 @@ export function renderWorkspaceCalendar(root, options) {
     find('[data-wcal-tooltip]').textContent = details;
     find('[data-wcal-settings-status]').textContent = details;
     syncNowButton.hidden = !native?.canManage || (!native.connection && !connectionFailed);
-    syncNowButton.disabled = syncing;
+    syncNowButton.disabled = syncing || writingEvent;
+    newEvent.hidden = !range || !canReadEvents();
     find('[data-wcal-month]').textContent = range?.label ?? monthLabel.format(utcDay(month + '-01'));
     if (!range) {
       body.replaceChildren();
@@ -258,7 +276,9 @@ export function renderWorkspaceCalendar(root, options) {
     const selectedItems = itemsOn(selected);
     const list = rows => `<ul>${rows.map(row => eventRow(row, clock)).join('')}</ul>`;
     const agenda = day => `<section class="wcal-agenda"${view === 'month' ? ' tabindex="0"' : ''} aria-label="${esc(dateLabel.format(utcDay(day)))}">
-      <h2>${esc(dateLabel.format(utcDay(day)))}</h2>${list(itemsOn(day))}</section>`;
+      <header class="wcal-agenda-heading"><h2>${esc(dateLabel.format(utcDay(day)))}</h2>
+        ${view === 'month' && canReadEvents() ? `<button type="button" class="wcal-label-button wcal-event-add-day"
+          data-wcal-add-event="${day}">Add event</button>` : ''}</header>${list(itemsOn(day))}</section>`;
     const cell = day => {
       const rows = itemsOn(day);
       const label = dateLabel.format(utcDay(day)) + (rows.length ? `, ${rows.length} items` : '');
@@ -275,22 +295,26 @@ export function renderWorkspaceCalendar(root, options) {
     body.innerHTML = view === 'month'
       ? `<div class="wcal-weekdays" aria-hidden="true">${weekdays.map(label => `<span>${label}</span>`).join('')}</div>
          <div class="wcal-days" role="group" aria-label="${esc(range.label)} dates">${range.days.map(cell).join('')}</div>
-         ${selectedItems.length ? agenda(selected) : ''}`
+         ${selectedItems.length || (dayChosen && canReadEvents()) ? agenda(selected) : ''}`
       : `<div class="wcal-agenda-list" role="region" aria-label="Monthly agenda" tabindex="0">${range.days.filter(day => day >= range.first && day < range.last && itemsOn(day).length).map(agenda).join('') ||
           (visibleFeed && !visibleFeed.truncated ? '<p class="wcal-empty">Nothing scheduled this month.</p>' : '')}</div>`;
     if (focusedDay) find(`[data-wcal-day="${focusedDay}"]`)?.focus({ preventScroll: true });
+    if (focused.wcalEditEvent) editButton(focused.wcalEditEvent)?.focus({ preventScroll: true });
+    if (focused.wcalAddEvent) find('[data-wcal-add-event]')?.focus({ preventScroll: true });
   }
 
   function selectDay(day) {
     if (day.slice(0, 7) !== month) {
-      navigate(day);
+      navigate(day, true);
     } else {
+      dayChosen = true;
       selected = day;
       paint();
     }
     find(`[data-wcal-day="${day}"]`)?.focus({ preventScroll: true });
   }
-  function navigate(day) {
+  function navigate(day, chosen = false) {
+    dayChosen = chosen;
     selected = day;
     month = day.slice(0, 7);
     paint();
@@ -312,12 +336,14 @@ export function renderWorkspaceCalendar(root, options) {
   }
 
   async function sync(forceTasks = false) {
-    if (!active() || doc.hidden || syncing || !canRead()) return;
+    if (!active() || doc.hidden || syncing || writingEvent || !canRead()) return;
     const now = wallClock(), binding = taskKey(native), range = bounds(), key = calendarKey(range);
     const fetchMonth = range && canReadEvents() && expired(eventAttempt, key, now);
     const fetchTasks = expired(tasksAttempt, binding, now);
     if (!fetchMonth && !fetchTasks) return;
     syncing = true;
+    let finishSync;
+    syncCompletion = new Promise(resolve => { finishSync = resolve; });
     try {
       if (fetchMonth) {
         eventAttempt = { key, at: now };
@@ -347,6 +373,8 @@ export function renderWorkspaceCalendar(root, options) {
       }
     } finally {
       syncing = false;
+      syncCompletion = null;
+      finishSync();
       if (active()) {
         paint();
         if (canRead() && (calendarKey() !== key || taskKey(native) !== binding || (!eventAttempt && fetchMonth))) void sync();
@@ -355,10 +383,78 @@ export function renderWorkspaceCalendar(root, options) {
   }
 
   async function syncNow() {
-    if (syncing || !active()) return;
+    if (syncing || writingEvent || !active()) return;
     eventAttempt = tasksAttempt = null;
     if (!verified) await connection.refresh();
     await sync(true);
+  }
+
+  function editButton(id) {
+    return [...body.querySelectorAll('[data-wcal-edit-event]')].find(button => button.dataset.wcalEditEvent === id);
+  }
+
+  function openEditor(trigger, day = selected, event = null) {
+    const calendar = selectedCalendar();
+    if (!canReadEvents() || writingEvent || !calendar) return;
+    showSettings(false);
+    editor.open({ trigger, day, event, calendarName: calendar.name, zone: calendar.timezone, binding: connectionKey(native) });
+  }
+
+  async function saveEvent(details, event, requestId) {
+    const sameCalendar = () => active() && canReadEvents() && connectionKey(native) === details.binding;
+    const unavailable = 'The connected Google calendar changed. Open the editor on the current calendar.';
+    if (!sameCalendar() || writingEvent) throw new Error(unavailable);
+    writingEvent = true;
+    find('[data-wcal-event-announcement]').textContent = '';
+    let refreshMonth = false;
+    try {
+      await syncCompletion;
+      if (!sameCalendar()) throw new Error(unavailable);
+      const expectedVersion = native.version;
+      const result = details.event
+        ? await client.updateEvent({ expectedVersion, event, eventId: details.event.id, etag: details.event.etag })
+        : await client.createEvent({ expectedVersion, event, requestId });
+      if (!sameCalendar() || connectionKey(result) !== details.binding) throw new Error(unavailable);
+      native = result;
+      const saved = result.event;
+      const savedDay = saved.allDay ? saved.start : zonedDay(saved.start, details.zone);
+      const originalDay = details.event && (details.event.allDay ? details.event.start : zonedDay(details.event.start, details.zone));
+      if (!originalDay || savedDay !== originalDay) {
+        dayChosen = true;
+        selected = savedDay;
+        month = savedDay.slice(0, 7);
+      }
+      const range = bounds(), key = calendarKey(range);
+      if (range) {
+        const feed = selectedFeed(key);
+        const rows = (feed?.events ?? []).filter(row => row.id !== saved.id);
+        if (workspaceCalendarItems({ events: [saved] }, null, range, details.zone).length) rows.push(saved);
+        snapshot = { key, feed: { ...feed, observedAt: feed?.observedAt ?? new Date(wallClock()).toISOString(),
+          truncated: feed?.truncated ?? true, events: rows } };
+      }
+      failure = null;
+      refreshMonth = true;
+      find('[data-wcal-event-announcement]').textContent = 'Event saved to Google Calendar.';
+      paint();
+    } catch (error) {
+      if (sameCalendar() && error.code === 'PROJECT_CALENDAR_CONFLICT') {
+        await connection.refresh();
+        if (sameCalendar()) throw new Error('Google Calendar’s connection changed. Review and retry the save.');
+      }
+      if (sameCalendar() && ['PROJECT_CALENDAR_EVENT_CONFLICT', 'PROJECT_CALENDAR_EVENT_NOT_EDITABLE'].includes(error.code)) {
+        refreshMonth = true;
+        throw new Error(error.message + ' Your draft is still here. Close and reopen the event to see the latest details.');
+      }
+      if (details.event && error.code === 'PROJECT_CALENDAR_EVENT_UNCONFIRMED') {
+        refreshMonth = true;
+        throw new Error('Google Calendar did not confirm the update. Your draft is still here. Check the latest event before retrying.');
+      }
+      throw error;
+    } finally {
+      writingEvent = false;
+      if (refreshMonth) eventAttempt = null;
+      void sync();
+    }
   }
 
   const resume = () => { if (!doc.hidden) void sync(); };
@@ -376,7 +472,19 @@ export function renderWorkspaceCalendar(root, options) {
     view = button.dataset.wcalView;
     paint();
   }));
+  newEvent.addEventListener('click', () => openEditor(newEvent));
   body.addEventListener('click', event => {
+    const add = event.target.closest('[data-wcal-add-event]');
+    const edit = event.target.closest('[data-wcal-edit-event]');
+    if (add) {
+      openEditor(add, add.dataset.wcalAddEvent);
+      return;
+    }
+    if (edit) {
+      const row = selectedFeed(calendarKey())?.events.find(item => item.id === edit.dataset.wcalEditEvent);
+      if (row?.etag) openEditor(edit, selected, row);
+      return;
+    }
     const day = event.target.closest('[data-wcal-day]')?.dataset.wcalDay;
     if (day) selectDay(day);
   });
@@ -390,6 +498,14 @@ export function renderWorkspaceCalendar(root, options) {
   const timer = win?.setInterval(resume, 30000);
 
   client = createProjectCalendarClient(shared);
+  editor = renderWorkspaceCalendarEditor(find('[data-wcal-event-editor]'), {
+    isActive: active,
+    save: saveEvent,
+    restoreFocus(details) {
+      return (details.event ? editButton(details.event.id) : find('[data-wcal-add-event]')) ??
+        (newEvent.hidden ? status : newEvent);
+    },
+  });
   tasks = renderWorkspaceCalendarTasks(find('[data-wcal-task-mount]'), {
     isActive: active, loadTasks: client.dueTasks, onConnect: openTaskConnection, onRefresh: syncNow,
     onStateChanged() { notifications?.update(); paint(); },
@@ -408,7 +524,11 @@ export function renderWorkspaceCalendar(root, options) {
       verified = Boolean(value);
       if (value) {
         const changed = connectionKey(native) !== connectionKey(value);
-        if (changed || !value.canManage) snapshot = failure = eventAttempt = null;
+        if (changed || !value.canManage) {
+          snapshot = failure = eventAttempt = null;
+          editor.reset();
+        }
+        if (value.state !== 'ready' || value.pending) editor.close(false);
         if (taskKey(native) !== taskKey(value)) tasksAttempt = null;
         native = value;
         connectionFailed = false;

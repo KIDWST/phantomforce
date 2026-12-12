@@ -2,7 +2,7 @@
 import { createHash, randomBytes } from "node:crypto";
 import { GOOGLE_TASKS_READ_SCOPE, googleTaskWindow, type ProjectCalendarDueTaskFeed } from "../connectors/google-due-tasks.js";
 import { createProjectCalendarClient, configuredNativeCalendarClient, NATIVE_CALENDAR_REDIRECT, ProjectCalendarEventsWindowSchema, type ProjectCalendarClient, type NativeCalendarClientConfiguration } from "../connectors/project-calendar-client.js";
-import { ProjectCalendarActorSchema,ProjectCalendarApplicationSchema,ProjectCalendarIntervalSchema,ProjectCalendarError,calendarFail as fail,calendarHash,reservationCommand,reservationEventDigest,type ProjectCalendarActor,type ProjectCalendarDocument,type ProjectCalendarReservation,type CanonicalProjectSubmission } from "./project-calendar-schema.js";
+import { ProjectCalendarActorSchema,ProjectCalendarApplicationSchema,ProjectCalendarIntervalSchema,ProjectCalendarEventCreateSchema,ProjectCalendarEventUpdateSchema,ProjectCalendarError,calendarFail as fail,calendarHash,reservationCommand,reservationEventDigest,type ProjectCalendarActor,type ProjectCalendarDocument,type ProjectCalendarReservation,type CanonicalProjectSubmission } from "./project-calendar-schema.js";
 import type { ProjectCalendarStore } from "./project-calendar-storage.js";
 import type { ProjectIntelligenceSourceReader, IntelligenceSourceView } from "./project-intelligence-schema.js";
 import { projectContentHash, ProjectOpaque } from "./project-booking-schema.js";
@@ -28,6 +28,43 @@ export function createProjectCalendarService(options:{store:ProjectCalendarStore
   let doc=initial;const provider=client(doc),guard=async()=>{budgetGuard?.();await tx.admit();if(!doc.connection||await standing(doc.connection.ownerUserId)!==true)fail("PROJECT_CALENDAR_AUTHORITY",403);await tx.admit();budgetGuard?.();tx.head();if(provider.configuration().clientId!==doc.connection.clientId)fail("PROJECT_CALENDAR_CONNECTION_REQUIRED",409);sourceFence?.assertCurrent();};
   await guard();if(doc.connection!.tokens.expiresAt<=now()+60000){if(!doc.connection!.tokens.refreshToken)fail("PROJECT_CALENDAR_PROVIDER_AUTHORITY");const tokens=await provider.refresh(doc.connection!.clientId,doc.connection!.tokens.refreshToken!,doc.connection!.tokens.scopes,guard);await guard();doc=await tx.save({...doc,connection:{...doc.connection!,tokens}},budgetGuard?()=>{budgetGuard();sourceFence?.assertCurrent();}:sourceFence?.assertCurrent);}
   return{doc,provider,token:doc.connection!.tokens.accessToken,guard};
+ }
+ async function withSelectedCalendar<T extends object>(tx: Tx, expectedVersion: number, writing: boolean, work: (
+   credentials: Awaited<ReturnType<typeof access>>,
+   calendar: Parameters<ProjectCalendarClient["events"]>[1],
+   remaining: () => number,
+ ) => Promise<T>) {
+  const initial = tx.doc;
+  expect(initial, expectedVersion);
+  const selectedId = initial.settings.calendarId;
+  if (!initial.connection || !selectedId || (writing && initial.pending) ||
+      !initial.connection.calendars.some(calendar => calendar.id === selectedId && calendar.accessRole === "owner")) {
+   fail("PROJECT_CALENDAR_CONNECTION_REQUIRED", 409);
+  }
+  const hasScope = (doc: ProjectCalendarDocument) => doc.connection?.tokens.scopes.includes("https://www.googleapis.com/auth/calendar.events.owned");
+  if (!hasScope(initial)) fail("PROJECT_CALENDAR_PROVIDER_AUTHORITY");
+  const deadline = performance.now() + 10000;
+  const remaining = () => deadline - performance.now();
+  const budgetCode = writing ? "PROJECT_CALENDAR_EVENT_UNCONFIRMED" : "PROJECT_CALENDAR_PROVIDER_UNAVAILABLE";
+  const guardBudget = () => { if (remaining() <= 0) fail(budgetCode); };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const perform = (async () => {
+   const credentials = await access(tx, initial, undefined, guardBudget);
+   if (!hasScope(credentials.doc)) fail("PROJECT_CALENDAR_PROVIDER_AUTHORITY");
+   const calendars = await credentials.provider.calendars(credentials.token, credentials.guard);
+   await credentials.guard();
+   const matches = calendars.filter(calendar => calendar.id === selectedId && calendar.accessRole === "owner");
+   if (matches.length !== 1) fail("PROJECT_CALENDAR_CONNECTION_REQUIRED", 409);
+   const result = await work(credentials, matches[0]!, remaining);
+   await credentials.guard();
+   const doc = credentials.doc;
+   return issued(tx, doc, { ...metadata({ ...doc, connection: { ...doc.connection!, calendars } }), ...result }, undefined, doc.connection!.ownerUserId);
+  })();
+  try {
+   return await Promise.race([perform, new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new ProjectCalendarError(budgetCode)), Math.max(1, remaining()));
+   })]);
+  } finally { clearTimeout(timer); }
  }
  async function readDueTasks(tx: Tx, userId: string, at: Date, refresh: boolean) {
   const window = googleTaskWindow(at);
@@ -85,18 +122,23 @@ export function createProjectCalendarService(options:{store:ProjectCalendarStore
  return{
   status:(raw:ProjectCalendarActor,offset=0)=>{const actor=actorOf(raw);if(!Number.isInteger(offset)||offset<0||offset>1000)fail("PROJECT_CALENDAR_INPUT",400);return store.transaction(actor,"read",tx=>issued(tx,tx.doc,metadata(tx.doc,offset)));},
   events:(raw:ProjectCalendarActor,expectedVersion:number,from:string,to:string)=>{const actor=actorOf(raw),input=ProjectCalendarEventsWindowSchema.parse({from,to});return store.transaction(actor,"calendars",async tx=>{
-   expect(tx.doc,expectedVersion);if(!tx.doc.connection||!tx.doc.settings.calendarId)fail("PROJECT_CALENDAR_CONNECTION_REQUIRED",409);
-   if(!tx.doc.connection.tokens.scopes.includes("https://www.googleapis.com/auth/calendar.events.owned"))fail("PROJECT_CALENDAR_PROVIDER_AUTHORITY");
-   const selectedId=tx.doc.settings.calendarId;if(!tx.doc.connection.calendars.some(calendar=>calendar.id===selectedId&&calendar.accessRole==="owner"))fail("PROJECT_CALENDAR_CONNECTION_REQUIRED",409);
-   const deadline=performance.now()+10000,remaining=()=>deadline-performance.now(),budgetGuard=()=>{if(remaining()<=0)fail("PROJECT_CALENDAR_PROVIDER_UNAVAILABLE");};
-   let timer:ReturnType<typeof setTimeout>|undefined;
-   const work=(async()=>{const credentials=await access(tx,tx.doc,undefined,budgetGuard),calendars=await credentials.provider.calendars(credentials.token,credentials.guard);await credentials.guard();
-    const matches=calendars.filter(calendar=>calendar.id===selectedId&&calendar.accessRole==="owner");if(matches.length!==1)fail("PROJECT_CALENDAR_CONNECTION_REQUIRED",409);
-    const eventFeed=await credentials.provider.events(credentials.token,matches[0]!,input,credentials.guard,remaining());await credentials.guard();
-    return issued(tx,credentials.doc,{...metadata({...credentials.doc,connection:{...credentials.doc.connection!,calendars}}),eventFeed},undefined,credentials.doc.connection!.ownerUserId);
-   })();
-   try{return await Promise.race([work,new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new ProjectCalendarError("PROJECT_CALENDAR_PROVIDER_UNAVAILABLE")),Math.max(1,remaining()));})]);}finally{clearTimeout(timer);}
+   return withSelectedCalendar(tx, expectedVersion, false, async ({ provider, token, guard }, calendar, remaining) =>
+    ({ eventFeed: await provider.events(token, calendar, input, guard, remaining()) }));
   });},
+  createEvent(raw: ProjectCalendarActor, body: unknown) {
+   const actor = actorOf(raw), input = ProjectCalendarEventCreateSchema.parse(body);
+   return store.transaction(actor, "event-write", tx => withSelectedCalendar(tx, input.expectedVersion, true,
+    async ({ doc, provider, token, guard }, calendar, remaining) => {
+     const id = "pfmanual" + calendarHash(["calendar-manual-id-v1", actor.tenantId, doc.connection!.subject, calendar.id, input.requestId]);
+     return { event: await provider.mutateEvent(token, calendar, { kind: "create", id, event: input.event }, guard, remaining()) };
+    }));
+  },
+  updateEvent(raw: ProjectCalendarActor, body: unknown) {
+   const actor = actorOf(raw), input = ProjectCalendarEventUpdateSchema.parse(body);
+   return store.transaction(actor, "event-write", tx => withSelectedCalendar(tx, input.expectedVersion, true,
+    async ({ provider, token, guard }, calendar, remaining) =>
+     ({ event: await provider.mutateEvent(token, calendar, { kind: "update", id: input.eventId, etag: input.etag, event: input.event }, guard, remaining()) })));
+  },
   dueTasks: (raw: ProjectCalendarActor, refresh = false) => {
    const actor = actorOf(raw);
    return store.transaction(actor, "due-tasks", async tx => {

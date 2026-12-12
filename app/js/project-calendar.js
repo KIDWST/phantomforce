@@ -1,4 +1,4 @@
-import { createProjectOwnerTransport,projectOwnerOpaque as opaque,projectOwnerDigest as digest,projectOwnerText as text,projectOwnerInteger as integer,projectOwnerStamp as stamp,projectOwnerEscape as esc,projectOwnerFreeze as freeze,projectOwnerNonce as nonce,projectOwnerContract as invalid } from './project-owner-client.js?v=phantom-live-20261212-301';
+import { createProjectOwnerTransport,projectOwnerOpaque as opaque,projectOwnerDigest as digest,projectOwnerText as text,projectOwnerInteger as integer,projectOwnerStamp as stamp,projectOwnerEscape as esc,projectOwnerFreeze as freeze,projectOwnerNonce as nonce,projectOwnerContract as invalid } from './project-owner-client.js?v=phantom-live-20261212-302';
 const mounted=new WeakMap(),BASE='/api/business-workspaces/project-calendar',CALLBACK='https://app.phantomforce.online/app/google-mailbox-callback.html';
 const validGoogleClientId = value => text(value, 300) && /^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/u.test(value);
 const validGoogleClientSecret = value => text(value, 4096) && /^[\x21-\x7e]{8,4096}$/u.test(value);
@@ -32,14 +32,55 @@ function authorizationView(raw){
   return freeze({version:raw.version,attemptId:raw.attemptId,state:raw.state,authorizationUrl:u.href,expiresAt:raw.expiresAt,callbackOrigin:new URL(CALLBACK).origin});
 }
 function intervalBody(fields){if(!fields||!integer(fields.expectedVersion)||!opaque(fields.requestId)||!stamp(fields.start)||!stamp(fields.end)||!timezone(fields.timezone)||!integer(fields.bufferMinutes,1440)||Date.parse(fields.end)<=Date.parse(fields.start)||Date.parse(fields.end)-Date.parse(fields.start)>14*86400000)throw invalid();return{expectedVersion:fields.expectedVersion,requestId:fields.requestId,start:fields.start,end:fields.end,timezone:fields.timezone,bufferMinutes:fields.bufferMinutes};}
-export function projectCalendarEventView(raw,from,to){
-  const value=projectCalendarView(raw),feed=raw.eventFeed,calendar=value.calendars.find(row=>row.id===value.settings.calendarId),date=value=>typeof value==='string'&&/^\d{4}-\d{2}-\d{2}$/u.test(value)&&Number.isFinite(Date.parse(value))&&new Date(value).toISOString().slice(0,10)===value;
-  if(!feed||!calendar||feed.calendarId!==calendar.id||feed.calendarName!==calendar.name||feed.timezone!==calendar.timezone||feed.from!==new Date(from).toISOString()||feed.to!==new Date(to).toISOString()||!stamp(feed.observedAt)||typeof feed.truncated!=='boolean'||feed.limit!==500||!Array.isArray(feed.events)||feed.events.length>500)throw invalid();
-  const events=feed.events.map(row=>{if(!row||!text(row.id,1024)||!row.id||!text(row.title,1000)||typeof row.allDay!=='boolean'||(row.allDay?(!date(row.start)||!date(row.end)||row.end<=row.start):(!stamp(row.start)||!stamp(row.end)||Date.parse(row.end)<=Date.parse(row.start)))||row.location!==undefined&&!text(row.location,1000)||row.htmlLink!==undefined&&row.htmlLink!==null&&!googleLink(row.htmlLink))throw invalid();return{id:row.id,title:row.title,start:row.start,end:row.end,allDay:row.allDay,...(row.location?{location:row.location}:{}),...(row.htmlLink?{htmlLink:googleLink(row.htmlLink)}:{})};});
-  if(new Set(events.map(row=>row.id)).size!==events.length)throw invalid();return freeze({...value,eventFeed:{calendarId:feed.calendarId,calendarName:feed.calendarName,timezone:feed.timezone,from:feed.from,to:feed.to,observedAt:feed.observedAt,events,truncated:feed.truncated,limit:500}});
-}
 const dueDay = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(value) &&
   Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+const eventId = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,1024}$/u.test(value);
+const eventTag = value => typeof value === 'string' && value.length <= 256 && /^"[\x21\x23-\x7e]+"$/u.test(value);
+const eventRequestId = value => typeof value === 'string' && /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u.test(value);
+const orderedEventDates = (start, end, allDay) => (allDay ? dueDay(start) && dueDay(end) : stamp(start) && stamp(end)) &&
+  Date.parse(end) > Date.parse(start);
+
+function googleEvent(row) {
+  if (!row || !text(row.id, 1024) || !row.id || !text(row.title, 1000) || typeof row.allDay !== 'boolean' ||
+      !orderedEventDates(row.start, row.end, row.allDay) || (row.location !== undefined && !text(row.location, 1000)) ||
+      (row.htmlLink != null && !googleLink(row.htmlLink)) || (row.etag !== undefined && (!eventTag(row.etag) || !eventId(row.id)))) {
+    throw invalid();
+  }
+  return { id: row.id, title: row.title, start: row.start, end: row.end, allDay: row.allDay,
+    ...(row.location ? { location: row.location } : {}), ...(row.htmlLink ? { htmlLink: googleLink(row.htmlLink) } : {}),
+    ...(row.etag ? { etag: row.etag } : {}) };
+}
+
+export function projectCalendarEventView(raw, from, to) {
+  const value = projectCalendarView(raw), feed = raw.eventFeed;
+  const calendar = value.calendars.find(row => row.id === value.settings.calendarId);
+  if (!feed || !calendar || feed.calendarId !== calendar.id || feed.calendarName !== calendar.name ||
+      feed.timezone !== calendar.timezone || feed.from !== new Date(from).toISOString() ||
+      feed.to !== new Date(to).toISOString() || !stamp(feed.observedAt) || typeof feed.truncated !== 'boolean' ||
+      feed.limit !== 500 || !Array.isArray(feed.events) || feed.events.length > 500) throw invalid();
+  const events = feed.events.map(googleEvent);
+  if (new Set(events.map(row => row.id)).size !== events.length) throw invalid();
+  return freeze({ ...value, eventFeed: { calendarId: feed.calendarId, calendarName: feed.calendarName,
+    timezone: feed.timezone, from: feed.from, to: feed.to, observedAt: feed.observedAt, events,
+    truncated: feed.truncated, limit: 500 } });
+}
+
+function eventBody(input) {
+  const eventLine = (value, max) => text(value, max) && !/[\u0000-\u001f\u007f]/u.test(value);
+  if (!input || !eventLine(input.title, 300) || !input.title.trim() || !eventLine(input.location ?? '', 500) ||
+      typeof input.allDay !== 'boolean' || !orderedEventDates(input.start, input.end, input.allDay) ||
+      (!input.allDay && (input.start.length > 40 || input.end.length > 40))) throw invalid();
+  return { title: input.title.trim(), location: (input.location ?? '').trim(),
+    start: input.start, end: input.end, allDay: input.allDay };
+}
+
+function writtenEventView(raw, expected, id) {
+  const value = projectCalendarView(raw), event = googleEvent(raw.event);
+  if (!value.canManage || value.state !== 'ready' || !eventId(event.id) || (id && event.id !== id) ||
+      event.allDay !== expected.allDay || event.title !== expected.title || (event.location ?? '') !== expected.location ||
+      Date.parse(event.start) !== Date.parse(expected.start) || Date.parse(event.end) !== Date.parse(expected.end)) throw invalid();
+  return freeze({ ...value, event });
+}
 
 export function projectCalendarDueTasksView(raw) {
   const states = ['connection_required', 'tasks_permission_required', 'ready'];
@@ -69,7 +110,21 @@ export function createProjectCalendarClient(options){
   const t=createProjectOwnerTransport(BASE,options),version=v=>{if(!integer(v))throw invalid();return v;},id=v=>{if(!opaque(v))throw invalid();return v;},status=async(path='',body)=>projectCalendarView(await t.request(path,body));
   const events=async(from,to,v)=>{if(!stamp(from)||!stamp(to)||Date.parse(to)<=Date.parse(from)||Date.parse(to)-Date.parse(from)>42*86400000)throw invalid();return projectCalendarEventView(await t.request('/events',{expectedVersion:version(v),from,to}),from,to);};
   const dueTasks = async (refresh = false) => projectCalendarDueTasksView(await t.request(refresh ? '/due-tasks?refresh=1' : '/due-tasks'));
-  return{events,dueTasks,active:t.active,destroy:t.destroy,load:(offset=0)=>{if(!integer(offset,1000))throw invalid();return status(offset?'?offset='+offset:'');},application:(clientId,clientSecret,v)=>{if(!validGoogleClientId(clientId)||!validGoogleClientSecret(clientSecret))throw invalid();return status('/application',{expectedVersion:version(v),application:{clientId,clientSecret}});},start:async(v,includeTasks=false,replaceAttemptId)=>authorizationView(await t.request('/start',{expectedVersion:version(v),...(includeTasks===true?{includeTasks:true}:{}),...(replaceAttemptId===undefined?{}:{replaceAttemptId:id(replaceAttemptId)})})),complete:fields=>{if(!opaque(fields?.attemptId)||!opaque(fields.state)||!text(fields.code,8192)||!fields.code)throw invalid();return status('/complete',{attemptId:fields.attemptId,state:fields.state,code:fields.code});},calendars:v=>status('/calendars',{expectedVersion:version(v)}),select:(calendarId,v)=>{if(!text(calendarId,1024)||!calendarId)throw invalid();return status('/settings',{expectedVersion:version(v),calendarId});},disconnect:v=>status('/disconnect',{expectedVersion:version(v)}),reserve:async(submissionId,fields)=>{const result=await status('/submissions/'+id(submissionId)+'/reserve',intervalBody(fields));if(!result.reservation||result.reservation.submissionId!==submissionId||result.reservation.requestId!==fields.requestId)throw invalid();return result;},reconcile:async(submissionId,reservationId,v)=>{const result=await status('/submissions/'+id(submissionId)+'/reconcile',{expectedVersion:version(v),reservationId:id(reservationId)});if(!result.reservation||result.reservation.submissionId!==submissionId||result.reservation.id!==reservationId)throw invalid();return result;}};
+  const createEvent = async fields => {
+    if (!eventRequestId(fields?.requestId)) throw invalid();
+    const event = eventBody(fields.event);
+    return writtenEventView(await t.request('/events/create', {
+      expectedVersion: version(fields.expectedVersion), requestId: fields.requestId, event,
+    }), event);
+  };
+  const updateEvent = async fields => {
+    if (!eventId(fields?.eventId) || !eventTag(fields.etag)) throw invalid();
+    const event = eventBody(fields.event);
+    return writtenEventView(await t.request('/events/update', {
+      expectedVersion: version(fields.expectedVersion), eventId: fields.eventId, etag: fields.etag, event,
+    }), event, fields.eventId);
+  };
+  return{events,dueTasks,createEvent,updateEvent,active:t.active,destroy:t.destroy,load:(offset=0)=>{if(!integer(offset,1000))throw invalid();return status(offset?'?offset='+offset:'');},application:(clientId,clientSecret,v)=>{if(!validGoogleClientId(clientId)||!validGoogleClientSecret(clientSecret))throw invalid();return status('/application',{expectedVersion:version(v),application:{clientId,clientSecret}});},start:async(v,includeTasks=false,replaceAttemptId)=>authorizationView(await t.request('/start',{expectedVersion:version(v),...(includeTasks===true?{includeTasks:true}:{}),...(replaceAttemptId===undefined?{}:{replaceAttemptId:id(replaceAttemptId)})})),complete:fields=>{if(!opaque(fields?.attemptId)||!opaque(fields.state)||!text(fields.code,8192)||!fields.code)throw invalid();return status('/complete',{attemptId:fields.attemptId,state:fields.state,code:fields.code});},calendars:v=>status('/calendars',{expectedVersion:version(v)}),select:(calendarId,v)=>{if(!text(calendarId,1024)||!calendarId)throw invalid();return status('/settings',{expectedVersion:version(v),calendarId});},disconnect:v=>status('/disconnect',{expectedVersion:version(v)}),reserve:async(submissionId,fields)=>{const result=await status('/submissions/'+id(submissionId)+'/reserve',intervalBody(fields));if(!result.reservation||result.reservation.submissionId!==submissionId||result.reservation.requestId!==fields.requestId)throw invalid();return result;},reconcile:async(submissionId,reservationId,v)=>{const result=await status('/submissions/'+id(submissionId)+'/reconcile',{expectedVersion:version(v),reservationId:id(reservationId)});if(!result.reservation||result.reservation.submissionId!==submissionId||result.reservation.id!==reservationId)throw invalid();return result;}};
 }
 function localParts(instant,zone){const values=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(instant)).map(p=>[p.type,p.value]));return`${values.year}-${values.month}-${values.day}T${values.hour}:${values.minute}`;}
 /** Resolves real local times without guessing through daylight-saving gaps or overlaps. */

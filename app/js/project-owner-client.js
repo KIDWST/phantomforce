@@ -3,6 +3,10 @@ const BASES = new Set(['/api/business-workspaces/project-intelligence', '/api/bu
 const CALENDAR_ERRORS = { PROJECT_CALENDAR_BUSY:'This interval conflicts with a saved reservation or a busy calendar event. Choose another interval.', PROJECT_CALENDAR_CONFLICT:'The calendar or original request changed. Refresh and review the current source.', PROJECT_CALENDAR_CONNECTION_REQUIRED:'Connect and select the original owned Google Calendar before checking this reservation.', PROJECT_CALENDAR_SETUP_REQUIRED:'Configure a Google Calendar application before connecting.', PROJECT_CALENDAR_INPUT:'Check the project calendar fields.', PROJECT_CALENDAR_CAPACITY:'Calendar capacity has been reached. Existing reservations were preserved.',
   PROJECT_CALENDAR_TASKS_ACCOUNT_MISMATCH:'Choose the Google account already connected to this calendar.',
   PROJECT_CALENDAR_PROVIDER_AUTHORITY:'Google could not verify the requested access.',
+  PROJECT_CALENDAR_EVENT_CONFLICT:'This event changed in Google Calendar while you were editing.',
+  PROJECT_CALENDAR_EVENT_NOT_EDITABLE:'Google Calendar no longer allows this event to be edited here.',
+  PROJECT_CALENDAR_EVENT_REQUEST_CONFLICT:'A different event was saved for this request. Check Google Calendar before trying again.',
+  PROJECT_CALENDAR_EVENT_UNCONFIRMED:'Google Calendar did not confirm the save. Retry with the same details to check or finish it.',
   PROJECT_CALENDAR_PROVIDER_UNAVAILABLE:'PhantomForce could not finish checking access with Google.' };
 const EVENTS = ['pf:business-switch-start', 'pf:session-change', 'pagehide'];
 export const projectOwnerOpaque = value => typeof value === 'string' && /^[A-Za-z0-9_-]{43}$/u.test(value);

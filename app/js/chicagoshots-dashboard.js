@@ -1,6 +1,6 @@
-import { createMetricoolAnalyticsClient } from './metricool-analytics.js?v=phantom-live-20261212-301';
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261212-301';
-import { createStudioSourceClient } from './studio-source-library.js?v=phantom-live-20261212-301';
+import { createMetricoolAnalyticsClient } from './metricool-analytics.js?v=phantom-live-20261212-302';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261212-302';
+import { createStudioSourceClient } from './studio-source-library.js?v=phantom-live-20261212-302';
 
 const tenant = 'client-chicagoshots';
 const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });

@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - Black and red workspace and Google event editing (build302).** The PhantomForce and ChicagoShots workspaces use charcoal surfaces and red interaction accents. Calendar supports ordinary timed and all-day Google events with verified writes, retry-safe creates, and revision-checked edits.
+
 - **December 12, 2026 - Calendar viewport and compact dock (build301).** The connected Calendar fits between the app bars in narrow and full windows. Long lists stay reachable in the agenda or day panel. The compact dock uses the workspace navy surface on all tabs and retains the active accent.
 
 - **December 12, 2026 - Live Google calendar (build300).** ChicagoShots opens directly to its selected Google calendar and dated Tasks. It refreshes the visible month automatically and keeps Google setup and phone alerts behind a sync indicator.

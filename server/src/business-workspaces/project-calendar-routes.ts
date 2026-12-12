@@ -116,6 +116,8 @@ export function registerProjectCalendarRoutes(app:FastifyInstance,options:Projec
  post("/complete",({service,actor},r)=>service.complete(actor,z.object({attemptId:ProjectOpaque,state:ProjectOpaque,code:z.string().min(1).max(8192).regex(/^[\x21-\x7e]+$/u)}).strict().parse(r.body)));
  post("/settings",({service,actor},r)=>{const b=z.object({expectedVersion:version,calendarId:z.string().trim().max(1024).regex(/^[^\u0000-\u001f\u007f]*$/u)}).strict().parse(r.body);return service.settings(actor,b.expectedVersion,b.calendarId);});
  post("/events",({service,actor},r)=>{const b=z.object({expectedVersion:version,from:z.string(),to:z.string()}).strict().parse(r.body),window=ProjectCalendarEventsWindowSchema.parse({from:b.from,to:b.to});return service.events(actor,b.expectedVersion,window.from,window.to);});
+ post("/events/create", ({ service, actor }, r) => service.createEvent(actor, r.body));
+ post("/events/update", ({ service, actor }, r) => service.updateEvent(actor, r.body));
  post("/submissions/:id/reserve",({service,actor},r)=>service.reserve(actor,z.object({id:ProjectOpaque}).strict().parse(r.params).id,ProjectCalendarIntervalSchema.parse(r.body)));
  post("/submissions/:id/reconcile",({service,actor},r)=>{const b=z.object({expectedVersion:version,reservationId:ProjectOpaque}).strict().parse(r.body);return service.reconcile(actor,z.object({id:ProjectOpaque}).strict().parse(r.params).id,b.expectedVersion,b.reservationId);});
  return { readDueTasks, startDailyRefresh };
