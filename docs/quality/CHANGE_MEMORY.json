@@ -1,8 +1,33 @@
 {
   "schemaVersion": 1,
-  "lastUpdated": "2026-12-11",
+  "lastUpdated": "2026-12-12",
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
+    {
+      "id": "chicagoshots-google-calendar-first",
+      "status": "active",
+      "title": "Keep the ChicagoShots Calendar focused on Google dates",
+      "ownerDecision": "December 12, 2026: The owner replaced the Calendar dashboard with a live Google calendar. Google events and upcoming Tasks belong on dates. The sync indicator opens connection and alert settings. Internal plans and reservation receipts stay in their own workflows.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/workspace-calendar.js",
+          "pattern": "data-wcal-status[\\s\\S]*data-wcal-tooltip[\\s\\S]*data-wcal-settings",
+          "description": "The Calendar opens directly to dates and keeps configuration behind the single sync indicator."
+        },
+        {
+          "file": "app/js/workspace-calendar.js",
+          "pattern": "async function sync\\([\\s\\S]*visibilitychange",
+          "description": "The verified Google month refreshes automatically and pauses while hidden."
+        }
+      ],
+      "forbiddenPatterns": [
+        {
+          "file": "app/js/workspace-calendar.js",
+          "pattern": "data-wcal-pull|data-wcal-create|wcal-legend|Saved project reservation",
+          "description": "Manual pulls, internal shoot shortcuts and reservation receipts do not belong on the Google dates surface."
+        }
+      ]
+    },
     {
       "id": "workspace-connection-prompts-follow-verified-workflow",
       "status": "active",

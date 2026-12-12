@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - Live Google calendar (build300).** ChicagoShots opens directly to its selected Google calendar and dated Tasks. It refreshes the visible month automatically and keeps Google setup and phone alerts behind a sync indicator.
+
 - **December 12, 2026 - Google sign-in recovery (build299).** Calendar accepts Google's equivalent email scope. An interrupted authorization can open a fresh Google sign-in with the saved client and exact permissions, and successful sign-in updates the to-do list.
 
 - **December 12, 2026 - Google Tasks setup (build298).** Calendar shows an in-place error when Google application credentials cannot be saved, retains the public client ID for retry, and offers Google Tasks approval directly after a confirmed save.

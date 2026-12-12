@@ -1,19 +1,19 @@
-import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261212-299";
-import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261212-299";
-import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261212-299";
-import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261212-299";
-import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261212-299";
-import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261212-299";
-import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261212-299";
-import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261212-299";
-import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261212-299";
-import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261212-299";
-import { renderProjectRequestDesk } from "./project-request-desk.js?v=phantom-live-20261212-299";
-import { renderWorkspaceCalendar } from "./workspace-calendar.js?v=phantom-live-20261212-299";
-import { renderWorkspaceFiles } from "./workspace-files.js?v=phantom-live-20261212-299";
-import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=phantom-live-20261212-299";
-import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-live-20261212-299";
-import { gearEditorMetadata, gearMatches, gearPageFor, readGearImport, renderGearEditorFields, renderGearInventory } from "./gear-inventory.js?v=phantom-live-20261212-299";
+import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261212-300";
+import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261212-300";
+import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261212-300";
+import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261212-300";
+import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261212-300";
+import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261212-300";
+import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261212-300";
+import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261212-300";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261212-300";
+import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261212-300";
+import { renderProjectRequestDesk } from "./project-request-desk.js?v=phantom-live-20261212-300";
+import { renderWorkspaceCalendar } from "./workspace-calendar.js?v=phantom-live-20261212-300";
+import { renderWorkspaceFiles } from "./workspace-files.js?v=phantom-live-20261212-300";
+import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=phantom-live-20261212-300";
+import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-live-20261212-300";
+import { gearEditorMetadata, gearMatches, gearPageFor, readGearImport, renderGearEditorFields, renderGearInventory } from "./gear-inventory.js?v=phantom-live-20261212-300";
 
 const mounted = new WeakMap();
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -487,7 +487,7 @@ export function renderBusinessHub(root, options = {}) {
     const calendarSlot = root.querySelector('[data-workspace-calendar-mount]');
     if (calendarSlot) {
       if (calendarRoot && calendarController?.active()) { calendarSlot.replaceWith(calendarRoot); calendarController.update(); }
-      else { calendarRoot = calendarSlot; calendarController = renderWorkspaceCalendar(calendarSlot, { getTenant: () => currentWs(), getToken: () => session.token?.() || '', getSessionId: () => ctx.session?.sessionId || '', getIdentity: () => JSON.stringify([ctx.session?.userId || '', ctx.session?.orgRole || '', ctx.session?.role || '']), isActive: active, getRecords: () => state.records, getRecordsState: () => state.status, canCreatePlan: () => state.canManage && state.status === 'ready', onDenied: () => { if (active()) invalidate(); }, onCreatePlan: () => openEditor({kind:'shoot'}), onOpenRecord: record => { if (state.canManage) openEditor({record}); } }); }
+      else { calendarRoot = calendarSlot; calendarController = renderWorkspaceCalendar(calendarSlot, { getTenant: () => currentWs(), getToken: () => session.token?.() || '', getSessionId: () => ctx.session?.sessionId || '', getIdentity: () => JSON.stringify([ctx.session?.userId || '', ctx.session?.orgRole || '', ctx.session?.role || '']), isActive: active, onDenied: () => { if (active()) invalidate(); } }); }
     } else { calendarController?.destroy(); calendarController = null; calendarRoot = null; }
     const bookingSlot = root.querySelector('[data-project-booking-mount]');
     if (bookingSlot) { if (projectBookingRoot && projectBookingController?.active() && projectBookingRoot.querySelector('[data-project-request-desk]')) bookingSlot.replaceWith(projectBookingRoot); else mountProjectBooking(bookingSlot); }
@@ -629,7 +629,7 @@ export function renderBusinessHub(root, options = {}) {
       const template = profile.templates.find(item => item.id === button.dataset.templateEmailOpen);
       if (!mount || !template) return;
       try {
-        const { mountTemplateEmail } = await import('./template-email.js?v=phantom-live-20261212-299');
+        const { mountTemplateEmail } = await import('./template-email.js?v=phantom-live-20261212-300');
         if (active() && state.canManage && mount.isConnected) mountTemplateEmail(mount, template, { isActive: () => active() && state.canManage, navigate, returnFocus: button });
       } catch { if (active() && mount.isConnected) mount.textContent = 'Could not open the email composer. Try again.'; }
     }));

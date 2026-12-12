@@ -13,11 +13,10 @@ const eventFeed={calendarId:status.settings.calendarId,calendarName:status.calen
 let view=projectCalendarEventView({...status,eventFeed},december.from,december.to);
 check(view.eventFeed.events.length===2&&Object.isFrozen(view.eventFeed),'event feed is parsed, source-bound and immutable');
 for(const change of[f=>f.calendarId='foreign',f=>f.from='2020-01-01T00:00:00Z',f=>f.timezone='UTC',f=>f.events.push({...f.events[0]}),f=>f.events[0].htmlLink='https://evil.invalid/event',f=>f.events[1].end='2026-12-20',f=>f.events[0].title='bad\u0000title']){const raw=structuredClone(eventFeed);change(raw);assert.throws(()=>projectCalendarEventView({...status,eventFeed:raw},december.from,december.to));checks++;}
-const records=[{id:'original-plan',ws:tenant,title:'Internal shoot target',status:'briefing',due:'2026-12-18'},{id:'invalid',title:'Not dated',due:'2026-02-30'}],items=workspaceCalendarItems(records,status,eventFeed,december);
-check(items.length===3&&items.filter(row=>row.source==='receipt').length===0,'verified saved receipt and exact Google provider ID are not duplicated');
-check(items.some(row=>row.source==='plan'&&row.allDay&&row.note.includes('target date')),'internal work due dates never become invented event times');
-const allDay=items.find(row=>row.id==='all-day');check(allDay.day==='2026-12-20'&&allDay.endDay==='2026-12-22','all-day exclusive provider end is preserved');
-check(workspaceCalendarItems([],status,null,december).some(row=>row.source==='receipt'&&row.note.includes('last verified')),'saved reservation remains historical evidence when Google events are not pulled');
+const items=workspaceCalendarItems(view.eventFeed,[],december);
+check(items.length===2&&items.some(row=>row.title==='Exact Google event'),'Calendar view only shows rows imported from Google');
+const allDay=items.find(row=>row.id==='all-day');
+check(allDay.day==='2026-12-20'&&allDay.endDay==='2026-12-22','All-day exclusive Google event end is preserved');
 const calls=[],client=createProjectCalendarClient({getTenant:()=>tenant,getToken:()=> 'synthetic',getSessionId:()=> 'synthetic',getIdentity:()=> 'owner',eventTarget:new EventTarget(),fetcher:async(url,init)=>{calls.push({url,init});return Response.json({...status,eventFeed});}});
 check(calls.length===0,'client creation does not pull providers');await client.events(december.from,december.to,3);
 check(calls.length===1&&calls[0].url.endsWith('/events')&&calls[0].init.method==='POST'&&JSON.parse(calls[0].init.body).expectedVersion===3,'explicit event read pins native current version and exact month window');
@@ -29,6 +28,12 @@ const dueTasks={ok:true,tenant_id:tenant,canManage:true,state:'ready',today:'202
   ]};
 const upcoming=projectCalendarDueTasksView(dueTasks);
 check(upcoming.tasks[0].id==='today'&&upcoming.tasks[1].shortForm===2&&upcoming.tasks[1].longForm===1&&Object.isFrozen(upcoming.tasks[0]),'task read orders days and keeps known deliverable counts');
+const withTasks=workspaceCalendarItems(eventFeed,upcoming.tasks,december);
+const datedTask=withTasks.find(row=>row.title==='Convention Video');
+check(withTasks.length===4&&datedTask?.day==='2026-12-17'&&datedTask.endDay==='2026-12-18',
+ 'The calendar places a Google task on its provider date only');
+check(!workspaceCalendarItems(null,upcoming.tasks,workspaceCalendarMonth('2027-01')).length,
+ 'A different month never shows old due dates');
 for(const change of[
   value=>value.today='2026-02-30',
   value=>value.tasks[0].daysLeft=6,
