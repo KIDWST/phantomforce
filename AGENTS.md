@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - One-click Studio summary (build307).** AI summary flips the card and starts analysis. Reopening the same report reuses its result. If a report is refreshing when the card opens, analysis starts once the current report is ready.
+
 - **December 12, 2026 - Studio summary recovery (build306).** Studio can bring up the existing guarded local AI listener on demand and uses a smaller prompt. It also rechecks the saved report and retries once when a connection revision changes during analysis.
 
 - **December 12, 2026 - Studio social card motion and report analysis (build305).** Channel cards pulse during a verified sync or after a recent report and flip to an on-demand AI summary. Reduced-motion swaps are immediate. If local AI is unavailable, the card labels the result as report analysis.

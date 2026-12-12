@@ -222,15 +222,13 @@ try {
     await until(`card().dataset.flipped === 'true' && flip().getAttribute('aria-expanded') === 'true'`, 'Keyboard opened the summary face.');
     await check(`document.activeElement === flip() && card().querySelector('.cs-growth-front').inert &&
       card().querySelector('.cs-growth-front').getAttribute('aria-hidden') === 'true' &&
-      !card().querySelector('.cs-growth-back').inert && card('facebook').dataset.flipped !== 'true' &&
-      summaryCalls().length === 0`, 'A keyboard flip preserves focus and scope without asking the AI.');
-    await press('Tab', 'Tab', 9);
-    await check('document.activeElement === generate()', 'Tab enters the visible summary actions.');
+      !card().querySelector('.cs-growth-back').inert && card('facebook').dataset.flipped !== 'true'`,
+    'A keyboard flip preserves focus and scope.');
+    await until('qa.pending.length === 1', 'Opening the summary with the keyboard starts generation.');
+    await check('!generate() || generate().hidden', 'A pending summary needs no extra button.');
     if (reduced) await check('card().getAnimations({ subtree: true }).length === 0', 'Reduced motion suppresses card transition and pulse.');
-    await press('Enter', 'Enter', 13);
-    await until('qa.pending.length === 1', 'Explicit keyboard generation reached the isolated endpoint.');
-    await evaluate('generate().click()');
-    await check('summaryCalls().length === 1 && generate().getAttribute("aria-disabled") === "true"', 'A pending summary blocks duplicate generation.');
+    await evaluate('flip().click(); flip().click()');
+    await check('summaryCalls().length === 1 && qa.pending.length === 1', 'Reopening a pending summary reuses its request.');
     await check(`JSON.stringify(summaryCalls()[0].body) === JSON.stringify({
         expectedVersion: 12, network: 'instagram', observedAt: '2026-12-12T17:00:00.000Z'
       }) && summaryCalls()[0].method === 'POST'`, 'The request sends only the saved report reference.');
@@ -238,7 +236,7 @@ try {
     await until('summary()?.textContent.includes("Instagram views rose")', 'The summary appeared on the Instagram back.');
     await check(`!card().querySelector('img') && !window.injected && !summary('facebook')?.textContent.includes('Instagram views rose') &&
       document.documentElement.scrollWidth <= innerWidth`, 'Summary output stays plain text, scoped, and readable at the fixture width.');
-    await check('generate().hidden && getComputedStyle(generate()).display === "none"', 'Completed summaries hide the Generate button without a blank control.');
+    await check('!generate() || (generate().hidden && getComputedStyle(generate()).display === "none")', 'Completed summaries have no blank control.');
     await evaluate('flip().click(); flip().click()');
     await check('summary().textContent.includes("Instagram views rose") && summaryCalls().length === 1', 'The same report reuses its mounted summary.');
     await pause(350);
@@ -251,12 +249,14 @@ try {
     card('facebook').querySelector('.cs-growth-live[data-state=fresh]')`, 'The syncing marker only describes the account being refreshed.');
   await evaluate('qa.releaseRefresh()');
   await until('qa.version === 15 && !document.querySelector("[data-cs-growth-refresh]").disabled', 'Both refreshes finished.');
-  await check('!card().textContent.includes("Instagram views rose")', 'A newer report retires its old summary.');
-  await evaluate('if (card().dataset.flipped !== "true") flip().click(); generate().click()');
+  await check('!card().textContent.includes("Instagram views rose") && summaryCalls().length === 1', 'Updating an already open card retires its cached summary without requesting a new one.');
+  await evaluate('flip().click(); flip().click()');
   await until('qa.pending.length === 2 && summaryCalls()[1].body.observedAt === "2026-12-12T19:00:00.000Z"', 'A fresh report uses its new timestamp.');
   await evaluate('qa.pending[1].finish("Wrong channel result", { network: "facebook" })');
   await until('generate() && !generate().hidden && generate().getAttribute("aria-disabled") === "false"', 'Mismatched summary rejected and can be retried.');
   await check('!document.getElementById("mount").textContent.includes("Wrong channel result")', 'A mismatched response cannot populate any card.');
+  await evaluate('flip().click(); flip().click()');
+  await check('summaryCalls().length === 2 && generate().textContent === "Try again"', 'Reopening a failed summary keeps the explicit retry action.');
   await evaluate('generate().click()');
   await until('qa.pending.length === 3', 'The user can retry a rejected result.');
   await evaluate(`qa.tenant = 'phantomforce-internal';
@@ -266,8 +266,8 @@ try {
   await check('!document.body.textContent.includes("Response from prior scope")', 'Late content from an old workspace is discarded.');
 
   await visit(1440, false, '?fallback');
-  await evaluate('flip().click(); generate().click()');
-  await until('qa.pending.length === 1', 'Explicit generation reached the summary endpoint.');
+  await evaluate('flip().click()');
+  await until('qa.pending.length === 1', 'Opening the summary starts generation before the fallback response.');
   await evaluate("qa.pending[0].finish('Report comparison from saved values.', { method: 'report' })");
   await until('summary()?.textContent.includes("Report comparison from saved values")', 'Report analysis appeared when AI was unavailable.');
   await check('card().querySelector("h4").textContent === "Report analysis" && generate().textContent === "Try AI again" && summaryCalls().length === 1', 'Report analysis is labeled and offers an explicit AI retry.');
@@ -280,20 +280,31 @@ try {
   await check('card().querySelector("h4").textContent === "AI summary" && generate().hidden && summaryCalls().length === 2', 'Successful AI retry restores the AI label and hides the retry action.');
 
   await visit(1440, false, '?version-retry');
-  await evaluate('qa.version++; flip().click(); generate().click()');
+  await evaluate('qa.version++; flip().click()');
   await until('qa.pending.length === 1 && summaryCalls().length === 2', 'A stale summary request rechecks its current report and retries automatically.');
   await check('qa.calls.length === 4 && qa.calls[2].method === "GET" && summaryCalls()[1].body.expectedVersion === 13', 'Retry uses the latest custody version without a provider refresh.');
   await evaluate("qa.pending[0].finish('AI summary recovered after a report check.')");
   await until('summary()?.textContent.includes("AI summary recovered after a report check")', 'The recovered summary appears on the same card.');
 
+  await visit(1440, false, '?open-during-refresh');
+  await evaluate(`qa.holdInstagramRefresh = true; document.querySelector('[data-cs-growth-refresh]').click()`);
+  await until('typeof qa.releaseRefresh === "function"', 'Instagram refresh started from a closed card.');
+  await evaluate('flip().click()');
+  await check('card().dataset.flipped === "true" && summaryCalls().length === 0', 'Opening during refresh queues a summary instead of using the old report.');
+  await evaluate('qa.releaseRefresh()');
+  await until('qa.pending.length === 1 && summaryCalls()[0].body.observedAt === "2026-12-12T19:00:00.000Z" && summaryCalls()[0].body.expectedVersion === 15', 'The queued summary starts once the current report has finished refreshing.');
+  await evaluate('qa.pending[0].finish("AI summary generated from the current report.")');
+  await until('summary()?.textContent.includes("AI summary generated from the current report")', 'The queued result appears on the open card.');
+  await check('summaryCalls().length === 1', 'The queued action generates only once.');
+
   await visit(390, true, '?sparse');
   await check(`card('instagram').querySelector('.cs-growth-live[data-state=fresh]') &&
     !card('facebook').querySelector('.cs-growth-live') && !card('youtube').querySelector('.cs-growth-live')`, 'Stale and missing reports have no activity badge.');
   await evaluate('flip("youtube").click()');
-  await check('generate("youtube").hidden && summary("youtube").textContent.includes("measured values") && !summaryCalls().length', 'An empty report explains the data requirement.');
+  await check('(!generate("youtube") || generate("youtube").hidden) && summary("youtube").textContent.includes("measured values") && !summaryCalls().length', 'An empty report explains the data requirement.');
   await visit(390, true, '?readonly');
   await evaluate('flip().click()');
-  await check('generate().hidden && summary().textContent.includes("owners and administrators") && !summaryCalls().length', 'Read-only workspace members cannot initiate generation.');
+  await check('(!generate() || generate().hidden) && summary().textContent.includes("owners and administrators") && !summaryCalls().length', 'Read-only workspace members cannot initiate generation.');
   assert.deepEqual(errors, [], 'No browser errors.');
   assert.deepEqual(external, [], 'Fixture browser only made loopback requests.');
   console.log(JSON.stringify({ ok: true, checks, viewports: [320, 390, 1440], syntheticOnly: true, artifacts }));

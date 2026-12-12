@@ -1,5 +1,5 @@
-import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261212-306';
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261212-306';
+import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261212-307';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261212-307';
 
 const tenant = 'client-chicagoshots';
 const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -92,16 +92,17 @@ function chartMarkup(series, row) {
 }
 
 function insightView(ability, result) {
+  if (ability.allowed && ability.loading && !result) return { message: 'Checking the latest report…', action: '' };
   if (!ability.hasData) return { message: 'A report with measured values is needed for an AI summary.', action: '' };
   if (!ability.allowed) return { message: 'AI summaries are available to workspace owners and administrators in PhantomForce.', action: '' };
   if (result?.text && result.method === 'report') return {
     heading: 'Report analysis', message: result.text, action: 'Try AI again', busy: ability.loading,
   };
   if (result?.text) return { message: result.text, action: '' };
-  if (result?.pending) return { message: 'Preparing local AI and reading the report…', action: 'Generating…', busy: true };
+  if (result?.pending) return { message: 'Preparing local AI and reading the report…', action: '' };
   return {
-    message: result?.error || 'Get a read on channel performance and one idea to try next.',
-    action: result?.error ? 'Try again' : 'Generate summary',
+    message: result?.error || 'The latest report is ready to analyze.',
+    action: result?.error ? 'Try again' : 'Analyze latest report',
     busy: ability.loading,
   };
 }
@@ -182,7 +183,7 @@ export function mountChicagoShotsDashboard(root, options) {
   let disposed = false, loading = false, denied = false, metric = 'views', progress = '', feedback = '', failedRefresh = false;
   let social = null;
   const failures = new Map();
-  const flipped = new Set(), summaries = new Map();
+  const flipped = new Set(), queuedSummaries = new Set(), summaries = new Map();
   const current = () => !disposed && root.isConnected && isActive() && getTenant() === tenant &&
     getToken() === token && getSessionId() === sessionId && getIdentity() === identity;
   root.classList.add('cs-growth');
@@ -204,6 +205,7 @@ export function mountChicagoShotsDashboard(root, options) {
   function setSocial(next) {
     if (social?.connection.selectedBrand?.id !== next?.connection.selectedBrand?.id) {
       flipped.clear();
+      queuedSummaries.clear();
       summaries.clear();
     }
     social = next;
@@ -226,6 +228,7 @@ export function mountChicagoShotsDashboard(root, options) {
     social = null;
     failures.clear();
     summaries.clear();
+    queuedSummaries.clear();
     flipped.clear();
     client.destroy();
     for (const event of events) eventTarget?.removeEventListener(event, invalidate);
@@ -278,7 +281,9 @@ export function mountChicagoShotsDashboard(root, options) {
       paint();
     });
     root.querySelectorAll('[data-cs-growth-flip]').forEach(button => button.onclick = () => flip(button));
-    root.querySelectorAll('[data-cs-growth-generate]').forEach(button => button.onclick = () => void generate(button.dataset.csGrowthGenerate));
+    root.querySelectorAll('[data-cs-growth-generate]').forEach(button => {
+      button.onclick = () => void generate(button.dataset.csGrowthGenerate, { retry: true });
+    });
     if (available.includes(focused?.csGrowthMetric)) {
       root.querySelector('[data-cs-growth-metric="' + focused.csGrowthMetric + '"]')?.focus({ preventScroll: true });
     }
@@ -297,7 +302,10 @@ export function mountChicagoShotsDashboard(root, options) {
     const element = button.closest('.cs-growth-card');
     const open = !flipped.has(network);
     if (open) flipped.add(network);
-    else flipped.delete(network);
+    else {
+      flipped.delete(network);
+      queuedSummaries.delete(network);
+    }
     element.dataset.flipped = String(open);
     button.setAttribute('aria-expanded', String(open));
     button.textContent = flipLabel(open);
@@ -308,6 +316,10 @@ export function mountChicagoShotsDashboard(root, options) {
       face.toggleAttribute('inert', inactive);
       if (inactive) face.setAttribute('aria-hidden', 'true');
       else face.removeAttribute('aria-hidden');
+    }
+    if (open) {
+      if (loading) queuedSummaries.add(network);
+      else void generate(network);
     }
   }
 
@@ -336,12 +348,12 @@ export function mountChicagoShotsDashboard(root, options) {
     }
   }
 
-  async function generate(network) {
+  async function generate(network, { retry = false } = {}) {
     if (!current() || !flipped.has(network) || !canRefresh() || loading) return;
     const report = social.reports.find(item => item.network === network);
     const ability = summaryAbility(dashboardMetricoolGrowth(report));
     const prior = summaryFor(network, report);
-    if (!ability.hasData || prior?.pending || prior?.method === 'ai') return;
+    if (!ability.hasData || prior?.pending || prior?.method === 'ai' || prior && !retry) return;
     const result = { key: reportKey(report), pending: true };
     summaries.set(network, result);
     updateInsight(network, insightView(ability, result));
@@ -403,6 +415,10 @@ export function mountChicagoShotsDashboard(root, options) {
       loading = false;
       progress = '';
       paint();
+      for (const network of queuedSummaries) {
+        queuedSummaries.delete(network);
+        void generate(network);
+      }
     }
   }
 

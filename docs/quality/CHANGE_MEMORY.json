@@ -155,6 +155,26 @@
       ]
     },
     {
+      "id": "studio-summary-one-click",
+      "status": "active",
+      "title": "Opening a Studio card starts its AI summary",
+      "ownerDecision": "December 12, 2026. The Studio AI summary control must open the card and start analysis in one click. Reuse the current report's result on reopening and keep retries available when analysis is unavailable.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/chicagoshots-dashboard.js",
+          "pattern": "function flip\\(button\\)[\\s\\S]*if \\(open\\) \\{\\s*if \\(loading\\) queuedSummaries\\.add\\(network\\);\\s*else void generate\\(network\\);",
+          "description": "Opening an eligible card requests its summary immediately or after the current report check."
+        }
+      ],
+      "forbiddenPatterns": [
+        {
+          "file": "app/js/chicagoshots-dashboard.js",
+          "pattern": "'Generate summary'",
+          "description": "An initial summary must never wait for a second activation."
+        }
+      ]
+    },
+    {
       "id": "workspace-source-visibility-and-render-recovery",
       "status": "active",
       "title": "Saved work reaches its pages and failed sources stay distinguishable from empty data",
