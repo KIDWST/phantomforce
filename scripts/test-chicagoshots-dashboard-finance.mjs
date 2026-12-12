@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { dashboardMetricoolGrowth } from '../app/js/chicagoshots-dashboard.js';
+import { dashboardMetricoolGrowth, mountChicagoShotsDashboard } from '../app/js/chicagoshots-dashboard.js';
 import { cashFlowMarkup, financePrompt, projectFinanceOverview } from '../app/js/finance-overview.js';
 
 const report = {
@@ -21,6 +21,67 @@ for (const row of report.rows.slice(0, 7)) row[1] = 0;
 assert.deepEqual(dashboardMetricoolGrowth(report).traffic, { current: 84, previous: 0, change: 84, ratio: null });
 report.rows[13][2] = null;
 assert.equal(dashboardMetricoolGrowth(report).audience.current, null);
+const reachReport = {
+  ...report, observedAt: '2026-12-09T18:00:00Z', partial: false,
+  columns: [...report.columns, { id: 'IGEV06', label: 'Reach' }],
+  rows: report.rows.map((row, index) => [...row, index < 7 ? 14 : index === 13 ? 0 : 21]),
+};
+const reach = dashboardMetricoolGrowth(reachReport).trends.reach;
+assert.equal(reach.label, 'Avg. daily reach');
+assert.deepEqual(reach.comparison, { current: 18, previous: 14, change: 4, ratio: 2 / 7 });
+assert.deepEqual(reach.latest, { date: '2026-12-08', value: 0 });
+assert.equal(reach.coverage, 14);
+assert.deepEqual(dashboardMetricoolGrowth(reachReport).trends.audience.latest, { date: '2026-12-07', value: 120 });
+const gaps = structuredClone(reachReport);
+gaps.rows[12][3] = -1;
+assert.equal(dashboardMetricoolGrowth(gaps).trends.reach.comparison.current, null);
+assert.equal(dashboardMetricoolGrowth(gaps).trends.reach.coverage, 13);
+assert.equal(dashboardMetricoolGrowth({ ...reachReport, network: 'tiktok' }), null);
+
+const access = { token: 'test-token', identity: 'test-user' };
+const calls = [];
+const controls = {};
+const brand = { id: 'saved-brand', name: 'ChicagoShots & Co' };
+const eventTarget = new EventTarget();
+const mount = {
+  isConnected: true, ownerDocument: { activeElement: null }, classList: { add() {} },
+  querySelector: selector => selector.includes('refresh') ? (controls.refresh ??= {}) : null,
+  querySelectorAll: () => Object.keys({ views: 0, reach: 0, audience: 0 }).map(key =>
+    controls[key] ??= { dataset: { csGrowthMetric: key } }),
+  replaceChildren() { this.innerHTML = ''; },
+};
+const controller = mountChicagoShotsDashboard(mount, {
+  getTenant: () => 'client-chicagoshots', getToken: () => access.token,
+  getSessionId: () => 'test-session', getIdentity: () => access.identity,
+  isActive: () => true, eventTarget,
+  fetcher: async (url, options) => {
+    calls.push([url, options]);
+    return new Response(JSON.stringify({
+      ok: true, tenant_id: 'client-chicagoshots', canManage: true,
+      connection: { state: 'ready', version: 1, brands: [brand], selectedBrand: brand,
+        lastRefreshedAt: reachReport.observedAt, pending: false, networks: ['instagram', 'tiktok'] },
+      report: reachReport, reports: [reachReport],
+    }));
+  },
+});
+await new Promise(resolve => setImmediate(resolve));
+assert.match(mount.innerHTML, /ChicagoShots &amp; Co/);
+assert.match(mount.innerHTML, /TikTok[\s\S]*No saved channel report yet/);
+assert.match(mount.innerHTML, /Saved Dec 9/);
+assert.doesNotMatch(mount.innerHTML, /Studio contacts/);
+controls.reach.onclick();
+assert.match(mount.innerHTML, /Avg. daily reach[\s\S]*14 of 14 days reported · Latest Dec 8 · 0/);
+controls.audience.onclick();
+assert.match(mount.innerHTML, /13 of 14 days reported · Latest Dec 7 · 120/);
+assert.equal(calls.length, 1, 'Metric changes only use the saved local report.');
+await controller.refresh();
+assert.equal(calls.length, 2);
+assert(calls.every(([url, options]) => url === '/api/business-workspaces/metricool' && options.method === 'GET' &&
+  options.headers.Authorization === 'Bearer test-token'), 'Studio uses authenticated saved report reads only.');
+eventTarget.dispatchEvent(new Event('pf:business-switch-start'));
+assert.equal(controller.active(), false);
+assert.equal(mount.innerHTML, '');
+
 
 const tx = (date, amount, currency = 'USD', reconciliationStatus = 'reconciled') => ({ date, amount, currency, reconciliationStatus });
 const t = new Date('2026-12-10T02:00:00Z');

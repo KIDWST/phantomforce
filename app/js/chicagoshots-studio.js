@@ -1,12 +1,17 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261212-302";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261212-302";
+import { currentWs, session } from "./store.js?v=phantom-live-20261212-303";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261212-303";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261212-303";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
 const OPEN_INQUIRY = new Set(["new", "reviewing", "qualified"]);
+const ACTIVE_PROJECT = new Set(["briefing", "production", "editing", "review"]);
+const WEBSITE_SOURCES = { direct: "Direct", instagram: "Instagram", facebook: "Facebook", tiktok: "TikTok",
+  youtube: "YouTube", linkedin: "LinkedIn", google: "Google", email: "Email", referral: "Referral", other: "Other" };
 const INQUIRY_LABELS = { new: "New", reviewing: "Reviewing", qualified: "Qualified", booked: "Booked", closed: "Closed" };
 const chicagoDay = new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeZone: "America/Chicago" });
 const eventDay = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
+const studioNumber = new Intl.NumberFormat("en-US");
 const thumbUrls = new Map();
 const inquiryCrmStates = new Map();
 let studioRoot = null;
@@ -26,6 +31,7 @@ function beginStudioLease(root, opts = {}) {
 export function disposeChicagoShotsStudio(root) {
   if (root && root !== studioRoot) return;
   studioEpoch++; const previous = studioLease; studioLease = null;
+  previous?.growth?.dispose();
   for (const controller of previous?.controllers || []) controller.abort();
   for (const url of thumbUrls.values()) URL.revokeObjectURL(url);
   thumbUrls.clear(); inquiryCrmStates.clear(); studioState = { status: 'idle', data: null, error: '', upload: null, uploadCampaignId: '' };
@@ -70,6 +76,9 @@ async function api(path, options = {}, lease = captureStudio(), decode = respons
 function money(value) {
   return `$${Number(value || 0).toLocaleString()}`;
 }
+
+const measuredCount = value => Number.isSafeInteger(value) && value >= 0;
+const displayCount = value => measuredCount(value) ? studioNumber.format(value) : "—";
 
 function bytes(value) {
   const size = Number(value || 0);
@@ -150,8 +159,10 @@ async function loadStudio(force = false) {
     const website = websiteResult.status === 'fulfilled' ? websiteResult.value : null;
     const production = productionResult.status === 'fulfilled' ? productionResult.value : null;
     if (desk.status !== 'fulfilled') {
-      if (production?.ok === true && production.tenant_id === workspace && Array.isArray(production.records)) {
-        studioState = { ...studioState, status: 'partial', data: { production, website }, error: '' }; rerender(); return;
+      if (productionRecords(production, workspace) || website?.ok) {
+        studioState = { ...studioState, status: 'partial', data: { production, website }, error: 'Some Studio sources are unavailable.' };
+        rerender();
+        return;
       }
       throw new Error('Studio sources unavailable');
     }
@@ -164,7 +175,7 @@ async function loadStudio(force = false) {
     studioState = { ...studioState, status: "ready", data, error: "" };
   } catch (error) {
     if (!studioCurrent(lease) || sequence !== lease.sequence) return;
-    studioState = { ...studioState, status: "error", error: "Studio sources could not be verified. Retry to load your current production desk." };
+    studioState = { ...studioState, status: "error", data: null, error: "Studio sources are unavailable. Refresh to try again." };
   }
   rerender();
 }
@@ -321,43 +332,36 @@ async function createCampaign(form) {
   }
 }
 
-function heroMarkup(data) {
-  const crm = data.crm?.summary || {};
-  return `
-    <section class="cs-hero">
-      <div class="cs-hero-copy">
-        <p class="cs-eyebrow">PHANTOMFORCE × CHICAGOSHOTS</p>
-        <h2>One studio. Every growth lane.</h2>
-        <p>Bring footage in once, package it for every channel, keep every lead moving, and hold the final send behind your approval.</p>
-        <div class="cs-hero-actions">
-          <button type="button" class="cs-button cs-button-primary" data-cs-upload-open>Upload a batch</button>
-          <button type="button" class="cs-button" data-cs-open-publishing>Build social posts</button>
-          <a class="cs-button" href="https://chicagoshots.com" target="_blank" rel="noreferrer">Open live site</a>
-        </div>
-      </div>
-      <div class="cs-command-score" aria-label="ChicagoShots command score">
-        <span>NEXPROSPEX ESTIMATE</span>
-        <b>${money(crm.open_pipeline_value)}</b>
-        <i>${Number(crm.contacts_total || 0).toLocaleString()} source contacts · legacy estimated opportunity value, not sales</i>
-      </div>
-    </section>`;
+function dashboardHeading() {
+  const loading = studioState.status === "loading";
+  return `<header class="cs-dashboard-heading">
+    <div><p class="cs-eyebrow">CHICAGOSHOTS</p><h1>Studio</h1></div>
+    <div class="cs-dashboard-actions">
+      <button type="button" class="cs-button" data-open-ws="business-calendar">Calendar</button>
+      <button type="button" class="cs-button" data-open-ws="analytics">Analytics</button>
+      <button type="button" class="cs-button" data-cs-refresh ${loading ? "disabled" : ""}>${loading ? "Refreshing…" : "Refresh dashboard"}</button>
+    </div>
+  </header>`;
 }
 
-function runwayMarkup(production, workspace) {
+function productionRecords(production, workspace) {
   const records = production?.records;
-  const available = production?.tenant_id === workspace && Array.isArray(records)
-    && records.every((record) => (record?.businessId || record?.tenantId || record?.ws) === workspace);
+  return production?.tenant_id === workspace && Array.isArray(records) &&
+    records.every(record => (record?.businessId || record?.tenantId || record?.ws) === workspace) ? records : null;
+}
+function runwayMarkup(production, workspace) {
+  const records = productionRecords(production, workspace);
   const today = chicagoDay.format(new Date());
-  const upcoming = available
+  const upcoming = records
     ? records.filter((record) => record.kind === "shoot" && record.status === "scheduled" && calendarDay(record.due) && record.due >= today)
       .sort((a, b) => a.due.localeCompare(b.due)).slice(0, 3)
     : [];
   return `
     <section class="cs-runway" aria-labelledby="cs-runway-title">
-      <header><h3 id="cs-runway-title">Upcoming shoots</h3><button class="cs-button" type="button" data-open-ws="business-bookings">Review client requests</button></header>
+      <header><h2 id="cs-runway-title">Upcoming shoots</h2><button class="cs-button" type="button" data-open-ws="business-projects">Projects</button></header>
       ${upcoming.length
         ? `<div class="cs-runway-shoots">${upcoming.map((record) => `<article><time datetime="${esc(record.due)}">${esc(eventDay.format(calendarDay(record.due)))}</time><div><b>${esc(record.title)}</b>${record.customer ? `<span>${esc(record.customer)}</span>` : ""}</div></article>`).join("")}</div>`
-        : `<p class="cs-empty">${available ? "No upcoming shoots are scheduled." : "Shoot plans are unavailable. Open Calendar to review your internal schedule."}</p>`}
+        : `<p class="cs-empty">${records ? "No upcoming shoots are scheduled." : "Shoot plans are unavailable."}</p>`}
     </section>`;
 }
 
@@ -414,16 +418,21 @@ function campaignMarkup(data) {
 }
 
 function metricsMarkup(data) {
-  const crm = data.crm?.summary || {};
-  return `
-    <section class="cs-metrics" aria-label="Business metrics">
-      <article><span>NexProspex contacts</span><b>${Number(crm.contacts_total || 0).toLocaleString()}</b><i>${Number(crm.verified_contacts || 0).toLocaleString()} meet the source confidence threshold</i></article>
-      <article><span>Organizations</span><b>${Number(crm.organizations_total || 0).toLocaleString()}</b><i>${Number(crm.immediate_opportunities || 0).toLocaleString()} priority opportunities</i></article>
-      <article class="is-alert"><span>Follow-ups due</span><b>${Number(crm.follow_ups_due_or_ready || 0).toLocaleString()}</b><i>${Number(crm.follow_ups_overdue || 0).toLocaleString()} overdue in NexProspex</i></article>
-      <article><span>Media staged</span><b>${Number(data.media?.assets_total || 0).toLocaleString()}</b><i>${bytes(data.media?.bytes_total || 0)} cross-device</i></article>
-      <article><span>Publish records</span><b>${Number(data.publishing?.total || 0).toLocaleString()}</b><i>${Number(data.publishing?.pending_approval || 0)} awaiting approval</i></article>
-      <article><span>Website inquiries</span><b>${Number(data.inquiries?.total || 0).toLocaleString()}</b><i>${Number(data.inquiries?.new || 0)} new · reply drafts queued</i></article>
-    </section>`;
+  const crm = data.crm?.summary;
+  const records = productionRecords(data.production, studioState.workspace);
+  const active = records?.filter(record => record.kind === "project" && ACTIVE_PROJECT.has(record.status)).length;
+  const metrics = [
+    { label: "New website inquiries", value: data.inquiries?.new, detail: data.inquiries?.total === 200 ? "From the latest 200 inquiries" : "Awaiting review", route: "comms" },
+    { label: "Active projects", value: active, detail: "Briefing through review", route: "business-projects" },
+    { label: "Follow-ups due", value: crm?.follow_ups_due_or_ready, detail: measuredCount(crm?.follow_ups_overdue) ? displayCount(crm.follow_ups_overdue) + " overdue · NexProspex" : "NexProspex", route: "leads" },
+    { label: "Pending approvals", value: data.approvals?.pending_total, detail: "Awaiting a decision", route: "automation" },
+  ];
+  return `<section class="cs-metrics" aria-label="Studio workload">
+    ${metrics.map(({ label, value, detail, route }) => `<button type="button" data-open-ws="${route}">
+      <span>${label}</span><strong>${displayCount(value)}</strong>
+      <small>${esc(measuredCount(value) ? detail : studioState.status === "loading" ? "Checking source" : "Unavailable")}</small>
+    </button>`).join("")}
+  </section>`;
 }
 
 function mediaMarkup(data) {
@@ -437,7 +446,7 @@ function mediaMarkup(data) {
       <header><div><p class="cs-eyebrow">01 · INGEST</p><h3>Media intake + auto thumbnails</h3></div><button class="cs-link" type="button" data-open-ws="media">Full Media Lab →</button></header>
       <div class="cs-upload-route"><label><span>Route this batch to</span><select data-cs-upload-campaign ${upload ? "disabled" : ""}><option value="">General media library</option>${campaigns.map((campaign) => `<option value="${esc(campaign.id)}" ${studioState.uploadCampaignId === campaign.id ? "selected" : ""}>${esc(campaign.name)}</option>`).join("")}</select></label><b>${upload ? esc(upload.campaignName) : studioState.uploadCampaignId ? "Campaign-linked ingest" : "Unassigned intake"}</b></div>
       <button class="cs-drop ${upload ? "is-uploading" : ""}" type="button" data-cs-upload-open ${upload ? "disabled" : ""}>
-        <strong>${upload ? `${upload.completed + upload.failed} / ${upload.total}` : "Drop the whole social-ready batch here"}</strong>
+        <strong>${upload ? `${upload.completed + upload.failed} / ${upload.total}` : "Upload a batch"}</strong>
         <span>${upload ? `Working on ${esc(upload.current)}` : "Photos, short clips, audio · multi-select · automatic preview generation"}</span>
         ${upload ? `<i style="--progress:${Math.round(((upload.completed + upload.failed) / upload.total) * 100)}%"></i>` : ""}
       </button>
@@ -578,9 +587,11 @@ async function addInquiryToCrm(id) {
 function crmMarkup(data) {
   const drafts = data.response_drafts || [];
   const contacts = data.crm?.contacts || [];
+  const summary = data.crm?.summary;
   return `
     <section class="cs-panel cs-crm-panel">
       <header><div><p class="cs-eyebrow">03 · RELATIONSHIPS</p><h3>NexProspex source contacts</h3></div><button class="cs-link" type="button" data-open-ws="leads">Review in CRM →</button></header>
+      <div class="cs-crm-proof"><span><b>${displayCount(summary?.contacts_total)}</b> contacts</span><span><b>${displayCount(summary?.organizations_total)}</b> organizations</span><span><b>${Number.isFinite(summary?.open_pipeline_value) ? money(summary.open_pipeline_value) : "—"}</b> estimated pipeline</span></div>
       <div class="cs-crm-proof"><span><b>${Number(data.crm?.summary?.active_sequences || 0)}</b> active sequences</span><span><b>${Number(data.crm?.summary?.responses_received || 0)}</b> responses detected</span><span><b>${Number(data.crm?.summary?.suppressed_contacts || 0)}</b> suppressed safely</span></div>
       <div class="cs-reply-head"><div><b>Automatic response drafts</b><span>PhantomForce writes them; you approve them; nothing auto-sends.</span></div><button class="cs-button cs-button-primary" type="button" data-cs-queue-replies ${drafts.every((draft) => draft.already_queued) ? "disabled" : ""}>Queue next 8 for review</button></div>
       <div class="cs-replies">
@@ -596,31 +607,44 @@ function crmMarkup(data) {
     </section>`;
 }
 
-function siteMarkup(data) {
-  const website=data.website;
-  const metrics=website?.ok ? `<div class="cs-crm-proof"><span><b>${Number(website.page_views)}</b> page views</span><span><b>${Number(website.visit_sessions)}</b> visit sessions</span><span><b>${Number(website.cta_clicks)}</b> inquiry / booking clicks</span><span><b>${Number(website.inquiry_submissions)}</b> form success events</span></div><p class="cs-fineprint">Last 30 days · first-party browser events. Counts are not unique people, paying customers, or revenue.${website.last_event_at?` Latest activity ${esc(shortDate(website.last_event_at))}.`:' No measured activity yet.'}</p>` : '<p class="cs-empty">Website measurements are unavailable. Refresh to reconnect; missing data is not a zero.</p>';
-
-  return `
-    <section class="cs-panel cs-site-panel">
-      <header><div><p class="cs-eyebrow">04 · OWN THE MARKET</p><h3>ChicagoShots.com</h3></div><a class="cs-link" href="https://chicagoshots.com" target="_blank" rel="noreferrer">View site →</a></header>
-      ${metrics}<div class="cs-site-preview">
-        <span>CHICAGO CREATIVE STUDIO</span>
-        <strong>Stories that<br>move people.</strong>
-        <p>Weddings · conferences · expert media · sports</p>
-      </div>
-      <div class="cs-site-actions"><button class="cs-button" type="button" data-open-ws="sites">Open Site Studio</button><button class="cs-button" type="button" data-open-ws="analytics">See performance</button></div>
-    </section>`;
+function siteMarkup(website) {
+  const available = website?.ok === true;
+  const metrics = [
+    ["Visit sessions", website?.visit_sessions], ["Page views", website?.page_views],
+    ["Inquiry clicks", website?.cta_clicks], ["Forms started", website?.inquiry_starts],
+    ["Form successes", website?.inquiry_submissions],
+  ];
+  const sources = available ? Object.entries(website.sources || {})
+    .filter(([source, count]) => Object.hasOwn(WEBSITE_SOURCES, source) && measuredCount(count) && count > 0)
+    .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0])).slice(0, 4) : [];
+  return `<section class="cs-site-panel" aria-labelledby="cs-site-performance">
+    <header><div><h2 id="cs-site-performance">Website performance</h2><p>ChicagoShots.com · Last 30 days</p></div><button class="cs-button" type="button" data-open-ws="sites">Website</button></header>
+    ${available ? `<dl class="cs-site-metrics">${metrics.map(([label, value]) => `<div><dt>${label}</dt><dd>${displayCount(value)}</dd></div>`).join("")}</dl>
+      ${sources.length ? `<div class="cs-site-sources"><h3>Top sources by page views</h3><ul>
+        ${sources.map(([source, count]) => `<li><span>${WEBSITE_SOURCES[source]}</span><i aria-hidden="true" style="--cs-source-width:${count / sources[0][1] * 100}%"></i><strong>${displayCount(count)}</strong></li>`).join("")}
+      </ul></div>` : '<p class="cs-site-note">No traffic sources recorded in this period.</p>'}
+      <p class="cs-site-note">First-party browser activity${website.last_event_at ? " · Last recorded " + esc(shortDate(website.last_event_at)) : ""}</p>` :
+      `<p class="cs-site-note" role="status">${studioState.status === "loading" ? "Checking website measurements…" : "Website measurements are unavailable."}</p>`}
+  </section>`;
 }
 
-function renderReady(data) {
+function renderDashboard(data = {}) {
+  const ready = studioState.status === "ready";
+  const partial = studioState.status === "partial";
   return `<div class="cs-studio">
-    ${websiteInboxMarkup(data)}
-    ${heroMarkup(data)}
-    ${runwayMarkup(data.production, studioState.workspace)}
-    ${campaignMarkup(data)}
+    ${dashboardHeading()}
+    ${studioState.error ? `<p class="cs-dashboard-note" role="status">${esc(studioState.error)}</p>` : ""}
+    ${partial && data.production ? runwayMarkup(data.production, studioState.workspace) : ""}
     ${metricsMarkup(data)}
-    <div class="cs-grid">${mediaMarkup(data)}${socialMarkup()}${crmMarkup(data)}${siteMarkup(data)}</div>
-    <footer class="cs-footer"><b>ChicagoShots runs on PhantomForce.</b><span>NexProspex is read-only. Reply drafts require approval.</span><button type="button" data-cs-refresh>Refresh all</button></footer>
+    <div class="cs-dashboard-performance"><section class="cs-growth" data-cs-studio-analytics aria-label="Social performance"></section>${siteMarkup(data.website)}</div>
+    ${ready ? runwayMarkup(data.production, studioState.workspace) : ""}
+    ${ready ? `${websiteInboxMarkup(data)}
+      <details class="cs-studio-tools" data-cs-studio-tools ${studioState.toolsOpen ? "open" : ""}>
+        <summary>Production &amp; publishing tools</summary>
+        <div class="cs-studio-tool-body">${campaignMarkup(data)}<div class="cs-grid">${mediaMarkup(data)}${socialMarkup()}${crmMarkup(data)}</div></div>
+      </details>` : partial ? `<section class="cs-panel"><header><h3>Continue working</h3></header>
+        <button class="cs-button" type="button" data-open-ws="business-deliverables">Open deliverables library</button>
+        <button class="cs-button" type="button" data-open-ws="leads">Open CRM</button></section>` : ""}
   </div>`;
 }
 
@@ -649,7 +673,15 @@ function wire(root) {
   });
   on("[data-cs-queue-replies]", "click", () => void queueReplyDrafts());
   on("[data-cs-scan-folder]", "click", () => void refreshLocalLibrary());
-  on("[data-cs-refresh]", "click", () => void loadStudio(true));
+  on("[data-cs-refresh]", "click", async ({ currentTarget }) => {
+    const restoreFocus = currentTarget === root.ownerDocument?.activeElement;
+    void lease.growth?.refresh();
+    await loadStudio(true);
+    if (restoreFocus && studioCurrent(lease) && root.ownerDocument.activeElement === root.ownerDocument.body) {
+      root.querySelector("[data-cs-refresh]")?.focus({ preventScroll: true });
+    }
+  });
+  on("[data-cs-studio-tools]", "toggle", ({ currentTarget }) => { studioState.toolsOpen = currentTarget.open; });
   on("[data-cs-new-campaign]", "click", () => {
     studioState.showCampaignForm = !studioState.showCampaignForm;
     rerender();
@@ -703,24 +735,22 @@ async function hydrateThumbnails(root, lease) {
 
 function rerender() {
   if (!studioCurrent(studioLease) || !studioRoot?.isConnected) return;
-  if (studioState.status === 'partial' && studioState.data) {
-    studioRoot.innerHTML = `<section class="cs-state cs-state-partial"><p class="cs-eyebrow">CHICAGOSHOTS / PRODUCTION DESK</p><h2>Your production work is available.</h2><p>Your saved production work is below. Retry to load the remaining Studio data.</p><button class="cs-button cs-button-primary" type="button" data-cs-refresh>Retry Studio sources</button></section>${runwayMarkup(studioState.data.production, studioState.workspace)}<section class="cs-panel"><header><h3>Continue working</h3></header><button class="cs-button" type="button" data-cs-open-production>Open projects</button><button class="cs-button" type="button" data-cs-open-library>Open deliverables library</button><button class="cs-button" type="button" data-cs-open-crm>Open CRM</button></section>`;
-    const lease = studioLease;
-    studioRoot.querySelector('[data-cs-refresh]')?.addEventListener('click', () => { if (studioCurrent(lease)) void loadStudio(true); });
-    for (const [selector,route] of [['[data-cs-open-production]','business-projects'],['[data-cs-open-library]','content'],['[data-cs-open-crm]','leads']]) studioRoot.querySelector(selector)?.addEventListener('click', () => { if (studioCurrent(lease)) studioOpts.openWorkspace?.(route); });
-    return;
+  const lease = studioLease;
+  const growth = lease.growth?.root;
+  const focused = studioRoot.ownerDocument?.activeElement;
+  studioRoot.innerHTML = renderDashboard(studioState.data || {});
+  const slot = studioRoot.querySelector("[data-cs-studio-analytics]");
+  if (slot && growth) {
+    slot.replaceWith(growth);
+    if (focused && growth.contains(focused)) focused.focus({ preventScroll: true });
+  } else if (slot && lease.workspace === TENANT_ID) {
+    lease.growth = mountChicagoShotsDashboard(slot, {
+      getTenant: currentWs, getToken: () => session.token?.() || "",
+      getSessionId: () => session.get?.()?.sessionId || "", getIdentity: studioIdentity,
+      isActive: () => studioCurrent(lease),
+    });
   }
-  if (studioState.status === "ready" && studioState.data) {
-    studioRoot.innerHTML = renderReady(studioState.data);
-    wire(studioRoot);
-    return;
-  }
-  if (studioState.status === "error") {
-    studioRoot.innerHTML = `<div class="cs-state"><p class="cs-eyebrow">CHICAGOSHOTS STUDIO</p><h2>The command center needs attention.</h2><p>${esc(studioState.error)}</p><button class="cs-button cs-button-primary" type="button" data-cs-retry>Try again</button></div>`;
-    studioRoot.querySelector("[data-cs-retry]")?.addEventListener("click", () => void loadStudio(true));
-    return;
-  }
-  studioRoot.innerHTML = `<div class="cs-state is-loading"><p class="cs-eyebrow">PHANTOMFORCE × CHICAGOSHOTS</p><h2>Bringing the studio online…</h2><p>Loading media, production work, and the NexProspex pipeline.</p><i></i></div>`;
+  wire(studioRoot);
 }
 
 export function renderChicagoShotsStudio(root, opts = {}) {

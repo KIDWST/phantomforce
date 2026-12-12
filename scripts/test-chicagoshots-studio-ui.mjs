@@ -39,7 +39,8 @@ assert.match(server, /content\/assets\/:id\/thumbnail[\s\S]*x-phantom-thumbnail-
 assert.match(storage, /video\/quicktime[\s\S]*video\/webm/u);
 assert.match(storage, /campaign_id:\s*string \| null[\s\S]*schemaVersion:\s*3/u);
 assert.doesNotMatch(studio, /external_send\s*:\s*true/u);
-assert.match(css, /\.cs-hero[\s\S]*\.cs-campaign-engine[\s\S]*\.cs-campaign-builder[\s\S]*\.cs-metricool-panel[\s\S]*\.cs-crm-panel[\s\S]*@media/u);
+assert.match(css, /\.cs-campaign-engine[\s\S]*\.cs-campaign-builder[\s\S]*\.cs-metricool-panel[\s\S]*\.cs-crm-panel[\s\S]*@media/u);
+assert.match(studio, /dashboardHeading\(\)[\s\S]*metricsMarkup\(data\)[\s\S]*data-cs-studio-analytics[\s\S]*data-cs-studio-tools/u);
 
 let answerRequest;
 let inboxClick;
@@ -87,6 +88,9 @@ run(`
 
 assert.match(run("websiteInboxMarkup({ inquiries: { new: 0, recent: [] } })"), /No website inquiries yet/u);
 assert.match(run("websiteInboxMarkup({})"), /website inbox is unavailable/u);
+assert.match(run('siteMarkup({ ok: true, page_views: 0, inquiry_starts: 4, sources: { google: 9, facebook: 6, unrecognized: 7 } })'), /Page views<\/dt><dd>0[\s\S]*Forms started<\/dt><dd>4[\s\S]*Google[\s\S]*Facebook/u);
+assert.doesNotMatch(run('siteMarkup({ ok: true, sources: { unrecognized: 7 } })'), /unrecognized/u);
+assert.match(run('metricsMarkup({ inquiries: { new: 0 } })'), /New website inquiries<\/span><strong>0[\s\S]*Active projects<\/span><strong>—/u);
 const metricool = run("socialMarkup({ socials: { available: true, connected: 0, total: 7, providers: [{ name: 'Unlinked native account' }] } })");
 assert.match(metricool, /Publish with Metricool[\s\S]*data-cs-open-publishing[\s\S]*data-cs-open-social/u);
 assert.doesNotMatch(metricool, /0 \/ 7|Unlinked native account|data-cs-connect/u, 'Native inventory cannot appear as the Metricool account list.');

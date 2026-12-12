@@ -134,8 +134,13 @@
       "requiredPatterns": [
         {
           "file": "app/js/chicagoshots-dashboard.js",
-          "pattern": "projectMetricoolChart[\\s\\S]*contacts\\(\\{ limit: 0 \\}\\)",
-          "description": "Growth uses observed channel periods and an aggregate-only Studio read."
+          "pattern": "projectMetricoolChart[\\s\\S]*const next = await client\\.load\\(\\)",
+          "description": "Studio growth uses observed channel periods and a saved Metricool read."
+        },
+        {
+          "file": "app/js/chicagoshots-studio.js",
+          "pattern": "/phantom-ai/ops/chicagoshots/studio\\?limit=12[\\s\\S]*/phantom-ai/ops/chicagoshots/website-metrics",
+          "description": "Studio loads independent operating and first-party website metrics from their scoped sources."
         },
         {
           "file": "app/js/business-hub.js",
@@ -2743,12 +2748,22 @@
       "id": "complete-owner-console-on-canonical-app",
       "status": "active",
       "title": "The canonical app keeps the original owner command center and all permitted extras",
-      "ownerDecision": "October 26, 2026: The owner rejected the narrowed business-only app and requested the remembered admin site with all extras on app.phantomforce.online. Verified platform owners retain the original command-center home and full tool menu in every business. Business overviews, commerce, studio and automatic print analysis remain available. Customer navigation, actual organization selection and server capabilities stay authoritative.",
+      "ownerDecision": "October 26, 2026: The owner restored the original command center and full tool menu on app.phantomforce.online. December 12, 2026: Studio is Home for ChicagoShots, with the original command center available to platform owners from the full tool menu. Business overviews, commerce and automatic print analysis remain available. Customer navigation, organization selection and server capabilities stay authoritative.",
       "requiredPatterns": [
         {
           "file": "app/js/main.js",
           "pattern": "if \\(!isOwnerOperator\\(\\) && activeBusinessProfile\\(\\).id !== \"phantomforce\"\\)",
-          "description": "The original full dashboard is the verified owner's home across business profiles."
+          "description": "The original full dashboard remains available to verified owners and is Home outside profiles with a dedicated landing."
+        },
+        {
+          "file": "app/js/business-profiles.js",
+          "pattern": "\"client-chicagoshots\": \\{[\\s\\S]*?homeRoute: \"chicagoshots\"",
+          "description": "ChicagoShots uses Studio as the primary landing page."
+        },
+        {
+          "file": "app/js/chicagoshots-studio.js",
+          "pattern": "data-cs-studio-analytics[\\s\\S]*lease\\.growth = mountChicagoShotsDashboard",
+          "description": "Studio embeds saved social analytics in its primary dashboard."
         },
         {
           "file": "app/js/main.js",

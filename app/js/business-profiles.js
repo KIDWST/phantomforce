@@ -70,7 +70,8 @@ export const BUSINESS_PROFILES = freeze(withCustomRecords({
     assistantName: "Studio assistant", assistantPlaceholder: "Find work, review an edit, or understand ChicagoShots performance…",
     nouns: { customer: "Team / client", customers: "Teams & clients", work: "Productions", assets: "Footage & deliverables" },
     labels: { dashboard: "Overview", leads: "CRM", bookings: "Client requests", media: "Media Lab", content: "Deliverables library", analytics: "Analytics", sites: "ChicagoShots website", money: "Invoices", phantomai: "Studio assistant", automation: "Studio approvals", comms: "Inbox", "business-assets": "Source files", "business-channels": "Channel settings" },
-    primaryRoutes: ["dashboard", "comms", "chicagoshots", "leads", "business-bookings", "business-calendar", "business-projects", "business-deliverables", "money", "business-gear", "business-social", "analytics"],
+    homeRoute: "chicagoshots",
+    primaryRoutes: ["chicagoshots", "comms", "leads", "business-bookings", "business-calendar", "business-projects", "business-deliverables", "money", "business-gear", "business-social", "analytics"],
     sharedRoutes: ["dashboard", "leads", "money", "media", "content", "sites", "analytics", "comms", "phantomai", "automation", "settings", "notifications", "memory", "phantomhunter"],
     navigation: [nav("chicagoshots", "Studio", "spark"), nav("business-social", "Social accounts", "users"), nav("business-bookings", "Client requests", "clock"), nav("business-calendar", "Calendar", "calendar"), nav("business-projects", "Projects", "site"), nav("business-deliverables", "Deliverables", "film"), nav("business-gear", "Gear", "grid"), nav("business-templates", "Templates", "grid"), nav("business-assets", "Files", "media"), nav("business-channels", "Channels", "shield")],
     sections: [{ id: "overview", label: "Overview" }, { id: "bookings", label: "Client requests" }, { id: "calendar", label: "Calendar" }, { id: "projects", label: "Projects" }, { id: "deliverables", label: "Deliverables" }, { id: "gear", label: "Gear" }, { id: "templates", label: "Templates" }, { id: "assets", label: "Files" }, { id: "channels", label: "Channels" }],
@@ -183,9 +184,13 @@ export function businessNavigation(workspaceOrId, baseNavigation = [], { operato
   const duplicateRelationships = new Set(baseNavigation.some((item) => item.id === "leads") ? ["clients", "followup", "business-crm"] : []);
   if (profile.navigation.some(item => item.id === "business-customers")) duplicateRelationships.add("leads");
   const supplied = [...baseNavigation.filter((item) => item.id !== "bookings" && !duplicateRelationships.has(item.id) && businessCanOpenRoute(profile.id, item.id)
+    && (!profile.homeRoute || item.id !== "dashboard")
     && (operator || !profile.sharedRoutes || profile.sharedRoutes.includes(item.id) || profile.navigation.some((route) => route.id === item.id)))];
   for (const item of profile.navigation) if (!supplied.some((existing) => existing.id === item.id)) supplied.push({ ...item });
   if (operator && !supplied.some(item => item.id === "business-overview")) supplied.push(nav("business-overview", "Business overview"));
+  if (operator && profile.homeRoute && baseNavigation.some(item => item.id === "dashboard") && !supplied.some(item => item.id === "command-center")) {
+    supplied.push({ id: "command-center", label: "Command center", icon: "grid", view: "main", ownerOnly: true, navZone: "bottom" });
+  }
   return supplied.map((item) => ({ ...item, label: operator && item.id === "dashboard" ? "Command center" : profile.labels[item.id] || item.label }))
     .sort((a, b) => {
       const rank = (item) => { const index = profile.primaryRoutes.indexOf(item.id); return index < 0 ? profile.primaryRoutes.length : index; };

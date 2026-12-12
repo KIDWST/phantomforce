@@ -186,75 +186,126 @@ html[data-command-os="2040"] body .phantom.command-os-enabled .workspace-page-he
 html[data-command-os="2040"] body .phantom.command-os-enabled .workspace-page-kicker { margin: 0 !important; color: var(--enterprise-muted) !important; font: 550 11px/1.4 "Instrument Sans", system-ui, sans-serif !important; letter-spacing: .02em !important; }
 html[data-command-os="2040"] body .phantom.command-os-enabled .dashboard-brief-metrics :is(small, i, span, p) { white-space: normal !important; overflow-wrap: anywhere; }
 
-html[data-command-os="2040"] .phantom.command-os-enabled .dashboard-brief.is-chicagoshots .dashboard-brief-metrics {
-  display: none !important;
-}
-.cs-growth[hidden] { display: none; }
-.cs-dashboard-summary { width: min(1440px, 100%); margin-inline: auto; padding: clamp(16px, 3vw, 32px); }
-.cs-dashboard-title { margin-bottom: 20px; }
-.cs-dashboard-title h1 { margin: 0 0 6px; font-size: clamp(24px, 3vw, 36px); line-height: 1.2; }
-.cs-dashboard-title p { margin: 0; color: #aebdce; }
 .cs-growth {
+  --growth-surface: var(--pf-workspace-surface, #141416);
+  --growth-raised: var(--pf-workspace-raised, #1c1c1f);
+  --growth-line: var(--pf-workspace-line, #303034);
+  --growth-text: var(--pf-workspace-text, #f5f4f5);
+  --growth-muted: var(--pf-workspace-muted, #a7a7af);
+  --growth-accent: var(--pf-workspace-accent, #ff5a64);
   order: 0;
   display: grid;
-  gap: 16px;
+  gap: 12px;
   min-width: 0;
+  color: var(--growth-text);
 }
-.cs-growth-head {
+.cs-growth-head,
+.cs-growth-actions {
   display: flex;
   flex-wrap: wrap;
   justify-content: space-between;
-  align-items: end;
-  gap: 12px;
+  align-items: center;
+  gap: 10px;
 }
-.cs-growth-head h2, .cs-growth-card h3 { margin: 0 0 5px; color: #f2f6fb; }
-.cs-growth-head h2 { font-size: clamp(20px, 2.25vw, 29px); letter-spacing: -.02em; }
-.cs-growth :is(p, small) { margin: 0; color: #aebdce; font-size: 13px; }
-.cs-growth-grid, .cs-desk-links {
+.cs-growth-head h2, .cs-growth-card h3 { margin: 0; color: var(--growth-text); letter-spacing: -.02em; }
+.cs-growth-head h2 { margin-bottom: 4px; font-size: clamp(21px, 2vw, 26px); line-height: 1.15; }
+.cs-growth-card h3 { font-size: 16px; line-height: 1.2; }
+.cs-growth :is(p, small) { margin: 0; color: var(--growth-muted); font-size: 12px; }
+.cs-growth-actions { justify-content: start; }
+.cs-growth-actions .btn { min-height: 42px; white-space: normal; }
+.cs-growth-selector {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+.cs-growth-selector > button {
+  min-height: 42px;
+  padding: 6px 13px;
+  border: 1px solid var(--growth-line);
+  border-radius: 7px;
+  background: var(--growth-surface);
+  color: var(--growth-muted);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+}
+.cs-growth-selector > button[aria-pressed="true"] {
+  border-color: var(--growth-accent);
+  background: color-mix(in srgb, var(--growth-accent) 13%, var(--growth-surface));
+  color: var(--growth-text);
+}
+.cs-growth :is(button, a, summary):focus-visible {
+  outline: 2px solid var(--growth-accent);
+  outline-offset: 2px;
+}
+.cs-growth-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
-  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 205px), 1fr));
+  gap: 10px;
 }
-.cs-growth-card, .cs-growth-empty, .cs-desk-links > button {
+.cs-growth-card, .cs-growth-empty {
   min-width: 0;
-  padding: clamp(12px, 1.6vw, 21px);
-  border: 1px solid #2b3948;
-  border-radius: 14px;
-  background: #111b27;
+  padding: clamp(12px, 1.4vw, 18px);
+  border: 1px solid var(--growth-line);
+  border-radius: 9px;
+  background: var(--growth-surface);
 }
-.cs-growth p.cs-growth-empty { padding: 22px; }
-.cs-growth-measures {
+.cs-growth-card > header {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.cs-growth-card > header small { font-size: 11px; }
+.cs-growth p.cs-growth-empty { padding: 16px; }
+.cs-growth p.cs-growth-no-measure { margin-top: 14px; }
+.cs-growth-measures { margin: 13px 0 9px; }
+.cs-growth-measure {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 100px), 1fr));
-  gap: 16px;
-  margin: 16px 0;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: baseline;
+  gap: 4px 10px;
 }
-.cs-growth-measure, .cs-desk-links > button {
-  display: grid;
-  justify-items: start;
-  gap: 6px;
-  align-content: start;
+.cs-growth-measure > span { color: var(--growth-muted); font-size: 12px; }
+.cs-growth-measure > span, .cs-growth-measure > small:last-child { grid-column: 1 / -1; }
+.cs-growth-measure > strong {
+  font-size: clamp(26px, 2.4vw, 35px);
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
 }
-.cs-growth-measure > span, .cs-desk-links > button > span { color: #aebdce; font-size: 13px; }
-.cs-growth-measure > strong { font-size: clamp(20px, 2.1vw, 34px); line-height: 1; }
-.cs-growth-measure [data-trend="up"] { color: #caff73; }
-.cs-growth-measure [data-trend="down"] { color: #ffb299; }
+.cs-growth-measure [data-trend] { text-align: end; font-weight: 650; }
+.cs-growth-measure [data-trend="up"] { color: #87e6aa; }
+.cs-growth-measure [data-trend="down"] { color: var(--growth-accent); }
 .cs-growth-chart {
   display: grid;
   grid-template-columns: repeat(14, minmax(1px, 1fr));
   align-items: end;
-  height: 58px;
-  gap: 4px;
-  margin: 12px 0 7px;
-  border-bottom: 1px solid #35475a;
+  gap: clamp(2px, .25vw, 5px);
+  height: 45px;
+  margin: 10px 0 4px;
+  border-bottom: 1px solid var(--growth-line);
 }
-.cs-growth-chart > span { height: var(--bar-height); border-radius: 3px 3px 0 0; background: #6d90ae; }
-.cs-growth-chart > .is-current { background: #c3f96d; }
-.cs-growth-chart > .is-missing { background: #435363; }
-.cs-growth-card > p + p { margin-top: 4px; }
-.cs-desk-links > button { text-align: start; cursor: pointer; color: #f2f6fb; }
-.cs-desk-links > button:hover, .cs-desk-links > button:focus-visible { border-color: #c3f96d; }
-.cs-desk-links > button > strong { font-size: 17px; }
+.cs-growth-chart > span { height: var(--bar-height); min-height: 2px; border-radius: 2px 2px 0 0; background: #8d8e98; }
+.cs-growth-chart > :nth-child(7) { margin-inline-end: 2px; }
+.cs-growth-chart > .is-current { background: var(--growth-accent); }
+.cs-growth-chart > .is-missing { background: transparent; border-top: 1px dashed var(--growth-muted); }
+.cs-growth-periods { display: flex; justify-content: space-between; gap: 4px 8px; flex-wrap: wrap; }
+.cs-growth-card .cs-growth-coverage { margin-top: 7px; color: var(--growth-muted); font-size: 11px; }
+.cs-growth-daily { margin-top: 6px; color: var(--growth-muted); font-size: 12px; }
+.cs-growth-daily summary { display: list-item; width: fit-content; padding: 5px 0; cursor: pointer; }
+.cs-growth-daily ul {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 3px 10px;
+  margin: 5px 0;
+  padding: 0;
+  list-style: none;
+}
+.cs-growth-daily li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 5px; }
+.cs-growth-daily li > span { color: var(--growth-text); font-variant-numeric: tabular-nums; }
 
 .finance-overview-head {
   display: flex;
@@ -483,20 +534,6 @@ html[data-command-os="2040"] body .phantom.command-os-enabled :is(.nav-item, .os
 html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) {
   --enterprise-border: var(--pf-workspace-line);
   --enterprise-surface: var(--pf-workspace-surface);
-}
-
-html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .cs-dashboard-summary :is(.cs-growth-card, .cs-growth-empty, .cs-desk-links > button) {
-  background: var(--pf-workspace-surface);
-  border-color: var(--pf-workspace-line);
-  border-radius: 9px;
-}
-
-html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .cs-dashboard-summary :is(.cs-desk-links > button:hover, .cs-desk-links > button:focus-visible) {
-  border-color: var(--pf-workspace-accent);
-}
-
-html[data-command-os="2040"]:is([data-business="phantomforce"], [data-business="client-chicagoshots"]) .cs-growth-chart > .is-current {
-  background: var(--pf-workspace-accent);
 }
 
 @media (max-width: 900px) {

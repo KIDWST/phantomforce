@@ -25,7 +25,8 @@ assert.equal(platform.find(r=>r.id==='clientsetup').adminOnly,true, 'Distinct ad
 assert.equal(businessCanOpenRoute('client-chicagoshots','business-crm'),true, 'Existing studio CRM bookmarks still resolve.');
 assert.equal(businessCanOpenRoute('occasionally-odd','business-crm'),false, 'Studio CRM bookmarks cannot open in commerce.');
 for (const items of [studio,platform,odd]) {
-  assert.equal(items.find(r=>r.id==='dashboard').label,'Overview');
+  assert.equal(items[0].label, items === studio ? 'Studio' : 'Overview');
+  if (items === studio) assert.equal(items.some(r => ['dashboard','command-center'].includes(r.id)), false, 'ChicagoShots customers get a single Studio home.');
   for (const [id,label] of [['business-templates','Templates'],['business-assets',items===studio?'Source files':'Files'],['business-channels',items===studio?'Channel settings':'Channels']]) {
     assert.equal(items.find(r=>r.id===id)?.label,label, 'Supporting tools remain discoverable in navigation.');
   }
@@ -46,7 +47,15 @@ for (const business of ['phantomforce', 'occasionally-odd', 'client-chicagoshots
     for (const flag of ['adminOnly', 'ownerOnly', 'internalOnly', 'dashboardWidget']) assert.equal(item[flag], tool[flag], `${tool.id} retains ${flag}.`);
   }
   assert.equal(new Set(restored.map(item => item.id)).size, restored.length, 'Restoring operator tools adds no duplicate navigation.');
-  assert.equal(restored.find(item => item.id === 'dashboard').label, 'Command center', 'The original owner home stays recognizable across businesses.');
+  const chicago = business === 'client-chicagoshots';
+  const command = restored.find(item => item.id === (chicago ? 'command-center' : 'dashboard'));
+  assert.equal(command?.label, 'Command center', 'The original owner console stays reachable.');
+  if (chicago) {
+    assert.equal(restored[0].id, 'chicagoshots');
+    assert.equal(command.ownerOnly, true);
+    assert.equal(command.navZone, 'bottom');
+    assert.equal(restored.some(item => item.id === 'dashboard'), false);
+  }
   assert.ok(restored.some(item => item.id === 'business-overview'), 'The focused business overview remains available alongside the full console.');
 }
 const operatorOdd = businessNavigation('occasionally-odd', [...base, ...operatorTools], { operator: true });

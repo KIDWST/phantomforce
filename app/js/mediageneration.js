@@ -1,4 +1,4 @@
-import { ctx, currentTenantId, session } from "./store.js?v=phantom-live-20261212-302";
+import { ctx, currentTenantId, session } from "./store.js?v=phantom-live-20261212-303";
 
 function headers() {
   const token = session.token();

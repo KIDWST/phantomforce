@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - Studio becomes ChicagoShots Home (build303).** Studio combines saved Metricool trends, website performance, and workload counts. Campaign, media and publishing tools remain in Studio. The verified platform owner can still open the Command center from the menu.
+
 - **December 12, 2026 - Black and red workspace and Google event editing (build302).** The PhantomForce and ChicagoShots workspaces use charcoal surfaces and red interaction accents. Calendar supports ordinary timed and all-day Google events with verified writes, retry-safe creates, and revision-checked edits.
 
 - **December 12, 2026 - Calendar viewport and compact dock (build301).** The connected Calendar fits between the app bars in narrow and full windows. Long lists stay reachable in the agenda or day panel. The compact dock uses the workspace navy surface on all tabs and retains the active accent.

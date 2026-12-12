@@ -109,11 +109,14 @@ try {
   await evaluate(cdp, `(async()=>{const c=await ${coreExpression};c.store.state.agents=${JSON.stringify(privateAgents)};c.store.state.security=${JSON.stringify(privateSecurity)};c.store.save({notify:false});return true})()`);
   await cdp.send('Page.reload', { ignoreCache: true });
   await waitFor(cdp, `document.querySelector('[data-business-select]')?.options.length>=3 && document.querySelector('[data-console]')?.dataset.consoleView==='dashboard'`, 'Ready owner catalog did not render');
-  const required = ['dashboard', 'adminos', 'developer', 'runtime', 'workers', 'audit', 'planner', 'vacation', 'phantomplay', 'phantomstore', 'promptlibrary', 'business-overview', 'business-templates', 'business-assets', 'business-channels'];
+  const required = ['adminos', 'developer', 'runtime', 'workers', 'audit', 'planner', 'vacation', 'phantomplay', 'phantomstore', 'promptlibrary', 'business-overview', 'business-templates', 'business-assets', 'business-channels'];
+  const studioHome = `document.querySelector('[data-workspace-page="chicagoshots"]') && location.hash==='#page/chicagoshots' && !document.querySelector('[data-workspace-transition]')`;
   const routes = [{ menu: 'adminos', route: 'adminos' }, { menu: 'developer', route: 'developer' }, { menu: 'runtime', route: 'runtime' }, { menu: 'phantomplay', route: 'phantomplay' }, { menu: 'phantomstore', route: 'phantomstore' }, { menu: 'workers', route: 'workforce' }, { menu: 'promptlibrary', route: 'promptlibrary' }];
   for (const width of [1440, 390]) {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: width === 390 ? 844 : 1000, deviceScaleFactor: 1, mobile: width === 390 });
     for (const business of businesses) {
+      const studio = business.id === customerBusiness.id;
+      const commandCenter = studio ? 'command-center' : 'dashboard';
       const oldTime = await evaluate(cdp, 'performance.timeOrigin');
       const oldOrg = await evaluate(cdp, `(async()=>{const c=await ${coreExpression};return c.currentTenantId()})()`);
       if (oldOrg !== business.id) {
@@ -123,7 +126,25 @@ try {
         await evaluate(cdp, `location.hash='#page/dashboard'`);
       }
       assert.equal(await evaluate(cdp, `Boolean(document.querySelector(${JSON.stringify(retiredOption)}))`), false, 'The active picker must hide the retired workspace from stale server catalogs');
-      await waitFor(cdp, `document.querySelector('[data-console]')?.dataset.consoleView==='dashboard'`, `${business.name}: owner home became generic business dashboard`);
+      if (studio) {
+        await waitFor(cdp, studioHome, 'ChicagoShots switch and dashboard links must open Studio');
+        assert.equal(await evaluate(cdp, `document.querySelector('[data-mobile-nav]')?.dataset.mobileNav`), 'chicagoshots', 'ChicagoShots dock should start with Studio');
+        assert.equal(await evaluate(cdp, `document.querySelector('[data-mobile-nav="chicagoshots"]')?.getAttribute('aria-current')`), 'page', 'Studio Home should be selected');
+        assert.equal(await evaluate(cdp, `Boolean(document.querySelector('[data-mobile-nav="dashboard"], [data-mobile-nav="command-center"]'))`), false, 'Studio should be the only Home in the ChicagoShots dock');
+        await evaluate(cdp, `window.PHANTOM_GO_NAV('business-projects')`);
+        await waitFor(cdp, `document.querySelector('[data-workspace-page="business-projects"]') && location.hash==='#page/business-projects'`, 'Project navigation must retain its own deep link');
+        await evaluate(cdp, `history.back()`);
+        await waitFor(cdp, studioHome, 'Browser Back must restore Studio Home');
+        await evaluate(cdp, `history.forward()`);
+        await waitFor(cdp, `document.querySelector('[data-workspace-page="business-projects"]') && location.hash==='#page/business-projects'`, 'Browser Forward must restore Projects');
+        await evaluate(cdp, `document.querySelector('[data-mobile-nav="chicagoshots"]').click()`);
+        await waitFor(cdp, studioHome, 'Dock Studio button must return to Home');
+        await evaluate(cdp, `location.hash='#page/dashboard'`);
+        await waitFor(cdp, studioHome, 'Legacy Dashboard links must resolve to the Studio deep link');
+        await evaluate(cdp, `document.querySelector('[data-os-menu-btn]').click();document.querySelector('[data-os-menu-nav="command-center"]').click()`);
+      }
+      await waitFor(cdp, `document.querySelector('[data-console]')?.dataset.consoleView==='dashboard'`, `${business.name}: original owner command center is unavailable`);
+      if (studio) assert.equal(await evaluate(cdp, `location.hash`), '#page/command-center');
       assert.ok(await evaluate(cdp, `Boolean(document.querySelector('[data-workforce-heartbeat]') && document.querySelector('.dashboard-assistant [data-open-ws="phantomai"]'))`), `${business.name}: original heartbeat and PhantomBot launcher missing`);
       // The current dashboard omits the legacy widget host. Mount a hidden
       // fixture host briefly and invoke the real store-change rendering path.
@@ -142,9 +163,12 @@ try {
       await waitFor(cdp, `document.querySelector('[data-os-menu-nav="developer"]')`, 'Full owner menu did not open');
       assert.ok(await evaluate(cdp, `document.querySelector('.os-menu-head').textContent.includes('Platform owner')`), 'Verified owner menu must identify platform owner access');
       const menu = await evaluate(cdp, `[...document.querySelectorAll('[data-os-menu-nav]')].map(n=>({id:n.dataset.osMenuNav,label:n.textContent.trim()}))`);
-      for (const id of required) assert.ok(menu.some(n => n.id === id), `${business.name}: restored owner menu missing ${id}`);
+      const scopedRequired = studio ? required.filter(id => id !== 'business-channels') : required;
+      for (const id of [...scopedRequired, commandCenter]) assert.ok(menu.some(n => n.id === id), `${business.name}: restored owner menu missing ${id}`);
+      if (studio) assert.ok(!menu.some(n => n.id === 'business-channels'), 'ChicagoShots channel configuration belongs in Connections');
       assert.equal(new Set(menu.map(n => n.id)).size, menu.length, 'Restored tools must appear once');
-      assert.equal(menu.find(n => n.id === 'dashboard').label, 'Command center');
+      assert.equal(menu.find(n => n.id === commandCenter).label, 'Command center');
+      if (studio) assert.equal(menu.some(n => n.id === 'dashboard'), false, 'ChicagoShots owner menu must not duplicate the Studio home');
       for (const id of ['business-production', 'business-inventory', 'business-products', 'business-orders']) assert.ok(!menu.some(n => n.id === id), `Retired workroom route leaked into ${business.name}: ${id}`);
       if (business.id === customerBusiness.id) for (const id of ['chicagoshots', 'business-calendar', 'business-deliverables', 'business-gear', 'business-projects']) assert.ok(menu.some(n => n.id === id), `Studio extra missing: ${id}`);
       const shot = await cdp.send('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
@@ -165,7 +189,7 @@ try {
       await evaluate(cdp, `document.querySelector('[data-os-menu-btn]').click();document.querySelector('[data-os-menu-nav="business-overview"]').scrollIntoView({block:'center',behavior:'instant'});document.querySelector('[data-os-menu-nav="business-overview"]').click()`);
       await waitFor(cdp, `document.querySelector('[data-workspace-page="business-overview"]') && !document.querySelector('[data-workspace-transition]')`, `${business.name}: business overview extra did not open`);
       assert.ok(await evaluate(cdp, `document.querySelector('[data-workspace-page-body]').textContent.trim().length>20`), 'Business overview must retain its focused workspace content');
-      await evaluate(cdp, `document.querySelector('[data-os-menu-btn]').click();document.querySelector('[data-os-menu-nav="dashboard"]').click()`);
+      await evaluate(cdp, `document.querySelector('[data-os-menu-btn]').click();document.querySelector('[data-os-menu-nav="${commandCenter}"]').click()`);
       await waitFor(cdp, `document.querySelector('[data-console]')?.dataset.consoleView==='dashboard'`, 'Command center menu did not restore original dashboard');
       assert.ok(await evaluate(cdp, `document.documentElement.scrollWidth<=innerWidth+2`), `${business.name}: ${width}px dashboard overflow`);
       results.push({ business: business.id, width, tools: routes.map(r => r.menu), menu: menu.map(n => n.id), scopedAgents: 2, scopedSecurity: scopedDashboard.status.trim(), screenshot });
@@ -176,14 +200,16 @@ try {
   customer = true;
   await evaluate(cdp, `(async()=>{const c=await ${coreExpression};c.session.set(c.databaseSessionFromLogin({session:${JSON.stringify(customerSession())},token:'owner-console-fixture-token'}));return true})()`);
   await cdp.send('Page.navigate', { url: `${base}/app/index.html` });
-  await waitFor(cdp, `document.querySelector('[data-console]')?.dataset.consoleView==='business-dashboard'`, 'Customer must retain its business dashboard');
+  await waitFor(cdp, studioHome, 'ChicagoShots customer must land in Studio');
   await evaluate(cdp, `document.querySelector('[data-os-menu-btn]').click()`);
   await waitFor(cdp, `document.querySelector('[data-os-menu-nav="business-calendar"]')`, 'ChicagoShots customer business menu missing');
   const customerMenu = await evaluate(cdp, `[...document.querySelectorAll('[data-os-menu-nav]')].map(n=>n.dataset.osMenuNav)`);
-  for (const id of ['developer', 'adminos', 'runtime', 'workers', 'phantomplay', 'phantomstore', 'business-overview']) assert.ok(!customerMenu.includes(id), `Customer gained owner discovery: ${id}`);
+  for (const id of ['developer', 'adminos', 'runtime', 'workers', 'phantomplay', 'phantomstore', 'business-overview', 'command-center', 'dashboard']) assert.ok(!customerMenu.includes(id), `Customer gained owner or duplicate Home discovery: ${id}`);
   await evaluate(cdp, `document.querySelector('[data-os-menu-btn]').click();location.hash='#page/developer'`);
   await sleep(500);
   assert.equal(await evaluate(cdp, `Boolean(document.querySelector('[data-workspace-page="developer"]'))`), false, 'Customer deep link must not open owner-only developer tool');
+  await evaluate(cdp, `location.hash='#page/command-center'`);
+  await waitFor(cdp, studioHome, 'Customer must not gain access from a Command center deep link');
   assert.equal(await evaluate(cdp, `(async()=>{const c=await ${coreExpression};return c.currentTenantId()})()`), customerBusiness.id);
   assert.ok(requests.filter(r => r.method !== 'GET').every(r => r.method === 'POST' && r.path === '/auth/switch-org'), 'Browser QA must not invoke owner commands or other writes');
   assert.deepEqual(cdp.errors, [], 'Uncaught browser errors');

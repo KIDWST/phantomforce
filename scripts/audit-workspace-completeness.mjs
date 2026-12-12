@@ -39,7 +39,7 @@ function fixtureContent(target,pathname){
  let content=readFileSync(target);
  if(pathname==='/app/js/main.js'&&(directMode||faultMode)){
   let source=content.toString('utf8');
-  if(directMode){const pattern=/activeNav = "dashboard";\s*\n\s*renderConsole\(\);/u;assert.ok(pattern.test(source));source=source.replace(pattern,'activeNav = "dashboard"; /* Fixture skips only initial Home paint to test independent direct-route styles. */');}
+  if(directMode){const pattern=/(activeNav = (?:workspaceHomeId\(\)|"dashboard");)\s*\n\s*(?:if \(activeNav === "dashboard"\) )?renderConsole\(\);/u;assert.ok(pattern.test(source));source=source.replace(pattern,'$1 /* Fixture skips only initial Home paint to test independent direct-route styles. */');}
   if(faultMode){const needle='render: (body) => renderSiteStudio(body, mediaOpts())';assert.ok(source.includes(needle));source=source.replace(needle,'render: async (body) => { const module = await import("/app/js/audit-render-source.js?attempt="+Date.now()); if(body.isConnected)body.innerHTML=module.markup; }');}
   content=source;
  }
@@ -64,11 +64,13 @@ const server=createServer((req,res)=>{
      rows:Array.from({length:14},(_,index)=>[new Date(Date.UTC(2026,10,25+index)).toISOString().slice(0,10),index<7?10:12,index<7?100:120])};
    return ok({ok:true,tenant_id:tenant,canManage:true,connection:{state:'ready',version:1,selectedBrand:brand,brands:[brand],networks:['instagram'],lastRefreshedAt:report.observedAt,pending:false},report,reports:[report]});
  }
- if(operatingOverview&&u.pathname==='/api/business-workspaces/chicagoshots-sources/contacts')return ok({
-   ok:true,tenant_id:tenant,canManage:true,
-   source:{id:'nexprospex',kind:'sqlite',readOnly:true,observedAt:'2026-12-09T15:00:00Z',snapshotId:'a'.repeat(64),valueBasis:'legacy_estimate'},
-   summary:{contactsTotal:31,organizationsTotal:24,sourceConfidenceCount:30,estimatedPipelineValue:12100},
-   counts:{total:31,matched:31,returned:0,offset:0,nextOffset:null},contacts:[],
+ if(operatingOverview&&u.pathname==='/phantom-ai/ops/chicagoshots/studio')return ok({
+   ok:true,tenant_id:tenant,crm:{summary:{contacts_total:31,organizations_total:24,open_pipeline_value:12100,
+     follow_ups_due_or_ready:5,follow_ups_overdue:2}},inquiries:{new:3,total:8,recent:[]},approvals:{pending_total:2},
+ });
+ if(operatingOverview&&u.pathname==='/phantom-ai/ops/chicagoshots/website-metrics')return ok({
+   ok:true,tenant_id:tenant,page_views:160,visit_sessions:123,cta_clicks:27,inquiry_starts:12,inquiry_submissions:7,
+   last_event_at:'2026-12-09T15:00:00Z',sources:{direct:95,google:65},
  });
  if(operatingOverview&&u.pathname==='/api/finance/ledger')return ok({ok:true,tenant_id:tenant,document:{tenantId:tenant,version:1,transactions:[
    {id:'synthetic-ledger-entry',tenantId:tenant,amountMinor:19000,currency:'USD',testMode:false,description:'Synthetic cash entry',date:'2026-12-01',reconciliationStatus:'unreconciled'},
@@ -120,9 +122,10 @@ try{
   const scope='chicagoshots-owner',beforeErrors=pageErrors.length;
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
   await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope});
-  await until("document.querySelector('.cs-growth-card')?.innerText.includes('+20%')&&document.querySelector('.cs-desk-links')?.innerText.includes('12,100')",'Growth dashboard did not load verifiable source summaries');
+  await until("location.hash==='#page/chicagoshots'&&document.querySelector('.cs-growth-card')?.innerText.includes('+20%')&&document.querySelector('.cs-site-panel')?.innerText.includes('123')&&document.querySelector('.cs-metrics')?.innerText.includes('2 overdue')",'Studio Home did not load its scoped source summaries');
+  assert.ok(await evaluate("document.querySelector('.cs-site-sources')?.innerText.includes('Google')"));
   const dash=await auditState();assert.equal(dash.overflow,0);
-  results.push({scope,width,route:'dashboard',health:'passed',screenshot:await capture('growth-'+width),state:dash});
+  results.push({scope,width,route:'chicagoshots',health:'passed',screenshot:await capture('growth-'+width),state:dash});
   await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope+'#page/money'});
   await until("document.querySelector('.finance-stats')?.innerText.includes('$190.00')&&document.querySelector('[data-finance-filter]')",'Finance did not load the source ledger');
   await evaluate("(()=>{const currency=document.querySelector('[data-finance-currency]');currency.value='EUR';currency.dispatchEvent(new Event('change'));})()");
@@ -151,7 +154,7 @@ try{
    if(item.id==='phantomplay'){results.push({scope:scope.key,width,route:item.id,health:'policy-skipped',reason:'Game remains off; no game surface opened.'});continue;}
    const beforeCalls=calls.length,beforeErrors=pageErrors.length;let navigationError='';try{await evaluate("(()=>{const entry=document.querySelector('[data-nav-id=\""+item.id+"\"]');if(!entry)throw Error('Missing actual nav control');entry.click();return true;})()");await pause(450);await until("document.documentElement.dataset.activeNav==="+JSON.stringify(item.id)+"||!!document.querySelector('[data-workspace-transition-error]')",'Route did not activate '+item.id);await pause(200);}catch(e){navigationError=e.message;}
    const state=await auditState(),name=scope.key+'-'+width+'-'+String(index+1).padStart(2,'0')+'-'+item.id,screenshot=await capture(name),requestSlice=calls.slice(beforeCalls),exceptions=pageErrors.slice(beforeErrors),health=navigationError?'navigation-failed':state.bodyLength<60?'blank':state.busy.length?'loading-or-busy':state.overflow>2?'overflow':exceptions.some(e=>!e.console)?'exception':'rendered';
-   if(studioPartial&&item.id==='chicagoshots'){assert.ok(state.text.includes('Synthetic saved shoot survives source failure'));assert.ok(state.text.includes('Your saved production work is below.'));assert.ok(!state.text.includes('isolated_audit_service_unavailable'));assert.equal(state.overflow,0);const layout=await evaluate('(()=>{const notice=document.querySelector(".cs-state-partial"),work=document.querySelector(".cs-runway-shoots article");return{noticeHeight:notice?.getBoundingClientRect().height,workTop:work?.getBoundingClientRect().top,viewport:innerHeight};})()');assert.ok(layout.noticeHeight>0&&layout.noticeHeight<300,'Partial notice must stay compact');assert.ok(layout.workTop>0&&layout.workTop<layout.viewport-30,'Saved production must be visible in the initial viewport');}
+   if(studioPartial&&item.id==='chicagoshots'){assert.ok(state.text.includes('Synthetic saved shoot survives source failure'));assert.ok(state.text.includes('Some Studio sources are unavailable.'));assert.ok(!state.text.includes('isolated_audit_service_unavailable'));assert.equal(state.overflow,0);const layout=await evaluate('(()=>{const notice=document.querySelector(".cs-dashboard-note"),work=document.querySelector(".cs-runway-shoots article");return{noticeHeight:notice?.getBoundingClientRect().height,workTop:work?.getBoundingClientRect().top,viewport:innerHeight};})()');assert.ok(layout.noticeHeight>0&&layout.noticeHeight<120,'Partial notice must stay compact');assert.ok(layout.workTop>0&&layout.workTop<layout.viewport-30,'Saved production must be visible in the initial viewport');}
    const row={scope:scope.key,width,route:item.id,label:item.label,health,navigationError,screenshot,...state,requests:requestSlice,exceptions,actions:actions&&!navigationError?await exercise(item.id,name):[]};results.push(row);writeFileSync(path.join(artifacts,name+'.json'),JSON.stringify(row,null,2));console.log(JSON.stringify({progress:'route',scope:scope.key,width,route:item.id,health,bodyLength:state.bodyLength,overflow:state.overflow,exceptions:exceptions.length,actions:row.actions.map(a=>a.result)}));writeFileSync(path.join(artifacts,'progress.json'),JSON.stringify({fixtureOnly:true,results,blocked,protocolErrors},null,2));
   }
  }
