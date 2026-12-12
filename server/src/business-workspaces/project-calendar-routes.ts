@@ -109,8 +109,8 @@ export function registerProjectCalendarRoutes(app:FastifyInstance,options:Projec
  }));
  post("/application",({service,actor},r)=>{const{expectedVersion,application}=z.object({expectedVersion:version,application:ProjectCalendarApplicationSchema}).strict().parse(r.body);return service.application(actor,expectedVersion,application);});
  post("/start", ({ service, actor }, r) => {
-  const body = z.object({ expectedVersion: version, includeTasks: z.boolean().optional() }).strict().parse(r.body);
-  return service.start(actor, body.expectedVersion, body.includeTasks);
+  const body = z.object({ expectedVersion: version, includeTasks: z.boolean().optional(), replaceAttemptId: ProjectOpaque.optional() }).strict().parse(r.body);
+  return service.start(actor, body.expectedVersion, body.includeTasks, body.replaceAttemptId);
  });
  for(const action of["calendars","disconnect"] as const)post("/"+action,({service,actor},r)=>{const b=z.object({expectedVersion:version}).strict().parse(r.body);return service[action](actor,b.expectedVersion);});
  post("/complete",({service,actor},r)=>service.complete(actor,z.object({attemptId:ProjectOpaque,state:ProjectOpaque,code:z.string().min(1).max(8192).regex(/^[\x21-\x7e]+$/u)}).strict().parse(r.body)));

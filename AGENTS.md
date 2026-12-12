@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - Google sign-in recovery (build299).** Calendar accepts Google's equivalent email scope. An interrupted authorization can open a fresh Google sign-in with the saved client and exact permissions, and successful sign-in updates the to-do list.
+
 - **December 12, 2026 - Google Tasks setup (build298).** Calendar shows an in-place error when Google application credentials cannot be saved, retains the public client ID for retry, and offers Google Tasks approval directly after a confirmed save.
 
 - **December 12, 2026 - ChicagoShots To-do (build297).** Calendar shows incomplete Google Tasks due today through five days out, with source-backed SF/LF counts. The existing account owner explicitly adds read-only Tasks access. A daily Chicago-time refresh and optional per-device count-only phone alerts use the saved workspace authorization.

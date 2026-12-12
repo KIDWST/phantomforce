@@ -9,6 +9,7 @@ import { NATIVE_CALENDAR_SCOPES, type NativeCalendarClientConfiguration } from "
 import { GOOGLE_TASKS_READ_SCOPE, googleTaskWindow } from "../src/connectors/google-due-tasks.js";
 import { createDailyProjectTaskRefresh, PROJECT_CALENDAR_PATH, registerProjectCalendarRoutes } from "../src/business-workspaces/project-calendar-routes.js";
 import { createProjectCalendarStore } from "../src/business-workspaces/project-calendar-storage.js";
+import { ProjectCalendarError } from "../src/business-workspaces/project-calendar-schema.js";
 
 const clockStart = Date.parse("2026-12-13T05:59:59Z"); // Still Saturday in Chicago.
 const at = new Date(clockStart);
@@ -29,6 +30,8 @@ let role = "owner";
 let canWrite = true;
 let clock = clockStart;
 let subject = "synthetic-google-account";
+let failExchange = false;
+let exchangeAttempts = 0;
 let lateStandingRevocation = false;
 let standing = true;
 let timeoutPage = false;
@@ -71,12 +74,16 @@ const fetcher: typeof fetch = async (input, init) => {
 };
 const fakeProvider = (getConfiguration: () => NativeCalendarClientConfiguration | null) => ({
     ...createProjectCalendarClient({ configuration: getConfiguration, fetcher, now: () => clock, timeoutMs: 50 }),
-    exchange: async () => ({
-      subject, email: "synthetic@example.test", tokens: {
-        accessToken: "synthetic-private-access", refreshToken: "synthetic-refresh",
-        expiresAt: clock + 3600000, scopes: [...NATIVE_CALENDAR_SCOPES, GOOGLE_TASKS_READ_SCOPE],
-      },
-    }),
+    exchange: async () => {
+      exchangeAttempts += 1;
+      if (failExchange) throw new ProjectCalendarError("PROJECT_CALENDAR_PROVIDER_UNAVAILABLE");
+      return {
+        subject, email: "synthetic@example.test", tokens: {
+          accessToken: "synthetic-private-access", refreshToken: "synthetic-refresh",
+          expiresAt: clock + 3600000, scopes: [...NATIVE_CALENDAR_SCOPES, GOOGLE_TASKS_READ_SCOPE],
+        },
+      };
+    },
   });
 
 const transport = fakeProvider(() => configuration);
@@ -193,6 +200,60 @@ try {
   assert.equal(afterWrong.connection?.subject, beforeWrong.connection?.subject);
   assert.equal(afterWrong.pending, null);
   assert.equal(afterWrong.settings.calendarId, calendar.id);
+
+  subject = "synthetic-google-account";
+  const starting = await post("/start", { expectedVersion: afterWrong.version, includeTasks: true });
+  assert.equal(starting.statusCode, 200, starting.body);
+  const interrupted = starting.json();
+  const oldCallback = { attemptId: interrupted.attemptId, state: interrupted.state, code: "interrupted-synthetic-code" };
+  const tooSoon = await post("/start", {
+    expectedVersion: interrupted.version, includeTasks: true, replaceAttemptId: oldCallback.attemptId,
+  });
+  assert.equal(tooSoon.statusCode, 409, "A live sign-in must finish or expire before it can be replaced.");
+  const priorExchanges = exchangeAttempts;
+  failExchange = true;
+  const failure = await post("/complete", oldCallback);
+  assert.equal(failure.statusCode, 503, failure.body);
+  failExchange = false;
+  const interruptedDocument = await document();
+  assert.equal(interruptedDocument.pending?.phase, "exchanging");
+  assert.equal(interruptedDocument.pending?.attemptId, oldCallback.attemptId);
+  assert.equal(exchangeAttempts, priorExchanges + 1);
+  assert.deepEqual(interruptedDocument.connection, afterWrong.connection);
+
+  const expectedVersion = interruptedDocument.version;
+  assert.equal((await post("/start", { expectedVersion, includeTasks: true })).statusCode, 409);
+  assert.equal((await post("/complete", oldCallback)).statusCode, 409);
+  assert.equal((await post("/start", {
+    expectedVersion: interrupted.version, includeTasks: true, replaceAttemptId: oldCallback.attemptId,
+  })).statusCode, 409);
+  assert.equal((await post("/start", { expectedVersion, includeTasks: true, replaceAttemptId: "x".repeat(43) })).statusCode, 409);
+  assert.equal(exchangeAttempts, priorExchanges + 1, "Obsolete callbacks cannot consume the interrupted authorization again.");
+
+  const replacement = await post("/start", { expectedVersion, includeTasks: true, replaceAttemptId: oldCallback.attemptId });
+  assert.equal(replacement.statusCode, 200, replacement.body);
+  const current = replacement.json();
+  assert.notEqual(current.attemptId, interrupted.attemptId);
+  assert.notEqual(current.state, interrupted.state);
+  const differentAuthorization = new URL(current.authorizationUrl);
+  const originalAuthorization = new URL(interrupted.authorizationUrl);
+  for (const field of ["nonce", "code_challenge"]) {
+    assert(differentAuthorization.searchParams.get(field));
+    assert.notEqual(differentAuthorization.searchParams.get(field), originalAuthorization.searchParams.get(field));
+  }
+  const replaced = await document();
+  assert.equal(replaced.pending?.phase, "pending");
+  assert.equal(replaced.pending?.attemptId, current.attemptId);
+  assert.deepEqual(replaced.application, afterWrong.application);
+  assert.deepEqual(replaced.connection, afterWrong.connection);
+  assert.deepEqual(replaced.settings, afterWrong.settings);
+  assert.equal((await post("/complete", oldCallback)).statusCode, 409);
+  assert.equal(exchangeAttempts, priorExchanges + 1);
+
+  const freshCompletion = await post("/complete", { attemptId: current.attemptId, state: current.state, code: "replacement-synthetic-code" });
+  assert.equal(freshCompletion.statusCode, 200, freshCompletion.body);
+  assert.equal(freshCompletion.json().settings.calendarId, calendar.id);
+  assert.equal(exchangeAttempts, priorExchanges + 2);
 } finally {
   await app.close();
   await rm(base, { recursive: true, force: true });

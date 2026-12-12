@@ -5,6 +5,10 @@ import { GOOGLE_TASKS_ORIGIN, GOOGLE_TASKS_READ_SCOPE, googleTaskWindow, listGoo
 import { bookingFail as fail, QuickBookingCalendarSchema, CalendarTokensSchema, type QuickBookingRecord } from "../business-workspaces/quick-booking-schema.js";
 export const NATIVE_CALENDAR_REDIRECT = "https://app.phantomforce.online/app/google-mailbox-callback.html";
 export const NATIVE_CALENDAR_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/calendar.events.owned", "https://www.googleapis.com/auth/calendar.calendarlist.readonly", "https://www.googleapis.com/auth/calendar.freebusy"] as const;
+// Google can report the equivalent UserInfo URI after an OIDC email grant.
+function normalizeGoogleScopes(scopes: readonly string[]): string[] {
+  return scopes.map(scope => scope === "https://www.googleapis.com/auth/userinfo.email" ? "email" : scope);
+}
 const configuration = z.object({ clientId: z.string().max(300).regex(/^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/u), clientSecret: z.string().min(8).max(4096).regex(/^[\x21-\x7e]+$/u), redirectUri: z.literal(NATIVE_CALENDAR_REDIRECT) }).strict();
 export type NativeCalendarClientConfiguration = z.infer<typeof configuration>;
 /** Server-only getter; callers expose only nativeCalendarSetupStatus. No implicit app selection. */
@@ -40,7 +44,9 @@ export function createNativeCalendarClient(options: { fetcher?: typeof fetch; no
   const api = (path: string) => "https://www.googleapis.com/calendar/v3/" + path;
   const authenticated = (token: string, body?: unknown): RequestInit => ({ method: body === undefined ? "GET" : "POST", headers: { authorization: "Bearer " + token, accept: "application/json", ...(body === undefined ? {} : { "content-type": "application/json" }) }, ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
   function tokens(body: Record<string, unknown>, previousRefresh?: string, previousScopes?: readonly string[]) {
-    const parsed = CalendarTokensSchema.parse({ accessToken: body.access_token, refreshToken: typeof body.refresh_token === "string" ? body.refresh_token : previousRefresh, expiresAt: now() + z.number().int().min(60).max(86400).parse(body.expires_in) * 1000, scopes: typeof body.scope === "string" ? body.scope.split(" ").filter(Boolean) : body.scope === undefined && previousScopes ? [...previousScopes] : [] });
+    const scopes = typeof body.scope === "string" ? body.scope.split(" ").filter(Boolean) : body.scope === undefined ? previousScopes ?? [] : [];
+    const parsed = CalendarTokensSchema.parse({ accessToken: body.access_token, refreshToken: typeof body.refresh_token === "string" ? body.refresh_token : previousRefresh,
+      expiresAt: now() + z.number().int().min(60).max(86400).parse(body.expires_in) * 1000, scopes: normalizeGoogleScopes(scopes) });
     if (body.token_type !== "Bearer" || !NATIVE_CALENDAR_SCOPES.every(s => parsed.scopes.includes(s))) fail("BOOKING_PROVIDER_AUTHORITY"); return parsed;
   }
   function verifiedEvent(body: Record<string, unknown>, booking: QuickBookingRecord) {
@@ -63,7 +69,17 @@ export function createNativeCalendarClient(options: { fetcher?: typeof fetch; no
       const identity = await verifyGoogleIdToken(result.body.id_token, { clientId: c.clientId, nonce: input.nonce }, { now, timeoutMs: Math.min(timeout, 5000), fetcher: async (...args) => { await beforeRequest(); const r = await fetcher(...args); await beforeRequest(); return r; } });
       await beforeRequest(); if (!identity.emailVerified || !identity.email) fail("BOOKING_PROVIDER_AUTHORITY"); return { tokens: tokens(result.body), subject: identity.subject, email: identity.email };
     },
-    async refresh(clientId: string, refreshToken: string, priorScopes: readonly string[], beforeRequest: () => Promise<void>) { const c = client(); if (c.clientId !== clientId || !NATIVE_CALENDAR_SCOPES.every(s => priorScopes.includes(s))) fail("BOOKING_CONFLICT", 409); const result = await request("https://oauth2.googleapis.com/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "refresh_token", client_id: c.clientId, client_secret: c.clientSecret, refresh_token: refreshToken }) }, beforeRequest); return tokens(result.body, refreshToken, priorScopes); },
+    async refresh(clientId: string, refreshToken: string, priorScopes: readonly string[], beforeRequest: () => Promise<void>) {
+      const c = client();
+      const scopes = normalizeGoogleScopes(priorScopes);
+      if (c.clientId !== clientId || !NATIVE_CALENDAR_SCOPES.every(scope => scopes.includes(scope))) fail("BOOKING_CONFLICT", 409);
+      const result = await request("https://oauth2.googleapis.com/token", {
+        method: "POST",
+        headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+        body: new URLSearchParams({ grant_type: "refresh_token", client_id: c.clientId, client_secret: c.clientSecret, refresh_token: refreshToken }),
+      }, beforeRequest);
+      return tokens(result.body, refreshToken, scopes);
+    },
     async dueTasks(accessToken: string, window: ReturnType<typeof googleTaskWindow>, beforeRequest: () => Promise<void>) {
       return listGoogleDueTasks(window, async url => (await request(url.href, authenticated(accessToken), beforeRequest)).body);
     },

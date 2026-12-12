@@ -19,7 +19,7 @@ export function createProjectCalendarService(options:{store:ProjectCalendarStore
  function same(a:ProjectCalendarActor,b:ProjectCalendarActor){return a.tenantId===b.tenantId&&a.userId===b.userId&&a.authSessionId===b.authSessionId;}
  function metadata(doc:ProjectCalendarDocument,offset=0){const setup=client(doc).setup(),all=[...doc.reservations].reverse(),rows=all.slice(offset,offset+100).map(row=>safe(doc,row));
   return{version:doc.version,state:doc.pending?(doc.pending.phase==="exchanging"||doc.pending.expiresAt<=now()?"attention":"authorizing"):!setup.configured?"configuration_required":!doc.connection?"disconnected":doc.settings.calendarId?"ready":"connected",
-   setup:{...setup,configurationSource:doc.application?"tenant":setup.configured?"environment":"none",redirectUri:NATIVE_CALENDAR_REDIRECT},connection:doc.connection?{email:doc.connection.email}:null,pending:doc.pending?{attemptId:doc.pending.attemptId,phase:doc.pending.phase,expiresAt:doc.pending.expiresAt}:null,calendars:doc.connection?.calendars||[],settings:doc.settings,reservations:rows,counts:{totalReservations:all.length,returnedReservations:rows.length,offset,nextOffset:offset+rows.length<all.length?offset+rows.length:null},limit:100};
+   setup:{...setup,configurationSource:doc.application?"tenant":setup.configured?"environment":"none",redirectUri:NATIVE_CALENDAR_REDIRECT},connection:doc.connection?{email:doc.connection.email}:null,pending:doc.pending?{attemptId:doc.pending.attemptId,phase:doc.pending.phase,expiresAt:doc.pending.expiresAt,...(doc.pending.includeTasks?{includeTasks:true as const}:{})}:null,calendars:doc.connection?.calendars||[],settings:doc.settings,reservations:rows,counts:{totalReservations:all.length,returnedReservations:rows.length,offset,nextOffset:offset+rows.length<all.length?offset+rows.length:null},limit:100};
  }
  function bound(doc:ProjectCalendarDocument,row:ProjectCalendarReservation){return !!doc.connection&&doc.connection.subject===row.googleSubject&&doc.connection.clientId===row.clientId&&doc.settings.calendarId===row.calendarId&&doc.connection.calendars.some(c=>c.id===row.calendarId);}
  function safe(doc:ProjectCalendarDocument,row:ProjectCalendarReservation){return{id:row.id,requestId:row.requestId,submissionId:row.source.submissionId,sourceDigest:row.source.contentHash,formDigest:row.source.formDigest,start:row.start,end:row.end,timezone:row.timezone,bufferMinutes:row.bufferMinutes,status:row.status,createdAt:row.createdAt,updatedAt:row.updatedAt,verifiedAt:row.verifiedAt,providerEventId:row.status==="confirmed"?row.providerEventId:null,htmlLink:row.status==="confirmed"?row.htmlLink:null,reconciliation:bound(doc,row)?"available":"requires_original_calendar"};}
@@ -110,7 +110,7 @@ export function createProjectCalendarService(options:{store:ProjectCalendarStore
     return feed;
    }),
   application:(raw:ProjectCalendarActor,expectedVersion:number,input:unknown)=>{const actor=actorOf(raw),app=ProjectCalendarApplicationSchema.parse(structuredClone(input));return store.transaction(actor,"application",async tx=>{expect(tx.doc,expectedVersion);if(tx.doc.connection||tx.doc.pending)fail("PROJECT_CALENDAR_CONFLICT",409);const doc=await tx.save({...tx.doc,application:app,completed:null});return issued(tx,doc,metadata(doc));});},
-  start: (raw: ProjectCalendarActor, expectedVersion: number, includeTasks = false) => {
+  start: (raw: ProjectCalendarActor, expectedVersion: number, includeTasks = false, replaceAttemptId?: string) => {
    const actor = actorOf(raw);
    return store.transaction(actor, "start", async tx => {
     const provider = client(tx.doc), configuration = provider.configuration(), existing = tx.doc.pending;
@@ -118,13 +118,17 @@ export function createProjectCalendarService(options:{store:ProjectCalendarStore
     const authorization = (pending: NonNullable<ProjectCalendarDocument["pending"]>) =>
       provider.authorizationUrl({ state: pending.authorizationState, nonce: pending.nonce,
        challenge: createHash("sha256").update(pending.verifier).digest("base64url"), includeTasks: pending.includeTasks });
-    if (existing && existing.phase === "pending" && existing.requestVersion === expectedVersion && same(existing.actor, actor) &&
+    if (!replaceAttemptId && existing && existing.phase === "pending" && existing.requestVersion === expectedVersion && same(existing.actor, actor) &&
         existing.expiresAt > now() && existing.configurationDigest === calendarHash(configuration) && Boolean(existing.includeTasks) === includeTasks) {
      return issued(tx, tx.doc, { version: tx.doc.version, attemptId: existing.attemptId, state: existing.authorizationState,
       expiresAt: existing.expiresAt, authorizationUrl: authorization(existing) });
     }
     expect(tx.doc, expectedVersion);
-    if (existing?.phase === "exchanging") fail("PROJECT_CALENDAR_CONFLICT", 409);
+    if (replaceAttemptId) {
+     if (!existing || existing.attemptId !== replaceAttemptId || existing.actor.userId !== actor.userId ||
+         (existing.phase === "pending" && existing.expiresAt > now()) ||
+         Boolean(existing.includeTasks) !== includeTasks) fail("PROJECT_CALENDAR_CONFLICT", 409);
+    } else if (existing?.phase === "exchanging") fail("PROJECT_CALENDAR_CONFLICT", 409);
     const state = random(), nonce = random(), verifier = randomBytes(48).toString("base64url"), attemptId = random(), expiresAt = now() + 600000;
     const pending = { attemptId, actor, clientId: configuration.clientId, configurationDigest: calendarHash(configuration),
      requestVersion: expectedVersion, authorizationState: state, stateDigest: calendarHash(state), nonce, verifier, phase: "pending" as const, expiresAt,

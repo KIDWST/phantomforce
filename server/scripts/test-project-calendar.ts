@@ -11,6 +11,9 @@ import { createProjectCalendarService } from "../src/business-workspaces/project
 import { ProjectCalendarIntervalSchema } from "../src/business-workspaces/project-calendar-schema.js";
 import { createProjectCalendarClient,NATIVE_CALENDAR_REDIRECT } from "../src/connectors/project-calendar-client.js";
 import { NATIVE_CALENDAR_SCOPES } from "../src/connectors/native-calendar-client.js";
+import { GOOGLE_TASKS_READ_SCOPE } from "../src/connectors/google-due-tasks.js";
+const googleEmailScope = "https://www.googleapis.com/auth/userinfo.email";
+const googleCalendarScopes = NATIVE_CALENDAR_SCOPES.map(scope => scope === "email" ? googleEmailScope : scope);
 let checks=0;const check=(v:unknown,label:string)=>{assert(v,label);checks++;},reject=async(work:()=>unknown,code?:string)=>{await assert.rejects(async()=>work(),code?(e:any)=>e.code===code:undefined);checks++;},nonce=()=>randomBytes(32).toString("base64url");
 const base=await mkdtemp(join(tmpdir(),"pf-project-calendar-")),root=join(base,"calendar"),projectRoot=join(base,"projects"),secret=randomBytes(64).toString("base64url"),encryption=async()=>({secret,keyId:"synthetic"}),actor={tenantId:"client-chicagoshots" as const,userId:"synthetic-owner",authSessionId:"synthetic-session"};
 let clock=Date.parse("2026-12-07T12:00Z"),allowed=true,standing=true,identity="synthetic-principal",authorizeNonce="",mode="good",calls=0,inserts=0,lookups=0,claimChecks=0,bodySent:any,lastURL="",during:(()=>Promise<void>)|null=null,publicationHook:(()=>Promise<void>)|null=null;
@@ -24,7 +27,7 @@ async function doc(){const file=join(root,(await readdir(root)).find(n=>n.endsWi
 const response=(body:unknown,status=200)=>new Response(JSON.stringify(body),{status,headers:{"content-type":"application/json"}});
 const fetcher:typeof fetch=async(input,init)=>{calls++;const url=String(input);lastURL=url;check(init?.redirect==="error"&&init?.cache==="no-store","all provider sends pinned no-redirect/no-store");
  if(url==="https://www.googleapis.com/oauth2/v3/certs")return response({keys:[jwk]});
- if(url==="https://oauth2.googleapis.com/token"){const body=new URLSearchParams(String(init?.body));check(body.get("client_id")==="synthetic.apps.googleusercontent.com"&&body.get("client_secret")==="synthetic-secret","exact encrypted tenant app used for OAuth/refresh");return response({token_type:"Bearer",access_token:"synthetic-access",expires_in:3600,...(body.get("grant_type")==="refresh_token"?{}:{refresh_token:"synthetic-refresh",scope:NATIVE_CALENDAR_SCOPES.join(" "),id_token:jwt()})});}
+ if(url==="https://oauth2.googleapis.com/token"){const body=new URLSearchParams(String(init?.body));check(body.get("client_id")==="synthetic.apps.googleusercontent.com"&&body.get("client_secret")==="synthetic-secret","exact encrypted tenant app used for OAuth/refresh");return response({token_type:"Bearer",access_token:"synthetic-access",expires_in:3600,...(body.get("grant_type")==="refresh_token"?{}:{refresh_token:"synthetic-refresh",scope:googleCalendarScopes.join(" "),id_token:jwt()})});}
  check((init?.headers as any).authorization==="Bearer synthetic-access","provider token remains server side");
  if(url.includes("/calendarList?"))return response({items:[{id:"synthetic@example.test",summary:"Synthetic production calendar",timeZone:"America/Chicago",accessRole:"owner"}]});
  if(url.endsWith("/freeBusy")){bodySent=JSON.parse(String(init?.body));if(during)await during();return response({timeMin:bodySent.timeMin,timeMax:bodySent.timeMax,calendars:{"synthetic@example.test":{errors:[],busy:mode==="busy"?[{start:bodySent.timeMin,end:bodySent.timeMax}]:[]}}});}
@@ -38,6 +41,22 @@ status=await service.application(actor,status.version,{clientId:"synthetic.apps.
 const start=await service.start(actor,status.version),url=new URL(start.authorizationUrl);authorizeNonce=url.searchParams.get("nonce")!;check(url.origin==="https://accounts.google.com"&&url.searchParams.get("redirect_uri")===NATIVE_CALENDAR_REDIRECT&&url.searchParams.get("code_challenge_method")==="S256","exact approved callback and PKCE used");const startRetry=await service.start(actor,status.version);check(startRetry.attemptId===start.attemptId&&startRetry.state===start.state&&calls===0,"lost-start retry reconstructs same pending authorization without code replay");
 await reject(()=>service.complete({...actor,authSessionId:"another-session"},{attemptId:start.attemptId,state:start.state,code:"synthetic-code"}),"PROJECT_CALENDAR_CONFLICT");await reject(()=>service.complete(actor,{attemptId:start.attemptId,state:nonce(),code:"synthetic-code"}),"PROJECT_CALENDAR_CONFLICT");
 status=await service.complete(actor,{attemptId:start.attemptId,state:start.state,code:"synthetic-code"});check(status.connection?.email==="synthetic@example.test"&&status.state==="connected"&&status.settings.calendarId==="","verified OIDC grant stays inactive until owner selects calendar");const afterConsent=calls;await service.complete(actor,{attemptId:start.attemptId,state:start.state,code:"synthetic-code"});check(calls===afterConsent,"lost completion response retries receipt, never exchanges OAuth code twice");await reject(()=>service.application(actor,status.version,{clientId:"different.apps.googleusercontent.com",clientSecret:"different-secret"}),"PROJECT_CALENDAR_CONFLICT");
+check(JSON.stringify((await doc()).connection.tokens.scopes) === JSON.stringify(NATIVE_CALENDAR_SCOPES),
+ "Google's canonical UserInfo email URI is accepted and stored as the equivalent OIDC email scope.");
+const testTransport = createProjectCalendarClient({
+ configuration: () => ({clientId:"synthetic.apps.googleusercontent.com",clientSecret:"synthetic-secret",redirectUri:NATIVE_CALENDAR_REDIRECT}),
+ fetcher, now: () => clock,
+});
+const refreshScopes = [...googleCalendarScopes, GOOGLE_TASKS_READ_SCOPE];
+const refreshed = await testTransport.refresh("synthetic.apps.googleusercontent.com","synthetic-refresh",refreshScopes,async()=>{});
+check(JSON.stringify(refreshed.scopes) === JSON.stringify([...NATIVE_CALENDAR_SCOPES, GOOGLE_TASKS_READ_SCOPE]),
+ "Prior canonical email is accepted when Google's refresh response omits scope and exact Tasks scope is preserved.");
+const beforeInvalidRefresh = calls;
+await reject(() => testTransport.refresh("synthetic.apps.googleusercontent.com","synthetic-refresh",
+ refreshScopes.map(scope => scope === googleEmailScope ? googleEmailScope + ".extra" : scope),async()=>{}));
+await reject(() => testTransport.refresh("synthetic.apps.googleusercontent.com","synthetic-refresh",
+ refreshScopes.filter(scope => scope !== "https://www.googleapis.com/auth/calendar.freebusy"),async()=>{}));
+check(calls === beforeInvalidRefresh,"A non-equivalent email URI or missing Calendar authority fails before a refresh request.");
 status=await service.settings(actor,status.version,"synthetic@example.test");check(status.state==="ready"&&status.calendars[0]!.accessRole==="owner","exact owned calendar selected with current provider inventory");
 const interval=(version:number,start="2027-01-02T09:00:00-06:00",end="2027-01-04T17:00:00-06:00")=>({expectedVersion:version,requestId:nonce(),start,end,timezone:"America/Chicago",bufferMinutes:30});
 for(const bad of [{...interval(status.version),end:"2027-02-01T09:00:00-06:00"},{...interval(status.version),end:"2027-01-01T09:00:00-06:00"},{...interval(status.version),start:"2027-07-01T09:00:00-06:00",end:"2027-07-01T10:00:00-06:00"},{...interval(status.version),bufferMinutes:1441}])check(!ProjectCalendarIntervalSchema.safeParse(bad).success,"invalid duration/buffer/zone offset rejected");
