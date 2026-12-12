@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - Studio summary recovery (build306).** Studio can bring up the existing guarded local AI listener on demand and uses a smaller prompt. It also rechecks the saved report and retries once when a connection revision changes during analysis.
+
 - **December 12, 2026 - Studio social card motion and report analysis (build305).** Channel cards pulse during a verified sync or after a recent report and flip to an on-demand AI summary. Reduced-motion swaps are immediate. If local AI is unavailable, the card labels the result as report analysis.
 
 - **December 12, 2026 - Studio report refresh (build304).** Studio pulls missing or stale reports from linked Metricool accounts on open. Refresh from Metricool requests a fresh report for each connected account and displays refresh failures alongside saved results.

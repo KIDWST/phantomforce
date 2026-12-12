@@ -44,7 +44,8 @@ const client = {
   },
 } as unknown as ReturnType<typeof createMetricoolMcpClient>;
 let localAvailable = true, invalidLocalAnswer = false, revokeAfterSummary = false;
-let summaryInferences = 0, modelChecks = 0;
+let summaryInferences = 0, modelChecks = 0, guardStarts = 0;
+let guardState: "ready" | "missing" | "paused" = "ready";
 let waitForModel: Promise<void> | null = null, modelEntered: (() => void) | null = null;
 const summaryFetcher: typeof fetch = async (url, init) => {
   assert.equal(init?.credentials, "omit");
@@ -52,6 +53,10 @@ const summaryFetcher: typeof fetch = async (url, init) => {
   assert(!new Headers(init?.headers).has("authorization"));
   if (String(url) === "http://127.0.0.1:11434/api/tags") {
     modelChecks++;
+    if (guardState === "missing") {
+      throw new TypeError("fetch failed", { cause: Object.assign(new Error("connection refused"), { code: "ECONNREFUSED" }) });
+    }
+    if (guardState === "paused") return Response.json({ error: "local_ai_manually_stopped" }, { status: 503 });
     return Response.json({ models: localAvailable ? [
       { name: "synthetic-local:latest", size: 2500000000 },
       { name: "phantom:latest", size: 2500000000, remote_host: "https://example.invalid" },
@@ -65,9 +70,9 @@ const summaryFetcher: typeof fetch = async (url, init) => {
   assert(!Object.hasOwn(payload, "tools"));
   assert(!/fixture-access-private|fixture-refresh-private|synthetic-ig|synthetic-metricool-owner|ChicagoShots/u.test(String(init?.body)));
   const proof = JSON.parse(payload.messages[1].content);
-  const views = proof.evidence.find((row: { label: string }) => row.label === "Views");
   assert.equal(proof.network, "instagram");
-  assert.deepEqual(views.points.slice(-2), [{ date: "2026-12-01", value: null }, { date: "2026-12-02", value: 2 }]);
+  assert(proof.observations.includes("The latest reported views value was 2 on Dec 2. Metricool reported this measure on 1 of 14 days."));
+  assert(!Object.hasOwn(proof, "evidence"), "The picker only receives the verified, compact observations");
   modelEntered?.();
   await waitForModel;
   if (revokeAfterSummary) live = false;
@@ -77,6 +82,7 @@ const summaryFetcher: typeof fetch = async (url, init) => {
 };
 const app = Fastify({ logger: false });
 registerMetricoolAnalyticsRoutes(app, { root, now: () => at, encryption: async () => ({ secret: "synthetic-key-material-".repeat(4), keyId: "synthetic-key" }), client, summaryFetcher,
+  async summaryStartGuard() { guardStarts++; guardState = "ready"; return true; },
   authorize(request, reply) { if (request.headers.authorization !== "Bearer synthetic-owner") { reply.code(401).send({ ok: false }); return undefined; } return owner(); },
   loadCurrentSession: async id => live && id === sessionId ? owner() : undefined, canWrite: () => entitlement });
 const prefix = "/api/business-workspaces/metricool", headers = { authorization: "Bearer synthetic-owner", "x-phantomforce-business": "client-chicagoshots", origin: "https://app.phantomforce.online", "content-type": "application/json" };
@@ -148,6 +154,14 @@ localAvailable = true;
 invalidLocalAnswer = true;
 assert.equal((await post("/summary", summaryRequest)).json().summary.method, "report");
 invalidLocalAnswer = false;
+
+guardState = "missing";
+assert.equal((await post("/summary", summaryRequest)).json().summary.method, "ai");
+assert.equal(guardStarts, 1, "A refused loopback connection starts the managed guard once and retries");
+guardState = "paused";
+assert.equal((await post("/summary", summaryRequest)).json().summary.method, "report");
+assert.equal(guardStarts, 1, "A manual pause is honored without invoking the control command");
+guardState = "ready";
 
 let releaseModel: () => void = () => {};
 waitForModel = new Promise<void>(resolve => { releaseModel = resolve; });

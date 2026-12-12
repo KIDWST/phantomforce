@@ -16,6 +16,7 @@ export type MetricoolRouteOptions = {
   root?: string; encryption?: MetricoolStoreOptions["encryption"]; now?: () => number;
   client?: ReturnType<typeof createMetricoolMcpClient>;
   summaryFetcher?: typeof fetch;
+  summaryStartGuard?: () => Promise<boolean>;
   authorize?: (request: FastifyRequest, reply: FastifyReply) => AccessSession | undefined;
   loadCurrentSession?: typeof loadCurrentGmailMailboxSession;
   canWrite?: (session: AccessSession) => boolean | Promise<boolean>;
@@ -28,7 +29,7 @@ const opaque = z.string().regex(/^[A-Za-z0-9_-]{43}$/u), code = z.string().min(1
 export function registerMetricoolAnalyticsRoutes(app: FastifyInstance, options: MetricoolRouteOptions = {}) {
   const authorize = options.authorize || requireAccessSession, loadSession = options.loadCurrentSession || loadCurrentGmailMailboxSession;
   const client = options.client || createMetricoolMcpClient(), injectedWrite = options.canWrite, injectedFacts = options.loadWriteAccess;
-  const summarize = createMetricoolSummaryProvider(options.summaryFetcher);
+  const summarize = createMetricoolSummaryProvider(options.summaryFetcher, options.summaryStartGuard);
   async function writable(session: AccessSession, actor: MetricoolActor): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {

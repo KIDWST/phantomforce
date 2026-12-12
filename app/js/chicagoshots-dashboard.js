@@ -1,5 +1,5 @@
-import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261212-305';
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261212-305';
+import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261212-306';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261212-306';
 
 const tenant = 'client-chicagoshots';
 const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -98,7 +98,7 @@ function insightView(ability, result) {
     heading: 'Report analysis', message: result.text, action: 'Try AI again', busy: ability.loading,
   };
   if (result?.text) return { message: result.text, action: '' };
-  if (result?.pending) return { message: 'Reading the saved report…', action: 'Generating…', busy: true };
+  if (result?.pending) return { message: 'Preparing local AI and reading the report…', action: 'Generating…', busy: true };
   return {
     message: result?.error || 'Get a read on channel performance and one idea to try next.',
     action: result?.error ? 'Try again' : 'Generate summary',
@@ -325,6 +325,17 @@ export function mountChicagoShotsDashboard(root, options) {
     if (moveFocus) status.focus({ preventScroll: true });
   }
 
+  async function requestSummary(network, report, pending) {
+    try {
+      return await client.summary(social.connection.version, network, report.observedAt);
+    } catch (error) {
+      if (error?.status !== 409 || loading || !current() || summaries.get(network) !== pending) throw error;
+      await load();
+      if (!current() || !canRefresh() || summaries.get(network) !== pending) return;
+      return client.summary(social.connection.version, network, report.observedAt);
+    }
+  }
+
   async function generate(network) {
     if (!current() || !flipped.has(network) || !canRefresh() || loading) return;
     const report = social.reports.find(item => item.network === network);
@@ -335,7 +346,7 @@ export function mountChicagoShotsDashboard(root, options) {
     summaries.set(network, result);
     updateInsight(network, insightView(ability, result));
     try {
-      const summary = await client.summary(social.connection.version, network, report.observedAt);
+      const summary = await requestSummary(network, report, result);
       Object.assign(result, summary);
     } catch (error) {
       if (!current()) return;

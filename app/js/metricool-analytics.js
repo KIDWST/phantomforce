@@ -1,7 +1,7 @@
 /* Native, read-only Metricool authorization and bounded reports. All private
  * state is scoped to this mount/login and stays in memory. */
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261212-305';
-import { mountMetricoolVideoLibrary, parseMetricoolVideos } from './metricool-video-library.js?v=phantom-live-20261212-305';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261212-306';
+import { mountMetricoolVideoLibrary, parseMetricoolVideos } from './metricool-video-library.js?v=phantom-live-20261212-306';
 const TENANT = 'client-chicagoshots', ENDPOINT = '/api/business-workspaces/metricool';
 export const METRICOOL_APP_ORIGIN = 'https://app.phantomforce.online';
 const NETWORKS = Object.freeze({ instagram: 'Instagram', facebook: 'Facebook', youtube: 'YouTube', tiktok: 'TikTok' });
@@ -90,7 +90,7 @@ export function createMetricoolAnalyticsClient(options) {
     const deadline = new Promise((_, reject) => { timer = setTimeout(() => {
       reject(Object.assign(new Error(path === '/summary' ? 'AI timed out. Try the summary again.' : 'Metricool timed out. Try the report again.'), { code: 'metricool_timeout' }));
       controller.abort(); void reader?.cancel().catch(() => {});
-    }, path === '/summary' ? 35000 : 20000); });
+    }, path === '/summary' ? 45000 : 20000); });
     try {
       return await Promise.race([(async () => {
         const response = await fetcher(ENDPOINT + path, { method: body === undefined ? 'GET' : 'POST', cache: 'no-store', signal: controller.signal,

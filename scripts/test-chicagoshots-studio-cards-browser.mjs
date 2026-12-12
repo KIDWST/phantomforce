@@ -279,6 +279,13 @@ try {
   await until('summary()?.textContent.includes("AI summary from saved values")', 'AI retry replaced the report analysis.');
   await check('card().querySelector("h4").textContent === "AI summary" && generate().hidden && summaryCalls().length === 2', 'Successful AI retry restores the AI label and hides the retry action.');
 
+  await visit(1440, false, '?version-retry');
+  await evaluate('qa.version++; flip().click(); generate().click()');
+  await until('qa.pending.length === 1 && summaryCalls().length === 2', 'A stale summary request rechecks its current report and retries automatically.');
+  await check('qa.calls.length === 4 && qa.calls[2].method === "GET" && summaryCalls()[1].body.expectedVersion === 13', 'Retry uses the latest custody version without a provider refresh.');
+  await evaluate("qa.pending[0].finish('AI summary recovered after a report check.')");
+  await until('summary()?.textContent.includes("AI summary recovered after a report check")', 'The recovered summary appears on the same card.');
+
   await visit(390, true, '?sparse');
   await check(`card('instagram').querySelector('.cs-growth-live[data-state=fresh]') &&
     !card('facebook').querySelector('.cs-growth-live') && !card('youtube').querySelector('.cs-growth-live')`, 'Stale and missing reports have no activity badge.');
