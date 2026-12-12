@@ -1,5 +1,7 @@
-import { createProjectOwnerTransport,projectOwnerOpaque as opaque,projectOwnerDigest as digest,projectOwnerText as text,projectOwnerInteger as integer,projectOwnerStamp as stamp,projectOwnerEscape as esc,projectOwnerFreeze as freeze,projectOwnerNonce as nonce,projectOwnerContract as invalid } from './project-owner-client.js?v=phantom-live-20261212-297';
+import { createProjectOwnerTransport,projectOwnerOpaque as opaque,projectOwnerDigest as digest,projectOwnerText as text,projectOwnerInteger as integer,projectOwnerStamp as stamp,projectOwnerEscape as esc,projectOwnerFreeze as freeze,projectOwnerNonce as nonce,projectOwnerContract as invalid } from './project-owner-client.js?v=phantom-live-20261212-298';
 const mounted=new WeakMap(),BASE='/api/business-workspaces/project-calendar',CALLBACK='https://app.phantomforce.online/app/google-mailbox-callback.html';
+const validGoogleClientId = value => text(value, 300) && /^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/u.test(value);
+const validGoogleClientSecret = value => text(value, 4096) && /^[\x21-\x7e]{8,4096}$/u.test(value);
 const timezone=value=>{try{return text(value,100)&&Boolean(new Intl.DateTimeFormat('en-US',{timeZone:value}));}catch{return false;}};
 const offsetLabel=minutes=>(minutes<0?'-':'+')+String(Math.floor(Math.abs(minutes)/60)).padStart(2,'0')+':'+String(Math.abs(minutes)%60).padStart(2,'0');
 function googleLink(value){try{const u=new URL(value);return u.protocol==='https:'&&!u.username&&!u.password&&['calendar.google.com','www.google.com'].includes(u.hostname)&&/^\/calendar(?:\/u\/\d+)?\/event/u.test(u.pathname)?u.href:null;}catch{return null;}}
@@ -67,7 +69,7 @@ export function createProjectCalendarClient(options){
   const t=createProjectOwnerTransport(BASE,options),version=v=>{if(!integer(v))throw invalid();return v;},id=v=>{if(!opaque(v))throw invalid();return v;},status=async(path='',body)=>projectCalendarView(await t.request(path,body));
   const events=async(from,to,v)=>{if(!stamp(from)||!stamp(to)||Date.parse(to)<=Date.parse(from)||Date.parse(to)-Date.parse(from)>42*86400000)throw invalid();return projectCalendarEventView(await t.request('/events',{expectedVersion:version(v),from,to}),from,to);};
   const dueTasks = async (refresh = false) => projectCalendarDueTasksView(await t.request(refresh ? '/due-tasks?refresh=1' : '/due-tasks'));
-  return{events,dueTasks,active:t.active,destroy:t.destroy,load:(offset=0)=>{if(!integer(offset,1000))throw invalid();return status(offset?'?offset='+offset:'');},application:(clientId,clientSecret,v)=>{if(!text(clientId,300)||! /^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/u.test(clientId)||!text(clientSecret,4096)||! /^[\x21-\x7e]{8,4096}$/u.test(clientSecret))throw invalid();return status('/application',{expectedVersion:version(v),application:{clientId,clientSecret}});},start:async(v,includeTasks=false)=>authorizationView(await t.request('/start',{expectedVersion:version(v),...(includeTasks===true?{includeTasks:true}:{})})),complete:fields=>{if(!opaque(fields?.attemptId)||!opaque(fields.state)||!text(fields.code,8192)||!fields.code)throw invalid();return status('/complete',{attemptId:fields.attemptId,state:fields.state,code:fields.code});},calendars:v=>status('/calendars',{expectedVersion:version(v)}),select:(calendarId,v)=>{if(!text(calendarId,1024)||!calendarId)throw invalid();return status('/settings',{expectedVersion:version(v),calendarId});},disconnect:v=>status('/disconnect',{expectedVersion:version(v)}),reserve:async(submissionId,fields)=>{const result=await status('/submissions/'+id(submissionId)+'/reserve',intervalBody(fields));if(!result.reservation||result.reservation.submissionId!==submissionId||result.reservation.requestId!==fields.requestId)throw invalid();return result;},reconcile:async(submissionId,reservationId,v)=>{const result=await status('/submissions/'+id(submissionId)+'/reconcile',{expectedVersion:version(v),reservationId:id(reservationId)});if(!result.reservation||result.reservation.submissionId!==submissionId||result.reservation.id!==reservationId)throw invalid();return result;}};
+  return{events,dueTasks,active:t.active,destroy:t.destroy,load:(offset=0)=>{if(!integer(offset,1000))throw invalid();return status(offset?'?offset='+offset:'');},application:(clientId,clientSecret,v)=>{if(!validGoogleClientId(clientId)||!validGoogleClientSecret(clientSecret))throw invalid();return status('/application',{expectedVersion:version(v),application:{clientId,clientSecret}});},start:async(v,includeTasks=false)=>authorizationView(await t.request('/start',{expectedVersion:version(v),...(includeTasks===true?{includeTasks:true}:{})})),complete:fields=>{if(!opaque(fields?.attemptId)||!opaque(fields.state)||!text(fields.code,8192)||!fields.code)throw invalid();return status('/complete',{attemptId:fields.attemptId,state:fields.state,code:fields.code});},calendars:v=>status('/calendars',{expectedVersion:version(v)}),select:(calendarId,v)=>{if(!text(calendarId,1024)||!calendarId)throw invalid();return status('/settings',{expectedVersion:version(v),calendarId});},disconnect:v=>status('/disconnect',{expectedVersion:version(v)}),reserve:async(submissionId,fields)=>{const result=await status('/submissions/'+id(submissionId)+'/reserve',intervalBody(fields));if(!result.reservation||result.reservation.submissionId!==submissionId||result.reservation.requestId!==fields.requestId)throw invalid();return result;},reconcile:async(submissionId,reservationId,v)=>{const result=await status('/submissions/'+id(submissionId)+'/reconcile',{expectedVersion:version(v),reservationId:id(reservationId)});if(!result.reservation||result.reservation.submissionId!==submissionId||result.reservation.id!==reservationId)throw invalid();return result;}};
 }
 function localParts(instant,zone){const values=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(instant)).map(p=>[p.type,p.value]));return`${values.year}-${values.month}-${values.day}T${values.hour}:${values.minute}`;}
 /** Resolves real local times without guessing through daylight-saving gaps or overlaps. */
@@ -106,9 +108,10 @@ export function renderProjectCalendar(root,options){
   mounted.get(root)?.destroy();if(options.submissionId!==undefined&&!opaque(options.submissionId))throw invalid();
   const win=options.window??globalThis.window;let disposed=false,client,value=null,busy=false,failure='',notice='',needsRead=false,popup=null,authorization=null,completion=null,pendingWrite=null,intervalOpen=false,offsets=[0];
   let draft={start:'',end:'',timezone:'America/Chicago',startOffset:'',endOffset:'',bufferMinutes:'0'};
+  let applicationId = '', applicationError = '', savingApplication = false;
   const active=()=>!disposed&&mounted.get(root)===controller&&(options.isActive?.()??true);
   const canConnectTasks = () => active() && client.active() && !busy && !needsRead && value?.canManage && value.setup.configured && !value.pending;
-  const controller={active:()=>active()&&client.active(),refresh,canConnectTasks,connectTasks:()=>connect(true),destroy(){if(disposed)return;disposed=true;client?.destroy();win?.removeEventListener('message',receive);try{popup?.close();}catch{}popup=null;authorization=null;completion=null;pendingWrite=null;value=null;draft=null;if(mounted.get(root)===controller){mounted.delete(root);root.replaceChildren();}}};mounted.set(root,controller);
+  const controller={active:()=>active()&&client.active(),refresh,canConnectTasks,connectTasks:()=>connect(true),destroy(){if(disposed)return;disposed=true;client?.destroy();win?.removeEventListener('message',receive);try{popup?.close();}catch{}popup=null;authorization=null;completion=null;pendingWrite=null;value=null;draft=null;applicationId='';applicationError='';if(mounted.get(root)===controller){mounted.delete(root);root.replaceChildren();}}};mounted.set(root,controller);
   root.innerHTML='<section class="business-panel project-calendar" data-project-calendar><header class="business-panel-heading"><div><p class="business-eyebrow">Whole-project availability</p><h3>Project calendar</h3></div><button type="button" class="business-button" data-pc-refresh>Refresh</button></header><p data-pc-status role="status"></p><p class="business-alert" data-pc-error role="alert" hidden></p><p data-pc-notice role="status"></p><div data-pc-receipts></div><div data-pc-interval></div><details data-pc-settings><summary>Google Calendar connection</summary><div data-pc-connection></div></details></section>';
   if(options.connectionOnly){root.querySelector('h3').textContent='Google Calendar connection';root.querySelector('.business-eyebrow').textContent='Native workspace connection';root.querySelector('[data-pc-settings]').open=true;}
   const panel=root.querySelector('[data-project-calendar]'),status=root.querySelector('[data-pc-status]'),error=root.querySelector('[data-pc-error]'),notify=root.querySelector('[data-pc-notice]'),receipts=root.querySelector('[data-pc-receipts]'),interval=root.querySelector('[data-pc-interval]'),connection=root.querySelector('[data-pc-connection]'),refreshButton=root.querySelector('[data-pc-refresh]');
@@ -119,7 +122,7 @@ export function renderProjectCalendar(root,options){
   function paint(){
     if(!active()||!client.active()){controller.destroy();return;}panel.setAttribute('aria-busy',String(busy));refreshButton.disabled=busy;error.hidden=!failure;error.textContent=failure;notify.textContent=notice;
     if(!value){status.textContent=busy?'Checking saved calendar access and reservation receipts…':'Calendar status is unavailable.';receipts.replaceChildren();interval.replaceChildren();connection.replaceChildren();return;}
-    status.textContent=needsRead?'Calendar status needs checking. Refresh before making another change.':({configuration_required:'Google Calendar application setup is required.',disconnected:'Google Calendar is not connected.',authorizing:'Google sign-in is pending.',attention:'Calendar access or a saved reservation needs attention.',connected:'Google connected. Select an owned calendar.',ready:'Owned calendar selected. Each project still requires a verified reservation.'})[value.state];
+    status.textContent=savingApplication?'Saving Google application…':needsRead?'Calendar status needs checking. Refresh before making another change.':({configuration_required:'Google Calendar application setup is required.',disconnected:value.setup.configurationSource==='tenant'?'Google application saved. Connect your Google account to continue.':'Google Calendar is not connected.',authorizing:'Google sign-in is pending.',attention:'Calendar access or a saved reservation needs attention.',connected:'Google connected. Select an owned calendar.',ready:'Owned calendar selected. Each project still requires a verified reservation.'})[value.state];
     const rows=currentRows(),unresolved=rows.some(r=>r.status!=='confirmed'),canReserve=value.canManage&&value.state==='ready'&&!needsRead&&!value.pending&&!unresolved;
     receipts.innerHTML=(rows.length?rows.map(row=>`<article data-pc-reservation="${row.id}"><p class="business-eyebrow">${row.status==='confirmed'?'Saved verified Google reservation':row.status==='pending'?'Reservation pending verification':'Reservation needs attention'}</p><p><strong>${esc(when(row))}</strong></p><p>${row.bufferMinutes?esc(row.bufferMinutes)+' minutes protected before and after the project.':'No additional buffer.'}</p>${row.status==='confirmed'?`<p>Google event receipt verified ${esc(new Date(row.verifiedAt).toLocaleString())}.</p><details><summary>Provider receipt</summary><p class="pc-copy">${esc(row.providerEventId)}</p>${row.htmlLink?`<a href="${esc(row.htmlLink)}" target="_blank" rel="noopener noreferrer">Open verified Google event</a>`:''}</details>`:`<p>A booking is not confirmed. ${row.reconciliation==='requires_original_calendar'?'Reconnect the original Google account and calendar to check this attempt.':'Check the original reservation before creating another.'}</p>${value.canManage?`<button type="button" class="business-button" data-pc-reconcile="${row.id}" ${busy||needsRead?'disabled':''}>Check original reservation</button>`:''}`}</article>`).join(''):'<p class="business-muted">No verified reservation is shown for '+(options.submissionId?'this project on the loaded page':'the loaded calendar page')+'. A requested date does not reserve calendar time.</p>')+`<p class="business-muted">${value.counts.returnedReservations} of ${value.counts.totalReservations} saved reservations loaded${value.counts.offset?' · page starts at '+(value.counts.offset+1):''}.</p><div class="pb-actions">${value.counts.offset?'<button type="button" class="business-button" data-pc-newer>Newer reservations</button>':''}${value.counts.nextOffset!==null?'<button type="button" class="business-button" data-pc-older>Older reservations</button>':''}</div>`;
     for(const row of rows.filter(row=>row.status==='confirmed')){const article=receipts.querySelector(`[data-pc-reservation="${row.id}"]`);if(article&&value.canManage){const button=root.ownerDocument.createElement('button');button.type='button';button.className='business-button';button.dataset.pcReconcile=row.id;button.disabled=busy||needsRead;button.textContent='Check calendar receipt';article.append(button);}}
@@ -131,10 +134,98 @@ export function renderProjectCalendar(root,options){
     const form=interval.querySelector('[data-pc-form]');
     if(form&&(!canReserve||rows.some(row=>row.status==='confirmed'))){const disclosure=root.ownerDocument.createElement('details'),summary=root.ownerDocument.createElement('summary');summary.textContent=canReserve?'Reserve another project interval':'Project reservation requirements';disclosure.dataset.pcIntervalDisclosure='';disclosure.open=intervalOpen;disclosure.append(summary,form);interval.replaceChildren(disclosure);disclosure.addEventListener('toggle',()=>{intervalOpen=disclosure.open;});}
     form?.addEventListener('input',event=>{const data=new FormData(form);draft={...draft,...Object.fromEntries(['start','end','timezone','bufferMinutes','startOffset','endOffset'].map(k=>[k,String(data.get(k)||'')]))};if(['start','end','timezone'].includes(event.target.name)){const focused=event.target.name,selection=[event.target.selectionStart,event.target.selectionEnd];paint();const input=interval.querySelector(`[name="${focused}"]`);input?.focus();try{input?.setSelectionRange(...selection);}catch{}}});form?.addEventListener('submit',event=>{event.preventDefault();if(form.reportValidity())void reserve();});interval.querySelector('[data-pc-retry]')?.addEventListener('click',()=>void reserve(true));
-    connection.innerHTML=`${value.connection?`<p>Connected Google account: ${esc(value.connection.email)}</p>`:'<p>Connect an account that owns the calendar you want to use.</p>'}${!value.canManage?'<p class="business-muted">Workspace manager access is required to change this connection.</p>':`<div class="pb-actions">${value.setup.configured&&!value.connection?`<button type="button" class="business-button" data-pc-connect ${busy||needsRead||value.pending?'disabled':''}>Connect Google Calendar</button>`:''}${completion?`<button type="button" class="business-button" data-pc-complete ${busy?'disabled':''}>Retry original sign-in completion</button>`:''}${value.connection?`<button type="button" class="business-button" data-pc-calendars ${busy||needsRead?'disabled':''}>Refresh owned calendars</button><button type="button" class="business-button" data-pc-disconnect ${busy||needsRead?'disabled':''}>Disconnect Google</button>`:''}</div>${value.connection?`<form data-pc-calendar-form><label>Owned calendar<select name="calendarId" required ${busy||needsRead?'disabled':''}><option value="">Choose an owned calendar…</option>${value.calendars.map(c=>`<option value="${esc(c.id)}"${c.id===value.settings.calendarId?' selected':''}>${esc(c.name)} · ${esc(c.timezone)}</option>`).join('')}</select></label><button type="submit" class="business-button" ${busy||needsRead||!value.calendars.length?'disabled':''}>Use selected calendar</button></form>`:''}<details><summary>Google application setup</summary><p>Create a Google Cloud web OAuth client for this workspace. The redirect URI must be:</p><p class="pc-copy">${CALLBACK}</p><p class="business-muted">${value.setup.configured?'Application configured from '+esc(value.setup.configurationSource)+'.':'No valid Google Calendar application is configured.'} Credentials are sent privately to the encrypted server store and never displayed back here.</p><form data-pc-application autocomplete="off"><fieldset ${busy||needsRead||value.connection||value.pending?'disabled':''}><label>Google web client ID<input name="clientId" maxlength="300" autocomplete="off" required></label><label>Google client secret<input type="password" name="clientSecret" maxlength="4096" autocomplete="new-password" required></label><button type="submit" class="business-button">Save Google application</button></fieldset></form>${value.connection||value.pending?'<p>Disconnect or finish the pending sign-in before replacing application credentials.</p>':''}</details>`}`;
+    const applicationOpen = Boolean(applicationError) ||
+      (connection.querySelector('[data-pc-application-settings]')?.open ?? !value.setup.configured);
+    const nextTaskStep = options.connectionOnly && value.setup.configured && !value.connection;
+    const locked = busy || needsRead || Boolean(value.pending);
+    connection.innerHTML = `${value.connection
+      ? `<p>Connected Google account: ${esc(value.connection.email)}</p>`
+      : '<p>Connect the account where you keep your calendar or tasks.</p>'}
+      ${!value.canManage
+        ? '<p class="business-muted">Workspace manager access is required to change this connection.</p>'
+        : `<div class="pb-actions">
+          ${nextTaskStep ? `<button type="button" class="business-button business-button-primary" data-pc-connect-tasks ${locked?'disabled':''}>Connect Google Tasks</button>` : ''}
+          ${value.setup.configured && !value.connection ? `<button type="button" class="business-button" data-pc-connect ${locked?'disabled':''}>Connect Google Calendar</button>` : ''}
+          ${completion ? `<button type="button" class="business-button" data-pc-complete ${busy?'disabled':''}>Retry original sign-in completion</button>` : ''}
+          ${value.connection ? `<button type="button" class="business-button" data-pc-calendars ${busy||needsRead?'disabled':''}>Refresh owned calendars</button>
+            <button type="button" class="business-button" data-pc-disconnect ${busy||needsRead?'disabled':''}>Disconnect Google</button>` : ''}
+        </div>
+        ${value.connection ? `<form data-pc-calendar-form>
+          <label>Owned calendar<select name="calendarId" required ${busy||needsRead?'disabled':''}>
+            <option value="">Choose an owned calendar…</option>
+            ${value.calendars.map(c => `<option value="${esc(c.id)}"${c.id===value.settings.calendarId?' selected':''}>${esc(c.name)} · ${esc(c.timezone)}</option>`).join('')}
+          </select></label>
+          <button type="submit" class="business-button" ${busy||needsRead||!value.calendars.length?'disabled':''}>Use selected calendar</button>
+        </form>` : ''}
+        <details data-pc-application-settings ${applicationOpen?'open':''}>
+      <summary>Google application setup</summary>
+      <p>Create a Google Cloud web OAuth client for this workspace. The redirect URI must be:</p>
+      <p class="pc-copy">${CALLBACK}</p>
+      <p class="business-muted">${value.setup.configured?(value.setup.configurationSource==='tenant'?'Google application saved.':'Google application is configured.'):'No Google application is saved yet.'} Credentials are sent privately to the encrypted server store.</p>
+      <form data-pc-application autocomplete="off" method="post">
+        <p class="business-alert" data-pc-application-error role="alert" tabindex="-1" ${applicationError?'':'hidden'}>${esc(applicationError)}</p>
+        <fieldset ${locked||value.connection?'disabled':''}>
+          <label>Google web client ID<input name="clientId" value="${esc(applicationId)}" maxlength="300" autocomplete="off" autocapitalize="off" spellcheck="false" required></label>
+          <label>Google client secret<input type="password" name="clientSecret" maxlength="4096" autocomplete="new-password" required></label>
+          <button type="submit" class="business-button">${savingApplication?'Saving…':'Save Google application'}</button>
+        </fieldset>
+      </form>${value.connection||value.pending?'<p>Disconnect or finish the pending sign-in before replacing application credentials.</p>':''}</details>`}`;
     connection.querySelector('[data-pc-connect]')?.addEventListener('click',()=>void connect());connection.querySelector('[data-pc-calendars]')?.addEventListener('click',()=>void mutate(()=>client.calendars(value.version),'Owned calendar list refreshed.'));connection.querySelector('[data-pc-disconnect]')?.addEventListener('click',()=>void mutate(()=>client.disconnect(value.version),'Google disconnected. Saved reservation receipts were preserved.'));connection.querySelector('[data-pc-complete]')?.addEventListener('click',()=>void complete());
+    connection.querySelector('[data-pc-connect-tasks]')?.addEventListener('click', () => void connect(true));
     connection.querySelector('[data-pc-calendar-form]')?.addEventListener('submit',event=>{event.preventDefault();const form=event.currentTarget;if(!form.reportValidity()||!value.canManage||busy||needsRead)return;const selected=String(new FormData(form).get('calendarId')||'');if(value.calendars.some(c=>c.id===selected))void mutate(()=>client.select(selected,value.version),'Owned calendar selected. No reservation was created.');});
-    connection.querySelector('[data-pc-application]')?.addEventListener('submit',event=>{event.preventDefault();const form=event.currentTarget;if(!form.reportValidity()||!value.canManage||busy||needsRead||value.connection||value.pending)return;const data=new FormData(form),id=String(data.get('clientId')||''),secret=String(data.get('clientSecret')||'');form.reset();void mutate(()=>client.application(id,secret,value.version),'Google application saved. Sign-in remains a separate action.');});
+    connection.querySelector('[data-pc-application]')?.addEventListener('submit', event => {
+      event.preventDefault();
+      const form = event.currentTarget;
+      if (!form.reportValidity() || !value.canManage || locked || value.connection) return;
+      const data = new FormData(form);
+      const id = String(data.get('clientId') || '').trim();
+      const secret = String(data.get('clientSecret') || '').trim();
+      form.reset();
+      applicationId = validGoogleClientId(id) ? id : '';
+      if (!applicationId || !validGoogleClientSecret(secret)) {
+        applicationError = !applicationId
+          ? 'Copy the web client ID ending in .apps.googleusercontent.com from Google Cloud and enter the client secret again.'
+          : 'Copy the client secret from the same Google Cloud web client and enter it again.';
+        paint();
+        connection.querySelector('[data-pc-application-error]')?.focus();
+        return;
+      }
+      void saveApplication(id, secret);
+    });
+  }
+  async function saveApplication(id, secret) {
+    if (!active() || busy || !value?.canManage || needsRead || value.connection || value.pending) return;
+    busy = savingApplication = true;
+    applicationError = failure = notice = '';
+    report();
+    paint();
+    let saved = false;
+    try {
+      const next = await client.application(id, secret, value.version);
+      if (!active()) return;
+      if (!next.setup.configured || next.setup.configurationSource !== 'tenant') throw invalid();
+      value = next;
+      applicationId = '';
+      connection.querySelector('[data-pc-application-settings]')?.removeAttribute('open');
+      notice = options.connectionOnly ? 'Google application saved. Choose Connect Google Tasks to approve access.' :
+        'Google application saved. Connect your Google account to continue.';
+      saved = true;
+    } catch (e) {
+      if (active()) {
+        needsRead = e.status !== 400;
+        applicationError = needsRead
+          ? 'PhantomForce could not confirm the save. Click Refresh in this panel and check the saved status before trying again.'
+          : 'PhantomForce rejected the credentials. Check the web client ID and secret in Google Cloud, then try again.';
+      }
+    } finally {
+      if (active()) {
+        busy = savingApplication = false;
+        report();
+        paint();
+        const step = saved ? '[data-pc-connect-tasks], [data-pc-connect]' : '[data-pc-application-error]';
+        connection.querySelector(step)?.focus();
+      }
+    }
   }
   async function refresh(offset=0){if(!active()||busy)return;busy=true;failure='';needsRead=true;report();paint();try{const next=await client.load(offset);if(!active())return;value=next;needsRead=false;if(!offsets.includes(next.counts.offset))offsets.push(next.counts.offset);observePending();if(!next.canManage){authorization=null;completion=null;pendingWrite=null;try{popup?.close();}catch{}popup=null;}}catch(e){if(active()){failure=e.message;needsRead=true;options.onReadError?.(e);}}finally{if(active()){busy=false;report();paint();}}}
   async function mutate(work,message){if(!active()||busy||!value?.canManage||needsRead)return;busy=true;failure='';notice='';needsRead=true;report();paint();try{const next=await work();if(!active())return;value=next;needsRead=false;observePending();notice=message;}catch(e){if(active()){failure=e.message;needsRead=true;}}finally{if(active()){busy=false;report();paint();}}}

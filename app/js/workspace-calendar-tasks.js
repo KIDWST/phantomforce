@@ -1,4 +1,4 @@
-import {projectOwnerEscape as esc} from './project-owner-client.js?v=phantom-live-20261212-297';
+import {projectOwnerEscape as esc} from './project-owner-client.js?v=phantom-live-20261212-298';
 
 const shortDueDate = new Intl.DateTimeFormat('en-US', {
   month: 'long', day: 'numeric', timeZone: 'UTC',

@@ -1,6 +1,6 @@
-import {createProjectHandoffClient} from './project-handoff-client.js?v=phantom-live-20261212-297';
-import {projectOwnerNonce as nonce} from './project-owner-client.js?v=phantom-live-20261212-297';
-import {createProjectBookingClient} from './project-booking-settings.js?v=phantom-live-20261212-297';
+import {createProjectHandoffClient} from './project-handoff-client.js?v=phantom-live-20261212-298';
+import {projectOwnerNonce as nonce} from './project-owner-client.js?v=phantom-live-20261212-298';
+import {createProjectBookingClient} from './project-booking-settings.js?v=phantom-live-20261212-298';
 const esc=v=>String(v??'').replace(/[&<>"']/gu,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]),mounted=new WeakMap();
 /* A read projection of original requests, never another production record store. */
 export function renderIncomingProjectRequests(root,options){
