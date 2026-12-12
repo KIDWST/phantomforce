@@ -12,7 +12,7 @@ import { loadLegacySocialEncryption } from "../connectors/legacy-social-encrypti
 import { parseStrictSocialJson } from "../connectors/legacy-social-json.js";
 
 import { ProjectCalendarActorSchema, ProjectCalendarDocumentSchema, ProjectCalendarError, calendarFail as fail, validateProjectCalendarDocument, type ProjectCalendarActor, type ProjectCalendarDocument } from "./project-calendar-schema.js";
-export type ProjectCalendarOperation = "read" | "application" | "start" | "complete" | "calendars" | "settings" | "disconnect" | "reserve" | "reconcile" | "confirm";
+export type ProjectCalendarOperation = "read" | "application" | "start" | "complete" | "calendars" | "settings" | "disconnect" | "reserve" | "reconcile" | "confirm" | "due-tasks";
 export type ProjectCalendarViewFence = Readonly<{assertCurrent(): void}>;
 export type ProjectCalendarStoreOptions = {root?: string; now?: () => number; encryption?: () => {secret: string; keyId: string} | Promise<{secret: string; keyId: string}>;
  authorize: (actor: ProjectCalendarActor | null, operation: ProjectCalendarOperation) => boolean | Promise<boolean>};

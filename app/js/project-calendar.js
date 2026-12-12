@@ -1,4 +1,4 @@
-import { createProjectOwnerTransport,projectOwnerOpaque as opaque,projectOwnerDigest as digest,projectOwnerText as text,projectOwnerInteger as integer,projectOwnerStamp as stamp,projectOwnerEscape as esc,projectOwnerFreeze as freeze,projectOwnerNonce as nonce,projectOwnerContract as invalid } from './project-owner-client.js?v=phantom-live-20261211-296';
+import { createProjectOwnerTransport,projectOwnerOpaque as opaque,projectOwnerDigest as digest,projectOwnerText as text,projectOwnerInteger as integer,projectOwnerStamp as stamp,projectOwnerEscape as esc,projectOwnerFreeze as freeze,projectOwnerNonce as nonce,projectOwnerContract as invalid } from './project-owner-client.js?v=phantom-live-20261212-297';
 const mounted=new WeakMap(),BASE='/api/business-workspaces/project-calendar',CALLBACK='https://app.phantomforce.online/app/google-mailbox-callback.html';
 const timezone=value=>{try{return text(value,100)&&Boolean(new Intl.DateTimeFormat('en-US',{timeZone:value}));}catch{return false;}};
 const offsetLabel=minutes=>(minutes<0?'-':'+')+String(Math.floor(Math.abs(minutes)/60)).padStart(2,'0')+':'+String(Math.abs(minutes)%60).padStart(2,'0');
@@ -36,10 +36,38 @@ export function projectCalendarEventView(raw,from,to){
   const events=feed.events.map(row=>{if(!row||!text(row.id,1024)||!row.id||!text(row.title,1000)||typeof row.allDay!=='boolean'||(row.allDay?(!date(row.start)||!date(row.end)||row.end<=row.start):(!stamp(row.start)||!stamp(row.end)||Date.parse(row.end)<=Date.parse(row.start)))||row.location!==undefined&&!text(row.location,1000)||row.htmlLink!==undefined&&row.htmlLink!==null&&!googleLink(row.htmlLink))throw invalid();return{id:row.id,title:row.title,start:row.start,end:row.end,allDay:row.allDay,...(row.location?{location:row.location}:{}),...(row.htmlLink?{htmlLink:googleLink(row.htmlLink)}:{})};});
   if(new Set(events.map(row=>row.id)).size!==events.length)throw invalid();return freeze({...value,eventFeed:{calendarId:feed.calendarId,calendarName:feed.calendarName,timezone:feed.timezone,from:feed.from,to:feed.to,observedAt:feed.observedAt,events,truncated:feed.truncated,limit:500}});
 }
+const dueDay = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(value) &&
+  Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+
+export function projectCalendarDueTasksView(raw) {
+  const states = ['connection_required', 'tasks_permission_required', 'ready'];
+  if (!raw || raw.ok !== true || raw.tenant_id !== 'client-chicagoshots' || raw.canManage !== true ||
+      !states.includes(raw.state) || !dueDay(raw.today) || !dueDay(raw.through) ||
+      Date.parse(raw.through) - Date.parse(raw.today) !== 5 * 86400000 || typeof raw.truncated !== 'boolean' ||
+      !Array.isArray(raw.tasks) || raw.tasks.length > 500 ||
+      (raw.state === 'ready' ? !stamp(raw.observedAt) : raw.observedAt !== null || raw.tasks.length > 0 || raw.truncated)) {
+    throw invalid();
+  }
+  const tasks = raw.tasks.map(task => {
+    if (!task || !text(task.id, 2048) || !task.id || !text(task.title, 1000) || !task.title.trim() ||
+        !dueDay(task.dueDate) || !integer(task.daysLeft, 5) ||
+        Date.parse(task.dueDate) - Date.parse(raw.today) !== task.daysLeft * 86400000 ||
+        (task.shortForm !== null && !integer(task.shortForm)) ||
+        (task.longForm !== null && !integer(task.longForm))) throw invalid();
+    return { id: task.id, title: task.title, dueDate: task.dueDate, daysLeft: task.daysLeft,
+      shortForm: task.shortForm, longForm: task.longForm };
+  });
+  if (new Set(tasks.map(task => task.id)).size !== tasks.length) throw invalid();
+  tasks.sort((a, b) => a.daysLeft - b.daysLeft || a.title.localeCompare(b.title));
+  return freeze({ state: raw.state, today: raw.today, through: raw.through,
+    observedAt: raw.observedAt, tasks, truncated: raw.truncated });
+}
+
 export function createProjectCalendarClient(options){
   const t=createProjectOwnerTransport(BASE,options),version=v=>{if(!integer(v))throw invalid();return v;},id=v=>{if(!opaque(v))throw invalid();return v;},status=async(path='',body)=>projectCalendarView(await t.request(path,body));
   const events=async(from,to,v)=>{if(!stamp(from)||!stamp(to)||Date.parse(to)<=Date.parse(from)||Date.parse(to)-Date.parse(from)>42*86400000)throw invalid();return projectCalendarEventView(await t.request('/events',{expectedVersion:version(v),from,to}),from,to);};
-  return{events,active:t.active,destroy:t.destroy,load:(offset=0)=>{if(!integer(offset,1000))throw invalid();return status(offset?'?offset='+offset:'');},application:(clientId,clientSecret,v)=>{if(!text(clientId,300)||! /^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/u.test(clientId)||!text(clientSecret,4096)||! /^[\x21-\x7e]{8,4096}$/u.test(clientSecret))throw invalid();return status('/application',{expectedVersion:version(v),application:{clientId,clientSecret}});},start:async v=>authorizationView(await t.request('/start',{expectedVersion:version(v)})),complete:fields=>{if(!opaque(fields?.attemptId)||!opaque(fields.state)||!text(fields.code,8192)||!fields.code)throw invalid();return status('/complete',{attemptId:fields.attemptId,state:fields.state,code:fields.code});},calendars:v=>status('/calendars',{expectedVersion:version(v)}),select:(calendarId,v)=>{if(!text(calendarId,1024)||!calendarId)throw invalid();return status('/settings',{expectedVersion:version(v),calendarId});},disconnect:v=>status('/disconnect',{expectedVersion:version(v)}),reserve:async(submissionId,fields)=>{const result=await status('/submissions/'+id(submissionId)+'/reserve',intervalBody(fields));if(!result.reservation||result.reservation.submissionId!==submissionId||result.reservation.requestId!==fields.requestId)throw invalid();return result;},reconcile:async(submissionId,reservationId,v)=>{const result=await status('/submissions/'+id(submissionId)+'/reconcile',{expectedVersion:version(v),reservationId:id(reservationId)});if(!result.reservation||result.reservation.submissionId!==submissionId||result.reservation.id!==reservationId)throw invalid();return result;}};
+  const dueTasks = async (refresh = false) => projectCalendarDueTasksView(await t.request(refresh ? '/due-tasks?refresh=1' : '/due-tasks'));
+  return{events,dueTasks,active:t.active,destroy:t.destroy,load:(offset=0)=>{if(!integer(offset,1000))throw invalid();return status(offset?'?offset='+offset:'');},application:(clientId,clientSecret,v)=>{if(!text(clientId,300)||! /^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/u.test(clientId)||!text(clientSecret,4096)||! /^[\x21-\x7e]{8,4096}$/u.test(clientSecret))throw invalid();return status('/application',{expectedVersion:version(v),application:{clientId,clientSecret}});},start:async(v,includeTasks=false)=>authorizationView(await t.request('/start',{expectedVersion:version(v),...(includeTasks===true?{includeTasks:true}:{})})),complete:fields=>{if(!opaque(fields?.attemptId)||!opaque(fields.state)||!text(fields.code,8192)||!fields.code)throw invalid();return status('/complete',{attemptId:fields.attemptId,state:fields.state,code:fields.code});},calendars:v=>status('/calendars',{expectedVersion:version(v)}),select:(calendarId,v)=>{if(!text(calendarId,1024)||!calendarId)throw invalid();return status('/settings',{expectedVersion:version(v),calendarId});},disconnect:v=>status('/disconnect',{expectedVersion:version(v)}),reserve:async(submissionId,fields)=>{const result=await status('/submissions/'+id(submissionId)+'/reserve',intervalBody(fields));if(!result.reservation||result.reservation.submissionId!==submissionId||result.reservation.requestId!==fields.requestId)throw invalid();return result;},reconcile:async(submissionId,reservationId,v)=>{const result=await status('/submissions/'+id(submissionId)+'/reconcile',{expectedVersion:version(v),reservationId:id(reservationId)});if(!result.reservation||result.reservation.submissionId!==submissionId||result.reservation.id!==reservationId)throw invalid();return result;}};
 }
 function localParts(instant,zone){const values=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:zone,year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).formatToParts(new Date(instant)).map(p=>[p.type,p.value]));return`${values.year}-${values.month}-${values.day}T${values.hour}:${values.minute}`;}
 /** Resolves real local times without guessing through daylight-saving gaps or overlaps. */
@@ -79,7 +107,8 @@ export function renderProjectCalendar(root,options){
   const win=options.window??globalThis.window;let disposed=false,client,value=null,busy=false,failure='',notice='',needsRead=false,popup=null,authorization=null,completion=null,pendingWrite=null,intervalOpen=false,offsets=[0];
   let draft={start:'',end:'',timezone:'America/Chicago',startOffset:'',endOffset:'',bufferMinutes:'0'};
   const active=()=>!disposed&&mounted.get(root)===controller&&(options.isActive?.()??true);
-  const controller={active:()=>active()&&client.active(),refresh,destroy(){if(disposed)return;disposed=true;client?.destroy();win?.removeEventListener('message',receive);try{popup?.close();}catch{}popup=null;authorization=null;completion=null;pendingWrite=null;value=null;draft=null;if(mounted.get(root)===controller){mounted.delete(root);root.replaceChildren();}}};mounted.set(root,controller);
+  const canConnectTasks = () => active() && client.active() && !busy && !needsRead && value?.canManage && value.setup.configured && !value.pending;
+  const controller={active:()=>active()&&client.active(),refresh,canConnectTasks,connectTasks:()=>connect(true),destroy(){if(disposed)return;disposed=true;client?.destroy();win?.removeEventListener('message',receive);try{popup?.close();}catch{}popup=null;authorization=null;completion=null;pendingWrite=null;value=null;draft=null;if(mounted.get(root)===controller){mounted.delete(root);root.replaceChildren();}}};mounted.set(root,controller);
   root.innerHTML='<section class="business-panel project-calendar" data-project-calendar><header class="business-panel-heading"><div><p class="business-eyebrow">Whole-project availability</p><h3>Project calendar</h3></div><button type="button" class="business-button" data-pc-refresh>Refresh</button></header><p data-pc-status role="status"></p><p class="business-alert" data-pc-error role="alert" hidden></p><p data-pc-notice role="status"></p><div data-pc-receipts></div><div data-pc-interval></div><details data-pc-settings><summary>Google Calendar connection</summary><div data-pc-connection></div></details></section>';
   if(options.connectionOnly){root.querySelector('h3').textContent='Google Calendar connection';root.querySelector('.business-eyebrow').textContent='Native workspace connection';root.querySelector('[data-pc-settings]').open=true;}
   const panel=root.querySelector('[data-project-calendar]'),status=root.querySelector('[data-pc-status]'),error=root.querySelector('[data-pc-error]'),notify=root.querySelector('[data-pc-notice]'),receipts=root.querySelector('[data-pc-receipts]'),interval=root.querySelector('[data-pc-interval]'),connection=root.querySelector('[data-pc-connection]'),refreshButton=root.querySelector('[data-pc-refresh]');
@@ -118,8 +147,50 @@ export function renderProjectCalendar(root,options){
     finally{if(active()){busy=false;report();paint();}}
   }
   async function reconcile(reservationId){if(!active()||busy||!value?.canManage||needsRead)return;const row=value.reservations.find(r=>r.id===reservationId);if(!row)return;await mutate(async()=>{const result=await client.reconcile(row.submissionId,row.id,value.version);if(result.reservation?.id===row.id)reportReservation(result.reservation);return result;},'Original reservation receipt checked. The current saved outcome is shown.');}
-  async function connect(){if(!active()||busy||!value?.canManage||needsRead||!value.setup.configured||value.connection||value.pending)return;try{popup?.close();popup=win.open('about:blank','phantomforce-project-calendar','popup,width=560,height=760');}catch{popup=null;}if(!popup){failure='Allow the Google sign-in window, then choose Connect again.';paint();return;}busy=true;failure='';paint();try{const result=await client.start(value.version);if(!active())return;authorization=result;value={...value,version:result.version,state:'authorizing',pending:{attemptId:result.attemptId,phase:'pending',expiresAt:result.expiresAt}};popup.location.href=result.authorizationUrl;notice='Complete Google sign-in in the opened window. No project will be reserved automatically.';}catch(e){if(active()){failure=e.message;needsRead=true;authorization=null;try{popup?.close();}catch{}popup=null;}}finally{if(active()){busy=false;paint();}}}
+  async function connect(includeTasks = false) {
+    if (!canConnectTasks() || (!includeTasks && value.connection)) return false;
+    try {
+      popup?.close();
+      popup = win.open('about:blank','phantomforce-project-calendar','popup,width=560,height=760');
+    } catch {
+      popup = null;
+    }
+    if (!popup) {
+      failure = 'Allow the Google sign-in window, then choose Connect again.';
+      paint();
+      return false;
+    }
+    busy = true;
+    failure = '';
+    paint();
+    try {
+      const result = await client.start(value.version, includeTasks);
+      if (!active()) return;
+      authorization = result;
+      value = { ...value, version: result.version, state: 'authorizing',
+        pending: { attemptId: result.attemptId, phase: 'pending', expiresAt: result.expiresAt } };
+      popup.location.href = result.authorizationUrl;
+      notice = includeTasks ? 'Finish granting Google Tasks access in the opened window.' :
+        'Complete Google sign-in in the opened window. No project will be reserved automatically.';
+      return true;
+    } catch (e) {
+      if (active()) {
+        failure = e.message;
+        needsRead = true;
+        authorization = null;
+        try { popup?.close(); } catch {}
+        popup = null;
+      }
+      return false;
+    } finally {
+      if (active()) {
+        busy = false;
+        if (includeTasks) report();
+        paint();
+      }
+    }
+  }
   function receive(event){const data=event.data;if(!active()||!client.active()||!authorization||event.source!==popup||event.origin!==authorization.callbackOrigin||data?.protocol!=='phantomforce.gmail-oauth.v1'||data?.type!=='authorization_response'||data.state!==authorization.state)return;const original=authorization;authorization=null;try{popup?.close();}catch{}popup=null;if(data.error||!text(data.code,8192)||!data.code){failure='Google sign-in was not completed. Refresh before trying again.';needsRead=true;paint();return;}completion={attemptId:original.attemptId,state:original.state,code:data.code};void complete();}
-  async function complete(){if(!active()||busy||!value?.canManage||!completion)return;const fields=completion;busy=true;failure='';paint();try{const result=await client.complete(fields);if(!active())return;value=result;completion=null;needsRead=false;notice='Google sign-in checked. Select an owned calendar before reserving.';}catch(e){if(active()){failure=e.message;needsRead=true;}}finally{if(active()){busy=false;paint();}}}
+  async function complete(){if(!active()||busy||!value?.canManage||!completion)return;const fields=completion;busy=true;failure='';paint();try{const result=await client.complete(fields);if(!active())return;value=result;completion=null;needsRead=false;notice=result.settings.calendarId?'Google sign-in checked.':'Google sign-in checked. Select an owned calendar before reserving.';}catch(e){if(active()){failure=e.message;needsRead=true;}}finally{if(active()){busy=false;paint();}}}
   client=createProjectCalendarClient({...options,isActive:active,onInvalidate:reason=>{if(!active())return;controller.destroy();if(reason?.kind==='authority')options.onDenied?.(reason);else options.onInvalidate?.(reason);}});win?.addEventListener('message',receive);refreshButton.addEventListener('click',()=>void refresh());void refresh();return controller;
 }

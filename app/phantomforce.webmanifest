@@ -1,0 +1,14 @@
+{
+  "id": "/app/",
+  "name": "PhantomForce",
+  "short_name": "PhantomForce",
+  "start_url": "/app/index.html",
+  "scope": "/app/",
+  "display": "standalone",
+  "theme_color": "#090d12",
+  "background_color": "#090d12",
+  "icons": [
+    { "src": "/app/assets/phantomforce-app-192.png", "sizes": "192x192", "type": "image/png" },
+    { "src": "/app/assets/phantomforce-app-512.png", "sizes": "512x512", "type": "image/png" }
+  ]
+}

@@ -27,7 +27,7 @@ export function createProjectOwnerTransport(base, options) {
     if(base.endsWith('/chicagoshots-sources')){
       const [route,query='']=path.split('?');const params=new URLSearchParams(query),keys=[...params.keys()];
       if(body!==undefined||!['/contacts','/deliverables'].includes(route)||new Set(keys).size!==keys.length||keys.some(key=>!['offset','limit','q','snapshot'].includes(key))||params.toString().length>1200||route==='/deliverables'&&keys.length||params.has('offset')&&!/^\d{1,5}$/u.test(params.get('offset'))||params.has('limit')&&!/^\d{1,2}$/u.test(params.get('limit'))||params.has('q')&&params.get('q').length>180||params.has('snapshot')&&!/^[a-f0-9]{64}$/u.test(params.get('snapshot')))throw projectOwnerContract();
-    }else if(!/^(?:\/[A-Za-z0-9_/-]*)?(?:\?offset=\d+)?$/u.test(path))throw projectOwnerContract();
+    }else if(!(base.endsWith('/project-calendar') && path === '/due-tasks?refresh=1' && body === undefined) && !/^(?:\/[A-Za-z0-9_/-]*)?(?:\?offset=\d+)?$/u.test(path))throw projectOwnerContract();
     if(!active()){onScope();throw projectOwnerContract();}
     const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),20000);requests.add(controller);
     try{

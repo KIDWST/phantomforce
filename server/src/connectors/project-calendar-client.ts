@@ -85,6 +85,7 @@ export function createProjectCalendarClient(options:{fetcher?:typeof fetch;now?:
   setup:native.setup,configuration:()=>{try{return native.configuration();}catch(e){return map(e);}},authorizationUrl:(input:Parameters<typeof native.authorizationUrl>[0])=>{try{return native.authorizationUrl(input);}catch(e){return map(e);}},
   exchange:(...args:Parameters<typeof native.exchange>)=>relay(()=>native.exchange(...args)),refresh:(...args:Parameters<typeof native.refresh>)=>relay(()=>native.refresh(...args)),calendars:(...args:Parameters<typeof native.calendars>)=>relay(()=>native.calendars(...args)),busy:(...args:Parameters<typeof native.busy>)=>relay(()=>native.busy(...args)),
   events,
+  dueTasks:(...args:Parameters<typeof native.dueTasks>)=>relay(()=>native.dueTasks(...args)),
   create:(token:string,row:ProjectCalendarReservation,guard:()=>Promise<void>)=>request(row,token,guard,true),
   lookup:async(token:string,row:ProjectCalendarReservation,guard:()=>Promise<void>)=>{const result=await request(row,token,guard,false);if(result&&"created"in result)fail();return result;}
  };

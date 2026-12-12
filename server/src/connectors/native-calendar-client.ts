@@ -1,6 +1,7 @@
 /** Pinned Google Calendar transport. No Gmail/YouTube grant or feature is reused. */
 import { z } from "zod";
 import { verifyGoogleIdToken } from "./google-oidc.js";
+import { GOOGLE_TASKS_ORIGIN, GOOGLE_TASKS_READ_SCOPE, googleTaskWindow, listGoogleDueTasks } from "./google-due-tasks.js";
 import { bookingFail as fail, QuickBookingCalendarSchema, CalendarTokensSchema, type QuickBookingRecord } from "../business-workspaces/quick-booking-schema.js";
 export const NATIVE_CALENDAR_REDIRECT = "https://app.phantomforce.online/app/google-mailbox-callback.html";
 export const NATIVE_CALENDAR_SCOPES = ["openid", "email", "https://www.googleapis.com/auth/calendar.events.owned", "https://www.googleapis.com/auth/calendar.calendarlist.readonly", "https://www.googleapis.com/auth/calendar.freebusy"] as const;
@@ -20,7 +21,7 @@ export function createNativeCalendarClient(options: { fetcher?: typeof fetch; no
   if (!Number.isInteger(timeout) || timeout < 1 || timeout > 10000) fail("BOOKING_INPUT", 400);
   const client = () => { const c = getConfig(); if (!c) return fail("BOOKING_SETUP_REQUIRED"); return configuration.parse(c); };
   async function request(url: string, init: RequestInit, beforeRequest: () => Promise<void>, allow404 = false): Promise<{ status: number; body: Record<string, unknown> }> {
-    const u = new URL(url); if (u.origin !== "https://www.googleapis.com" && url !== "https://oauth2.googleapis.com/token") fail();
+    const u = new URL(url); if (u.origin !== "https://www.googleapis.com" && u.origin !== GOOGLE_TASKS_ORIGIN && url !== "https://oauth2.googleapis.com/token") fail();
     const controller = new AbortController(); let timer: ReturnType<typeof setTimeout> | undefined;
     const operation = (async () => { await beforeRequest();
       const response = await fetcher(url, { ...init, signal: controller.signal, credentials: "omit", redirect: "error", cache: "no-store" });
@@ -52,7 +53,10 @@ export function createNativeCalendarClient(options: { fetcher?: typeof fetch; no
   return {
     setup: () => nativeCalendarSetupStatus(getConfig),
     configuration: client,
-    authorizationUrl(input: { state: string; nonce: string; challenge: string }) { const c = client(); return "https://accounts.google.com/o/oauth2/v2/auth?" + new URLSearchParams({ client_id: c.clientId, redirect_uri: c.redirectUri, response_type: "code", scope: NATIVE_CALENDAR_SCOPES.join(" "), state: input.state, nonce: input.nonce, code_challenge: input.challenge, code_challenge_method: "S256", access_type: "offline", prompt: "consent" }); },
+    authorizationUrl(input: { state: string; nonce: string; challenge: string; includeTasks?: boolean }) {
+      const c = client(), scopes = input.includeTasks ? [...NATIVE_CALENDAR_SCOPES, GOOGLE_TASKS_READ_SCOPE] : NATIVE_CALENDAR_SCOPES;
+      return "https://accounts.google.com/o/oauth2/v2/auth?" + new URLSearchParams({ client_id: c.clientId, redirect_uri: c.redirectUri, response_type: "code", scope: scopes.join(" "), state: input.state, nonce: input.nonce, code_challenge: input.challenge, code_challenge_method: "S256", access_type: "offline", prompt: "consent" });
+    },
     async exchange(input: { clientId: string; code: string; verifier: string; nonce: string }, beforeRequest: () => Promise<void>) {
       const c = client(); if (c.clientId !== input.clientId) fail("BOOKING_CONFLICT", 409);
       const result = await request("https://oauth2.googleapis.com/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded", accept: "application/json" }, body: new URLSearchParams({ grant_type: "authorization_code", client_id: c.clientId, client_secret: c.clientSecret, redirect_uri: c.redirectUri, code: input.code, code_verifier: input.verifier }) }, beforeRequest);
@@ -60,6 +64,9 @@ export function createNativeCalendarClient(options: { fetcher?: typeof fetch; no
       await beforeRequest(); if (!identity.emailVerified || !identity.email) fail("BOOKING_PROVIDER_AUTHORITY"); return { tokens: tokens(result.body), subject: identity.subject, email: identity.email };
     },
     async refresh(clientId: string, refreshToken: string, priorScopes: readonly string[], beforeRequest: () => Promise<void>) { const c = client(); if (c.clientId !== clientId || !NATIVE_CALENDAR_SCOPES.every(s => priorScopes.includes(s))) fail("BOOKING_CONFLICT", 409); const result = await request("https://oauth2.googleapis.com/token", { method: "POST", headers: { "content-type": "application/x-www-form-urlencoded" }, body: new URLSearchParams({ grant_type: "refresh_token", client_id: c.clientId, client_secret: c.clientSecret, refresh_token: refreshToken }) }, beforeRequest); return tokens(result.body, refreshToken, priorScopes); },
+    async dueTasks(accessToken: string, window: ReturnType<typeof googleTaskWindow>, beforeRequest: () => Promise<void>) {
+      return listGoogleDueTasks(window, async url => (await request(url.href, authenticated(accessToken), beforeRequest)).body);
+    },
     async calendars(accessToken: string, beforeRequest: () => Promise<void>) { const { body } = await request(api("users/me/calendarList?minAccessRole=owner&maxResults=100&showDeleted=false"), authenticated(accessToken), beforeRequest);
       if (!Array.isArray(body.items) || body.items.length > 100 || body.nextPageToken) fail("BOOKING_CAPACITY", 409);
       const list = body.items.map(raw => { const i = raw as Record<string, unknown>; if (i.deleted || i.accessRole !== "owner") fail(); return QuickBookingCalendarSchema.parse({ id: i.id, name: i.summaryOverride || i.summary, timezone: i.timeZone, accessRole: i.accessRole }); });

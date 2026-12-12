@@ -57,6 +57,7 @@ import { registerProjectBookingRoutes } from "./business-workspaces/project-book
 import { registerProjectIntelligenceRoutes } from "./business-workspaces/project-intelligence-routes.js";
 import { registerProjectPricingRoutes } from "./business-workspaces/project-pricing-routes.js";
 import { registerProjectCalendarRoutes } from "./business-workspaces/project-calendar-routes.js";
+import { registerDueTaskNotificationRoutes } from "./business-workspaces/due-task-notifications.js";
 import { registerProjectHandoffRoutes } from "./business-workspaces/project-handoff-routes.js";
 import { registerChicagoShotsSourceRoutes } from "./business-workspaces/chicagoshots-source-routes.js";
 import { createProjectBookingProjections } from "./business-workspaces/project-booking-projections.js";
@@ -1144,7 +1145,14 @@ registerQuickBookingRoutes(app);
 registerProjectBookingRoutes(app);
 registerProjectIntelligenceRoutes(app);
 registerProjectPricingRoutes(app);
-registerProjectCalendarRoutes(app);
+const calendarTasks = registerProjectCalendarRoutes(app);
+calendarTasks.startDailyRefresh();
+registerDueTaskNotificationRoutes(app, {
+  readDueCount: async (userId, at) => {
+    const feed = await calendarTasks.readDueTasks(userId, at);
+    return feed.state === "ready" && !feed.truncated ? feed.tasks.length : null;
+  },
+});
 registerProjectHandoffRoutes(app);
 registerChicagoShotsSourceRoutes(app);
 registerNativeGoogleOperatorRoutes(app, { store: nativeGmailService.store, update: nativeGmailService.update, canEdit: nativeGmailService.canEdit, repairRequired: nativeGmailService.repairRequired, maintenanceReady: nativeGmailService.maintenanceReady });

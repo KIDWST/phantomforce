@@ -3,3 +3,47 @@
 @media(max-width:480px){.wcal-day{min-height:60px;padding:7px 4px}.wcal-day-items{display:none}.wcal-day-count{display:inline-block;font-size:11px;color:var(--business-muted,#a8b8d0)}.wcal-legend{gap:9px;font-size:11px}.wcal-weekdays{font-size:11px}.wcal-heading h1{font-size:28px}.wcal-toolbar .business-button{padding:9px 10px}.wcal-item{padding:12px}}
 
 .workspace-calendar [data-wcal-view]{display:grid;gap:14px;min-width:0}.workspace-calendar .business-button{font-size:14px;min-height:42px}.wcal-weekdays{margin-bottom:-10px}
+
+.wcal-tasks {
+  display: grid;
+  gap: .875rem;
+  min-width: 0;
+  padding: clamp(.95rem, 2.4vw, 1.45rem);
+  border: 1px solid var(--business-line, #334158);
+  border-radius: 12px;
+  background: var(--business-panel, #17243e);
+}
+.wcal-tasks-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: start;
+  justify-content: space-between;
+  gap: .65rem 1.25rem;
+}
+.wcal-tasks-heading h2 { font-size: clamp(1.35rem, 2.5vw, 1.65rem); }
+.wcal-tasks-heading p,
+.wcal-task-status { margin: .15rem 0 0; font-size: .875rem; }
+.wcal-tasks [aria-disabled="true"] { cursor: wait; opacity: .65; }
+.wcal-task-list { margin: .65rem 0 0; padding: 0; list-style: none; }
+.wcal-task-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: .25rem .55rem;
+  min-width: 0;
+  padding: .6rem 0;
+  border-top: 1px solid var(--business-line, #334158);
+}
+.wcal-task-row:last-child { padding-bottom: .2rem; }
+.wcal-task-title { font-weight: 650; overflow-wrap: anywhere; min-width: 0; }
+.wcal-task-count {
+  color: var(--business-accent, #8db7ff);
+  font-size: .9em;
+  font-variant-numeric: tabular-nums;
+}
+.wcal-task-due { color: var(--business-muted, #a8b8d0); white-space: nowrap; }
+.wcal-tasks [data-wcal-connect-tasks] { margin-top: .65rem; }
+.wcal-tasks [data-wcal-notifications-mount]:not(:empty) {
+  border-top: 1px solid var(--business-line, #334158);
+  padding-top: .9rem;
+}

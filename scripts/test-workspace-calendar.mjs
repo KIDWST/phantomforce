@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import {workspaceCalendarMonth,workspaceCalendarItems} from '../app/js/workspace-calendar.js';
-import {projectCalendarEventView,createProjectCalendarClient} from '../app/js/project-calendar.js';
+import {projectCalendarEventView,projectCalendarDueTasksView,createProjectCalendarClient} from '../app/js/project-calendar.js';
 import {calendarFixture,reservationFixture,tenant} from './test-project-calendar-client.mjs';
 let checks=0;const check=(value,label)=>{assert(value,label);checks++;};
 const month=workspaceCalendarMonth('2026-11','America/Chicago');
@@ -22,4 +22,30 @@ const calls=[],client=createProjectCalendarClient({getTenant:()=>tenant,getToken
 check(calls.length===0,'client creation does not pull providers');await client.events(december.from,december.to,3);
 check(calls.length===1&&calls[0].url.endsWith('/events')&&calls[0].init.method==='POST'&&JSON.parse(calls[0].init.body).expectedVersion===3,'explicit event read pins native current version and exact month window');
 await assert.rejects(client.events(december.from,'2027-06-01T00:00:00Z',3));checks++;client.destroy();
+const dueTasks={ok:true,tenant_id:tenant,canManage:true,state:'ready',today:'2026-12-12',through:'2026-12-17',
+  observedAt:'2026-12-12T14:00:00Z',truncated:false,tasks:[
+    {id:'deliverable',title:'Convention Video',dueDate:'2026-12-17',daysLeft:5,shortForm:2,longForm:1},
+    {id:'today',title:'Send final cut',dueDate:'2026-12-12',daysLeft:0,shortForm:null,longForm:null},
+  ]};
+const upcoming=projectCalendarDueTasksView(dueTasks);
+check(upcoming.tasks[0].id==='today'&&upcoming.tasks[1].shortForm===2&&upcoming.tasks[1].longForm===1&&Object.isFrozen(upcoming.tasks[0]),'task read orders days and keeps known deliverable counts');
+for(const change of[
+  value=>value.today='2026-02-30',
+  value=>value.tasks[0].daysLeft=6,
+  value=>value.tasks[0].dueDate='2026-12-18',
+  value=>value.tasks[0].shortForm=-1,
+  value=>value.tasks.push({...value.tasks[0]}),
+  value=>value.state='tasks_permission_required',
+  value=>value.canManage=false,
+]){
+  const raw=structuredClone(dueTasks);
+  change(raw);
+  assert.throws(()=>projectCalendarDueTasksView(raw));
+  checks++;
+}
+const taskCalls=[],taskClient=createProjectCalendarClient({getTenant:()=>tenant,getToken:()=> 'synthetic',getSessionId:()=> 'synthetic',getIdentity:()=> 'owner',eventTarget:new EventTarget(),fetcher:async(url,init)=>{taskCalls.push({url,init});return Response.json(dueTasks);}});
+await taskClient.dueTasks();
+await taskClient.dueTasks(true);
+check(taskCalls.map(call=>call.url.split('/').at(-1)).join(' ')==='due-tasks due-tasks?refresh=1'&&taskCalls.every(call=>call.init.method==='GET'&&call.init.headers['x-phantomforce-business']===tenant),'automatic reads and explicit refresh use scoped GET');
+taskClient.destroy();
 console.log(JSON.stringify({ok:true,suite:'workspace-calendar',checks,syntheticOnly:true,providerCalls:0,calendarWrites:0}));

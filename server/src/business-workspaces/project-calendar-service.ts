@@ -1,13 +1,16 @@
 /** Native Calendar custody and full-project reservation state machine. No public/provider automation. */
 import { createHash, randomBytes } from "node:crypto";
+import { GOOGLE_TASKS_READ_SCOPE, googleTaskWindow, type ProjectCalendarDueTaskFeed } from "../connectors/google-due-tasks.js";
 import { createProjectCalendarClient, configuredNativeCalendarClient, NATIVE_CALENDAR_REDIRECT, ProjectCalendarEventsWindowSchema, type ProjectCalendarClient, type NativeCalendarClientConfiguration } from "../connectors/project-calendar-client.js";
 import { ProjectCalendarActorSchema,ProjectCalendarApplicationSchema,ProjectCalendarIntervalSchema,ProjectCalendarError,calendarFail as fail,calendarHash,reservationCommand,reservationEventDigest,type ProjectCalendarActor,type ProjectCalendarDocument,type ProjectCalendarReservation,type CanonicalProjectSubmission } from "./project-calendar-schema.js";
 import type { ProjectCalendarStore } from "./project-calendar-storage.js";
 import type { ProjectIntelligenceSourceReader, IntelligenceSourceView } from "./project-intelligence-schema.js";
 import { projectContentHash, ProjectOpaque } from "./project-booking-schema.js";
 export type ProjectCalendarClientFactory=(configuration:()=>NativeCalendarClientConfiguration|null)=>ProjectCalendarClient;
-export function createProjectCalendarService(options:{store:ProjectCalendarStore;source?:ProjectIntelligenceSourceReader;now?:()=>number;clientFactory?:ProjectCalendarClientFactory;environmentConfiguration?:()=>NativeCalendarClientConfiguration|null;authorizeStanding:(userId:string)=>Promise<boolean>}){
+export type ProjectCalendarDueTaskMemo = { value?: { epoch: string; loadedAt: number; feed: ProjectCalendarDueTaskFeed } };
+export function createProjectCalendarService(options:{store:ProjectCalendarStore;source?:ProjectIntelligenceSourceReader;now?:()=>number;clientFactory?:ProjectCalendarClientFactory;environmentConfiguration?:()=>NativeCalendarClientConfiguration|null;authorizeStanding:(userId:string)=>Promise<boolean>;dueTaskMemo?:ProjectCalendarDueTaskMemo}){
  const store=options.store,source=options.source,now=options.now||Date.now,environment=options.environmentConfiguration||configuredNativeCalendarClient,factory=options.clientFactory||((configuration)=>createProjectCalendarClient({configuration,now})),standing=options.authorizeStanding;
+ const dueTaskMemo = options.dueTaskMemo ?? {};
  const random=()=>randomBytes(32).toString("base64url"),views=new WeakMap<object,{actor:ProjectCalendarActor;version:number;fence:{assertCurrent():void};sourceFence?:{assertCurrent():void};standingUserId?:string}>();
  type Tx=Parameters<Parameters<ProjectCalendarStore["transaction"]>[2]>[0];
  const client=(doc:ProjectCalendarDocument)=>factory(()=>doc.application?{...doc.application,redirectUri:NATIVE_CALENDAR_REDIRECT}:environment());
@@ -26,6 +29,49 @@ export function createProjectCalendarService(options:{store:ProjectCalendarStore
   await guard();if(doc.connection!.tokens.expiresAt<=now()+60000){if(!doc.connection!.tokens.refreshToken)fail("PROJECT_CALENDAR_PROVIDER_AUTHORITY");const tokens=await provider.refresh(doc.connection!.clientId,doc.connection!.tokens.refreshToken!,doc.connection!.tokens.scopes,guard);await guard();doc=await tx.save({...doc,connection:{...doc.connection!,tokens}},budgetGuard?()=>{budgetGuard();sourceFence?.assertCurrent();}:sourceFence?.assertCurrent);}
   return{doc,provider,token:doc.connection!.tokens.accessToken,guard};
  }
+ async function readDueTasks(tx: Tx, userId: string, at: Date, refresh: boolean) {
+  const window = googleTaskWindow(at);
+  const empty = (state: "connection_required" | "tasks_permission_required"): ProjectCalendarDueTaskFeed =>
+    ({ ...window, state, tasks: [], observedAt: null, truncated: false });
+  const initial = tx.doc;
+  const connection = initial.connection;
+  if (!connection || connection.ownerUserId !== userId) return { doc: initial, feed: empty("connection_required") };
+  if (!connection.tokens.refreshToken || !connection.tokens.scopes.includes(GOOGLE_TASKS_READ_SCOPE)) {
+   return { doc: initial, feed: empty("tasks_permission_required") };
+  }
+
+  const deadline = performance.now() + 15000;
+  const guardBudget = () => {
+   if (performance.now() >= deadline) fail("PROJECT_CALENDAR_PROVIDER_UNAVAILABLE");
+  };
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const work = (async () => {
+   const { doc, provider, token, guard } = await access(tx, initial, undefined, guardBudget);
+   const grant = doc.connection!;
+   if (!grant.tokens.refreshToken || !grant.tokens.scopes.includes(GOOGLE_TASKS_READ_SCOPE)) {
+    return { doc, feed: empty("tasks_permission_required") };
+   }
+   const cached = dueTaskMemo.value;
+   const clock = now();
+   if (!refresh && cached?.epoch === doc.epoch && cached.feed.today === window.today &&
+       clock >= cached.loadedAt && clock - cached.loadedAt < 300000) {
+    return { doc, feed: structuredClone(cached.feed) };
+   }
+   if (refresh && cached?.epoch === doc.epoch) delete dueTaskMemo.value;
+   const result = await provider.dueTasks(token, window, guard);
+   await guard();
+   const loadedAt = now();
+   const feed: ProjectCalendarDueTaskFeed = { ...window, state: "ready", observedAt: new Date(loadedAt).toISOString(), ...result };
+   if (!feed.truncated) dueTaskMemo.value = { epoch: doc.epoch, loadedAt, feed: structuredClone(feed) };
+   return { doc, feed };
+  })();
+  try {
+   return await Promise.race([work, new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new ProjectCalendarError("PROJECT_CALENDAR_PROVIDER_UNAVAILABLE")), Math.max(1, deadline - performance.now()));
+   })]);
+  } finally { clearTimeout(timer); }
+ }
+
  async function checkReceipt(tx:Tx,initial:ProjectCalendarDocument,row:ProjectCalendarReservation,sourceFence?:{assertCurrent():void}){
   if(!bound(initial,row))return{doc:initial,row};const credentials=await access(tx,initial,sourceFence);let doc=credentials.doc;
   try{const receipt=await credentials.provider.lookup(credentials.token,row,credentials.guard);await credentials.guard();if(receipt){const next={...row,...receipt,status:"confirmed" as const,lastVerifiedReceipt:receipt,lastError:null,updatedAt:new Date(now()).toISOString()};if(row.status!=="confirmed"||row.verifiedAt!==receipt.verifiedAt)doc=await tx.save({...doc,reservations:doc.reservations.map(r=>r.id===row.id?next:r)},sourceFence?.assertCurrent);return{doc,row:next};}}
@@ -51,18 +97,71 @@ export function createProjectCalendarService(options:{store:ProjectCalendarStore
    })();
    try{return await Promise.race([work,new Promise<never>((_,reject)=>{timer=setTimeout(()=>reject(new ProjectCalendarError("PROJECT_CALENDAR_PROVIDER_UNAVAILABLE")),Math.max(1,remaining()));})]);}finally{clearTimeout(timer);}
   });},
+  dueTasks: (raw: ProjectCalendarActor, refresh = false) => {
+   const actor = actorOf(raw);
+   return store.transaction(actor, "due-tasks", async tx => {
+    const { doc, feed } = await readDueTasks(tx, actor.userId, new Date(now()), refresh);
+    return issued(tx, doc, feed, undefined, doc.connection?.ownerUserId === actor.userId ? actor.userId : undefined);
+   });
+  },
+  standingDueTasks: (userId: string, at = new Date(now())) =>
+   store.transaction(null, "due-tasks", async tx => {
+    const { feed } = await readDueTasks(tx, userId, at, false);
+    return feed;
+   }),
   application:(raw:ProjectCalendarActor,expectedVersion:number,input:unknown)=>{const actor=actorOf(raw),app=ProjectCalendarApplicationSchema.parse(structuredClone(input));return store.transaction(actor,"application",async tx=>{expect(tx.doc,expectedVersion);if(tx.doc.connection||tx.doc.pending)fail("PROJECT_CALENDAR_CONFLICT",409);const doc=await tx.save({...tx.doc,application:app,completed:null});return issued(tx,doc,metadata(doc));});},
-  start:(raw:ProjectCalendarActor,expectedVersion:number)=>{const actor=actorOf(raw);return store.transaction(actor,"start",async tx=>{const provider=client(tx.doc),configuration=provider.configuration(),existing=tx.doc.pending;
-   if(existing&&existing.phase==="pending"&&existing.requestVersion===expectedVersion&&same(existing.actor,actor)&&existing.expiresAt>now()&&existing.configurationDigest===calendarHash(configuration))return issued(tx,tx.doc,{version:tx.doc.version,attemptId:existing.attemptId,state:existing.authorizationState,expiresAt:existing.expiresAt,authorizationUrl:provider.authorizationUrl({state:existing.authorizationState,nonce:existing.nonce,challenge:createHash("sha256").update(existing.verifier).digest("base64url")})});
-   expect(tx.doc,expectedVersion);if(existing?.phase==="exchanging")fail("PROJECT_CALENDAR_CONFLICT",409);const state=random(),nonce=random(),verifier=randomBytes(48).toString("base64url"),attemptId=random(),expiresAt=now()+600000,doc=await tx.save({...tx.doc,pending:{attemptId,actor,clientId:configuration.clientId,configurationDigest:calendarHash(configuration),requestVersion:expectedVersion,authorizationState:state,stateDigest:calendarHash(state),nonce,verifier,phase:"pending",expiresAt}});
-   return issued(tx,doc,{version:doc.version,attemptId,state,expiresAt,authorizationUrl:provider.authorizationUrl({state,nonce,challenge:createHash("sha256").update(verifier).digest("base64url")})});});},
+  start: (raw: ProjectCalendarActor, expectedVersion: number, includeTasks = false) => {
+   const actor = actorOf(raw);
+   return store.transaction(actor, "start", async tx => {
+    const provider = client(tx.doc), configuration = provider.configuration(), existing = tx.doc.pending;
+    if (includeTasks && tx.doc.connection && tx.doc.connection.ownerUserId !== actor.userId) fail("PROJECT_CALENDAR_AUTHORITY", 403);
+    const authorization = (pending: NonNullable<ProjectCalendarDocument["pending"]>) =>
+      provider.authorizationUrl({ state: pending.authorizationState, nonce: pending.nonce,
+       challenge: createHash("sha256").update(pending.verifier).digest("base64url"), includeTasks: pending.includeTasks });
+    if (existing && existing.phase === "pending" && existing.requestVersion === expectedVersion && same(existing.actor, actor) &&
+        existing.expiresAt > now() && existing.configurationDigest === calendarHash(configuration) && Boolean(existing.includeTasks) === includeTasks) {
+     return issued(tx, tx.doc, { version: tx.doc.version, attemptId: existing.attemptId, state: existing.authorizationState,
+      expiresAt: existing.expiresAt, authorizationUrl: authorization(existing) });
+    }
+    expect(tx.doc, expectedVersion);
+    if (existing?.phase === "exchanging") fail("PROJECT_CALENDAR_CONFLICT", 409);
+    const state = random(), nonce = random(), verifier = randomBytes(48).toString("base64url"), attemptId = random(), expiresAt = now() + 600000;
+    const pending = { attemptId, actor, clientId: configuration.clientId, configurationDigest: calendarHash(configuration),
+     requestVersion: expectedVersion, authorizationState: state, stateDigest: calendarHash(state), nonce, verifier, phase: "pending" as const, expiresAt,
+     ...(includeTasks ? { includeTasks: true as const } : {}) };
+    const doc = await tx.save({ ...tx.doc, pending });
+    return issued(tx, doc, { version: doc.version, attemptId, state, expiresAt, authorizationUrl: authorization(pending) });
+   });
+  },
   complete:(raw:ProjectCalendarActor,input:{attemptId:string;state:string;code:string})=>{const actor=actorOf(raw),body=structuredClone(input);return store.transaction(actor,"complete",async tx=>{const old=tx.doc.completed;if(!tx.doc.pending&&old&&same(old.actor,actor)&&old.attemptId===body.attemptId&&old.stateDigest===calendarHash(body.state)&&old.codeDigest===calendarHash(body.code)&&tx.doc.connection?.clientId===old.clientId)return issued(tx,tx.doc,metadata(tx.doc));
    const pending=tx.doc.pending,provider=client(tx.doc);if(!pending||pending.attemptId!==body.attemptId||pending.stateDigest!==calendarHash(body.state)||!same(pending.actor,actor)||pending.phase!=="pending"||pending.expiresAt<=now()||pending.configurationDigest!==calendarHash(provider.configuration()))fail("PROJECT_CALENDAR_CONFLICT",409);
    let doc=await tx.save({...tx.doc,pending:{...pending,phase:"exchanging"}});const guard=async()=>{await tx.admit();tx.head();if(pending.expiresAt<=now()||pending.configurationDigest!==calendarHash(provider.configuration()))fail("PROJECT_CALENDAR_CONFLICT",409);};
-   const exchanged=await provider.exchange({clientId:pending.clientId,nonce:pending.nonce,verifier:pending.verifier,code:body.code},guard),calendars=await provider.calendars(exchanged.tokens.accessToken,guard);await guard();doc=await tx.save({...doc,epoch:random(),pending:null,completed:{attemptId:pending.attemptId,actor,stateDigest:pending.stateDigest,codeDigest:calendarHash(body.code),clientId:pending.clientId},settings:{calendarId:""},connection:{...exchanged,ownerUserId:actor.userId,clientId:pending.clientId,calendars,connectedAt:new Date(now()).toISOString()}});return issued(tx,doc,metadata(doc));});},
+   const exchanged = await provider.exchange({clientId:pending.clientId,nonce:pending.nonce,verifier:pending.verifier,code:body.code},guard);
+   const existing = pending.includeTasks ? doc.connection : null;
+   const completed = { attemptId: pending.attemptId, actor, stateDigest: pending.stateDigest, codeDigest: calendarHash(body.code), clientId: pending.clientId };
+   if (existing) {
+    await guard();
+    if (existing.ownerUserId !== actor.userId || existing.clientId !== pending.clientId || existing.subject !== exchanged.subject) {
+     await tx.save({ ...doc, pending: null });
+     fail("PROJECT_CALENDAR_TASKS_ACCOUNT_MISMATCH", 409);
+    }
+    if (!exchanged.tokens.scopes.includes(GOOGLE_TASKS_READ_SCOPE) || !exchanged.tokens.refreshToken) {
+     doc = await tx.save({ ...doc, pending: null, completed });
+     return issued(tx, doc, metadata(doc));
+    }
+   }
+   const calendars = await provider.calendars(exchanged.tokens.accessToken, guard);
+   await guard();
+   const calendarId = existing && calendars.some(calendar => calendar.id === doc.settings.calendarId) ? doc.settings.calendarId : "";
+   doc = await tx.save({ ...doc, epoch: random(), pending: null, completed, settings: { calendarId }, connection: {
+    ...exchanged, ownerUserId: actor.userId, clientId: pending.clientId, calendars, connectedAt: new Date(now()).toISOString(),
+   } });
+   delete dueTaskMemo.value;
+   return issued(tx, doc, metadata(doc));
+  });},
   calendars:(raw:ProjectCalendarActor,expectedVersion:number)=>{const actor=actorOf(raw);return store.transaction(actor,"calendars",async tx=>{expect(tx.doc,expectedVersion);const credentials=await access(tx,tx.doc),calendars=await credentials.provider.calendars(credentials.token,credentials.guard);await credentials.guard();const doc=await tx.save({...credentials.doc,connection:{...credentials.doc.connection!,calendars},settings:{calendarId:calendars.some(c=>c.id===credentials.doc.settings.calendarId)?credentials.doc.settings.calendarId:""}});return issued(tx,doc,metadata(doc));});},
   settings:(raw:ProjectCalendarActor,expectedVersion:number,calendarId:string)=>{const actor=actorOf(raw);return store.transaction(actor,"settings",async tx=>{expect(tx.doc,expectedVersion);let doc=tx.doc;if(calendarId){const credentials=await access(tx,doc),calendars=await credentials.provider.calendars(credentials.token,credentials.guard);await credentials.guard();if(!calendars.some(c=>c.id===calendarId))fail("PROJECT_CALENDAR_INPUT",400);doc={...credentials.doc,connection:{...credentials.doc.connection!,calendars}};}doc=await tx.save({...doc,settings:{calendarId}});return issued(tx,doc,metadata(doc));});},
-  disconnect:(raw:ProjectCalendarActor,expectedVersion:number)=>{const actor=actorOf(raw);return store.transaction(actor,"disconnect",async tx=>{expect(tx.doc,expectedVersion);const doc=await tx.save({...tx.doc,epoch:random(),pending:null,completed:null,connection:null,settings:{calendarId:""}});return issued(tx,doc,metadata(doc));});},
+  disconnect:(raw:ProjectCalendarActor,expectedVersion:number)=>{const actor=actorOf(raw);return store.transaction(actor,"disconnect",async tx=>{expect(tx.doc,expectedVersion);const doc=await tx.save({...tx.doc,epoch:random(),pending:null,completed:null,connection:null,settings:{calendarId:""}});delete dueTaskMemo.value;return issued(tx,doc,metadata(doc));});},
   reserve:async(raw:ProjectCalendarActor,id:string,body:unknown)=>{const actor=actorOf(raw),input=ProjectCalendarIntervalSchema.parse(structuredClone(body));ProjectOpaque.parse(id);const{view,fence}=await prepared(actor,id),command=reserveCommand(actor,view,input),commandHash=reservationCommand(command);
    return store.transaction(actor,"reserve",async tx=>{fence.assertCurrent();const prior=tx.doc.reservations.find(r=>r.requestId===input.requestId);if(prior){if(prior.commandHash!==commandHash)fail("PROJECT_CALENDAR_CONFLICT",409);const checked=await checkReceipt(tx,tx.doc,prior,fence);return issued(tx,checked.doc,{...metadata(checked.doc),reservation:safe(checked.doc,checked.row),replayed:true},fence);}
     expect(tx.doc,input.expectedVersion);if(tx.doc.reservations.some(r=>r.source.submissionId===id))fail("PROJECT_CALENDAR_CONFLICT",409);if(tx.doc.reservations.length>=1000)fail("PROJECT_CALENDAR_CAPACITY",409);if(Date.parse(input.start)<=now()||Date.parse(input.start)>now()+730*86400000)fail("PROJECT_CALENDAR_INPUT",400);

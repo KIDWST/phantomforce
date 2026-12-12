@@ -1,4 +1,4 @@
-import { session } from "./store.js?v=phantom-live-20261211-296";
+import { session } from "./store.js?v=phantom-live-20261212-297";
 
 const DESKTOP_PROTOCOL = "phantomforce.hermes.extension.v1";
 const BRIDGE_TIMEOUT_MS = 1800;

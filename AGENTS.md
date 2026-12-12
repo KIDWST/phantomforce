@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - ChicagoShots To-do (build297).** Calendar shows incomplete Google Tasks due today through five days out, with source-backed SF/LF counts. The existing account owner explicitly adds read-only Tasks access. A daily Chicago-time refresh and optional per-device count-only phone alerts use the saved workspace authorization.
+
 - **December 11, 2026 - Workspace connection prompts (build296).** ChicagoShots Analytics defaults to Metricool and honors new source choices. Social Accounts loads Metricool first and offers direct provider controls on demand. Connections keeps configured services visible and puts provider discovery behind an explicit choice. Direct analytics distinguishes status checks from provider sign-in. Provider grants remain scoped to their existing workflows.
 
 - **December 9, 2026 - ChicagoShots Studio Metricool (build295).** Studio opens Metricool scheduling and links to the authoritative Social Accounts view. Social Accounts shows which networks the adapter reads alongside the selected brand inventory.
