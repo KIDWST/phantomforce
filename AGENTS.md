@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - Studio social card motion and report analysis (build305).** Channel cards pulse during a verified sync or after a recent report and flip to an on-demand AI summary. Reduced-motion swaps are immediate. If local AI is unavailable, the card labels the result as report analysis.
+
 - **December 12, 2026 - Studio report refresh (build304).** Studio pulls missing or stale reports from linked Metricool accounts on open. Refresh from Metricool requests a fresh report for each connected account and displays refresh failures alongside saved results.
 
 - **December 12, 2026 - Studio becomes ChicagoShots Home (build303).** Studio combines saved Metricool trends, website performance, and workload counts. Campaign, media and publishing tools remain in Studio. The verified platform owner can still open the Command center from the menu.

@@ -10,10 +10,12 @@ import { createMetricoolStore, MetricoolStoreError, type MetricoolActor, type Me
 import { createMetricoolMcpClient, MetricoolMcpError } from "../connectors/metricool-mcp-client.js";
 import { createMetricoolAnalyticsService } from "../connectors/metricool-analytics-service.js";
 import { METRICOOL_NETWORKS, MetricoolDataError } from "../connectors/metricool-analytics-data.js";
+import { createMetricoolSummaryProvider, MetricoolSummaryError } from "../connectors/metricool-summary.js";
 
 export type MetricoolRouteOptions = {
   root?: string; encryption?: MetricoolStoreOptions["encryption"]; now?: () => number;
   client?: ReturnType<typeof createMetricoolMcpClient>;
+  summaryFetcher?: typeof fetch;
   authorize?: (request: FastifyRequest, reply: FastifyReply) => AccessSession | undefined;
   loadCurrentSession?: typeof loadCurrentGmailMailboxSession;
   canWrite?: (session: AccessSession) => boolean | Promise<boolean>;
@@ -26,6 +28,7 @@ const opaque = z.string().regex(/^[A-Za-z0-9_-]{43}$/u), code = z.string().min(1
 export function registerMetricoolAnalyticsRoutes(app: FastifyInstance, options: MetricoolRouteOptions = {}) {
   const authorize = options.authorize || requireAccessSession, loadSession = options.loadCurrentSession || loadCurrentGmailMailboxSession;
   const client = options.client || createMetricoolMcpClient(), injectedWrite = options.canWrite, injectedFacts = options.loadWriteAccess;
+  const summarize = createMetricoolSummaryProvider(options.summaryFetcher);
   async function writable(session: AccessSession, actor: MetricoolActor): Promise<boolean> {
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
@@ -77,6 +80,7 @@ export function registerMetricoolAnalyticsRoutes(app: FastifyInstance, options: 
     }, service: createMetricoolAnalyticsService({ store, client, now: options.now }), canManage };
   }
   function failure(error: unknown, reply: FastifyReply) {
+    if (error instanceof MetricoolSummaryError) return reply.code(error.statusCode).send({ ok: false, code: error.code, error: error.message });
     if (error instanceof z.ZodError) return reply.code(400).send({ ok: false, code: "METRICOOL_INPUT", error: "Check the connection request and try again." });
     if (/^(?:BUSINESS_|INVALID_BUSINESS_SCOPE)/u.test(String((error as { code?: unknown })?.code || ""))) return reply.code(403).send({ ok: false, code: "METRICOOL_AUTHORITY", error: "Current ChicagoShots owner authorization is required." });
     if (error instanceof MetricoolStoreError || error instanceof MetricoolMcpError || error instanceof MetricoolDataError) {
@@ -121,6 +125,23 @@ export function registerMetricoolAnalyticsRoutes(app: FastifyInstance, options: 
   app.post(prefix + "/select", { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(true, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version, brandId: z.string().min(1).max(180) }).strict().parse(request.body); return service.select(actor, body.expectedVersion, body.brandId); }));
   app.post(prefix + "/accounts", { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(true, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version }).strict().parse(request.body); return service.accounts(actor, body.expectedVersion); }));
   app.post(prefix + "/refresh", { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(true, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version, network: z.enum(METRICOOL_NETWORKS) }).strict().parse(request.body); return service.refresh(actor, body.expectedVersion, body.network); }));
+  app.post(prefix + "/summary", { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(true, async (current, request) => {
+    const body = z.object({ expectedVersion: version, network: z.enum(METRICOOL_NETWORKS), observedAt: z.string().max(40).datetime() }).strict().parse(request.body);
+    const snapshot = await current.service.status(current.actor);
+    if (snapshot.connection.version !== body.expectedVersion || snapshot.connection.pending) throw new MetricoolStoreError("METRICOOL_CONFLICT", 409);
+    const report = snapshot.reports.find(value => value.network === body.network);
+    if (!snapshot.connection.selectedBrand || !report || snapshot.connection.networks && !snapshot.connection.networks.includes(body.network)) {
+      throw new MetricoolSummaryError("METRICOOL_SUMMARY_NO_DATA");
+    }
+    if (report.observedAt !== body.observedAt) throw new MetricoolStoreError("METRICOOL_CONFLICT", 409);
+    const assertCurrent = async () => {
+      const fence = await current.store.prepareViewFence(current.actor, body.expectedVersion);
+      await current.assertAuthority();
+      fence.assertCurrent();
+    };
+    const summary = await summarize(body.network, report, assertCurrent);
+    return { connection: { version: body.expectedVersion }, summary: { network: body.network, observedAt: report.observedAt, source: "channel-report", ...summary } };
+  }));
   app.post(prefix + "/videos", { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(true, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version, network: z.enum(METRICOOL_NETWORKS), days: z.union([z.literal(14), z.literal(30), z.literal(90), z.literal(365)]).default(30) }).strict().parse(request.body); return service.videos(actor, body.expectedVersion, body.network, body.days); }));
   app.post(prefix + "/disconnect", { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(true, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version }).strict().parse(request.body); return service.disconnect(actor, body.expectedVersion); }));
 }

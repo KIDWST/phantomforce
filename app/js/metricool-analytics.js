@@ -1,7 +1,7 @@
 /* Native, read-only Metricool authorization and bounded reports. All private
  * state is scoped to this mount/login and stays in memory. */
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261212-304';
-import { mountMetricoolVideoLibrary, parseMetricoolVideos } from './metricool-video-library.js?v=phantom-live-20261212-304';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261212-305';
+import { mountMetricoolVideoLibrary, parseMetricoolVideos } from './metricool-video-library.js?v=phantom-live-20261212-305';
 const TENANT = 'client-chicagoshots', ENDPOINT = '/api/business-workspaces/metricool';
 export const METRICOOL_APP_ORIGIN = 'https://app.phantomforce.online';
 const NETWORKS = Object.freeze({ instagram: 'Instagram', facebook: 'Facebook', youtube: 'YouTube', tiktok: 'TikTok' });
@@ -63,6 +63,14 @@ function startReceipt(value) {
   return Object.freeze({ authorizationUrl: url.href, state, attemptId });
 }
 function parseStart(value, tenant) { envelope(value, tenant); return startReceipt(value); }
+function parseSummary(value, tenant, input) {
+  envelope(value, tenant);
+  const summary = value.summary;
+  if (value.canManage !== true || integer(value.connection?.version) !== input.expectedVersion ||
+      summary?.network !== input.network || summary.source !== 'channel-report' ||
+      !['ai', 'report'].includes(summary.method) || stamp(summary.observedAt) !== input.observedAt) invalid();
+  return { method: summary.method, text: text(summary.text, 640).trim() };
+}
 export function createMetricoolAnalyticsClient(options) {
   const { getTenant, getToken = () => '', getSessionId = () => '', getIdentity, isActive = () => true,
     fetcher = (...args) => fetch(...args), eventTarget = globalThis.window, onInvalidate = () => {} } = options;
@@ -80,9 +88,9 @@ export function createMetricoolAnalyticsClient(options) {
     if (!active()) { invalidate(); throw scopeChanged(); }
     const controller = new AbortController(); controllers.add(controller); let timer, reader;
     const deadline = new Promise((_, reject) => { timer = setTimeout(() => {
-      reject(Object.assign(new Error('Metricool timed out. Try the report again.'), { code: 'metricool_timeout' }));
+      reject(Object.assign(new Error(path === '/summary' ? 'AI timed out. Try the summary again.' : 'Metricool timed out. Try the report again.'), { code: 'metricool_timeout' }));
       controller.abort(); void reader?.cancel().catch(() => {});
-    }, 20000); });
+    }, path === '/summary' ? 35000 : 20000); });
     try {
       return await Promise.race([(async () => {
         const response = await fetcher(ENDPOINT + path, { method: body === undefined ? 'GET' : 'POST', cache: 'no-store', signal: controller.signal,
@@ -98,7 +106,8 @@ export function createMetricoolAnalyticsClient(options) {
           payload = JSON.parse(new TextDecoder('utf8', { fatal: true }).decode(bytes));
         } else { payload = await response.json(); if (new TextEncoder().encode(JSON.stringify(payload)).byteLength > 1024 * 1024) invalid(); }
         if (!active()) { invalidate(); throw scopeChanged(); }
-        const parsed = path === '/start' ? parseStart(payload, tenant) : path === '/videos' ? parseMetricoolVideos(payload, tenant) : parseMetricoolAnalytics(payload, tenant);
+        const parsed = path === '/summary' ? parseSummary(payload, tenant, body)
+          : path === '/start' ? parseStart(payload, tenant) : path === '/videos' ? parseMetricoolVideos(payload, tenant) : parseMetricoolAnalytics(payload, tenant);
         if (!active()) { invalidate(); throw scopeChanged(); } return parsed;
       })(), deadline]);
     } catch (error) {
@@ -115,6 +124,10 @@ export function createMetricoolAnalyticsClient(options) {
     accounts: expectedVersion => request('/accounts', { expectedVersion: version(expectedVersion) }),
     select: (expectedVersion, brandId) => request('/select', { expectedVersion: version(expectedVersion), brandId: opaque(brandId, 180) }),
     refresh: (expectedVersion, network) => { if (!Object.hasOwn(NETWORKS, network)) invalid(); return request('/refresh', { expectedVersion: version(expectedVersion), network }); },
+    summary(expectedVersion, network, observedAt) {
+      if (!Object.hasOwn(NETWORKS, network)) invalid();
+      return request('/summary', { expectedVersion: version(expectedVersion), network, observedAt: stamp(observedAt) });
+    },
     videos: (expectedVersion, network, days = 30) => { if (!Object.hasOwn(NETWORKS, network) || ![14, 30, 90, 365].includes(days)) invalid(); return request('/videos', { expectedVersion: version(expectedVersion), network, days }); },
     disconnect: expectedVersion => request('/disconnect', { expectedVersion: version(expectedVersion) }), destroy: () => stop(null, false) };
 }

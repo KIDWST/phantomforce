@@ -46,8 +46,8 @@ const eventTarget = new EventTarget();
 const createMount = () => ({
   isConnected: true, ownerDocument: { activeElement: null }, classList: { add() {} },
   querySelector: selector => selector.includes('refresh') ? (controls.refresh ??= {}) : null,
-  querySelectorAll: () => Object.keys({ views: 0, reach: 0, audience: 0 }).map(key =>
-    controls[key] ??= { dataset: { csGrowthMetric: key } }),
+  querySelectorAll: selector => selector === '[data-cs-growth-metric]' ? Object.keys({ views: 0, reach: 0, audience: 0 }).map(key =>
+    controls[key] ??= { dataset: { csGrowthMetric: key } }) : [],
   replaceChildren() { this.innerHTML = ''; },
 });
 const mount = createMount();

@@ -1,0 +1,298 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { createServer } from 'node:http';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+// Real Studio JS and CSS in a fresh headless browser. All API responses are synthetic.
+const root = fileURLToPath(new URL('../', import.meta.url));
+const artifacts = path.join(root, 'tmp', 'chicagoshots-studio-cards', new Date().toISOString().replace(/[:.]/gu, '-'));
+const chrome = [process.env.CHROME_PATH, 'C:/Program Files/Google/Chrome/Application/chrome.exe', '/usr/bin/google-chrome', '/usr/bin/chromium'].filter(Boolean).find(existsSync);
+assert.ok(chrome, 'Chrome is required for the isolated Studio fixture.');
+mkdirSync(artifacts, { recursive: true });
+const profile = path.join(artifacts, 'browser-profile');
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+const fixture = `<!doctype html><html lang="en" data-command-os="2040" data-business="client-chicagoshots">
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<link rel="stylesheet" href="/app/phantom.css">
+<link rel="stylesheet" href="/app/enterprise-workspace.css">
+<link rel="stylesheet" href="/app/chicagoshots-studio.css">
+<style>body{margin:0;background:#0d0d0e}main{box-sizing:border-box;width:100%;max-width:1180px;margin:auto;padding:12px}</style>
+<main id="mount"></main>
+<script type="module">
+import { mountChicagoShotsDashboard } from '/app/js/chicagoshots-dashboard.js';
+const tenant = 'client-chicagoshots';
+const prefix = '/api/business-workspaces/metricool';
+const brand = { id: 'fixture-brand', name: 'ChicagoShots test brand' };
+const oldStamp = '2026-12-12T17:00:00.000Z';
+const newStamp = '2026-12-12T19:00:00.000Z';
+const flags = new URL(location.href).searchParams;
+const sparse = flags.has('sparse');
+const canManage = !flags.has('readonly');
+const networks = sparse ? ['instagram', 'facebook', 'youtube'] : ['instagram', 'facebook'];
+function buildReport(network, observedAt = oldStamp) {
+  const id = { instagram: 'IGEV05', facebook: 'FBEV49' }[network];
+  return {
+    network, from: '2026-11-28', to: '2026-12-11', observedAt, partial: false,
+    columns: [{ id: 'date', label: 'Date' }, { id, label: 'Views' }],
+    rows: Array.from({ length: 14 }, (_, index) => [
+      new Date(Date.UTC(2026, 10, 28 + index)).toISOString().slice(0, 10), index < 7 ? 24 : 30,
+    ]),
+  };
+}
+let reports = [buildReport('instagram'), buildReport('facebook', sparse ? '2026-12-09T17:00:00.000Z' : oldStamp)];
+const qa = window.qa = { calls: [], version: 12, tenant, holdInstagramRefresh: false, releaseRefresh: null, pending: [] };
+function snapshot() {
+  return { ok: true, tenant_id: tenant, canManage, connection: {
+    state: 'ready', version: qa.version, brands: [brand], selectedBrand: brand,
+    lastRefreshedAt: reports[0].observedAt, pending: false, networks,
+  }, report: reports[0], reports };
+}
+qa.controller = mountChicagoShotsDashboard(document.querySelector('#mount'), {
+  getTenant: () => qa.tenant, getToken: () => 'fixture-token',
+  getSessionId: () => 'fixture-session', getIdentity: () => 'fixture-owner',
+  isActive: () => true, now: () => Date.parse('2026-12-12T20:00:00.000Z'), eventTarget: window,
+  windowObject: { location: { origin: sparse ? location.origin : 'https://app.phantomforce.online' } },
+  fetcher: async (url, options) => {
+    const { method, headers, signal } = options;
+    const body = options.body ? JSON.parse(options.body) : null;
+    qa.calls.push({ url, method, body, headers });
+    if (headers['x-phantomforce-business'] !== tenant || headers.Authorization !== 'Bearer fixture-token' ||
+      headers['x-phantomforce-session'] !== 'fixture-session') return Response.json({ ok: false }, { status: 403 });
+    if (url === prefix && method === 'GET') return Response.json(snapshot());
+    if (body?.expectedVersion !== qa.version) return Response.json({ ok: false }, { status: 409 });
+    if (url === prefix + '/accounts') {
+      qa.version++;
+      return Response.json(snapshot());
+    }
+    if (url === prefix + '/refresh') {
+      if (qa.holdInstagramRefresh && body.network === 'instagram') {
+        qa.holdInstagramRefresh = false;
+        await new Promise(resolve => { qa.releaseRefresh = resolve; });
+      }
+      qa.version++;
+      reports = reports.map(report => report.network === body.network ? buildReport(body.network, newStamp) : report);
+      return Response.json(snapshot());
+    }
+    if (url === prefix + '/summary') {
+      const { network, observedAt } = body;
+      const version = qa.version;
+      return new Promise(resolve => qa.pending.push({
+        signal, finish(text, overrides = {}) {
+          resolve(Response.json({ ok: true, tenant_id: tenant, canManage: true, connection: { version },
+            summary: { network, observedAt, text, source: 'channel-report', method: 'ai', ...overrides } }));
+        },
+      }));
+    }
+    return Response.json({ ok: false }, { status: 404 });
+  },
+});
+</script></html>`;
+const styles = new Set(['/app/phantom.css', '/app/enterprise-workspace.css', '/app/chicagoshots-studio.css']);
+const server = createServer((request, response) => {
+  const url = new URL(request.url, 'http://127.0.0.1');
+  if (url.pathname === '/') {
+    response.setHeader('content-type', 'text/html');
+    response.end(fixture);
+    return;
+  }
+  if (styles.has(url.pathname) || /^\/app\/js\/[\w.-]+\.js$/u.test(url.pathname)) {
+    const file = path.join(root, '.' + url.pathname);
+    if (existsSync(file)) {
+      response.setHeader('content-type', url.pathname.endsWith('.js') ? 'text/javascript' : 'text/css');
+      response.end(readFileSync(file));
+      return;
+    }
+  }
+  response.writeHead(url.pathname === '/favicon.ico' ? 204 : 404).end();
+});
+await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+const origin = 'http://127.0.0.1:' + server.address().port;
+const browser = spawn(chrome, ['--headless=new', '--remote-debugging-port=0', '--remote-allow-origins=*',
+  '--user-data-dir=' + profile, '--disable-extensions', '--disable-background-networking',
+  '--disable-component-update', '--no-first-run', '--no-default-browser-check', 'about:blank'],
+  { windowsHide: true, stdio: 'ignore' });
+let socket, requestsSent = 0, checks = 0;
+const callHandlers = new Map();
+const errors = [];
+const external = [];
+
+function send(method, params = {}) {
+  return new Promise((resolve, reject) => {
+    const id = ++requestsSent;
+    const timeout = setTimeout(() => {
+      callHandlers.delete(id);
+      reject(new Error('Browser command timed out: ' + method));
+    }, 10000);
+    callHandlers.set(id, message => {
+      clearTimeout(timeout);
+      if (message.error) reject(new Error(method + ' failed: ' + message.error.message));
+      else resolve(message.result);
+    });
+    socket.send(JSON.stringify({ id, method, params }));
+  });
+}
+
+async function evaluate(expression) {
+  const result = await send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+  assert.ok(!result.exceptionDetails, result.exceptionDetails?.exception?.description);
+  return result.result.value;
+}
+
+async function until(expression, label) {
+  for (let attempt = 0; attempt < 120; attempt++) {
+    if (await evaluate(expression)) { checks++; return; }
+    await pause(30);
+  }
+  assert.fail(label);
+}
+
+async function check(expression, label) {
+  assert.ok(await evaluate(expression), label);
+  checks++;
+}
+
+async function press(key, code, keyCode) {
+  await send('Input.dispatchKeyEvent', { type: 'keyDown', key, code, windowsVirtualKeyCode: keyCode, ...(key === 'Enter' ? { text: '\r' } : {}) });
+  await send('Input.dispatchKeyEvent', { type: 'keyUp', key, code, windowsVirtualKeyCode: keyCode });
+}
+
+async function visit(width, reduced, suffix = '') {
+  await send('Emulation.setDeviceMetricsOverride', { width, height: 830, deviceScaleFactor: 1, mobile: false });
+  await send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: reduced ? 'reduce' : 'no-preference' }] });
+  const params = new URLSearchParams(suffix);
+  params.set('view', String(width));
+  const query = '?' + params.toString();
+  await send('Page.navigate', { url: origin + '/' + query });
+  await until('location.search === ' + JSON.stringify(query) + ' && document.querySelectorAll(".cs-growth-card").length >= 2', 'Studio cards rendered.');
+  await evaluate(`window.card = (network = 'instagram') => document.querySelector('.cs-growth-card[data-network=' + network + ']');
+    window.flip = (network) => card(network).querySelector('[data-cs-growth-flip]');
+    window.generate = (network) => card(network).querySelector('[data-cs-growth-generate]');
+    window.summary = (network) => card(network).querySelector('[data-cs-growth-summary]');
+    window.summaryCalls = () => qa.calls.filter(row => row.url.endsWith('/summary'));`);
+}
+
+async function capture(label) {
+  const result = await send('Page.captureScreenshot', { format: 'png' });
+  writeFileSync(path.join(artifacts, label + '.png'), Buffer.from(result.data, 'base64'));
+}
+
+try {
+  const portFile = path.join(profile, 'DevToolsActivePort');
+  for (let attempt = 0; attempt < 120 && !existsSync(portFile); attempt++) await pause(50);
+  assert.ok(existsSync(portFile), 'Owned Chrome profile started.');
+  const debug = 'http://127.0.0.1:' + readFileSync(portFile, 'utf8').split('\n')[0];
+  const target = await fetch(debug + '/json/new?about:blank', { method: 'PUT' }).then(response => response.json());
+  socket = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    socket.addEventListener('open', resolve, { once: true });
+    socket.addEventListener('error', reject, { once: true });
+  });
+  socket.addEventListener('message', event => {
+    const message = JSON.parse(event.data);
+    if (message.id) { callHandlers.get(message.id)?.(message); callHandlers.delete(message.id); }
+    if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.text);
+    if (message.method === 'Fetch.requestPaused') {
+      const { requestId, request: { url } } = message.params;
+      const allowed = url.startsWith(origin + '/') || url === 'about:blank' || url.startsWith('data:');
+      if (!allowed) external.push(url);
+      void send(allowed ? 'Fetch.continueRequest' : 'Fetch.failRequest',
+        { requestId, ...(allowed ? {} : { errorReason: 'BlockedByClient' }) }).catch(error => errors.push(error.message));
+    }
+  });
+  await send('Page.enable');
+  await send('Runtime.enable');
+  await send('Fetch.enable', { patterns: [{ urlPattern: '*' }] });
+  await send('Emulation.setFocusEmulationEnabled', { enabled: true });
+
+  for (const [width, reduced] of [[320, false], [390, true], [1440, false]]) {
+    await visit(width, reduced);
+    await check('qa.calls.length === 1 && qa.calls[0].method === "GET" && summaryCalls().length === 0', 'Opening fresh Studio cards only reads saved reports.');
+    await check(`card().querySelector('.cs-growth-live[data-state=fresh]').textContent.includes('Recently synced') &&
+      document.querySelectorAll('.cs-growth-live-dot').length === 2 &&
+      document.documentElement.scrollWidth <= innerWidth`, 'Fresh graphs have truthful markers and fit the viewport.');
+    await check("(getComputedStyle(card().querySelector('.cs-growth-live-dot'), '::after').animationName === 'none') === " + reduced, 'Freshness animation follows the motion preference.');
+    await check(`flip().getAttribute('aria-expanded') === 'false' &&
+      document.getElementById(flip().getAttribute('aria-controls')) === card().querySelector('.cs-growth-back') &&
+      card().querySelector('.cs-growth-back').inert && card().querySelector('.cs-growth-back').getAttribute('aria-hidden') === 'true'`, 'An accessible button controls the initially inert card back.');
+    await evaluate('flip().focus()');
+    await press('Enter', 'Enter', 13);
+    await until(`card().dataset.flipped === 'true' && flip().getAttribute('aria-expanded') === 'true'`, 'Keyboard opened the summary face.');
+    await check(`document.activeElement === flip() && card().querySelector('.cs-growth-front').inert &&
+      card().querySelector('.cs-growth-front').getAttribute('aria-hidden') === 'true' &&
+      !card().querySelector('.cs-growth-back').inert && card('facebook').dataset.flipped !== 'true' &&
+      summaryCalls().length === 0`, 'A keyboard flip preserves focus and scope without asking the AI.');
+    await press('Tab', 'Tab', 9);
+    await check('document.activeElement === generate()', 'Tab enters the visible summary actions.');
+    if (reduced) await check('card().getAnimations({ subtree: true }).length === 0', 'Reduced motion suppresses card transition and pulse.');
+    await press('Enter', 'Enter', 13);
+    await until('qa.pending.length === 1', 'Explicit keyboard generation reached the isolated endpoint.');
+    await evaluate('generate().click()');
+    await check('summaryCalls().length === 1 && generate().getAttribute("aria-disabled") === "true"', 'A pending summary blocks duplicate generation.');
+    await check(`JSON.stringify(summaryCalls()[0].body) === JSON.stringify({
+        expectedVersion: 12, network: 'instagram', observedAt: '2026-12-12T17:00:00.000Z'
+      }) && summaryCalls()[0].method === 'POST'`, 'The request sends only the saved report reference.');
+    await evaluate(`qa.pending[0].finish('Instagram views rose in the fixture <img src=x onerror=window.injected=true>.')`);
+    await until('summary()?.textContent.includes("Instagram views rose")', 'The summary appeared on the Instagram back.');
+    await check(`!card().querySelector('img') && !window.injected && !summary('facebook')?.textContent.includes('Instagram views rose') &&
+      document.documentElement.scrollWidth <= innerWidth`, 'Summary output stays plain text, scoped, and readable at the fixture width.');
+    await check('generate().hidden && getComputedStyle(generate()).display === "none"', 'Completed summaries hide the Generate button without a blank control.');
+    await evaluate('flip().click(); flip().click()');
+    await check('summary().textContent.includes("Instagram views rose") && summaryCalls().length === 1', 'The same report reuses its mounted summary.');
+    await pause(350);
+    await capture('summary-' + width);
+  }
+
+  await evaluate(`qa.holdInstagramRefresh = true; document.querySelector('[data-cs-growth-refresh]').click()`);
+  await until('typeof qa.releaseRefresh === "function"', 'Instagram refresh reached the held fixture.');
+  await check(`card().querySelector('.cs-growth-live[data-state=refreshing]').textContent.includes('Syncing') &&
+    card('facebook').querySelector('.cs-growth-live[data-state=fresh]')`, 'The syncing marker only describes the account being refreshed.');
+  await evaluate('qa.releaseRefresh()');
+  await until('qa.version === 15 && !document.querySelector("[data-cs-growth-refresh]").disabled', 'Both refreshes finished.');
+  await check('!card().textContent.includes("Instagram views rose")', 'A newer report retires its old summary.');
+  await evaluate('if (card().dataset.flipped !== "true") flip().click(); generate().click()');
+  await until('qa.pending.length === 2 && summaryCalls()[1].body.observedAt === "2026-12-12T19:00:00.000Z"', 'A fresh report uses its new timestamp.');
+  await evaluate('qa.pending[1].finish("Wrong channel result", { network: "facebook" })');
+  await until('generate() && !generate().hidden && generate().getAttribute("aria-disabled") === "false"', 'Mismatched summary rejected and can be retried.');
+  await check('!document.getElementById("mount").textContent.includes("Wrong channel result")', 'A mismatched response cannot populate any card.');
+  await evaluate('generate().click()');
+  await until('qa.pending.length === 3', 'The user can retry a rejected result.');
+  await evaluate(`qa.tenant = 'phantomforce-internal';
+    window.dispatchEvent(new Event('pf:business-switch-start'));
+    qa.pending[2].finish('Response from prior scope')`);
+  await until('qa.pending[2].signal.aborted && !document.querySelector(".cs-growth-card")', 'Switching businesses aborts and removes the private summary request.');
+  await check('!document.body.textContent.includes("Response from prior scope")', 'Late content from an old workspace is discarded.');
+
+  await visit(1440, false, '?fallback');
+  await evaluate('flip().click(); generate().click()');
+  await until('qa.pending.length === 1', 'Explicit generation reached the summary endpoint.');
+  await evaluate("qa.pending[0].finish('Report comparison from saved values.', { method: 'report' })");
+  await until('summary()?.textContent.includes("Report comparison from saved values")', 'Report analysis appeared when AI was unavailable.');
+  await check('card().querySelector("h4").textContent === "Report analysis" && generate().textContent === "Try AI again" && summaryCalls().length === 1', 'Report analysis is labeled and offers an explicit AI retry.');
+  await evaluate('flip().click(); flip().click()');
+  await check('summary().textContent.includes("Report comparison from saved values") && summaryCalls().length === 1', 'Reopening preserves the report analysis without an automatic AI request.');
+  await evaluate('generate().click()');
+  await until('qa.pending.length === 2', 'Explicit retry requested an AI summary.');
+  await evaluate('qa.pending[1].finish("AI summary from saved values.")');
+  await until('summary()?.textContent.includes("AI summary from saved values")', 'AI retry replaced the report analysis.');
+  await check('card().querySelector("h4").textContent === "AI summary" && generate().hidden && summaryCalls().length === 2', 'Successful AI retry restores the AI label and hides the retry action.');
+
+  await visit(390, true, '?sparse');
+  await check(`card('instagram').querySelector('.cs-growth-live[data-state=fresh]') &&
+    !card('facebook').querySelector('.cs-growth-live') && !card('youtube').querySelector('.cs-growth-live')`, 'Stale and missing reports have no activity badge.');
+  await evaluate('flip("youtube").click()');
+  await check('generate("youtube").hidden && summary("youtube").textContent.includes("measured values") && !summaryCalls().length', 'An empty report explains the data requirement.');
+  await visit(390, true, '?readonly');
+  await evaluate('flip().click()');
+  await check('generate().hidden && summary().textContent.includes("owners and administrators") && !summaryCalls().length', 'Read-only workspace members cannot initiate generation.');
+  assert.deepEqual(errors, [], 'No browser errors.');
+  assert.deepEqual(external, [], 'Fixture browser only made loopback requests.');
+  console.log(JSON.stringify({ ok: true, checks, viewports: [320, 390, 1440], syntheticOnly: true, artifacts }));
+} finally {
+  socket?.close();
+  browser.kill();
+  server.closeAllConnections();
+  server.close();
+}

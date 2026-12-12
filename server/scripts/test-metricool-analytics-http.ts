@@ -43,8 +43,40 @@ const client = {
     };
   },
 } as unknown as ReturnType<typeof createMetricoolMcpClient>;
+let localAvailable = true, invalidLocalAnswer = false, revokeAfterSummary = false;
+let summaryInferences = 0, modelChecks = 0;
+let waitForModel: Promise<void> | null = null, modelEntered: (() => void) | null = null;
+const summaryFetcher: typeof fetch = async (url, init) => {
+  assert.equal(init?.credentials, "omit");
+  assert.equal(init?.redirect, "error");
+  assert(!new Headers(init?.headers).has("authorization"));
+  if (String(url) === "http://127.0.0.1:11434/api/tags") {
+    modelChecks++;
+    return Response.json({ models: localAvailable ? [
+      { name: "synthetic-local:latest", size: 2500000000 },
+      { name: "phantom:latest", size: 2500000000, remote_host: "https://example.invalid" },
+      { name: "phantom-v1:latest", size: 1100 },
+    ] : [] });
+  }
+  assert.equal(String(url), "http://127.0.0.1:11434/api/chat");
+  summaryInferences++;
+  const payload = JSON.parse(String(init?.body));
+  assert.equal(payload.model, "synthetic-local:latest");
+  assert(!Object.hasOwn(payload, "tools"));
+  assert(!/fixture-access-private|fixture-refresh-private|synthetic-ig|synthetic-metricool-owner|ChicagoShots/u.test(String(init?.body)));
+  const proof = JSON.parse(payload.messages[1].content);
+  const views = proof.evidence.find((row: { label: string }) => row.label === "Views");
+  assert.equal(proof.network, "instagram");
+  assert.deepEqual(views.points.slice(-2), [{ date: "2026-12-01", value: null }, { date: "2026-12-02", value: 2 }]);
+  modelEntered?.();
+  await waitForModel;
+  if (revokeAfterSummary) live = false;
+  return Response.json({ model: payload.model, done: true, done_reason: "stop", message: {
+    role: "assistant", content: JSON.stringify({ observation: invalidLocalAnswer ? 999 : 0, experiment: "repeats" }),
+  } });
+};
 const app = Fastify({ logger: false });
-registerMetricoolAnalyticsRoutes(app, { root, now: () => at, encryption: async () => ({ secret: "synthetic-key-material-".repeat(4), keyId: "synthetic-key" }), client,
+registerMetricoolAnalyticsRoutes(app, { root, now: () => at, encryption: async () => ({ secret: "synthetic-key-material-".repeat(4), keyId: "synthetic-key" }), client, summaryFetcher,
   authorize(request, reply) { if (request.headers.authorization !== "Bearer synthetic-owner") { reply.code(401).send({ ok: false }); return undefined; } return owner(); },
   loadCurrentSession: async id => live && id === sessionId ? owner() : undefined, canWrite: () => entitlement });
 const prefix = "/api/business-workspaces/metricool", headers = { authorization: "Bearer synthetic-owner", "x-phantomforce-business": "client-chicagoshots", origin: "https://app.phantomforce.online", "content-type": "application/json" };
@@ -84,6 +116,61 @@ assert(!/fixture-access-private|fixture-refresh-private|codeVerifier|synthetic-o
 assert.equal(response.headers["cache-control"], "private, no-store");
 entitlement = false; const readOnly = await get(); assert.equal(readOnly.statusCode, 200); assert.equal(parseMetricoolAnalytics(readOnly.json()).canManage, false); assert(readOnly.json().report);
 assert.equal((await post("/refresh", { expectedVersion: body.connection.version, network: "instagram" })).statusCode, 403); entitlement = true;
+const summaryRequest = { expectedVersion: body.connection.version, network: "instagram", observedAt: body.report.observedAt };
+const metricoolCallsBeforeSummary = calls;
+assert.equal((await post("/summary", { ...summaryRequest, report: { rows: [[99]] } })).statusCode, 400);
+assert.equal((await post("/summary", summaryRequest, { authorization: "" })).statusCode, 401);
+assert.equal((await post("/summary", summaryRequest, { origin: "https://attacker.invalid" })).statusCode, 403);
+assert.equal((await post("/summary", { ...summaryRequest, expectedVersion: staleVersion })).statusCode, 409);
+assert.equal((await post("/summary", { ...summaryRequest, observedAt: "2026-12-03T17:00:00.000Z" })).statusCode, 409);
+const emptySummary = await post("/summary", { ...summaryRequest, network: "youtube" });
+assert.equal(emptySummary.statusCode, 422);
+assert.equal(emptySummary.json().code, "METRICOOL_SUMMARY_NO_DATA");
+assert.equal(modelChecks, 0);
+assert.equal(summaryInferences, 0);
+
+const studioSummary = await post("/summary", summaryRequest);
+assert.equal(studioSummary.statusCode, 200, studioSummary.body);
+assert.equal(studioSummary.headers["cache-control"], "private, no-store");
+assert.deepEqual(studioSummary.json().connection, { version: summaryRequest.expectedVersion });
+assert.deepEqual(studioSummary.json().summary, {
+  network: summaryRequest.network, observedAt: summaryRequest.observedAt, source: "channel-report", method: "ai",
+  text: "The latest reported views value was 2 on Dec 2. Metricool reported this measure on 1 of 14 days. Track a few more comparable uploads and review their individual results before repeating a format.",
+});
+
+localAvailable = false;
+const unavailableSummary = await post("/summary", summaryRequest);
+assert.equal(unavailableSummary.statusCode, 200);
+assert.equal(unavailableSummary.json().summary.method, "report");
+assert.equal(unavailableSummary.json().summary.text, "The latest reported views value was 2 on Dec 2. Metricool reported this measure on 1 of 14 days.");
+assert.equal(summaryInferences, 1);
+localAvailable = true;
+invalidLocalAnswer = true;
+assert.equal((await post("/summary", summaryRequest)).json().summary.method, "report");
+invalidLocalAnswer = false;
+
+let releaseModel: () => void = () => {};
+waitForModel = new Promise<void>(resolve => { releaseModel = resolve; });
+const entered = new Promise<void>(resolve => { modelEntered = resolve; });
+const busyModel = post("/summary", summaryRequest);
+await entered;
+const busySummary = await post("/summary", summaryRequest);
+assert.equal(busySummary.statusCode, 429);
+assert.equal(busySummary.json().code, "METRICOOL_SUMMARY_BUSY");
+releaseModel();
+assert.equal((await busyModel).statusCode, 200);
+waitForModel = null;
+modelEntered = null;
+
+revokeAfterSummary = true;
+const revokedSummary = await post("/summary", summaryRequest);
+assert.equal(revokedSummary.statusCode, 403);
+assert(!revokedSummary.body.includes("latest reported"));
+live = true;
+revokeAfterSummary = false;
+assert.equal(calls, metricoolCallsBeforeSummary, "Report summaries only read saved Metricool data");
+assert.equal((await get()).json().connection.version, summaryRequest.expectedVersion, "Report summaries preserve the exact custody version");
+
 const afterRefresh = calls; assert.equal((await post("/refresh", { expectedVersion: staleVersion, network: "instagram" })).statusCode, 409); assert.equal(calls, afterRefresh);
 response = await post("/refresh", { expectedVersion: body.connection.version, network: "facebook" }); assert.equal(response.statusCode, 200, response.body); body = response.json();
 assert.deepEqual(body.reports.map((report: { network: string }) => report.network), ["instagram", "facebook"]);
