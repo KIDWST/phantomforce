@@ -346,6 +346,44 @@ try {
   check(windowCounts.sportsMultiDateSubmissions === 2 && windowCounts.sportsDateRangeSubmissions === coveredCounts.sportsDateRangeSubmissions,
     "multi-date includes the exact cutoff, excludes older and future rows, and stays counted after review");
 
+  const oneDayMs = 24 * 60 * 60 * 1000;
+  const expiredRequest = { ...coverageRequest, idempotencyKey: "synthetic-expired-unseen", startedAt: now - oneDayMs - 1 };
+  const beforeExpiry = await readFile(filename);
+  r = await sendCoverage(expiredRequest);
+  check(r.statusCode === 409 && r.json().code === "PROJECT_BOOKING_EXPIRED" && !Object.hasOwn(r.json(), "submission") &&
+    r.headers["access-control-allow-origin"] === publicHeaders.origin && r.headers["cache-control"] === "no-store" &&
+    !r.body.includes(coverageRequest.answers.email) && !r.body.includes("sportsCoverage"),
+    "a valid unseen request just beyond 24 hours returns only the public expiry verdict");
+  r = await sendCoverage({ ...expiredRequest, answers: { ...expiredRequest.answers, request_kind: "Conference or event" } });
+  check(r.statusCode === 400 && r.json().code === "PROJECT_BOOKING_INPUT", "invalid answers still receive an input verdict even when old");
+  r = await sendCoverage({ ...body, idempotencyKey: "synthetic-expired-stale-form", startedAt: expiredRequest.startedAt });
+  check(r.statusCode === 409 && r.json().code === "PROJECT_BOOKING_CONFLICT", "an old request with a stale form still receives the form conflict");
+  for (const elapsed of [-1, 1499]) {
+    r = await sendCoverage({ ...expiredRequest, startedAt: now - elapsed });
+    check(r.statusCode === 400 && r.json().code === "PROJECT_BOOKING_INPUT", "future or too-fast requests still receive the minimum age rejection");
+  }
+  r = await sendCoverage({ ...coverageRequest, startedAt: expiredRequest.startedAt });
+  check(r.statusCode === 200 && r.json().replayed === true && r.json().submission.id === multiId,
+    "a committed coverage request still returns its exact receipt beyond 24 hours");
+  r = await sendCoverage({ ...coverageRequest, startedAt: expiredRequest.startedAt, sportsCoverage: "single-game" });
+  check(r.statusCode === 409 && r.json().code === "PROJECT_BOOKING_CONFLICT",
+    "changed coverage on an old committed key remains an idempotency conflict");
+  check((await readFile(filename)).equals(beforeExpiry), "expiry and other rejected attempts leave the encrypted journal unchanged");
+
+  r = await sendCoverage({ ...expiredRequest, idempotencyKey: "synthetic-expiry-day-boundary", startedAt: now - oneDayMs });
+  check(r.statusCode === 201 && r.json().submission.id !== multiId, "an unseen valid request exactly 24 hours old is accepted");
+  const reviewedReceipt = await sendCoverage({ ...expiredRequest, idempotencyKey: "synthetic-expiry-reviewed-fresh", startedAt: now - 1500,
+    answers: { ...expiredRequest.answers, project_brief: "A newly reviewed synthetic multi-game brief." } });
+  const reviewedSubmissionId = reviewedReceipt.json().submission?.id;
+  check(reviewedReceipt.statusCode === 201 && reviewedSubmissionId !== multiId && !reviewedReceipt.body.includes("sportsCoverage"),
+    "a newly reviewed request with a new key is accepted at the exact minimum elapsed time");
+  r = await app.inject({ url: privatePath + "/submissions/" + reviewedSubmissionId, headers: privateHeaders });
+  check(r.statusCode === 200 && r.json().submission.sportsCoverage === "multi-date" &&
+    r.json().submission.answers.project_brief === "A newly reviewed synthetic multi-game brief.",
+    "the fresh reviewed request preserves its saved coverage and reviewed answers");
+  check((await readCounts()).totalSubmissions === windowCounts.totalSubmissions + 2,
+    "only the confirmed boundary and fresh requests added a record");
+
   const siteSource = process.env.PHANTOMFORCE_CHICAGOSHOTS_PROJECT_SOURCE;
   if (siteSource) { const site = await import("data:text/javascript;base64," + Buffer.from(await readFile(siteSource, "utf8")).toString("base64")); check(site.parseProjectBookingForm(config).digest === config.form.digest, "actual website parser accepts real published schema"); check(site.parseProjectBookingReceipt(receipt, config.form.version).status === "requested", "actual website parser accepts real private acknowledgement DTO"); }
   ui.destroy(); console.log(`PASS ${checks} project-form HTTP/actual-client/Inbox checks${siteSource ? " including ChicagoShots public parser bridge" : ""}; synthetic inject only.`);

@@ -149,8 +149,11 @@ export function createProjectBookingService(options: { store: ProjectBookingStor
           if (projectContentHash(prior.formSnapshot, answers, source, fields.sportsCoverage) !== prior.contentHash) fail("PROJECT_BOOKING_CONFLICT", 409); return receipt(tx, tx.doc, prior, true); }
         if (!tx.doc.published.enabled) fail("PROJECT_BOOKING_PAUSED", 409);
         if (fields.formVersion !== tx.doc.published.version || fields.formDigest !== tx.doc.published.digest) fail("PROJECT_BOOKING_CONFLICT", 409);
-        const elapsed = now() - fields.startedAt; if (elapsed < 1500 || elapsed > 86400000) fail("PROJECT_BOOKING_INPUT", 400);
-        const answers = validateProjectAnswers(projectDefinition(tx.doc.published), fields.answers, fields.sportsCoverage); if (tx.doc.submissions.length >= 1000) fail("PROJECT_BOOKING_CAPACITY", 409);
+        const elapsed = now() - fields.startedAt;
+        if (elapsed < 1500) fail("PROJECT_BOOKING_INPUT", 400);
+        const answers = validateProjectAnswers(projectDefinition(tx.doc.published), fields.answers, fields.sportsCoverage);
+        if (elapsed > 86_400_000) fail("PROJECT_BOOKING_EXPIRED", 409);
+        if (tx.doc.submissions.length >= 1000) fail("PROJECT_BOOKING_CAPACITY", 409);
         const row: ProjectSubmission = { id: randomBytes(32).toString("base64url"), keyHash, contentHash: projectContentHash(tx.doc.published, answers, source, fields.sportsCoverage), status: "requested", stage: "new", revision: 1, decisions: [], createdAt: new Date(now()).toISOString(), formVersion: tx.doc.published.version, formDigest: tx.doc.published.digest, formSnapshot: structuredClone(tx.doc.published), answers, attribution: source, sportsCoverage: fields.sportsCoverage }, doc = await tx.save({ ...tx.doc, submissions: [...tx.doc.submissions, row] }); return receipt(tx, doc, row, false);
       }); },
     async prepareViewFence(value: object) { const saved = views.get(value); if (!saved) fail("PROJECT_BOOKING_VIEW_CHANGED", 409); const fence = await store.prepareViewFence(saved.actor, saved.version); saved.fence.assertCurrent(); saved.calendarFence?.assertCurrent(); return { assertCurrent() { fence.assertCurrent(); saved.calendarFence?.assertCurrent(); } }; },
