@@ -1,6 +1,6 @@
-import { FINANCE_CATEGORIES } from "./store.js?v=phantom-live-20261213-351";
-import { validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-351";
-import { isProjectExpenseCategory } from "./finance-expense-link.js?v=phantom-live-20261213-351";
+import { FINANCE_CATEGORIES } from "./store.js?v=phantom-live-20261213-352";
+import { validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-352";
+import { isProjectExpenseCategory } from "./finance-expense-link.js?v=phantom-live-20261213-352";
 
 const categories = FINANCE_CATEGORIES.filter(category => !["Sales income", "Service income"].includes(category));
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
@@ -16,12 +16,16 @@ function clean(value, limit, label) {
   return text;
 }
 
-export function expenseProjectChoices(data, tenant) {
+export function expenseProjectChoices(data, tenant, projectId) {
   if (data?.ok !== true || data.tenant_id !== tenant || data.canManage !== true || !Array.isArray(data.records)) {
     throw new Error("Saved projects could not be verified.");
   }
+  const records = projectId ? data.records.filter(record => record?.id === projectId) : data.records;
+  if (projectId && (records.length > 1 || records.some(record => record.localDraft === true))) {
+    throw new Error("The saved job could not be verified.");
+  }
   const byId = new Map();
-  for (const record of data.records) {
+  for (const record of records) {
     if (record?.kind !== "project" || !uuid.test(record.id ?? "") || record.ws !== tenant ||
         ["tenantId", "businessId"].some(key => record[key] !== undefined && record[key] !== tenant) ||
         typeof record.title !== "string" || !record.title.trim() || record.title.length > 180 ||
@@ -42,6 +46,10 @@ export function expenseProjectView(row, tenant) {
 }
 
 export function validateFinanceExpense(draft, today) {
+  if (draft.pinnedProjectId && (draft.project_id !== draft.pinnedProjectId ||
+      draft.projectsState !== "ready" || !draft.projects?.some(project => project.id === draft.pinnedProjectId))) {
+    throw new Error("Verify the saved job before recording this expense.");
+  }
   const entered = String(draft.amount ?? "").trim();
   if (!/^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/u.test(entered)) throw new Error("Enter an amount with up to two decimal places.");
   const [whole, fraction = ""] = entered.split(".");
@@ -73,6 +81,13 @@ export function financeExpenseForm(draft, today, canWrite) {
   if (!draft) return "";
   const disabled = draft.busy || draft.attempt ? " disabled" : "";
   const file = draft.attachmentFile;
+  const pinned = draft.pinnedProjectId;
+  const pinnedJob = pinned && draft.projectsState === "ready"
+    ? draft.projects?.find(project => project.id === pinned) : null;
+  const canRetryProject = pinned && ["missing", "unavailable"].includes(draft.projectsState) && !draft.attempt;
+  const pinnedProjectStatus = draft.projectsState === "loading" ? "Checking the saved job…"
+    : draft.projectsState === "missing" ? "This job is no longer available."
+      : "The saved job could not be verified.";
   const projectOptions = (draft.projects || []).map(project => {
     const label = project.customer ? project.title + " · " + project.customer : project.title;
     return '<option value="' + escape(project.id) + '"' + (draft.project_id === project.id ? " selected" : "") + ">" + escape(label) + "</option>";
@@ -82,6 +97,12 @@ export function financeExpenseForm(draft, today, canWrite) {
       : draft.projectsState === "ready" && !draft.projects?.length ? "No saved projects." : "";
   return `<form class="finance-expense" data-finance-expense-form data-preserve-workspace aria-labelledby="finance-expense-title" aria-busy="${draft.busy}" novalidate>
     <h4 id="finance-expense-title">Record expense</h4>
+    ${pinned ? `<div class="finance-expense-job"><p class="ws-note">Job</p>
+      ${pinnedJob ? `<strong data-finance-expense-pinned-project="${escape(pinnedJob.id)}">${escape(pinnedJob.title)}</strong>
+        ${pinnedJob.customer ? `<p class="ws-note">${escape(pinnedJob.customer)}</p>` : ""}`
+      : `<p role="status" class="ws-note" data-finance-expense-project-status>${pinnedProjectStatus}</p>`}
+      ${canRetryProject ? '<button type="button" class="btn btn-quiet" data-act="finance-expense-retry-project">Retry job check</button>' : ""}
+    </div>` : ""}
     <div class="finance-expense-fields">
       <label class="finance-expense-wide">Description<input name="description" type="text" maxlength="160" value="${escape(draft.description)}" placeholder="Camera rental, parking, contract editor" required${disabled}></label>
       <label>Amount paid<input name="amount" type="text" inputmode="decimal" maxlength="16" placeholder="0.00" value="${escape(draft.amount)}" required${disabled}></label>
@@ -89,7 +110,7 @@ export function financeExpenseForm(draft, today, canWrite) {
       <label>Spent on (Chicago)<input name="spent_on" type="date" value="${escape(draft.spent_on)}" max="${escape(today)}" required${disabled}></label>
       <label>Category<select name="category"${disabled}>${categories.map(category => `<option value="${escape(category)}"${draft.category === category ? " selected" : ""}>${escape(category)}</option>`).join("")}</select></label>
       <label>Payment account (optional)<input name="account" type="text" maxlength="120" value="${escape(draft.account)}"${disabled}></label>
-      ${draft.projectsState ? `<label>Project (optional)<select name="project_id"${disabled || (projectOptions ? "" : " disabled")} ${projectHelp ? 'aria-describedby="finance-expense-project-status"' : ""}><option value="">No project</option>${projectOptions}</select>${projectHelp ? `<span role="status" class="ws-note" id="finance-expense-project-status">${projectHelp}</span>` : ""}</label>` : ""}
+      ${!pinned && draft.projectsState ? `<label>Project (optional)<select name="project_id"${disabled || (projectOptions ? "" : " disabled")} ${projectHelp ? 'aria-describedby="finance-expense-project-status"' : ""}><option value="">No project</option>${projectOptions}</select>${projectHelp ? `<span role="status" class="ws-note" id="finance-expense-project-status">${projectHelp}</span>` : ""}</label>` : ""}
       <label class="finance-expense-wide">Receipt reference (optional)<input name="receipt_reference" type="text" maxlength="200" value="${escape(draft.receipt_reference)}"${disabled}></label>
     </div>
     <div class="finance-receipt-file">
@@ -106,7 +127,7 @@ export function financeExpenseForm(draft, today, canWrite) {
     ${draft.error || draft.fileError ? `<p role="alert" data-finance-expense-error>${escape(draft.error || draft.fileError)}</p>` : ""}
     <div class="finance-toolbar finance-expense-actions">
       <button type="button" class="btn btn-quiet" data-act="finance-expense-cancel"${disabled}>Cancel</button>
-      <button type="submit" class="btn btn-primary" data-finance-expense-save${!canWrite || draft.busy || draft.fileError ? " disabled" : ""}>${draft.busy ? "Saving…" : draft.attempt ? "Retry original expense" : "Save expense"}</button>
+      <button type="submit" class="btn btn-primary" data-finance-expense-save${!canWrite || draft.busy || draft.fileError || (pinned && !pinnedJob && !draft.attempt) ? " disabled" : ""}>${draft.busy ? "Saving…" : draft.attempt ? "Retry original expense" : "Save expense"}</button>
     </div>
   </form>`;
 }

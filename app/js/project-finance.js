@@ -1,9 +1,9 @@
-import { financeReceiptAttachmentView, readFinanceReceiptFile } from "./financeledger.js?v=phantom-live-20261213-351";
+import { financeReceiptAttachmentView, readFinanceReceiptFile } from "./financeledger.js?v=phantom-live-20261213-352";
 
 const currencyPattern = /^[A-Z]{3}$/u;
 const datePattern = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/u;
 const recordIdPattern = /^[a-zA-Z0-9_-]{1,120}$/u;
-const receiptIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
+const uuidPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 const statuses = { draft: "Draft", sent: "Sent", paid: "Paid · recorded", void: "Void" };
 const totals = [
   ["invoiced_minor", "Issued invoices"],
@@ -51,7 +51,7 @@ function checkedExpense(row, today) {
   if (row.receipt == null) return row;
   const { id, reference } = row.receipt;
   if (!recordId(id) || !text(reference, 200)) throw unavailable();
-  const attachment = receiptIdPattern.test(id) ? financeReceiptAttachmentView(row.receipt.attachment) : null;
+  const attachment = uuidPattern.test(id) ? financeReceiptAttachmentView(row.receipt.attachment) : null;
   return { ...row, receipt: { id, reference, attachment } };
 }
 
@@ -120,12 +120,13 @@ const labelForState = {
   error: "Saved project finances could not be verified. Try again.",
 };
 
-export function renderProjectFinance(root, { tenant, projectId, headers, isActive, onOpenInvoice, onOpenAccounting, onExport }) {
+export function renderProjectFinance(root, { tenant, projectId, headers, isActive, onOpenInvoice, onOpenAccounting, onRecordExpense, onExport }) {
   let state = "loading";
   let model = null, pendingRead = null, pendingDownload = null;
   let disposed = false, closeExport = null;
   const expanded = new Map();
   const current = () => !disposed && root.isConnected && isActive();
+  const canRecordExpense = typeof onRecordExpense === "function" && uuidPattern.test(projectId);
   root.dataset.projectFinance = projectId;
   root.addEventListener("click", act);
 
@@ -151,6 +152,7 @@ export function renderProjectFinance(root, { tenant, projectId, headers, isActiv
     ${listMarkup(model.invoices, "Invoices", "invoices", row => invoiceMarkup(row, typeof onOpenInvoice === "function"))}
     ${listMarkup(model.expenses, "Expenses", "expenses", expenseMarkup)}
     <div class="project-finance-actions">
+      ${canRecordExpense ? '<button type="button" class="business-button" data-project-finance-record-expense>Record job expense</button>' : ""}
       ${typeof onExport === "function"
         ? '<button type="button" class="business-button" data-project-finance-export>Export job ZIP</button>' : ""}
       ${typeof onOpenAccounting === "function" && ((model.invoices?.count ?? 0) || (model.expenses?.count ?? 0))
@@ -243,6 +245,10 @@ export function renderProjectFinance(root, { tenant, projectId, headers, isActiv
     }
     const receipt = event.target.closest("[data-project-finance-download]");
     if (receipt) { void download(receipt); return; }
+    if (event.target.closest("[data-project-finance-record-expense]") && model && canRecordExpense) {
+      onRecordExpense(projectId);
+      return;
+    }
     if (event.target.closest("[data-project-finance-export]") && model) {
       closeExport = onExport?.({
         document: root.ownerDocument, today: model.today,

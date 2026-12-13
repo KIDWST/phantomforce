@@ -640,6 +640,7 @@ html[data-command-os="2040"] body .phantom.command-os-enabled .dashboard-brief-m
   min-width: 0;
 }
 .finance-expense :is(h4, p) { margin: 0; overflow-wrap: anywhere; }
+.finance-expense-job { display: grid; justify-items: start; gap: 4px; overflow-wrap: anywhere; }
 .finance-expense-fields {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: 8px;
 }

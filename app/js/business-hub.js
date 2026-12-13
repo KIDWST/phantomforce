@@ -1,23 +1,23 @@
-import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261213-351";
-import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261213-351";
-import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261213-351";
-import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261213-351";
-import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261213-351";
-import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261213-351";
-import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261213-351";
-import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261213-351";
-import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261213-351";
-import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261213-351";
-import { renderProjectRequestDesk } from "./project-request-desk.js?v=phantom-live-20261213-351";
-import { renderWorkspaceCalendar } from "./workspace-calendar.js?v=phantom-live-20261213-351";
-import { renderWorkspaceFiles } from "./workspace-files.js?v=phantom-live-20261213-351";
-import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=phantom-live-20261213-351";
-import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-live-20261213-351";
-import { gearEditorMetadata, gearMatches, gearPageFor, readGearImport, renderGearEditorFields, renderGearInventory } from "./gear-inventory.js?v=phantom-live-20261213-351";
+import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261213-352";
+import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261213-352";
+import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261213-352";
+import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261213-352";
+import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261213-352";
+import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261213-352";
+import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261213-352";
+import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261213-352";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261213-352";
+import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261213-352";
+import { renderProjectRequestDesk } from "./project-request-desk.js?v=phantom-live-20261213-352";
+import { renderWorkspaceCalendar } from "./workspace-calendar.js?v=phantom-live-20261213-352";
+import { renderWorkspaceFiles } from "./workspace-files.js?v=phantom-live-20261213-352";
+import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=phantom-live-20261213-352";
+import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-live-20261213-352";
+import { gearEditorMetadata, gearMatches, gearPageFor, readGearImport, renderGearEditorFields, renderGearInventory } from "./gear-inventory.js?v=phantom-live-20261213-352";
 
-import { renderProjectFinance } from "./project-finance.js?v=phantom-live-20261213-351";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-351";
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-351";
+import { renderProjectFinance } from "./project-finance.js?v=phantom-live-20261213-352";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-352";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-352";
 
 const mounted = new WeakMap();
 const openedEventProjectDrafts = new WeakSet();
@@ -260,6 +260,7 @@ export function renderBusinessHub(root, options = {}) {
       tenant: businessId, projectId, headers: () => requestHeaders(businessId),
       isActive: () => active() && root.contains(slot) && state.selectedId === projectId && canReadProjectFinance(currentRecord(projectId)),
       onOpenInvoice: options.onOpenProjectInvoice, onOpenAccounting: options.onOpenProjectAccounting,
+      onRecordExpense: options.onRecordProjectExpense,
       onExport: typeof options.onExportProjectAccounting === "function" ? exportOptions => {
         const selected = currentRecord(projectId);
         if (canReadProjectFinance(selected)) return options.onExportProjectAccounting({
@@ -571,7 +572,7 @@ export function renderBusinessHub(root, options = {}) {
       });
   }
 
-  function selectSavedProject({ recordId, contactId = null, requestSubmissionId, deliveryId, deliveredOn }) {
+  function selectSavedProject({ recordId, contactId = null, requestSubmissionId, deliveryId, deliveredOn, returnToProject }) {
     const record = currentRecord(recordId);
     const delivery = deliveryId === undefined ? null : currentRecord(deliveryId);
     const verifiedDelivery = deliveredOn === undefined || (
@@ -581,14 +582,16 @@ export function renderBusinessHub(root, options = {}) {
     );
     if (state.section !== 'projects' || record?.kind !== 'project' || record.localDraft ||
         (contactId !== null && record.clientContactId !== contactId) ||
+        (returnToProject && state.records.filter(row => row.id === recordId).length !== 1) ||
         (requestSubmissionId !== undefined && record.projectRequestSource?.submissionId !== requestSubmissionId) ||
         (deliveryId !== undefined && (!verifiedDelivery || deliveryProject(delivery)?.id !== recordId ||
           state.records.filter(row => row.id === deliveryId).length !== 1 ||
           state.records.filter(row => row.id === recordId).length !== 1)) ||
         !Number.isSafeInteger(record.version) || record.version < 1 ||
         ['tenantId', 'businessId', 'ws'].some(key => record[key] !== undefined && record[key] !== businessId)) {
-      linkedProjectUnavailable = requestSubmissionId !== undefined || deliveryId !== undefined;
-      if (deliveryId !== undefined) state.notice = 'The project linked to this deliverable could not be verified.';
+      linkedProjectUnavailable = returnToProject || requestSubmissionId !== undefined || deliveryId !== undefined;
+      if (returnToProject) state.notice = 'The original project is unavailable.';
+      else if (deliveryId !== undefined) state.notice = 'The project linked to this deliverable could not be verified.';
       else if (linkedProjectUnavailable) state.notice = "The project linked to this request could not be verified.";
       else state.notice = contactId === null ? "This saved project is unavailable." : "This project is no longer linked to the selected client or is unavailable.";
       return '';
@@ -1215,7 +1218,7 @@ export function renderBusinessHub(root, options = {}) {
       const template = profile.templates.find(item => item.id === button.dataset.templateEmailOpen);
       if (!mount || !template) return;
       try {
-        const { mountTemplateEmail } = await import('./template-email.js?v=phantom-live-20261213-351');
+        const { mountTemplateEmail } = await import('./template-email.js?v=phantom-live-20261213-352');
         if (active() && state.canManage && mount.isConnected) mountTemplateEmail(mount, template, { isActive: () => active() && state.canManage, navigate, returnFocus: button });
       } catch { if (active() && mount.isConnected) mount.textContent = 'Could not open the email composer. Try again.'; }
     }));

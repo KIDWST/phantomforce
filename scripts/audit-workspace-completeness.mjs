@@ -39,6 +39,7 @@ const jobDeliveryMode=process.argv.includes('--job-deliveries');
 const projectCalendarHandoff=process.argv.includes('--project-calendar-handoff');
 const calendarProjectDraft=process.argv.includes('--calendar-project-draft');
 const firstProjectStarts=process.argv.includes('--first-project-starts');
+const projectAccountingRoundTrip=process.argv.includes('--project-accounting-roundtrip');
 const firstProjectMember={...scopes[0],key:'chicagoshots-member',orgRole:'member'};
 const firstProjectAdmin={...scopes[0],key:'chicagoshots-admin',orgRole:'admin'};
 const auditScopes=firstProjectStarts?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
@@ -296,6 +297,26 @@ const deliveryRecords=[
   deliveryRecord(otherDeliveryId,'delivery','Synthetic unrelated gallery',{projectId:otherDeliveryJobId}),
 ];
 let savedJobDelivery=null, originalDeliveryRequest=null, deliveryWrongProject=false;
+const projectExpensePath='/api/finance/expenses';
+const projectAccountingTitle='Synthetic same-title production';
+const projectAccountingProject=deliveryRecord(jobFinanceProjectId,'project',projectAccountingTitle,{
+  status:'production',customer:'Synthetic target client',due:'2026-12-18',clientContactId:workflowClientId,
+});
+const projectAccountingOther={...projectAccountingProject,id:otherDeliveryJobId,customer:'Synthetic different client',
+  clientContactId:'00000000-0000-4000-8000-000000000402',due:'2026-12-13'};
+const projectAccountingExpenseDetails={
+  id:'00000000-0000-4000-8000-000000000403',description:'Synthetic project lighting rental',
+  date:'2026-12-12',amountMinor:4250,category:'Equipment',currency:'USD',
+};
+const projectAccountingReceipt={
+  id:'00000000-0000-4000-8000-000000000404',reference:'Synthetic receipt LR-42',url:null,
+};
+let projectAccountingExpense=null, projectAccountingInvoiceMoved=false, projectAccountingProjectMissing=false;
+let projectAccountingInvoiceUnavailable=false;
+const projectAccountingLedger=()=>({
+  tenantId:workflowTenant,version:projectAccountingExpense?2:1,
+  transactions:projectAccountingExpense?[projectAccountingExpense]:[],
+});
 const studioPrioritiesPath='/api/business-workspaces/chicagoshots/studio-priorities';
 const deliveryQueueToday='2026-12-12', deliveryQueueThrough='2026-12-19';
 const deliveryQueueJob={...deliveryJob,customer:'Synthetic private project company'};
@@ -414,6 +435,81 @@ const server=createServer((req,res)=>{
  const authorization=String(req.headers.authorization||'');
  const scope=auditScopes.find(candidate=>authorization==='Bearer synthetic-'+candidate.key)||scopes[1];
  const tenant=String(req.headers['x-phantomforce-business']||u.searchParams.get('tenant_id')||scope.tenant),entry={path:u.pathname,method:req.method,tenant,at:Date.now(),fixture:'unavailable'};calls.push(entry);
+ if(projectAccountingRoundTrip&&scope===scopes[0]&&tenant===workflowTenant){
+   const scoped=req.headers['x-phantomforce-business']===workflowTenant&&
+     req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner';
+   const jobPrefix='/api/business-workspaces/chicagoshots/projects/';
+   if(u.pathname===businessRecordsPath&&req.method==='GET'){
+     if(!scoped)return json(403,{ok:false});
+     entry.fixture='project-accounting-records-read';
+     return json(200,{ok:true,tenant_id:tenant,canManage:true,records:[
+       projectAccountingOther,...(projectAccountingProjectMissing?[]:[projectAccountingProject]),
+     ]});
+   }
+   if(u.pathname.startsWith(jobPrefix)&&u.pathname.endsWith('/finances')&&req.method==='GET'){
+     if(!scoped)return json(403,{ok:false});
+     const id=u.pathname.slice(jobPrefix.length,-'/finances'.length);
+     entry.fixture='project-accounting-finances-read';
+     if(![projectAccountingProject.id,projectAccountingOther.id].includes(id))return json(404,{ok:false});
+     const expenses=id===projectAccountingProject.id&&projectAccountingExpense
+       ?[{...projectAccountingExpenseDetails,receipt:projectAccountingReceipt}]:[];
+     const invoices=id===(projectAccountingInvoiceMoved?projectAccountingOther.id:projectAccountingProject.id)
+       ?[{id:jobFinanceInvoiceId,number:'INV-JOB-105',status:'sent',
+         issueDate:jobFinanceIssueDate,issuedOn:jobFinanceIssueDate,dueDate:jobFinanceDueDate,
+         currency:'USD',totalMinor:9700,matchedMinor:0,balanceMinor:9700}]:[];
+     return json(200,{ok:true,tenant_id:tenant,project_id:id,today:'2026-12-12',
+       invoices:{count:invoices.length,items:invoices},expenses:{count:expenses.length,items:expenses},
+       currency_totals:[{currency:'USD',invoiced_minor:invoices.length?9700:0,received_minor:0,
+         outstanding_minor:invoices.length?9700:0,expenses_minor:expenses.length?projectAccountingExpenseDetails.amountMinor:0}]});
+   }
+   if(u.pathname==='/api/invoices'&&req.method==='GET'){
+     if(!scoped||u.searchParams.get('tenant_id')!==tenant)return json(403,{ok:false});
+     if(projectAccountingInvoiceUnavailable){
+       projectAccountingInvoiceUnavailable=false;
+       entry.fixture='project-accounting-invoices-unavailable';
+       return json(503,{ok:false});
+     }
+     entry.fixture='project-accounting-invoices-read';
+     const invoice=operatingInvoiceDocument(tenant).invoices.find(row=>row.id===jobFinanceInvoiceId);
+     return json(200,{ok:true,tenant_id:tenant,tenantId:tenant,version:projectAccountingInvoiceMoved?2:1,
+       invoices:[projectAccountingInvoiceMoved?{...invoice,projectId:projectAccountingOther.id,
+         updatedAt:'2026-12-12T20:00:00Z'}:invoice]});
+   }
+   if(u.pathname==='/api/finance/ledger'&&req.method==='GET'){
+     if(u.searchParams.get('tenant_id')!==tenant)return json(403,{ok:false});
+     return json(200,{ok:true,tenant_id:tenant,document:projectAccountingLedger()});
+   }
+   if(u.pathname===projectExpensePath&&req.method==='POST'){
+     if(!scoped)return json(403,{ok:false});
+     let raw='';
+     req.on('data',chunk=>{raw+=chunk;});
+     req.on('end',()=>{
+       try{
+         const {request_id,...body}=JSON.parse(raw);
+         const {date,description,amountMinor,currency,category}=projectAccountingExpenseDetails;
+         assert.match(request_id,/^[0-9a-f-]{36}$/u);
+         assert.deepEqual(body,{tenant_id:tenant,project_id:projectAccountingProject.id,description,
+           spent_on:date,amount_minor:amountMinor,currency,category,
+           receipt_reference:projectAccountingReceipt.reference});
+         assert.equal(projectAccountingExpense,null,'Only one expense is saved');
+         assert.equal(projectAccountingProjectMissing,false,'The saved project still exists');
+         projectAccountingExpense={
+           ...projectAccountingExpenseDetails,tenantId:tenant,amountMinor:-amountMinor,source:'manual',
+           voidedAt:null,testMode:false,reconciliationStatus:'unreconciled',account:'Manual ledger',
+           receipt:projectAccountingReceipt,projectId:body.project_id,projectTitle:projectAccountingProject.title,
+           clientContactId:projectAccountingProject.clientContactId,
+         };
+         entry.fixture='project-accounting-expense-saved';
+         json(200,{ok:true,tenant_id:tenant,transaction_id:projectAccountingExpense.id,
+           replayed:false,document:projectAccountingLedger()});
+       }catch(error){
+         protocolErrors.push(error.message);
+         json(400,{ok:false,error:'synthetic_invalid_project_expense'});
+       }
+     });
+     return;
+   }
+ }
  if(calendarProjectDraft && scope===scopes[0] && tenant===workflowTenant &&
     (u.pathname===businessRecordsPath || u.pathname.startsWith(calendarPath))){
    const scoped=req.headers['x-phantomforce-business']===workflowTenant &&
@@ -1765,7 +1861,7 @@ async function auditState(){return evaluate('(()=>{'+visibleCode+"const root=doc
 try{
  const profile=path.join(artifacts,'browser-profile');mkdirSync(profile);browser=spawn(chromePath,['--headless=new','--remote-debugging-port=0','--remote-allow-origins=*','--user-data-dir='+profile,'--disable-gpu','--disable-extensions','--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check','about:blank'],{windowsHide:true,stdio:'ignore'});const portFile=path.join(profile,'DevToolsActivePort');for(let i=0;i<100&&!existsSync(portFile);i++)await pause(80);assert.ok(existsSync(portFile));const debug='http://127.0.0.1:'+readFileSync(portFile,'utf8').split('\n')[0],target=await fetch(debug+'/json/new?about:blank',{method:'PUT'}).then(r=>r.json());cdp=connect(target.webSocketDebuggerUrl);await cdp.send('Page.enable');await cdp.send('Runtime.enable');await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*'}]});await cdp.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
  const seed="(()=>{if(location.pathname!=='/app/index.html')return;const key=new URLSearchParams(location.search).get('auditScope'),scope="+JSON.stringify(auditScopes)+".find(s=>s.key===key);if(!scope)return;localStorage.clear();sessionStorage.clear();localStorage.setItem('pf.session.v3',JSON.stringify({role:'admin',name:'Isolated audit owner',label:'Synthetic workspace audit',ws:scope.tenant,sessionId:'synthetic-'+key,database:true,orgId:scope.tenant,orgRole:scope.orgRole||'owner',workspaceProfile:'business',businessProfile:scope.profile,isSuperAdmin:scope.operator,canManageAccess:scope.operator,memberships:[{orgId:scope.tenant,orgName:scope.operator?'PhantomForce':'ChicagoShots',role:scope.orgRole||'owner'}]}));sessionStorage.setItem('pf.live.sessionToken.v1','synthetic-'+key);window.__auditPrompts=[];window.prompt=message=>{__auditPrompts.push(String(message));return null};window.confirm=()=>false;window.open=()=>null;const realFetch=window.fetch.bind(window);window.fetch=(input,init)=>{const url=new URL(typeof input==='string'?input:input.url,location.href);if(url.origin!==location.origin)return Promise.resolve(new Response('{\"ok\":false}',{status:503,headers:{'content-type':'application/json'}}));return realFetch(input,init)};})();";
- await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff||calendarProjectDraft)?`;(()=>{
+ await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff||calendarProjectDraft||projectAccountingRoundTrip)?`;(()=>{
    const RealDate=window.Date, instant=RealDate.parse(${JSON.stringify(studioSchedule?scheduleClock:(projectCalendarHandoff||calendarProjectDraft)?handoffClock:'2026-12-13T05:30:00.000Z')});
    window.Date=new Proxy(RealDate,{
      apply:()=>new RealDate(instant).toString(),
@@ -2514,6 +2610,109 @@ try{
   assert.ok(calls.slice(before).filter(call=>call.path.includes('/project-booking')||call.path.includes('/project-handoff')||call.path==='/api/business-workspaces/records')
     .every(call=>call.method==='GET'),'Opening a saved request and its linked project only reads workspace records');
  }
+ if(projectAccountingRoundTrip)for(const width of [390,1440]){
+  const scope=scopes[0].key;
+  const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
+  const click=selector=>evaluate(node(selector)+'.click()');
+  const back=()=>evaluate('history.back()');
+  const detail=project=>'[data-business-record-detail="'+project.id+'"]';
+  const selected=detail(projectAccountingProject);
+  const action=selected+' [data-project-finance-record-expense]';
+  const pinned='[data-finance-expense-pinned-project]';
+  const form='[data-finance-expense-form]';
+  const save=form+' [data-finance-expense-save]';
+  const invoice=selected+' [data-project-finance-open-invoice="'+jobFinanceInvoiceId+'"]';
+  const savedInvoice='[data-saved-invoice="'+jobFinanceInvoiceId+'"]';
+  const savedExpense='[data-project-finance-expense="'+projectAccountingExpenseDetails.id+'"]';
+  const onProjects="location.hash==='#page/business-projects'";
+  const onMoney="location.hash==='#page/money'";
+  const before=calls.length,beforeErrors=pageErrors.length;
+  const writes=()=>calls.slice(before).filter(call=>call.path===projectExpensePath||
+    call.method!=='GET'&&(call.path.startsWith('/api/finance/')||call.path.startsWith('/api/invoices')));
+  const loadedProject=onProjects+'&&'+node(invoice)+'&&'+node(action);
+  const verifyFreshRecords=since=>assert.ok(calls.slice(since).some(call=>call.fixture==='project-accounting-records-read'),
+    'Accounting checks the selected project using a fresh scoped records read');
+  const browserLedger=body=>evaluate(`(async()=>{
+    const url=new URL(document.querySelector('script[src*="/app/js/main.js"]').src);
+    url.pathname='/app/js/store.js';
+    const {store}=await import(url.href);
+    ${body}
+  })()`);
+  projectAccountingExpense=null;projectAccountingInvoiceMoved=false;projectAccountingProjectMissing=false;
+  projectAccountingInvoiceUnavailable=false;
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope+'&accountingWidth='+width+'#page/business-projects'});
+  await until(onProjects+'&&'+node(detail(projectAccountingOther)),
+    'The same-title project with higher work priority initially opens');
+  await click('[data-select-business-record="'+projectAccountingProject.id+'"]');
+  await until(loadedProject,'The exact second project opens with its expense action and linked invoice');
+  const beforeOpeningExpense=calls.length;
+  projectAccountingProjectMissing=true;
+  await browserLedger(`store.state.finance.transactions.push({id:'legacy-job-test',ws:${JSON.stringify(workflowTenant)},
+    amount:-10,date:'2026-12-05',description:'Existing browser expense'});`);
+  await click(action);
+  await until(onMoney+'&&document.body.textContent.includes("sync this browser’s existing transactions")',
+    'Opening the project form defers migration of legacy browser transactions');
+  assert.ok(await browserLedger("return store.state.finance.transactions.some(row=>row.id==='legacy-job-test');"),
+    'Opening Accounting preserves the existing browser transaction');
+  assert.deepEqual(writes(),[],'Opening a job expense never auto-imports browser transactions');
+  await browserLedger("store.state.finance.transactions=store.state.finance.transactions.filter(row=>row.id!=='legacy-job-test');");
+  await click('[data-act=finance-refresh]');
+  await until(onMoney+'&&'+node(save+':disabled')+'&&'+node('[data-act=finance-expense-retry-project]'),
+    'A missing pinned project blocks saving even when another same-title project is available');
+  verifyFreshRecords(beforeOpeningExpense);
+  assert.ok(await evaluate('!'+node(pinned)),'An unresolved project cannot display a verified project pin');
+  assert.deepEqual(writes(),[],'Opening the form and failing verification do not write');
+  projectAccountingProjectMissing=false;
+  const beforeRetry=calls.length;
+  await click('[data-act=finance-expense-retry-project]');
+  await until(onMoney+'&&'+node('[data-finance-expense-pinned-project="'+projectAccountingProject.id+'"]'), 'Retry pins the exact project');
+  verifyFreshRecords(beforeRetry);
+  assert.ok(await evaluate(node(pinned)+'.textContent.includes('+JSON.stringify(projectAccountingTitle)+')&&!'+
+    node(form+' select[name=project_id]')),'The native expense form displays its verified project and cannot switch jobs');
+  assert.equal((await auditState()).overflow,0);
+  results.push({scope,width,route:'project-expense-form',health:'passed',screenshot:await capture('project-expense-form-'+width)});
+  const fieldValues={description:projectAccountingExpenseDetails.description,amount:'42.50',currency:'USD',
+    spent_on:projectAccountingExpenseDetails.date,category:projectAccountingExpenseDetails.category,
+    receipt_reference:projectAccountingReceipt.reference};
+  await evaluate('(()=>{for(const [name,value] of Object.entries('+JSON.stringify(fieldValues)+')){const field='+node(form)+
+    '.elements.namedItem(name);field.value=value;field.dispatchEvent(new Event("input",{bubbles:true}));}})()');
+  assert.deepEqual(writes(),[],'Editing expense fields remains read-only until Save');
+  await click(save);
+  await until(onMoney+'&&'+node('[data-finance-transaction="'+projectAccountingExpenseDetails.id+'"]')+
+    '&&!'+node(form),'Saving the expense focuses a current ledger row');
+  assert.equal(projectAccountingExpense.projectId,projectAccountingProject.id);
+  assert.equal(projectAccountingExpense.receipt.reference,projectAccountingReceipt.reference);
+  assert.deepEqual(writes().map(call=>call.fixture),['project-accounting-expense-saved']);
+  await back();
+  await until(loadedProject+'&&'+node(selected+' '+savedExpense)+'?.textContent.includes('+
+    JSON.stringify(projectAccountingReceipt.reference)+')','Back opens the original project and refreshes the saved expense and receipt');
+  assert.ok(await evaluate(node(selected+' [data-project-finance-total="expenses_minor"]')+'.textContent.includes("42.50")'));
+  results.push({scope,width,route:'project-expense-roundtrip',health:'passed',screenshot:await capture('project-expense-roundtrip-'+width)});
+  const beforeOpeningInvoice=calls.length;
+  projectAccountingInvoiceUnavailable=true;
+  await click(invoice);
+  await until(onMoney+'&&'+node('[data-act=invoice-refresh]')+'?.textContent.includes("Retry invoices")',
+    'A failed read offers an invoice retry without opening a cached invoice');
+  assert.ok(await evaluate('!'+node(savedInvoice)+'?.open'));
+  await click('[data-act=invoice-refresh]');
+  await until(onMoney+'&&'+node(savedInvoice)+'?.open','The current linked invoice opens in Accounting');
+  assert.ok(calls.slice(beforeOpeningInvoice).some(call=>call.fixture==='project-accounting-invoices-read'),
+    'Opening a linked invoice refreshes the Accounting invoice source');
+  await back();
+  await until(loadedProject,'Back from the invoice restores the same selected project');
+  projectAccountingInvoiceMoved=true;
+  const beforeMovedInvoice=calls.length;
+  await click(invoice);
+  await until(onMoney+'&&'+node('[data-saved-invoices] [role=status]')+
+    '?.textContent.includes("no longer available for the selected project")',
+    'An invoice reassigned while Accounting is cached cannot open for its former project');
+  assert.ok(calls.slice(beforeMovedInvoice).some(call=>call.fixture==='project-accounting-invoices-read'));
+  assert.ok(await evaluate('!'+node(savedInvoice)+'?.open'),'The reassigned invoice remains closed');
+  assert.deepEqual(writes().map(call=>call.fixture),['project-accounting-expense-saved'],
+    'Reviewing either invoice state adds no financial writes');
+  assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+ }
  if(firstProjectStarts)for(const width of [390,1440]){
   const owner='chicagoshots-owner';
   const projects='business-projects';
@@ -2987,7 +3186,7 @@ try{
   assert.ok(await evaluate('window.__legacyRouteBody===document.querySelector("[data-workspace-page-body]")'),'Legacy route normalization must not cause repeated remounts');
   const state=await auditState();assert.ok(state.bodyLength>60&&state.overflow===0);results.push({scope:scope.key,width,route:'legacy-bookings',destination:expected,health:'rendered',...state,screenshot:await capture(scope.key+'-'+width+'-legacy-bookings')});
  }
- if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts)for(const scope of inventory)for(const width of[1440,390]){
+ if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip)for(const scope of inventory)for(const width of[1440,390]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key});await until("!document.querySelector('[data-phantom]')?.hidden&&document.querySelectorAll('[data-nav-id]').length>0",'Shell did not open: '+scope.key);await pause(850);
   const nav=await evaluate("(()=>{const seen=new Set();return [...document.querySelectorAll('.sidebar [data-nav-id]')].filter(e=>!e.disabled&&!e.hasAttribute('aria-disabled')&&!seen.has(e.dataset.navId)&&seen.add(e.dataset.navId)).map(e=>({id:e.dataset.navId,label:e.textContent.trim()}));})()");writeFileSync(path.join(artifacts,scope.key+'-'+width+'-nav.json'),JSON.stringify(nav,null,2));console.log(JSON.stringify({progress:'inventory',scope:scope.key,width,routes:nav.map(n=>n.id),fixtureOnly:true}));
   for(const [index,item]of nav.entries()){

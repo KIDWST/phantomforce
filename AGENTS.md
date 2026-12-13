@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - ChicagoShots project accounting handoff (build352).** Record expenses and receipts with the exact saved job selected. Refresh linked invoices before opening them. Back from Accounting restores the originating project and its current financials.
+
 - **December 13, 2026 - First project entry points for ChicagoShots (build351).** A verified empty Projects worklist offers a new project, completed work, Client requests, and Google Calendar using the existing workflows.
 
 - **December 13, 2026 - ChicagoShots Project outcomes in Studio (build350).** See distinct days with new projects and verified completion, deliveries, billing and collection for projects started in the selected period. Totals use saved private records, with a separate state for unavailable evidence.
