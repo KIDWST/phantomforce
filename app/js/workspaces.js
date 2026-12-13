@@ -10,7 +10,7 @@ import {
   addMemory, toggleMemoryRemember, forgetMemory, forgetChatHistory, memoryStats, memoryRetention, chatHistoryStats, chatHistoryRetention,
   session, currentTenantId,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261213-360";
+} from "./store.js?v=phantom-live-20261213-361";
 import {
   isDatabaseSession, canManageActiveOrg, fetchServerApprovals, fetchOrgRuns, decideServerRun,
   activeOrgId,
@@ -18,19 +18,19 @@ import {
   fetchOrgCrm, fetchClientBusinessHistory, logCompletedClientWork, startClientProject, saveOrgCrmSettings, createOrgCrmContact, pullOrgCrmContacts, updateOrgCrmContact, deleteOrgCrmContact,
   captureOrgCrmScope, isOrgCrmScopeCurrent, assertOrgCrmScope,
   proposeWorkGraphAction, fetchWorkGraphActions,
-} from "./orgs.js?v=phantom-live-20261213-360";
+} from "./orgs.js?v=phantom-live-20261213-361";
 import {
   proposalServerAvailable, loadProposals,
   createProposal as createServerProposal,
   updateProposal as updateServerProposal,
   deleteProposal as deleteServerProposal,
-} from "./proposalpipeline.js?v=phantom-live-20261213-360";
+} from "./proposalpipeline.js?v=phantom-live-20261213-361";
 import {
   approvalServerAvailable, loadWorkspaceApprovals,
   createWorkspaceApproval as createServerWorkspaceApproval,
   decideWorkspaceApproval as decideServerWorkspaceApproval,
   deleteWorkspaceApproval as deleteServerWorkspaceApproval,
-} from "./approvalpipeline.js?v=phantom-live-20261213-360";
+} from "./approvalpipeline.js?v=phantom-live-20261213-361";
 import {
   financeServerAvailable, loadFinanceLedger, loadInvoices,
   createFinanceTransaction as createServerFinanceTransaction,
@@ -42,28 +42,28 @@ import {
   financeReceiptAttachmentView, validateFinanceReceiptFile, encodeFinanceReceiptFile, readFinanceReceiptFile,
   readInvoiceOriginalFile, saveInvoiceOriginalOnServer, importCustomerInvoiceOnServer,
   financeContentKey, financeReceiptLink, createInvoiceOnServer, updateInvoiceDraftOnServer, recordInvoiceIssuedOnServer, voidInvoiceOnServer,
-} from "./financeledger.js?v=phantom-live-20261213-360";
-import { financeExpenseForm, validateFinanceExpense, expenseProjectChoices, expenseProjectView } from "./finance-expense.js?v=phantom-live-20261213-360";
+} from "./financeledger.js?v=phantom-live-20261213-361";
+import { financeExpenseForm, validateFinanceExpense, expenseProjectChoices, expenseProjectView } from "./finance-expense.js?v=phantom-live-20261213-361";
 import {
   canEditExpenseProject, canLinkExpenseProject, canSaveExpenseProjectLink, expenseProjectLinkMarkup, expenseProjectLinkOptions,
   projectLinkRevision,
-} from "./finance-expense-link.js?v=phantom-live-20261213-360";
-import { planAccountingExport } from "./accounting-export.js?v=phantom-live-20261213-360";
-import { openAccountingExportDialog } from "./accounting-export-dialog.js?v=phantom-live-20261213-360";
-import { buildStoredZip } from "./zip-store.js?v=phantom-live-20261213-360";
-import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261213-360";
-import { canMatchInvoicePayment, invoicePaymentMatchView, invoicePaymentViews, openInvoiceReceivables, overdueInvoiceBalances, RECEIVABLE_AGE_BANDS, renderInvoicePayments, renderInvoicePaymentControl, validateInvoicePaymentDraft, verifiedPaidInvoiceIds } from "./invoice-payments.js?v=phantom-live-20261213-360";
-import { canRecordHistoricalInvoiceIssuance, canRecordInvoiceIssuance, invoiceStatusLabel, invoiceIssuanceToday, validInvoiceIssuedOn, renderInvoiceIssuance } from "./invoice-issuance.js?v=phantom-live-20261213-360";
-import { checkedDocumentInvoiceReview, mountInvoiceComposer } from "./invoice-composer.js?v=phantom-live-20261213-360";
-import { canVoidSavedInvoice, invoiceVoidAction, renderInvoiceVoidForm, validInvoiceVoidReason, validInvoiceVoidedOn, invoiceVoidHistory } from "./invoice-void.js?v=phantom-live-20261213-360";
-import { renderProjectInvoiceHandoff } from "./project-invoice-handoff.js?v=phantom-live-20261213-360";
-import { mountInvoiceProjectLink } from "./invoice-project-link.js?v=phantom-live-20261213-360";
-import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261213-360";
-import { clientBusinessHistoryView, renderClientBusinessHistory, validClientProjectTargetDate } from "./client-business-history.js?v=phantom-live-20261213-360";
-import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261213-360";
-import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261213-360";
-import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261213-360";
-import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261213-360";
+} from "./finance-expense-link.js?v=phantom-live-20261213-361";
+import { planAccountingExport } from "./accounting-export.js?v=phantom-live-20261213-361";
+import { openAccountingExportDialog } from "./accounting-export-dialog.js?v=phantom-live-20261213-361";
+import { buildStoredZip } from "./zip-store.js?v=phantom-live-20261213-361";
+import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261213-361";
+import { canMatchInvoicePayment, invoicePaymentMatchView, invoicePaymentViews, openInvoiceReceivables, overdueInvoiceBalances, RECEIVABLE_AGE_BANDS, renderInvoicePayments, renderInvoicePaymentControl, validateInvoicePaymentDraft, verifiedPaidInvoiceIds } from "./invoice-payments.js?v=phantom-live-20261213-361";
+import { canRecordHistoricalInvoiceIssuance, canRecordInvoiceIssuance, invoiceStatusLabel, invoiceIssuanceToday, validInvoiceIssuedOn, renderInvoiceIssuance } from "./invoice-issuance.js?v=phantom-live-20261213-361";
+import { checkedDocumentInvoiceReview, mountInvoiceComposer } from "./invoice-composer.js?v=phantom-live-20261213-361";
+import { canVoidSavedInvoice, invoiceVoidAction, renderInvoiceVoidForm, validInvoiceVoidReason, validInvoiceVoidedOn, invoiceVoidHistory } from "./invoice-void.js?v=phantom-live-20261213-361";
+import { renderProjectInvoiceHandoff } from "./project-invoice-handoff.js?v=phantom-live-20261213-361";
+import { mountInvoiceProjectLink } from "./invoice-project-link.js?v=phantom-live-20261213-361";
+import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261213-361";
+import { clientBusinessHistoryView, renderClientBusinessHistory, validClientProjectTargetDate } from "./client-business-history.js?v=phantom-live-20261213-361";
+import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261213-361";
+import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261213-361";
+import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261213-361";
+import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261213-361";
 
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const title = (s) => String(s || "").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -159,11 +159,24 @@ function bindActions(root, handlers) {
   });
 }
 
+const copyFeedback = new WeakMap();
 async function copyText(el, text) {
-  try { await navigator.clipboard.writeText(text); } catch {}
-  const prev = el.textContent;
-  el.textContent = "Copied ✓";
-  setTimeout(() => { el.textContent = prev; }, 1400);
+  const prior = copyFeedback.get(el);
+  clearTimeout(prior?.timer);
+  const feedback = { original: prior?.original ?? el.textContent, timer: null };
+  copyFeedback.set(el, feedback);
+  let label = "Copied ✓";
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
+    label = "Could not copy";
+  }
+  if (copyFeedback.get(el) !== feedback) return;
+  el.textContent = label;
+  feedback.timer = setTimeout(() => {
+    el.textContent = feedback.original;
+    copyFeedback.delete(el);
+  }, 1400);
 }
 
 /* =============================== LEADS =============================== */
@@ -717,6 +730,25 @@ function leadDraftText(lead) {
   ].filter(Boolean).join("\n");
 }
 
+function chicagoShotsPitchText(lead) {
+  const safeGreetingName = (value) => /^[\p{L}\p{N}][\p{L}\p{M}\p{N} &'\u2019()-]{0,79}$/u.test(value);
+  const name = String(lead.name || "").trim();
+  const company = String(lead.company || lead.organization || "").trim();
+  const contact = name.split(" ")[0];
+  const recipient = safeGreetingName(name) && name.toLowerCase() !== company.toLowerCase()
+    ? contact
+    : safeGreetingName(company) ? `${company} team` : "there";
+  const sports = (lead.tags || []).some((tag) => String(tag).toLowerCase() === "lane:sports-fitness");
+  const introduction = sports
+    ? "I'm with ChicagoShots. We cover games and events for teams and leagues, with photography, short recaps, and vertical clips you can share."
+    : "I'm with ChicagoShots. We provide photography and video for events, brands, and teams in the Chicago area.";
+  const portfolio = sports ? "https://chicagoshots.com/sports/" : "https://chicagoshots.com/portfolio/";
+  const question = sports
+    ? "Do you have an upcoming game or event where extra media coverage would help?"
+    : "Do you have an upcoming event or project you'd like to capture?";
+  return [`Hi ${recipient},`, introduction, `You can see our work here\n${portfolio}`, question, "ChicagoShots"].join("\n\n");
+}
+
 function leadConsentStatus(lead) {
   const tag = (lead?.tags || []).find((item) => /^consent:/i.test(String(item)));
   return tag ? String(tag).split(":").slice(1).join(":").toLowerCase() : "unknown";
@@ -818,6 +850,7 @@ function crmContactCard(l) {
 function renderLeads(el, rerender) {
   const scope = crmUiScope();
   const ws = leadWorkspaceId();
+  const chicagoShots = ws === "client-chicagoshots";
   syncCrmSelectionScope(ws);
   syncServerCrm(ws, rerender);
   const settings = workspaceCrmSettings(ws);
@@ -898,7 +931,9 @@ function renderLeads(el, rerender) {
             ${canEditRelationships() ? `<button class="btn" data-act="edit" data-id="${esc(selected.id)}">Edit CRM fields</button>` : ""}
             ${selected.outreach ? `<button class="btn" data-act="copy-outreach" data-id="${esc(selected.id)}">Copy outreach angle</button>` : ""}
             ${selected.status === "new" ? `<button class="btn" data-act="advance" data-id="${esc(selected.id)}">Start follow-up</button>` : ""}
-            ${["new", "follow-up"].includes(selected.status) ? `<button class="btn" data-act="propose" data-id="${esc(selected.id)}">Convert to proposal</button>` : ""}
+            ${["new", "follow-up"].includes(selected.status) ? (chicagoShots
+              ? `<button class="btn" data-act="copy-chicagoshots-pitch" data-id="${esc(selected.id)}">Copy pitch draft</button>`
+              : `<button class="btn" data-act="propose" data-id="${esc(selected.id)}">Convert to proposal</button>`) : ""}
             ${selected.status === "proposal" ? `<button class="btn btn-good" data-act="won" data-id="${esc(selected.id)}">Mark won</button><button class="btn btn-quiet" data-act="lost" data-id="${esc(selected.id)}">Mark lost</button>` : ""}
             ${selected.status === "won" ? `<button class="btn" data-act="review" data-id="${esc(selected.id)}">Prepare review request</button>` : ""}
             ${selected.status === "lost" ? `<button class="btn btn-quiet" data-act="revive" data-id="${esc(selected.id)}">Re-open</button>` : ""}
@@ -1013,9 +1048,13 @@ function renderLeads(el, rerender) {
     "copy-outreach": (id, btn) => copyText(btn, leadDraftText(find(id))),
     "email-audit": () => { setRelationshipView("followups"); rerender(); },
     advance: id => patchCrmLead(find(id), { status: 'follow-up' }, { scope, rerender }),
+    "copy-chicagoshots-pitch": (id, btn) => {
+      const lead = find(id);
+      if (chicagoShots && lead && ["new", "follow-up"].includes(lead.status)) return copyText(btn, chicagoShotsPitchText(lead));
+    },
     propose: (id) => {
       const l = find(id);
-      if (!l) return;
+      if (chicagoShots || !l) return;
       const pkg = PACKAGES.find((p) => p.price >= l.value) || PACKAGES[2];
       const p = { id: uid("prop"), ws: l.ws, client: l.company, contact: l.name, pkg: pkg.id, price: pkg.price, retainer: "keeper", status: "draft", pain: l.notes || "Capture the pain in one sentence.", scope: ["Build scoped to the outcome", "Lead capture + follow-up wiring", "Review engine", "30-day watch"], timeline: "2 weeks build, launch week 3", updated: new Date().toISOString() };
       return patchCrmLead(l, { status: 'proposal', nextStep: 'Proposal drafted — review it in Proposal Forge' }, { scope, rerender, category: 'Proposal Forge', activity: `opened a ${pkg.name} draft for ${l.company}. Nothing was sent.`, after: target => {
@@ -5642,7 +5681,7 @@ function renderMoney(el, rerender, { expenseReview = false, projectExpenseDraft,
     let documentReview = null;
     if (mediaType === "application/pdf") {
       try {
-        const { analyzeFile } = await import("./docanalyzer.js?v=phantom-live-20261213-360");
+        const { analyzeFile } = await import("./docanalyzer.js?v=phantom-live-20261213-361");
         const analysis = await analyzeFile(file);
         const parsed = analysis.documentInvoiceReview;
         if (parsed) documentReview = checkedDocumentInvoiceReview({
@@ -6979,7 +7018,7 @@ function renderMemory(el, rerender) {
       if (!brainPanel.open || brainPanel.dataset.mounted) return;
       brainPanel.dataset.mounted = "1";
       const mount = brainPanel.querySelector("[data-memory-brain-mount]");
-      import("./brain.js?v=phantom-live-20261213-360")
+      import("./brain.js?v=phantom-live-20261213-361")
         .then((mod) => { if (mount && mount.isConnected) mod.renderPhantomBrain(mount); })
         .catch(() => { if (mount) mount.innerHTML = `<p class="ws-note">The brain panel could not load. Check that the backend on the admin PC is running, then reopen this section.</p>`; });
     });

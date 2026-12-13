@@ -40,6 +40,14 @@ function doc(key) {
     savedContact(historyFirst, historyTenant, {name:'Aurora client',company:'Aurora Media',organization:'Aurora Media',status:'won',type:'client'}),
     savedContact(historySecond, historyTenant, {name:'Briar client',company:'Briar Sports',organization:'Briar Sports',status:'won',type:'client'}),
   ]);
+  if (key?.startsWith('client-pitch-') && !fixture.tenants.get(historyTenant).some(contact => contact.id === 'pitch-team')) {
+    fixture.tenants.get(historyTenant).push(
+      savedContact('pitch-team', historyTenant, { name: 'Synthetic Sports League', company: 'Synthetic Sports League', organization: 'Synthetic Sports League',
+        status: 'new', crmStage: 'Prospect', tags: ['lane:sports-fitness'], notes: 'PRIVATE buyer research marker' }),
+      savedContact('pitch-company', historyTenant, { name: 'Alex Editor', company: 'Synthetic Events', organization: 'Synthetic Events',
+        status: 'follow-up', due: '', tags: ['lane:events-hospitality'], notes: 'PRIVATE event research marker' })
+    );
+  }
   return fixture;
 }
 const storeStub = `
@@ -60,8 +68,8 @@ const adapters = new Map([
   ['/app/js/connection-center.js', `export const getEmailConnectionSnapshot=async()=>({state:'available',provider:'Synthetic inbox',message:'Synthetic native source only',sendReady:false,trackingReady:false,replySyncReady:false});`],
 ]);
 function html(key) {
-  const initialTenant = key.startsWith('client-history-') ? historyTenant : orgA;
-  const initialView = initialTenant === historyTenant ? 'clients' : 'followups';
+  const initialTenant = key.startsWith('client-history-') || key.startsWith('client-pitch-') ? historyTenant : orgA;
+  const initialView = key.startsWith('client-pitch-') ? 'leads' : initialTenant === historyTenant ? 'clients' : 'followups';
   return `<!doctype html><html lang="en" data-command-os="2040" data-business="${initialTenant}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${['phantom', 'command-os', 'business-workspaces', 'enterprise-workspace', 'workspace-mobile-integrity'].map(name => `<link rel="stylesheet" href="/app/${name}.css">`).join('')}<style>body{margin:0;background:#0b121b;display:block!important;overflow:visible!important;height:auto!important;min-height:100vh!important}main{box-sizing:border-box;min-width:0;max-width:1600px;width:100%;margin:auto;padding:14px}</style></head><body><main id="mount"></main><script>
 window.qa={key:${JSON.stringify(key)},tenant:${JSON.stringify(initialTenant)},token:'synthetic-crm-token-A',sequence:0,storage:{[${JSON.stringify(initialTenant + ':pf.relationships.view.v1')} ]:${JSON.stringify(initialView)}},signals:[],activityWrites:[],saves:[],routes:[]};
 qa.identity={database:true,orgId:qa.tenant,orgRole:'owner',role:'admin',userId:'synthetic-owner',sessionId:'synthetic-crm-session-A',memberships:[{orgId:qa.tenant,orgName:'Synthetic organization A'}]};qa.native=structuredClone(qa.identity);
@@ -170,6 +178,13 @@ const server = createServer((request, response) => { void (async () => {
     finish(); return;
   }
   if (url.pathname === '/api/workforce/actions' && request.method === 'GET') return json(200, { ok: true, tenant_id: tenant, actions: [] });
+  if (url.pathname === '/api/business-workspaces/chicagoshots-sources/contacts' && request.method === 'GET') {
+    assert.equal(tenant, historyTenant);
+    return json(200, { ok: true, tenant_id: tenant, canManage: true,
+      source: { id: 'nexprospex', kind: 'sqlite', valueBasis: 'legacy_estimate', snapshotId: 'c'.repeat(64), readOnly: true, observedAt: stamp },
+      summary: { contactsTotal: 0, organizationsTotal: 0, sourceConfidenceCount: 0, estimatedPipelineValue: 0 },
+      counts: { total: 0, matched: 0, offset: 0, returned: 0, nextOffset: null }, contacts: [] });
+  }
   if (url.pathname === `/orgs/${tenant}/crm` && request.method === 'GET') {
     const result = { ok: true, contacts: clone(data.tenants.get(tenant)), settings: { dailyPullTarget: 5, sourceMode: 'manual', brain: { crmPreferences: { followUpDays: 3 } } }, autopilot: { state: 'paused', blockers: ['Synthetic inbox not connected'], outcomes: {} } };
     if (data.holdRead) { data.holdRead = false; data.held.push(() => json(200, result)); return; }
@@ -259,7 +274,7 @@ async function until(expression, label) { for (let i = 0; i < 150; i++) { if (aw
 const callsFor = key => requests.filter(row => row.key === key), patches = key => callsFor(key).filter(row => row.method === 'PATCH');
 async function held(key) { for (let i = 0; i < 120; i++) { if (doc(key).held.length) return; await pause(20); } throw Error('Synthetic held PATCH did not start: ' + key); }
 async function release(key) { for (const finish of doc(key).held.splice(0)) finish(); await until('!document.querySelector("[aria-busy=true]")', 'CRM mutation remained busy.'); }
-async function visit(width, key) { await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: width < 700 }); await cdp.send('Page.navigate', { url: origin + '/qa?case=' + encodeURIComponent(key) }); await until('window.qa?.ready&&qa.store.state.leads.some(row=>row.id==="follow-1")&&(document.querySelector(".crm-mail-status.is-available")||document.querySelector("[data-client-directory-search]"))', 'Actual CRM did not mount and hydrate native contacts.'); }
+async function visit(width, key) { await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: width < 700 }); await cdp.send('Page.navigate', { url: origin + '/qa?case=' + encodeURIComponent(key) }); await until('window.qa?.ready&&qa.store.state.leads.some(row=>row.id==="follow-1")&&(document.querySelector(".crm-mail-status.is-available")||document.querySelector("[data-client-directory-search]")||document.querySelector("[data-crm-search]"))', 'Actual CRM did not mount and hydrate native contacts.'); }
 async function click(selector) {
   const point = await evaluate(`(()=>{const node=document.querySelector(${JSON.stringify(selector)});if(!node||node.disabled)throw Error('Unavailable control: '+${JSON.stringify(selector)});node.scrollIntoView({block:'center'});const r=node.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2,hit=document.elementFromPoint(x,y);if(!r.width||!r.height||!(node===hit||node.contains(hit)))throw Error('Control not hit-testable: '+${JSON.stringify(selector)});return{x,y}})()`);
   await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 }); await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
@@ -302,6 +317,63 @@ try {
     check(await evaluate('document.activeElement.name==="name"&&document.activeElement.selectionStart===3&&document.activeElement.selectionEnd===8'), width + ' failed save restores the actual focused field and caret selection.'); await capture('retained-editor-' + width);
     await click('[data-crm-retry]'); await until('!document.querySelector("[data-crm-contact-form]")', 'Acknowledged edit did not close its form.'); check((await saved()).name === 'Retained synthetic edited name' && await evaluate('qa.activityWrites.length') === activities + 1, width + ' retry commits the retained edit only after ACK.');
   }
+  for (const width of [390, 1440]) {
+    const key = 'client-pitch-' + width;
+    await visit(width, key);
+    await until('document.querySelector("[data-studio-source-count]")&&qa.store.state.leads.some(row=>row.id==="pitch-team")');
+    await evaluate(`qa.clipboardWrites=[];
+      Object.defineProperty(navigator,'clipboard',{ configurable:true,
+        value:{writeText:async text=>{if(qa.rejectClipboard)throw new Error('Synthetic clipboard denial');qa.clipboardWrites.push(text);}}});`);
+    await click('[data-act="select"][data-id="pitch-team"]');
+    const pitch = '[data-act="copy-chicagoshots-pitch"]';
+    const sportsPitch = pitch + '[data-id="pitch-team"]';
+    const generalPitch = pitch + '[data-id="pitch-company"]';
+    await until(`document.querySelector(${JSON.stringify(sportsPitch)})`);
+    check(await evaluate(`document.querySelector(${JSON.stringify(sportsPitch)})?.textContent==='Copy pitch draft'&&!document.querySelector('[data-act="propose"]')`),
+      'ChicagoShots Sports leads offer the pitch draft instead of the unrelated software proposal.');
+    const originalTeam = structuredClone(doc(key).tenants.get(historyTenant).find(contact => contact.id === 'pitch-team'));
+    await click(sportsPitch);
+    await until('qa.clipboardWrites.length===1', 'ChicagoShots sports pitch was not copied.');
+    const sports = await evaluate('qa.clipboardWrites[0]');
+    assert.match(sports,/ChicagoShots/u);
+    assert.match(sports,/https:\/\/chicagoshots\.com\/sports\//u);
+    assert.match(sports,/Synthetic Sports League/u);
+    assert.doesNotMatch(sports,/PRIVATE|Lead capture|PhantomForce|\$[0-9]|@example\.test/u);
+    check(await evaluate('qa.store.state.proposals.length===0&&qa.activityWrites.length===0&&qa.store.state.leads.find(row=>row.id==="pitch-team").status==="new"')&&
+      callsFor(key).every(call=>call.method==='GET')&&
+      JSON.stringify(doc(key).tenants.get(historyTenant).find(contact=>contact.id==='pitch-team'))===JSON.stringify(originalTeam),
+      'Copying the sports draft preserves the lead stage and private notes, with zero saved prospects, proposals, or outreach actions changed.');
+    await click('[data-act="select"][data-id="pitch-company"]');
+    await until(`document.querySelector(${JSON.stringify(generalPitch)})`);
+    await click(generalPitch);
+    await until('qa.clipboardWrites.length===2', 'ChicagoShots general pitch was not copied.');
+    const general = await evaluate('qa.clipboardWrites[1]');
+    assert.match(general,/ChicagoShots/u);
+    assert.match(general,/https:\/\/chicagoshots\.com\/portfolio\//u);
+    assert.match(general,/Alex/u);
+    assert.doesNotMatch(general,/PRIVATE|PhantomForce|\$[0-9]|@example\.test/u);
+    check(await evaluate('qa.store.state.leads.find(row=>row.id==="pitch-company").status==="follow-up"')&&
+      callsFor(key).every(call=>call.method==='GET'), 'Copying a general pitch preserves Follow-up and writes nothing.');
+    await capture('chicagoshots-pitch-'+width);
+    if (width === 390) {
+      await evaluate('qa.rejectClipboard=true');
+      await click(generalPitch);
+      await until(`document.querySelector(${JSON.stringify(generalPitch)})?.textContent==='Could not copy'`);
+      check(await evaluate('qa.clipboardWrites.length===2')&&callsFor(key).every(call=>call.method==='GET'),
+        'A rejected clipboard write reports failure and does not update CRM.');
+      await until(`document.querySelector(${JSON.stringify(generalPitch)})?.textContent==='Copy pitch draft'`,
+        'Repeated clipboard actions must restore the original button label.');
+    }
+    await evaluate(`qa.capturedPitch=document.querySelector(${JSON.stringify(pitch)});qa.switch('org');qa.capturedPitch.click();`);
+    check(await evaluate('qa.clipboardWrites.length===2'), 'A stale action from ChicagoShots cannot copy a pitch after switching organizations.');
+  }
+  const legacyProposal = 'other-business-proposal';
+  await visit(390, legacyProposal);
+  await click('[data-relationship-tab="leads"]');
+  await click('[data-act="select"][data-id="follow-1"]');
+  check(await evaluate('!!document.querySelector("[data-act=propose]")&&!document.querySelector("[data-act=copy-chicagoshots-pitch]")'),
+    'Another organization keeps its existing proposal workflow.');
+
   for (const kind of ['org', 'session']) {
     const key = 'held-scope-' + kind; await visit(390, key); const before = await saved(), activities = await evaluate('qa.activityWrites.length'); doc(key).next = { hold: true }; await click('[data-act="done-followup"][data-id="follow-1"]'); await held(key);
     await evaluate(`qa.pendingSignal=qa.signals.filter(row=>row.url.includes('/crm/contacts/')).at(-1).signal;qa.switch(${JSON.stringify(kind)})`); await until(kind === 'org' ? 'document.querySelector("[data-crm-account]")?.dataset.crmAccount==="synthetic-org-B"&&qa.store.state.leads.some(row=>row.id==="other-1")' : 'document.querySelector("[data-crm-account]")&&qa.identity.sessionId==="synthetic-crm-session-B"', 'Changed scope did not render.');
@@ -668,7 +740,10 @@ try {
     await evaluate('!document.querySelector(' + JSON.stringify(startForm) + ')&&!document.body.textContent.includes("Private project before business change")'),
     'The pending project reply and detached form cannot expose or create a project in the next business');
 
-  await cdp.settle(); check(!external.length && !serverErrors.length && !cdp.errors.length, 'No external request, synthetic server error or uncaught product error occurred.');
+  await cdp.settle();
+  check(!external.length && !serverErrors.length && !cdp.errors.length,
+    'No external request, synthetic server error or uncaught product error occurred. ' +
+    JSON.stringify({ external, serverErrors, browserErrors: cdp.errors }));
   check(requests.every(row => row.method === 'GET' || row.method === 'PATCH' && /^\/orgs\/synthetic-org-[AB]\/crm\/contacts\//u.test(row.path) ||
     row.method === 'POST' && (row.path === `/orgs/${orgA}/crm/contacts` ||
       row.path === completionPath && row.key === completionKey && row.tenant === historyTenant ||
