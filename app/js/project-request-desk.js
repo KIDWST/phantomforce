@@ -1,16 +1,21 @@
 /* Internal review of saved requests. No public form or commercial authoring UI. */
-import { createProjectBookingClient } from './project-booking-settings.js?v=phantom-live-20261213-337';
-import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261213-337';
-import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261213-337';
-import { createProjectHandoffClient } from './project-handoff-client.js?v=phantom-live-20261213-337';
-import { renderProjectPricingEvidence } from './project-pricing.js?v=phantom-live-20261213-337';
-import { renderProjectCalendarEvidence } from './project-calendar.js?v=phantom-live-20261213-337';
-import { projectOwnerEscape as esc, projectOwnerNonce as nonce, projectOwnerOpaque as opaque } from './project-owner-client.js?v=phantom-live-20261213-337';
+import { createProjectBookingClient } from './project-booking-settings.js?v=phantom-live-20261213-338';
+import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261213-338';
+import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261213-338';
+import { createProjectHandoffClient, isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261213-338';
+import { renderProjectPricingEvidence } from './project-pricing.js?v=phantom-live-20261213-338';
+import { renderProjectCalendarEvidence } from './project-calendar.js?v=phantom-live-20261213-338';
+import { projectOwnerEscape as esc, projectOwnerNonce as nonce, projectOwnerOpaque as opaque } from './project-owner-client.js?v=phantom-live-20261213-338';
+import { captureOrgCrmScope, fetchOrgCrm } from './orgs.js?v=phantom-live-20261213-338';
 
 const mounted = new WeakMap();
 const EVENTS = ['pf:business-switch-start', 'pf:session-change', 'pagehide'];
 const STAGES = Object.freeze({ new: 'New', reviewing: 'Reviewing', qualified: 'Qualified', booked: 'Booked', closed: 'Closed' });
 const EDITABLE_STAGES = ['new', 'reviewing', 'qualified', 'closed'];
+const TENANT = 'client-chicagoshots';
+const CLIENT_TYPES = ['client', 'active-client'];
+const INACTIVE_CLIENT_VALUES = ['lost', 'archived', 'inactive'];
+const samePlanSource = (left, right) => ['formId', 'formVersion', 'formDigest', 'contentHash'].every(key => left[key] === right[key]);
 const answer = value => Array.isArray(value) ? value.join(', ') : value === true ? 'Yes' : value === false ? 'No' : value === undefined || value === '' ? 'Not supplied' : String(value);
 const dateOnly = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(value) && Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
 const received = value => new Date(value).toLocaleString();
@@ -21,6 +26,27 @@ function dates(summary) {
 }
 function detailSummary(detail) {
   return Object.fromEntries(detail.formSnapshot.fields.filter(field => field.role).map(field => [field.role, answer(detail.answers[field.id]) === 'Not supplied' ? '' : answer(detail.answers[field.id])]));
+}
+function activeClientChoice(contact) {
+  const status = String(contact.status || '').trim().toLowerCase();
+  const type = String(contact.type || '').trim().toLowerCase();
+  const stage = String(contact.crmStage || '').trim().toLowerCase();
+  return ![status, type, stage].some(value => INACTIVE_CLIENT_VALUES.includes(value)) &&
+    (status === 'won' || CLIENT_TYPES.includes(status) || CLIENT_TYPES.includes(type) || /^(active )?(client|customer)$/u.test(stage));
+}
+function clientChoices(payload) {
+  if (payload?.ok !== true || !Array.isArray(payload.contacts) || payload.contacts.some(contact => contact?.ws !== TENANT)) {
+    throw new Error('Saved clients could not be verified.');
+  }
+  const labels = payload.contacts.filter(contact => activeClientChoice(contact) && isProjectHandoffClientId(contact.id) &&
+    typeof contact.name === 'string' && contact.name.trim()).map(contact => {
+    const name = contact.name.trim();
+    const companyValue = contact.organization || contact.company;
+    const company = typeof companyValue === 'string' ? companyValue.trim() : '';
+    return [contact.id, company && company !== name ? `${name} · ${company}` : name];
+  }).sort(([, a], [, b]) => a.localeCompare(b));
+  if (new Set(labels.map(([id]) => id)).size !== labels.length) throw new Error('Saved clients could not be verified.');
+  return new Map(labels);
 }
 export function projectRequestDeskSummary(value, { query = '', stage = 'all' } = {}) {
   const rows = value?.submissions || [], needle = String(query).trim().toLocaleLowerCase().slice(0, 180);
@@ -34,7 +60,7 @@ function loadStyles(root) {
   const document = root.ownerDocument;
   if (!document?.head) return;
   for (const name of ['project-request-desk', 'project-review', 'project-calendar']) {
-    const href = new URL(`../${name}.css?v=phantom-live-20261213-337`, import.meta.url).href;
+    const href = new URL(`../${name}.css?v=phantom-live-20261213-338`, import.meta.url).href;
     if ([...document.head.querySelectorAll('link[rel="stylesheet"]')].some(link => link.href === href)) continue;
     const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = href; link.dataset.projectRequestStyle = name; document.head.append(link);
   }
@@ -46,6 +72,7 @@ export function renderProjectRequestDesk(root, options) {
   const captured = identity(), eventTarget = options.eventTarget ?? globalThis.window;
   let disposed = false, client, legacyClient, history = null, historyBusy = false, historyError = '', value = null, busy = false, stale = false, failure = '', notice = '', sequence = 0, checkedAt = '', query = '', stage = 'all', selected = null, entry = null;
   const offsets = [0], stageRetries = new Map(), planRetries = new Map();
+  const planClients = { choices: new Map(), status: 'idle', read: null, request: null };
   const active = () => !disposed && mounted.get(root) === controller && identity() === captured && (options.isActive?.() ?? true);
   const controller = {
     active: () => active() && Boolean(client?.active()),
@@ -54,6 +81,7 @@ export function renderProjectRequestDesk(root, options) {
     destroy() {
       if (disposed) return;
       disposed = true; sequence++; disposeDetail(); client?.destroy(); legacyClient?.destroy(); stageRetries.clear(); planRetries.clear(); value = history = null;
+      planClients.request?.abort(); planClients.choices.clear();
       EVENTS.forEach(event => eventTarget?.removeEventListener(event, controller.destroy)); eventTarget?.removeEventListener('storage', checkScope);
       if (mounted.get(root) === controller) { mounted.delete(root); root.replaceChildren(); }
     },
@@ -116,7 +144,7 @@ export function renderProjectRequestDesk(root, options) {
       if (!active() || own !== sequence || selected !== id) return;
       const detail = result.submission;
       if (detail.id !== id || row && (detail.formVersion !== row.formVersion || detail.formDigest !== row.formDigest)) throw Error('The source changed. Refresh before reviewing this request.');
-      entry = { id, detail, canManage: result.canManage && value.canManage, ai: null, handoffClient: null, handoff: null, handoffError: '', handoffBusy: false, quotes: null, calendar: null };
+      entry = { id, detail, canManage: result.canManage && value.canManage, ai: null, handoffClient: null, handoff: null, handoffError: '', handoffBusy: false, planContactId: '', quotes: null, calendar: null };
       paintDetail(entry);
       const heading = detailRoot.querySelector('h3');
       if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true});}
@@ -190,18 +218,97 @@ export function renderProjectRequestDesk(root, options) {
     } catch (reason) { if (entryCurrent(own)) { retry.checked = false; failure = reason.message; remountDetail(own); } }
     finally { if (active()) { busy = false; paintList(); } }
   }
+  function loadPlanClients() {
+    if (planClients.read) return planClients.read;
+    const request = new AbortController();
+    planClients.request = request;
+    planClients.status = 'loading';
+    planClients.read = Promise.resolve().then(async () => {
+      if (!active()) return;
+      const view = await fetchOrgCrm({ scope: captureOrgCrmScope(TENANT), signal: request.signal, redirect: 'error' });
+      if (!active()) return;
+      planClients.choices = clientChoices(view);
+      planClients.status = 'ready';
+    }).catch(() => {
+      if (!active()) return;
+      planClients.choices.clear();
+      planClients.status = 'error';
+    }).finally(() => {
+      planClients.request = planClients.read = null;
+      if (entry && entryCurrent(entry)) paintPlan(entry);
+    });
+    return planClients.read;
+  }
+  function planClientMarkup(own, attempt) {
+    const selectedId = attempt?.fields.clientContactId ?? (attempt ? '' : own.planContactId);
+    const locked = Boolean(attempt);
+    const choices = planClients.status === 'ready' ? planClients.choices : new Map();
+    const clientOptions = locked
+      ? (selectedId ? [[selectedId, attempt.clientLabel]] : [])
+      : [...choices, ...(selectedId && !choices.has(selectedId) ? [[selectedId, 'Previously selected client']] : [])];
+    return `<label>Saved client<select data-prd-plan-client ${locked || own.handoffBusy || planClients.status !== 'ready' ? 'disabled' : ''}>
+      <option value="">Draft without client</option>
+      ${clientOptions.map(([id, label]) => `<option value="${esc(id)}"${id === selectedId ? ' selected' : ''}>${esc(label)}</option>`).join('')}
+    </select></label>
+    ${locked ? '' : planClients.status === 'error' ? '<p role="status">Saved clients are unavailable. <button type="button" class="business-button" data-prd-plan-clients-retry>Retry saved clients</button></p>'
+      : planClients.status === 'ready' ? (choices.size ? '' : '<p class="business-muted">No active clients are saved in ChicagoShots CRM.</p>')
+      : '<p class="business-muted" role="status">Checking saved clients…</p>'}`;
+  }
   function paintPlan(own) {
     if (!entryCurrent(own)) return;
-    const slot = detailRoot.querySelector('[data-prd-plan]'), saved = own.handoff?.plan;
-    slot.innerHTML = `<h4>Linked production work</h4>${own.handoffError ? `<p role="alert">${esc(own.handoffError)}</p>` : ''}${saved ? `<p>${esc(saved.title)} · ${esc(saved.status)}</p><button type="button" class="business-button" data-prd-plan-open ${own.handoffBusy || !options.onOpenPlan ? 'disabled' : ''}>Open linked plan</button>` : own.handoff ? `<p>Creating a production plan saves an internal draft. It does not book time or contact anyone.</p>${own.handoff.canManage && own.canManage ? `<button type="button" class="business-button" data-prd-plan-create ${own.handoffBusy ? 'disabled' : ''}>${planRetries.has(own.id) ? 'Retry original plan creation' : 'Create production plan'}</button>` : ''}` : '<p class="business-muted">Checking the exact saved source link…</p>'}<button type="button" class="business-button" data-prd-plan-check ${own.handoffBusy ? 'disabled' : ''}>Check linked plan</button>`;
+    const slot = detailRoot.querySelector('[data-prd-plan]');
+    const saved = own.handoff?.plan;
+    const attempt = planRetries.get(own.id);
+    const canCreate = own.handoff?.canManage && own.canManage;
+    const cannotUseChoice = () => !attempt && own.planContactId &&
+      (planClients.status !== 'ready' || !planClients.choices.has(own.planContactId));
+    const openProject = options.onOpenProject || options.onOpenPlan;
+    slot.innerHTML = `<h4>Linked production work</h4>
+      ${own.handoffError ? `<p role="alert">${esc(own.handoffError)}</p>` : ''}
+      ${saved ? `<p>${esc(saved.title)} · ${esc(saved.status[0].toUpperCase() + saved.status.slice(1))}</p>
+        <p class="business-muted" data-prd-plan-client-name>${saved.clientContactId ? `Linked client · ${esc(saved.customer || 'See project')}` : 'No linked client'}</p>`
+      : own.handoff ? (canCreate ? planClientMarkup(own, attempt) : '<p>No production draft is linked to this request.</p>')
+      : '<p class="business-muted">Checking the exact saved source link…</p>'}
+      <div class="pb-actions">
+        ${saved ? `<button type="button" class="business-button business-button-primary" data-prd-plan-open ${own.handoffBusy || !openProject ? 'disabled' : ''}>${options.onOpenProject ? 'Open in Projects' : 'Open linked plan'}</button>`
+        : canCreate ? `<button type="button" class="business-button business-button-primary" data-prd-plan-create ${own.handoffBusy || own.planReset || cannotUseChoice() ? 'disabled' : ''}>${attempt ? 'Retry original plan creation' : 'Create production plan'}</button>` : ''}
+        <button type="button" class="business-button" data-prd-plan-check ${own.handoffBusy ? 'disabled' : ''}>Check linked plan</button>
+      </div>`;
+    slot.querySelector('[data-prd-plan-client]')?.addEventListener('change', event => {
+      if (!entryCurrent(own) || own.handoffBusy || planRetries.has(own.id)) return;
+      own.planContactId = event.currentTarget.value;
+      slot.querySelector('[data-prd-plan-create]').disabled = Boolean(cannotUseChoice());
+    });
+    slot.querySelector('[data-prd-plan-clients-retry]')?.addEventListener('click', () => {
+      void loadPlanClients();
+      paintPlan(own);
+    });
     slot.querySelector('[data-prd-plan-check]')?.addEventListener('click', () => void checkPlan(own));
     if (own.planReset && own.handoff?.plan === null && own.detail.revision === own.planReset.revision && !own.handoffBusy) {
-      const note = root.ownerDocument.createElement('p'); note.className = 'business-muted'; note.textContent = `The saved source is now revision ${own.planReset.revision}, with stage ${STAGES[own.detail.stage]}. The current brief was checked and no linked plan was found. The original command is retained until you explicitly use this source.`; slot.append(note);
-      const reset = root.ownerDocument.createElement('button'); reset.type = 'button'; reset.className = 'business-button'; reset.dataset.prdPlanReset = ''; reset.textContent = 'Use current reviewed source'; reset.disabled = !own.canManage || !own.handoff.canManage;
-      reset.addEventListener('click', () => { if (!entryCurrent(own) || busy || own.handoffBusy || !own.canManage || !own.handoff?.canManage || own.handoff.plan !== null || !own.planReset || own.detail.revision !== own.planReset.revision) return; planRetries.delete(own.id); own.planReset = null; own.handoffError = ''; paintPlan(own); }); slot.append(reset);
+      const note = root.ownerDocument.createElement('p');
+      note.className = 'business-muted';
+      note.textContent = own.planReset.needsClient
+        ? 'The selected client is no longer active. The original request still has no saved draft.'
+        : `The saved source is now revision ${own.planReset.revision}, with stage ${STAGES[own.detail.stage]}. The current brief was checked and no linked plan was found. The original command is retained until you explicitly use this source.`;
+      slot.append(note);
+      const reset = root.ownerDocument.createElement('button');
+      reset.type = 'button'; reset.className = 'business-button'; reset.dataset.prdPlanReset = '';
+      reset.textContent = own.planReset.needsClient ? 'Choose another client' : 'Use current reviewed source';
+      reset.disabled = !own.canManage || !own.handoff.canManage;
+      reset.addEventListener('click', () => {
+        if (!entryCurrent(own) || busy || own.handoffBusy || !own.canManage || !own.handoff?.canManage ||
+            own.handoff.plan !== null || !own.planReset || own.detail.revision !== own.planReset.revision) return;
+        if (own.planReset.needsClient) own.planContactId = '';
+        planRetries.delete(own.id); own.planReset = null; own.handoffError = '';
+        paintPlan(own);
+        slot.querySelector('[data-prd-plan-client]:enabled,[data-prd-plan-create]:enabled')?.focus({ preventScroll: true });
+      });
+      slot.append(reset);
     }
     slot.querySelector('[data-prd-plan-create]')?.addEventListener('click', () => void createPlan(own));
-    slot.querySelector('[data-prd-plan-open]')?.addEventListener('click', () => { if (entryCurrent(own) && own.handoff?.plan && own.handoffClient.active()) options.onOpenPlan?.(own.handoff.plan); });
+    slot.querySelector('[data-prd-plan-open]')?.addEventListener('click', () => {
+      if (entryCurrent(own) && !own.handoffBusy && own.handoff?.plan && own.handoffClient.active()) openProject?.(own.handoff.plan);
+    });
   }
   async function checkPlan(own) {
     if (!entryCurrent(own) || own.handoffBusy) return;
@@ -211,34 +318,58 @@ export function renderProjectRequestDesk(root, options) {
       if (!entryCurrent(own)) return;
       if (next.source.formVersion !== own.detail.formVersion || next.source.formDigest !== own.detail.formDigest) throw Error('The original source link could not be verified.');
       own.handoff = next; own.planReset = null;
-      const attempt = planRetries.get(own.id), sameSource = attempt && ['formId','formVersion','formDigest','contentHash'].every(key => attempt.source[key] === next.source[key]);
+      const attempt = planRetries.get(own.id), sameSource = attempt && samePlanSource(attempt.source, next.source);
       if (next.plan) planRetries.delete(own.id);
-      else if (sameSource && next.source.revision !== attempt.fields.expectedRevision) {
-        const current = await client.detail(own.id);
+      else if (next.canManage && own.canManage) {
+        const selectedClient = attempt?.fields.clientContactId;
+        if (selectedClient) await loadPlanClients();
+        else if (planClients.status === 'idle') void loadPlanClients();
         if (!entryCurrent(own)) return;
-        if (current.submission.revision !== next.source.revision || current.submission.formVersion !== next.source.formVersion || current.submission.formDigest !== next.source.formDigest) throw Error('The saved source changed during review. Check its linked plan again.');
-        const changed = own.detail.revision !== current.submission.revision || own.detail.stage !== current.submission.stage;
-        own.detail = current.submission; own.canManage = current.canManage && value.canManage; own.planReset = next.source;
-        if (changed) { own.handoffBusy = false; remountDetail(own); return; }
+        const needsClient = Boolean(selectedClient && planClients.status === 'ready' && !planClients.choices.has(selectedClient));
+        if (sameSource && (needsClient || next.source.revision !== attempt.fields.expectedRevision)) {
+          const current = await client.detail(own.id);
+          if (!entryCurrent(own)) return;
+          if (current.submission.revision !== next.source.revision || current.submission.formVersion !== next.source.formVersion || current.submission.formDigest !== next.source.formDigest) throw Error('The saved source changed during review. Check its linked plan again.');
+          const changed = own.detail.revision !== current.submission.revision || own.detail.stage !== current.submission.stage;
+          own.detail = current.submission; own.canManage = current.canManage && value.canManage;
+          own.planReset = { revision: next.source.revision, needsClient };
+          if (changed) { own.handoffBusy = false; remountDetail(own); return; }
+        }
       }
     } catch (reason) { if (entryCurrent(own)) { own.handoff = null; own.planReset = null; own.handoffError = reason.message; } }
     finally { if (entryCurrent(own)) { own.handoffBusy = false; paintPlan(own); } }
   }
   async function createPlan(own) {
-    if (!entryCurrent(own) || own.handoffBusy || !own.canManage || !own.handoff?.canManage || own.handoff.plan) return;
+    if (!entryCurrent(own) || own.handoffBusy || own.planReset || !own.canManage || !own.handoff?.canManage || own.handoff.plan) return;
     const source = own.handoff.source;
     let attempt = planRetries.get(own.id);
-    if (attempt && !['formId','formVersion','formDigest','contentHash'].every(key => attempt.source[key] === source[key])) { own.handoffError = 'The reviewed source changed. Check its linked plan before continuing.'; paintPlan(own); return; }
-    attempt ??= { fields: Object.freeze({ expectedRevision: source.revision, formDigest: source.formDigest, contentHash: source.contentHash, requestId: nonce() }), source: Object.freeze({ ...source }) }; planRetries.set(own.id, attempt);
-    const fields = attempt.fields;
+    if (attempt && !samePlanSource(attempt.source, source)) { own.handoffError = 'The reviewed source changed. Check its linked plan before continuing.'; paintPlan(own); return; }
+    if (!attempt) {
+      const clientContactId = detailRoot.querySelector('[data-prd-plan-client]')?.value || '';
+      const clientLabel = clientContactId ? planClients.choices.get(clientContactId) : '';
+      if (clientContactId && (planClients.status !== 'ready' || !clientLabel)) return;
+      own.planContactId = clientContactId;
+      attempt = { fields: Object.freeze({
+        expectedRevision: source.revision, formDigest: source.formDigest, contentHash: source.contentHash, requestId: nonce(),
+        ...(clientContactId ? { clientContactId } : {}),
+      }), source, clientLabel };
+      planRetries.set(own.id, attempt);
+    }
+    const keepFocus = detailRoot.querySelector('[data-prd-plan-create]') === root.ownerDocument.activeElement;
     own.handoffBusy = true; own.handoffError = ''; paintPlan(own);
     try {
-      const next = await own.handoffClient.create(own.id, fields);
+      const next = await own.handoffClient.create(own.id, attempt.fields);
       if (!entryCurrent(own)) return;
+      if (!samePlanSource(next.source, attempt.source)) throw Error('The original source link could not be verified. Check the linked plan before continuing.');
       own.handoff = next;
       if (next.plan) { planRetries.delete(own.id); options.onPlanSaved?.(next.plan); }
     } catch (reason) { if (entryCurrent(own)) own.handoffError = reason.message; }
-    finally { if (entryCurrent(own)) { own.handoffBusy = false; paintPlan(own); } }
+    finally {
+      if (entryCurrent(own)) {
+        own.handoffBusy = false; paintPlan(own);
+        if (keepFocus) detailRoot.querySelector('[data-prd-plan-open]:enabled,[data-prd-plan-create]:enabled')?.focus({ preventScroll: true });
+      }
+    }
   }
   function paintHistory() {
     if(!active())return;

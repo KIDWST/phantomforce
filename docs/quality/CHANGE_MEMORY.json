@@ -4,6 +4,29 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-link-client-on-project-request",
+      "status": "active",
+      "title": "ChicagoShots request drafts keep the exact saved client and original brief",
+      "ownerDecision": "Client and company identity should follow ChicagoShots work through Projects and Accounting.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/business-workspaces/business-records.ts",
+          "pattern": "async function createProjectProductionPlan[\\s\\S]*linked\\.clientContactId !== clientContactId[\\s\\S]*activeProjectCustomer\\(tenantId, clientContactId, lookup\\)[\\s\\S]*projectRequestSource: source",
+          "description": "New request drafts link only an active client in the same business and preserve the original source."
+        },
+        {
+          "file": "app/js/project-request-desk.js",
+          "pattern": "data-prd-plan-client[\\s\\S]*Open in Projects[\\s\\S]*fields: Object\\.freeze\\(\\{[\\s\\S]*\\{ clientContactId \\}",
+          "description": "Client choice is explicit and bound to the original retry."
+        },
+        {
+          "file": "app/js/business-hub.js",
+          "pattern": "record\\.projectRequestSource\\?\\.submissionId !== requestSubmissionId[\\s\\S]*Open original request",
+          "description": "Native Projects verifies the original request relationship before selecting the record."
+        }
+      ]
+    },
+    {
       "id": "chicagoshots-studio-website-trends",
       "status": "active",
       "title": "ChicagoShots Studio charts recorded website activity and preserves missing days",
@@ -44,7 +67,7 @@
         },
         {
           "file": "server/src/business-workspaces/business-records.ts",
-          "pattern": "function startClientProject[\\s\\S]*status: \\\"briefing\\\"[\\s\\S]*START_PROJECT_RETRY_CONFLICT[\\s\\S]*isActiveCompletedWorkClient[\\s\\S]*document\\.startedClientProjectRequests",
+          "pattern": "function startClientProject[\\s\\S]*status: \\\"briefing\\\"[\\s\\S]*START_PROJECT_RETRY_CONFLICT[\\s\\S]*activeProjectCustomer[\\s\\S]*document\\.startedClientProjectRequests",
           "description": "The server verifies the exact active client and creates one Briefing record with the retry receipt."
         }
       ]
@@ -310,7 +333,7 @@
         },
         {
           "file": "server/src/business-workspaces/business-records.ts",
-          "pattern": "function saveCompletedClientWork[\\s\\S]*COMPLETED_WORK_RETRY_CONFLICT[\\s\\S]*isActiveCompletedWorkClient[\\s\\S]*document\\.completedWorkRequests",
+          "pattern": "function saveCompletedClientWork[\\s\\S]*COMPLETED_WORK_RETRY_CONFLICT[\\s\\S]*activeProjectCustomer[\\s\\S]*document\\.completedWorkRequests",
           "description": "One project and the original request evidence are recorded together after checking the exact same-business client."
         }
       ],

@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - Link a saved client while reviewing a ChicagoShots request (build338).** Choose an active ChicagoShots client on a new production draft or save it unassigned. The original brief stays attached to the exact Projects record, and either page can open the other. Client history and later invoices can use the saved CRM ID.
+
 - **December 13, 2026 - ChicagoShots website activity in Studio (build337).** Website performance shows 14 completed UTC days for page views, inquiry clicks, form starts and browser form submissions. Dates without saved events stay unavailable. Weekly change requires both weeks to have records on every date and the saved event log to be below its capacity.
 
 - **December 12, 2026 - Studio analysis follows the selected chart (build336).** One click starts the saved Views, Reach or Audience summary. If the same channel report refreshes during analysis, Studio checks it and retries the same selection once. Missing measurements stay explicit.

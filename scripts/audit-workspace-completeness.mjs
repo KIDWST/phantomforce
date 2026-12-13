@@ -9,7 +9,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { businessNavigation } from '../app/js/business-profiles.js';
 import { createChannelMetadataFixtures } from './fixtures/channel-readiness-metadata.mjs';
-import { projectFixture } from './test-project-booking-client.mjs';
+import { projectFixture,projectDetailFixture,submissionId as requestFixtureId } from './test-project-booking-client.mjs';
 import { pricingFixture } from './test-project-review-client.mjs';
 import { calendarFixture } from './test-project-calendar-client.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url)), stamp=new Date().toISOString().replace(/[:.]/g,'-'), artifacts=path.join(root,'tmp/workspace-completeness',stamp);
@@ -103,6 +103,16 @@ const workflowClientHistoryPath=`/orgs/${workflowTenant}/crm/contacts/${workflow
 const workflowProjectId='00000000-0000-4000-8000-000000000131', workflowProjectName='Synthetic client kickoff';
 const workflowProjectDue='2027-01-05';
 let workflowProject=null;
+const requestProjectLink=process.argv.includes('--request-project-link');
+const requestLinkedProjectId='00000000-0000-4000-8000-000000000185';
+const requestLinkSource={submissionId:requestFixtureId,formId:'F'.repeat(43),formVersion:1,formDigest:'a'.repeat(64),contentHash:'b'.repeat(64)};
+const requestLinkedRecord={
+ id:requestLinkedProjectId,tenantId:workflowTenant,businessId:workflowTenant,ws:workflowTenant,kind:'project',
+ status:'draft',version:1,title:'Synthetic request-linked production',customer:'Synthetic client company',due:'',
+ notes:'Synthetic request handoff.',clientContactId:workflowClientId,metadata:{},
+ createdAt:'2026-12-12T10:00:00.000Z',updatedAt:'2026-12-12T10:00:00.000Z',projectRequestSource:requestLinkSource,
+};
+let requestProjectWrongSource=false;
 const studioSchedule=process.argv.includes('--studio-schedule');
 const calendarPath='/api/business-workspaces/project-calendar';
 const scheduleClock='2026-11-01T00:30:00.000Z',scheduleToday='2026-10-31';
@@ -396,6 +406,21 @@ const server=createServer((req,res)=>{
    subtotalMinor:totalMinor,taxRatePct:0,taxMinor:0,discountMinor:0,totalMinor,notes:'',
    source:'manual',updatedAt:'2026-12-01T17:00:00Z',
  }))]});
+ }
+ if(requestProjectLink&&scope===scopes[0]&&tenant===workflowTenant){
+   if(u.pathname==='/api/business-workspaces/project-booking/submissions')return ok(projectFixture());
+   if(u.pathname==='/api/business-workspaces/project-booking/submissions/'+requestFixtureId)return ok(projectDetailFixture());
+   if(u.pathname==='/api/business-workspaces/project-handoff/submissions/'+requestFixtureId){
+     return ok({ok:true,tenant_id:tenant,canManage:true,created:false,externalActions:false,
+       source:{...requestLinkSource,revision:1},plan:requestLinkedRecord});
+   }
+   if(u.pathname==='/api/business-workspaces/records'){
+     const visibleRecord=requestProjectWrongSource
+       ? {...requestLinkedRecord,projectRequestSource:{...requestLinkSource,submissionId:'X'.repeat(43)}}
+       : requestLinkedRecord;
+     return ok({ok:true,tenant_id:tenant,canManage:true,records:[visibleRecord,
+       {...requestLinkedRecord,id:jobFinanceProjectId,title:'Unrelated synthetic job',projectRequestSource:undefined}]});
+   }
  }
  if(channelPaths.has(u.pathname))return ok(createChannelMetadataFixtures('manager_empty',{tenantId:tenant,now:Date.now()})[channelPaths.get(u.pathname)]);
  if(operatingOverview&&u.pathname==='/api/business-workspaces/records'){
@@ -1148,6 +1173,35 @@ try{
   await until("document.querySelector('[data-phantomai-chat-input]')?.value.includes('€250.00 net flow')",'Finance did not prefill scoped source context in PhantomBot');
   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
  }
+ if(requestProjectLink)for(const width of [390,1440]){
+  const scope='chicagoshots-owner', before=calls.length;
+  requestProjectWrongSource=false;
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope+'#page/business-bookings'});
+  const requestButton='[data-prd-open="'+requestFixtureId+'"]', linkedButton='[data-prd-plan-open]';
+  const click=selector=>evaluate('document.querySelector('+JSON.stringify(selector)+').click()');
+  await until("location.hash==='#page/business-bookings'&&document.querySelector("+JSON.stringify(requestButton)+")", 'Original client requests did not load');
+  await click(requestButton);
+  await until("document.querySelector('[data-prd-plan-open]')?.textContent.trim()==='Open in Projects'", 'The saved request did not offer its native Projects link');
+  await click(linkedButton);
+  await until(`(() => {
+    const detail=document.querySelector('[data-business-record-detail="${requestLinkedProjectId}"] h2');
+    return location.hash==='#page/business-projects'&&detail?.textContent===${JSON.stringify(requestLinkedRecord.title)}&&document.activeElement===detail;
+  })()`,'Projects did not select and focus the exact request-linked record');
+  const projectLayout=await auditState();assert.equal(projectLayout.overflow,0);
+  results.push({scope,width,route:'request-linked-project',health:'passed',screenshot:await capture('request-linked-project-'+width),state:projectLayout});
+  await click('[data-open-original-project-request]');
+  await until("location.hash==='#page/business-bookings'&&document.querySelector("+JSON.stringify(requestButton)+")?.getAttribute('aria-pressed')==='true'&&document.querySelector('[data-prd-detail]')?.textContent.includes('Full original brief')&&document.querySelector('[data-prd-plan-open]')",
+    'The linked project did not open the exact original brief and saved plan');
+  requestProjectWrongSource=true;
+  await click(linkedButton);
+  await until("location.hash==='#page/business-projects'&&document.querySelector('.business-notice')?.textContent.includes('linked to this request could not be verified')",
+    'An incorrect request relationship was not rejected on the Projects read');
+  assert.ok(await evaluate("!document.querySelector('[data-business-record-detail]')&&!document.querySelector('[data-draft-project-invoice]')"),
+    'A mismatched source cannot focus another job or expose its invoice action');
+  assert.ok(calls.slice(before).filter(call=>call.path.includes('/project-booking')||call.path.includes('/project-handoff')||call.path==='/api/business-workspaces/records')
+    .every(call=>call.method==='GET'),'Opening a saved request and its linked project only reads workspace records');
+ }
  if(legacyBookingsMode)for(const scope of inventory)for(const width of[1440,390]){
   const expected=scope.profile==='client-chicagoshots'?'business-bookings':'comms';
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
@@ -1158,7 +1212,7 @@ try{
   assert.ok(await evaluate('window.__legacyRouteBody===document.querySelector("[data-workspace-page-body]")'),'Legacy route normalization must not cause repeated remounts');
   const state=await auditState();assert.ok(state.bodyLength>60&&state.overflow===0);results.push({scope:scope.key,width,route:'legacy-bookings',destination:expected,health:'rendered',...state,screenshot:await capture(scope.key+'-'+width+'-legacy-bookings')});
  }
- if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule)for(const scope of inventory)for(const width of[1440,390]){
+ if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink)for(const scope of inventory)for(const width of[1440,390]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key});await until("!document.querySelector('[data-phantom]')?.hidden&&document.querySelectorAll('[data-nav-id]').length>0",'Shell did not open: '+scope.key);await pause(850);
   const nav=await evaluate("(()=>{const seen=new Set();return [...document.querySelectorAll('.sidebar [data-nav-id]')].filter(e=>!e.disabled&&!e.hasAttribute('aria-disabled')&&!seen.has(e.dataset.navId)&&seen.add(e.dataset.navId)).map(e=>({id:e.dataset.navId,label:e.textContent.trim()}));})()");writeFileSync(path.join(artifacts,scope.key+'-'+width+'-nav.json'),JSON.stringify(nav,null,2));console.log(JSON.stringify({progress:'inventory',scope:scope.key,width,routes:nav.map(n=>n.id),fixtureOnly:true}));
   for(const [index,item]of nav.entries()){

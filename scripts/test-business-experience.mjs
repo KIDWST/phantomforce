@@ -14,7 +14,7 @@ const memoryStorage = () => {
 };
 globalThis.localStorage = memoryStorage();
 globalThis.sessionStorage = memoryStorage();
-globalThis.window = { dispatchEvent() {} };
+globalThis.window = { addEventListener() {}, removeEventListener() {}, dispatchEvent() {} };
 globalThis.CustomEvent = class CustomEvent {};
 globalThis.location = { hostname: "localhost" };
 

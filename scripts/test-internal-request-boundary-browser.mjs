@@ -31,9 +31,8 @@ const readOnly = call => call.method === 'GET' ||
 let origin, browser, cdp, checks = 0, mode = 'good', held = null;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 function check(value, name) { assert(value, name); checks++; results.push(name); }
-const stub = `export const ctx={session:{database:true,sessionId:'synthetic-session',userId:'synthetic-owner',orgRole:'owner'}};
-export const currentWs=()=>qa.tenant;export const session={token:()=>qa.token};
-export const store={state:{media:[],businessWorkItems:[]}};export const uid=()=> 'synthetic';export const pushActivity=()=>{};`;
+const build = readFileSync(path.join(repo, 'app/js/business-hub.js'), 'utf8').match(/store\.js\?v=([^"]+)/u)?.[1];
+assert(build, 'The Hub and fixture use the same versioned workspace store');
 
 const server = createServer(async (req, res) => {
   try {
@@ -47,12 +46,14 @@ const server = createServer(async (req, res) => {
 <link rel="stylesheet" href="/app/workspace-pulse.css"><link rel="stylesheet" href="/app/incoming-project-requests.css">
 <style>body{display:block!important;background:#101722;height:auto!important;overflow:auto!important}main{max-width:1400px;margin:auto;padding:12px;box-sizing:border-box;min-width:0}</style>
 <main id="mount"></main><script type="module">
-import {renderBusinessHub} from '/app/js/business-hub.js';import {ctx} from '/app/js/store.js';
-window.qa={tenant:${JSON.stringify(tenant)},token:'synthetic',section:${JSON.stringify(url.searchParams.get('section') || 'bookings')},routes:[],notices:[],ctx,
-mount(){qa.controller=renderBusinessHub(document.querySelector('#mount'),{section:qa.section,navigate:r=>qa.routes.push(r),notify:(_t,m)=>qa.notices.push(m)})}};qa.mount();</script>`);
+import {renderBusinessHub} from '/app/js/business-hub.js';import {ctx,session} from '/app/js/store.js?v=${build}';
+window.qa={tenant:${JSON.stringify(tenant)},token:'synthetic',section:${JSON.stringify(url.searchParams.get('section') || 'bookings')},routes:[],notices:[],ctx,session,
+mount(){qa.controller=renderBusinessHub(document.querySelector('#mount'),{section:qa.section,navigate:r=>qa.routes.push(r),notify:(_t,m)=>qa.notices.push(m)})}};
+ctx.session={database:true,orgId:qa.tenant,sessionId:'synthetic-session',userId:'synthetic-owner',orgRole:'owner'};
+session.set({...ctx.session,token:qa.token});
+qa.mount();</script>`);
       return;
     }
-    if (url.pathname === '/app/js/store.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(stub); return; }
     if (url.pathname.startsWith('/app/')) {
       const file = path.resolve(repo, '.' + decodeURIComponent(url.pathname));
       if (!file.startsWith(path.join(repo, 'app') + path.sep) || !existsSync(file)) { res.writeHead(404); res.end(); return; }
@@ -235,9 +236,9 @@ try {
     held?.(); held = null; mode = 'good';
   }
   for (const [label, change] of [
-    ['tenant', 'qa.tenant="another-business";window.dispatchEvent(new Event("pf:business-switch-start"))'],
+    ['tenant', 'qa.ctx.session.orgId="another-business";window.dispatchEvent(new Event("pf:business-switch-start"))'],
     ['session', 'qa.ctx.session.sessionId="new-session";window.dispatchEvent(new Event("pf:session-change"))'],
-    ['token', 'qa.token="new-token";window.dispatchEvent(new Event("pf:session-change"))'],
+    ['token', 'qa.session.set({...qa.ctx.session,token:"new-token"})'],
   ]) {
     mode = 'held-list'; await visit('bookings', 320);
     for (let index = 0; index < 100 && !held; index++) await pause(20);

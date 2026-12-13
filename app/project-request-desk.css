@@ -202,6 +202,9 @@
   background: var(--business-panel);
 }
 .prd-linked-plan h4 { margin: 0 0 5px; }
+.prd-linked-plan > label { margin: 8px 0; }
+.prd-linked-plan > .pb-actions + p,
+.prd-linked-plan > .pb-actions + button { margin-top: 8px; }
 .prd-original,
 .project-request-desk [data-prd-evidence],
 .project-request-desk [data-prd-history],

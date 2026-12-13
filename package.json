@@ -220,7 +220,7 @@
     "test:runtime-state:browser": "node scripts/test-runtime-state-browser.mjs",
     "test:project-handoff": "node --import tsx server/scripts/test-project-handoff.ts && node scripts/test-project-handoff-client.mjs",
     "test:internal-request-desk": "node scripts/test-project-request-desk.mjs && node scripts/test-project-evidence.mjs && node scripts/test-internal-dashboard-purpose.mjs",
-    "test:internal-request-desk:browser": "node scripts/test-project-booking-browser.mjs && node scripts/audit-workspace-completeness.mjs --legacy-bookings"
+    "test:internal-request-desk:browser": "node scripts/test-project-booking-browser.mjs && node scripts/audit-workspace-completeness.mjs --legacy-bookings --request-project-link"
   },
   "engines": {
     "node": ">=22"

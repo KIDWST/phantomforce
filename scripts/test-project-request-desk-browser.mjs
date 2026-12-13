@@ -11,26 +11,63 @@ import { calendarFixture,reservationFixture } from './test-project-calendar-clie
 import { bookingFixture } from './test-quick-booking-client.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url)),artifacts=path.join(root,'tmp/project-request-desk',new Date().toISOString().replace(/[:.]/g,'-'));mkdirSync(artifacts,{recursive:true});
 const chrome=[process.env.CHROME_PATH,'C:/Program Files/Google/Chrome/Application/chrome.exe','/usr/bin/chromium'].filter(Boolean).find(existsSync);assert.ok(chrome);
+const build=readFileSync(path.join(root,'app/js/orgs.js'),'utf8').match(/store\.js\?v=([^"]+)/u)[1];
+const crmPath='/orgs/'+tenant+'/crm';
+const planId='00000000-0000-4000-8000-000000000001';
+const activeClient={id:'00000000-0000-4000-8000-000000000501',ws:tenant,name:'Synthetic client',
+ organization:'Synthetic Athletics LLC',email:'synthetic@example.invalid',type:'client',status:'won',crmStage:'Active Client'};
+const otherClient={...activeClient,id:'00000000-0000-4000-8000-000000000502',organization:'Synthetic Films Co.',email:'other@example.invalid'};
+const prospect={...activeClient,id:'00000000-0000-4000-8000-000000000503',name:'Unconverted synthetic prospect',organization:'',
+ email:'prospect@example.invalid',type:'prospect',status:'new',crmStage:'Prospect'};
+const foreignContact={...activeClient,id:'00000000-0000-4000-8000-000000000504',ws:'foreign-fixture',
+ name:'Wrong-workspace synthetic contact'};
 let dto,original,plans,analysis,stageReceipts,planReceipts,mode='ready',failStage=false,failPlan=false,denial=null,browser,cdp,origin,checks=0;
+let crmMode='ready';
 const calls=[],blocked=[],errors=[],pause=ms=>new Promise(resolve=>setTimeout(resolve,ms)),check=(value,label)=>{assert.ok(value,label);checks++;};
 const page=offset=>({...dto,submissions:dto.submissions.slice(offset,offset+2),counts:{totalSubmissions:dto.submissions.length,returnedSubmissions:dto.submissions.slice(offset,offset+2).length,offset,nextOffset:offset+2<dto.submissions.length?offset+2:null}});
-function reset(){dto=projectFixture();original=projectDetailFixture();dto.submissions=Array.from({length:3},(_,index)=>({...structuredClone(dto.submissions[0]),id:index===0?submissionId:String.fromCharCode(84+index).repeat(43),stage:index===1?'reviewing':'new',summary:{...dto.submissions[0].summary,name:'Synthetic request '+index,projectType:index===1?'Wedding':'Sports',dateStart:index===2?'':'2026-12-18'}}));plans=new Map();analysis=new Map();stageReceipts=new Map();planReceipts=new Map();mode='ready';failStage=failPlan=false;denial=null;}
+function reset(){dto=projectFixture();original=projectDetailFixture();dto.submissions=Array.from({length:3},(_,index)=>({...structuredClone(dto.submissions[0]),id:index===0?submissionId:String.fromCharCode(84+index).repeat(43),stage:index===1?'reviewing':'new',summary:{...dto.submissions[0].summary,name:'Synthetic request '+index,projectType:index===1?'Wedding':'Sports',dateStart:index===2?'':'2026-12-18'}}));plans=new Map();analysis=new Map();stageReceipts=new Map();planReceipts=new Map();mode=crmMode='ready';failStage=failPlan=false;denial=null;}
 reset();
 const handoff=id=>({ok:true,tenant_id:tenant,canManage:dto.canManage,source:{submissionId:id,revision:dto.submissions.find(row=>row.id===id)?.revision||1,formId:dto.published.formId,formVersion:1,formDigest:'a'.repeat(64),contentHash:'b'.repeat(64)},plan:plans.get(id)||null,created:false,externalActions:false});
+function planFromRequest(id,client){
+ const {revision,...projectRequestSource}=handoff(id).source;
+ return {id:planId,tenantId:tenant,businessId:tenant,ws:tenant,kind:'project',title:'Exact source-linked synthetic plan',
+  version:1,status:'draft',customer:client?.organization||'Synthetic customer',...(client?{clientContactId:client.id}:{}),
+  due:'',notes:'Original working brief',metadata:{checklist:[]},createdAt:'2026-12-08T10:00:00Z',
+  updatedAt:'2026-12-08T10:00:00Z',projectRequestSource};
+}
 const server=createServer(async(req,res)=>{
  const url=new URL(req.url,'http://localhost'),json=(status,value)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(value));};
- if(url.pathname==='/qa'){res.writeHead(200,{'content-type':'text/html'});res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app/phantom.css"><link rel="stylesheet" href="/app/business-workspaces.css"><style>body{margin:0;background:#0b1218}main{max-width:1280px;margin:auto;padding:14px;box-sizing:border-box}</style><main id="mount"></main><script type="module">import{renderProjectRequestDesk}from'/app/js/project-request-desk.js';window.qa={identity:'A',session:'synthetic',tenant:'${tenant}',denials:0,opened:null,saved:null,analyses:0,mount(){qa.controller=renderProjectRequestDesk(document.querySelector('#mount'),{getTenant:()=>qa.tenant,getToken:()=>'synthetic',getSessionId:()=>qa.session,getIdentity:()=>qa.identity,onDenied:()=>qa.denials++,onOpenPlan:row=>qa.opened=row,onPlanSaved:row=>qa.saved=row,onAnalysisChanged:()=>qa.analyses++});}};qa.mount();</script>`);return;}
+ if(url.pathname==='/qa'){res.writeHead(200,{'content-type':'text/html'});res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app/phantom.css"><link rel="stylesheet" href="/app/business-workspaces.css"><style>body{margin:0;background:#0b1218}main{max-width:1280px;margin:auto;padding:14px;box-sizing:border-box}</style><main id="mount"></main><script type="module">import{renderProjectRequestDesk}from'/app/js/project-request-desk.js';import{ctx,session}from'/app/js/store.js?v=${build}';window.qa={identity:'A',session:'synthetic',tenant:'${tenant}',denials:0,opened:null,openedProject:null,saved:null,analyses:0,mount(){ctx.session={database:true,orgId:qa.tenant,orgRole:'owner',userId:'synthetic-'+qa.identity,sessionId:qa.session};session.set({...ctx.session,token:'synthetic'});qa.controller=renderProjectRequestDesk(document.querySelector('#mount'),{getTenant:()=>qa.tenant,getToken:()=>'synthetic',getSessionId:()=>qa.session,getIdentity:()=>qa.identity,onDenied:()=>qa.denials++,onOpenPlan:row=>qa.opened=row,...(new URL(location.href).searchParams.has('project-link')?{onOpenProject:row=>qa.openedProject=row}:{}),onPlanSaved:row=>qa.saved=row,onAnalysisChanged:()=>qa.analyses++});}};qa.mount();</script>`);return;}
  if(url.pathname.startsWith('/app/')){const file=path.resolve(root,'.'+url.pathname);if(!file.startsWith(path.resolve(root,'app')+path.sep)||!existsSync(file)){res.writeHead(404);res.end();return;}res.writeHead(200,{'content-type':file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'application/octet-stream'});res.end(readFileSync(file));return;}
  if(url.pathname==='/favicon.ico'){res.writeHead(204);res.end();return;}
  const body=req.method==='POST'?JSON.parse(await new Promise(resolve=>{let text='';req.on('data',part=>text+=part);req.on('end',()=>resolve(text||'{}'));})):null;
- calls.push({path:url.pathname,query:url.search,method:req.method,body,tenant:req.headers['x-phantomforce-business'],session:req.headers['x-phantomforce-session']});
+ calls.push({path:url.pathname,query:url.search,method:req.method,body,tenant:req.headers['x-phantomforce-business'],
+  session:req.headers['x-phantomforce-session'],authorized:req.headers.authorization==='Bearer synthetic'});
  if(denial&&url.pathname.startsWith(denial.path)){const denied=denial;denial=null;res.writeHead(denied.status,{'content-type':'text/html'});res.flushHeaders();if(!denied.held)res.end('<html>PRIVATE_DENIED</html>');return;}
  if(req.headers['x-phantomforce-business']!==tenant||req.headers['x-phantomforce-session']!=='synthetic')return json(403,{ok:false});
+ if(url.pathname===crmPath){
+  if(req.method!=='GET'||req.headers.authorization!=='Bearer synthetic'||!dto.canManage)return json(403,{ok:false});
+  const contacts=crmMode==='foreign'?[activeClient,foreignContact]:crmMode==='inactive'
+   ? [{...activeClient,status:'lost',crmStage:'Lost'},otherClient,prospect]
+   : [activeClient,otherClient,prospect];
+  return json(200,{ok:true,tenant_id:tenant,contacts});
+ }
  const id=url.pathname.match(/\/submissions\/([A-Za-z0-9_-]{43})/u)?.[1]||submissionId;
  if(url.pathname.startsWith('/api/business-workspaces/project-handoff')){
   if(req.method==='POST'){
    if(!dto.canManage)return json(403,{ok:false});
-    const prior=planReceipts.get(body.requestId);if(prior)assert.deepEqual(prior,body);else{const source=handoff(id).source;if(!plans.has(id)&&body.expectedRevision!==source.revision)return json(409,{ok:false,code:'PROJECT_HANDOFF_CONFLICT'});planReceipts.set(body.requestId,body);plans.set(id,{id:'00000000-0000-4000-8000-000000000001',tenantId:tenant,businessId:tenant,ws:tenant,kind:'project',title:'Exact source-linked synthetic plan',version:1,status:'draft',customer:'Synthetic customer',due:'',notes:'Original working brief',metadata:{checklist:[]},createdAt:'2026-12-08T10:00:00Z',updatedAt:'2026-12-08T10:00:00Z',projectRequestSource:Object.fromEntries(Object.entries(source).filter(([key])=>key!=='revision'))});}
+   const prior=planReceipts.get(body.requestId);
+   if(prior)assert.deepEqual(prior,body);
+   else{
+    const source=handoff(id).source,currentPlan=plans.get(id);
+    if((!currentPlan&&body.expectedRevision!==source.revision)||(currentPlan&&body.clientContactId&&currentPlan.clientContactId!==body.clientContactId)){
+     return json(409,{ok:false,code:'PROJECT_HANDOFF_CONFLICT'});
+    }
+    const client=[activeClient,otherClient].find(row=>row.id===body.clientContactId&&(crmMode!=='inactive'||row.id!==activeClient.id));
+    if(body.clientContactId&&!client)return json(409,{ok:false,code:'PROJECT_HANDOFF_CLIENT_UNAVAILABLE',error:'PRIVATE_STALE_LINK'});
+    planReceipts.set(body.requestId,body);
+    if(!currentPlan)plans.set(id,planFromRequest(id,client));
+   }
    if(failPlan){failPlan=false;return json(503,{ok:false});}
   }return json(200,handoff(id));
  }
@@ -55,7 +92,7 @@ function connect(url){const socket=new WebSocket(url),pending=new Map();let sequ
 async function evaluate(expression){const result=await cdp.send('Runtime.evaluate',{expression:'{'+expression+'}',returnByValue:true,awaitPromise:true});if(result.exceptionDetails)throw Error(result.exceptionDetails.exception?.description||result.exceptionDetails.text);return result.result?.value;}
 async function until(expression){for(let i=0;i<150;i++){if(await evaluate(expression).catch(()=>false))return;await pause(40);}throw Error('Desk did not settle: '+expression);}
 const settled=()=>until("document.querySelector('[data-project-request-desk]')?.getAttribute('aria-busy')==='false'");
-async function visit(width=390){await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1100,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/qa'});await settled();}
+async function visit(width=390,query=''){await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1100,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/qa'+query});await settled();}
 async function open(id=submissionId){await evaluate('qa.controller.openRequest('+JSON.stringify(id)+')');await until("!!document.querySelector('[data-project-intelligence]')&&!!document.querySelector('[data-prd-plan-create],[data-prd-plan-open]')");await settled();}
 async function screenshot(name){check(await evaluate('document.documentElement.scrollWidth<=innerWidth+1'),name+' fits width');const shot=await cdp.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});writeFileSync(path.join(artifacts,name+'.png'),Buffer.from(shot.data,'base64'));}
 try{
@@ -77,6 +114,97 @@ try{
   check(await evaluate("!document.querySelector('[data-price-form],[data-price-quote-form],[data-pc-form],[data-pc-application],[data-pc-connect]')&&document.querySelector('[data-prd-evidence]').textContent.includes('No payment')"),'Evidence-only native modules contain no commercial or reservation authorship');
   await screenshot('internal-review-'+width);
  }
+ const clientPicker="document.querySelector('[data-prd-plan-client]')";
+ const createLinkedPlan="document.querySelector('[data-prd-plan-create]')";
+ const planClientLabel="document.querySelector('[data-prd-plan-client-name]')";
+ const clickSavedRequest=()=>evaluate(`document.querySelector('[data-prd-open="${submissionId}"]').click()`);
+ const planWrites=begin=>calls.slice(begin).filter(call=>call.method==='POST'&&call.path.endsWith('/plan'));
+ for(const width of[390,1440]){
+  reset();const before=calls.length;await visit(width,'?project-link=1');
+  await clickSavedRequest();
+  await until(`${clientPicker}?.querySelector('option[value="${activeClient.id}"]')&&${createLinkedPlan}&&!${createLinkedPlan}.disabled`);
+  check(await evaluate(`${clientPicker}.value===''&&
+    ${clientPicker}.querySelector('option[value="${otherClient.id}"]').textContent.includes(${JSON.stringify(otherClient.organization)})&&
+    !${clientPicker}.querySelector('option[value="${prospect.id}"]')`)&&planWrites(before).length===0,
+    'Matching original email does not preselect or write a client. Only saved active client identities are selectable.');
+  const selected=width===390?activeClient:otherClient;
+  await evaluate(`${clientPicker}.value=${JSON.stringify(selected.id)};${clientPicker}.dispatchEvent(new Event('change',{bubbles:true}))`);
+  await screenshot('link-request-client-'+width);
+  if(width===390)failPlan=true;
+  await evaluate(`${createLinkedPlan}.click()`);
+  if(width===390){
+    await until(`${createLinkedPlan}?.textContent.includes('Retry')&&!${createLinkedPlan}.disabled`);
+    check(await evaluate(`${clientPicker}.disabled&&${clientPicker}.value===${JSON.stringify(selected.id)}`),
+      'An unknown plan acknowledgement freezes the original selected client for exact retry.');
+    await evaluate(`${createLinkedPlan}.click()`);
+  }
+  await until(`!!document.querySelector('[data-prd-plan-open]')&&${planClientLabel}?.textContent.includes(${JSON.stringify(selected.organization)})`);
+  const acknowledged=plans.get(submissionId),writes=planWrites(before),first=writes[0]?.body;
+  check(writes.length===(width===390?2:1)&&writes.every(call=>call.authorized&&call.tenant===tenant&&call.session==='synthetic'&&
+    JSON.stringify(call.body)===JSON.stringify(first))&&first.clientContactId===selected.id&&first.expectedRevision===1&&
+    first.formDigest==='a'.repeat(64)&&first.contentHash==='b'.repeat(64)&&plans.size===1&&planReceipts.size===1&&
+    acknowledged?.clientContactId===selected.id&&acknowledged.customer===selected.organization&&acknowledged.due===''&&
+    acknowledged.projectRequestSource.submissionId===submissionId&&dto.submissions[0].stage==='new'&&
+    calls.slice(before).every(call=>call.method==='GET'||writes.includes(call)),
+    'The selected exact ChicagoShots contact is written once on the original draft. The request stage and dates are preserved and no other action runs.');
+  const clientReads=calls.slice(before).filter(call=>call.path===crmPath);
+  check(clientReads.length===1&&clientReads[0].method==='GET'&&clientReads[0].session==='synthetic'&&clientReads[0].tenant===tenant&&clientReads[0].authorized,
+    'The client picker reads the existing authorized organization CRM source.');
+  await evaluate("document.querySelector('[data-prd-plan-check]').click()");
+  await until(`document.querySelector('[data-prd-plan-open]:not(:disabled)')&&
+    ${planClientLabel}?.textContent.includes(${JSON.stringify(selected.organization)})`);
+  check(planWrites(before).length===writes.length&&await evaluate(`!${createLinkedPlan}`),
+    'Authoritative reread preserves the client link and offers no duplicate plan creation.');
+  await evaluate("document.querySelector('[data-prd-plan-open]').click()");
+  check(await evaluate(`qa.openedProject?.id===${JSON.stringify(planId)}&&qa.openedProject?.clientContactId===${JSON.stringify(selected.id)}&&
+    qa.openedProject?.projectRequestSource.submissionId===${JSON.stringify(submissionId)}&&!qa.opened`),
+    'Open in Projects hands off the exact saved plan, with its client and original request identity.');
+ }
+ reset();const beforeInactive=calls.length;await visit(390);
+ await clickSavedRequest();
+ await until(`${clientPicker}?.querySelector('option[value="${activeClient.id}"]')`);
+ await evaluate(`${clientPicker}.value=${JSON.stringify(activeClient.id)};${clientPicker}.dispatchEvent(new Event('change',{bubbles:true}))`);
+ crmMode='inactive';
+ await evaluate(`${createLinkedPlan}.click()`);
+ await until("document.querySelector('[data-prd-plan] [role=alert]')?.textContent.length>0");
+ const expired=planWrites(beforeInactive)[0]?.body;
+ check(plans.size===0&&planReceipts.size===0&&expired?.clientContactId===activeClient.id&&
+   await evaluate("!document.body.textContent.includes('PRIVATE_STALE_LINK')"),
+   'A client that became inactive creates no link and shows no private rejection diagnostic.');
+ await evaluate("document.querySelector('[data-prd-plan-check]').click()");
+ await until("document.querySelector('[data-prd-plan-reset]')?.textContent==='Choose another client'");
+ await evaluate("document.querySelector('[data-prd-plan-reset]').click()");
+ check(planWrites(beforeInactive).length===1&&await evaluate(`${clientPicker}.value===''&&
+   !${clientPicker}.querySelector('option[value="${activeClient.id}"]')`),
+   'Checking the exact source and choosing another client clears the inactive choice without resubmitting.');
+ await evaluate(`${clientPicker}.value=${JSON.stringify(otherClient.id)};${clientPicker}.dispatchEvent(new Event('change',{bubbles:true}));${createLinkedPlan}.click()`);
+ await until("!!document.querySelector('[data-prd-plan-open]')");
+ const replacement=planWrites(beforeInactive).at(-1)?.body;
+ check(replacement?.clientContactId===otherClient.id&&replacement.requestId!==expired.requestId&&
+   replacement.expectedRevision===expired.expectedRevision&&replacement.formDigest===expired.formDigest&&replacement.contentHash===expired.contentHash&&
+   plans.size===1&&planReceipts.size===1&&plans.get(submissionId).clientContactId===otherClient.id,
+   'A deliberate new client choice links the same original request in one saved plan under a new attempt.');
+
+ reset();crmMode='foreign';const beforeForeign=calls.length;await visit(390);await clickSavedRequest();
+ await until(`!!${createLinkedPlan}&&/unavailable|could not be checked|could not be verified/i.test(document.querySelector('[data-prd-plan]')?.textContent||'')`);
+ check(await evaluate(`!${clientPicker}?.querySelector('option[value="${foreignContact.id}"]')&&
+   !document.querySelector('[data-prd-plan]').textContent.includes(${JSON.stringify(foreignContact.name)})`)&&
+   !planWrites(beforeForeign).length,'Wrong-workspace contact evidence clears choices and cannot generate a linked plan.');
+
+ reset();const beforeScopeChange=calls.length;await visit(1440);
+ await evaluate(`qa.realFetch=window.fetch.bind(window);
+   window.fetch=(url,init)=>String(url)===${JSON.stringify(crmPath)}?new Promise(resolve=>{
+     qa.heldClientSignal=init.signal;
+     qa.releaseClient=()=>resolve(Response.json({ok:true,tenant_id:${JSON.stringify(tenant)},contacts:[${JSON.stringify(activeClient)}]}));
+   }):qa.realFetch(url,init);`);
+ await clickSavedRequest();
+ await until("typeof qa.releaseClient==='function'");
+ await evaluate("window.dispatchEvent(new Event('pf:business-switch-start'));qa.releaseClient()");
+ await pause(60);
+ check(await evaluate(`qa.heldClientSignal.aborted&&!document.querySelector('[data-project-request-desk]')&&
+   !document.body.textContent.includes(${JSON.stringify(activeClient.organization)})`)&&!planWrites(beforeScopeChange).length,
+   'A held CRM response is aborted and cannot repaint private client choices after a workspace switch.');
+
  reset();await visit();await evaluate("document.querySelector('[data-prd-older]').click()");await settled();const older=dto.submissions[2].id;await open(older);failStage=true;
  await evaluate("document.querySelector('[data-prd-stage-select]').value='qualified';document.querySelector('[data-prd-stage-save]').click()");await settled();const firstStage=calls.filter(call=>call.path.endsWith('/status')).at(-1).body;
  check(await evaluate("!!document.querySelector('[data-prd-stage-check]')&&!!document.querySelector('[data-prd-stage-save]')"),'Unknown stage outcome retains original command and explicit saved-source check');

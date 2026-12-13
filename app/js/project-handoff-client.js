@@ -1,9 +1,64 @@
-import {createProjectOwnerTransport,projectOwnerOpaque as opaque,projectOwnerDigest as digest,projectOwnerText as text,projectOwnerInteger as integer,projectOwnerStamp as stamp,projectOwnerFreeze as freeze,projectOwnerContract as invalid} from './project-owner-client.js?v=phantom-live-20261213-337';
+import {createProjectOwnerTransport,projectOwnerOpaque as opaque,projectOwnerDigest as digest,projectOwnerText as text,projectOwnerInteger as integer,projectOwnerStamp as stamp,projectOwnerFreeze as freeze,projectOwnerContract as invalid} from './project-owner-client.js?v=phantom-live-20261213-338';
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
-export function projectHandoffView(raw,id){
- if(!raw||raw.ok!==true||raw.tenant_id!=='client-chicagoshots'||typeof raw.canManage!=='boolean'||raw.externalActions!==false||typeof raw.created!=='boolean'||!opaque(id))throw invalid();const s=raw.source;
- if(!s||s.submissionId!==id||!opaque(s.formId)||!integer(s.revision)||s.revision<1||!integer(s.formVersion)||s.formVersion<1||!digest(s.formDigest)||!digest(s.contentHash))throw invalid();
- let plan=null;if(raw.plan!==null){const p=raw.plan,b=p?.projectRequestSource;if(!p||!UUID.test(p.id)||p.kind!=='project'||!['draft','briefing','production','editing','review','complete'].includes(p.status)||!integer(p.version)||p.version<1||!text(p.title,180)||!p.title||!text(p.customer,180)||!text(p.due,40)||!text(p.notes,6000)||!stamp(p.createdAt)||!stamp(p.updatedAt)||p.tenantId!=='client-chicagoshots'||p.businessId!=='client-chicagoshots'||p.ws!=='client-chicagoshots'||!b||b.submissionId!==id||b.formId!==s.formId||b.formVersion!==s.formVersion||b.formDigest!==s.formDigest||b.contentHash!==s.contentHash||!p.metadata||typeof p.metadata!=='object'||Array.isArray(p.metadata))throw invalid();plan=structuredClone(p);}
- return freeze({canManage:raw.canManage,source:{submissionId:id,revision:s.revision,formId:s.formId,formVersion:s.formVersion,formDigest:s.formDigest,contentHash:s.contentHash},plan,created:raw.created,externalActions:false});
+
+export function isProjectHandoffClientId(value) {
+  return typeof value === 'string' && UUID.test(value);
 }
-export function createProjectHandoffClient(options){const transport=createProjectOwnerTransport('/api/business-workspaces/project-handoff',options);return{active:transport.active,destroy:transport.destroy,load:async id=>{if(!opaque(id))throw invalid();return projectHandoffView(await transport.request('/submissions/'+id),id);},create:async(id,body)=>{if(!opaque(id)||!integer(body?.expectedRevision)||body.expectedRevision<1||!opaque(body.requestId)||!digest(body.formDigest)||!digest(body.contentHash))throw invalid();return projectHandoffView(await transport.request('/submissions/'+id+'/plan',{expectedRevision:body.expectedRevision,requestId:body.requestId,formDigest:body.formDigest,contentHash:body.contentHash}),id);}};}
+
+export function projectHandoffView(raw, id) {
+  if (!raw || raw.ok !== true || raw.tenant_id !== 'client-chicagoshots' ||
+      typeof raw.canManage !== 'boolean' || raw.externalActions !== false ||
+      typeof raw.created !== 'boolean' || !opaque(id)) throw invalid();
+  const source = raw.source;
+  if (!source || source.submissionId !== id || !opaque(source.formId) ||
+      !integer(source.revision) || source.revision < 1 || !integer(source.formVersion) ||
+      source.formVersion < 1 || !digest(source.formDigest) || !digest(source.contentHash)) throw invalid();
+  const { formId, formVersion, revision, formDigest, contentHash } = source;
+
+  let plan = null;
+  if (raw.plan !== null) {
+    const record = raw.plan, binding = record?.projectRequestSource;
+    if (!record || !isProjectHandoffClientId(record.id) || record.kind !== 'project' ||
+        !['draft', 'briefing', 'production', 'editing', 'review', 'complete'].includes(record.status) ||
+        !integer(record.version) || record.version < 1 || !text(record.title, 180) || !record.title ||
+        !text(record.customer, 180) || !text(record.due, 40) || !text(record.notes, 6000) ||
+        !stamp(record.createdAt) || !stamp(record.updatedAt) ||
+        ['tenantId', 'businessId', 'ws'].some(key => record[key] !== 'client-chicagoshots') ||
+        (record.clientContactId != null && !isProjectHandoffClientId(record.clientContactId)) ||
+        !binding || binding.submissionId !== id || binding.formId !== formId ||
+        binding.formVersion !== formVersion || binding.formDigest !== formDigest ||
+        binding.contentHash !== contentHash || !record.metadata ||
+        typeof record.metadata !== 'object' || Array.isArray(record.metadata)) throw invalid();
+    plan = structuredClone(record);
+  }
+  return freeze({
+    canManage: raw.canManage, source: { submissionId: id, formId, formVersion, revision, formDigest, contentHash },
+    plan, created: raw.created, externalActions: false,
+  });
+}
+
+export function createProjectHandoffClient(options) {
+  const transport = createProjectOwnerTransport('/api/business-workspaces/project-handoff', options);
+  return {
+    active: transport.active,
+    destroy: transport.destroy,
+    async load(id) {
+      if (!opaque(id)) throw invalid();
+      return projectHandoffView(await transport.request('/submissions/' + id), id);
+    },
+    async create(id, body) {
+      if (!opaque(id) || !integer(body?.expectedRevision) || body.expectedRevision < 1 ||
+          !opaque(body.requestId) || !digest(body.formDigest) || !digest(body.contentHash) ||
+          (body.clientContactId !== undefined && !isProjectHandoffClientId(body.clientContactId))) throw invalid();
+      const { expectedRevision, requestId, formDigest, contentHash, clientContactId } = body;
+      const result = projectHandoffView(await transport.request('/submissions/' + id + '/plan', {
+        expectedRevision, requestId, formDigest, contentHash,
+        ...(clientContactId === undefined ? {} : { clientContactId }),
+      }), id);
+      if (!result.plan || !result.canManage || result.source.formDigest !== formDigest ||
+          result.source.contentHash !== contentHash ||
+          (result.plan.clientContactId ?? null) !== (clientContactId ?? null)) throw invalid();
+      return result;
+    },
+  };
+}

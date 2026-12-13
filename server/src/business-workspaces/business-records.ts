@@ -79,8 +79,8 @@ const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../.loc
 const locks = new Map<string, Promise<unknown>>();
 type ClientContactLookup = (tenantId: string, contactId: string) => Promise<boolean>;
 type ProjectCorrectionOptions = { asOf?: Date; ledgerRoot?: string; invoicesRoot?: string };
-type CompletedWorkContact = { id: string; orgId: string; name: string; organization: string | null; status: string; type: string; crmStage: string | null };
-type CompletedWorkContactLookup = (tenantId: string, contactId: string) => Promise<CompletedWorkContact | null>;
+type SavedProjectClient = { id: string; orgId: string; name: string; organization: string | null; status: string; type: string; crmStage: string | null };
+export type SavedProjectClientLookup = (tenantId: string, contactId: string) => Promise<SavedProjectClient | null>;
 
 const savedClientContact: ClientContactLookup = async (tenantId, contactId) => {
   const { prisma } = await import("../access/prisma-runtime.js");
@@ -92,7 +92,7 @@ const savedClientContact: ClientContactLookup = async (tenantId, contactId) => {
   }
 };
 
-const savedCompletedWorkContact: CompletedWorkContactLookup = async (tenantId, contactId) => {
+const savedProjectClient: SavedProjectClientLookup = async (tenantId, contactId) => {
   const { prisma } = await import("../access/prisma-runtime.js");
   if (!prisma) throw businessError("BUSINESS_CLIENT_SOURCE_UNAVAILABLE", "Saved CRM contacts are unavailable.", 503);
   try {
@@ -103,7 +103,7 @@ const savedCompletedWorkContact: CompletedWorkContactLookup = async (tenantId, c
   }
 };
 
-function isActiveCompletedWorkClient(contact: CompletedWorkContact) {
+function isActiveProjectClient(contact: SavedProjectClient) {
   const status = contact.status.trim().toLowerCase();
   const type = contact.type.trim().toLowerCase();
   const stage = contact.crmStage?.trim().toLowerCase() ?? "";
@@ -111,6 +111,12 @@ function isActiveCompletedWorkClient(contact: CompletedWorkContact) {
   if (inactive.includes(status) || inactive.includes(type) || inactive.includes(stage)) return false;
   return ["won", "client", "active-client"].includes(status) || ["client", "active-client"].includes(type)
     || /^(active )?(client|customer)$/u.test(stage);
+}
+
+async function activeProjectCustomer(tenantId: string, contactId: string, lookup: SavedProjectClientLookup) {
+  const contact = await lookup(tenantId, contactId);
+  if (!contact || contact.id !== contactId || contact.orgId !== tenantId || !isActiveProjectClient(contact)) return null;
+  return (contact.organization?.trim() || contact.name.trim()).slice(0, 180);
 }
 
 async function assertProjectFields(
@@ -321,9 +327,9 @@ export async function saveCompletedClientWork(options: {
   actor: string;
   root?: string;
   asOf?: Date;
-  lookup?: CompletedWorkContactLookup;
+  lookup?: SavedProjectClientLookup;
 }) {
-  const { tenantId, actor, root, lookup = savedCompletedWorkContact } = options;
+  const { tenantId, actor, root, lookup = savedProjectClient } = options;
   const validation = CompletedWorkInput.safeParse(options.input);
   if (!validation.success) throw businessError("COMPLETED_WORK_INVALID", "Check the title, completion date, and saved client.", 400);
   const input = validation.data;
@@ -353,11 +359,10 @@ export async function saveCompletedClientWork(options: {
     if (input.completed_on > chicagoDate(options.asOf ?? new Date())) {
       throw businessError("COMPLETED_WORK_DATE_INVALID", "Choose today or an earlier completion date in Chicago.", 400);
     }
-    const contact = await lookup(tenantId, input.client_contact_id);
-    if (!contact || contact.id !== input.client_contact_id || contact.orgId !== tenantId || !isActiveCompletedWorkClient(contact)) {
+    const customer = await activeProjectCustomer(tenantId, input.client_contact_id, lookup);
+    if (customer === null) {
       throw businessError("COMPLETED_WORK_CLIENT_NOT_FOUND", "Choose an active saved ChicagoShots client.", 404);
     }
-    const customer = (contact.organization?.trim() || contact.name.trim()).slice(0, 180);
     const parsed = fields(customer);
     assertWorkflowPolicy(parsed, tenantId);
     const record = initialBusinessRecord(parsed, randomUUID(), tenantId, actor, new Date().toISOString());
@@ -375,9 +380,9 @@ export async function startClientProject(options: {
   actor: string;
   input: unknown;
   root?: string;
-  lookup?: CompletedWorkContactLookup;
+  lookup?: SavedProjectClientLookup;
 }) {
-  const { tenantId, actor, root, lookup = savedCompletedWorkContact } = options;
+  const { tenantId, actor, root, lookup = savedProjectClient } = options;
   const parsed = StartClientProjectInput.safeParse(options.input);
   if (!parsed.success) throw businessError("START_PROJECT_INVALID", "Check the title, target date, and saved client.", 400);
   const input = parsed.data;
@@ -407,11 +412,10 @@ export async function startClientProject(options: {
     if (document.records.length >= 10_000 || receipts.length >= 10_000) {
       throw businessError("START_PROJECT_CAPACITY", "This workspace has reached its project record limit.", 409);
     }
-    const contact = await lookup(tenantId, input.client_contact_id);
-    if (!contact || contact.id !== input.client_contact_id || contact.orgId !== tenantId || !isActiveCompletedWorkClient(contact)) {
+    const customer = await activeProjectCustomer(tenantId, input.client_contact_id, lookup);
+    if (customer === null) {
       throw businessError("START_PROJECT_CLIENT_NOT_FOUND", "Choose an active saved ChicagoShots client.", 404);
     }
-    const customer = (contact.organization?.trim() || contact.name.trim()).slice(0, 180);
     const project = fields(customer);
     assertWorkflowPolicy(project, tenantId);
     const record = initialBusinessRecord(project, randomUUID(), tenantId, actor, new Date().toISOString());
@@ -471,12 +475,18 @@ export async function readProjectProductionPlan(tenantId: string, rawSource: unk
   const source = ProjectPlanSource.parse(rawSource), document = await readDocument(tenantId, root);
   return projectLink(document, source);
 }
-export async function createProjectProductionPlan(input: { tenantId: string; source: unknown; actorId: string; requestId: string; commandHash: string; plan: unknown; root?: string; admit(): Promise<void>; assertCurrent(): void }) {
-  const tenantId = input.tenantId, source = ProjectPlanSource.parse(structuredClone(input.source)), actorId = input.actorId, requestId = input.requestId, commandHash = input.commandHash,
-    parsed = BusinessRecordDetails.parse(structuredClone(input.plan)), root = input.root, guard = { admit: input.admit, assertCurrent: input.assertCurrent };
+export async function createProjectProductionPlan(input: {
+  tenantId: string; source: unknown; actorId: string; requestId: string; commandHash: string; plan: unknown;
+  clientContactId?: string; lookup?: SavedProjectClientLookup; root?: string; admit(): Promise<void>; assertCurrent(): void;
+}) {
+  const { tenantId, actorId, requestId, commandHash, lookup = savedProjectClient, root } = input;
+  const source = ProjectPlanSource.parse(structuredClone(input.source));
+  const parsed = BusinessRecordDetails.parse(structuredClone(input.plan));
+  const clientContactId = z.string().uuid().optional().parse(input.clientContactId);
+  const guard = { admit: input.admit, assertCurrent: input.assertCurrent };
   if (tenantId !== "client-chicagoshots" || parsed.kind !== "project" || parsed.status !== "draft") throw businessError("PROJECT_HANDOFF_CONFLICT", "Project handoffs create only a draft in ChicagoShots.", 409);
   const proposed = ProjectPlanReceipt.parse({ requestId, actorId, commandHash, source, planId: "00000000-0000-4000-8000-000000000000", createdAt: new Date().toISOString() });
-  return mutate(tenantId, root, document => {
+  return mutate(tenantId, root, async document => {
     const receipts = z.array(ProjectPlanReceipt).max(10000).parse(document.projectHandoffs || []);
     if (new Set(receipts.map(row => row.requestId)).size !== receipts.length) throw businessError("PROJECT_HANDOFF_CONFLICT", "Project handoff receipts need review.", 409);
     const old = receipts.find(row => row.requestId === requestId), linked = projectLink(document, source);
@@ -484,13 +494,24 @@ export async function createProjectProductionPlan(input: { tenantId: string; sou
       if (old.actorId !== actorId || old.commandHash !== commandHash || JSON.stringify(old.source) !== JSON.stringify(source) || !linked || linked.id !== old.planId) throw businessError("PROJECT_HANDOFF_CONFLICT", "This request belongs to a different project handoff.", 409);
       return { record: linked, created: false, receipt: old };
     }
+    if (linked && clientContactId && linked.clientContactId !== clientContactId) {
+      throw businessError("PROJECT_HANDOFF_CONFLICT", "The original request already has a saved plan.", 409);
+    }
     if (receipts.length >= 10000 || !linked && document.records.length >= 10000) throw businessError("PROJECT_HANDOFF_CAPACITY", "Saved plan capacity has been reached.", 409);
     let record = linked;
     if (!record) {
       const digest = createHash("sha256").update(`${tenantId}:project-request-plan:${source.submissionId}`).digest("hex"), id = `${digest.slice(0,8)}-${digest.slice(8,12)}-4${digest.slice(13,16)}-a${digest.slice(17,20)}-${digest.slice(20,32)}`;
       if (document.records.some(row => row.id === id)) throw businessError("PROJECT_HANDOFF_CONFLICT", "The original plan identity needs review.", 409);
-      assertWorkflowPolicy(parsed, tenantId); const now = new Date().toISOString();
-      record = { ...parsed, id, tenantId, businessId: tenantId, ws: tenantId, version: 1, createdAt: now, updatedAt: now, updatedBy: actorId, projectRequestSource: source };
+      let fields: z.infer<typeof BusinessRecordInput> = parsed;
+      if (clientContactId) {
+        const customer = await activeProjectCustomer(tenantId, clientContactId, lookup);
+        if (customer === null) {
+          throw businessError("PROJECT_HANDOFF_CLIENT_UNAVAILABLE", "Choose an active saved ChicagoShots client.", 409);
+        }
+        fields = { ...parsed, customer, clientContactId };
+      }
+      assertWorkflowPolicy(fields, tenantId);
+      record = { ...initialBusinessRecord(fields, id, tenantId, actorId, new Date().toISOString()), projectRequestSource: source };
       document.records.push(record);
     }
     const receipt = { ...proposed, planId: record.id }; document.projectHandoffs = [...receipts, receipt];
