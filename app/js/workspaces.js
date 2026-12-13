@@ -10,7 +10,7 @@ import {
   addMemory, toggleMemoryRemember, forgetMemory, forgetChatHistory, memoryStats, memoryRetention, chatHistoryStats, chatHistoryRetention,
   session, currentTenantId,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261212-324";
+} from "./store.js?v=phantom-live-20261212-325";
 import {
   isDatabaseSession, canManageActiveOrg, fetchServerApprovals, fetchOrgRuns, decideServerRun,
   activeOrgId,
@@ -18,44 +18,48 @@ import {
   fetchOrgCrm, fetchClientBusinessHistory, logCompletedClientWork, saveOrgCrmSettings, createOrgCrmContact, pullOrgCrmContacts, updateOrgCrmContact, deleteOrgCrmContact,
   captureOrgCrmScope, isOrgCrmScopeCurrent, assertOrgCrmScope,
   proposeWorkGraphAction, fetchWorkGraphActions,
-} from "./orgs.js?v=phantom-live-20261212-324";
+} from "./orgs.js?v=phantom-live-20261212-325";
 import {
   proposalServerAvailable, loadProposals,
   createProposal as createServerProposal,
   updateProposal as updateServerProposal,
   deleteProposal as deleteServerProposal,
-} from "./proposalpipeline.js?v=phantom-live-20261212-324";
+} from "./proposalpipeline.js?v=phantom-live-20261212-325";
 import {
   approvalServerAvailable, loadWorkspaceApprovals,
   createWorkspaceApproval as createServerWorkspaceApproval,
   decideWorkspaceApproval as decideServerWorkspaceApproval,
   deleteWorkspaceApproval as deleteServerWorkspaceApproval,
-} from "./approvalpipeline.js?v=phantom-live-20261212-324";
+} from "./approvalpipeline.js?v=phantom-live-20261212-325";
 import {
   financeServerAvailable, loadFinanceLedger, loadInvoices,
   createFinanceTransaction as createServerFinanceTransaction,
   importFinanceLedger as importServerFinanceLedger,
   reconcileFinanceLedgerTransaction as reconcileServerFinanceTransaction,
   saveFinanceReceiptReference as saveServerFinanceReceipt,
-  saveFinanceInvoiceMatch, recordInvoicePaymentOnServer, recordFinanceExpense,
+  saveFinanceInvoiceMatch, recordInvoicePaymentOnServer, recordFinanceExpense, saveFinanceExpenseProjectLink,
   voidFinanceLedgerTransaction as voidServerFinanceTransaction,
   financeReceiptAttachmentView, validateFinanceReceiptFile, encodeFinanceReceiptFile, readFinanceReceiptFile,
   financeContentKey, financeReceiptLink, createInvoiceOnServer, updateInvoiceDraftOnServer, recordInvoiceIssuedOnServer,
-} from "./financeledger.js?v=phantom-live-20261212-324";
-import { financeExpenseForm, validateFinanceExpense, expenseProjectChoices, expenseProjectView } from "./finance-expense.js?v=phantom-live-20261212-324";
-import { planAccountingExport } from "./accounting-export.js?v=phantom-live-20261212-324";
-import { openAccountingExportDialog } from "./accounting-export-dialog.js?v=phantom-live-20261212-324";
-import { buildStoredZip } from "./zip-store.js?v=phantom-live-20261212-324";
-import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261212-324";
-import { canMatchInvoicePayment, invoicePaymentMatchView, invoicePaymentViews, renderInvoicePayments, renderInvoicePaymentControl, validateInvoicePaymentDraft } from "./invoice-payments.js?v=phantom-live-20261212-324";
-import { canRecordInvoiceIssuance, invoiceStatusLabel, invoiceIssuanceToday, validInvoiceIssuedOn, renderInvoiceIssuance } from "./invoice-issuance.js?v=phantom-live-20261212-324";
-import { mountInvoiceComposer } from "./invoice-composer.js?v=phantom-live-20261212-324";
-import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261212-324";
-import { clientBusinessHistoryView, renderClientBusinessHistory } from "./client-business-history.js?v=phantom-live-20261212-324";
-import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261212-324";
-import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261212-324";
-import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261212-324";
-import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261212-324";
+} from "./financeledger.js?v=phantom-live-20261212-325";
+import { financeExpenseForm, validateFinanceExpense, expenseProjectChoices, expenseProjectView } from "./finance-expense.js?v=phantom-live-20261212-325";
+import {
+  canEditExpenseProject, canLinkExpenseProject, canSaveExpenseProjectLink, expenseProjectLinkMarkup, expenseProjectLinkOptions,
+  projectLinkRevision,
+} from "./finance-expense-link.js?v=phantom-live-20261212-325";
+import { planAccountingExport } from "./accounting-export.js?v=phantom-live-20261212-325";
+import { openAccountingExportDialog } from "./accounting-export-dialog.js?v=phantom-live-20261212-325";
+import { buildStoredZip } from "./zip-store.js?v=phantom-live-20261212-325";
+import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261212-325";
+import { canMatchInvoicePayment, invoicePaymentMatchView, invoicePaymentViews, renderInvoicePayments, renderInvoicePaymentControl, validateInvoicePaymentDraft } from "./invoice-payments.js?v=phantom-live-20261212-325";
+import { canRecordInvoiceIssuance, invoiceStatusLabel, invoiceIssuanceToday, validInvoiceIssuedOn, renderInvoiceIssuance } from "./invoice-issuance.js?v=phantom-live-20261212-325";
+import { mountInvoiceComposer } from "./invoice-composer.js?v=phantom-live-20261212-325";
+import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261212-325";
+import { clientBusinessHistoryView, renderClientBusinessHistory } from "./client-business-history.js?v=phantom-live-20261212-325";
+import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261212-325";
+import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261212-325";
+import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261212-325";
+import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261212-325";
 
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const title = (s) => String(s || "").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -71,7 +75,7 @@ const crmSelection = createScopedSelection("");
 const proposalUi = { loadedTenant: "", loadingTenant: "", notice: "" };
 const approvalUi = { loadedTenant: "", loadingTenant: "", runLoadedTenant: "", runLoadingTenant: "", notice: "", serverAudit: [], serverRuns: [] };
 const auditUi = { orgId: "", state: "idle", events: [], error: "", refreshedAt: "", query: "" };
-const financeUi = { loadedTenant: "", loadingTenant: "", ledgerVersion: 0, expenseDraft: null, invoicePaymentDraft: null, notice: "", serverSummary: null, scope: "", state: "idle", connectors: null, manualDraft: null, pendingTransaction: null, pendingImport: null, busy: false, denied:false,invoiceState:"idle",invoices:null,invoiceVersion:0,invoiceIssueDraft:null,invoiceError:"",invoicePage:0 };
+const financeUi = { loadedTenant: "", loadingTenant: "", ledgerVersion: 0, expenseDraft: null, expenseLinkDraft: null, invoicePaymentDraft: null, notice: "", serverSummary: null, scope: "", state: "idle", connectors: null, manualDraft: null, pendingTransaction: null, pendingImport: null, busy: false, denied:false,invoiceState:"idle",invoices:null,invoiceVersion:0,invoiceIssueDraft:null,invoiceError:"",invoicePage:0 };
 const operatorUi = { followQuery: "", followFilter: "action", followPage: 1, clientId: "", clientQuery: "", auditQuery: "", notice: "" };
 const relationshipsUi = {
   view: "leads", scope: "", editorOpen: false, editingId: "", settingsOpen: false,
@@ -3075,7 +3079,7 @@ function connectorLabel(connector) {
 function financeScopeKey() { const account=session.get()||{}; return JSON.stringify([currentTenantId(),session.token(),account.sessionId,account.userId,account.orgId,account.orgRole,account.database,account.localCustomer]); }
 function ensureFinanceScope() {
   const key=financeScopeKey();
-  if(financeUi.scope!==key) { closeFinanceExpense(); closeInvoiceDraft(); closeAccountingExport(); interruptInvoicePayment(); Object.assign(financeUi,{scope:key,loadedTenant:"",loadingTenant:"",ledgerVersion:0,invoicePaymentDraft:null,notice:"",serverSummary:null,state:"idle",connectors:null,manualDraft:null,pendingTransaction:null,pendingImport:null,busy:false,denied:false,invoiceState:"idle",invoices:null,invoiceVersion:0,invoiceIssueDraft:null,invoiceError:"",invoicePage:0,currency:"USD",txPage:0,txFilter:"all",manageOpen:false,question:"",receipts:new Map(),receiptDraft:null,paymentTransactions:new Map(),invoiceMatchDraft:null,invoiceNotice:"",invoiceSearch:"",openInvoiceId:""}); }
+  if(financeUi.scope!==key) { closeFinanceExpense(); closeFinanceExpenseLink(); closeInvoiceDraft(); closeAccountingExport(); interruptInvoicePayment(); Object.assign(financeUi,{scope:key,loadedTenant:"",loadingTenant:"",ledgerVersion:0,invoicePaymentDraft:null,notice:"",serverSummary:null,state:"idle",connectors:null,manualDraft:null,pendingTransaction:null,pendingImport:null,busy:false,denied:false,invoiceState:"idle",invoices:null,invoiceVersion:0,invoiceIssueDraft:null,invoiceError:"",invoicePage:0,currency:"USD",txPage:0,txFilter:"all",manageOpen:false,question:"",receipts:new Map(),receiptDraft:null,paymentTransactions:new Map(),invoiceMatchDraft:null,invoiceNotice:"",invoiceSearch:"",openInvoiceId:""}); }
   return key;
 }
 let invoiceDraft = null;
@@ -3424,6 +3428,7 @@ async function loadSavedInvoices(rerender,force=false) {
 }
 function forgetDeniedFinance() {
   closeFinanceExpense();
+  closeFinanceExpenseLink();
   closeInvoiceDraft();
   interruptInvoicePayment();
   financeUi.invoicePaymentDraft = null;
@@ -3507,16 +3512,52 @@ function closeFinanceExpense() {
   draft?.projectsController?.abort();
 }
 
-function watchFinanceExpenseMount(draft, mount, scope) {
+function watchAccountingEditorMount(draft, mount, onChange) {
   if (draft.mount === mount) return;
   draft.observer?.disconnect();
   draft.mount = mount;
-  draft.observer = new MutationObserver(() => {
+  draft.observer = new MutationObserver(onChange);
+  draft.observer.observe(mount.ownerDocument.body, { childList: true, subtree: true });
+}
+
+function watchFinanceExpenseMount(draft, mount, scope) {
+  watchAccountingEditorMount(draft, mount, () => {
     if (financeUi.expenseDraft !== draft) return;
     if (!financeScopeCurrent(scope)) closeFinanceExpense();
     else if (!mount.isConnected) leaveFinanceExpenseRoute();
   });
-  draft.observer.observe(mount.ownerDocument.body, { childList: true, subtree: true });
+}
+
+function closeFinanceExpenseLink() {
+  const draft = financeUi.expenseLinkDraft;
+  financeUi.expenseLinkDraft = null;
+  draft?.observer?.disconnect();
+  draft?.controller?.abort();
+  draft?.projectsController?.abort();
+}
+
+function leaveFinanceExpenseLinkRoute() {
+  const draft = financeUi.expenseLinkDraft;
+  if (!draft?.attempt) {
+    closeFinanceExpenseLink();
+    return;
+  }
+  draft.observer?.disconnect();
+  draft.mount = null;
+  draft.projectsController?.abort();
+  draft.projectsController = null;
+  draft.controller?.abort();
+  draft.controller = null;
+  draft.busy = false;
+  draft.error = "The change could not be confirmed. Retry the original change.";
+}
+
+function watchFinanceExpenseLinkMount(draft, mount, scope) {
+  watchAccountingEditorMount(draft, mount, () => {
+    if (financeUi.expenseLinkDraft !== draft) return;
+    if (!financeScopeCurrent(scope)) closeFinanceExpenseLink();
+    else if (!mount.isConnected) leaveFinanceExpenseLinkRoute();
+  });
 }
 
 function leaveFinanceExpenseRoute() {
@@ -3538,8 +3579,10 @@ function leaveFinanceExpenseRoute() {
 
 for (const event of ["pf:business-switch-start", "pf:session-change", "pagehide"]) {
   globalThis.window?.addEventListener?.(event, closeFinanceExpense);
+  globalThis.window?.addEventListener?.(event, closeFinanceExpenseLink);
 }
 globalThis.window?.addEventListener?.("hashchange", leaveFinanceExpenseRoute);
+globalThis.window?.addEventListener?.("hashchange", leaveFinanceExpenseLinkRoute);
 
 function interruptInvoicePayment() {
   const draft = financeUi.invoicePaymentDraft;
@@ -3759,6 +3802,9 @@ function renderMoney(el, rerender) {
   const scope=ensureFinanceScope();
   const expenseMount = el.closest("[data-workspace-page-body], [data-overlay-body]") || el.parentElement;
   if (financeUi.expenseDraft && canCreateInvoice(scope)) watchFinanceExpenseMount(financeUi.expenseDraft, expenseMount, scope);
+  if (financeUi.expenseLinkDraft && canCreateInvoice(scope)) watchFinanceExpenseLinkMount(financeUi.expenseLinkDraft, expenseMount, scope);
+  const tenant = currentTenantId();
+  const isChicagoShots = tenant === "client-chicagoshots";
   const m = moneyView();
   const ws = currentWs() === "phantomforce" ? "phantomforce" : currentWs();
   const serverBacked = financeServerAvailable();
@@ -3776,9 +3822,15 @@ function renderMoney(el, rerender) {
       case "review": return row.reconciliationStatus !== "reconciled";
       case "with-receipt": return financeUi.receipts.has(row.id);
       case "missing-receipt": return !financeUi.receipts.has(row.id);
+      case "unassigned-expenses": {
+        const transaction = financeUi.paymentTransactions.get(row.id);
+        return canLinkExpenseProject(transaction, tenant, overview.today) && !transaction.projectId;
+      }
       default: return true;
     }
   });
+  const availableTransactionFilters = isChicagoShots
+    ? [...transactionFilters, ["unassigned-expenses", "Unassigned expenses"]] : transactionFilters;
   const pageSize = 18;
   const page = Math.min(financeUi.txPage, Math.max(0, Math.ceil(filtered.length / pageSize) - 1));
   const recent = filtered.slice(page * pageSize, (page + 1) * pageSize);
@@ -3787,7 +3839,7 @@ function renderMoney(el, rerender) {
     <section class="finance-shell">
       <div class="finance-toolbar ws-toolbar">
         <span class="finance-authority ${verified ? "is-live" : "is-local"}">${verified ? "Saved ledger loaded" : serverBacked ? financeUi.state==="loading"?"Checking saved ledger":"Saved ledger unavailable" : "Sign in to load saved accounting records"}</span>
-        ${financeUi.notice && financeUi.notice !== "Saved ledger records are synchronized." ? `<span class="finance-notice">${esc(financeUi.notice)}</span>` : ""}
+        ${financeUi.notice && financeUi.notice !== "Saved ledger records are synchronized." ? `<span class="finance-notice" role="status">${esc(financeUi.notice)}</span>` : ""}
         ${serverBacked ? `<button class="btn btn-quiet" type="button" data-act="finance-refresh" ${financeUi.state==="loading"||financeUi.busy?"disabled":""}>${financeUi.state==="error"?"Retry saved ledger":"Refresh"}</button>` : ""}
         <button class="btn" type="button" data-act="export" aria-label="Export accounting transactions as CSV" ${!verified||financeUi.busy?"disabled":""}>Export CSV</button>
         ${!readOnly ? `<button class="btn" type="button" data-act="accounting-export" ${!verified || financeUi.busy ? "disabled" : ""}>Export records</button>` : ""}
@@ -3865,16 +3917,20 @@ function renderMoney(el, rerender) {
           <h3 id="finance-transactions-title">Transactions &amp; receipts</h3>
           <div class="finance-toolbar">
             <span>${verified ? filtered.length + " entries · " + currency : "Saved entries unavailable"}</span>
-            ${verified ? `<label>Show <select data-finance-filter aria-label="Transaction filter">${transactionFilters.map(([value, label]) => `<option value="${value}" ${financeUi.txFilter === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>` : ""}
+            ${verified ? `<label>Show <select data-finance-filter aria-label="Transaction filter">${availableTransactionFilters.map(([value, label]) => `<option value="${value}" ${financeUi.txFilter === value ? "selected" : ""}>${label}</option>`).join("")}</select></label>` : ""}
             ${serverBacked && !readOnly && !financeUi.denied && !financeUi.expenseDraft ? `<button class="btn btn-primary" type="button" data-act="finance-expense-open" ${!canWrite ? "disabled" : ""}>Record expense</button>` : ""}
           </div>
         </div>
         ${!readOnly && !financeUi.denied ? financeExpenseForm(financeUi.expenseDraft, overview.today, canWrite) : ""}
+        ${!readOnly && !financeUi.denied ? expenseProjectLinkMarkup(financeUi.expenseLinkDraft, canWrite) : ""}
         ${receiptEditorMarkup(financeUi.receiptDraft, canWrite, financeUi.busy)}
         <div class="finance-table" role="table" aria-label="Business transactions">
           ${recent.map((tx) => {
             const receipt = financeUi.receipts.get(tx.id);
-            const project = expenseProjectView(financeUi.paymentTransactions.get(tx.id), currentTenantId());
+            const transaction = financeUi.paymentTransactions.get(tx.id);
+            const project = expenseProjectView(transaction, tenant);
+            const mayChangeProject = !readOnly && (canLinkExpenseProject(transaction, tenant, overview.today) ||
+              (Boolean(project) && canEditExpenseProject(transaction, tenant)));
             const activeMatchDraft = financeUi.invoiceMatchDraft?.transactionId === tx.id ? financeUi.invoiceMatchDraft : null;
             return `
             <article class="finance-row ${tx.amount < 0 ? "is-out" : "is-in"}" role="row" data-finance-transaction="${esc(tx.id)}">
@@ -3888,6 +3944,7 @@ function renderMoney(el, rerender) {
                   ${receipt?.url ? `<a href="${esc(receipt.url)}" target="_blank" rel="noopener noreferrer">Open receipt link</a>` : ""}
                   ${receipt?.attachment && !readOnly ? `<button type="button" class="btn btn-quiet" data-finance-receipt-download="${esc(tx.id)}" data-receipt-id="${esc(receipt.id)}" aria-label="Download receipt ${esc(receipt.attachment.fileName)}">Download receipt</button>` : ""}
                   ${!readOnly ? `<button class="btn btn-quiet" data-act="receipt-edit" data-id="${esc(tx.id)}" type="button" ${!canWrite ? "disabled" : ""}>${receipt ? "Edit receipt" : "Add receipt"}</button>` : ""}
+                  ${mayChangeProject ? `<button class="btn btn-quiet" data-act="finance-expense-link-open" data-id="${esc(tx.id)}" type="button" ${!canWrite || financeUi.expenseLinkDraft?.busy || financeUi.expenseLinkDraft?.attempt ? "disabled" : ""}>${project ? "Change project" : "Link to project"}</button>` : ""}
                 </div>` : ""}
                 ${renderInvoicePaymentControl({
                   transaction: financeUi.paymentTransactions.get(tx.id),
@@ -3906,7 +3963,8 @@ function renderMoney(el, rerender) {
               <span class="finance-reconciliation">${tx.reconciliationStatus === "reconciled" ? "Reconciled" : "Unreconciled"}</span>
               ${serverBacked && tx.reconciliationStatus !== "reconciled" && !readOnly ? `<button class="btn btn-quiet" data-act="reconcile-tx" data-id="${esc(tx.id)}" type="button">Reconcile</button>` : ""}
               ${!readOnly ? `<button class="record-x" data-act="delete-tx" data-id="${esc(tx.id)}" type="button" aria-label="Void transaction">×</button>` : ""}
-            </article>`; }).join("") || empty(verified ? emptyTransactionFilters[financeUi.txFilter] || "No transactions in this currency. Import a CSV or add an entry above." : "Saved entries are unavailable. Refresh to check the ledger.")}
+            </article>`; }).join("") || empty(verified ? (financeUi.txFilter === "unassigned-expenses" ? "No unassigned expenses in this currency." :
+              emptyTransactionFilters[financeUi.txFilter] || "No transactions in this currency. Import a CSV or add an entry above.") : "Saved entries are unavailable. Refresh to check the ledger.")}
         </div>
         ${filtered.length > pageSize ? `<div class="finance-toolbar"><button type="button" class="btn btn-quiet" data-act="tx-prev" ${page === 0 ? "disabled" : ""}>Previous</button><span>${page * pageSize + 1}–${page * pageSize + recent.length} of ${filtered.length}</span><button type="button" class="btn btn-quiet" data-act="tx-next" ${(page + 1) * pageSize >= filtered.length ? "disabled" : ""}>Next</button></div>` : ""}
       </section>
@@ -3944,6 +4002,191 @@ function renderMoney(el, rerender) {
   // soon as anything else re-derives finance state, and the write is lost.
   const financeNow = () => store.state.finance;
   const writable=()=>financeScopeCurrent(scope)&&financeUi.state==="ready"&&!financeUi.denied&&financeServerAvailable()&&financeManager()&&!financeUi.busy;
+  const currentExpenseLink = draft => draft && financeUi.expenseLinkDraft === draft && canCreateInvoice(scope) &&
+    draft.mount === expenseMount && expenseMount?.isConnected;
+  const expenseLinkForm = () => expenseMount?.querySelector("[data-finance-expense-link-editor]");
+
+  function focusExpenseLink(draft) {
+    if (!canCreateInvoice(scope) || !expenseMount?.isConnected) return;
+    const form = expenseLinkForm();
+    const action = [...expenseMount.querySelectorAll("[data-act='finance-expense-link-open']")]
+      .find(button => button.dataset.id === draft.transactionId);
+    let target = "input[name='search']";
+    if (draft.mustRefreshLedger) target = "[data-act='finance-expense-link-reload']";
+    else if (draft.attempt) target = "button[type='submit']";
+    else if (draft.projectsState === "unavailable") target = "[data-act='finance-expense-link-retry-projects']";
+    const control = form?.querySelector(target + ":not(:disabled)") ||
+      form?.querySelector("button:not(:disabled)") || action || expenseMount.querySelector("[data-finance-filter]");
+    control?.focus({ preventScroll: true });
+  }
+
+  async function loadExpenseLinkProjects(draft) {
+    if (!currentExpenseLink(draft) || !draft.canAssign || draft.projectsController) return;
+    const controller = new AbortController();
+    draft.projectsController = controller;
+    draft.projectsState = "loading";
+    void rerender();
+    const current = () => currentExpenseLink(draft) && draft.projectsController === controller;
+    try {
+      const data = await invoiceDirectoryRead("/api/business-workspaces/records?tenant_id=" + encodeURIComponent(tenant), tenant, controller.signal);
+      if (!current()) return;
+      draft.choices = expenseProjectChoices(data, tenant);
+      draft.projectsState = "ready";
+    } catch {
+      if (!current()) return;
+      draft.choices = [];
+      draft.projectsState = "unavailable";
+    } finally {
+      if (current()) {
+        draft.projectsController = null;
+        await rerender();
+        if (currentExpenseLink(draft) && (!expenseMount.contains(el.ownerDocument.activeElement) ||
+            expenseLinkForm()?.contains(el.ownerDocument.activeElement))) focusExpenseLink(draft);
+      }
+    }
+  }
+
+  function showLatestExpenseLink(draft, row) {
+    const project = expenseProjectView(row, tenant);
+    const canAssign = canLinkExpenseProject(row, tenant, overview.today);
+    if (!canAssign && !(project && canEditExpenseProject(row, tenant))) {
+      closeFinanceExpenseLink();
+      financeUi.notice = "This expense no longer has an available project action.";
+      return;
+    }
+    draft.currentProject = project;
+    draft.canAssign = canAssign;
+    draft.expectedRevision = projectLinkRevision(row);
+    draft.projectId = project?.id || "";
+    draft.amountMinor = row.amountMinor;
+    draft.currency = row.currency;
+    draft.amountLabel = invoiceAmount(row.amountMinor, row.currency);
+    draft.description = row.description;
+    draft.date = row.date;
+    draft.dateLabel = fmtDate(row.date, { timeZone: "UTC" });
+  }
+
+  async function reloadExpenseLink(draft) {
+    if (!currentExpenseLink(draft) || draft.busy || draft.attempt) return;
+    const controller = new AbortController();
+    draft.controller = controller;
+    draft.busy = true;
+    void rerender();
+    const current = () => currentExpenseLink(draft) && draft.controller === controller;
+    try {
+      const result = await loadFinanceLedger({ signal: controller.signal });
+      if (!current()) return;
+      applyServerFinanceDocument(financePayload(result, tenant), ws);
+      draft.mustRefreshLedger = false;
+      draft.error = "Review the current project link before saving another change.";
+      showLatestExpenseLink(draft, financeUi.paymentTransactions.get(draft.transactionId));
+    } catch (error) {
+      if (!current()) return;
+      if ([401, 403].includes(error.status)) forgetDeniedFinance();
+      else draft.error = "The saved expense could not be refreshed. Try again.";
+    } finally {
+      if (current() || (financeScopeCurrent(scope) && !financeUi.expenseLinkDraft && expenseMount?.isConnected)) {
+        draft.controller = null;
+        draft.busy = false;
+        await rerender();
+        focusExpenseLink(draft);
+      }
+    }
+  }
+
+  async function writeExpenseProjectLink(draft, projectId) {
+    if (!currentExpenseLink(draft) || !writable() || draft.busy || draft.mustRefreshLedger) return;
+    if (draft.attempt ? draft.attempt.projectId !== projectId :
+      projectId === null ? !draft.currentProject : !draft.canAssign || !canSaveExpenseProjectLink(draft)) return;
+    const controller = new AbortController();
+    draft.controller = controller;
+    draft.attempt ||= { projectId, expectedRevision: draft.expectedRevision, requestId: crypto.randomUUID() };
+    draft.error = "";
+    draft.busy = true;
+    financeUi.notice = "";
+    void rerender();
+    const current = () => currentExpenseLink(draft) && draft.controller === controller;
+    try {
+      const response = await saveFinanceExpenseProjectLink(draft.transactionId, draft.attempt, { signal: controller.signal });
+      if (!current()) return;
+      const document = financePayload(response, tenant);
+      const [row, ...duplicates] = document.transactions.filter(item => item.id === draft.transactionId);
+      const revision = response.project_link_revision;
+      const savedId = row?.projectId ?? null;
+      const sameLink = savedId === projectId && projectLinkRevision(row) === revision;
+      if (!row || duplicates.length || row.amountMinor !== draft.amountMinor || row.currency !== draft.currency || row.date !== draft.date ||
+          response.transaction_id !== draft.transactionId || response.project_id !== projectId ||
+          revision === undefined || projectLinkRevision({ projectLinkRevision: revision }) === undefined || typeof response.replayed !== "boolean" ||
+          (!response.replayed && (!sameLink || (projectId !== null && !expenseProjectView(row, tenant))))) {
+        throw new Error("The saved project link could not be verified.");
+      }
+      applyServerFinanceDocument(document, ws);
+      financeUi.notice = response.replayed && !sameLink ? "The ledger now shows the current project link."
+        : projectId === null ? "Project link removed." : "Expense linked to project.";
+      closeFinanceExpenseLink();
+    } catch (error) {
+      if (!current()) return;
+      if ([401, 403].includes(error.status)) {
+        forgetDeniedFinance();
+        financeUi.notice = "Current workspace access is required to organize expenses.";
+      } else if (error.status === 409 || (error.status === 404 && error.code !== "EXPENSE_PROJECT_NOT_FOUND")) {
+        draft.attempt = null;
+        draft.mustRefreshLedger = true;
+        draft.error = (error.message || "This expense changed.") + " Refresh the saved expense before making another change.";
+      } else if (error.status >= 400 && error.status < 500 && ![408, 425, 429].includes(error.status)) {
+        draft.attempt = null;
+        draft.error = error.message || "The project link could not be changed.";
+        if (error.code === "EXPENSE_PROJECT_NOT_FOUND") {
+          draft.choices = [];
+          draft.projectsState = "unavailable";
+        }
+      } else {
+        draft.error = "The change could not be confirmed. Retry the original change.";
+      }
+    } finally {
+      if (current() || (financeScopeCurrent(scope) && !financeUi.expenseLinkDraft && expenseMount?.isConnected)) {
+        draft.controller = null;
+        draft.busy = false;
+        await rerender();
+        focusExpenseLink(draft);
+      }
+    }
+  }
+
+  const linkForm = expenseLinkForm();
+  if (linkForm) {
+    const search = linkForm.elements.namedItem("search");
+    const select = linkForm.elements.namedItem("projectId");
+    const submit = linkForm.querySelector("button[type='submit']");
+    const getDraft = () => {
+      const draft = financeUi.expenseLinkDraft;
+      return linkForm.isConnected && currentExpenseLink(draft) ? draft : null;
+    };
+    if (search && select && submit) {
+      search.oninput = () => {
+        const draft = getDraft();
+        if (!draft || draft.busy || draft.attempt) return;
+        draft.search = search.value;
+        select.innerHTML = expenseProjectLinkOptions(draft);
+        submit.disabled = !writable() || !canSaveExpenseProjectLink(draft);
+      };
+      select.onchange = () => {
+        const draft = getDraft();
+        if (!draft || draft.busy || draft.attempt) return;
+        draft.projectId = select.value;
+        submit.disabled = !writable() || !canSaveExpenseProjectLink(draft);
+      };
+    }
+    linkForm.onsubmit = event => {
+      event.preventDefault();
+      const draft = getDraft();
+      if (!draft || draft.busy || draft.mustRefreshLedger) return;
+      if (draft.attempt) { void writeExpenseProjectLink(draft, draft.attempt.projectId); return; }
+      draft.projectId = select?.value || "";
+      if (canSaveExpenseProjectLink(draft)) void writeExpenseProjectLink(draft, draft.projectId);
+    };
+  }
+
   const currentExpense = draft => draft && financeUi.expenseDraft === draft && canCreateInvoice(scope)
     && draft.mount === expenseMount && expenseMount.isConnected;
 
@@ -4058,9 +4301,9 @@ function renderMoney(el, rerender) {
       if (!row || typeof row.id !== "string" || !row.id || row.testMode || row.source !== "manual" ||
           row.amountMinor !== -body.amount_minor || row.date !== body.spent_on || row.description !== body.description ||
           row.currency !== body.currency || row.category !== body.category || row.account !== (body.account || "Manual ledger") ||
-          (row.projectId ?? null) !== (body.project_id ?? null) ||
-          (body.project_id && !expenseProjectView(row, tenant)) || typeof response.replayed !== "boolean" ||
-          (!response.replayed && row.voidedAt)) throw new Error("The recorded expense could not be verified.");
+          typeof response.replayed !== "boolean" ||
+          (!response.replayed && (row.voidedAt || (row.projectId ?? null) !== (body.project_id ?? null) ||
+            (body.project_id && !expenseProjectView(row, tenant))))) throw new Error("The recorded expense could not be verified.");
       if (!response.replayed) {
         const receipt = financeReceiptView(row.receipt);
         const expectedReference = (body.receipt_reference || body.attachment?.file_name || "").trim().replace(/\s+/gu, " ");
@@ -4714,6 +4957,39 @@ function renderMoney(el, rerender) {
     };
   });
   bindActions(el, {
+    "finance-expense-link-open": async (id, button) => {
+      if (!button.isConnected || !writable() || financeUi.expenseLinkDraft?.busy || financeUi.expenseLinkDraft?.attempt) return;
+      const row = financeUi.paymentTransactions.get(id);
+      if (!canLinkExpenseProject(row, tenant, overview.today) &&
+          !(expenseProjectView(row, tenant) && canEditExpenseProject(row, tenant))) return;
+      closeFinanceExpenseLink();
+      const draft = { transactionId: id, search: "", choices: [], projectsState: "idle", busy: false, error: "" };
+      showLatestExpenseLink(draft, row);
+      if (draft.canAssign) draft.projectsState = "loading";
+      financeUi.expenseLinkDraft = draft;
+      watchFinanceExpenseLinkMount(draft, expenseMount, scope);
+      await rerender();
+      if (!currentExpenseLink(draft)) return;
+      expenseLinkForm()?.scrollIntoView({ block: "nearest" });
+      focusExpenseLink(draft);
+      if (draft.canAssign) void loadExpenseLinkProjects(draft);
+    },
+    "finance-expense-link-cancel": async (_id, button) => {
+      const draft = financeUi.expenseLinkDraft;
+      if (!button.isConnected || !currentExpenseLink(draft) || draft.busy || draft.attempt) return;
+      closeFinanceExpenseLink();
+      await rerender();
+      focusExpenseLink(draft);
+    },
+    "finance-expense-link-remove": (_id, button) => {
+      if (button.isConnected) void writeExpenseProjectLink(financeUi.expenseLinkDraft, null);
+    },
+    "finance-expense-link-reload": (_id, button) => {
+      if (button.isConnected) void reloadExpenseLink(financeUi.expenseLinkDraft);
+    },
+    "finance-expense-link-retry-projects": (_id, button) => {
+      if (button.isConnected) void loadExpenseLinkProjects(financeUi.expenseLinkDraft);
+    },
     "finance-expense-open": async () => {
       if (!writable() || financeUi.expenseDraft) return;
       const draft = {
@@ -4989,6 +5265,7 @@ export function selectAccountingTab(tab = "overview") {
   if (accountingTab !== "overview") {
     closeAccountingExport();
     leaveFinanceExpenseRoute();
+    leaveFinanceExpenseLinkRoute();
   }
 }
 
@@ -5207,7 +5484,7 @@ function renderMemory(el, rerender) {
       if (!brainPanel.open || brainPanel.dataset.mounted) return;
       brainPanel.dataset.mounted = "1";
       const mount = brainPanel.querySelector("[data-memory-brain-mount]");
-      import("./brain.js?v=phantom-live-20261212-324")
+      import("./brain.js?v=phantom-live-20261212-325")
         .then((mod) => { if (mount && mount.isConnected) mod.renderPhantomBrain(mount); })
         .catch(() => { if (mount) mount.innerHTML = `<p class="ws-note">The brain panel could not load. Check that the backend on the admin PC is running, then reopen this section.</p>`; });
     });

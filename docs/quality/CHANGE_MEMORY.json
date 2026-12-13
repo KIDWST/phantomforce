@@ -4,6 +4,29 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-assign-existing-expense",
+      "status": "active",
+      "title": "Assign already recorded ChicagoShots expenses to projects",
+      "ownerDecision": "The private workspace keeps older and imported business costs together with their jobs and receipts.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "unassigned-expenses[\\s\\S]*finance-expense-link-open",
+          "description": "Accounting helps the owner find and assign expenses that already exist."
+        },
+        {
+          "file": "server/src/index.ts",
+          "pattern": "finance/transactions/:transactionId/project-link[\\s\\S]*expenseProjectLinkSubmittedBody[\\s\\S]*setFinanceExpenseProject",
+          "description": "Assignment uses the selected ChicagoShots workspace and original authorized request."
+        },
+        {
+          "file": "server/src/finance/finance-ledger-store.ts",
+          "pattern": "function setFinanceExpenseProject[\\s\\S]*expected_link_revision[\\s\\S]*withTenantLock[\\s\\S]*projectLinkRevision[\\s\\S]*persistFinanceLedger",
+          "description": "Changing the link is a versioned ledger operation with an exact retry."
+        }
+      ]
+    },
+    {
       "id": "chicagoshots-project-finances",
       "status": "active",
       "title": "Show saved invoices and costs for the selected ChicagoShots project",
@@ -39,8 +62,13 @@
         },
         {
           "file": "server/src/finance/finance-ledger-store.ts",
-          "pattern": "function recordFinanceExpense[\\s\\S]*withTenantLock[\\s\\S]*listBusinessRecords[\\s\\S]*writeReceiptAttachmentFile[\\s\\S]*persistFinanceLedger",
+          "pattern": "function recordFinanceExpense[\\s\\S]*withTenantLock[\\s\\S]*resolveExpenseProject[\\s\\S]*writeReceiptAttachmentFile[\\s\\S]*persistFinanceLedger",
           "description": "Expense writes verify the selected business project and persist the transaction, receipt metadata, and exact retry in one ledger write."
+        },
+        {
+          "file": "server/src/finance/finance-ledger-store.ts",
+          "pattern": "function resolveExpenseProject[\\s\\S]*listBusinessRecords\\(tenantId, root\\)[\\s\\S]*row\\.id === projectId && row\\.kind === \\\"project\\\" && row\\.tenantId === tenantId",
+          "description": "Shared project validation reads exact saved projects inside the selected workspace."
         },
         {
           "file": "app/js/accounting-export.js",

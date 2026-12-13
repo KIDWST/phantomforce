@@ -1,5 +1,6 @@
-import { FINANCE_CATEGORIES } from "./store.js?v=phantom-live-20261212-324";
-import { validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261212-324";
+import { FINANCE_CATEGORIES } from "./store.js?v=phantom-live-20261212-325";
+import { validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261212-325";
+import { isProjectExpenseCategory } from "./finance-expense-link.js?v=phantom-live-20261212-325";
 
 const categories = FINANCE_CATEGORIES.filter(category => !["Sales income", "Service income"].includes(category));
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
@@ -52,6 +53,9 @@ export function validateFinanceExpense(draft, today) {
   const currency = String(draft.currency ?? "").toUpperCase().trim();
   if (!currencyCode.test(currency)) throw new Error("Use a three-letter currency code.");
   if (!categories.includes(draft.category)) throw new Error("Choose an expense category.");
+  if (draft.project_id && !isProjectExpenseCategory(draft.category)) {
+    throw new Error("Choose an expense category before linking a project.");
+  }
   if (draft.project_id && !draft.projects?.some(project => project.id === draft.project_id)) {
     throw new Error("Choose a saved project in this business.");
   }

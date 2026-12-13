@@ -4,7 +4,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { listBusinessRecords } from "../business-workspaces/business-records.js";
-import { validBusinessTenant } from "../business-workspaces/business-scope.js";
+import { CHICAGOSHOTS_TENANT_ID, validBusinessTenant } from "../business-workspaces/business-scope.js";
 import {
   FinanceReceiptAttachmentInput, prepareReceiptAttachment, readReceiptAttachmentFile, readReceiptAttachmentMetadata, sameReceiptAttachment,
   writeReceiptAttachmentFile, type FinanceReceiptAttachment, type ReceiptAttachmentInput,
@@ -46,6 +46,7 @@ export type FinanceTransaction = {
   projectId?: string;
   projectTitle?: string;
   clientContactId?: string;
+  projectLinkRevision?: string;
   fingerprint: string;
   testMode: boolean;
   reconciliationStatus: ReconciliationStatus;
@@ -75,9 +76,11 @@ export type FinanceAuditEntry = {
   tenantId: string;
   actor: string;
   transactionId: string | null;
-  eventType: "transaction_created" | "transaction_voided" | "transactions_imported" | "transaction_reconciled" | "transaction_receipt_saved" | "transaction_invoice_matched" | "transaction_invoice_unmatched";
+  eventType: "transaction_created" | "transaction_voided" | "transactions_imported" | "transaction_reconciled" | "transaction_receipt_saved" | "transaction_invoice_matched" | "transaction_invoice_unmatched" | "transaction_project_link_changed";
   invoiceMatchId?: string;
   invoiceId?: string;
+  previousProjectId?: string | null;
+  projectId?: string | null;
   summary: string;
   createdAt: string;
 };
@@ -100,6 +103,15 @@ const expenseRequestsSchema = z.array(z.object({
   keyHash: hashDigest, requestHash: hashDigest, transactionId: z.string().uuid(),
 }).strict()).optional();
 type ExpenseRequest = NonNullable<z.output<typeof expenseRequestsSchema>>[number];
+const maxProjectLinkRequests = 20_000;
+const projectLinkRequestsSchema = z.array(z.object({
+  keyHash: hashDigest,
+  requestHash: hashDigest,
+  transactionId: z.string().min(1).max(90),
+  projectId: z.string().uuid().nullable(),
+  revision: z.string().uuid().nullable(),
+}).strict()).max(maxProjectLinkRequests).optional();
+type ProjectLinkRequest = NonNullable<z.output<typeof projectLinkRequestsSchema>>[number];
 
 export type FinanceLedgerDocument = {
   schemaVersion: 1;
@@ -110,6 +122,7 @@ export type FinanceLedgerDocument = {
   invoiceMatchRequests?: InvoiceMatchRequest[];
   invoicePaymentRequests?: InvoicePaymentRequest[];
   expenseRequests?: ExpenseRequest[];
+  projectLinkRequests?: ProjectLinkRequest[];
   audit: FinanceAuditEntry[];
   updatedAt: string;
   updatedBy: string;
@@ -123,6 +136,8 @@ const locks = new Map<string, Promise<unknown>>();
 const maxInvoiceMatchRequests = 2_000;
 const maxTransactions = 10_000;
 const maxAmountMinor = 100_000_000_000;
+const financeSources = ["manual", "file_import", "provider_sync"] as const;
+const nonProjectExpenseCategories = new Set(["transfer", "owner draw", "refund", "sales income", "service income"]);
 const customerPaymentCategories = new Set(["Sales income", "Service income"]);
 const invoicePaymentInputSchema = z.object({
   tenant_id: z.string().min(1).max(80).regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/u),
@@ -150,6 +165,14 @@ const recordExpenseInputSchema = z.object({
   receipt_reference: expenseText(200).optional(),
   attachment: FinanceReceiptAttachmentInput.nullable().optional(),
 }).strict();
+
+const expenseProjectLinkInputSchema = z.object({
+  tenant_id: z.string().refine(validBusinessTenant),
+  project_id: z.string().uuid().nullable(),
+  expected_link_revision: z.string().uuid().nullable(),
+  request_id: z.string().uuid(),
+}).strict();
+const projectLinkRevisionSchema = z.string().uuid();
 
 export class FinanceExpenseError extends Error {
   constructor(readonly code: string, readonly statusCode: number, message: string) {
@@ -271,6 +294,8 @@ function normalizeTransaction(value: unknown, tenantId: string, actor: string, e
   const receipt = readReceipt(source.receipt);
   const invoiceMatch = source.invoiceMatch === undefined ? undefined : readInvoiceMatch(source.invoiceMatch);
   const project = readExpenseProject(source);
+  const projectLinkRevision = source.projectLinkRevision === undefined
+    ? undefined : projectLinkRevisionSchema.parse(source.projectLinkRevision);
   const amountMinor = cleanAmountMinor(source.amountMinor ?? existing?.amountMinor, source.amount ?? (existing ? existing.amountMinor / 100 : undefined));
   if (!amountMinor) return null;
   const transaction: FinanceTransaction = {
@@ -282,13 +307,12 @@ function normalizeTransaction(value: unknown, tenantId: string, actor: string, e
     currency: cleanCurrency(source.currency ?? existing?.currency),
     category: cleanText(source.category ?? existing?.category, 100) || "Uncategorized",
     account: cleanText(source.account ?? existing?.account, 120) || "Manual ledger",
-    source: ["manual", "file_import", "provider_sync"].includes(String(source.source ?? existing?.source))
-      ? String(source.source ?? existing?.source) as FinanceSource
-      : "manual",
+    source: financeSources.find(value => value === (source.source ?? existing?.source)) ?? "manual",
     sourceReference: cleanText(source.sourceReference ?? source.externalId ?? existing?.sourceReference, 200) || null,
     ...(receipt ? { receipt } : {}),
     ...(invoiceMatch ? { invoiceMatch } : {}),
     ...project,
+    ...(projectLinkRevision ? { projectLinkRevision } : {}),
     fingerprint: "",
     testMode: Boolean(source.testMode ?? existing?.testMode),
     reconciliationStatus: ["unreconciled", "matched", "reconciled"].includes(String(source.reconciliationStatus ?? existing?.reconciliationStatus))
@@ -363,19 +387,29 @@ function hasVerifiedHistoryScope(row: unknown, tenantId: string, strictMatchedPa
   ));
 }
 
-function hasVerifiedProjectExpense(row: unknown, tenantId: string) {
-  if (!isRecord(row)) return false;
-  if (row.projectId === undefined && row.projectTitle === undefined && row.clientContactId === undefined) return true;
+function hasVerifiedExpenseFacts(row: Record<string, unknown>, tenantId: string) {
   return row.tenantId === tenantId && typeof row.id === "string" && Boolean(row.id.trim())
-    && row.source === "manual" && Number.isSafeInteger(row.amountMinor) && Number(row.amountMinor) < 0
-    && Number(row.amountMinor) >= -maxAmountMinor && typeof row.testMode === "boolean"
+    && financeSources.some(source => source === row.source)
+    && Number.isSafeInteger(row.amountMinor) && Number(row.amountMinor) !== 0
+    && Math.abs(Number(row.amountMinor)) <= maxAmountMinor && typeof row.testMode === "boolean"
     && (row.voidedAt === null || (typeof row.voidedAt === "string" && Number.isFinite(Date.parse(row.voidedAt))))
     && typeof row.currency === "string" && /^[A-Z]{3}$/u.test(row.currency) && Boolean(recordedDate(row.date))
     && typeof row.description === "string" && Boolean(row.description.trim())
     && typeof row.category === "string" && Boolean(row.category.trim());
 }
 
-type LedgerReadOptions = { strictScope: boolean; strictMatchedPayment?: boolean; strictProjectEvidence?: boolean };
+function hasVerifiedProjectExpense(row: unknown, tenantId: string) {
+  if (!isRecord(row)) return false;
+  if (row.projectId === undefined && row.projectTitle === undefined && row.clientContactId === undefined) return true;
+  return hasVerifiedExpenseFacts(row, tenantId) && Number(row.amountMinor) < 0;
+}
+
+type LedgerReadOptions = {
+  strictScope: boolean;
+  strictMatchedPayment?: boolean;
+  strictProjectEvidence?: boolean;
+  projectLinkTransactionId?: string;
+};
 
 async function readDocument(tenantId: string, root?: string, options?: LedgerReadOptions): Promise<FinanceLedgerDocument | null> {
   try {
@@ -387,6 +421,13 @@ async function readDocument(tenantId: string, root?: string, options?: LedgerRea
     if (options?.strictProjectEvidence && (!Array.isArray(raw.transactions) || raw.transactions.length > maxTransactions
       || raw.transactions.some(row => !hasVerifiedProjectExpense(row, tenantId)))) {
       throw new Error("expense_project_evidence_invalid");
+    }
+    if (options?.projectLinkTransactionId) {
+      const selected = raw.transactions.filter(row => isRecord(row) && cleanText(row.id, 90) === options.projectLinkTransactionId);
+      if (selected.length > 1 || selected.some(row => row.id !== options.projectLinkTransactionId
+        || !hasVerifiedExpenseFacts(row, tenantId))) {
+        throw new Error("expense_project_transaction_evidence_invalid");
+      }
     }
     const authoritativeTenant = safeTenantId(raw.tenantId || tenantId);
     const invoiceMatchRequests = readInvoiceMatchRequests(raw.invoiceMatchRequests);
@@ -401,6 +442,11 @@ async function readDocument(tenantId: string, root?: string, options?: LedgerRea
       || new Set(expenseRequests.data.map(row => row.keyHash)).size !== expenseRequests.data.length
       || new Set(expenseRequests.data.map(row => row.transactionId)).size !== expenseRequests.data.length
     ))) throw new Error("expense_request_history_invalid");
+    const projectLinkRequests = projectLinkRequestsSchema.safeParse(raw.projectLinkRequests);
+    if (!projectLinkRequests.success || (projectLinkRequests.data
+      && new Set(projectLinkRequests.data.map(row => row.keyHash)).size !== projectLinkRequests.data.length)) {
+      throw new Error("expense_project_link_history_invalid");
+    }
     return documentWithChecksum({
       schemaVersion: 1,
       tenantId: authoritativeTenant,
@@ -412,6 +458,7 @@ async function readDocument(tenantId: string, root?: string, options?: LedgerRea
       ...(invoiceMatchRequests ? { invoiceMatchRequests } : {}),
       ...(invoicePaymentRequests.data ? { invoicePaymentRequests: invoicePaymentRequests.data } : {}),
       ...(expenseRequests.data ? { expenseRequests: expenseRequests.data } : {}),
+      ...(projectLinkRequests.data ? { projectLinkRequests: projectLinkRequests.data } : {}),
       audit: Array.isArray(raw.audit) ? raw.audit.slice(-500) : [],
       updatedAt: cleanText(raw.updatedAt, 80) || new Date().toISOString(),
       updatedBy: cleanText(raw.updatedBy, 120) || "system",
@@ -438,7 +485,9 @@ async function withTenantLock<T>(tenantId: string, operation: () => Promise<T>) 
   }
 }
 
-function audit(document: FinanceLedgerDocument, actor: string, transactionId: string | null, eventType: FinanceAuditEntry["eventType"], summary: string, invoiceMatch?: FinanceInvoiceMatch) {
+function audit(document: FinanceLedgerDocument, actor: string, transactionId: string | null,
+  eventType: FinanceAuditEntry["eventType"], summary: string, invoiceMatch?: FinanceInvoiceMatch,
+  projectChange?: Pick<FinanceAuditEntry, "previousProjectId" | "projectId">) {
   document.audit.push({
     id: randomUUID(),
     tenantId: document.tenantId,
@@ -446,6 +495,7 @@ function audit(document: FinanceLedgerDocument, actor: string, transactionId: st
     transactionId,
     eventType,
     ...(invoiceMatch ? { invoiceMatchId: invoiceMatch.id, invoiceId: invoiceMatch.invoiceId } : {}),
+    ...projectChange,
     summary: summary.slice(0, 240),
     createdAt: new Date().toISOString(),
   });
@@ -453,7 +503,7 @@ function audit(document: FinanceLedgerDocument, actor: string, transactionId: st
 
 async function persistFinanceLedger(current: FinanceLedgerDocument, actor: string, root?: string) {
   // Truncating a ledger with recorded expenses can sever a receipt or replay acknowledgement.
-  if (current.transactions.length > maxTransactions && current.expenseRequests?.length) {
+  if (current.transactions.length > maxTransactions && (current.expenseRequests?.length || current.projectLinkRequests?.length)) {
     throw new FinanceExpenseError("EXPENSE_LEDGER_CAPACITY", 409, "The saved ledger has reached its transaction capacity.");
   }
   const document = documentWithChecksum({
@@ -465,6 +515,7 @@ async function persistFinanceLedger(current: FinanceLedgerDocument, actor: strin
     ...(current.invoiceMatchRequests ? { invoiceMatchRequests: current.invoiceMatchRequests.slice(-maxInvoiceMatchRequests) } : {}),
     ...(current.invoicePaymentRequests ? { invoicePaymentRequests: current.invoicePaymentRequests } : {}),
     ...(current.expenseRequests ? { expenseRequests: current.expenseRequests } : {}),
+    ...(current.projectLinkRequests ? { projectLinkRequests: current.projectLinkRequests } : {}),
     audit: current.audit.slice(-500),
     updatedAt: new Date().toISOString(),
     updatedBy: actor,
@@ -496,6 +547,90 @@ export async function addFinanceTransaction(options: { tenantId: string; actor: 
     audit(document, options.actor, transaction.id, "transaction_created", `Recorded ${transaction.description}`);
     return { transaction, created: true, duplicate: false };
   }, options.root);
+}
+
+async function resolveExpenseProject(tenantId: string, projectId: string, root?: string) {
+  const projects = (await listBusinessRecords(tenantId, root))
+    .filter(row => row.id === projectId && row.kind === "project" && row.tenantId === tenantId);
+  if (projects.length !== 1) {
+    throw new FinanceExpenseError("EXPENSE_PROJECT_NOT_FOUND", 404, "Choose a saved project in this workspace.");
+  }
+  const [project] = projects;
+  return savedExpenseProject.parse({
+    projectId: project.id, projectTitle: project.title,
+    ...(project.clientContactId ? { clientContactId: project.clientContactId } : {}),
+  });
+}
+
+/** Change the project evidence attached to an already recorded expense. */
+export async function setFinanceExpenseProject(options: {
+  tenantId: string;
+  actor: string;
+  transactionId: string;
+  input: unknown;
+  root?: string;
+  projectRoot?: string;
+  asOf?: Date;
+}) {
+  const { tenantId, actor, transactionId, root, projectRoot } = options;
+  const parsed = expenseProjectLinkInputSchema.safeParse(options.input);
+  if (!parsed.success || !transactionId || cleanText(transactionId, 90) !== transactionId) {
+    throw new FinanceExpenseError("EXPENSE_PROJECT_LINK_INVALID", 400, "Check the saved expense and project details.");
+  }
+  const input = parsed.data;
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || input.tenant_id !== tenantId) {
+    throw new FinanceExpenseError("EXPENSE_PROJECT_LINK_SCOPE", 403, "Manage expense links in the selected ChicagoShots workspace.");
+  }
+  const keyHash = canonicalHash(["expense-project-link-key-v1", input.request_id]);
+  const requestHash = canonicalHash(["expense-project-link-v1", transactionId, input.project_id, input.expected_link_revision]);
+
+  return withTenantLock(tenantId, async () => {
+    const current = await getFinanceLedger(tenantId, actor, root, {
+      strictScope: true, strictProjectEvidence: true, projectLinkTransactionId: transactionId,
+    });
+    const transaction = current.transactions.find(row => row.id === transactionId);
+    if (!transaction || transaction.tenantId !== tenantId) {
+      throw new FinanceExpenseError("EXPENSE_TRANSACTION_NOT_FOUND", 404, "Saved expense not found.");
+    }
+    const prior = current.projectLinkRequests?.find(row => row.keyHash === keyHash);
+    if (prior) {
+      if (prior.requestHash !== requestHash || prior.transactionId !== transactionId) {
+        throw new FinanceExpenseError("EXPENSE_PROJECT_LINK_RETRY_CONFLICT", 409, "This request already records a different project link.");
+      }
+      return { transactionId, projectId: prior.projectId, revision: prior.revision, replayed: true, document: current };
+    }
+    const previousProjectId = transaction.projectId ?? null;
+    const previousRevision = transaction.projectLinkRevision ?? null;
+    if (input.expected_link_revision !== previousRevision) {
+      throw new FinanceExpenseError("EXPENSE_PROJECT_LINK_CONFLICT", 409, "The project link changed. Refresh Accounting before editing again.");
+    }
+    if (transaction.amountMinor >= 0 || transaction.testMode || transaction.voidedAt || transaction.invoiceMatch
+      || (input.project_id !== null && nonProjectExpenseCategories.has(transaction.category.toLowerCase()))) {
+      throw new FinanceExpenseError("EXPENSE_PROJECT_LINK_INELIGIBLE", 409, "Choose a saved expense that belongs to a project.");
+    }
+    if (input.project_id !== null && transaction.date > chicagoDate(options.asOf ?? new Date())) {
+      throw new FinanceExpenseError("EXPENSE_PROJECT_LINK_INELIGIBLE", 409, "Choose an expense dated today or earlier in Chicago.");
+    }
+    if ((current.projectLinkRequests?.length ?? 0) >= maxProjectLinkRequests) {
+      throw new FinanceExpenseError("EXPENSE_PROJECT_LINK_CAPACITY", 409, "The saved ledger has reached its project link capacity.");
+    }
+    const project = input.project_id ? await resolveExpenseProject(tenantId, input.project_id, projectRoot) : null;
+    const changed = previousProjectId !== input.project_id;
+    const revision = changed ? randomUUID() : previousRevision;
+    if (changed && revision) {
+      delete transaction.projectId;
+      delete transaction.projectTitle;
+      delete transaction.clientContactId;
+      if (project) Object.assign(transaction, project);
+      transaction.projectLinkRevision = revision;
+      const summary = input.project_id === null ? "Removed project from recorded expense." : "Linked recorded expense to project.";
+      audit(current, actor, transactionId, "transaction_project_link_changed", summary, undefined,
+        { previousProjectId, projectId: input.project_id });
+    }
+    (current.projectLinkRequests ??= []).push({ keyHash, requestHash, transactionId, projectId: input.project_id, revision });
+    const { document } = await persistFinanceLedger(current, actor, root);
+    return { transactionId, projectId: input.project_id, revision, replayed: false, document };
+  });
 }
 
 /** Record an already incurred expense and its supporting receipt in one ledger write. */
@@ -552,19 +687,10 @@ export async function recordFinanceExpense(options: {
     if (current.transactions.length >= maxTransactions || (current.expenseRequests?.length ?? 0) >= maxTransactions) {
       throw new FinanceExpenseError("EXPENSE_LEDGER_CAPACITY", 409, "The saved ledger has reached its transaction capacity.");
     }
-    let projectLink: z.infer<typeof savedExpenseProject> | undefined;
-    if (input.project_id) {
-      const projects = (await listBusinessRecords(tenantId, projectRoot))
-        .filter(row => row.id === input.project_id && row.kind === "project" && row.tenantId === tenantId);
-      if (projects.length !== 1) {
-        throw new FinanceExpenseError("EXPENSE_PROJECT_NOT_FOUND", 404, "Choose a saved project in this workspace.");
-      }
-      const [project] = projects;
-      projectLink = savedExpenseProject.parse({
-        projectId: project.id, projectTitle: project.title,
-        ...(project.clientContactId ? { clientContactId: project.clientContactId } : {}),
-      });
+    if (input.project_id && nonProjectExpenseCategories.has(category.toLowerCase())) {
+      throw new FinanceExpenseError("EXPENSE_PROJECT_LINK_INELIGIBLE", 409, "Choose an expense category to link this record to a project.");
     }
+    const projectLink = input.project_id ? await resolveExpenseProject(tenantId, input.project_id, projectRoot) : undefined;
     const transaction = newRecordedTransaction({
       date: input.spent_on, description, amountMinor: -input.amount_minor, currency: input.currency, category, account,
       sourceReference: `expense:${randomUUID()}`,

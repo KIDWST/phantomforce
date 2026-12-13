@@ -16,12 +16,14 @@ let holdReceiptFile=false,releaseReceiptFile=null;
 let loseDraftEditResponse=false,holdDraftEdit=false,releaseDraftEdit=null;
 let loseRecordedPaymentResponse=false,holdRecordedPayment=false,releaseRecordedPayment=null;
 let loseExpenseResponse=false,holdExpenseResponse=false,releaseExpense=null;
+let loseProjectLinkResponse=false,holdProjectLinkResponse=false,releaseProjectLink=null;
 const invoiceAttempts=new Map();
 const matchAttempts=new Map();
 const issueAttempts=new Map();
 const draftEditAttempts=new Map();
 const recordedPaymentAttempts=new Map();
 const expenseAttempts=new Map();
+const projectLinkAttempts=new Map();
 const receiptFiles=new Map(),receiptFileReads=[];
 let mode='error',connection='configuration_required',failWrite=false,hold=null,finish=null,rows=[],version=0,invoices=[],invoiceMode='ready',invoiceDenial=null,origin,browser,cdp,checks=0;
 const check=(v,n)=>{assert.ok(v,n);checks++;};
@@ -35,6 +37,17 @@ const otherTenant='other-synthetic-business';
 const expenseProjectId='00000000-0000-4000-8000-000000001001';
 const expenseClientId='00000000-0000-4000-8000-000000001002';
 const expenseProjectTitle='Field coverage for QA Athletics';
+const expenseSecondProjectId='00000000-0000-4000-8000-000000001004';
+const expenseSecondClientId='00000000-0000-4000-8000-000000001005';
+const expenseSecondProjectTitle='Studio portraits for QA Musicians';
+const importedExpenseId='00000000-0000-4000-8000-000000001101';
+const transferExpenseId='00000000-0000-4000-8000-000000001102';
+const providerExpenseId='00000000-0000-4000-8000-000000001103';
+const projectLinkPath=id=>'/api/finance/transactions/'+id+'/project-link';
+const fixtureProjects=new Map([
+ [expenseProjectId,{title:expenseProjectTitle,customer:'QA Athletics',clientContactId:expenseClientId}],
+ [expenseSecondProjectId,{title:expenseSecondProjectTitle,customer:'QA Musicians',clientContactId:expenseSecondClientId}],
+]);
 const expensesPath='/api/finance/expenses';
 const recordsPath='/api/business-workspaces/records';
 const matchPath=id=>'/api/finance/transactions/'+id+'/invoice-match';
@@ -89,11 +102,10 @@ const server=createServer(async(req,res)=>{const u=new URL(req.url,'http://local
  const body=['POST','DELETE','PATCH'].includes(req.method)?JSON.parse(await new Promise(resolve=>{let s='';req.on('data',c=>s+=c);req.on('end',()=>resolve(s||'{}'));})):null,t=u.searchParams.get('tenant_id')||body?.tenant_id||tenant;calls.push({path:u.pathname,method:req.method,tenant:t,body});
  if(u.pathname==='/api/connections/status')return json(200,{ok:true,tenant_id:t,connectors:['finance-bank','finance-card'].map(id=>({id,state:connection}))});
  if(u.pathname===recordsPath&&req.method==='GET'){
-  const canManage=req.headers.authorization!=='Bearer synthetic-token-expense-reader';
-  const project={id:expenseProjectId,kind:'project',tenantId:t,businessId:t,ws:t,title:expenseProjectTitle,
-   customer:'QA Athletics',clientContactId:expenseClientId,status:'complete',version:1,
+  const canManage=!['Bearer synthetic-token-expense-reader','Bearer synthetic-token-link-reader'].includes(req.headers.authorization);
+  const project={kind:'project',tenantId:t,businessId:t,ws:t,status:'complete',version:1,
    completedOn:'2026-12-10',createdAt:'2026-12-09T17:00:00Z'};
-  const records=t===tenant?[project,{
+  const records=t===tenant?[...Array.from(fixtureProjects,([id,details])=>({...project,id,...details})),{
    ...project,id:'00000000-0000-4000-8000-000000001003',tenantId:otherTenant,businessId:otherTenant,ws:otherTenant,
    title:'Private project from another business',
   }]:[];
@@ -135,6 +147,42 @@ const server=createServer(async(req,res)=>{const u=new URL(req.url,'http://local
    return;
   }
   return respond(transaction,false);
+ }
+ const projectLinkRoute=/^\/api\/finance\/transactions\/([^/]+)\/project-link$/u.exec(u.pathname);
+ if(projectLinkRoute&&req.method==='PATCH'){
+  if(t!==tenant||req.headers['x-phantomforce-business']!==t||
+    req.headers.authorization!=='Bearer synthetic-token-link-owner'||
+    req.headers['x-phantomforce-session']!=='synthetic-link-owner')return json(403,{ok:false});
+  const row=rows.find(item=>item.tenantId===t&&item.id===decodeURIComponent(projectLinkRoute[1]));
+  if(!row)return json(404,{ok:false});
+  const signature=JSON.stringify(body);
+  const {project_id:projectId,expected_link_revision:expectedRevision,request_id:key}=body;
+  if(!/^[0-9a-f-]{36}$/u.test(key||''))return json(400,{ok:false});
+  const currentAttempt=projectLinkAttempts.get(key);
+  const response=(attempt,replayed)=>({ok:true,tenant_id:t,transaction_id:attempt.transactionId,
+   project_id:attempt.projectId,project_link_revision:attempt.revision,replayed,document:documentFor(t)});
+  if(currentAttempt){
+   if(currentAttempt.signature!==signature||currentAttempt.transactionId!==row.id)return json(409,{ok:false,code:'EXPENSE_PROJECT_LINK_RETRY_CONFLICT'});
+   return json(200,response(currentAttempt,true));
+  }
+  if((row.projectLinkRevision??null)!==expectedRevision)return json(409,{ok:false,code:'EXPENSE_PROJECT_LINK_CONFLICT',error:'The saved project assignment changed.'});
+  if(row.testMode||row.voidedAt||row.amountMinor>=0||row.invoiceMatch||
+    (projectId!==null&&['Transfer','Owner draw','Refund','Sales income','Service income'].includes(row.category)))return json(409,{ok:false});
+  const project=fixtureProjects.get(projectId);
+  if(projectId!==null&&!project)return json(404,{ok:false,error:'Choose a saved project in this workspace.'});
+  if(project)Object.assign(row,{projectId,projectTitle:project.title,clientContactId:project.clientContactId});
+  else for(const key of ['projectId','projectTitle','clientContactId'])delete row[key];
+  row.projectLinkRevision=randomUUID();
+  version++;
+  const attempt={transactionId:row.id,projectId,revision:row.projectLinkRevision,signature};
+  projectLinkAttempts.set(key,attempt);
+  if(loseProjectLinkResponse){loseProjectLinkResponse=false;return json(503,{ok:false});}
+  if(holdProjectLinkResponse){
+   holdProjectLinkResponse=false;
+   releaseProjectLink=()=>{if(!res.destroyed)json(200,response(attempt,false));};
+   return;
+  }
+  return json(200,response(attempt,false));
  }
  if(u.pathname==='/api/invoices'&&req.method==='POST'){
   const key=body.idempotencyKey;
@@ -390,6 +438,18 @@ const setExpenseFields=fields=>evaluate(`for(const [name,value] of Object.entrie
   const field=${expenseForm}.elements[name];field.value=value;
   field.dispatchEvent(new Event('input',{bubbles:true}));field.dispatchEvent(new Event('change',{bubbles:true}));
 }`);
+const projectLinkEditor="document.querySelector('[data-finance-expense-link-editor]')";
+const projectLinkForm="document.querySelector('form[data-finance-expense-link-editor], [data-finance-expense-link-editor] form')";
+const projectLinkOpen=id=>`document.querySelector('[data-act="finance-expense-link-open"][data-id="${id}"]')`;
+const projectLinkSelect=`${projectLinkForm}.elements.projectId`;
+const projectLinkSave=`${projectLinkForm}.querySelector('button[type="submit"]')`;
+const projectLinkRemove=`${projectLinkEditor}.querySelector('[data-act="finance-expense-link-remove"]')`;
+const expenseTx=id=>`document.querySelector('[data-finance-transaction="${id}"]')`;
+const projectExpenseAnchor=id=>`${expenseTx(id)}?.querySelector('[data-expense-project-link]')`;
+const selectFinanceFilter=value=>evaluate(`const filter=document.querySelector('[data-finance-filter]');
+  filter.value=${JSON.stringify(value)};filter.dispatchEvent(new Event('change',{bubbles:true}));`);
+const pickExpenseProject=id=>evaluate(`const picker=${projectLinkSelect};picker.value=${JSON.stringify(id)};
+  picker.dispatchEvent(new Event('input',{bubbles:true}));picker.dispatchEvent(new Event('change',{bubbles:true}));`);
 const searchInvoice=value=>evaluate(`const search=document.querySelector('[data-invoice-search]');
   search.value=${JSON.stringify(value)};search.dispatchEvent(new Event('input',{bubbles:true}));`);
 const setExportRange=(from,through)=>evaluate(`
@@ -1240,9 +1300,155 @@ try{
  check(await evaluate(`!${expenseOpen}&&!${expenseForm}`)&&mutableCalls(expenseSwitchStart).length===1,
    'Read-only access exposes no expense form or expense write');
 
+ const importedReceipt={id:randomUUID(),reference:'CSV receipt already on file',url:null,
+   savedAt:'2026-12-11T18:00:00.000Z',savedBy:'synthetic-original',
+   attachment:{fileName:receiptName,mediaType:receiptMedia,byteLength:receiptBytes.length,
+     sha256:createHash('sha256').update(receiptBytes).digest('hex')}};
+ const importedExpense=paymentRow(importedExpenseId,'Imported equipment cost',{date:'2026-12-11',amountMinor:-5075,
+   category:'Equipment',source:'file_import',sourceReference:'csv-line-17',receipt:importedReceipt,
+   reconciliationStatus:'reconciled'});
+ const projectLinkEvidence=row=>JSON.stringify(Object.entries(row).filter(([name])=>
+   !['projectId','projectTitle','clientContactId','projectLinkRevision'].includes(name)));
+ const importedBeforeLink=projectLinkEvidence(importedExpense);
+ const transfer=paymentRow(transferExpenseId,'Excluded account transfer',{date:'2026-12-11',amountMinor:-6075,
+   category:'Transfer'});
+ const providerExpense=paymentRow(providerExpenseId,'Unassigned feed parking cost',{date:'2026-12-10',amountMinor:-1275,
+   category:'Travel',source:'provider_sync'});
+ rows=[importedExpense,transfer,providerExpense,paymentRow(paymentId,'Positive client payment')];version++;
+ receiptFiles.set(importedExpenseId,receiptBytes);
+ await cdp.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+ await evaluate("qa.identity='link-owner';qa.role='owner';qa.mount()");await ready();
+ await until(`!!${projectLinkOpen(importedExpenseId)}`);
+ check(await evaluate(`!!${projectLinkOpen(providerExpenseId)}&&!${projectLinkOpen(transferExpenseId)}&&!${projectLinkOpen(paymentId)}`),
+   'Project assignment is available for recorded imported and provider expenses only, excluding transfers and income');
+ await selectFinanceFilter('unassigned-expenses');
+ check(await evaluate(`!!${expenseTx(importedExpenseId)}&&!!${expenseTx(providerExpenseId)}&&!${expenseTx(transferExpenseId)}&&!${expenseTx(paymentId)}`),
+   'The unassigned expense queue isolates eligible costs that have no saved project');
+ await evaluate(`${projectLinkOpen(importedExpenseId)}.click()`);
+ await until(`${projectLinkSelect}?.querySelector('option[value="${expenseProjectId}"]')`);
+ await evaluate(`const input=${projectLinkForm}.elements.search;input.value='qa music';
+   input.dispatchEvent(new Event('input',{bubbles:true}));`);
+ await until(`${projectLinkSelect}?.querySelector('option[value="${expenseSecondProjectId}"]')&&!${projectLinkSelect}.querySelector('option[value="${expenseProjectId}"]')`);
+ check(await evaluate(`!${projectLinkEditor}.textContent.includes('Private project from another business')`),
+   'The project picker searches saved ChicagoShots project or client names and excludes foreign records');
+ await evaluate(`const input=${projectLinkForm}.elements.search;input.value='';
+   input.dispatchEvent(new Event('input',{bubbles:true}));`);
+ await until(`${projectLinkSelect}?.querySelector('option[value="${expenseProjectId}"]')`);
+ await pickExpenseProject(expenseProjectId);
+ await screenshot('expense-project-link-390','[data-finance-expense-link-editor]');
+ const linkStart=calls.length, linkStartVersion=version, ledgerCountBeforeLink=rows.length;
+ loseProjectLinkResponse=true;
+ await evaluate(`${projectLinkForm}.requestSubmit()`);
+ await until(`Boolean(${projectLinkEditor}?.querySelector('[data-finance-expense-link-error]')?.textContent.trim())`);
+ const initialLink=mutableCalls(linkStart)[0]?.body;
+ check(importedExpense.projectId===expenseProjectId&&version===linkStartVersion+1&&
+   await evaluate(`${projectLinkSelect}.matches(':disabled')&&${projectLinkSelect}.value==='${expenseProjectId}'`),
+   'An unconfirmed assignment keeps the selected job locked and the original request available to retry');
+ await until(`!${projectLinkSave}.disabled`);
+ await evaluate(`${projectLinkSave}.click()`);
+ await until(`!${projectLinkEditor}&&!${expenseTx(importedExpenseId)}`);
+ const linkWrites=mutableCalls(linkStart),linkedRevision=importedExpense.projectLinkRevision;
+ check(linkWrites.length===2&&linkWrites.every(call=>call.path===projectLinkPath(importedExpenseId)&&call.method==='PATCH'&&call.tenant===tenant)&&
+   JSON.stringify(linkWrites[1].body)===JSON.stringify(initialLink)&&initialLink.tenant_id===tenant&&initialLink.project_id===expenseProjectId&&
+   initialLink.expected_link_revision===null&&['expected_link_revision','project_id','request_id','tenant_id'].every(name=>Object.hasOwn(initialLink,name))&&
+   Object.keys(initialLink).length===4&&version===linkStartVersion+1&&rows.length===ledgerCountBeforeLink&&
+   projectLinkEvidence(importedExpense)===importedBeforeLink&&importedExpense.clientContactId===expenseClientId&&
+   await evaluate("document.querySelector('[data-finance-filter]').value==='unassigned-expenses'"),
+   'Exact retry confirms one scoped assignment, preserves the existing financial record and receipt, and leaves the remaining queue open');
+
+ await selectFinanceFilter('all');
+ await until(`${projectExpenseAnchor(importedExpenseId)}?.dataset.expenseProjectLink==='${expenseProjectId}'`);
+ const linkDownloads=await evaluate('qa.receiptDownloads.length');
+ const linkReceiptReads=receiptFileReads.length;
+ await evaluate(`${receiptDownload(importedExpenseId)}.click()`);
+ await until(`qa.receiptDownloads.length===${linkDownloads+1}`);
+ check(JSON.stringify(await evaluate('qa.receiptDownloads.at(-1)'))===JSON.stringify({name:receiptName,type:receiptMedia,content:receiptContent})&&
+   JSON.stringify(receiptFileReads.slice(linkReceiptReads))===JSON.stringify([{id:importedExpenseId,tenant,receiptId:importedReceipt.id,authorized:true}]),
+   'The linked import still downloads the exact original attached receipt');
+ await evaluate(`${exportButton}.click()`);
+ await until(`!!${exportForm}`);
+ await setExportRange('2026-12-11','2026-12-11');
+ await evaluate(`${exportForm}.requestSubmit()`);
+ await until(`qa.receiptDownloads.length===${linkDownloads+2}`);
+ const linkedArchive=zipMembers((await evaluate('qa.receiptDownloads.at(-1)')).content);
+ const linkedLine=linkedArchive.get('transactions.csv').toString('utf8').split(/\r?\n/u).find(line=>line.includes(importedExpenseId));
+ const linkedReceiptName=[...linkedArchive.keys()].find(name=>name.startsWith('receipts/')&&linkedLine?.includes(name));
+ check(linkedLine?.includes(expenseProjectId)&&linkedLine.includes(expenseProjectTitle)&&linkedLine.includes(expenseClientId)&&
+   linkedArchive.get(linkedReceiptName)?.equals(receiptBytes),
+   'Accounting ZIP shows the new project and client with the unchanged imported receipt bytes');
+ await evaluate("document.querySelector('[data-accounting-export-cancel]').click()");
+ await until(`!${exportDialog}`);
+
+ await cdp.send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+ await evaluate(`${projectLinkOpen(importedExpenseId)}.click()`);
+ await until(`${projectLinkSelect}?.querySelector('option[value="${expenseSecondProjectId}"]')`);
+ check(await evaluate(`${projectLinkSelect}.value==='${expenseProjectId}'&&!!${projectLinkRemove}`),
+   'Changing a linked expense shows the currently saved project and offers removal');
+ await pickExpenseProject(expenseSecondProjectId);
+ await screenshot('expense-project-reassign-1440','[data-finance-expense-link-editor]');
+ const reassignStart=calls.length;
+ await evaluate(`${projectLinkSave}.click()`);
+ await until(`!${projectLinkEditor}&&${projectExpenseAnchor(importedExpenseId)}?.dataset.expenseProjectLink==='${expenseSecondProjectId}'`);
+ const reassign=mutableCalls(reassignStart);
+ const reassignedRevision=importedExpense.projectLinkRevision;
+ check(reassign.length===1&&reassign[0].body.expected_link_revision===linkedRevision&&reassign[0].body.project_id===expenseSecondProjectId&&
+   importedExpense.clientContactId===expenseSecondClientId&&reassignedRevision!==linkedRevision&&projectLinkEvidence(importedExpense)===importedBeforeLink,
+   'Reassignment uses the confirmed prior revision and only replaces saved job and client evidence');
+ await evaluate(`${projectLinkOpen(importedExpenseId)}.click()`);
+ await until(`!!${projectLinkRemove}&&!${projectLinkRemove}.disabled`);
+ const latestLinkRevision=randomUUID();
+ Object.assign(importedExpense,{projectId:expenseProjectId,projectTitle:expenseProjectTitle,
+   clientContactId:expenseClientId,projectLinkRevision:latestLinkRevision});version++;
+ const staleProjectUnlinkStart=calls.length;
+ await evaluate(`${projectLinkRemove}.click()`);
+ const refreshAssignment=`${projectLinkEditor}.querySelector('[data-act="finance-expense-link-reload"]')`;
+ await until(`${refreshAssignment}&&!${refreshAssignment}.disabled`);
+ const staleProjectUnlink=mutableCalls(staleProjectUnlinkStart);
+ check(staleProjectUnlink.length===1&&staleProjectUnlink[0].body.expected_link_revision===reassignedRevision&&
+   importedExpense.projectLinkRevision===latestLinkRevision&&importedExpense.projectId===expenseProjectId&&
+   await evaluate(`${projectLinkRemove}.disabled&&${projectLinkSave}.disabled`),
+   'A stale removal cannot overwrite another assignment and offers an explicit ledger refresh');
+ await evaluate(`${refreshAssignment}.click()`);
+ await until(`${projectLinkSelect}.value==='${expenseProjectId}'&&!${projectLinkRemove}.disabled`);
+ check(mutableCalls(staleProjectUnlinkStart).length===1&&projectLinkEvidence(importedExpense)===importedBeforeLink&&
+   await evaluate(`${projectLinkEditor}.textContent.includes('${expenseProjectTitle}')`),
+   'Refreshing a conflict loads the current project for review without automatically resubmitting');
+ const assignmentUnlinkStart=calls.length;
+ await evaluate(`${projectLinkRemove}.click()`);
+ await until(`!${projectLinkEditor}&&!${projectExpenseAnchor(importedExpenseId)}`);
+ const unlink=mutableCalls(assignmentUnlinkStart),unlinkedRevision=importedExpense.projectLinkRevision;
+ check(unlink.length===1&&unlink[0].body.project_id===null&&unlink[0].body.expected_link_revision===latestLinkRevision&&
+   unlinkedRevision!==latestLinkRevision&&!Object.hasOwn(importedExpense,'projectId')&&!Object.hasOwn(importedExpense,'clientContactId')&&
+   projectLinkEvidence(importedExpense)===importedBeforeLink,
+   'Unlink removes only the project evidence and keeps a new assignment revision and original receipt');
+ await selectFinanceFilter('unassigned-expenses');
+ await until(`!!${expenseTx(importedExpenseId)}`);
+ await evaluate(`${projectLinkOpen(importedExpenseId)}.click()`);
+ await until(`${projectLinkSelect}?.querySelector('option[value="${expenseProjectId}"]')`);
+ await pickExpenseProject(expenseProjectId);
+ await evaluate(`qa.previousLinkForm=${projectLinkForm}`);
+ const linkSwitchStart=calls.length;
+ holdProjectLinkResponse=true;
+ await evaluate(`${projectLinkForm}.requestSubmit()`);
+ for(let i=0;i<100&&!releaseProjectLink;i++)await pause(20);
+ check(typeof releaseProjectLink==='function','Fixture holds an already saved assignment during a business switch');
+ await evaluate(`window.dispatchEvent(new Event('pf:business-switch-start'));qa.tenant='${otherTenant}';qa.identity='link-other';qa.mount()`);
+ await ready();
+ releaseProjectLink();releaseProjectLink=null;
+ await evaluate("qa.previousLinkForm.dispatchEvent(new SubmitEvent('submit',{bubbles:true,cancelable:true}));");
+ await pause(100);
+ const linkSwitchCalls=mutableCalls(linkSwitchStart);
+ check(linkSwitchCalls.length===1&&linkSwitchCalls[0].tenant===tenant&&linkSwitchCalls[0].body.expected_link_revision===unlinkedRevision&&
+   await evaluate(`!${projectLinkEditor}&&!${expenseTx(importedExpenseId)}&&!document.querySelector('.finance-table').textContent.includes('${expenseProjectTitle}')`),
+   'The late assignment and detached editor cannot expose or modify another business');
+ await evaluate(`qa.tenant='${tenant}';qa.identity='link-reader';qa.role='member';qa.mount()`);
+ await ready();await until(`!!${expenseTx(importedExpenseId)}`);
+ check(await evaluate(`!${projectLinkOpen(importedExpenseId)}&&!${projectLinkEditor}`)&&mutableCalls(linkSwitchStart).length===1,
+   'Read-only access has no assignment mutation control for the saved expense');
+
  check(blocked.length===0&&errors.length===0,'No external requests or execution errors');console.log(JSON.stringify({ok:true,checks,artifacts,syntheticOnly:true,providerRequests:0,realLedgerWrites:0,payments:0}));
 }catch(error){
  if(cdp)try{await screenshot('failure');}catch{}
  if(errors.length||blocked.length)console.error(JSON.stringify({errors,blocked}));
  throw error;
-}finally{releaseReceiptFile?.();releaseDraftEdit?.();releaseRecordedPayment?.();releaseExpense?.();cdp?.close();browser?.kill();server.close();}
+}finally{releaseReceiptFile?.();releaseDraftEdit?.();releaseRecordedPayment?.();releaseExpense?.();releaseProjectLink?.();cdp?.close();browser?.kill();server.close();}

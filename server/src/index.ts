@@ -694,6 +694,7 @@ import {
   reconcileFinanceTransaction,
   saveFinanceReceiptReference,
   setFinanceInvoiceMatch,
+  setFinanceExpenseProject,
   voidFinanceTransaction,
 } from "./finance/finance-ledger-store.js";
 import { FinanceReceiptAttachmentInput, financeReceiptUploadBodyLimit, receiptAttachmentDisposition } from "./finance/finance-receipt-files.js";
@@ -2127,6 +2128,40 @@ app.get("/api/finance/transactions/:transactionId/receipt/file", {
     const reason = error instanceof Error ? error.message : "";
     if (reason === "receipt_attachment_not_found") return reply.status(404).send({ ok: false, error: "Current receipt file not found." });
     return reply.status(503).send({ ok: false, error: "The receipt file is unavailable." });
+  }
+});
+
+const expenseProjectLinkSubmittedBody = new WeakMap<FastifyRequest, unknown>();
+app.patch("/api/finance/transactions/:transactionId/project-link", {
+  onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+  preValidation: async request => {
+    // Preserve the submitted company before the shared scope hook pins the request body.
+    const body = request.body;
+    expenseProjectLinkSubmittedBody.set(request, body && typeof body === "object" && !Array.isArray(body) ? { ...body } : body);
+  },
+}, async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const tenantId = session.businessTenantId;
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || !businessCanManage(session, tenantId)) {
+    return reply.code(403).send({ ok: false, code: "EXPENSE_PROJECT_LINK_SCOPE",
+      error: "ChicagoShots owner or admin access is required to manage expense links." });
+  }
+  const params = FinanceTransactionParamsSchema.safeParse(request.params ?? {});
+  if (!params.success) {
+    return reply.code(400).send({ ok: false, code: "EXPENSE_PROJECT_LINK_INVALID", error: "Choose a saved expense." });
+  }
+  try {
+    const result = await setFinanceExpenseProject({
+      tenantId, actor: session.userId || session.id, transactionId: params.data.transactionId,
+      input: expenseProjectLinkSubmittedBody.get(request),
+    });
+    return { ok: true, tenant_id: tenantId, transaction_id: result.transactionId, project_id: result.projectId,
+      project_link_revision: result.revision, replayed: result.replayed, document: publicFinanceLedger(result.document) };
+  } catch (error) {
+    if (error instanceof FinanceExpenseError) return reply.code(error.statusCode).send({ ok: false, code: error.code, error: error.message });
+    return reply.code(503).send({ ok: false, code: "EXPENSE_PROJECT_LINK_UNCONFIRMED",
+      error: "The project link could not be confirmed. Retry the exact request to check." });
   }
 });
 
