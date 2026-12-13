@@ -21,9 +21,18 @@ assert(requiresWrite("HEAD", "/anything") === false, "HEAD is free");
 assert(requiresWrite("POST", "/auth/demo-login") === false, "login is free");
 assert(!requiresWrite("POST", "/billing/stripe/webhook"), "Stripe delivers signed requests without an app session");
 for (const method of ["PUT", "PATCH", "DELETE"]) assert(requiresWrite(method, "/billing/stripe/webhook"), "Only the Stripe delivery method reaches signature verification");
-for (const url of ["/billing/stripe/webhook/", "/billing/stripe/webhook?test=1", "/billing/stripe/webhook/other", "/orgs/example/billing/stripe/checkout-session"]) {
+for (const url of ["/billing/stripe/webhook/", "/billing/stripe/webhook?test=1", "/billing/stripe/webhook/other"]) {
   assert(requiresWrite("POST", url), "The Stripe signature route cannot exempt another billing request");
 }
+for (const action of ["checkout-session", "portal"]) {
+  const billingPath = "/orgs/example-studio/billing/stripe/" + action;
+  assert(!requiresWrite("POST", billingPath), "A read-only subscription can reach the route-owned organization manager check");
+  assert(requiresWrite("PATCH", billingPath), "Billing access applies only to hosted POST actions");
+  assert(requiresWrite("POST", billingPath + "/extra"), "Additional path segments keep their normal entitlement checks");
+  assert(requiresWrite("POST", billingPath + "?plan=pro"), "The hosted billing path takes no URL overrides");
+}
+assert(requiresWrite("POST", "/orgs/example-studio/entitlements"), "Billing recovery does not exempt plan assignments");
+assert(requiresWrite("POST", "/orgs/example-studio/invitations"), "Billing recovery does not exempt adjacent workspace writes");
 assert(requiresWrite("POST", "/api/public/chicagoshots/inquiries") === false, "public ChicagoShots inquiry intake is route-guarded");
 assert(requiresWrite("POST", "/api/public/chicagoshots/inquiries/anything") === true, "ChicagoShots public intake exemption is exact");
 assert(!requiresWrite("POST", "/api/public/chicagoshots/quick-booking/bookings"), "Exact public booking reaches its availability and receipt boundary");

@@ -7,7 +7,7 @@ PhantomForce uses hosted Stripe Checkout for subscriptions and the Stripe Custom
 - Organization-scoped Checkout Sessions for Pro, Developer, Elite, and Developer + Elite.
 - Monthly and annual server-side Price allowlists. A browser cannot send an amount or arbitrary Stripe Price ID.
 - Dynamic payment methods: enable Card, Apple Pay, and PayPal in Stripe Dashboard. Stripe Checkout decides which eligible methods appear for the customer’s device, account, region, currency, and transaction.
-- Stripe Billing Portal entry for invoices, payment methods, cancellation, and plan changes configured in Stripe.
+- Stripe Billing Portal entry for invoices, payment methods, cancellation, and plan changes configured in Stripe. Organization owners and administrators can open Checkout or the portal from a view-only plan. Plan writes still depend on verified billing events.
 - HMAC-verified raw webhooks with durable idempotency records; no raw payment payload or payment credentials are stored locally.
 - Entitlements activate only on `invoice.paid`; payment failure enters the plan grace path, and cancelled/unpaid/expired subscriptions suspend access.
 - A late `invoice.paid` webhook can recover the provider subscription mapping, so event delivery order cannot silently lose a paid entitlement.

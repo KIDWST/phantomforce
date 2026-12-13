@@ -34,6 +34,8 @@ export function requiresWrite(method: string, url: string): boolean {
   if (path === "/billing/webhook") return false; // authenticated by its own signing secret, not a session
   // Stripe verifies its own signature over the original body before any billing writes.
   if (m === "POST" && url === "/billing/stripe/webhook") return false;
+  // Organization managers must be able to upgrade or recover billing before a plan is writable.
+  if (m === "POST" && /^\/orgs\/[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\/billing\/stripe\/(?:checkout-session|portal)$/u.test(url)) return false;
   if (path === "/api/email/provider/events") return false; // authenticated by the dedicated email-provider HMAC
   if (path === "/api/social/provider/events") return false; // authenticated by the dedicated social-provider HMAC
   // ChicagoShots.com lead intake is intentionally public. The route owns its
