@@ -4,6 +4,34 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-calendar-event-project-draft",
+      "status": "active",
+      "title": "ChicagoShots can review a new project from a saved Google Calendar event",
+      "ownerDecision": "ChicagoShots staff should be able to manage real work across their private calendar and saved projects.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/workspace-calendar-editor.js",
+          "pattern": "data-wcal-draft-project",
+          "description": "The Calendar event details offer an explicit draft action."
+        },
+        {
+          "file": "app/js/main.js",
+          "pattern": "function draftChicagoShotsProjectFromCalendar[\\s\\S]*activePageId !== 'business-calendar'[\\s\\S]*kind: 'event-project-draft'[\\s\\S]*eventProjectDraft: \\{ title, day, isCurrent \\}",
+          "description": "Only a checked title and calendar date enter the scoped native Projects draft."
+        },
+        {
+          "file": "app/js/business-hub.js",
+          "pattern": "initialEventProjectDraft",
+          "description": "The draft uses the existing Projects workspace editor and normal save."
+        },
+        {
+          "file": "server/src/business-workspaces/business-records.ts",
+          "pattern": "function createChicagoShotsProjectOnce[\\s\\S]*native-project-create-request-v1[\\s\\S]*original\\.actorId !== actor \\|\\| original\\.commandHash !== commandHash[\\s\\S]*document\\.projectCreateRequests",
+          "description": "An explicit project creation request retains durable ownership and exact replay under the native record lock."
+        }
+      ]
+    },
+    {
       "id": "chicagoshots-project-calendar-draft",
       "status": "active",
       "title": "Saved ChicagoShots projects can draft a private Google Calendar event",

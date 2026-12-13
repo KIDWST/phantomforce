@@ -1328,11 +1328,18 @@ app.post("/api/business-workspaces/records", async (request, reply) => {
   const { tenant_id, ...input } = (request.body ?? {}) as Record<string, unknown>;
   const tenantId = selectedBusinessTenant(session, tenant_id);
   if (!businessCanManage(session, tenantId)) return reply.code(403).send({ ok: false, error: "Business owner or administrator access is required." });
+  const projectCreate = input.kind === "project" && input.requestId !== undefined;
+  if (projectCreate && (session.businessTenantId !== CHICAGOSHOTS_TENANT_ID || tenantId !== CHICAGOSHOTS_TENANT_ID)) {
+    return reply.code(403).send({ ok: false, error: "Select ChicagoShots before saving this project." });
+  }
   try {
     return { ok: true, tenant_id: tenantId, record: await createBusinessRecord(tenantId, input, session.userId || session.id) };
   } catch (error) {
     if (error instanceof Error && "statusCode" in error && typeof error.statusCode === "number") {
       return reply.code(error.statusCode).send({ ok: false, error: error.message, code: "code" in error ? error.code : undefined });
+    }
+    if (projectCreate) {
+      return reply.code(503).send({ ok: false, code: "PROJECT_WRITE_UNCONFIRMED", error: "The project could not be confirmed. Retry the same request to check." });
     }
     if (input.projectId !== undefined || input.requestId !== undefined) {
       return reply.code(503).send({ ok: false, code: "DELIVERY_WRITE_UNCONFIRMED", error: "The delivery could not be confirmed. Retry the same request to check." });

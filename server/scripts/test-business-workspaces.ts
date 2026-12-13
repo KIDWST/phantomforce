@@ -242,6 +242,37 @@ try {
   assert.deepEqual((await listBusinessRecords("client-chicagoshots")).map(row => row.title), ["Renamed by owner"]);
   const recordsUrl = "/api/business-workspaces/records";
   const chicagoHeaders = headers("client-chicagoshots");
+  const seededProject = {
+    kind: "project", title: "Synthetic Calendar draft", status: "draft", due: "2026-12-12",
+    customer: "", notes: "", requestId: randomUUID(),
+  };
+  const postProject = (payload = seededProject, requestHeaders = chicagoHeaders) =>
+    app.inject({ method: "POST", url: recordsUrl, headers: requestHeaders, payload });
+  const [savedDraft, concurrentRetry] = await Promise.all([postProject(), postProject()]);
+  assert.equal(savedDraft.statusCode, 200, savedDraft.body);
+  assert.equal(concurrentRetry.statusCode, 200, concurrentRetry.body);
+  assert.match(savedDraft.headers["cache-control"], /private, no-store/);
+  assert.deepEqual(savedDraft.json(), concurrentRetry.json());
+  const draftRecord = savedDraft.json().record;
+  assert.equal(Object.hasOwn(draftRecord, "requestId"), false);
+  assert.equal((await listBusinessRecords("client-chicagoshots")).filter(row => row.title === seededProject.title).length, 1);
+  const updatedDraft = await app.inject({ method: "PATCH", url: recordsUrl + "/" + draftRecord.id, headers: chicagoHeaders, payload: {
+    expectedVersion: draftRecord.version, title: "Edited Calendar project",
+  } });
+  assert.equal(updatedDraft.statusCode, 200, updatedDraft.body);
+  const draftStore = join(root, "http-records", createHash("sha256").update("client-chicagoshots").digest("hex") + ".json");
+  const beforeReplay = await readFile(draftStore);
+  assert.deepEqual((await postProject()).json(), savedDraft.json(), "A retry acknowledges the original version.");
+  assert.deepEqual(await readFile(draftStore), beforeReplay, "Retry performs no write and preserves current edits.");
+  assert.deepEqual((await listBusinessRecords("client-chicagoshots")).find(row => row.id === draftRecord.id), updatedDraft.json().record);
+  const modifiedRetry = await postProject({ ...seededProject, due: "2026-12-13" });
+  assert.equal(modifiedRetry.statusCode, 409);
+  assert.equal(modifiedRetry.json().code, "PROJECT_CREATE_RETRY_CONFLICT");
+  assert.equal((await postProject(seededProject, headers("hot-flash-docs"))).statusCode, 403);
+  assert.equal((await postProject(seededProject, { authorization: "Bearer " + token } as typeof chicagoHeaders)).statusCode, 403);
+  assert.equal((await postProject(seededProject, {
+    authorization: "Bearer " + clientLogin.json().token, "x-phantomforce-business": "client-chicagoshots",
+  })).statusCode, 403);
   const job = await app.inject({ method: "POST", url: recordsUrl, headers: chicagoHeaders, payload: {
     kind: "project", title: "Synthetic delivery job", status: "production",
   } });

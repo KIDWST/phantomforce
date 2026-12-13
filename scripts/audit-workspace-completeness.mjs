@@ -36,6 +36,7 @@ const billingActivity=process.argv.includes('--billing-activity');
 const operatingOverview=process.argv.includes('--operating-overview')||openReceivables||billingActivity;
 const jobDeliveryMode=process.argv.includes('--job-deliveries');
 const projectCalendarHandoff=process.argv.includes('--project-calendar-handoff');
+const calendarProjectDraft=process.argv.includes('--calendar-project-draft');
 const websiteMetricsPath='/phantom-ai/ops/chicagoshots/website-metrics';
 const websiteActivityFrom='2026-11-29',websiteActivityThrough='2026-12-12';
 const websiteMissingDate='2026-12-07',websiteZeroDate='2026-12-08';
@@ -339,6 +340,18 @@ const handoffProjects=[
 ];
 let handoffProjectChanged=false, holdHandoffProjectRead=false, releaseHandoffProjectRead;
 let handoffCalendarState='ready', handoffEvent;
+const eventProjectTitle='Synthetic duplicate-title shoot';
+const eventProjectDay='2026-12-13';
+const eventProjectRecordId='00000000-0000-4000-8000-000000000380';
+const eventProjectTimed={id:'synthetic-project-timed',title:eventProjectTitle,location:'Synthetic private venue',
+  description:'Synthetic Calendar-only notes',attendees:[{email:'private-synthetic-guest@example.invalid'}],
+  start:'2026-12-13T06:30:00.000Z',end:'2026-12-13T07:30:00.000Z',allDay:false,etag:'"synthetic-timed-v1"'};
+const eventProjectDuplicate={id:'synthetic-project-duplicate',title:eventProjectTitle,location:'Different synthetic private venue',
+  start:'2026-12-17T17:00:00.000Z',end:'2026-12-17T19:00:00.000Z',allDay:false,etag:'"synthetic-duplicate-v1"'};
+const eventProjectAllDay={id:'synthetic-project-allday',title:'Synthetic all-day project source',
+  start:'2026-12-19',end:'2026-12-20',allDay:true};
+let eventProjectChanged=false,eventProjectConnectionChanged=false,holdEventProjectRead=false,releaseEventProjectRead;
+let eventProjectFirstSaveLost=false,eventProjectCommand,eventProjectSaved;
 const scheduleClock='2026-11-01T00:30:00.000Z',scheduleToday='2026-10-31';
 const scheduleRange={expectedVersion:3,from:'2026-10-31T05:00:00.000Z',to:'2026-11-05T06:00:00.000Z'};
 const populatedScheduleDays=['2026-10-31','2026-11-01','2026-11-04'];
@@ -373,6 +386,85 @@ const server=createServer((req,res)=>{
  if(faultMode&&u.pathname==='/app/js/audit-render-source.js'){if(holdRender){holdRender=false;releaseRender=()=>{res.writeHead(200,{'content-type':'text/javascript'});res.end('export const markup="<section data-audit-recovered><h2>Recovered workspace fixture</h2><p>The actual shell awaited this native module.</p></section>";');};return;}res.writeHead(faultReady?200:404,{'content-type':'text/javascript'});res.end(faultReady?'export const markup="<section data-audit-recovered><h2>Recovered workspace fixture</h2><p>The actual shell awaited this native module.</p></section>";':'/* Deliberately unavailable native module. */');return;}
  if(u.pathname.startsWith('/app/')){const target=path.resolve(sourceRoot,'.'+decodeURIComponent(u.pathname));if(!target.startsWith(path.resolve(sourceRoot,'app')+path.sep))return json(403,{});try{if(!statSync(target).isFile())throw Error();const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.webp':'image/webp','.jpg':'image/jpeg','.woff2':'font/woff2','.glb':'model/gltf-binary','.mp4':'video/mp4'}[path.extname(target)]||'application/octet-stream';res.writeHead(200,{'content-type':mime,'cache-control':'no-store'});res.end(fixtureContent(target,u.pathname));}catch{json(404,{ok:false});}return;}
  const scope=String(req.headers.authorization||'').includes('chicagoshots-owner')?scopes[0]:scopes[1],tenant=String(req.headers['x-phantomforce-business']||u.searchParams.get('tenant_id')||scope.tenant),entry={path:u.pathname,method:req.method,tenant,at:Date.now(),fixture:'unavailable'};calls.push(entry);
+ if(calendarProjectDraft && scope===scopes[0] && tenant===workflowTenant &&
+    (u.pathname===businessRecordsPath || u.pathname.startsWith(calendarPath))){
+   const scoped=req.headers['x-phantomforce-business']===workflowTenant &&
+     req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner';
+   if(req.method==='GET' && u.pathname===businessRecordsPath){
+     entry.fixture='synthetic-calendar-project-records-read';
+     entry.scopedProjectRead=scoped;
+     return json(200,{ok:true,tenant_id:tenant,canManage:true,records:eventProjectSaved?[eventProjectSaved]:[]});
+   }
+   const status=calendarFixture();
+   const calendar={...status.calendars[0],timezone:'America/Los_Angeles'};
+   status.calendars=[calendar];
+   if(req.method==='GET' && u.pathname===calendarPath) return json(200,status);
+   if(req.method==='GET' && u.pathname===calendarPath+'/due-tasks'){
+     return json(200,{ok:true,tenant_id:tenant,canManage:true,state:'ready',today:eventProjectDay,through:'2026-12-18',
+       observedAt:handoffClock,truncated:false,tasks:[]});
+   }
+   if(req.method==='GET' && u.pathname===calendarPath+'/due-tasks/notifications'){
+     return json(200,{ok:true,tenant_id:tenant,canManage:true,available:false,deviceFingerprints:[]});
+   }
+   if(req.method==='POST' && [calendarPath+'/events',businessRecordsPath].includes(u.pathname)){
+     let raw='';
+     req.on('data',chunk=>{raw+=chunk;});
+     req.on('end',()=>{
+       try{
+         assert.equal(scoped,true);
+         const body=JSON.parse(raw);
+         if(u.pathname===calendarPath+'/events'){
+           assert.deepEqual(Object.keys(body).sort(),['expectedVersion','from','to']);
+           assert.equal(body.expectedVersion,status.version);
+           entry.fixture='synthetic-calendar-project-events-read';
+           entry.scopedCalendarRead=true;
+           const events=[
+             eventProjectChanged ? {...eventProjectTimed,title:'Renamed elsewhere',etag:'"synthetic-timed-v2"'}:eventProjectTimed,
+             eventProjectDuplicate,eventProjectAllDay,
+           ];
+           const selectedCalendar=eventProjectConnectionChanged ? {...calendar,id:'synthetic-replacement-calendar'} : calendar;
+           const finish=()=>{if(!res.destroyed)json(200,{...status,calendars:[selectedCalendar],settings:{calendarId:selectedCalendar.id},eventFeed:{
+             calendarId:selectedCalendar.id,calendarName:selectedCalendar.name,timezone:selectedCalendar.timezone,from:body.from,to:body.to,
+             observedAt:handoffClock,events,truncated:false,limit:500,
+           }});};
+           if(holdEventProjectRead){holdEventProjectRead=false;releaseEventProjectRead=finish;return;}
+           return finish();
+         }
+         assert.equal(body.kind,'project');
+         assert.equal(body.status,'draft');
+         assert.equal(body.title,eventProjectTitle);
+         assert.equal(body.due,eventProjectDay);
+         assert.equal(body.customer,'Synthetic client');
+         assert.equal(body.clientContactId,workflowClientId);
+         assert.equal(body.notes,'');
+         assert.match(body.requestId,/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u);
+         assert.ok(!raw.includes(eventProjectTimed.location)&&!raw.includes(eventProjectTimed.id)&&!raw.includes('synthetic-timed-v1')&&
+           !raw.includes(eventProjectTimed.description)&&!raw.includes(eventProjectTimed.attendees[0].email),
+           'Provider location and identifiers do not enter the project write');
+         if(eventProjectCommand) assert.deepEqual(body,eventProjectCommand,'Retry must send the exact original command');
+         else eventProjectCommand=body;
+         if(!eventProjectSaved){
+           eventProjectSaved=deliveryRecord(eventProjectRecordId,'project',body.title,{
+             due:body.due,customer:body.customer,clientContactId:body.clientContactId,metadata:body.metadata,
+           });
+           if(eventProjectFirstSaveLost){
+             entry.fixture='synthetic-calendar-project-saved-unconfirmed';
+             return json(503,{ok:false,error:'Synthetic acknowledgement was lost.'});
+           }
+           entry.fixture='synthetic-calendar-project-created';
+           return json(201,{ok:true,tenant_id:tenant,record:eventProjectSaved,created:true,replayed:false});
+         }
+         entry.fixture='synthetic-calendar-project-replayed';
+         return json(200,{ok:true,tenant_id:tenant,record:eventProjectSaved,created:false,replayed:true});
+       }catch(error){
+         protocolErrors.push(error.message);
+         json(400,{ok:false,error:'synthetic_invalid_calendar_project_draft'});
+       }
+     });
+     return;
+   }
+   return json(503,{ok:false,error:'synthetic_unexpected_calendar_project_draft'});
+ }
  if(projectCalendarHandoff && scope===scopes[0] && tenant===workflowTenant &&
     (u.pathname===businessRecordsPath || u.pathname.startsWith(calendarPath))){
    const scoped=req.headers['x-phantomforce-business']===workflowTenant &&
@@ -731,7 +823,7 @@ const server=createServer((req,res)=>{
            matchedAt:'2026-12-10T19:00:00Z',matchedBy:'synthetic'}},
      ]}});
  }
- if(operatingOverview&&tenant===workflowTenant&&u.pathname==='/orgs/'+workflowTenant+'/crm'){
+ if((operatingOverview||calendarProjectDraft)&&tenant===workflowTenant&&u.pathname==='/orgs/'+workflowTenant+'/crm'){
    return ok({ok:true,tenant_id:tenant,contacts:[{id:workflowClientId,ws:tenant,name:'Synthetic client',
      company:'Synthetic client company',organization:'Synthetic client company',status:'won',type:'client',
      crmStage:'Active Client',tags:[],value:0,updatedAt:'2026-12-12T18:00:00.000Z'}],settings:{}});
@@ -1501,8 +1593,8 @@ async function auditState(){return evaluate('(()=>{'+visibleCode+"const root=doc
 try{
  const profile=path.join(artifacts,'browser-profile');mkdirSync(profile);browser=spawn(chromePath,['--headless=new','--remote-debugging-port=0','--remote-allow-origins=*','--user-data-dir='+profile,'--disable-gpu','--disable-extensions','--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check','about:blank'],{windowsHide:true,stdio:'ignore'});const portFile=path.join(profile,'DevToolsActivePort');for(let i=0;i<100&&!existsSync(portFile);i++)await pause(80);assert.ok(existsSync(portFile));const debug='http://127.0.0.1:'+readFileSync(portFile,'utf8').split('\n')[0],target=await fetch(debug+'/json/new?about:blank',{method:'PUT'}).then(r=>r.json());cdp=connect(target.webSocketDebuggerUrl);await cdp.send('Page.enable');await cdp.send('Runtime.enable');await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*'}]});await cdp.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
  const seed="(()=>{if(location.pathname!=='/app/index.html')return;const key=new URLSearchParams(location.search).get('auditScope'),scope="+JSON.stringify(scopes)+".find(s=>s.key===key);if(!scope)return;localStorage.clear();sessionStorage.clear();localStorage.setItem('pf.session.v3',JSON.stringify({role:'admin',name:'Isolated audit owner',label:'Synthetic workspace audit',ws:scope.tenant,sessionId:'synthetic-'+key,database:true,orgId:scope.tenant,orgRole:'owner',workspaceProfile:'business',businessProfile:scope.profile,isSuperAdmin:scope.operator,canManageAccess:scope.operator,memberships:[{orgId:scope.tenant,orgName:scope.operator?'PhantomForce':'ChicagoShots',role:'owner'}]}));sessionStorage.setItem('pf.live.sessionToken.v1','synthetic-'+key);window.__auditPrompts=[];window.prompt=message=>{__auditPrompts.push(String(message));return null};window.confirm=()=>false;window.open=()=>null;const realFetch=window.fetch.bind(window);window.fetch=(input,init)=>{const url=new URL(typeof input==='string'?input:input.url,location.href);if(url.origin!==location.origin)return Promise.resolve(new Response('{\"ok\":false}',{status:503,headers:{'content-type':'application/json'}}));return realFetch(input,init)};})();";
- await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff)?`;(()=>{
-   const RealDate=window.Date, instant=RealDate.parse(${JSON.stringify(studioSchedule?scheduleClock:projectCalendarHandoff?handoffClock:'2026-12-13T05:30:00.000Z')});
+ await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff||calendarProjectDraft)?`;(()=>{
+   const RealDate=window.Date, instant=RealDate.parse(${JSON.stringify(studioSchedule?scheduleClock:(projectCalendarHandoff||calendarProjectDraft)?handoffClock:'2026-12-13T05:30:00.000Z')});
    window.Date=new Proxy(RealDate,{
      apply:()=>new RealDate(instant).toString(),
      construct:(DateClass,argumentsList,target)=>Reflect.construct(DateClass,argumentsList.length?argumentsList:[instant],target),
@@ -2371,6 +2463,147 @@ try{
   assert.equal(writes().length,1);
   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
  }
+ if(calendarProjectDraft)for(const width of [390,1440]){
+  const scope='chicagoshots-owner', before=calls.length, beforeErrors=pageErrors.length;
+  const calendarRoute='#page/business-calendar',projectRoute='#page/business-projects';
+  const baseUrl=origin+'/app/index.html?auditScope='+scope;
+  const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
+  const click=selector=>evaluate(node(selector)+'.click()');
+  const modal='[data-wcal-event-editor][open]';
+  const draft=modal+' [data-wcal-draft-project]';
+  const editor='[data-business-editor][data-event-project-draft]';
+  const field=name=>node(editor+' [name="'+name+'"]');
+  const save=editor+' button[type="submit"]';
+  const projectWrites=()=>calls.slice(before).filter(call=>call.path===businessRecordsPath&&call.method==='POST');
+  const providerWrites=()=>calls.slice(before).filter(call=>call.path.startsWith(calendarPath)&&call.method!=='GET'&&
+    call.path!==calendarPath+'/events');
+  const verifiedRead=(since)=>calls.slice(since).some(call=>call.fixture==='synthetic-calendar-project-events-read'&&call.scopedCalendarRead);
+  async function openEvent(id,calendarDay,{readOnly=false}={}){
+    const day='[data-wcal-day="'+calendarDay+'"]';
+    const event='[data-wcal-'+(readOnly?'view':'edit')+'-event="'+id+'"]';
+    await until(node(day),'The selected owned Calendar grid loaded');
+    await click(day);
+    await until(node(event),'The exact saved Google event was listed on its Calendar day');
+    await click(event);
+    await until(node(modal)+'&&'+node(draft),'The saved event offered a project draft from native details');
+  }
+  async function expectDraft(title,day){
+    await until('location.hash==='+JSON.stringify(projectRoute)+'&&'+node(editor),'The native Projects editor opened its seeded draft');
+    assert.deepEqual(await evaluate('({title:'+field('title')+'.value,due:'+field('due')+'.value,kind:'+field('kind')+
+      '.value,notes:'+field('notes')+'.value,customer:'+field('customer')+'.value,channel:'+field('channel')+'.value})'),
+      {title,due:day,kind:'project',notes:'',customer:'',channel:''},
+      'Only the verified title and Chicago business date seed the native draft');
+    const rendered=await evaluate(node(editor)+'.textContent');
+    assert.ok(!rendered.includes(eventProjectTimed.location)&&!rendered.includes(eventProjectDuplicate.location));
+  }
+  async function returnToCalendar(){
+    await evaluate('history.back()');
+    await until('location.hash==='+JSON.stringify(calendarRoute)+'&&'+node('[data-wcal-new-event]:not([hidden])'),
+      'Back returned to the connected Calendar');
+  }
+  eventProjectChanged=false;eventProjectConnectionChanged=false;holdEventProjectRead=false;releaseEventProjectRead=undefined;
+  eventProjectFirstSaveLost=width===390;eventProjectCommand=undefined;eventProjectSaved=undefined;
+  await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'America/Los_Angeles'});
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await cdp.send('Page.navigate',{url:baseUrl+calendarRoute});
+
+  await until(node('[data-wcal-new-event]:not([hidden])'),'The connected Calendar offers its native event editor');
+  await click('[data-wcal-new-event]');
+  await until(node(modal),'The native new-event editor opened');
+  assert.ok(await evaluate('!'+node(draft)+'||'+node(draft)+'.hidden||'+node(draft)+'.disabled'),
+    'An unsaved Calendar event cannot start a project');
+  await click('[data-wcal-editor-cancel]');
+  await until('!'+node(modal),'The unsaved Calendar event was dismissed');
+
+  await openEvent(eventProjectDuplicate.id,'2026-12-17');
+  const duplicateRead=calls.length;
+  await click(draft);
+  await expectDraft(eventProjectTitle,'2026-12-17');
+  assert.ok(verifiedRead(duplicateRead),'Each handoff rereads the selected Calendar under the ChicagoShots session');
+  assert.equal(projectWrites().length,0,'Prefilling the form makes no project write');
+  await click('[data-business-cancel]');
+  await until('!'+node(editor),'Close discarded the native project draft');
+  assert.equal(projectWrites().length,0,'Closing the native draft makes no project write');
+  await returnToCalendar();
+
+  await openEvent(eventProjectAllDay.id,'2026-12-19',{readOnly:true});
+  await click(draft);
+  await expectDraft(eventProjectAllDay.title,eventProjectAllDay.start);
+  await click('[data-business-cancel]');
+  await returnToCalendar();
+  assert.equal(projectWrites().length,0,'Reading a calendar event does not create a project');
+
+  await openEvent(eventProjectTimed.id,'2026-12-12');
+  const dirtyTitle=node(modal+' [name="title"]');
+  await evaluate(dirtyTitle+".value='Unsaved Calendar edit';"+dirtyTitle+'.dispatchEvent(new Event("input",{bubbles:true}))');
+  assert.ok(await evaluate('!'+node(draft)+'||'+node(draft)+'.hidden||'+node(draft)+'.disabled'),
+    'A pending Google event edit cannot become evidence for a new project');
+  await click('[data-wcal-editor-cancel]');
+  await until('!'+node(modal),'Calendar editor cancelled');
+  await openEvent(eventProjectTimed.id,'2026-12-12');
+  const staleRead=calls.length;
+  eventProjectChanged=true;
+  await click(draft);
+  await until(node(modal+' [data-wcal-event-error]:not([hidden])')+'?.textContent.includes("changed")',
+    'A changed Google event is rejected with a visible instruction');
+  assert.ok(verifiedRead(staleRead),'Stale refusal uses the exact fresh connection read');
+  assert.ok(await evaluate('location.hash==='+JSON.stringify(calendarRoute)+'&&!'+node(editor)),
+    'A stale or changed event cannot open a project editor');
+  assert.equal(projectWrites().length,0);
+  eventProjectChanged=false;
+  if(width===1440){
+    eventProjectConnectionChanged=true;
+    await click(draft);
+    await until(node(modal+' [data-wcal-event-error]:not([hidden])')+'?.textContent.includes("changed")',
+      'A confirming response from a different selected calendar cannot seed a project');
+    assert.equal(projectWrites().length,0);
+    eventProjectConnectionChanged=false;
+  }
+  await cdp.send('Page.navigate',{url:baseUrl+calendarRoute});
+
+  await openEvent(eventProjectTimed.id,'2026-12-12');
+  await click(draft);
+  await expectDraft(eventProjectTitle,eventProjectDay);
+  const client=field('clientContactId');
+  await until(client+'&&!'+client+'.disabled&&'+client+'.options.length>1','Saved clients loaded on the project draft');
+  assert.equal(await evaluate(client+'.value'),'','The Google event does not choose a CRM contact');
+  await evaluate(client+'.value='+JSON.stringify(workflowClientId)+';'+client+'.dispatchEvent(new Event("change",{bubbles:true}))');
+  assert.equal(await evaluate(field('customer')+'.value'),'Synthetic client','The editor uses the explicitly selected saved client');
+  assert.equal((await auditState()).overflow,0,'The project form fits the current viewport');
+  results.push({scope,width,route:'calendar-project-draft',health:'passed',screenshot:await capture('calendar-project-draft-'+width)});
+  await click(save);
+  if(eventProjectFirstSaveLost){
+    await until(node(editor+' [data-business-form-error]')+'?.textContent.toLowerCase().includes("retry")',
+      'An interrupted save exposes a deliberate retry');
+    assert.equal(projectWrites().length,1,'A lost acknowledgement never resubmits automatically');
+    await click(save);
+  }
+  await until('!'+node(editor)+'&&'+node('[data-business-record-detail="'+eventProjectRecordId+'"]'),
+    'Saving opens the exact new native project');
+  assert.equal(projectWrites().length,eventProjectFirstSaveLost?2:1);
+  assert.deepEqual(projectWrites().map(call=>call.fixture),eventProjectFirstSaveLost
+    ? ['synthetic-calendar-project-saved-unconfirmed','synthetic-calendar-project-replayed']
+    : ['synthetic-calendar-project-created']);
+  assert.equal(providerWrites().length,0,'A project handoff does not write Google events or settings');
+
+  if(width===1440){
+    await returnToCalendar();
+    await openEvent(eventProjectTimed.id,'2026-12-12');
+    holdEventProjectRead=true;
+    await click(draft);
+    for(let attempt=0;attempt<100&&!releaseEventProjectRead;attempt++)await pause(30);
+    assert.ok(releaseEventProjectRead,'A confirming read can outlive the initiating Calendar view');
+    await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope=phantomforce-internal-owner'+projectRoute});
+    await until('document.documentElement.dataset.activeNav==="business-projects"&&'+
+      node('[data-business-hub]')+'?.getAttribute("aria-busy")==="false"','The other business loaded its own Projects');
+    releaseEventProjectRead();
+    releaseEventProjectRead=undefined;
+    await pause(200);
+    assert.ok(await evaluate('!'+node(editor)+'&&'+node('[data-console]')+'?.dataset.workspaceTenant==="phantomforce-internal"'),
+      'A late original Calendar result cannot prepare a project in a different business');
+  }
+  assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+ }
  if(jobDeliveryMode)for(const width of [390,1440]){
   const scope='chicagoshots-owner', before=calls.length, beforeErrors=pageErrors.length;
   savedJobDelivery=null; originalDeliveryRequest=null; deliveryWrongProject=false;
@@ -2488,7 +2721,7 @@ try{
   assert.ok(await evaluate('window.__legacyRouteBody===document.querySelector("[data-workspace-page-body]")'),'Legacy route normalization must not cause repeated remounts');
   const state=await auditState();assert.ok(state.bodyLength>60&&state.overflow===0);results.push({scope:scope.key,width,route:'legacy-bookings',destination:expected,health:'rendered',...state,screenshot:await capture(scope.key+'-'+width+'-legacy-bookings')});
  }
- if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff)for(const scope of inventory)for(const width of[1440,390]){
+ if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft)for(const scope of inventory)for(const width of[1440,390]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key});await until("!document.querySelector('[data-phantom]')?.hidden&&document.querySelectorAll('[data-nav-id]').length>0",'Shell did not open: '+scope.key);await pause(850);
   const nav=await evaluate("(()=>{const seen=new Set();return [...document.querySelectorAll('.sidebar [data-nav-id]')].filter(e=>!e.disabled&&!e.hasAttribute('aria-disabled')&&!seen.has(e.dataset.navId)&&seen.add(e.dataset.navId)).map(e=>({id:e.dataset.navId,label:e.textContent.trim()}));})()");writeFileSync(path.join(artifacts,scope.key+'-'+width+'-nav.json'),JSON.stringify(nav,null,2));console.log(JSON.stringify({progress:'inventory',scope:scope.key,width,routes:nav.map(n=>n.id),fixtureOnly:true}));
   for(const [index,item]of nav.entries()){
@@ -2518,4 +2751,4 @@ try{
  const finalSourceDigest=appSourceDigest();assert.equal(finalSourceDigest,sourceDigest,'Application sources changed during this audit; rerun after the source freeze.');
  const flagged=results.flatMap(row=>{const base={scope:row.scope,width:row.width,route:row.route};return[...(!row.expectedBaselineDefect&&!['rendered','passed','policy-skipped'].includes(row.health)?[{...base,health:row.health}]:[]),...(row.actions||[]).filter(action=>['exception','blank-after-action'].includes(action.result)||action.after?.overflow>2).map(action=>({...base,action:action.selector,health:action.result,overflow:action.after?.overflow}))];});
  const report={ok:protocolErrors.length===0&&flagged.length===0,fixtureOnly:true,liveAudit:false,operationalReadiness:'Not established by rendered UI. See source/action matrix and provider prerequisites.',nativeServicesUsed:0,providerRequests:0,mutationsApplied:0,sourceCommit,sourceState:ref?'committed-baseline':'working-tree',sourceDigest,finalSourceDigest,artifacts,inventory,results,flagged,protocolErrors,blocked,calls};writeFileSync(path.join(artifacts,'report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify({complete:true,artifacts,captures:results.filter(r=>r.screenshot).length,flagged,blocked:blocked.length,protocolErrors}));if(!report.ok)process.exitCode=1;
-}catch(error){writeFileSync(path.join(artifacts,'fatal.json'),JSON.stringify({error:error.stack,results,calls,blocked,pageErrors},null,2));throw error;}finally{releaseHandoffProjectRead?.();releaseScheduleTasks?.();releaseScheduleEvents?.();cdp?.close();browser?.kill();server.close();}
+}catch(error){writeFileSync(path.join(artifacts,'fatal.json'),JSON.stringify({error:error.stack,results,calls,blocked,pageErrors},null,2));throw error;}finally{releaseEventProjectRead?.();releaseHandoffProjectRead?.();releaseScheduleTasks?.();releaseScheduleEvents?.();cdp?.close();browser?.kill();server.close();}

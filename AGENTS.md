@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - Draft a ChicagoShots project from a Google Calendar event (build349).** A fresh check of the selected Calendar event opens the native Projects editor with its title and Chicago work date. Owners and admins can review the details, assign a client and save explicitly.
+
 - **December 13, 2026 - Draft a Google Calendar event from a ChicagoShots project (build348).** The saved Projects record opens the existing Calendar editor with its checked title and an eligible target day. Staff choose the actual date and time and explicitly save to the current connected calendar. Browser Back restores the exact project.
 
 - **December 13, 2026 - ChicagoShots dated spending in Studio (build347).** Billing activity shows recorded business spending and matched payments after spending for the same Chicago dates, separated by currency. An expense opens the exact saved Accounting transaction and its receipt controls.

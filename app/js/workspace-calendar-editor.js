@@ -1,4 +1,4 @@
-import { projectCalendarTimeChoices } from './project-calendar.js?v=phantom-live-20261213-348';
+import { projectCalendarTimeChoices } from './project-calendar.js?v=phantom-live-20261213-349';
 
 const offsetDate = (date, days) => new Date(Date.parse(date) + days * 86400000).toISOString().slice(0, 10);
 
@@ -25,7 +25,8 @@ export function renderWorkspaceCalendarEditor(dialog, options) {
     '<label hidden>End UTC offset<select name="endOffset"></select></label></div></div>' +
     '<p class="wcal-event-timezone" data-wcal-event-timezone></p></fieldset>' +
     '<p class="wcal-event-feedback" data-wcal-event-error role="alert" hidden></p>' +
-    '<footer class="wcal-event-actions"><button type="button" class="wcal-label-button" data-wcal-editor-cancel>Cancel</button>' +
+    '<footer class="wcal-event-actions"><button type="button" class="wcal-label-button" data-wcal-draft-project hidden>Draft project</button>' +
+    '<button type="button" class="wcal-label-button" data-wcal-editor-cancel>Cancel</button>' +
     '<button type="submit" class="wcal-label-button wcal-event-primary" data-wcal-event-save>Save event</button></footer></form>';
   const find = selector => dialog.querySelector(selector);
   const form = find('[data-wcal-event-form]');
@@ -35,10 +36,20 @@ export function renderWorkspaceCalendarEditor(dialog, options) {
   const closeButton = find('[data-wcal-editor-close]');
   const cancelButton = find('[data-wcal-editor-cancel]');
   const saveButton = find('[data-wcal-event-save]');
+  const projectButton = find('[data-wcal-draft-project]');
   const feedback = find('[data-wcal-event-error]');
   const timeZone = find('[data-wcal-event-timezone]');
-  let context, submitting = false;
+  let context, originalFields, submitting = false;
   const attempts = new Map();
+  const currentFields = () => JSON.stringify([
+    field('title').value, field('location').value, field('allDay').checked,
+    ...['start', 'end', 'startTime', 'endTime', 'startOffset', 'endOffset'].map(name => field(name).value),
+  ]);
+  const projectReady = () => Boolean(context?.canDraftProject && !submitting && currentFields() === originalFields);
+
+  function updateProjectAction() {
+    projectButton.disabled = !projectReady();
+  }
 
   function close(restore = true) {
     const before = context;
@@ -101,22 +112,28 @@ export function renderWorkspaceCalendarEditor(dialog, options) {
     return { title, location, start, end, allDay };
   }
 
-  function setBusy(busy) {
+  function setBusy(busy, draftingProject = false) {
     submitting = busy;
-    fields.disabled = closeButton.disabled = cancelButton.disabled = saveButton.disabled = busy;
+    fields.disabled = saveButton.disabled = busy || Boolean(context?.readOnly);
+    closeButton.disabled = cancelButton.disabled = busy;
     form.setAttribute('aria-busy', String(busy));
-    saveButton.textContent = busy ? 'Saving…' : 'Save event';
+    saveButton.textContent = busy && !draftingProject ? 'Saving…' : 'Save event';
+    projectButton.textContent = busy && draftingProject ? 'Checking event…' : 'Draft project';
+    updateProjectAction();
   }
 
   function open(details) {
     if (context || !options.isActive()) return;
     context = details;
-    const { event, day, zone, calendarName, projectDraft } = details;
+    const { event, day, zone, calendarName, projectDraft, readOnly } = details;
     form.reset();
     setBusy(false);
     setFeedback();
     form.toggleAttribute('data-wcal-project-draft', Boolean(projectDraft));
-    heading.textContent = event ? 'Edit Google event' : projectDraft ? 'Draft Google event' : 'New Google event';
+    projectButton.hidden = !details.canDraftProject;
+    saveButton.hidden = Boolean(readOnly);
+    cancelButton.textContent = readOnly ? 'Close' : 'Cancel';
+    heading.textContent = readOnly ? 'Google event' : event ? 'Edit Google event' : projectDraft ? 'Draft Google event' : 'New Google event';
     find('[data-wcal-event-destination]').textContent = 'Google Calendar · ' + calendarName;
     timeZone.textContent = 'Times use ' + zone.replaceAll('_', ' ') + '.';
     field('title').value = event?.title ?? projectDraft?.title ?? '';
@@ -129,8 +146,11 @@ export function renderWorkspaceCalendarEditor(dialog, options) {
     field('startTime').value = startTime;
     field('endTime').value = endTime;
     syncTimes(true);
+    originalFields = currentFields();
+    updateProjectAction();
     dialog.showModal();
-    field(projectDraft ? (start ? 'startTime' : 'start') : 'title').focus();
+    const initialFocus = readOnly ? projectButton : field(projectDraft ? (start ? 'startTime' : 'start') : 'title');
+    initialFocus.focus();
     return true;
   }
 
@@ -146,10 +166,28 @@ export function renderWorkspaceCalendarEditor(dialog, options) {
       field('end').value = field('start').value;
       syncTimes(true);
     }
+    updateProjectAction();
+  });
+  form.addEventListener('change', updateProjectAction);
+  projectButton.addEventListener('click', async () => {
+    if (!projectReady() || !options.isActive()) return;
+    const editing = context;
+    const isCurrent = () => context === editing && options.isActive();
+    setFeedback();
+    setBusy(true, true);
+    try {
+      await options.draftProject(editing, isCurrent);
+      if (isCurrent()) close(false);
+    } catch (error) {
+      if (!isCurrent()) return;
+      setBusy(false);
+      setFeedback(error.message);
+      projectButton.focus();
+    }
   });
   form.addEventListener('submit', async submit => {
     submit.preventDefault();
-    if (!context || submitting || !options.isActive()) return;
+    if (!context || context.readOnly || submitting || !options.isActive()) return;
     let event;
     try {
       event = readEvent();

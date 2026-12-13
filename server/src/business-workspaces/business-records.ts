@@ -87,6 +87,7 @@ type Document = {
   projectHandoffs?: z.infer<typeof ProjectPlanReceipt>[];
   completedWorkRequests?: z.infer<typeof ClientWorkReceipt>[];
   startedClientProjectRequests?: z.infer<typeof ClientWorkReceipt>[];
+  projectCreateRequests?: z.infer<typeof ClientWorkReceipt>[];
   deliveryCreateRequests?: z.infer<typeof DeliveryCreateReceipts>;
 };
 const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../.local/business-workspaces");
@@ -352,13 +353,23 @@ export async function createBusinessRecordOnce(
   lookup: ClientContactLookup = savedClientContact, options: Pick<ProjectCorrectionOptions, "asOf"> = {},
 ) {
   const validation = BusinessRecordCreate.safeParse(input);
-  if (!validation.success) throw invalidBusinessRecord(validation.error);
+  if (!validation.success) {
+    if (tenantId === CHICAGOSHOTS_TENANT_ID && typeof input === "object" && input !== null &&
+        "kind" in input && input.kind === "project" && validation.error.issues.some(issue => issue.path[0] === "requestId")) {
+      throw businessError("PROJECT_REQUEST_INVALID", "Reopen the project form before saving.", 400);
+    }
+    throw invalidBusinessRecord(validation.error);
+  }
   const { requestId, ...parsed } = validation.data;
   assertDeliveryScope(tenantId, parsed);
-  if ((parsed.projectId !== undefined && (!requestId || intakeKey)) || (requestId && !parsed.projectId)) {
+  const projectRequest = !intakeKey && tenantId === CHICAGOSHOTS_TENANT_ID && parsed.kind === "project" ? requestId : undefined;
+  if ((parsed.projectId !== undefined && (!requestId || intakeKey)) || (requestId && !parsed.projectId && !projectRequest)) {
     throw businessError("DELIVERY_REQUEST_INVALID", "Use a delivery request ID when creating a linked delivery.", 400);
   }
   assertWorkflowPolicy(parsed, tenantId);
+  if (projectRequest) {
+    return createChicagoShotsProjectOnce(tenantId, parsed, actor, projectRequest, root, lookup, options.asOf);
+  }
   const deliveryRequestHash = requestId
     ? createHash("sha256").update(JSON.stringify(["job-delivery-request-v1", tenantId, requestId])).digest("hex") : undefined;
   const deliveryCommandHash = deliveryRequestHash
@@ -413,6 +424,39 @@ function readClientWorkReceipts(value: unknown, invalid: () => Error) {
   if (new Set(receipts.map(row => row.requestHash)).size !== receipts.length
     || new Set(receipts.map(row => row.projectId)).size !== receipts.length) throw invalid();
   return receipts;
+}
+
+/** Retain the original project creation acknowledgement through interrupted saves. */
+async function createChicagoShotsProjectOnce(
+  tenantId: string, fields: z.infer<typeof BusinessRecordInput>, actor: string, requestId: string,
+  root: string | undefined, lookup: ClientContactLookup, asOf: Date | undefined,
+) {
+  const requestHash = createHash("sha256").update(JSON.stringify(["native-project-create-request-v1", tenantId, requestId])).digest("hex");
+  const commandHash = createHash("sha256").update(JSON.stringify(["native-project-create-command-v1", fields])).digest("hex");
+  return mutate(tenantId, root, async document => {
+    const invalid = () => businessError("PROJECT_WRITE_UNCONFIRMED", "The saved project could not be verified. Retry the same request to check.", 503);
+    const receipts = readClientWorkReceipts(document.projectCreateRequests, invalid);
+    const original = receipts.find(receipt => receipt.requestHash === requestHash);
+    if (original) {
+      if (original.actorId !== actor || original.commandHash !== commandHash) {
+        throw businessError("PROJECT_CREATE_RETRY_CONFLICT", "This request no longer matches the saved project. Refresh Projects to check it.", 409);
+      }
+      const saved = document.records.filter(record => record.id === original.projectId);
+      if (saved.length !== 1 || saved[0].kind !== "project") throw invalid();
+      return { record: initialBusinessRecord(fields, original.projectId, tenantId, original.actorId, original.createdAt), created: false };
+    }
+    if (document.records.length >= 10_000 || receipts.length >= 10_000) {
+      throw businessError("PROJECT_CREATE_CAPACITY", "This workspace has reached its project record limit.", 409);
+    }
+    assertProjectCompletionDate(tenantId, fields, fields.completedOn, asOf);
+    await assertProjectFields(tenantId, fields.kind, fields, lookup);
+    const record = initialBusinessRecord(fields, randomUUID(), tenantId, actor, new Date().toISOString());
+    document.records.push(record);
+    document.projectCreateRequests = [...receipts, {
+      requestHash, commandHash, projectId: record.id, customer: record.customer, actorId: actor, createdAt: record.createdAt,
+    }];
+    return { record, created: true };
+  }, undefined, result => !result.created);
 }
 
 /** Save one completed project and its private request acknowledgement together. */

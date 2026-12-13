@@ -1,8 +1,8 @@
-import {renderWorkspaceCalendarTasks, workspaceCalendarTaskLabel} from './workspace-calendar-tasks.js?v=phantom-live-20261213-348';
-import {renderDueTaskNotifications} from './due-task-notifications.js?v=phantom-live-20261213-348';
-import {createProjectCalendarClient, renderProjectCalendarConnection, projectCalendarTimeChoices} from './project-calendar.js?v=phantom-live-20261213-348';
-import {renderWorkspaceCalendarEditor} from './workspace-calendar-editor.js?v=phantom-live-20261213-348';
-import {projectOwnerEscape as esc} from './project-owner-client.js?v=phantom-live-20261213-348';
+import {renderWorkspaceCalendarTasks, workspaceCalendarTaskLabel} from './workspace-calendar-tasks.js?v=phantom-live-20261213-349';
+import {renderDueTaskNotifications} from './due-task-notifications.js?v=phantom-live-20261213-349';
+import {createProjectCalendarClient, renderProjectCalendarConnection, projectCalendarTimeChoices} from './project-calendar.js?v=phantom-live-20261213-349';
+import {renderWorkspaceCalendarEditor} from './workspace-calendar-editor.js?v=phantom-live-20261213-349';
+import {projectOwnerEscape as esc} from './project-owner-client.js?v=phantom-live-20261213-349';
 
 const mounted = new WeakMap();
 const openedProjectDrafts = new WeakSet();
@@ -63,7 +63,7 @@ function loadStyles(root) {
   const doc = root.ownerDocument;
   if (!doc.head) return;
   for (const name of ['workspace-calendar', 'project-calendar', 'project-review', 'workspace-calendar-editor']) {
-    const href = new URL(`../${name}.css?v=phantom-live-20261213-348`, import.meta.url).href;
+    const href = new URL(`../${name}.css?v=phantom-live-20261213-349`, import.meta.url).href;
     if ([...doc.head.querySelectorAll('link[rel=stylesheet]')].some(link => link.href === href)) continue;
     const link = doc.createElement('link');
     link.rel = 'stylesheet';
@@ -241,6 +241,13 @@ export function renderWorkspaceCalendar(root, options) {
     return ['green', `Synced with Google Calendar · ${checkedAt}`];
   }
 
+  function canDraftProject(event) {
+    return options.getTenant() === 'client-chicagoshots' && typeof options.onDraftProject === 'function' &&
+      canReadEvents() && typeof event?.title === 'string' && event.title.trim() &&
+      event.title !== 'Untitled event' && event.title.length <= 300 &&
+      !/[\u0000-\u001f\u007f]/u.test(event.title);
+  }
+
   function eventRow(row, clock) {
     const text = row.source === 'task' ? workspaceCalendarTaskLabel(row) : row.title;
     const rowTime = row.source === 'task' ? 'Task' : row.allDay ? 'All day' :
@@ -248,12 +255,16 @@ export function renderWorkspaceCalendar(root, options) {
     const name = row.htmlLink
       ? `<a href="${esc(row.htmlLink)}" target="_blank" rel="noopener noreferrer">${esc(text)}</a>`
       : esc(text);
-    const edit = row.etag && canReadEvents()
-      ? `<button type="button" class="wcal-label-button wcal-event-edit" data-wcal-edit-event="${esc(row.id)}"
-          aria-label="Edit ${esc(text)}">Edit</button>`
-      : '';
+    let action = '';
+    if (row.etag && canReadEvents()) {
+      action = `<button type="button" class="wcal-label-button wcal-event-edit" data-wcal-edit-event="${esc(row.id)}"
+        aria-label="Edit ${esc(text)}">Edit</button>`;
+    } else if (row.source === 'google' && canDraftProject(row)) {
+      action = `<button type="button" class="wcal-label-button wcal-event-edit" data-wcal-view-event="${esc(row.id)}"
+        aria-label="View ${esc(text)}">View</button>`;
+    }
     return `<li class="wcal-item wcal-${row.source}"><span class="wcal-item-kind">${esc(rowTime)}</span>
-      <div><strong>${name}</strong>${row.location ? `<span>${esc(row.location)}</span>` : ''}</div>${edit}</li>`;
+      <div><strong>${name}</strong>${row.location ? `<span>${esc(row.location)}</span>` : ''}</div>${action}</li>`;
   }
 
   function updateProjectDraft(range, details) {
@@ -340,7 +351,8 @@ export function renderWorkspaceCalendar(root, options) {
       : `<div class="wcal-agenda-list" role="region" aria-label="Monthly agenda" tabindex="0">${range.days.filter(day => day >= range.first && day < range.last && itemsOn(day).length).map(agenda).join('') ||
           (visibleFeed && !visibleFeed.truncated ? '<p class="wcal-empty">Nothing scheduled this month.</p>' : '')}</div>`;
     if (focusedDay) find(`[data-wcal-day="${focusedDay}"]`)?.focus({ preventScroll: true });
-    if (focused.wcalEditEvent) editButton(focused.wcalEditEvent)?.focus({ preventScroll: true });
+    const focusedEvent = focused.wcalEditEvent || focused.wcalViewEvent;
+    if (focusedEvent) eventButton(focusedEvent)?.focus({ preventScroll: true });
     if (focused.wcalAddEvent) find('[data-wcal-add-event]')?.focus({ preventScroll: true });
     updateProjectDraft(range, details);
   }
@@ -431,18 +443,55 @@ export function renderWorkspaceCalendar(root, options) {
     await sync(true);
   }
 
-  function editButton(id) {
-    return [...body.querySelectorAll('[data-wcal-edit-event]')].find(button => button.dataset.wcalEditEvent === id);
+  function eventButton(id) {
+    return [...body.querySelectorAll('[data-wcal-edit-event], [data-wcal-view-event]')]
+      .find(button => (button.dataset.wcalEditEvent || button.dataset.wcalViewEvent) === id);
   }
 
   function openEditor(trigger, day = selected, event = null, draft = null) {
     const calendar = selectedCalendar();
     if (!canReadEvents() || writingEvent || !calendar) return;
+    const eligibleEvent = canDraftProject(event);
+    const readOnly = Boolean(event && !event.etag);
+    if (readOnly && !eligibleEvent) return;
     showSettings(false);
     return editor.open({
       trigger, day, event, projectDraft: draft, calendarName: calendar.name,
       zone: calendar.timezone, binding: connectionKey(native),
+      canDraftProject: eligibleEvent, readOnly,
     });
+  }
+
+  async function draftProject(details, isEditorCurrent) {
+    const selectedEvent = details.event;
+    const range = bounds();
+    const key = calendarKey(range);
+    const current = () => active() && isEditorCurrent() && !writingEvent && canDraftProject(selectedEvent) &&
+      connectionKey(native) === details.binding && calendarKey() === key;
+    const stale = () => new Error('This Google event changed or is unavailable. Close it and refresh the calendar.');
+    if (!range || !current()) throw stale();
+
+    await syncCompletion;
+    if (!current()) throw stale();
+    const version = native.version;
+    let result;
+    try {
+      result = await client.events(range.from, range.to, version);
+    } catch {
+      throw stale();
+    }
+    if (!current() || result.version !== version || native.version !== version ||
+        connectionKey(result) !== details.binding) throw stale();
+
+    const verified = result.eventFeed.events.find(event => event.id === selectedEvent.id);
+    if (!canDraftProject(verified) || ['etag', 'title', 'start', 'end', 'allDay']
+      .some(field => verified[field] !== selectedEvent[field])) throw stale();
+
+    const day = verified.allDay ? verified.start : zonedDay(verified.start, chicago);
+    const title = verified.title.slice(0, 180).replace(/[\uD800-\uDBFF]$/u, '').trimEnd();
+    if (options.onDraftProject({ title, day }) === false) {
+      throw new Error('The project editor could not open. Try again.');
+    }
   }
 
   async function saveEvent(details, event, requestId) {
@@ -521,14 +570,15 @@ export function renderWorkspaceCalendar(root, options) {
   newEvent.addEventListener('click', () => openEditor(newEvent));
   body.addEventListener('click', event => {
     const add = event.target.closest('[data-wcal-add-event]');
-    const edit = event.target.closest('[data-wcal-edit-event]');
+    const edit = event.target.closest('[data-wcal-edit-event], [data-wcal-view-event]');
     if (add) {
       openEditor(add, add.dataset.wcalAddEvent);
       return;
     }
     if (edit) {
-      const row = selectedFeed(calendarKey())?.events.find(item => item.id === edit.dataset.wcalEditEvent);
-      if (row?.etag) openEditor(edit, selected, row);
+      const id = edit.dataset.wcalEditEvent || edit.dataset.wcalViewEvent;
+      const row = selectedFeed(calendarKey())?.events.find(item => item.id === id);
+      if (row && (row.etag || canDraftProject(row))) openEditor(edit, selected, row);
       return;
     }
     const day = event.target.closest('[data-wcal-day]')?.dataset.wcalDay;
@@ -547,8 +597,9 @@ export function renderWorkspaceCalendar(root, options) {
   editor = renderWorkspaceCalendarEditor(find('[data-wcal-event-editor]'), {
     isActive: active,
     save: saveEvent,
+    draftProject,
     restoreFocus(details) {
-      return (details.event ? editButton(details.event.id) : find('[data-wcal-add-event]')) ??
+      return (details.event ? eventButton(details.event.id) : find('[data-wcal-add-event]')) ??
         (newEvent.hidden ? status : newEvent);
     },
   });
