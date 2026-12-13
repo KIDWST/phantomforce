@@ -33,6 +33,29 @@ export async function runProjectBookingClientChecks() {
   await f.client.pause(false,5);check(JSON.parse(calls.at(-1).init.body).enabled===false,'pause is explicit and independent of submissions');
   await f.client.stage(submissionId,{expectedVersion:1,requestId:'R'.repeat(43),stage:'reviewing'});check(calls.at(-1).url.endsWith('/status')&&JSON.parse(calls.at(-1).init.body).expectedVersion===1,'internal status pins row revision and original request identity');
   await f.client.more(100);check(calls.at(-1).url.endsWith('?offset=100'),'bounded pagination');f.client.destroy();
+  const clientFields={expectedRevision:1,formDigest:'a'.repeat(64),contentHash:'b'.repeat(64),company:'Synthetic Media LLC'};
+  const clientReceipt={ok:true,tenant_id:tenant,canManage:true,contactId:'00000000-0000-4000-8000-000000000451',
+    result:'created',source:{submissionId,formVersion:1,revision:1,formDigest:clientFields.formDigest,contentHash:clientFields.contentHash}};
+  const clientCalls=[];
+  f=fixture(async(url,init)=>{clientCalls.push({url,init});return Response.json(clientReceipt);});
+  assert.deepEqual(await f.client.saveClient(submissionId,clientFields,1),{contactId:clientReceipt.contactId,result:'created'});
+  check(clientCalls.length===1&&clientCalls[0].url.endsWith('/submissions/'+submissionId+'/client')&&
+    clientCalls[0].init.method==='POST'&&clientCalls[0].init.headers['x-phantomforce-business']===tenant&&
+    JSON.stringify(JSON.parse(clientCalls[0].init.body))===JSON.stringify(clientFields),
+    'Client save sends only the reviewed company and exact source revision and digests.');
+  f.client.destroy();
+  for(const altered of [
+    {...clientReceipt,tenant_id:'foreign'},
+    {...clientReceipt,canManage:false},
+    {...clientReceipt,contactId:'missing'},
+    {...clientReceipt,source:{...clientReceipt.source,submissionId:'X'.repeat(43)}},
+    {...clientReceipt,source:{...clientReceipt.source,revision:2}},
+    {...clientReceipt,source:{...clientReceipt.source,contentHash:'d'.repeat(64)}},
+  ]){
+    f=fixture(async()=>Response.json(altered));
+    await reject(f.client.saveClient(submissionId,clientFields,1));
+    f.client.destroy();
+  }
   for(const mutate of [s=>s.tenant='foreign',s=>s.token='changed',s=>s.session='new',s=>s.identity='revoked-role']){f=fixture(async()=>Response.json(projectFixture()));mutate(f.scope);await reject(f.client.load());check(!f.client.active()&&f.clears()===1,'scope mutation clears client');}
   for(const type of ['pf:business-switch-start','pf:session-change','pagehide']){let finish,signal;f=fixture((url,init)=>{signal=init.signal;return new Promise(resolve=>finish=resolve)});const pending=f.client.load();f.events.dispatchEvent(new Event(type));finish(Response.json(projectFixture()));await reject(pending);check(signal.aborted,'held response aborted on '+type);}
   for(const status of [400,401,403,409,500]){f=fixture(async()=>Response.json({ok:false,error:'SECRET_DIAGNOSTIC'}, {status}));try{await f.client.load();assert.fail()}catch(error){check(error.status===status&&!error.message.includes('SECRET_DIAGNOSTIC'),'safe fixed error '+status)}f.client.destroy();}

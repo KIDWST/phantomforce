@@ -21,11 +21,12 @@ const prospect={...activeClient,id:'00000000-0000-4000-8000-000000000503',name:'
  email:'prospect@example.invalid',type:'prospect',status:'new',crmStage:'Prospect'};
 const foreignContact={...activeClient,id:'00000000-0000-4000-8000-000000000504',ws:'foreign-fixture',
  name:'Wrong-workspace synthetic contact'};
+const firstClientId='00000000-0000-4000-8000-000000000505';
 let dto,original,plans,analysis,stageReceipts,planReceipts,mode='ready',failStage=false,failPlan=false,denial=null,browser,cdp,origin,checks=0;
-let crmMode='ready';
+let crmMode='ready', requestClients, interruptedClientSaves=[];
 const calls=[],blocked=[],errors=[],pause=ms=>new Promise(resolve=>setTimeout(resolve,ms)),check=(value,label)=>{assert.ok(value,label);checks++;};
 const page=offset=>({...dto,submissions:dto.submissions.slice(offset,offset+2),counts:{totalSubmissions:dto.submissions.length,returnedSubmissions:dto.submissions.slice(offset,offset+2).length,offset,nextOffset:offset+2<dto.submissions.length?offset+2:null}});
-function reset(){dto=projectFixture();original=projectDetailFixture();dto.submissions=Array.from({length:3},(_,index)=>({...structuredClone(dto.submissions[0]),id:index===0?submissionId:String.fromCharCode(84+index).repeat(43),stage:index===1?'reviewing':'new',summary:{...dto.submissions[0].summary,name:'Synthetic request '+index,projectType:index===1?'Wedding':'Sports',dateStart:index===2?'':'2026-12-18'}}));plans=new Map();analysis=new Map();stageReceipts=new Map();planReceipts=new Map();mode=crmMode='ready';failStage=failPlan=false;denial=null;}
+function reset(){dto=projectFixture();original=projectDetailFixture();dto.submissions=Array.from({length:3},(_,index)=>({...structuredClone(dto.submissions[0]),id:index===0?submissionId:String.fromCharCode(84+index).repeat(43),stage:index===1?'reviewing':'new',summary:{...dto.submissions[0].summary,name:'Synthetic request '+index,projectType:index===1?'Wedding':'Sports',dateStart:index===2?'':'2026-12-18'}}));plans=new Map();analysis=new Map();stageReceipts=new Map();planReceipts=new Map();requestClients=new Map();mode=crmMode='ready';failStage=failPlan=false;interruptedClientSaves=[];denial=null;}
 reset();
 const handoff=id=>({ok:true,tenant_id:tenant,canManage:dto.canManage,source:{submissionId:id,revision:dto.submissions.find(row=>row.id===id)?.revision||1,formId:dto.published.formId,formVersion:1,formDigest:'a'.repeat(64),contentHash:'b'.repeat(64)},plan:plans.get(id)||null,created:false,externalActions:false});
 function planFromRequest(id,client){
@@ -49,7 +50,7 @@ const server=createServer(async(req,res)=>{
   if(req.method!=='GET'||req.headers.authorization!=='Bearer synthetic'||!dto.canManage)return json(403,{ok:false});
   const contacts=crmMode==='foreign'?[activeClient,foreignContact]:crmMode==='inactive'
    ? [{...activeClient,status:'lost',crmStage:'Lost'},otherClient,prospect]
-   : [activeClient,otherClient,prospect];
+   : [activeClient,otherClient,prospect,...requestClients.values()];
   return json(200,{ok:true,tenant_id:tenant,contacts});
  }
  const id=url.pathname.match(/\/submissions\/([A-Za-z0-9_-]{43})/u)?.[1]||submissionId;
@@ -63,7 +64,7 @@ const server=createServer(async(req,res)=>{
     if((!currentPlan&&body.expectedRevision!==source.revision)||(currentPlan&&body.clientContactId&&currentPlan.clientContactId!==body.clientContactId)){
      return json(409,{ok:false,code:'PROJECT_HANDOFF_CONFLICT'});
     }
-    const client=[activeClient,otherClient].find(row=>row.id===body.clientContactId&&(crmMode!=='inactive'||row.id!==activeClient.id));
+    const client=[activeClient,otherClient,...requestClients.values()].find(row=>row.id===body.clientContactId&&(crmMode!=='inactive'||row.id!==activeClient.id));
     if(body.clientContactId&&!client)return json(409,{ok:false,code:'PROJECT_HANDOFF_CLIENT_UNAVAILABLE',error:'PRIVATE_STALE_LINK'});
     planReceipts.set(body.requestId,body);
     if(!currentPlan)plans.set(id,planFromRequest(id,client));
@@ -78,13 +79,28 @@ const server=createServer(async(req,res)=>{
  if(url.pathname.startsWith('/api/business-workspaces/project-booking')){
   if(mode==='error')return json(503,{ok:false,error:'RAW_PRIVATE_SOURCE_FAILURE'});
   const row=dto.submissions.find(item=>item.id===id);
+  if(req.method==='POST'&&url.pathname.endsWith('/client')){
+   if(!dto.canManage)return json(403,{ok:false});
+   const {formId,...source}=handoff(id).source;
+   const {expectedRevision,formDigest,contentHash,company}=body;
+   if(!row||expectedRevision!==source.revision||formDigest!==source.formDigest||contentHash!==source.contentHash){
+    return json(409,{ok:false,code:'PROJECT_BOOKING_CONFLICT'});
+   }
+   const matched=requestClients.get(id)||[activeClient,otherClient,prospect].find(contact=>contact.email.toLowerCase()===row.summary.email.toLowerCase());
+   if(matched&&matched.type!=='client')return json(409,{ok:false,code:'PROJECT_BOOKING_CLIENT_CONFLICT'});
+   const contact=matched||{...activeClient,id:firstClientId,name:row.summary.name,email:row.summary.email,organization:company};
+   if(!matched)requestClients.set(id,contact);
+   const interrupted=interruptedClientSaves.shift();
+   if(interrupted)return json(interrupted,{ok:false,...(interrupted===409?{code:'PROJECT_BOOKING_VIEW_CHANGED'}:{})});
+   return json(200,{ok:true,tenant_id:tenant,canManage:true,contactId:contact.id,result:matched?'matched':'created',source});
+  }
   if(req.method==='POST'){
    assert.ok(url.pathname.endsWith('/status'),'Internal desk cannot mutate a public form');assert.notEqual(body.stage,'booked');
    if(!dto.canManage)return json(403,{ok:false});const prior=stageReceipts.get(body.requestId);
    if(prior)assert.deepEqual(prior,body);else{if(body.expectedVersion!==row.revision)return json(409,{ok:false});row.stage=body.stage;row.revision++;dto.version++;stageReceipts.set(body.requestId,body);}
    if(failStage){failStage=false;return json(503,{ok:false});}return json(200,page(0));
   }
-  if(/\/submissions\/[A-Za-z0-9_-]{43}$/u.test(url.pathname)){if(!row)return json(404,{ok:false});return json(200,{...original,canManage:dto.canManage,version:dto.version,submission:{...original.submission,id,rowUnused:undefined,stage:row.stage,revision:row.revision,answers:{...original.submission.answers,name:row.summary.name}}});}
+  if(/\/submissions\/[A-Za-z0-9_-]{43}$/u.test(url.pathname)){if(!row)return json(404,{ok:false});return json(200,{...original,canManage:dto.canManage,version:dto.version,submission:{...original.submission,id,rowUnused:undefined,stage:row.stage,revision:row.revision,answers:{...original.submission.answers,name:row.summary.name,email:row.summary.email}}});}
   return json(200,page(Number(url.searchParams.get('offset')||0)));
  }return json(404,{ok:false});
 });await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));origin='http://127.0.0.1:'+server.address().port;
@@ -160,6 +176,56 @@ try{
     qa.openedProject?.projectRequestSource.submissionId===${JSON.stringify(submissionId)}&&!qa.opened`),
     'Open in Projects hands off the exact saved plan, with its client and original request identity.');
  }
+ const clientReview="document.querySelector('[data-prd-client-review]')";
+ const clientCompany="document.querySelector('[data-prd-client-company]')";
+ const clientSave="document.querySelector('[data-prd-client-save]')";
+ const clientWrites=begin=>calls.slice(begin).filter(call=>call.method==='POST'&&call.path.endsWith('/client'));
+ for(const width of [390,1440]){
+  reset();
+  const before=calls.length, company='Synthetic first client company';
+  dto.submissions[0].summary.email='first-client@example.invalid';
+  await visit(width,'?project-link=1');await clickSavedRequest();
+  await until(`${clientReview}&&!${clientReview}.disabled`);
+  await evaluate(`${clientReview}.click()`);
+  await until(`${clientSave}&&${clientCompany}`);
+  check(await evaluate("document.body.textContent.includes('first-client@example.invalid')")&&
+    !clientWrites(before).length&&!planWrites(before).length,
+    'Opening the client review keeps the submitted contact visible and makes no writes.');
+  check(await evaluate(`${createLinkedPlan}.disabled`),'The unlinked project action is disabled while the new client is under review.');
+  await evaluate(`${clientCompany}.value=${JSON.stringify(company)};${clientCompany}.dispatchEvent(new Event('input',{bubbles:true}))`);
+  await screenshot('review-request-client-'+width);
+  if(width===390)interruptedClientSaves=[503,409];
+  await evaluate(`${clientSave}.click()`);
+  if(width===390)for (const attempt of [1,2]){
+   await until(`${clientSave}?.textContent.includes('Retry')&&!${clientSave}.disabled`);
+   check(clientWrites(before).length===attempt&&requestClients.size===1&&
+    await evaluate(`(${clientCompany}.disabled||${clientCompany}.readOnly)&&${createLinkedPlan}.disabled`),
+    'Lost acknowledgments and conflicts after commit preserve the exact client save for retry.');
+   await evaluate(`${clientSave}.click()`);
+  }
+  await until(`${clientPicker}?.value===${JSON.stringify(firstClientId)}&&!${clientPicker}.disabled`);
+  const writes=clientWrites(before);
+  assert.deepEqual(writes[0]?.body,{expectedRevision:1,formDigest:'a'.repeat(64),contentHash:'b'.repeat(64),company});
+  check(writes.length===(width===390?3:1)&&writes.every(call=>call.authorized&&call.tenant===tenant&&call.session==='synthetic'&&
+    JSON.stringify(call.body)===JSON.stringify(writes[0].body))&&requestClients.size===1&&
+    requestClients.get(submissionId)?.email==='first-client@example.invalid'&&!planWrites(before).length,
+    'One verified client is saved and selected. No project is written before the separate project action.');
+  await evaluate(`${createLinkedPlan}.click()`);
+  await until("!!document.querySelector('[data-prd-plan-open]')");
+  check(planWrites(before).length===1&&plans.get(submissionId)?.clientContactId===firstClientId&&
+    dto.submissions[0].stage==='new'&&calls.slice(before).every(call=>call.method==='GET'||writes.includes(call)||planWrites(before).includes(call)),
+    'The explicit project action links the exact saved client and leaves the original request stage intact.');
+ }
+
+ reset();const matchedBefore=calls.length;await visit(390);await clickSavedRequest();
+ await until(`${clientReview}&&!${clientReview}.disabled`);
+ await evaluate(`${clientReview}.click()`);
+ await until(`${clientSave}&&!${clientSave}.disabled`);
+ await evaluate(`${clientSave}.click()`);
+ await until(`${clientPicker}?.value===${JSON.stringify(activeClient.id)}`);
+ check(requestClients.size===0&&clientWrites(matchedBefore).length===1&&!planWrites(matchedBefore).length,
+  'An exact active CRM match is selected without making a duplicate client or starting a project.');
+
  reset();const beforeInactive=calls.length;await visit(390);
  await clickSavedRequest();
  await until(`${clientPicker}?.querySelector('option[value="${activeClient.id}"]')`);
@@ -223,7 +289,7 @@ try{
  await evaluate("document.querySelector('[data-prd-plan-reset]').click()");check(calls.filter(call=>call.path.endsWith('/plan')).length===conflictStart+1,'Explicit current-source reset makes no write');
  await evaluate("document.querySelector('[data-prd-plan-create]').click()");await until("!!document.querySelector('[data-prd-plan-open]')");const recoveredBody=calls.filter(call=>call.path.endsWith('/plan')).at(-1).body;
  check(recoveredBody.expectedRevision===2&&recoveredBody.requestId!==conflictBody.requestId&&recoveredBody.formDigest===conflictBody.formDigest&&recoveredBody.contentHash===conflictBody.contentHash&&plans.size===1,'Only a new explicit Create uses the reviewed revision and new nonce, preserving the original immutable brief');
- reset();dto.canManage=false;await visit();await evaluate('qa.controller.openRequest('+JSON.stringify(submissionId)+')');await until("!!document.querySelector('[data-project-intelligence]')");check(await evaluate("!document.querySelector('[data-prd-stage-select],[data-prd-plan-create],[data-ai-analyze]')"),'Reader retains source review without manager actions');
+ reset();dto.canManage=false;await visit();await evaluate('qa.controller.openRequest('+JSON.stringify(submissionId)+')');await until("!!document.querySelector('[data-project-intelligence]')");check(await evaluate("!document.querySelector('[data-prd-stage-select],[data-prd-plan-create],[data-prd-client-review],[data-ai-analyze]')"),'Reader retains source review without manager actions');
  reset();dto.submissions[0].stage='booked';await visit();await open();check(await evaluate("document.querySelector('[data-prd-stage-select] option[value=booked]').disabled&&document.querySelector('[data-prd-stage-save]').disabled"),'Booked is readable but cannot be created from saved historical evidence');
  reset();await visit();await evaluate("document.querySelector('[data-prd-history]').open=true");await until("document.querySelector('[data-prd-history-content]').textContent.includes('Synthetic client')");check(await evaluate("document.querySelector('[data-prd-history-content]').textContent.includes('not a current event check')&&!document.querySelector('[data-prd-history-content] form')&&!document.querySelector('[data-prd-history-content] img')"),'Historical consultation receipt/context stays read-only and separate');
  for(const prefix of['project-booking','project-handoff','project-intelligence','project-pricing','project-calendar','quick-booking']){
@@ -240,7 +306,7 @@ try{
  await evaluate("window.dispatchEvent(new Event('pf:business-switch-start'))");check(await evaluate("!document.querySelector('[data-project-request-desk]')"),'Switch start clears private root immediately');
  reset();mode='error';await visit();check(await evaluate("document.querySelector('[data-prd-stats]').textContent.includes('Unknown')&&!document.body.textContent.includes('No saved requests')&&!document.body.textContent.includes('RAW_PRIVATE_SOURCE_FAILURE')"),'Unavailable source remains unknown, not an empty source');await screenshot('unavailable-390');
  reset();dto.submissions=[];await visit();check(await evaluate("document.body.textContent.includes('No saved requests')&&!document.querySelector('form')&&!document.body.textContent.includes('published form')"),'Verified empty source is useful internal empty state without customer forms');await screenshot('empty-390');
- check(calls.filter(call=>call.method==='POST').every(call=>/\/status$|\/analyze$|\/plan$/u.test(call.path)),'Only explicit internal stage, manual analysis and linked-plan commands can write');
+ check(calls.filter(call=>call.method==='POST').every(call=>/\/status$|\/analyze$|\/plan$|\/client$/u.test(call.path)),'Only explicit stage, analysis, client save, and linked-plan commands can write');
  check(blocked.length===0&&errors.length===0,'No external requests or execution exceptions');
  console.log(JSON.stringify({ok:true,checks,fixtureOnly:true,artifacts,realProviderRequests:0,realWrites:0}));
 }catch(error){if(cdp)try{await screenshot('failure');}catch{}writeFileSync(path.join(artifacts,'failure.json'),JSON.stringify({error:error.stack,calls,blocked,errors},null,2));throw error;}finally{cdp?.close();browser?.kill();server.close();}

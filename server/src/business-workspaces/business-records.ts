@@ -118,7 +118,7 @@ const savedProjectClient: SavedProjectClientLookup = async (tenantId, contactId)
   }
 };
 
-function isActiveProjectClient(contact: SavedProjectClient) {
+export function isActiveProjectClient(contact: SavedProjectClient) {
   const status = contact.status.trim().toLowerCase();
   const type = contact.type.trim().toLowerCase();
   const stage = contact.crmStage?.trim().toLowerCase() ?? "";

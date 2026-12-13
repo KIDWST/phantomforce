@@ -12,7 +12,7 @@ import { loadLegacySocialEncryption } from "../connectors/legacy-social-encrypti
 import { parseStrictSocialJson } from "../connectors/legacy-social-json.js";
 
 import { ProjectActorSchema, ProjectBookingDocumentSchema, ProjectBookingError, projectFail as fail, emptyProjectDocument, validateProjectDocument, type ProjectBookingActor, type ProjectBookingDocument } from "./project-booking-schema.js";
-export type ProjectBookingOperation = "read" | "draft" | "publish" | "pause" | "submit" | "stage";
+export type ProjectBookingOperation = "read" | "draft" | "publish" | "pause" | "submit" | "stage" | "client-link";
 export type ProjectBookingViewFence = Readonly<{assertCurrent(): void}>;
 export type ProjectBookingStoreOptions = {root?: string; now?: () => number; encryption?: () => {secret: string; keyId: string} | Promise<{secret: string; keyId: string}>;
  authorize: (actor: ProjectBookingActor | null, operation: ProjectBookingOperation) => boolean | Promise<boolean>};

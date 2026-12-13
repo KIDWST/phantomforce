@@ -105,6 +105,7 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - ChicagoShots clients from website requests (build360).** Review the submitted contact and save or match a client from the request. The existing project draft selects the exact verified ChicagoShots client.
 - **December 13, 2026 - ChicagoShots already-issued invoice import (build359).** An owner or admin can save the original file, reviewed invoice, and actual issue date together. The Accounting import still defaults to a draft.
 - **December 13, 2026 - ChicagoShots verified paid invoices (build358).** Accounting, Clients, and Projects show Paid from exact verified matched payments on sent invoices. Accounting uses current ledger evidence for the Paid and Sent filters.
 

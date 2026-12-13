@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm, rmdir } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, rmdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { MembershipRole } from "@prisma/client";
@@ -15,6 +15,7 @@ assert.equal(database.pathname, "/phantomforce_chicagoshots_crm_test");
 
 const tempDir = await mkdtemp(join(tmpdir(), "phantom-chicagoshots-crm-test-"));
 const inquiryFile = join(tempDir, "inquiries.json");
+const bookingRoot = join(tempDir, "project-booking");
 Object.assign(process.env, {
   NODE_ENV: "test",
   DATABASE_URL: testDatabase,
@@ -28,6 +29,9 @@ Object.assign(process.env, {
   PHANTOMFORCE_SERVER_LISTEN: "false",
   PHANTOMFORCE_SERVER_LOGGER: "false",
   PHANTOMFORCE_CHICAGOSHOTS_INQUIRY_FILE: inquiryFile,
+  PHANTOMFORCE_PROJECT_BOOKING_DATA_DIR: bookingRoot,
+  PHANTOMFORCE_LEGACY_SOCIAL_DATA_DIR: join(tempDir, "social"),
+  PHANTOMFORCE_LEGACY_SOCIAL_VAULT_SECRET: randomUUID() + randomUUID(),
 });
 
 const { app } = await import("../src/index.js");
@@ -37,6 +41,7 @@ const { mintDatabaseSessionToken } = await import("../src/access/session.js");
 const { DB_SESSION_PREFIX } = await import("../src/access/user-accounts.js");
 const { RETIRED_OCCASIONALLY_ODD_TENANT_ID: retiredOrgId } = await import("../src/business-workspaces/business-scope.js");
 const { createChicagoShotsInquiry } = await import("../src/phantom-ai/chicagoshots-inquiry-store.js");
+const { createProjectBookingStore } = await import("../src/business-workspaces/project-booking-storage.js");
 const { CHICAGOSHOTS_WORKSPACE_ID: orgId, findChicagoShotsInquiryContacts } = await import("../src/phantom-ai/chicagoshots-inquiry-crm.js");
 assert(prisma);
 const db = prisma;
@@ -59,7 +64,7 @@ async function headers(organization: string, role: MembershipRole, options: { ad
   });
   const bearer = mintDatabaseSessionToken(`${DB_SESSION_PREFIX}${session.id}`);
   assert(bearer);
-  return { authorization: `${bearer.tokenType} ${bearer.token}` };
+  return { authorization: `${bearer.tokenType} ${bearer.token}`, "x-phantomforce-session": session.id };
 }
 
 function convert(inquiryId: string, auth?: Record<string, string>) {
@@ -139,6 +144,154 @@ try {
   assert.equal(await db.auditEvent.count({ where: { orgId, targetType: "chicagoshots_inquiry" } }), 3);
   console.log("PASS: Existing contacts are preserved and stay linked when their email changes.");
 
+
+  const bookingPath = "/api/business-workspaces/project-booking";
+  const publicBooking = "/api/public/chicagoshots/booking-form";
+  const privateBookingHeaders = { origin: "https://app.phantomforce.online", "x-phantomforce-business": orgId };
+  const config = (await app.inject({ url: publicBooking })).json().form;
+  const bookingStore = createProjectBookingStore({ root: bookingRoot, authorize: async () => true });
+  async function requestFor(email: string) {
+    const result = await app.inject({
+      method: "POST",
+      url: publicBooking + "/submissions",
+      headers: { origin: "https://chicagoshots.com" },
+      payload: {
+        idempotencyKey: randomUUID(),
+        formId: config.formId,
+        formVersion: config.version,
+        formDigest: config.digest,
+        answers: {
+          name: "Reviewed fixture buyer",
+          email,
+          phone: "555-0100",
+          project_type: "Sports or athlete",
+          project_brief: "Private original request detail",
+        },
+        startedAt: Date.now() - 10000,
+      },
+    });
+    assert.equal(result.statusCode, 201, result.body);
+    return String(result.json().submission.id);
+  }
+  async function proofFor(id: string) {
+    return bookingStore.transaction(null, "read", tx => {
+      const source = tx.doc.submissions.find(row => row.id === id);
+      assert(source);
+      return { expectedRevision: source.revision, formDigest: source.formDigest, contentHash: source.contentHash };
+    });
+  }
+  function saveClient(requestId: string, payload: unknown, signed?: Record<string, string>, headers = privateBookingHeaders) {
+    return app.inject({
+      method: "POST",
+      url: bookingPath + "/submissions/" + requestId + "/client",
+      headers: { ...headers, ...signed },
+      payload: payload as object,
+    });
+  }
+  const projectEmail = emailPrefix + "-PROJECT@example.test";
+  const projectId = await requestFor(projectEmail);
+  const otherProjectId = await requestFor(projectEmail.toLowerCase());
+  const matchId = await requestFor(emailPrefix + "-client-match@example.test");
+  const ambiguousId = await requestFor(emailPrefix + "-client-ambiguous@example.test");
+  const prospectId = await requestFor(emailPrefix + "-client-prospect@example.test");
+  const requestFile = join(bookingRoot, (await readdir(bookingRoot)).find(name => /^project-booking_.*\.json$/u.test(name))!);
+  const originalBriefBytes = await readFile(requestFile);
+  const proof = await proofFor(projectId);
+  const otherProof = await proofFor(otherProjectId);
+  const command = { ...proof, company: "Reviewed fixture club" };
+  const foreignContact = await db.contact.create({
+    data: { orgId: foreignOrgId, name: "Foreign club contact", email: projectEmail, status: "won" },
+  });
+  const before = await db.contact.count({ where: { orgId } });
+  assert.equal((await saveClient(projectId, command)).statusCode, 401);
+  assert.equal((await saveClient(projectId, command, member)).statusCode, 403);
+  assert.equal((await saveClient(projectId, command, foreign)).statusCode, 403);
+  assert.equal((await saveClient(projectId, command, owner, { ...privateBookingHeaders, origin: "https://untrusted.example" })).statusCode, 403);
+  assert.equal((await saveClient(projectId, { ...command, email: "caller@example.test" }, admin)).statusCode, 400);
+  const wrongSource = await saveClient(projectId, { ...command, contentHash: "0".repeat(64) }, owner);
+  assert.equal(wrongSource.statusCode, 409);
+  assert.equal(wrongSource.json().code, "PROJECT_BOOKING_CLIENT_SOURCE_CHANGED");
+  const staleReview = await saveClient(projectId, { ...command, expectedRevision: proof.expectedRevision + 1 }, owner);
+  assert.equal(staleReview.statusCode, 409);
+  assert.equal(staleReview.json().code, "PROJECT_BOOKING_CLIENT_SOURCE_CHANGED");
+  assert.equal(await db.contact.count({ where: { orgId } }), before);
+
+  const saves = await Promise.all([saveClient(projectId, command, owner), saveClient(projectId, command, admin),
+    saveClient(otherProjectId, { ...otherProof, company: command.company }, admin)]);
+  assert(saves.every(result => result.statusCode === 200), saves.map(result => result.body).join("\n"));
+  const outcomes = saves.map(result => result.json());
+  assert.deepEqual(outcomes.map(result => result.result).sort(), ["created", "matched", "matched"]);
+  const clientId = outcomes[0].contactId;
+  assert(outcomes.every(result => result.contactId === clientId && result.tenant_id === orgId && result.canManage));
+  assert.notEqual(clientId, foreignContact.id);
+  assert.deepEqual(outcomes[0].source, { submissionId: projectId, formVersion: config.version,
+    formDigest: proof.formDigest, contentHash: proof.contentHash, revision: 1 });
+  assert.deepEqual(outcomes[2].source, { submissionId: otherProjectId, formVersion: config.version,
+    formDigest: otherProof.formDigest, contentHash: otherProof.contentHash, revision: 1 });
+  assert(saves.every(response => response.headers["cache-control"] === "private, no-store" &&
+    !response.body.includes("Reviewed fixture buyer") && !response.body.includes(projectEmail)));
+  assert.equal(await db.contact.count({ where: { orgId } }), before + 1);
+  const client = await db.contact.findUniqueOrThrow({ where: { id: clientId } });
+  assert.equal(client.email, projectEmail.toLowerCase());
+  assert.equal(client.organization, command.company);
+  assert.equal(client.name, "Reviewed fixture buyer");
+  assert.equal(client.phone, "555-0100");
+  assert.equal(client.status, "won");
+  assert.equal(client.type, "client");
+  assert.equal(client.notes, null);
+  const recorded = await db.auditEvent.findMany({ where: { orgId, targetType: "chicagoshots_project_request" } });
+  assert.deepEqual(recorded.map(row => row.targetId).sort(), [projectId, otherProjectId].sort());
+  for (const row of recorded) {
+    const recordedProof = row.targetId === projectId ? proof : otherProof;
+    assert.deepEqual(row.payload, { contactId: clientId, formVersion: config.version, formDigest: recordedProof.formDigest,
+      contentHash: recordedProof.contentHash, revision: 1 });
+  }
+
+  const match = await db.contact.create({
+    data: { orgId, email: emailPrefix + "-CLIENT-MATCH@example.test", name: "Existing verified client", organization: "Existing club",
+      status: "won", notes: "Keep my CRM history" },
+  });
+  const matched = await saveClient(matchId, { ...await proofFor(matchId), company: "Unapplied company" }, admin);
+  assert.equal(matched.statusCode, 200, matched.body);
+  assert.equal(matched.json().result, "matched");
+  assert.equal(matched.json().contactId, match.id);
+  assert.deepEqual(await db.contact.findUnique({ where: { id: match.id } }), match);
+
+  const prospect = await db.contact.create({
+    data: { orgId, email: emailPrefix + "-client-prospect@example.test", name: "Prospect that must remain a prospect" },
+  });
+  const closed = await saveClient(prospectId, await proofFor(prospectId), owner);
+  assert.equal(closed.statusCode, 409);
+  assert.equal(closed.json().code, "PROJECT_BOOKING_CLIENT_MATCH_NOT_ACTIVE");
+  assert.deepEqual(await db.contact.findUnique({ where: { id: prospect.id } }), prospect);
+
+  await db.contact.createMany({ data: [
+    { orgId, email: emailPrefix + "-client-ambiguous@example.test", name: "Active match", status: "won" },
+    { orgId, email: emailPrefix + "-CLIENT-AMBIGUOUS@example.test", name: "Second match" },
+  ] });
+  const ambiguous = await saveClient(ambiguousId, await proofFor(ambiguousId), owner);
+  assert.equal(ambiguous.statusCode, 409);
+  assert.equal(ambiguous.json().code, "PROJECT_BOOKING_CLIENT_MATCH_AMBIGUOUS");
+
+  await db.contact.update({ where: { id: clientId }, data: { email: emailPrefix + "-client-edited@example.test" } });
+  const retryAfterEdit = await saveClient(projectId, { ...command, company: "Ignore changed company on receipt" }, admin);
+  assert.equal(retryAfterEdit.statusCode, 200, retryAfterEdit.body);
+  assert.equal(retryAfterEdit.json().contactId, clientId);
+  assert.equal(retryAfterEdit.json().result, "matched");
+  assert.equal((await db.contact.findUniqueOrThrow({ where: { id: clientId } })).organization, command.company);
+  await db.contact.update({ where: { id: clientId }, data: { status: "lost" } });
+  const inactive = await saveClient(projectId, command, owner);
+  assert.equal(inactive.statusCode, 409);
+  assert.equal(inactive.json().code, "PROJECT_BOOKING_CLIENT_MATCH_NOT_ACTIVE");
+  await db.contact.delete({ where: { id: clientId } });
+  const removed = await saveClient(projectId, command, owner);
+  assert.equal(removed.statusCode, 409);
+  assert.equal(removed.json().code, "PROJECT_BOOKING_CLIENT_LINK_CHANGED");
+  assert.equal(await db.contact.count({ where: { orgId, email: { equals: projectEmail, mode: "insensitive" } } }), 0);
+  assert.equal(await db.auditEvent.count({ where: { orgId, targetType: "chicagoshots_project_request" } }), 3);
+  assert((await readFile(requestFile)).equals(originalBriefBytes), "Contact creation cannot change request stage or encrypted brief");
+  console.log("PASS: Signed ChicagoShots request-to-client flow preserves source bytes, reuses the exact active contact, and audits durable cross-request retries.");
+
   await db.org.create({ data: { id: retiredOrgId, name: "Retired fixture" } });
   createdRetiredOrg = true;
   const [both, other, retiredOnly, platformOwner] = await Promise.all([
@@ -173,6 +326,7 @@ try {
   await app.close();
   if (inquiryIds.length) {
     await db.auditEvent.deleteMany({ where: { orgId, targetType: "chicagoshots_inquiry", targetId: { in: inquiryIds } } });
+    await db.auditEvent.deleteMany({ where: { orgId, targetType: "chicagoshots_project_request" } });
     await db.contact.deleteMany({ where: { orgId, email: { startsWith: emailPrefix } } });
   }
   if (userIds.length) await db.user.deleteMany({ where: { id: { in: userIds } } });
@@ -180,5 +334,7 @@ try {
   if (createdRetiredOrg) await db.org.delete({ where: { id: retiredOrgId } });
   await db.$disconnect();
   await rm(inquiryFile, { force: true });
+  for (const name of await readdir(bookingRoot).catch(() => [])) await rm(join(bookingRoot, name), { force: true });
+  await rmdir(bookingRoot).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
   await rmdir(tempDir);
 }

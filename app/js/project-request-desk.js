@@ -1,12 +1,12 @@
 /* Internal review of saved requests. No public form or commercial authoring UI. */
-import { createProjectBookingClient } from './project-booking-settings.js?v=phantom-live-20261213-359';
-import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261213-359';
-import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261213-359';
-import { createProjectHandoffClient, isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261213-359';
-import { renderProjectPricingEvidence } from './project-pricing.js?v=phantom-live-20261213-359';
-import { renderProjectCalendarEvidence } from './project-calendar.js?v=phantom-live-20261213-359';
-import { projectOwnerEscape as esc, projectOwnerNonce as nonce, projectOwnerOpaque as opaque } from './project-owner-client.js?v=phantom-live-20261213-359';
-import { captureOrgCrmScope, fetchOrgCrm } from './orgs.js?v=phantom-live-20261213-359';
+import { createProjectBookingClient } from './project-booking-settings.js?v=phantom-live-20261213-360';
+import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261213-360';
+import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261213-360';
+import { createProjectHandoffClient, isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261213-360';
+import { renderProjectPricingEvidence } from './project-pricing.js?v=phantom-live-20261213-360';
+import { renderProjectCalendarEvidence } from './project-calendar.js?v=phantom-live-20261213-360';
+import { projectOwnerEscape as esc, projectOwnerNonce as nonce, projectOwnerOpaque as opaque } from './project-owner-client.js?v=phantom-live-20261213-360';
+import { captureOrgCrmScope, fetchOrgCrm } from './orgs.js?v=phantom-live-20261213-360';
 
 const mounted = new WeakMap();
 const EVENTS = ['pf:business-switch-start', 'pf:session-change', 'pagehide'];
@@ -60,7 +60,7 @@ function loadStyles(root) {
   const document = root.ownerDocument;
   if (!document?.head) return;
   for (const name of ['project-request-desk', 'project-review', 'project-calendar']) {
-    const href = new URL(`../${name}.css?v=phantom-live-20261213-359`, import.meta.url).href;
+    const href = new URL(`../${name}.css?v=phantom-live-20261213-360`, import.meta.url).href;
     if ([...document.head.querySelectorAll('link[rel="stylesheet"]')].some(link => link.href === href)) continue;
     const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = href; link.dataset.projectRequestStyle = name; document.head.append(link);
   }
@@ -72,6 +72,7 @@ export function renderProjectRequestDesk(root, options) {
   const captured = identity(), eventTarget = options.eventTarget ?? globalThis.window;
   let disposed = false, client, legacyClient, history = null, historyBusy = false, historyError = '', value = null, busy = false, stale = false, failure = '', notice = '', sequence = 0, checkedAt = '', query = '', stage = 'all', selected = null, entry = null;
   const offsets = [0], stageRetries = new Map(), planRetries = new Map();
+  const clientSaveAttempts = new Map(), clientSaves = new Set();
   const planClients = { choices: new Map(), status: 'idle', read: null, request: null };
   const active = () => !disposed && mounted.get(root) === controller && identity() === captured && (options.isActive?.() ?? true);
   const controller = {
@@ -82,6 +83,7 @@ export function renderProjectRequestDesk(root, options) {
       if (disposed) return;
       disposed = true; sequence++; disposeDetail(); client?.destroy(); legacyClient?.destroy(); stageRetries.clear(); planRetries.clear(); value = history = null;
       planClients.request?.abort(); planClients.choices.clear();
+      clientSaveAttempts.clear(); clientSaves.clear();
       EVENTS.forEach(event => eventTarget?.removeEventListener(event, controller.destroy)); eventTarget?.removeEventListener('storage', checkScope);
       if (mounted.get(root) === controller) { mounted.delete(root); root.replaceChildren(); }
     },
@@ -144,7 +146,7 @@ export function renderProjectRequestDesk(root, options) {
       if (!active() || own !== sequence || selected !== id) return;
       const detail = result.submission;
       if (detail.id !== id || row && (detail.formVersion !== row.formVersion || detail.formDigest !== row.formDigest)) throw Error('The source changed. Refresh before reviewing this request.');
-      entry = { id, detail, canManage: result.canManage && value.canManage, ai: null, handoffClient: null, handoff: null, handoffError: '', handoffBusy: false, planContactId: '', quotes: null, calendar: null };
+      entry = { id, detail, canManage: result.canManage && value.canManage, ai: null, handoffClient: null, handoff: null, handoffError: '', handoffBusy: false, planContactId: '', clientReview: null, clientSaveError: '', confirmedClient: null, quotes: null, calendar: null };
       paintDetail(entry);
       const heading = detailRoot.querySelector('h3');
       if(heading){heading.tabIndex=-1;heading.focus({preventScroll:true});}
@@ -163,9 +165,9 @@ export function renderProjectRequestDesk(root, options) {
     detailRoot.innerHTML = `<header class="prd-detail-heading"><p class="business-eyebrow">Saved request / Internal review</p><h3>${esc(summary.name || summary.projectType || 'Saved request')}</h3><p>${esc(summary.projectType || 'Project type not supplied')} · Requested: ${esc(dates(summary))}</p><small>Received ${esc(received(detail.createdAt))} · Original version ${detail.formVersion}</small></header><section data-prd-stage><p>Internal stage: <strong>${STAGES[detail.stage]}</strong></p>${own.canManage ? `<div class="pb-actions"><label>Review stage<select data-prd-stage-select ${retry ? 'disabled' : ''}>${Object.entries(STAGES).filter(([id]) => EDITABLE_STAGES.includes(id) || id === detail.stage).map(([id,label]) => `<option value="${id}"${(retry?.fields.stage || detail.stage) === id ? ' selected' : ''}${id === 'booked' ? ' disabled' : ''}>${label}</option>`).join('')}</select></label><button type="button" class="business-button" data-prd-stage-save>${retry ? 'Retry original stage update' : 'Save review stage'}</button>${retry ? '<button type="button" class="business-button" data-prd-stage-check>Check saved stage</button>' : ''}${retry?.checked ? '<button type="button" class="business-button" data-prd-stage-current>Use current saved stage</button>' : ''}</div>` : ''}<p class="business-muted">Review stages are internal records. A requested date or saved plan does not confirm a reservation. Booking confirmation is not changed here.</p><p data-prd-stage-note role="status"></p></section><section class="prd-linked-plan" data-prd-plan></section><div data-prd-ai></div><details class="prd-original"><summary>Original questions &amp; answers · ${Object.keys(detail.answers).length} supplied</summary><p class="business-muted">Read-only original snapshot. Later question edits do not change this saved brief.</p><dl>${detail.formSnapshot.fields.filter(field => field.visible || Object.hasOwn(detail.answers, field.id)).map(field => `<dt>${esc(field.label)}</dt><dd>${esc(answer(detail.answers[field.id]))}</dd>`).join('')}</dl></details><details data-prd-evidence><summary>Saved quote &amp; calendar evidence</summary><p class="business-muted">Saved receipts retain their source and timestamps. They do not prove payment or a freshly rechecked provider event.</p><div data-prd-quote-evidence></div><div data-prd-calendar-evidence></div></details>`;
     detailRoot.querySelector('[data-prd-stage-save]')?.addEventListener('click', () => void saveStage(own));
     const stageSelect = detailRoot.querySelector('[data-prd-stage-select]'), stageSave = detailRoot.querySelector('[data-prd-stage-save]');
-    if(stageSelect && stageSave) { const state=()=>{stageSave.disabled=!EDITABLE_STAGES.includes(stageSelect.value);};state();stageSelect.addEventListener('change',state); }
+    if(stageSelect && stageSave) { const state=()=>{stageSave.disabled=clientSaves.has(own.id)||!EDITABLE_STAGES.includes(stageSelect.value);};state();stageSelect.addEventListener('change',state); }
     detailRoot.querySelector('[data-prd-stage-check]')?.addEventListener('click', () => void checkStage(own));
-    detailRoot.querySelector('[data-prd-stage-current]')?.addEventListener('click', () => { if (entryCurrent(own) && !busy && retry?.checked) { stageRetries.delete(own.id); remountDetail(own); } });
+    detailRoot.querySelector('[data-prd-stage-current]')?.addEventListener('click', () => { if (entryCurrent(own) && !busy && !clientSaves.has(own.id) && retry?.checked) { stageRetries.delete(own.id); remountDetail(own); } });
     const scope = childOptions(own);
     own.ai = renderProjectIntelligence(detailRoot.querySelector('[data-prd-ai]'), {
       ...scope, onUseFollowUps: undefined, onOpenSetup: options.onOpenAiSettings ? () => { if (entryCurrent(own)) options.onOpenAiSettings(); } : undefined,
@@ -185,7 +187,7 @@ export function renderProjectRequestDesk(root, options) {
     disposeDetail(); entry = replacement; paintDetail(replacement);
   }
   async function checkStage(own) {
-    if (!entryCurrent(own) || busy) return;
+    if (!entryCurrent(own) || busy || clientSaves.has(own.id)) return;
     busy = true; sync();
     try {
       const result = await client.detail(own.id);
@@ -198,7 +200,7 @@ export function renderProjectRequestDesk(root, options) {
     finally { if (active()) { busy = false; paintList(); } }
   }
   async function saveStage(own) {
-    if (!entryCurrent(own) || busy || stale || !own.canManage) return;
+    if (!entryCurrent(own) || busy || stale || !own.canManage || clientSaves.has(own.id)) return;
     let retry = stageRetries.get(own.id);
     if (retry && !retry.checked) { detailRoot.querySelector('[data-prd-stage-note]').textContent = 'Check the saved stage before retrying the original update.'; return; }
     if (!retry) {
@@ -246,7 +248,7 @@ export function renderProjectRequestDesk(root, options) {
     const clientOptions = locked
       ? (selectedId ? [[selectedId, attempt.clientLabel]] : [])
       : [...choices, ...(selectedId && !choices.has(selectedId) ? [[selectedId, 'Previously selected client']] : [])];
-    return `<label>Saved client<select data-prd-plan-client ${locked || own.handoffBusy || planClients.status !== 'ready' ? 'disabled' : ''}>
+    return `<label>Saved client<select data-prd-plan-client ${locked || own.handoffBusy || clientSaves.has(own.id) || planClients.status !== 'ready' ? 'disabled' : ''}>
       <option value="">Draft without client</option>
       ${clientOptions.map(([id, label]) => `<option value="${esc(id)}"${id === selectedId ? ' selected' : ''}>${esc(label)}</option>`).join('')}
     </select></label>
@@ -254,30 +256,159 @@ export function renderProjectRequestDesk(root, options) {
       : planClients.status === 'ready' ? (choices.size ? '' : '<p class="business-muted">No active clients are saved in ChicagoShots CRM.</p>')
       : '<p class="business-muted" role="status">Checking saved clients…</p>'}`;
   }
+  function eligibleClientSave(own) {
+    const source = own.handoff?.source;
+    return own.canManage && own.handoff?.canManage && !own.confirmedClient && !own.handoff.plan && !own.planReset &&
+      !planRetries.has(own.id) && source?.revision === own.detail.revision &&
+      source.formId === own.detail.formSnapshot.formId;
+  }
+  function clientReviewMarkup(own) {
+    if (own.confirmedClient) {
+      const { contactId, result } = own.confirmedClient;
+      const label = planClients.status === 'ready' ? planClients.choices.get(contactId) : '';
+      const notice = label ? (result === 'created' ? 'Client saved' : 'Existing client found') + ' · ' + label :
+        planClients.status === 'loading' ? 'Client saved in CRM. Checking the saved client…' :
+        'Client saved in CRM. Refresh saved clients before using this client in a project.';
+      const retry = !label && planClients.status === 'ready' ?
+        '<button type="button" class="business-button" data-prd-plan-clients-retry>Refresh saved clients</button>' : '';
+      return `<p role="status" data-prd-client-save-note>${esc(notice)}</p>${retry}`;
+    }
+    if (!eligibleClientSave(own)) {
+      if (own.clientReview || clientSaveAttempts.has(own.id)) {
+        return '<p role="status" data-prd-client-save-note>Refresh requests and reopen this request to continue reviewing the client.</p>';
+      }
+      return '';
+    }
+    const { name, email, phone } = detailSummary(own.detail);
+    if (!name?.trim() || !email?.trim()) return '';
+    const pending = clientSaveAttempts.get(own.id);
+    if (!own.clientReview && !pending) {
+      return `<button type="button" class="business-button" data-prd-client-review ${own.handoffBusy ? 'disabled' : ''}>Add client from request</button>`;
+    }
+    const submitting = clientSaves.has(own.id);
+    return `<form class="prd-client-review" data-prd-client-form aria-busy="${submitting}">
+      <h5 tabindex="-1" data-prd-client-heading>Review client details</h5>
+      <p>${esc(name)} · ${esc(email)}${phone?.trim() ? ' · ' + esc(phone) : ''}</p>
+      <p class="business-muted">Save them as an active ChicagoShots client once they’ve agreed to the work.</p>
+      <div class="pb-actions">
+        <label>Company (optional)<input type="text" maxlength="160" data-prd-client-company
+          value="${esc(pending?.fields.company ?? own.clientReview?.company ?? '')}" ${pending ? 'readonly' : ''} ${submitting ? 'disabled' : ''}></label>
+        <button type="submit" class="business-button business-button-primary" data-prd-client-save ${submitting || own.handoffBusy ? 'disabled' : ''}>${submitting ? 'Saving client…' : pending ? 'Retry original client save' : 'Save client'}</button>
+        <button type="button" class="business-button" data-prd-client-cancel ${pending || submitting ? 'disabled' : ''}>Cancel</button>
+      </div>
+      ${own.clientSaveError ? `<p role="alert" data-prd-client-save-note>${esc(own.clientSaveError)}</p>` : ''}
+    </form>`;
+  }
+  async function saveRequestClient(own, companyInput) {
+    if (!entryCurrent(own) || busy || stale || own.handoffBusy || !eligibleClientSave(own) || clientSaves.has(own.id)) return;
+    const source = own.handoff.source;
+    let attempt = clientSaveAttempts.get(own.id);
+    if (attempt && (!samePlanSource(attempt.source, source) || attempt.fields.expectedRevision !== source.revision)) {
+      clientSaveAttempts.delete(own.id);
+      own.clientSaveError = 'The saved request changed. Review the current contact details before saving.';
+      own.clientReview ??= { company: attempt.fields.company || '' };
+      paintPlan(own);
+      return;
+    }
+    if (!attempt) {
+      const company = (companyInput || '').trim();
+      own.clientReview = { company };
+      attempt = {
+        source,
+        fields: Object.freeze({ expectedRevision: source.revision, formDigest: source.formDigest,
+          contentHash: source.contentHash, ...(company ? { company } : {}) }),
+      };
+      clientSaveAttempts.set(own.id, attempt);
+    }
+    clientSaves.add(own.id);
+    own.clientSaveError = '';
+    paintPlan(own);
+    detailRoot.querySelector('[data-prd-client-heading]')?.focus({ preventScroll: true });
+    try {
+      const result = await client.saveClient(own.id, attempt.fields, source.formVersion);
+      if (!entryCurrent(own)) return;
+      clientSaveAttempts.delete(own.id);
+      own.clientReview = null;
+      own.confirmedClient = result;
+      own.planContactId = result.contactId;
+      // A directory read started before the save cannot verify the new contact.
+      if (planClients.read) await planClients.read;
+      if (entryCurrent(own)) await loadPlanClients();
+    } catch (reason) {
+      if (!entryCurrent(own)) return;
+      if (reason.code?.startsWith('PROJECT_BOOKING_CLIENT_') || reason.code === 'PROJECT_BOOKING_CONFLICT' || reason.status === 400) {
+        clientSaveAttempts.delete(own.id);
+        own.clientReview ??= { company: attempt.fields.company || '' };
+        own.clientSaveError = reason.message;
+      } else {
+        own.clientSaveError = 'The client save could not be confirmed. Retry the original save with the same details.';
+      }
+    } finally {
+      clientSaves.delete(own.id);
+      if (entry?.id === own.id && entryCurrent(entry)) paintPlan(entry);
+      if (entryCurrent(own)) {
+        const selector = own.confirmedClient ? '[data-prd-plan-client]:enabled,[data-prd-plan-clients-retry]' : '[data-prd-client-save]:enabled';
+        detailRoot.querySelector(selector)?.focus({ preventScroll: true });
+      }
+    }
+  }
   function paintPlan(own) {
     if (!entryCurrent(own)) return;
     const slot = detailRoot.querySelector('[data-prd-plan]');
+    const focused = root.ownerDocument.activeElement;
+    const preserveCompany = focused && focused === slot.querySelector('[data-prd-client-company]');
+    const companySelection = preserveCompany ? [focused.selectionStart, focused.selectionEnd, focused.selectionDirection] : null;
+    const preserveHeading = focused === slot.querySelector('[data-prd-client-heading]');
     const saved = own.handoff?.plan;
     const attempt = planRetries.get(own.id);
     const canCreate = own.handoff?.canManage && own.canManage;
     const cannotUseChoice = () => !attempt && own.planContactId &&
       (planClients.status !== 'ready' || !planClients.choices.has(own.planContactId));
     const openProject = options.onOpenProject || options.onOpenPlan;
+    const reviewingClient = () => Boolean(own.clientReview || clientSaveAttempts.has(own.id) || clientSaves.has(own.id));
+    const planBlocked = () => Boolean(own.handoffBusy || own.planReset || reviewingClient() || cannotUseChoice());
+    const stageSelect = detailRoot.querySelector('[data-prd-stage-select]');
+    const stageSave = detailRoot.querySelector('[data-prd-stage-save]');
+    const stageCheck = detailRoot.querySelector('[data-prd-stage-check]');
+    const stageCurrent = detailRoot.querySelector('[data-prd-stage-current]');
+    if (stageSave) stageSave.disabled = clientSaves.has(own.id) || !EDITABLE_STAGES.includes(stageSelect?.value);
+    if (stageCheck) stageCheck.disabled = clientSaves.has(own.id);
+    if (stageCurrent) stageCurrent.disabled = clientSaves.has(own.id);
     slot.innerHTML = `<h4>Linked production work</h4>
       ${own.handoffError ? `<p role="alert">${esc(own.handoffError)}</p>` : ''}
       ${saved ? `<p>${esc(saved.title)} · ${esc(saved.status[0].toUpperCase() + saved.status.slice(1))}</p>
         <p class="business-muted" data-prd-plan-client-name>${saved.clientContactId ? `Linked client · ${esc(saved.customer || 'See project')}` : 'No linked client'}</p>`
       : own.handoff ? (canCreate ? planClientMarkup(own, attempt) : '<p>No production draft is linked to this request.</p>')
       : '<p class="business-muted">Checking the exact saved source link…</p>'}
+      ${saved ? '' : clientReviewMarkup(own)}
       <div class="pb-actions">
         ${saved ? `<button type="button" class="business-button business-button-primary" data-prd-plan-open ${own.handoffBusy || !openProject ? 'disabled' : ''}>${options.onOpenProject ? 'Open in Projects' : 'Open linked plan'}</button>`
-        : canCreate ? `<button type="button" class="business-button business-button-primary" data-prd-plan-create ${own.handoffBusy || own.planReset || cannotUseChoice() ? 'disabled' : ''}>${attempt ? 'Retry original plan creation' : 'Create production plan'}</button>` : ''}
-        <button type="button" class="business-button" data-prd-plan-check ${own.handoffBusy ? 'disabled' : ''}>Check linked plan</button>
+        : canCreate ? `<button type="button" class="business-button business-button-primary" data-prd-plan-create ${planBlocked() ? 'disabled' : ''}>${attempt ? 'Retry original plan creation' : 'Create production plan'}</button>` : ''}
+        <button type="button" class="business-button" data-prd-plan-check ${own.handoffBusy || clientSaves.has(own.id) ? 'disabled' : ''}>Check linked plan</button>
       </div>`;
     slot.querySelector('[data-prd-plan-client]')?.addEventListener('change', event => {
-      if (!entryCurrent(own) || own.handoffBusy || planRetries.has(own.id)) return;
+      if (!entryCurrent(own) || own.handoffBusy || planRetries.has(own.id) || clientSaves.has(own.id)) return;
       own.planContactId = event.currentTarget.value;
-      slot.querySelector('[data-prd-plan-create]').disabled = Boolean(cannotUseChoice());
+      slot.querySelector('[data-prd-plan-create]').disabled = planBlocked();
+    });
+    slot.querySelector('[data-prd-client-review]')?.addEventListener('click', () => {
+      if (!entryCurrent(own) || own.handoffBusy || !eligibleClientSave(own)) return;
+      own.clientReview = { company: '' }; own.clientSaveError = '';
+      paintPlan(own);
+      slot.querySelector('[data-prd-client-heading]')?.focus({ preventScroll: true });
+    });
+    slot.querySelector('[data-prd-client-company]')?.addEventListener('input', event => {
+      if (entryCurrent(own) && own.clientReview && !clientSaveAttempts.has(own.id)) own.clientReview.company = event.currentTarget.value;
+    });
+    slot.querySelector('[data-prd-client-form]')?.addEventListener('submit', event => {
+      event.preventDefault();
+      void saveRequestClient(own, event.currentTarget.querySelector('[data-prd-client-company]')?.value);
+    });
+    slot.querySelector('[data-prd-client-cancel]')?.addEventListener('click', () => {
+      if (!entryCurrent(own) || clientSaveAttempts.has(own.id)) return;
+      own.clientReview = null; own.clientSaveError = '';
+      paintPlan(own);
+      slot.querySelector('[data-prd-client-review]:enabled')?.focus({ preventScroll: true });
     });
     slot.querySelector('[data-prd-plan-clients-retry]')?.addEventListener('click', () => {
       void loadPlanClients();
@@ -309,9 +440,14 @@ export function renderProjectRequestDesk(root, options) {
     slot.querySelector('[data-prd-plan-open]')?.addEventListener('click', () => {
       if (entryCurrent(own) && !own.handoffBusy && own.handoff?.plan && own.handoffClient.active()) openProject?.(own.handoff.plan);
     });
+    if (companySelection) {
+      const company = slot.querySelector('[data-prd-client-company]:enabled');
+      company?.focus({ preventScroll: true });
+      company?.setSelectionRange(...companySelection);
+    } else if (preserveHeading) slot.querySelector('[data-prd-client-heading]')?.focus({ preventScroll: true });
   }
   async function checkPlan(own) {
-    if (!entryCurrent(own) || own.handoffBusy) return;
+    if (!entryCurrent(own) || own.handoffBusy || clientSaves.has(own.id)) return;
     own.handoffBusy = true; own.handoffError = ''; paintPlan(own);
     try {
       const next = await own.handoffClient.load(own.id);
@@ -340,7 +476,8 @@ export function renderProjectRequestDesk(root, options) {
     finally { if (entryCurrent(own)) { own.handoffBusy = false; paintPlan(own); } }
   }
   async function createPlan(own) {
-    if (!entryCurrent(own) || own.handoffBusy || own.planReset || !own.canManage || !own.handoff?.canManage || own.handoff.plan) return;
+    if (!entryCurrent(own) || own.handoffBusy || own.planReset || !own.canManage || !own.handoff?.canManage ||
+        own.handoff.plan || own.clientReview || clientSaveAttempts.has(own.id) || clientSaves.has(own.id)) return;
     const source = own.handoff.source;
     let attempt = planRetries.get(own.id);
     if (attempt && !samePlanSource(attempt.source, source)) { own.handoffError = 'The reviewed source changed. Check its linked plan before continuing.'; paintPlan(own); return; }

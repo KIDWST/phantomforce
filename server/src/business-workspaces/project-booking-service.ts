@@ -1,8 +1,16 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { ProjectFormDefinitionSchema, ProjectSubmitSchema, ProjectAttributionSchema, ProjectOpaque, ProjectStageSchema, projectDefinition, projectPublished, projectHash, projectContentHash, validateProjectAnswers, projectFail as fail,
+import { ProjectFormDefinitionSchema, ProjectSubmitSchema, ProjectAttributionSchema, ProjectOpaque, ProjectStageSchema, ProjectDigest, projectLine, projectDefinition, projectPublished, projectHash, projectContentHash, validateProjectAnswers, projectFail as fail,
   type ProjectBookingActor, type ProjectBookingDocument, type ProjectSubmission } from "./project-booking-schema.js";
 import type { ProjectBookingStore, ProjectBookingViewFence } from "./project-booking-storage.js";
+import type { ProjectBookingClientLinkWriter } from "./project-booking-client-link.js";
+
+const clientLinkCommand = z.object({
+  expectedRevision: z.number().int().positive().safe(),
+  formDigest: ProjectDigest,
+  contentHash: ProjectDigest,
+  company: projectLine(160).optional(),
+}).strict();
 export function projectSubmissionSummary(row: ProjectSubmission, maximum = 1000) {
   const result = Object.create(null) as Record<string, string>;
   for (const role of ["name", "email", "phone", "projectType", "dateStart", "dateEnd", "timeStart", "timeEnd", "location", "budget", "brief", "deliverables", "reference"]) {
@@ -37,6 +45,25 @@ export function createProjectBookingService(options: { store: ProjectBookingStor
     publicForm: () => store.transaction(null, "read", tx => issue(tx, tx.doc, { form: tx.doc.published })),
     detail: (actor: ProjectBookingActor, rawId: string) => { const id = ProjectOpaque.parse(rawId); return store.transaction(actor, "read", tx => { const row = tx.doc.submissions.find(s => s.id === id); if (!row) fail("PROJECT_BOOKING_NOT_FOUND", 404);
       const { keyHash: _key, contentHash: _content, ...submission } = row; return issue(tx, tx.doc, { version: tx.doc.version, submission: { ...submission, summary: projectSubmissionSummary(row, 6000) } }); }); },
+    linkClient(actor: ProjectBookingActor, rawId: string, raw: unknown, write: ProjectBookingClientLinkWriter) {
+      const id = ProjectOpaque.parse(rawId);
+      const input = clientLinkCommand.parse(raw);
+      return store.transaction(actor, "client-link", async tx => {
+        const row = tx.doc.submissions.find(submission => submission.id === id);
+        if (!row) fail("PROJECT_BOOKING_NOT_FOUND", 404);
+        if (row.revision !== input.expectedRevision || row.formDigest !== input.formDigest || row.contentHash !== input.contentHash) {
+          fail("PROJECT_BOOKING_CLIENT_SOURCE_CHANGED", 409);
+        }
+        const admit = async () => {
+          await tx.admit();
+          tx.head();
+        };
+        const result = await write(actor, Object.freeze(structuredClone(row)), input.company, admit);
+        await admit();
+        const { formVersion, formDigest, contentHash, revision } = row;
+        return issue(tx, tx.doc, { ...result, source: { submissionId: id, formVersion, formDigest, contentHash, revision } });
+      });
+    },
     draft: (actor: ProjectBookingActor, expectedVersion: number, raw: unknown) => { const definition = ProjectFormDefinitionSchema.parse(structuredClone(raw)), digest = projectHash(definition); return store.transaction(actor, "draft", async tx => { expect(tx.doc, expectedVersion); const doc = await tx.save({ ...tx.doc, draft: { digest, definition } }); return issue(tx, doc, status(doc)); }); },
     publish: (actor: ProjectBookingActor, expectedVersion: number, draftDigest: string) => store.transaction(actor, "publish", async tx => { expect(tx.doc, expectedVersion); if (!tx.doc.draft || tx.doc.draft.digest !== draftDigest) fail("PROJECT_BOOKING_CONFLICT", 409);
       const published = projectPublished(ProjectFormDefinitionSchema.parse(tx.doc.draft.definition), tx.doc.published.version + 1, tx.doc.published.enabled), doc = await tx.save({ ...tx.doc, draft: null, published }); return issue(tx, doc, status(doc)); }),

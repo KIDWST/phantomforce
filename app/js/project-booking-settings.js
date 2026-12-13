@@ -1,17 +1,26 @@
 /* One editable project form, immutable answers, and scoped owner review tools. */
-import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261213-359';
-import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261213-359';
-import { renderProjectPricing } from './project-pricing.js?v=phantom-live-20261213-359';
-import { renderProjectCalendar } from './project-calendar.js?v=phantom-live-20261213-359';
+import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261213-360';
+import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261213-360';
+import { renderProjectPricing } from './project-pricing.js?v=phantom-live-20261213-360';
+import { renderProjectCalendar } from './project-calendar.js?v=phantom-live-20261213-360';
+import { isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261213-360';
 const PATH = '/api/business-workspaces/project-booking';
 function loadProjectStyles(root) {
   const document=root.ownerDocument; if(!document?.head||!document.createElement)return;
-  for(const name of ['project-review','project-calendar']) { const href=new URL(`../${name}.css?v=phantom-live-20261213-359`,import.meta.url).href; if([...document.head.querySelectorAll('link[rel="stylesheet"]')].some(link=>link.href===href))continue; const link=document.createElement('link'); link.rel='stylesheet'; link.href=href; link.dataset.projectOwnerStyle=name; document.head.append(link); }
+  for(const name of ['project-review','project-calendar']) { const href=new URL(`../${name}.css?v=phantom-live-20261213-360`,import.meta.url).href; if([...document.head.querySelectorAll('link[rel="stylesheet"]')].some(link=>link.href===href))continue; const link=document.createElement('link'); link.rel='stylesheet'; link.href=href; link.dataset.projectOwnerStyle=name; document.head.append(link); }
 }
 const EVENTS = ['pf:business-switch-start', 'pf:session-change', 'pagehide'];
 const TYPES = Object.freeze({ text: 'Short text', textarea: 'Long answer', email: 'Email', phone: 'Phone', url: 'Website link', number: 'Number', date: 'Date', time: 'Time', select: 'Choose one', multiselect: 'Choose several', checkbox: 'Yes / no' });
 const ROLES = Object.freeze({ name: ['Name', ['text']], email: ['Email', ['email']], phone: ['Phone', ['phone', 'text']], projectType: ['Project type', ['text', 'select']], dateStart: ['Project start date', ['date']], dateEnd: ['Project end date', ['date']], timeStart: ['Preferred start time', ['time']], timeEnd: ['Preferred end time', ['time']], location: ['Location', ['text', 'textarea']], budget: ['Budget', ['text', 'number', 'select']], brief: ['Project brief', ['text', 'textarea']], deliverables: ['Deliverables', ['text', 'textarea', 'select', 'multiselect']], reference: ['Reference links', ['url', 'textarea']] });
 const STAGES = Object.freeze({ new: 'New', reviewing: 'Reviewing', qualified: 'Qualified', booked: 'Booked', closed: 'Closed' });
+const CLIENT_SAVE_ERRORS = Object.freeze({
+  PROJECT_BOOKING_CLIENT_IDENTITY_REQUIRED: 'This request needs a name and email before it can become a client.',
+  PROJECT_BOOKING_CLIENT_MATCH_AMBIGUOUS: 'More than one ChicagoShots contact has this email. Review those records in CRM.',
+  PROJECT_BOOKING_CLIENT_MATCH_NOT_ACTIVE: 'This email belongs to a prospect or inactive contact. Review that contact in ChicagoShots CRM.',
+  PROJECT_BOOKING_CLIENT_LINK_CHANGED: 'The client previously saved from this request could not be verified. Check ChicagoShots CRM.',
+  PROJECT_BOOKING_CLIENT_SOURCE_CHANGED: 'The saved request changed. Refresh requests and review its contact details.',
+  PROJECT_BOOKING_CONFLICT: 'The saved request changed. Refresh requests and review its contact details.',
+});
 const mounted = new WeakMap();
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
@@ -73,7 +82,7 @@ export function createProjectBookingClient(options) {
   function destroy() { if (disposed) return; disposed = true; requests.forEach(controller => controller.abort()); requests.clear(); EVENTS.forEach(event => eventTarget?.removeEventListener(event, destroy)); eventTarget?.removeEventListener('storage', check); onInvalidate(); }
   function check() { if (!active()) destroy(); }
   EVENTS.forEach(event => eventTarget?.addEventListener(event, destroy)); eventTarget?.addEventListener('storage', check);
-  async function request(path = '', body) {
+  async function request(path = '', body, clientSave = false) {
     if (!active()) { destroy(); throw invalid(); }
     const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 20000); requests.add(controller);
     try {
@@ -93,7 +102,16 @@ export function createProjectBookingClient(options) {
       if (!active()) { destroy(); throw invalid(); }
       const bytes = new Uint8Array(size); let offset = 0; for (const chunk of chunks) { bytes.set(chunk, offset); offset += chunk.length; }
       let raw; try { raw = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes)); } catch { throw invalid(); }
-      if (!response.ok || raw?.ok !== true) throw Object.assign(new Error(({ 400: 'Check the title, fields and choices before saving.', 401: 'Sign in again to manage this form.', 403: 'Current workspace manager access is required.', 409: 'The saved form changed. Refresh and review it; your edits are kept.', 429: 'Please wait before trying again.' })[response.status] || 'The result could not be verified. Refresh to check saved settings before retrying.'), { status: response.status });
+      if (!response.ok || raw?.ok !== true) {
+        const code = clientSave && Object.hasOwn(CLIENT_SAVE_ERRORS, raw?.code) ? raw.code : '';
+        const fallback = ({
+          400: clientSave ? 'Check the company name before saving the client.' : 'Check the title, fields and choices before saving.',
+          409: clientSave ? 'The client save could not be confirmed.' : 'The saved form changed. Refresh and review it; your edits are kept.',
+          429: 'Please wait before trying again.',
+        })[response.status] || 'The result could not be verified. Refresh to check saved settings before retrying.';
+        throw Object.assign(new Error(CLIENT_SAVE_ERRORS[code] || fallback), { status: response.status, ...(code ? {code} : {}) });
+      }
+      if (clientSave) return raw;
       if (body === undefined && path.startsWith('/submissions/')) {
         if (raw.tenant_id !== tenant || !integer(raw.version) || typeof raw.canManage !== 'boolean') throw invalid();
         const submission = submissionDetails(raw.submission); if (submission.id !== path.slice('/submissions/'.length)) throw invalid();
@@ -105,6 +123,22 @@ export function createProjectBookingClient(options) {
   }
   return { active, destroy, load: () => request(), more: offset => { if (!integer(offset, 1000)) throw invalid(); return request('/submissions?offset=' + offset); }, detail: id => { if (!opaque(id)) throw invalid(); return request('/submissions/' + id); },
     stage: (id, fields) => { if (!opaque(id) || !opaque(fields.requestId) || !Object.hasOwn(STAGES,fields.stage) || !integer(fields.expectedVersion) || fields.expectedVersion < 1) throw invalid(); return request('/submissions/' + id + '/status', fields); },
+    async saveClient(submissionId, fields, expectedFormVersion) {
+      if (!opaque(submissionId) || !integer(fields?.expectedRevision) || fields.expectedRevision < 1 ||
+          !digest(fields.formDigest) || !digest(fields.contentHash) || !integer(expectedFormVersion) ||
+          expectedFormVersion < 1 || (fields.company !== undefined && !text(fields.company, 160))) throw invalid();
+      const { expectedRevision, formDigest, contentHash, company } = fields;
+      const raw = await request('/submissions/' + submissionId + '/client', {
+        expectedRevision, formDigest, contentHash, ...(company ? { company } : {}),
+      }, true);
+      const source = raw.source;
+      if (!active() || raw.tenant_id !== tenant || raw.canManage !== true ||
+          !isProjectHandoffClientId(raw.contactId) ||
+          !['created', 'matched'].includes(raw.result) || source?.submissionId !== submissionId ||
+          source.formVersion !== expectedFormVersion || source.revision !== expectedRevision ||
+          source.formDigest !== formDigest || source.contentHash !== contentHash) throw invalid();
+      return freeze({ contactId: raw.contactId, result: raw.result });
+    },
     saveDraft: (form, expectedVersion) => request('/draft', { expectedVersion, form }), publish: (draftDigest, expectedVersion) => request('/publish', { expectedVersion, draftDigest }), pause: (enabled, expectedVersion) => request('/pause', { expectedVersion, enabled }) };
 }
 

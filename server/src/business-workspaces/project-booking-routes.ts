@@ -10,6 +10,7 @@ import { ProjectBookingError, projectFail as fail, ProjectOpaque, ProjectDigest,
 import { createProjectBookingStore, type ProjectBookingStoreOptions } from "./project-booking-storage.js";
 import { createProjectBookingService, type ProjectBookingService } from "./project-booking-service.js";
 import { createNativeProjectCalendarConfirmation } from "./project-calendar-routes.js";
+import { linkProjectBookingClient } from "./project-booking-client-link.js";
 export type ProjectBookingRouteOptions = { root?: string; encryption?: ProjectBookingStoreOptions["encryption"]; now?: () => number;
   authorize?: (request: FastifyRequest, reply: FastifyReply) => AccessSession | undefined; loadCurrentSession?: typeof loadCurrentGmailMailboxSession;
   canWrite?: (actor: ProjectBookingActor) => Promise<boolean>; allowedOrigins?: string[]; publicOrigins?: string[];
@@ -75,6 +76,15 @@ export function registerProjectBookingRoutes(app: FastifyInstance, options: Proj
   app.post(PROJECT_BOOKING_PRIVATE_PATH+"/publish",{logLevel:"silent",bodyLimit:4096,onSend},privateRoute(true,({service,actor},r)=>{empty.parse(r.query);const b=z.object({expectedVersion:version,draftDigest:ProjectDigest}).strict().parse(r.body);return service.publish(actor,b.expectedVersion,b.draftDigest);}));
   app.post(PROJECT_BOOKING_PRIVATE_PATH+"/pause",{logLevel:"silent",bodyLimit:4096,onSend},privateRoute(true,({service,actor},r)=>{empty.parse(r.query);const b=z.object({expectedVersion:version,enabled:z.boolean()}).strict().parse(r.body);return service.pause(actor,b.expectedVersion,b.enabled);}));
   app.post(PROJECT_BOOKING_PRIVATE_PATH+"/submissions/:id/status",{logLevel:"silent",bodyLimit:4096,onSend},privateRoute(true,({service,actor},r)=>{empty.parse(r.query);return service.stage(actor,z.object({id:ProjectOpaque}).strict().parse(r.params).id,r.body);}));
+  app.post(PROJECT_BOOKING_PRIVATE_PATH + "/submissions/:id/client", { logLevel: "silent", bodyLimit: 4096, onSend }, privateRoute(true, ({ service, actor }, request) => {
+    empty.parse(request.query);
+    const { id } = z.object({ id: ProjectOpaque }).strict().parse(request.params);
+    return service.linkClient(actor, id, request.body, async (manager, source, company, admit) => {
+      const { prisma: db } = await import("../access/prisma-runtime.js");
+      if (!db) fail();
+      return linkProjectBookingClient(db, manager, source, company, admit);
+    });
+  }));
   const rates = new Map<string, { start: number; count: number }>();
   function limit(request: FastifyRequest, mutation: boolean) { const at = now(), window = mutation ? 3600000 : 600000, max = mutation ? 30 : 300;
     for (const [k, row] of rates) if (row.start + 3600000 <= at) rates.delete(k);
