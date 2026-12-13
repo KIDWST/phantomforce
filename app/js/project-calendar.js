@@ -1,4 +1,4 @@
-import { createProjectOwnerTransport,projectOwnerOpaque as opaque,projectOwnerDigest as digest,projectOwnerText as text,projectOwnerInteger as integer,projectOwnerStamp as stamp,projectOwnerEscape as esc,projectOwnerFreeze as freeze,projectOwnerNonce as nonce,projectOwnerContract as invalid } from './project-owner-client.js?v=phantom-live-20261213-378';
+import { createProjectOwnerTransport,projectOwnerOpaque as opaque,projectOwnerDigest as digest,projectOwnerText as text,projectOwnerInteger as integer,projectOwnerStamp as stamp,projectOwnerEscape as esc,projectOwnerFreeze as freeze,projectOwnerNonce as nonce,projectOwnerContract as invalid } from './project-owner-client.js?v=phantom-live-20261213-379';
 const mounted=new WeakMap(),BASE='/api/business-workspaces/project-calendar',CALLBACK='https://app.phantomforce.online/app/google-mailbox-callback.html';
 const validGoogleClientId = value => text(value, 300) && /^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/u.test(value);
 const validGoogleClientSecret = value => text(value, 4096) && /^[\x21-\x7e]{8,4096}$/u.test(value);

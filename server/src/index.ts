@@ -18,7 +18,7 @@ import { z } from "zod";
 import { CHICAGOSHOTS_TENANT_ID, authorizedBusinessWorkspaces, databaseBusinessWorkspaces, bindBusinessRequest, businessAssistantContext, businessCanManage, businessError, businessHermesEnvironment, businessProfile, selectedBusinessTenant } from "./business-workspaces/business-scope.js";
 import { createBusinessRecord, importBusinessGear, listBusinessRecords, saveCompletedClientWork, startClientProject, updateBusinessRecord } from "./business-workspaces/business-records.js";
 import { readClientBusinessHistory } from "./business-workspaces/client-business-history.js";
-import { readStudioPriorities, registerChicagoShotsUnbilledProjectsRoute } from "./business-workspaces/studio-priorities.js";
+import { registerChicagoShotsStudioPrioritiesRoute, registerChicagoShotsUnbilledProjectsRoute } from "./business-workspaces/studio-priorities.js";
 import { readChicagoShotsProjectFinances } from "./business-workspaces/chicagoshots-project-finances.js";
 import { readChicagoShotsProjectAccountingExport } from "./business-workspaces/chicagoshots-project-accounting-export.js";
 import { readChicagoShotsJobFinanceReport } from "./business-workspaces/chicagoshots-job-finance-report.js";
@@ -1255,21 +1255,7 @@ app.get("/api/business-workspaces/records", async (request, reply) => {
   return { ok: true, tenant_id: tenantId, canManage: businessCanManage(session, tenantId), records: await listBusinessRecords(tenantId) };
 });
 
-app.get("/api/business-workspaces/chicagoshots/studio-priorities", {
-  onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
-}, async (request, reply) => {
-  const session = requireAccessSession(request, reply);
-  if (!session) return reply;
-  const tenantId = selectedBusinessTenant(session);
-  if (tenantId !== CHICAGOSHOTS_TENANT_ID) return reply.code(403).send({ ok: false, error: "business_scope_mismatch" });
-  const canManageBilling = businessCanManage(session, tenantId);
-  const role = session.memberships?.find(membership => membership.orgId === tenantId)?.role ?? session.orgRole;
-  if (!canManageBilling && role !== "member") {
-    return reply.code(403).send({ ok: false, error: "studio_staff_required" });
-  }
-  return { ok: true, tenant_id: tenantId, ...await readStudioPriorities({ canManageBilling }) };
-});
-
+registerChicagoShotsStudioPrioritiesRoute(app);
 registerChicagoShotsUnbilledProjectsRoute(app);
 
 const ChicagoShotsJobFinanceQuery = z.object({

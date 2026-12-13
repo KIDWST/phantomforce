@@ -1,5 +1,5 @@
-import { createProjectCalendarClient, projectCalendarTimeChoices } from "./project-calendar.js?v=phantom-live-20261213-378";
-import { studioScheduleWindow } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-378";
+import { createProjectCalendarClient, projectCalendarTimeChoices } from "./project-calendar.js?v=phantom-live-20261213-379";
+import { studioScheduleWindow } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-379";
 
 const REFRESH_MS = 5 * 60 * 1000;
 const SCOPE_EVENTS = ["pf:business-switch-start", "pf:session-change", "pagehide"];

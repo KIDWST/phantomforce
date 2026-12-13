@@ -48,12 +48,13 @@ const invoiceOriginalMode=process.argv.includes('--invoice-original');
 const nativeInvoiceImport=process.argv.includes('--native-invoice-import');
 const invoiceCompletedWork=process.argv.includes('--invoice-completed-work');
 const chicagoQuoteFollowups=process.argv.includes('--chicagoshots-quote-followups');
+const studioQuoteFollowups=process.argv.includes('--chicagoshots-studio-quote-followups');
 const chicagoProjectQuote=process.argv.includes('--chicagoshots-project-quote');
 const chicagoQuoteInvoicing=process.argv.includes('--chicagoshots-quote-invoicing');
 const chicagoQuotes=process.argv.includes('--chicagoshots-quotes')||chicagoQuoteInvoicing;
 const firstProjectMember={...scopes[0],key:'chicagoshots-member',orgRole:'member'};
 const firstProjectAdmin={...scopes[0],key:'chicagoshots-admin',orgRole:'admin'};
-const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview||invoiceOriginalMode||nativeInvoiceImport||invoiceCompletedWork||verifiedPaidInvoices||chicagoQuotes||chicagoProjectQuote||chicagoQuoteFollowups?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
+const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview||invoiceOriginalMode||nativeInvoiceImport||invoiceCompletedWork||verifiedPaidInvoices||chicagoQuotes||chicagoProjectQuote||chicagoQuoteFollowups||studioQuoteFollowups?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
 const releaseFirstProjectRecords=new Set();
 let firstProjectSource='ready';
 
@@ -654,6 +655,7 @@ const followupSentOn='2026-12-11';
 const followupReference='Synthetic sent message Q-901';
 const followupRevisedReference='Synthetic sent message Q-901 revision';
 let followupRows=[],followupRevision=0,followupLoseAck=false,followupListUnavailable=false;
+let studioFollowupItems=[],holdStudioFollowupList=false,releaseStudioFollowupList=null;
 
 function followupQuote(id,client,status) {
  const terms={client,contact:'',priceMinor:125037,currency:'USD',scope:quoteAuditScope,timeline:quoteAuditTimeline};
@@ -688,7 +690,7 @@ const server=createServer((req,res)=>{
    const target=quoteDraftVersionChanged?{...quoteDraftProject,version:2,updatedAt:'2026-12-12T20:00:00.000Z'}:quoteDraftProject;
    return json(200,{ok:true,tenant_id:tenant,canManage:scope.orgRole!=='member',records:[quoteDraftSibling,quoteDraftUnlinked,target]});
  }
- if(chicagoQuoteFollowups&&/^\/api\/proposals(?:\/|$)/u.test(u.pathname)){
+ if((chicagoQuoteFollowups||studioQuoteFollowups)&&/^\/api\/proposals(?:\/|$)/u.test(u.pathname)){
    const scoped=authorization==='Bearer synthetic-'+scope.key&&scope.tenant===workflowTenant&&
      tenant===workflowTenant&&req.headers['x-phantomforce-business']===workflowTenant&&
      req.headers['x-phantomforce-session']==='synthetic-'+scope.key;
@@ -700,6 +702,13 @@ const server=createServer((req,res)=>{
      proposals:followupRows,audit:[],updatedAt:quoteAuditAt,updatedBy:quoteAuditEditor,checksum:'0'.repeat(64)});
    if(u.pathname==='/api/proposals'&&req.method==='GET'){
      assert.equal(u.searchParams.get('tenant_id'),tenant);
+     if(studioQuoteFollowups&&holdStudioFollowupList){
+       holdStudioFollowupList=false;
+       entry.fixture='chicagoshots-followup-list-held';
+       const saved=structuredClone(document());
+       releaseStudioFollowupList=()=>{if(!res.destroyed)json(200,{ok:true,tenant_id:tenant,document:saved});};
+       return;
+     }
      entry.fixture=followupListUnavailable?'chicagoshots-followup-list-unavailable':'chicagoshots-followup-list';
      return followupListUnavailable?json(503,{ok:false,error:'synthetic_followup_source_unavailable'})
        :json(200,{ok:true,tenant_id:tenant,document:document()});
@@ -1789,7 +1798,7 @@ const server=createServer((req,res)=>{
      rows:Array.from({length:14},(_,index)=>[new Date(Date.UTC(2026,10,25+index)).toISOString().slice(0,10),index<7?10:12,index<7?100:120])};
    return ok({ok:true,tenant_id:tenant,canManage:true,connection:{state:'ready',version:1,selectedBrand:brand,brands:[brand],networks:['instagram'],lastRefreshedAt:report.observedAt,pending:false},report,reports:[report]});
  }
- if(operatingOverview&&u.pathname==='/phantom-ai/ops/chicagoshots/studio')return ok({
+ if((operatingOverview||studioQuoteFollowups)&&u.pathname==='/phantom-ai/ops/chicagoshots/studio')return ok({
    ok:true,tenant_id:tenant,crm:{summary:{contacts_total:31,organizations_total:24,open_pipeline_value:12100,
      follow_ups_due_or_ready:5,follow_ups_overdue:2}},inquiries:{new:3,total:8,recent:[]},approvals:{pending_total:2},
  });
@@ -1838,6 +1847,19 @@ const server=createServer((req,res)=>{
      activity:{observedAt:'2026-12-13T05:20:00.000Z',from:websiteActivityFrom,through:websiteActivityThrough,timeZone:'UTC',
        atCapacity:websiteMetricsMode==='capped',days},
    });
+ }
+ if(studioQuoteFollowups&&u.pathname===studioPrioritiesPath){
+   const scoped=authorization==='Bearer synthetic-'+scope.key&&scope.tenant===workflowTenant&&
+     req.method==='GET'&&req.headers['x-phantomforce-business']===workflowTenant&&
+     req.headers['x-phantomforce-session']==='synthetic-'+scope.key;
+   if(!scoped)return json(403,{ok:false,error:'synthetic_priority_role_required'});
+   const canManageBilling=scope.orgRole!=='member';
+   const empty={count:0,items:[]};
+   entry.fixture=canManageBilling?'studio-quote-priorities-manager':'studio-quote-priorities-staff';
+   return json(200,{ok:true,tenant_id:tenant,today:deliveryQueueToday,through:deliveryQueueThrough,canManageBilling,
+     dueProjects:empty,dueDeliveries:empty,unbilledWork:canManageBilling?empty:null,
+     invoiceDrafts:canManageBilling?empty:null,overdueInvoices:canManageBilling?empty:null,
+     awaitingQuotes:canManageBilling?{count:studioFollowupItems.length,items:studioFollowupItems.slice(0,3)}:null});
  }
  if(operatingOverview&&u.pathname===studioPrioritiesPath){
    entry.scopedStudioPriorityRead=scope===scopes[0]&&req.method==='GET'&&
@@ -2909,7 +2931,7 @@ async function auditState(){return evaluate('(()=>{'+visibleCode+"const root=doc
 try{
  const profile=path.join(artifacts,'browser-profile');mkdirSync(profile);browser=spawn(chromePath,['--headless=new','--remote-debugging-port=0','--remote-allow-origins=*','--user-data-dir='+profile,'--disable-gpu','--disable-extensions','--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check','about:blank'],{windowsHide:true,stdio:'ignore'});const portFile=path.join(profile,'DevToolsActivePort');for(let i=0;i<100&&!existsSync(portFile);i++)await pause(80);assert.ok(existsSync(portFile));const debug='http://127.0.0.1:'+readFileSync(portFile,'utf8').split('\n')[0],target=await fetch(debug+'/json/new?about:blank',{method:'PUT'}).then(r=>r.json());cdp=connect(target.webSocketDebuggerUrl);await cdp.send('Page.enable');await cdp.send('Runtime.enable');await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*'}]});await cdp.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
  const seed="(()=>{if(location.pathname!=='/app/index.html')return;const key=new URLSearchParams(location.search).get('auditScope'),scope="+JSON.stringify(auditScopes)+".find(s=>s.key===key);if(!scope)return;localStorage.clear();sessionStorage.clear();localStorage.setItem('pf.session.v3',JSON.stringify({role:'admin',name:'Isolated audit owner',label:'Synthetic workspace audit',ws:scope.tenant,sessionId:'synthetic-'+key,database:true,orgId:scope.tenant,orgRole:scope.orgRole||'owner',workspaceProfile:'business',businessProfile:scope.profile,isSuperAdmin:scope.operator,canManageAccess:scope.operator,memberships:[{orgId:scope.tenant,orgName:scope.operator?'PhantomForce':'ChicagoShots',role:scope.orgRole||'owner'}]}));sessionStorage.setItem('pf.live.sessionToken.v1','synthetic-'+key);window.__auditPrompts=[];window.prompt=message=>{__auditPrompts.push(String(message));return null};window.confirm=()=>false;window.open=()=>null;const realFetch=window.fetch.bind(window);window.fetch=(input,init)=>{const url=new URL(typeof input==='string'?input:input.url,location.href);if(url.origin!==location.origin)return Promise.resolve(new Response('{\"ok\":false}',{status:503,headers:{'content-type':'application/json'}}));return realFetch(input,init)};})();";
- await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff||calendarProjectDraft||projectAccountingRoundTrip||unbilledWorkQueue||documentInvoiceReview||invoiceCompletedWork||verifiedPaidInvoices||chicagoQuotes||chicagoQuoteFollowups)?`;(()=>{
+ await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff||calendarProjectDraft||projectAccountingRoundTrip||unbilledWorkQueue||documentInvoiceReview||invoiceCompletedWork||verifiedPaidInvoices||chicagoQuotes||chicagoQuoteFollowups||studioQuoteFollowups)?`;(()=>{
    const RealDate=window.Date, instant=RealDate.parse(${JSON.stringify(studioSchedule?scheduleClock:(projectCalendarHandoff||calendarProjectDraft)?handoffClock:'2026-12-13T05:30:00.000Z')});
    window.Date=new Proxy(RealDate,{
      apply:()=>new RealDate(instant).toString(),
@@ -4431,6 +4453,137 @@ try{
     screenshot:composerCapture,originalRequest:originalRequestCapture,restoredProject:restoredProjectCapture});
  }
 
+ if(studioQuoteFollowups)for(const [width,identity] of [[390,scopes[0]],[1440,firstProjectAdmin]]){
+  const before=calls.length,beforeErrors=pageErrors.length;
+  const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
+  const click=selector=>evaluate(node(selector)+'.click()');
+  const priorities='[data-cs-priorities]';
+  const row=id=>`[data-cs-priority-quote="${id}"]`;
+  const card=id=>`[data-cs-quote-id="${id}"]`;
+  const queueAction='[data-cs-open-awaiting-quotes]';
+  const pressed=filter=>`[data-cs-quote-filter="${filter}"][aria-pressed="true"]`;
+  const onStudio="location.hash==='#page/chicagoshots'",onMoney="location.hash==='#page/money'";
+  const staleNotice=node('[data-cs-quotes] [role="status"]')+'?.textContent.includes("That quote version is no longer awaiting reply.")';
+  const writes=()=>calls.slice(before).filter(call=>call.method!=='GET'&&
+    /^\/(?:api\/(?:proposals|invoices|finance)|phantom-ai\/ops.*send)/u.test(call.path));
+  const quoteReads=()=>calls.slice(before).filter(call=>call.method==='GET'&&call.path==='/api/proposals');
+  const shown=()=>evaluate('[...document.querySelectorAll("[data-cs-quote-id]")].map(node=>node.dataset.csQuoteId)');
+  const openStudio=key=>cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+key+'&studioQuotes='+width+'#page/chicagoshots'});
+  const backToStudio=async()=>{
+   await evaluate('history.back()');
+   await until(onStudio+'&&'+node(queueAction)+'&&'+node(row(followupOlderId)),
+     'Back to Studio restores the live priorities list');
+  };
+  const older=followupQuote(followupOlderId,'Synthetic oldest sent quote','sent');
+  const other=followupQuote(followupMainId,'Synthetic second sent quote','sent');
+  older.sentReceipts=[followupSentReceipt(older,older.versions[0],'2026-12-09','Synthetic private message E-10')];
+  other.sentReceipts=[followupSentReceipt(other,other.versions[0],'2026-12-11','Synthetic private message E-11')];
+  followupRows=[other,older,followupQuote(followupLegacyId,'Synthetic unverified send','sent'),
+    followupQuote(followupReadyId,'Synthetic ready quote','sent-ready')];
+  followupRevision=1;followupListUnavailable=false;holdStudioFollowupList=false;releaseStudioFollowupList=null;
+  studioFollowupItems=[older,other].map(quote=>({id:quote.id,versionId:quote.activeVersionId,
+    buyer:quote.client,title:null,sentOn:quote.sentReceipts[0].sentOn}));
+
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await openStudio(identity.key);
+  await until(onStudio+'&&'+node(queueAction)+'&&'+node(row(older.id))+'&&'+node(row(other.id)),
+    'Studio loads the two verified quote priorities with a native queue action');
+  assert.deepEqual(await evaluate('[...document.querySelectorAll("'+priorities+' [data-cs-priority-quote]")].map(node=>node.dataset.csPriorityQuote)'),
+    [older.id,other.id],'Studio displays the server-ordered oldest quote first');
+  assert.ok(await evaluate(node(row(older.id))+'.textContent.includes('+JSON.stringify(older.client)+')'));
+  assert.equal(await evaluate(node(row(older.id)+' time')+'.dateTime'),older.sentReceipts[0].sentOn);
+  assert.ok(!await evaluate(node(priorities)+'.textContent.includes("Synthetic private message")'));
+  assert.deepEqual(quoteReads(),[],'Studio uses the minimal priorities feed');
+  await evaluate(node(row(other.id))+'.scrollIntoView({block:"center"})');
+  const studioCapture=await capture('studio-awaiting-quotes-'+width);
+  await click(row(other.id));
+  await until(onMoney+'&&'+node(pressed('awaiting'))+'&&document.activeElement==='+node(card(other.id)),
+    'Selecting a Studio quote focuses that exact current version in the filtered Accounting queue');
+  assert.deepEqual(await shown(),[older.id,other.id]);
+  assert.equal(quoteReads().length,1,'The exact handoff uses one freshly scoped proposal GET');
+  assert.ok(await evaluate('(()=>{const top='+node(card(other.id)+' h4')+'.getBoundingClientRect().top;return top>=0&&top<innerHeight;})()'),
+    'The saved quote heading is in view when its card receives focus');
+  assert.equal(await evaluate('getComputedStyle('+node(card(other.id))+').outlineStyle'), 'solid',
+    'The selected quote is visibly distinguished even when other cards are in view');
+  const accountingCapture=await capture('studio-exact-awaiting-quote-'+width);
+  await backToStudio();
+
+  const revisedTerms={...older,scope:['Synthetic revised commercial terms']};
+  const revised={...syntheticQuoteVersion(revisedTerms,2),id:older.id+'-v2'};
+  older.scope=revisedTerms.scope;
+  older.activeVersionId=revised.id;
+  older.versions.push(revised);
+  older.sentReceipts.push(followupSentReceipt(older,revised,'2026-12-09','Synthetic newer private send evidence'));
+  followupRevision++;
+  await click(row(older.id));
+  await until(onMoney+'&&'+node(pressed('awaiting'))+'&&'+staleNotice+'&&document.activeElement==='+node(pressed('awaiting')),
+    'A Studio preview cannot focus a newer version of the same saved quote');
+  assert.ok(await evaluate(node(card(older.id))+'.textContent.includes("Version 2")'),
+    'The fresh queue may show the current verified version for manual review');
+  await backToStudio();
+
+  other.status='lost';followupRevision++;
+  await click(row(other.id));
+  await until(onMoney+'&&'+node(pressed('awaiting'))+'&&'+staleNotice+'&&document.activeElement==='+node(pressed('awaiting')),
+    'A quote closed since Studio loaded is no longer in the Awaiting reply queue');
+  assert.deepEqual(await shown(),[older.id]);
+  await backToStudio();
+
+  followupListUnavailable=true;
+  await click(row(older.id));
+  await until(onMoney+'&&'+node('[data-cs-quotes] [role="alert"]')+'&&!'+node('[data-cs-quote-filter="awaiting"]'),
+    'An unavailable read exposes neither older quote details nor an authoritative queue count');
+  assert.deepEqual(await shown(),[]);
+  followupListUnavailable=false;
+  await click('[data-cs-quote-refresh]');
+  await until(onMoney+'&&'+node(pressed('awaiting'))+'&&'+staleNotice+'&&document.activeElement==='+node(pressed('awaiting')),
+    'Retry rechecks the handoff against the current version and filters the fresh list');
+  await backToStudio();
+
+  const beforeQueue=quoteReads().length;
+  await click(queueAction);
+  await until(onMoney+'&&'+node(pressed('awaiting'))+'&&document.activeElement==='+node(pressed('awaiting')),
+    'The Studio queue action starts in Awaiting reply and focuses its filter');
+  assert.equal(quoteReads().length,beforeQueue+1);
+  assert.deepEqual(await shown(),[older.id]);
+  assert.ok(!await evaluate(staleNotice));
+  await backToStudio();
+  await evaluate('history.forward()');
+  await until(onMoney+'&&'+node(pressed('all'))+'&&'+node(card(other.id)),
+    'Normal Accounting navigation does not replay the previous Studio filter or quote focus');
+  await backToStudio();
+
+  holdStudioFollowupList=true;
+  await click(queueAction);
+  for(let i=0;i<120&&!releaseStudioFollowupList;i++)await pause(20);
+  assert.equal(typeof releaseStudioFollowupList,'function','A pending proposal GET is held before authorization changes');
+  assert.deepEqual(await shown(),[],'The previous Accounting results stay cleared while the fresh read is pending');
+  await evaluate(`(async()=>{
+    const {ctx,session}=await import('/app/js/store.js?v='+window.PHANTOM_BUILD);
+    const next={...ctx.session,sessionId:'synthetic-quote-session-rotated',userId:'synthetic-quote-user-rotated'};
+    if(${width}!==390){
+      window.dispatchEvent(new Event('pf:business-switch-start'));
+      next.orgId=next.ws='phantomforce-internal';
+    }
+    ctx.session=next;
+    session.set({...next,token:'synthetic-quote-session-rotated'});
+  })()`);
+  releaseStudioFollowupList();releaseStudioFollowupList=null;
+  await pause(120);
+  assert.deepEqual(await shown(),[],'A prior sign-in or workspace cannot populate a delayed Studio handoff');
+  assert.ok(!await evaluate(node(pressed('awaiting'))));
+
+  await openStudio(firstProjectMember.key);
+  await until(onStudio+'&&'+node(priorities+'[aria-busy="false"]'),
+    'ChicagoShots staff can load Studio priorities without private quote access');
+  assert.ok(!await evaluate(node(row(older.id))+'||'+node(queueAction)));
+  assert.ok(calls.slice(before).some(call=>call.fixture==='studio-quote-priorities-staff'));
+  assert.deepEqual(writes(),[],'Opening the quote and filtered queue never writes or sends');
+  assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+  results.push({scope:identity.key,width,route:'chicagoshots-studio-quote-followups',health:'passed',
+    screenshot:studioCapture,focusedQuote:accountingCapture});
+ }
+
  if(chicagoQuoteFollowups)for(const [width,identity] of [[390,scopes[0]],[1440,firstProjectAdmin]]){
   const before=calls.length,beforeErrors=pageErrors.length;
   const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
@@ -5648,7 +5801,7 @@ try{
   assert.ok(await evaluate('window.__legacyRouteBody===document.querySelector("[data-workspace-page-body]")'),'Legacy route normalization must not cause repeated remounts');
   const state=await auditState();assert.ok(state.bodyLength>60&&state.overflow===0);results.push({scope:scope.key,width,route:'legacy-bookings',destination:expected,health:'rendered',...state,screenshot:await capture(scope.key+'-'+width+'-legacy-bookings')});
  }
- if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview&&!invoiceOriginalMode&&!nativeInvoiceImport&&!invoiceCompletedWork&&!verifiedPaidInvoices&&!chicagoQuotes&&!chicagoProjectQuote&&!chicagoQuoteFollowups)for(const scope of inventory)for(const width of[1440,390]){
+ if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview&&!invoiceOriginalMode&&!nativeInvoiceImport&&!invoiceCompletedWork&&!verifiedPaidInvoices&&!chicagoQuotes&&!chicagoProjectQuote&&!chicagoQuoteFollowups&&!studioQuoteFollowups)for(const scope of inventory)for(const width of[1440,390]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key});await until("!document.querySelector('[data-phantom]')?.hidden&&document.querySelectorAll('[data-nav-id]').length>0",'Shell did not open: '+scope.key);await pause(850);
   const nav=await evaluate("(()=>{const seen=new Set();return [...document.querySelectorAll('.sidebar [data-nav-id]')].filter(e=>!e.disabled&&!e.hasAttribute('aria-disabled')&&!seen.has(e.dataset.navId)&&seen.add(e.dataset.navId)).map(e=>({id:e.dataset.navId,label:e.textContent.trim()}));})()");writeFileSync(path.join(artifacts,scope.key+'-'+width+'-nav.json'),JSON.stringify(nav,null,2));console.log(JSON.stringify({progress:'inventory',scope:scope.key,width,routes:nav.map(n=>n.id),fixtureOnly:true}));
   for(const [index,item]of nav.entries()){

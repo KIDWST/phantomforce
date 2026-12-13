@@ -5,7 +5,8 @@ import { getFinanceLedger } from "../finance/finance-ledger-store.js";
 import { chicagoDate, invoicePayments, matchedPaymentTotal, recordedDate } from "../finance/invoice-payment-evidence.js";
 import { getInvoiceDocument, type Invoice } from "../finance/invoice-store.js";
 import { CHICAGOSHOTS_DELIVERY_STAGES, CHICAGOSHOTS_PROJECT_STAGES, listBusinessRecords, type BusinessRecord } from "./business-records.js";
-import { businessCanManage, CHICAGOSHOTS_TENANT_ID } from "./business-scope.js";
+import { readProposalDocument } from "../proposals/proposal-store.js";
+import { businessCanManage, CHICAGOSHOTS_TENANT_ID, selectedBusinessTenant } from "./business-scope.js";
 
 const activeProjectStages = new Set<string>(CHICAGOSHOTS_PROJECT_STAGES.filter(stage => stage !== "complete"));
 const activeDeliveryStages = new Set<string>(CHICAGOSHOTS_DELIVERY_STAGES.filter(stage => stage !== "complete"));
@@ -103,23 +104,56 @@ export function registerChicagoShotsUnbilledProjectsRoute(app: FastifyInstance, 
   });
 }
 
-export async function readStudioPriorities(options: {
-  canManageBilling: boolean;
-  asOf?: Date;
-  projectsRoot?: string;
-  invoicesRoot?: string;
-  ledgerRoot?: string;
-}) {
+const quotePreviewId = z.string().regex(/^[a-z0-9_-]{1,120}$/iu);
+
+async function readAwaitingQuotes(today: string, root?: string) {
+  const tenantId = CHICAGOSHOTS_TENANT_ID;
+  const document = await readProposalDocument(tenantId, root, { strictQuoteFollowUps: true });
+  const rows = (document?.proposals ?? []).flatMap(quote => {
+    if (quote.tenantId !== tenantId || quote.pkg !== "custom" || quote.status !== "sent" || quote.acceptanceReceipt) return [];
+    const version = quote.versions.find(candidate => candidate.id === quote.activeVersionId);
+    const receipt = version && quote.sentReceipts?.find(candidate =>
+      candidate.tenantId === tenantId && candidate.proposalId === quote.id &&
+      candidate.versionId === version.id && candidate.payloadHash === version.payloadHash);
+    if (!version || !receipt || receipt.sentOn > today) return [];
+    return [{ id: quotePreviewId.parse(quote.id), versionId: quotePreviewId.parse(version.id),
+      buyer: version.client, title: version.projectSource?.title ?? null, sentOn: receipt.sentOn }];
+  });
+  rows.sort((left, right) => left.sentOn.localeCompare(right.sentOn) || left.id.localeCompare(right.id));
+  return priorityLane(rows);
+}
+
+type StudioPrioritySourceOptions = UnbilledProjectSourceOptions & { ledgerRoot?: string; proposalsRoot?: string };
+
+export function registerChicagoShotsStudioPrioritiesRoute(app: FastifyInstance, options: StudioPrioritySourceOptions = {}) {
+  app.get("/api/business-workspaces/chicagoshots/studio-priorities", {
+    onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+  }, async (request, reply) => {
+    const session = requireAccessSession(request, reply);
+    if (!session) return reply;
+    const tenantId = selectedBusinessTenant(session);
+    if (tenantId !== CHICAGOSHOTS_TENANT_ID) return reply.code(403).send({ ok: false, error: "business_scope_mismatch" });
+    const canManageBilling = businessCanManage(session, tenantId);
+    const role = session.memberships?.find(membership => membership.orgId === tenantId)?.role ?? session.orgRole;
+    if (!canManageBilling && role !== "member") {
+      return reply.code(403).send({ ok: false, error: "studio_staff_required" });
+    }
+    return { ok: true, tenant_id: tenantId, ...await readStudioPriorities({ ...options, canManageBilling }) };
+  });
+}
+
+export async function readStudioPriorities(options: StudioPrioritySourceOptions & { canManageBilling: boolean }) {
   const { canManageBilling, asOf = new Date() } = options;
   const tenantId = CHICAGOSHOTS_TENANT_ID;
   const today = chicagoDate(asOf);
   const horizon = new Date(today + "T00:00:00Z");
   horizon.setUTCDate(horizon.getUTCDate() + 7);
   const through = horizon.toISOString().slice(0, 10);
-  const [projectSource, invoiceSource, ledgerSource] = await Promise.allSettled([
+  const [projectSource, invoiceSource, ledgerSource, quoteSource] = await Promise.allSettled([
     listBusinessRecords(tenantId, options.projectsRoot),
     canManageBilling ? getInvoiceDocument(tenantId, "system", options.invoicesRoot, { strictScope: true }) : null,
     canManageBilling ? getFinanceLedger(tenantId, "system", options.ledgerRoot, { strictScope: true, strictMatchedPayment: true }) : null,
+    canManageBilling ? readAwaitingQuotes(today, options.proposalsRoot) : null,
   ]);
 
   const records = projectSource.status === "fulfilled" ? projectSource.value : null;
@@ -163,5 +197,6 @@ export async function readStudioPriorities(options: {
     unbilledWork: unbilledWork ? priorityLane(unbilledWork) : null,
     invoiceDrafts: invoiceDrafts ? priorityLane(invoiceDrafts) : null,
     overdueInvoices: overdueInvoices ? priorityLane(overdueInvoices) : null,
+    awaitingQuotes: quoteSource.status === "fulfilled" ? quoteSource.value : null,
   };
 }

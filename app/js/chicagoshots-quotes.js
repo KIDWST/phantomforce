@@ -1,6 +1,6 @@
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-378";
-import { sameQuoteProjectSource } from "./proposalpipeline.js?v=phantom-live-20261213-378";
-import { PROJECT_BOOKING_SPORTS_COVERAGE_LABELS } from "./project-booking-settings.js?v=phantom-live-20261213-378";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-379";
+import { sameQuoteProjectSource } from "./proposalpipeline.js?v=phantom-live-20261213-379";
+import { PROJECT_BOOKING_SPORTS_COVERAGE_LABELS } from "./project-booking-settings.js?v=phantom-live-20261213-379";
 
 const mounts = new WeakMap();
 const MAX_MINOR = 100_000_000;
@@ -355,17 +355,25 @@ export function mountChicagoShotsQuotes(root, {
   let loading = false, busy = false, ready = false, pane = null;
   let quotes = [], notice = "", error = "";
   let filter = "all";
-  let pendingProjectDraft = null;
+  let pendingProjectDraft = null, pendingAwaiting = null;
   const invoiceEnabled = typeof loadQuoteInvoiceDraft === "function" && typeof createQuoteInvoiceDraft === "function" &&
     typeof openQuoteInvoice === "function";
   const emailEnabled = typeof prepareQuoteEmail === "function";
   const active = () => mounts.get(root) === controller && root.isConnected && isCurrent();
   const controller = {
     openProjectDraft(intent) {
-      if (!active() || !intent?.isCurrent?.() || pendingProjectDraft || pane ||
+      if (!active() || !intent?.isCurrent?.() || pendingProjectDraft || pendingAwaiting || pane ||
           typeof loadQuoteDraftProject !== "function") return false;
       pendingProjectDraft = intent;
       startProjectDraft();
+      return true;
+    },
+    openAwaiting(intent) {
+      if (!active() || !intent?.isCurrent?.() || pendingAwaiting || pendingProjectDraft || pane || busy ||
+          (intent.id === undefined) !== (intent.versionId === undefined)) return false;
+      pendingAwaiting = intent;
+      notice = "";
+      if (!loading) void refresh();
       return true;
     },
     destroy() {
@@ -406,6 +414,20 @@ export function mountChicagoShotsQuotes(root, {
     if (focus) root.querySelector(focus)?.focus({ preventScroll: true });
   }
 
+  function awaitingHandoffTarget() {
+    if (!ready || !pendingAwaiting) return "";
+    const intent = pendingAwaiting;
+    pendingAwaiting = null;
+    if (!intent.isCurrent()) return "";
+    filter = "awaiting";
+    if (intent.id !== undefined) {
+      const quote = quotes.find(row => row.id === intent.id && row.activeVersionId === intent.versionId && awaitingReply(row));
+      if (quote) return `[data-cs-quote-id="${CSS.escape(quote.id)}"]`;
+      notice = "That quote version is no longer awaiting reply.";
+    }
+    return '[data-cs-quote-filter="awaiting"]';
+  }
+
   async function refresh() {
     if (!active() || busy || loading || pane) return;
     loading = true;
@@ -418,7 +440,21 @@ export function mountChicagoShotsQuotes(root, {
     } catch (err) {
       if (active() && !clearUnavailable(err)) error = err.message || "Saved quotes could not be loaded.";
     } finally {
-      if (active()) { loading = false; paint(); startProjectDraft(); }
+      if (active()) {
+        loading = false;
+        const focus = awaitingHandoffTarget();
+        paint();
+        const target = focus && root.querySelector(focus);
+        if (target) {
+          if (target.hasAttribute("data-cs-quote-id")) {
+            target.tabIndex = -1;
+            target.dataset.csQuoteSelected = "";
+          }
+          target.focus({ preventScroll: true });
+          target.scrollIntoView({ block: "start" });
+        }
+        startProjectDraft();
+      }
     }
   }
 
@@ -427,6 +463,7 @@ export function mountChicagoShotsQuotes(root, {
     ready = false;
     quotes = [];
     pendingProjectDraft = null;
+    pendingAwaiting = null;
     pane = null;
     notice = "";
     error = "Sign in with access to ChicagoShots quotes.";

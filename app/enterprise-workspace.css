@@ -673,6 +673,9 @@ html[data-command-os="2040"] body .phantom.command-os-enabled .dashboard-brief-m
   border: 1px solid var(--pf-workspace-line, var(--line)); border-radius: 9px;
   background: var(--pf-workspace-surface, #18181c);
 }
+.cs-quote-card[data-cs-quote-selected] {
+  outline: 2px solid var(--pf-workspace-accent, #ff5a64); outline-offset: 2px;
+}
 .cs-quote-card :is(h4, strong) { overflow-wrap: anywhere; }
 .cs-quote-card .cs-quote-top p, .cs-quote-card > p { color: var(--pf-workspace-muted, #aaaab4); font-size: 13px; }
 .cs-quote-card .cs-quote-top > strong { font-size: 1.06rem; font-variant-numeric: tabular-nums; }

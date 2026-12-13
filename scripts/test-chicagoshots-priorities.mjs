@@ -146,4 +146,52 @@ for (const invalid of [
 ]) {
   assert.throws(() => chicagoShotsPrioritiesView(invalid), /could not be verified/);
 }
-console.log("Studio priorities verify scope, preview counts, deadline dates, saved drafts, matched balances, and safe navigation.");
+const awaitingQuotes = { count: 5, items: [
+  { id: "quote-one", versionId: "version-1", buyer: "Team <A> & B", title: "Tournament <recap>", sentOn: "2026-12-30" },
+  { id: "quote-two", versionId: "version-2", buyer: "Team Two", title: null, sentOn: "2027-01-01" },
+  { id: "quote-three", versionId: "version-3", buyer: "Team Three", title: "One-game shoot", sentOn: data.today },
+] };
+const unsafeQuoteRow = { ...awaitingQuotes.items[0], priceMinor: 7000, evidenceReference: "PRIVATE EVIDENCE" };
+const rawQuotes = { ...awaitingQuotes, items: [unsafeQuoteRow, ...awaitingQuotes.items.slice(1)] };
+const withQuotes = { ...data, awaitingQuotes: rawQuotes };
+const quoteLane = markup => markup.match(/<section class="cs-priority-lane" data-cs-priority-lane="awaiting-quotes"[\s\S]*?<\/section>/u)?.[0] || "";
+assert.deepEqual(chicagoShotsPrioritiesView(withQuotes).awaitingQuotes, awaitingQuotes);
+const longQuote = { ...awaitingQuotes.items[0], id: "q".repeat(120), versionId: "v".repeat(120) };
+assert.deepEqual(chicagoShotsPrioritiesView({ ...data, awaitingQuotes: { count: 1, items: [longQuote] } }).awaitingQuotes.items[0], longQuote);
+const quoteHtml = quoteLane(render(withQuotes));
+assert.match(quoteHtml, /aria-label="Quotes awaiting reply"/u);
+assert.match(quoteHtml, /data-cs-priority-count>5<\/span>/u);
+assert.match(quoteHtml, /href="#page\/money" data-cs-priority-quote="quote-one" data-cs-priority-quote-version="version-1"/u);
+assert.equal([...quoteHtml.matchAll(/data-cs-priority-quote=/gu)].length, 3);
+assert.match(quoteHtml, /Team &lt;A&gt; &amp; B/u);
+assert.match(quoteHtml, /Tournament &lt;recap&gt; · Sent <time datetime="2026-12-30"/u);
+assert.match(quoteHtml, /Sent <time datetime="2027-01-02"/u);
+assert.match(quoteHtml, /data-cs-open-awaiting-quotes>Review quotes/u);
+assert.doesNotMatch(quoteHtml, /PRIVATE EVIDENCE|7000|null|Overdue|Due today|days ago/u);
+assert.equal(quoteLane(html), "", "Older priorities responses keep their previous layout.");
+const emptyQuotes = quoteLane(render({ ...data, awaitingQuotes: empty }));
+assert.match(emptyQuotes, /data-cs-priority-count>0<\/span>.*No quotes awaiting reply\./su);
+assert.match(emptyQuotes, /data-cs-open-awaiting-quotes>Review quotes/u);
+const unavailableQuotes = render({ ...data, awaitingQuotes: null });
+assert.match(quoteLane(unavailableQuotes), /Saved quote follow-ups are unavailable\./u);
+assert.match(quoteLane(unavailableQuotes), /data-cs-open-awaiting-quotes>Review quotes/u);
+assert.doesNotMatch(quoteLane(unavailableQuotes), /data-cs-priority-count|No quotes awaiting reply/u);
+assert.match(unavailableQuotes, /data-cs-priorities-retry/u);
+assert.equal(quoteLane(render({ ...data, canManageBilling: false, unbilledWork: null, invoiceDrafts: null, overdueInvoices: null, awaitingQuotes })), "");
+const downgraded = chicagoShotsPrioritiesView(withQuotes, { canViewAwaitingQuotes: false });
+assert.equal(quoteLane(renderChicagoShotsPriorities({ model: downgraded, state: "ready" })), "");
+assert.equal(quoteLane(renderChicagoShotsPriorities({ model: chicagoShotsPrioritiesView(withQuotes), state: "loading" })), "");
+assert.equal(quoteLane(renderChicagoShotsPriorities({ model: chicagoShotsPrioritiesView(withQuotes), state: "denied" })), "");
+for (const bad of [
+  { count: 4, items: awaitingQuotes.items.slice(0, 2) },
+  { count: 2, items: [awaitingQuotes.items[0], awaitingQuotes.items[0]] },
+  ...[
+    { id: "quote\" invalid" }, { id: "q".repeat(121) }, { versionId: "bad version" }, { versionId: "v".repeat(121) },
+    { buyer: "" }, { title: false }, { sentOn: "2026-02-30" }, { sentOn: "2027-01-03" },
+  ].map(patch => ({ count: 1, items: [{ ...awaitingQuotes.items[0], ...patch }] })),
+]) {
+  const safeView = chicagoShotsPrioritiesView({ ...data, awaitingQuotes: bad });
+  assert.equal(safeView.awaitingQuotes, null, "Malformed quote metadata makes only that lane unavailable.");
+  assert.deepEqual(safeView.dueProjects, dueProjects);
+}
+console.log("Studio priorities verify scope, preview counts, deadline dates, saved drafts, matched balances, quote follow-ups, and safe navigation.");

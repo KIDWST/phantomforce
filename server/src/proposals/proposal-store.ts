@@ -423,9 +423,15 @@ export function normalizeProposalDraft(value: unknown, tenantId: string, actor: 
   };
 }
 
-export async function readProposalDocument(tenantId: string, root?: string): Promise<ProposalDocument | null> {
+function unverifiedQuoteFollowUps(): never {
+  throw new ProposalPolicyError("proposal_followups_unavailable", 503, "The saved quote follow-ups could not be verified.");
+}
+
+export async function readProposalDocument(tenantId: string, root?: string, options: { strictQuoteFollowUps?: boolean } = {}): Promise<ProposalDocument | null> {
   try {
     const raw = JSON.parse(await readFile(documentPath(tenantId, root), "utf8")) as ProposalDocument;
+    const strictFollowUps = tenantId === CHICAGOSHOTS_TENANT_ID && options.strictQuoteFollowUps;
+    if (strictFollowUps && (raw.tenantId !== tenantId || !Array.isArray(raw.proposals))) unverifiedQuoteFollowUps();
     const authoritativeTenantId = safeTenantId(raw.tenantId || tenantId);
     if (tenantId === CHICAGOSHOTS_TENANT_ID && authoritativeTenantId !== tenantId) {
       throw new ProposalPolicyError("proposal_scope_mismatch", 409, "The saved quotes do not match this workspace.");
@@ -454,9 +460,20 @@ export async function readProposalDocument(tenantId: string, root?: string): Pro
       const sentReceipts = readSentReceipts(source.sentReceipts, proposal);
       if (sentReceipts) proposal.sentReceipts = sentReceipts;
       proposal.acceptanceReceipt = normalizeAcceptance(source.acceptanceReceipt, proposal);
+      if (strictFollowUps && proposal.status === "sent" && sentReceipts) {
+        // The general proposal view can recover older loose documents. Follow-ups
+        // require the active version and any acceptance evidence actually saved.
+        const active = proposal.versions.filter(version => version.id === source.activeVersionId);
+        const savedVersions = Array.isArray(source.versions) ? source.versions : [];
+        const savedActive = savedVersions.filter(version => isRecord(version) && version.id === source.activeVersionId);
+        if (source.tenantId !== tenantId || source.ws !== tenantId || source.status !== "sent" || source.pkg !== "custom" ||
+            active.length !== 1 || savedActive.length !== 1 || savedActive[0]?.payloadHash !== active[0]?.payloadHash ||
+            source.acceptanceReceipt != null && !proposal.acceptanceReceipt) unverifiedQuoteFollowUps();
+      }
       proposal.conversion = normalizeConversion(source.conversion, proposal);
       return proposal;
     }) : [];
+    if (strictFollowUps && new Set(proposals.map(proposal => proposal.id)).size !== proposals.length) unverifiedQuoteFollowUps();
     return documentWithChecksum({
       schemaVersion: 2,
       tenantId: authoritativeTenantId,

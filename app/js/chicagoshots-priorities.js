@@ -3,6 +3,7 @@ const PREVIEW_LIMIT = 3;
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const SAVED_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 const CURRENCY = /^[A-Z]{3}$/u;
+const QUOTE_TOKEN = /^[a-z0-9_-]{1,120}$/iu;
 const dayLabel = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
 const historicDayLabel = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
 
@@ -18,21 +19,35 @@ function date(value) {
   return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value ? parsed : null;
 }
 
-function laneView(raw, read, seen = new Set()) {
+function laneView(raw, read, seen = new Set(), idLength = 90) {
   if (raw === null) return null;
   if (!raw || !Number.isSafeInteger(raw.count) || raw.count < 0 ||
       !Array.isArray(raw.items) || raw.items.length !== Math.min(raw.count, PREVIEW_LIMIT)) throw invalid();
   return {
     count: raw.count,
     items: raw.items.map(row => {
-      if (!text(row?.id, 90) || seen.has(row.id)) throw invalid();
+      if (!text(row?.id, idLength) || seen.has(row.id)) throw invalid();
       seen.add(row.id);
       return read(row);
     }),
   };
 }
 
-export function chicagoShotsPrioritiesView(payload, { tenantId = TENANT_ID } = {}) {
+function awaitingQuotesView(raw, today) {
+  try {
+    return laneView(raw, row => {
+      if (!QUOTE_TOKEN.test(row.id) || !text(row.versionId, 120) || !QUOTE_TOKEN.test(row.versionId) ||
+          !text(row.buyer, 140) || row.title !== null && !text(row.title, 180) ||
+          !date(row.sentOn) || row.sentOn > today) throw invalid();
+      const { id, versionId, buyer, title, sentOn } = row;
+      return { id, versionId, buyer, title, sentOn };
+    }, undefined, 120);
+  } catch {
+    return null;
+  }
+}
+
+export function chicagoShotsPrioritiesView(payload, { tenantId = TENANT_ID, canViewAwaitingQuotes = true } = {}) {
   if (payload?.ok !== true || tenantId !== TENANT_ID || payload.tenant_id !== tenantId ||
       typeof payload.canManageBilling !== "boolean") throw invalid();
   const { today, through, canManageBilling } = payload;
@@ -73,9 +88,12 @@ export function chicagoShotsPrioritiesView(payload, { tenantId = TENANT_ID } = {
         typeof row.currency !== "string" || !CURRENCY.test(row.currency)) throw invalid();
     return { id: row.id, number: row.number, dueDate: row.dueDate, balanceMinor: row.balanceMinor, currency: row.currency };
   }, invoices);
+  const awaitingQuotes = canManageBilling && canViewAwaitingQuotes && Object.hasOwn(payload, "awaitingQuotes")
+    ? awaitingQuotesView(payload.awaitingQuotes, today) : undefined;
   return {
     today, through, canManageBilling, dueProjects, unbilledWork, invoiceDrafts, overdueInvoices,
     ...(dueDeliveries === undefined ? {} : { dueDeliveries }),
+    ...(awaitingQuotes === undefined ? {} : { awaitingQuotes }),
   };
 }
 
@@ -95,9 +113,10 @@ function amount(value, currency) {
   }).format(value / 100));
 }
 
-function link(type, id, label, detail, urgent = false) {
-  const route = type === "invoice" ? "#page/money" : "#page/business-projects";
-  return `<li><a class="cs-priority-link" href="${route}" data-cs-priority-${type}="${escape(id)}">
+function link(type, id, label, detail, urgent = false, versionId = "") {
+  const route = type === "invoice" || type === "quote" ? "#page/money" : "#page/business-projects";
+  const version = versionId ? ` data-cs-priority-quote-version="${escape(versionId)}"` : "";
+  return `<li><a class="cs-priority-link" href="${route}" data-cs-priority-${type}="${escape(id)}"${version}>
     <span class="cs-priority-record"><strong>${escape(label)}</strong>
       <span class="cs-priority-detail"${urgent ? ' data-cs-priority-urgent' : ""}>${detail}</span></span>
     <span class="cs-priority-arrow" aria-hidden="true">→</span>
@@ -115,7 +134,7 @@ function priorityLane({ id, label, subtitle, source, empty, unavailable, restric
   </section>`;
 }
 
-function priorityLanes({ today, through, canManageBilling, dueProjects, dueDeliveries, unbilledWork, invoiceDrafts, overdueInvoices }) {
+function priorityLanes({ today, through, canManageBilling, dueProjects, dueDeliveries, unbilledWork, awaitingQuotes, invoiceDrafts, overdueInvoices }) {
   return `<div class="cs-priority-grid">
     ${priorityLane({
       id: "due-projects", label: "Project deadlines", subtitle: `Through ${time(through, today)}`, source: dueProjects,
@@ -141,6 +160,13 @@ function priorityLanes({ today, through, canManageBilling, dueProjects, dueDeliv
       footer: canManageBilling && unbilledWork?.count > 0
         ? '<button class="cs-button cs-priority-more" type="button" data-cs-open-unbilled-work>Review unbilled work</button>' : "",
     })}
+    ${canManageBilling && awaitingQuotes !== undefined ? priorityLane({
+      id: "awaiting-quotes", label: "Quotes awaiting reply", source: awaitingQuotes, subtitle: "Current versions with recorded sends",
+      empty: "No quotes awaiting reply.", unavailable: "Saved quote follow-ups are unavailable.",
+      render: row => link("quote", row.id, row.buyer,
+        [escape(row.title), `Sent ${time(row.sentOn, today)}`].filter(Boolean).join(" · "), false, row.versionId),
+      footer: '<button class="cs-button cs-priority-more" type="button" data-cs-open-awaiting-quotes>Review quotes</button>',
+    }) : ""}
     ${canManageBilling ? priorityLane({
       id: "invoice-drafts", label: "Invoice drafts to issue", source: invoiceDrafts,
       empty: "No invoice drafts to issue.", unavailable: "Saved invoice drafts are unavailable.",
@@ -168,7 +194,7 @@ function priorityLanes({ today, through, canManageBilling, dueProjects, dueDeliv
 export function renderChicagoShotsPriorities({ model, state = "idle", error = "" } = {}) {
   const ready = state === "ready" && Boolean(model);
   const incomplete = ready && (model.dueProjects === null || model.dueDeliveries === null ||
-    model.canManageBilling && [model.unbilledWork, model.invoiceDrafts, model.overdueInvoices].includes(null));
+    model.canManageBilling && [model.unbilledWork, model.awaitingQuotes, model.invoiceDrafts, model.overdueInvoices].includes(null));
   const retry = state === "error" || incomplete;
   return `<section class="cs-priorities" data-cs-priorities aria-label="Studio priorities" aria-busy="${state === "loading"}">
     <div class="cs-priorities-heading"><h2>Studio priorities</h2>

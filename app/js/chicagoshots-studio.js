@@ -1,14 +1,14 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261213-378";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261213-378";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261213-378";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261213-378";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-378";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261213-378";
-import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261213-378";
-import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261213-378";
-import { mountChicagoShotsProjectOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261213-378";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-378";
-import { renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261213-378";
+import { currentWs, session } from "./store.js?v=phantom-live-20261213-379";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261213-379";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261213-379";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261213-379";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-379";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261213-379";
+import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261213-379";
+import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261213-379";
+import { mountChicagoShotsProjectOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261213-379";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-379";
+import { renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261213-379";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -177,7 +177,7 @@ async function loadPriorities(force = false, lease = captureStudio()) {
   try {
     const payload = await api("/api/business-workspaces/chicagoshots/studio-priorities", { redirect: "error", preserveOnForbidden: true }, lease);
     if (!studioCurrent(lease)) return;
-    const model = chicagoShotsPrioritiesView(payload, { tenantId: lease.workspace });
+    const model = chicagoShotsPrioritiesView(payload, { tenantId: lease.workspace, canViewAwaitingQuotes: canManageActiveOrg() });
     lease.priorities = { state: "ready", model };
   } catch (error) {
     if (!studioCurrent(lease)) return;
@@ -206,6 +206,21 @@ function mountPriorities(root, lease) {
     }
 
     const model = lease.priorities?.model;
+    const quoteLink = event.target.closest("[data-cs-priority-quote]");
+    if (quoteLink || event.target.closest("[data-cs-open-awaiting-quotes]")) {
+      event.preventDefault();
+      if (lease.priorities?.state !== "ready" || !model?.canManageBilling ||
+          model.awaitingQuotes === undefined || !canManageActiveOrg()) return;
+      if (!quoteLink) {
+        studioOpts.onOpenAwaitingQuotes?.();
+      } else {
+        const { csPriorityQuote: id, csPriorityQuoteVersion: versionId } = quoteLink.dataset;
+        if (model.awaitingQuotes?.items.some(row => row.id === id && row.versionId === versionId)) {
+          studioOpts.onOpenAwaitingQuotes?.({ id, versionId });
+        }
+      }
+      return;
+    }
     if (event.target.closest("[data-cs-open-unbilled-work]")) {
       if (lease.priorities?.state === "ready" && model?.canManageBilling &&
           model.unbilledWork?.count > 0 && canManageActiveOrg()) studioOpts.onOpenUnbilledWork?.();

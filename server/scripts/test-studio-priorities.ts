@@ -8,10 +8,11 @@ import { attachDatabaseSession, mintAccessSessionToken, readBearerToken, verifyA
 import { createBusinessRecord, updateBusinessRecord } from "../src/business-workspaces/business-records.js";
 import { bindBusinessRequest, CHICAGOSHOTS_TENANT_ID as tenantId } from "../src/business-workspaces/business-scope.js";
 import {
-  readChicagoShotsUnbilledProjects, readStudioPriorities, registerChicagoShotsUnbilledProjectsRoute,
+  readChicagoShotsUnbilledProjects, readStudioPriorities, registerChicagoShotsStudioPrioritiesRoute, registerChicagoShotsUnbilledProjectsRoute,
 } from "../src/business-workspaces/studio-priorities.js";
 import { addFinanceTransaction, setFinanceInvoiceMatch, voidFinanceTransaction } from "../src/finance/finance-ledger-store.js";
 import { createInvoice, recordInvoiceIssued, type InvoiceStatus } from "../src/finance/invoice-store.js";
+import { acceptProposalVersion, createProposalDraft, recordProposalSent, updateProposalDraft, type ProposalDraft } from "../src/proposals/proposal-store.js";
 
 const base = resolve(tmpdir());
 const root = await mkdtemp(join(base, "pf-studio-priorities-"));
@@ -20,10 +21,13 @@ const projectsRoot = join(root, "project-records");
 const projectPath = join(projectsRoot, createHash("sha256").update(tenantId).digest("hex") + ".json");
 const invoicesRoot = join(root, "invoices");
 const ledgerRoot = join(root, "ledger");
+const proposalsRoot = join(root, "proposals");
+const proposalsPath = join(proposalsRoot, tenantId + ".json");
+const proposalScope = { tenantId, actor, root: proposalsRoot };
 const invoiceScope = { tenantId, actor, root: invoicesRoot };
 const ledgerScope = { tenantId, actor, root: ledgerRoot };
 const asOf = new Date("2030-04-05T04:50:00Z");
-const read = (canManageBilling = true) => readStudioPriorities({ asOf, canManageBilling, projectsRoot, invoicesRoot, ledgerRoot });
+const read = (canManageBilling = true) => readStudioPriorities({ asOf, canManageBilling, projectsRoot, invoicesRoot, ledgerRoot, proposalsRoot });
 const readQueue = () => readChicagoShotsUnbilledProjects({ asOf, projectsRoot, invoicesRoot });
 const project = (title: string, status: string, details: object = {}) =>
   createBusinessRecord(tenantId, { kind: "project", title, status, ...details }, actor, projectsRoot, async () => true, { asOf });
@@ -44,7 +48,7 @@ const draftRow = (invoice: Awaited<ReturnType<typeof createInvoice>>["result"]["
   totalMinor: invoice.totalMinor, clientLabel: invoice.clientCompany || invoice.clientName,
 });
 
-async function checkUnbilledProjectsRoute(expected: Awaited<ReturnType<typeof readQueue>>, files: string[]) {
+async function checkStudioRoutes(expected: Awaited<ReturnType<typeof readQueue>>, files: string[]) {
   const app = Fastify({ logger: false });
   const sessions = new Map<string, AccessSession>();
   function signedSession(role: "owner" | "admin" | "member", orgId = tenantId, bound = false) {
@@ -62,6 +66,7 @@ async function checkUnbilledProjectsRoute(expected: Awaited<ReturnType<typeof re
     if (session) attachDatabaseSession(request, bindBusinessRequest(request, session));
   });
   registerChicagoShotsUnbilledProjectsRoute(app, { asOf, projectsRoot, invoicesRoot });
+  registerChicagoShotsStudioPrioritiesRoute(app, { asOf, projectsRoot, invoicesRoot, ledgerRoot, proposalsRoot });
   const url = "/api/business-workspaces/chicagoshots/unbilled-projects";
   const owner = signedSession("owner");
   const admin = signedSession("admin");
@@ -91,7 +96,23 @@ async function checkUnbilledProjectsRoute(expected: Awaited<ReturnType<typeof re
       assert.equal(response.headers["cache-control"], "private, no-store");
       assert.deepEqual(response.json(), { ok: true, tenant_id: tenantId, projects: expected });
     }
-    assert.deepEqual(await readFiles(), before, "Signed reads do not write project, invoice or ledger files");
+    const studioUrl = "/api/business-workspaces/chicagoshots/studio-priorities";
+    const expectedStudio = await read();
+    for (const [authorization, manager] of [[owner, true], [admin, true], [member, false]] as const) {
+      const response = await app.inject({ url: studioUrl, headers: { authorization, "x-phantomforce-business": tenantId } });
+      assert.equal(response.statusCode, 200);
+      assert.equal(response.headers["cache-control"], "private, no-store");
+      assert.deepEqual(response.json().awaitingQuotes, manager ? expectedStudio.awaitingQuotes : null);
+      assert.deepEqual(response.json().dueProjects, expectedStudio.dueProjects);
+      assert.doesNotMatch(response.body, /PRIVATE_QUOTE_/u);
+    }
+    for (const [headers, status] of [[{}, 401], [{ authorization: other }, 403]] as const) {
+      const response = await app.inject({ url: studioUrl, headers });
+      assert.equal(response.statusCode, status);
+      assert.equal(response.headers["cache-control"], "private, no-store");
+      assert.ok(!Object.hasOwn(response.json(), "awaitingQuotes"));
+    }
+    assert.deepEqual(await readFiles(), before, "Signed reads do not write projects, invoices, ledger or quotes");
 
     for (const index of [0, 1]) {
       const badData = "unavailable signed route fixture";
@@ -113,10 +134,88 @@ async function checkUnbilledProjectsRoute(expected: Awaited<ReturnType<typeof re
   }
 }
 
+async function checkQuoteFollowUps() {
+  const create = async (client: string) => (await createProposalDraft({ ...proposalScope, proposal: {
+    id: randomUUID(), pkg: "custom", status: "draft", client, contact: "PRIVATE_QUOTE_CONTACT",
+    priceMinor: 32_001, currency: "USD", scope: ["PRIVATE_QUOTE_SCOPE"],
+  } })).result;
+  const select = (quote: ProposalDraft) => {
+    const version = quote.versions.find(candidate => candidate.id === quote.activeVersionId);
+    assert(version);
+    return { ...proposalScope, proposalId: quote.id, expectedVersionId: version.id, expectedPayloadHash: version.payloadHash };
+  };
+  const send = async (quote: ProposalDraft, sentOn: string, now = asOf) => {
+    const selection = select(quote);
+    await recordProposalSent({ ...selection, versionId: selection.expectedVersionId, sentOn, now,
+      evidenceReference: "PRIVATE_QUOTE_SEND_REFERENCE" });
+    return { id: quote.id, versionId: selection.expectedVersionId, buyer: quote.client, title: null, sentOn };
+  };
+
+  const revised = await create("Revised buyer");
+  const original = await send(revised, "2030-03-01");
+  const editable = (await updateProposalDraft({ ...select(revised), patch: { client: "Buyer on revised version" } })).result;
+  assert.deepEqual((await read()).awaitingQuotes, { count: 0, items: [] }, "A revision is not awaiting reply before its own receipt");
+  const resent = await send(editable, "2030-03-03");
+  assert.notEqual(resent.versionId, original.versionId);
+  assert.deepEqual((await read()).awaitingQuotes, { count: 1, items: [resent] }, "Only the reopened, re-sent version is eligible");
+
+  const oldest = await send(await create("Oldest verified buyer"), "2030-02-04");
+  const tie = await send(await create("Same day buyer"), "2030-03-03");
+  await send(await create("Outside preview"), "2030-04-04");
+  await send(await create("Future to Chicago date"), "2030-04-05", new Date("2030-04-05T05:30:00Z"));
+  const closed = await create("Closed quote");
+  await send(closed, "2030-03-01");
+  await updateProposalDraft({ ...select(closed), patch: { status: "lost" } });
+  const accepted = await create("Accepted quote");
+  const acceptedSelection = select(accepted);
+  await send(accepted, "2030-03-01");
+  await acceptProposalVersion({ ...acceptedSelection, versionId: acceptedSelection.expectedVersionId, acceptedOn: "2030-04-04",
+    evidenceReference: "PRIVATE_QUOTE_ACCEPTANCE", now: asOf });
+  const legacy = await create("Legacy manual sent status");
+  const legacyBytes = await readFile(proposalsPath, "utf8");
+  const withLegacy = JSON.parse(legacyBytes) as { proposals: ProposalDraft[] };
+  const legacyStatus = withLegacy.proposals.find(quote => quote.id === legacy.id);
+  assert(legacyStatus);
+  legacyStatus.status = "sent";
+  const saved = JSON.stringify(withLegacy);
+  await writeFile(proposalsPath, saved, "utf8");
+
+  const baseline = await read();
+  assert.deepEqual(baseline.awaitingQuotes, {
+    count: 4, items: [oldest, ...[resent, tie].sort((left, right) => left.id.localeCompare(right.id))],
+  });
+  assert.doesNotMatch(JSON.stringify(baseline.awaitingQuotes), /PRIVATE_QUOTE_|payloadHash|currency|priceMinor|contact/iu);
+  assert.equal(await readFile(proposalsPath, "utf8"), saved);
+  const changes: Array<(quote: ProposalDraft) => void> = [
+    quote => { quote.activeVersionId = randomUUID(); },
+    quote => { quote.versions.find(version => version.id === quote.activeVersionId)!.payloadHash = "1".repeat(64); },
+    quote => { quote.sentReceipts!.at(-1)!.proposalId = randomUUID(); },
+    quote => { quote.sentReceipts!.at(-1)!.payloadHash = "2".repeat(64); },
+    quote => { quote.ws = "gridiron-queens"; },
+    quote => { quote.acceptanceReceipt = { id: randomUUID() } as NonNullable<ProposalDraft["acceptanceReceipt"]>; },
+  ];
+  for (const tamper of changes) {
+    const document = JSON.parse(saved) as { proposals: ProposalDraft[] };
+    const quote = document.proposals.find(row => row.id === resent.id);
+    assert(quote);
+    tamper(quote);
+    const tampered = JSON.stringify(document);
+    await writeFile(proposalsPath, tampered, "utf8");
+    assert.deepEqual(await read(), { ...baseline, awaitingQuotes: null }, "Unverifiable quote evidence affects only its own lane");
+    assert.equal(await readFile(proposalsPath, "utf8"), tampered, "A quote follow-up read does not repair or rewrite saved evidence");
+  }
+  await writeFile(proposalsPath, "unavailable proposal source", "utf8");
+  assert.deepEqual(await read(), { ...baseline, awaitingQuotes: null });
+  assert.deepEqual(await read(false), {
+    ...baseline, canManageBilling: false, unbilledWork: null, invoiceDrafts: null, overdueInvoices: null, awaitingQuotes: null,
+  }, "Staff still receives delivery and project priorities when private quote evidence is unreadable");
+  await writeFile(proposalsPath, saved, "utf8");
+}
+
 try {
   const empty = { count: 0, items: [] };
   assert.deepEqual(await read(), { today: "2030-04-04", through: "2030-04-11", canManageBilling: true,
-    dueProjects: empty, dueDeliveries: empty, unbilledWork: empty, invoiceDrafts: empty, overdueInvoices: empty });
+    dueProjects: empty, dueDeliveries: empty, unbilledWork: empty, invoiceDrafts: empty, overdueInvoices: empty, awaitingQuotes: empty });
   assert.deepEqual(await readQueue(), []);
   const [old, recent, today] = await Promise.all([
     project("Long overdue", "draft", { due: "2027-09-20" }),
@@ -225,7 +324,8 @@ try {
   await voidFinanceTransaction({ ...ledgerScope, transactionId: reversed.transactionId });
   await match(paid.result.invoice.id, "Fully covered sent invoice", 900, "2030-04-03");
 
-  const paths = [projectPath, invoicePath, current.path];
+  await checkQuoteFollowUps();
+  const paths = [projectPath, invoicePath, current.path, proposalsPath];
   const before = await Promise.all(paths.map(path => readFile(path, "utf8")));
   const view = await read();
   assert.deepEqual(view.dueProjects, { count: 4, items: [old, recent, today].map(row => ({ id: row.id, title: row.title, due: row.due })) });
@@ -251,7 +351,7 @@ try {
   assert.ok(!view.overdueInvoices?.items.some(row => row.id === fourth.result.invoice.id));
   assert.doesNotMatch(JSON.stringify(view), /PRIVATE_/);
   assert.doesNotMatch(JSON.stringify(view.unbilledWork), /Already has invoice|No client evidence/);
-  assert.deepEqual(await read(false), { ...view, canManageBilling: false, unbilledWork: null, invoiceDrafts: null, overdueInvoices: null });
+  assert.deepEqual(await read(false), { ...view, canManageBilling: false, unbilledWork: null, invoiceDrafts: null, overdueInvoices: null, awaitingQuotes: null });
   assert.deepEqual(await Promise.all(paths.map(path => readFile(path, "utf8"))), before);
 
   await assert.rejects(readQueue(), /project and invoice links could not be verified/iu,
@@ -266,7 +366,7 @@ try {
     "The full queue keeps the fourth job without a completion date and excludes all exact non-void invoice links");
   assert.equal(await readFile(projectPath, "utf8"), queueSource);
   assert.equal(await readFile(invoicePath, "utf8"), before[1]);
-  await checkUnbilledProjectsRoute(allUnbilled, paths);
+  await checkStudioRoutes(allUnbilled, paths);
   const reopenedProject = await updateBusinessRecord(tenantId, clientLink.id, {
     status: "review", expectedVersion: clientLink.version,
   }, actor, projectsRoot, undefined, { asOf });
@@ -315,7 +415,7 @@ try {
   await writeFile(projectPath, JSON.stringify(partialRecords), "utf8");
   assert.deepEqual(await read(), { ...view, dueProjects: null, dueDeliveries: null, unbilledWork: null });
   await assert.rejects(readQueue(), { code: "BUSINESS_RECORD_SCOPE_INVALID" });
-  console.log("PASS Studio priorities and signed unbilled-project route: exact records, scope, private caching, unavailable sources and read-only behavior.");
+  console.log("PASS Studio priorities, signed routes and exact-version quote follow-ups: scope, private caching, independent failures and read-only behavior.");
 } finally {
   if (dirname(resolve(root)) === base) await rm(root, { recursive: true, force: true });
 }
