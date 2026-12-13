@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - ChicagoShots completed work from an invoice (build366).** From an unlinked saved invoice, log completed work with the actual date, then review the selected job in the original invoice and save its link.
+
 - **December 13, 2026 - ChicagoShots original invoice number (build365).** Review the printed or entered reference during import, find saved records by either number, and take the original reference with Accounting exports. Links to the saved client preserve the invoice recipient.
 
 - **December 13, 2026 - ChicagoShots Sports page activity (build364).** Studio shows recorded Sports page views and booking link clicks with the manager-only count of saved requests that reported Sports as their landing page.

@@ -46,9 +46,10 @@ const unbilledWorkQueue=process.argv.includes('--unbilled-work-queue');
 const documentInvoiceReview=process.argv.includes('--document-invoice-review');
 const invoiceOriginalMode=process.argv.includes('--invoice-original');
 const nativeInvoiceImport=process.argv.includes('--native-invoice-import');
+const invoiceCompletedWork=process.argv.includes('--invoice-completed-work');
 const firstProjectMember={...scopes[0],key:'chicagoshots-member',orgRole:'member'};
 const firstProjectAdmin={...scopes[0],key:'chicagoshots-admin',orgRole:'admin'};
-const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview||invoiceOriginalMode||nativeInvoiceImport||verifiedPaidInvoices?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
+const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview||invoiceOriginalMode||nativeInvoiceImport||invoiceCompletedWork||verifiedPaidInvoices?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
 const releaseFirstProjectRecords=new Set();
 let firstProjectSource='ready';
 
@@ -425,6 +426,21 @@ const deliveryRecord=(id,kind,title,fields={})=>({
   status:'draft',customer:'',due:'',notes:'',metadata:{},createdAt:'2026-12-10T16:00:00Z',
   updatedAt:'2026-12-10T16:00:00Z',...fields,
 });
+const invoiceWorkProjectId='00000000-0000-4000-8000-000000000854';
+const invoiceWorkTitle='Synthetic completed ChicagoShots job';
+const invoiceWorkDate='2026-12-10';
+const invoiceWorkClientName='Current synthetic CRM contact';
+const invoiceWorkLinkPath='/api/invoices/'+nativeImportedInvoiceId+'/project-link';
+const invoiceWorkOriginal={
+  ...receivableInvoice({
+    id:nativeImportedInvoiceId,number:'INV-COMPLETED-WORK-01',dueDate:'2026-12-21',
+    currency:'USD',totalMinor:12000,clientCompany:'Historic synthetic billing company',
+  },workflowTenant),
+  source:'document_analysis',clientName:'Historic synthetic billed name',originalInvoiceNumber:'PRINT-CW-87',
+  originalAttachment:{fileName:'synthetic-completed-work-invoice.pdf',mediaType:'application/pdf',
+    byteLength:500,sha256:'4'.repeat(64)},
+};
+let invoiceWorkRecord,invoiceWorkSavedProject,invoiceWorkProjectCommand,invoiceWorkLoseSaveAck,invoiceWorkStaleAfterJob;
 const deliveryJob=deliveryRecord(deliveryJobId,'project','Synthetic duplicate-name job',{status:'production'});
 const deliveryRecords=[
   deliveryJob, {...deliveryJob,id:otherDeliveryJobId},
@@ -641,6 +657,83 @@ const server=createServer((req,res)=>{
        }catch(error){
          protocolErrors.push(error.message);
          return json(400,{ok:false,error:'invalid synthetic paid-match recording'});
+       }
+     });
+     return;
+   }
+ }
+ if(invoiceCompletedWork&&tenant===workflowTenant&&scope.tenant===workflowTenant){
+   const scoped=req.headers['x-phantomforce-business']===tenant&&
+     req.headers['x-phantomforce-session']==='synthetic-'+scope.key;
+   if(u.pathname==='/orgs/'+workflowTenant+'/crm'&&req.method==='GET'){
+     if(!scoped||scope.orgRole==='member')return json(403,{ok:false});
+     return json(200,{ok:true,tenant_id:tenant,contacts:[{id:workflowClientId,ws:tenant,name:invoiceWorkClientName,
+       organization:'Current synthetic CRM company',status:'won',type:'client',crmStage:'Active Client'}]});
+   }
+   if(u.pathname==='/api/finance/ledger'&&req.method==='GET'){
+     return json(200,{ok:true,tenant_id:tenant,payment_evidence_verified:true,
+       document:{tenantId:tenant,version:1,transactions:[]}});
+   }
+   const invoiceDocument=()=>({tenantId:tenant,version:invoiceWorkRecord?.updatedAt===invoiceWorkOriginal.updatedAt?1:2,
+     invoices:invoiceWorkRecord?[invoiceWorkRecord]:[]});
+   if(u.pathname==='/api/invoices'&&req.method==='GET'){
+     if(!scoped)return json(403,{ok:false});
+     entry.fixture='invoice-completed-work-invoice-read';
+     return json(200,{ok:true,tenant_id:tenant,...invoiceDocument()});
+   }
+   if(u.pathname===businessRecordsPath&&req.method==='GET'){
+     if(!scoped)return json(403,{ok:false});
+     entry.fixture='invoice-completed-work-projects-read';
+     return json(200,{ok:true,tenant_id:tenant,canManage:scope.orgRole!=='member',
+       records:invoiceWorkSavedProject?[invoiceWorkSavedProject]:[]});
+   }
+   if((u.pathname===businessRecordsPath&&req.method==='POST')||
+      (u.pathname===invoiceWorkLinkPath&&req.method==='PATCH')){
+     if(!scoped||scope.orgRole==='member')return json(403,{ok:false});
+     let raw='';
+     req.on('data',chunk=>{raw+=chunk;});
+     req.on('end',()=>{
+       try{
+         const body=JSON.parse(raw);
+         if(req.method==='POST'){
+           assert.equal(body.kind,'project');
+           assert.equal(body.status,'complete');
+           assert.equal(body.title,invoiceWorkTitle);
+           assert.equal(body.completedOn,invoiceWorkDate);
+           assert.equal(body.clientContactId,workflowClientId);
+           assert.match(body.requestId,/^[0-9a-f-]{36}$/u);
+           assert.ok(!raw.includes(invoiceWorkOriginal.clientEmail)&&!raw.includes(invoiceWorkOriginal.clientAddress),
+             'Historical invoice contact data does not enter the project command');
+           if(invoiceWorkProjectCommand){
+             assert.deepEqual(body,invoiceWorkProjectCommand,'Retry reuses the exact completed-work command');
+             entry.fixture='invoice-completed-work-project-replayed';
+             return json(200,{ok:true,tenant_id:tenant,record:invoiceWorkSavedProject,created:false,replayed:true});
+           }
+           invoiceWorkProjectCommand=body;
+           invoiceWorkSavedProject=deliveryRecord(invoiceWorkProjectId,'project',body.title,{
+             customer:body.customer,status:body.status,completedOn:body.completedOn,clientContactId:body.clientContactId,
+           });
+           if(invoiceWorkStaleAfterJob)invoiceWorkRecord={...invoiceWorkRecord,updatedAt:'2026-12-12T15:30:00.000Z'};
+           if(invoiceWorkLoseSaveAck){
+             entry.fixture='invoice-completed-work-project-ack-lost';
+             return json(503,{ok:false,error:'Synthetic project acknowledgement was lost.'});
+           }
+           entry.fixture='invoice-completed-work-project-saved';
+           return json(201,{ok:true,tenant_id:tenant,record:invoiceWorkSavedProject,created:true,replayed:false});
+         }
+         assert.ok(invoiceWorkSavedProject,'The explicit link points to an independently saved project');
+         assert.equal(invoiceWorkRecord.projectId,undefined,'The original invoice is unlinked before a deliberate write');
+         assert.equal(body.expected_updated_at,invoiceWorkRecord.updatedAt);
+         assert.equal(body.project_id,invoiceWorkSavedProject.id);
+         assert.equal(body.tenant_id,tenant);
+         assert.match(body.request_id,/^[0-9a-f-]{36}$/u);
+         invoiceWorkRecord={...invoiceWorkRecord,projectId:body.project_id,updatedAt:'2026-12-12T16:00:00.000Z'};
+         entry.fixture='invoice-completed-work-link-saved';
+         return json(200,{ok:true,tenant_id:tenant,invoice:invoiceWorkRecord,document:invoiceDocument(),replayed:false,
+           changed:true,appliedProjectId:body.project_id,appliedUpdatedAt:invoiceWorkRecord.updatedAt});
+       }catch(error){
+         protocolErrors.push(error.message);
+         return json(400,{ok:false,error:'Synthetic completed-work response rejected the request.'});
        }
      });
      return;
@@ -2447,7 +2540,7 @@ async function auditState(){return evaluate('(()=>{'+visibleCode+"const root=doc
 try{
  const profile=path.join(artifacts,'browser-profile');mkdirSync(profile);browser=spawn(chromePath,['--headless=new','--remote-debugging-port=0','--remote-allow-origins=*','--user-data-dir='+profile,'--disable-gpu','--disable-extensions','--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check','about:blank'],{windowsHide:true,stdio:'ignore'});const portFile=path.join(profile,'DevToolsActivePort');for(let i=0;i<100&&!existsSync(portFile);i++)await pause(80);assert.ok(existsSync(portFile));const debug='http://127.0.0.1:'+readFileSync(portFile,'utf8').split('\n')[0],target=await fetch(debug+'/json/new?about:blank',{method:'PUT'}).then(r=>r.json());cdp=connect(target.webSocketDebuggerUrl);await cdp.send('Page.enable');await cdp.send('Runtime.enable');await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*'}]});await cdp.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
  const seed="(()=>{if(location.pathname!=='/app/index.html')return;const key=new URLSearchParams(location.search).get('auditScope'),scope="+JSON.stringify(auditScopes)+".find(s=>s.key===key);if(!scope)return;localStorage.clear();sessionStorage.clear();localStorage.setItem('pf.session.v3',JSON.stringify({role:'admin',name:'Isolated audit owner',label:'Synthetic workspace audit',ws:scope.tenant,sessionId:'synthetic-'+key,database:true,orgId:scope.tenant,orgRole:scope.orgRole||'owner',workspaceProfile:'business',businessProfile:scope.profile,isSuperAdmin:scope.operator,canManageAccess:scope.operator,memberships:[{orgId:scope.tenant,orgName:scope.operator?'PhantomForce':'ChicagoShots',role:scope.orgRole||'owner'}]}));sessionStorage.setItem('pf.live.sessionToken.v1','synthetic-'+key);window.__auditPrompts=[];window.prompt=message=>{__auditPrompts.push(String(message));return null};window.confirm=()=>false;window.open=()=>null;const realFetch=window.fetch.bind(window);window.fetch=(input,init)=>{const url=new URL(typeof input==='string'?input:input.url,location.href);if(url.origin!==location.origin)return Promise.resolve(new Response('{\"ok\":false}',{status:503,headers:{'content-type':'application/json'}}));return realFetch(input,init)};})();";
- await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff||calendarProjectDraft||projectAccountingRoundTrip||unbilledWorkQueue||documentInvoiceReview||verifiedPaidInvoices)?`;(()=>{
+ await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff||calendarProjectDraft||projectAccountingRoundTrip||unbilledWorkQueue||documentInvoiceReview||invoiceCompletedWork||verifiedPaidInvoices)?`;(()=>{
    const RealDate=window.Date, instant=RealDate.parse(${JSON.stringify(studioSchedule?scheduleClock:(projectCalendarHandoff||calendarProjectDraft)?handoffClock:'2026-12-13T05:30:00.000Z')});
    window.Date=new Proxy(RealDate,{
      apply:()=>new RealDate(instant).toString(),
@@ -3760,6 +3853,108 @@ try{
   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
  }
 
+ if(invoiceCompletedWork)for(const [width,staleAfterJob] of [[390,false],[1440,false],[390,true]]){
+  const linkedClient=width===390;
+  const scope=linkedClient?scopes[0].key:firstProjectAdmin.key;
+  const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
+  const click=selector=>evaluate(node(selector)+'.click()');
+  const card='[data-saved-invoice="'+nativeImportedInvoiceId+'"]';
+  const linkAction=card+' [data-act="invoice-project-link"]';
+  const picker='[data-finance-invoice-project-editor]';
+  const logWork=picker+' [data-act="invoice-project-link-completed-work"]:enabled';
+  const editor='[data-business-editor]';
+  const field=name=>node(editor+' [name="'+name+'"]');
+  const save=editor+' button[type="submit"]:enabled';
+  const selectedProject=node(picker+' select[name="projectId"]');
+  const before=calls.length,beforeErrors=pageErrors.length;
+  const writes=()=>calls.slice(before).filter(call=>call.method!=='GET'&&
+    (call.path===businessRecordsPath||/^\/api\/(?:invoices|finance)(?:\/|$)/u.test(call.path)));
+  const projectWrites=()=>writes().filter(call=>call.path===businessRecordsPath&&call.method==='POST');
+  const linkWrites=()=>writes().filter(call=>call.path===invoiceWorkLinkPath&&call.method==='PATCH');
+
+  const original={...invoiceWorkOriginal,...(linkedClient?{clientContactId:workflowClientId}:{})};
+  invoiceWorkRecord=original;
+  invoiceWorkSavedProject=undefined;
+  invoiceWorkProjectCommand=undefined;
+  invoiceWorkLoseSaveAck=linkedClient&&!staleAfterJob;
+  invoiceWorkStaleAfterJob=staleAfterJob;
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope+'#page/money'});
+
+  await until(node(card),'The exact saved imported invoice loaded in Accounting');
+  await click(card+' summary');
+  await click(linkAction);
+  await until(node(logWork),'An unlinked invoice offers to log completed work');
+  assert.equal(writes().length,0,'Opening the link picker makes no changes');
+  await click(logWork);
+
+  await until("location.hash==='#page/business-projects'&&"+field('completedOn'),
+    'The invoice opens the native completed-work editor');
+  await until(field('clientContactId')+'?.textContent.includes('+JSON.stringify(invoiceWorkClientName)+')&&'+node(save),
+    'Saved CRM choices are available before completing the job');
+  assert.equal(await evaluate(field('clientContactId')+'.value'),linkedClient?workflowClientId:'',
+    'Only the exact saved invoice client is preselected');
+  assert.ok(await evaluate(field('completedOn')+'.required&&'+field('completedOn')+'.value===""'),
+    'An invoice date never substitutes for the actual completion date');
+  assert.equal(writes().length,0,'Opening the completed-work editor makes no changes');
+  assert.equal((await auditState()).overflow,0,'The native completed-work editor fits the viewport');
+  if(!staleAfterJob){
+    results.push({scope,width,route:'invoice-completed-work-editor',health:'passed',screenshot:await capture('invoice-completed-work-editor-'+width)});
+  }
+
+  if(!linkedClient)await evaluate(field('clientContactId')+'.value='+JSON.stringify(workflowClientId)+';'+
+    field('clientContactId')+'.dispatchEvent(new Event("change",{bubbles:true}))');
+  await evaluate(field('title')+'.value='+JSON.stringify(invoiceWorkTitle));
+  await click(save);
+  assert.ok(await evaluate(field('completedOn')+'.validity.valueMissing'));
+  assert.equal(writes().length,0,'Submitting without an actual completion date cannot create a record');
+  await evaluate(field('completedOn')+'.value='+JSON.stringify(invoiceWorkDate));
+  await click(save);
+  if(invoiceWorkLoseSaveAck){
+    await until(node(save)+'?.textContent.includes("Retry original save")',
+      'The interrupted project save offers a deliberate exact retry');
+    assert.equal(projectWrites().length,1,'The project save did not retry silently');
+    assert.equal(linkWrites().length,0,'An unconfirmed project save cannot alter the invoice');
+    await click(save);
+  }
+
+  if(staleAfterJob){
+    await until("location.hash==='#page/money'&&"+node(card+'[open]')+'&&'+
+      node('[data-saved-invoices] [role="status"]')+'?.textContent.includes("Review the current invoice")',
+      'A revised invoice is reopened with a prompt to review its current record');
+    assert.ok(await evaluate('!'+node(picker)),'A revised invoice cannot receive the preselected project');
+    assert.equal(invoiceWorkRecord.projectId,undefined);
+    assert.deepEqual(writes().map(call=>call.fixture),['invoice-completed-work-project-saved'],
+      'A changed source invoice leaves the explicitly saved job intact and does not write a link');
+    assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+    results.push({scope,width,route:'invoice-completed-work-stale-invoice',health:'passed',screenshot:await capture('invoice-completed-work-stale-invoice-'+width)});
+    continue;
+  }
+  await until("location.hash==='#page/money'&&"+node(card+'[open]')+'&&'+
+    selectedProject+'?.value==='+JSON.stringify(invoiceWorkProjectId),
+    'The exact invoice reopened with the newly saved project preselected');
+  assert.deepEqual(projectWrites().map(call=>call.fixture),invoiceWorkLoseSaveAck
+    ?['invoice-completed-work-project-ack-lost','invoice-completed-work-project-replayed']
+    :['invoice-completed-work-project-saved']);
+  assert.equal(linkWrites().length,0,'Returning to Accounting does not silently write the invoice relationship');
+  assert.equal(invoiceWorkRecord.projectId,undefined);
+  assert.equal((await auditState()).overflow,0,'The returned invoice picker fits the viewport');
+  results.push({scope,width,route:'invoice-completed-work-link',health:'passed',screenshot:await capture('invoice-completed-work-link-'+width)});
+
+  await click(picker+' button[type="submit"]:enabled');
+  await until('!'+node(picker)+'&&'+node(card+'[open]')+'&&'+node(linkAction)+'?.textContent.trim()==="Change project"',
+    'Saving the project link confirms the exact invoice');
+  assert.deepEqual(linkWrites().map(call=>call.fixture),['invoice-completed-work-link-saved']);
+  const {projectId,updatedAt,...unchanged}=invoiceWorkRecord;
+  assert.equal(projectId,invoiceWorkProjectId);
+  const {updatedAt:oldUpdatedAt,...oldInvoice}=original;
+  assert.notEqual(updatedAt,oldUpdatedAt);
+  assert.deepEqual(unchanged,oldInvoice,'Linking preserves issued billing fields, printed number and original file');
+  assert.equal(writes().length,projectWrites().length+linkWrites().length,
+    'The completed-work handoff makes no extra financial writes');
+  assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+ }
+
  if(invoiceOriginalMode)for(const width of [390,1440]){
   const manager=width===390?scopes[0].key:firstProjectAdmin.key,member=firstProjectMember.key;
   const downloadDirectory=path.join(artifacts,'original-download-'+width);
@@ -4573,7 +4768,7 @@ try{
   assert.ok(await evaluate('window.__legacyRouteBody===document.querySelector("[data-workspace-page-body]")'),'Legacy route normalization must not cause repeated remounts');
   const state=await auditState();assert.ok(state.bodyLength>60&&state.overflow===0);results.push({scope:scope.key,width,route:'legacy-bookings',destination:expected,health:'rendered',...state,screenshot:await capture(scope.key+'-'+width+'-legacy-bookings')});
  }
- if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview&&!invoiceOriginalMode&&!nativeInvoiceImport&&!verifiedPaidInvoices)for(const scope of inventory)for(const width of[1440,390]){
+ if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview&&!invoiceOriginalMode&&!nativeInvoiceImport&&!invoiceCompletedWork&&!verifiedPaidInvoices)for(const scope of inventory)for(const width of[1440,390]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key});await until("!document.querySelector('[data-phantom]')?.hidden&&document.querySelectorAll('[data-nav-id]').length>0",'Shell did not open: '+scope.key);await pause(850);
   const nav=await evaluate("(()=>{const seen=new Set();return [...document.querySelectorAll('.sidebar [data-nav-id]')].filter(e=>!e.disabled&&!e.hasAttribute('aria-disabled')&&!seen.has(e.dataset.navId)&&seen.add(e.dataset.navId)).map(e=>({id:e.dataset.navId,label:e.textContent.trim()}));})()");writeFileSync(path.join(artifacts,scope.key+'-'+width+'-nav.json'),JSON.stringify(nav,null,2));console.log(JSON.stringify({progress:'inventory',scope:scope.key,width,routes:nav.map(n=>n.id),fixtureOnly:true}));
   for(const [index,item]of nav.entries()){

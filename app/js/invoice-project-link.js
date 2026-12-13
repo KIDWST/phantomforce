@@ -1,4 +1,4 @@
-import { expenseProjectLinkOptions as projectOptions } from "./finance-expense-link.js?v=phantom-live-20261213-365";
+import { expenseProjectLinkOptions as projectOptions } from "./finance-expense-link.js?v=phantom-live-20261213-366";
 
 const escape = value => String(value ?? "").replace(/[&<>"']/gu, char => (
   { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]
@@ -6,7 +6,7 @@ const escape = value => String(value ?? "").replace(/[&<>"']/gu, char => (
 const canEdit = invoice => invoice?.tenantId === "client-chicagoshots" &&
   ["draft", "sent", "paid"].includes(invoice.status) && Number.isFinite(Date.parse(invoice.updatedAt));
 
-export function mountInvoiceProjectLink(root, { invoice, isCurrent, loadProjects, reloadInvoice, save, onClose }) {
+export function mountInvoiceProjectLink(root, { invoice, isCurrent, loadProjects, reloadInvoice, save, onClose, onLogCompletedWork, preferredProjectId = "" }) {
   const invoiceId = invoice.id;
   const current = () => !disposed && root.isConnected && isCurrent();
   let projects = [], projectsState = "loading", projectsRead = null, request = null, disposed = false;
@@ -15,6 +15,7 @@ export function mountInvoiceProjectLink(root, { invoice, isCurrent, loadProjects
 
   const hasSameClient = project => !invoice.clientContactId || project.clientContactId === invoice.clientContactId;
   const fieldsLocked = () => Boolean(request || attempt || mustRefresh || !canEdit(invoice));
+  const canLogCompletedWork = () => !invoice.projectId && !fieldsLocked() && projectsState === "ready" && typeof onLogCompletedWork === "function";
   const canSave = () => !request && canEdit(invoice) && !mustRefresh && Boolean(attempt ||
     (projectsState === "ready" && selection.projectId !== invoice.projectId &&
       selection.choices.some(row => row.id === selection.projectId)));
@@ -46,6 +47,7 @@ export function mountInvoiceProjectLink(root, { invoice, isCurrent, loadProjects
         ${mustRefresh ? `<button type="button" class="btn" data-act="invoice-project-link-reload" ${request ? "disabled" : ""}>Refresh invoice</button>` : ""}
         ${projectsState === "unavailable" && !fieldsLocked() ? '<button type="button" class="btn" data-act="invoice-project-link-retry-projects">Retry projects</button>' : ""}
         ${invoice.projectId && !attempt ? `<button type="button" class="btn" data-act="invoice-project-link-remove" ${fieldsLocked() ? "disabled" : ""}>Remove project link</button>` : ""}
+        ${onLogCompletedWork && !invoice.projectId && !attempt ? '<button type="button" class="btn" data-act="invoice-project-link-completed-work"' + (canLogCompletedWork() ? '' : ' disabled') + '>Log completed work</button>' : ""}
         <button type="submit" class="btn btn-primary" ${canSave() ? "" : "disabled"}>${submitLabel}</button>
       </div>
     </form>`;
@@ -70,6 +72,14 @@ export function mountInvoiceProjectLink(root, { invoice, isCurrent, loadProjects
       if (current()) {
         projects = rows;
         projectsState = "ready";
+        if (preferredProjectId) {
+          if (projects.some(row => row.id === preferredProjectId && hasSameClient(row))) {
+            selection.projectId = preferredProjectId;
+          } else {
+            error = "The saved job could not be verified for this invoice. Check the project before linking.";
+          }
+          preferredProjectId = "";
+        }
         if (projectClientChanged) {
           projectClientChanged = false;
           error = "";
@@ -181,6 +191,13 @@ export function mountInvoiceProjectLink(root, { invoice, isCurrent, loadProjects
     if (!button || button.disabled) return;
     switch (button.dataset.act) {
       case "invoice-project-link-cancel": if (!request && !attempt) onClose(); break;
+      case "invoice-project-link-completed-work":
+        if (canLogCompletedWork() && !onLogCompletedWork()) {
+          error = "Could not open completed work. Refresh the invoice and try again.";
+          paint();
+          root.querySelector('[data-act="invoice-project-link-completed-work"]')?.focus();
+        }
+        break;
       case "invoice-project-link-remove": void write(null); break;
       case "invoice-project-link-reload": void refreshInvoice(); break;
       case "invoice-project-link-retry-projects": void readProjects(); break;
