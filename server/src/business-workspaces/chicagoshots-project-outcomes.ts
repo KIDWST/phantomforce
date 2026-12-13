@@ -1,17 +1,22 @@
-import type { FastifyInstance } from "fastify";
+import type { FastifyInstance, FastifyRequest } from "fastify";
 import { z } from "zod";
 import { requireAccessSession } from "../access/session.js";
+import { loadCurrentGmailMailboxSession } from "../connectors/gmail-mailbox-access.js";
 import { isSavedCustomerPayment, readFinanceBillingEvidence } from "../finance/finance-ledger-store.js";
 import { invoicePayments, matchedPaymentTotal } from "../finance/invoice-payment-evidence.js";
 import { chicagoDate, recordedDate } from "../finance/recorded-business-date.js";
 import type { Invoice } from "../finance/invoice-store.js";
-import { listBusinessRecords, type BusinessRecord } from "./business-records.js";
+import { listBusinessRecords, projectOutcomePlansViewFence, type BusinessRecord } from "./business-records.js";
+import type { ProjectBookingActor } from "./project-booking-schema.js";
+import { sourceLandingPath } from "./project-booking-service.js";
+import { createProjectBookingStore, type ProjectBookingStoreOptions, type ProjectBookingViewFence } from "./project-booking-storage.js";
 import { businessCanManage, CHICAGOSHOTS_TENANT_ID } from "./business-scope.js";
 
 const tenantId = CHICAGOSHOTS_TENANT_ID;
 const recordId = /^[A-Za-z0-9_-]{1,120}$/u;
 const clientId = z.string().uuid();
 type PaidWork = { jobs: number; repeatClients: number };
+type PaidRequestSource = { source: string; jobs: number };
 type InvoicePayments = ReturnType<typeof invoicePayments>;
 const createdAt = z.string().datetime({ offset: true });
 const outcomesQuery = z.object({
@@ -25,6 +30,12 @@ type OutcomesOptions = {
   ledgerRoot?: string;
   asOf?: Date;
   days?: 30 | 90;
+};
+
+type AttributionOptions = Pick<OutcomesOptions, "projectsRoot"> & {
+  bookingRoot?: string;
+  bookingEncryption?: ProjectBookingStoreOptions["encryption"];
+  loadCurrentSession?: typeof loadCurrentGmailMailboxSession;
 };
 
 function hasUniqueIds(rows: readonly { id: string }[]) {
@@ -100,8 +111,8 @@ function fullPaymentDay(payments: readonly { date: string; amountMinor: number }
 function summarizePaidWork(
   projects: readonly BusinessRecord[], deliveryDays: Map<string, string>, invoicesByProject: Map<string, Invoice[]>,
   payments: InvoicePayments, from: string, to: string,
-): PaidWork | null {
-  const qualifications: { day: string; client: string | null }[] = [];
+): { paidWork: PaidWork; projects: BusinessRecord[] } | null {
+  const qualifications: { day: string; client: string | null; project: BusinessRecord }[] = [];
   const firstJobByClient = new Map<string, string>();
   for (const project of projects) {
     if (typeof project.status !== "string") return null;
@@ -128,23 +139,23 @@ function summarizePaidWork(
       if (paid > qualifiedOn) qualifiedOn = paid;
     }
     if (!qualifiedOn) continue;
-    qualifications.push({ day: qualifiedOn, client });
+    qualifications.push({ day: qualifiedOn, client, project });
     const firstJob = client && firstJobByClient.get(client);
     if (client && (!firstJob || qualifiedOn < firstJob)) firstJobByClient.set(client, qualifiedOn);
   }
 
-  let jobs = 0;
+  const paidProjects: BusinessRecord[] = [];
   const repeatClients = new Set<string>();
-  for (const { day, client } of qualifications) {
+  for (const { day, client, project } of qualifications) {
     if (day < from || day > to) continue;
-    jobs++;
+    paidProjects.push(project);
     const firstJob = client && firstJobByClient.get(client);
     if (client && firstJob && firstJob < day) repeatClients.add(client);
   }
-  return { jobs, repeatClients: repeatClients.size };
+  return { paidWork: { jobs: paidProjects.length, repeatClients: repeatClients.size }, projects: paidProjects };
 }
 
-export async function readChicagoShotsProjectOutcomes(options: OutcomesOptions = {}) {
+async function readChicagoShotsProjectOutcomeEvidence(options: OutcomesOptions) {
   const { asOf = new Date(), days = 30, projectsRoot, invoicesRoot, ledgerRoot } = options;
   const to = chicagoDate(asOf);
   const start = new Date(to + "T00:00:00Z");
@@ -166,14 +177,15 @@ export async function readChicagoShotsProjectOutcomes(options: OutcomesOptions =
     projectsMissingIssueDate: null as number | null,
     paidWork: null as PaidWork | null,
   };
+  const evidence = { report: result, paidProjects: [] as BusinessRecord[] };
 
-  if (!cohort || !projectSource) return result;
+  if (!cohort || !projectSource) return evidence;
   const { projects, allProjects } = cohort;
   const projectIds = new Set(projects.map(project => project.id));
   const allProjectIds = new Set(allProjects.map(project => project.id));
   result.projectsCompleted = completedProjects(projects, to);
   result.projectsDelivered = verifiedDeliveryDays(projectSource, projectIds, to)?.size ?? null;
-  if (invoiceSource.status !== "fulfilled" || !hasUniqueIds(invoiceSource.value.invoices)) return result;
+  if (invoiceSource.status !== "fulfilled" || !hasUniqueIds(invoiceSource.value.invoices)) return evidence;
 
   const invoices = invoiceSource.value.invoices.filter(invoice =>
     invoice.totalMinor > 0 && (invoice.status === "sent" || invoice.status === "paid") &&
@@ -215,17 +227,99 @@ export async function readChicagoShotsProjectOutcomes(options: OutcomesOptions =
     });
     const deliveryDays = verifiedDeliveryDays(projectSource, allProjectIds, to, asOf);
     if (!inconsistentPayments && deliveryDays) {
-      result.paidWork = summarizePaidWork(allProjects, deliveryDays, invoicesByProject, payments, from, to);
+      const qualified = summarizePaidWork(allProjects, deliveryDays, invoicesByProject, payments, from, to);
+      if (qualified) {
+        result.paidWork = qualified.paidWork;
+        evidence.paidProjects = qualified.projects;
+      }
     }
   }
-  return result;
+  return evidence;
 }
 
-export function registerChicagoShotsProjectOutcomesRoutes(app: FastifyInstance, options: Omit<OutcomesOptions, "asOf" | "days"> & {
+export async function readChicagoShotsProjectOutcomes(options: OutcomesOptions = {}) {
+  return (await readChicagoShotsProjectOutcomeEvidence(options)).report;
+}
+
+async function preparePaidRequestSources(actor: ProjectBookingActor, projects: readonly BusinessRecord[], options: AttributionOptions) {
+  const load = options.loadCurrentSession || loadCurrentGmailMailboxSession;
+  async function assertCurrentManager() {
+    const current = await load(actor.authSessionId);
+    const memberships = current?.memberships?.filter(member => member.orgId === actor.tenantId) ?? [];
+    if (current?.id !== "db:" + actor.authSessionId || current.authSessionId !== actor.authSessionId ||
+        current.userId !== actor.userId || memberships.length !== 1 || !["owner", "admin"].includes(memberships[0]!.role)) {
+      throw new Error("Paid request source access is unavailable.");
+    }
+  }
+
+  await assertCurrentManager();
+  const planFence = projectOutcomePlansViewFence(tenantId, projects, options.projectsRoot);
+  planFence.assertCurrent();
+  const counts = new Map<string, number>();
+  const addCount = (source: string) => counts.set(source, (counts.get(source) ?? 0) + 1);
+  const linked = projects.flatMap(project => {
+    if (project.projectRequestSource) return [project.projectRequestSource];
+    addCount("no-linked-request");
+    return [];
+  });
+  let bookingFence: ProjectBookingViewFence | undefined;
+  if (linked.length) {
+    const store = createProjectBookingStore({
+      root: options.bookingRoot,
+      encryption: options.bookingEncryption,
+      authorize: async reader => {
+        if (!reader || reader.tenantId !== actor.tenantId || reader.authSessionId !== actor.authSessionId || reader.userId !== actor.userId) return false;
+        await assertCurrentManager();
+        return true;
+      },
+    });
+    bookingFence = await store.transaction(actor, "read", ({ doc, viewFence }) => {
+      const submissions = new Map(doc.submissions.map(row => [row.id, row]));
+      for (const binding of linked) {
+        const row = submissions.get(binding.submissionId);
+        // Custody already checked the content hash against the saved answers, form, and attribution.
+        if (!row || row.formSnapshot.formId !== binding.formId || row.formVersion !== binding.formVersion ||
+            row.formDigest !== binding.formDigest || row.contentHash !== binding.contentHash) {
+          throw new Error("A paid job's original booking does not match.");
+        }
+        addCount(sourceLandingPath(row.attribution.landingUrl) || "landing-unavailable");
+      }
+      return viewFence();
+    });
+  }
+  const sources: PaidRequestSource[] = [...counts].map(([source, jobs]) => ({ source, jobs }))
+    .sort((left, right) => left.source.localeCompare(right.source));
+  return {
+    sources,
+    async assertCurrent() {
+      await assertCurrentManager();
+      bookingFence?.assertCurrent();
+      planFence.assertCurrent();
+    },
+  };
+}
+
+export function registerChicagoShotsProjectOutcomesRoutes(app: FastifyInstance, options: Omit<OutcomesOptions, "asOf" | "days"> & AttributionOptions & {
   now?: () => Date;
 } = {}) {
+  const prepared = new WeakMap<FastifyRequest, {
+    body: object;
+    attribution: Awaited<ReturnType<typeof preparePaidRequestSources>>;
+  }>();
   app.get("/api/business-workspaces/chicagoshots/project-outcomes", {
     onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+    onSend: async (request, reply, payload) => {
+      const pending = prepared.get(request);
+      if (!pending) return payload;
+      prepared.delete(request);
+      try {
+        await pending.attribution.assertCurrent();
+        reply.removeHeader("content-length");
+        return JSON.stringify({ ...pending.body, paidRequestSources: pending.attribution.sources });
+      } catch {
+        return payload;
+      }
+    },
   }, async (request, reply) => {
     const session = requireAccessSession(request, reply);
     if (!session) return reply;
@@ -237,8 +331,15 @@ export function registerChicagoShotsProjectOutcomesRoutes(app: FastifyInstance, 
       return reply.code(400).send({ ok: false, error: "Choose a 30-day or 90-day window." });
     }
     try {
-      const outcomes = await readChicagoShotsProjectOutcomes({ ...options, days: query.data.days, asOf: options.now?.() });
-      return { ok: true, tenant_id: tenantId, ...outcomes };
+      const { report, paidProjects } = await readChicagoShotsProjectOutcomeEvidence({ ...options, days: query.data.days, asOf: options.now?.() });
+      const body = { ok: true, tenant_id: tenantId, ...report, paidRequestSources: report.paidWork?.jobs === 0 ? [] : null };
+      if (paidProjects.length && request.headers["x-phantomforce-business"] === tenantId &&
+          session.userId && session.authSessionId && session.id === "db:" + session.authSessionId) {
+        const actor: ProjectBookingActor = { tenantId, userId: session.userId, authSessionId: session.authSessionId };
+        const attribution = await preparePaidRequestSources(actor, paidProjects, options).catch(() => null);
+        if (attribution) prepared.set(request, { body, attribution });
+      }
+      return body;
     } catch {
       return reply.code(503).send({ ok: false, error: "Saved project outcomes could not be verified." });
     }

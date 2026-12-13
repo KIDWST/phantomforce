@@ -83,6 +83,11 @@ const projectOutcomesThirty={
   projectsInvoiced:3,projectsCollected:1,projectsMissingIssueDate:2,
   paidWork:{jobs:3,repeatClients:1},
 };
+const paidRequestSourcesFixture=[
+  {source:'/sports/football-coverage',jobs:1},
+  {source:'landing-unavailable',jobs:1},
+  {source:'no-linked-request',jobs:1},
+];
 const projectOutcomesNinety={
   projectsStarted:17,projectCreationDays:11,projectsCompleted:8,projectsDelivered:0,
   projectsInvoiced:null,projectsCollected:null,projectsMissingIssueDate:null,
@@ -2083,11 +2088,19 @@ const server=createServer((req,res)=>{
    }
    entry.projectOutcomesDays=days;
    const metrics=days===30?projectOutcomesThirty:projectOutcomesNinety;
-   const report={ok:true,tenant_id:tenant,days,from:days===30?'2026-11-13':'2026-09-14',to:'2026-12-12',...metrics};
+   const report={ok:true,tenant_id:tenant,days,from:days===30?'2026-11-13':'2026-09-14',to:'2026-12-12',...metrics,
+     paidRequestSources:days===30?paidRequestSourcesFixture:null};
    if(projectOutcomesMode==='empty'||projectOutcomesMode==='historical-paid'){
      for(const key of Object.keys(metrics))if(key!=='paidWork')report[key]=0;
      report.paidWork=projectOutcomesMode==='empty'?{jobs:0,repeatClients:0}:projectOutcomesThirty.paidWork;
+     report.paidRequestSources=projectOutcomesMode==='empty'?[]:paidRequestSourcesFixture;
    }
+   if(projectOutcomesMode==='missing-sources')delete report.paidRequestSources;
+   if(projectOutcomesMode==='unavailable-sources')report.paidRequestSources=null;
+   if(projectOutcomesMode==='unrecognized-source')report.paidRequestSources=[{source:projectOutcomesPrivate.name,jobs:3}];
+   if(projectOutcomesMode==='duplicate-source')report.paidRequestSources=[{source:'/',jobs:2},{source:'/',jobs:1}];
+   if(projectOutcomesMode==='incorrect-source-total')report.paidRequestSources=[{source:'/',jobs:2}];
+   if(projectOutcomesMode==='non-positive-source')report.paidRequestSources=[{source:'/',jobs:3},{source:'/sports',jobs:0}];
    if(projectOutcomesMode==='older-server')delete report.paidWork;
    if(projectOutcomesMode==='malformed-paid')report.paidWork={jobs:projectOutcomesPrivate.name,repeatClients:1};
    if(projectOutcomesMode==='malformed'){
@@ -2585,6 +2598,8 @@ async function auditProjectOutcomes(scope,width){
  const missing=node('[data-cs-outcomes-missing-date]');
  const rangeDate=value=>node('[data-cs-outcomes-range] time[datetime="'+value+'"]');
  const resultText=node('[data-cs-outcomes-results]')+'?.textContent';
+ const sourceSection=node('[data-cs-paid-request-sources]');
+ const sourceRows=sourceSection+"?.querySelectorAll('[data-cs-paid-request-source]')";
  projectOutcomesMode='current';
  try{
    await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'America/New_York'});
@@ -2603,6 +2618,12 @@ async function auditProjectOutcomes(scope,width){
    }
    assert.ok(await evaluate(hasMetric('paidDeliveredJobs',3)+'&&'+hasMetric('repeatPaidClients',1)),
      'The thirty-day report shows delivered and paid jobs and repeat paying clients');
+   assert.equal(await evaluate(sourceSection+"?.querySelector('h3')?.textContent"),'Paid jobs by website entry page');
+   assert.deepEqual(await evaluate('Array.from('+sourceRows+',row=>[row.querySelector("dt").textContent,row.querySelector("dd").textContent])'),[
+     ['Football coverage','1'],['Website landing unavailable','1'],['No linked website request','1'],
+   ]);
+   assert.ok(await evaluate('!'+sourceSection+".querySelector('a')&&!"+sourceSection+".textContent.includes('/sports/')"),
+     'The source view shows fixed page labels without rendering raw URLs');
    for(const [key,label] of [
      ['projectsStarted','Projects recorded'],['projectCreationDays','Days with project records'],
      ['paidDeliveredJobs','Delivered and paid jobs'],['repeatPaidClients','Repeat paying clients'],
@@ -2617,6 +2638,14 @@ async function auditProjectOutcomes(scope,width){
    assert.equal((await auditState()).overflow,0,'Project outcomes fits the current viewport');
    results.push({scope,width,route:'project-outcomes',health:'passed',screenshot:await capture('project-outcomes-'+width)});
 
+   for(const mode of ['missing-sources','unavailable-sources','unrecognized-source','duplicate-source','incorrect-source-total','non-positive-source']){
+     projectOutcomesMode=mode;
+     await click(refreshSelector);
+     await until(hasMetric('projectsStarted',9)+'&&'+hasMetric('paidDeliveredJobs',3)+'&&'+hasMetric('repeatPaidClients',1)+
+       '&&'+sourceSection+"?.textContent.includes('Saved request sources are unavailable.')&&"+sourceRows+'.length===0',
+       'An absent, partial, or invalid source breakdown must not change confirmed outcomes ('+mode+')');
+     assert.ok(await privateDiagnosticHidden(),'Unknown source values cannot enter the report');
+   }
    for(const mode of ['older-server','malformed-paid']){
      projectOutcomesMode=mode;
      await click(refreshSelector);
@@ -2624,6 +2653,7 @@ async function auditProjectOutcomes(scope,width){
        '&&'+hasMetric('repeatPaidClients','Unavailable'),
        'Unavailable paid evidence preserves results from '+mode+' responses');
      assert.ok(await privateDiagnosticHidden(),'Unexpected paid evidence does not enter the report');
+     assert.ok(await evaluate('!'+sourceSection),'No source breakdown is visible without verified paid work');
    }
    projectOutcomesMode='current';
    await period(90);
@@ -2644,6 +2674,7 @@ async function auditProjectOutcomes(scope,width){
    await until(resultText+'?.includes("No projects were recorded in this period.")','An empty cohort has its own verified state');
    assert.ok(await evaluate('!'+metric('projectsStarted')+'&&'+hasMetric('paidDeliveredJobs',0)+'&&'+hasMetric('repeatPaidClients',0)),
      'A verified empty cohort keeps the explicit zero paid work counts');
+   assert.ok(await evaluate('!'+sourceSection),'A verified zero paid jobs does not add a source subsection');
    assert.equal(read().length,beforeEmpty+1,'Refresh fetches the selected period again');
    assert.equal(read().at(-1)?.projectOutcomesDays,90);
 
@@ -2653,6 +2684,7 @@ async function auditProjectOutcomes(scope,width){
      'Jobs recorded before the selected period can contribute paid work');
    assert.ok(await evaluate(resultText+'?.includes("No projects were recorded in this period.")'),
      'Paid work does not count as new project records');
+   assert.equal(await evaluate(sourceRows+'.length'),3,'Historical paid work uses the same verified source breakdown');
 
    projectOutcomesMode='malformed';
    await click(refreshSelector);
@@ -2675,7 +2707,7 @@ async function auditProjectOutcomes(scope,width){
 
    projectOutcomesMode='denied';
    await click(refreshSelector);
-   await until('!'+panel+'&&!'+node('[data-cs-outcomes-metric]'),
+   await until('!'+panel+'&&!'+node('[data-cs-outcomes-metric]')+'&&!'+sourceSection,
      'Loss of access removes the report and stale private outcomes');
    assert.ok(await privateDiagnosticHidden(),'A rejected response does not disclose its private diagnostic');
    assert.ok(read().length>=7&&read().every(call=>call.scopedProjectOutcomesRead&&call.method==='GET'),

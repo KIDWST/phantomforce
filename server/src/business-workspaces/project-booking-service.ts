@@ -14,7 +14,7 @@ const sourceLandingPaths = new Set([
   "/events", "/podcasts", "/weddings", "/portfolio", "/reviews",
 ]);
 
-function sourceLandingPath(value: string) {
+export function sourceLandingPath(value: string) {
   if (!value) return "";
   try {
     const landing = new URL(value);

@@ -610,13 +610,17 @@ export async function updateBusinessRecord(
 }
 
 /** Server-only immutable request link. Generic record input/patch schemas deliberately cannot set it. */
-function projectLink(document: Document, source: z.infer<typeof ProjectPlanSource>) {
-  const rows = document.records.filter(row => row.projectRequestSource?.submissionId === source.submissionId);
+function linkedProjectPlan(tenantId: string, source: z.infer<typeof ProjectPlanSource>, rows: readonly BusinessRecord[]) {
   if (rows.length > 1) throw businessError("PROJECT_HANDOFF_CONFLICT", "The original project link needs review.", 409);
   const plan = rows[0];
-  const digest = createHash("sha256").update(`${document.tenantId}:project-request-plan:${source.submissionId}`).digest("hex"), expectedId = `${digest.slice(0,8)}-${digest.slice(8,12)}-4${digest.slice(13,16)}-a${digest.slice(17,20)}-${digest.slice(20,32)}`;
-  if (plan && (plan.id !== expectedId || plan.tenantId !== document.tenantId || plan.businessId !== document.tenantId || plan.ws !== document.tenantId || !Number.isSafeInteger(plan.version) || plan.version < 1 || plan.kind !== "project" || JSON.stringify(ProjectPlanSource.parse(plan.projectRequestSource)) !== JSON.stringify(source))) throw businessError("PROJECT_HANDOFF_CONFLICT", "The original project changed. Refresh before continuing.", 409);
+  const digest = createHash("sha256").update(`${tenantId}:project-request-plan:${source.submissionId}`).digest("hex"), expectedId = `${digest.slice(0,8)}-${digest.slice(8,12)}-4${digest.slice(13,16)}-a${digest.slice(17,20)}-${digest.slice(20,32)}`;
+  if (plan && (plan.id !== expectedId || plan.tenantId !== tenantId || plan.businessId !== tenantId || plan.ws !== tenantId || !Number.isSafeInteger(plan.version) || plan.version < 1 || plan.kind !== "project" || JSON.stringify(ProjectPlanSource.parse(plan.projectRequestSource)) !== JSON.stringify(source))) throw businessError("PROJECT_HANDOFF_CONFLICT", "The original project changed. Refresh before continuing.", 409);
   return plan || null;
+}
+
+function projectLink(document: Document, source: z.infer<typeof ProjectPlanSource>) {
+  const rows = document.records.filter(row => row.projectRequestSource?.submissionId === source.submissionId);
+  return linkedProjectPlan(document.tenantId, source, rows);
 }
 export async function readProjectProductionPlan(tenantId: string, rawSource: unknown, root?: string) {
   const source = ProjectPlanSource.parse(rawSource), document = await readDocument(tenantId, root);
@@ -665,11 +669,52 @@ export async function createProjectProductionPlan(input: {
     return { record, created: !linked, receipt };
   }, guard);
 }
+function readProjectPlanFenceDocument(tenantId: string, path: string): Document {
+  const stat = lstatSync(path);
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 64 * 1024 * 1024) throw Error();
+  const document: Document = JSON.parse(readFileSync(path, "utf8"));
+  if (document.schemaVersion !== 1 || document.tenantId !== tenantId || !Array.isArray(document.records)) throw Error();
+  return document;
+}
+
+/** Read the same native plan document once for a bounded group of already-qualified jobs. */
+export function projectOutcomePlansViewFence(tenantId: string, projects: readonly BusinessRecord[], root?: string) {
+  const path = documentPath(tenantId, root);
+  const expected = new Map(projects.map(project => [project.id, {
+    record: JSON.stringify(project),
+    binding: project.projectRequestSource === undefined ? null : ProjectPlanSource.parse(project.projectRequestSource),
+  }]));
+  return { assertCurrent() {
+    const document = readProjectPlanFenceDocument(tenantId, path);
+    const requiredSources = new Set([...expected.values()].flatMap(({ binding }) => binding ? [binding.submissionId] : []));
+    const current = new Map<string, BusinessRecord>();
+    const links = new Map<string, BusinessRecord[]>();
+    for (const row of document.records) {
+      if (expected.has(row.id)) {
+        if (current.has(row.id)) throw businessError("PROJECT_HANDOFF_VIEW_CHANGED", "The saved plan view changed.", 409);
+        current.set(row.id, row);
+      }
+      const sourceId = row.projectRequestSource?.submissionId;
+      if (sourceId && requiredSources.has(sourceId)) {
+        const views = links.get(sourceId) ?? [];
+        views.push(row);
+        links.set(sourceId, views);
+      }
+    }
+    for (const [id, { record, binding }] of expected) {
+      const row = current.get(id);
+      if (!row || JSON.stringify(row) !== record ||
+          (binding && linkedProjectPlan(tenantId, binding, links.get(binding.submissionId) ?? [])?.id !== id)) {
+        throw businessError("PROJECT_HANDOFF_VIEW_CHANGED", "The saved plan view changed.", 409);
+      }
+    }
+  } };
+}
+
 /** Native single-owner-process final view guard; unrelated concurrent processes are unsupported by this legacy store. */
 export function projectProductionPlanViewFence(tenantId: string, sourceId: string, expected: BusinessRecord | null, root?: string) {
   const path = documentPath(tenantId, root), identity = expected ? JSON.stringify(expected) : null;
-  return { assertCurrent() { let document: Document; try { const stat = lstatSync(path); if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 64 * 1024 * 1024) throw Error(); document = JSON.parse(readFileSync(path, "utf8")); } catch (error) { if (!expected && (error as NodeJS.ErrnoException).code === "ENOENT") return; throw businessError("PROJECT_HANDOFF_VIEW_CHANGED", "The saved plan view changed.", 409); }
-    if (document.schemaVersion !== 1 || document.tenantId !== tenantId || !Array.isArray(document.records)) throw businessError("PROJECT_HANDOFF_VIEW_CHANGED", "The saved plan view changed.", 409);
+  return { assertCurrent() { let document: Document; try { document = readProjectPlanFenceDocument(tenantId, path); } catch (error) { if (!expected && (error as NodeJS.ErrnoException).code === "ENOENT") return; throw businessError("PROJECT_HANDOFF_VIEW_CHANGED", "The saved plan view changed.", 409); }
     const matches = document.records.filter(row => row.projectRequestSource?.submissionId === sourceId);
     if (matches.length > 1) throw businessError("PROJECT_HANDOFF_VIEW_CHANGED", "The saved plan view changed.", 409);
     const current = matches[0] || null;

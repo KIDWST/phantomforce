@@ -8,6 +8,20 @@ const metrics = [
   ["projectsCollected", "Fully collected"],
 ];
 const metricKeys = [...metrics.map(([key]) => key), "projectsMissingIssueDate"];
+const requestSourceLabels = new Map([
+  ["/", "Homepage"],
+  ["/sports", "Sports"],
+  ["/sports/elgin-steelers-playoffs", "Elgin Steelers film"],
+  ["/sports/football-coverage", "Football coverage"],
+  ["/sports/basketball-coverage", "Basketball coverage"],
+  ["/events", "Events"],
+  ["/podcasts", "Podcasts"],
+  ["/weddings", "Weddings"],
+  ["/portfolio", "Portfolio"],
+  ["/reviews", "Reviews"],
+  ["landing-unavailable", "Website landing unavailable"],
+  ["no-linked-request", "No linked website request"],
+]);
 const dateLabel = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
 const formatCount = new Intl.NumberFormat();
 const dayMilliseconds = 86_400_000;
@@ -16,6 +30,21 @@ function utcDay(value) {
   if (typeof value !== "string" || !/^\d{4}-\d{2}-\d{2}$/u.test(value)) return null;
   const date = new Date(`${value}T00:00:00Z`);
   return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value ? date : null;
+}
+
+function checkedPaidRequestSources(raw, jobs) {
+  if (!(jobs > 0) || !Array.isArray(raw) || raw.length > requestSourceLabels.size) return null;
+  const seen = new Set();
+  const rows = [];
+  let remaining = jobs;
+  for (const item of raw) {
+    const label = requestSourceLabels.get(item?.source);
+    if (!label || seen.has(item.source) || !Number.isSafeInteger(item.jobs) || item.jobs <= 0 || item.jobs > remaining) return null;
+    seen.add(item.source);
+    rows.push({ label, jobs: item.jobs });
+    remaining -= item.jobs;
+  }
+  return remaining === 0 ? rows : null;
 }
 
 function checkedReport(raw, days) {
@@ -41,7 +70,8 @@ function checkedReport(raw, days) {
   const validCount = count => Number.isSafeInteger(count) && count >= 0;
   const paidWork = paid && validCount(paid.jobs) && validCount(paid.repeatClients) && paid.repeatClients <= paid.jobs
     ? paid : null;
-  return { from, to, counts, paidWork };
+  const paidRequestSources = checkedPaidRequestSources(raw.paidRequestSources, paidWork?.jobs);
+  return { from, to, counts, paidWork, paidRequestSources };
 }
 
 function metricMarkup(key, label, count) {
@@ -65,7 +95,16 @@ function recordedProjectMarkup(counts) {
     </p>` : ""}`;
 }
 
-function reportMarkup({ from, to, counts, paidWork }) {
+function paidRequestSourcesMarkup(rows) {
+  return `<section class="cs-project-outcomes-cohort" data-cs-paid-request-sources aria-labelledby="cs-paid-request-sources-title">
+    <h3 id="cs-paid-request-sources-title">Paid jobs by website entry page</h3>
+    ${rows ? `<dl class="cs-project-outcomes-counts">${rows.map(({ label, jobs }) =>
+      `<div data-cs-paid-request-source><dt>${label}</dt><dd>${formatCount.format(jobs)}</dd></div>`).join("")}</dl>`
+      : '<p class="cs-job-finance-status">Saved request sources are unavailable.</p>'}
+  </section>`;
+}
+
+function reportMarkup({ from, to, counts, paidWork, paidRequestSources }) {
   return `<p class="cs-job-finance-status" data-cs-outcomes-range>
     <time datetime="${from.toISOString().slice(0, 10)}">${dateLabel.format(from)}</time>
     to <time datetime="${to.toISOString().slice(0, 10)}">${dateLabel.format(to)}</time> · Chicago
@@ -75,6 +114,7 @@ function reportMarkup({ from, to, counts, paidWork }) {
     ${metricMarkup("repeatPaidClients", "Repeat paying clients", paidWork?.repeatClients ?? null)}
   </dl>
   <p class="cs-job-finance-status">Jobs count once they’re completed, delivered, and all issued invoices are paid. Repeat clients also have a qualifying job on an earlier date.</p>
+  ${paidWork?.jobs > 0 ? paidRequestSourcesMarkup(paidRequestSources) : ""}
   <div class="cs-project-outcomes-cohort">
     <h3>Projects recorded in PhantomForce</h3>
     ${recordedProjectMarkup(counts)}

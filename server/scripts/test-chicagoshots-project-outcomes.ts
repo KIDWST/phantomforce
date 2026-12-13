@@ -1,15 +1,18 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import Fastify from "fastify";
 import { attachDatabaseSession, type AccessSession } from "../src/access/session.js";
-import { createBusinessRecord } from "../src/business-workspaces/business-records.js";
+import { createBusinessRecord, updateBusinessRecord } from "../src/business-workspaces/business-records.js";
 import {
   readChicagoShotsProjectOutcomes, registerChicagoShotsProjectOutcomesRoutes,
 } from "../src/business-workspaces/chicagoshots-project-outcomes.js";
 import { CHICAGOSHOTS_TENANT_ID as tenantId } from "../src/business-workspaces/business-scope.js";
+import { createProjectBookingService } from "../src/business-workspaces/project-booking-service.js";
+import { createProjectBookingStore } from "../src/business-workspaces/project-booking-storage.js";
+import { createProjectHandoffService } from "../src/business-workspaces/project-handoff-service.js";
 import { addFinanceTransaction, setFinanceInvoiceMatch } from "../src/finance/finance-ledger-store.js";
 import { createInvoice, importInvoice, recordInvoiceIssued, setInvoiceStatus } from "../src/finance/invoice-store.js";
 
@@ -138,18 +141,40 @@ try {
   });
 
   const app = Fastify({ logger: false });
+  let beforeSourceSend: (() => Promise<void>) | undefined;
+  app.addHook("onSend", async (_request, _reply, payload) => {
+    const change = beforeSourceSend;
+    beforeSourceSend = undefined;
+    await change?.();
+    return payload;
+  });
+  const sessionFor = (role: NonNullable<AccessSession["orgRole"]>, orgId: string, bound = true): AccessSession => ({
+    id: "db:fixture", authSessionId: "fixture", userId: actor, label: "Fixture session", role: "client",
+    canManageAccess: false, orgRole: role, orgId,
+    memberships: [{ orgId, orgName: "Fixture organization", role }],
+    ...(bound ? { businessTenantId: orgId } : {}),
+  });
   app.addHook("preHandler", async request => {
     const role = request.headers["x-fixture-role"] as AccessSession["orgRole"] | undefined;
     if (!role) return;
     const orgId = request.headers["x-fixture-org"] === "other" ? "fixture-other-org" : tenantId;
-    attachDatabaseSession(request, {
-      id: "db:fixture", authSessionId: "fixture", userId: actor, label: "Fixture session", role: "client",
-      canManageAccess: false, orgRole: role, orgId,
-      memberships: [{ orgId, orgName: "Fixture organization", role }],
-      ...(request.headers["x-fixture-org"] !== "unbound" ? { businessTenantId: orgId } : {}),
-    });
+    attachDatabaseSession(request, sessionFor(role, orgId, request.headers["x-fixture-org"] !== "unbound"));
   });
-  registerChicagoShotsProjectOutcomesRoutes(app, { ...roots, now: () => asOf });
+  const bookingRoot = join(root, "website-requests");
+  const bookingSecret = randomBytes(64).toString("base64url");
+  let bookingReady = true;
+  let managerCurrent = true;
+  let bookingReads = 0;
+  const encryption = async () => ({ secret: bookingSecret, keyId: "synthetic-outcomes" });
+  registerChicagoShotsProjectOutcomesRoutes(app, {
+    ...roots, now: () => asOf, bookingRoot,
+    bookingEncryption: async () => {
+      bookingReads++;
+      if (!bookingReady) throw new Error("PRIVATE_CUSTODY_FAILURE");
+      return encryption();
+    },
+    loadCurrentSession: async id => id === "fixture" && managerCurrent ? sessionFor("owner", tenantId) : undefined,
+  });
   const route = "/api/business-workspaces/chicagoshots/project-outcomes";
   try {
     for (const [headers, status] of [
@@ -163,10 +188,12 @@ try {
       assert.doesNotMatch(response.body, /PRIVATE_|fixture-actor|projectsStarted/);
     }
     for (const role of ["owner", "admin"]) {
-      const response = await app.inject({ method: "GET", url: route, headers: { "x-fixture-role": role } });
+      const response = await app.inject({ method: "GET", url: route, headers: { "x-fixture-role": role, "x-phantomforce-business": tenantId } });
       assert.equal(response.statusCode, 200);
       assert.equal(response.headers["cache-control"], "private, no-store");
-      assert.deepEqual(response.json(), { ok: true, tenant_id: tenantId, ...report });
+      assert.deepEqual(response.json(), {
+        ok: true, tenant_id: tenantId, ...report, paidRequestSources: [{ source: "no-linked-request", jobs: 1 }],
+      });
       assert.doesNotMatch(response.body, /PRIVATE_|private@example|fixture-actor/);
       assert.ok(!response.body.includes(collected.id) && !response.body.includes(usd.id) && !response.body.includes(matched));
     }
@@ -175,6 +202,80 @@ try {
       assert.equal(response.statusCode, 400);
       assert.equal(response.headers["cache-control"], "private, no-store");
     }
+    assert.equal(bookingReads, 0, "Unlinked jobs need no website custody read.");
+
+    const requestTime = Date.parse("2030-01-07T19:00:00Z");
+    const now = () => requestTime;
+    const store = createProjectBookingStore({ root: bookingRoot, encryption, now, authorize: () => true });
+    const requests = createProjectBookingService({ store, now });
+    const form = (await requests.publicForm()).form;
+    const requestActor = { tenantId, userId: actor, authSessionId: "fixture" } as const;
+    const handoff = createProjectHandoffService({
+      root: bookingRoot, recordRoot: projectsRoot, encryption, now,
+      loadCurrentSession: async () => sessionFor("owner", tenantId),
+      authorize: async () => true, admitWrite: async () => {},
+    });
+    async function paidRequest(landingUrl: string) {
+      const submitted = await requests.submit({
+        idempotencyKey: "sample-" + randomUUID(), formId: form.formId, formVersion: form.version, formDigest: form.digest,
+        answers: { project_type: "Sports or athlete", project_brief: "PRIVATE_REQUEST_BRIEF", name: "PRIVATE_REQUEST_NAME",
+          email: "private@fixture.test" }, startedAt: requestTime - 10000, website: "",
+        attribution: { landingUrl, utmSource: "PRIVATE_SOURCE", utmCampaign: "PRIVATE_CAMPAIGN" },
+      });
+      const source = (await handoff.get(requestActor, submitted.submission.id)).source;
+      const { plan } = await handoff.create(requestActor, submitted.submission.id, {
+        requestId: randomBytes(32).toString("base64url"), expectedRevision: source.revision,
+        formDigest: source.formDigest, contentHash: source.contentHash,
+      });
+      assert.ok(plan);
+      await updateBusinessRecord(tenantId, plan.id, { expectedVersion: plan.version, status: "complete",
+        completedOn: "2030-03-01" }, actor, projectsRoot, undefined, { asOf });
+      await createDelivery(plan.id, "2030-03-03");
+      await pay((await issue(plan.id, 500)).id, 500, "USD", "2030-03-18");
+      return plan;
+    }
+    const linked = await paidRequest("https://www.chicagoshots.com/sports/basketball-coverage/index.html?details=PRIVATE_QUERY");
+    await paidRequest("https://chicagoshots.com/private-unknown-landing");
+    const scopedReport = () => app.inject({ method: "GET", url: route,
+      headers: { "x-fixture-role": "owner", "x-phantomforce-business": tenantId } });
+    const tagged = await scopedReport();
+    assert.equal(tagged.statusCode, 200);
+    assert.equal(tagged.headers["cache-control"], "private, no-store");
+    assert.deepEqual(tagged.json().paidWork, { jobs: 3, repeatClients: 0 });
+    assert.deepEqual(tagged.json().paidRequestSources.toSorted((a: { source: string }, b: { source: string }) => a.source.localeCompare(b.source)), [
+      { source: "/sports/basketball-coverage", jobs: 1 }, { source: "landing-unavailable", jobs: 1 },
+      { source: "no-linked-request", jobs: 1 },
+    ]);
+    assert.doesNotMatch(tagged.body, /PRIVATE_|fixture-actor|private@fixture|private-unknown-landing|https:\/\//u);
+    assert.ok(!tagged.body.includes(linked.id) && !tagged.body.includes(linked.projectRequestSource!.submissionId));
+
+    const beforeUnavailable = await Promise.all(files.map(file => readFile(file, "utf8")));
+    const changedPlan = JSON.parse(beforeUnavailable[0]);
+    changedPlan.records.find((record: { id: string }) => record.id === linked.id).title = "PRIVATE_CHANGED_PLAN";
+    beforeSourceSend = () => writeFile(projectsPath, JSON.stringify(changedPlan));
+    const lateChange = (await scopedReport()).json();
+    assert.deepEqual(lateChange.paidWork, { jobs: 3, repeatClients: 0 });
+    assert.equal(lateChange.paidRequestSources, null);
+    await writeFile(projectsPath, beforeUnavailable[0]);
+
+    bookingReady = false;
+    const offline = (await scopedReport()).json();
+    assert.deepEqual(offline.paidWork, { jobs: 3, repeatClients: 0 });
+    assert.equal(offline.paidRequestSources, null);
+    bookingReady = true;
+    managerCurrent = false;
+    const revoked = await scopedReport();
+    assert.ok([200, 403].includes(revoked.statusCode));
+    assert.equal(revoked.json().paidRequestSources ?? null, null);
+    managerCurrent = true;
+
+    const conflicted = JSON.parse(beforeUnavailable[0]);
+    conflicted.records.find((record: { id: string }) => record.id === linked.id).projectRequestSource.contentHash = "0".repeat(64);
+    await writeFile(projectsPath, JSON.stringify(conflicted));
+    const mismatch = (await scopedReport()).json();
+    assert.deepEqual(mismatch.paidWork, { jobs: 3, repeatClients: 0 });
+    assert.equal(mismatch.paidRequestSources, null);
+    await Promise.all(files.map((file, i) => writeFile(file, before[i])));
   } finally {
     await app.close();
   }
@@ -308,4 +409,4 @@ try {
   await rm(root, { recursive: true, force: true });
 }
 
-console.log("PASS ChicagoShots project cohorts and verified paid work, split payments, historical imports, return clients, partial evidence, privacy and scope.");
+console.log("PASS ChicagoShots project cohorts, verified paid work and linked booking sources, concurrent change, historical imports, return clients, privacy and scope.");
