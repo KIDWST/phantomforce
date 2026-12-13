@@ -14,10 +14,12 @@ let loseInvoiceResponse=false,loseMatchResponse=false,holdMatch=false,releaseMat
 let loseIssueResponse=false,holdIssue=false,releaseIssue=null,invoiceVersion=1;
 let holdReceiptFile=false,releaseReceiptFile=null;
 let loseDraftEditResponse=false,holdDraftEdit=false,releaseDraftEdit=null;
+let loseRecordedPaymentResponse=false,holdRecordedPayment=false,releaseRecordedPayment=null;
 const invoiceAttempts=new Map();
 const matchAttempts=new Map();
 const issueAttempts=new Map();
 const draftEditAttempts=new Map();
+const recordedPaymentAttempts=new Map();
 const receiptFiles=new Map(),receiptFileReads=[];
 let mode='error',connection='configuration_required',failWrite=false,hold=null,finish=null,rows=[],version=0,invoices=[],invoiceMode='ready',invoiceDenial=null,origin,browser,cdp,checks=0;
 const check=(v,n)=>{assert.ok(v,n);checks++;};
@@ -32,6 +34,7 @@ const matchPath=id=>'/api/finance/transactions/'+id+'/invoice-match';
 const receiptPath=id=>'/api/finance/transactions/'+id+'/receipt';
 const issuePath=id=>'/api/invoices/'+id+'/issue';
 const draftEditPath=id=>'/api/invoices/'+id+'/draft';
+const recordPaymentPath=id=>'/api/invoices/'+id+'/payments';
 const invoiceDocument=t=>({tenantId:t,version:invoiceVersion,invoices:invoices.filter(row=>row.tenantId===t)});
 const mutableCalls=since=>calls.slice(since).filter(call=>!['GET','HEAD'].includes(call.method));
 const paymentRow=(id, description, fields={})=>({
@@ -129,6 +132,49 @@ const server=createServer(async(req,res)=>{const u=new URL(req.url,'http://local
   if(holdDraftEdit){
    holdDraftEdit=false;
    releaseDraftEdit=()=>{if(!res.destroyed)json(200,response(attempt,false));};
+   return;
+  }
+  return json(200,response(attempt,false));
+ }
+ const recordPaymentRoute=/^\/api\/invoices\/([^/]+)\/payments$/u.exec(u.pathname);
+ if(recordPaymentRoute&&req.method==='POST'){
+  if(t!==tenant||req.headers.authorization==='Bearer synthetic-token-record-payment-reader')return json(403,{ok:false});
+  const saved=invoices.find(row=>row.id===recordPaymentRoute[1]&&row.tenantId===t);
+  if(!saved)return json(404,{ok:false});
+  const {amount_minor:amount,received_on:date,account,receipt_reference:reference,attachment,request_id:key,expected_updated_at:expected}=body;
+  const fields=new Set(['tenant_id','expected_updated_at','request_id','amount_minor','received_on','account','receipt_reference','attachment']);
+  if(Object.keys(body).some(field=>!fields.has(field))||!key||!Number.isSafeInteger(amount)||amount<=0||
+    typeof date!=='string'||!/^\d{4}-\d{2}-\d{2}$/u.test(date)||!Number.isFinite(Date.parse(date)))return json(400,{ok:false});
+  const response=(attempt,replayed)=>({ok:true,tenant_id:t,transaction:attempt.transaction,document:documentFor(t),recorded:attempt.recorded,replayed});
+  const previous=recordedPaymentAttempts.get(key);
+  if(previous){
+   if(previous.signature!==JSON.stringify(body)||previous.recorded.invoiceId!==saved.id)return json(409,{ok:false,error:'The recorded payment request changed.'});
+   return json(200,response(previous,true));
+  }
+  const allocated=rows.filter(row=>eligibleFixturePayment(row)&&row.tenantId===t&&row.currency===saved.currency&&row.invoiceMatch?.invoiceId===saved.id)
+   .reduce((sum,row)=>sum+row.amountMinor,0);
+  if(saved.updatedAt!==expected||saved.status==='void'||saved.totalMinor-allocated<amount)return json(409,{ok:false,error:'The saved invoice or remaining balance changed.'});
+  const transactionId=randomUUID(),matchId=randomUUID(),at=new Date().toISOString();
+  const transaction=paymentRow(transactionId,'Payment for '+saved.number,{
+   date,amountMinor:amount,currency:saved.currency,account:account||'Manual ledger',source:'manual',sourceReference:null,createdAt:at,createdBy:'synthetic',
+   invoiceMatch:{id:matchId,invoiceId:saved.id,matchedAt:at,matchedBy:'synthetic'},
+  });
+  if(reference||attachment){
+   transaction.receipt={id:randomUUID(),reference:reference||attachment.file_name,url:null,savedAt:at,savedBy:'synthetic'};
+   if(attachment){
+    const bytes=Buffer.from(attachment.content_base64,'base64');
+    transaction.receipt.attachment={fileName:attachment.file_name,mediaType:attachment.media_type,byteLength:bytes.length,
+     sha256:createHash('sha256').update(bytes).digest('hex')};
+    receiptFiles.set(transactionId,bytes);
+   }
+  }
+  rows.push(transaction);version++;
+  const attempt={signature:JSON.stringify(body),recorded:{transactionId,invoiceId:saved.id,matchId},transaction};
+  recordedPaymentAttempts.set(key,attempt);
+  if(loseRecordedPaymentResponse){loseRecordedPaymentResponse=false;return json(503,{ok:false});}
+  if(holdRecordedPayment){
+   holdRecordedPayment=false;
+   releaseRecordedPayment=()=>{if(!res.destroyed)json(200,response(attempt,false));};
    return;
   }
   return json(200,response(attempt,false));
@@ -247,6 +293,14 @@ const setEditFields=fields=>evaluate(`const form=${editDraftForm};
     const field=form.elements[name];field.value=value;field.dispatchEvent(new Event('input',{bubbles:true}));
   }`);
 const saveInvoiceEdit=()=>evaluate(`${editDraftForm}.querySelector('[data-invoice-save]').click()`);
+const recordPaymentForm="document.querySelector('[data-invoice-record-payment-form]')";
+const recordPaymentAction=id=>`document.querySelector('[data-act="invoice-record-payment"][data-id="${id}"]')`;
+const openRecordPayment=id=>evaluate(`${invoiceRow(id)}.open=true;${recordPaymentAction(id)}.click()`);
+const setRecordPaymentFields=fields=>evaluate(`for(const [name,value] of Object.entries(${JSON.stringify(fields)})){
+  const field=${recordPaymentForm}.elements[name];field.value=value;field.dispatchEvent(new Event('input',{bubbles:true}));
+}`);
+const searchInvoice=value=>evaluate(`const search=document.querySelector('[data-invoice-search]');
+  search.value=${JSON.stringify(value)};search.dispatchEvent(new Event('input',{bubbles:true}));`);
 const setExportRange=(from,through)=>evaluate(`
   for(const [name,value] of Object.entries(${JSON.stringify({from,through})})){
     const field=${exportForm}.elements[name];field.value=value;field.dispatchEvent(new Event('input',{bubbles:true}));
@@ -847,5 +901,102 @@ try{
    repriced[0].body.invoice.lineItems[0].unitPriceMinor===6000,
    'The explicit edit sends the new unit price and renders the acknowledged total');
 
+ const bankInvoice={...invoice(120,'EUR'),status:'sent',issuedOn:'2026-12-07',updatedAt:'2026-12-07T17:00:00.000Z'};
+ const lateBankInvoice={...invoice(121),status:'sent',issuedOn:'2026-12-07',updatedAt:'2026-12-07T17:00:00.000Z'};
+ const voidedPaymentInvoice=invoices.find(row=>row.id===voidInvoiceId);
+ invoices.push(bankInvoice,lateBankInvoice);invoiceVersion++;
+ await evaluate("qa.identity='record-payment-owner';qa.role='owner';qa.mount()");await ready();
+ await until("!!document.querySelector('[data-invoice-search]')");
+ await searchInvoice(voidedPaymentInvoice.number);
+ await until(`!!${invoiceRow(voidInvoiceId)}`);
+ check(await evaluate(`!${recordPaymentAction(voidInvoiceId)}`),'A saved void invoice has no Record payment action');
+ await searchInvoice(bankInvoice.number);
+ await until(`!!${recordPaymentAction(bankInvoice.id)}`);
+ await openRecordPayment(bankInvoice.id);
+ await until(`!!${recordPaymentForm}`);
+ const received='2026-12-10',account='Studio euro checking';
+ check(await evaluate(`(() => {const f=${recordPaymentForm},currency=f.elements.currency;
+   return f.dataset.id==='${bankInvoice.id}'&&f.textContent.includes('EUR')&&(!currency||currency.readOnly||currency.disabled)&&
+     f.elements.amount.value===''&&f.elements.receivedOn.value===f.elements.receivedOn.max;
+ })()`),'Record payment starts with blank amount, today in Chicago, and the saved invoice currency fixed');
+ const paymentStart=calls.length,preRecordedCount=rows.length,preRecordedVersion=version;
+ const prePaymentInvoice=JSON.stringify(bankInvoice),prePaymentInvoiceCount=invoices.length;
+ await setRecordPaymentFields({amount:'999.00',receivedOn:received});
+ await evaluate(`${recordPaymentForm}.requestSubmit()`);
+ await until(`Boolean(${recordPaymentForm}.querySelector('[data-invoice-record-payment-error]')?.textContent.trim())`);
+ check(mutableCalls(paymentStart).length===0,'A payment above the verified remaining balance cannot write to the ledger');
+ await setRecordPaymentFields({amount:'40.00',receivedOn:'9999-12-31',account});
+ await evaluate(`${recordPaymentForm}.requestSubmit()`);
+ check(mutableCalls(paymentStart).length===0&&await evaluate(`!${recordPaymentForm}.elements.receivedOn.validity.valid`),
+   'A future received date remains invalid and sends no payment request');
+ await setRecordPaymentFields({receivedOn:received});
+ await evaluate(`const input=${recordPaymentForm}.querySelector('[data-invoice-record-payment-file]');
+   const bytes=Uint8Array.from(atob(${JSON.stringify(receiptContent)}),value=>value.charCodeAt(0));
+   const transfer=new DataTransfer();
+   transfer.items.add(new File([bytes],${JSON.stringify(receiptName)},{type:${JSON.stringify(receiptMedia)}}));
+   input.files=transfer.files; input.dispatchEvent(new Event('change',{bubbles:true}));`);
+ await until(`${recordPaymentForm}.querySelector('[data-invoice-record-payment-file-name]')?.textContent.includes(${JSON.stringify(receiptName)})`);
+ loseRecordedPaymentResponse=true;
+ await evaluate(`${recordPaymentForm}.requestSubmit()`);
+ await until(`Boolean(${recordPaymentForm}?.querySelector('[data-invoice-record-payment-error]')?.textContent.trim())`);
+ const originalPayment=mutableCalls(paymentStart)[0]?.body;
+ const paymentAttempt=recordedPaymentAttempts.get(originalPayment?.request_id);
+ check(recordedPaymentAttempts.size===1&&rows.length===preRecordedCount+1&&version===preRecordedVersion+1&&
+   await evaluate(`(() => {const f=${recordPaymentForm};return f.elements.amount.value==='40.00'&&f.elements.amount.matches(':disabled')&&
+     f.elements.receivedOn.value==='${received}'&&f.querySelector('[data-invoice-record-payment-file-name]').textContent.includes(${JSON.stringify(receiptName)});})()`),
+   'A committed 503 keeps the exact recorded amount, backdate and chosen receipt locked for retry');
+ await evaluate(`${recordPaymentForm}.querySelector('[data-invoice-record-payment-save]').click()`);
+ await until(`!${recordPaymentForm}&&${invoiceRow(bankInvoice.id)}?.querySelector('[data-invoice-balance]')?.textContent.includes('83.45')`);
+ const paymentWrites=mutableCalls(paymentStart),recorded=paymentAttempt.recorded,recordedPayment=paymentAttempt.transaction;
+ check(paymentWrites.length===2&&paymentWrites.every(call=>call.method==='POST'&&call.path===recordPaymentPath(bankInvoice.id)&&call.tenant===tenant)&&
+   JSON.stringify(paymentWrites[1].body)===JSON.stringify(originalPayment)&&
+   originalPayment.expected_updated_at===bankInvoice.updatedAt&&originalPayment.amount_minor===4000&&
+   originalPayment.received_on===received&&originalPayment.account===account&&
+   JSON.stringify(originalPayment.attachment)===JSON.stringify({file_name:receiptName,media_type:receiptMedia,content_base64:receiptContent}),
+   'Retry sends the identical bank-payment record with its original revision, request ID, account and receipt bytes');
+ check(rows.length===preRecordedCount+1&&version===preRecordedVersion+1&&
+   invoices.length===prePaymentInvoiceCount&&JSON.stringify(bankInvoice)===prePaymentInvoice&&
+   recorded.transactionId===recordedPayment.id&&recordedPayment.amountMinor===4000&&recordedPayment.currency==='EUR'&&
+   recordedPayment.date===received&&recordedPayment.account===account&&recordedPayment.category==='Service income'&&recordedPayment.source==='manual'&&
+   recordedPayment.invoiceMatch.id===recorded.matchId&&recordedPayment.invoiceMatch.invoiceId===bankInvoice.id&&
+   recordedPayment.receipt.reference===receiptName&&JSON.stringify(recordedPayment.receipt.attachment)===JSON.stringify(receiptMetadata)&&
+   await evaluate(`${invoiceRow(bankInvoice.id)}.querySelector('[data-invoice-matched-amount]').textContent.includes('40.00')`),
+   'One saved EUR income entry carries the invoice match and named attachment, updating its balance with invoice status unchanged');
+ const recordPaymentDownloadStart=await evaluate('qa.receiptDownloads.length'),positivePaymentReads=receiptFileReads.length;
+ await evaluate(`${invoiceRow(bankInvoice.id)}.open=true;${invoiceReceiptDownload(recorded.transactionId)}.click()`);
+ await until(`qa.receiptDownloads.length===${recordPaymentDownloadStart+1}`);
+ check(JSON.stringify(await evaluate('qa.receiptDownloads.at(-1)'))===JSON.stringify({name:receiptName,type:receiptMedia,content:receiptContent})&&
+   JSON.stringify(receiptFileReads.slice(positivePaymentReads))===JSON.stringify([{id:recorded.transactionId,tenant,receiptId:recordedPayment.receipt.id,authorized:true}]),
+   'The matched payment downloads its actual stored receipt bytes under the current receipt ID');
+ await evaluate("const currency=document.querySelector('[data-finance-currency]');currency.value='EUR';currency.dispatchEvent(new Event('change',{bubbles:true}));");
+ await until(`document.querySelector('.finance-table').textContent.includes('Payment for ${bankInvoice.number}')`);
+ check(await evaluate(`!!${receiptDownload(recorded.transactionId)}`),'The same newly recorded entry and file are visible in the native EUR ledger');
+
+ await searchInvoice(lateBankInvoice.number);
+ await until(`!!${recordPaymentAction(lateBankInvoice.id)}`);
+ await openRecordPayment(lateBankInvoice.id);
+ await setRecordPaymentFields({amount:'10.00',receivedOn:received});
+ await evaluate(`qa.oldRecordedPaymentForm=${recordPaymentForm}`);
+ const paymentSwitchStart=calls.length;
+ holdRecordedPayment=true;
+ await evaluate(`${recordPaymentForm}.requestSubmit()`);
+ for(let i=0;i<100&&!releaseRecordedPayment;i++)await pause(20);
+ check(typeof releaseRecordedPayment==='function','Fixture held a confirmed recorded-payment response before switching businesses');
+ await evaluate(`window.dispatchEvent(new Event('pf:business-switch-start'));qa.tenant='${otherTenant}';qa.identity='record-payment-other';qa.mount()`);await ready();
+ await until("document.querySelector('[data-saved-invoices]').textContent.includes('Synthetic invoice client 99')");
+ releaseRecordedPayment();releaseRecordedPayment=null;
+ await evaluate("qa.oldRecordedPaymentForm.dispatchEvent(new SubmitEvent('submit',{bubbles:true,cancelable:true}));");
+ await pause(100);
+ check(mutableCalls(paymentSwitchStart).length===1&&mutableCalls(paymentSwitchStart)[0].tenant===tenant&&
+   await evaluate(`!${recordPaymentForm}&&!${invoiceRow(lateBankInvoice.id)}&&
+    !document.querySelector('.finance-table').textContent.includes('Payment for ${lateBankInvoice.number}')`),
+   'Switching businesses prevents a late outcome or stale form from affecting the new accounting scope');
+ await evaluate(`qa.tenant='${tenant}';qa.identity='record-payment-reader';qa.role='member';qa.mount()`);await ready();
+ await until("!!document.querySelector('[data-invoice-search]')");
+ await searchInvoice(bankInvoice.number);
+ await until(`!!${invoiceRow(bankInvoice.id)}`);
+ check(await evaluate(`!${recordPaymentAction(bankInvoice.id)}&&!${recordPaymentForm}`)&&mutableCalls(paymentSwitchStart).length===1,
+   'Read-only users can view the saved invoice with no Record payment action or write');
+
  check(blocked.length===0&&errors.length===0,'No external requests or execution errors');console.log(JSON.stringify({ok:true,checks,artifacts,syntheticOnly:true,providerRequests:0,realLedgerWrites:0,payments:0}));
-}catch(error){if(cdp)try{await screenshot('failure');}catch{}throw error;}finally{releaseReceiptFile?.();releaseDraftEdit?.();cdp?.close();browser?.kill();server.close();}
+}catch(error){if(cdp)try{await screenshot('failure');}catch{}throw error;}finally{releaseReceiptFile?.();releaseDraftEdit?.();releaseRecordedPayment?.();cdp?.close();browser?.kill();server.close();}

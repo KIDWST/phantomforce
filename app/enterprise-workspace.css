@@ -587,6 +587,28 @@ html[data-command-os="2040"] body .phantom.command-os-enabled .dashboard-brief-m
 .invoice-payment-evidence :is(dd, strong) { font-variant-numeric: tabular-nums; }
 .invoice-payment-evidence li { border-top: 1px solid var(--pf-workspace-line, var(--line)); padding-top: 8px; }
 .invoice-payment-evidence li small { grid-column: 1 / -1; }
+.invoice-record-payment-slot { justify-self: start; width: min(100%, 560px); }
+.invoice-record-payment {
+  display: grid; gap: 9px; min-width: 0; padding: 12px;
+  border: 1px solid var(--pf-workspace-line, var(--line)); border-radius: 8px;
+}
+.invoice-record-payment :is(h4, p) { margin: 0; }
+.invoice-record-payment-fields {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 8px;
+}
+.invoice-record-payment label { display: grid; align-content: start; gap: 4px; min-width: 0; font-size: 13px; }
+.invoice-record-payment input {
+  box-sizing: border-box; width: 100%; min-width: 0; min-height: 40px; padding: 6px 8px;
+  border: 1px solid var(--pf-workspace-line, var(--line)); border-radius: 6px;
+  color: var(--pf-workspace-text, var(--ink)); background: var(--pf-workspace-canvas, #141416); font: inherit;
+}
+.invoice-record-payment input[type="date"] { color-scheme: dark; }
+.invoice-record-payment input:focus-visible {
+  outline: 2px solid var(--pf-workspace-accent, #ff5a64); outline-offset: 2px;
+}
+.invoice-record-payment-actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 6px 8px; }
+.invoice-record-payment-actions .btn { min-height: 36px; }
+.invoice-record-payment [role="alert"] { color: #ffa2a9; font-size: 13px; overflow-wrap: anywhere; }
 .invoice-match-control {
   display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 8px; min-width: 0; margin-top: 4px;
 }

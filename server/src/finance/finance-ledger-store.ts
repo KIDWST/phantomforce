@@ -2,11 +2,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
 import {
-  prepareReceiptAttachment, readReceiptAttachmentFile, readReceiptAttachmentMetadata, sameReceiptAttachment,
+  FinanceReceiptAttachmentInput, prepareReceiptAttachment, readReceiptAttachmentFile, readReceiptAttachmentMetadata, sameReceiptAttachment,
   writeReceiptAttachmentFile, type FinanceReceiptAttachment, type ReceiptAttachmentInput,
 } from "./finance-receipt-files.js";
-import { editInvoiceDraftRecord, getInvoiceDocument, InvoiceStoreError } from "./invoice-store.js";
+import { editInvoiceDraftRecord, getInvoiceDocument, InvoiceStoreError, withInvoiceDocumentLock, type Invoice } from "./invoice-store.js";
+import { chicagoDate } from "./recorded-business-date.js";
 
 export type FinanceSource = "manual" | "file_import" | "provider_sync";
 export type ReconciliationStatus = "unreconciled" | "matched" | "reconciled";
@@ -81,6 +83,15 @@ type InvoiceMatchRequest = {
   match: FinanceInvoiceMatch | null;
 };
 
+const nativePaymentReceipt = z.object({
+  transactionId: z.string().uuid(), invoiceId: z.string().min(1).max(90), matchId: z.string().uuid(),
+}).strict();
+const hashDigest = z.string().regex(/^[a-f0-9]{64}$/u);
+const invoicePaymentRequestsSchema = z.array(z.object({
+  keyHash: hashDigest, requestHash: hashDigest, recorded: nativePaymentReceipt,
+}).strict()).optional();
+type InvoicePaymentRequest = NonNullable<z.output<typeof invoicePaymentRequestsSchema>>[number];
+
 export type FinanceLedgerDocument = {
   schemaVersion: 1;
   tenantId: string;
@@ -88,6 +99,7 @@ export type FinanceLedgerDocument = {
   transactions: FinanceTransaction[];
   importBatches: FinanceImportBatch[];
   invoiceMatchRequests?: InvoiceMatchRequest[];
+  invoicePaymentRequests?: InvoicePaymentRequest[];
   audit: FinanceAuditEntry[];
   updatedAt: string;
   updatedBy: string;
@@ -99,7 +111,19 @@ const repoRoot = resolve(moduleDir, "../../..");
 const defaultRoot = resolve(repoRoot, "server/.local/finance-ledger");
 const locks = new Map<string, Promise<unknown>>();
 const maxInvoiceMatchRequests = 2_000;
+const maxTransactions = 10_000;
+const maxAmountMinor = 100_000_000_000;
 const customerPaymentCategories = new Set(["Sales income", "Service income"]);
+const invoicePaymentInputSchema = z.object({
+  tenant_id: z.string().min(1).max(80).regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/u),
+  expected_updated_at: z.string().datetime(),
+  request_id: z.string().regex(/^[A-Za-z0-9_:-]{8,180}$/u),
+  amount_minor: z.number().int().min(1).max(maxAmountMinor),
+  received_on: z.string().date(),
+  account: z.string().max(120).refine(value => !/[\u0000-\u001f\u007f]/u.test(value)).optional(),
+  receipt_reference: z.string().max(200).refine(value => !/[\u0000-\u001f\u007f]/u.test(value)).optional(),
+  attachment: FinanceReceiptAttachmentInput.nullable().optional(),
+}).strict();
 
 function cleanText(value: unknown, max = 240) {
   return typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "";
@@ -284,7 +308,7 @@ function hasVerifiedHistoryScope(row: unknown, tenantId: string, strictMatchedPa
     && Number.isSafeInteger(row.amountMinor) && typeof row.currency === "string" && /^[A-Z]{3}$/u.test(row.currency)
     && typeof row.date === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(row.date) && cleanDate(row.date) === row.date;
   return hasVerifiedScope && (!strictMatchedPayment || (
-    Number(row.amountMinor) > 0 && Number(row.amountMinor) <= 100_000_000_000
+    Number(row.amountMinor) > 0 && Number(row.amountMinor) <= maxAmountMinor
     && typeof row.testMode === "boolean" && (row.voidedAt === null || (typeof row.voidedAt === "string" && Number.isFinite(Date.parse(row.voidedAt))))
   ));
 }
@@ -300,6 +324,11 @@ async function readDocument(tenantId: string, root?: string, options?: LedgerRea
     }
     const authoritativeTenant = safeTenantId(raw.tenantId || tenantId);
     const invoiceMatchRequests = readInvoiceMatchRequests(raw.invoiceMatchRequests);
+    const invoicePaymentRequests = invoicePaymentRequestsSchema.safeParse(raw.invoicePaymentRequests);
+    if (!invoicePaymentRequests.success || (invoicePaymentRequests.data && (
+      new Set(invoicePaymentRequests.data.map(row => row.keyHash)).size !== invoicePaymentRequests.data.length
+      || new Set(invoicePaymentRequests.data.map(row => row.recorded.transactionId)).size !== invoicePaymentRequests.data.length
+    ))) throw new Error("invoice_payment_history_invalid");
     return documentWithChecksum({
       schemaVersion: 1,
       tenantId: authoritativeTenant,
@@ -309,6 +338,7 @@ async function readDocument(tenantId: string, root?: string, options?: LedgerRea
         : [],
       importBatches: Array.isArray(raw.importBatches) ? raw.importBatches.slice(-250) : [],
       ...(invoiceMatchRequests ? { invoiceMatchRequests } : {}),
+      ...(invoicePaymentRequests.data ? { invoicePaymentRequests: invoicePaymentRequests.data } : {}),
       audit: Array.isArray(raw.audit) ? raw.audit.slice(-500) : [],
       updatedAt: cleanText(raw.updatedAt, 80) || new Date().toISOString(),
       updatedBy: cleanText(raw.updatedBy, 120) || "system",
@@ -348,28 +378,33 @@ function audit(document: FinanceLedgerDocument, actor: string, transactionId: st
   });
 }
 
+async function persistFinanceLedger(current: FinanceLedgerDocument, actor: string, root?: string) {
+  const document = documentWithChecksum({
+    schemaVersion: 1,
+    tenantId: current.tenantId,
+    version: current.version + 1,
+    transactions: current.transactions.slice(0, maxTransactions),
+    importBatches: current.importBatches.slice(-250),
+    ...(current.invoiceMatchRequests ? { invoiceMatchRequests: current.invoiceMatchRequests.slice(-maxInvoiceMatchRequests) } : {}),
+    ...(current.invoicePaymentRequests ? { invoicePaymentRequests: current.invoicePaymentRequests } : {}),
+    audit: current.audit.slice(-500),
+    updatedAt: new Date().toISOString(),
+    updatedBy: actor,
+  });
+  const path = documentPath(document.tenantId, root);
+  await mkdir(dirname(path), { recursive: true });
+  const temporary = `${path}.${process.pid}.${Date.now()}.tmp`;
+  await writeFile(temporary, `${JSON.stringify(document, null, 2)}\n`, "utf8");
+  await rename(temporary, path);
+  return { path, document };
+}
+
 async function mutate<T>(tenantId: string, actor: string, operation: (document: FinanceLedgerDocument) => T | Promise<T>, root?: string, unchanged?: (result: T) => boolean) {
   return withTenantLock(tenantId, async () => {
     const current = await getFinanceLedger(tenantId, actor, root);
     const result = await operation(current);
     if (unchanged?.(result)) return { path: documentPath(current.tenantId, root), document: current, result };
-    const document = documentWithChecksum({
-      schemaVersion: 1,
-      tenantId: current.tenantId,
-      version: current.version + 1,
-      transactions: current.transactions.slice(0, 10_000),
-      importBatches: current.importBatches.slice(-250),
-      ...(current.invoiceMatchRequests ? { invoiceMatchRequests: current.invoiceMatchRequests.slice(-maxInvoiceMatchRequests) } : {}),
-      audit: current.audit.slice(-500),
-      updatedAt: new Date().toISOString(),
-      updatedBy: actor,
-    });
-    const path = documentPath(document.tenantId, root);
-    await mkdir(dirname(path), { recursive: true });
-    const temporary = `${path}.${process.pid}.${Date.now()}.tmp`;
-    await writeFile(temporary, `${JSON.stringify(document, null, 2)}\n`, "utf8");
-    await rename(temporary, path);
-    return { path, document, result };
+    return { ...await persistFinanceLedger(current, actor, root), result };
   });
 }
 
@@ -499,6 +534,13 @@ export function isSavedCustomerPayment(transaction: FinanceTransaction) {
     && customerPaymentCategories.has(transaction.category);
 }
 
+function verifiedInvoiceAllocation(ledger: FinanceLedgerDocument, invoice: Invoice) {
+  const matched = ledger.transactions.filter(row => row.invoiceMatch?.invoiceId === invoice.id && !row.voidedAt && !row.testMode);
+  if (ledger.tenantId !== invoice.tenantId || new Set(matched.map(row => row.id)).size !== matched.length
+    || matched.some(row => row.tenantId !== invoice.tenantId || !isSavedCustomerPayment(row) || row.currency !== invoice.currency)) return null;
+  return { count: matched.length, totalMinor: matched.reduce((total, row) => total + row.amountMinor, 0) };
+}
+
 /** Keep match and invoice edit checks on the same ledger-to-invoice lock order. */
 export async function editFinanceInvoiceDraft(options: Parameters<typeof editInvoiceDraftRecord>[0] & { ledgerRoot?: string }) {
   return withTenantLock(options.tenantId, () => editInvoiceDraftRecord(options, async (invoice, candidate) => {
@@ -508,19 +550,111 @@ export async function editFinanceInvoiceDraft(options: Parameters<typeof editInv
     } catch {
       throw new InvoiceStoreError("INVOICE_DRAFT_PAYMENTS_UNAVAILABLE", 503, "Saved matched payments could not be verified.");
     }
-    const matched = ledger.transactions.filter(row => row.invoiceMatch?.invoiceId === invoice.id && !row.voidedAt && !row.testMode);
-    if (ledger.tenantId !== options.tenantId || new Set(matched.map(row => row.id)).size !== matched.length
-      || matched.some(row => row.tenantId !== options.tenantId || !isSavedCustomerPayment(row) || row.currency !== invoice.currency)) {
+    const matched = verifiedInvoiceAllocation(ledger, invoice);
+    if (!matched) {
       throw new InvoiceStoreError("INVOICE_DRAFT_PAYMENTS_UNAVAILABLE", 503, "Saved matched payments could not be verified.");
     }
-    if (matched.length && candidate.currency !== invoice.currency) {
+    if (matched.count && candidate.currency !== invoice.currency) {
       throw new InvoiceStoreError("INVOICE_DRAFT_CURRENCY_CONFLICT", 409, "Keep the currency of the matched payments.");
     }
-    const minimumTotal = matched.reduce((total, row) => total + row.amountMinor, 0);
-    if (matched.length && candidate.totalMinor < minimumTotal) {
+    if (matched.count && candidate.totalMinor < matched.totalMinor) {
       throw new InvoiceStoreError("INVOICE_DRAFT_MATCHED_TOTAL_CONFLICT", 409, "The total cannot be lower than the matched payments.");
     }
   }));
+}
+
+/** Record money already received, its invoice match and receipt as one ledger write. */
+export async function recordReceivedInvoicePayment(options: {
+  tenantId: string;
+  invoiceId: string;
+  actor: string;
+  input: unknown;
+  root?: string;
+  invoiceRoot?: string;
+  asOf?: Date;
+}) {
+  const { tenantId, invoiceId, actor, root, invoiceRoot } = options;
+  const parsed = invoicePaymentInputSchema.safeParse(options.input);
+  if (!parsed.success) throw new InvoiceStoreError("INVOICE_PAYMENT_INPUT_INVALID", 400, "Check the payment date, amount, and receipt details.");
+  const input = parsed.data;
+  if (input.tenant_id !== tenantId) throw new InvoiceStoreError("INVOICE_PAYMENT_SCOPE", 403, "Record the payment in its own workspace.");
+  let attachment: ReturnType<typeof prepareReceiptAttachment> | undefined;
+  if (input.attachment) {
+    try {
+      attachment = prepareReceiptAttachment(input.attachment);
+    } catch (error) {
+      if (error instanceof Error && error.message === "receipt_attachment_too_large") {
+        throw new InvoiceStoreError("INVOICE_PAYMENT_ATTACHMENT_TOO_LARGE", 413, "Receipt files must be 5 MiB or smaller.");
+      }
+      throw new InvoiceStoreError("INVOICE_PAYMENT_ATTACHMENT_INVALID", 400, "Attach a valid PDF, JPEG, PNG, or WebP file with its matching filename extension.");
+    }
+  }
+  const account = cleanText(input.account, 120) || "Manual ledger";
+  const reference = cleanText(input.receipt_reference, 200) || cleanText(attachment?.metadata.fileName, 200);
+  const keyHash = canonicalHash(["received-invoice-payment-key-v1", input.request_id]);
+  const requestHash = canonicalHash(["received-invoice-payment-v1", invoiceId, input.expected_updated_at,
+    input.amount_minor, input.received_on, account, reference, attachment?.metadata ?? null]);
+
+  return withTenantLock(tenantId, async () => {
+    let current;
+    try {
+      current = await getFinanceLedger(tenantId, actor, root, { strictScope: true, strictMatchedPayment: true });
+    } catch {
+      throw new InvoiceStoreError("INVOICE_PAYMENT_AUTHORITY_UNAVAILABLE", 503, "Saved payments could not be verified.");
+    }
+    if (current.tenantId !== tenantId) throw new InvoiceStoreError("INVOICE_PAYMENT_AUTHORITY_UNAVAILABLE", 503, "Saved payments could not be verified.");
+    const previous = current.invoicePaymentRequests?.find(row => row.keyHash === keyHash);
+    if (previous) {
+      if (previous.requestHash !== requestHash) {
+        throw new InvoiceStoreError("INVOICE_PAYMENT_RETRY_CONFLICT", 409, "This request already records a different payment.");
+      }
+      const rows = current.transactions.filter(row => row.id === previous.recorded.transactionId);
+      if (rows.length !== 1) throw new InvoiceStoreError("INVOICE_PAYMENT_RECORD_UNAVAILABLE", 503, "The original payment could not be verified.");
+      return { path: documentPath(tenantId, root), document: current,
+        result: { transaction: rows[0], recorded: previous.recorded, replayed: true } };
+    }
+    const asOf = options.asOf ?? new Date();
+    if (input.received_on > chicagoDate(asOf)) {
+      throw new InvoiceStoreError("INVOICE_PAYMENT_DATE_FUTURE", 400, "Choose today or an earlier received date in Chicago.");
+    }
+    return withInvoiceDocumentLock(tenantId, actor, invoiceRoot, async invoices => {
+      const invoice = invoices.invoices.find(row => row.id === invoiceId && row.tenantId === tenantId);
+      if (!invoice) throw new InvoiceStoreError("INVOICE_NOT_FOUND", 404, "Saved invoice not found.");
+      if (invoice.updatedAt !== input.expected_updated_at) {
+        throw new InvoiceStoreError("INVOICE_PAYMENT_STALE", 409, "The invoice changed. Refresh it before recording payment.");
+      }
+      if (invoice.status === "void" || invoice.totalMinor <= 0) {
+        throw new InvoiceStoreError("INVOICE_PAYMENT_INELIGIBLE", 409, "Choose a non-void saved invoice with a positive total.");
+      }
+      const matched = verifiedInvoiceAllocation(current, invoice);
+      if (!matched) throw new InvoiceStoreError("INVOICE_PAYMENT_AUTHORITY_UNAVAILABLE", 503, "Saved matched payments could not be verified.");
+      if (input.amount_minor > invoice.totalMinor - matched.totalMinor) {
+        throw new InvoiceStoreError("INVOICE_PAYMENT_EXCEEDS_BALANCE", 409, "This payment exceeds the remaining invoice balance.");
+      }
+      if (current.transactions.length >= maxTransactions) {
+        throw new InvoiceStoreError("INVOICE_PAYMENT_LEDGER_CAPACITY", 409, "The saved ledger has reached its transaction capacity.");
+      }
+      const transaction = newRecordedTransaction({
+        date: input.received_on, description: `Payment for ${invoice.number}`, amountMinor: input.amount_minor,
+        currency: invoice.currency, category: "Service income", account,
+      }, "manual", tenantId, actor);
+      if (!transaction) throw new InvoiceStoreError("INVOICE_PAYMENT_INPUT_INVALID", 400, "Check the payment amount.");
+      if (attachment) await writeReceiptAttachmentFile(financeLedgerRoot(root), tenantId, attachment);
+      const now = new Date().toISOString();
+      const match = { id: randomUUID(), invoiceId, matchedAt: now, matchedBy: actor };
+      transaction.invoiceMatch = match;
+      if (reference) transaction.receipt = { id: randomUUID(), reference, url: null, savedAt: now, savedBy: actor,
+        ...(attachment ? { attachment: attachment.metadata } : {}) };
+      current.transactions.unshift(transaction);
+      const recorded = { transactionId: transaction.id, invoiceId, matchId: match.id };
+      (current.invoicePaymentRequests ??= []).push({ keyHash, requestHash, recorded });
+      audit(current, actor, transaction.id, "transaction_created", "Recorded an already received invoice payment.");
+      audit(current, actor, transaction.id, "transaction_invoice_matched", "Matched recorded payment to invoice.", match);
+      if (transaction.receipt) audit(current, actor, transaction.id, "transaction_receipt_saved", "Saved supporting payment receipt.");
+      const saved = await persistFinanceLedger(current, actor, root);
+      return { ...saved, result: { transaction, recorded, replayed: false } };
+    });
+  });
 }
 
 /** Match a whole recorded payment using the authoritative invoice balance. */

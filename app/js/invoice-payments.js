@@ -1,6 +1,8 @@
-import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261212-320";
+import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261212-321";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261212-321";
 
 const PAYMENT_CATEGORIES = new Set(["Sales income", "Service income"]);
+const MAX_MINOR = 100_000_000_000;
 const CURRENCY = /^[A-Z]{3}$/u;
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
@@ -81,8 +83,94 @@ function transactionDate(value) {
     : "Date unavailable";
 }
 
-export function renderInvoicePayments(view, currency, invoiceStatus, { canDownload = false } = {}) {
-  if (!view || !CURRENCY.test(currency)) return '<p class="ws-note">Payment evidence is unavailable. Refresh the ledger to check matched payments.</p>';
+function paymentText(value, limit, label) {
+  const cleaned = String(value ?? "").replace(/\s+/gu, " ").trim();
+  if (cleaned.length > limit || /[\u0000-\u001f\u007f]/u.test(cleaned)) throw new Error(`Enter a ${label} of up to ${limit} characters.`);
+  return cleaned;
+}
+
+export function validateInvoicePaymentDraft(draft = {}, { today = invoiceIssuanceToday(), balanceMinor } = {}) {
+  const entered = String(draft.amount ?? "").trim();
+  if (!/^(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/u.test(entered)) {
+    throw new Error("Enter an amount with up to two decimal places.");
+  }
+  const [whole, fraction = ""] = entered.split(".");
+  const amountMinor = Number(whole) * 100 + Number(fraction.padEnd(2, "0"));
+  if (!Number.isSafeInteger(amountMinor) || amountMinor <= 0 || amountMinor > MAX_MINOR) {
+    throw new Error("Enter a supported payment amount greater than zero.");
+  }
+  if (!Number.isSafeInteger(balanceMinor) || balanceMinor <= 0) throw new Error("Refresh the ledger to check the invoice balance.");
+  if (amountMinor > balanceMinor) throw new Error("The payment amount cannot exceed the remaining invoice balance.");
+  if (!validInvoiceIssuedOn(draft.receivedOn, today)) throw new Error("Choose a valid received date through today in Chicago.");
+  return {
+    amountMinor, receivedOn: draft.receivedOn,
+    account: paymentText(draft.account, 120, "payment method or account"),
+    receiptReference: paymentText(draft.receiptReference, 200, "receipt reference"),
+  };
+}
+
+function recordPaymentMarkup(view, currency, invoiceId, recording, today) {
+  const id = escape(invoiceId);
+  if (!recording) {
+    return `<button type="button" class="btn" data-act="invoice-record-payment" data-id="${id}">Record payment</button>`;
+  }
+  const pending = Boolean(recording.attempt);
+  const locked = Boolean(pending || recording.busy);
+  const disabled = locked ? "disabled" : "";
+  const hasBalance = Number.isSafeInteger(view?.balanceMinor) && view.balanceMinor > 0;
+  const fileName = recording.attachmentFile?.name;
+  return `<form class="invoice-record-payment" data-invoice-record-payment-form data-id="${id}" data-preserve-workspace
+    aria-labelledby="invoice-record-payment-title" aria-busy="${Boolean(recording.busy)}" novalidate>
+    <h4 id="invoice-record-payment-title">Record received payment</h4>
+    <p class="ws-note">Add a payment you already received to the ledger and match it to this invoice.</p>
+    <div class="invoice-record-payment-fields">
+      <label>Amount received (${escape(currency)})
+        <input name="amount" inputmode="decimal" type="text" maxlength="16" required value="${escape(recording.amount ?? "")}"
+          ${hasBalance ? 'aria-describedby="invoice-record-payment-balance"' : ""} ${disabled} />
+        ${hasBalance ? `<span class="ws-note" id="invoice-record-payment-balance">Up to ${escape(amountLabel(view.balanceMinor, currency))}</span>` : ""}
+      </label>
+      <label>Received on (Chicago)
+        <input name="receivedOn" type="date" required value="${escape(recording.receivedOn ?? today)}" max="${escape(today)}" ${disabled} />
+      </label>
+      <label>Payment method or account (optional)
+        <input name="account" type="text" maxlength="120" value="${escape(recording.account ?? "")}" ${disabled} />
+      </label>
+      <label>Receipt reference (optional)
+        <input name="receiptReference" type="text" maxlength="200" value="${escape(recording.receiptReference ?? "")}" ${disabled} />
+      </label>
+    </div>
+    <div class="finance-receipt-file">
+      <label>Receipt file (optional)
+        <input name="receipt_attachment" data-invoice-record-payment-file type="file"
+          accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
+          aria-describedby="invoice-record-payment-file-help" ${disabled} />
+      </label>
+      <p class="ws-note" id="invoice-record-payment-file-help">PDF, JPEG, PNG or WebP, up to 5 MiB.</p>
+      ${fileName ? `<div class="finance-receipt-file-selection">
+        <p class="ws-note" data-invoice-record-payment-file-name>Selected file · ${escape(fileName)}</p>
+        <button type="button" class="btn btn-quiet" data-act="invoice-record-payment-clear-file" data-id="${id}" ${disabled}>Clear selection</button>
+      </div>` : ""}
+    </div>
+    ${recording.error ? `<p role="alert" data-invoice-record-payment-error>${escape(recording.error)}</p>`
+      : !hasBalance && !pending ? '<p class="ws-note">A remaining balance is required to record a payment.</p>' : ""}
+    <div class="invoice-record-payment-actions">
+      <button class="btn btn-quiet" type="button" data-act="invoice-record-payment-cancel" data-id="${id}" ${disabled}>Cancel</button>
+      <button class="btn btn-primary" type="submit" data-invoice-record-payment-save ${recording.busy || !hasBalance && !pending ? "disabled" : ""}>
+        ${recording.busy ? "Saving…" : pending ? "Retry original payment" : "Save payment"}
+      </button>
+    </div>
+  </form>`;
+}
+
+export function renderInvoicePayments(view, currency, invoiceStatus, {
+  canDownload = false, canRecord = false, invoiceId, recording, today = invoiceIssuanceToday(),
+} = {}) {
+  const validCurrency = CURRENCY.test(currency);
+  const activeRecord = recording?.invoiceId === invoiceId ? recording : null;
+  const canOpen = validCurrency && canRecord && recordId(invoiceId) &&
+    (view?.balanceMinor > 0 || Boolean(activeRecord));
+  const editor = canOpen ? recordPaymentMarkup(view, currency, invoiceId, activeRecord, today) : "";
+  if (!view || !validCurrency) return '<p class="ws-note">Payment evidence is unavailable. Refresh the ledger to check matched payments.</p>' + editor;
   const { matchedMinor, balanceMinor, totalMinor, transactions, status } = view;
   const balanceLabel = invoiceStatus === "paid" ? "Unmatched amount" : "Remaining balance";
   return `<section class="invoice-payment-evidence" aria-label="Matched ledger payments">
@@ -104,6 +192,7 @@ export function renderInvoicePayments(view, currency, invoiceStatus, { canDownlo
       return `<li><span>${transactionDate(row.date)} · ${escape(row.description)}</span>
         <strong>${escape(amountLabel(row.amountMinor, currency))}</strong><small class="finance-receipt-proof">${reference}${download}</small></li>`;
     }).join("")}</ul>` : ""}
+    ${editor ? `<div class="invoice-record-payment-slot">${editor}</div>` : ""}
   </section>`;
 }
 

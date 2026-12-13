@@ -687,6 +687,7 @@ import {
   getFinanceLedger,
   importFinanceTransactions,
   publicFinanceLedger,
+  recordReceivedInvoicePayment,
   reconcileFinanceTransaction,
   saveFinanceReceiptReference,
   setFinanceInvoiceMatch,
@@ -2195,6 +2196,37 @@ app.patch("/api/invoices/:invoiceId/draft", {
   } catch (error) {
     if (error instanceof InvoiceStoreError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
     return reply.code(503).send({ ok: false, error: "The draft edit could not be confirmed. Retry the same request to check." });
+  }
+});
+
+const invoicePaymentSubmittedBody = new WeakMap<FastifyRequest, unknown>();
+app.post("/api/invoices/:invoiceId/payments", {
+  bodyLimit: financeReceiptUploadBodyLimit,
+  onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+  preValidation: async request => {
+    // Preserve the submitted tenant field before the shared business hook pins its selector.
+    const body = request.body;
+    invoicePaymentSubmittedBody.set(request, body && typeof body === "object" && !Array.isArray(body) ? { ...body } : body);
+  },
+}, async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const tenantId = selectedBusinessTenant(session);
+  if (!businessCanManage(session, tenantId)) {
+    return reply.code(403).send({ ok: false, error: "Owner or admin access is required to record an invoice payment." });
+  }
+  const { invoiceId } = request.params as { invoiceId: string };
+  if (!invoiceId || invoiceId.length > 90) {
+    return reply.code(400).send({ ok: false, error: "Choose a valid saved invoice.", code: "INVOICE_PAYMENT_INPUT_INVALID" });
+  }
+  try {
+    const result = await recordReceivedInvoicePayment({
+      tenantId, invoiceId, actor: session.userId || session.id, input: invoicePaymentSubmittedBody.get(request),
+    });
+    return { ok: true, tenant_id: tenantId, document: publicFinanceLedger(result.document), ...result.result };
+  } catch (error) {
+    if (error instanceof InvoiceStoreError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
+    return reply.code(503).send({ ok: false, error: "The payment could not be confirmed. Retry the same request to check." });
   }
 });
 

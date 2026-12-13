@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - Record received payments from invoices (build321).** Record an already received amount and its optional receipt on the saved invoice. One scoped ledger write saves the payment and match after checking the balance. Exact retries acknowledge the same record.
+
 - **December 12, 2026 - Edit saved invoice drafts (build320).** Correct unissued draft billing details, dates and prices in place. Exact retries preserve the invoice identity, stale edits require reloading, and saved payment matches protect currency and minimum total.
 
 - **December 12, 2026 - Log completed work from the client (build319).** ChicagoShots owners and admins can record completed projects and the actual Chicago date from a saved client. Exact retries reuse the original project, and client history links to the verified result.

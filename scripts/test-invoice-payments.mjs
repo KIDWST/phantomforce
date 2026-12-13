@@ -5,6 +5,7 @@ import {
   invoicePaymentViews,
   renderInvoicePaymentControl,
   renderInvoicePayments,
+  validateInvoicePaymentDraft,
 } from "../app/js/invoice-payments.js";
 
 const tenantId = "client-chicagoshots";
@@ -120,4 +121,56 @@ assert.match(retry, /type="submit"\s*>Retry match/);
 assert.match(retry, /invoice-match-cancel" data-id="unmatched" disabled/);
 assert.match(retry, /role="alert">&lt;script&gt;network&lt;\/script&gt;/);
 
-console.log("Invoice payment evidence, eligibility, and exact retry controls verified.");
+const paymentDay = "2026-12-12";
+const available = { today: paymentDay, balanceMinor: 7845 };
+const paymentDraft = { amount: "78.45", receivedOn: paymentDay, account: "  Studio   checking ", receiptReference: " Receipt  8 " };
+assert.deepEqual(validateInvoicePaymentDraft(paymentDraft, available), {
+  amountMinor: 7845, receivedOn: paymentDay, account: "Studio checking", receiptReference: "Receipt 8",
+});
+assert.equal(validateInvoicePaymentDraft({ ...paymentDraft, amount: ".01" }, available).amountMinor, 1);
+assert.equal(validateInvoicePaymentDraft({ ...paymentDraft, amount: "1.10" }, available).amountMinor, 110);
+for (const [invalid, message] of [
+  [{ amount: "0" }, /greater than zero/],
+  [{ amount: "-.01" }, /decimal places/],
+  [{ amount: "1.005" }, /decimal places/],
+  [{ amount: "1e2" }, /decimal places/],
+  [{ amount: "1000000000.01" }, /supported/],
+  [{ amount: "78.46" }, /remaining invoice balance/],
+  [{ receivedOn: "2026-12-13" }, /valid received date/],
+  [{ receivedOn: "2026-02-29" }, /valid received date/],
+  [{ account: "a".repeat(121) }, /120 characters/],
+  [{ receiptReference: "r".repeat(201) }, /200 characters/],
+]) assert.throws(() => validateInvoicePaymentDraft({ ...paymentDraft, ...invalid }, available), message);
+assert.throws(() => validateInvoicePaymentDraft(paymentDraft, { ...available, balanceMinor: null }), /Refresh the ledger/);
+
+const recordOptions = { canRecord: true, invoiceId: "partial", today: paymentDay };
+const partialView = payments.get("partial");
+assert.match(renderInvoicePayments(partialView, "USD", "sent", recordOptions), /data-act="invoice-record-payment" data-id="partial">Record payment/);
+assert.doesNotMatch(renderInvoicePayments(partialView, "USD", "sent"), /invoice-record-payment/);
+assert.doesNotMatch(renderInvoicePayments(null, "USD", "sent", recordOptions), /invoice-record-payment/);
+assert.doesNotMatch(renderInvoicePayments(payments.get("covered"), "USD", "sent", recordOptions), /invoice-record-payment/);
+const form = renderInvoicePayments(partialView, "USD", "sent", { ...recordOptions, recording: { invoiceId: "partial" } });
+assert.match(form, /data-invoice-record-payment-form data-id="partial"/);
+assert.match(form, /name="amount"[^>]+value=""/);
+assert.match(form, /name="receivedOn" type="date" required value="2026-12-12" max="2026-12-12"/);
+assert.match(form, /Amount received \(USD\)/);
+assert.match(form, /name="receipt_attachment" data-invoice-record-payment-file/);
+const pendingRecord = {
+  ...recordOptions, recording: {
+    ...paymentDraft, invoiceId: "partial", attempt: { requestId: "payment-1" },
+    attachmentFile: { name: "Receipt & notes.pdf" }, error: "<Try again>",
+  },
+};
+const pendingForm = renderInvoicePayments(payments.get("covered"), "USD", "sent", pendingRecord);
+assert.match(pendingForm, /data-invoice-record-payment-file-name>Selected file · Receipt &amp; notes.pdf/);
+assert.match(pendingForm, /data-act="invoice-record-payment-clear-file" data-id="partial" disabled/);
+assert.match(pendingForm, /data-act="invoice-record-payment-cancel" data-id="partial" disabled/);
+assert.match(pendingForm, /data-invoice-record-payment-save\s*>\s*Retry original payment/);
+assert.match(pendingForm, /data-invoice-record-payment-error>&lt;Try again&gt;/);
+const resolvedForm = renderInvoicePayments(payments.get("covered"), "USD", "sent", {
+  ...recordOptions, recording: { invoiceId: "partial", error: "The balance changed." },
+});
+assert.match(resolvedForm, /data-invoice-record-payment-save disabled/);
+assert.doesNotMatch(resolvedForm, /data-act="invoice-record-payment-cancel" data-id="partial" disabled/);
+
+console.log("Invoice payment evidence, safe record forms, exact cents, eligibility, and retry controls verified.");

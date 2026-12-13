@@ -4,6 +4,35 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-record-received-invoice-payment",
+      "status": "active",
+      "title": "Record an already received payment and receipt from its saved invoice",
+      "ownerDecision": "The private ChicagoShots operating workflow keeps invoice balances, received payments, and uploaded supporting receipts together.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/invoice-payments.js",
+          "pattern": "data-act=\"invoice-record-payment\"[\\s\\S]*data-invoice-record-payment-form[\\s\\S]*data-invoice-record-payment-file[\\s\\S]*data-invoice-record-payment-save",
+          "description": "Verified invoice balances allow a native received-payment entry, including an optional receipt."
+        },
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "function writeRecordedPayment[\\s\\S]*validateInvoicePaymentDraft[\\s\\S]*recordInvoicePaymentOnServer\\(draft\\.invoiceId[\\s\\S]*applyServerFinanceDocument",
+          "description": "The invoice form uses the scoped native payment write, exact retry, and verified ledger result."
+        },
+        {
+          "file": "server/src/index.ts",
+          "pattern": "\"/api/invoices/:invoiceId/payments\"[\\s\\S]*businessCanManage[\\s\\S]*recordReceivedInvoicePayment",
+          "description": "The same-company payment route requires owner or administrator access."
+        },
+        {
+          "file": "server/src/finance/finance-ledger-store.ts",
+          "pattern": "function recordReceivedInvoicePayment[\\s\\S]*withTenantLock[\\s\\S]*withInvoiceDocumentLock[\\s\\S]*writeReceiptAttachmentFile[\\s\\S]*transaction\\.invoiceMatch[\\s\\S]*persistFinanceLedger",
+          "description": "The ledger transaction, receipt reference, and invoice match are persisted together after authoritative balance checks."
+        }
+      ],
+      "forbiddenPatterns": []
+    },
+    {
       "id": "chicagoshots-saved-invoice-draft-edit",
       "status": "active",
       "title": "Correct a saved invoice draft before recording issuance",

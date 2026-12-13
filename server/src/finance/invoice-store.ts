@@ -373,6 +373,11 @@ async function withTenantLock<T>(tenantId: string, operation: () => Promise<T>) 
   try { return await current; } finally { if (locks.get(key) === current) locks.delete(key); }
 }
 
+/** Ledger callers acquire their lock first and hold the invoice snapshot until their write commits. */
+export async function withInvoiceDocumentLock<T>(tenantId: string, actor: string, root: string | undefined, use: (document: InvoiceDocument) => Promise<T>) {
+  return withTenantLock(tenantId, async () => use(await getInvoiceDocument(tenantId, actor, root, { strictScope: true })));
+}
+
 function audit(document: Pick<InvoiceDocument, "tenantId" | "audit">, actor: string, invoiceId: string | null, eventType: InvoiceAuditEntry["eventType"], summary: string) {
   document.audit.push({ id: randomUUID(), tenantId: document.tenantId, actor, invoiceId, eventType, summary: summary.slice(0, 240), createdAt: new Date().toISOString() });
 }
