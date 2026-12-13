@@ -1149,6 +1149,13 @@ body.overlay-open .phantom { filter: blur(14px) brightness(0.55) saturate(1.15);
   min-height: 40px;
 }
 .finance-toolbar .btn { min-height: 40px; }
+[data-project-invoice-handoff] .finance-toolbar { justify-content: flex-start; flex-wrap: wrap; gap: 8px; }
+[data-project-invoice-summary] { display: none; }
+@media (max-width: 700px) {
+  [data-project-invoice-summary]:not(:empty) { display: block; margin: 0; color: var(--dim); font-size: 13px; }
+}
+[data-project-invoice-status] { margin: 0; }
+[data-project-invoice-status]:empty { position: absolute; }
 .finance-goal-note {
   display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
   border: 1px solid rgba(65, 255, 161, 0.2); border-radius: 20px; padding: 17px 18px;
@@ -8071,7 +8078,7 @@ kbd { font: 600 10px "Spline Sans Mono", monospace; padding: 2px 6px; border-rad
   aspect-ratio: 1;
   pointer-events: none;
   opacity: 0;
-  background: url("/app/assets/brand-phantom.png?v=phantom-live-20261212-328") center / contain no-repeat;
+  background: url("/app/assets/brand-phantom.png?v=phantom-live-20261212-329") center / contain no-repeat;
   filter: saturate(1.2) drop-shadow(0 0 28px rgba(65, 255, 161, 0.28));
   transform: translateY(10px) scale(0.96);
   transition: opacity 0.28s ease, transform 0.28s ease;

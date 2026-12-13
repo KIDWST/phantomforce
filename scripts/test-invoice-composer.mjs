@@ -39,6 +39,12 @@ assert.equal("projectId" in manual.invoice, false);
 assert.equal("idempotencyKey" in manual.invoice, false);
 assert.equal(buildInvoiceDraft({ ...manualDraft, dueDate: manualDraft.issueDate }).invoice.dueDate, manualDraft.issueDate);
 
+const anotherProjectId = "13579bdf-2468-4ace-8abc-123456789abc";
+assert.equal(buildInvoiceDraft({ ...manualDraft, projectId: anotherProjectId }, { fixedProjectId: projectId }).invoice.projectId, projectId);
+assert.equal(buildInvoiceDraft(manualDraft, { fixedProjectId: projectId }).invoice.projectId, projectId);
+assert.equal(buildInvoiceDraft({ ...manualDraft, projectId: anotherProjectId }).invoice.projectId, anotherProjectId);
+assert.throws(() => buildInvoiceDraft(draft, { fixedProjectId: "unverified" }), /valid saved project/i);
+
 const oneLine = (partial, override = {}) => ({ ...manualDraft, ...override, lineItems: [{ ...manualDraft.lineItems[0], ...partial }] });
 const rounding = oneLine({ quantity: "0.29", unitPrice: "0.50" }, { taxRatePct: "12.50" });
 const roundLikeStore = Math.round(0.29 * 50);

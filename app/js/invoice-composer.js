@@ -121,13 +121,14 @@ function buildInvoiceFields(draft, edit) {
 }
 
 /** Build the canonical payload and preview using the invoice store's rounding order. */
-export function buildInvoiceDraft(draft) {
+export function buildInvoiceDraft(draft, { fixedProjectId } = {}) {
   const { invoice: fields, totals } = buildInvoiceFields(draft);
   const invoice = { status: "draft", source: "manual", ...fields };
-  for (const [key, label] of [["clientContactId", "client"], ["projectId", "project"]]) {
-    if (!draft[key]) continue;
-    if (!UUID.test(draft[key])) throw new Error(`Choose a valid saved ${label}.`);
-    invoice[key] = draft[key];
+  const links = [["clientContactId", draft.clientContactId, "client"], ["projectId", fixedProjectId ?? draft.projectId, "project"]];
+  for (const [key, id, label] of links) {
+    if (!id) continue;
+    if (!UUID.test(id)) throw new Error(`Choose a valid saved ${label}.`);
+    invoice[key] = id;
   }
   return { invoice, totals };
 }
@@ -180,9 +181,10 @@ function safeOptions(items, labelFor) {
 }
 
 export function mountInvoiceComposer(root, {
-  clients = [], projects = [], defaults = {}, saveDraft, isCurrent = () => true,
+  clients = [], projects = [], defaults = {}, fixedProjectId, saveDraft, isCurrent = () => true,
   onClose, onReload, edit, disabled = false, directoryStatus = "",
 } = {}) {
+  const boundProjectId = edit ? undefined : fixedProjectId || undefined;
   const { issueDate, dueDate } = initialDates(defaults);
   const editRules = edit ? { ...edit, existingCurrency: defaults.currency, existingInvoice: defaults } : null;
   const invoiceNumber = edit?.number || defaults.number;
@@ -207,7 +209,7 @@ export function mountInvoiceComposer(root, {
           </dl>` : ""}
           <div class="invoice-composer-details">
             ${edit ? "" : `<label><span>Saved client</span><select name="clientContactId"><option value="">Enter a client manually</option></select></label>
-            <label><span>Project</span><select name="projectId"><option value="">No project</option></select></label>`}
+            <label><span>Project</span><select name="projectId"${boundProjectId ? " disabled" : ""}><option value="${escape(boundProjectId)}">${boundProjectId ? "Saved project" : "No project"}</option></select></label>`}
             <label><span>Client name</span><input name="clientName" maxlength="160" value="${escape(defaults.clientName)}" required></label>
             <label><span>Company</span><input name="clientCompany" maxlength="180" value="${escape(defaults.clientCompany)}"></label>
             <label><span>Client email</span><input ${edit ? 'type="text" inputmode="email"' : 'type="email"'} name="clientEmail" maxlength="160" value="${escape(defaults.clientEmail)}"></label>
@@ -347,10 +349,18 @@ export function mountInvoiceComposer(root, {
       ]) {
         if (items === undefined) continue;
         const select = form.elements[field];
-        const selected = select.value;
+        const bound = field === "projectId" && boundProjectId;
+        const selected = bound || select.value;
         const next = safeOptions(items, labelFor);
         if (selected && !next.has(selected) && previous.has(selected)) next.set(selected, previous.get(selected));
         select.replaceChildren(select.options[0]);
+        if (bound) {
+          select.options[0].value = boundProjectId;
+          select.options[0].textContent = next.get(boundProjectId)?.label || "Saved project";
+          select.value = boundProjectId;
+          projectOptions = next;
+          continue;
+        }
         for (const option of next.values()) {
           const node = root.ownerDocument.createElement("option");
           node.value = option.id;
@@ -366,9 +376,10 @@ export function mountInvoiceComposer(root, {
         fillClient(clientOptions.get(pendingClient));
         pendingClient = "";
       }
-      if (projectOptions.has(pendingProject)) {
-        form.elements.projectId.value = pendingProject;
-        fillProject(projectOptions.get(pendingProject));
+      const initialProjectId = boundProjectId || pendingProject;
+      if (projectOptions.has(initialProjectId)) {
+        form.elements.projectId.value = initialProjectId;
+        fillProject(projectOptions.get(initialProjectId));
         pendingProject = "";
       }
     }
@@ -391,7 +402,7 @@ export function mountInvoiceComposer(root, {
       const client = clientOptions.get(event.target.value);
       if (client) fillClient(client, true);
     }
-    if (event.target.name === "projectId") {
+    if (!boundProjectId && event.target.name === "projectId") {
       pendingProject = "";
       fillProject(projectOptions.get(event.target.value));
     }
@@ -424,11 +435,11 @@ export function mountInvoiceComposer(root, {
         invoice = retryPayload;
       } else {
         const values = draft();
-        const linkedClient = projectOptions.get(values.projectId)?.clientContactId;
+        const linkedClient = projectOptions.get(boundProjectId ?? values.projectId)?.clientContactId;
         if (linkedClient && values.clientContactId && linkedClient !== values.clientContactId) {
-          throw new Error("Choose the saved client linked to this project, or remove the project from the draft.");
+          throw new Error(boundProjectId ? "Choose the saved client linked to this project." : "Choose the saved client linked to this project, or remove the project from the draft.");
         }
-        invoice = editRules ? buildInvoiceEdit(values, editRules).invoice : buildInvoiceDraft(values).invoice;
+        invoice = editRules ? buildInvoiceEdit(values, editRules).invoice : buildInvoiceDraft(values, { fixedProjectId: boundProjectId }).invoice;
       }
     } catch (error) {
       showError(error.message);

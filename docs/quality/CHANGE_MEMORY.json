@@ -434,6 +434,21 @@
           "file": "app/js/invoice-composer.js",
           "pattern": "status: \"draft\"[\\s\\S]*Retry original draft",
           "description": "The form makes a draft and retries the original values after an ambiguous save."
+        },
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "function openProjectInvoiceDraft[\\s\\S]*invoiceState !== \"ready\"[\\s\\S]*row\\.projectId === projectId && canRecordInvoiceIssuance\\(row\\)",
+          "description": "The project invoice handoff waits for verified invoices and offers only the exact project’s open drafts."
+        },
+        {
+          "file": "app/js/project-invoice-handoff.js",
+          "pattern": "data-project-invoice-select[\\s\\S]*Open saved draft[\\s\\S]*New invoice for this project",
+          "description": "The project owner can resume the exact saved draft or deliberately start a separate invoice."
+        },
+        {
+          "file": "app/js/invoice-composer.js",
+          "pattern": "fixedProjectId \\?\\? draft\\.projectId",
+          "description": "A project-started invoice retains its exact saved project in the outgoing draft."
         }
       ],
       "forbiddenPatterns": []

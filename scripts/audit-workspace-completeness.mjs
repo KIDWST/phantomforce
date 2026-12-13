@@ -38,12 +38,14 @@ const jobFinanceIssueDate='2026-12-05', jobFinanceDueDate='2026-12-19';
 const jobDraftInvoiceId='synthetic-draft-106', jobDraftInvoiceNumber='INV-DRAFT-106';
 const jobDraftIssueDate='2026-12-06', jobDraftDueDate='2026-12-20', jobDraftTotalMinor=23500;
 const jobDraftClient='Synthetic camera company';
+const secondJobDraftInvoiceId='synthetic-draft-107';
 const studioDrafts=[
   [jobDraftInvoiceId,jobDraftInvoiceNumber,jobDraftClient,jobDraftIssueDate,jobDraftTotalMinor],
-  ['synthetic-draft-107','INV-DRAFT-107','Synthetic event company','2026-12-07',7200],
+  [secondJobDraftInvoiceId,'INV-DRAFT-107','Synthetic event company','2026-12-07',7200],
   ['synthetic-draft-108','INV-DRAFT-108','Synthetic team company','2026-12-08',8750],
   ['synthetic-draft-109','INV-DRAFT-109','Synthetic school company','2026-12-09',32000],
 ].map(([id,number,clientLabel,issueDate,totalMinor])=>({id,number,clientLabel,issueDate,totalMinor,currency:'USD'}));
+const forFinanceProject=id=>id===jobDraftInvoiceId||(multipleProjectDrafts&&id===secondJobDraftInvoiceId);
 const workflowTenant='client-chicagoshots', workflowClientId='00000000-0000-4000-8000-000000000130';
 const workflowProjectId='00000000-0000-4000-8000-000000000131', workflowProjectName='Synthetic client kickoff';
 const workflowProjectDue='2027-01-05';
@@ -64,7 +66,7 @@ const scheduleEvents=[
 ];
 let scheduleEventsFault=0,scheduleTasksFault=0,scheduleTaskConsentRequired=false,holdScheduleEvents=false,releaseScheduleEvents=null,nativeCalendarOpened=false;
 let holdScheduleRecovery=false,releaseScheduleTasks=null;
-let priorityFault=0;
+let priorityFault=0,invoiceReadFault=0,multipleProjectDrafts=false;
 const actionSelectors={dashboard:['[data-new-business-work]','[data-business-desk-entry]'],comms:['[data-gm-view="mail"]'],chicagoshots:['[data-open-ws="business-bookings"]'],leads:['[data-crm-add]'],'business-bookings':['[data-new-business-work]'],'business-calendar':['[data-new-business-work]'],'business-projects':['[data-new-business-work]'],'business-deliverables':['[data-new-business-work]'],'business-gear':['[data-new-business-work]'],'business-templates':['[data-business-template]'],'business-assets':['[data-files-upload]','[data-business-route="content"]'],'business-channels':['[data-channel-open="gmail"]','[data-business-route="settings"]'],'business-records':['[data-cr-refresh]'],media:['[data-ml-tab="assets"]','[data-ml-tab="pending"]','[data-ml-tab="library"]','[data-ml-tab="edit"]'],content:['[data-ch-tab="ideas"]','[data-ch-tab="drafts"]','[data-ch-tab="library"]','[data-ch-tab="calendar"]'],money:['[data-accounting-tab="offers"]','[data-accounting-tab="review"]','[data-accounting-tab="overview"]'],'business-social':['[data-ig-inbox]'],analytics:['[data-an-shared-refresh]','[data-metricool-action="check"]'],sites:['[data-ss-panel="store"]','[data-ss-panel="website"]'],phantomai:['[data-phantomai-tab="memory"]','[data-phantomai-tab="automations"]','[data-phantomai-tab="media"]'],automation:['[data-au-tab="configured"]','[data-au-tab="recipes"]','[data-au-tab="logs"]'],phantomhunter:['[data-hunter-retry]'],memory:['[data-memory-cat="preference"]'],settings:['[data-set-tab="chat"]','[data-set-tab="loop"]'],promptlibrary:['[data-pl-add-open]'],intelligence:['[data-ci-retry]'],runtime:['[data-act="refresh-runtime"]'],adminos:['[data-admin-jump="settings"]'],developer:['[data-open-ws="workforce"]'],planner:['[data-pl-refresh]'],vacation:['[data-retry]'],phantomstore:['[data-ps-tab="library"]','[data-ps-tab="submit"]'],bookings:['[data-act="add"]']};
 const channelPaths=new Map([['/api/business-workspaces/mailboxes','gmail'],['/api/business-workspaces/youtube','youtube'],['/api/business-workspaces/facebook-pages','facebook'],['/api/business-workspaces/instagram','instagram'],['/phantom-ai/ops/social-analytics/status','generic']]);
 function identity(scope){return{id:'synthetic-'+scope.key,label:'Isolated audit owner',orgId:scope.tenant,orgRole:'owner',workspaceProfile:'business',businessProfile:scope.profile,isSuperAdmin:scope.operator,canManageAccess:scope.operator,memberships:[{orgId:scope.tenant,orgName:scope.operator?'PhantomForce':'ChicagoShots',role:'owner'}]};}
@@ -209,9 +211,10 @@ const server=createServer((req,res)=>{
  if(operatingOverview&&u.pathname==='/api/business-workspaces/chicagoshots/projects/'+jobFinanceProjectId+'/finances'){
    return ok({ok:true,tenant_id:tenant,project_id:jobFinanceProjectId,today:'2026-12-12',
      currency_totals:[{currency:'USD',invoiced_minor:9700,received_minor:5000,outstanding_minor:4700,expenses_minor:3500}],
-     invoices:{count:2,items:[
-       {id:jobDraftInvoiceId,number:jobDraftInvoiceNumber,status:'draft',issueDate:jobDraftIssueDate,
-         dueDate:jobDraftDueDate,currency:'USD',totalMinor:jobDraftTotalMinor,matchedMinor:0,balanceMinor:null},
+     invoices:{count:multipleProjectDrafts?3:2,items:[
+       ...studioDrafts.filter(row=>forFinanceProject(row.id)).map(({id,number,issueDate,currency,totalMinor})=>({
+         id,number,status:'draft',issueDate,dueDate:jobDraftDueDate,currency,totalMinor,matchedMinor:0,balanceMinor:null,
+       })),
        {id:jobFinanceInvoiceId,number:'INV-JOB-105',status:'sent',issueDate:jobFinanceIssueDate,
          issuedOn:jobFinanceIssueDate,dueDate:jobFinanceDueDate,currency:'USD',totalMinor:9700,matchedMinor:5000,balanceMinor:4700},
      ]},
@@ -219,7 +222,11 @@ const server=createServer((req,res)=>{
        currency:'USD',amountMinor:3500}]},
    });
  }
- if(operatingOverview&&u.pathname==='/api/invoices')return ok({ok:true,tenant_id:tenant,tenantId:tenant,version:1,invoices:[{
+ if(operatingOverview&&u.pathname==='/api/invoices'){
+   entry.scopedInvoiceRead=req.headers['x-phantomforce-business']===workflowTenant&&
+     req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner'&&scope===scopes[0];
+   if(invoiceReadFault)return json(invoiceReadFault,{ok:false,error:'synthetic_invoice_source_unavailable'});
+   return ok({ok:true,tenant_id:tenant,tenantId:tenant,version:1,invoices:[{
    id:jobFinanceInvoiceId,number:'INV-JOB-105',projectId:jobFinanceProjectId,tenantId:tenant,status:'sent',
    clientName:'Synthetic camera client',clientEmail:'job@example.invalid',clientAddress:'Synthetic location',
    issueDate:jobFinanceIssueDate,issuedOn:jobFinanceIssueDate,dueDate:jobFinanceDueDate,currency:'USD',
@@ -227,13 +234,14 @@ const server=createServer((req,res)=>{
    subtotalMinor:9700,taxRatePct:0,taxMinor:0,discountMinor:0,totalMinor:9700,notes:'',source:'manual',
    updatedAt:'2026-12-05T17:00:00Z',
  },...studioDrafts.map(({id,number,clientLabel,issueDate,totalMinor,currency})=>({
-   id,number,projectId:id===jobDraftInvoiceId?jobFinanceProjectId:undefined,tenantId:tenant,status:'draft',
+   id,number,projectId:forFinanceProject(id)?jobFinanceProjectId:undefined,tenantId:tenant,status:'draft',
    clientName:'Synthetic invoice contact',clientCompany:clientLabel,clientEmail:'job@example.invalid',clientAddress:'Synthetic location',
    issueDate,dueDate:jobDraftDueDate,currency,
    lineItems:[{description:'Synthetic camera package',quantity:1,unitPriceMinor:totalMinor,amountMinor:totalMinor}],
    subtotalMinor:totalMinor,taxRatePct:0,taxMinor:0,discountMinor:0,totalMinor,notes:'',source:'manual',
    updatedAt:issueDate+'T17:00:00Z',
  }))]});
+ }
  if(channelPaths.has(u.pathname))return ok(createChannelMetadataFixtures('manager_empty',{tenantId:tenant,now:Date.now()})[channelPaths.get(u.pathname)]);
  if(operatingOverview&&u.pathname==='/api/business-workspaces/records'){
    return ok({ok:true,tenant_id:tenant,canManage:true,records:[{id:jobFinanceProjectId,tenantId:tenant,businessId:tenant,ws:tenant,
@@ -386,6 +394,18 @@ try{
  }
  if(operatingOverview)for(const width of[390,1440]){
   const scope='chicagoshots-owner',beforeErrors=pageErrors.length;
+  multipleProjectDrafts=width===1440;
+  const projectDraftChooser='[data-project-invoice-handoff]';
+  const invoiceComposer='[data-invoice-composer]';
+  const click=selector=>evaluate('document.querySelector('+JSON.stringify(selector)+').click()');
+  const boundComposer=(projectId,title)=>`(() => {
+    const project = document.querySelector('${invoiceComposer} [name="projectId"]');
+    return location.hash==='#page/money' && project?.value===${JSON.stringify(projectId)} &&
+      project.disabled && project.options.length===1 && project.options[0].textContent===${JSON.stringify(title)} &&
+      !document.querySelector('${projectDraftChooser}');
+  })()`;
+  const noInvoiceWrite=before=>calls.slice(before).every(call=>!/^\/api\/(?:invoices|finance)(?:\/|$)/u.test(call.path) ||
+    ['GET','HEAD'].includes(call.method));
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
   await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope});
   await until("location.hash==='#page/chicagoshots'&&document.querySelector('.cs-growth-card')?.innerText.includes('+20%')&&document.querySelector('.cs-site-panel')?.innerText.includes('123')&&document.querySelector('.cs-metrics')?.innerText.includes('2 overdue')",'Studio Home did not load its scoped source summaries');
@@ -496,6 +516,18 @@ try{
         return location.hash==='#page/business-projects'&&detail?.textContent===${JSON.stringify(workflowProjectName)}&&document.activeElement===detail;
       })()`,
         'Open project did not select the same saved job in the actual workspace');
+      const beforeFirstInvoice=calls.length;
+      await click('[data-draft-project-invoice="'+workflowProjectId+'"]');
+      await until(boundComposer(workflowProjectId,workflowProjectName),
+        'A verified job without a saved draft did not open a new composer bound to that job');
+      assert.equal(await evaluate(`document.querySelector('${invoiceComposer} [name="clientContactId"]').value`),workflowClientId,
+        'The first invoice begins with the saved client linked to the exact job');
+      const firstInvoiceReads=calls.slice(beforeFirstInvoice).filter(call=>call.path==='/api/invoices');
+      assert.ok(firstInvoiceReads.some(call=>call.method==='GET'&&call.scopedInvoiceRead)&&noInvoiceWrite(beforeFirstInvoice),
+        'The empty draft check used the saved invoice source and created no financial record');
+      await evaluate('history.back()');
+      await until("location.hash==='#page/business-projects'&&document.querySelector('[data-business-hub=client-chicagoshots]')",
+        'Back from the first invoice did not restore Projects');
       await evaluate('history.back()');
       await until(`location.hash==='#page/clients'&&document.querySelector('[data-client-history-start-project]')&&
         document.querySelector('[data-client-history-open-project="${workflowProjectId}"]')?.textContent===${JSON.stringify(workflowProjectName)}`,
@@ -514,6 +546,75 @@ try{
       await evaluate('history.back()');
       await until("location.hash==='#page/business-projects'&&document.querySelector('[data-project-finance]')?.textContent.includes('INV-JOB-105')",
         'Back did not restore the Projects view and finances');
+      const draftControl='[data-draft-project-invoice="'+jobFinanceProjectId+'"]';
+      const expectedDraftIds=studioDrafts.filter(row=>forFinanceProject(row.id)).map(row=>row.id).sort();
+      const draftToOpen=multipleProjectDrafts?secondJobDraftInvoiceId:jobDraftInvoiceId;
+      const handoffReady=`location.hash==='#page/money'&&document.querySelector('${projectDraftChooser}')&&
+        !document.querySelector('${invoiceComposer}')`;
+      const beforeHandoff=calls.length;
+      if(width===390)invoiceReadFault=503;
+      await click(draftControl);
+      if(width===390){
+        await until(`location.hash==='#page/money'&&document.querySelector('[data-saved-invoices] [role="alert"]')?.textContent.includes('Saved invoices are unavailable')&&
+          document.querySelector('[data-act="invoice-compose"]')?.disabled&&
+          !document.querySelector('${projectDraftChooser}')&&!document.querySelector('${invoiceComposer}')`,
+          'An unavailable fresh invoice source must not be treated as an empty draft list');
+        invoiceReadFault=0;
+        await click('[data-act="invoice-refresh"]');
+      }
+      await until(handoffReady,'The project invoice handoff did not wait for saved drafts');
+      assert.deepEqual(await evaluate("Array.from(document.querySelector('[data-project-invoice-select]').options,option=>option.value).filter(Boolean).sort()"),
+        expectedDraftIds,'Only current drafts attached to the exact project are offered');
+      assert.ok(await evaluate("!document.querySelector('[data-act=invoice-compose]')"),
+        'The handoff presents one explicit way to start another project invoice');
+      if(width<700) assert.ok(await evaluate("document.querySelector('[data-project-invoice-summary]').getBoundingClientRect().height>0&&document.querySelector('[data-project-invoice-summary]').textContent.includes('USD')"),
+        'The mobile chooser shows the amount and currency even when the select label is clipped');
+      await evaluate(`document.querySelector('${projectDraftChooser}').scrollIntoView({block:'start'})`);
+      const handoffLayout=await auditState();
+      assert.equal(handoffLayout.overflow,0,'The project invoice handoff fits the viewport');
+      results.push({scope,width,route:'money',scenario:'project-invoice-handoff',health:'passed',
+        screenshot:await capture('project-invoice-handoff-'+width),state:handoffLayout});
+      if(!multipleProjectDrafts){
+        assert.equal(await evaluate("document.querySelector('[data-project-invoice-select]').value"),jobDraftInvoiceId,
+          'The sole existing draft is selected immediately');
+      }else{
+        assert.ok(await evaluate("document.querySelector('[data-project-invoice-open-draft]').disabled"),
+          'With several drafts, opening one requires an explicit selection');
+        await evaluate(`(() => {
+          const selected=document.querySelector('[data-project-invoice-select]');
+          selected.value=${JSON.stringify(draftToOpen)};
+          selected.dispatchEvent(new Event('change',{bubbles:true}));
+        })()`);
+      }
+      await click('[data-project-invoice-open-draft]');
+      await until(`(() => {
+        const saved=document.querySelector('[data-saved-invoice="${draftToOpen}"]');
+        return location.hash==='#page/money'&&saved?.open&&document.activeElement===saved.querySelector('summary')&&
+          !document.querySelector('${projectDraftChooser}')&&!document.querySelector('${invoiceComposer}');
+      })()`,'Continuing from the project did not focus the exact existing Accounting draft');
+      await evaluate('history.back()');
+      await until(`location.hash==='#page/business-projects'&&document.querySelector('${draftControl}')`,
+        'Back from the existing invoice did not restore the Projects route');
+      await click(draftControl);
+      await until(handoffReady,'The existing drafts were unavailable on returning to the project');
+      await click('[data-project-invoice-cancel]');
+      await until(`location.hash==='#page/money'&&!document.querySelector('${projectDraftChooser}')&&!document.querySelector('${invoiceComposer}')`,
+        'Cancel closes the handoff without opening a composer');
+      await evaluate('history.back()');
+      await until(`location.hash==='#page/business-projects'&&document.querySelector('${draftControl}')`,
+        'Back after cancel did not restore the Projects route');
+      await click(draftControl);
+      await until(handoffReady,'The existing drafts were unavailable after canceling the previous handoff');
+      await click('[data-project-invoice-new]');
+      await until(boundComposer(jobFinanceProjectId,'Synthetic tournament project'),
+        'An explicit separate invoice did not open a composer bound to the saved job');
+      await evaluate('history.back()');
+      await until(`location.hash==='#page/business-projects'&&document.querySelector('${draftControl}')`,
+        'Back from the separate invoice did not restore the Projects route');
+      const projectInvoiceReads=calls.slice(beforeHandoff).filter(call=>call.path==='/api/invoices');
+      assert.ok(projectInvoiceReads.length>=(width===390?4:3)&&projectInvoiceReads.every(call=>call.method==='GET'&&call.scopedInvoiceRead),
+        'Each project handoff verified the current invoices in the signed-in workspace');
+      assert.ok(noInvoiceWrite(beforeHandoff),'Opening or composing an invoice never submits a financial record');
     }
     if (operation.id !== 'invoices') {
       await evaluate('history.back()');
