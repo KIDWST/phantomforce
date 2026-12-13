@@ -20,6 +20,7 @@ import { createBusinessRecord, importBusinessGear, listBusinessRecords, saveComp
 import { readClientBusinessHistory } from "./business-workspaces/client-business-history.js";
 import { readStudioPriorities } from "./business-workspaces/studio-priorities.js";
 import { readChicagoShotsProjectFinances } from "./business-workspaces/chicagoshots-project-finances.js";
+import { readChicagoShotsJobFinanceReport } from "./business-workspaces/chicagoshots-job-finance-report.js";
 import { registerOccasionallyOddInquiries } from "./business-workspaces/occasionally-odd-inquiries.js";
 import { registerCommerceRoutes } from "./business-workspaces/commerce-routes.js";
 import { registerOperationsInboxRoutes } from "./business-workspaces/operations-inbox-routes.js";
@@ -1234,6 +1235,31 @@ app.get("/api/business-workspaces/chicagoshots/studio-priorities", {
     return reply.code(403).send({ ok: false, error: "studio_staff_required" });
   }
   return { ok: true, tenant_id: tenantId, ...await readStudioPriorities({ canManageBilling }) };
+});
+
+const ChicagoShotsJobFinanceQuery = z.object({
+  tenant_id: z.literal(CHICAGOSHOTS_TENANT_ID).optional(),
+  currency: z.string().regex(/^[A-Z]{3}$/u).optional(),
+  page: z.string().regex(/^[1-9][0-9]{0,5}$/u).transform(Number).optional(),
+}).strict();
+
+app.get("/api/business-workspaces/chicagoshots/job-finances", {
+  onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+}, async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const tenantId = session.businessTenantId;
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || !businessCanManage(session, tenantId)) {
+    return reply.code(403).send({ ok: false, error: "ChicagoShots owner or admin access is required to compare job finances." });
+  }
+  const parsed = ChicagoShotsJobFinanceQuery.safeParse(request.query);
+  if (!parsed.success) return reply.code(400).send({ ok: false, error: "Choose a valid currency and page." });
+  try {
+    const { currency, page } = parsed.data;
+    return { ok: true, tenant_id: tenantId, ...await readChicagoShotsJobFinanceReport({ currency, page }) };
+  } catch {
+    return reply.code(503).send({ ok: false, error: "Saved job finances could not be verified." });
+  }
 });
 
 const ChicagoShotsProjectFinanceParams = z.object({ projectId: z.string().uuid() });

@@ -73,6 +73,30 @@
       ]
     },
     {
+      "id": "chicagoshots-job-finance-report",
+      "status": "active",
+      "title": "Compare issued invoices, payments, and linked costs across ChicagoShots projects",
+      "ownerDecision": "Studio is the owner's dashboard for ChicagoShots. Project accounting should be useful at a glance and tied to the original records.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/index.ts",
+          "pattern": "\"/api/business-workspaces/chicagoshots/job-finances\"[\\s\\S]*private, no-store[\\s\\S]*businessCanManage\\(session, tenantId\\)[\\s\\S]*readChicagoShotsJobFinanceReport",
+          "description": "The report is restricted to the current ChicagoShots owner or admin and served privately."
+        },
+        {
+          "file": "server/src/business-workspaces/chicagoshots-job-finance-report.ts",
+          "pattern": "readChicagoShotsFinancialSources\\(options\\)[\\s\\S]*invoicePayments\\(projectInvoices, ledger[\\s\\S]*isRecordedProjectExpense\\(row, today\\)[\\s\\S]*net_cash_minor: row\\.received_minor !== null",
+          "description": "The comparison uses the project finance evidence rules and preserves missing sources instead of treating them as zero."
+        },
+        {
+          "file": "app/js/chicagoshots-studio.js",
+          "pattern": "function mountJobFinance[\\s\\S]*chicagoshots/job-finances[\\s\\S]*pf:open-studio-priority-record[\\s\\S]*data-cs-job-finance-slot",
+          "description": "Studio mounts a single scoped report and its saved rows link to the matching native project."
+        }
+      ],
+      "forbiddenPatterns": []
+    },
+    {
       "id": "chicagoshots-project-finances",
       "status": "active",
       "title": "Show saved invoices and costs for the selected ChicagoShots project",

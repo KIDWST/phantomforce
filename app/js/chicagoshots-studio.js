@@ -1,9 +1,11 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261212-329";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261212-329";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261212-329";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261212-329";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261212-329";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261212-329";
+import { currentWs, session } from "./store.js?v=phantom-live-20261212-330";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261212-330";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261212-330";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261212-330";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261212-330";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261212-330";
+import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261212-330";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261212-330";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -42,6 +44,7 @@ export function disposeChicagoShotsStudio(root) {
   studioEpoch++; const previous = studioLease; studioLease = null;
   previous?.growth?.dispose();
   previous?.schedule?.destroy();
+  previous?.jobFinance?.destroy();
   for (const controller of previous?.controllers || []) controller.abort();
   for (const url of thumbUrls.values()) URL.revokeObjectURL(url);
   thumbUrls.clear(); inquiryCrmStates.clear(); studioState = { status: 'idle', data: null, error: '', upload: null, uploadCampaignId: '' };
@@ -76,7 +79,7 @@ async function api(path, { preserveOnForbidden = false, ...options } = {}, lease
   if (!studioCurrent(lease)) { void response.body?.cancel().catch(() => {}); throw new Error('The Studio view changed.'); }
   if (response.status === 403 && preserveOnForbidden) {
     void response.body?.cancel().catch(() => {});
-    throw Object.assign(new Error("Studio priorities are unavailable for this account."), { status: 403 });
+    throw Object.assign(new Error("This Studio view is unavailable for this account."), { status: 403 });
   }
   if ([401,403].includes(response.status)) { void response.body?.cancel().catch(() => {}); disposeChicagoShotsStudio(lease.root); lease.root.innerHTML = '<section class="cs-state" role="alert"><h2>Studio access changed.</h2><p>Sign in again or reopen Studio to verify your current access.</p></section>'; throw new Error('Current Studio access is required.'); }
   const payload = await decode(response);
@@ -214,6 +217,27 @@ function mountPriorities(root, lease) {
     }));
   });
   paintPriorities(lease);
+}
+
+function mountJobFinance(root, lease) {
+  lease.jobFinanceRoot = root;
+  lease.jobFinance = mountChicagoShotsJobFinanceReport(root, {
+    tenantId: lease.workspace,
+    isCurrent: () => studioCurrent(lease) && root.isConnected && canManageActiveOrg(),
+    load({ currency, page, signal }) {
+      const query = new URLSearchParams({ page: String(page) });
+      if (currency) query.set("currency", currency);
+      return api("/api/business-workspaces/chicagoshots/job-finances?" + query, {
+        redirect: "error", preserveOnForbidden: true, signal,
+      }, lease);
+    },
+    onOpenProject(recordId) {
+      if (!studioCurrent(lease) || !canManageActiveOrg()) return;
+      window.dispatchEvent(new CustomEvent("pf:open-studio-priority-record", {
+        detail: { kind: "project", recordId, tenantId: lease.workspace },
+      }));
+    },
+  });
 }
 
 function mountStudioSchedule(root, lease) {
@@ -780,6 +804,7 @@ function renderDashboard(data = {}) {
     ${partial && data.production ? runwayMarkup(data.production, studioState.workspace) : ""}
     ${metricsMarkup(data)}
     ${operationsMarkup()}
+    <div data-cs-job-finance-slot></div>
     <div class="cs-dashboard-performance"><section class="cs-growth" data-cs-studio-analytics aria-label="Social performance"></section>${siteMarkup(data.website)}</div>
     ${ready ? runwayMarkup(data.production, studioState.workspace) : ""}
     ${ready ? `${websiteInboxMarkup(data)}
@@ -826,7 +851,7 @@ function wire(root) {
   on("[data-cs-refresh]", "click", async ({ currentTarget }) => {
     const restoreFocus = currentTarget === root.ownerDocument?.activeElement;
     void lease.growth?.refresh();
-    await Promise.all([loadStudio(true), loadPriorities(true, lease), lease.schedule?.refresh({ force: true })]);
+    await Promise.all([loadStudio(true), loadPriorities(true, lease), lease.schedule?.refresh({ force: true }), lease.jobFinance?.refresh()]);
     if (restoreFocus && studioCurrent(lease) && root.ownerDocument.activeElement === root.ownerDocument.body) {
       root.querySelector("[data-cs-refresh]")?.focus({ preventScroll: true });
     }
@@ -906,6 +931,21 @@ function rerender() {
     mountStudioSchedule(scheduleSlot, lease);
   } else {
     scheduleSlot?.remove();
+  }
+
+  const jobFinanceSlot = studioRoot.querySelector("[data-cs-job-finance-slot]");
+  if (jobFinanceSlot && lease.workspace === TENANT_ID && lease.token && canManageActiveOrg()) {
+    if (lease.jobFinanceRoot) {
+      jobFinanceSlot.replaceWith(lease.jobFinanceRoot);
+      if (focused && lease.jobFinanceRoot.contains(focused)) focused.focus({ preventScroll: true });
+    } else {
+      mountJobFinance(jobFinanceSlot, lease);
+    }
+  } else {
+    lease.jobFinance?.destroy();
+    lease.jobFinance = null;
+    lease.jobFinanceRoot = null;
+    jobFinanceSlot?.remove();
   }
 
   const slot = studioRoot.querySelector("[data-cs-studio-analytics]");

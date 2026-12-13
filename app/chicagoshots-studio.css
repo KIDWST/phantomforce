@@ -341,6 +341,40 @@
 }
 .cs-dashboard-actions .cs-button:hover, .cs-site-panel .cs-button:hover, .cs-runway .cs-button:hover { border-color:var(--cs-red); }
 .cs-dashboard-note { margin:0; padding:12px 15px; border:1px solid var(--cs-line); border-radius:9px; color:var(--cs-muted); background:var(--cs-panel); }
+.cs-job-finance { min-width:0; border:1px solid var(--cs-line); border-radius:9px; background:var(--cs-panel); }
+.cs-job-finance > summary { padding:14px 18px; cursor:pointer; font:700 19px/1.2 "Bricolage Grotesque",sans-serif; }
+.cs-job-finance > summary::marker { color:var(--cs-red); }
+.cs-job-finance :is(a,button,select,summary):focus-visible { outline:2px solid var(--cs-red); outline-offset:2px; border-radius:5px; }
+.cs-job-finance-body { padding:0 clamp(12px,2vw,18px) 16px; min-width:0; container-type:inline-size; }
+.cs-job-finance-toolbar,.cs-job-finance-footer,.cs-job-finance-page-controls { display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px; }
+.cs-job-finance-toolbar { justify-content:flex-end; }
+.cs-job-finance-toolbar label { display:flex; align-items:center; gap:8px; color:var(--cs-muted); font-size:13px; }
+.cs-job-finance-toolbar select,.cs-job-finance .cs-button { min-height:40px; border:1px solid var(--cs-line); border-radius:6px; background:var(--cs-panel); color:var(--cs-cream); padding:0 10px; font-size:13px; }
+.cs-job-finance select { min-width:72px; }
+.cs-job-finance-status,.cs-job-finance-empty,.cs-job-finance-footer { margin:10px 0 0; color:var(--cs-muted); font-size:12px; line-height:1.4; }
+.cs-job-finance-status:focus { outline:none; }
+.cs-job-finance-columns,.cs-job-finance-row { display:grid; grid-template-columns:minmax(0,1.55fr) repeat(5,minmax(0,1fr)); gap:10px; align-items:center; }
+.cs-job-finance-columns { margin-top:10px; padding:10px 0; color:var(--cs-muted); font-size:12px; font-weight:650; }
+.cs-job-finance-list { margin:0; padding:0; list-style:none; }
+.cs-job-finance-row { padding:12px 0; border-top:1px solid var(--cs-line); min-width:0; font-size:13px; }
+.cs-job-finance-project { display:grid; gap:4px; min-width:0; overflow-wrap:anywhere; }
+.cs-job-finance .cs-job-finance-project a { width:fit-content; max-width:100%; color:var(--cs-cream); font-weight:700; text-decoration:underline; text-decoration-color:var(--cs-red); text-underline-offset:3px; }
+.cs-job-finance-project span { color:var(--cs-muted); font-size:12px; }
+.cs-job-finance-row dl { display:contents; margin:0; }
+.cs-job-finance-row dl > div { min-width:0; }
+.cs-job-finance-row dt { clip-path:inset(50%); position:absolute; width:1px; height:1px; overflow:hidden; white-space:nowrap; }
+.cs-job-finance-row dd { margin:0; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.cs-job-finance-row [data-cs-job-finance-metric="net_cash_minor"] { font-weight:700; }
+.cs-job-finance-row [data-cs-job-finance-negative] { color:color-mix(in srgb,var(--cs-red) 78%,var(--cs-cream)); }
+.cs-job-finance-row [data-cs-job-finance-unavailable] { color:var(--cs-muted); }
+.cs-job-finance-footer { justify-content:space-between; border-top:1px solid var(--cs-line); padding-top:10px; }
+@container (max-width:720px) {
+  .cs-job-finance-columns { display:none; }
+  .cs-job-finance-row { grid-template-columns:minmax(0,1fr); gap:10px; }
+  .cs-job-finance-row:first-child { margin-top:10px; }
+  .cs-job-finance-row dl { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:10px; }
+  .cs-job-finance-row dt { position:static; clip-path:none; width:auto; height:auto; white-space:normal; overflow:visible; margin-bottom:3px; color:var(--cs-muted); font-size:12px; }
+}
 .cs-dashboard-performance { display:grid; grid-template-columns:minmax(0,1.75fr) minmax(290px,1fr); align-items:start; gap:clamp(16px,2vw,24px); }
 .cs-site-panel { display:grid; min-width:0; gap:14px; padding:clamp(14px,1.65vw,21px); border:1px solid var(--cs-line); border-radius:9px; background:var(--cs-panel); }
 .cs-site-panel h2, .cs-site-panel h3, .cs-site-panel p { margin:0; }

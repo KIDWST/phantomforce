@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - Compare ChicagoShots job finances (build330).** Studio opens a private Job finances report with issued invoices, matched payments, linked costs, cash after linked costs and outstanding balances grouped by currency. It opens exact saved projects and preserves unavailable source evidence.
+
 - **December 12, 2026 - Resume saved project invoice drafts (build329).** Draft invoice in ChicagoShots Projects first checks the current saved invoices and offers eligible drafts for that exact project. Starting a separate invoice is explicit when drafts already exist. A project-started draft keeps its project link.
 
 - **December 12, 2026 - Invoice drafts in Studio (build328).** ChicagoShots surfaces saved unissued drafts in Studio. The exact Accounting record opens for review, and View all drafts filters the complete invoice list. Drafts exit the queue after recorded issuance.

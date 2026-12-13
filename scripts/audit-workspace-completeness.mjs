@@ -34,6 +34,25 @@ const studioPartial=process.argv.includes('--studio-partial');
 const operatingOverview=process.argv.includes('--operating-overview');
 const jobFinanceProjectId='00000000-0000-4000-8000-000000000105';
 const jobFinanceInvoiceId='synthetic-invoice-105';
+const jobFinanceReportPath='/api/business-workspaces/chicagoshots/job-finances';
+const jobFinanceEurProjectId='00000000-0000-4000-8000-000000000160';
+const jobFinanceEurProjectName='Synthetic European tournament';
+const jobFinanceReportRows={
+ USD:[
+   {id:jobFinanceProjectId,title:'Synthetic tournament project',clientLabel:'Synthetic team',
+    invoiced_minor:9700,received_minor:5000,outstanding_minor:4700,expenses_minor:3500,net_cash_minor:1500},
+   ...Array.from({length:20},(_,index)=>({
+     id:'00000000-0000-4000-8000-000000000'+String(index+200),
+     title:'Synthetic additional report project '+String(index+1).padStart(2,'0'),clientLabel:null,
+     invoiced_minor:4700,received_minor:2100,outstanding_minor:2600,expenses_minor:900,net_cash_minor:1200,
+   })),
+ ],
+ EUR:[
+   {id:jobFinanceEurProjectId,title:jobFinanceEurProjectName,clientLabel:'Synthetic European team',
+    invoiced_minor:0,received_minor:0,outstanding_minor:0,expenses_minor:2375,net_cash_minor:-2375},
+ ],
+};
+let jobFinanceLedgerMissing=false,jobFinanceReportStatus=0;
 const jobFinanceIssueDate='2026-12-05', jobFinanceDueDate='2026-12-19';
 const jobDraftInvoiceId='synthetic-draft-106', jobDraftInvoiceNumber='INV-DRAFT-106';
 const jobDraftIssueDate='2026-12-06', jobDraftDueDate='2026-12-20', jobDraftTotalMinor=23500;
@@ -190,6 +209,21 @@ const server=createServer((req,res)=>{
      overdueInvoices:{count:1,items:[{id:'synthetic-invoice-103',number:'INV-SYNTHETIC',dueDate:'2026-12-08',balanceMinor:7845,currency:'USD'}]},
    });
  }
+ if(operatingOverview&&u.pathname===jobFinanceReportPath){
+   entry.scopedJobFinanceRead=scope===scopes[0]&&req.headers['x-phantomforce-business']===workflowTenant&&
+     req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner';
+   if(!entry.scopedJobFinanceRead)return json(403,{ok:false,error:'synthetic_report_role_required'});
+   if(jobFinanceReportStatus)return json(jobFinanceReportStatus,{ok:false,error:'synthetic_report_access_changed'});
+   entry.reportCurrency=u.searchParams.get('currency');
+   entry.reportPage=Number(u.searchParams.get('page')||1);
+   const currencies=jobFinanceLedgerMissing?['USD']:['EUR','USD'];
+   const currency=currencies.includes(entry.reportCurrency)?entry.reportCurrency:'USD';
+   const page=entry.reportPage,page_size=20,rows=jobFinanceReportRows[currency];
+   const items=rows.slice((page-1)*page_size,page*page_size).map(row=>jobFinanceLedgerMissing?
+     {...row,received_minor:null,outstanding_minor:null,expenses_minor:null,net_cash_minor:null}:row);
+   return ok({ok:true,tenant_id:tenant,today:'2026-12-12',sources:{invoices:true,ledger:!jobFinanceLedgerMissing},
+     currencies,currency,page,page_size,total:rows.length,items});
+ }
  if(operatingOverview&&u.pathname==='/api/finance/ledger')return ok({ok:true,tenant_id:tenant,document:{tenantId:tenant,version:1,transactions:[
    {id:'synthetic-ledger-entry',tenantId:tenant,amountMinor:19000,currency:'USD',testMode:false,description:'Synthetic cash entry',date:'2026-12-01',reconciliationStatus:'unreconciled'},
    {id:'synthetic-euro-entry',tenantId:tenant,amountMinor:25000,currency:'EUR',testMode:false,description:'Synthetic euro entry',date:'2026-12-02',reconciliationStatus:'reconciled'},
@@ -222,6 +256,12 @@ const server=createServer((req,res)=>{
        currency:'USD',amountMinor:3500}]},
    });
  }
+ if(operatingOverview&&u.pathname==='/api/business-workspaces/chicagoshots/projects/'+jobFinanceEurProjectId+'/finances'){
+   return ok({ok:true,tenant_id:tenant,project_id:jobFinanceEurProjectId,today:'2026-12-12',
+     currency_totals:[{currency:'EUR',invoiced_minor:0,received_minor:0,outstanding_minor:0,expenses_minor:2375}],
+     invoices:{count:0,items:[]},expenses:{count:1,items:[{id:'synthetic-european-job-expense',date:'2026-12-08',
+       description:'Synthetic transport',category:'Travel',currency:'EUR',amountMinor:2375}]}});
+ }
  if(operatingOverview&&u.pathname==='/api/invoices'){
    entry.scopedInvoiceRead=req.headers['x-phantomforce-business']===workflowTenant&&
      req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner'&&scope===scopes[0];
@@ -247,7 +287,10 @@ const server=createServer((req,res)=>{
    return ok({ok:true,tenant_id:tenant,canManage:true,records:[{id:jobFinanceProjectId,tenantId:tenant,businessId:tenant,ws:tenant,
      kind:'project',status:'complete',version:1,title:'Synthetic tournament project',completedOn:'2026-12-05',
      due:'2026-12-05',customer:'Synthetic team',notes:'Synthetic saved job.',
-   },...(workflowProject?[workflowProject]:[])]});
+   },...[...jobFinanceReportRows.EUR,...jobFinanceReportRows.USD.slice(1)].map(({id,title,clientLabel})=>({
+     id,title,customer:clientLabel||'',tenantId:tenant,businessId:tenant,ws:tenant,kind:'project',status:'complete',
+     version:1,completedOn:'2026-12-08',due:'2026-12-08',
+   })),...(workflowProject?[workflowProject]:[])]});
  }
  if(u.pathname==='/api/business-workspaces/records')return ok({ok:true,tenant_id:tenant,canManage:true,records:directMode?[{id:'synthetic-direct-record',businessId:tenant,version:1,title:'Synthetic direct-route production plan',kind:recordKind,status:'draft',due:'2026-12-15',customer:'Synthetic direct-route client',metadata:{notes:'Synthetic source only. No live customer or provider read.'}}]:studioPartial?[{id:'synthetic-surviving-shoot',businessId:tenant,ws:tenant,version:1,title:'Synthetic saved shoot survives source failure',kind:'shoot',status:'scheduled',due:'2099-12-15',customer:'Synthetic fixture only',metadata:{notes:'Synthetic saved source. No live customer or provider read.'}}]:[]});
  if(u.pathname==='/api/business-workspaces/custom-records/summary')return ok({ok:true,tenant_id:tenant,types:[],recent:[],updatedAt:new Date().toISOString()});
@@ -393,7 +436,7 @@ try{
   results.push({scope:'chicagoshots-owner',width,route:'studio-schedule',health:'passed',screenshot});
  }
  if(operatingOverview)for(const width of[390,1440]){
-  const scope='chicagoshots-owner',beforeErrors=pageErrors.length;
+  const scope='chicagoshots-owner',beforeErrors=pageErrors.length,beforeJobReport=calls.length;
   multipleProjectDrafts=width===1440;
   const projectDraftChooser='[data-project-invoice-handoff]';
   const invoiceComposer='[data-invoice-composer]';
@@ -478,6 +521,83 @@ try{
   const dash=await auditState();assert.equal(dash.overflow,0);
   assert.ok(await evaluate("Boolean(document.querySelector('.cs-operations')?.compareDocumentPosition(document.querySelector('.cs-dashboard-performance')) & Node.DOCUMENT_POSITION_FOLLOWING)"),'Operations belongs above Social performance');
   results.push({scope,width,route:'chicagoshots',health:'passed',screenshot:await capture('growth-'+width),state:dash});
+
+  const report='[data-cs-job-finance-report]';
+  const reportPanel="document.querySelector("+JSON.stringify(report)+")";
+  const reportRow=id=>"document.querySelector("+JSON.stringify('[data-cs-job-finance-row="'+id+'"]')+")";
+  const reportAmount=(id,key)=>reportRow(id)+"?.querySelector("+JSON.stringify('[data-cs-job-finance-metric="'+key+'"]')+")?.textContent";
+  const reportRefresh=()=>click('[data-cs-job-finance-refresh]');
+  const reportCurrency=currency=>evaluate(`(() => {
+    const select=document.querySelector('[data-cs-job-finance-currency]');
+    select.value=${JSON.stringify(currency)};
+    select.dispatchEvent(new Event('change',{bubbles:true}));
+  })()`);
+  const usdReportReady=`${reportAmount(jobFinanceProjectId,'invoiced_minor')}?.includes('97.00')&&
+    ${reportAmount(jobFinanceProjectId,'received_minor')}?.includes('50.00')&&
+    ${reportAmount(jobFinanceProjectId,'outstanding_minor')}?.includes('47.00')&&
+    ${reportAmount(jobFinanceProjectId,'expenses_minor')}?.includes('35.00')&&
+    ${reportAmount(jobFinanceProjectId,'net_cash_minor')}?.includes('15.00')`;
+  const lastUsdJob=jobFinanceReportRows.USD.at(-1).id;
+  assert.ok(await evaluate(`Boolean(${reportPanel})&&!${reportPanel}.open`),'Job finances starts collapsed');
+  assert.equal(calls.slice(beforeJobReport).filter(call=>call.path===jobFinanceReportPath).length,0,
+    'The closed report does not read invoices or ledger evidence');
+  await click(report+' > summary');
+  await until(usdReportReady,'Studio job finances did not show the exact USD sums');
+  if(width===1440){
+    await click('[data-cs-job-finance-next]');
+    await until(`${reportRow(lastUsdJob)}&&!${reportRow(jobFinanceProjectId)}`,'The second report page did not show its distinct saved job');
+    await click('[data-cs-job-finance-previous]');
+    await until(usdReportReady,'The previous report page did not restore the original saved numbers');
+  }else{
+    jobFinanceLedgerMissing=true;
+    await reportRefresh();
+    await until(`${reportAmount(jobFinanceProjectId,'invoiced_minor')}?.includes('97.00')&&
+      ${JSON.stringify(['received_minor','outstanding_minor','expenses_minor','net_cash_minor'])}.every(key=>{
+        const cell=${reportRow(jobFinanceProjectId)}?.querySelector('[data-cs-job-finance-metric="'+key+'"]');
+        return cell && (/unavailable/i.test(cell.textContent)||/^\\s*[—–]\\s*$/u.test(cell.textContent));
+      })`,'With the ledger unavailable, the issued amount should remain and ledger-dependent values should be unknown');
+    assert.ok(await evaluate(`document.querySelector('[data-cs-job-finance-status]')?.textContent.trim().length>0&&
+      document.querySelector('.cs-operations')&&${reportPanel}.open`),'A partial source outage keeps the rest of Studio and the open report usable');
+    jobFinanceLedgerMissing=false;
+    await reportRefresh();
+    await until(usdReportReady,'Refreshing after the ledger recovered did not restore the exact original sums');
+  }
+  await reportCurrency('EUR');
+  await until(`${reportPanel}.open&&document.querySelector('[data-cs-job-finance-currency]')?.value==='EUR'&&
+    !${reportRow(jobFinanceProjectId)}&&${reportAmount(jobFinanceEurProjectId,'expenses_minor')}?.includes('23.75')&&
+    /[-−]/u.test(${reportAmount(jobFinanceEurProjectId,'net_cash_minor')})`,'Switching currencies did not show the EUR job and negative net cash separately');
+  await evaluate(reportPanel+".scrollIntoView({block:'center',behavior:'instant'})");
+  await until("(()=>{const rect="+reportPanel+".getBoundingClientRect();return rect.top>=56&&rect.bottom<=innerHeight-55;})()",
+    'The financial comparison must be in view before capture');
+  const jobReportLayout=await auditState();
+  assert.equal(jobReportLayout.overflow,0,'The job finance report fits the viewport');
+  results.push({scope,width,route:'chicagoshots',scenario:'job-finances',health:'passed',
+    screenshot:await capture('job-finances-'+width),state:jobReportLayout});
+  await click('[data-cs-job-finance-project="'+jobFinanceEurProjectId+'"]');
+  await until(`(() => {
+    const detail=document.querySelector('[data-business-record-detail="${jobFinanceEurProjectId}"] h2');
+    return location.hash==='#page/business-projects'&&detail?.textContent===${JSON.stringify(jobFinanceEurProjectName)}&&
+      document.activeElement===detail;
+  })()`,'The report did not select and focus the exact EUR job in native Projects');
+  await evaluate('history.back()');
+  await until(`location.hash==='#page/chicagoshots'&&${reportPanel}&&document.querySelector('.cs-operations')`,
+    'Back from the exact job did not restore Studio');
+  if(width===390){
+    if(!await evaluate(reportPanel+'.open'))await click(report+' > summary');
+    await until("document.querySelector('[data-cs-job-finance-refresh]:not(:disabled)')");
+    jobFinanceReportStatus=403;
+    await reportRefresh();
+    await until(`(!${reportPanel}||${reportPanel}.getBoundingClientRect().height===0)&&document.querySelector('.cs-operations')`,
+      'A report permission denial must clear job finances without hiding the rest of Studio');
+    jobFinanceReportStatus=0;
+  }
+  const jobReportReads=calls.slice(beforeJobReport).filter(call=>call.path===jobFinanceReportPath);
+  assert.ok(jobReportReads.some(call=>call.reportCurrency==='EUR'&&call.reportPage===1)&&
+    jobReportReads.every(call=>call.method==='GET'&&call.scopedJobFinanceRead),
+    'The report must read only the current workspace with the exact requested currency and page');
+  if(width===1440)assert.ok(jobReportReads.some(call=>call.reportCurrency==='USD'&&call.reportPage===2),
+    'A report page change requests the next saved page in the current currency');
+  assert.ok(noInvoiceWrite(beforeJobReport),'Reading the report and opening its project must never mutate Accounting');
   for (const operation of [
     { id:'clients', route:'clients', ready:"document.querySelector('[data-relationship-tab=clients][aria-selected=true]')" },
     { id:'projects', route:'business-projects', ready:"document.querySelector('[data-business-hub=client-chicagoshots]')" },

@@ -1,6 +1,6 @@
 import { getFinanceLedger, type FinanceTransaction } from "../finance/finance-ledger-store.js";
 import { invoicePayments, matchedPaymentTotal } from "../finance/invoice-payment-evidence.js";
-import { getInvoiceDocument } from "../finance/invoice-store.js";
+import { getInvoiceDocument, type Invoice } from "../finance/invoice-store.js";
 import { chicagoDate } from "../finance/recorded-business-date.js";
 import { listBusinessRecords } from "./business-records.js";
 import { businessError, CHICAGOSHOTS_TENANT_ID } from "./business-scope.js";
@@ -36,6 +36,37 @@ type CurrencyTotals = {
   expenses_minor: number | null;
 };
 
+export async function readChicagoShotsFinancialSources(options: { invoicesRoot?: string; ledgerRoot?: string }) {
+  const tenantId = CHICAGOSHOTS_TENANT_ID;
+  const [invoiceSource, ledgerSource] = await Promise.allSettled([
+    getInvoiceDocument(tenantId, "system", options.invoicesRoot, { strictScope: true, strictProjectEvidence: true }),
+    getFinanceLedger(tenantId, "system", options.ledgerRoot, { strictScope: true, strictMatchedPayment: true, strictProjectEvidence: true }),
+  ]);
+  const invoices = invoiceSource.status === "fulfilled" ? invoiceSource.value.invoices : null;
+  const ledger = ledgerSource.status === "fulfilled" ? ledgerSource.value.transactions : null;
+  const hasUniqueIds = (rows: ReadonlyArray<{ id: string }>) => new Set(rows.map(row => row.id)).size === rows.length;
+  return {
+    invoices: invoices && hasUniqueIds(invoices) ? invoices : null,
+    ledger: ledger && hasUniqueIds(ledger) ? ledger : null,
+  };
+}
+
+export function projectInvoiceFacts(
+  invoice: Invoice, paymentGroups: ReturnType<typeof invoicePayments> | null, today: string,
+) {
+  const issuedOn = invoice.issuedOn && invoice.issuedOn <= today ? invoice.issuedOn : undefined;
+  const issued = Boolean(issuedOn) && (invoice.status === "sent" || invoice.status === "paid");
+  const matchedMinor = paymentGroups && invoice.status !== "void"
+    ? matchedPaymentTotal(paymentGroups.get(invoice.id) ?? []) : null;
+  const balanceMinor = issued && invoice.status === "sent" && matchedMinor !== null
+    ? Math.max(0, invoice.totalMinor - matchedMinor) : null;
+  return { issuedOn, issued, matchedMinor, balanceMinor };
+}
+
+export function isRecordedProjectExpense(row: FinanceTransaction, today: string): row is FinanceTransaction & { projectId: string } {
+  return typeof row.projectId === "string" && !row.testMode && !row.voidedAt && row.date <= today;
+}
+
 /** Current evidence for a single saved ChicagoShots job. Omit totals when their sources cannot be verified. */
 export async function readChicagoShotsProjectFinances(options: {
   projectId: string;
@@ -54,16 +85,8 @@ export async function readChicagoShotsProjectFinances(options: {
     throw businessError("PROJECT_FINANCE_IDENTITY_UNAVAILABLE", "The saved project could not be verified.", 503);
   }
 
-  const [invoiceSource, ledgerSource] = await Promise.allSettled([
-    getInvoiceDocument(tenantId, "system", options.invoicesRoot, { strictScope: true, strictProjectEvidence: true }),
-    getFinanceLedger(tenantId, "system", options.ledgerRoot, { strictScope: true, strictMatchedPayment: true, strictProjectEvidence: true }),
-  ]);
-  const allInvoices = invoiceSource.status === "fulfilled" ? invoiceSource.value.invoices : null;
-  const expensesAndPayments = ledgerSource.status === "fulfilled" ? ledgerSource.value.transactions : null;
-  const ledger = expensesAndPayments && new Set(expensesAndPayments.map(row => row.id)).size === expensesAndPayments.length
-    ? expensesAndPayments : null;
-  const linkedInvoices = allInvoices && new Set(allInvoices.map(row => row.id)).size === allInvoices.length
-    ? allInvoices.filter(invoice => invoice.projectId === projectId) : null;
+  const { invoices: allInvoices, ledger } = await readChicagoShotsFinancialSources(options);
+  const linkedInvoices = allInvoices?.filter(invoice => invoice.projectId === projectId) ?? null;
   const paymentGroups = linkedInvoices && ledger
     ? invoicePayments(linkedInvoices.filter(invoice => invoice.status !== "void"), ledger, asOf, today) : null;
 
@@ -80,12 +103,7 @@ export async function readChicagoShotsProjectFinances(options: {
     return totals;
   }
   const invoices = linkedInvoices?.map(invoice => {
-    const issuedOn = invoice.issuedOn && invoice.issuedOn <= today ? invoice.issuedOn : undefined;
-    const issued = Boolean(issuedOn) && (invoice.status === "sent" || invoice.status === "paid");
-    const matchedMinor = paymentGroups && invoice.status !== "void"
-      ? matchedPaymentTotal(paymentGroups.get(invoice.id) ?? []) : null;
-    const balanceMinor = issued && invoice.status === "sent" && matchedMinor !== null
-      ? Math.max(0, invoice.totalMinor - matchedMinor) : null;
+    const { issuedOn, issued, matchedMinor, balanceMinor } = projectInvoiceFacts(invoice, paymentGroups, today);
     if (invoice.status !== "void") {
       const totals = totalsFor(invoice.currency);
       if (issued && totals.invoiced_minor !== null) totals.invoiced_minor += invoice.totalMinor;
@@ -99,7 +117,7 @@ export async function readChicagoShotsProjectFinances(options: {
     };
   }).sort((left, right) => byRecentDate(left.issueDate, right.issueDate, left.id, right.id)) ?? null;
 
-  const expenses = ledger?.filter(row => row.projectId === projectId && !row.testMode && !row.voidedAt && row.date <= today)
+  const expenses = ledger?.filter(row => row.projectId === projectId && isRecordedProjectExpense(row, today))
     .map(row => {
       const expense = expenseRow(row, asOf);
       const totals = totalsFor(expense.currency);
