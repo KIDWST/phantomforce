@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - Project finances (build324).** ChicagoShots Projects shows issued invoices, matched payments, outstanding balances, linked expenses and receipt files for the selected job. Currency and source availability stay separate. Invoice links recheck the selected project.
+
 - **December 12, 2026 - Record expenses with receipts (build323).** From Accounting, save money already spent with an optional original receipt and ChicagoShots project. Project and client evidence stays with the business ledger and Accounting ZIP. Exact retries reuse the saved expense.
 
 - **December 12, 2026 - Studio's next five days (build322).** The ChicagoShots dashboard shows the connected Google calendar and dated Tasks for the next five Chicago dates. Each source has its own coverage and authority state, with access to the full Calendar.

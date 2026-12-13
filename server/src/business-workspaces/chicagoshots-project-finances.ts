@@ -1,0 +1,114 @@
+import { getFinanceLedger, type FinanceTransaction } from "../finance/finance-ledger-store.js";
+import { invoicePayments, matchedPaymentTotal } from "../finance/invoice-payment-evidence.js";
+import { getInvoiceDocument } from "../finance/invoice-store.js";
+import { chicagoDate } from "../finance/recorded-business-date.js";
+import { listBusinessRecords } from "./business-records.js";
+import { businessError, CHICAGOSHOTS_TENANT_ID } from "./business-scope.js";
+
+const previewLimit = 20;
+
+function preview<T>(rows: T[] | null) {
+  return rows ? { count: rows.length, items: rows.slice(0, previewLimit) } : null;
+}
+
+function byRecentDate(leftDate: string, rightDate: string, leftId: string, rightId: string) {
+  return rightDate.localeCompare(leftDate) || leftId.localeCompare(rightId);
+}
+
+function expenseRow(row: FinanceTransaction, asOf: Date) {
+  const receipt = row.receipt;
+  return {
+    id: row.id, date: row.date, description: row.description, category: row.category, currency: row.currency,
+    amountMinor: -row.amountMinor,
+    ...(receipt && Date.parse(receipt.savedAt) <= asOf.getTime() ? {
+      receipt: {
+        id: receipt.id, reference: receipt.reference, ...(receipt.attachment ? { attachment: receipt.attachment } : {}),
+      },
+    } : {}),
+  };
+}
+
+type CurrencyTotals = {
+  currency: string;
+  invoiced_minor: number | null;
+  received_minor: number | null;
+  outstanding_minor: number | null;
+  expenses_minor: number | null;
+};
+
+/** Current evidence for a single saved ChicagoShots job. Omit totals when their sources cannot be verified. */
+export async function readChicagoShotsProjectFinances(options: {
+  projectId: string;
+  asOf?: Date;
+  projectsRoot?: string;
+  invoicesRoot?: string;
+  ledgerRoot?: string;
+}) {
+  const tenantId = CHICAGOSHOTS_TENANT_ID;
+  const { projectId, asOf = new Date() } = options;
+  const today = chicagoDate(asOf);
+  const records = await listBusinessRecords(tenantId, options.projectsRoot);
+  const matching = records.filter(row => row.id === projectId);
+  if (!matching.length || (matching.length === 1 && matching[0].kind !== "project")) return null;
+  if (matching.length > 1) {
+    throw businessError("PROJECT_FINANCE_IDENTITY_UNAVAILABLE", "The saved project could not be verified.", 503);
+  }
+
+  const [invoiceSource, ledgerSource] = await Promise.allSettled([
+    getInvoiceDocument(tenantId, "system", options.invoicesRoot, { strictScope: true, strictProjectEvidence: true }),
+    getFinanceLedger(tenantId, "system", options.ledgerRoot, { strictScope: true, strictMatchedPayment: true, strictProjectEvidence: true }),
+  ]);
+  const allInvoices = invoiceSource.status === "fulfilled" ? invoiceSource.value.invoices : null;
+  const expensesAndPayments = ledgerSource.status === "fulfilled" ? ledgerSource.value.transactions : null;
+  const ledger = expensesAndPayments && new Set(expensesAndPayments.map(row => row.id)).size === expensesAndPayments.length
+    ? expensesAndPayments : null;
+  const linkedInvoices = allInvoices && new Set(allInvoices.map(row => row.id)).size === allInvoices.length
+    ? allInvoices.filter(invoice => invoice.projectId === projectId) : null;
+  const paymentGroups = linkedInvoices && ledger
+    ? invoicePayments(linkedInvoices.filter(invoice => invoice.status !== "void"), ledger, asOf, today) : null;
+
+  const currencies = new Map<string, CurrencyTotals>();
+  function totalsFor(currency: string) {
+    const current = currencies.get(currency);
+    if (current) return current;
+    const totals = {
+      currency, invoiced_minor: linkedInvoices ? 0 : null,
+      received_minor: paymentGroups ? 0 : null, outstanding_minor: paymentGroups ? 0 : null,
+      expenses_minor: ledger ? 0 : null,
+    };
+    currencies.set(currency, totals);
+    return totals;
+  }
+  const invoices = linkedInvoices?.map(invoice => {
+    const issuedOn = invoice.issuedOn && invoice.issuedOn <= today ? invoice.issuedOn : undefined;
+    const issued = Boolean(issuedOn) && (invoice.status === "sent" || invoice.status === "paid");
+    const matchedMinor = paymentGroups && invoice.status !== "void"
+      ? matchedPaymentTotal(paymentGroups.get(invoice.id) ?? []) : null;
+    const balanceMinor = issued && invoice.status === "sent" && matchedMinor !== null
+      ? Math.max(0, invoice.totalMinor - matchedMinor) : null;
+    if (invoice.status !== "void") {
+      const totals = totalsFor(invoice.currency);
+      if (issued && totals.invoiced_minor !== null) totals.invoiced_minor += invoice.totalMinor;
+      if (matchedMinor !== null && totals.received_minor !== null) totals.received_minor += matchedMinor;
+      if (balanceMinor !== null && totals.outstanding_minor !== null) totals.outstanding_minor += balanceMinor;
+    }
+    return {
+      id: invoice.id, number: invoice.number, status: invoice.status, issueDate: invoice.issueDate,
+      ...(issuedOn ? { issuedOn } : {}), dueDate: invoice.dueDate, currency: invoice.currency,
+      totalMinor: invoice.totalMinor, matchedMinor, balanceMinor,
+    };
+  }).sort((left, right) => byRecentDate(left.issueDate, right.issueDate, left.id, right.id)) ?? null;
+
+  const expenses = ledger?.filter(row => row.projectId === projectId && !row.testMode && !row.voidedAt && row.date <= today)
+    .map(row => {
+      const expense = expenseRow(row, asOf);
+      const totals = totalsFor(expense.currency);
+      if (totals.expenses_minor !== null) totals.expenses_minor += expense.amountMinor;
+      return expense;
+    }).sort((left, right) => byRecentDate(left.date, right.date, left.id, right.id)) ?? null;
+
+  return {
+    today, invoices: preview(invoices), expenses: preview(expenses),
+    currency_totals: [...currencies.values()].sort((left, right) => left.currency.localeCompare(right.currency)),
+  };
+}

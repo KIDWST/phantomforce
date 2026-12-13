@@ -4,6 +4,29 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-project-finances",
+      "status": "active",
+      "title": "Show saved invoices and costs for the selected ChicagoShots project",
+      "ownerDecision": "The owner's private ChicagoShots workspace keeps finance evidence accessible from the job it belongs to.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/business-hub.js",
+          "pattern": "function syncProjectFinance[\\s\\S]*renderProjectFinance[\\s\\S]*data-project-finance-slot",
+          "description": "The current project detail mounts its own scoped finance panel."
+        },
+        {
+          "file": "server/src/business-workspaces/chicagoshots-project-finances.ts",
+          "pattern": "invoice\\.projectId === projectId[\\s\\S]*invoicePayments[\\s\\S]*row\\.projectId === projectId[\\s\\S]*currency_totals",
+          "description": "Saved evidence is selected by exact project links and totaled by currency."
+        },
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "openSavedInvoiceRecord[\\s\\S]*row\\.projectId === projectId",
+          "description": "Accounting confirms the saved invoice still belongs to the originating project."
+        }
+      ]
+    },
+    {
       "id": "chicagoshots-record-expense",
       "status": "active",
       "title": "Save business expenses, project evidence, and receipts together",

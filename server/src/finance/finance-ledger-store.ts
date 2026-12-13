@@ -10,7 +10,7 @@ import {
   writeReceiptAttachmentFile, type FinanceReceiptAttachment, type ReceiptAttachmentInput,
 } from "./finance-receipt-files.js";
 import { editInvoiceDraftRecord, getInvoiceDocument, InvoiceStoreError, withInvoiceDocumentLock, type Invoice } from "./invoice-store.js";
-import { chicagoDate } from "./recorded-business-date.js";
+import { chicagoDate, recordedDate } from "./recorded-business-date.js";
 
 export type FinanceSource = "manual" | "file_import" | "provider_sync";
 export type ReconciliationStatus = "unreconciled" | "matched" | "reconciled";
@@ -363,7 +363,19 @@ function hasVerifiedHistoryScope(row: unknown, tenantId: string, strictMatchedPa
   ));
 }
 
-type LedgerReadOptions = { strictScope: boolean; strictMatchedPayment?: boolean };
+function hasVerifiedProjectExpense(row: unknown, tenantId: string) {
+  if (!isRecord(row)) return false;
+  if (row.projectId === undefined && row.projectTitle === undefined && row.clientContactId === undefined) return true;
+  return row.tenantId === tenantId && typeof row.id === "string" && Boolean(row.id.trim())
+    && row.source === "manual" && Number.isSafeInteger(row.amountMinor) && Number(row.amountMinor) < 0
+    && Number(row.amountMinor) >= -maxAmountMinor && typeof row.testMode === "boolean"
+    && (row.voidedAt === null || (typeof row.voidedAt === "string" && Number.isFinite(Date.parse(row.voidedAt))))
+    && typeof row.currency === "string" && /^[A-Z]{3}$/u.test(row.currency) && Boolean(recordedDate(row.date))
+    && typeof row.description === "string" && Boolean(row.description.trim())
+    && typeof row.category === "string" && Boolean(row.category.trim());
+}
+
+type LedgerReadOptions = { strictScope: boolean; strictMatchedPayment?: boolean; strictProjectEvidence?: boolean };
 
 async function readDocument(tenantId: string, root?: string, options?: LedgerReadOptions): Promise<FinanceLedgerDocument | null> {
   try {
@@ -371,6 +383,10 @@ async function readDocument(tenantId: string, root?: string, options?: LedgerRea
     if (options?.strictScope && (raw.schemaVersion !== 1 || raw.tenantId !== tenantId || !Array.isArray(raw.transactions)
       || raw.transactions.some(row => !hasVerifiedHistoryScope(row, tenantId, options.strictMatchedPayment === true)))) {
       throw new Error("ledger_history_source_invalid");
+    }
+    if (options?.strictProjectEvidence && (!Array.isArray(raw.transactions) || raw.transactions.length > maxTransactions
+      || raw.transactions.some(row => !hasVerifiedProjectExpense(row, tenantId)))) {
+      throw new Error("expense_project_evidence_invalid");
     }
     const authoritativeTenant = safeTenantId(raw.tenantId || tenantId);
     const invoiceMatchRequests = readInvoiceMatchRequests(raw.invoiceMatchRequests);

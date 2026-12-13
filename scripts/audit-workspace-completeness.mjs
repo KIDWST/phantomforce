@@ -32,6 +32,9 @@ const directMode=process.argv.includes('--direct-records');let recordKind='proje
 const legacyBookingsMode=process.argv.includes('--legacy-bookings');
 const studioPartial=process.argv.includes('--studio-partial');
 const operatingOverview=process.argv.includes('--operating-overview');
+const jobFinanceProjectId='00000000-0000-4000-8000-000000000105';
+const jobFinanceInvoiceId='synthetic-invoice-105';
+const jobFinanceIssueDate='2026-12-05', jobFinanceDueDate='2026-12-19';
 const studioSchedule=process.argv.includes('--studio-schedule');
 const calendarPath='/api/business-workspaces/project-calendar';
 const scheduleClock='2026-11-01T00:30:00.000Z',scheduleToday='2026-10-31';
@@ -147,8 +150,30 @@ const server=createServer((req,res)=>{
    {id:'synthetic-ledger-entry',tenantId:tenant,amountMinor:19000,currency:'USD',testMode:false,description:'Synthetic cash entry',date:'2026-12-01',reconciliationStatus:'unreconciled'},
    {id:'synthetic-euro-entry',tenantId:tenant,amountMinor:25000,currency:'EUR',testMode:false,description:'Synthetic euro entry',date:'2026-12-02',reconciliationStatus:'reconciled'},
  ]}});
- if(operatingOverview&&u.pathname==='/api/invoices')return ok({ok:true,tenant_id:tenant,tenantId:tenant,version:1,invoices:[]});
+ if(operatingOverview&&u.pathname==='/api/business-workspaces/chicagoshots/projects/'+jobFinanceProjectId+'/finances'){
+   return ok({ok:true,tenant_id:tenant,project_id:jobFinanceProjectId,today:'2026-12-12',
+     currency_totals:[{currency:'USD',invoiced_minor:9700,received_minor:5000,outstanding_minor:4700,expenses_minor:3500}],
+     invoices:{count:1,items:[{id:jobFinanceInvoiceId,number:'INV-JOB-105',status:'sent',issueDate:jobFinanceIssueDate,
+       issuedOn:jobFinanceIssueDate,dueDate:jobFinanceDueDate,currency:'USD',totalMinor:9700,matchedMinor:5000,balanceMinor:4700}]},
+     expenses:{count:1,items:[{id:'synthetic-job-expense',date:'2026-12-05',description:'Field rental',category:'Equipment',
+       currency:'USD',amountMinor:3500}]},
+   });
+ }
+ if(operatingOverview&&u.pathname==='/api/invoices')return ok({ok:true,tenant_id:tenant,tenantId:tenant,version:1,invoices:[{
+   id:jobFinanceInvoiceId,number:'INV-JOB-105',projectId:jobFinanceProjectId,tenantId:tenant,status:'sent',
+   clientName:'Synthetic camera client',clientEmail:'job@example.invalid',clientAddress:'Synthetic location',
+   issueDate:jobFinanceIssueDate,issuedOn:jobFinanceIssueDate,dueDate:jobFinanceDueDate,currency:'USD',
+   lineItems:[{description:'Synthetic job work',quantity:1,unitPriceMinor:9700,amountMinor:9700}],
+   subtotalMinor:9700,taxRatePct:0,taxMinor:0,discountMinor:0,totalMinor:9700,notes:'',source:'manual',
+   updatedAt:'2026-12-05T17:00:00Z',
+ }]});
  if(channelPaths.has(u.pathname))return ok(createChannelMetadataFixtures('manager_empty',{tenantId:tenant,now:Date.now()})[channelPaths.get(u.pathname)]);
+ if(operatingOverview&&u.pathname==='/api/business-workspaces/records'){
+   return ok({ok:true,tenant_id:tenant,canManage:true,records:[{id:jobFinanceProjectId,tenantId:tenant,businessId:tenant,ws:tenant,
+     kind:'project',status:'complete',version:1,title:'Synthetic tournament project',completedOn:'2026-12-05',
+     due:'2026-12-05',customer:'Synthetic team',notes:'Synthetic saved job.',
+   }]});
+ }
  if(u.pathname==='/api/business-workspaces/records')return ok({ok:true,tenant_id:tenant,canManage:true,records:directMode?[{id:'synthetic-direct-record',businessId:tenant,version:1,title:'Synthetic direct-route production plan',kind:recordKind,status:'draft',due:'2026-12-15',customer:'Synthetic direct-route client',metadata:{notes:'Synthetic source only. No live customer or provider read.'}}]:studioPartial?[{id:'synthetic-surviving-shoot',businessId:tenant,ws:tenant,version:1,title:'Synthetic saved shoot survives source failure',kind:'shoot',status:'scheduled',due:'2099-12-15',customer:'Synthetic fixture only',metadata:{notes:'Synthetic saved source. No live customer or provider read.'}}]:[]});
  if(u.pathname==='/api/business-workspaces/custom-records/summary')return ok({ok:true,tenant_id:tenant,types:[],recent:[],updatedAt:new Date().toISOString()});
  if(u.pathname==='/api/business-workspaces/websites')return ok({ok:true,tenant_id:tenant,canManage:true,revision:0,installations:[],limits:{installations:20,lifetimeInstallations:100,days:30,dedupReceipts:20000},capacity:{nonremoved:0,lifetime:0,remainingCreations:100}});
@@ -327,6 +352,19 @@ try{
   ]) {
     await evaluate(`document.querySelector('[data-cs-operation=${operation.id}]').click()`);
     await until(`location.hash === '#page/${operation.route}' && (${operation.ready})`, `Studio ${operation.id} did not reach its native destination`);
+    if (operation.id === 'projects') {
+      await until("document.querySelector('[data-project-finance]')?.textContent.includes('INV-JOB-105')&&document.querySelector('[data-project-finance]')?.textContent.includes('Field rental')",
+        'Projects did not load the saved job and its financial evidence in the shell');
+      await evaluate("document.querySelector('[data-project-finance]').scrollIntoView({block:'start'})");
+      const projectLayout=await auditState();assert.equal(projectLayout.overflow,0);
+      results.push({scope,width,route:'business-projects',health:'passed',screenshot:await capture('project-finances-'+width),state:projectLayout});
+      await evaluate("document.querySelector('[data-project-finance-open-invoice]').click()");
+      await until("location.hash==='#page/money'&&document.querySelector('[data-saved-invoice=synthetic-invoice-105]')?.open&&document.activeElement?.closest('[data-saved-invoice=synthetic-invoice-105]')",
+        'The job invoice link did not open and focus the matching saved Accounting invoice');
+      await evaluate('history.back()');
+      await until("location.hash==='#page/business-projects'&&document.querySelector('[data-project-finance]')?.textContent.includes('INV-JOB-105')",
+        'Back did not restore the Projects view and finances');
+    }
     if (operation.id !== 'invoices') {
       await evaluate('history.back()');
       await until("location.hash==='#page/chicagoshots' && document.querySelector('[data-cs-operation=invoices]')",'Back did not restore the Studio shortcuts');

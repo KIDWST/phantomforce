@@ -302,25 +302,47 @@ function defaultDocument(tenantId: string, actor: string): InvoiceDocument {
   return documentWithChecksum({ schemaVersion: 1, tenantId: safeTenantId(tenantId), version: 1, counter: 0, invoices: [], audit: [], updatedAt: now, updatedBy: actor });
 }
 
-async function readDocument(tenantId: string, root?: string, strictScope = false): Promise<InvoiceDocument | null> {
+type InvoiceReadOptions = { strictScope: boolean; strictProjectEvidence?: boolean };
+
+function hasVerifiedProjectInvoice(row: unknown, tenantId: string) {
+  if (!isRecord(row)) return false;
+  if (row.projectId == null) return true;
+  return row.tenantId === tenantId && typeof row.id === "string" && Boolean(row.id.trim())
+    && typeof row.number === "string" && Boolean(row.number.trim())
+    && InvoiceLinks.safeParse(row).success
+    && typeof row.status === "string" && ["draft", "sent", "paid", "void"].includes(row.status)
+    && typeof row.currency === "string" && /^[A-Z]{3}$/u.test(row.currency)
+    && Boolean(recordedDate(row.issueDate)) && Boolean(recordedDate(row.dueDate))
+    && Number.isSafeInteger(row.totalMinor) && Math.abs(Number(row.totalMinor)) <= MAX_MINOR;
+}
+
+async function readDocument(tenantId: string, root?: string, options?: InvoiceReadOptions): Promise<InvoiceDocument | null> {
   try {
     const raw = JSON.parse(await readFile(documentPath(tenantId, root), "utf8")) as InvoiceDocument;
     const authoritativeTenant = safeTenantId(tenantId);
     if (raw.tenantId && raw.tenantId !== authoritativeTenant) {
       throw new InvoiceStoreError("INVOICE_SCOPE_INVALID", 409, "Saved invoices belong to a different workspace.");
     }
-    if (strictScope && (raw.schemaVersion !== 1 || raw.tenantId !== tenantId || !Array.isArray(raw.invoices)
+    if (options?.strictScope && (raw.schemaVersion !== 1 || raw.tenantId !== tenantId || !Array.isArray(raw.invoices)
       || raw.invoices.some(row => !isRecord(row) || (row.tenantId !== undefined && row.tenantId !== tenantId)
         || (row.clientContactId !== undefined && (row.tenantId !== tenantId || typeof row.id !== "string" || !row.id
           || typeof row.currency !== "string" || !/^[A-Z]{3}$/u.test(row.currency)))))) {
       throw new InvoiceStoreError("INVOICE_HISTORY_SOURCE_INVALID", 503, "Saved invoice history could not be verified.");
     }
+    if (options?.strictProjectEvidence && (!Array.isArray(raw.invoices) || raw.invoices.length > MAX_INVOICES
+      || raw.invoices.some(row => !hasVerifiedProjectInvoice(row, tenantId)))) {
+      throw new InvoiceStoreError("INVOICE_PROJECT_EVIDENCE_INVALID", 503, "Saved project invoices could not be verified.");
+    }
     const invoices = Array.isArray(raw.invoices) ? raw.invoices.slice(0, MAX_INVOICES).map(inv => {
       if (inv?.issuedOn !== undefined && !recordedDate(inv.issuedOn)) {
         throw new InvoiceStoreError("INVOICE_ISSUANCE_INVALID", 503, "Saved invoice issuance could not be verified.");
       }
-      return normalizeInvoice(inv, authoritativeTenant, inv?.createdBy || "system", inv?.number || "", inv,
+      const invoice = normalizeInvoice(inv, authoritativeTenant, inv?.createdBy || "system", inv?.number || "", inv,
         recordedTimestamp(raw.updatedAt) ?? "1970-01-01T00:00:00.000Z");
+      if (options?.strictProjectEvidence && invoice.projectId && invoice.totalMinor !== inv.totalMinor) {
+        throw new InvoiceStoreError("INVOICE_PROJECT_EVIDENCE_INVALID", 503, "Saved project invoice totals could not be verified.");
+      }
+      return invoice;
     }) : [];
     const receipts = InvoiceCreationRequests.safeParse(raw.creationRequests);
     const invoiceIds = new Set(invoices.map(row => row.id));
@@ -361,8 +383,8 @@ async function readDocument(tenantId: string, root?: string, strictScope = false
   }
 }
 
-export async function getInvoiceDocument(tenantId: string, actor = "system", root?: string, options?: { strictScope: boolean }) {
-  return (await readDocument(tenantId, root, options?.strictScope)) ?? defaultDocument(tenantId, actor);
+export async function getInvoiceDocument(tenantId: string, actor = "system", root?: string, options?: InvoiceReadOptions) {
+  return (await readDocument(tenantId, root, options)) ?? defaultDocument(tenantId, actor);
 }
 
 async function withTenantLock<T>(tenantId: string, operation: () => Promise<T>) {
@@ -384,7 +406,7 @@ function audit(document: Pick<InvoiceDocument, "tenantId" | "audit">, actor: str
 
 type InvoiceMutation<T> = { changed: boolean; result: T };
 
-async function mutate<T>(tenantId: string, actor: string, operation: (document: Omit<InvoiceDocument, "checksum">) => InvoiceMutation<T> | Promise<InvoiceMutation<T>>, root?: string, readOptions?: { strictScope: boolean }) {
+async function mutate<T>(tenantId: string, actor: string, operation: (document: Omit<InvoiceDocument, "checksum">) => InvoiceMutation<T> | Promise<InvoiceMutation<T>>, root?: string, readOptions?: InvoiceReadOptions) {
   return withTenantLock(tenantId, async () => {
     const current = await getInvoiceDocument(tenantId, actor, root, readOptions);
     const working: Omit<InvoiceDocument, "checksum"> = {

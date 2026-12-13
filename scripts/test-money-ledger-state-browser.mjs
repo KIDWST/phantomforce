@@ -65,7 +65,7 @@ const server=createServer(async(req,res)=>{const u=new URL(req.url,'http://local
     </style>
     <div data-workspace-page-body><main id="mount"></main></div>
     <script type="module">
-      import {WORKSPACE_DEFS} from "/app/js/workspaces.js";
+      import {WORKSPACE_DEFS,openSavedInvoiceRecord} from "/app/js/workspaces.js";
       import {ctx,session,store} from "/app/js/store.js?v=${token}";
       window.qa={tenant:"${tenant}",role:"owner",identity:"A",store,
         mount(){
@@ -74,7 +74,11 @@ const server=createServer(async(req,res)=>{const u=new URL(req.url,'http://local
           session.set({...ctx.session,token:"synthetic-token-"+qa.identity});
           qa.render();
         },
-        render(){WORKSPACE_DEFS.money.render(document.querySelector("#mount"),qa.render)}
+        render(){WORKSPACE_DEFS.money.render(document.querySelector("#mount"),qa.render)},
+        openProjectInvoice(invoiceId,projectId){
+          return openSavedInvoiceRecord(invoiceId,{host:document.querySelector("[data-saved-invoices]"),
+            rerender:qa.render,isCurrent:()=>true,projectId});
+        }
       };
       qa.mount();
     </script></html>`);
@@ -873,6 +877,14 @@ try{
  const originalNumberForEdit=originalInvoiceDraft.number,originalStoredAt=originalInvoiceDraft.createdAt;
  await evaluate("qa.identity='edit-owner';qa.role='owner';qa.mount()");await ready();
  await until(`!!${invoiceEditAction(editableId)}`);
+ const invoiceFocusStart=calls.length;
+ check(await evaluate(`qa.openProjectInvoice('${editableId}','${expenseProjectId}')`)==='unavailable',
+   'Project invoice focus refuses a saved invoice linked to a different job');
+ await until("document.querySelector('[data-saved-invoices] [role=status]')?.textContent.includes('no longer available for the selected project')");
+ check(await evaluate(`!${invoiceRow(editableId)}.open&&qa.openProjectInvoice('${editableId}','${editProjectId}')==='opened'`),
+   'Project invoice focus accepts the exact saved job and invoice combination');
+ await until(`${invoiceRow(editableId)}?.open&&document.activeElement===${invoiceRow(editableId)}.querySelector('summary')`);
+ check(mutableCalls(invoiceFocusStart).length===0,'Project invoice focus opens the exact saved details without an accounting write');
  check(await evaluate(`!${invoiceEditAction(issuedId)}&&!${invoiceEditAction(targetInvoiceId)}&&!${invoiceEditAction(issuedDraft.id)}`),
    'Neither sent invoices nor a draft with a recorded issue date have an Edit draft action');
  await openInvoiceEdit(editableId);
