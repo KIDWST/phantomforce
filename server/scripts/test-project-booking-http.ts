@@ -120,6 +120,10 @@ try {
       evidence: { campaign: "", source: "", medium: "", landingPath: "/" } },
     { key: "sports-trailing-slash", attribution: { landingUrl: "https://chicagoshots.com/sports/" },
       evidence: { campaign: "", source: "", medium: "", landingPath: "/sports" } },
+    { key: "elgin-watch-page", attribution: { landingUrl: "https://chicagoshots.com/sports/elgin-steelers-playoffs/?private=film-inquiry#film" },
+      evidence: { campaign: "", source: "", medium: "", landingPath: "/sports/elgin-steelers-playoffs" } },
+    { key: "elgin-unapproved-child", attribution: { landingUrl: "https://chicagoshots.com/sports/elgin-steelers-playoffs/private-film-child" },
+      evidence: undefined },
   ];
   const fixtureIds = new Map<string, string>();
   for (const fixture of cases) {
@@ -132,7 +136,8 @@ try {
   const listResponse = await app.inject({ url: privatePath + "/submissions", headers: privateHeaders });
   const sourceRows = listResponse.json().submissions;
   check(listResponse.statusCode === 200 && !listResponse.body.includes("private-synthetic-path") && !listResponse.body.includes("answer@example.test")
-    && !listResponse.body.includes("outside.example") && !listResponse.body.includes("evil.example"),
+    && !listResponse.body.includes("outside.example") && !listResponse.body.includes("evil.example")
+    && !listResponse.body.includes("private-film-child") && !listResponse.body.includes("film-inquiry"),
     "unsafe labels, URLs and unknown path text are absent from private list");
   for (const fixture of cases) {
     const fixtureId = fixtureIds.get(fixture.key);
@@ -163,9 +168,9 @@ try {
     return response.json().counts;
   };
   const beforeRange = await readCounts();
-  // All six source fixtures supplied two dates; Home and missing attribution still count.
+  // Every source fixture supplied two dates; non-Sports landing paths and missing attribution still count.
   check(beforeRange.sportsDateRangeSubmissions === cases.length + 3 && beforeRange.sportsLandingSubmissions === 4,
-    "the date-range aggregate covers Sports requests regardless of where they arrived");
+    "Elgin and other landing paths remain separate from Sports landing totals and count towards Sports date ranges");
   const homeRange = await rangePost("home", body.answers, "https://chicagoshots.com/");
   check(homeRange.statusCode === 201, "a Sports date range submitted from Home is saved");
   const afterHomeRange = await readCounts();

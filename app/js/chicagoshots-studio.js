@@ -1,14 +1,14 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261213-374";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261213-374";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261213-374";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261213-374";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-374";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261213-374";
-import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261213-374";
-import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261213-374";
-import { mountChicagoShotsProjectOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261213-374";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-374";
-import { renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261213-374";
+import { currentWs, session } from "./store.js?v=phantom-live-20261213-375";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261213-375";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261213-375";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261213-375";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-375";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261213-375";
+import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261213-375";
+import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261213-375";
+import { mountChicagoShotsProjectOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261213-375";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-375";
+import { renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261213-375";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -865,6 +865,10 @@ function siteMarkup(website, sportsLandingRequests, sportsDateRangeRequests) {
   const page = available ? website.sports_page : null;
   const sportViews = measuredCount(page?.page_views) && page.page_views <= website.page_views ? page.page_views : null;
   const sportClicks = measuredCount(page?.cta_clicks) && page.cta_clicks <= website.cta_clicks ? page.cta_clicks : null;
+  const film = available && studioState.status !== "loading" ? website.elgin_film : null;
+  const filmMeasured = measuredCount(film?.page_views) && film.page_views <= website.page_views
+    && measuredCount(film.cta_clicks) && film.cta_clicks <= website.cta_clicks
+    && typeof film.at_capacity === "boolean" && (film.page_views > 0 || film.cta_clicks > 0);
   const opening = available && studioState.status !== "loading" ? website.sports_opening : null;
   const openingMeasured = measuredCount(opening?.clicks) && opening.clicks <= 50_000
     && typeof opening.at_capacity === "boolean"
@@ -892,7 +896,11 @@ function siteMarkup(website, sportsLandingRequests, sportsDateRangeRequests) {
       <h3 id="cs-sports-activity-title">Sports coverage</h3>
       <dl class="cs-site-metrics cs-sports-traffic" aria-label="Sports website activity">${sportsMetrics(sportsTraffic)}</dl>
       <dl class="cs-site-metrics cs-sports-requests" aria-label="Saved sports requests">${sportsMetrics(sportsRequests)}</dl>
-      ${page?.at_capacity === true || (openingMeasured && opening.at_capacity) ? '<p class="cs-site-note">Saved website event limit reached. Browser counts may be incomplete.</p>' : ""}
+      ${filmMeasured ? `<dl class="cs-site-metrics cs-sports-requests" aria-label="Elgin Steelers film activity">${sportsMetrics([
+        ["Elgin film page views", film.page_views], ["Elgin film booking clicks", film.cta_clicks],
+      ])}</dl>` : ""}
+      ${page?.at_capacity === true || (openingMeasured && opening.at_capacity) || (filmMeasured && film.at_capacity)
+        ? '<p class="cs-site-note">Saved website event limit reached. Browser counts may be incomplete.</p>' : ""}
     </section>
     ${available ? `${sources.length ? `<div class="cs-site-sources"><h3>Top sources by page views</h3><ul>
         ${sources.map(([source, count]) => `<li><span>${WEBSITE_SOURCES[source]}</span><i aria-hidden="true" style="--cs-source-width:${count / sources[0][1] * 100}%"></i><strong>${displayCount(count)}</strong></li>`).join("")}

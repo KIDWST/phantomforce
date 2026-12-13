@@ -1824,6 +1824,7 @@ const server=createServer((req,res)=>{
        cta_clicks:websiteMetricsMode==='sports-zero'?0:2,at_capacity:websiteMetricsMode==='capped'},
      ...(websiteMetricsMode==='legacy-opening'?{}:{sports_opening:websiteMetricsMode==='awaiting-opening'?null:{home_views:12,
        clicks:websiteMetricsMode==='sports-zero'?0:5,at_capacity:websiteMetricsMode==='capped'}}),
+     elgin_film:websiteMetricsMode==='elgin-observed'?{page_views:4,cta_clicks:1,at_capacity:false}:null,
      activity:{observedAt:'2026-12-13T05:20:00.000Z',from:websiteActivityFrom,through:websiteActivityThrough,timeZone:'UTC',
        atCapacity:websiteMetricsMode==='capped',days},
    });
@@ -3172,6 +3173,11 @@ try{
     'Website-only failure clears the three browser counts while retaining verified saved Sports requests');
   await refreshWebsite('full',`${websiteActivity}&&/50%|100%/u.test(${websiteDelta}?.textContent||'')&&${sportsValues('7','2','1')}`,
     'A later authorized refresh did not restore saved website activity');
+  const filmActivity=`${sportsActivity}?.querySelector('[aria-label="Elgin Steelers film activity"]')`;
+  assert.ok(await evaluate(`!${filmActivity}`),'The film row stays hidden while measurement is absent');
+  await refreshWebsite('elgin-observed',`${filmActivity}?.querySelectorAll('dd')[0]?.textContent==='4'&&
+    ${filmActivity}?.querySelectorAll('dd')[1]?.textContent==='1'&&${sportsValues('7','2','1')}`,
+    'Film activity reports the recorded views and booking clicks separately from Sports landing traffic');
   await evaluate(`${sportsActivity}.scrollIntoView({block:'center',behavior:'instant'})`);
   assert.equal((await auditState()).overflow,0,'Sports activity fits the viewport at the audited widths');
   assert.ok(await evaluate(`(() => {

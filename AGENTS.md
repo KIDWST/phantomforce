@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - Elgin Steelers film discovery (build375).** Accept first-party views and booking clicks on the dedicated Elgin film page and keep the Sports landing counts separate. Studio shows its counts after the first measured event. Saved request attribution labels the exact Elgin film landing.
+
 - **December 13, 2026 - ChicagoShots sports date-range demand (build374).** Studio counts saved Sports or athlete requests with a distinct first and last date over 30 days across all website entry pages. The Sports landing count and browser activity keep their existing meaning.
 
 - **December 13, 2026 - ChicagoShots quote email drafts (build373).** Prepare email uses the exact saved, open project quote version and the email on its verified ChicagoShots CRM contact. Review the recipient and terms, then open your mail app or copy the message. Sending from your mail app and recording the actual send are separate actions.

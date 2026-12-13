@@ -14,6 +14,7 @@ import {
 const base = resolve(tmpdir());
 const dir = await mkdtemp(join(base, 'cs-metrics-'));
 const file = join(dir, 'events.json'), trendsFile = join(dir, 'trends.json'), openingFile = join(dir, 'opening.json');
+const elginFile = join(dir, 'elgin.json'), elginPage = '/sports/elgin-steelers-playoffs';
 const priorFile = process.env.PHANTOMFORCE_CHICAGOSHOTS_WEBSITE_FILE;
 process.env.PHANTOMFORCE_CHICAGOSHOTS_WEBSITE_FILE = file;
 const now = new Date('2026-11-06T12:00:00Z');
@@ -33,6 +34,7 @@ try {
   assert.equal(missing.activity, null);
   assert.equal(missing.sports_page, null, 'No file means Sports page totals were not measured.');
   assert.equal(missing.sports_opening, null, 'Missing storage does not establish zero opening clicks.');
+  assert.equal(missing.elgin_film, null, 'Missing storage does not establish zero Elgin activity.');
   assert.equal(missing.page_views, 0, 'Legacy aggregate remains compatible on missing storage.');
 
   const first = event();
@@ -56,6 +58,7 @@ try {
   assert.equal(empty.measurement_state, 'ready');
   assert.deepEqual(empty.sports_page, { page_views: 0, cta_clicks: 0, at_capacity: false });
   assert.equal(empty.sports_opening, null, 'An empty journal does not establish opening measurement.');
+  assert.equal(empty.elgin_film, null, 'An empty journal does not establish Elgin film activity.');
   assert.deepEqual(empty.activity, {
     observedAt: anchor, from: '2026-12-19', through: '2027-01-01', timeZone: 'UTC', atCapacity: false, days: [],
   }, 'An initialized empty file confirms no observed dates.');
@@ -158,16 +161,45 @@ try {
   await assert.rejects(websiteMetrics(openingFile, at), { code: 'CHICAGOSHOTS_WEBSITE_UNAVAILABLE' });
   assert.equal(await readFile(openingFile, 'utf8'), invalidStored, 'A misplaced stored flag fails closed without rewriting.');
 
+  const elginView = { ...saved('2026-12-03T00:00:00.000Z'), page: elginPage };
+  const elginClick = { ...saved('2026-12-20T12:00:00.000Z', 'cta_click'), page: elginPage };
+  const elginBackground = [
+    ...events,
+    { ...saved('2026-12-02T23:59:59.999Z'), page: elginPage },
+    { ...saved('2027-01-02T00:00:00.001Z', 'cta_click'), page: elginPage },
+    { ...saved('2026-12-21T12:00:00.000Z', 'inquiry_start'), page: elginPage },
+  ];
+  await writeFile(elginFile, document(elginBackground));
+  const elginUnobserved = await websiteMetrics(elginFile, at);
+  assert.equal(elginUnobserved.elgin_film, null, 'Only retained in-window views and CTA clicks establish the Elgin metric.');
+  assert.equal(elginUnobserved.inquiry_starts, measured.inquiry_starts + 1, 'Other Elgin events still count in the website totals.');
+  await writeFile(elginFile, document([...elginBackground, elginView, elginClick]));
+  const elginMeasured = await websiteMetrics(elginFile, at);
+  assert.deepEqual(elginMeasured.elgin_film, { page_views: 1, cta_clicks: 1, at_capacity: false },
+    'The Elgin page is measured independently, including a view at the exact cutoff.');
+  assert.deepEqual(elginMeasured.sports_page, measured.sports_page);
+  assert.equal(elginMeasured.page_views, measured.page_views + 1);
+  assert.equal(elginMeasured.cta_clicks, measured.cta_clicks + 1);
+  const elginDaily = (await readChicagoShotsWebsiteSeries(elginFile, at)).days.find(row => row.date === '2026-12-20');
+  assert.deepEqual(elginDaily?.counts, { page_view: 0, cta_click: 1, inquiry_start: 0, inquiry_submit: 0 },
+    'An Elgin CTA contributes to the existing linked daily signals.');
+  await writeFile(elginFile, document([elginClick]));
+  assert.deepEqual((await websiteMetrics(elginFile, at)).elgin_film, { page_views: 0, cta_clicks: 1, at_capacity: false },
+    'A retained booking click remains measurable when no Elgin page view was recorded.');
+
   const limited = Array.from({ length: CHICAGOSHOTS_WEBSITE_LIMITS.events }, (_, index) => ({
     ...sportsClick, id: '00000000-0000-4000-8000-' + index.toString(16).padStart(12, '0'),
   }));
-  const lastRetained = limited.at(-1)!;
-  await writeFile(trendsFile, document([...limited.slice(0, -1), { ...openingClick, id: lastRetained.id }]));
+  await writeFile(trendsFile, document([...limited.slice(0, -2),
+    { ...openingClick, id: limited.at(-2)!.id },
+    { ...elginClick, id: limited.at(-1)!.id, at: sportsClick.at },
+  ]));
   const atCapacity = await websiteMetrics(trendsFile, at);
   assert.equal(atCapacity.activity?.atCapacity, true, 'Capacity concerns the whole retained file, even outside activity dates.');
   assert.deepEqual(atCapacity.activity?.days, []);
-  assert.deepEqual(atCapacity.sports_page, { page_views: 0, cta_clicks: CHICAGOSHOTS_WEBSITE_LIMITS.events - 1, at_capacity: true });
+  assert.deepEqual(atCapacity.sports_page, { page_views: 0, cta_clicks: CHICAGOSHOTS_WEBSITE_LIMITS.events - 2, at_capacity: true });
   assert.deepEqual(atCapacity.sports_opening, { home_views: null, clicks: 1, at_capacity: true });
+  assert.deepEqual(atCapacity.elgin_film, { page_views: 0, cta_clicks: 1, at_capacity: true });
   await writeFile(trendsFile, document([...limited, firstView]));
   await assert.rejects(websiteMetrics(trendsFile, at), { code: 'CHICAGOSHOTS_WEBSITE_UNAVAILABLE' });
   await writeFile(trendsFile, document([firstView, firstView]));
@@ -189,6 +221,7 @@ try {
     assert.equal(denied.json().activity, undefined);
     assert.equal(denied.json().sports_page, undefined);
     assert.equal(denied.json().sports_opening, undefined);
+    assert.equal(denied.json().elgin_film, undefined);
   }
   const optedOut = await app.inject({ method: 'POST', url: publicRoute, headers: { ...headers, dnt: '1' }, payload: event() });
   assert.equal(optedOut.json().recorded, false);
@@ -220,6 +253,17 @@ try {
     assert.equal(accepted.statusCode, 202);
     assert.equal(accepted.json().recorded, recorded);
   }
+  const httpElginView = { ...event(), page: elginPage, campaign: 'private_elgin_http' };
+  const httpElginClick = { ...event('cta_click'), page: elginPage };
+  for (const page of [elginPage + '/', elginPage + '?campaign=other', elginPage + '-unknown']) {
+    const badPath = await app.inject({ method: 'POST', url: publicRoute, headers, payload: { ...httpElginView, page } });
+    assert.equal(badPath.statusCode, 400, 'The approved analytics path is exact and carries no query or arbitrary variant.');
+  }
+  for (const payload of [httpElginView, httpElginClick]) {
+    const accepted = await app.inject({ method: 'POST', url: publicRoute, headers, remoteAddress: openingRemoteAddress, payload });
+    assert.equal(accepted.statusCode, 202);
+    assert.equal(accepted.json().recorded, true);
+  }
   const duplicate = { ...event(), page: '/sports' };
   for (let count = 0; count < 300; count++) {
     const accepted = await app.inject({ method: 'POST', url: publicRoute, headers, payload: duplicate });
@@ -236,10 +280,11 @@ try {
     assert.equal(readable.json().activity?.timeZone, 'UTC');
     assert.deepEqual(readable.json().sports_page, { page_views: 1, cta_clicks: 0, at_capacity: false });
     assert.deepEqual(readable.json().sports_opening, { home_views: 1, clicks: 1, at_capacity: false });
-    for (const rawEvent of [duplicate, httpOpeningView, httpOpeningClick]) {
+    assert.deepEqual(readable.json().elgin_film, { page_views: 1, cta_clicks: 1, at_capacity: false });
+    for (const rawEvent of [duplicate, httpOpeningView, httpOpeningClick, httpElginView, httpElginClick]) {
       assert.ok(!readable.body.includes(rawEvent.id) && !readable.body.includes(rawEvent.session));
     }
-    assert.ok(!readable.body.includes(httpOpeningView.campaign));
+    assert.ok(!readable.body.includes(httpOpeningView.campaign) && !readable.body.includes(httpElginView.campaign));
     assert.equal('events' in readable.json(), false);
   }
   await writeFile(file, 'corrupt fixture');
@@ -248,6 +293,7 @@ try {
   assert.equal(unavailable.json().activity, undefined);
   assert.equal(unavailable.json().sports_page, undefined);
   assert.equal(unavailable.json().sports_opening, undefined);
+  assert.equal(unavailable.json().elgin_film, undefined);
   assert.equal(await readFile(file, 'utf8'), 'corrupt fixture');
 
   console.log('PASS website metrics verified snapshot, completed UTC activity, legacy totals, privacy, limits, and access.');

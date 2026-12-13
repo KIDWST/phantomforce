@@ -7,7 +7,7 @@ import type { ProjectBookingClientLinkWriter } from "./project-booking-client-li
 
 const sourceEvidenceToken = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u;
 const sourceLandingOrigins = new Set(["https://chicagoshots.com", "https://www.chicagoshots.com"]);
-const sourceLandingPaths = new Set(["/", "/sports", "/events", "/podcasts", "/weddings", "/portfolio", "/reviews"]);
+const sourceLandingPaths = new Set(["/", "/sports", "/sports/elgin-steelers-playoffs", "/events", "/podcasts", "/weddings", "/portfolio", "/reviews"]);
 
 function sourceLandingPath(value: string) {
   if (!value) return "";

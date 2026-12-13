@@ -14,10 +14,11 @@ export const CHICAGOSHOTS_WEBSITE_LIMITS=Object.freeze({events:50000,bytes:32*10
 const dayMs = 86_400_000;
 const activityDays = 14;
 const sportsOpeningClick = 'sports_opening_click';
+const elginFilmPage = '/sports/elgin-steelers-playoffs';
 const websiteEventShape=z.object({
   id:z.string().uuid(),session:z.string().uuid(),
   event:z.enum([...CHICAGOSHOTS_WEBSITE_SIGNALS, sportsOpeningClick]),
-  page:z.enum(['/','/sports','/events','/podcasts','/weddings']),
+  page:z.enum(['/','/sports',elginFilmPage,'/events','/podcasts','/weddings']),
   source:z.enum(['direct','instagram','facebook','tiktok','youtube','linkedin','google','email','referral','other']),
   campaign:z.string().max(80).regex(/^[a-zA-Z0-9_-]*$/).default(''),
   sports_opening_available: z.literal(true).optional(),
@@ -148,6 +149,8 @@ export async function websiteMetrics(file?: string, now = new Date()) {
   const cutoff = source.checkedAt - CHICAGOSHOTS_WEBSITE_LIMITS.calendarDays * dayMs;
   const counts = websiteCounts();
   const sportsPage = { page_views: 0, cta_clicks: 0, at_capacity: source.atCapacity };
+  const elginFilm = { ...sportsPage };
+  const pageTotals: Partial<Record<WebsiteEvent['page'], typeof sportsPage>> = { '/sports': sportsPage, [elginFilmPage]: elginFilm };
   let homeViewsWithSportsLink = 0;
   let sportsOpeningClicks = 0;
   const visits = new Set<string>();
@@ -162,9 +165,10 @@ export async function websiteMetrics(file?: string, now = new Date()) {
     }
     if (event.sports_opening_available) homeViewsWithSportsLink++;
     counts[event.event]++;
-    if (event.page === '/sports') {
-      if (event.event === 'page_view') sportsPage.page_views++;
-      if (event.event === 'cta_click') sportsPage.cta_clicks++;
+    const page = pageTotals[event.page];
+    if (page) {
+      if (event.event === 'page_view') page.page_views++;
+      if (event.event === 'cta_click') page.cta_clicks++;
     }
     if (event.event === 'page_view') {
       visits.add(event.session);
@@ -187,6 +191,7 @@ export async function websiteMetrics(file?: string, now = new Date()) {
     limitations: 'Up to 50,000 events; browser-reported, not verified buyers, revenue, or cross-device unique people.',
     measurement_state: source.present ? 'ready' as const : 'uninitialized' as const,
     sports_page: source.present ? sportsPage : null,
+    elgin_film: elginFilm.page_views > 0 || elginFilm.cta_clicks > 0 ? elginFilm : null,
     sports_opening: sportsOpening,
     activity,
   };

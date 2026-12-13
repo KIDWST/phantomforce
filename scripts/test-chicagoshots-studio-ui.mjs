@@ -115,6 +115,11 @@ const savedDateRanges = /<dt>Sports requests with a date range<\/dt><dd(?: data-
 assert.equal(run('siteMarkup(verifiedSite, 0, 2)').match(savedDateRanges)?.[1], '2');
 assert.equal(run('siteMarkup(null, 1, 0)').match(savedDateRanges)?.[1], '0', 'Saved requests remain readable without browser analytics');
 assert.equal(run('siteMarkup(verifiedSite, 1)').match(savedDateRanges)?.[1], 'Unavailable', 'A legacy summary has no verified date-range count');
+assert.doesNotMatch(run('siteMarkup(verifiedSite)'), /Elgin film page views/u, 'No film row before any measurement');
+assert.match(sportsActivity(null, { elgin_film: { page_views: 4, cta_clicks: 0, at_capacity: true } }),
+  /Elgin film page views<\/dt><dd>4<\/dd>[\s\S]*Elgin film booking clicks<\/dt><dd>0<\/dd>[\s\S]*Browser counts may be incomplete/u);
+assert.doesNotMatch(sportsActivity(null, { elgin_film: { page_views: 16, cta_clicks: 0, at_capacity: false } }),
+  /Elgin film page views/u, 'Film counts cannot exceed the corresponding total');
 for (const invalid of [
   { home_views: null, clicks: 0, at_capacity: false }, { home_views: 16, clicks: 2, at_capacity: false },
   { home_views: 3, clicks: 50001, at_capacity: false }, { home_views: 3, clicks: 2.5, at_capacity: false },
