@@ -10,7 +10,7 @@ import {
   addMemory, toggleMemoryRemember, forgetMemory, forgetChatHistory, memoryStats, memoryRetention, chatHistoryStats, chatHistoryRetention,
   session, currentTenantId,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261213-383";
+} from "./store.js?v=phantom-live-20261213-384";
 import {
   isDatabaseSession, canManageActiveOrg, fetchServerApprovals, fetchOrgRuns, decideServerRun,
   activeOrgId,
@@ -18,20 +18,20 @@ import {
   fetchOrgCrm, fetchClientBusinessHistory, logCompletedClientWork, startClientProject, saveOrgCrmSettings, createOrgCrmContact, pullOrgCrmContacts, updateOrgCrmContact, deleteOrgCrmContact,
   captureOrgCrmScope, isOrgCrmScopeCurrent, assertOrgCrmScope,
   proposeWorkGraphAction, fetchWorkGraphActions,
-} from "./orgs.js?v=phantom-live-20261213-383";
+} from "./orgs.js?v=phantom-live-20261213-384";
 import {
   proposalServerAvailable, loadProposals, createChicagoShotsQuoteClient,
   createProposal as createServerProposal,
   updateProposal as updateServerProposal,
   deleteProposal as deleteServerProposal,
-} from "./proposalpipeline.js?v=phantom-live-20261213-383";
-import { mountChicagoShotsQuotes } from "./chicagoshots-quotes.js?v=phantom-live-20261213-383";
+} from "./proposalpipeline.js?v=phantom-live-20261213-384";
+import { mountChicagoShotsQuotes } from "./chicagoshots-quotes.js?v=phantom-live-20261213-384";
 import {
   approvalServerAvailable, loadWorkspaceApprovals,
   createWorkspaceApproval as createServerWorkspaceApproval,
   decideWorkspaceApproval as decideServerWorkspaceApproval,
   deleteWorkspaceApproval as deleteServerWorkspaceApproval,
-} from "./approvalpipeline.js?v=phantom-live-20261213-383";
+} from "./approvalpipeline.js?v=phantom-live-20261213-384";
 import {
   financeServerAvailable, loadFinanceLedger, loadInvoices,
   createFinanceTransaction as createServerFinanceTransaction,
@@ -43,30 +43,30 @@ import {
   financeReceiptAttachmentView, validateFinanceReceiptFile, encodeFinanceReceiptFile, readFinanceReceiptFile,
   readInvoiceOriginalFile, saveInvoiceOriginalOnServer, importCustomerInvoiceOnServer,
   financeContentKey, financeReceiptLink, createInvoiceOnServer, updateInvoiceDraftOnServer, recordInvoiceIssuedOnServer, voidInvoiceOnServer,
-} from "./financeledger.js?v=phantom-live-20261213-383";
-import { financeExpenseForm, validateFinanceExpense, expenseProjectChoices, expenseProjectView } from "./finance-expense.js?v=phantom-live-20261213-383";
+} from "./financeledger.js?v=phantom-live-20261213-384";
+import { financeExpenseForm, validateFinanceExpense, expenseProjectChoices, expenseProjectView } from "./finance-expense.js?v=phantom-live-20261213-384";
 import {
   canEditExpenseProject, canLinkExpenseProject, canSaveExpenseProjectLink, expenseProjectLinkMarkup, expenseProjectLinkOptions,
   projectLinkRevision,
-} from "./finance-expense-link.js?v=phantom-live-20261213-383";
-import { planAccountingExport } from "./accounting-export.js?v=phantom-live-20261213-383";
-import { openAccountingExportDialog } from "./accounting-export-dialog.js?v=phantom-live-20261213-383";
-import { buildStoredZip } from "./zip-store.js?v=phantom-live-20261213-383";
-import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261213-383";
-import { mountInvoiceEmailDraft } from "./invoice-email-draft.js?v=phantom-live-20261213-383";
-import { canMatchInvoicePayment, invoicePaymentMatchView, invoicePaymentViews, openInvoiceReceivables, overdueInvoiceBalances, RECEIVABLE_AGE_BANDS, renderInvoicePayments, renderInvoicePaymentControl, validateInvoicePaymentDraft, verifiedPaidInvoiceIds } from "./invoice-payments.js?v=phantom-live-20261213-383";
-import { canRecordHistoricalInvoiceIssuance, canRecordInvoiceIssuance, invoiceStatusLabel, invoiceIssuanceToday, validInvoiceIssuedOn, renderInvoiceIssuance } from "./invoice-issuance.js?v=phantom-live-20261213-383";
-import { checkedDocumentInvoiceReview, mountInvoiceComposer } from "./invoice-composer.js?v=phantom-live-20261213-383";
-import { invoiceOriginalNumber, normalizeInvoiceOriginalNumber } from "./invoice-original-number.js?v=phantom-live-20261213-383";
-import { canVoidSavedInvoice, invoiceVoidAction, renderInvoiceVoidForm, validInvoiceVoidReason, validInvoiceVoidedOn, invoiceVoidHistory } from "./invoice-void.js?v=phantom-live-20261213-383";
-import { renderProjectInvoiceHandoff } from "./project-invoice-handoff.js?v=phantom-live-20261213-383";
-import { mountInvoiceProjectLink } from "./invoice-project-link.js?v=phantom-live-20261213-383";
-import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261213-383";
-import { clientBusinessHistoryView, renderClientBusinessHistory, validClientProjectTargetDate } from "./client-business-history.js?v=phantom-live-20261213-383";
-import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261213-383";
-import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261213-383";
-import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261213-383";
-import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261213-383";
+} from "./finance-expense-link.js?v=phantom-live-20261213-384";
+import { planAccountingExport } from "./accounting-export.js?v=phantom-live-20261213-384";
+import { openAccountingExportDialog } from "./accounting-export-dialog.js?v=phantom-live-20261213-384";
+import { buildStoredZip } from "./zip-store.js?v=phantom-live-20261213-384";
+import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261213-384";
+import { mountInvoiceEmailDraft } from "./invoice-email-draft.js?v=phantom-live-20261213-384";
+import { canMatchInvoicePayment, invoicePaymentMatchView, invoicePaymentViews, openInvoiceReceivables, overdueInvoiceBalances, RECEIVABLE_AGE_BANDS, renderInvoicePayments, renderInvoicePaymentControl, validateInvoicePaymentDraft, verifiedPaidInvoiceIds } from "./invoice-payments.js?v=phantom-live-20261213-384";
+import { canRecordHistoricalInvoiceIssuance, canRecordInvoiceIssuance, invoiceStatusLabel, invoiceIssuanceToday, validInvoiceIssuedOn, renderInvoiceIssuance } from "./invoice-issuance.js?v=phantom-live-20261213-384";
+import { checkedDocumentInvoiceReview, mountInvoiceComposer } from "./invoice-composer.js?v=phantom-live-20261213-384";
+import { invoiceOriginalNumber, normalizeInvoiceOriginalNumber } from "./invoice-original-number.js?v=phantom-live-20261213-384";
+import { canVoidSavedInvoice, invoiceVoidAction, renderInvoiceVoidForm, validInvoiceVoidReason, validInvoiceVoidedOn, invoiceVoidHistory } from "./invoice-void.js?v=phantom-live-20261213-384";
+import { renderProjectInvoiceHandoff } from "./project-invoice-handoff.js?v=phantom-live-20261213-384";
+import { mountInvoiceProjectLink } from "./invoice-project-link.js?v=phantom-live-20261213-384";
+import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261213-384";
+import { clientBusinessHistoryView, renderClientBusinessHistory, validClientProjectTargetDate } from "./client-business-history.js?v=phantom-live-20261213-384";
+import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261213-384";
+import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261213-384";
+import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261213-384";
+import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261213-384";
 
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const title = (s) => String(s || "").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -3224,6 +3224,7 @@ const documentInvoiceReviews = new WeakMap();
 let invoiceProjectEditor = null;
 let invoiceOriginalDraft = null;
 let invoiceLoadGeneration = 0;
+let activeInvoiceRead = null;
 let ledgerLoadGeneration = 0;
 const expenseReviews = new WeakMap();
 const savedTransactionPageSize = 18;
@@ -3290,9 +3291,27 @@ function canPrepareInvoiceEmail(invoice, scope) {
     invoiceDraft?.existing?.id !== invoice.id;
 }
 
-function invoiceEmailAction(invoice, scope) {
-  if (!canPrepareInvoiceEmail(invoice, scope)) return "";
-  return `<button type="button" class="btn" data-act="invoice-email-prepare" data-id="${esc(invoice.id)}">Prepare invoice email</button>
+function overdueReminderAmount(invoice, balances, today) {
+  if (invoice?.status !== "sent" || !validInvoiceIssuedOn(invoice.issuedOn, today) ||
+      !validInvoiceIssuedOn(invoice.dueDate, today) || invoice.dueDate === today) return null;
+  const balance = balances.overdue?.get(invoice.id) ?? balances.receivables?.items.get(invoice.id)?.balanceMinor;
+  return Number.isSafeInteger(balance) && balance > 0 ? balance : null;
+}
+
+function canPrepareInvoiceReminder(invoice, scope) {
+  return currentTenantId() === "client-chicagoshots" && invoice?.tenantId === "client-chicagoshots" &&
+    canCreateInvoice(scope) && canManageActiveOrg() && isInvoiceCollectionStatus(financeUi.invoiceStatus) &&
+    financeUi.collectionLedger?.state === "ready" && financeUi.invoicePaymentDraft?.invoiceId !== invoice.id &&
+    financeUi.invoiceVoidDraft?.id !== invoice.id && !financeUi.busy;
+}
+
+function invoiceEmailAction(invoice, scope, balances, today) {
+  const initialEmail = canPrepareInvoiceEmail(invoice, scope);
+  const reminder = canPrepareInvoiceReminder(invoice, scope) && overdueReminderAmount(invoice, balances, today) !== null;
+  if (!initialEmail && !reminder) return "";
+  const action = reminder ? "invoice-payment-reminder" : "invoice-email-prepare";
+  const label = reminder ? "Prepare payment reminder" : "Prepare invoice email";
+  return `<button type="button" class="btn" data-act="${action}" data-id="${esc(invoice.id)}">${label}</button>
     <div data-invoice-email-slot></div>`;
 }
 
@@ -4135,7 +4154,7 @@ function savedInvoicesMarkup(payments, today, balances) {
     canRecord: financeUi.state === "ready" && canCreateInvoice(financeUi.scope) && financeUi.invoiceVoidDraft?.id !== row.id,
     invoiceId: row.id, today,
     recording: financeUi.invoicePaymentDraft?.invoiceId === row.id ? financeUi.invoicePaymentDraft : null,
-  })}${savedInvoiceVoidMarkup(row, financeUi.scope, today)}${invoiceOriginalMarkup(row, financeUi.scope)}${invoiceEmailAction(row, financeUi.scope)}<button type="button" class="btn" data-act="invoice-print" data-id="${esc(row.id)}">Print / Save PDF</button></details>`).join("")}<div class="finance-toolbar">${page ? '<button type="button" class="btn btn-quiet" data-act="invoice-newer">' + (collecting ? "Previous" : "Newer invoices") + '</button>' : ""}${(page+1)*savedInvoicePageSize < rows.length ? '<button type="button" class="btn btn-quiet" data-act="invoice-older">' + (collecting ? "Next" : "Older invoices") + '</button>' : ""}</div>`}</section>`;
+  })}${savedInvoiceVoidMarkup(row, financeUi.scope, today)}${invoiceOriginalMarkup(row, financeUi.scope)}${invoiceEmailAction(row, financeUi.scope, balances, today)}<button type="button" class="btn" data-act="invoice-print" data-id="${esc(row.id)}">Print / Save PDF</button></details>`).join("")}<div class="finance-toolbar">${page ? '<button type="button" class="btn btn-quiet" data-act="invoice-newer">' + (collecting ? "Previous" : "Newer invoices") + '</button>' : ""}${(page+1)*savedInvoicePageSize < rows.length ? '<button type="button" class="btn btn-quiet" data-act="invoice-older">' + (collecting ? "Next" : "Older invoices") + '</button>' : ""}</div>`}</section>`;
 }
 async function readSavedInvoiceSnapshot(tenant, isCurrent, signal) {
   const account = session.get() || {};
@@ -4195,8 +4214,18 @@ async function readSavedInvoiceSnapshot(tenant, isCurrent, signal) {
 
 async function loadSavedInvoices(rerender, force = false) {
   const scope = ensureFinanceScope(), tenant = currentTenantId();
-  if (!financeServerAvailable() || financeUi.invoiceState === "loading" || !force && financeUi.invoiceState !== "idle") return;
+  if (!financeServerAvailable()) return;
+  if (financeUi.invoiceState === "loading") {
+    // Loading payment evidence can remount this page before the invoice read settles.
+    if (activeInvoiceRead?.scope === scope && activeInvoiceRead.generation === invoiceLoadGeneration) {
+      activeInvoiceRead.rerender = rerender;
+    }
+    return;
+  }
+  if (!force && financeUi.invoiceState !== "idle") return;
   const generation = ++invoiceLoadGeneration;
+  const read = { scope, generation, rerender };
+  activeInvoiceRead = read;
   const current = () => financeScopeCurrent(scope) && invoiceLoadGeneration === generation;
   financeUi.invoiceState = "loading";
   financeUi.invoiceError = "";
@@ -4215,7 +4244,8 @@ async function loadSavedInvoices(rerender, force = false) {
     financeUi.invoiceError = error instanceof Error && /^(Saved invoices|Current workspace access|The saved invoice)/u.test(error.message)
       ? error.message : "Saved invoices are unavailable. Retry to check them.";
   } finally {
-    if (current()) rerender();
+    if (activeInvoiceRead === read) activeInvoiceRead = null;
+    if (current()) read.rerender();
   }
 }
 function forgetDeniedFinance() {
@@ -5759,6 +5789,94 @@ function renderMoney(el, rerender, { expenseReview = false, projectExpenseDraft,
     if (focus && editor.button.isConnected && editor.card.open) editor.button.focus({ preventScroll: true });
   }
 
+  function openInvoiceEmail(id, button, mode) {
+    const invoice = financeUi.invoices?.find(row => row.id === id);
+    const card = button.closest("[data-saved-invoice]");
+    const slot = card?.querySelector("[data-invoice-email-slot]");
+    const reminder = mode === "reminder";
+    const eligible = reminder ? canPrepareInvoiceReminder : canPrepareInvoiceEmail;
+    if (!card?.open || !slot?.isConnected || financeUi.invoiceState !== "ready" || !eligible(invoice, scope)) return;
+
+    const evidence = financeUi.collectionLedger, originStatus = financeUi.invoiceStatus;
+    const observedInvoiceVersion = financeUi.invoiceVersion;
+    const displayedBalance = reminder ? overdueReminderAmount(invoice, savedCollectionBalances(), invoiceIssuanceToday()) : null;
+    if (reminder && displayedBalance === null) return;
+
+    closeInvoiceEmail();
+    const route = window.location.hash, tenant = invoice.tenantId;
+    const editor = { button, card, onToggle: () => { if (!card.open) closeInvoiceEmail(); } };
+    invoiceEmailEditor = editor;
+    card.addEventListener("toggle", editor.onToggle);
+    const current = () => invoiceEmailEditor === editor && slot.isConnected && card.open &&
+      accountingTab === "overview" && window.location.hash === route && financeUi.invoiceState === "ready" &&
+      activeInvoiceStillMatches() &&
+      (!reminder || (financeUi.invoiceStatus === originStatus && financeUi.collectionLedger === evidence &&
+        evidence.version >= financeUi.ledgerVersion));
+
+    function activeInvoiceStillMatches() {
+      const row = financeUi.invoices?.find(row => row.id === id && row.updatedAt === invoice.updatedAt);
+      return Boolean(row && eligible(row, scope));
+    }
+
+    editor.view = mountInvoiceEmailDraft(slot, {
+      mode,
+      isCurrent: current,
+      onClose: () => { if (invoiceEmailEditor === editor) closeInvoiceEmail(true); },
+      async prepare(signal) {
+        let snapshot, paymentEvidence;
+        try {
+          if (reminder) paymentEvidence = await loadFinanceLedger({ signal, verifyPayments: true });
+          if (!current()) return null;
+          // The unchanged invoice version brackets the payment read with two verified snapshots.
+          snapshot = await readSavedInvoiceSnapshot(tenant, current, signal);
+        } catch (error) {
+          if (current() && [401, 403].includes(error.status)) {
+            ++invoiceLoadGeneration;
+            closeInvoiceEmail();
+            forgetDeniedFinance();
+            rerender();
+          }
+          throw new Error(reminder ? "Verified invoices and payments are unavailable. Refresh balances to try again."
+            : "Saved invoices are unavailable. Refresh invoices to try again.");
+        }
+        if (!current() || !snapshot) return null;
+
+        const fresh = snapshot.rows.find(row => row.id === id);
+        const sameInvoice = snapshot.version >= financeUi.invoiceVersion &&
+          fresh?.updatedAt === invoice.updatedAt && fresh?.number === invoice.number;
+        if (!reminder) {
+          if (!sameInvoice || !canRecordInvoiceIssuance(fresh)) {
+            throw new Error("This invoice changed. Refresh invoices and review the saved draft.");
+          }
+          return fresh;
+        }
+        if (!sameInvoice || snapshot.version !== observedInvoiceVersion) {
+          throw new Error("Saved invoices changed. Refresh balances and review this saved invoice.");
+        }
+
+        const ledger = financePayload(paymentEvidence, tenant);
+        const matched = ledger.transactions.filter(row => row.invoiceMatch?.invoiceId === id && !row.voidedAt && !row.testMode);
+        const validMatches = new Set(matched.map(row => row.id)).size === matched.length &&
+          matched.every(row => row.currency === fresh.currency && canMatchInvoicePayment(row));
+        if (paymentEvidence.payment_evidence_verified !== true || !validMatches ||
+            ledger.version < Math.max(evidence.version, financeUi.ledgerVersion)) {
+          throw new Error("Saved invoice payments could not be verified. Refresh balances to try again.");
+        }
+        const asOf = new Date(), today = invoiceIssuanceToday(asOf);
+        const overdue = overdueInvoiceBalances([fresh], ledger.transactions, { today, asOf });
+        const remainingMinor = overdueReminderAmount(fresh, { overdue }, today);
+        if (remainingMinor === null || remainingMinor !== displayedBalance) {
+          throw new Error("This invoice balance changed. Refresh balances and review the remaining amount.");
+        }
+        return { invoice: fresh, remainingMinor, originalNumber: invoiceOriginalNumber(fresh) || undefined };
+      },
+      printClientCopy: fresh => openInvoicePrintable(fresh, "ChicagoShots", { clientCopy: true }),
+    });
+    watchAccountingEditorMount(editor, slot, () => {
+      if (invoiceEmailEditor === editor && !current()) closeInvoiceEmail();
+    });
+  }
+
   el.querySelector("[data-invoice-import-file]")?.addEventListener("change", async event => {
     const file = event.target.files?.[0];
     event.target.value = "";
@@ -5786,7 +5904,7 @@ function renderMoney(el, rerender, { expenseReview = false, projectExpenseDraft,
     let documentReview = null;
     if (mediaType === "application/pdf") {
       try {
-        const { analyzeFile } = await import("./docanalyzer.js?v=phantom-live-20261213-383");
+        const { analyzeFile } = await import("./docanalyzer.js?v=phantom-live-20261213-384");
         const analysis = await analyzeFile(file);
         const parsed = analysis.documentInvoiceReview;
         if (parsed) documentReview = checkedDocumentInvoiceReview({ ...parsed, notes: "" });
@@ -6714,52 +6832,8 @@ function renderMoney(el, rerender, { expenseReview = false, projectExpenseDraft,
         if (button.isConnected) button.disabled = false;
       }
     },
-    "invoice-email-prepare": (id, button) => {
-      const invoice = financeUi.invoices?.find(row => row.id === id);
-      const card = button.closest("[data-saved-invoice]");
-      const slot = card?.querySelector("[data-invoice-email-slot]");
-      if (!card?.open || !slot?.isConnected || financeUi.invoiceState !== "ready" || !canPrepareInvoiceEmail(invoice, scope)) return;
-
-      closeInvoiceEmail();
-      const route = window.location.hash, tenant = invoice.tenantId;
-      const editor = { button, card, onToggle: () => { if (!card.open) closeInvoiceEmail(); } };
-      invoiceEmailEditor = editor;
-      card.addEventListener("toggle", editor.onToggle);
-      const current = () => invoiceEmailEditor === editor && slot.isConnected && card.open &&
-        accountingTab === "overview" && window.location.hash === route && financeUi.invoiceState === "ready" &&
-        canPrepareInvoiceEmail(invoice, scope) &&
-        financeUi.invoices?.some(row => row.id === id && row.updatedAt === invoice.updatedAt && canRecordInvoiceIssuance(row));
-
-      editor.view = mountInvoiceEmailDraft(slot, {
-        isCurrent: current,
-        onClose: () => { if (invoiceEmailEditor === editor) closeInvoiceEmail(true); },
-        async prepare(signal) {
-          let snapshot;
-          try {
-            snapshot = await readSavedInvoiceSnapshot(tenant, current, signal);
-          } catch (error) {
-            if (current() && [401, 403].includes(error.status)) {
-              ++invoiceLoadGeneration;
-              closeInvoiceEmail();
-              forgetDeniedFinance();
-              rerender();
-            }
-            throw new Error("Saved invoices are unavailable. Refresh invoices to try again.");
-          }
-          if (!current() || !snapshot) return null;
-          const fresh = snapshot.rows.find(row => row.id === id);
-          if (snapshot.version < financeUi.invoiceVersion || !canRecordInvoiceIssuance(fresh) ||
-              fresh.updatedAt !== invoice.updatedAt || fresh.number !== invoice.number) {
-            throw new Error("This invoice changed. Refresh invoices and review the saved draft.");
-          }
-          return fresh;
-        },
-        printClientCopy: fresh => openInvoicePrintable(fresh, "ChicagoShots", { clientCopy: true }),
-      });
-      watchAccountingEditorMount(editor, slot, () => {
-        if (invoiceEmailEditor === editor && !current()) closeInvoiceEmail();
-      });
-    },
+    "invoice-email-prepare": (id, button) => openInvoiceEmail(id, button),
+    "invoice-payment-reminder": (id, button) => openInvoiceEmail(id, button, "reminder"),
     "invoice-print": (id) => {
       if (!financeScopeCurrent(scope) || financeUi.denied) return;
       const invoice = financeUi.invoices?.find(row => row.id === id);
@@ -7246,7 +7320,7 @@ function renderMemory(el, rerender) {
       if (!brainPanel.open || brainPanel.dataset.mounted) return;
       brainPanel.dataset.mounted = "1";
       const mount = brainPanel.querySelector("[data-memory-brain-mount]");
-      import("./brain.js?v=phantom-live-20261213-383")
+      import("./brain.js?v=phantom-live-20261213-384")
         .then((mod) => { if (mount && mount.isConnected) mod.renderPhantomBrain(mount); })
         .catch(() => { if (mount) mount.innerHTML = `<p class="ws-note">The brain panel could not load. Check that the backend on the admin PC is running, then reopen this section.</p>`; });
     });

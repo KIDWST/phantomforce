@@ -48,6 +48,7 @@ const invoiceOriginalMode=process.argv.includes('--invoice-original');
 const nativeInvoiceImport=process.argv.includes('--native-invoice-import');
 const invoiceCompletedWork=process.argv.includes('--invoice-completed-work');
 const chicagoInvoiceEmail=process.argv.includes('--chicagoshots-invoice-email');
+const chicagoInvoiceReminder=process.argv.includes('--chicagoshots-invoice-reminder');
 const chicagoQuoteFollowups=process.argv.includes('--chicagoshots-quote-followups');
 const studioQuoteFollowups=process.argv.includes('--chicagoshots-studio-quote-followups');
 const chicagoProjectQuote=process.argv.includes('--chicagoshots-project-quote');
@@ -55,7 +56,7 @@ const chicagoQuoteInvoicing=process.argv.includes('--chicagoshots-quote-invoicin
 const chicagoQuotes=process.argv.includes('--chicagoshots-quotes')||chicagoQuoteInvoicing;
 const firstProjectMember={...scopes[0],key:'chicagoshots-member',orgRole:'member'};
 const firstProjectAdmin={...scopes[0],key:'chicagoshots-admin',orgRole:'admin'};
-const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview||invoiceOriginalMode||nativeInvoiceImport||invoiceCompletedWork||verifiedPaidInvoices||chicagoInvoiceEmail||chicagoQuotes||chicagoProjectQuote||chicagoQuoteFollowups||studioQuoteFollowups?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
+const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview||invoiceOriginalMode||nativeInvoiceImport||invoiceCompletedWork||verifiedPaidInvoices||chicagoInvoiceEmail||chicagoInvoiceReminder||chicagoQuotes||chicagoProjectQuote||chicagoQuoteFollowups||studioQuoteFollowups?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
 const releaseFirstProjectRecords=new Set();
 let firstProjectSource='ready';
 
@@ -346,6 +347,28 @@ const invoiceEmailMissing={
 const invoiceEmailVoided={...receivableInvoice(paidMatchFixtureRows.find(row=>row.id===paidMatchVoidId),workflowTenant),
   clientName:invoiceEmailTarget.clientName,clientEmail:invoiceEmailTarget.clientEmail};
 let staleInvoiceEmailRead=false,holdInvoiceEmailRead=false,releaseInvoiceEmailRead=null;
+const reminderOriginalNumber='CUSTOMER/<Final-901>';
+const reminderTarget={
+  ...receivableInvoice({id:'reminder-cad',number:'AR-REMINDER-CAD',dueDate:'2026-12-10',
+    currency:'CAD',totalMinor:125037},workflowTenant),
+  clientName:invoiceEmailTarget.clientName,clientEmail:invoiceEmailTarget.clientEmail,notes:invoiceEmailTarget.notes,
+  originalInvoiceNumber:reminderOriginalNumber,source:'document_analysis',
+};
+const reminderInvalidEmail={...reminderTarget,id:'reminder-invalid-email',number:'AR-REMINDER-BAD-EMAIL',
+  originalInvoiceNumber:undefined,clientEmail:'one@example.invalid, two@example.invalid'};
+const reminderLegacy={...reminderTarget,id:'reminder-legacy',number:'AR-REMINDER-LEGACY',
+  originalInvoiceNumber:undefined,issuedOn:undefined};
+const reminderFuture={...reminderTarget,id:'reminder-future',number:'AR-REMINDER-FUTURE',
+  originalInvoiceNumber:undefined,dueDate:'2026-12-19'};
+const reminderPaid={...reminderTarget,id:'reminder-paid',number:'AR-REMINDER-PAID',
+  originalInvoiceNumber:undefined,clientEmail:'other-billing@example.invalid'};
+const reminderInvoices=[reminderPaid,reminderInvalidEmail,reminderLegacy,reminderFuture,invoiceEmailVoided,reminderTarget];
+const reminderPaidMatch=receivablePayment(reminderPaid.id,reminderPaid.totalMinor,workflowTenant);
+const reminderPartialMatch=receivablePayment(reminderTarget.id,25000,workflowTenant);
+const reminderInitialTransactions=[reminderPaidMatch,reminderPartialMatch].map(row=>({...row,currency:'CAD'}));
+let reminderTransactions=reminderInitialTransactions,reminderLedgerVersion=1;
+let reminderScenarioActive=false,staleReminderInvoice=false,holdReminderPayments=false,releaseReminderPayments=null;
+let holdReminderInvoices=false,releaseReminderInvoices=null;
 const documentInvoice={
   name:'synthetic-media-invoice.txt', reference:'INV-DOC-7820', client:'Synthetic media client',
   issueDate:'2026-10-21',dueDate:'2026-11-18',currency:'EUR',
@@ -712,6 +735,39 @@ const server=createServer((req,res)=>{
  const authorization=String(req.headers.authorization||'');
  const scope=auditScopes.find(candidate=>authorization==='Bearer synthetic-'+candidate.key)||scopes[1];
  const tenant=String(req.headers['x-phantomforce-business']||u.searchParams.get('tenant_id')||scope.tenant),entry={path:u.pathname,method:req.method,tenant,at:Date.now(),fixture:'unavailable'};calls.push(entry);
+ if(reminderScenarioActive&&req.method==='GET'&&['/api/invoices','/api/finance/ledger'].includes(u.pathname)){
+   const strict=u.searchParams.get('verify_payments')==='1';
+   const scoped=req.headers['x-phantomforce-business']===tenant&&
+     req.headers['x-phantomforce-session']==='synthetic-'+scope.key;
+   if(authorization!=='Bearer synthetic-'+scope.key||tenant!==scope.tenant||u.searchParams.get('tenant_id')!==tenant||
+      ((strict||u.pathname==='/api/invoices')&&!scoped)||(strict&&(tenant!==workflowTenant||scope.orgRole==='member'))){
+     return json(403,{ok:false,error:'synthetic_reminder_read_denied'});
+   }
+   if(u.pathname==='/api/invoices'){
+     const changed=staleReminderInvoice;
+     staleReminderInvoice=false;
+     const invoices=reminderInvoices.map(row=>changed&&row.id===reminderTarget.id
+       ?{...row,updatedAt:'2026-12-02T17:00:00Z'}:row);
+     entry.fixture=changed?'chicagoshots-reminder-stale-invoice':'chicagoshots-reminder-invoices';
+     const respond=()=>{if(!res.destroyed)json(200,{ok:true,tenant_id:tenant,tenantId:tenant,version:changed?2:1,
+       invoices:invoices.map(row=>({...row,tenantId:tenant}))});};
+     if(holdReminderInvoices){holdReminderInvoices=false;releaseReminderInvoices=respond;return;}
+     return respond();
+   }
+   const respond=()=>{
+     if(!res.destroyed)json(200,{ok:true,tenant_id:tenant,document:{tenantId:tenant,
+       version:reminderLedgerVersion,transactions:tenant===workflowTenant?reminderTransactions:[]},
+       ...(strict?{payment_evidence_verified:true}:{})});
+   };
+   if(strict&&holdReminderPayments){
+     holdReminderPayments=false;
+     releaseReminderPayments=respond;
+     entry.fixture='chicagoshots-reminder-held-payments';
+     return;
+   }
+   entry.fixture=strict?'chicagoshots-reminder-verified-payments':'chicagoshots-reminder-ledger';
+   return respond();
+ }
  if(chicagoInvoiceEmail&&u.pathname==='/api/finance/ledger'&&req.method==='GET'){
    entry.fixture='chicagoshots-invoice-email-ledger';
    return json(200,{ok:true,tenant_id:tenant,document:{tenantId:tenant,version:1,transactions:[]}});
@@ -2253,6 +2309,13 @@ function connect(url){
  async function send(method,params={}){await opened;return new Promise((resolve,reject)=>{const id=++seq,timer=setTimeout(()=>reject(Error('Owned audit timeout: '+method)),20000);pending.set(id,{resolve,reject,timer});socket.send(JSON.stringify({id,method,params}));});}return{send,close:()=>socket.close()};
 }
 async function evaluate(expression){const r=await cdp.send('Runtime.evaluate',{expression,returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result?.value;}
+async function stubInvoiceEmailEffects(){
+ await evaluate('(()=>{const effects={copied:[],openedMail:[],printed:[],windows:0};window.__invoiceEmailEffects=effects;'+
+   'Object.defineProperty(navigator.clipboard,"writeText",{configurable:true,value:async text=>effects.copied.push(text)});'+
+   'document.addEventListener("click",event=>{const link=event.target.closest("[data-invoice-email-open]");'+
+   'if(link){event.preventDefault();effects.openedMail.push(link.href);}},true);'+
+   'window.open=()=>{effects.windows++;return {document:{open(){},write(html){effects.printed.push(html);},close(){}},focus(){}};};})()');
+}
 async function until(expression,label){for(let i=0;i<100;i++){if(await evaluate(expression).catch(()=>false))return true;await pause(60);}throw Error(label||expression);}
 const visibleCode="const visible=e=>{if(!e)return false;const closed=e.closest('details:not([open])');if(closed&&!closed.querySelector(':scope>summary')?.contains(e))return false;const r=e.getBoundingClientRect(),s=getComputedStyle(e);return !e.closest('[hidden],[inert]')&&r.width>1&&r.height>1&&s.display!=='none'&&s.visibility!=='hidden'};";
 async function capture(name){const shot=await cdp.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});const file=path.join(artifacts,name+'.png');writeFileSync(file,Buffer.from(shot.data,'base64'));return file;}
@@ -3004,7 +3067,7 @@ async function auditState(){return evaluate('(()=>{'+visibleCode+"const root=doc
 try{
  const profile=path.join(artifacts,'browser-profile');mkdirSync(profile);browser=spawn(chromePath,['--headless=new','--remote-debugging-port=0','--remote-allow-origins=*','--user-data-dir='+profile,'--disable-gpu','--disable-extensions','--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check','about:blank'],{windowsHide:true,stdio:'ignore'});const portFile=path.join(profile,'DevToolsActivePort');for(let i=0;i<100&&!existsSync(portFile);i++)await pause(80);assert.ok(existsSync(portFile));const debug='http://127.0.0.1:'+readFileSync(portFile,'utf8').split('\n')[0],target=await fetch(debug+'/json/new?about:blank',{method:'PUT'}).then(r=>r.json());cdp=connect(target.webSocketDebuggerUrl);await cdp.send('Page.enable');await cdp.send('Runtime.enable');await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*'}]});await cdp.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
  const seed="(()=>{if(location.pathname!=='/app/index.html')return;const key=new URLSearchParams(location.search).get('auditScope'),scope="+JSON.stringify(auditScopes)+".find(s=>s.key===key);if(!scope)return;localStorage.clear();sessionStorage.clear();localStorage.setItem('pf.session.v3',JSON.stringify({role:'admin',name:'Isolated audit owner',label:'Synthetic workspace audit',ws:scope.tenant,sessionId:'synthetic-'+key,database:true,orgId:scope.tenant,orgRole:scope.orgRole||'owner',workspaceProfile:'business',businessProfile:scope.profile,isSuperAdmin:scope.operator,canManageAccess:scope.operator,memberships:[{orgId:scope.tenant,orgName:scope.operator?'PhantomForce':'ChicagoShots',role:scope.orgRole||'owner'}]}));sessionStorage.setItem('pf.live.sessionToken.v1','synthetic-'+key);window.__auditPrompts=[];window.prompt=message=>{__auditPrompts.push(String(message));return null};window.confirm=()=>false;window.open=()=>null;const realFetch=window.fetch.bind(window);window.fetch=(input,init)=>{const url=new URL(typeof input==='string'?input:input.url,location.href);if(url.origin!==location.origin)return Promise.resolve(new Response('{\"ok\":false}',{status:503,headers:{'content-type':'application/json'}}));return realFetch(input,init)};})();";
- await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff||calendarProjectDraft||projectAccountingRoundTrip||unbilledWorkQueue||documentInvoiceReview||invoiceCompletedWork||verifiedPaidInvoices||chicagoQuotes||chicagoQuoteFollowups||studioQuoteFollowups)?`;(()=>{
+ await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff||calendarProjectDraft||projectAccountingRoundTrip||unbilledWorkQueue||documentInvoiceReview||invoiceCompletedWork||verifiedPaidInvoices||chicagoInvoiceReminder||chicagoQuotes||chicagoQuoteFollowups||studioQuoteFollowups)?`;(()=>{
    const RealDate=window.Date, instant=RealDate.parse(${JSON.stringify(studioSchedule?scheduleClock:(projectCalendarHandoff||calendarProjectDraft)?handoffClock:'2026-12-13T05:30:00.000Z')});
    window.Date=new Proxy(RealDate,{
      apply:()=>new RealDate(instant).toString(),
@@ -4374,13 +4437,6 @@ try{
   const invoiceReads=()=>calls.slice(before).filter(call=>call.path==='/api/invoices'&&call.method==='GET');
   const effects=()=>evaluate('window.__invoiceEmailEffects');
   const open=scope=>cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key+'&invoiceEmail='+width+'#page/money'});
-  async function stubEffects(){
-    await evaluate('(()=>{const effects={copied:[],openedMail:[],printed:[],windows:0};window.__invoiceEmailEffects=effects;'+
-      'Object.defineProperty(navigator.clipboard,"writeText",{configurable:true,value:async text=>effects.copied.push(text)});'+
-      'document.addEventListener("click",event=>{const link=event.target.closest("[data-invoice-email-open]");'+
-      'if(link){event.preventDefault();effects.openedMail.push(link.href);}},true);'+
-      'window.open=()=>{effects.windows++;return {document:{open(){},write(html){effects.printed.push(html);},close(){}},focus(){}};};})()');
-  }
   async function prepare(invoice){
     if(!await evaluate(node(row(invoice))+'?.open'))await click(row(invoice)+' > summary');
     await until(node(action(invoice)+':enabled'),'The exact saved draft offers invoice email preparation');
@@ -4395,7 +4451,7 @@ try{
   await until(node(row(invoiceEmailTarget))+'&&'+node(row(invoiceEmailSibling))+'&&'+node(row(invoiceEmailMissing)),
     'Accounting loads the current synthetic saved invoice rows');
   assert.ok(!await evaluate(node(action(invoiceEmailVoided))),'Voided invoices do not offer to prepare a billing email');
-  await stubEffects();
+  await stubInvoiceEmailEffects();
   const reads=await prepare(invoiceEmailTarget);
   await until(field('recipient')+'?.value==='+JSON.stringify(invoiceEmailTarget.clientEmail)+'&&'+node(mail+'[href^="mailto:"]'),
     'A fresh scoped read resolves the selected invoice, even when another draft has the same client name');
@@ -4463,7 +4519,7 @@ try{
 
   await open(identity);
   await until(node(row(invoiceEmailTarget)),'The current list reloads before the delayed-read check');
-  await stubEffects();
+  await stubInvoiceEmailEffects();
   holdInvoiceEmailRead=true;
   const beforeDelay=await prepare(invoiceEmailTarget);
   for(let i=0;i<120&&!releaseInvoiceEmailRead;i++)await pause(20);
@@ -4494,6 +4550,155 @@ try{
     'The hidden audit never launches the email client or sends mail');
   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
   results.push({scope:identity.key,width,route:'chicagoshots-invoice-email',health:'passed',screenshot});
+ }
+
+ if(chicagoInvoiceReminder)for(const [width,identity,status] of
+     [[390,scopes[0],'open-balance'],[1440,firstProjectAdmin,'overdue']]){
+  reminderScenarioActive=true;
+  reminderTransactions=reminderInitialTransactions;
+  reminderLedgerVersion=1;
+  staleReminderInvoice=false;holdReminderPayments=false;holdReminderInvoices=false;
+  const before=calls.length,beforeErrors=pageErrors.length,beforeBlocked=blocked.length;
+  const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
+  const click=selector=>evaluate(node(selector)+'.click()');
+  const row=invoice=>'[data-saved-invoice="'+invoice.id+'"]';
+  const action=invoice=>row(invoice)+' button[data-act="invoice-payment-reminder"]';
+  const panel='[data-invoice-email-draft][data-invoice-email-mode="reminder"]';
+  const field=name=>node(panel+' [name="'+name+'"]');
+  const mail=panel+' [data-invoice-email-open]';
+  const copy=panel+' [data-invoice-email-copy]';
+  const close=panel+' [data-invoice-email-close]';
+  const select=node('[data-invoice-status]');
+  const choose=value=>evaluate('(()=>{const select='+select+';select.value='+JSON.stringify(value)+
+    ';select.dispatchEvent(new Event("change",{bubbles:true}));})()');
+  const reads=()=>calls.slice(before).filter(call=>call.method==='GET'&&
+    /^chicagoshots-reminder-(?:invoices|stale-invoice|verified-payments|held-payments)$/u.test(call.fixture));
+  const open=scope=>cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key+'&invoiceReminder='+width+'#page/money'});
+  const effects=()=>evaluate('window.__invoiceEmailEffects');
+  async function begin(invoice){
+    if(!await evaluate(node(row(invoice))+'?.open'))await click(row(invoice)+' > summary');
+    await until(node(action(invoice)+':enabled'),'Only the current eligible invoice offers a reminder');
+    const start=reads().length;
+    await click(action(invoice));
+    await until(node(panel),'The selected row opens its reminder review');
+    assert.ok(await evaluate(node(row(invoice)+' '+panel)),'Preview stays mounted within the selected invoice');
+    return start;
+  }
+  async function stale(){
+    await until(node(panel+' [role="alert"]')+'?.textContent.trim()&&!'+node(panel)+'?.matches("[aria-busy=true]")',
+      'A changed invoice or balance must be reviewed before opening a reminder');
+    assert.ok(!await evaluate(node(mail)+'||'+node(copy)+'||'+field('recipient')+'||'+field('message')),
+      'An unverified or changed balance offers no email content or controls');
+  }
+  const shut=async()=>{await click(close);await until('!'+node(panel),'Closing a reminder clears its preview');};
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await open(identity);
+  await until(node(row(reminderTarget))+'&&'+node(row(reminderPaid))+'&&'+node(row(invoiceEmailVoided)),
+    'Accounting loads its normal saved invoices for this account');
+  assert.ok(!await evaluate(node(action(reminderTarget))),'Ordinary invoice browsing has no payment reminder action');
+  await choose(status);
+  await until(node(action(reminderTarget))+'&&'+select+'?.value==='+JSON.stringify(status),
+    'The overdue CAD invoice offers a reminder in the selected collections worklist');
+  assert.ok(!await evaluate(node(action(reminderPaid))+'||'+node(action(invoiceEmailVoided))+'||'+
+    node(action(reminderLegacy))+'||'+node(action(reminderFuture))),
+    'Fully paid, void, unissued legacy and future-due rows have no reminder action');
+  if(status==='open-balance')assert.ok(await evaluate(node(row(reminderFuture))),'The future open balance itself remains visible');
+  await stubInvoiceEmailEffects();
+
+  let start=await begin(reminderTarget);
+  await until(field('recipient')+'?.value==='+JSON.stringify(reminderTarget.clientEmail)+'&&'+node(mail+'[href^="mailto:"]'),
+    'The exact current billing recipient appears after the invoice and verified ledger are read');
+  assert.deepEqual(reads().slice(start).map(call=>call.fixture).sort(),
+    ['chicagoshots-reminder-invoices','chicagoshots-reminder-verified-payments']);
+  assert.ok(reads().slice(start).every(call=>call.tenant===workflowTenant));
+  const preview=Object.fromEntries(await Promise.all(['recipient','subject','message'].map(async name=>[name,await evaluate(field(name)+'.value')])));
+  assert.ok(preview.subject.includes(reminderOriginalNumber)&&preview.message.includes(reminderOriginalNumber),
+    'The email uses the exact original invoice number known by this customer');
+  assert.ok(!await evaluate(node(panel+' final-901')),'Original reference markup remains inert in the preview');
+  assert.match(preview.message,/\bCAD\s+1,000\.37\b/u,'The 250.00 CAD payment is deducted from the saved invoice total');
+  assert.match(preview.message,/\bDec 10, 2026\b/u,'The email preserves the original invoice due date');
+  for(const excluded of [reminderTarget.number,reminderTarget.notes,reminderPaid.number,reminderPaid.clientEmail,'1,250.37']){
+    assert.ok(!Object.values(preview).some(value=>value.includes(excluded)),'The reminder excludes internal references, other invoices and the original total');
+  }
+  assert.ok(!await evaluate(node(panel+' [data-invoice-email-print]')),'The reminder does not print a new invoice or suggest recording issuance');
+  assert.deepEqual(await effects(),{copied:[],openedMail:[],printed:[],windows:0},'Preview has no external effects');
+  assert.equal((await auditState()).overflow,0,'Payment reminder fits the viewport');
+  const screenshot=await capture('chicagoshots-invoice-reminder-'+width);
+  await click(copy);
+  await until('window.__invoiceEmailEffects.copied.length===1');
+  assert.equal((await effects()).copied[0].replace(/\r\n/g,'\n'),preview.message.replace(/\r\n/g,'\n'));
+  assert.deepEqual((await effects()).openedMail,[]);
+  await click(mail);
+  const mailto=new URL((await effects()).openedMail[0]);
+  assert.equal(mailto.protocol,'mailto:');
+  assert.equal(decodeURIComponent(mailto.pathname),preview.recipient);
+  assert.equal(mailto.searchParams.get('subject'),preview.subject);
+  assert.equal(mailto.searchParams.get('body')?.replace(/\r\n/g,'\n'),preview.message.replace(/\r\n/g,'\n'));
+  await shut();
+
+  await begin(reminderInvalidEmail);
+  await until(node(panel+' [role="alert"]')+'?.textContent.includes("no valid saved billing email")&&'+node(copy),
+    'An address list leaves text available to copy without opening a mail app');
+  assert.ok(!await evaluate(node(mail)));
+  assert.equal(await evaluate(field('recipient')+'?.value ?? ""'),'');
+  await shut();
+
+  staleReminderInvoice=true;
+  start=await begin(reminderTarget);
+  await stale();
+  assert.ok(reads().slice(start).some(call=>call.fixture==='chicagoshots-reminder-stale-invoice'));
+  await shut();
+
+  holdReminderPayments=true;
+  start=await begin(reminderTarget);
+  for(let i=0;i<120&&!releaseReminderPayments;i++)await pause(20);
+  assert.equal(typeof releaseReminderPayments,'function','Hold the new verified ledger read before a posted payment is visible');
+  const next=receivablePayment(reminderTarget.id,width===390?5000:100037,workflowTenant);
+  reminderLedgerVersion=2;
+  reminderTransactions=[...reminderInitialTransactions,{...next,id:'reminder-payment-added',currency:'CAD',
+    invoiceMatch:{...next.invoiceMatch,id:'reminder-match-added'}}];
+  releaseReminderPayments();releaseReminderPayments=null;
+  await stale();
+  assert.deepEqual(reads().slice(start).map(call=>call.fixture).sort(),
+    ['chicagoshots-reminder-held-payments','chicagoshots-reminder-invoices']);
+  await shut();
+  holdReminderInvoices=true;
+  await click('[data-act="invoice-overdue-refresh"]');
+  for(let i=0;i<120&&!releaseReminderInvoices;i++)await pause(20);
+  assert.equal(typeof releaseReminderInvoices,'function','The refreshed invoice GET can be delayed independently');
+  await until('(async()=>{const {store}=await import("/app/js/store.js?v="+window.PHANTOM_BUILD);'+
+    'return store.state.finance.transactions.some(row=>row.id==="reminder-payment-added");})()',
+    'The newer ledger has already repainted accounting while invoices are still in flight');
+  releaseReminderInvoices();releaseReminderInvoices=null;
+  if(width===390){
+    await until(node(row(reminderTarget)+' > summary')+'?.textContent.includes("950.37")&&'+node(action(reminderTarget)),
+      'Refreshing the collections list shows the independently revised balance').catch(async error=>{
+      const summary=await evaluate(node(row(reminderTarget)+' > summary')+'?.textContent');
+      const balanceStatus=await evaluate(node('[data-invoice-open-status]')+'?.textContent');
+      const {active,page,alerts}=await auditState();
+      const invoicePanel=await evaluate(node('[data-saved-invoices]')+'?.innerText.slice(0,900)');
+      throw new Error(error.message+': '+JSON.stringify({summary,balanceStatus,active,page,alerts,invoicePanel}));
+    });
+    await begin(reminderTarget);
+    await until('/\\bCAD\\s+950\\.37\\b/u.test('+field('message')+'?.value ?? "")',
+      'After reviewing the refreshed row, the owner can prepare the new supported amount');
+  }else{
+    await until(node(row(reminderInvalidEmail))+'&&!'+node(row(reminderTarget)),
+      'Refreshing Overdue removes the invoice that is now fully covered');
+    for(const scope of [firstProjectMember,scopes[1]]){
+      await open(scope);
+      await until(node(row(reminderTarget)),'Normal saved invoice reads remain available under this scope');
+      await click(row(reminderTarget)+' > summary');
+      assert.ok(!await evaluate(node(action(reminderTarget))+'||'+node(panel)),
+        'Members and other businesses cannot prepare a ChicagoShots payment reminder');
+    }
+  }
+  assert.deepEqual(calls.slice(before).filter(call=>!['GET','HEAD','OPTIONS'].includes(call.method)&&
+    /^\/api\/(?:invoices|finance)(?:\/|$)/u.test(call.path)),[],'Reminder preparation does not write the ledger or invoice store');
+  assert.deepEqual(blocked.slice(beforeBlocked).filter(url=>/^mailto:/iu.test(url)),[],'No actual mail application was opened');
+  assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+  results.push({scope:identity.key,width,route:'chicagoshots-invoice-reminder',health:'passed',screenshot});
+  reminderScenarioActive=false;
  }
 
  if(chicagoProjectQuote)for(const [width,identity] of [[390,scopes[0]],[1440,firstProjectAdmin]]){
@@ -6094,7 +6299,7 @@ try{
   assert.ok(await evaluate('window.__legacyRouteBody===document.querySelector("[data-workspace-page-body]")'),'Legacy route normalization must not cause repeated remounts');
   const state=await auditState();assert.ok(state.bodyLength>60&&state.overflow===0);results.push({scope:scope.key,width,route:'legacy-bookings',destination:expected,health:'rendered',...state,screenshot:await capture(scope.key+'-'+width+'-legacy-bookings')});
  }
- if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview&&!invoiceOriginalMode&&!nativeInvoiceImport&&!invoiceCompletedWork&&!verifiedPaidInvoices&&!chicagoInvoiceEmail&&!chicagoQuotes&&!chicagoProjectQuote&&!chicagoQuoteFollowups&&!studioQuoteFollowups)for(const scope of inventory)for(const width of[1440,390]){
+ if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview&&!invoiceOriginalMode&&!nativeInvoiceImport&&!invoiceCompletedWork&&!verifiedPaidInvoices&&!chicagoInvoiceEmail&&!chicagoInvoiceReminder&&!chicagoQuotes&&!chicagoProjectQuote&&!chicagoQuoteFollowups&&!studioQuoteFollowups)for(const scope of inventory)for(const width of[1440,390]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key});await until("!document.querySelector('[data-phantom]')?.hidden&&document.querySelectorAll('[data-nav-id]').length>0",'Shell did not open: '+scope.key);await pause(850);
   const nav=await evaluate("(()=>{const seen=new Set();return [...document.querySelectorAll('.sidebar [data-nav-id]')].filter(e=>!e.disabled&&!e.hasAttribute('aria-disabled')&&!seen.has(e.dataset.navId)&&seen.add(e.dataset.navId)).map(e=>({id:e.dataset.navId,label:e.textContent.trim()}));})()");writeFileSync(path.join(artifacts,scope.key+'-'+width+'-nav.json'),JSON.stringify(nav,null,2));console.log(JSON.stringify({progress:'inventory',scope:scope.key,width,routes:nav.map(n=>n.id),fixtureOnly:true}));
   for(const [index,item]of nav.entries()){
@@ -6124,4 +6329,4 @@ try{
  const finalSourceDigest=appSourceDigest();assert.equal(finalSourceDigest,sourceDigest,'Application sources changed during this audit; rerun after the source freeze.');
  const flagged=results.flatMap(row=>{const base={scope:row.scope,width:row.width,route:row.route};return[...(!row.expectedBaselineDefect&&!['rendered','passed','policy-skipped'].includes(row.health)?[{...base,health:row.health}]:[]),...(row.actions||[]).filter(action=>['exception','blank-after-action'].includes(action.result)||action.after?.overflow>2).map(action=>({...base,action:action.selector,health:action.result,overflow:action.after?.overflow}))];});
  const report={ok:protocolErrors.length===0&&flagged.length===0,fixtureOnly:true,liveAudit:false,operationalReadiness:'Not established by rendered UI. See source/action matrix and provider prerequisites.',nativeServicesUsed:0,providerRequests:0,mutationsApplied:0,sourceCommit,sourceState:ref?'committed-baseline':'working-tree',sourceDigest,finalSourceDigest,artifacts,inventory,results,flagged,protocolErrors,blocked,calls};writeFileSync(path.join(artifacts,'report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify({complete:true,artifacts,captures:results.filter(r=>r.screenshot).length,flagged,blocked:blocked.length,protocolErrors}));if(!report.ok)process.exitCode=1;
-}catch(error){writeFileSync(path.join(artifacts,'fatal.json'),JSON.stringify({error:error.stack,results,calls,blocked,pageErrors},null,2));throw error;}finally{for(const release of releaseFirstProjectRecords)release();releaseEventProjectRead?.();releaseHandoffProjectRead?.();releaseScheduleTasks?.();releaseScheduleEvents?.();releaseInvoiceEmailRead?.();cdp?.close();browser?.kill();server.close();}
+}catch(error){writeFileSync(path.join(artifacts,'fatal.json'),JSON.stringify({error:error.stack,results,calls,blocked,pageErrors},null,2));throw error;}finally{for(const release of releaseFirstProjectRecords)release();releaseEventProjectRead?.();releaseHandoffProjectRead?.();releaseScheduleTasks?.();releaseScheduleEvents?.();releaseInvoiceEmailRead?.();releaseReminderPayments?.();releaseReminderInvoices?.();cdp?.close();browser?.kill();server.close();}

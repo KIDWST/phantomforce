@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - Draft ChicagoShots payment reminders (build384).** An owner or admin can prepare a reminder for an overdue invoice from open balances. The draft uses the saved recipient, client-facing number and due date. A fresh invoice and matched-payment read must confirm the remaining amount.
+
 - **December 13, 2026 - Track ChicagoShots football coverage interest and saved requests (build383).** The exact football coverage page is recognized by first-party measurement and saved request attribution. Studio displays its measured views and booking clicks separately from durable requests attributed to the landing.
 
 - **December 13, 2026 - Prepare a ChicagoShots invoice email and client copy (build382).** An owner or admin can check the exact saved draft, then open or copy a message addressed to its billed email and print a customer-facing copy. Record issued stays a separate action after delivery.
