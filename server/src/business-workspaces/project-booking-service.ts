@@ -36,6 +36,14 @@ function sourceEvidenceFields(attribution: ProjectSubmission["attribution"]) {
 }
 
 const projectDateAnswer = z.string().date();
+const requestLifetimeMs = 86_400_000;
+const receiptLookupInput = z.object({
+  idempotencyKey: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/u),
+}).strict();
+
+function projectSubmissionKeyHash(idempotencyKey: string) {
+  return projectHash(["project-submission-key-v1", idempotencyKey]);
+}
 
 function hasSportsDateRange(submission: ProjectSubmission) {
   if (!isSportsProject(submission.formSnapshot, submission.answers)) return false;
@@ -105,6 +113,15 @@ export function createProjectBookingService(options: { store: ProjectBookingStor
     }),
     status: (actor: ProjectBookingActor, offset = 0) => store.transaction(actor, "read", tx => issue(tx, tx.doc, status(tx.doc, z.number().int().min(0).max(1000).parse(offset)))),
     publicForm: () => store.transaction(null, "read", tx => issue(tx, tx.doc, { form: tx.doc.published })),
+    lookupReceipt: (raw: unknown) => {
+      const { idempotencyKey } = receiptLookupInput.parse(raw);
+      const keyHash = projectSubmissionKeyHash(idempotencyKey);
+      return store.transaction(null, "read", tx => {
+        const prior = tx.doc.submissions.find(submission => submission.keyHash === keyHash);
+        const age = prior ? now() - Date.parse(prior.createdAt) : NaN;
+        return issue(tx, tx.doc, { received: age >= 0 && age <= requestLifetimeMs });
+      });
+    },
     detail: (actor: ProjectBookingActor, rawId: string) => { const id = ProjectOpaque.parse(rawId); return store.transaction(actor, "read", tx => { const row = tx.doc.submissions.find(s => s.id === id); if (!row) fail("PROJECT_BOOKING_NOT_FOUND", 404);
       const { keyHash: _key, contentHash: _content, ...submission } = row; return issue(tx, tx.doc, { version: tx.doc.version, submission: { ...submission, summary: projectSubmissionSummary(row, 6000), ...sourceEvidenceFields(row.attribution) } }); }); },
     linkClient(actor: ProjectBookingActor, rawId: string, raw: unknown, write: ProjectBookingClientLinkWriter) {
@@ -145,7 +162,7 @@ export function createProjectBookingService(options: { store: ProjectBookingStor
         const decision = { id: randomBytes(32).toString("base64url"), requestId: fields.requestId, actorId: actor.userId, expectedVersion: fields.expectedVersion, revision: row.revision + 1, from: row.stage, to: fields.stage, createdAt: new Date(now()).toISOString(), contentHash }, updated = { ...row, revision: row.revision + 1, stage: fields.stage, decisions: [...row.decisions, decision] }, doc = await tx.save({ ...tx.doc, submissions: tx.doc.submissions.map(s => s.id === id ? updated : s) }, calendarFence ? () => calendarFence!.assertCurrent() : undefined);
         return issue(tx, doc, { ...status(doc), decision, replayed: false }, calendarFence); }); },
     submit: (raw: unknown) => { const fields = ProjectSubmitSchema.parse(structuredClone(raw)); if (fields.website) return Promise.resolve({ received: false });
-      return store.transaction(null, "submit", async tx => { const keyHash = projectHash(["project-submission-key-v1", fields.idempotencyKey]), prior = tx.doc.submissions.find(s => s.keyHash === keyHash), source = attribution(fields.attribution);
+      return store.transaction(null, "submit", async tx => { const keyHash = projectSubmissionKeyHash(fields.idempotencyKey), prior = tx.doc.submissions.find(s => s.keyHash === keyHash), source = attribution(fields.attribution);
         if (prior) { if (fields.formVersion !== prior.formVersion || fields.formDigest !== prior.formDigest) fail("PROJECT_BOOKING_CONFLICT", 409);
           const answers = validateProjectAnswers(projectDefinition(prior.formSnapshot), fields.answers, fields.sportsCoverage);
           if (projectContentHash(prior.formSnapshot, answers, source, fields.sportsCoverage) !== prior.contentHash) fail("PROJECT_BOOKING_CONFLICT", 409); return receipt(tx, tx.doc, prior, true); }
@@ -154,7 +171,7 @@ export function createProjectBookingService(options: { store: ProjectBookingStor
         const elapsed = now() - fields.startedAt;
         if (elapsed < 1500) fail("PROJECT_BOOKING_INPUT", 400);
         const answers = validateProjectAnswers(projectDefinition(tx.doc.published), fields.answers, fields.sportsCoverage);
-        if (elapsed > 86_400_000) fail("PROJECT_BOOKING_EXPIRED", 409);
+        if (elapsed > requestLifetimeMs) fail("PROJECT_BOOKING_EXPIRED", 409);
         if (tx.doc.submissions.length >= 1000) fail("PROJECT_BOOKING_CAPACITY", 409);
         const row: ProjectSubmission = { id: randomBytes(32).toString("base64url"), keyHash, contentHash: projectContentHash(tx.doc.published, answers, source, fields.sportsCoverage), status: "requested", stage: "new", revision: 1, decisions: [], createdAt: new Date(now()).toISOString(), formVersion: tx.doc.published.version, formDigest: tx.doc.published.digest, formSnapshot: structuredClone(tx.doc.published), answers, attribution: source, sportsCoverage: fields.sportsCoverage }, doc = await tx.save({ ...tx.doc, submissions: [...tx.doc.submissions, row] }); return receipt(tx, doc, row, false);
       }); },

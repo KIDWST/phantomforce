@@ -100,10 +100,12 @@
   migration or channel connection was performed. Deployment requires the owner's
   explicit approval; do not interpret this candidate as live.
 
-## Social operations repair candidate — 2026-11-24
+## Social operations repair candidate ï¿½ 2026-11-24
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+
+- **December 13, 2026 - Recover ChicagoShots request receipts after reload (public booking API).** The public gateway accepts a bounded read-only lookup using the original random request key. It checks recent saved receipts and returns only whether a request was received.
 
 - **December 13, 2026 - Add a ChicagoShots client while recording completed work (build385).** The job editor can save a reviewed client without dropping the current draft. Accounting can reopen an invoice's verified linked job.
 

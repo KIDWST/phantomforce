@@ -281,7 +281,7 @@ function isStripeWebhookPost(req) {
 function shouldProxy(urlPath) {
   return urlPath === "/api/public/chicagoshots/inquiries"
     || /^\/api\/public\/chicagoshots\/quick-booking(?:\/(?:slots|bookings|requests))?$/u.test(urlPath)
-    || /^\/api\/public\/chicagoshots\/booking-form(?:\/submissions)?$/u.test(urlPath)
+    || /^\/api\/public\/chicagoshots\/booking-form(?:\/(?:submissions|receipt))?$/u.test(urlPath)
     || urlPath === "/api/public/occasionally-odd/inquiries"
     || urlPath === "/api/public/chicagoshots/website-events"
     || urlPath === "/api/public/chicagoshots/feedback"
@@ -372,6 +372,7 @@ async function proxyToApi(req, res) {
   const invoicePayment = req.method === "POST" && /^\/api\/invoices\/[^/]{1,270}\/payments$/u.test(apiPath);
   const invoiceOriginal = /^\/api\/invoices\/[^/]{1,270}\/original$/u.test(apiPath);
   const invoiceImport = apiPath === "/api/invoices/import";
+  const projectBookingReceipt = req.method === "POST" && apiPath === "/api/public/chicagoshots/booking-form/receipt";
   const expense = req.method === "POST" && apiPath === "/api/finance/expenses";
   const financeFileBody = receiptUpload || invoicePayment || expense ||
     (req.method === "PUT" && invoiceOriginal) || (req.method === "POST" && invoiceImport);
@@ -380,7 +381,7 @@ async function proxyToApi(req, res) {
     res.setHeader("x-content-type-options", "nosniff");
   }
   // A 5 MiB accounting file expands to nearly 7 MB as base64 JSON.
-  const bodyLimit = stripeWebhook ? stripeWebhookBodyLimit : metaWebhook ? 8 * 1024 * 1024 : financeFileBody ? 7 * 1024 * 1024 : 6_000_000;
+  const bodyLimit = projectBookingReceipt ? 512 : stripeWebhook ? stripeWebhookBodyLimit : metaWebhook ? 8 * 1024 * 1024 : financeFileBody ? 7 * 1024 * 1024 : 6_000_000;
   const headers = { ...req.headers };
   if (stripeWebhook) {
     // The buffered body gets its own framing from fetch. Stripe needs only its signature and content type.
@@ -397,7 +398,7 @@ async function proxyToApi(req, res) {
   delete headers["content-length"];
   if (financeFileBody) delete headers["transfer-encoding"];
 
-  const declaredOversize = (stripeWebhook || financeFileBody) && Number(req.headers["content-length"]) > bodyLimit;
+  const declaredOversize = (projectBookingReceipt || stripeWebhook || financeFileBody) && Number(req.headers["content-length"]) > bodyLimit;
   const body = declaredOversize ? null
     : req.method === "GET" || req.method === "HEAD" ? undefined
       : await readRequestBody(req, bodyLimit).catch(() => null);

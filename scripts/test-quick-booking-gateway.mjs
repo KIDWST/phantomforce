@@ -69,7 +69,21 @@ try {
     privacy(response); await response.arrayBuffer();
     check(seen.length === before + 1 && seen.at(-1).method === 'POST' && seen.at(-1).bytes === syntheticBody, 'The project submission is relayed once with exact original bytes');
   }
-  for (const suffix of ['/draft', '/publish', '/submissions/private', '-other']) {
+  {
+    const before = seen.length;
+    const route = '/api/public/chicagoshots/booking-form/receipt';
+    const lookup = JSON.stringify({ idempotencyKey: '55555555-5555-4555-8555-555555555555' });
+    const response = await fetch(origin + route, { method: 'POST',
+      headers: { 'content-type': 'application/json', origin: 'https://chicagoshots.com' }, body: lookup });
+    privacy(response); await response.arrayBuffer();
+    check(seen.length === before + 1 && seen.at(-1).path === route && seen.at(-1).method === 'POST' &&
+      seen.at(-1).bytes === lookup, 'The receipt lookup reaches only the exact API path with its original JSON body');
+    check(!output.includes(JSON.parse(lookup).idempotencyKey), 'The gateway does not log the receipt key');
+    const oversized = await fetch(origin + route, { method: 'POST', headers: { 'content-type': 'application/json' }, body: 'x'.repeat(513) });
+    privacy(oversized); await oversized.arrayBuffer();
+    check(oversized.status === 413 && seen.length === before + 1, 'The gateway rejects oversized receipt bodies without relaying them');
+  }
+  for (const suffix of ['/draft', '/publish', '/submissions/private', '/receipt/private', '/receipt-other', '-other']) {
     const before = seen.length;
     const response = await fetch(origin + '/api/public/chicagoshots/booking-form' + suffix); await response.arrayBuffer();
     check(seen.length === before, 'Public project form paths do not expose management or private submissions');

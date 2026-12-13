@@ -89,14 +89,41 @@ export function registerProjectBookingRoutes(app: FastifyInstance, options: Proj
       return linkProjectBookingClient(db, manager, source, company, admit);
     });
   }));
-  const rates = new Map<string, { start: number; count: number }>();
-  function limit(request: FastifyRequest, mutation: boolean) { const at = now(), window = mutation ? 3600000 : 600000, max = mutation ? 30 : 300;
-    for (const [k, row] of rates) if (row.start + 3600000 <= at) rates.delete(k);
-    const key = createHash("sha256").update(JSON.stringify([String(request.ip || "unknown").slice(0, 120), mutation])).digest("hex"), row = rates.get(key);
+  const bookingRates = new Map<string, { start: number; count: number }>();
+  const receiptRates = new Map<string, { start: number; count: number }>();
+  function limit(request: FastifyRequest, lane: "form" | "submit" | "receipt") {
+    const rates = lane === "receipt" ? receiptRates : bookingRates;
+    const at = now(), window = lane === "submit" ? 3600000 : 600000, max = lane === "form" ? 300 : 30;
+    const retention = lane === "receipt" ? window : 3600000;
+    for (const [k, row] of rates) if (row.start + retention <= at) rates.delete(k);
+    const key = createHash("sha256").update(JSON.stringify([String(request.ip || "unknown").slice(0, 120), lane])).digest("hex"), row = rates.get(key);
     if (row && row.start + window > at) { if (row.count >= max) fail("PROJECT_BOOKING_RATE_LIMIT", 429); row.count++; } else { if (rates.size >= 10000) fail("PROJECT_BOOKING_RATE_LIMIT", 429); rates.set(key, { start: at, count: 1 }); }
   }
-  for(const suffix of ["","/submissions"])app.options(PROJECT_BOOKING_PUBLIC_PATH+suffix,{logLevel:"silent"},async(request,reply)=>{headers(reply);try{publicOrigin(request,reply);if(!publicOrigins.includes(String(request.headers.origin)))fail("PROJECT_BOOKING_AUTHORITY",403);return reply.header("access-control-allow-methods","GET, POST, OPTIONS").header("access-control-allow-headers","content-type").code(204).send();}catch(e){return failure(e,reply);}});
-  const publicRoute=(mutation:boolean,work:(service:ProjectBookingService,request:FastifyRequest)=>Promise<object>)=>async(request:FastifyRequest,reply:FastifyReply)=>{headers(reply);try{publicOrigin(request,reply,mutation);limit(request,mutation);const service=publicService(),value=await work(service,request);if("received"in value&&value.received===false)return reply.code(202).send({ok:true,received:false});if("submission"in value)reply.code("replayed"in value&&value.replayed?200:201);return capture(request,service,value,{},async()=>{});}catch(e){return failure(e,reply);}};
+  for(const suffix of ["","/submissions","/receipt"])app.options(PROJECT_BOOKING_PUBLIC_PATH+suffix,{logLevel:"silent"},async(request,reply)=>{headers(reply);try{publicOrigin(request,reply);if(!publicOrigins.includes(String(request.headers.origin)))fail("PROJECT_BOOKING_AUTHORITY",403);return reply.header("access-control-allow-methods","GET, POST, OPTIONS").header("access-control-allow-headers","content-type").code(204).send();}catch(e){return failure(e,reply);}});
+  const publicRoute=(mutation:boolean,work:(service:ProjectBookingService,request:FastifyRequest)=>Promise<object>)=>async(request:FastifyRequest,reply:FastifyReply)=>{headers(reply);try{publicOrigin(request,reply,mutation);limit(request,mutation?"submit":"form");const service=publicService(),value=await work(service,request);if("received"in value&&value.received===false)return reply.code(202).send({ok:true,received:false});if("submission"in value)reply.code("replayed"in value&&value.replayed?200:201);return capture(request,service,value,{},async()=>{});}catch(e){return failure(e,reply);}};
   app.get(PROJECT_BOOKING_PUBLIC_PATH,{logLevel:"silent",onSend},publicRoute(false,(s,r)=>{empty.parse(r.query);return s.publicForm();}));
   app.post(PROJECT_BOOKING_PUBLIC_PATH+"/submissions",{logLevel:"silent",bodyLimit:131072,onSend},publicRoute(true,(s,r)=>{empty.parse(r.query);return s.submit(r.body);}));
+  app.post(PROJECT_BOOKING_PUBLIC_PATH + "/receipt", {
+    logLevel: "silent",
+    bodyLimit: 512,
+    onRequest: async (request, reply) => {
+      headers(reply);
+      try { publicOrigin(request, reply, true); }
+      catch (error) { return failure(error, reply); }
+    },
+    errorHandler: (error, _request, reply) => {
+      const status = error.statusCode ?? 500;
+      const safeError = status >= 400 && status < 500
+        ? new ProjectBookingError("PROJECT_BOOKING_INPUT", status) : error;
+      return failure(safeError, reply);
+    },
+    onSend,
+  }, async (request, reply) => {
+    try {
+      limit(request, "receipt");
+      empty.parse(request.query);
+      const service = publicService(), value = await service.lookupReceipt(request.body);
+      return capture(request, service, value, {}, async () => {});
+    } catch (error) { return failure(error, reply); }
+  });
 }

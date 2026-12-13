@@ -3,7 +3,8 @@ import Fastify from "fastify";
 import { mkdtemp, readFile, readdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomUUID } from "node:crypto";
+import { requiresWrite } from "../src/access/paywall-guard.js";
 import type { AccessSession } from "../src/access/session.js";
 import { projectHash, type ProjectFormDefinition, type ProjectPublishedForm } from "../src/business-workspaces/project-booking-schema.js";
 import { registerProjectBookingRoutes, PROJECT_BOOKING_PRIVATE_PATH as privatePath, PROJECT_BOOKING_PUBLIC_PATH as publicPath } from "../src/business-workspaces/project-booking-routes.js";
@@ -20,7 +21,12 @@ app.addHook("onSend", async request => { if (revokeAtSend && request.url.startsW
   if (changeAtSend) { changeAtSend = false; await store.transaction(null, "pause", async tx => { await tx.save({ ...tx.doc, published: { ...tx.doc.published, enabled: !tx.doc.published.enabled } }); }); } });
 registerProjectBookingRoutes(app, { root, encryption, calendar: { root: join(root, "calendar"), encryption, environmentConfiguration: () => null, authorizeStanding: async () => entitlement }, now: () => now, authorize: (request, reply) => { if (request.headers.authorization === "Bearer synthetic-auth") return structuredClone(session); reply.code(401).send({ ok: false, code: "AUTH_REQUIRED" }); return undefined; }, loadCurrentSession: load, canWrite: async () => entitlement });
 const summaryPath = privatePath + "/summary";
+const receiptPath = publicPath + "/receipt";
 const publicHeaders = { origin: "https://chicagoshots.com", "content-type": "application/json", "sec-fetch-site": "cross-site" }, privateHeaders = { origin: "https://app.phantomforce.online", authorization: "Bearer synthetic-auth", "content-type": "application/json", "x-phantomforce-business": actor.tenantId, "x-phantomforce-session": actor.authSessionId };
+function lookupReceipt(payload: object | string, headers: Record<string, string> = publicHeaders,
+  remoteAddress = "192.0.2.15", url = receiptPath) {
+  return app.inject({ method: "POST", url, headers, remoteAddress, payload });
+}
 let checks = 0; const check = (v: unknown, label: string) => { assert(v, label); checks++; };
 try {
   let r = await app.inject({ url: publicPath }); const config = r.json(); check(r.statusCode === 200 && config.form.enabled && config.form.fields.length > 10, "actual default project form is usable immediately");
@@ -28,6 +34,13 @@ try {
     "public project form never exposes call/provider or private submission metadata");
   check(r.headers["cache-control"] === "no-store" && r.headers["referrer-policy"] === "no-referrer", "public form privacy headers");
   check(!(await readdir(root)).some(n => n.endsWith(".json")), "public GET doesn't initialize document");
+  check(!requiresWrite("POST", receiptPath) && requiresWrite("POST", receiptPath + "/private") &&
+    requiresWrite("PATCH", receiptPath), "only the exact POST receipt action bypasses the paywall");
+  r = await lookupReceipt({ idempotencyKey: randomUUID() });
+  assert.deepEqual(r.json(), { ok: true, received: false }); checks++;
+  check(r.statusCode === 200 && r.headers["cache-control"] === "no-store" && r.headers["referrer-policy"] === "no-referrer" &&
+    r.headers["access-control-allow-origin"] === publicHeaders.origin &&
+    !(await readdir(root)).some(n => n.endsWith(".json")), "anonymous receipt lookup reports an empty journal and does not initialize it");
   r = await app.inject({ url: summaryPath, headers: privateHeaders });
   assert.deepEqual(r.json(), { ok: true, tenant_id: actor.tenantId, canManage: true, counts: { newSubmissions: 0, totalSubmissions: 0, sportsLandingSubmissions: 0, sportsDateRangeSubmissions: 0, sportsMultiDateSubmissions: 0, footballCoverageLandingSubmissions: 0 } }); checks++;
   check(r.statusCode === 200 && r.headers["cache-control"] === "private, no-store" && r.headers["x-content-type-options"] === "nosniff",
@@ -402,6 +415,91 @@ try {
     "the fresh reviewed request preserves its saved coverage and reviewed answers");
   check((await readCounts()).totalSubmissions === windowCounts.totalSubmissions + 2,
     "only the confirmed boundary and fresh requests added a record");
+
+  const receiptRequest = { ...coverageRequest, idempotencyKey: randomUUID() };
+  changeAtSend = true; // Simulate a saved request whose original acknowledgement could not be returned.
+  r = await sendCoverage(receiptRequest);
+  check(r.statusCode === 409 && r.json().code === "PROJECT_BOOKING_VIEW_CHANGED", "the receipt request fixture commits, then loses its confirmation");
+  const pausedForLookup = (await app.inject({ url: publicPath })).json().form;
+  check(pausedForLookup.enabled === false, "receipt fixture left the public form paused");
+  const lookupInput = { idempotencyKey: receiptRequest.idempotencyKey };
+  const lookupBytes = await readFile(filename);
+  r = await lookupReceipt(lookupInput);
+  assert.deepEqual(r.json(), { ok: true, received: true }); checks++;
+  check(r.statusCode === 200 && (await readFile(filename)).equals(lookupBytes), "key alone confirms the committed request while paused without changing the journal");
+
+  const ownerForm = await ui.load();
+  const nextDefinition = { ...ownerForm.published, title: "Receipt lookup after a new form version" };
+  for (const key of ["formId", "version", "digest", "enabled"]) delete (nextDefinition as any)[key];
+  const receiptDraft = await ui.saveDraft(nextDefinition, ownerForm.version);
+  const republishedForLookup = await ui.publish(receiptDraft.draft.digest, receiptDraft.version);
+  check(republishedForLookup.published.version > pausedForLookup.version, "the receipt fixture genuinely published a replacement form");
+  r = await lookupReceipt(lookupInput);
+  assert.deepEqual(r.json(), { ok: true, received: true }); checks++;
+
+  const boundaryKeys = [randomUUID(), randomUUID(), randomUUID()];
+  await store.transaction(actor, "submit", async tx => {
+    const original = tx.doc.submissions.find(row => row.keyHash === projectHash(["project-submission-key-v1", receiptRequest.idempotencyKey]));
+    assert(original);
+    const seeded = [now - oneDayMs, now - oneDayMs - 1, now + 1].map((at, index) => ({
+      ...original, id: randomBytes(32).toString("base64url"), keyHash: projectHash(["project-submission-key-v1", boundaryKeys[index]]),
+      createdAt: new Date(at).toISOString(),
+    }));
+    await tx.save({ ...tx.doc, submissions: [...tx.doc.submissions, ...seeded] });
+  });
+  const beforeReceiptReads = await readFile(filename);
+  for (const [key, received] of [[boundaryKeys[0], true], [boundaryKeys[1], false], [boundaryKeys[2], false], [randomUUID(), false]] as const) {
+    r = await lookupReceipt({ idempotencyKey: key });
+    check(r.statusCode === 200, "recent, old, future and unknown receipt keys share the same HTTP status");
+    assert.deepEqual(r.json(), { ok: true, received }); checks++;
+  }
+  for (const origin of [undefined, "https://chicagoshots.com.example.test"]) {
+    const headers = { ...publicHeaders };
+    if (origin) headers.origin = origin;
+    else Reflect.deleteProperty(headers, "origin");
+    r = await app.inject({ method: "POST", url: receiptPath, headers, payload: lookupInput });
+    check(r.statusCode === 403 && !r.headers["access-control-allow-origin"] && !Object.hasOwn(r.json(), "received"),
+      "receipt POST denies missing or lookalike origins without disclosing existence");
+  }
+  r = await app.inject({ method: "OPTIONS", url: receiptPath, headers: { origin: "https://www.chicagoshots.com" } });
+  check(r.statusCode === 204 && r.headers["access-control-allow-origin"] === "https://www.chicagoshots.com" &&
+    r.headers["access-control-allow-headers"] === "content-type", "receipt preflight preserves the existing site CORS contract");
+
+  for (const payload of [
+    { idempotencyKey: "" }, { idempotencyKey: "ABCDEFGHIJKLMNOPQRSTUVWXYZ-not-a-canonical-v4-key" },
+    { idempotencyKey: "55555555-5555-1555-8555-555555555555" }, { idempotencyKey: "ABCDEF12-5555-4555-8555-555555555555" },
+    { ...lookupInput, answers: coverageRequest.answers }, { ...lookupInput, tenant_id: actor.tenantId },
+  ]) {
+    r = await lookupReceipt(payload);
+    check(r.statusCode === 400 && !Object.hasOwn(r.json(), "received") &&
+      !r.body.includes(lookupInput.idempotencyKey) && !r.body.includes(coverageRequest.answers.email),
+      "receipt accepts only a canonical v4 key and rejects extra fields without echoing values");
+  }
+  r = await lookupReceipt(JSON.stringify(lookupInput) + " malformed");
+  check(r.statusCode === 400 && r.headers["cache-control"] === "no-store" && !r.body.includes(lookupInput.idempotencyKey),
+    "malformed JSON cannot echo its contents");
+  r = await lookupReceipt({ idempotencyKey: "x".repeat(513) });
+  check(r.statusCode === 413 && r.headers["cache-control"] === "no-store" && !Object.hasOwn(r.json(), "received"),
+    "receipt enforces a narrow body bound before lookup");
+  r = await lookupReceipt(lookupInput, publicHeaders, "192.0.2.15", receiptPath + "?key=ignored");
+  check(r.statusCode === 400 && !Object.hasOwn(r.json(), "received"), "receipt does not accept query keys");
+  check((await readFile(filename)).equals(beforeReceiptReads), "receipt reads and rejected requests leave the encrypted journal byte-identical");
+
+  changeAtSend = true;
+  r = await lookupReceipt(lookupInput);
+  check(r.statusCode === 409 && r.json().code === "PROJECT_BOOKING_VIEW_CHANGED" && !Object.hasOwn(r.json(), "received"),
+    "an intervening journal change stops a stale receipt response from being presented as authoritative");
+  r = await lookupReceipt(lookupInput);
+  assert.deepEqual(r.json(), { ok: true, received: true }); checks++;
+  const rateFixture = "192.0.2.16";
+  for (let index = 0; index < 30; index++) {
+    r = await lookupReceipt(lookupInput, publicHeaders, rateFixture);
+    assert.equal(r.statusCode, 200, r.body);
+  }
+  r = await lookupReceipt(lookupInput, publicHeaders, rateFixture);
+  check(r.statusCode === 429 && !Object.hasOwn(r.json(), "received"), "receipt has its own narrow per-IP rate limit");
+  r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, remoteAddress: rateFixture, payload: receiptRequest });
+  check(r.statusCode === 200 && r.json().replayed === true, "receipt limits do not consume ordinary submit capacity");
 
   const siteSource = process.env.PHANTOMFORCE_CHICAGOSHOTS_PROJECT_SOURCE;
   if (siteSource) { const site = await import("data:text/javascript;base64," + Buffer.from(await readFile(siteSource, "utf8")).toString("base64")); check(site.parseProjectBookingForm(config).digest === config.form.digest, "actual website parser accepts real published schema"); check(site.parseProjectBookingReceipt(receipt, config.form.version).status === "requested", "actual website parser accepts real private acknowledgement DTO"); }
