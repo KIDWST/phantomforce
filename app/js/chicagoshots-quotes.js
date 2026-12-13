@@ -1,5 +1,6 @@
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-377";
-import { sameQuoteProjectSource } from "./proposalpipeline.js?v=phantom-live-20261213-377";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-378";
+import { sameQuoteProjectSource } from "./proposalpipeline.js?v=phantom-live-20261213-378";
+import { PROJECT_BOOKING_SPORTS_COVERAGE_LABELS } from "./project-booking-settings.js?v=phantom-live-20261213-378";
 
 const mounts = new WeakMap();
 const MAX_MINOR = 100_000_000;
@@ -149,6 +150,30 @@ function scopeMarkup(terms) {
   return items ? `<ul class="cs-quote-scope">${items}</ul>` : "";
 }
 
+function originalRequestMarkup(request) {
+  if (!request) return "";
+  let content = "<p>Original request details are unavailable.</p>";
+  if (request.status === "available") {
+    const { sportsCoverage, dateStart, dateEnd, timeStart, location, deliverables, brief } = request;
+    const dates = [...new Set([dateStart, dateEnd].filter(Boolean))].map(calendarTime).join(" – ");
+    const requestedDeliverables = deliverables?.map(item => item.trim()).filter(Boolean) ?? [];
+    const values = [
+      ["Requested booking path", escape(PROJECT_BOOKING_SPORTS_COVERAGE_LABELS[sportsCoverage])],
+      [!dateStart && dateEnd ? "Requested last date" : "Requested dates", dates],
+      ["Requested start time", timeStart ? '<time datetime="' + escape(timeStart) + '">' + escape(timeStart) + "</time>" : ""],
+      ["Requested location", escape(location?.trim())],
+      ["Requested deliverables", requestedDeliverables.length
+        ? '<ul class="cs-quote-scope">' + requestedDeliverables.map(item => "<li>" + escape(item) + "</li>").join("") + "</ul>" : ""],
+      ["Client’s brief", escape(brief?.trim())],
+    ].filter(([, value]) => value);
+    content = values.length
+      ? "<p>Use these requested details as reference when entering quote terms below.</p><dl>" +
+        values.map(([label, value]) => "<div><dt>" + label + "</dt><dd>" + value + "</dd></div>").join("") + "</dl>"
+      : "<p>The saved request has no coverage details to show.</p>";
+  }
+  return '<details class="cs-quote-request" data-cs-quote-original-request><summary>Original request</summary>' + content + "</details>";
+}
+
 function projectMarkup(source) {
   return source ? `<p data-cs-quote-project>Job · ${escape(source.title)}</p>` : "";
 }
@@ -270,6 +295,7 @@ function formMarkup(pane, busy, error) {
   return `<form class="cs-quote-form" data-cs-quote-form ${pane.projectSource ? "data-cs-quote-project-form" : ""} aria-label="${title}" aria-busy="${busy}">
     <h4>${title}</h4>
     ${projectMarkup(pane.projectSource)}
+    ${pane.kind === "create" && pane.projectSource ? originalRequestMarkup(pane.originalRequest) : ""}
     <div class="cs-quote-fields">
       <label>Buyer<input name="client" maxlength="140" required value="${escape(fields.client)}" ${readonly} ${disabled}></label>
       <label>${pane.projectSource ? "Contact" : "Contact (optional)"}<input name="contact" maxlength="140" value="${escape(fields.contact)}" ${readonly} ${disabled}></label>
@@ -457,6 +483,7 @@ export function mountChicagoShotsQuotes(root, {
         projectId: project.id, clientContactId: project.clientContactId,
         projectUpdatedAt: project.updatedAt, title: project.title,
       };
+      entry.originalRequest = project.originalRequest;
       entry.projectBuyer = { client: project.buyer, contact: project.contact };
       entry.fields = { ...entry.fields, ...entry.projectBuyer };
       entry.kind = "create";

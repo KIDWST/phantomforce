@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - Read the original request while quoting a ChicagoShots job (build378).** The job-based quote editor can display the verified request's booking path, requested dates, venue, deliverables and brief. The quote keeps the owner's explicit terms, and manual or unavailable request sources leave the editor usable.
+
 - **December 13, 2026 - Recover expired ChicagoShots booking forms (public form and API).** The API distinguishes an unseen expired booking attempt from a saved original receipt. The public form refreshes the current questions without clearing answers and lets the visitor send again. An uncertain receipt still checks the exact original request.
 
 - **December 13, 2026 - Preserve the ChicagoShots sports booking path (build377).** Sports requests can keep the One game or League or tournament path used on the website. Requests shows that path beside the saved brief, and Studio counts the League or tournament requests over 30 days even with dates TBD. Earlier submissions and the distinct date-range count remain readable.

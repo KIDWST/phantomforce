@@ -1,5 +1,5 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261213-377";
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-377";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261213-378";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-378";
 
 const authHeaders = (json = false) => {
   const token = session.token();
@@ -71,13 +71,36 @@ export function sameQuoteProjectSource(saved, expected) {
     saved.projectUpdatedAt === expected.projectUpdatedAt && (expected.title === undefined || saved.title === expected.title);
 }
 
+const requestDate = value => typeof value === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(value) &&
+  Number.isFinite(Date.parse(value)) && new Date(value).toISOString().slice(0, 10) === value;
+const requestText = (value, limit) => typeof value === "string" && value.length <= limit &&
+  !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value);
+
+function checkedOriginalRequest(value) {
+  if (value === undefined) return undefined;
+  const unavailable = { status: "unavailable" };
+  if (!value || value.status !== "available") return unavailable;
+  const { sportsCoverage, dateStart, dateEnd, timeStart, location, deliverables, brief } = value;
+  if ((sportsCoverage !== undefined && sportsCoverage !== "single-game" && sportsCoverage !== "multi-date") ||
+      (dateStart !== undefined && !requestDate(dateStart)) || (dateEnd !== undefined && !requestDate(dateEnd)) ||
+      (dateStart && dateEnd && dateEnd < dateStart) ||
+      (timeStart !== undefined && (typeof timeStart !== "string" || !/^(?:[01]\d|2[0-3]):[0-5]\d$/u.test(timeStart))) ||
+      (location !== undefined && !requestText(location, 1000)) || (brief !== undefined && !requestText(brief, 6000)) ||
+      (deliverables !== undefined && (!Array.isArray(deliverables) || deliverables.length > 60 ||
+        !deliverables.every(item => requestText(item, 1000))))) return unavailable;
+  const details = { sportsCoverage, dateStart, dateEnd, timeStart, location, deliverables, brief };
+  return { status: "available", ...Object.fromEntries(Object.entries(details).filter(([, field]) => field !== undefined)) };
+}
+
 function checkedQuoteDraftProject(response, projectId) {
   const project = response?.project;
   if (response?.ok !== true || response.tenant_id !== chicagoShots || project?.id !== projectId ||
       !validQuoteProjectSource({ projectId: project.id, clientContactId: project.clientContactId,
         projectUpdatedAt: project.updatedAt, title: project.title }) ||
       !quoteText(project.buyer, 140) || !project.buyer.trim() || !quoteText(project.contact, 140)) throw invalidQuote();
-  return project;
+  const { id, title, updatedAt, clientContactId, buyer, contact } = project;
+  const originalRequest = checkedOriginalRequest(project.originalRequest);
+  return { id, title, updatedAt, clientContactId, buyer, contact, ...(originalRequest === undefined ? {} : { originalRequest }) };
 }
 
 function checkedQuoteInvoice(response) {

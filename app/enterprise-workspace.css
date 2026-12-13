@@ -685,6 +685,18 @@ html[data-command-os="2040"] body .phantom.command-os-enabled .dashboard-brief-m
 .cs-quote-receipt div { display: flex; flex-wrap: wrap; gap: 4px 9px; }
 .cs-quote-receipt dt { color: var(--pf-workspace-muted, #aaaab4); }
 .cs-quote-receipt dd { margin: 0; min-width: 0; }
+.cs-quote-request {
+  min-width: 0; padding: 9px 10px; overflow-wrap: anywhere; font-size: 13px;
+  border: 1px solid var(--pf-workspace-line, var(--line)); border-radius: 6px;
+}
+.cs-quote-request > summary { cursor: pointer; font-weight: 650; }
+.cs-quote-request > p { margin-top: 8px; color: var(--pf-workspace-muted, #aaaab4); }
+.cs-quote-request > dl { display: grid; gap: 8px; margin: 8px 0 0; }
+.cs-quote-request dt { font-weight: 650; }
+.cs-quote-request dd { margin: 2px 0 0; white-space: pre-wrap; }
+.cs-quotes .cs-quote-request > summary:focus-visible {
+  outline: 2px solid var(--pf-workspace-accent, #ff5a64); outline-offset: 2px;
+}
 .cs-quote-fields {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 10px;
 }

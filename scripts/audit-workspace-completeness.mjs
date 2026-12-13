@@ -619,13 +619,18 @@ let quoteInvoice=null,quoteInvoiceRequest=null;
 const quoteProjectDraftPath='/api/proposals/project-draft';
 const quoteDraftProject=deliveryRecord(quoteInvoiceProject.id,'project',quoteInvoiceProject.title,{
   status:'production',customer:'Older project display name',due:'2026-12-18',
-  clientContactId:workflowClientId,updatedAt:quoteInvoiceProject.updatedAt,
+  clientContactId:workflowClientId,updatedAt:quoteInvoiceProject.updatedAt,projectRequestSource:requestLinkSource,
 });
 const quoteDraftSibling={...quoteDraftProject,id:'00000000-0000-4000-8000-000000000093',
-  customer:'Different saved client',clientContactId:'00000000-0000-4000-8000-000000000094',due:'2026-12-15'};
+  customer:'Different saved client',clientContactId:'00000000-0000-4000-8000-000000000094',due:'2026-12-15',
+  projectRequestSource:undefined};
 const quoteDraftUnlinked={...quoteDraftProject,id:'00000000-0000-4000-8000-000000000095',
-  title:'Synthetic job with no linked client',customer:'',clientContactId:null,due:'2026-12-17'};
-let quoteDraftVersionChanged=false,quoteEmailDraftStale=false;
+  title:'Synthetic job with no linked client',customer:'',clientContactId:null,due:'2026-12-17',projectRequestSource:undefined};
+const quoteOriginalRequest={status:'available',sportsCoverage:'multi-date',
+  dateStart:'2027-01-10',dateEnd:'2027-03-14',timeStart:'10:00',location:'Synthetic venue B, Court 4',
+  deliverables:['One team recap','Sponsor interviews'],
+  brief:'Visitor wants both opening games. <b data-quote-fixture-markup>Keep this inline note literal.</b>'};
+let quoteDraftVersionChanged=false,quoteOriginalRequestUnavailable=false,quoteEmailDraftStale=false;
 const quoteEmailRecipient='synthetic-quote-buyer@example.test';
 const quoteEmailStaleMessage='The quote changed. Refresh and review the current version before preparing its email.';
 const quoteDraftSelection={projectId:quoteDraftProject.id,clientContactId:quoteDraftProject.clientContactId,
@@ -779,14 +784,18 @@ const server=createServer((req,res)=>{
      return json(200,{ok:true,tenant_id:tenant,document:document()});
    }
    if(chicagoProjectQuote&&u.pathname===quoteProjectDraftPath&&req.method==='GET'){
-     if(u.searchParams.get('tenant_id')!==tenant||u.searchParams.get('project_id')!==quoteDraftProject.id){
+     const project=[quoteDraftProject,quoteDraftSibling].find(row=>row.id===u.searchParams.get('project_id'));
+     if(u.searchParams.get('tenant_id')!==tenant||!project){
        protocolErrors.push('The quote composer must request the exact saved project and tenant.');
        return json(404,{ok:false,error:'synthetic_quote_project_invalid'});
      }
-     entry.fixture='chicagoshots-project-quote-context';
-     return json(200,{ok:true,tenant_id:tenant,project:{id:quoteDraftProject.id,title:quoteDraftProject.title,
-       clientContactId:quoteDraftProject.clientContactId,updatedAt:quoteDraftProject.updatedAt,
-       buyer:quoteAuditBuyer,contact:quoteAuditContact}});
+     const manual=project.id===quoteDraftSibling.id;
+     entry.fixture=manual?'chicagoshots-project-quote-manual':quoteOriginalRequestUnavailable
+       ?'chicagoshots-project-quote-request-unavailable':'chicagoshots-project-quote-context';
+     return json(200,{ok:true,tenant_id:tenant,project:{id:project.id,title:project.title,
+       clientContactId:project.clientContactId,updatedAt:project.updatedAt,
+       buyer:manual?project.customer:quoteAuditBuyer,contact:manual?'Different contact':quoteAuditContact,
+       ...(manual?{}:{originalRequest:quoteOriginalRequestUnavailable?{status:'unavailable'}:quoteOriginalRequest})}});
    }
    if(chicagoProjectQuote&&req.method==='GET'&&/^\/api\/proposals\/[^/]+\/email-draft$/u.test(u.pathname)){
      const version=quoteAuditRecord?.versions.find(candidate=>candidate.id===quoteAuditRecord.activeVersionId);
@@ -4251,12 +4260,15 @@ try{
   const status=target+' [data-project-quote-status]';
   const form='[data-cs-quote-project-form]';
   const field=name=>node(form+' [name="'+name+'"]');
+  const originalRequest=form+' [data-cs-quote-original-request]';
+  const requestSummary=originalRequest+' > summary';
   const onProjects="location.hash==='#page/business-projects'";
   const onMoney="location.hash==='#page/money'";
   const writes=()=>calls.slice(before).filter(call=>call.method!=='GET'&&
     (call.path===businessRecordsPath||/^\/api\/(?:proposals|invoices|finance)(?:\/|$)/u.test(call.path)));
   const contextReads=()=>calls.slice(before).filter(call=>call.fixture==='chicagoshots-project-quote-context');
-  quoteAuditRecord=null;quoteAuditRevisionNumber=0;quoteDraftVersionChanged=false;quoteEmailDraftStale=false;
+  quoteAuditRecord=null;quoteAuditRevisionNumber=0;quoteDraftVersionChanged=false;
+  quoteOriginalRequestUnavailable=false;quoteEmailDraftStale=false;
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
   await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+identity.key+'&projectQuote='+width+'#page/business-projects'});
   await until(onProjects+'&&'+node(select(quoteDraftProject))+'&&'+node(select(quoteDraftSibling)),
@@ -4290,12 +4302,33 @@ try{
   }
   for(const name of ['amount','scope','timeline'])assert.equal(await evaluate(field(name)+'.value'),'');
   assert.equal(await evaluate('document.activeElement==='+field('amount')),true);
+  assert.equal(await evaluate(node(requestSummary)+'.textContent.trim()'),'Original request');
+  assert.equal(await evaluate(node(originalRequest)+'.open'),false,'Original request starts collapsed');
+  await click(requestSummary);
+  await until(node(originalRequest)+'?.open','Opening Original request reveals the saved details');
+  const contextText=await evaluate(node(originalRequest)+'.innerText');
+  for(const text of ['League or tournament',quoteOriginalRequest.location,...quoteOriginalRequest.deliverables,quoteOriginalRequest.brief]){
+   assert.ok(contextText.includes(text),'Original request shows '+text);
+  }
+  assert.deepEqual(await evaluate('Array.from('+node(originalRequest)+'.querySelectorAll("time"), time=>time.dateTime)'),
+    [quoteOriginalRequest.dateStart,quoteOriginalRequest.dateEnd,quoteOriginalRequest.timeStart],
+    'The requested date range and start time are visible with their original machine-readable values');
+  assert.ok(!await evaluate(node(originalRequest+' [data-quote-fixture-markup]')),
+    'The original brief is shown as escaped text');
+  for(const name of ['amount','scope','timeline'])assert.equal(await evaluate(field(name)+'.value'),'');
+  const originalRequestCapture=await capture('chicagoshots-project-quote-request-'+width);
+  await click(requestSummary);
+  await until('!'+node(originalRequest)+'.open','The owner can fold Original request while typing');
   assert.deepEqual(writes(),[],'Opening the bound quote composer is read-only');
   const composerCapture=await capture('chicagoshots-project-quote-form-'+width);
   const terms={amount:'1250.37',currency:'CAD',scope:quoteAuditScope.join('\n'),timeline:quoteAuditTimeline};
   await evaluate('(()=>{for(const [name,value] of Object.entries('+JSON.stringify(terms)+')){const field='+
     node(form)+'.elements.namedItem(name);field.value=value;field.dispatchEvent(new Event("input",{bubbles:true}));}})()');
-  assert.deepEqual(writes(),[],'Entering quote terms is read-only before Save');
+  await click(requestSummary);
+  await until(node(originalRequest)+'?.open','The owner can refer to the request while entering terms');
+  for(const [name,value] of Object.entries(terms))assert.equal(await evaluate(field(name)+'.value'),value);
+  assert.equal(contextReads().length,1,'Opening the panel again uses the checked request already in the composer');
+  assert.deepEqual(writes(),[],'Reviewing the request and entering quote terms are read-only before Save');
   await click(form+' [type="submit"]');
   await until(node('[data-cs-quote-id] [data-cs-quote-project]')+
     '?.textContent.includes('+JSON.stringify(quoteDraftProject.title)+')&&!'+node(form),
@@ -4326,6 +4359,9 @@ try{
     'The draft previews the verified terms without editing the saved quote');
   for(const term of [...quoteAuditScope,quoteAuditTimeline]){
     assert.ok(fields.message.includes(term),'The email contains the exact saved quote terms');
+  }
+  for(const requestTerm of [quoteOriginalRequest.location,...quoteOriginalRequest.deliverables,quoteOriginalRequest.brief]){
+    assert.ok(!fields.message.includes(requestTerm),'The email excludes unquoted request details');
   }
   const mailto=new URL(await evaluate(node(emailLink)+'.getAttribute("href")'));
   assert.equal(mailto.protocol,'mailto:');
@@ -4364,10 +4400,35 @@ try{
   await until(onProjects+'&&'+node(action+':enabled'),'Back restores the same saved job in Projects');
   assert.ok(!await evaluate(node(detail(quoteDraftSibling))),'The other same-title job is never substituted');
   assert.equal(await evaluate('document.activeElement==='+node(target+' h2')),true);
+  const restoredProjectCapture=await capture('chicagoshots-project-quote-back-'+width);
+
+  if(width===1440){
+   quoteOriginalRequestUnavailable=true;
+   await click(action);
+   await until(onMoney+'&&'+node(form),'The quote composer works after the linked request becomes unavailable');
+   assert.equal(await evaluate(node(originalRequest)+'.open'),false);
+   await click(requestSummary);
+   await until(node(originalRequest)+'?.open&&'+node(originalRequest)+'.innerText.includes("Original request details are unavailable.")',
+     'An unavailable request shows a clear read-only message');
+   assert.ok(!await evaluate(node(originalRequest)+'.innerText.includes('+JSON.stringify(quoteOriginalRequest.location)+')'),
+     'An unavailable request cannot reuse the previous linked context');
+   for(const name of ['amount','scope','timeline'])assert.equal(await evaluate(field(name)+'.value'),'');
+   await evaluate('history.back()');
+   await until(onProjects+'&&'+node(action+':enabled'),'Back still restores the original saved job when its request is unavailable');
+   await click(select(quoteDraftSibling));
+   const manualAction=detail(quoteDraftSibling)+' [data-draft-project-quote]';
+   await until(node(manualAction+':enabled'),'The same-title manual job offers Draft quote');
+   await click(manualAction);
+   await until(onMoney+'&&'+node(form),'The manual job opens its own quote composer');
+   assert.equal(await evaluate(field('client')+'.value'),quoteDraftSibling.customer);
+   assert.ok(!await evaluate(node(originalRequest)),'A manual job without a linked request keeps the ordinary composer');
+   assert.ok(calls.slice(before).some(call=>call.fixture==='chicagoshots-project-quote-request-unavailable'));
+   assert.ok(calls.slice(before).some(call=>call.fixture==='chicagoshots-project-quote-manual'));
+  }
   assert.deepEqual(writes().map(call=>call.fixture),['chicagoshots-project-quote-created']);
   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
   results.push({scope:identity.key,width,route:'chicagoshots-project-quote',health:'passed',
-    screenshot:composerCapture,restoredProject:await capture('chicagoshots-project-quote-back-'+width)});
+    screenshot:composerCapture,originalRequest:originalRequestCapture,restoredProject:restoredProjectCapture});
  }
 
  if(chicagoQuoteFollowups)for(const [width,identity] of [[390,scopes[0]],[1440,firstProjectAdmin]]){

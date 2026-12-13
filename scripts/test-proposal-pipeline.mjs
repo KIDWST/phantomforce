@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 
 const root = new URL("../", import.meta.url);
 const read = (path) => readFileSync(new URL(path, root), "utf8");
@@ -69,6 +70,53 @@ const proposalRoutes = files.server.slice(proposalRouteStart, proposalRouteEnd);
 const joined = `${files.store}\n${proposalRoutes}\n${files.client}\n${files.workspaces}`;
 assert.doesNotMatch(joined, /provider_called:\s*true|outbound_action_executed:\s*true|public_exposure_changed:\s*true/iu, "Proposal pipeline must not perform external/provider/public actions.");
 assert.doesNotMatch(files.store, /fake email|fake phone|invent real/iu, "Proposal store must not seed fake contact details.");
+
+const tenant = "client-chicagoshots";
+const project = {
+  id: "573d7652-93b8-4ad3-ac8a-230fcb2b3c49",
+  clientContactId: "51aefcc2-fafa-4ef0-88c2-32f7a5a5af20",
+  updatedAt: "2026-12-13T14:00:00.000Z",
+  title: "Fixture tournament job", buyer: "Fixture league", contact: "Fixture organizer",
+};
+let currentProject = project;
+const createQuoteClient = runInNewContext(
+  files.client.replace(/^import [^\r\n]+/gm, "").replace(/^export /gm, "") + "\ncreateChicagoShotsQuoteClient;",
+  {
+    AbortSignal,
+    currentTenantId: () => tenant,
+    session: { token: () => "fixture-token", get: () => ({ sessionId: "fixture-session" }) },
+    fetch: async (path, options) => {
+      assert.equal(path, `/api/proposals/project-draft?tenant_id=${tenant}&project_id=${project.id}`);
+      assert.equal(options.method ?? "GET", "GET");
+      assert.equal(options.cache, "no-store");
+      return Response.json({ ok: true, tenant_id: tenant, project: currentProject });
+    },
+  },
+);
+const quoteClient = createQuoteClient({ isCurrent: () => true, signal: new AbortController().signal });
+const readDraft = async () => JSON.parse(JSON.stringify(await quoteClient.loadQuoteDraftProject(project.id)));
+assert.deepEqual(await readDraft(), project, "Standalone jobs and older responses remain usable.");
+const originalRequest = {
+  status: "available", sportsCoverage: "multi-date", dateStart: "2027-01-09", dateEnd: "2027-01-10",
+  timeStart: "10:00", location: "Fixture venue", deliverables: ["Recap", "Vertical clips"],
+  brief: "Film both dates.\nStart with the afternoon games.",
+};
+currentProject = { ...project, originalRequest };
+assert.deepEqual((await readDraft()).originalRequest, originalRequest, "Review context preserves the exact supported fields.");
+currentProject = { ...project, originalRequest: { ...originalRequest, contactEmail: "private@example.invalid" } };
+assert.equal((await readDraft()).originalRequest.contactEmail, undefined, "Unrecognized request fields are never trusted.");
+for (const badContext of [
+  { status: "future-state" },
+  { ...originalRequest, sportsCoverage: "other" },
+  { ...originalRequest, dateStart: "2027-02-30" },
+  { ...originalRequest, timeStart: "25:00" },
+  { ...originalRequest, deliverables: ["Recap", { text: "unsupported" }] },
+  { ...originalRequest, brief: "x".repeat(6001) },
+]) {
+  currentProject = { ...project, originalRequest: badContext };
+  assert.deepEqual(await readDraft(), { ...project, originalRequest: { status: "unavailable" } },
+    "Unverifiable review context does not block the saved buyer and job.");
+}
 
 console.log(JSON.stringify({
   ok: true,

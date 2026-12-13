@@ -20,7 +20,7 @@ export class ProjectQuoteSourceError extends Error {
 const quoteLabel = (value: string, length: number) =>
   value.replace(/[\u0000-\u001f\u007f]+/gu, " ").replace(/\s+/gu, " ").trim().slice(0, length).trim();
 
-export async function readProjectQuoteDraft(projectId: string) {
+export async function readProjectQuoteDraftWithJob(projectId: string) {
   const tenantId = CHICAGOSHOTS_TENANT_ID;
   const project = (await listBusinessRecords(tenantId)).find(row => row.id === projectId && row.kind === "project");
   if (!project?.clientContactId) {
@@ -37,9 +37,16 @@ export async function readProjectQuoteDraft(projectId: string) {
   const buyer = quoteLabel(client.organization ?? "", 140) || name;
   if (!buyer) throw new ProjectQuoteSourceError("quote_project_client_missing", 409, "Give the job's CRM client a buyer name before drafting a quote.");
   return {
-    id: project.id, title: quoteLabel(project.title, 180) || "Untitled job", updatedAt: project.updatedAt,
-    clientContactId: project.clientContactId, buyer, contact: buyer === name ? "" : name,
+    job: project,
+    project: {
+      id: project.id, title: quoteLabel(project.title, 180) || "Untitled job", updatedAt: project.updatedAt,
+      clientContactId: project.clientContactId, buyer, contact: buyer === name ? "" : name,
+    },
   };
+}
+
+export async function readProjectQuoteDraft(projectId: string) {
+  return (await readProjectQuoteDraftWithJob(projectId)).project;
 }
 
 export function sameProjectQuoteSelection(left: z.output<typeof ProjectQuoteSelection> | undefined,
