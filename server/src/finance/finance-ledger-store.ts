@@ -4,12 +4,12 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { listBusinessRecords } from "../business-workspaces/business-records.js";
-import { CHICAGOSHOTS_TENANT_ID, validBusinessTenant } from "../business-workspaces/business-scope.js";
+import { businessError, CHICAGOSHOTS_TENANT_ID, validBusinessTenant } from "../business-workspaces/business-scope.js";
 import {
   FinanceReceiptAttachmentInput, prepareReceiptAttachment, readReceiptAttachmentFile, readReceiptAttachmentMetadata, sameReceiptAttachment,
   writeReceiptAttachmentFile, type FinanceReceiptAttachment, type ReceiptAttachmentInput,
 } from "./finance-receipt-files.js";
-import { editInvoiceDraftRecord, getInvoiceDocument, InvoiceStoreError, withInvoiceDocumentLock, type Invoice } from "./invoice-store.js";
+import { editInvoiceDraftRecord, getInvoiceDocument, InvoiceStoreError, withInvoiceDocumentLock, withInvoiceStoreLock, type Invoice } from "./invoice-store.js";
 import { chicagoDate, recordedDate } from "./recorded-business-date.js";
 
 export type FinanceSource = "manual" | "file_import" | "provider_sync";
@@ -483,6 +483,32 @@ async function withTenantLock<T>(tenantId: string, operation: () => Promise<T>) 
   } finally {
     if (locks.get(key) === current) locks.delete(key);
   }
+}
+
+/** Hold the same finance locks as new evidence while saving a changed project client. */
+export async function withProjectClientFinanceLock<T>(options: {
+  tenantId: string;
+  actor: string;
+  ledgerRoot?: string;
+  invoicesRoot?: string;
+}, save: (verify: (projectId: string, clientContactId: string | null) => Promise<void>) => Promise<T>) {
+  const { tenantId, actor, ledgerRoot, invoicesRoot } = options;
+  return withTenantLock(tenantId, () => withInvoiceStoreLock(tenantId, () => save(async (projectId, clientContactId) => {
+    const strictRead = { strictScope: true, strictProjectEvidence: true };
+    const clientIds = await Promise.all([
+      getInvoiceDocument(tenantId, actor, invoicesRoot, strictRead).then(document => document.invoices
+        .filter(row => row.projectId === projectId && row.status !== "void")
+        .map(row => row.clientContactId)),
+      getFinanceLedger(tenantId, actor, ledgerRoot, strictRead).then(document => document.transactions
+        .filter(row => row.projectId === projectId && row.amountMinor < 0 && !row.testMode && !row.voidedAt)
+        .map(row => row.clientContactId)),
+    ]).catch(() => {
+      throw businessError("PROJECT_CLIENT_FINANCE_UNAVAILABLE", "Saved project financial records could not be verified. Try again before changing the client.", 503);
+    });
+    if (clientIds.flat().some(clientId => clientId && clientId !== clientContactId)) {
+      throw businessError("PROJECT_CLIENT_FINANCE_CONFLICT", "The selected client differs from the client on linked invoices or expenses. Review the project finances before changing the client.", 409);
+    }
+  })));
 }
 
 function audit(document: FinanceLedgerDocument, actor: string, transactionId: string | null,

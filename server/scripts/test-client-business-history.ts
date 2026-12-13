@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { createBusinessRecord } from "../src/business-workspaces/business-records.js";
+import { createBusinessRecord, updateBusinessRecord } from "../src/business-workspaces/business-records.js";
 import { readClientBusinessHistory } from "../src/business-workspaces/client-business-history.js";
 import { addFinanceTransaction, saveFinanceReceiptReference, setFinanceInvoiceMatch, voidFinanceTransaction } from "../src/finance/finance-ledger-store.js";
 import { createInvoice, setInvoiceStatus } from "../src/finance/invoice-store.js";
@@ -18,20 +18,23 @@ const invoicesRoot = join(root, "invoices");
 const ledgerRoot = join(root, "ledger");
 const invoiceScope = { tenantId, actor, root: invoicesRoot };
 const ledgerScope = { tenantId, actor, root: ledgerRoot };
-const read = () => readClientBusinessHistory({
-  tenantId, contactId, projectsRoot, invoicesRoot, ledgerRoot, asOf: new Date("2030-04-05T04:50:00Z"),
-});
+const asOf = new Date("2030-04-05T04:50:00Z");
+const read = () => readClientBusinessHistory({ tenantId, contactId, projectsRoot, invoicesRoot, ledgerRoot, asOf });
 
 try {
   assert.deepEqual(await read(), { projects: [], invoices: [] });
   const project = await createBusinessRecord(tenantId, {
     kind: "project", title: "Spring production", status: "complete", customer: "Same client", clientContactId: contactId,
     due: "2030-04-03", completedOn: "2030-04-04", notes: "PRIVATE_NOTES",
-  }, actor, projectsRoot, async () => true);
-  await createBusinessRecord(tenantId, {
-    kind: "project", title: "Future completion", status: "production", clientContactId: contactId,
+  }, actor, projectsRoot, async () => true, { asOf });
+  // Reopen after the completed date, then read this fixture at an earlier report cutoff.
+  const laterAsOf = new Date("2030-04-05T05:10:00Z");
+  const future = await createBusinessRecord(tenantId, {
+    kind: "project", title: "Future completion", status: "complete", clientContactId: contactId,
     due: "2030-04-09", completedOn: "2030-04-05",
-  }, actor, projectsRoot, async () => true);
+  }, actor, projectsRoot, async () => true, { asOf: laterAsOf });
+  await updateBusinessRecord(tenantId, future.id, { expectedVersion: future.version, status: "production" },
+    actor, projectsRoot, undefined, { asOf: laterAsOf });
   await createBusinessRecord(tenantId, {
     kind: "project", title: "Next production", status: "production", clientContactId: contactId, due: "2030-04-06",
   }, actor, projectsRoot, async () => true);
@@ -40,7 +43,7 @@ try {
   }, actor, projectsRoot, async () => true);
   await createBusinessRecord(tenantId, {
     kind: "project", title: "Previous production", status: "complete", clientContactId: contactId, completedOn: "2030-03-27",
-  }, actor, projectsRoot, async () => true);
+  }, actor, projectsRoot, async () => true, { asOf });
   await createBusinessRecord(tenantId, {
     kind: "project", title: "LEGACY_NAME_ONLY", status: "complete", customer: "Same client",
   }, actor, projectsRoot);

@@ -26,7 +26,7 @@ try {
   const clientContactId = randomUUID();
   const project = await createBusinessRecord(tenantId, {
     kind: "project", status: "complete", title: "Fixture tournament coverage", completedOn: "2030-04-04", clientContactId,
-  }, actor, projectRoot, async (scope, contact) => scope === tenantId && contact === clientContactId);
+  }, actor, projectRoot, async (scope, contact) => scope === tenantId && contact === clientContactId, { asOf });
   const wrongRecord = await createBusinessRecord(tenantId, { kind: "gear", status: "available", title: "Fixture tripod" }, actor, projectRoot);
   const foreignProject = await createBusinessRecord(otherTenantId, { kind: "project", title: "Foreign fixture project" }, actor, projectRoot);
   const attachment = { file_name: "Parking receipt.pdf", media_type: "application/pdf", content_base64: pdf.toString("base64") };

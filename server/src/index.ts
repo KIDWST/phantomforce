@@ -1270,12 +1270,20 @@ app.post("/api/business-workspaces/records/gear-import", async (request, reply) 
 });
 
 app.post("/api/business-workspaces/records", async (request, reply) => {
+  reply.header("Cache-Control", "private, no-store");
   const session = requireAccessSession(request, reply);
   if (!session) return reply;
   const { tenant_id, ...input } = (request.body ?? {}) as Record<string, unknown>;
   const tenantId = selectedBusinessTenant(session, tenant_id);
   if (!businessCanManage(session, tenantId)) return reply.code(403).send({ ok: false, error: "Business owner or administrator access is required." });
-  return { ok: true, tenant_id: tenantId, record: await createBusinessRecord(tenantId, input, session.userId || session.id) };
+  try {
+    return { ok: true, tenant_id: tenantId, record: await createBusinessRecord(tenantId, input, session.userId || session.id) };
+  } catch (error) {
+    if (error instanceof Error && "statusCode" in error && typeof error.statusCode === "number") {
+      return reply.code(error.statusCode).send({ ok: false, error: error.message, code: "code" in error ? error.code : undefined });
+    }
+    return reply.code(503).send({ ok: false, error: "The saved work record could not be confirmed." });
+  }
 });
 
 const completedWorkSubmittedBody = new WeakMap<FastifyRequest, unknown>();
@@ -1305,13 +1313,21 @@ app.post("/api/business-workspaces/projects/completed", {
 });
 
 app.patch("/api/business-workspaces/records/:id", async (request, reply) => {
+  reply.header("Cache-Control", "private, no-store");
   const session = requireAccessSession(request, reply);
   if (!session) return reply;
   const { tenant_id, ...input } = (request.body ?? {}) as Record<string, unknown>;
   const tenantId = selectedBusinessTenant(session, tenant_id);
   if (!businessCanManage(session, tenantId)) return reply.code(403).send({ ok: false, error: "Business owner or administrator access is required." });
-  return { ok: true, tenant_id: tenantId,
-    record: await updateBusinessRecord(tenantId, (request.params as { id: string }).id, input, session.userId || session.id) };
+  try {
+    return { ok: true, tenant_id: tenantId,
+      record: await updateBusinessRecord(tenantId, (request.params as { id: string }).id, input, session.userId || session.id) };
+  } catch (error) {
+    if (error instanceof Error && "statusCode" in error && typeof error.statusCode === "number") {
+      return reply.code(error.statusCode).send({ ok: false, error: error.message, code: "code" in error ? error.code : undefined });
+    }
+    return reply.code(503).send({ ok: false, error: "The project edit could not be confirmed. Refresh the saved record before trying again." });
+  }
 });
 
 const falconBroker = createFalconBroker({

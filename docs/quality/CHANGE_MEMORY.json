@@ -4,6 +4,29 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-project-corrections",
+      "status": "active",
+      "title": "Keep ChicagoShots completion dates and client links accurate",
+      "ownerDecision": "The owner's private records should reflect actual completed jobs and retain the correct client for saved billing evidence.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/business-workspaces/business-records.ts",
+          "pattern": "function assertProjectCompletionDate[\\s\\S]*chicagoDate\\(asOf\\)[\\s\\S]*function updateBusinessRecord[\\s\\S]*assertProjectCompletionDate[\\s\\S]*withProjectClientFinanceLock",
+          "description": "Project edits require real Chicago completion dates and verify changed client assignments."
+        },
+        {
+          "file": "server/src/finance/finance-ledger-store.ts",
+          "pattern": "function withProjectClientFinanceLock[\\s\\S]*withTenantLock[\\s\\S]*withInvoiceStoreLock[\\s\\S]*PROJECT_CLIENT_FINANCE_CONFLICT",
+          "description": "Changes to the project client serialize with newly recorded invoice or expense evidence."
+        },
+        {
+          "file": "app/js/business-hub.js",
+          "pattern": "PROJECT_CLIENT_FINANCE_CONFLICT[\\s\\S]*invoiceIssuanceToday\\(\\)[\\s\\S]*completedOn",
+          "description": "The editor explains finance conflicts and uses the Chicago date for completing work."
+        }
+      ]
+    },
+    {
       "id": "chicagoshots-assign-existing-expense",
       "status": "active",
       "title": "Assign already recorded ChicagoShots expenses to projects",

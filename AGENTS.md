@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - Project corrections (build326).** ChicagoShots asks for the actual completion date when closing a job. A client correction checks saved invoices and expenses before changing the project. Previously completed jobs retain their last completion date on reopening.
+
 - **December 12, 2026 - Assign existing expenses to projects (build325).** Accounting can find unassigned costs and link, move or unlink eligible transactions. The original amounts, currency, source and receipt stay on the expense. Project totals and Accounting exports follow the current link.
 
 - **December 12, 2026 - Project finances (build324).** ChicagoShots Projects shows issued invoices, matched payments, outstanding balances, linked expenses and receipt files for the selected job. Currency and source availability stay separate. Invoice links recheck the selected project.

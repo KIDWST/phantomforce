@@ -5,7 +5,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { chicagoDate } from "../finance/recorded-business-date.js";
+import { chicagoDate, recordedDate } from "../finance/recorded-business-date.js";
 import { CHICAGOSHOTS_TENANT_ID, businessError, businessProfile, validBusinessTenant } from "./business-scope.js";
 
 export const CHICAGOSHOTS_PROJECT_STAGES = ["draft", "briefing", "production", "editing", "review", "complete"] as const;
@@ -74,6 +74,7 @@ type Document = {
 const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../.local/business-workspaces");
 const locks = new Map<string, Promise<unknown>>();
 type ClientContactLookup = (tenantId: string, contactId: string) => Promise<boolean>;
+type ProjectCorrectionOptions = { asOf?: Date; ledgerRoot?: string; invoicesRoot?: string };
 type CompletedWorkContact = { id: string; orgId: string; name: string; organization: string | null; status: string; type: string; crmStage: string | null };
 type CompletedWorkContactLookup = (tenantId: string, contactId: string) => Promise<CompletedWorkContact | null>;
 
@@ -117,6 +118,26 @@ async function assertProjectFields(
   }
   if (clientContactId && !await lookup(tenantId, clientContactId)) {
     throw businessError("BUSINESS_CLIENT_NOT_FOUND", "Choose a saved CRM contact in this business.", 404);
+  }
+}
+
+function assertProjectCompletionDate(
+  tenantId: string, record: z.infer<typeof BusinessRecordInput>, supplied: string | null | undefined,
+  asOf: Date = new Date(), previous?: BusinessRecord,
+) {
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || record.kind !== "project") return;
+  const complete = record.status.toLowerCase() === "complete";
+  const previousDate = recordedDate(previous?.completedOn);
+  const newlyComplete = complete && previous && previous.status.toLowerCase() !== "complete";
+  if ((newlyComplete || (complete && previousDate && supplied === null)) && !supplied) {
+    throw businessError("PROJECT_COMPLETION_DATE_INVALID", "Enter the actual completion date for this project.", 400);
+  }
+  if (!supplied || (!newlyComplete && supplied === previous?.completedOn)) return;
+  if (!complete && !previousDate) {
+    throw businessError("PROJECT_COMPLETION_DATE_INVALID", "Mark this project Complete to record its first completion date.", 400);
+  }
+  if (supplied > chicagoDate(asOf)) {
+    throw businessError("PROJECT_COMPLETION_DATE_INVALID", "Choose today or an earlier completion date in Chicago.", 400);
   }
 }
 
@@ -250,12 +271,18 @@ export async function importBusinessGear(tenantId: string, input: unknown, actor
   });
 }
 
-export async function createBusinessRecord(tenantId: string, input: unknown, actor: string, root?: string, lookup: ClientContactLookup = savedClientContact) {
-  return (await createBusinessRecordOnce(tenantId, input, actor, undefined, root, lookup)).record;
+export async function createBusinessRecord(
+  tenantId: string, input: unknown, actor: string, root?: string, lookup: ClientContactLookup = savedClientContact,
+  options: Pick<ProjectCorrectionOptions, "asOf"> = {},
+) {
+  return (await createBusinessRecordOnce(tenantId, input, actor, undefined, root, lookup, options)).record;
 }
 // Public intake retries reuse a deterministic, tenant-scoped identifier under
 // the existing record lock. This creates a draft, never a paid commerce order.
-export async function createBusinessRecordOnce(tenantId: string, input: unknown, actor: string, intakeKey?: string, root?: string, lookup: ClientContactLookup = savedClientContact) {
+export async function createBusinessRecordOnce(
+  tenantId: string, input: unknown, actor: string, intakeKey?: string, root?: string,
+  lookup: ClientContactLookup = savedClientContact, options: Pick<ProjectCorrectionOptions, "asOf"> = {},
+) {
   const validation = BusinessRecordInput.safeParse(input);
   if (!validation.success) throw businessError("BUSINESS_RECORD_INVALID", "Check the record fields and try again.", 400);
   const parsed = validation.data;
@@ -266,6 +293,7 @@ export async function createBusinessRecordOnce(tenantId: string, input: unknown,
     const existing = intakeKey ? document.records.find((record) => record.id === id) : undefined;
     if (existing) return { record: existing, created: false };
     if (intakeKey && document.records.length >= 10_000) throw businessError("INQUIRY_QUEUE_FULL", "Please contact the shop directly.", 503);
+    assertProjectCompletionDate(tenantId, parsed, parsed.completedOn, options.asOf);
     await assertProjectFields(tenantId, parsed.kind, parsed, lookup);
     const record = initialBusinessRecord(parsed, id, tenantId, actor, new Date().toISOString());
     document.records.push(record);
@@ -333,11 +361,14 @@ export async function saveCompletedClientWork(options: {
   }, undefined, result => !result.created);
 }
 
-export async function updateBusinessRecord(tenantId: string, id: string, input: unknown, actor: string, root?: string, lookup: ClientContactLookup = savedClientContact) {
+export async function updateBusinessRecord(
+  tenantId: string, id: string, input: unknown, actor: string, root?: string,
+  lookup: ClientContactLookup = savedClientContact, options: ProjectCorrectionOptions = {},
+) {
   const validation = BusinessRecordPatch.safeParse(input);
   if (!validation.success) throw businessError("BUSINESS_RECORD_INVALID", "Check the record fields and try again.", 400);
   const patch = validation.data;
-  return mutate(tenantId, root, async (document) => {
+  const save = (verifyClientLink?: (projectId: string, clientContactId: string | null) => Promise<void>) => mutate(tenantId, root, async (document) => {
     const index = document.records.findIndex((record) => record.id === id);
     if (index < 0) throw businessError("BUSINESS_RECORD_NOT_FOUND", "Record not found in this business.", 404);
     const previous = document.records[index];
@@ -348,10 +379,21 @@ export async function updateBusinessRecord(tenantId: string, id: string, input: 
     const record = { ...previous, ...changes, metadata: { ...previous.metadata, ...changes.metadata },
       version: previous.version + 1, updatedAt: new Date().toISOString(), updatedBy: actor };
     assertWorkflowPolicy(record, tenantId);
-    await assertProjectFields(tenantId, previous.kind, changes, lookup);
+    assertProjectCompletionDate(tenantId, record, changes.completedOn, options.asOf, previous);
+    const clientLinkChanged = changes.clientContactId !== undefined && changes.clientContactId !== (previous.clientContactId ?? null);
+    const projectFields = tenantId === CHICAGOSHOTS_TENANT_ID && previous.kind === "project" && !clientLinkChanged
+      ? { ...changes, clientContactId: undefined } : changes;
+    await assertProjectFields(tenantId, previous.kind, projectFields, lookup);
+    if (verifyClientLink && changes.clientContactId !== undefined && clientLinkChanged) {
+      await verifyClientLink(previous.id, changes.clientContactId);
+    }
     document.records[index] = record;
     return record;
   });
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || patch.clientContactId === undefined) return save();
+  // Load the finance fence lazily because finance writes already use these project records.
+  const { withProjectClientFinanceLock } = await import("../finance/finance-ledger-store.js");
+  return withProjectClientFinanceLock({ tenantId, actor, ledgerRoot: options.ledgerRoot, invoicesRoot: options.invoicesRoot }, save);
 }
 
 /** Server-only immutable request link. Generic record input/patch schemas deliberately cannot set it. */

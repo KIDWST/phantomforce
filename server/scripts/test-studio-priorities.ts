@@ -17,11 +17,10 @@ const invoicesRoot = join(root, "invoices");
 const ledgerRoot = join(root, "ledger");
 const invoiceScope = { tenantId, actor, root: invoicesRoot };
 const ledgerScope = { tenantId, actor, root: ledgerRoot };
-const read = (canManageBilling = true) => readStudioPriorities({
-  asOf: new Date("2030-04-05T04:50:00Z"), canManageBilling, projectsRoot, invoicesRoot, ledgerRoot,
-});
+const asOf = new Date("2030-04-05T04:50:00Z");
+const read = (canManageBilling = true) => readStudioPriorities({ asOf, canManageBilling, projectsRoot, invoicesRoot, ledgerRoot });
 const project = (title: string, status: string, details: object = {}) =>
-  createBusinessRecord(tenantId, { kind: "project", title, status, ...details }, actor, projectsRoot, async () => true);
+  createBusinessRecord(tenantId, { kind: "project", title, status, ...details }, actor, projectsRoot, async () => true, { asOf });
 const invoice = (status: InvoiceStatus, dueDate: string, currency = "USD", amount = 25_001) =>
   createInvoice({ ...invoiceScope, invoice: {
     clientName: "PRIVATE_INVOICE_CLIENT", status, issueDate: "2030-03-20", dueDate, currency,

@@ -70,7 +70,7 @@ try {
 
   const reopened = await updateBusinessRecord(tenantId, record.id, {
     expectedVersion: 1, title: "Edited fixture project", status: "production", clientContactId: null, completedOn: null,
-  }, "other-manager", root);
+  }, "other-manager", root, undefined, { ledgerRoot: join(root, "ledger"), invoicesRoot: join(root, "invoices"), asOf });
   assert.equal(reopened.version, 2);
   await createBusinessRecord(tenantId, { kind: "project", title: "Separate fixture project" }, actor, root);
   const laterBytes = await readFile(documentPath);

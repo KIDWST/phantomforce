@@ -27,7 +27,7 @@ const read = (projectId: string, at = asOf) =>
   readChicagoShotsProjectFinances({ projectsRoot, invoicesRoot, ledgerRoot, asOf: at, projectId });
 const newProject = (title: string) => createBusinessRecord(tenantId, {
   kind: "project", status: "complete", title, customer: "Same fixture client", completedOn: date,
-}, actor, projectsRoot);
+}, actor, projectsRoot, undefined, { asOf });
 
 try {
   const project = await newProject("Selected project");

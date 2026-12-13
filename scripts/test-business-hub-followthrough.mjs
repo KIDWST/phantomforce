@@ -1,5 +1,5 @@
 // Actual Hub and native record/project stores over owned synthetic loopback HTTP.
-import assert from'node:assert/strict';import{spawn}from'node:child_process';import{existsSync,mkdirSync,readFileSync,writeFileSync,mkdtempSync}from'node:fs';import{tmpdir}from'node:os';import{createHash}from'node:crypto';import{createServer}from'node:http';import path from'node:path';import{fileURLToPath}from'node:url';import{register}from'tsx/esm/api';import Fastify from 'fastify';
+import assert from'node:assert/strict';import{spawn}from'node:child_process';import{existsSync,mkdirSync,readFileSync,writeFileSync,mkdtempSync}from'node:fs';import{tmpdir}from'node:os';import{createHash,randomUUID}from'node:crypto';import{createServer}from'node:http';import path from'node:path';import{fileURLToPath}from'node:url';import{register}from'tsx/esm/api';import Fastify from 'fastify';
 const unregister=register(),{createBusinessRecord,listBusinessRecords,updateBusinessRecord}=await import('../server/src/business-workspaces/business-records.ts'),{createProjectBookingStore}=await import('../server/src/business-workspaces/project-booking-storage.ts'),{createProjectBookingService}=await import('../server/src/business-workspaces/project-booking-service.ts');
 const repo=fileURLToPath(new URL('../',import.meta.url)),artifacts=path.join(repo,'tmp/business-followthrough',new Date().toISOString().replace(/[:.]/gu,'-')),privateRoot=mkdtempSync(path.join(tmpdir(),'pf-followthrough-')),tenant='client-chicagoshots',actor={tenantId:tenant,userId:'synthetic-owner',authSessionId:'synthetic-session'},now=Date.parse('2026-12-07T16:00Z'),encryption=async()=>({secret:'synthetic-'.repeat(12),keyId:'synthetic'});mkdirSync(artifacts,{recursive:true});
 const projectService=createProjectBookingService({store:createProjectBookingStore({root:path.join(privateRoot,'projects'),encryption,authorize:()=>true}),now:()=>now}),form=(await projectService.publicForm()).form;const request=await projectService.submit({idempotencyKey:'synthetic-followthrough-project',formId:form.formId,formVersion:form.version,formDigest:form.digest,answers:{project_type:'Sports or athlete',project_brief:'FULL ORIGINAL PRIVATE BRIEF <img src=x onerror=alert(1)>',name:'Synthetic client',email:'synthetic@example.test',date_start:'2027-01-03',date_end:'2027-01-05'},website:'',startedAt:now-10000,attribution:{}});
@@ -17,6 +17,20 @@ const financeRequests = [];
 let financeMode = 'ready', canManageRecords = true, holdReceipt = false;
 let releaseFinance, releaseReceipt, financedProject, emptyProject;
 const receiptPath = '/api/finance/transactions/' + expenseId + '/receipt/file';
+const recordsRoot = path.join(privateRoot,'records');
+const correctionLedgerRoot = path.join(privateRoot,'correction-ledger');
+const unavailableLedgerRoot = path.join(privateRoot,'unavailable-ledger');
+const correctionInvoicesRoot = path.join(privateRoot,'correction-invoices');
+const originalClientId = '7a0bd521-b5cf-43ba-8359-7cb04f3a8e2e';
+const correctedClientId = '6ecece07-6a08-4654-ae63-409c4dc64a0e';
+const contacts = [
+ {id:originalClientId,ws:tenant,name:'Saved billing client',organization:'Fixture field operations'},
+ {id:correctedClientId,ws:tenant,name:'New project client',organization:'Fixture production'},
+];
+const lookupContact = async (businessId,id) => businessId === tenant && contacts.some(row=>row.id===id);
+const {recordFinanceExpense} = await import('../server/src/finance/finance-ledger-store.ts');
+const {chicagoDate} = await import('../server/src/finance/recorded-business-date.ts');
+
 
 function projectFinances(projectId, state = 'ready') {
  const envelope = {ok:true,tenant_id:tenant,project_id:projectId,today:'2026-12-12'};
@@ -80,7 +94,18 @@ qa.mount();</script>`);return;}
    return json(200,projectFinances(projectId,financeMode));
  }
  if(u.pathname==='/api/business-workspaces/records'){if(mode==='plans-fail'&&req.method==='GET')return json(503,{ok:false});if(req.method==='POST'){if(mode==='fail')return json(503,{ok:false});const record=await createBusinessRecord(tenant,payload,actor.userId,path.join(privateRoot,'records'));if(mode==='held'){res.writeHead(200,{'content-type':'application/json'});res.flushHeaders();held=()=>{if(!res.destroyed)res.end(JSON.stringify({ok:true,tenant_id:tenant,record}));};return;}return json(200,{ok:true,tenant_id:tenant,record});}return json(200,{ok:true,tenant_id:tenant,canManage:canManageRecords,records:await listBusinessRecords(tenant,path.join(privateRoot,'records'))});}
- if(u.pathname.startsWith('/api/business-workspaces/records/')&&req.method==='PATCH'){const record=await updateBusinessRecord(tenant,u.pathname.split('/').at(-1),payload,actor.userId,path.join(privateRoot,'records'));return json(200,{ok:true,tenant_id:tenant,record});}
+ if(u.pathname==='/orgs/'+tenant+'/crm')return json(200,{ok:true,tenant_id:tenant,contacts});
+ if(u.pathname.startsWith('/api/business-workspaces/records/')&&req.method==='PATCH'){
+   try{
+     const record=await updateBusinessRecord(tenant,u.pathname.split('/').at(-1),payload,actor.userId,recordsRoot,lookupContact,{
+       ledgerRoot:mode==='financial-outage'?unavailableLedgerRoot:correctionLedgerRoot,invoicesRoot:correctionInvoicesRoot,
+     });
+     return json(200,{ok:true,tenant_id:tenant,record});
+   }catch(error){
+     if(Number.isInteger(error?.statusCode))return json(error.statusCode,{ok:false,error:error.message,code:error.code});
+     throw error;
+   }
+ }
  if(u.pathname.startsWith('/api/business-workspaces/project-handoff')){const r=await native.inject({method:req.method,url:u.pathname+u.search,headers:{...req.headers,origin:'https://app.phantomforce.online'},...(payload?{payload}:{})});if(mode==='plan-lost'&&req.method==='POST'){writeFileSync(path.join(artifacts,'native-handoff-reply.json'),JSON.stringify({status:r.statusCode,body:r.body},null,2));if(r.statusCode===200)return json(503,{ok:false});}res.writeHead(r.statusCode,{'content-type':'application/json','cache-control':'private, no-store'});res.end(r.body);return;}
  if(u.pathname.startsWith('/api/business-workspaces/project-booking')){if(mode==='deny'){res.writeHead(403,{'content-type':'text/html'});res.flushHeaders();held=()=>{if(!res.destroyed)res.end('<html>PRIVATE</html>');};return;}const id=u.pathname.slice('/api/business-workspaces/project-booking/submissions/'.length);if(u.pathname.startsWith('/api/business-workspaces/project-booking/submissions/'))return json(200,{ok:true,tenant_id:tenant,canManage:true,...await projectService.detail(actor,id)});return json(200,{ok:true,tenant_id:tenant,canManage:true,...await projectService.status(actor,Number(u.searchParams.get('offset')||0))});}
  return json(503,{ok:false,error:'synthetic_fixture_unavailable'});
@@ -204,6 +229,169 @@ mode='deny';await evaluate('document.querySelector("[data-incoming-refresh]").cl
  check(await evaluate(`!!document.querySelector('[data-business-record-detail]')&&!${panel}`)&&financeRequests.length===beforeReadOnly,
    'Member can inspect the project but sends no finance request and sees no finance view');
  check(financeRequests.every(entry=>entry.method==='GET'),'Project finances and receipt UI perform only reads');
+
+ // Owner corrections use the actual isolated Projects and expense stores.
+ canManageRecords = true;
+ const priorCompletion = '2024-08-15', correctedCompletion = '2024-08-16';
+ const editable = await createBusinessRecord(tenant,{
+   kind:'project',status:'draft',title:'Fixture active project',clientContactId:originalClientId,
+ },actor.userId,recordsRoot,lookupContact);
+ const completed = await createBusinessRecord(tenant,{
+   kind:'project',status:'complete',title:'Fixture reopen and finish',completedOn:priorCompletion,
+ },actor.userId,recordsRoot,lookupContact);
+ const guarded = await createBusinessRecord(tenant,{
+   kind:'project',status:'complete',title:'Fixture legacy completed job',clientContactId:originalClientId,
+ },actor.userId,recordsRoot,lookupContact);
+ await recordFinanceExpense({tenantId:tenant,actor:actor.userId,root:correctionLedgerRoot,projectRoot:recordsRoot,input:{
+   tenant_id:tenant,request_id:randomUUID(),description:'Fixture expense with saved client',amount_minor:6525,
+   spent_on:priorCompletion,currency:'USD',category:'Travel',project_id:guarded.id,
+ }});
+ mkdirSync(unavailableLedgerRoot,{recursive:true});
+ writeFileSync(path.join(unavailableLedgerRoot,tenant+'.json'),'{unavailable synthetic ledger');
+
+ const editor = "document.querySelector('[data-business-editor]')";
+ const field = name => `${editor}?.elements.namedItem(${JSON.stringify(name)})`;
+ const formError = `${editor}?.querySelector('[data-business-form-error]')`;
+ const reloadRecord = "document.querySelector('[data-business-reload-record-slot]:not([hidden]) [data-business-reload-record]')";
+ const openEdit = id => `document.querySelector('[data-edit-record="${id}"]').click()`;
+ const saveEditor = `${editor}.requestSubmit()`;
+ const setField=(name,value)=>`{
+   const input=${field(name)};
+   input.value=${JSON.stringify(value)};
+   input.dispatchEvent(new Event(input.tagName==='SELECT'?'change':'input',{bubbles:true}));
+ }`;
+ const recordPatches = id => requests.filter(entry=>entry.method==='PATCH' && entry.path==='/api/business-workspaces/records/'+id);
+ const readProject = async id => (await listBusinessRecords(tenant,recordsRoot)).find(row=>row.id===id);
+ const exactToday = chicagoDate(new Date());
+
+ await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'Pacific/Kiritimati'});
+ await visit('projects',390);
+ await evaluate(selectProject(editable.id));
+ await evaluate(openEdit(editable.id));
+ await until(`!${field('clientContactId')}?.disabled && ${field('clientContactId')}?.options.length>=3`);
+ check(await evaluate(`!${field('completedOn')} || ${field('completedOn')}.disabled || !!${field('completedOn')}.closest('[hidden]')`),
+   'An active job with no completion history does not offer an actual completion date');
+ await evaluate(setField('clientContactId',correctedClientId));
+ await evaluate(saveEditor);
+ await until(`!${editor}`);
+ check((await readProject(editable.id)).clientContactId===correctedClientId&&
+   !Object.hasOwn(recordPatches(editable.id).at(-1).body,'completedOn'),
+   'An unbilled active job can change its client without inventing a completion date');
+
+ const statusFilter = "document.querySelector('[data-business-filter]')";
+ const reopenAction = "document.querySelector('[data-reopen-project]')";
+ await evaluate(`{${statusFilter}.value='complete';${statusFilter}.dispatchEvent(new Event('change',{bubbles:true}))}`);
+ await evaluate(selectProject(completed.id));
+ await until(`!!${reopenAction}`);
+ await evaluate(`${reopenAction}.click()`);
+ await until(`!!${field('completedOn')}`);
+ check(await evaluate(`${field('completedOn')}.value==='${priorCompletion}' && !${field('completedOn')}.required &&
+   /last completed/i.test(${field('completedOn')}.closest('label').textContent)&&
+   ${editor}.closest('.business-editor').textContent.includes('Reopen for review')`),
+   'Reopen for review shows the previous actual date as history before saving');
+ await evaluate("document.querySelector('[data-business-cancel]').click()");
+ check(recordPatches(completed.id).length===0&&await evaluate(`!${editor}&&!!${reopenAction}`),
+   'Cancel closes the reopen editor and leaves the completed job untouched');
+ await evaluate(`${reopenAction}.click()`);
+ await evaluate(saveEditor);
+ await until(`!${editor}&&${statusFilter}.value==='review'&&
+   document.querySelector('[data-business-record-detail]')?.dataset.businessRecordDetail==='${completed.id}'`);
+ const reopened = await readProject(completed.id);
+ const reopenPatch = recordPatches(completed.id).at(-1).body;
+ check(reopened.status==='review'&&reopened.completedOn===priorCompletion&&
+   reopenPatch.status==='review'&&reopenPatch.expectedVersion===completed.version&&
+   !Object.hasOwn(reopenPatch,'completedOn'),
+   'Saving the native reopen editor preserves the last date and keeps the selected job visible outside the Completed filter');
+
+ await evaluate(openEdit(reopened.id));
+ check(await evaluate(`${field('completedOn')}.value==='${priorCompletion}' && !${field('completedOn')}.required &&
+   /last completed/i.test(${field('completedOn')}.closest('label').textContent)`),
+   'A reopened job preserves its earlier actual date and shows it as the last completion');
+ const historicCorrection = '2024-08-14';
+ await evaluate(setField('completedOn',historicCorrection));
+ await evaluate(saveEditor);
+ await until(`!${editor}`);
+ const correctedHistory = await readProject(reopened.id);
+ check(correctedHistory.status==='review'&&correctedHistory.completedOn===historicCorrection,
+   'Editing a reopened job can correct the last completion without changing its active stage');
+ const reopenedBefore = recordPatches(reopened.id).length;
+ await evaluate(`document.querySelector('[data-advance-record="${reopened.id}"]').click()`);
+ await until(`!!${field('completedOn')}`);
+ check(await evaluate(`${field('completedOn')}.value==='' && ${field('completedOn')}.required &&
+   ${field('completedOn')}.max==='${exactToday}'`)&&recordPatches(reopened.id).length===reopenedBefore,
+   'Marking a reopened job Complete requires a fresh explicit date using the Chicago day cutoff');
+ await evaluate(saveEditor);
+ await evaluate(setField('completedOn','2999-01-01'));
+ await evaluate(saveEditor);
+ await pause(120);
+ check(await evaluate(`!!${editor}`)&&recordPatches(reopened.id).length===reopenedBefore,
+   'Blank and future completion dates send no PATCH from the editor');
+ await evaluate(setField('completedOn',correctedCompletion));
+ await evaluate(`${field('completedOn')}.blur()`);
+ check(await evaluate(scrollCheck),'Mobile completion editor fits the work view');
+ await shot('project-completion-390','[data-business-editor]');
+ await evaluate(saveEditor);
+ await until(`!${editor}`);
+ const finished = await readProject(reopened.id);
+ check(finished.status==='complete'&&finished.completedOn===correctedCompletion&&
+   recordPatches(reopened.id).at(-1).body.completedOn===correctedCompletion,
+   'Finishing the reopened job saves the chosen actual date on the original project');
+
+ await visit('projects',1440);
+ await evaluate(selectProject(guarded.id));
+ await evaluate(openEdit(guarded.id));
+ await until(`!${field('clientContactId')}?.disabled && ${field('clientContactId')}?.value==='${originalClientId}'`);
+ check(await evaluate(`${field('completedOn')}.value==='' && !${field('completedOn')}.required`),
+   'An existing completed job with a missing date still allows a notes correction');
+ await evaluate(setField('notes','Fixture note entered before financial check'));
+ await evaluate(setField('clientContactId',correctedClientId));
+ await evaluate(saveEditor);
+ await until(`!!${formError}?.textContent.trim()`);
+ check(await evaluate(`/invoice|expense|financial/i.test(${formError}.textContent)&&
+   ${field('notes')}.value.includes('before financial check')&&${field('clientContactId')}.value==='${correctedClientId}'&&!${reloadRecord}`)&&
+   (await readProject(guarded.id)).clientContactId===originalClientId,
+   'Conflicting financial client evidence keeps the existing client, explains the conflict and retains typed edits');
+ check(await evaluate(scrollCheck),'Desktop client conflict editor fits the work view');
+ await shot('project-client-conflict-1440','[data-business-editor]');
+ mode = 'financial-outage';
+ const guardedAfterConflict = recordPatches(guarded.id).length;
+ await evaluate(saveEditor);
+ await until(`!document.querySelector('[data-business-editor] button[type=submit]')?.disabled`);
+ check(recordPatches(guarded.id).length===guardedAfterConflict+1 &&
+   await evaluate(`/verify|unavailable|could not (be )?check/i.test(${formError}.textContent) && ${field('notes')}.value.includes('before financial check')`)&&
+   (await readProject(guarded.id)).clientContactId===originalClientId,
+   'Unavailable financial evidence retains the draft and rejects the proposed reassignment');
+ mode = 'good';
+ await evaluate(setField('clientContactId',originalClientId));
+ await evaluate(saveEditor);
+ await until(`!${editor}`);
+ const notesOnly = await readProject(guarded.id);
+ check(notesOnly.notes==='Fixture note entered before financial check'&&notesOnly.clientContactId===originalClientId&&
+   notesOnly.completedOn==null&& !Object.hasOwn(recordPatches(guarded.id).at(-1).body,'completedOn')&&
+   !Object.hasOwn(recordPatches(guarded.id).at(-1).body,'clientContactId'),
+   'Restoring the saved client lets unrelated notes save on older completed work with no date');
+
+ await evaluate(openEdit(guarded.id));
+ await evaluate(setField('notes','Fixture stale editor draft'));
+ const savedByOther = await updateBusinessRecord(tenant,guarded.id,{
+   expectedVersion:notesOnly.version,notes:'Fixture latest saved by another editor',
+ },actor.userId,recordsRoot,lookupContact);
+ await evaluate(saveEditor);
+ await until(`!!${reloadRecord}`);
+ check(await evaluate(`${field('notes')}.value==='Fixture stale editor draft' &&
+    document.querySelector('[data-business-editor] button[type=submit]').disabled`)&&
+   (await readProject(guarded.id)).notes===savedByOther.notes,
+   'A genuine stale record is distinguished from a client conflict and retains unsaved fields');
+ await evaluate(`${reloadRecord}.click()`);
+ await until(`${field('notes')}?.value==='Fixture latest saved by another editor'`);
+ await evaluate(setField('notes','Fixture reviewed correction'));
+ await evaluate(setField('completedOn',correctedCompletion));
+ await evaluate(saveEditor);
+ await until(`!${editor}`);
+ const reviewed = await readProject(guarded.id);
+ check(reviewed.notes==='Fixture reviewed correction'&&reviewed.completedOn===correctedCompletion&&
+   recordPatches(guarded.id).at(-1).body.expectedVersion===savedByOther.version,
+   'Explicit reload adopts the saved revision before applying a reviewed notes and completion-date correction');
 
  check(!blocked.length&&!cdp.errors.length&&requests.filter(r=>r.path.startsWith('/api/business-workspaces/project-booking')).every(r=>r.method==='GET'),'owned loopback only; read-only project projection and no browser/provider errors');console.log(JSON.stringify({ok:true,checks,artifacts,syntheticOnly:true,actualRecordAndProjectStores:true}));
 }catch(error){if(cdp)try{await shot('failure');writeFileSync(path.join(artifacts,'failure.json'),JSON.stringify(await evaluate('({text:document.body.textContent})'),null,2));}catch{}throw error;}finally{held?.();releaseFinance?.();releaseReceipt?.();cdp?.close();browser?.kill();await new Promise(r=>server.close(r));await native.close();unregister();}

@@ -74,6 +74,7 @@ assert.equal((await listBusinessRecords("casescope", root))[0].title, "Lower cas
 
 const projectsRoot = join(root, "project-clients");
 const projectTenant = "client-chicagoshots";
+const projectFinanceRoots = { ledgerRoot: join(root, "test-project-ledger"), invoicesRoot: join(root, "test-project-invoices") };
 const clientContactId = randomUUID();
 const otherTenantContactId = randomUUID();
 const lookupCalls: string[][] = [];
@@ -109,7 +110,8 @@ assert.deepEqual([reopened.version, reopened.status, reopened.clientContactId, r
 assert.equal(lookupCalls.length, lookupsBeforeConflict, "An unrelated update preserves a link without consulting CRM.");
 const edited = await updateBusinessRecord(projectTenant, project.id, { expectedVersion: 2, completedOn: "2024-03-01" }, "owner", projectsRoot, lookupContact);
 assert.equal(edited.completedOn, "2024-03-01");
-const cleared = await updateBusinessRecord(projectTenant, project.id, { expectedVersion: 3, clientContactId: null, completedOn: null }, "owner", projectsRoot, lookupContact);
+const cleared = await updateBusinessRecord(projectTenant, project.id, { expectedVersion: 3, clientContactId: null, completedOn: null },
+  "owner", projectsRoot, lookupContact, projectFinanceRoots);
 assert.deepEqual([cleared.clientContactId, cleared.completedOn, cleared.customer], [null, null, project.customer]);
 
 const credentials = { root: join(root, "credentials"), env: { PHANTOMFORCE_SESSION_SECRET: "isolated-test-encryption-secret-over-32-characters", OPENROUTER_API_KEY: "owner-only-test-key-123456789" } };

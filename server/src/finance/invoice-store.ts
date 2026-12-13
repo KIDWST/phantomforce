@@ -387,7 +387,7 @@ export async function getInvoiceDocument(tenantId: string, actor = "system", roo
   return (await readDocument(tenantId, root, options)) ?? defaultDocument(tenantId, actor);
 }
 
-async function withTenantLock<T>(tenantId: string, operation: () => Promise<T>) {
+export async function withInvoiceStoreLock<T>(tenantId: string, operation: () => Promise<T>) {
   const key = safeTenantId(tenantId);
   const previous = locks.get(key) ?? Promise.resolve();
   const current = previous.catch(() => undefined).then(operation);
@@ -397,7 +397,7 @@ async function withTenantLock<T>(tenantId: string, operation: () => Promise<T>) 
 
 /** Ledger callers acquire their lock first and hold the invoice snapshot until their write commits. */
 export async function withInvoiceDocumentLock<T>(tenantId: string, actor: string, root: string | undefined, use: (document: InvoiceDocument) => Promise<T>) {
-  return withTenantLock(tenantId, async () => use(await getInvoiceDocument(tenantId, actor, root, { strictScope: true })));
+  return withInvoiceStoreLock(tenantId, async () => use(await getInvoiceDocument(tenantId, actor, root, { strictScope: true })));
 }
 
 function audit(document: Pick<InvoiceDocument, "tenantId" | "audit">, actor: string, invoiceId: string | null, eventType: InvoiceAuditEntry["eventType"], summary: string) {
@@ -407,7 +407,7 @@ function audit(document: Pick<InvoiceDocument, "tenantId" | "audit">, actor: str
 type InvoiceMutation<T> = { changed: boolean; result: T };
 
 async function mutate<T>(tenantId: string, actor: string, operation: (document: Omit<InvoiceDocument, "checksum">) => InvoiceMutation<T> | Promise<InvoiceMutation<T>>, root?: string, readOptions?: InvoiceReadOptions) {
-  return withTenantLock(tenantId, async () => {
+  return withInvoiceStoreLock(tenantId, async () => {
     const current = await getInvoiceDocument(tenantId, actor, root, readOptions);
     const working: Omit<InvoiceDocument, "checksum"> = {
       schemaVersion: 1, tenantId: current.tenantId, version: current.version + 1, counter: current.counter,
