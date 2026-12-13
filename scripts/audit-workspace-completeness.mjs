@@ -47,6 +47,7 @@ const documentInvoiceReview=process.argv.includes('--document-invoice-review');
 const invoiceOriginalMode=process.argv.includes('--invoice-original');
 const nativeInvoiceImport=process.argv.includes('--native-invoice-import');
 const invoiceCompletedWork=process.argv.includes('--invoice-completed-work');
+const chicagoInvoiceEmail=process.argv.includes('--chicagoshots-invoice-email');
 const chicagoQuoteFollowups=process.argv.includes('--chicagoshots-quote-followups');
 const studioQuoteFollowups=process.argv.includes('--chicagoshots-studio-quote-followups');
 const chicagoProjectQuote=process.argv.includes('--chicagoshots-project-quote');
@@ -54,7 +55,7 @@ const chicagoQuoteInvoicing=process.argv.includes('--chicagoshots-quote-invoicin
 const chicagoQuotes=process.argv.includes('--chicagoshots-quotes')||chicagoQuoteInvoicing;
 const firstProjectMember={...scopes[0],key:'chicagoshots-member',orgRole:'member'};
 const firstProjectAdmin={...scopes[0],key:'chicagoshots-admin',orgRole:'admin'};
-const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview||invoiceOriginalMode||nativeInvoiceImport||invoiceCompletedWork||verifiedPaidInvoices||chicagoQuotes||chicagoProjectQuote||chicagoQuoteFollowups||studioQuoteFollowups?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
+const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview||invoiceOriginalMode||nativeInvoiceImport||invoiceCompletedWork||verifiedPaidInvoices||chicagoInvoiceEmail||chicagoQuotes||chicagoProjectQuote||chicagoQuoteFollowups||studioQuoteFollowups?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
 const releaseFirstProjectRecords=new Set();
 let firstProjectSource='ready';
 
@@ -329,6 +330,22 @@ function initialPaidMatchLedger(tenant){
 const forFinanceProject=id=>id===jobDraftInvoiceId||(multipleProjectDrafts&&id===secondJobDraftInvoiceId);
 const workflowTenant='client-chicagoshots', workflowClientId='00000000-0000-4000-8000-000000000130';
 const businessRecordsPath='/api/business-workspaces/records';
+const invoiceEmailTarget={
+  ...receivableInvoice({id:jobDraftInvoiceId,number:jobDraftInvoiceNumber,dueDate:jobDraftDueDate,
+    currency:'CAD',totalMinor:125037,status:'draft'},workflowTenant),
+  clientName:'Synthetic same-name billing client',clientEmail:'Billing+league@example.invalid',
+  issueDate:jobDraftIssueDate,notes:'Synthetic internal billing memo',clientAddress:'120 Synthetic Avenue',
+};
+const invoiceEmailSibling={
+  ...invoiceEmailTarget,id:secondJobDraftInvoiceId,number:studioDrafts[1].number,
+  clientEmail:'invoices-other@example.invalid',updatedAt:'2026-12-01T18:00:00Z',
+};
+const invoiceEmailMissing={
+  ...invoiceEmailTarget,id:studioDrafts[2].id,number:studioDrafts[2].number,clientEmail:'',
+};
+const invoiceEmailVoided={...receivableInvoice(paidMatchFixtureRows.find(row=>row.id===paidMatchVoidId),workflowTenant),
+  clientName:invoiceEmailTarget.clientName,clientEmail:invoiceEmailTarget.clientEmail};
+let staleInvoiceEmailRead=false,holdInvoiceEmailRead=false,releaseInvoiceEmailRead=null;
 const documentInvoice={
   name:'synthetic-media-invoice.txt', reference:'INV-DOC-7820', client:'Synthetic media client',
   issueDate:'2026-10-21',dueDate:'2026-11-18',currency:'EUR',
@@ -695,6 +712,30 @@ const server=createServer((req,res)=>{
  const authorization=String(req.headers.authorization||'');
  const scope=auditScopes.find(candidate=>authorization==='Bearer synthetic-'+candidate.key)||scopes[1];
  const tenant=String(req.headers['x-phantomforce-business']||u.searchParams.get('tenant_id')||scope.tenant),entry={path:u.pathname,method:req.method,tenant,at:Date.now(),fixture:'unavailable'};calls.push(entry);
+ if(chicagoInvoiceEmail&&u.pathname==='/api/finance/ledger'&&req.method==='GET'){
+   entry.fixture='chicagoshots-invoice-email-ledger';
+   return json(200,{ok:true,tenant_id:tenant,document:{tenantId:tenant,version:1,transactions:[]}});
+ }
+ if(chicagoInvoiceEmail&&u.pathname==='/api/invoices'&&req.method==='GET'){
+   if(authorization!=='Bearer synthetic-'+scope.key||tenant!==scope.tenant||u.searchParams.get('tenant_id')!==tenant||
+      (req.headers['x-phantomforce-session']&&req.headers['x-phantomforce-session']!=='synthetic-'+scope.key)){
+     return json(403,{ok:false,error:'synthetic_invoice_email_scope_denied'});
+   }
+   const changed=staleInvoiceEmailRead;
+   staleInvoiceEmailRead=false;
+   const target=changed?{...invoiceEmailTarget,clientEmail:'changed-billing@example.invalid',
+     updatedAt:'2026-12-02T17:00:00Z'}:invoiceEmailTarget;
+   const invoices=tenant===workflowTenant?[invoiceEmailSibling,invoiceEmailMissing,target,invoiceEmailVoided]:
+     [{...invoiceEmailTarget,tenantId:tenant,clientEmail:'other-business@example.invalid'}];
+   const respond=()=>{if(!res.destroyed)json(200,{ok:true,tenant_id:tenant,tenantId:tenant,version:changed?2:1,invoices});};
+   if(holdInvoiceEmailRead&&tenant===workflowTenant&&scope.orgRole!=='member'){
+     holdInvoiceEmailRead=false;releaseInvoiceEmailRead=respond;
+     entry.fixture='chicagoshots-invoice-email-held';
+     return;
+   }
+   entry.fixture=changed?'chicagoshots-invoice-email-changed':'chicagoshots-invoice-email-list';
+   return respond();
+ }
  if(chicagoProjectQuote&&u.pathname===businessRecordsPath&&req.method==='GET'&&tenant===workflowTenant){
    const scoped=authorization==='Bearer synthetic-'+scope.key&&scope.tenant===workflowTenant&&
      req.headers['x-phantomforce-business']===workflowTenant&&req.headers['x-phantomforce-session']==='synthetic-'+scope.key;
@@ -4301,6 +4342,142 @@ try{
   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
  }
 
+ if(chicagoInvoiceEmail)for(const [width,identity] of [[390,scopes[0]],[1440,firstProjectAdmin]]){
+  const before=calls.length,beforeErrors=pageErrors.length,beforeBlocked=blocked.length;
+  const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
+  const click=selector=>evaluate(node(selector)+'.click()');
+  const row=invoice=>'[data-saved-invoice="'+invoice.id+'"]';
+  const action=invoice=>row(invoice)+' [data-act="invoice-email-prepare"]';
+  const panel='[data-invoice-email-draft]';
+  const field=name=>node(panel+' [name="'+name+'"]');
+  const mail=panel+' [data-invoice-email-open]';
+  const print=panel+' [data-invoice-email-print]';
+  const close=panel+' [data-invoice-email-close]';
+  const invoiceReads=()=>calls.slice(before).filter(call=>call.path==='/api/invoices'&&call.method==='GET');
+  const effects=()=>evaluate('window.__invoiceEmailEffects');
+  const open=scope=>cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key+'&invoiceEmail='+width+'#page/money'});
+  async function stubEffects(){
+    await evaluate('(()=>{const effects={copied:[],openedMail:[],printed:[],windows:0};window.__invoiceEmailEffects=effects;'+
+      'Object.defineProperty(navigator.clipboard,"writeText",{configurable:true,value:async text=>effects.copied.push(text)});'+
+      'document.addEventListener("click",event=>{const link=event.target.closest("[data-invoice-email-open]");'+
+      'if(link){event.preventDefault();effects.openedMail.push(link.href);}},true);'+
+      'window.open=()=>{effects.windows++;return {document:{open(){},write(html){effects.printed.push(html);},close(){}},focus(){}};};})()');
+  }
+  async function prepare(invoice){
+    if(!await evaluate(node(row(invoice))+'?.open'))await click(row(invoice)+' > summary');
+    await until(node(action(invoice)+':enabled'),'The exact saved draft offers invoice email preparation');
+    const reads=invoiceReads().length;
+    await click(action(invoice));
+    await until(node(panel),'The invoice email opens on an explicit action');
+    return reads;
+  }
+  staleInvoiceEmailRead=false;holdInvoiceEmailRead=false;
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await open(identity);
+  await until(node(row(invoiceEmailTarget))+'&&'+node(row(invoiceEmailSibling))+'&&'+node(row(invoiceEmailMissing)),
+    'Accounting loads the current synthetic saved invoice rows');
+  assert.ok(!await evaluate(node(action(invoiceEmailVoided))),'Voided invoices do not offer to prepare a billing email');
+  await stubEffects();
+  const reads=await prepare(invoiceEmailTarget);
+  await until(field('recipient')+'?.value==='+JSON.stringify(invoiceEmailTarget.clientEmail)+'&&'+node(mail+'[href^="mailto:"]'),
+    'A fresh scoped read resolves the selected invoice, even when another draft has the same client name');
+  assert.equal(invoiceReads().length,reads+1,'Preparing a saved invoice makes one fresh invoice GET');
+  assert.equal(invoiceReads().at(-1).tenant,workflowTenant);
+  const preview=Object.fromEntries(await Promise.all(['recipient','subject','message'].map(async name=>[name,await evaluate(field(name)+'.value')])));
+  assert.ok(await evaluate('['+['recipient','subject','message'].map(field).join(',')+'].every(input=>input.readOnly)'));
+  assert.ok(preview.subject.includes(invoiceEmailTarget.number)&&!preview.subject.includes(invoiceEmailSibling.number),
+    'The subject identifies the selected invoice number only');
+  assert.ok(preview.message.includes(invoiceEmailTarget.number),'The email identifies the exact saved invoice');
+  assert.match(preview.message,/\bCAD\b[^\r\n]*1,250\.37|1,250\.37[^\r\n]*\bCAD\b/u,
+    'The client email names the current total and exact invoice currency');
+  for(const excluded of [invoiceEmailTarget.notes,invoiceEmailSibling.clientEmail,invoiceEmailSibling.number]){
+    assert.ok(!Object.values(preview).some(value=>value.includes(excluded)),'The preview excludes internal notes and competing invoice data');
+  }
+  assert.deepEqual(await effects(),{copied:[],openedMail:[],printed:[],windows:0},
+    'Reading the draft does not touch clipboard, open a mail app, or print');
+  assert.equal((await auditState()).overflow,0,'The review panel fits the viewport');
+  const screenshot=await capture('chicagoshots-invoice-email-'+width);
+  await click(panel+' [data-invoice-email-copy]');
+  await until('window.__invoiceEmailEffects.copied.length===1','Copy explicitly writes the preview');
+  assert.equal((await effects()).copied[0].replace(/\r\n/g,'\n'),preview.message.replace(/\r\n/g,'\n'));
+  assert.deepEqual((await effects()).openedMail,[]);
+  await click(mail);
+  const mailto=new URL((await effects()).openedMail[0]);
+  assert.equal(mailto.protocol,'mailto:');
+  assert.equal(decodeURIComponent(mailto.pathname),invoiceEmailTarget.clientEmail);
+  assert.equal(mailto.searchParams.get('subject'),preview.subject);
+  assert.equal(mailto.searchParams.get('body')?.replace(/\r\n/g,'\n'),preview.message.replace(/\r\n/g,'\n'));
+  assert.equal((await effects()).windows,0,'Email and copy controls do not open a printing window');
+  await click(print);
+  await until('window.__invoiceEmailEffects.printed.length===1','Printing explicitly prepares a local client copy');
+  const printView=await evaluate('(()=>{const doc=new DOMParser().parseFromString(window.__invoiceEmailEffects.printed[0],"text/html");'+
+    'return {text:doc.body.textContent,hasStatus:Boolean(doc.querySelector(".status"))};})()');
+  const printed=printView.text;
+  for(const value of ['ChicagoShots',invoiceEmailTarget.number,invoiceEmailTarget.clientEmail,'1,250.37']){
+    assert.ok(printed.includes(value),'The exact saved invoice is used for the client copy');
+  }
+  assert.ok(!printed.includes(invoiceEmailTarget.notes)&&!printed.includes(invoiceEmailSibling.number),
+    'The client copy excludes internal notes and competing invoice data');
+  assert.ok(printed.includes('Invoice date')&&printed.includes(invoiceEmailTarget.issueDate)&&!printView.hasStatus&&
+    !/\b(?:Issued|Powered by PhantomForce)\b/iu.test(printed)&&/\bCAD\b/u.test(printed),
+    'A printable client copy identifies the invoice date and currency without presenting an issuance or internal state');
+  await click(close);
+  await until('!'+node(panel),'Closing removes the reviewed preview');
+
+  const beforeMissing=await prepare(invoiceEmailMissing);
+  await until(node(panel+' [role="alert"]')+'?.textContent.includes("valid billing email")',
+    'A missing billing email is actionable while reviewing its own draft');
+  assert.equal(invoiceReads().length,beforeMissing+1);
+  assert.ok(!await evaluate(node(mail)));
+  assert.equal(await evaluate(field('recipient')+'?.value ?? ""'),'');
+  assert.ok(await evaluate(node(print+':enabled')),'Missing email does not prevent preparing the client PDF');
+  await click(close);
+  await until('!'+node(panel));
+
+  staleInvoiceEmailRead=true;
+  const beforeStale=await prepare(invoiceEmailTarget);
+  await until('/changed|refresh/i.test('+node(panel+' [role="alert"]')+'?.textContent ?? "")',
+    'A newer saved invoice requires review before preparing its email');
+  assert.equal(invoiceReads().length,beforeStale+1);
+  assert.equal(invoiceReads().at(-1).fixture,'chicagoshots-invoice-email-changed');
+  assert.ok(!await evaluate(node(mail)+'||'+node(print)+'||'+field('recipient')),
+    'The stale read cannot expose the old or new recipient, mail link, or client copy');
+
+  await open(identity);
+  await until(node(row(invoiceEmailTarget)),'The current list reloads before the delayed-read check');
+  await stubEffects();
+  holdInvoiceEmailRead=true;
+  const beforeDelay=await prepare(invoiceEmailTarget);
+  for(let i=0;i<120&&!releaseInvoiceEmailRead;i++)await pause(20);
+  assert.equal(typeof releaseInvoiceEmailRead,'function','The exact invoice GET is in flight before leaving ChicagoShots');
+  assert.equal(invoiceReads().length,beforeDelay+1);
+  await evaluate('(async()=>{const {ctx,session}=await import("/app/js/store.js?v="+window.PHANTOM_BUILD);'+
+    'window.dispatchEvent(new Event("pf:business-switch-start"));'+
+    'const next={...ctx.session,orgId:"phantomforce-internal",ws:"phantomforce-internal",sessionId:"synthetic-phantomforce-internal-owner"};'+
+    'ctx.session=next;session.set({...next,token:"synthetic-phantomforce-internal-owner"});})()');
+  await until('!'+node(panel),'Switching away clears the pending invoice email immediately');
+  releaseInvoiceEmailRead();releaseInvoiceEmailRead=null;
+  await pause(120);
+  assert.ok(!await evaluate(node(panel)+'||'+node(mail)));
+  assert.deepEqual(await effects(),{copied:[],openedMail:[],printed:[],windows:0},
+    'A late response after a tenant change cannot expose or use the earlier draft');
+
+  for(const scope of [firstProjectMember,scopes[1]]){
+    await open(scope);
+    await until(node(row(invoiceEmailTarget)),'The same fixture invoice is available through ordinary Accounting reads');
+    await click(row(invoiceEmailTarget)+' > summary');
+    assert.ok(!await evaluate(node(action(invoiceEmailTarget))+'||'+node(panel)),
+      'The invoice email action stays in the manager’s ChicagoShots workspace');
+  }
+  assert.deepEqual(calls.slice(before).filter(call=>!['GET','HEAD','OPTIONS'].includes(call.method)&&
+     /^\/api\/(?:invoices|finance)(?:\/|$)/u.test(call.path)),[],
+    'Preview, copy, email handoff and printable copy perform no accounting writes');
+  assert.deepEqual(blocked.slice(beforeBlocked).filter(url=>/^mailto:/iu.test(url)),[],
+    'The hidden audit never launches the email client or sends mail');
+  assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+  results.push({scope:identity.key,width,route:'chicagoshots-invoice-email',health:'passed',screenshot});
+ }
+
  if(chicagoProjectQuote)for(const [width,identity] of [[390,scopes[0]],[1440,firstProjectAdmin]]){
   const before=calls.length,beforeErrors=pageErrors.length;
   const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
@@ -5899,7 +6076,7 @@ try{
   assert.ok(await evaluate('window.__legacyRouteBody===document.querySelector("[data-workspace-page-body]")'),'Legacy route normalization must not cause repeated remounts');
   const state=await auditState();assert.ok(state.bodyLength>60&&state.overflow===0);results.push({scope:scope.key,width,route:'legacy-bookings',destination:expected,health:'rendered',...state,screenshot:await capture(scope.key+'-'+width+'-legacy-bookings')});
  }
- if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview&&!invoiceOriginalMode&&!nativeInvoiceImport&&!invoiceCompletedWork&&!verifiedPaidInvoices&&!chicagoQuotes&&!chicagoProjectQuote&&!chicagoQuoteFollowups&&!studioQuoteFollowups)for(const scope of inventory)for(const width of[1440,390]){
+ if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview&&!invoiceOriginalMode&&!nativeInvoiceImport&&!invoiceCompletedWork&&!verifiedPaidInvoices&&!chicagoInvoiceEmail&&!chicagoQuotes&&!chicagoProjectQuote&&!chicagoQuoteFollowups&&!studioQuoteFollowups)for(const scope of inventory)for(const width of[1440,390]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key});await until("!document.querySelector('[data-phantom]')?.hidden&&document.querySelectorAll('[data-nav-id]').length>0",'Shell did not open: '+scope.key);await pause(850);
   const nav=await evaluate("(()=>{const seen=new Set();return [...document.querySelectorAll('.sidebar [data-nav-id]')].filter(e=>!e.disabled&&!e.hasAttribute('aria-disabled')&&!seen.has(e.dataset.navId)&&seen.add(e.dataset.navId)).map(e=>({id:e.dataset.navId,label:e.textContent.trim()}));})()");writeFileSync(path.join(artifacts,scope.key+'-'+width+'-nav.json'),JSON.stringify(nav,null,2));console.log(JSON.stringify({progress:'inventory',scope:scope.key,width,routes:nav.map(n=>n.id),fixtureOnly:true}));
   for(const [index,item]of nav.entries()){
@@ -5929,4 +6106,4 @@ try{
  const finalSourceDigest=appSourceDigest();assert.equal(finalSourceDigest,sourceDigest,'Application sources changed during this audit; rerun after the source freeze.');
  const flagged=results.flatMap(row=>{const base={scope:row.scope,width:row.width,route:row.route};return[...(!row.expectedBaselineDefect&&!['rendered','passed','policy-skipped'].includes(row.health)?[{...base,health:row.health}]:[]),...(row.actions||[]).filter(action=>['exception','blank-after-action'].includes(action.result)||action.after?.overflow>2).map(action=>({...base,action:action.selector,health:action.result,overflow:action.after?.overflow}))];});
  const report={ok:protocolErrors.length===0&&flagged.length===0,fixtureOnly:true,liveAudit:false,operationalReadiness:'Not established by rendered UI. See source/action matrix and provider prerequisites.',nativeServicesUsed:0,providerRequests:0,mutationsApplied:0,sourceCommit,sourceState:ref?'committed-baseline':'working-tree',sourceDigest,finalSourceDigest,artifacts,inventory,results,flagged,protocolErrors,blocked,calls};writeFileSync(path.join(artifacts,'report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify({complete:true,artifacts,captures:results.filter(r=>r.screenshot).length,flagged,blocked:blocked.length,protocolErrors}));if(!report.ok)process.exitCode=1;
-}catch(error){writeFileSync(path.join(artifacts,'fatal.json'),JSON.stringify({error:error.stack,results,calls,blocked,pageErrors},null,2));throw error;}finally{for(const release of releaseFirstProjectRecords)release();releaseEventProjectRead?.();releaseHandoffProjectRead?.();releaseScheduleTasks?.();releaseScheduleEvents?.();cdp?.close();browser?.kill();server.close();}
+}catch(error){writeFileSync(path.join(artifacts,'fatal.json'),JSON.stringify({error:error.stack,results,calls,blocked,pageErrors},null,2));throw error;}finally{for(const release of releaseFirstProjectRecords)release();releaseEventProjectRead?.();releaseHandoffProjectRead?.();releaseScheduleTasks?.();releaseScheduleEvents?.();releaseInvoiceEmailRead?.();cdp?.close();browser?.kill();server.close();}

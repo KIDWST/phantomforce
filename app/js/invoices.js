@@ -3,8 +3,8 @@
    clean printable invoice, and build the rich chat card PhantomBot shows back.
    Nothing here emails a client or charges a card; it only creates records. */
 
-import { createInvoiceOnServer } from "./financeledger.js?v=phantom-live-20261213-381";
-import { esc } from "./workspaces.js?v=phantom-live-20261213-381";
+import { createInvoiceOnServer } from "./financeledger.js?v=phantom-live-20261213-382";
+import { esc } from "./workspaces.js?v=phantom-live-20261213-382";
 
 export function fmtMoneyMinor(minor, currency = "USD") {
   const value = (Number(minor) || 0) / 100;
@@ -139,14 +139,20 @@ export async function createInvoiceFromDraft(draft, source = "phantom_ai") {
 }
 
 /* ---- printable invoice --------------------------------------------------- */
-export function invoicePrintableHtml(inv, businessName = "PhantomForce") {
+export function invoicePrintableHtml(inv, businessName = "PhantomForce", { clientCopy = false } = {}) {
   const voided = inv.status === "void";
+  const amountFormatter = clientCopy ? new Intl.NumberFormat(undefined, {
+    style: "currency", currency: inv.currency, currencyDisplay: "code", minimumFractionDigits: 2, maximumFractionDigits: 2,
+  }) : null;
+  const amount = minor => esc(amountFormatter ? amountFormatter.format(minor / 100) : fmtMoneyMinor(minor, inv.currency));
+  const discount = () => clientCopy ? amount(-inv.discountMinor) : "-" + amount(inv.discountMinor);
+  const showActualIssueDate = !clientCopy && voided && inv.issuedOn;
   const rows = inv.lineItems.map((li) => `
     <tr>
       <td>${esc(li.description)}</td>
-      <td class="num">${li.quantity}</td>
-      <td class="num">${fmtMoneyMinor(li.unitPriceMinor, inv.currency)}</td>
-      <td class="num">${fmtMoneyMinor(li.amountMinor, inv.currency)}</td>
+      <td class="num">${esc(li.quantity)}</td>
+      <td class="num">${amount(li.unitPriceMinor)}</td>
+      <td class="num">${amount(li.amountMinor)}</td>
     </tr>`).join("");
   const statusColor = { paid: "#2fbf71", sent: "#3a86ff", draft: "#8a8f98", void: "#c0392b" }[inv.status] || "#8a8f98";
   return `<!doctype html><html><head><meta charset="utf-8"><title>${esc(inv.number)} — ${esc(inv.clientName)}</title>
@@ -177,13 +183,13 @@ export function invoicePrintableHtml(inv, businessName = "PhantomForce") {
   <div class="actions"><button onclick="window.print()">Print / Save PDF</button></div>
   <div class="sheet">
     <header>
-      <div><div class="brand">${esc(businessName)}</div><div class="muted">Powered by PhantomForce</div></div>
-      <div style="text-align:right"><h1>INVOICE</h1><div class="muted">${esc(inv.number)}</div><div style="margin-top:8px"><span class="status">${esc(inv.status)}</span></div></div>
+      <div><div class="brand">${esc(businessName)}</div>${clientCopy ? "" : '<div class="muted">Powered by PhantomForce</div>'}</div>
+      <div style="text-align:right"><h1>INVOICE</h1><div class="muted">${esc(inv.number)}</div>${clientCopy ? "" : `<div style="margin-top:8px"><span class="status">${esc(inv.status)}</span></div>`}</div>
     </header>
     ${voided ? `<p class="void-notice">Voided${inv.voidedOn ? " on " + esc(inv.voidedOn) : ""} · No payment due</p>` : ""}
     <div class="meta">
       <div><b>Bill To</b>${esc(inv.clientName)}${inv.clientCompany ? `<br>${esc(inv.clientCompany)}` : ""}${inv.clientEmail ? `<br>${esc(inv.clientEmail)}` : ""}${inv.clientAddress ? `<br>${esc(inv.clientAddress).replace(/\n/g, "<br>")}` : ""}</div>
-      <div><b>${voided && !inv.issuedOn ? "Invoice date" : "Issued"}</b>${esc(voided && inv.issuedOn ? inv.issuedOn : inv.issueDate)}</div>
+      <div><b>${clientCopy || (voided && !inv.issuedOn) ? "Invoice date" : "Issued"}</b>${esc(showActualIssueDate ? inv.issuedOn : inv.issueDate)}</div>
       <div><b>Due</b>${esc(inv.dueDate)}</div>
     </div>
     <table>
@@ -191,17 +197,17 @@ export function invoicePrintableHtml(inv, businessName = "PhantomForce") {
       <tbody>${rows}</tbody>
     </table>
     <div class="totals">
-      <div><span>Subtotal</span><span>${fmtMoneyMinor(inv.subtotalMinor, inv.currency)}</span></div>
-      ${inv.taxMinor ? `<div><span>Tax (${inv.taxRatePct}%)</span><span>${fmtMoneyMinor(inv.taxMinor, inv.currency)}</span></div>` : ""}
-      ${inv.discountMinor ? `<div><span>Discount</span><span>-${fmtMoneyMinor(inv.discountMinor, inv.currency)}</span></div>` : ""}
-      <div class="grand"><span>${voided ? "Original total" : "Total"}</span><span>${fmtMoneyMinor(inv.totalMinor, inv.currency)}</span></div>
+      <div><span>Subtotal</span><span>${amount(inv.subtotalMinor)}</span></div>
+      ${inv.taxMinor ? `<div><span>Tax (${esc(inv.taxRatePct)}%)</span><span>${amount(inv.taxMinor)}</span></div>` : ""}
+      ${inv.discountMinor ? `<div><span>Discount</span><span>${discount()}</span></div>` : ""}
+      <div class="grand"><span>${voided ? "Original total" : "Total"}</span><span>${amount(inv.totalMinor)}</span></div>
     </div>
-    ${inv.notes ? `<div class="notes">${esc(inv.notes)}</div>` : ""}
+    ${!clientCopy && inv.notes ? `<div class="notes">${esc(inv.notes)}</div>` : ""}
   </div></body></html>`;
 }
 
-export function openInvoicePrintable(inv, businessName) {
-  const html = invoicePrintableHtml(inv, businessName);
+export function openInvoicePrintable(inv, businessName, options) {
+  const html = invoicePrintableHtml(inv, businessName, options);
   const w = window.open("", "_blank");
   if (w) { w.document.open(); w.document.write(html); w.document.close(); return true; }
   // popup blocked — fall back to a blob URL the caller can surface as a link

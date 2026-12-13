@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - Prepare a ChicagoShots invoice email and client copy (build382).** An owner or admin can check the exact saved draft, then open or copy a message addressed to its billed email and print a customer-facing copy. Record issued stays a separate action after delivery.
+
 - **December 13, 2026 - See buyer schedules while quoting ChicagoShots jobs (build381).** The existing private Original request panel shows the exact linked form's optional schedule or reference answer as selectable text. It is usable while drafting the quote and stays out of the saved terms and prepared email.
 
 - **December 13, 2026 - Record a past ChicagoShots delivery from its completed job (build380).** Projects offers Record past delivery on a saved completed ChicagoShots job with no deliverables. The editor pins the existing job, sets Delivered and requires the actual delivery date and an explicit save.

@@ -1,6 +1,6 @@
-import { FINANCE_CATEGORIES } from "./store.js?v=phantom-live-20261213-381";
-import { validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-381";
-import { isProjectExpenseCategory } from "./finance-expense-link.js?v=phantom-live-20261213-381";
+import { FINANCE_CATEGORIES } from "./store.js?v=phantom-live-20261213-382";
+import { validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-382";
+import { isProjectExpenseCategory } from "./finance-expense-link.js?v=phantom-live-20261213-382";
 
 const categories = FINANCE_CATEGORIES.filter(category => !["Sales income", "Service income"].includes(category));
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
