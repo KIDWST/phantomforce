@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - Record a past ChicagoShots delivery from its completed job (build380).** Projects offers Record past delivery on a saved completed ChicagoShots job with no deliverables. The editor pins the existing job, sets Delivered and requires the actual delivery date and an explicit save.
+
 - **December 13, 2026 - Review sent ChicagoShots quotes from Studio (build379).** Studio priorities shows owners and admins the count and three oldest quotes with a send receipt for the exact active version. Open that version in the existing Awaiting reply queue after a fresh read, or review the full queue. Closed, accepted and superseded sends leave the lane.
 
 - **December 13, 2026 - Read the original request while quoting a ChicagoShots job (build378).** The job-based quote editor can display the verified request's booking path, requested dates, venue, deliverables and brief. The quote keeps the owner's explicit terms, and manual or unavailable request sources leave the editor usable.

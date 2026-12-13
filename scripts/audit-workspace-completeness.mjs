@@ -426,6 +426,9 @@ const otherDeliveryJobId='00000000-0000-4000-8000-000000000191';
 const newDeliveryId='00000000-0000-4000-8000-000000000192';
 const legacyDeliveryId='00000000-0000-4000-8000-000000000193';
 const otherDeliveryId='00000000-0000-4000-8000-000000000194';
+const completedDeliveryJobId='00000000-0000-4000-8000-000000000195';
+const pastDeliveryId='00000000-0000-4000-8000-000000000196';
+const completedDeliveryJobDate='2026-12-05', pastDeliveryDate='2026-11-20', pastDeliveryTitle='Synthetic previously delivered gallery';
 const deliveryTitle='Synthetic match gallery';
 const deliveryDue='2026-12-17', deliveredOn='2026-12-10';
 const deliveryRecord=(id,kind,title,fields={})=>({
@@ -451,10 +454,13 @@ let invoiceWorkRecord,invoiceWorkSavedProject,invoiceWorkProjectCommand,invoiceW
 const deliveryJob=deliveryRecord(deliveryJobId,'project','Synthetic duplicate-name job',{status:'production'});
 const deliveryRecords=[
   deliveryJob, {...deliveryJob,id:otherDeliveryJobId},
+  deliveryRecord(completedDeliveryJobId,'project','Synthetic completed job without deliveries',{
+    status:'complete',completedOn:completedDeliveryJobDate,
+  }),
   deliveryRecord(legacyDeliveryId,'delivery','Synthetic standalone gallery',{status:'complete'}),
   deliveryRecord(otherDeliveryId,'delivery','Synthetic unrelated gallery',{projectId:otherDeliveryJobId}),
 ];
-let savedJobDelivery=null, originalDeliveryRequest=null, deliveryWrongProject=false;
+let savedJobDelivery=null, savedPastDelivery=null, originalDeliveryRequest=null, deliveryWrongProject=false;
 const projectExpensePath='/api/finance/expenses';
 const projectAccountingTitle='Synthetic same-title production';
 const projectAccountingProject=deliveryRecord(jobFinanceProjectId,'project',projectAccountingTitle,{
@@ -1707,6 +1713,20 @@ const server=createServer((req,res)=>{
        const body=JSON.parse(raw);
        entry.body=body;
        assert.equal(body.tenant_id??tenant,workflowTenant);
+       if(isDeliveryCreate&&body.projectId===completedDeliveryJobId){
+         assert.equal(savedPastDelivery,null,'The past delivery must be created exactly once');
+         assert.equal(body.kind,'delivery');
+         assert.equal(body.title,pastDeliveryTitle);
+         assert.equal(body.status,'complete');
+         assert.equal(body.due,'','The historical delivery has no invented target date');
+         assert.equal(body.deliveredOn,pastDeliveryDate);
+         assert.match(body.requestId,/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u);
+         savedPastDelivery=deliveryRecord(pastDeliveryId,'delivery',body.title,{
+           projectId:body.projectId,status:body.status,deliveredOn:body.deliveredOn,
+         });
+         entry.fixture='synthetic-past-delivery-recorded';
+         return json(200,{ok:true,tenant_id:tenant,record:savedPastDelivery});
+       }
        assert.equal(body.title,deliveryTitle);
        assert.equal(body.due,deliveryDue);
        if(isDeliveryCreate){
@@ -2139,7 +2159,8 @@ const server=createServer((req,res)=>{
  }
  if(jobDeliveryMode&&u.pathname===businessRecordsPath&&scope===scopes[0]&&tenant===workflowTenant){
    const visibleDelivery=deliveryWrongProject?{...savedJobDelivery,projectId:otherDeliveryJobId}:savedJobDelivery;
-   return ok({ok:true,tenant_id:tenant,canManage:true,records:visibleDelivery?[...deliveryRecords,visibleDelivery]:deliveryRecords});
+   return ok({ok:true,tenant_id:tenant,canManage:true,records:[...deliveryRecords,
+     ...[visibleDelivery,savedPastDelivery].filter(Boolean)]});
  }
  if(operatingOverview&&u.pathname===businessRecordsPath&&scope===scopes[0]&&tenant===workflowTenant){
    entry.scopedDeliveryRecordRead=req.headers['x-phantomforce-business']===workflowTenant&&
@@ -5686,7 +5707,7 @@ try{
  }
  if(jobDeliveryMode)for(const width of [390,1440]){
   const scope='chicagoshots-owner', before=calls.length, beforeErrors=pageErrors.length;
-  savedJobDelivery=null; originalDeliveryRequest=null; deliveryWrongProject=false;
+  savedJobDelivery=null; savedPastDelivery=null; originalDeliveryRequest=null; deliveryWrongProject=false;
   const projects='#page/business-projects', deliverables='#page/business-deliverables';
   const baseUrl=origin+'/app/index.html?auditScope='+scope;
   const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
@@ -5711,6 +5732,8 @@ try{
   await cdp.send('Page.navigate',{url:baseUrl+projects});
   await openJob(deliveryJobId);
   const panel=detail(deliveryJobId)+' [data-job-deliverables]';
+  assert.ok(!await evaluate(node(panel+' [data-job-deliverable-record-past]')),
+    'An active job keeps Add deliverable without a past-delivery shortcut');
   assert.ok(await evaluate('!'+node(panel)+".textContent.includes('Synthetic unrelated gallery')&&!"+
     node(panel)+".textContent.includes('Synthetic standalone gallery')"),
     'Same-name jobs and standalone deliveries cannot leak into the selected job');
@@ -5755,6 +5778,55 @@ try{
   results.push({scope,width,route:'chicagoshots-job-deliveries',health:'passed',
     screenshot:await capture('chicagoshots-job-deliveries-'+width),state:layout});
 
+  await openJob(completedDeliveryJobId);
+  const pastPanel=detail(completedDeliveryJobId)+' [data-job-deliverables]';
+  const recordPast=pastPanel+' [data-job-deliverable-record-past="'+completedDeliveryJobId+'"]';
+  const pastRow=pastPanel+' [data-job-deliverable="'+pastDeliveryId+'"]';
+  const pastDate=pastRow+' time[datetime="'+pastDeliveryDate+'"]';
+  const writesBeforePast=localWrites().length;
+  assert.ok(await evaluate(node(recordPast)+"?.textContent.trim()==='Record past delivery'&&!"+node(pastPanel+' [data-job-deliverable]')),
+    'Only the completed job with no saved deliveries offers Record past delivery');
+  await click(recordPast);
+  await until(node(editor),'Record past delivery did not open the native editor');
+  assert.ok(await evaluate(node('#business-editor-heading')+"?.textContent.trim()==='Record past delivery'&&"+
+    node(submit)+"?.textContent.trim()==='Save delivery'"));
+  assert.ok(await evaluate('(()=>{const form='+node(editor)+';const {projectId,deliveryStatus,deliveredOn}=form.elements;'+
+    'return projectId.type==="hidden"&&projectId.value==='+JSON.stringify(completedDeliveryJobId)+
+    '&&deliveryStatus.value==="complete"&&deliveredOn.required&&deliveredOn.value==="";})()'),
+    'The native editor pins the exact job, selects Delivered, and leaves the actual date empty');
+  assert.equal(localWrites().length,writesBeforePast,'Opening the past-delivery editor does not write');
+  await click('[data-business-cancel]');
+  await until('!'+node(editor)+'&&document.activeElement==='+node(recordPast),
+    'Closing the unsaved editor did not return focus to the exact past-delivery action');
+  assert.equal(localWrites().length,writesBeforePast,'Closing the past-delivery editor does not write');
+
+  await click(recordPast);
+  await until(node(actualInput),'The reopened editor did not show the actual date');
+  await evaluate(node(editor)+'.elements.title.value='+JSON.stringify(pastDeliveryTitle));
+  await click(submit);
+  assert.equal(localWrites().length,writesBeforePast,'The past-delivery action requires an actual date before any write');
+  await evaluate(node(actualInput)+'.value='+JSON.stringify(pastDeliveryDate));
+  assert.equal(localWrites().length,writesBeforePast,'Entering the date does not write before confirmation');
+  const pastEditorLayout=await auditState();
+  assert.equal(pastEditorLayout.overflow,0,'The past-delivery editor fits the viewport');
+  const pastEditorScreenshot=await capture('chicagoshots-past-delivery-editor-'+width);
+  await click(submit);
+  await until(node(pastDate)+'&&!'+node(editor),'The confirmed past delivery did not appear on its job');
+  assert.equal(localWrites().length,writesBeforePast+1,'Only a deliberate Save delivery writes the completed delivery');
+  assert.equal(savedPastDelivery?.projectId,completedDeliveryJobId);
+  assert.equal(savedPastDelivery?.deliveredOn,pastDeliveryDate);
+  assert.ok(await evaluate(node(pastRow+' .business-stage')+"?.textContent.trim()==='Delivered'&&"+
+    node(pastPanel+' [data-job-deliverable-add]')+'&&!'+node(recordPast)),
+    'The ordinary delivered row stays editable and the existing Add action remains after recording it');
+  await cdp.send('Page.reload',{ignoreCache:true});
+  await openJob(completedDeliveryJobId);
+  await until(node(pastDate),'The past delivery did not survive a fresh workspace read');
+  await evaluate(node(pastPanel)+".scrollIntoView({block:'center',behavior:'instant'})");
+  const pastLayout=await auditState();
+  assert.equal(pastLayout.overflow,0);
+  results.push({scope,width,route:'chicagoshots-past-delivery',health:'passed',
+    screenshot:await capture('chicagoshots-past-delivery-'+width),editorScreenshot:pastEditorScreenshot,state:pastLayout});
+
   await openJob(otherDeliveryJobId);
   assert.ok(await evaluate(node(detail(otherDeliveryJobId)+' [data-job-deliverable-open="'+otherDeliveryId+'"]')+'&&!'+node(row)),
     'A same-name job must show only its exact linked deliverable');
@@ -5788,6 +5860,7 @@ try{
     ['POST',businessRecordsPath,'synthetic-delivery-committed-unconfirmed'],
     ['POST',businessRecordsPath,'synthetic-delivery-replay'],
     ['PATCH',businessRecordsPath+'/'+newDeliveryId,'synthetic-delivery-transition'],
+    ['POST',businessRecordsPath,'synthetic-past-delivery-recorded'],
   ],'Only the explicit delivery writes reach the synthetic API');
   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
  }
