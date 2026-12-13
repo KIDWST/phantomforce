@@ -13,6 +13,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { listBusinessRecords } from "../business-workspaces/business-records.js";
+import { CHICAGOSHOTS_TENANT_ID } from "../business-workspaces/business-scope.js";
 import { chicagoDate, recordedDate } from "./recorded-business-date.js";
 
 export type InvoiceStatus = "draft" | "sent" | "paid" | "void";
@@ -58,7 +59,9 @@ export type InvoiceAuditEntry = {
   tenantId: string;
   actor: string;
   invoiceId: string | null;
-  eventType: "invoice_created" | "invoice_status_changed" | "invoice_updated" | "invoice_issued";
+  eventType: "invoice_created" | "invoice_status_changed" | "invoice_updated" | "invoice_issued" | "invoice_project_link_changed";
+  previousProjectId?: string | null;
+  projectId?: string | null;
   summary: string;
   createdAt: string;
 };
@@ -72,6 +75,7 @@ export type InvoiceDocument = {
   creationRequests?: InvoiceCreationRequest[];
   issuanceRequests?: InvoiceIssuanceRequest[];
   draftEditRequests?: InvoiceDraftEditRequest[];
+  projectLinkRequests?: InvoiceProjectLinkRequest[];
   audit: InvoiceAuditEntry[];
   updatedAt: string;
   updatedBy: string;
@@ -80,6 +84,7 @@ export type InvoiceDocument = {
 
 const MAX_INVOICES = 5_000;
 const MAX_MINOR = 100_000_000_000;
+const MAX_PROJECT_LINK_REQUESTS = 10_000;
 const InvoiceLinkId = z.string().uuid().nullish().transform(value => value ?? undefined);
 const InvoiceLinks = z.object({ clientContactId: InvoiceLinkId, projectId: InvoiceLinkId });
 const InvoiceRequestKey = z.string().trim().regex(/^[A-Za-z0-9_:-]{8,180}$/u);
@@ -99,6 +104,18 @@ const InvoiceDraftEditRequests = z.array(z.object({
   appliedUpdatedAt: InvoiceTimestamp, changed: z.boolean(),
 }).strict()).optional();
 type InvoiceDraftEditRequest = NonNullable<z.output<typeof InvoiceDraftEditRequests>>[number];
+const InvoiceProjectLinkRequests = z.array(z.object({
+  keyHash: Digest, intentHash: Digest, invoiceId: z.string().min(1).max(90),
+  appliedProjectId: z.string().uuid().nullable(), appliedUpdatedAt: InvoiceTimestamp, changed: z.boolean(),
+}).strict()).max(MAX_PROJECT_LINK_REQUESTS).optional();
+type InvoiceProjectLinkRequest = NonNullable<z.output<typeof InvoiceProjectLinkRequests>>[number];
+
+const InvoiceProjectLinkInput = z.object({
+  tenant_id: z.string().min(1).max(80),
+  project_id: z.string().uuid().nullable(),
+  expected_updated_at: InvoiceTimestamp,
+  request_id: InvoiceRequestKey,
+}).strict();
 
 const draftSingleLine = (limit: number) => z.string().transform(value => value.replace(/\s+/gu, " ").trim()).pipe(z.string().max(limit));
 const draftStoredMinor = z.number().int().min(-MAX_MINOR).max(MAX_MINOR);
@@ -302,11 +319,9 @@ function defaultDocument(tenantId: string, actor: string): InvoiceDocument {
   return documentWithChecksum({ schemaVersion: 1, tenantId: safeTenantId(tenantId), version: 1, counter: 0, invoices: [], audit: [], updatedAt: now, updatedBy: actor });
 }
 
-type InvoiceReadOptions = { strictScope: boolean; strictProjectEvidence?: boolean };
+type InvoiceReadOptions = { strictScope: boolean; strictProjectEvidence?: boolean; projectLinkInvoiceId?: string };
 
-function hasVerifiedProjectInvoice(row: unknown, tenantId: string) {
-  if (!isRecord(row)) return false;
-  if (row.projectId == null) return true;
+function hasVerifiedInvoiceEvidence(row: Record<string, unknown>, tenantId: string) {
   return row.tenantId === tenantId && typeof row.id === "string" && Boolean(row.id.trim())
     && typeof row.number === "string" && Boolean(row.number.trim())
     && InvoiceLinks.safeParse(row).success
@@ -316,7 +331,20 @@ function hasVerifiedProjectInvoice(row: unknown, tenantId: string) {
     && Number.isSafeInteger(row.totalMinor) && Math.abs(Number(row.totalMinor)) <= MAX_MINOR;
 }
 
-async function readDocument(tenantId: string, root?: string, options?: InvoiceReadOptions): Promise<InvoiceDocument | null> {
+function hasVerifiedProjectInvoice(row: unknown, tenantId: string) {
+  return isRecord(row) && (row.projectId == null || hasVerifiedInvoiceEvidence(row, tenantId));
+}
+
+function hasUnchangedInvoicePricing(raw: Invoice, normalized: Invoice) {
+  return (["subtotalMinor", "taxRatePct", "taxMinor", "discountMinor", "totalMinor"] as const)
+    .every(key => raw[key] === normalized[key]) &&
+    Array.isArray(raw.lineItems) && raw.lineItems.length === normalized.lineItems.length &&
+    raw.lineItems.every((line, index) => isRecord(line) &&
+      (["description", "quantity", "unitPriceMinor", "amountMinor"] as const)
+        .every(key => line[key] === normalized.lineItems[index][key]));
+}
+
+async function readDocument(tenantId: string, root?: string, options?: InvoiceReadOptions, retainInvoices?: (invoices: Invoice[]) => void): Promise<InvoiceDocument | null> {
   try {
     const raw = JSON.parse(await readFile(documentPath(tenantId, root), "utf8")) as InvoiceDocument;
     const authoritativeTenant = safeTenantId(tenantId);
@@ -333,12 +361,21 @@ async function readDocument(tenantId: string, root?: string, options?: InvoiceRe
       || raw.invoices.some(row => !hasVerifiedProjectInvoice(row, tenantId)))) {
       throw new InvoiceStoreError("INVOICE_PROJECT_EVIDENCE_INVALID", 503, "Saved project invoices could not be verified.");
     }
+    if (options?.projectLinkInvoiceId) {
+      const target = raw.invoices.filter(row => isRecord(row) && cleanText(row.id, 90) === options.projectLinkInvoiceId);
+      if (target.length > 1 || target.some(row => row.id !== options.projectLinkInvoiceId || !hasVerifiedInvoiceEvidence(row, tenantId))) {
+        throw new InvoiceStoreError("INVOICE_PROJECT_LINK_UNAVAILABLE", 503, "The saved invoice could not be verified for project linking.");
+      }
+    }
     const invoices = Array.isArray(raw.invoices) ? raw.invoices.slice(0, MAX_INVOICES).map(inv => {
       if (inv?.issuedOn !== undefined && !recordedDate(inv.issuedOn)) {
         throw new InvoiceStoreError("INVOICE_ISSUANCE_INVALID", 503, "Saved invoice issuance could not be verified.");
       }
       const invoice = normalizeInvoice(inv, authoritativeTenant, inv?.createdBy || "system", inv?.number || "", inv,
         recordedTimestamp(raw.updatedAt) ?? "1970-01-01T00:00:00.000Z");
+      if (invoice.id === options?.projectLinkInvoiceId && !hasUnchangedInvoicePricing(inv, invoice)) {
+        throw new InvoiceStoreError("INVOICE_PROJECT_LINK_UNAVAILABLE", 503, "The saved invoice amounts could not be verified for project linking.");
+      }
       if (options?.strictProjectEvidence && invoice.projectId && invoice.totalMinor !== inv.totalMinor) {
         throw new InvoiceStoreError("INVOICE_PROJECT_EVIDENCE_INVALID", 503, "Saved project invoice totals could not be verified.");
       }
@@ -364,6 +401,17 @@ async function readDocument(tenantId: string, root?: string, options?: InvoiceRe
       new Set(draftEdits.data.map(row => row.keyHash)).size !== draftEdits.data.length
       || draftEdits.data.some(row => !(Date.parse(row.appliedUpdatedAt) <= (currentTimestamps.get(row.invoiceId) ?? NaN)))
     ))) throw new InvoiceStoreError("INVOICE_DRAFT_RECEIPTS_INVALID", 503, "Saved draft edit history could not be verified.");
+    const projectLinks = InvoiceProjectLinkRequests.safeParse(raw.projectLinkRequests);
+    const currentLinks = new Map(invoices.map(invoice => [invoice.id, invoice.projectId ?? null]));
+    if (!projectLinks.success || (projectLinks.data && (
+      new Set(projectLinks.data.map(row => row.keyHash)).size !== projectLinks.data.length
+      || projectLinks.data.some(row => {
+        const currentTime = currentTimestamps.get(row.invoiceId) ?? NaN;
+        const appliedTime = Date.parse(row.appliedUpdatedAt);
+        return !(appliedTime <= currentTime) || (appliedTime === currentTime && row.appliedProjectId !== currentLinks.get(row.invoiceId));
+      })
+    ))) throw new InvoiceStoreError("INVOICE_PROJECT_LINK_UNAVAILABLE", 503, "Saved invoice project link history could not be verified.");
+    retainInvoices?.(raw.invoices);
     return documentWithChecksum({
       schemaVersion: 1,
       tenantId: authoritativeTenant,
@@ -373,6 +421,7 @@ async function readDocument(tenantId: string, root?: string, options?: InvoiceRe
       ...(receipts.data ? { creationRequests: receipts.data } : {}),
       ...(issuance.data ? { issuanceRequests: issuance.data } : {}),
       ...(draftEdits.data ? { draftEditRequests: draftEdits.data } : {}),
+      ...(projectLinks.data ? { projectLinkRequests: projectLinks.data } : {}),
       audit: Array.isArray(raw.audit) ? raw.audit.slice(-500) : [],
       updatedAt: cleanText(raw.updatedAt, 80) || new Date().toISOString(),
       updatedBy: cleanText(raw.updatedBy, 120) || "system",
@@ -400,30 +449,48 @@ export async function withInvoiceDocumentLock<T>(tenantId: string, actor: string
   return withInvoiceStoreLock(tenantId, async () => use(await getInvoiceDocument(tenantId, actor, root, { strictScope: true })));
 }
 
-function audit(document: Pick<InvoiceDocument, "tenantId" | "audit">, actor: string, invoiceId: string | null, eventType: InvoiceAuditEntry["eventType"], summary: string) {
-  document.audit.push({ id: randomUUID(), tenantId: document.tenantId, actor, invoiceId, eventType, summary: summary.slice(0, 240), createdAt: new Date().toISOString() });
+function audit(document: Pick<InvoiceDocument, "tenantId" | "audit">, actor: string, invoiceId: string | null, eventType: InvoiceAuditEntry["eventType"], summary: string,
+  projectChange?: Pick<InvoiceAuditEntry, "previousProjectId" | "projectId">) {
+  document.audit.push({ id: randomUUID(), tenantId: document.tenantId, actor, invoiceId, eventType,
+    summary: summary.slice(0, 240), createdAt: new Date().toISOString(), ...projectChange });
 }
 
 type InvoiceMutation<T> = { changed: boolean; result: T };
 
 async function mutate<T>(tenantId: string, actor: string, operation: (document: Omit<InvoiceDocument, "checksum">) => InvoiceMutation<T> | Promise<InvoiceMutation<T>>, root?: string, readOptions?: InvoiceReadOptions) {
   return withInvoiceStoreLock(tenantId, async () => {
-    const current = await getInvoiceDocument(tenantId, actor, root, readOptions);
+    const original: { invoices?: Invoice[] } = {};
+    const projectLinkInvoiceId = readOptions?.projectLinkInvoiceId;
+    const current = projectLinkInvoiceId
+      ? (await readDocument(tenantId, root, readOptions, invoices => { original.invoices = invoices; })) ?? defaultDocument(tenantId, actor)
+      : await getInvoiceDocument(tenantId, actor, root, readOptions);
     const working: Omit<InvoiceDocument, "checksum"> = {
       schemaVersion: 1, tenantId: current.tenantId, version: current.version + 1, counter: current.counter,
       invoices: current.invoices.slice(0, MAX_INVOICES), audit: current.audit.slice(-500),
       ...(current.creationRequests ? { creationRequests: current.creationRequests.slice() } : {}),
       ...(current.issuanceRequests ? { issuanceRequests: current.issuanceRequests.slice() } : {}),
       ...(current.draftEditRequests ? { draftEditRequests: current.draftEditRequests.slice() } : {}),
+      ...(current.projectLinkRequests ? { projectLinkRequests: current.projectLinkRequests.slice() } : {}),
       updatedAt: new Date().toISOString(), updatedBy: actor,
     };
     const { changed, result } = await operation(working);
     const path = documentPath(current.tenantId, root);
     if (!changed) return { path, document: current, result };
     const document = documentWithChecksum(working);
+    const linkedInvoice = projectLinkInvoiceId && document.invoices.find(invoice => invoice.id === projectLinkInvoiceId);
+    // The metadata-only write must retain even older wire snapshots on unrelated invoices.
+    const stored = original.invoices && linkedInvoice
+      ? documentWithChecksum({ ...working, invoices: original.invoices.map(row => {
+        if (row.id !== linkedInvoice.id || (row.projectId ?? null) === (linkedInvoice.projectId ?? null)) return row;
+        const updated = { ...row, updatedAt: linkedInvoice.updatedAt };
+        if (linkedInvoice.projectId) updated.projectId = linkedInvoice.projectId;
+        else delete updated.projectId;
+        return updated;
+      }) })
+      : document;
     await mkdir(dirname(path), { recursive: true });
     const temporary = `${path}.${process.pid}.${Date.now()}.tmp`;
-    await writeFile(temporary, `${JSON.stringify(document, null, 2)}\n`, "utf8");
+    await writeFile(temporary, `${JSON.stringify(stored, null, 2)}\n`, "utf8");
     await rename(temporary, path);
     return { path, document, result };
   });
@@ -602,6 +669,74 @@ export async function editInvoiceDraftRecord(options: {
     (document.draftEditRequests ??= []).push({ keyHash, intentHash, invoiceId, appliedUpdatedAt, changed });
     return { changed: true, result: { invoice: changed ? candidate : invoice, replayed: false, changed, appliedUpdatedAt } };
   }, root, { strictScope: true });
+}
+
+/** Move only the project relationship while holding the invoice lock shared by client corrections. */
+export async function setInvoiceProjectLink(options: {
+  tenantId: string;
+  actor: string;
+  invoiceId: string;
+  input: unknown;
+  root?: string;
+  projectsRoot?: string;
+}) {
+  const { tenantId, actor, invoiceId, root, projectsRoot } = options;
+  const parsed = InvoiceProjectLinkInput.safeParse(options.input);
+  if (!parsed.success || !invoiceId || cleanText(invoiceId, 90) !== invoiceId || /[\u0000-\u001f\u007f]/u.test(invoiceId)) {
+    throw new InvoiceStoreError("INVOICE_PROJECT_LINK_INVALID", 400, "Check the saved invoice and project details.");
+  }
+  const { tenant_id: requestedTenant, project_id: appliedProjectId, expected_updated_at: expectedUpdatedAt, request_id: requestId } = parsed.data;
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || requestedTenant !== tenantId) {
+    throw new InvoiceStoreError("INVOICE_PROJECT_LINK_SCOPE", 403, "Select ChicagoShots to edit invoice project links.");
+  }
+  const keyHash = canonicalHash(["invoice-project-link-key-v1", requestId]);
+  const intentHash = canonicalHash(["invoice-project-link-v1", invoiceId, appliedProjectId, expectedUpdatedAt]);
+
+  return mutate(tenantId, actor, async document => {
+    const prior = document.projectLinkRequests?.find(row => row.keyHash === keyHash);
+    if (prior && (prior.invoiceId !== invoiceId || prior.intentHash !== intentHash)) {
+      throw new InvoiceStoreError("INVOICE_PROJECT_LINK_RETRY_CONFLICT", 409, "This request already saved a different invoice project link.");
+    }
+    const invoice = document.invoices.find(row => row.id === invoiceId);
+    if (!invoice) throw new InvoiceStoreError("INVOICE_PROJECT_LINK_NOT_FOUND", 404, "Saved invoice not found.");
+    if (prior) return { changed: false, result: {
+      invoice, replayed: true, changed: prior.changed, appliedProjectId: prior.appliedProjectId, appliedUpdatedAt: prior.appliedUpdatedAt,
+    } };
+    if (invoice.updatedAt !== expectedUpdatedAt) {
+      throw new InvoiceStoreError("INVOICE_PROJECT_LINK_STALE", 409, "The invoice changed. Refresh it before editing its project.");
+    }
+    if (invoice.status === "void") {
+      throw new InvoiceStoreError("INVOICE_PROJECT_LINK_STATUS_CONFLICT", 409, "A void invoice cannot change projects.");
+    }
+    if ((document.projectLinkRequests?.length ?? 0) >= MAX_PROJECT_LINK_REQUESTS) {
+      throw new InvoiceStoreError("INVOICE_PROJECT_LINK_CAPACITY", 409, "The invoice project link history has reached its capacity.");
+    }
+    if (appliedProjectId !== null) {
+      const matches = (await listBusinessRecords(tenantId, projectsRoot)).filter(row => row.id === appliedProjectId);
+      if (!matches.length || (matches.length === 1 && matches[0].kind !== "project")) {
+        throw new InvoiceStoreError("INVOICE_PROJECT_LINK_NOT_FOUND", 404, "Choose a saved ChicagoShots project.");
+      }
+      const [project] = matches;
+      if (matches.length !== 1 || !Number.isSafeInteger(project.version) || project.version < 1 ||
+          (project.clientContactId != null && !InvoiceLinkId.safeParse(project.clientContactId).success)) {
+        throw new InvoiceStoreError("INVOICE_PROJECT_LINK_UNAVAILABLE", 503, "The saved project could not be verified.");
+      }
+      if (invoice.clientContactId && invoice.clientContactId !== project.clientContactId) {
+        throw new InvoiceStoreError("INVOICE_PROJECT_LINK_CLIENT_CONFLICT", 409, "Choose a project linked to the invoice's saved client.");
+      }
+    }
+    const previousProjectId = invoice.projectId ?? null;
+    const changed = previousProjectId !== appliedProjectId;
+    if (changed) {
+      if (appliedProjectId === null) delete invoice.projectId;
+      else invoice.projectId = appliedProjectId;
+      invoice.updatedAt = refreshedInvoiceTimestamp(invoice.updatedAt);
+      audit(document, actor, invoice.id, "invoice_project_link_changed", "Changed the invoice project link.", { previousProjectId, projectId: appliedProjectId });
+    }
+    const appliedUpdatedAt = invoice.updatedAt;
+    (document.projectLinkRequests ??= []).push({ keyHash, intentHash, invoiceId, appliedProjectId, appliedUpdatedAt, changed });
+    return { changed: true, result: { invoice, replayed: false, changed, appliedProjectId, appliedUpdatedAt } };
+  }, root, { strictScope: true, strictProjectEvidence: true, projectLinkInvoiceId: invoiceId });
 }
 
 export function publicInvoices(document: InvoiceDocument) {

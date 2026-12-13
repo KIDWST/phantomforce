@@ -705,6 +705,7 @@ import {
   getInvoiceDocument,
   publicInvoices,
   recordInvoiceIssued,
+  setInvoiceProjectLink,
   setInvoiceStatus,
   type InvoiceStatus,
 } from "./finance/invoice-store.js";
@@ -2359,6 +2360,36 @@ app.patch("/api/invoices/:invoiceId/draft", {
   } catch (error) {
     if (error instanceof InvoiceStoreError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
     return reply.code(503).send({ ok: false, error: "The draft edit could not be confirmed. Retry the same request to check." });
+  }
+});
+
+const invoiceProjectLinkSubmittedBody = new WeakMap<FastifyRequest, unknown>();
+app.patch("/api/invoices/:invoiceId/project-link", {
+  onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+  preValidation: async request => {
+    const body = request.body;
+    invoiceProjectLinkSubmittedBody.set(request, body && typeof body === "object" && !Array.isArray(body) ? { ...body } : body);
+  },
+}, async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const tenantId = session.businessTenantId;
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || !businessCanManage(session, tenantId)) {
+    return reply.code(403).send({
+      ok: false, code: "INVOICE_PROJECT_LINK_SCOPE", error: "ChicagoShots owner or admin access is required to change an invoice's project.",
+    });
+  }
+  const { invoiceId } = request.params as { invoiceId: string };
+  if (!invoiceId || invoiceId.length > 90) {
+    return reply.code(400).send({ ok: false, code: "INVOICE_PROJECT_LINK_INVALID", error: "Choose a saved invoice." });
+  }
+  try {
+    const result = await setInvoiceProjectLink({ tenantId, actor: session.userId || session.id, invoiceId,
+      input: invoiceProjectLinkSubmittedBody.get(request) });
+    return { ok: true, tenant_id: tenantId, document: publicInvoices(result.document), ...result.result };
+  } catch (error) {
+    if (error instanceof InvoiceStoreError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
+    return reply.code(503).send({ ok: false, error: "The project link could not be confirmed. Retry the original change." });
   }
 });
 

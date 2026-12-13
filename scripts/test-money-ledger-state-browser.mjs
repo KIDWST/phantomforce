@@ -17,6 +17,7 @@ let loseDraftEditResponse=false,holdDraftEdit=false,releaseDraftEdit=null;
 let loseRecordedPaymentResponse=false,holdRecordedPayment=false,releaseRecordedPayment=null;
 let loseExpenseResponse=false,holdExpenseResponse=false,releaseExpense=null;
 let loseProjectLinkResponse=false,holdProjectLinkResponse=false,releaseProjectLink=null;
+let loseInvoiceLinkResponse=false,holdInvoiceLinkResponse=false,releaseInvoiceLink=null;
 const invoiceAttempts=new Map();
 const matchAttempts=new Map();
 const issueAttempts=new Map();
@@ -24,6 +25,7 @@ const draftEditAttempts=new Map();
 const recordedPaymentAttempts=new Map();
 const expenseAttempts=new Map();
 const projectLinkAttempts=new Map();
+const invoiceLinkAttempts=new Map();
 const receiptFiles=new Map(),receiptFileReads=[];
 let mode='error',connection='configuration_required',failWrite=false,hold=null,finish=null,rows=[],version=0,invoices=[],invoiceMode='ready',invoiceDenial=null,origin,browser,cdp,checks=0;
 const check=(v,n)=>{assert.ok(v,n);checks++;};
@@ -55,6 +57,7 @@ const receiptPath=id=>'/api/finance/transactions/'+id+'/receipt';
 const issuePath=id=>'/api/invoices/'+id+'/issue';
 const draftEditPath=id=>'/api/invoices/'+id+'/draft';
 const recordPaymentPath=id=>'/api/invoices/'+id+'/payments';
+const invoiceLinkPath=id=>'/api/invoices/'+id+'/project-link';
 const invoiceDocument=t=>({tenantId:t,version:invoiceVersion,invoices:invoices.filter(row=>row.tenantId===t)});
 const mutableCalls=since=>calls.slice(since).filter(call=>!['GET','HEAD'].includes(call.method));
 const paymentRow=(id, description, fields={})=>({
@@ -102,7 +105,7 @@ const server=createServer(async(req,res)=>{const u=new URL(req.url,'http://local
  const body=['POST','DELETE','PATCH'].includes(req.method)?JSON.parse(await new Promise(resolve=>{let s='';req.on('data',c=>s+=c);req.on('end',()=>resolve(s||'{}'));})):null,t=u.searchParams.get('tenant_id')||body?.tenant_id||tenant;calls.push({path:u.pathname,method:req.method,tenant:t,body});
  if(u.pathname==='/api/connections/status')return json(200,{ok:true,tenant_id:t,connectors:['finance-bank','finance-card'].map(id=>({id,state:connection}))});
  if(u.pathname===recordsPath&&req.method==='GET'){
-  const canManage=!['Bearer synthetic-token-expense-reader','Bearer synthetic-token-link-reader'].includes(req.headers.authorization);
+  const canManage=!['Bearer synthetic-token-expense-reader','Bearer synthetic-token-link-reader','Bearer synthetic-token-invoice-link-reader'].includes(req.headers.authorization);
   const project={kind:'project',tenantId:t,businessId:t,ws:t,status:'complete',version:1,
    completedOn:'2026-12-10',createdAt:'2026-12-09T17:00:00Z'};
   const records=t===tenant?[...Array.from(fixtureProjects,([id,details])=>({...project,id,...details})),{
@@ -183,6 +186,50 @@ const server=createServer(async(req,res)=>{const u=new URL(req.url,'http://local
    return;
   }
   return json(200,response(attempt,false));
+ }
+ const invoiceLinkRoute=/^\/api\/invoices\/([^/]+)\/project-link$/u.exec(u.pathname);
+ if(invoiceLinkRoute&&req.method==='PATCH'){
+  if(t!==tenant||req.headers['x-phantomforce-business']!==t||
+    req.headers.authorization!=='Bearer synthetic-token-invoice-link-owner'||
+    req.headers['x-phantomforce-session']!=='synthetic-invoice-link-owner')return json(403,{ok:false,code:'INVOICE_PROJECT_LINK_SCOPE'});
+  const saved=invoices.find(row=>row.id===decodeURIComponent(invoiceLinkRoute[1])&&row.tenantId===t);
+  if(!saved)return json(404,{ok:false,code:'INVOICE_PROJECT_LINK_NOT_FOUND'});
+  const {project_id:projectId,expected_updated_at:expected,request_id:key}=body;
+  if(!/^[0-9a-f-]{36}$/u.test(key||'')||!Number.isFinite(Date.parse(expected))||
+    (projectId!==null&&!/^[0-9a-f-]{36}$/u.test(projectId||''))||Object.keys(body).length!==4){
+   return json(400,{ok:false,code:'INVOICE_PROJECT_LINK_INVALID'});
+  }
+  const signature=JSON.stringify(body);
+  const respond=(attempt,replayed)=>({ok:true,tenant_id:t,invoice:saved,document:invoiceDocument(t),
+   appliedProjectId:attempt.projectId,appliedUpdatedAt:attempt.appliedUpdatedAt,changed:attempt.changed,replayed});
+  const prior=invoiceLinkAttempts.get(key);
+  if(prior){
+   if(prior.invoiceId!==saved.id||prior.signature!==signature)return json(409,{ok:false,code:'INVOICE_PROJECT_LINK_RETRY_CONFLICT'});
+   return json(200,respond(prior,true));
+  }
+  if(saved.updatedAt!==expected)return json(409,{ok:false,code:'INVOICE_PROJECT_LINK_STALE',error:'The saved invoice changed. Refresh the invoice.'});
+  if(saved.status==='void')return json(409,{ok:false,code:'INVOICE_PROJECT_LINK_STATUS_CONFLICT'});
+  const project=fixtureProjects.get(projectId);
+  if(projectId!==null&&!project)return json(404,{ok:false,code:'INVOICE_PROJECT_LINK_NOT_FOUND'});
+  if(project&&saved.clientContactId&&saved.clientContactId!==project.clientContactId){
+   return json(409,{ok:false,code:'INVOICE_PROJECT_LINK_CLIENT_CONFLICT',error:'The selected project belongs to a different client.'});
+  }
+  const changed=(saved.projectId??null)!==projectId;
+  if(changed){
+   if(projectId===null)delete saved.projectId;
+   else saved.projectId=projectId;
+   saved.updatedAt=new Date(Math.max(Date.now(),Date.parse(expected)+1)).toISOString();
+  }
+  invoiceVersion++;
+  const attempt={invoiceId:saved.id,projectId,appliedUpdatedAt:saved.updatedAt,changed,signature};
+  invoiceLinkAttempts.set(key,attempt);
+  if(loseInvoiceLinkResponse){loseInvoiceLinkResponse=false;return json(503,{ok:false});}
+  if(holdInvoiceLinkResponse){
+   holdInvoiceLinkResponse=false;
+   releaseInvoiceLink=()=>{if(!res.destroyed)json(200,respond(attempt,false));};
+   return;
+  }
+  return json(200,respond(attempt,false));
  }
  if(u.pathname==='/api/invoices'&&req.method==='POST'){
   const key=body.idempotencyKey;
@@ -1476,9 +1523,169 @@ try{
  check(await evaluate(`!${projectLinkOpen(importedExpenseId)}&&!${projectLinkEditor}`)&&mutableCalls(linkSwitchStart).length===1,
    'Read-only access has no assignment mutation control for the saved expense');
 
+ const linkedJobA=expenseProjectId,linkedJobB='00000000-0000-4000-8000-000000001006';
+ const missingLinkedClient='00000000-0000-4000-8000-000000001007';
+ fixtureProjects.set(linkedJobB,{title:'Arena recap for QA Athletics',customer:'QA Athletics',clientContactId:expenseClientId});
+ fixtureProjects.set(missingLinkedClient,{title:'Unassigned project with the same billing name',customer:'QA Athletics'});
+ const invoiceLinkOwnerIdentity='invoice-link-owner',invoiceLinkReaderIdentity='invoice-link-reader';
+ const originalLinkedInvoice={...invoice(130,'EUR'),id:'00000000-0000-4000-8000-000000001130',
+   status:'sent',issuedOn:'2026-12-09',clientContactId:expenseClientId,clientCompany:'QA Athletics',source:'document_analysis'};
+ const unassignedInvoice={...invoice(131),id:'00000000-0000-4000-8000-000000001131',status:'paid'};
+ const voidLinkInvoice={...invoice(132),id:'00000000-0000-4000-8000-000000001132',status:'void'};
+ invoices=[originalLinkedInvoice,unassignedInvoice,voidLinkInvoice];invoiceVersion++;
+ const matchedJobDeposit=paymentRow(randomUUID(),'Existing fixture production deposit',{
+   amountMinor:2750,currency:'EUR',invoiceMatch:{id:randomUUID(),invoiceId:originalLinkedInvoice.id,matchedAt:'2026-12-10T20:00:00Z',matchedBy:'synthetic'},
+   receipt:{id:randomUUID(),reference:'Existing deposit receipt',url:null,savedAt:'2026-12-10T20:00:00Z',savedBy:'synthetic'},
+ });
+ rows=[matchedJobDeposit];version++;
+ const preservedInvoiceFields=row=>JSON.stringify(Object.entries(row).filter(([key])=>!['projectId','updatedAt'].includes(key)));
+ const originalLinkedFields=preservedInvoiceFields(originalLinkedInvoice),originalPaymentFields=JSON.stringify(rows),originalLedgerRevision=version;
+ const linkAction=id=>`document.querySelector('[data-act="invoice-project-link"][data-id="${id}"]')`;
+ const invoiceLinkForm="document.querySelector('[data-finance-invoice-project-editor]')";
+ const invoiceProjectSelect=`${invoiceLinkForm}?.elements.projectId`;
+ const invoiceLinkSubmit=`${invoiceLinkForm}?.querySelector('button[type="submit"]')`;
+ const unlinkInvoice=`${invoiceLinkForm}?.querySelector('[data-act="invoice-project-link-remove"]')`;
+ const refreshInvoiceLink=`${invoiceLinkForm}?.querySelector('[data-act="invoice-project-link-reload"]')`;
+ const refreshInvoiceProjects=`${invoiceLinkForm}?.querySelector('[data-act="invoice-project-link-retry-projects"]')`;
+ const enabledInvoiceLinkOption=id=>`Boolean(${invoiceProjectSelect}?.querySelector('option[value="${id}"]:not(:disabled)'))`;
+ const openInvoiceLink=id=>evaluate(`${invoiceRow(id)}.open=true;${linkAction(id)}.click()`);
+ const chooseInvoiceProject=id=>evaluate(`const picker=${invoiceProjectSelect};picker.value=${JSON.stringify(id)};
+   picker.dispatchEvent(new Event('change',{bubbles:true}));`);
+ const searchInvoiceProjects=value=>evaluate(`const input=${invoiceLinkForm}.elements.search;input.value=${JSON.stringify(value)};
+   input.dispatchEvent(new Event('input',{bubbles:true}));`);
+
+ await cdp.send('Emulation.setDeviceMetricsOverride',{width:390,height:844,deviceScaleFactor:1,mobile:true});
+ await evaluate(`qa.identity='${invoiceLinkOwnerIdentity}';qa.role='owner';qa.mount()`);
+ await ready();await until(`!!${linkAction(originalLinkedInvoice.id)}`);
+ check(await evaluate(`!!${linkAction(unassignedInvoice.id)}&&!${linkAction(voidLinkInvoice.id)}`),
+   'Accounting exposes project assignment for saved non-void invoices, including imported issued and paid invoices');
+ const invoiceLinkOpenStart=calls.length,invoiceLinkRevision=originalLinkedInvoice.updatedAt;
+ await openInvoiceLink(originalLinkedInvoice.id);
+ await until(`${enabledInvoiceLinkOption(linkedJobA)}&&${enabledInvoiceLinkOption(linkedJobB)}`);
+ check(await evaluate(`!${enabledInvoiceLinkOption(expenseSecondProjectId)}&&!${enabledInvoiceLinkOption(missingLinkedClient)}&&
+   !${invoiceLinkForm}.textContent.includes('Private project from another business')`)&&mutableCalls(invoiceLinkOpenStart).length===0,
+   'The invoice project picker verifies the exact saved client and never matches names or makes a write on open');
+ await searchInvoiceProjects('arena recap');
+ await until(`${enabledInvoiceLinkOption(linkedJobB)}&&!${enabledInvoiceLinkOption(linkedJobA)}`);
+ await searchInvoiceProjects('');
+ await until(enabledInvoiceLinkOption(linkedJobA));
+ await chooseInvoiceProject(linkedJobA);
+ const projectBeforeClientChange=fixtureProjects.get(linkedJobA);
+ fixtureProjects.set(linkedJobA,{...projectBeforeClientChange,clientContactId:expenseSecondClientId});
+ const conflictStart=calls.length;
+ await evaluate(`${invoiceLinkForm}.requestSubmit()`);
+ await until(`Boolean(${refreshInvoiceProjects}&&!${refreshInvoiceProjects}.disabled)`);
+ check(mutableCalls(conflictStart).length===1&&mutableCalls(conflictStart)[0].body.project_id===linkedJobA&&
+   !originalLinkedInvoice.projectId&&originalLinkedInvoice.updatedAt===invoiceLinkRevision,
+   'A project changing clients after selection cannot place the issued invoice on another client’s job');
+ fixtureProjects.set(linkedJobA,projectBeforeClientChange);
+ await evaluate(`${refreshInvoiceProjects}.click()`);
+ await until(`!${refreshInvoiceProjects}&&${enabledInvoiceLinkOption(linkedJobA)}&&!${invoiceProjectSelect}.disabled`);
+ check(await evaluate(`!${invoiceLinkForm}.querySelector('[data-finance-invoice-project-error]')`),
+   'Refreshing saved projects clears the resolved client conflict and restores compatible choices');
+ await chooseInvoiceProject(linkedJobA);
+ await screenshot('invoice-project-link-390','[data-finance-invoice-project-editor]');
+ const startInvoiceLink=calls.length;
+ loseInvoiceLinkResponse=true;
+ await evaluate(`${invoiceLinkForm}.requestSubmit()`);
+ await until(`${invoiceLinkSubmit}?.textContent.includes('Retry original')`);
+ check(await evaluate(`${invoiceProjectSelect}.disabled&&${invoiceProjectSelect}.value==='${linkedJobA}'`)&&
+   originalLinkedInvoice.projectId===linkedJobA,
+   'A lost acknowledgement retains the selected job and original invoice assignment request');
+ await evaluate(`${invoiceLinkSubmit}.click()`);
+ await until(`!${invoiceLinkForm}`);
+ const linkInvoiceWrites=mutableCalls(startInvoiceLink),confirmedInvoiceRevision=originalLinkedInvoice.updatedAt;
+ const expectedInvoiceLinkBody={tenant_id:tenant,project_id:linkedJobA,expected_updated_at:invoiceLinkRevision,
+   request_id:linkInvoiceWrites[0]?.body.request_id};
+ check(linkInvoiceWrites.length===2&&linkInvoiceWrites.every(call=>call.method==='PATCH'&&call.path===invoiceLinkPath(originalLinkedInvoice.id))&&
+   Boolean(expectedInvoiceLinkBody.request_id)&&
+   linkInvoiceWrites.every(call=>Object.entries(expectedInvoiceLinkBody).every(([key,value])=>call.body[key]===value)&&Object.keys(call.body).length===4)&&
+   invoiceLinkAttempts.size===1&&originalLinkedInvoice.projectId===linkedJobA&&confirmedInvoiceRevision!==invoiceLinkRevision&&
+   preservedInvoiceFields(originalLinkedInvoice)===originalLinkedFields&&JSON.stringify(rows)===originalPaymentFields&&version===originalLedgerRevision,
+   'Retry changes only the project and invoice revision, preserving the number, terms, recorded issue date, client, matched payment and receipt');
+ await until(`${invoiceRow(originalLinkedInvoice.id)}?.open&&document.activeElement===${invoiceRow(originalLinkedInvoice.id)}.querySelector('summary')`);
+ check(await evaluate(`qa.openProjectInvoice('${originalLinkedInvoice.id}','${linkedJobA}')==='opened'`),
+   'The confirmed link opens the exact invoice through the saved project navigation');
+ await until(`${invoiceRow(originalLinkedInvoice.id)}?.open&&document.activeElement===${invoiceRow(originalLinkedInvoice.id)}.querySelector('summary')`);
+ check(await evaluate(`${invoiceRow(originalLinkedInvoice.id)}?.querySelector('[data-invoice-matched-amount]')?.textContent.includes('27.50')`),
+   'The linked issued invoice still shows its original matched payment');
+
+ await cdp.send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+ await openInvoiceLink(originalLinkedInvoice.id);
+ await until(`${invoiceProjectSelect}?.value==='${linkedJobA}'&&${unlinkInvoice}&&!${unlinkInvoice}.disabled`);
+ const newerRevision=new Date(Date.parse(confirmedInvoiceRevision)+1).toISOString();
+ originalLinkedInvoice.updatedAt=newerRevision;invoiceVersion++;
+ await chooseInvoiceProject(linkedJobB);
+ const staleInvoiceLinkStart=calls.length;
+ await screenshot('invoice-project-reassign-1440','[data-finance-invoice-project-editor]');
+ await evaluate(`${invoiceLinkForm}.requestSubmit()`);
+ await until(`Boolean(${refreshInvoiceLink}&&! ${refreshInvoiceLink}.disabled)`);
+ check(mutableCalls(staleInvoiceLinkStart).length===1&&mutableCalls(staleInvoiceLinkStart)[0].body.expected_updated_at===confirmedInvoiceRevision&&
+   originalLinkedInvoice.projectId===linkedJobA&&preservedInvoiceFields(originalLinkedInvoice)===originalLinkedFields,
+   'A stale invoice revision cannot replace the current job and offers an explicit invoice refresh');
+ await evaluate(`${refreshInvoiceLink}.click()`);
+ await until(`${invoiceProjectSelect}?.value==='${linkedJobA}'&&${unlinkInvoice}&&!${unlinkInvoice}.disabled`);
+ await chooseInvoiceProject(linkedJobB);
+ await evaluate(`${invoiceLinkForm}.requestSubmit()`);
+ await until(`!${invoiceLinkForm}`);
+ check(mutableCalls(staleInvoiceLinkStart).length===2&&mutableCalls(staleInvoiceLinkStart)[1].body.expected_updated_at===newerRevision&&
+   originalLinkedInvoice.projectId===linkedJobB&&JSON.stringify(rows)===originalPaymentFields,
+   'Refreshing a conflict allows a deliberate reassignment to another project for the same client');
+ await openInvoiceLink(originalLinkedInvoice.id);
+ await until(`${invoiceProjectSelect}?.value==='${linkedJobB}'&&${unlinkInvoice}&&!${unlinkInvoice}.disabled`);
+ const removeInvoiceLinkStart=calls.length;
+ await evaluate(`${unlinkInvoice}.click()`);
+ await until(`!${invoiceLinkForm}`);
+ check(mutableCalls(removeInvoiceLinkStart).length===1&&mutableCalls(removeInvoiceLinkStart)[0].body.project_id===null&&
+   !Object.hasOwn(originalLinkedInvoice,'projectId')&&preservedInvoiceFields(originalLinkedInvoice)===originalLinkedFields,
+   'Clearing an assignment removes the job link and retains the invoice and billing evidence');
+
+ await openInvoiceLink(originalLinkedInvoice.id);
+ await until(enabledInvoiceLinkOption(linkedJobA));
+ await chooseInvoiceProject(linkedJobA);
+ const laterLinkStart=calls.length;
+ loseInvoiceLinkResponse=true;
+ await evaluate(`${invoiceLinkForm}.requestSubmit()`);
+ await until(`${invoiceLinkSubmit}?.textContent.includes('Retry original')`);
+ const originalAppliedRevision=originalLinkedInvoice.updatedAt;
+ check(originalLinkedInvoice.projectId===linkedJobA,'A second lost acknowledgement leaves a real saved project assignment');
+ originalLinkedInvoice.projectId=linkedJobB;
+ originalLinkedInvoice.updatedAt=new Date(Date.parse(originalAppliedRevision)+1).toISOString();
+ invoiceVersion++;
+ await evaluate(`${invoiceLinkSubmit}.click()`);
+ await until("document.querySelector('[data-saved-invoices] [role=status]')?.textContent.includes('The project link has since changed')");
+ const laterLinkWrites=mutableCalls(laterLinkStart);
+ check(laterLinkWrites.length===2&&JSON.stringify(laterLinkWrites[0].body)===JSON.stringify(laterLinkWrites[1].body)&&
+   originalLinkedInvoice.projectId===linkedJobB&&preservedInvoiceFields(originalLinkedInvoice)===originalLinkedFields&&
+   await evaluate(`qa.openProjectInvoice('${originalLinkedInvoice.id}','${linkedJobB}')==='opened'`),
+   'A historic replay confirms the original change without overwriting the newer linked job');
+
+ await openInvoiceLink(unassignedInvoice.id);
+ await until(enabledInvoiceLinkOption(expenseSecondProjectId));
+ await chooseInvoiceProject(expenseSecondProjectId);
+ await evaluate(`qa.staleInvoiceLinkForm=${invoiceLinkForm}`);
+ const movedInvoiceLinkStart=calls.length;
+ holdInvoiceLinkResponse=true;
+ await evaluate(`${invoiceLinkForm}.requestSubmit()`);
+ for(let i=0;i<100&&!releaseInvoiceLink;i++)await pause(20);
+ check(typeof releaseInvoiceLink==='function'&&unassignedInvoice.projectId===expenseSecondProjectId&&
+   !Object.hasOwn(unassignedInvoice,'clientContactId'),
+   'A legacy invoice can be assigned explicitly without inventing a saved client link');
+ await evaluate(`window.dispatchEvent(new Event('pf:business-switch-start'));qa.tenant='${otherTenant}';qa.identity='invoice-link-other';qa.mount()`);
+ await ready();
+ releaseInvoiceLink();releaseInvoiceLink=null;
+ await evaluate("qa.staleInvoiceLinkForm.dispatchEvent(new SubmitEvent('submit',{bubbles:true,cancelable:true}));");
+ await pause(100);
+ check(mutableCalls(movedInvoiceLinkStart).length===1&&await evaluate(`!${invoiceLinkForm}&&!${invoiceRow(unassignedInvoice.id)}`),
+   'A detached editor and a late assignment acknowledgement cannot cross into another business');
+ await evaluate(`qa.tenant='${tenant}';qa.identity='${invoiceLinkReaderIdentity}';qa.role='member';qa.mount()`);
+ await ready();await until(`!!${invoiceRow(unassignedInvoice.id)}`);
+ check(await evaluate(`!${linkAction(unassignedInvoice.id)}&&!${invoiceLinkForm}`)&&mutableCalls(movedInvoiceLinkStart).length===1,
+   'Read-only members see the invoice without project assignment controls');
+
  check(blocked.length===0&&errors.length===0,'No external requests or execution errors');console.log(JSON.stringify({ok:true,checks,artifacts,syntheticOnly:true,providerRequests:0,realLedgerWrites:0,payments:0}));
 }catch(error){
  if(cdp)try{await screenshot('failure');}catch{}
  if(errors.length||blocked.length)console.error(JSON.stringify({errors,blocked}));
  throw error;
-}finally{releaseReceiptFile?.();releaseDraftEdit?.();releaseRecordedPayment?.();releaseExpense?.();releaseProjectLink?.();cdp?.close();browser?.kill();server.close();}
+}finally{releaseReceiptFile?.();releaseDraftEdit?.();releaseRecordedPayment?.();releaseExpense?.();releaseProjectLink?.();releaseInvoiceLink?.();cdp?.close();browser?.kill();server.close();}

@@ -73,6 +73,35 @@
       ]
     },
     {
+      "id": "chicagoshots-invoice-project-links",
+      "status": "active",
+      "title": "Link saved ChicagoShots invoices to the jobs they bill",
+      "ownerDecision": "The owner wants private client work, invoices and receipts organized by their actual business and job.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "function openInvoiceProjectLink[\\s\\S]*saveInvoiceProjectLink\\(invoice\\.id, attempt\\)[\\s\\S]*appliedProjectId !== attempt\\.projectId",
+          "description": "Accounting uses the exact saved invoice and acknowledges the scoped request."
+        },
+        {
+          "file": "app/js/invoice-project-link.js",
+          "pattern": "project\\.clientContactId === invoice\\.clientContactId[\\s\\S]*Object\\.freeze\\(\\{ projectId, expectedUpdatedAt: invoice\\.updatedAt",
+          "description": "The picker filters exact clients and keeps the original edit for retry."
+        },
+        {
+          "file": "server/src/index.ts",
+          "pattern": "/api/invoices/:invoiceId/project-link[\\s\\S]*private, no-store[\\s\\S]*businessCanManage[\\s\\S]*setInvoiceProjectLink",
+          "description": "The native project change requires ChicagoShots manager authority."
+        },
+        {
+          "file": "server/src/finance/invoice-store.ts",
+          "pattern": "function setInvoiceProjectLink[\\s\\S]*document\\.projectLinkRequests[\\s\\S]*invoice\\.updatedAt !== expectedUpdatedAt[\\s\\S]*INVOICE_PROJECT_LINK_CLIENT_CONFLICT[\\s\\S]*invoice_project_link_changed",
+          "description": "The saved relation is versioned and audited with exact client verification and replay."
+        }
+      ],
+      "forbiddenPatterns": []
+    },
+    {
       "id": "chicagoshots-job-finance-report",
       "status": "active",
       "title": "Compare issued invoices, payments, and linked costs across ChicagoShots projects",
