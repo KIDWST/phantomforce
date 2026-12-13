@@ -371,9 +371,11 @@ async function proxyToApi(req, res) {
   const receiptUpload = req.method === "PATCH" && receiptPath && apiPath.endsWith("/receipt");
   const invoicePayment = req.method === "POST" && /^\/api\/invoices\/[^/]{1,270}\/payments$/u.test(apiPath);
   const invoiceOriginal = /^\/api\/invoices\/[^/]{1,270}\/original$/u.test(apiPath);
+  const invoiceImport = apiPath === "/api/invoices/import";
   const expense = req.method === "POST" && apiPath === "/api/finance/expenses";
-  const financeFileBody = receiptUpload || invoicePayment || expense || (req.method === "PUT" && invoiceOriginal);
-  if (receiptPath || invoicePayment || expense || invoiceOriginal) {
+  const financeFileBody = receiptUpload || invoicePayment || expense ||
+    (req.method === "PUT" && invoiceOriginal) || (req.method === "POST" && invoiceImport);
+  if (receiptPath || invoicePayment || expense || invoiceOriginal || invoiceImport) {
     res.setHeader("cache-control", "private, no-store");
     res.setHeader("x-content-type-options", "nosniff");
   }
@@ -412,7 +414,7 @@ async function proxyToApi(req, res) {
   });
   const relay = async (upstream) => {
     const responseHeaders = { ...Object.fromEntries(upstream.headers), ...securityHeaders(), ...res.getHeaders() };
-    responseHeaders["cache-control"] = receiptPath || invoicePayment || invoiceOriginal ? "private, no-store" : "no-store";
+    responseHeaders["cache-control"] = receiptPath || invoicePayment || invoiceOriginal || invoiceImport ? "private, no-store" : "no-store";
     if (metaApi) responseHeaders["referrer-policy"] = "no-referrer";
     if (genericSocialCallback) { responseHeaders["referrer-policy"] = "no-referrer"; responseHeaders["x-frame-options"] = "DENY"; }
     res.writeHead(upstream.status, responseHeaders);

@@ -44,9 +44,10 @@ const projectAccountingRoundTrip=process.argv.includes('--project-accounting-rou
 const unbilledWorkQueue=process.argv.includes('--unbilled-work-queue');
 const documentInvoiceReview=process.argv.includes('--document-invoice-review');
 const invoiceOriginalMode=process.argv.includes('--invoice-original');
+const nativeInvoiceImport=process.argv.includes('--native-invoice-import');
 const firstProjectMember={...scopes[0],key:'chicagoshots-member',orgRole:'member'};
 const firstProjectAdmin={...scopes[0],key:'chicagoshots-admin',orgRole:'admin'};
-const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview||invoiceOriginalMode?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
+const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview||invoiceOriginalMode||nativeInvoiceImport?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
 const releaseFirstProjectRecords=new Set();
 let firstProjectSource='ready';
 
@@ -351,6 +352,17 @@ td:first-child, th:first-child { text-align: left; padding-left: 0 }
   <p><b>Total: ${printedInvoiceMoney(printedInvoiceTotal)}</b></p></section>`;
 const documentInvoiceSavedId='synthetic-saved-document-invoice';
 let expectedDocumentInvoice=documentInvoice,savedDocumentInvoice=null;
+const nativeInvoiceImportPath='/api/invoices/import';
+const nativeImportedInvoiceId='00000000-0000-4000-8000-000000000851';
+const nativeScannedInvoiceId='00000000-0000-4000-8000-000000000852';
+const nativeScannedInvoice={
+  name:'synthetic-scanned-invoice.png',client:'Synthetic scanned invoice customer',issueDate:'2026-11-03',
+  dueDate:'2026-12-03',currency:'USD',
+  lineItems:[{description:'Scan review service',quantity:1,unitPriceMinor:7250,amountMinor:7250}],
+};
+const nativeRenamedInvoice='synthetic-printed-invoice-copy.pdf';
+const nativeInvoiceImports=new Map();
+let nativeInvoiceRecords=[], nativeImportRev=1, nativeImportLoseAck=false, nativePdfBytes, nativeScanBytes;
 const invoiceOriginalTargetId='00000000-0000-4000-8000-000000000845';
 const invoiceOriginalOtherId='00000000-0000-4000-8000-000000000846';
 const invoiceOriginalTarget={...receivableInvoice({
@@ -529,7 +541,7 @@ function fixtureContent(target,pathname){
 const server=createServer((req,res)=>{
  const u=new URL(req.url,'http://localhost'),json=(status,value)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(value));};
  if(u.pathname==='/favicon.ico'){res.writeHead(204);res.end();return;}
- if((documentInvoiceReview||invoiceOriginalMode)&&u.pathname==='/audit/printed-invoice.html'){
+ if((documentInvoiceReview||invoiceOriginalMode||nativeInvoiceImport)&&u.pathname==='/audit/printed-invoice.html'){
    res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store'});
    res.end(printedInvoiceMarkup);
    return;
@@ -539,19 +551,108 @@ const server=createServer((req,res)=>{
  const authorization=String(req.headers.authorization||'');
  const scope=auditScopes.find(candidate=>authorization==='Bearer synthetic-'+candidate.key)||scopes[1];
  const tenant=String(req.headers['x-phantomforce-business']||u.searchParams.get('tenant_id')||scope.tenant),entry={path:u.pathname,method:req.method,tenant,at:Date.now(),fixture:'unavailable'};calls.push(entry);
+ if(nativeInvoiceImport){
+   const canManage=scope.orgRole!=='member';
+   const scoped=req.headers['x-phantomforce-business']===scope.tenant&&tenant===scope.tenant&&
+     req.headers['x-phantomforce-session']==='synthetic-'+scope.key;
+   const canImport=canManage&&scoped&&tenant===workflowTenant;
+   const invoiceDocument=()=>({tenantId:tenant,version:nativeImportRev,
+     invoices:tenant!==workflowTenant?[]:canManage?nativeInvoiceRecords:nativeInvoiceRecords.map(({originalAttachment,...row})=>row)});
+   if(u.pathname==='/api/finance/ledger'&&req.method==='GET'){
+     return json(200,{ok:true,tenant_id:tenant,document:{tenantId:tenant,version:1,transactions:[]}});
+   }
+   if(u.pathname==='/api/invoices'&&req.method==='GET'){
+     if(!scoped)return json(403,{ok:false,error:'synthetic_native_import_access_required'});
+     entry.fixture='native-invoice-list-read';
+     return json(200,{ok:true,tenant_id:tenant,...invoiceDocument()});
+   }
+   if(u.pathname===nativeInvoiceImportPath&&req.method==='POST'){
+     if(!canImport)return json(403,{ok:false,error:'synthetic_native_import_access_required'});
+     let raw='';
+     req.on('data',chunk=>{raw+=chunk;});
+     req.on('end',()=>{
+       try{
+         const body=JSON.parse(raw), {invoice,originalAttachment}=body;
+         assert.deepEqual(Object.keys(body).sort(),['idempotencyKey','invoice','originalAttachment','tenant_id']);
+         assert.equal(body.tenant_id,tenant);
+         assert.match(body.idempotencyKey,/^[0-9a-f-]{36}$/u);
+         assert.equal(invoice.status,'draft');
+         assert.equal(invoice.source,'document_analysis');
+         assert.equal(invoice.projectId,undefined);
+         assert.equal(invoice.clientContactId,undefined);
+         const scan=originalAttachment.media_type==='image/png';
+         const renamed=originalAttachment.file_name===nativeRenamedInvoice;
+         const selected=scan?nativeScannedInvoice:printedInvoice;
+         const bytes=scan?nativeScanBytes:nativePdfBytes;
+         const sha256=createHash('sha256').update(bytes).digest('hex');
+         assert.equal(originalAttachment.file_name,renamed?nativeRenamedInvoice:selected.name);
+         assert.equal(originalAttachment.media_type,scan?'image/png':'application/pdf');
+         assert.equal(originalAttachment.content_base64,bytes.toString('base64'),
+           'The save must send the originally selected bytes without text conversion');
+         assert.equal(invoice.clientName,renamed?'Synthetic edited duplicate client':selected.client);
+         assert.equal(invoice.issueDate,selected.issueDate);
+         assert.equal(invoice.dueDate,selected.dueDate);
+         assert.equal(invoice.currency,selected.currency);
+         if(selected.reference)assert.ok(invoice.notes.includes(selected.reference));
+         assert.ok(!invoice.notes.includes(originalAttachment.file_name),
+           'The protected original filename must not leak into viewer-visible invoice notes');
+         const reviewedLines=selected.lineItems.map(({amountMinor,...line},index)=>
+           !scan&&!renamed&&index===0?{...line,unitPriceMinor:5425}:line);
+         assert.deepEqual(invoice.lineItems,reviewedLines,'Import must save the invoice fields actually reviewed');
+         entry.requestId=body.idempotencyKey;
+         const finish=(saved,created,duplicateOriginal=false)=>json(200,{ok:true,tenant_id:tenant,invoice:saved,
+           created,document:invoiceDocument(),duplicateOriginal,originalSha256:sha256});
+         const replay=nativeInvoiceImports.get(body.idempotencyKey);
+         if(replay){
+           assert.deepEqual(body,replay.body,'An exact retry reuses the complete atomic save intent');
+           entry.fixture='native-invoice-import-replayed';
+           return finish(replay.invoice,false);
+         }
+         const duplicate=nativeInvoiceRecords.find(row=>row.originalAttachment.sha256===sha256);
+         if(duplicate){
+           assert.equal(renamed,true,'Only the separately renamed copy should match saved bytes');
+           entry.fixture='native-invoice-import-duplicate';
+           return finish(duplicate,false,true);
+         }
+         const lineItems=invoice.lineItems.map(line=>({...line,amountMinor:Math.round(line.quantity*line.unitPriceMinor)}));
+         const subtotalMinor=lineItems.reduce((sum,line)=>sum+line.amountMinor,0);
+         const invoiceRow={...invoice,id:scan?nativeScannedInvoiceId:nativeImportedInvoiceId,
+           number:scan?'INV-NATIVE-SCAN-01':'INV-NATIVE-IMPORT-01',tenantId:tenant,
+           lineItems,subtotalMinor,taxMinor:0,totalMinor:subtotalMinor,updatedAt:'2026-12-12T15:00:00.000Z',
+           originalAttachment:{fileName:originalAttachment.file_name,mediaType:originalAttachment.media_type,
+             byteLength:bytes.length,sha256}};
+         nativeImportRev++;
+         nativeInvoiceRecords.unshift(invoiceRow);
+         nativeInvoiceImports.set(body.idempotencyKey,{body,invoice:invoiceRow});
+         if(nativeImportLoseAck){
+           nativeImportLoseAck=false;
+           entry.fixture='native-invoice-import-ack-lost';
+           return json(503,{ok:false,error:'synthetic_invoice_import_ack_lost'});
+         }
+         entry.fixture='native-invoice-import-saved';
+         return finish(invoiceRow,true);
+       }catch(error){
+         protocolErrors.push(error.message);
+         return json(400,{ok:false,error:'synthetic_native_invoice_import_invalid'});
+       }
+     });
+     return;
+   }
+ }
  if(invoiceOriginalMode&&scope.tenant===workflowTenant&&tenant===workflowTenant){
    const canManage=scope.orgRole!=='member';
    const forbidden=()=>json(403,{ok:false,error:'synthetic_invoice_original_role_required'});
    if(u.pathname==='/api/finance/ledger'&&req.method==='GET'){
-     if(!canManage||u.searchParams.get('tenant_id')!==tenant)return forbidden();
+     if(u.searchParams.get('tenant_id')!==tenant)return forbidden();
      entry.fixture='invoice-original-ledger-read';
      return json(200,{ok:true,tenant_id:tenant,document:{tenantId:tenant,version:1,transactions:[]}});
    }
    if(u.pathname==='/api/invoices'&&req.method==='GET'){
-     if(!canManage||u.searchParams.get('tenant_id')!==tenant)return forbidden();
+     if(u.searchParams.get('tenant_id')!==tenant)return forbidden();
      entry.fixture='invoice-original-list-read';
+     const invoices=[invoiceOriginalOther,invoiceOriginalRecord];
      return json(200,{ok:true,tenant_id:tenant,tenantId:tenant,version:invoiceOriginalVersion,
-       invoices:[invoiceOriginalOther,invoiceOriginalRecord]});
+       invoices:canManage?invoices:invoices.map(({originalAttachment,...row})=>row)});
    }
    if(/^\/api\/invoices\/[^/]+\/original$/u.test(u.pathname)){
      if(!canManage)return forbidden();
@@ -2980,7 +3081,7 @@ try{
     .every(call=>call.method==='GET'),'Opening a saved request and its linked project only reads workspace records');
  }
  let printedInvoiceData;
- if(documentInvoiceReview||invoiceOriginalMode){
+ if(documentInvoiceReview||invoiceOriginalMode||nativeInvoiceImport){
   await cdp.send('Page.navigate',{url:origin+'/audit/printed-invoice.html'});
   await until("document.readyState==='complete'&&document.querySelector('tbody')?.rows.length===2",
     'The browser invoice print fixture must be laid out before print');
@@ -2990,6 +3091,13 @@ try{
   assert.match(printedBytes.subarray(0,8).toString(),/^%PDF-/u);
   assert.match(printedBytes.toString('latin1'),/\/FlateDecode/u,'The printed file uses compressed PDF streams');
   writeFileSync(path.join(artifacts,printedInvoice.name),printedBytes);
+  if(nativeInvoiceImport){
+   nativePdfBytes=printedBytes;
+   const image=await cdp.send('Page.captureScreenshot',{format:'png'});
+   nativeScanBytes=Buffer.from(image.data,'base64');
+   assert.equal(nativeScanBytes.subarray(0,8).toString('hex'),'89504e470d0a1a0a',
+     'Manual fallback uses a real browser-generated image with no selectable text');
+  }
   if(invoiceOriginalMode){
    // The alternate fixture differs in its final PDF comment, preserving a valid but independently identifiable file.
    invoiceOriginalPayloads=invoiceOriginalNames.map((fileName,index)=>{
@@ -3142,6 +3250,135 @@ try{
   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
  }
 
+ if(nativeInvoiceImport)for(const width of [390,1440]){
+  const manager=width===390?scopes[0].key:firstProjectAdmin.key;
+  const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
+  const click=selector=>evaluate(node(selector)+'.click()');
+  const open=(key,scenario)=>cdp.send('Page.navigate',{
+    url:origin+'/app/index.html?auditScope='+key+'&invoiceImport='+scenario+'-'+width+'#page/money',
+  });
+  const accounting="location.hash==='#page/money'";
+  const invoices='[data-saved-invoices]';
+  const start='[data-act="invoice-import"]:not(:disabled)';
+  const picker='[data-invoice-import-file]';
+  const composer='[data-invoice-import-review]';
+  const save=composer+' [data-invoice-save]:not(:disabled)';
+  const form=composer+' [data-invoice-draft]';
+  const field=name=>node(composer+' [name="'+name+'"]');
+  const rows=composer+' [data-invoice-line]';
+  const saved='[data-saved-invoice="'+nativeImportedInvoiceId+'"]';
+  const scanned='[data-saved-invoice="'+nativeScannedInvoiceId+'"]';
+  const before=calls.length,beforeErrors=pageErrors.length;
+  const writes=()=>calls.slice(before).filter(call=>call.method!=='GET'&&
+    /^\/api\/(?:invoices|finance)(?:\/|$)/u.test(call.path));
+  const record=(route,suffix)=>{results.push({scope:manager,width,route,health:'passed',screenshot:suffix});};
+  const stage=async(name,bytes,mime)=>{
+    await until(accounting+'&&'+node(start), 'ChicagoShots Accounting exposes Import customer invoice to managers');
+    assert.equal(await evaluate(node(start)+'.textContent.trim()'),'Import customer invoice');
+    await click(start);
+    await until(node(picker),'The native import action has an Accounting file picker');
+    const externalBefore=blocked.length,writeCount=writes().length;
+    await evaluate('(()=>{const bytes=Uint8Array.from(atob('+JSON.stringify(bytes.toString('base64'))+'),character=>character.charCodeAt(0));'+
+      'const files=new DataTransfer();files.items.add(new File([bytes],'+JSON.stringify(name)+',{type:'+JSON.stringify(mime)+'}));'+
+      'const input='+node(picker)+';input.files=files.files;input.dispatchEvent(new Event("change",{bubbles:true}));})()');
+    await until(node(form)+'&&'+node(composer)+'?.textContent.includes('+JSON.stringify(name)+')',
+      'The local file opens the Accounting review and identifies the selected original');
+    assert.equal(writes().length,writeCount,'Selecting and reviewing an original must not persist any records');
+    assert.equal(blocked.length,externalBefore,'Review of an original must not contact an external domain');
+  };
+  const setField=async(name,value)=>evaluate('(()=>{const input='+field(name)+';input.value='+JSON.stringify(value)+
+    ';input.dispatchEvent(new Event("input",{bubbles:true}));})()');
+  const reviewedItems=()=>evaluate('[...document.querySelectorAll('+JSON.stringify(rows)+')].map(row=>['+
+    'row.querySelector("[name=description]").value,Number(row.querySelector("[name=quantity]").value),'+
+    'Number(row.querySelector("[name=unitPrice]").value)])');
+
+  nativeInvoiceRecords=[];
+  nativeInvoiceImports.clear();
+  nativeImportRev=1;
+  nativeImportLoseAck=false;
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await open(manager,'pdf');
+  await stage(printedInvoice.name,nativePdfBytes,'application/pdf');
+  assert.equal(await evaluate(field('clientName')+'.value'),printedInvoice.client);
+  assert.equal(await evaluate(field('issueDate')+'.value'),printedInvoice.issueDate);
+  assert.equal(await evaluate(field('dueDate')+'.value'),printedInvoice.dueDate);
+  assert.equal(await evaluate(field('currency')+'.value'),printedInvoice.currency);
+  assert.ok(await evaluate(field('notes')+'.value.includes('+JSON.stringify(printedInvoice.reference)+')'));
+  assert.deepEqual(await reviewedItems(),printedInvoice.lineItems.map(row=>[row.description,row.quantity,row.unitPriceMinor/100]));
+  assert.equal(await evaluate(node(save)+'.textContent.trim()'),'Save draft and original');
+  assert.equal((await auditState()).overflow,0);
+  record('native-invoice-import-review',await capture('native-invoice-import-review-'+width));
+
+  await setField('unitPrice','54.25');
+  nativeImportLoseAck=true;
+  await click(save);
+  await until(node(save)+'?.textContent.trim()==="Retry original draft"',
+    'A lost acknowledgement keeps the original import save ready for exact retry');
+  assert.deepEqual(writes().map(call=>call.fixture),['native-invoice-import-ack-lost']);
+  assert.equal(nativeInvoiceRecords.length,1,'The first write committed exactly one invoice despite the lost response');
+  await click(save);
+  await until(node(saved)+'?.open&&!'+node(composer)+'&&document.body.textContent.includes("Draft and original already saved")',
+    'Exact retry must verify and reopen the existing invoice and its original');
+  assert.equal(nativeImportRev,2,'Retry must not create a second invoice revision');
+  assert.deepEqual(writes().map(call=>call.fixture),['native-invoice-import-ack-lost','native-invoice-import-replayed']);
+  assert.equal(writes()[0].requestId,writes()[1].requestId);
+  assert.ok(await evaluate(node(saved)+'.textContent.includes('+JSON.stringify(printedInvoice.name)+')'));
+  assert.equal(nativeInvoiceRecords[0].totalMinor,15200,'Saved total uses the explicitly reviewed rate');
+
+  await open(manager,'renamed-original');
+  await stage(nativeRenamedInvoice,nativePdfBytes,'application/pdf');
+  await setField('clientName','Synthetic edited duplicate client');
+  await click(save);
+  await until(node(saved)+'?.open&&!'+node(composer)+'&&document.body.textContent.includes("Original already saved with")',
+    'A new import with the same bytes opens the existing invoice even after a filename change');
+  assert.deepEqual(writes().map(call=>call.fixture),['native-invoice-import-ack-lost','native-invoice-import-replayed',
+    'native-invoice-import-duplicate']);
+  assert.notEqual(writes()[1].requestId,writes()[2].requestId,'A second upload must use a fresh key');
+  assert.equal(nativeImportRev,2,'A new duplicate import does not update the invoice');
+  assert.equal(nativeInvoiceRecords[0].clientName,printedInvoice.client,'Duplicate review changes must not update the saved invoice');
+  assert.equal(nativeInvoiceRecords[0].originalAttachment.fileName,printedInvoice.name);
+  record('native-invoice-import-deduplicated',await capture('native-invoice-import-deduplicated-'+width));
+
+  await open(manager,'scan');
+  await stage(nativeScannedInvoice.name,nativeScanBytes,'image/png');
+  assert.ok(await evaluate(node(composer)+'?.textContent.includes("Enter the invoice details from the original file.")'));
+  for(const name of ['clientName','issueDate','dueDate','currency','description','unitPrice']){
+    assert.equal(await evaluate(field(name)+'.value'),'','Manual image review must leave '+name+' blank');
+  }
+  assert.equal(await evaluate(node(form)+'.checkValidity()'),false,'A scan cannot save without reviewed fields');
+  record('native-invoice-import-scan',await capture('native-invoice-import-scan-'+width));
+  for(const [name,value] of Object.entries({
+    clientName:nativeScannedInvoice.client,issueDate:nativeScannedInvoice.issueDate,dueDate:nativeScannedInvoice.dueDate,
+    currency:nativeScannedInvoice.currency,description:nativeScannedInvoice.lineItems[0].description,quantity:'1',unitPrice:'72.50',
+  }))await setField(name,value);
+  await click(save);
+  await until(node(scanned)+'?.open&&!'+node(composer)+'&&document.body.textContent.includes("Draft and original saved")',
+    'Reviewed scan details and the unchanged image must save together');
+  assert.deepEqual(writes().map(call=>call.fixture),['native-invoice-import-ack-lost','native-invoice-import-replayed',
+    'native-invoice-import-duplicate','native-invoice-import-saved']);
+  assert.equal(nativeImportRev,3);
+  assert.equal(nativeInvoiceRecords.length,2);
+
+  await open(firstProjectMember.key,'member');
+  await until(accounting+'&&'+node(saved)+'&&'+node(scanned),
+    'The read-only ChicagoShots role can still view the saved invoice records');
+  assert.ok(await evaluate('!'+node('[data-act="invoice-import"]')+'&&!'+node(picker)+'&&!'+node(composer)),
+    'A read-only member cannot start a native invoice import');
+  assert.ok(await evaluate('!'+node(saved)+'.textContent.includes('+JSON.stringify(printedInvoice.name)+')'),
+    'A read-only invoice list must not disclose the protected original filename');
+  await open(scopes[1].key,'other-tenant');
+  await until(accounting+'&&'+node(invoices)+'&&'+node('[data-act="invoice-compose"]:not(:disabled)'),
+    'Another tenant keeps its ordinary Accounting invoice controls');
+  assert.ok(await evaluate('!'+node('[data-act="invoice-import"]')+'&&!'+node(picker)+'&&!'+node(composer)),
+    'Another tenant cannot import a ChicagoShots original');
+  assert.equal(writes().length,4,'Only explicit import saves can write financial records in this scenario');
+  assert.ok(writes().every(call=>call.method==='POST'&&call.path===nativeInvoiceImportPath));
+  assert.ok(!calls.slice(before).some(call=>call.method==='POST'&&
+    /^\/phantom-ai\/(?:hermes\/chat|hermes-acp\/sessions|chat)/u.test(call.path)),
+    'No native invoice import path may invoke a model');
+  assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+ }
+
  if(invoiceOriginalMode)for(const width of [390,1440]){
   const manager=width===390?scopes[0].key:firstProjectAdmin.key,member=firstProjectMember.key;
   const downloadDirectory=path.join(artifacts,'original-download-'+width);
@@ -3255,8 +3492,8 @@ try{
 
   const beforeMember=calls.length;
   await open(member,'member');
-  await until(accounting+'&&'+node('[data-saved-invoices]')+'?.textContent.includes("Current workspace access is required")',
-    'Accounting must show the native denial for the member scope');
+  await until(accounting+'&&'+node(target+' > summary')+'&&'+node(competing+' > summary'),
+    'Read-only Accounting keeps invoices visible while hiding original file controls');
   assert.ok(await evaluate('!document.querySelector(\'[data-act^="invoice-original-"], [data-invoice-original-editor]\')'),
     'Members cannot stage, change or download private invoice originals');
   assert.ok(calls.slice(beforeMember).every(call=>!call.path.endsWith('/original')));
@@ -3955,7 +4192,7 @@ try{
   assert.ok(await evaluate('window.__legacyRouteBody===document.querySelector("[data-workspace-page-body]")'),'Legacy route normalization must not cause repeated remounts');
   const state=await auditState();assert.ok(state.bodyLength>60&&state.overflow===0);results.push({scope:scope.key,width,route:'legacy-bookings',destination:expected,health:'rendered',...state,screenshot:await capture(scope.key+'-'+width+'-legacy-bookings')});
  }
- if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview&&!invoiceOriginalMode)for(const scope of inventory)for(const width of[1440,390]){
+ if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview&&!invoiceOriginalMode&&!nativeInvoiceImport)for(const scope of inventory)for(const width of[1440,390]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key});await until("!document.querySelector('[data-phantom]')?.hidden&&document.querySelectorAll('[data-nav-id]').length>0",'Shell did not open: '+scope.key);await pause(850);
   const nav=await evaluate("(()=>{const seen=new Set();return [...document.querySelectorAll('.sidebar [data-nav-id]')].filter(e=>!e.disabled&&!e.hasAttribute('aria-disabled')&&!seen.has(e.dataset.navId)&&seen.add(e.dataset.navId)).map(e=>({id:e.dataset.navId,label:e.textContent.trim()}));})()");writeFileSync(path.join(artifacts,scope.key+'-'+width+'-nav.json'),JSON.stringify(nav,null,2));console.log(JSON.stringify({progress:'inventory',scope:scope.key,width,routes:nav.map(n=>n.id),fixtureOnly:true}));
   for(const [index,item]of nav.entries()){

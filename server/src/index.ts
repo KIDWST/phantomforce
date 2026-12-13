@@ -708,6 +708,7 @@ import {
   createInvoice,
   getCurrentInvoiceOriginalFile,
   getInvoiceDocument,
+  importInvoice,
   publicInvoice,
   publicInvoices,
   recordInvoiceIssued,
@@ -2477,6 +2478,37 @@ const invoiceOriginalPrivateHeader = {
     reply.header("Cache-Control", "private, no-store").header("X-Content-Type-Options", "nosniff");
   },
 };
+const invoiceImportSubmitted = new WeakMap<FastifyRequest, unknown>();
+app.post("/api/invoices/import", {
+  ...invoiceOriginalPrivateHeader,
+  bodyLimit: financeReceiptUploadBodyLimit,
+  preValidation: async request => {
+    // Check the explicitly submitted tenant before the business hook pins it.
+    const body = request.body;
+    invoiceImportSubmitted.set(request, body && typeof body === "object" && !Array.isArray(body) ? { ...body } : body);
+  },
+}, async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const tenantId = session.businessTenantId;
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || !canAccessInvoiceOriginals(session, tenantId)) {
+    return reply.code(403).send({
+      ok: false, code: "INVOICE_IMPORT_SCOPE", error: "ChicagoShots owner or admin access is required to import an invoice.",
+    });
+  }
+  try {
+    const { document, result, originalSha256 } = await importInvoice({
+      tenantId, actor: session.userId || session.id, input: invoiceImportSubmitted.get(request),
+    });
+    return { ok: true, tenant_id: tenantId, invoice: publicInvoice(result.invoice, true), created: result.created,
+      duplicateOriginal: result.duplicateOriginal === true, originalSha256, document: publicInvoices(document, true), ...workspaceRecordSafety };
+  } catch (error) {
+    if (error instanceof InvoiceStoreError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
+    return reply.code(503).send({
+      ok: false, code: "INVOICE_IMPORT_UNAVAILABLE", error: "The invoice import could not be confirmed. Retry the same import to check.",
+    });
+  }
+});
 app.put(invoiceOriginalRoute, {
   ...invoiceOriginalPrivateHeader,
   bodyLimit: financeReceiptUploadBodyLimit,

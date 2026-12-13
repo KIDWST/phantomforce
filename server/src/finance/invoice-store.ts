@@ -109,7 +109,7 @@ const InvoiceRequestKey = z.string().trim().regex(/^[A-Za-z0-9_:-]{8,180}$/u);
 const InvoiceCreationKey = InvoiceRequestKey.optional();
 const Digest = z.string().regex(/^[a-f0-9]{64}$/u);
 const InvoiceCreationRequests = z.array(z.object({
-  keyHash: Digest, intentHash: Digest, invoiceId: z.string().min(1).max(90),
+  keyHash: Digest, intentHash: Digest, invoiceId: z.string().min(1).max(90), originalHash: Digest.optional(),
 }).strict()).max(MAX_INVOICES).optional();
 type InvoiceCreationRequest = NonNullable<z.output<typeof InvoiceCreationRequests>>[number];
 const InvoiceIssuanceRequests = z.array(z.object({
@@ -178,6 +178,18 @@ const InvoiceDraftEditInput = z.object({
     notes: z.string().trim().max(800).transform(value => cleanMultiline(value, 800)),
   }).strict(),
 }).strict();
+
+const InvoiceImportInput = z.object({
+  tenant_id: z.string().min(1).max(80),
+  idempotencyKey: InvoiceRequestKey,
+  invoice: InvoiceDraftEditInput.shape.invoice.extend({
+    ...InvoiceLinks.shape,
+    status: z.literal("draft").optional(),
+    source: z.enum(["manual", "document_analysis"]).optional(),
+  }),
+  originalAttachment: FinanceReceiptAttachmentInput,
+}).strict();
+const supportedInvoiceCurrencies = new Set(Intl.supportedValuesOf("currency"));
 
 export class InvoiceStoreError extends Error {
   constructor(public readonly code: string, public readonly statusCode: number, message: string) {
@@ -376,6 +388,7 @@ type InvoiceReadOptions = {
   strictProjectEvidence?: boolean;
   strictClientEvidence?: boolean;
   strictBillingEvidence?: boolean;
+  preserveExistingInvoices?: boolean;
   metadataInvoice?: { id: string; kind: "project-link" | "void" | "issue-date" | "original" };
 };
 
@@ -573,7 +586,7 @@ async function mutate<T>(tenantId: string, actor: string, operation: (document: 
   return withInvoiceStoreLock(tenantId, async () => {
     const original: { invoices?: Invoice[] } = {};
     const metadata = readOptions?.metadataInvoice;
-    const current = metadata
+    const current = metadata || readOptions?.preserveExistingInvoices
       ? (await readDocument(tenantId, root, readOptions, invoices => { original.invoices = invoices; })) ?? defaultDocument(tenantId, actor)
       : await getInvoiceDocument(tenantId, actor, root, readOptions);
     const working: Omit<InvoiceDocument, "checksum"> = {
@@ -591,6 +604,7 @@ async function mutate<T>(tenantId: string, actor: string, operation: (document: 
     if (!changed) return { path, document: current, result };
     const document = documentWithChecksum(working);
     const editedInvoice = metadata && document.invoices.find(invoice => invoice.id === metadata.id);
+    const existingIds = readOptions?.preserveExistingInvoices ? new Set(current.invoices.map(row => row.id)) : null;
     // Metadata-only writes retain the original billing snapshots of all invoices.
     const stored = original.invoices && metadata && editedInvoice
       ? documentWithChecksum({ ...working, invoices: original.invoices.map(row => {
@@ -611,7 +625,13 @@ async function mutate<T>(tenantId: string, actor: string, operation: (document: 
         else delete updated.projectId;
         return updated;
       }) })
-      : document;
+      : existingIds && original.invoices
+        ? documentWithChecksum({
+          ...working,
+          invoices: [...working.invoices.filter(invoice => !existingIds.has(invoice.id)),
+            ...original.invoices],
+        })
+        : document;
     await mkdir(dirname(path), { recursive: true });
     const temporary = `${path}.${process.pid}.${Date.now()}.tmp`;
     await writeFile(temporary, `${JSON.stringify(stored, null, 2)}\n`, "utf8");
@@ -631,7 +651,15 @@ function nextNumber(document: Pick<InvoiceDocument, "counter" | "invoices">) {
   return number;
 }
 
-export async function createInvoice(options: { tenantId: string; actor: string; invoice: unknown; idempotencyKey?: unknown; root?: string }) {
+type CreateInvoiceOptions = { tenantId: string; actor: string; invoice: unknown; idempotencyKey?: unknown; root?: string };
+type PreparedInvoiceOriginal = ReturnType<typeof prepareReceiptAttachment>;
+type CreateInvoiceResult = { invoice: Invoice; created: boolean; duplicateOriginal?: true };
+
+export async function createInvoice(options: CreateInvoiceOptions) {
+  return persistNewInvoice(options);
+}
+
+async function persistNewInvoice(options: CreateInvoiceOptions, original?: PreparedInvoiceOriginal) {
   const source = isRecord(options.invoice) ? structuredClone(options.invoice) : {};
   const links = InvoiceLinks.safeParse(source);
   if (!links.success) throw new InvoiceStoreError("INVOICE_LINK_INVALID", 400, "Choose a valid project and CRM contact.");
@@ -640,15 +668,31 @@ export async function createInvoice(options: { tenantId: string; actor: string; 
   const candidate = normalizeInvoice(source, options.tenantId, options.actor, "");
   const hasLinks = Boolean(links.data.clientContactId || links.data.projectId);
   const keyHash = key.data ? canonicalHash(["invoice-create-key-v1", key.data]) : undefined;
-  const intentHash = keyHash ? invoiceIntentHash(source, candidate) : undefined;
+  const fieldsIntent = keyHash ? invoiceIntentHash(source, candidate) : undefined;
+  const intentHash = original ? canonicalHash(["invoice-import-v1", fieldsIntent, original.metadata]) : fieldsIntent;
+  const storage = invoiceStoreRoot(options.root);
 
-  return mutate(options.tenantId, options.actor, async (document) => {
+  return mutate<CreateInvoiceResult>(options.tenantId, options.actor, async (document) => {
     const match = keyHash && document.creationRequests?.find(row => row.keyHash === keyHash);
     if (match) {
       if (match.intentHash !== intentHash) throw new InvoiceStoreError("INVOICE_RETRY_CONFLICT", 409, "This key already belongs to a different invoice.");
       const invoice = document.invoices.find(row => row.id === match.invoiceId);
       if (!invoice) throw new InvoiceStoreError("INVOICE_RECEIPTS_INVALID", 503, "The original invoice could not be verified.");
+      if (original && invoice.originalAttachment) await readReceiptAttachmentFile(storage, document.tenantId, invoice.originalAttachment);
       return { changed: false, result: { invoice, created: false } };
+    }
+    if (original) {
+      const digest = original.metadata.sha256;
+      const priorImports = new Set(document.creationRequests?.filter(receipt => receipt.originalHash === digest).map(row => row.invoiceId));
+      const matches = document.invoices.filter(row => priorImports.has(row.id) || row.originalAttachment?.sha256 === digest);
+      if (matches.length > 1) {
+        throw new InvoiceStoreError("INVOICE_IMPORT_DUPLICATE_CONFLICT", 409, "This file already appears on more than one invoice. Review those records in Accounting.");
+      }
+      const [duplicate] = matches;
+      if (duplicate) {
+        if (duplicate.originalAttachment) await readReceiptAttachmentFile(storage, document.tenantId, duplicate.originalAttachment);
+        return { changed: false, result: { invoice: duplicate, created: false, duplicateOriginal: true } };
+      }
     }
     if (document.invoices.some(row => row.id === candidate.id || row.number === candidate.id)) {
       throw new InvoiceStoreError("INVOICE_ID_CONFLICT", 409, "An invoice already uses this identifier.");
@@ -660,11 +704,55 @@ export async function createInvoice(options: { tenantId: string; actor: string; 
     if (hasLinks && candidate.status !== "draft") throw new InvoiceStoreError("INVOICE_DRAFT_REQUIRED", 400, "Create linked invoices as drafts.");
     const verified = hasLinks ? await linkedInvoiceFields(document.tenantId, source, links.data) : undefined;
     const invoice = { ...candidate, ...verified, number: nextNumber(document) };
+    if (original) {
+      await writeReceiptAttachmentFile(storage, document.tenantId, original);
+      invoice.originalAttachment = original.metadata;
+      invoice.originalAttachmentUpdatedAt = invoice.updatedAt;
+    }
     document.invoices.unshift(invoice);
-    if (keyHash && intentHash) (document.creationRequests ??= []).push({ keyHash, intentHash, invoiceId: invoice.id });
+    if (keyHash && intentHash) (document.creationRequests ??= []).push({
+      keyHash, intentHash, invoiceId: invoice.id, ...(original ? { originalHash: original.metadata.sha256 } : {}),
+    });
     audit(document, options.actor, invoice.id, "invoice_created", `Created ${invoice.number} for ${invoice.clientName} — ${(invoice.totalMinor / 100).toFixed(2)} ${invoice.currency}`);
+    if (original) audit(document, options.actor, invoice.id, "invoice_original_changed", "Saved the imported invoice original.");
     return { changed: true, result: { invoice, created: true } };
-  }, options.root);
+  }, options.root, original ? { strictScope: true, preserveExistingInvoices: true } : undefined);
+}
+
+export async function importInvoice(options: { tenantId: string; actor: string; input: unknown; root?: string }) {
+  if (options.tenantId !== CHICAGOSHOTS_TENANT_ID) {
+    throw new InvoiceStoreError("INVOICE_IMPORT_SCOPE", 403, "Select ChicagoShots to import an invoice.");
+  }
+  const parsed = InvoiceImportInput.safeParse(options.input);
+  if (!parsed.success) {
+    throw new InvoiceStoreError("INVOICE_IMPORT_INVALID", 400, "Check the invoice details and choose the original file before saving.");
+  }
+  const { tenant_id, invoice, idempotencyKey, originalAttachment } = parsed.data;
+  if (tenant_id !== options.tenantId) {
+    throw new InvoiceStoreError("INVOICE_IMPORT_SCOPE", 403, "Select ChicagoShots to import an invoice.");
+  }
+  if (invoice.dueDate < invoice.issueDate) {
+    throw new InvoiceStoreError("INVOICE_IMPORT_INVALID", 400, "The due date must be on or after the issue date.");
+  }
+  if (invoice.clientEmail && !/^[^\s@]+@[^.\s@][^\s@]*\.[^\s@]+$/u.test(invoice.clientEmail)) {
+    throw new InvoiceStoreError("INVOICE_IMPORT_INVALID", 400, "Enter a valid client email address.");
+  }
+  if (!supportedInvoiceCurrencies.has(invoice.currency) ||
+      new Intl.NumberFormat("en-US", { style: "currency", currency: invoice.currency }).resolvedOptions().maximumFractionDigits !== 2) {
+    throw new InvoiceStoreError("INVOICE_IMPORT_INVALID", 400, "Choose an invoice currency with two decimal places.");
+  }
+  const subtotal = invoice.lineItems.reduce((sum, item) => sum + Math.round(item.quantity * item.unitPriceMinor), 0);
+  const taxMinor = Math.round(subtotal * (invoice.taxRatePct / 100));
+  const total = subtotal + taxMinor - invoice.discountMinor;
+  if (invoice.lineItems.some(item => item.unitPriceMinor < 0) || invoice.discountMinor < 0 ||
+      subtotal > MAX_MINOR || taxMinor > MAX_MINOR || total > MAX_MINOR || total < 0) {
+    throw new InvoiceStoreError("INVOICE_IMPORT_INVALID", 400, "Check the invoice amounts and discount.");
+  }
+  const original = prepareInvoiceOriginal(originalAttachment);
+  const result = await persistNewInvoice({
+    ...options, invoice: { ...invoice, status: "draft", source: "document_analysis" }, idempotencyKey,
+  }, original);
+  return { ...result, originalSha256: original.metadata.sha256 };
 }
 
 export async function setInvoiceStatus(options: {
@@ -956,6 +1044,16 @@ function verifyOriginalScope(tenantId: string, invoiceId: string) {
   }
 }
 
+function prepareInvoiceOriginal(attachment: z.output<typeof FinanceReceiptAttachmentInput>) {
+  try { return prepareReceiptAttachment(attachment); }
+  catch (error) {
+    if (error instanceof Error && error.message === "receipt_attachment_too_large") {
+      throw new InvoiceStoreError("INVOICE_ORIGINAL_TOO_LARGE", 413, "Original invoice files must be 5 MiB or smaller.");
+    }
+    throw new InvoiceStoreError("INVOICE_ORIGINAL_INVALID", 400, "Attach a valid PDF, JPEG, PNG, or WebP with its matching file extension.");
+  }
+}
+
 export async function setInvoiceOriginal(options: {
   tenantId: string;
   actor: string;
@@ -973,14 +1071,7 @@ export async function setInvoiceOriginal(options: {
   if (tenant_id !== tenantId) {
     throw new InvoiceStoreError("INVOICE_ORIGINAL_SCOPE", 403, "Select ChicagoShots to access invoice originals.");
   }
-  let prepared;
-  try { prepared = attachment ? prepareReceiptAttachment(attachment) : undefined; }
-  catch (error) {
-    if (error instanceof Error && error.message === "receipt_attachment_too_large") {
-      throw new InvoiceStoreError("INVOICE_ORIGINAL_TOO_LARGE", 413, "Original invoice files must be 5 MiB or smaller.");
-    }
-    throw new InvoiceStoreError("INVOICE_ORIGINAL_INVALID", 400, "Attach a valid PDF, JPEG, PNG, or WebP with its matching file extension.");
-  }
+  const prepared = attachment ? prepareInvoiceOriginal(attachment) : undefined;
   const storage = invoiceStoreRoot(root);
   return mutate(tenantId, actor, async document => {
     const invoice = document.invoices.find(row => row.id === invoiceId);

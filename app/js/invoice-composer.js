@@ -210,26 +210,30 @@ function safeOptions(items, labelFor) {
 export function mountInvoiceComposer(root, {
   clients = [], projects = [], defaults = {}, fixedProjectId, saveDraft, isCurrent = () => true,
   onClose, onReload, edit, disabled = false, directoryStatus = "", documentReview = null, retryInvoice = null,
+  originalImport = null,
 } = {}) {
   const boundProjectId = edit ? undefined : fixedProjectId || undefined;
   const { issueDate, dueDate } = documentReview ? defaults : initialDates(defaults);
   const editRules = edit ? { ...edit, existingCurrency: defaults.currency, existingInvoice: defaults } : null;
   const invoiceNumber = edit?.number || defaults.number;
-  const heading = documentReview ? 'Review invoice from document'
+  const heading = originalImport ? "Review customer invoice" : documentReview ? "Review invoice from document"
     : edit ? (invoiceNumber ? `Edit draft · ${invoiceNumber}` : "Edit invoice draft") : "New invoice draft";
-  const saveLabel = edit ? "Save changes" : "Save invoice draft";
+  const saveLabel = originalImport ? "Save draft and original" : edit ? "Save changes" : "Save invoice draft";
   const lockedCurrency = editRules && currencyLocked(editRules);
   const minimum = editRules ? matchedAmount(editRules) : 0;
   const matchedDescription = minimum > 0 && /^[A-Z]{3}$/u.test(defaults.currency)
     ? `${defaults.currency} ${(minimum / 100).toFixed(2)} in matched payments. The invoice total must cover this amount.`
     : "";
   root.innerHTML = `
-    <section class="finance-panel invoice-composer" data-invoice-composer${edit ? " data-invoice-edit-mode" : ""}${documentReview ? ' data-invoice-document-review' : ''} aria-label="${escape(heading)}">
+    <section class="finance-panel invoice-composer" data-invoice-composer${edit ? " data-invoice-edit-mode" : ""}${documentReview ? ' data-invoice-document-review' : ''}${originalImport ? ' data-invoice-import-review' : ''} aria-label="${escape(heading)}">
       <header class="finance-panel-head"><h3 tabindex="-1">${escape(heading)}</h3>
         ${onClose ? '<button type="button" class="btn btn-quiet" data-invoice-close>Cancel</button>' : ""}
       </header>
       <form data-invoice-draft>
-        ${documentReview ? '<p class="ws-note">Check the recipient, dates, currency and amounts against the original invoice.</p>' : ''}
+        ${originalImport ? `<p class="ws-note">Original file · ${escape(originalImport.fileName)}</p>` : ''}
+        ${originalImport?.needsManualDetails
+          ? '<p class="ws-note">Enter the invoice details from the original file.</p>'
+          : documentReview ? '<p class="ws-note">Check the recipient, dates, currency and amounts against the original invoice.</p>' : ''}
         ${documentReview?.itemLimitReached ? `<p class="finance-notice">This draft can hold ${MAX_ITEMS} line items. Review the remaining items against the original invoice.</p>` : ''}
         <fieldset class="invoice-composer-inputs" data-invoice-fields>
           <p class="ws-note" data-invoice-directory-status hidden></p>

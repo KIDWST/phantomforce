@@ -47,6 +47,7 @@ const genericRelayHtml = await readFile("app/social-callback.html", "utf8"), cal
 let genericCallbackMode = "relay", websiteMode = 404, publisherMode = 404, healthProbes = 0; const genericProxyPaths = [], websiteProxyRequests = [], publisherProxyRequests = [];
 const websiteBase = "/api/public/workspace-websites/Fixture_brand-1/" + "W".repeat(43);
 const invoiceOriginalPath = "/api/invoices/771538d4-5df2-4f48-bd5f-bc6ec71ea356/original";
+const invoiceImportPath = "/api/invoices/import";
 const invoiceOriginalRequests = [];
 const originalInvoiceFixture = "%PDF-1.7\n%%EOF\n";
 const publisherApiBase = "/api/business-workspaces/metricool-publisher", publisherCap = "C".repeat(43), publisherToken = "T".repeat(43);
@@ -61,7 +62,7 @@ const publisherApiPaths = [publisherApiBase + "/media" + publisherMediaTail,
 const publisherUpstreamPaths = new Set([...publisherApiPaths, publisherApiBase, publisherApiBase + "/schedule"]);
 const api = createServer((req, response) => {
   if (req.url === "/health") { healthProbes++; response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }); response.end(JSON.stringify({ ok: true, syntheticHealthOnly: true })); return; }
-  if (req.url.split("?")[0] === invoiceOriginalPath) {
+  if ([invoiceOriginalPath, invoiceImportPath].includes(req.url.split("?")[0])) {
     let bytes = 0;
     req.on("data", chunk => { bytes += chunk.length; });
     req.on("end", () => {
@@ -202,6 +203,28 @@ try {
   assert.equal(tooLargeOriginal.status, 413);
   assert.equal(tooLargeOriginal.headers["cache-control"], "private, no-store");
   assert.equal(invoiceOriginalRequests.length, originalBeforeLimit, "A rejected original does not reach the upstream.");
+
+  const largeImport = JSON.stringify({
+    tenant_id: "client-chicagoshots", idempotencyKey: "fixture-import-request",
+    invoice: { clientName: "Fixture client", issueDate: "2026-12-08", dueDate: "2026-12-22" },
+    originalAttachment: { file_name: "fixture-original.pdf", media_type: "application/pdf",
+      content_base64: Buffer.alloc(5 * 1024 * 1024).toString("base64") },
+  });
+  const acceptedImport = await get(invoiceImportPath, { method: "POST",
+    headers: { ...invoiceHeaders, "content-type": "application/json" }, body: largeImport });
+  assert.equal(acceptedImport.status, 200, "A native invoice import uses the complete Accounting upload budget.");
+  assert.equal(acceptedImport.headers["cache-control"], "private, no-store");
+  assert.equal(acceptedImport.headers["x-content-type-options"], "nosniff");
+  assert.deepEqual(invoiceOriginalRequests.at(-1), { method: "POST", path: invoiceImportPath, bytes: Buffer.byteLength(largeImport) });
+  const deniedImport = await get(invoiceImportPath, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" });
+  assert.equal(deniedImport.status, 401);
+  assert.equal(deniedImport.headers["cache-control"], "private, no-store");
+  const beforeImportLimit = invoiceOriginalRequests.length;
+  const rejectedImport = await get(invoiceImportPath, { method: "POST",
+    headers: { ...invoiceHeaders, "content-type": "application/json" }, body: Buffer.alloc(7 * 1024 * 1024 + 1, 32) });
+  assert.equal(rejectedImport.status, 413);
+  assert.equal(rejectedImport.headers["cache-control"], "private, no-store");
+  assert.equal(invoiceOriginalRequests.length, beforeImportLimit, "An oversized import does not reach the API.");
 
   const unrelated = "/api/business-workspaces/metricool-publisher-other";
   const ordinary = await get(unrelated);
