@@ -150,6 +150,14 @@ const deliveryQueueFeed={
 };
 let dueDeliveryFeed='ready', dueDeliveryWrongParent=false, deliveryQueueActive=false;
 const workflowClientHistoryPath=`/orgs/${workflowTenant}/crm/contacts/${workflowClientId}/business-history`;
+const clientDelivery=deliveryRecord(deliveryQueueId(10),'delivery','Synthetic recorded client gallery',{
+  status:'complete',projectId:jobFinanceProjectId,due:deliveryDue,deliveredOn,
+});
+const clientDeliveryOtherClientId=deliveryQueueId(11);
+const clientDeliveryAlternateProject=deliveryRecord(deliveryQueueId(12),'project',jobArchiveProjectTitle,{
+  status:'complete',completedOn:jobFinanceIssueDate,clientContactId:workflowClientId,
+});
+let clientDeliverySource='ready', nativeClientDeliveryDrift=null;
 const workflowProjectId='00000000-0000-4000-8000-000000000131', workflowProjectName='Synthetic client kickoff';
 const workflowProjectDue='2027-01-05';
 let workflowProject=null;
@@ -419,11 +427,19 @@ const server=createServer((req,res)=>{
      due:jobFinanceIssueDate,completedOn:jobFinanceIssueDate}];
    if(workflowProject)projects.push({id:workflowProject.id,title:workflowProject.title,status:workflowProject.status,
      due:workflowProject.due,completedOn:null});
+   if(clientDeliverySource==='reassigned')projects.push({id:clientDeliveryAlternateProject.id,title:clientDeliveryAlternateProject.title,
+     status:clientDeliveryAlternateProject.status,due:null,completedOn:clientDeliveryAlternateProject.completedOn});
+   const deliveries=clientDeliverySource==='unavailable'?null:{count:1,items:[{
+     id:clientDelivery.id,title:clientDelivery.title,deliveredOn:clientDelivery.deliveredOn,
+     projectId:clientDeliverySource==='reassigned'?clientDeliveryAlternateProject.id:clientDelivery.projectId,
+   }]};
+   entry.clientDeliverySource=clientDeliverySource;
    return ok({ok:true,tenant_id:tenant,contactId:workflowClientId,projects,
      invoices:[{id:jobFinanceInvoiceId,number:'INV-JOB-105',status:'sent',issueDate:jobFinanceIssueDate,
        issuedOn:jobFinanceIssueDate,dueDate:jobFinanceDueDate,currency:'USD',totalMinor:9700,matchedMinor:5000,balanceMinor:4700,
        payments:[{id:'synthetic-job-payment',date:jobFinanceIssueDate,amountMinor:5000,receipt:null}],
        linkedViaProject:true,linkedProjectId:jobFinanceProjectId}],
+     ...(clientDeliverySource==='legacy'?{}:{deliveries}),
      finance:{through:'2026-12-12',coverage:{invoices:true,payments:true,costs:true},
        totals:[{currency:'USD',billedMinor:9700,collectedMinor:5000,outstandingMinor:4700,costMinor:3500,netCashMinor:1500}]}});
  }
@@ -540,13 +556,17 @@ const server=createServer((req,res)=>{
  if(operatingOverview&&u.pathname===businessRecordsPath&&scope===scopes[0]&&tenant===workflowTenant){
    entry.scopedDeliveryRecordRead=req.headers['x-phantomforce-business']===workflowTenant&&
      req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner';
+   entry.clientDeliveryDrift=nativeClientDeliveryDrift;
    return ok({ok:true,tenant_id:tenant,canManage:true,records:[{id:jobFinanceProjectId,tenantId:tenant,businessId:tenant,ws:tenant,
-     kind:'project',status:'complete',version:1,title:'Synthetic tournament project',completedOn:'2026-12-05',clientContactId:workflowClientId,
+     kind:'project',status:'complete',version:1,title:'Synthetic tournament project',completedOn:'2026-12-05',
+     clientContactId:nativeClientDeliveryDrift==='other-client'?clientDeliveryOtherClientId:workflowClientId,
      due:'2026-12-05',customer:'Synthetic team',notes:'Synthetic saved job.',
    },...[...jobFinanceReportRows.EUR,...jobFinanceReportRows.USD.slice(1)].map(({id,title,clientLabel})=>({
      id,title,customer:clientLabel||'',tenantId:tenant,businessId:tenant,ws:tenant,kind:'project',status:'complete',
      version:1,completedOn:'2026-12-08',due:'2026-12-08',
-   })),...(workflowProject?[workflowProject]:[]),...(deliveryQueueActive?[
+   })),...(workflowProject?[workflowProject]:[]),
+     nativeClientDeliveryDrift==='reopened'?{...clientDelivery,status:'review',version:2}:clientDelivery,
+     ...(deliveryQueueActive?[
      deliveryQueueJob,deliveryQueueParent,
      ...deliveryQueueItems.map((item,index)=>dueDeliveryWrongParent&&index===0?{...item,projectId:deliveryQueueParent.id}:item),
      ...deliveryQueueExcluded,
@@ -866,6 +886,8 @@ try{
   websiteMetricsMode='full';
   dueDeliveryFeed='ready';
   dueDeliveryWrongParent=false;
+  clientDeliverySource='ready';
+  nativeClientDeliveryDrift=null;
   const projectDraftChooser='[data-project-invoice-handoff]';
   const invoiceComposer='[data-invoice-composer]';
   const click=selector=>evaluate('document.querySelector('+JSON.stringify(selector)+').click()');
@@ -1240,6 +1262,85 @@ try{
       await evaluate('history.back()');
       await until(`location.hash==='#page/clients'&&document.querySelector('[data-client-history-start-project]')&&
         document.querySelector(${JSON.stringify(legacyInvoiceLink)})`,'Back from the legacy invoice did not restore the original client history');
+      const beforeClientDeliveries=calls.length;
+      const deliveryHistory="document.querySelector('[data-client-history-deliveries]')";
+      const openDelivery='[data-client-history-open-delivery="'+clientDelivery.id+'"]';
+      const selectDelivery=`document.querySelector(${JSON.stringify(openDelivery)})`;
+      const clientDeliveryReady=`location.hash==='#page/clients'&&${selectDelivery}&&
+        ${deliveryHistory}.querySelector('time[datetime="${clientDelivery.deliveredOn}"]')`;
+      const reloadClientDeliveryHistory=async message=>{
+        await evaluate('window.__priorDeliveryHistoryPage=true');
+        await cdp.send('Page.reload',{ignoreCache:true});
+        await until(`!window.__priorDeliveryHistoryPage&&(${clientDeliveryReady})`,message);
+      };
+      const deliveryInJob='[data-business-record-detail="'+jobFinanceProjectId+'"] [data-job-deliverable="'+clientDelivery.id+'"]';
+      const projectLinkInHistory='[data-client-history-open-project="'+jobFinanceProjectId+'"]';
+      const knownClientRecords=`document.querySelector(${JSON.stringify(projectLinkInHistory)})&&
+        document.querySelector(${JSON.stringify(legacyInvoiceLink)})&&document.querySelector('[data-client-history-finances]')`;
+      await until(clientDeliveryReady,'Clients did not show the recorded delivery and its actual date');
+      assert.ok(await evaluate(`${deliveryHistory}.textContent.includes(${JSON.stringify(jobArchiveProjectTitle)})&&
+        ${deliveryHistory}.textContent.includes(${JSON.stringify(clientDelivery.title)})&&
+        !${deliveryHistory}.querySelector('time[datetime="${deliveryDue}"]')`),
+        'Client delivery history shows the saved job, title, and actual delivery date instead of the target date');
+      await evaluate(deliveryHistory + ".scrollIntoView({block:'center',behavior:'instant'})");
+      const clientDeliveryLayout = await auditState();
+      assert.equal(clientDeliveryLayout.overflow, 0);
+      results.push({scope,width,route:'clients',scenario:'client-delivery-history',health:'passed',
+        screenshot:await capture('client-delivery-history-'+width),state:clientDeliveryLayout});
+      await click(openDelivery);
+      await until(`(() => {
+        const row=document.querySelector(${JSON.stringify(deliveryInJob)});
+        return location.hash==='#page/business-projects'&&document.activeElement===row&&
+          row?.querySelector('time[datetime="${clientDelivery.deliveredOn}"]');
+      })()`,'Clients did not open and focus the exact saved delivery inside the linked job');
+      const readDeliveryNavigation=calls.slice(beforeClientDeliveries);
+      const checkedHistoryAt=readDeliveryNavigation.findIndex(call=>call.path===workflowClientHistoryPath&&call.scopedClientHistoryRead);
+      const checkedJobAt=readDeliveryNavigation.findIndex(call=>call.path===businessRecordsPath&&call.scopedDeliveryRecordRead);
+      assert.ok(checkedHistoryAt>=0&&checkedJobAt>checkedHistoryAt,
+        'Delivery navigation rechecks the exact client history before reading the linked job and delivery');
+      assert.equal((await auditState()).overflow,0);
+      results.push({scope,width,route:'business-projects',scenario:'client-recorded-delivery',health:'passed',
+        screenshot:await capture('client-recorded-delivery-'+width)});
+      await evaluate('history.back()');
+      await until(clientDeliveryReady,'Back from the exact delivery did not restore the Clients history');
+
+      const beforeMovedDelivery=calls.length;
+      clientDeliverySource='reassigned';
+      await click(openDelivery);
+      await until(`location.hash==='#page/clients'&&document.querySelector('[data-client-history-delivery-open-status]')
+        ?.textContent.includes('This delivery changed.')&&
+        document.querySelector('[data-client-history-open-project="${clientDeliveryAlternateProject.id}"]')`,
+        'The latest changed delivery relationship must remain on Clients for review');
+      const movedDeliveryChecks=calls.slice(beforeMovedDelivery);
+      assert.ok(movedDeliveryChecks.some(call=>call.path===workflowClientHistoryPath&&call.scopedClientHistoryRead&&call.clientDeliverySource==='reassigned')&&
+        !movedDeliveryChecks.some(call=>call.path===businessRecordsPath),'A changed client history relationship is blocked before native record navigation');
+      clientDeliverySource='ready';
+      await reloadClientDeliveryHistory('Clients history did not reload after the stale delivery check');
+
+      nativeClientDeliveryDrift=width===390?'reopened':'other-client';
+      const beforeNativeDrift=calls.length;
+      await click(openDelivery);
+      await until(`location.hash==='#page/business-projects'&&document.querySelector('.business-notice')?.textContent.includes('could not be verified')&&
+        !document.querySelector('[data-business-record-detail]')`,
+        'Native Projects must reject a reopened delivery or a job moved to another client');
+      assert.ok(calls.slice(beforeNativeDrift).some(call=>call.path===businessRecordsPath&&call.scopedDeliveryRecordRead&&
+        call.clientDeliveryDrift===nativeClientDeliveryDrift),'Projects rejected the relationship using current scoped records');
+      nativeClientDeliveryDrift=null;
+      clientDeliverySource='unavailable';
+      await evaluate('history.back()');
+      await until(`location.hash==='#page/clients'&&${knownClientRecords}&&!${selectDelivery}&&
+        ${deliveryHistory}?.textContent.includes('Recorded deliveries are unavailable.')`,
+        'Unavailable delivery evidence must preserve projects, invoices, and client finances');
+      clientDeliverySource='legacy';
+      await click('[data-client-history-retry]');
+      await until(`${knownClientRecords}&&!${deliveryHistory}`,
+        'An older client history without delivery data must preserve existing projects, invoices, and finances');
+      clientDeliverySource='ready';
+      await reloadClientDeliveryHistory('A fresh workspace read did not restore recorded delivery history');
+      const clientDeliveryCalls=calls.slice(beforeClientDeliveries);
+      assert.ok(clientDeliveryCalls.every(call=>['GET','HEAD'].includes(call.method))&&
+        clientDeliveryCalls.filter(call=>call.path===workflowClientHistoryPath).every(call=>call.scopedClientHistoryRead),
+        'Viewing recorded client deliveries and navigating to the exact job are scoped reads only');
       await evaluate("document.querySelector('[data-client-history-start-project]').click()");
       await until("document.querySelector('[data-client-start-project-form]')",'The scoped project form did not open');
       await evaluate(`(() => {

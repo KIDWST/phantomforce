@@ -2,7 +2,7 @@ import { z } from "zod";
 import { getFinanceLedger, type FinanceTransaction } from "../finance/finance-ledger-store.js";
 import { chicagoDate, invoicePayments, matchedPaymentTotal, recordedDate } from "../finance/invoice-payment-evidence.js";
 import { getInvoiceDocument, type Invoice } from "../finance/invoice-store.js";
-import { listBusinessRecords } from "./business-records.js";
+import { listBusinessRecords, type BusinessRecord } from "./business-records.js";
 import { CHICAGOSHOTS_TENANT_ID } from "./business-scope.js";
 import { isRecordedProjectExpense } from "./chicagoshots-project-finances.js";
 
@@ -10,6 +10,13 @@ const projectIdentity = z.object({ id: z.string().min(1), title: z.string().min(
 const verifiedProjectIdentity = projectIdentity.extend({
   id: z.string().regex(/^[A-Za-z0-9_-]{1,120}$/u),
   clientContactId: z.string().uuid().nullish(),
+});
+const nativeRecordId = z.string().uuid();
+const deliveryTitle = z.string().trim().min(1).max(180);
+const recordVersion = z.number().int().positive().safe();
+const deliveredRecord = z.object({
+  id: nativeRecordId, projectId: nativeRecordId, title: deliveryTitle, status: z.string(), deliveredOn: z.string().date(),
+  version: recordVersion,
 });
 
 type Project = z.infer<typeof projectIdentity> & { due: string | null; completedOn: string | null };
@@ -42,6 +49,22 @@ function duplicateIds(rows: readonly { id: string }[]) {
     seen.add(row.id);
   }
   return duplicates;
+}
+
+function recordedDeliveries(records: BusinessRecord[], linkedProjects: BusinessRecord[], duplicates: Set<string>, today: string) {
+  const projectIds = new Set(linkedProjects.filter(project =>
+    verifiedProjectIdentity.safeParse(project).success && nativeRecordId.safeParse(project.id).success
+      && deliveryTitle.safeParse(project.title).success && recordVersion.safeParse(project.version).success,
+  ).map(project => project.id));
+  const rows = records.flatMap(record => {
+    if (record.kind !== "delivery" || duplicates.has(record.id)) return [];
+    const parsed = deliveredRecord.safeParse(record);
+    if (!parsed.success) return [];
+    const { id, projectId, title, status, deliveredOn } = parsed.data;
+    if (status.trim().toLowerCase() !== "complete" || !projectIds.has(projectId) || deliveredOn.startsWith("0000") || deliveredOn > today) return [];
+    return [{ id, projectId, title, deliveredOn }];
+  }).sort((left, right) => right.deliveredOn.localeCompare(left.deliveredOn) || left.id.localeCompare(right.id));
+  return { count: rows.length, items: rows.slice(0, 50) };
 }
 
 async function readHistoryInvoices(tenantId: string, root: string | undefined, chicagoShots: boolean) {
@@ -167,6 +190,8 @@ export async function readClientBusinessHistory(options: {
     })
     .sort(compareProjects)
     : null;
+  const deliveries = projectRecords && linkedProjects && projectDuplicates && projects
+    ? recordedDeliveries(projectRecords, linkedProjects, projectDuplicates, today) : null;
   const projectIds = new Set(projectEvidence ? linkedProjects?.map(row => row.id) : undefined);
   const invoiceEvidence = invoiceSource.status === "fulfilled" && invoiceSource.value.verified;
   const attributedProject = (invoice: Invoice) => invoiceEvidence && !invoice.clientContactId
@@ -183,6 +208,7 @@ export async function readClientBusinessHistory(options: {
 
   return {
     projects,
+    ...(chicagoShots ? { deliveries } : {}),
     invoices: invoices?.map(invoice => {
       const payments = grouped ? (grouped.get(invoice.id) ?? []).sort((left, right) => right.date.localeCompare(left.date) || left.id.localeCompare(right.id)) : null;
       const matchedMinor = payments ? matchedPaymentTotal(payments) : null;

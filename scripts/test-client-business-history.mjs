@@ -164,4 +164,57 @@ assert.throws(() => clientBusinessHistoryView({
 const otherScope = { ...scope, tenantId: "another-business" };
 assert.equal(clientBusinessHistoryView({ ...envelope, tenant_id: otherScope.tenantId, finance }, otherScope).finance, undefined);
 
-console.log("Client history verifies exact links, per-currency finances, partial source coverage, and safe record destinations.");
+const deliveryProject = project("00000000-0000-4000-8000-000000000700", { title: "Fall <season> & playoffs" });
+const deliveryRows = Array.from({ length: 50 }, (_, index) => ({
+  id: "00000000-0000-4000-8000-" + String(800 + index).padStart(12, "0"),
+  projectId: deliveryProject.id,
+  title: `Delivery <${index + 1}>`,
+  deliveredOn: index === 49 ? "2026-11-10" : "2026-11-05",
+}));
+const deliveryEnvelope = { ...financeEnvelope, projects: [...projects, deliveryProject] };
+const withDelivery = (deliveries, extra = {}) => clientBusinessHistoryView({ ...deliveryEnvelope, deliveries, ...extra }, scope);
+const renderDeliveries = (view, options = {}) => render(view, { deliveryHref: () => "#page/business-projects", ...options });
+const deliveries = withDelivery({ count: 51, items: [...deliveryRows].reverse() });
+assert.deepEqual(deliveries.deliveries.items, [deliveryRows[49], ...deliveryRows.slice(0, 49)]);
+const deliveryMarkup = renderDeliveries(deliveries);
+assert.match(deliveryMarkup, /data-client-history-deliveries><h4>Recorded deliveries<\/h4>/);
+assert.match(deliveryMarkup, /role="status" data-client-history-delivery-open-status/);
+assert.match(deliveryMarkup, /data-client-history-delivery-count>Newest 50 of 51 recorded deliveries/);
+assert.match(deliveryMarkup, /data-client-history-more-deliveries>\s*<summary>Show 45 more deliveries/);
+assert.match(deliveryMarkup, /href="#page\/business-projects" data-client-history-open-delivery="00000000-0000-4000-8000-000000000849">Delivery &lt;50&gt;/);
+assert.match(deliveryMarkup, /Delivered <time datetime="2026-11-10".*Fall &lt;season&gt; &amp; playoffs/);
+assert.equal([...deliveryMarkup.matchAll(/data-client-history-open-delivery=/gu)].length, 50);
+assert.doesNotMatch(renderDeliveries(deliveries, { deliveryHref: () => "#page/money" }), /data-client-history-open-delivery=/);
+assert.match(renderDeliveries(withDelivery({ count: 0, items: [] })), /No recorded deliveries linked to this client/);
+assert.doesNotMatch(renderDeliveries(withDelivery({ count: 5, items: deliveryRows.slice(0, 5) })), /data-client-history-more-deliveries/);
+assert.match(renderDeliveries(withDelivery({ count: 6, items: deliveryRows.slice(0, 6) })), /Show 1 more delivery<\/summary>/);
+assert.doesNotMatch(markup, /data-client-history-deliveries/);
+const otherBusiness = clientBusinessHistoryView({ ...envelope, tenant_id: otherScope.tenantId,
+  deliveries: { count: 1, items: [deliveryRows[0]] },
+}, otherScope);
+assert.equal(otherBusiness.deliveries, undefined);
+
+const [firstDelivery] = deliveryRows;
+for (const unavailableDeliveryLane of [
+  null,
+  { count: 51, items: deliveryRows.slice(0, 49) },
+  { count: 1, items: [{ ...firstDelivery, id: "not-a-saved-delivery" }] },
+  { count: 1, items: [{ ...firstDelivery, id: deliveryProject.id }] },
+  { count: 1, items: [{ ...firstDelivery, projectId: "active-one" }] },
+  { count: 1, items: [{ ...firstDelivery, projectId: "00000000-0000-4000-8000-000000000600" }] },
+  { count: 1, items: [{ ...firstDelivery, deliveredOn: "2026-11-31" }] },
+  { count: 1, items: [{ ...firstDelivery, deliveredOn: "2999-12-31" }] },
+  { count: 2, items: [firstDelivery, firstDelivery] },
+]) {
+  const untrustedDelivery = withDelivery(unavailableDeliveryLane);
+  assert.equal(untrustedDelivery.deliveries, null);
+  assert.deepEqual(untrustedDelivery.finance, finance);
+  assert.deepEqual(untrustedDelivery.projects, deliveryEnvelope.projects);
+  assert.deepEqual(untrustedDelivery.invoices, deliveryEnvelope.invoices);
+  const html = renderDeliveries(untrustedDelivery);
+  assert.match(html, /Recorded deliveries are unavailable/);
+  assert.doesNotMatch(html, /No recorded deliveries|data-client-history-open-delivery=/);
+}
+assert.equal(clientBusinessHistoryView({ ...envelope, projects: null, deliveries: { count: 0, items: [] } }, scope).deliveries, null);
+
+console.log("Client history verifies exact links, scoped recorded deliveries, per-currency finances, partial source coverage, and safe record destinations.");

@@ -4,6 +4,29 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-client-recorded-deliveries",
+      "status": "active",
+      "title": "ChicagoShots client history keeps recorded deliveries with their exact projects",
+      "ownerDecision": "The owner's ChicagoShots client records should show work already delivered with its billing history.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/business-workspaces/client-business-history.ts",
+          "pattern": "function recordedDeliveries[\\s\\S]*verifiedProjectIdentity\\.safeParse[\\s\\S]*duplicates\\.has\\(record\\.id\\)[\\s\\S]*!projectIds\\.has\\(projectId\\)[\\s\\S]*deliveredOn > today[\\s\\S]*rows\\.slice\\(0, 50\\)",
+          "description": "Recorded deliveries use current verified project-client relationships, actual dates and a bounded newest list."
+        },
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "clientHistoryOpenDelivery[\\s\\S]*Checking the saved delivery[\\s\\S]*latest\\.deliveries\\?\\.items\\.some[\\s\\S]*row\\.deliveredOn === delivery\\.deliveredOn",
+          "description": "Client history verifies the current delivery evidence before offering exact project navigation."
+        },
+        {
+          "file": "app/js/business-hub.js",
+          "pattern": "verifiedDelivery = deliveredOn === undefined[\\s\\S]*delivery\\.deliveredOn === deliveredOn[\\s\\S]*record\\.clientContactId !== contactId",
+          "description": "Projects verifies the recorded date and the same saved client before selecting the deliverable."
+        }
+      ]
+    },
+    {
       "id": "chicagoshots-studio-due-deliveries",
       "status": "active",
       "title": "Studio and Deliverables show the same due linked work",

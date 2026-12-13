@@ -745,7 +745,7 @@ form.invoice-match-control { display: grid; max-width: 440px; }
 }
 .client-history-finance-currency dt { color: var(--history-muted); font-size: .78rem; }
 .client-history-finance-currency dd { font-weight: 650; font-size: .84rem; overflow-wrap: anywhere; }
-[data-client-history-invoice-open-status]:empty { display: none; }
+.client-business-history :is([data-client-history-invoice-open-status], [data-client-history-delivery-open-status]):empty { display: none; }
 .client-history-columns {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 12px 20px;
 }

@@ -1,5 +1,5 @@
-import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261213-340";
-import { invoiceIssuanceToday, invoiceStatusLabel } from "./invoice-issuance.js?v=phantom-live-20261213-340";
+import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261213-341";
+import { invoiceIssuanceToday, invoiceStatusLabel, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-341";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const CURRENCY = /^[A-Z]{3}$/u;
@@ -7,6 +7,8 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 const invoiceStatuses = { draft: "Draft", sent: "Sent · recorded", paid: "Paid · recorded", void: "Void" };
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
 const previewLimit = 3;
+const deliveryPreviewLimit = 5;
+const deliveryHistoryLimit = 50;
 const CHICAGOSHOTS_TENANT = "client-chicagoshots";
 const RECORD_ID = /^[a-zA-Z0-9_-]{1,120}$/u;
 const financeMetrics = [
@@ -73,6 +75,22 @@ function clientFinanceView(raw) {
   return { through, coverage: { invoices: coverage.invoices, payments: coverage.payments, costs: coverage.costs }, totals: checkedTotals };
 }
 
+function clientDeliveriesView(raw, projectIds, asOf) {
+  const { count, items } = raw ?? {};
+  if (!Number.isSafeInteger(count) || count < 0 || !Array.isArray(items) ||
+      items.length !== Math.min(count, deliveryHistoryLimit)) throw invalid();
+  const seen = new Set(projectIds);
+  const deliveries = items.map(row => {
+    if (!row || typeof row.id !== "string" || !UUID.test(row.id) || seen.has(row.id) ||
+        typeof row.projectId !== "string" || !UUID.test(row.projectId) || !projectIds.has(row.projectId) ||
+        !bounded(row.title, 180) || !validInvoiceIssuedOn(row.deliveredOn, asOf)) throw invalid();
+    seen.add(row.id);
+    return { id: row.id, projectId: row.projectId, title: row.title, deliveredOn: row.deliveredOn };
+  });
+  deliveries.sort((a, b) => b.deliveredOn.localeCompare(a.deliveredOn) || a.id.localeCompare(b.id));
+  return { count, items: deliveries };
+}
+
 export function clientBusinessHistoryView(payload, { tenantId, contactId } = {}) {
   if (!bounded(tenantId, 80) || !bounded(contactId, 90) || payload?.ok !== true ||
       payload.tenant_id !== tenantId || payload.contactId !== contactId ||
@@ -113,10 +131,19 @@ export function clientBusinessHistoryView(payload, { tenantId, contactId } = {})
       currency: raw.currency, totalMinor: raw.totalMinor, balanceMinor, matchedMinor, payments,
     };
   }) ?? null;
-  if (!financeEnabled || payload.finance === undefined) return { projects, invoices };
-  let finance = null;
-  try { finance = clientFinanceView(payload.finance); } catch { /* Keep the verified history visible. */ }
-  return { projects, invoices, finance };
+  const history = { projects, invoices };
+  if (!financeEnabled) return history;
+  if (payload.finance !== undefined) {
+    try { history.finance = clientFinanceView(payload.finance); } catch { history.finance = null; }
+  }
+  if (Object.hasOwn(payload, "deliveries")) {
+    history.deliveries = null;
+    if (payload.deliveries !== null && projects !== null) {
+      try { history.deliveries = clientDeliveriesView(payload.deliveries, projectIds, invoiceIssuanceToday()); }
+      catch { /* Keep the verified projects and finances visible. */ }
+    }
+  }
+  return history;
 }
 
 function amount(value, currency) {
@@ -153,7 +180,7 @@ function renderClientFinances(finance) {
 }
 
 function recordLink(type, id, text, url) {
-  const route = type === "project" ? "#page/business-projects" : "#page/money";
+  const route = type === "invoice" ? "#page/money" : "#page/business-projects";
   return url?.(id) === route
     ? `<a href="${route}" data-client-history-open-${type}="${escape(id)}">${escape(text)}</a>`
     : `<strong>${escape(text)}</strong>`;
@@ -210,14 +237,30 @@ function invoiceRow(invoice, invoiceHref, canDownload) {
   </li>`;
 }
 
-function preview(rows, render, noun, showAllHook) {
-  const first = rows.slice(0, previewLimit);
-  const more = rows.slice(previewLimit);
+function preview(rows, render, noun, showAllHook, { limit = previewLimit, plural = noun + "s" } = {}) {
+  const first = rows.slice(0, limit);
+  const more = rows.slice(limit);
   return `<ul class="client-history-list">${first.map(render).join("")}</ul>${more.length ? `
     <details class="client-history-disclosure" ${showAllHook}>
-      <summary>Show ${more.length} more ${noun}${more.length === 1 ? "" : "s"}</summary>
+      <summary>Show ${more.length} more ${more.length === 1 ? noun : plural}</summary>
       <ul class="client-history-list">${more.map(render).join("")}</ul>
     </details>` : ""}`;
+}
+
+function deliveryHistory(deliveries, projects, deliveryHref) {
+  if (deliveries === undefined) return "";
+  const projectTitles = new Map(projects?.map(project => [project.id, project.title]));
+  const row = item => `<li class="client-history-row" data-client-history-delivery="${escape(item.id)}">
+    ${recordLink("delivery", item.id, item.title, deliveryHref)}
+    <span class="client-history-meta">Delivered ${time(item.deliveredOn)} · ${escape(projectTitles.get(item.projectId))}</span>
+  </li>`;
+  return `<div data-client-history-deliveries><h4>Recorded deliveries</h4>
+    <p class="client-history-meta" role="status" data-client-history-delivery-open-status></p>
+    ${deliveries === null ? '<p class="client-history-meta">Recorded deliveries are unavailable. Refresh history to check again.</p>'
+      : deliveries.count === 0 ? '<p class="client-history-meta">No recorded deliveries linked to this client.</p>'
+      : `<p class="client-history-meta" data-client-history-delivery-count>${deliveries.count > deliveries.items.length ? `Newest ${deliveries.items.length} of ` : ""}${deliveries.count} recorded ${deliveries.count === 1 ? "delivery" : "deliveries"}</p>
+        ${preview(deliveries.items, row, "delivery", "data-client-history-more-deliveries", { limit: deliveryPreviewLimit, plural: "deliveries" })}`}
+  </div>`;
 }
 
 function projectHistory(projects, projectHref) {
@@ -277,7 +320,7 @@ function clientWorkFeedback(receipt, projects, projectHref) {
 }
 
 export function renderClientBusinessHistory({
-  model, state = "idle", error = "", projectHref, invoiceHref, canDownload = false,
+  model, state = "idle", error = "", projectHref, invoiceHref, deliveryHref, canDownload = false,
   canSaveWork = false, workDraft = null, workReceipt = null, today, clientLabel,
 } = {}) {
   const ready = state === "ready" && Boolean(model);
@@ -298,6 +341,7 @@ export function renderClientBusinessHistory({
     ${model.invoices?.some(row => row.linkedViaProject) ? '<p class="client-history-meta" role="status" data-client-history-invoice-open-status></p>' : ""}
     <div class="client-history-columns">
       <div><h4>Projects</h4>${projectHistory(model.projects, projectHref)}</div>
+      ${deliveryHistory(model.deliveries, model.projects, deliveryHref)}
       <div><h4>Saved invoices</h4>${model.invoices === null ? '<p class="client-history-meta">Saved invoices are unavailable.</p>'
         : model.invoices.length ? preview(model.invoices, invoice => invoiceRow(invoice, invoiceHref, canDownload), "invoice", "data-client-history-more-invoices")
           : '<p class="client-history-meta">No saved invoices linked to this client.</p>'}</div>

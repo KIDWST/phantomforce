@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - Recorded deliveries on ChicagoShots client records (build341).** Work & invoices displays the newest deliveries by actual date and the full verified count. Open one to view the exact item after checking that its delivery and project still belong to that client.
+
 - **December 13, 2026 - Delivery deadlines in ChicagoShots Studio (build340).** Studio previews the earliest overdue and upcoming deliverables through the same Chicago date as its project deadlines. Open an exact linked item or view the full due Deliverables worklist. Delivered work leaves the queue and reopened work with a due date can return.
 
 - **December 13, 2026 - Track deliverables on a ChicagoShots job (build339).** Projects shows its own saved deliverables and can add or record delivery with an actual Chicago date. Delivery and target dates stay separate from whole-job completion. The native Deliverables view verifies the exact related job before opening it.

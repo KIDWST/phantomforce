@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { createBusinessRecord, updateBusinessRecord } from "../src/business-workspaces/business-records.js";
+import { createBusinessRecord, updateBusinessRecord, type BusinessRecord } from "../src/business-workspaces/business-records.js";
 import { readClientBusinessHistory } from "../src/business-workspaces/client-business-history.js";
 import { addFinanceTransaction, recordFinanceExpense, saveFinanceReceiptReference, setFinanceInvoiceMatch, voidFinanceTransaction } from "../src/finance/finance-ledger-store.js";
 import { createInvoice, setInvoiceStatus } from "../src/finance/invoice-store.js";
@@ -21,11 +21,16 @@ const invoiceScope = { tenantId, actor, root: invoicesRoot };
 const ledgerScope = { tenantId, actor, root: ledgerRoot };
 const asOf = new Date("2030-04-05T04:50:00Z");
 const read = () => readClientBusinessHistory({ tenantId, contactId, projectsRoot, invoicesRoot, ledgerRoot, asOf });
+const delivery = (projectId: string, title: string, status: string, deliveredOn?: string, time = asOf, notes?: string) =>
+  createBusinessRecord(tenantId, { kind: "delivery", title, status, deliveredOn, projectId, requestId: randomUUID(), due: "2030-04-04", notes },
+    actor, projectsRoot, undefined, { asOf: time });
+const deliverySummary = ({ id, projectId, title, deliveredOn }: BusinessRecord) => ({ id, projectId, title, deliveredOn });
 
 try {
   const fullCoverage = { invoices: true, payments: true, costs: true };
+  const emptyDeliveries = { count: 0, items: [] };
   assert.deepEqual(await read(), {
-    projects: [], invoices: [], finance: { through: "2030-04-04", coverage: fullCoverage, totals: [] },
+    projects: [], deliveries: emptyDeliveries, invoices: [], finance: { through: "2030-04-04", coverage: fullCoverage, totals: [] },
   });
   const project = await createBusinessRecord(tenantId, {
     kind: "project", title: "Spring production", status: "complete", customer: "Same client", clientContactId: contactId,
@@ -48,9 +53,31 @@ try {
   await createBusinessRecord(tenantId, {
     kind: "project", title: "Previous production", status: "complete", clientContactId: contactId, completedOn: "2030-03-27",
   }, actor, projectsRoot, async () => true, { asOf });
-  await createBusinessRecord(tenantId, {
+  const legacyProject = await createBusinessRecord(tenantId, {
     kind: "project", title: "LEGACY_NAME_ONLY", status: "complete", customer: "Same client",
   }, actor, projectsRoot);
+  const wrongClientProject = await createBusinessRecord(tenantId, {
+    kind: "project", title: "PRIVATE_SAME_NAME_WRONG_CLIENT", status: "production", customer: "Same client", clientContactId: otherContactId,
+  }, actor, projectsRoot, async () => true);
+  const wrongTenantProject = await createBusinessRecord("gridiron-queens", {
+    kind: "project", title: "PRIVATE_WRONG_TENANT_PROJECT", clientContactId: contactId,
+  }, actor, projectsRoot, async () => true);
+  const [recentDelivery, tiedDelivery, olderDelivery, shipped] = await Promise.all([
+    delivery(project.id, "Edited photo gallery", " COMPLETE ", "2030-04-04", asOf, "PRIVATE_DELIVERY_NOTES"),
+    delivery(future.id, "Highlight video", "complete", "2030-04-04"),
+    delivery(project.id, "Original footage", "complete", "2030-03-29"),
+    delivery(project.id, "PRIVATE_REOPENED_DELIVERY", "complete", "2030-04-03"),
+  ]);
+  const reopenedDelivery = await updateBusinessRecord(tenantId, shipped.id, { expectedVersion: shipped.version, status: "review" },
+    actor, projectsRoot, undefined, { asOf });
+  assert.equal(reopenedDelivery.deliveredOn, "2030-04-03");
+  await Promise.all([
+    delivery(project.id, "PRIVATE_FUTURE_DELIVERY", "complete", "2030-04-05", laterAsOf),
+    delivery(project.id, "PRIVATE_PENDING_DELIVERY", "ready"),
+    delivery(legacyProject.id, "PRIVATE_NAME_ONLY_DELIVERY", "complete", "2030-04-04"),
+    delivery(wrongClientProject.id, "PRIVATE_WRONG_CLIENT_DELIVERY", "complete", "2030-04-04"),
+    createBusinessRecord(tenantId, { kind: "delivery", title: "PRIVATE_LEGACY_DELIVERY", status: "complete", due: "2030-04-04" }, actor, projectsRoot),
+  ]);
 
   const invoice = { clientName: "Same client", issueDate: "2030-04-02", dueDate: "2030-04-30",
     lineItems: [{ description: "PRIVATE_LINE_ITEM", quantity: 1, unitPriceMinor: 25_000 }], currency: "USD" };
@@ -139,6 +166,9 @@ try {
   assert.equal(history.projects?.find(row => row.title === "Future completion")?.completedOn, null);
   assert.deepEqual(history.projects?.map(row => row.title),
     ["Next production", "Future completion", "Undated production", "Spring production", "Previous production"]);
+  const clientDeliveries = [recentDelivery, tiedDelivery]
+    .sort((left, right) => left.id.localeCompare(right.id)).concat(olderDelivery).map(deliverySummary);
+  assert.deepEqual(history.deliveries, { count: 3, items: clientDeliveries });
   assert.equal(history.invoices?.length, 6);
   assert.deepEqual(history.finance, {
     through: "2030-04-04", coverage: fullCoverage, totals: [
@@ -162,6 +192,33 @@ try {
   assert.deepEqual([paid?.matchedMinor, paid?.balanceMinor, paid?.payments], [0, 25_000, []]);
   assert.doesNotMatch(JSON.stringify(history), /PRIVATE_|LEGACY_NAME_ONLY|private-legacy@example/);
   assert.deepEqual(await Promise.all([projectsFile, invoiceFile, ledger.path].map(file => readFile(file, "utf8"))), before);
+
+  const partialProjects = JSON.parse(before[0]);
+  const forgedDelivery = (changes: Partial<BusinessRecord>) => ({
+    ...olderDelivery, id: randomUUID(), title: "PRIVATE_CORRUPT_DELIVERY", ...changes,
+  });
+  const duplicateDelivery = forgedDelivery({});
+  partialProjects.records.push(
+    duplicateDelivery, { ...duplicateDelivery },
+    forgedDelivery({ projectId: wrongTenantProject.id }),
+    forgedDelivery({ projectId: randomUUID() }),
+    forgedDelivery({ projectId: recentDelivery.id }),
+    forgedDelivery({ id: "invalid-delivery-id" }),
+    forgedDelivery({ projectId: "invalid-project-id" }),
+    forgedDelivery({ deliveredOn: "2030-02-31" }),
+    forgedDelivery({ deliveredOn: undefined, completedOn: "2030-04-04", due: "2030-04-04" }),
+  );
+  const validOverflow = Array.from({ length: 51 }, (_, index) => forgedDelivery({ title: "Archived asset " + (index + 1) }));
+  partialProjects.records.push(...validOverflow);
+  await writeFile(projectsFile, JSON.stringify(partialProjects), "utf8");
+  const expectedOverflow = [recentDelivery, tiedDelivery, olderDelivery, ...validOverflow].map(deliverySummary)
+    .sort((left, right) => right.deliveredOn!.localeCompare(left.deliveredOn!) || left.id.localeCompare(right.id));
+  assert.deepEqual((await read()).deliveries, { count: expectedOverflow.length, items: expectedOverflow.slice(0, 50) });
+  const reassignedProject = JSON.parse(before[0]);
+  reassignedProject.records.find((row: { id: string }) => row.id === future.id).clientContactId = otherContactId;
+  await writeFile(projectsFile, JSON.stringify(reassignedProject), "utf8");
+  assert.deepEqual((await read()).deliveries, { count: 2, items: clientDeliveries.filter(row => row.id !== tiedDelivery.id) });
+  await writeFile(projectsFile, before[0], "utf8");
 
   await setInvoiceStatus({ ...invoiceScope, invoiceId, status: "void" });
   const voidInvoice = (await read()).invoices?.find(row => row.id === invoiceId);
@@ -244,11 +301,23 @@ try {
   await writeFile(projectsFile, JSON.stringify(duplicateProject), "utf8");
   const ambiguousProject = await read();
   assert.deepEqual(ambiguousProject.finance?.coverage, { invoices: false, payments: false, costs: false });
+  assert.deepEqual(ambiguousProject.deliveries, { count: 1, items: [deliverySummary(tiedDelivery)] });
   assert.equal(ambiguousProject.invoices?.some(row => row.id === projectLegacyId), false);
   assert.ok(ambiguousProject.invoices?.find(row => row.id === invoiceId)?.payments?.some(row => row.id === paymentId));
+  const unverifiedProject = JSON.parse(before[0]);
+  unverifiedProject.records.find((row: { id: string }) => row.id === project.id).title = "";
+  await writeFile(projectsFile, JSON.stringify(unverifiedProject), "utf8");
+  const unverifiedLinkedHistory = await read();
+  assert.equal(unverifiedLinkedHistory.projects, null);
+  assert.equal(unverifiedLinkedHistory.deliveries, null);
+  const unverifiedScope = JSON.parse(before[0]);
+  unverifiedScope.records.push(wrongTenantProject);
+  await writeFile(projectsFile, JSON.stringify(unverifiedScope), "utf8");
+  assert.equal((await read()).deliveries, null);
   await writeFile(projectsFile, "corrupt project fixture", "utf8");
   const directHistory = await read();
   assert.equal(directHistory.projects, null);
+  assert.equal(directHistory.deliveries, null);
   assert.equal(directHistory.invoices?.length, 5);
   assert.deepEqual(directHistory.finance?.coverage, { invoices: false, payments: false, costs: false });
   await writeFile(projectsFile, before[0], "utf8");
@@ -268,7 +337,7 @@ try {
   assert.equal(missingInvoiceSource.invoices, null);
   await writeFile(projectsFile, "corrupt project fixture", "utf8");
   assert.deepEqual(await read(), {
-    projects: null, invoices: null,
+    projects: null, deliveries: null, invoices: null,
     finance: { through: "2030-04-04", coverage: { invoices: false, payments: false, costs: false }, totals: [] },
   });
 
@@ -283,7 +352,7 @@ try {
   assert.deepEqual(otherTenant.invoices?.map(row => row.id), [otherTenantInvoice.result.invoice.id]);
   assert.equal(otherTenant.invoices?.[0]?.linkedViaProject, undefined);
 
-  console.log("PASS client history, exact project attribution, scoped currency totals, verified receipt evidence, partial sources, and tenant isolation.");
+  console.log("PASS client history, exact deliveries and project attribution, scoped finance evidence, partial sources, and tenant isolation.");
 } finally {
   if (dirname(resolve(root)) === base) await rm(root, { recursive: true, force: true });
 }
