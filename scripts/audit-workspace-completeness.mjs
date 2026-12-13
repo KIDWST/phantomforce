@@ -38,6 +38,13 @@ const operatingOverview=process.argv.includes('--operating-overview')||openRecei
 const jobDeliveryMode=process.argv.includes('--job-deliveries');
 const projectCalendarHandoff=process.argv.includes('--project-calendar-handoff');
 const calendarProjectDraft=process.argv.includes('--calendar-project-draft');
+const firstProjectStarts=process.argv.includes('--first-project-starts');
+const firstProjectMember={...scopes[0],key:'chicagoshots-member',orgRole:'member'};
+const firstProjectAdmin={...scopes[0],key:'chicagoshots-admin',orgRole:'admin'};
+const auditScopes=firstProjectStarts?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
+const releaseFirstProjectRecords=new Set();
+let firstProjectSource='ready';
+
 const websiteMetricsPath='/phantom-ai/ops/chicagoshots/website-metrics';
 const websiteActivityFrom='2026-11-29',websiteActivityThrough='2026-12-12';
 const websiteMissingDate='2026-12-07',websiteZeroDate='2026-12-08';
@@ -385,7 +392,10 @@ let holdScheduleRecovery=false,releaseScheduleTasks=null;
 let priorityFault=0,invoiceReadFault=0,multipleProjectDrafts=false;
 const actionSelectors={dashboard:['[data-new-business-work]','[data-business-desk-entry]'],comms:['[data-gm-view="mail"]'],chicagoshots:['[data-open-ws="business-bookings"]'],leads:['[data-crm-add]'],'business-bookings':['[data-new-business-work]'],'business-calendar':['[data-new-business-work]'],'business-projects':['[data-new-business-work]'],'business-deliverables':['[data-new-business-work]'],'business-gear':['[data-new-business-work]'],'business-templates':['[data-business-template]'],'business-assets':['[data-files-upload]','[data-business-route="content"]'],'business-channels':['[data-channel-open="gmail"]','[data-business-route="settings"]'],'business-records':['[data-cr-refresh]'],media:['[data-ml-tab="assets"]','[data-ml-tab="pending"]','[data-ml-tab="library"]','[data-ml-tab="edit"]'],content:['[data-ch-tab="ideas"]','[data-ch-tab="drafts"]','[data-ch-tab="library"]','[data-ch-tab="calendar"]'],money:['[data-accounting-tab="offers"]','[data-accounting-tab="review"]','[data-accounting-tab="overview"]'],'business-social':['[data-ig-inbox]'],analytics:['[data-an-shared-refresh]','[data-metricool-action="check"]'],sites:['[data-ss-panel="store"]','[data-ss-panel="website"]'],phantomai:['[data-phantomai-tab="memory"]','[data-phantomai-tab="automations"]','[data-phantomai-tab="media"]'],automation:['[data-au-tab="configured"]','[data-au-tab="recipes"]','[data-au-tab="logs"]'],phantomhunter:['[data-hunter-retry]'],memory:['[data-memory-cat="preference"]'],settings:['[data-set-tab="chat"]','[data-set-tab="loop"]'],promptlibrary:['[data-pl-add-open]'],intelligence:['[data-ci-retry]'],runtime:['[data-act="refresh-runtime"]'],adminos:['[data-admin-jump="settings"]'],developer:['[data-open-ws="workforce"]'],planner:['[data-pl-refresh]'],vacation:['[data-retry]'],phantomstore:['[data-ps-tab="library"]','[data-ps-tab="submit"]'],bookings:['[data-act="add"]']};
 const channelPaths=new Map([['/api/business-workspaces/mailboxes','gmail'],['/api/business-workspaces/youtube','youtube'],['/api/business-workspaces/facebook-pages','facebook'],['/api/business-workspaces/instagram','instagram'],['/phantom-ai/ops/social-analytics/status','generic']]);
-function identity(scope){return{id:'synthetic-'+scope.key,label:'Isolated audit owner',orgId:scope.tenant,orgRole:'owner',workspaceProfile:'business',businessProfile:scope.profile,isSuperAdmin:scope.operator,canManageAccess:scope.operator,memberships:[{orgId:scope.tenant,orgName:scope.operator?'PhantomForce':'ChicagoShots',role:'owner'}]};}
+function identity(scope){
+ const orgRole=scope.orgRole||'owner';
+ return{id:'synthetic-'+scope.key,label:'Isolated audit user',orgId:scope.tenant,orgRole,workspaceProfile:'business',businessProfile:scope.profile,isSuperAdmin:scope.operator,canManageAccess:scope.operator,memberships:[{orgId:scope.tenant,orgName:scope.operator?'PhantomForce':'ChicagoShots',role:orgRole}]};
+}
 function fixtureContent(target,pathname){
  let content=readFileSync(target);
  if(pathname==='/app/js/main.js'&&(directMode||faultMode)){
@@ -401,7 +411,9 @@ const server=createServer((req,res)=>{
  if(u.pathname==='/favicon.ico'){res.writeHead(204);res.end();return;}
  if(faultMode&&u.pathname==='/app/js/audit-render-source.js'){if(holdRender){holdRender=false;releaseRender=()=>{res.writeHead(200,{'content-type':'text/javascript'});res.end('export const markup="<section data-audit-recovered><h2>Recovered workspace fixture</h2><p>The actual shell awaited this native module.</p></section>";');};return;}res.writeHead(faultReady?200:404,{'content-type':'text/javascript'});res.end(faultReady?'export const markup="<section data-audit-recovered><h2>Recovered workspace fixture</h2><p>The actual shell awaited this native module.</p></section>";':'/* Deliberately unavailable native module. */');return;}
  if(u.pathname.startsWith('/app/')){const target=path.resolve(sourceRoot,'.'+decodeURIComponent(u.pathname));if(!target.startsWith(path.resolve(sourceRoot,'app')+path.sep))return json(403,{});try{if(!statSync(target).isFile())throw Error();const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.webp':'image/webp','.jpg':'image/jpeg','.woff2':'font/woff2','.glb':'model/gltf-binary','.mp4':'video/mp4'}[path.extname(target)]||'application/octet-stream';res.writeHead(200,{'content-type':mime,'cache-control':'no-store'});res.end(fixtureContent(target,u.pathname));}catch{json(404,{ok:false});}return;}
- const scope=String(req.headers.authorization||'').includes('chicagoshots-owner')?scopes[0]:scopes[1],tenant=String(req.headers['x-phantomforce-business']||u.searchParams.get('tenant_id')||scope.tenant),entry={path:u.pathname,method:req.method,tenant,at:Date.now(),fixture:'unavailable'};calls.push(entry);
+ const authorization=String(req.headers.authorization||'');
+ const scope=auditScopes.find(candidate=>authorization==='Bearer synthetic-'+candidate.key)||scopes[1];
+ const tenant=String(req.headers['x-phantomforce-business']||u.searchParams.get('tenant_id')||scope.tenant),entry={path:u.pathname,method:req.method,tenant,at:Date.now(),fixture:'unavailable'};calls.push(entry);
  if(calendarProjectDraft && scope===scopes[0] && tenant===workflowTenant &&
     (u.pathname===businessRecordsPath || u.pathname.startsWith(calendarPath))){
    const scoped=req.headers['x-phantomforce-business']===workflowTenant &&
@@ -713,7 +725,7 @@ const server=createServer((req,res)=>{
  const ok=value=>{entry.fixture='synthetic-empty';json(200,value);};
  if(u.pathname==='/session')return ok({ok:true,session:identity(scope)});
  if(u.pathname==='/sessions')return ok({auth:{databaseAuthEnabled:true,customerAuthEnabled:true},sessions:[]});
- if(u.pathname==='/api/business-workspaces')return ok({workspaces:[{tenantId:scope.tenant,businessId:scope.profile,name:scope.operator?'PhantomForce':'ChicagoShots',role:'owner'}]});
+ if(u.pathname==='/api/business-workspaces')return ok({workspaces:[{tenantId:scope.tenant,businessId:scope.profile,name:scope.operator?'PhantomForce':'ChicagoShots',role:identity(scope).orgRole}]});
  if(u.pathname==='/auth/me')return ok({user:{id:'synthetic-owner',email:'audit@example.invalid'},session:identity(scope),memberships:identity(scope).memberships});
  if(operatingOverview&&u.pathname==='/api/business-workspaces/metricool'){
    const brand={id:'synthetic-brand',name:'Synthetic channel data'};
@@ -962,6 +974,23 @@ const server=createServer((req,res)=>{
      return ok({ok:true,tenant_id:tenant,tenantId:tenant,version,invoices});
    }
    return ok({ok:true,tenant_id:tenant,...operatingInvoiceDocument(tenant)});
+ }
+ if(firstProjectStarts&&tenant===workflowTenant&&scope.tenant===tenant){
+   if(u.pathname==='/api/business-workspaces/project-booking/submissions')return ok(projectFixture());
+   if(u.pathname===businessRecordsPath){
+     const unavailable=()=>json(503,{ok:false,error:'synthetic_project_records_unavailable'});
+     if(firstProjectSource==='loading'){
+       const release=()=>{if(!res.destroyed)unavailable();};
+       releaseFirstProjectRecords.add(release);
+       res.once('close',()=>releaseFirstProjectRecords.delete(release));
+       return;
+     }
+     if(firstProjectSource==='unavailable')return unavailable();
+     if(firstProjectSource==='malformed')return ok({ok:true,tenant_id:tenant,canManage:true});
+     const records=[deliveryRecord(deliveryQueueId(50),'gear','Synthetic gear inventory')];
+     if(firstProjectSource==='draft')records.push(requestLinkedRecord);
+     return ok({ok:true,tenant_id:tenant,canManage:scope.orgRole!=='member',records});
+   }
  }
  if(requestProjectLink&&scope===scopes[0]&&tenant===workflowTenant){
    if(u.pathname==='/api/business-workspaces/project-booking/submissions')return ok(projectFixture());
@@ -1735,7 +1764,7 @@ async function exercise(route,name) {
 async function auditState(){return evaluate('(()=>{'+visibleCode+"const root=document.querySelector('[data-console]'),page=root?.querySelector('[data-workspace-page-body]')||root;return{active:document.documentElement.dataset.activeNav,page:root?.dataset.pageWs||root?.dataset.consoleView||'',bodyLength:page?.textContent.trim().length||0,heading:[...(page?.querySelectorAll('h1,h2,h3')||[])].filter(visible).map(e=>e.textContent.trim()).slice(0,16),text:page?.textContent.trim().replace(/\\s+/g,' ').slice(0,10000)||'',alerts:[...(page?.querySelectorAll('[role=alert]')||[])].filter(visible).map(e=>e.textContent.trim()),busy:[...(page?.querySelectorAll('[aria-busy=true]')||[])].filter(visible).map(e=>e.tagName+':'+e.className),overflow:document.documentElement.scrollWidth-innerWidth,transitionError:document.querySelector('[data-workspace-transition]')?.textContent||'',controls:[...(page?.querySelectorAll('button,a[href],input,select,textarea')||[])].filter(visible).map(e=>({tag:e.tagName,text:(e.textContent.trim()||e.getAttribute('aria-label')||e.placeholder||e.name||'').slice(0,100),type:e.type,disabled:e.disabled===true,href:e.getAttribute('href'),data:{...e.dataset}})).slice(0,180)};})()");}
 try{
  const profile=path.join(artifacts,'browser-profile');mkdirSync(profile);browser=spawn(chromePath,['--headless=new','--remote-debugging-port=0','--remote-allow-origins=*','--user-data-dir='+profile,'--disable-gpu','--disable-extensions','--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check','about:blank'],{windowsHide:true,stdio:'ignore'});const portFile=path.join(profile,'DevToolsActivePort');for(let i=0;i<100&&!existsSync(portFile);i++)await pause(80);assert.ok(existsSync(portFile));const debug='http://127.0.0.1:'+readFileSync(portFile,'utf8').split('\n')[0],target=await fetch(debug+'/json/new?about:blank',{method:'PUT'}).then(r=>r.json());cdp=connect(target.webSocketDebuggerUrl);await cdp.send('Page.enable');await cdp.send('Runtime.enable');await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*'}]});await cdp.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
- const seed="(()=>{if(location.pathname!=='/app/index.html')return;const key=new URLSearchParams(location.search).get('auditScope'),scope="+JSON.stringify(scopes)+".find(s=>s.key===key);if(!scope)return;localStorage.clear();sessionStorage.clear();localStorage.setItem('pf.session.v3',JSON.stringify({role:'admin',name:'Isolated audit owner',label:'Synthetic workspace audit',ws:scope.tenant,sessionId:'synthetic-'+key,database:true,orgId:scope.tenant,orgRole:'owner',workspaceProfile:'business',businessProfile:scope.profile,isSuperAdmin:scope.operator,canManageAccess:scope.operator,memberships:[{orgId:scope.tenant,orgName:scope.operator?'PhantomForce':'ChicagoShots',role:'owner'}]}));sessionStorage.setItem('pf.live.sessionToken.v1','synthetic-'+key);window.__auditPrompts=[];window.prompt=message=>{__auditPrompts.push(String(message));return null};window.confirm=()=>false;window.open=()=>null;const realFetch=window.fetch.bind(window);window.fetch=(input,init)=>{const url=new URL(typeof input==='string'?input:input.url,location.href);if(url.origin!==location.origin)return Promise.resolve(new Response('{\"ok\":false}',{status:503,headers:{'content-type':'application/json'}}));return realFetch(input,init)};})();";
+ const seed="(()=>{if(location.pathname!=='/app/index.html')return;const key=new URLSearchParams(location.search).get('auditScope'),scope="+JSON.stringify(auditScopes)+".find(s=>s.key===key);if(!scope)return;localStorage.clear();sessionStorage.clear();localStorage.setItem('pf.session.v3',JSON.stringify({role:'admin',name:'Isolated audit owner',label:'Synthetic workspace audit',ws:scope.tenant,sessionId:'synthetic-'+key,database:true,orgId:scope.tenant,orgRole:scope.orgRole||'owner',workspaceProfile:'business',businessProfile:scope.profile,isSuperAdmin:scope.operator,canManageAccess:scope.operator,memberships:[{orgId:scope.tenant,orgName:scope.operator?'PhantomForce':'ChicagoShots',role:scope.orgRole||'owner'}]}));sessionStorage.setItem('pf.live.sessionToken.v1','synthetic-'+key);window.__auditPrompts=[];window.prompt=message=>{__auditPrompts.push(String(message));return null};window.confirm=()=>false;window.open=()=>null;const realFetch=window.fetch.bind(window);window.fetch=(input,init)=>{const url=new URL(typeof input==='string'?input:input.url,location.href);if(url.origin!==location.origin)return Promise.resolve(new Response('{\"ok\":false}',{status:503,headers:{'content-type':'application/json'}}));return realFetch(input,init)};})();";
  await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff||calendarProjectDraft)?`;(()=>{
    const RealDate=window.Date, instant=RealDate.parse(${JSON.stringify(studioSchedule?scheduleClock:(projectCalendarHandoff||calendarProjectDraft)?handoffClock:'2026-12-13T05:30:00.000Z')});
    window.Date=new Proxy(RealDate,{
@@ -2485,6 +2514,96 @@ try{
   assert.ok(calls.slice(before).filter(call=>call.path.includes('/project-booking')||call.path.includes('/project-handoff')||call.path==='/api/business-workspaces/records')
     .every(call=>call.method==='GET'),'Opening a saved request and its linked project only reads workspace records');
  }
+ if(firstProjectStarts)for(const width of [390,1440]){
+  const owner='chicagoshots-owner';
+  const projects='business-projects';
+  const starter='[data-project-start-sources]';
+  const hub='[data-business-hub]';
+  const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
+  const click=selector=>evaluate(node(selector)+'.click()');
+  const route=id=>'location.hash==='+JSON.stringify('#page/'+id);
+  const open=scope=>cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope+'#page/'+projects});
+  const ready=route(projects)+'&&'+node(hub+"[aria-busy='false']");
+  const beforeCalls=calls.length,beforeErrors=pageErrors.length;
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+
+  firstProjectSource='loading';
+  await open(owner);
+  await until(route(projects)+'&&'+node(hub+"[aria-busy='true']"),'Projects did not wait for saved records');
+  assert.ok(await evaluate('!'+node(starter)),'The starter must stay hidden until the records read verifies emptiness');
+
+  firstProjectSource='unavailable';
+  for(const release of releaseFirstProjectRecords)release();
+  await until(ready+'&&'+node('[data-business-retry]'),'Projects did not report its failed records read');
+  assert.ok(await evaluate('!'+node(starter)),'A failed read must not be presented as an empty workspace');
+
+  firstProjectSource='malformed';
+  await click('[data-business-retry]');
+  await until(ready+'&&'+node('[data-business-retry]'),'Projects did not reject a successful response without a records array');
+  assert.ok(await evaluate('!'+node(starter)),'Missing records must not be presented as an empty workspace');
+
+  firstProjectSource='ready';
+  await click('[data-business-retry]');
+  await until(ready+'&&'+node(starter),'ChicagoShots did not offer the verified first-project actions');
+  const starterLayout=await auditState();
+  assert.equal(starterLayout.overflow,0);
+  const screenshot=await capture('first-project-starts-'+width);
+  const actions=['[data-new-business-work]','[data-log-completed-project]','[data-business-route="business-bookings"]','[data-business-route="business-calendar"]'];
+  for(const action of actions){
+    assert.ok(await evaluate('!!'+node(starter+' '+action+':enabled')),'Missing usable first-project action '+action);
+  }
+  assert.deepEqual(await evaluate('Array.from(document.querySelectorAll('+JSON.stringify(starter+' [data-business-route]')+'),button=>button.textContent.trim())'),
+    ['Client requests','Google Calendar'],'The source actions use their native workspace labels');
+
+  for(const action of actions.slice(0,2)){
+    await click(starter+' '+action);
+    await until(node('[data-business-editor]'),'The first-project action did not open its native editor');
+    if(action===actions[1]){
+      assert.ok(await evaluate('!!'+node('[data-business-editor] [name="completedOn"]')),
+        'Log completed work includes the actual completion date');
+    }
+    await click('[data-business-cancel]');
+    await until(node(starter),'Closing the unsaved draft did not return to Projects');
+  }
+
+  await click(starter+' '+actions[2]);
+  await until(route('business-bookings')+'&&'+node('[data-prd-open="'+requestFixtureId+'"]'),
+    'Client requests did not open the existing saved-request desk');
+  await evaluate('history.back()');
+  await until(ready+'&&'+node(starter),'Back from Client requests did not return to Projects');
+  await click(starter+' '+actions[3]);
+  await until(route('business-calendar')+'&&'+node('[data-workspace-calendar] [data-wcal-day]'),
+    'Google Calendar did not open the native calendar');
+  await until('!'+node('[data-wcal-settings-status]')+'?.textContent.includes("Checking")',
+    'The native Google Calendar status did not settle');
+
+  firstProjectSource='draft';
+  await open(owner);
+  await until(ready+'&&'+node('[data-business-record="'+requestLinkedProjectId+'"]'),'The existing saved draft did not load');
+  assert.ok(await evaluate('!'+node(starter)),'An existing project draft suppresses first-project onboarding');
+  await evaluate('(()=>{const field='+node('[data-business-search]')+
+    ';field.value="no matching fixture project";field.dispatchEvent(new Event("input",{bubbles:true}));})()');
+  await until(node('.business-empty')+'?.textContent.includes("No matching work")',
+    'The filtered-empty project view did not explain how to recover');
+  assert.ok(await evaluate('!'+node(starter)),'Filtering existing projects must not appear as a first-project state');
+
+  firstProjectSource='ready';
+  await open(firstProjectAdmin.key);
+  await until(ready+'&&'+node(starter),'A ChicagoShots admin could not use the first-project entry points');
+  await open(firstProjectMember.key);
+  await until(ready,'The member Projects workspace did not settle');
+  assert.ok(await evaluate('!'+node(starter)),'A ChicagoShots member must not see management onboarding');
+  await open(scopes[1].key);
+  await until(ready,'The isolation-check workspace Projects view did not load');
+  assert.ok(await evaluate('!'+node(starter)),'The ChicagoShots onboarding must stay out of other businesses');
+
+  assert.ok(calls.slice(beforeCalls).filter(call=>call.path===businessRecordsPath||
+    call.path.startsWith('/api/business-workspaces/project-booking')||call.path.startsWith(calendarPath))
+    .every(call=>call.method==='GET'),'Opening first-project entry points must not write a project or Google event');
+  assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0,
+    'The first-project workflow should not throw in the app shell');
+  results.push({scope:owner,width,route:'business-projects',scenario:'first-project-starts',health:'passed',screenshot,state:starterLayout});
+ }
  if(projectCalendarHandoff)for(const width of [390,1440]){
   const scope='chicagoshots-owner', before=calls.length, beforeErrors=pageErrors.length;
   const projectRoute='#page/business-projects',calendarRoute='#page/business-calendar';
@@ -2868,7 +2987,7 @@ try{
   assert.ok(await evaluate('window.__legacyRouteBody===document.querySelector("[data-workspace-page-body]")'),'Legacy route normalization must not cause repeated remounts');
   const state=await auditState();assert.ok(state.bodyLength>60&&state.overflow===0);results.push({scope:scope.key,width,route:'legacy-bookings',destination:expected,health:'rendered',...state,screenshot:await capture(scope.key+'-'+width+'-legacy-bookings')});
  }
- if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft)for(const scope of inventory)for(const width of[1440,390]){
+ if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts)for(const scope of inventory)for(const width of[1440,390]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key});await until("!document.querySelector('[data-phantom]')?.hidden&&document.querySelectorAll('[data-nav-id]').length>0",'Shell did not open: '+scope.key);await pause(850);
   const nav=await evaluate("(()=>{const seen=new Set();return [...document.querySelectorAll('.sidebar [data-nav-id]')].filter(e=>!e.disabled&&!e.hasAttribute('aria-disabled')&&!seen.has(e.dataset.navId)&&seen.add(e.dataset.navId)).map(e=>({id:e.dataset.navId,label:e.textContent.trim()}));})()");writeFileSync(path.join(artifacts,scope.key+'-'+width+'-nav.json'),JSON.stringify(nav,null,2));console.log(JSON.stringify({progress:'inventory',scope:scope.key,width,routes:nav.map(n=>n.id),fixtureOnly:true}));
   for(const [index,item]of nav.entries()){
@@ -2898,4 +3017,4 @@ try{
  const finalSourceDigest=appSourceDigest();assert.equal(finalSourceDigest,sourceDigest,'Application sources changed during this audit; rerun after the source freeze.');
  const flagged=results.flatMap(row=>{const base={scope:row.scope,width:row.width,route:row.route};return[...(!row.expectedBaselineDefect&&!['rendered','passed','policy-skipped'].includes(row.health)?[{...base,health:row.health}]:[]),...(row.actions||[]).filter(action=>['exception','blank-after-action'].includes(action.result)||action.after?.overflow>2).map(action=>({...base,action:action.selector,health:action.result,overflow:action.after?.overflow}))];});
  const report={ok:protocolErrors.length===0&&flagged.length===0,fixtureOnly:true,liveAudit:false,operationalReadiness:'Not established by rendered UI. See source/action matrix and provider prerequisites.',nativeServicesUsed:0,providerRequests:0,mutationsApplied:0,sourceCommit,sourceState:ref?'committed-baseline':'working-tree',sourceDigest,finalSourceDigest,artifacts,inventory,results,flagged,protocolErrors,blocked,calls};writeFileSync(path.join(artifacts,'report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify({complete:true,artifacts,captures:results.filter(r=>r.screenshot).length,flagged,blocked:blocked.length,protocolErrors}));if(!report.ok)process.exitCode=1;
-}catch(error){writeFileSync(path.join(artifacts,'fatal.json'),JSON.stringify({error:error.stack,results,calls,blocked,pageErrors},null,2));throw error;}finally{releaseEventProjectRead?.();releaseHandoffProjectRead?.();releaseScheduleTasks?.();releaseScheduleEvents?.();cdp?.close();browser?.kill();server.close();}
+}catch(error){writeFileSync(path.join(artifacts,'fatal.json'),JSON.stringify({error:error.stack,results,calls,blocked,pageErrors},null,2));throw error;}finally{for(const release of releaseFirstProjectRecords)release();releaseEventProjectRead?.();releaseHandoffProjectRead?.();releaseScheduleTasks?.();releaseScheduleEvents?.();cdp?.close();browser?.kill();server.close();}

@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - First project entry points for ChicagoShots (build351).** A verified empty Projects worklist offers a new project, completed work, Client requests, and Google Calendar using the existing workflows.
+
 - **December 13, 2026 - ChicagoShots Project outcomes in Studio (build350).** See distinct days with new projects and verified completion, deliveries, billing and collection for projects started in the selected period. Totals use saved private records, with a separate state for unavailable evidence.
 
 - **December 13, 2026 - Draft a ChicagoShots project from a Google Calendar event (build349).** A fresh check of the selected Calendar event opens the native Projects editor with its title and Chicago work date. Owners and admins can review the details, assign a client and save explicitly.

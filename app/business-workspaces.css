@@ -414,6 +414,8 @@ letter-spacing:-.035em;overflow-wrap:anywhere;
 .business-hub .business-work-panel .business-panel-heading h2{font-size:20px;}
 .business-hub .business-empty{min-height:155px;padding-block:26px;gap:8px;}
 .business-hub .business-empty p{max-width:460px;}
+[data-project-start-sources] .business-detail-actions{justify-content:center;}
+[data-project-start-sources] + [data-incoming-projects-mount] [data-incoming-bookings]{display:none;}
 .business-hub .business-calendar-source{margin-top:20px;font-size:11px;}
 .business-hub .business-calendar-source .business-text-button{padding:0;}
 .business-hub .business-template-card h3{margin-top:0;}

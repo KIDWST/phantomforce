@@ -1,23 +1,23 @@
-import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261213-350";
-import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261213-350";
-import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261213-350";
-import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261213-350";
-import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261213-350";
-import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261213-350";
-import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261213-350";
-import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261213-350";
-import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261213-350";
-import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261213-350";
-import { renderProjectRequestDesk } from "./project-request-desk.js?v=phantom-live-20261213-350";
-import { renderWorkspaceCalendar } from "./workspace-calendar.js?v=phantom-live-20261213-350";
-import { renderWorkspaceFiles } from "./workspace-files.js?v=phantom-live-20261213-350";
-import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=phantom-live-20261213-350";
-import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-live-20261213-350";
-import { gearEditorMetadata, gearMatches, gearPageFor, readGearImport, renderGearEditorFields, renderGearInventory } from "./gear-inventory.js?v=phantom-live-20261213-350";
+import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261213-351";
+import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261213-351";
+import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261213-351";
+import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261213-351";
+import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261213-351";
+import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261213-351";
+import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261213-351";
+import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261213-351";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261213-351";
+import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261213-351";
+import { renderProjectRequestDesk } from "./project-request-desk.js?v=phantom-live-20261213-351";
+import { renderWorkspaceCalendar } from "./workspace-calendar.js?v=phantom-live-20261213-351";
+import { renderWorkspaceFiles } from "./workspace-files.js?v=phantom-live-20261213-351";
+import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=phantom-live-20261213-351";
+import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-live-20261213-351";
+import { gearEditorMetadata, gearMatches, gearPageFor, readGearImport, renderGearEditorFields, renderGearInventory } from "./gear-inventory.js?v=phantom-live-20261213-351";
 
-import { renderProjectFinance } from "./project-finance.js?v=phantom-live-20261213-350";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-350";
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-350";
+import { renderProjectFinance } from "./project-finance.js?v=phantom-live-20261213-351";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-351";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-351";
 
 const mounted = new WeakMap();
 const openedEventProjectDrafts = new WeakSet();
@@ -379,7 +379,8 @@ export function renderBusinessHub(root, options = {}) {
     try {
       const payload = await recordRequest();
       if (!active()) return;
-      const records = Array.isArray(payload.records) ? payload.records : [];
+      if (!Array.isArray(payload?.records)) throw new Error('Saved workspace records could not be verified. Try again.');
+      const records = payload.records;
       if (records.some((record) => recordScope(record) !== businessId)) throw new Error("A response did not match this business. Nothing from that response was loaded.");
       const wasManager = state.canManage;
       state.records = records; state.canManage = payload.canManage === true; state.status = "ready";
@@ -719,6 +720,29 @@ export function renderBusinessHub(root, options = {}) {
     return `<td${overdue ? ' class="business-deadline-late"' : ''}>${overdue ? 'Overdue · ' : today ? 'Today · ' : ''}${esc(dateLabel(record.due))}</td>`;
   }
 
+  function showingProjectStart() {
+    return chicagoShotsSavedJobs && state.section === 'projects' &&
+      state.status === 'ready' && state.canManage && canManageActiveOrg() &&
+      !state.editor && !linkedProjectUnavailable && !state.search && state.filter === 'all' && state.type === 'all' &&
+      !state.records.some(record => ['project', 'automation'].includes(record.kind));
+  }
+
+  function projectStartPanel() {
+    return `<section class="business-panel business-work-panel" aria-label="Projects" data-project-start-sources>
+        <header class="business-panel-heading"><h1>Projects</h1></header>
+        <div class="business-empty">
+          <h2>Start your first project</h2>
+          <p>Open a saved request or calendar event to draft a project, or enter the work here.</p>
+          <div class="business-detail-actions">
+            <button class="business-button business-button-primary" type="button" data-new-business-work>New project</button>
+            <button class="business-button" type="button" data-log-completed-project>Log completed work</button>
+            <button class="business-button" type="button" data-business-route="business-bookings">Client requests</button>
+            <button class="business-button" type="button" data-business-route="business-calendar">Google Calendar</button>
+          </div>
+        </div>
+      </section>`;
+  }
+
   function enterpriseWorkList() {
     const records = visibleRecords(), pageSize = enterpriseWorkPageSize, pages = Math.max(1, Math.ceil(records.length / pageSize)); state.page = Math.min(state.page, pages);
     const page = records.slice((state.page - 1) * pageSize, state.page * pageSize);
@@ -984,14 +1008,16 @@ export function renderBusinessHub(root, options = {}) {
     websiteController?.destroy(); websiteController = null;
     intakeController?.destroy(); intakeController = null;
     if (state.section !== "overview" || !remote) { customSummaryController?.destroy(); customSummaryController = null; customSummaryRoot = null; }
+    const projectStartVisible = showingProjectStart();
     root.innerHTML = `<div class="business-hub business-${esc(profile.id)}${enterprise ? ' business-enterprise-home' : ''}" data-business-hub="${esc(businessId)}" aria-busy="${state.status === "loading"}">
       ${state.error ? `<div class="business-alert" role="alert">${esc(state.error)}</div>` : ""}${state.notice ? `<div class="business-notice" role="status">${esc(state.notice)}</div>` : ""}
       ${needsWorkspaceRecords(state.section) && state.status === "ready" && !state.canManage ? '<div class="business-notice">View-only access. Your business administrator manages records.</div>' : ""}
       ${editorView()}
       ${projectBookingVisible ? '<div data-project-booking-mount></div>' : ''}
+      ${projectStartVisible ? projectStartPanel() : ''}
       ${remote && profile.id === 'client-chicagoshots' && state.section === 'projects' && (state.status === 'ready' ? state.canManage : canManageLocalBusiness(ctx.session)) ? '<div data-incoming-projects-mount></div>' : ''}
       ${remote && ctx.session?.database === true && ['owner','admin'].includes(ctx.session?.orgRole) && profile.id === 'client-chicagoshots' && state.section === 'deliverables' && !showingDeliveryQueue() ? '<div data-studio-deliverables-mount></div>' : ''}
-      ${requestDeskOnly ? '' : state.section === "overview" ? `<div class="business-page-heading"><div><p class="business-eyebrow">${esc(profile.name)} / Work overview</p><h1>${profile.id === "client-chicagoshots" ? "Studio desk" : profile.id === "hot-flash-docs" ? 'Episode desk' : profile.id === 'gridiron-queens' ? 'Coverage desk' : profile.id === "occasionally-odd" ? "Workroom" : "Project desk"}</h1><p class="business-muted">${profile.id === "client-chicagoshots" ? "Shoots, edits, and client handoffs — in priority order." : "Deadlines, reviews, and the next steps for your saved work."}</p></div></div>${enterprise ? `${metrics()}<div class="business-overview-grid"><div class="business-work-primary">${focusView()}${workList()}</div>${remote ? '<aside class="business-operating-rail" aria-label="Decisions and workspace status"><div data-workspace-pulse-mount></div></aside>' : ''}</div>${remote ? `<details class="business-secondary" data-business-disclosure="workflows"${disclosures.get('workflows') || options.initialWorkflowFocus && (options.isWorkflowFocusCurrent?.() ?? true) ? ' open' : ''}><summary>Incoming workflows, setup & receipts</summary><div data-intake-workflows-mount></div></details><details class="business-secondary" data-business-disclosure="records"${disclosures.get('records') ? ' open' : ''}><summary>Custom records overview</summary><div data-custom-records-summary></div></details>` : ''}` : `${remote ? '<div data-workspace-pulse-mount></div><div data-intake-workflows-mount></div>' : ''}${metrics()}${focusView()}${remote ? '<div data-custom-records-summary></div>' : ''}${workList()}`}` : state.section === "calendar" ? calendarView() : state.section === "templates" ? templatesView() : state.section === "assets" ? assetsView() : state.section === "channels" ? channelsView() : workList()}
+      ${requestDeskOnly || projectStartVisible ? '' : state.section === "overview" ? `<div class="business-page-heading"><div><p class="business-eyebrow">${esc(profile.name)} / Work overview</p><h1>${profile.id === "client-chicagoshots" ? "Studio desk" : profile.id === "hot-flash-docs" ? 'Episode desk' : profile.id === 'gridiron-queens' ? 'Coverage desk' : profile.id === "occasionally-odd" ? "Workroom" : "Project desk"}</h1><p class="business-muted">${profile.id === "client-chicagoshots" ? "Shoots, edits, and client handoffs — in priority order." : "Deadlines, reviews, and the next steps for your saved work."}</p></div></div>${enterprise ? `${metrics()}<div class="business-overview-grid"><div class="business-work-primary">${focusView()}${workList()}</div>${remote ? '<aside class="business-operating-rail" aria-label="Decisions and workspace status"><div data-workspace-pulse-mount></div></aside>' : ''}</div>${remote ? `<details class="business-secondary" data-business-disclosure="workflows"${disclosures.get('workflows') || options.initialWorkflowFocus && (options.isWorkflowFocusCurrent?.() ?? true) ? ' open' : ''}><summary>Incoming workflows, setup & receipts</summary><div data-intake-workflows-mount></div></details><details class="business-secondary" data-business-disclosure="records"${disclosures.get('records') ? ' open' : ''}><summary>Custom records overview</summary><div data-custom-records-summary></div></details>` : ''}` : `${remote ? '<div data-workspace-pulse-mount></div><div data-intake-workflows-mount></div>' : ''}${metrics()}${focusView()}${remote ? '<div data-custom-records-summary></div>' : ''}${workList()}`}` : state.section === "calendar" ? calendarView() : state.section === "templates" ? templatesView() : state.section === "assets" ? assetsView() : state.section === "channels" ? channelsView() : workList()}
     </div>`;
     if (retainedEditor) root.querySelector('.business-editor')?.replaceWith(retainedEditor);
     editorRoot = root.querySelector('.business-editor'); editorState = state.editor;
@@ -1189,7 +1215,7 @@ export function renderBusinessHub(root, options = {}) {
       const template = profile.templates.find(item => item.id === button.dataset.templateEmailOpen);
       if (!mount || !template) return;
       try {
-        const { mountTemplateEmail } = await import('./template-email.js?v=phantom-live-20261213-350');
+        const { mountTemplateEmail } = await import('./template-email.js?v=phantom-live-20261213-351');
         if (active() && state.canManage && mount.isConnected) mountTemplateEmail(mount, template, { isActive: () => active() && state.canManage, navigate, returnFocus: button });
       } catch { if (active() && mount.isConnected) mount.textContent = 'Could not open the email composer. Try again.'; }
     }));
