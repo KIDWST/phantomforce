@@ -1366,7 +1366,8 @@ const server=createServer((req,res)=>{
    }
    return ok({
      ok:true,tenant_id:tenant,canManage:true,
-     counts:{newSubmissions:websiteRequestSummaryMode==='reviewing'?0:1,totalSubmissions:1},
+     counts:{newSubmissions:websiteRequestSummaryMode==='reviewing'?0:1,totalSubmissions:1,
+       sportsLandingSubmissions:websiteRequestSummaryMode==='non-sports'?0:1},
    });
  }
  if(operatingOverview&&u.pathname===websiteRequestListPath&&scope===scopes[0]&&tenant===workflowTenant){
@@ -1388,6 +1389,8 @@ const server=createServer((req,res)=>{
    return ok({
      ok:true,tenant_id:tenant,measurement_state:'ready',page_views:280,visit_sessions:123,cta_clicks:42,inquiry_starts:12,inquiry_submissions:7,
      last_event_at:'2026-12-12T15:00:00Z',sources:{direct:140,google:110},
+     sports_page:{page_views:websiteMetricsMode==='sports-zero'?0:7,
+       cta_clicks:websiteMetricsMode==='sports-zero'?0:2,at_capacity:websiteMetricsMode==='capped'},
      activity:{observedAt:'2026-12-13T05:20:00.000Z',from:websiteActivityFrom,through:websiteActivityThrough,timeZone:'UTC',
        atCapacity:websiteMetricsMode==='capped',days},
    });
@@ -2576,8 +2579,21 @@ try{
   const requestsTile='.cs-metrics [data-open-ws="business-bookings"]';
   const requestsTileNode=`document.querySelector(${JSON.stringify(requestsTile)})`;
   const requestsTileCount=`${requestsTileNode}?.querySelector('strong')?.textContent`;
+  const sportsActivity="document.querySelector('[data-cs-sports-activity]')";
+  const sportsValues=(pageViews,bookingClicks,savedRequests)=>`(() => {
+    const block=${sportsActivity};
+    const terms=block?.querySelectorAll('dt')||[];
+    const values=new Map(Array.from(terms,term=>[term.textContent.trim(),term.nextElementSibling?.textContent.trim()]));
+    return values.get('Page views')===${JSON.stringify(pageViews)}&&
+      values.get('Booking link clicks')===${JSON.stringify(bookingClicks)}&&
+      values.get('Saved requests from Sports landing')===${JSON.stringify(savedRequests)};
+  })()`;
   await until(`${requestsTileNode}?.textContent.includes('New website requests')&&${requestsTileCount}==='1'`,
     'Studio counts the one new saved request instead of the three legacy inquiries');
+  await until(sportsValues('7','2','1'),
+    'Sports activity displays measured page views and booking clicks separately from saved requests');
+  assert.ok(await evaluate(`${sportsActivity}?.closest('.cs-site-panel')?.querySelector('header')?.textContent.includes('Last 30 days')`),
+    'Sports activity is shown in the 30-day Website performance panel');
   const requestReads=()=>calls.slice(beforeJobReport).filter(call=>call.path===websiteRequestSummaryPath);
   const refreshRequests=async (state,count,label)=>{
     const before=requestReads().length;
@@ -2587,11 +2603,17 @@ try{
     assert.equal(requestReads().length,before+1,'Each Studio refresh reads the current request summary once');
   };
   await refreshRequests('reviewing','0','A saved request in review leaves a verified zero new request count');
+  assert.ok(await evaluate(sportsValues('7','2','1')),'Reviewing an existing request preserves the count from the Sports landing');
   await refreshRequests('unavailable','—','A failed native read clears the old count without substituting legacy inquiries');
+  assert.ok(await evaluate(sportsValues('7','2','Unavailable')),
+    'A failed native read clears the saved requests value and keeps measured Sports activity');
   assert.ok(await evaluate("!!document.querySelector('.cs-growth-card')&&document.querySelector('.cs-metrics')?.textContent.includes('2 overdue')"),
     'Request source failure preserves independent social and CRM content');
   await refreshRequests('denied','—','Restricted request access leaves a dash without closing Studio');
+  assert.ok(await evaluate(sportsValues('7','2','Unavailable')),
+    'Restricted native access leaves browser activity visible and saved Sports requests unavailable');
   await refreshRequests('new','1','A later authorized refresh restores the new website request count');
+  assert.ok(await evaluate(sportsValues('7','2','1')),'Authorized refresh restores the saved Sports request count');
   assert.ok(requestReads().every(call=>call.scopedWebsiteRequestRead),'The summary uses only scoped, authenticated GETs');
   const beforeOpenRequests=calls.length;
   await click(requestsTile);
@@ -2658,15 +2680,27 @@ try{
       'Website activity did not report that its otherwise complete days are capped');
     assert.ok(await evaluate(`!/\\d\\s*%/u.test(${websiteDelta}?.textContent||'')`),
       'A capacity-limited source does not support a percentage comparison');
+    assert.ok(await evaluate(`${sportsValues('7','2','1')}&&${sportsActivity}?.textContent.includes('Browser counts may be incomplete')`),
+      'Capped browser activity is identified while the saved Sports request count remains verified');
   }
+  websiteRequestSummaryMode='non-sports';
+  await refreshWebsite('sports-zero',sportsValues('0','0','0'),
+    'Verified browser activity and saved Sports requests can each show zero');
+  websiteRequestSummaryMode='new';
   await refreshWebsite('uninitialized',`${websitePanel}?.textContent.includes('No saved website measurements yet.')&&!${websiteActivity}`,
     'An uninitialized source was not explained without an activity chart');
   await refreshWebsite('error',`${websitePanel}?.textContent.includes('Website measurements are unavailable.')&&!${websiteActivity}`,
     'A failed website read did not clear the old activity independently of the rest of Studio');
   assert.ok(await evaluate("!!document.querySelector('.cs-operations')&&!!document.querySelector('.cs-growth-card')"),
     'Website measurement failure preserves independent Studio sources');
-  await refreshWebsite('full',`${websiteActivity}&&/50%|100%/u.test(${websiteDelta}?.textContent||'')`,
+  assert.ok(await evaluate(sportsValues('Unavailable','Unavailable','1')),
+    'Website-only failure clears both browser counts while retaining verified saved Sports requests');
+  await refreshWebsite('full',`${websiteActivity}&&/50%|100%/u.test(${websiteDelta}?.textContent||'')&&${sportsValues('7','2','1')}`,
     'A later authorized refresh did not restore saved website activity');
+  await evaluate(`${sportsActivity}.scrollIntoView({block:'center',behavior:'instant'})`);
+  assert.equal((await auditState()).overflow,0,'Sports activity fits the viewport at the audited widths');
+  results.push({scope,width,route:'chicagoshots',scenario:'sports-page-activity',health:'passed',
+    screenshot:await capture('sports-page-activity-'+width)});
   const currentWebsiteReads=calls.slice(beforeJobReport).filter(call=>call.path===websiteMetricsPath);
   assert.ok(currentWebsiteReads.length>0&&currentWebsiteReads.every(call=>call.method==='GET'&&call.scopedWebsiteRead),
     'Studio activity reads use only the existing exact workspace and session route');

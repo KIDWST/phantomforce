@@ -7,7 +7,7 @@
    vision model is connected server-side, the image data URL is also sent for a
    richer description (see phantomai.js) — this module is the always-works base. */
 
-import { readPdfDocumentText } from "./pdf-document-text.js?v=phantom-live-20261213-363";
+import { readPdfDocumentText } from "./pdf-document-text.js?v=phantom-live-20261213-364";
 
 const TEXTUAL = /\.(txt|csv|tsv|md|markdown|json|log|html?|xml|yml|yaml|rtf|ics|vcf)$/i;
 const TEXT_MIME = /^(text\/|application\/(json|xml|csv|x-yaml|rtf|xhtml))/i;

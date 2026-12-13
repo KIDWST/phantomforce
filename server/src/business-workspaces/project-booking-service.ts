@@ -9,25 +9,27 @@ const sourceEvidenceToken = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u;
 const sourceLandingOrigins = new Set(["https://chicagoshots.com", "https://www.chicagoshots.com"]);
 const sourceLandingPaths = new Set(["/", "/sports", "/events", "/podcasts", "/weddings", "/portfolio", "/reviews"]);
 
+function sourceLandingPath(value: string) {
+  if (!value) return "";
+  try {
+    const landing = new URL(value);
+    const path = landing.pathname.replace(/\/index\.html$/u, "/").replace(/\/+$/u, "") || "/";
+    if (!landing.username && !landing.password && sourceLandingOrigins.has(landing.origin) && sourceLandingPaths.has(path)) {
+      return path;
+    }
+  } catch {
+    // Older or malformed landing values cannot supply a label.
+  }
+  return "";
+}
+
 function sourceEvidenceFields(attribution: ProjectSubmission["attribution"]) {
   const token = (value: string) => sourceEvidenceToken.test(value) ? value : "";
-  let landingPath = "";
-  if (attribution.landingUrl) {
-    try {
-      const landing = new URL(attribution.landingUrl);
-      const path = landing.pathname.replace(/\/index\.html$/u, "/").replace(/\/+$/u, "") || "/";
-      if (!landing.username && !landing.password && sourceLandingOrigins.has(landing.origin) && sourceLandingPaths.has(path)) {
-        landingPath = path;
-      }
-    } catch {
-      // Older or malformed landing values cannot supply a label.
-    }
-  }
   const evidence = {
     campaign: token(attribution.campaignTag) || token(attribution.utmCampaign),
     source: token(attribution.utmSource),
     medium: token(attribution.utmMedium),
-    landingPath,
+    landingPath: sourceLandingPath(attribution.landingUrl),
   };
   return Object.values(evidence).some(Boolean) ? { sourceEvidence: evidence } : {};
 }
@@ -70,10 +72,17 @@ export function createProjectBookingService(options: { store: ProjectBookingStor
   return {
     summary: (actor: ProjectBookingActor) => store.transaction(actor, "read", tx => {
       const submissions = tx.doc.submissions;
+      const checkedAt = now();
+      const cutoff = checkedAt - 30 * 86_400_000;
+      const sportsLandingSubmissions = submissions.filter(submission => {
+        const receivedAt = Date.parse(submission.createdAt);
+        return receivedAt >= cutoff && receivedAt <= checkedAt && sourceLandingPath(submission.attribution.landingUrl) === "/sports";
+      }).length;
       return issue(tx, tx.doc, {
         counts: {
           newSubmissions: submissions.filter(submission => submission.stage === "new").length,
           totalSubmissions: submissions.length,
+          sportsLandingSubmissions,
         },
       });
     }),

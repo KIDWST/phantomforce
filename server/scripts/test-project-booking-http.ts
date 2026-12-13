@@ -27,7 +27,7 @@ try {
   check(r.headers["cache-control"] === "no-store" && r.headers["referrer-policy"] === "no-referrer", "public form privacy headers");
   check(!(await readdir(root)).some(n => n.endsWith(".json")), "public GET doesn't initialize document");
   r = await app.inject({ url: summaryPath, headers: privateHeaders });
-  assert.deepEqual(r.json(), { ok: true, tenant_id: actor.tenantId, canManage: true, counts: { newSubmissions: 0, totalSubmissions: 0 } }); checks++;
+  assert.deepEqual(r.json(), { ok: true, tenant_id: actor.tenantId, canManage: true, counts: { newSubmissions: 0, totalSubmissions: 0, sportsLandingSubmissions: 0 } }); checks++;
   check(r.statusCode === 200 && r.headers["cache-control"] === "private, no-store" && r.headers["x-content-type-options"] === "nosniff",
     "verified empty request count stays private and uncacheable");
   check(!(await readdir(root)).some(n => n.endsWith(".json")), "empty summary read doesn't initialize the journal");
@@ -37,7 +37,8 @@ try {
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: { ...body, tenantId: "other" } }); check(r.statusCode === 400, "public caller cannot choose tenant");
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: body }); const receipt = r.json(); check(r.statusCode === 201 && receipt.submission.status === "requested", "actual public POST saves structured project request");
   check(!r.body.includes(body.answers.name) && !r.body.includes(body.answers.email) && !r.body.includes(body.answers.project_brief), "public acknowledgement contains no private answers");
-  check(!r.body.includes("sourceEvidence") && !r.body.includes("winter_sports") && !r.body.includes("instagram"), "public receipt does not disclose attribution");
+  check(!r.body.includes("sourceEvidence") && !r.body.includes("winter_sports") && !r.body.includes("instagram")
+    && !r.body.includes("sportsLandingSubmissions"), "public receipt does not disclose attribution or aggregate counts");
   const filename = join(root, (await readdir(root)).find(n => /^project-booking_.*\.json$/u.test(n))!), bytes = await readFile(filename);
   check(!bytes.toString().includes(body.answers.email), "actual HTTP write encrypted");
   r = await app.inject({ url: summaryPath });
@@ -47,7 +48,7 @@ try {
   r = await app.inject({ url: summaryPath + "?offset=1", headers: privateHeaders });
   check(r.statusCode === 400 && !Object.hasOwn(r.json(), "counts"), "summary rejects a paginated read");
   r = await app.inject({ url: summaryPath, headers: privateHeaders });
-  assert.deepEqual(r.json(), { ok: true, tenant_id: actor.tenantId, canManage: true, counts: { newSubmissions: 1, totalSubmissions: 1 } }); checks++;
+  assert.deepEqual(r.json(), { ok: true, tenant_id: actor.tenantId, canManage: true, counts: { newSubmissions: 1, totalSubmissions: 1, sportsLandingSubmissions: 1 } }); checks++;
   check(r.statusCode === 200 && (await readFile(filename)).equals(bytes), "new request count returns only counts and leaves the journal unchanged");
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: { ...body, startedAt: now - 172800000 } }); check(r.statusCode === 200 && r.json().submission.id === receipt.submission.id && (await readFile(filename)).equals(bytes), "exact old HTTP retry preserves original receipt and bytes");
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: { ...body, answers: { ...body.answers, project_brief: "Changed brief" } } }); check(r.statusCode === 409 && r.json().code === "PROJECT_BOOKING_CONFLICT", "meaningful edited retry conflicts");
@@ -73,7 +74,7 @@ try {
   const reviewed = await ui.stage(id, { expectedVersion: 1, requestId: randomBytes(32).toString("base64url"), stage: "reviewing" });
   check(reviewed.submissions.find((s: any) => s.id === id).stage === "reviewing", "original request moved into review");
   r = await app.inject({ url: summaryPath, headers: privateHeaders });
-  assert.deepEqual(r.json().counts, { newSubmissions: 0, totalSubmissions: 1 }); checks++;
+  assert.deepEqual(r.json().counts, { newSubmissions: 0, totalSubmissions: 1, sportsLandingSubmissions: 1 }); checks++;
   const staged = await ui.stage(id, { expectedVersion: 2, requestId: randomBytes(32).toString("base64url"), stage: "qualified" }); check(staged.submissions.find((s: any) => s.id === id).stage === "qualified", "actual owner records review stage without reserving dates");
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: body }); check(r.json().submission.status === "requested" && !r.body.includes("booked"), "manual owner stage never turns original public receipt into provider confirmation");
   role = "member"; r = await app.inject({ url: privatePath, headers: privateHeaders }); check(r.statusCode === 403 && !r.body.includes(body.answers.email), "current role revocation purges private list"); role = "owner";
@@ -115,6 +116,8 @@ try {
     { key: "nonstandard-origin-port", attribution: { landingUrl: "https://chicagoshots.com:4141/sports/" }, evidence: undefined },
     { key: "home-source", attribution: { landingUrl: "https://chicagoshots.com/index.html?preview=private" },
       evidence: { campaign: "", source: "", medium: "", landingPath: "/" } },
+    { key: "sports-trailing-slash", attribution: { landingUrl: "https://chicagoshots.com/sports/" },
+      evidence: { campaign: "", source: "", medium: "", landingPath: "/sports" } },
   ];
   const fixtureIds = new Map<string, string>();
   for (const fixture of cases) {
@@ -155,17 +158,28 @@ try {
       keyHash: randomBytes(32).toString("hex"),
       createdAt: new Date(now + 1000 * (index + 1)).toISOString(),
     }));
-    await tx.save({ ...tx.doc, submissions: [...tx.doc.submissions, ...additional] });
+    const sports = tx.doc.submissions.find(row => row.id === fixtureIds.get("sports-trailing-slash"));
+    assert(sports);
+    const cutoff = now - 30 * 86_400_000;
+    const sportsWindowRecords = [cutoff, cutoff - 1, now + 1].map(createdAt => ({
+      ...sports,
+      id: randomBytes(32).toString("base64url"),
+      keyHash: randomBytes(32).toString("hex"),
+      createdAt: new Date(createdAt).toISOString(),
+    }));
+    await tx.save({ ...tx.doc, submissions: [...tx.doc.submissions, ...additional, ...sportsWindowRecords] });
   });
   const expandedRows = await app.inject({ url: privatePath + "/submissions", headers: privateHeaders });
   check(expandedRows.json().counts.returnedSubmissions === 100 && expandedRows.json().counts.nextOffset === 100,
     "native request list remains paginated");
-  const requestedCount = cases.length + 101 + 2; // Source cases, seeded requests, and two submissions that committed before response races.
+  // Source cases, seeded requests, and two submissions that committed before response races.
+  const requestedCount = cases.length + 101 + 3 + 2;
   role = "admin";
   entitlement = false;
   r = await app.inject({ url: summaryPath, headers: privateHeaders });
-  assert.deepEqual(r.json(), { ok: true, tenant_id: actor.tenantId, canManage: false, counts: { newSubmissions: requestedCount, totalSubmissions: requestedCount + 1 } }); checks++;
-  check(r.statusCode === 200, "manager can verify counts beyond the first page with read access");
+  assert.deepEqual(r.json(), { ok: true, tenant_id: actor.tenantId, canManage: false,
+    counts: { newSubmissions: requestedCount, totalSubmissions: requestedCount + 1, sportsLandingSubmissions: 5 } }); checks++;
+  check(r.statusCode === 200, "manager counts all five Sports landing records through the inclusive 30-day window beyond the first page");
   changeAtSend = true;
   r = await app.inject({ url: summaryPath, headers: privateHeaders });
   check(r.statusCode === 409 && r.json().code === "PROJECT_BOOKING_VIEW_CHANGED" && !Object.hasOwn(r.json(), "counts"),

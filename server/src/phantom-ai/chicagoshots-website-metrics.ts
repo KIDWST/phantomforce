@@ -137,12 +137,17 @@ export async function websiteMetrics(file?: string, now = new Date()) {
   const source = await observeWebsiteSnapshot(file, now);
   const cutoff = source.checkedAt - CHICAGOSHOTS_WEBSITE_LIMITS.calendarDays * dayMs;
   const counts = websiteCounts();
+  const sportsPage = { page_views: 0, cta_clicks: 0, at_capacity: source.atCapacity };
   const visits = new Set<string>();
   const sources = new Map<WebsiteEvent['source'], number>();
   let lastEventAt: string | null = null;
   for (const { event, at } of source.observed) {
     if (at < cutoff) continue;
     counts[event.event]++;
+    if (event.page === '/sports') {
+      if (event.event === 'page_view') sportsPage.page_views++;
+      if (event.event === 'cta_click') sportsPage.cta_clicks++;
+    }
     if (event.event === 'page_view') {
       visits.add(event.session);
       sources.set(event.source, (sources.get(event.source) ?? 0) + 1);
@@ -161,6 +166,7 @@ export async function websiteMetrics(file?: string, now = new Date()) {
     source: 'First-party browser events',
     limitations: 'Up to 50,000 events; browser-reported, not verified buyers, revenue, or cross-device unique people.',
     measurement_state: source.present ? 'ready' as const : 'uninitialized' as const,
+    sports_page: source.present ? sportsPage : null,
     activity,
   };
 }
