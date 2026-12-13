@@ -1,4 +1,5 @@
-import { financeReceiptAttachmentView, readFinanceReceiptFile } from "./financeledger.js?v=phantom-live-20261213-357";
+import { financeReceiptAttachmentView, readFinanceReceiptFile } from "./financeledger.js?v=phantom-live-20261213-358";
+import { invoicePaidByMatches } from "./invoice-payments.js?v=phantom-live-20261213-358";
 
 const currencyPattern = /^[A-Z]{3}$/u;
 const datePattern = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/u;
@@ -88,7 +89,7 @@ function invoiceMarkup(row, canOpenInvoice) {
     ? `<a href="#page/money" data-project-finance-open-invoice="${id}">${number}</a>` : number;
   return `<li data-project-finance-invoice="${id}">
     <div class="project-finance-item-heading"><strong>${linkedInvoice}</strong><span>${esc(money(row.totalMinor, row.currency))}</span></div>
-    <div class="project-finance-item-meta">${esc(statuses[row.status])}${row.issuedOn ? " · Issued " + dateMarkup(row.issuedOn) : ""}</div>
+    <div class="project-finance-item-meta">${esc(invoicePaidByMatches(row, row.matchedMinor) ? "Paid · matched" : statuses[row.status])}${row.issuedOn ? " · Issued " + dateMarkup(row.issuedOn) : ""}</div>
     ${row.status === "void" ? "" : `<p class="project-finance-item-meta">${row.matchedMinor === null ? "Matched payments unavailable" : esc(money(row.matchedMinor, row.currency)) + " received"}${row.balanceMinor !== null ? " · " + esc(money(row.balanceMinor, row.currency)) + " outstanding" : ""}</p>`}
   </li>`;
 }

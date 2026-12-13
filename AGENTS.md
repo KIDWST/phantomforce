@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - ChicagoShots verified paid invoices (build358).** Accounting, Clients, and Projects show Paid from exact verified matched payments on sent invoices. Accounting uses current ledger evidence for the Paid and Sent filters.
+
 - **December 13, 2026 - ChicagoShots customer invoice import (build357).** Accounting previews supported invoice fields locally, collects missing details, and saves the exact original and draft together on explicit submission. Exact file repeats open the existing invoice.
 
 - **December 13, 2026 - ChicagoShots original invoice files (build356).** ChicagoShots managers can preserve and download an original on the exact saved invoice. Accounting ZIPs include available originals for the invoices they contain. Invoice values, statuses, and payment evidence stay on their existing workflows.

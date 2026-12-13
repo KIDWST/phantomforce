@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import {
   RECEIVABLE_AGE_BANDS,
   canMatchInvoicePayment,
+  invoicePaidByMatches,
   invoicePaymentMatchView,
   invoicePaymentViews,
   openInvoiceReceivables,
@@ -9,6 +10,7 @@ import {
   renderInvoicePaymentControl,
   renderInvoicePayments,
   validateInvoicePaymentDraft,
+  verifiedPaidInvoiceIds,
 } from "../app/js/invoice-payments.js";
 
 const tenantId = "client-chicagoshots";
@@ -242,6 +244,48 @@ assert.deepEqual(receivables.bands.map(band => band.count), [2, 4, 0, 0, 0]);
 assert.deepEqual(openInvoiceReceivables(collectionsInvoices, collectionsLedger, {
   asOf: new Date("2026-12-13T06:00:00Z"),
 }).items.get("today"), { balanceMinor: 12345, ageBand: "late-1-30", daysPastDue: 1 }, "Chicago midnight moves a due-today balance into the first late band");
+
+assert.equal(invoicePaidByMatches(invoice("effective-paid"), 12345), true);
+for (const [row, matchedMinor] of [
+  [invoice("partial-payment"), 12344], [invoice("overpaid"), 12346], [invoice("number-as-text"), "12345"],
+  [invoice("draft-deposit", { status: "draft" }), 12345], [invoice("recorded-paid", { status: "paid" }), 12345],
+  [invoice("void-payment", { status: "void" }), 12345], [invoice("no-charge", { totalMinor: 0 }), 0],
+  [invoice("negative-total", { totalMinor: -20 }), -20],
+]) assert.equal(invoicePaidByMatches(row, matchedMinor), false);
+
+const paidCandidates = [
+  ...collectionsInvoices,
+  collectionsInvoice("issued-and-paid", "2026-12-20", { issuedOn: "2026-12-05" }),
+  collectionsInvoice("future-issuance", "2026-12-20", { issuedOn: "2026-12-13" }),
+  collectionsInvoice("overpaid", "2026-12-20"),
+];
+const fullyMatchedLedger = [
+  ...collectionsLedger,
+  collectPayment("split-one", 7000, "issued-and-paid"), collectPayment("split-two", 5345, "issued-and-paid"),
+  collectPayment("same-future-issuance", 12345, "future-issuance"),
+  collectPayment("same-overpaid", 12346, "overpaid"),
+  collectPayment("draft-deposit", 12345, "draft"),
+  collectPayment("recorded-paid-match", 12345, "paid"),
+  collectPayment("void-invoice-match", 12345, "void"),
+  collectPayment("zero-invoice-match", 12345, "no-charge"),
+  collectPayment("not-yet-past-cutoff", 8000, "legacy-partial", {
+    invoiceMatch: { ...target("legacy-partial"), matchedAt: "2026-12-13T05:50:01Z" },
+  }),
+  collectPayment("not-yet-received", 8000, "legacy-partial", { date: "2026-12-13" }),
+  collectPayment("remainder-wrong-currency", 8000, "legacy-partial", { currency: "EUR" }),
+  collectPayment("remainder-wrong-workspace", 8000, "legacy-partial", { tenantId: "other-tenant" }),
+];
+const paidSnapshot = structuredClone({ paidCandidates, fullyMatchedLedger });
+assert.deepEqual(verifiedPaidInvoiceIds(paidCandidates, fullyMatchedLedger, collectionsOptions),
+  new Set(["covered", "issued-and-paid"]));
+assert.deepEqual({ paidCandidates, fullyMatchedLedger }, paidSnapshot, "Checking paid status keeps stored invoices and payments intact");
+const unwoundMatches = fullyMatchedLedger.filter(row => row.id !== "payment-covered").map(row =>
+  row.id === "split-two" ? { ...row, voidedAt: "2026-12-12T22:30:00Z" } : row);
+assert.deepEqual(verifiedPaidInvoiceIds(paidCandidates, unwoundMatches, collectionsOptions), new Set());
+assert.equal(verifiedPaidInvoiceIds(paidCandidates, null, collectionsOptions), null);
+assert.equal(verifiedPaidInvoiceIds(paidCandidates, [...fullyMatchedLedger, { ...part, amountMinor: 5000 }],
+  collectionsOptions), null, "Conflicting copies of a matched transaction invalidate derived paid status");
+assert.deepEqual(verifiedPaidInvoiceIds([], [], collectionsOptions), new Set());
 
 assert.ok(Object.isFrozen(RECEIVABLE_AGE_BANDS) && RECEIVABLE_AGE_BANDS.every(Object.isFrozen));
 assert.deepEqual(RECEIVABLE_AGE_BANDS.map(band => band.label), [

@@ -74,6 +74,14 @@ assert.doesNotMatch(render(model, { invoiceHref: () => "https://outside.invalid/
 const issuedModel = clientBusinessHistoryView({ ...envelope, invoices: [{ ...invoices[0], issuedOn: "2026-12-03" }] }, scope);
 assert.equal(issuedModel.invoices[0].issuedOn, "2026-12-03");
 assert.match(render(issuedModel), /Issued .* recorded[\s\S]*Recorded issue date[\s\S]*datetime="2026-12-03"/);
+const fullyMatched = { ...invoices[0], totalMinor: payment.amountMinor, balanceMinor: 0, issuedOn: "2026-10-22" };
+const paidByMatches = clientBusinessHistoryView({ ...envelope, invoices: [fullyMatched] }, scope);
+assert.match(render(paidByMatches), /Paid · matched[\s\S]*Recorded issue date/);
+assert.equal(paidByMatches.invoices[0].status, "sent");
+for (const status of ["draft", "paid"]) {
+  const history = clientBusinessHistoryView({ ...envelope, invoices: [{ ...fullyMatched, status }] }, scope);
+  assert.doesNotMatch(render(history), /Paid · matched/);
+}
 assert.throws(() => clientBusinessHistoryView({ ...envelope, invoices: [{ ...invoices[0], issuedOn: "2026-02-31" }] }, scope), /could not be verified/);
 const emptyModel = clientBusinessHistoryView({ ...envelope, projects: [], invoices: [] }, scope);
 const empty = render(emptyModel);

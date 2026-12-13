@@ -32,6 +32,7 @@ const directMode=process.argv.includes('--direct-records');let recordKind='proje
 const legacyBookingsMode=process.argv.includes('--legacy-bookings');
 const studioPartial=process.argv.includes('--studio-partial');
 const openReceivables=process.argv.includes('--open-receivables');
+const verifiedPaidInvoices=process.argv.includes('--verified-paid-invoices');
 const billingActivity=process.argv.includes('--billing-activity');
 const projectOutcomes=process.argv.includes('--project-outcomes');
 const jobAccountingExport=process.argv.includes('--job-accounting-export');
@@ -47,7 +48,7 @@ const invoiceOriginalMode=process.argv.includes('--invoice-original');
 const nativeInvoiceImport=process.argv.includes('--native-invoice-import');
 const firstProjectMember={...scopes[0],key:'chicagoshots-member',orgRole:'member'};
 const firstProjectAdmin={...scopes[0],key:'chicagoshots-admin',orgRole:'admin'};
-const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview||invoiceOriginalMode||nativeInvoiceImport?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
+const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview||invoiceOriginalMode||nativeInvoiceImport||verifiedPaidInvoices?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
 const releaseFirstProjectRecords=new Set();
 let firstProjectSource='ready';
 
@@ -287,6 +288,32 @@ function receivablePayment(id,amountMinor,tenant){
   return { id:id+'-payment',tenantId:tenant,currency:'USD',amountMinor,testMode:false,
     description:'Synthetic received payment',date:'2026-12-10',category:'Service income',source:'manual',
     reconciliationStatus:'unreconciled',invoiceMatch:{id:id+'-match',invoiceId:id,matchedAt:'2026-12-10T19:00:00Z',matchedBy:'synthetic'} };
+}
+const paidMatchFullId='paid-match-full', paidMatchPartialId='paid-match-partial';
+const paidMatchLegacyId='paid-match-legacy', paidMatchDraftId='paid-match-draft';
+const paidMatchVoidId='paid-match-void', paidMatchFutureId='paid-match-future';
+const paidMatchOverId='paid-match-over', paidMatchRecordId='paid-match-record';
+const paidMatchFixtureRows=[
+ {id:paidMatchFullId,number:'PM-FULL',totalMinor:60000},
+ {id:paidMatchPartialId,number:'PM-PARTIAL',totalMinor:30000},
+ {id:paidMatchLegacyId,number:'PM-LEGACY',totalMinor:48500,status:'paid'},
+ {id:paidMatchDraftId,number:'PM-DRAFT-DEPOSIT',totalMinor:2500,status:'draft'},
+ {id:paidMatchVoidId,number:'PM-VOID',totalMinor:4500,status:'void'},
+ {id:paidMatchFutureId,number:'PM-FUTURE-MATCH',totalMinor:1000},
+ {id:paidMatchOverId,number:'PM-OVERMATCH',totalMinor:1000},
+ {id:paidMatchRecordId,number:'PM-RECORD',totalMinor:4000},
+].map(row=>({dueDate:'2026-12-19',currency:'USD',...row}));
+const paidMatchPaymentPath='/api/invoices/'+paidMatchRecordId+'/payments';
+let paidMatchEvidenceMode='ready',paidMatchLedgerVersion=1,paidMatchLedgerRows=[],releasePaidMatchReads=[];
+function initialPaidMatchLedger(tenant){
+ const paid=receivablePayment(paidMatchFullId,60000,tenant);
+ const future=receivablePayment(paidMatchFutureId,1000,tenant);
+ future.invoiceMatch.matchedAt='2026-12-13T05:31:00.000Z';
+ return [
+  paid,receivablePayment(paidMatchPartialId,12500,tenant),
+  receivablePayment(paidMatchDraftId,2500,tenant),receivablePayment(paidMatchVoidId,4500,tenant),
+  future,receivablePayment(paidMatchOverId,1001,tenant),receivablePayment(paidMatchRecordId,1500,tenant),
+ ];
 }
 const forFinanceProject=id=>id===jobDraftInvoiceId||(multipleProjectDrafts&&id===secondJobDraftInvoiceId);
 const workflowTenant='client-chicagoshots', workflowClientId='00000000-0000-4000-8000-000000000130';
@@ -551,6 +578,62 @@ const server=createServer((req,res)=>{
  const authorization=String(req.headers.authorization||'');
  const scope=auditScopes.find(candidate=>authorization==='Bearer synthetic-'+candidate.key)||scopes[1];
  const tenant=String(req.headers['x-phantomforce-business']||u.searchParams.get('tenant_id')||scope.tenant),entry={path:u.pathname,method:req.method,tenant,at:Date.now(),fixture:'unavailable'};calls.push(entry);
+ if(verifiedPaidInvoices&&tenant===workflowTenant&&scope.tenant===workflowTenant){
+   const scoped=req.headers['x-phantomforce-business']===tenant&&
+     req.headers['x-phantomforce-session']==='synthetic-'+scope.key;
+   const strict=u.searchParams.get('verify_payments')==='1';
+   const ledger=()=>({tenantId:tenant,version:paidMatchLedgerVersion,transactions:paidMatchLedgerRows});
+   if(u.pathname==='/api/invoices'&&req.method==='GET'){
+     if(!scoped||u.searchParams.get('tenant_id')!==tenant)return json(403,{ok:false});
+     entry.fixture='paid-match-invoice-list';
+     return json(200,{ok:true,tenant_id:tenant,tenantId:tenant,version:1,
+       invoices:paidMatchFixtureRows.map(row=>receivableInvoice(row,tenant))});
+   }
+   if(u.pathname==='/api/finance/ledger'&&req.method==='GET'){
+     entry.fixture=strict?'paid-match-strict-ledger':'paid-match-ordinary-ledger';
+     if(u.searchParams.get('tenant_id')!==tenant||(strict&&(!scoped||scope.orgRole==='member')))return json(403,{ok:false});
+     const respond=()=>{
+       if(res.destroyed)return;
+       if(strict&&paidMatchEvidenceMode==='unavailable')return json(503,{ok:false,error:'synthetic_payment_evidence_unavailable'});
+       return json(200,{ok:true,tenant_id:tenant,document:ledger(),...(strict?{payment_evidence_verified:true}:{})});
+     };
+     if(strict&&paidMatchEvidenceMode==='hold'){releasePaidMatchReads.push(respond);return;}
+     return respond();
+   }
+   if(u.pathname===paidMatchPaymentPath&&req.method==='POST'){
+     if(!scoped||scope.orgRole==='member')return json(403,{ok:false});
+     let raw='';
+     req.on('data',chunk=>{raw+=chunk;});
+     req.on('end',()=>{
+       try{
+         const body=JSON.parse(raw);
+         const invoice=receivableInvoice(paidMatchFixtureRows.at(-1),tenant);
+         assert.equal(body.tenant_id,tenant);
+         assert.equal(body.expected_updated_at,invoice.updatedAt);
+         assert.match(body.request_id,/^[0-9a-f-]{36}$/u);
+         assert.equal(body.amount_minor,2500);
+         assert.equal(body.received_on,'2026-12-12');
+         assert.equal(invoice.status,'sent');
+         assert.equal(paidMatchLedgerVersion,1,'Recording cannot duplicate the same fixture payment');
+         const transaction=receivablePayment(paidMatchRecordId,body.amount_minor,tenant);
+         transaction.id='paid-match-new-payment';
+         transaction.date=body.received_on;
+         transaction.invoiceMatch.id='paid-match-new-match';
+         transaction.invoiceMatch.matchedAt='2026-12-13T05:29:00.000Z';
+         paidMatchLedgerRows.push(transaction);
+         paidMatchLedgerVersion++;
+         entry.fixture='paid-match-payment-recorded';
+         entry.body=body;
+         return json(200,{ok:true,tenant_id:tenant,transaction,document:ledger(),replayed:false,
+           recorded:{transactionId:transaction.id,invoiceId:invoice.id,matchId:transaction.invoiceMatch.id}});
+       }catch(error){
+         protocolErrors.push(error.message);
+         return json(400,{ok:false,error:'invalid synthetic paid-match recording'});
+       }
+     });
+     return;
+   }
+ }
  if(nativeInvoiceImport){
    const canManage=scope.orgRole!=='member';
    const scoped=req.headers['x-phantomforce-business']===scope.tenant&&tenant===scope.tenant&&
@@ -2315,7 +2398,7 @@ async function auditState(){return evaluate('(()=>{'+visibleCode+"const root=doc
 try{
  const profile=path.join(artifacts,'browser-profile');mkdirSync(profile);browser=spawn(chromePath,['--headless=new','--remote-debugging-port=0','--remote-allow-origins=*','--user-data-dir='+profile,'--disable-gpu','--disable-extensions','--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check','about:blank'],{windowsHide:true,stdio:'ignore'});const portFile=path.join(profile,'DevToolsActivePort');for(let i=0;i<100&&!existsSync(portFile);i++)await pause(80);assert.ok(existsSync(portFile));const debug='http://127.0.0.1:'+readFileSync(portFile,'utf8').split('\n')[0],target=await fetch(debug+'/json/new?about:blank',{method:'PUT'}).then(r=>r.json());cdp=connect(target.webSocketDebuggerUrl);await cdp.send('Page.enable');await cdp.send('Runtime.enable');await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*'}]});await cdp.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
  const seed="(()=>{if(location.pathname!=='/app/index.html')return;const key=new URLSearchParams(location.search).get('auditScope'),scope="+JSON.stringify(auditScopes)+".find(s=>s.key===key);if(!scope)return;localStorage.clear();sessionStorage.clear();localStorage.setItem('pf.session.v3',JSON.stringify({role:'admin',name:'Isolated audit owner',label:'Synthetic workspace audit',ws:scope.tenant,sessionId:'synthetic-'+key,database:true,orgId:scope.tenant,orgRole:scope.orgRole||'owner',workspaceProfile:'business',businessProfile:scope.profile,isSuperAdmin:scope.operator,canManageAccess:scope.operator,memberships:[{orgId:scope.tenant,orgName:scope.operator?'PhantomForce':'ChicagoShots',role:scope.orgRole||'owner'}]}));sessionStorage.setItem('pf.live.sessionToken.v1','synthetic-'+key);window.__auditPrompts=[];window.prompt=message=>{__auditPrompts.push(String(message));return null};window.confirm=()=>false;window.open=()=>null;const realFetch=window.fetch.bind(window);window.fetch=(input,init)=>{const url=new URL(typeof input==='string'?input:input.url,location.href);if(url.origin!==location.origin)return Promise.resolve(new Response('{\"ok\":false}',{status:503,headers:{'content-type':'application/json'}}));return realFetch(input,init)};})();";
- await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff||calendarProjectDraft||projectAccountingRoundTrip||unbilledWorkQueue||documentInvoiceReview)?`;(()=>{
+ await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff||calendarProjectDraft||projectAccountingRoundTrip||unbilledWorkQueue||documentInvoiceReview||verifiedPaidInvoices)?`;(()=>{
    const RealDate=window.Date, instant=RealDate.parse(${JSON.stringify(studioSchedule?scheduleClock:(projectCalendarHandoff||calendarProjectDraft)?handoffClock:'2026-12-13T05:30:00.000Z')});
    window.Date=new Proxy(RealDate,{
      apply:()=>new RealDate(instant).toString(),
@@ -3038,6 +3121,122 @@ try{
   await auditOpenReceivables(scope,width);
   await auditBillingActivity(scope,width);
   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+ }
+ if(verifiedPaidInvoices)for(const width of [390,1440]){
+  const auditScope=width===390?scopes[0]:firstProjectAdmin;
+  const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
+  const status=node('[data-invoice-status]');
+  const evidence=node('[data-invoice-paid-evidence-status]');
+  const row=id=>node('[data-saved-invoice="'+id+'"]');
+  const summary=id=>row(id)+'?.querySelector("summary")?.textContent';
+  const shown="[...document.querySelectorAll('[data-saved-invoice]')].map(row=>row.dataset.savedInvoice)";
+  const includes=id=>shown+'.includes('+JSON.stringify(id)+')';
+  const omitted=id=>'!('+includes(id)+')';
+  const listIs=ids=>'JSON.stringify('+shown+'.sort())==='+JSON.stringify(JSON.stringify(ids.slice().sort()));
+  const choose=value=>evaluate('(()=>{const field='+status+
+    ';field.value='+JSON.stringify(value)+';field.dispatchEvent(new Event("change",{bubbles:true}));})()');
+  const click=selector=>evaluate(node(selector)+'.click()');
+  const refresh=()=>click('[data-act="invoice-refresh"]');
+  const paidLabel=id=>summary(id)+'?.includes("Paid · matched")';
+  const legacyLabel=summary(paidMatchLegacyId)+'?.includes("Paid · recorded")';
+  const ready='location.hash==="#page/money"&&'+status;
+  const captureView=async name=>{
+    assert.equal((await auditState()).overflow,0,name+' fits the viewport');
+    results.push({scope:auditScope.key,width,route:name,health:'passed',screenshot:await capture(name+'-'+width)});
+  };
+  paidMatchEvidenceMode='ready';
+  paidMatchLedgerVersion=1;
+  paidMatchLedgerRows=initialPaidMatchLedger(auditScope.tenant);
+  releasePaidMatchReads=[];
+  const before=calls.length,beforeErrors=pageErrors.length;
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+auditScope.key+'&paidMatch='+width+'#page/money'});
+  await until(ready+'&&'+paidLabel(paidMatchFullId)+'&&'+legacyLabel,
+    'Saved invoices show verified payment separately from the prior recorded paid status');
+  await choose('paid');
+  await until(status+'?.value==="paid"&&'+listIs([paidMatchFullId,paidMatchLegacyId])+'&&'+paidLabel(paidMatchFullId),
+    'Paid includes the raw sent invoice with a full exact match and the legacy record only');
+  await captureView('accounting-paid-matches');
+  await choose('sent');
+  await until(status+'?.value==="sent"&&'+listIs([paidMatchPartialId,paidMatchFutureId,paidMatchOverId,paidMatchRecordId])+
+    '&&'+summary(paidMatchPartialId)+'?.includes("Issued · recorded")',
+    'Sent excludes exactly covered current payments and keeps partial, future and excess matches');
+  await choose('open-balance');
+  await until(status+'?.value==="open-balance"&&'+node('[data-invoice-aging]')+'&&'+omitted(paidMatchFullId)+'&&'+includes(paidMatchPartialId),
+    'The fully covered invoice remains absent from Open balances');
+  const paymentFilter=width<500?'all':'open-balance';
+  if(paymentFilter==='all')await choose(paymentFilter);
+  await until(status+'?.value==='+JSON.stringify(paymentFilter)+'&&'+row(paidMatchRecordId)+'?.querySelector("[data-act=invoice-record-payment]")',
+    'The remaining balance is payable from the native saved invoice');
+  await evaluate(row(paidMatchRecordId)+'.querySelector("summary").click()');
+  await click('[data-saved-invoice="'+paidMatchRecordId+'"] [data-act="invoice-record-payment"]');
+  const form=node('[data-invoice-record-payment-form][data-id="'+paidMatchRecordId+'"]');
+  await until(form+'?.elements.amount','The native received payment form opens on the exact invoice');
+  await evaluate('(()=>{const form='+form+
+    ';form.elements.amount.value="25.00";form.elements.receivedOn.value="2026-12-12";form.requestSubmit();})()');
+  if(paymentFilter==='open-balance'){
+    const viewPaid='[data-act="invoice-view-paid"][data-id="'+paidMatchRecordId+'"]';
+    await until(status+'?.value==="open-balance"&&'+omitted(paidMatchRecordId)+'&&'+node(viewPaid),
+      'Recording a full payment preserves the collection filter and offers the same paid invoice');
+    await click(viewPaid);
+  }
+  await until(status+'?.value==="all"&&'+paidLabel(paidMatchRecordId)+'&&'+row(paidMatchRecordId)+'?.open',
+    'The verified ledger receipt changes the same saved invoice to Paid in the list immediately');
+  await choose('paid');
+  await until(status+'?.value==="paid"&&'+listIs([paidMatchFullId,paidMatchLegacyId,paidMatchRecordId]),
+    'The invoice balanced by the newly recorded payment appears in Paid');
+
+  paidMatchEvidenceMode='hold';
+  await refresh();
+  await until(evidence+'?.textContent.includes("Checking matched payments")',
+    'Paid shows the in-flight matched payment check');
+  assert.ok(await evaluate(omitted(paidMatchFullId)+'&&'+omitted(paidMatchRecordId)),
+    'A pending authoritative refresh cannot keep previously inferred paid records visible');
+  paidMatchEvidenceMode='unavailable';
+  for(const respond of releasePaidMatchReads.splice(0))respond();
+  await until(evidence+'?.textContent.includes("could not be verified")&&'+legacyLabel,
+    'Paid preserves legacy records and reports unavailable matched evidence without claiming a verified empty status');
+  assert.ok(await evaluate(listIs([paidMatchLegacyId])),
+    'An unavailable strict source does not fall back to unverified matches');
+  await captureView('accounting-paid-unavailable');
+
+  paidMatchEvidenceMode='ready';
+  paidMatchLedgerVersion++;
+  paidMatchLedgerRows=paidMatchLedgerRows.map(ledgerRow=>{
+    if(ledgerRow.invoiceMatch?.invoiceId!==paidMatchFullId)return ledgerRow;
+    const detached={...ledgerRow};
+    delete detached.invoiceMatch;
+    return detached;
+  });
+  await refresh();
+  await until(listIs([paidMatchLegacyId,paidMatchRecordId])+'&&'+paidLabel(paidMatchRecordId)+'&&!'+evidence,
+    'Refreshing after unmatching removes the original invoice from Paid without removing the saved payment from the ledger');
+  await choose('sent');
+  await until(status+'?.value==="sent"&&'+summary(paidMatchFullId)+'?.includes("Issued · recorded")&&'+omitted(paidMatchRecordId),
+    'The original invoice returns to Sent when its current match is removed');
+  await choose('open-balance');
+  await until(status+'?.value==="open-balance"&&'+includes(paidMatchFullId)+'&&'+omitted(paidMatchRecordId),
+    'The refreshed Open balances worklist includes the original invoice with its restored balance');
+  const requests=calls.slice(before).filter(call=>/^\/api\/(?:invoices|finance)(?:\/|$)/u.test(call.path));
+  assert.equal(requests.filter(call=>call.fixture==='paid-match-payment-recorded').length,1);
+  assert.deepEqual(requests.filter(call=>!['GET','HEAD'].includes(call.method)).map(call=>call.path),[paidMatchPaymentPath],
+    'Selecting, refreshing, and revisiting invoice filters never write or change persisted invoice status');
+  assert.ok(requests.some(call=>call.fixture==='paid-match-strict-ledger'));
+  if(width===390){
+    const beforeMember=calls.length;
+    await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+firstProjectMember.key+'#page/money'});
+    await until(ready+'&&'+summary(paidMatchFullId)+'?.includes("Issued · recorded")&&'+legacyLabel,
+      'A ChicagoShots member sees recorded statuses without manager-only matched evidence');
+    await choose('paid');
+    await until(status+'?.value==="paid"&&'+listIs([paidMatchLegacyId]),
+      'Read-only Paid filtering retains the existing recorded-paid view');
+    assert.ok(calls.slice(beforeMember).every(call=>call.fixture!=='paid-match-strict-ledger'&&
+      (call.path!==paidMatchPaymentPath||call.method!=='POST')),
+      'A read-only user never requests manager payment evidence or records a payment');
+  }
+  assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+  paidMatchEvidenceMode='ready';
+  releasePaidMatchReads=[];
  }
  if(openReceivables)for(const width of[390,1440]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
@@ -4192,7 +4391,7 @@ try{
   assert.ok(await evaluate('window.__legacyRouteBody===document.querySelector("[data-workspace-page-body]")'),'Legacy route normalization must not cause repeated remounts');
   const state=await auditState();assert.ok(state.bodyLength>60&&state.overflow===0);results.push({scope:scope.key,width,route:'legacy-bookings',destination:expected,health:'rendered',...state,screenshot:await capture(scope.key+'-'+width+'-legacy-bookings')});
  }
- if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview&&!invoiceOriginalMode&&!nativeInvoiceImport)for(const scope of inventory)for(const width of[1440,390]){
+ if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview&&!invoiceOriginalMode&&!nativeInvoiceImport&&!verifiedPaidInvoices)for(const scope of inventory)for(const width of[1440,390]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key});await until("!document.querySelector('[data-phantom]')?.hidden&&document.querySelectorAll('[data-nav-id]').length>0",'Shell did not open: '+scope.key);await pause(850);
   const nav=await evaluate("(()=>{const seen=new Set();return [...document.querySelectorAll('.sidebar [data-nav-id]')].filter(e=>!e.disabled&&!e.hasAttribute('aria-disabled')&&!seen.has(e.dataset.navId)&&seen.add(e.dataset.navId)).map(e=>({id:e.dataset.navId,label:e.textContent.trim()}));})()");writeFileSync(path.join(artifacts,scope.key+'-'+width+'-nav.json'),JSON.stringify(nav,null,2));console.log(JSON.stringify({progress:'inventory',scope:scope.key,width,routes:nav.map(n=>n.id),fixtureOnly:true}));
   for(const [index,item]of nav.entries()){

@@ -1,5 +1,6 @@
-import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261213-357";
-import { invoiceIssuanceToday, invoiceStatusLabel, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-357";
+import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261213-358";
+import { invoiceIssuanceToday, invoiceStatusLabel, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-358";
+import { invoicePaidByMatches } from "./invoice-payments.js?v=phantom-live-20261213-358";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const CURRENCY = /^[A-Z]{3}$/u;
@@ -129,6 +130,7 @@ export function clientBusinessHistoryView(payload, { tenantId, contactId } = {})
       ...(raw.issuedOn ? { issuedOn: raw.issuedOn } : {}),
       ...(raw.linkedViaProject ? { linkedViaProject: true, linkedProjectId: raw.linkedProjectId } : {}),
       currency: raw.currency, totalMinor: raw.totalMinor, balanceMinor, matchedMinor, payments,
+      ...(financeEnabled && invoicePaidByMatches(raw, matchedMinor) ? { paidByMatches: true } : {}),
     };
   }) ?? null;
   const history = { projects, invoices };
@@ -218,12 +220,13 @@ function paymentRow(payment, currency, canDownload) {
 function invoiceRow(invoice, invoiceHref, canDownload) {
   const { id, number, totalMinor, status, currency, dueDate, issueDate, issuedOn, matchedMinor, balanceMinor, payments } = invoice;
   const label = status === "paid" ? "Unmatched amount" : "Remaining balance";
+  const statusText = invoice.paidByMatches ? "Paid · matched" : invoiceStatusLabel(invoice);
   const documentDate = issueDate && `${status === "draft" || issuedOn ? "Invoice date" : "Issued"} ${time(issueDate)}`;
   const dates = [issuedOn && `Recorded issue date ${time(issuedOn)}`, documentDate, dueDate && `Due ${time(dueDate)}`].filter(Boolean).join(" \u00b7 ");
   return `<li class="client-history-row" data-client-history-invoice="${escape(id)}">
     <div class="client-history-invoice-heading">${recordLink("invoice", id, number, invoiceHref)}
       <strong>${amount(totalMinor, currency)}</strong></div>
-    <span class="client-history-meta">${invoiceStatusLabel(invoice)}${dates ? " · " + dates : ""}${invoice.linkedViaProject ? " · Via linked project" : ""}</span>
+    <span class="client-history-meta">${statusText}${dates ? " · " + dates : ""}${invoice.linkedViaProject ? " · Via linked project" : ""}</span>
     ${payments === null ? '<p class="client-history-meta">Matched payments are unavailable.</p>' : `
       <dl class="client-history-balance">
         <div><dt>Matched payments</dt><dd data-client-history-matched>${amount(matchedMinor, currency)}</dd></div>

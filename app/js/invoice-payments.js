@@ -1,5 +1,5 @@
-import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261213-357";
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-357";
+import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261213-358";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-358";
 
 const PAYMENT_CATEGORIES = new Set(["Sales income", "Service income"]);
 const MAX_MINOR = 100_000_000_000;
@@ -126,6 +126,23 @@ function verifiedInvoiceBalances(invoices, transactions, { today, asOf = new Dat
     if (payment.balanceMinor > 0) rows.push({ invoice, balanceMinor: payment.balanceMinor });
   }
   return { today: day, rows, payments };
+}
+
+export function invoicePaidByMatches(invoice, matchedMinor) {
+  return invoice?.status === "sent" && Number.isSafeInteger(invoice.totalMinor) &&
+    invoice.totalMinor > 0 && invoice.totalMinor <= MAX_MINOR && matchedMinor === invoice.totalMinor;
+}
+
+// Use the same scoped payment evidence and Chicago cutoff as open balances.
+export function verifiedPaidInvoiceIds(invoices, transactions, options) {
+  const report = verifiedInvoiceBalances(invoices, transactions, options, false);
+  if (!report) return null;
+  const paid = new Set();
+  for (const invoice of invoices) {
+    const evidence = report.payments.get(invoice?.id);
+    if (invoicePaidByMatches(invoice, evidence?.matchedMinor)) paid.add(invoice.id);
+  }
+  return paid;
 }
 
 // Collections reports which saved sent invoices are already overdue in Chicago.
