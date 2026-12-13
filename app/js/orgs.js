@@ -6,8 +6,8 @@
    when the backend doesn't advertise database auth, none of these
    surfaces render and the app behaves exactly as before. */
 
-import { ctx, session } from "./store.js?v=phantom-live-20261212-318";
-import { accountErrorMessage, accountSignInResult } from "./account-errors.js?v=phantom-live-20261212-318";
+import { ctx, session } from "./store.js?v=phantom-live-20261212-319";
+import { accountErrorMessage, accountSignInResult } from "./account-errors.js?v=phantom-live-20261212-319";
 
 export const isDatabaseSession = () => !!ctx.session?.database;
 export const isCustomerOrgSession = () => !!(ctx.session?.database || ctx.session?.localCustomer);
@@ -21,7 +21,7 @@ function authHeaders(extra = {}) {
   return { ...extra, ...(token ? { Authorization: `Bearer ${token}` } : {}) };
 }
 
-async function api(path, { method = "GET", body, signal, businessTenant, legacyCrmEnvelope = false } = {}) {
+async function api(path, { method = "GET", body, signal, redirect, businessTenant, legacyCrmEnvelope = false } = {}) {
   const identity = ctx.session, token = session.token();
   const current = () => !businessTenant || (ctx.session === identity && activeOrgId() === businessTenant && session.token() === token);
   if (businessTenant !== undefined && (!businessTenant || !current())) return { status: 403, ok: false, json: { error: "workforce_scope_changed" } };
@@ -31,6 +31,7 @@ async function api(path, { method = "GET", body, signal, businessTenant, legacyC
     headers,
     body: body !== undefined ? JSON.stringify(body) : undefined,
     signal,
+    redirect,
   });
   const json = await response.json().catch(() => ({}));
   if (!current()) return { status: 403, ok: false, json: { error: "workforce_scope_changed" } };
@@ -305,12 +306,15 @@ export function isOrgCrmScopeCurrent(scope) { return Boolean(scope && scope.epoc
 export function assertOrgCrmScope(scope) {
   if (!isOrgCrmScopeCurrent(scope)) throw Object.assign(new Error("The organization or sign-in changed. Reopen CRM before saving."), { name: "AbortError", code: "CRM_SCOPE_CHANGED" });
 }
-async function crmApi(suffix, { scope = captureOrgCrmScope(), method = "GET", body, timeoutMs = 30000, signal } = {}) {
+function crmApi(suffix, { scope = captureOrgCrmScope(), ...options } = {}) {
+  return scopedCrmRequest("/orgs/" + encodeURIComponent(scope.orgId) + "/crm" + suffix, { ...options, scope, legacyCrmEnvelope: true });
+}
+async function scopedCrmRequest(path, { scope, method = "GET", body, timeoutMs = 30000, signal, redirect, legacyCrmEnvelope = false }) {
   assertOrgCrmScope(scope);
   const captured = body === undefined ? undefined : structuredClone(body), controller = new AbortController();
   crmRequests.add(controller); const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const { ok, status, json } = await api(`/orgs/${encodeURIComponent(scope.orgId)}/crm${suffix}`, { businessTenant: scope.orgId, legacyCrmEnvelope: true, method, body: captured, signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal });
+    const { ok, status, json } = await api(path, { businessTenant: scope.orgId, legacyCrmEnvelope, method, redirect, body: captured, signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal });
     assertOrgCrmScope(scope);
     if (!ok || json?.ok !== true) return { ok: false, status, uncertain: method !== "GET" && (status >= 500 || ok), error: status === 401 ? "Sign in again before saving CRM changes." : status === 403 ? "Your current account cannot make this CRM change." : typeof json?.error === "string" ? json.error : "The CRM response could not be verified." };
     return { ...json, ok: true, status };
@@ -334,6 +338,27 @@ export async function fetchOrgCrm(options = {}) {
 export async function fetchClientBusinessHistory(contactId, options = {}) {
   if (typeof contactId !== "string" || !contactId) throw new Error("Select a saved client.");
   return crmApi(`/contacts/${encodeURIComponent(contactId)}/business-history`, options);
+}
+
+export async function logCompletedClientWork(contactId, attempt, { scope = captureOrgCrmScope(), signal } = {}) {
+  assertOrgCrmScope(scope);
+  if (scope.orgId !== "client-chicagoshots" || !canManageActiveOrg()) {
+    return { ok: false, status: 403, error: "Owner or admin access is required to log completed work." };
+  }
+  const { title, completedOn, notes, requestId } = attempt;
+  const result = await scopedCrmRequest("/api/business-workspaces/projects/completed", {
+    scope, method: "POST", signal, redirect: "error",
+    body: { tenant_id: scope.orgId, client_contact_id: contactId, title, completed_on: completedOn, notes, request_id: requestId },
+  });
+  if (!result.ok) return result;
+  const record = result.record;
+  if (!record || record.tenantId !== scope.orgId || record.businessId !== scope.orgId || record.ws !== scope.orgId ||
+      record.kind !== "project" || record.status !== "complete" || record.clientContactId !== contactId ||
+      record.completedOn !== completedOn || record.title !== title || record.notes !== notes || record.version !== 1 ||
+      typeof record.id !== "string" || !/^[A-Za-z0-9_-]{1,120}$/u.test(record.id) || typeof result.created !== "boolean") {
+    return { ok: false, status: 502, uncertain: true, error: "The saved project could not be confirmed." };
+  }
+  return result;
 }
 
 export async function fetchOrgBrainPackage() {

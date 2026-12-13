@@ -1,5 +1,5 @@
-import { createContentDraft, normalizeContentDraft, updateContentDraft, resolveContentDraft, draftQuotaPreview } from './content-draft-variants.js?v=phantom-live-20261212-318';
-import { createMetricoolPublisherClient, parseMetricoolPublisherStatus } from './metricool-publisher-client.js?v=phantom-live-20261212-318';
+import { createContentDraft, normalizeContentDraft, updateContentDraft, resolveContentDraft, draftQuotaPreview } from './content-draft-variants.js?v=phantom-live-20261212-319';
+import { createMetricoolPublisherClient, parseMetricoolPublisherStatus } from './metricool-publisher-client.js?v=phantom-live-20261212-319';
 
 const NETWORKS = ['instagram', 'facebook', 'youtube', 'tiktok'];
 const names = { instagram: 'Instagram', facebook: 'Facebook', youtube: 'YouTube', tiktok: 'TikTok' };

@@ -4,6 +4,35 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-completed-work-from-client",
+      "status": "active",
+      "title": "Log completed ChicagoShots work directly from the saved client",
+      "ownerDecision": "The owner uses PhantomForce to record completed ChicagoShots jobs and keep them attached to the exact customer and company record.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/client-business-history.js",
+          "pattern": "data-client-completed-work-form[\\s\\S]*Retry original save[\\s\\S]*data-client-history-log-work",
+          "description": "The quick form records a completed project from the client and preserves an interrupted save for retry."
+        },
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "function mountClientBusinessHistory[\\s\\S]*draft\\.pending = Object\\.freeze[\\s\\S]*logCompletedClientWork\\(contactId, attempt[\\s\\S]*completedWorkProjectId",
+          "description": "The selected client is fixed, and the verified project returns to that client's history."
+        },
+        {
+          "file": "server/src/index.ts",
+          "pattern": "\"/api/business-workspaces/projects/completed\"[\\s\\S]*businessCanManage[\\s\\S]*saveCompletedClientWork",
+          "description": "The native completed-work mutation is scoped to ChicagoShots owner or admin access."
+        },
+        {
+          "file": "server/src/business-workspaces/business-records.ts",
+          "pattern": "function saveCompletedClientWork[\\s\\S]*COMPLETED_WORK_RETRY_CONFLICT[\\s\\S]*isActiveCompletedWorkClient[\\s\\S]*document\\.completedWorkRequests",
+          "description": "One project and the original request evidence are recorded together after checking the exact same-business client."
+        }
+      ],
+      "forbiddenPatterns": []
+    },
+    {
       "id": "private-accounting-date-range-archive",
       "status": "active",
       "title": "Export date-range accounting records and their private receipt files",

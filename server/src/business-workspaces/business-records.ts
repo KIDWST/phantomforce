@@ -5,7 +5,8 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
-import { businessError, businessProfile, validBusinessTenant } from "./business-scope.js";
+import { chicagoDate } from "../finance/recorded-business-date.js";
+import { CHICAGOSHOTS_TENANT_ID, businessError, businessProfile, validBusinessTenant } from "./business-scope.js";
 
 export const CHICAGOSHOTS_PROJECT_STAGES = ["draft", "briefing", "production", "editing", "review", "complete"] as const;
 
@@ -46,10 +47,35 @@ export type BusinessRecord = z.infer<typeof BusinessRecordInput> & {
 };
 const ProjectPlanSource = z.object({ submissionId: z.string().regex(/^[A-Za-z0-9_-]{43}$/), formId: z.string().regex(/^[A-Za-z0-9_-]{43}$/), formVersion: z.number().int().positive().safe(), formDigest: z.string().regex(/^[a-f0-9]{64}$/), contentHash: z.string().regex(/^[a-f0-9]{64}$/) }).strict();
 const ProjectPlanReceipt = z.object({ requestId: z.string().regex(/^[A-Za-z0-9_-]{43}$/), actorId: z.string().min(1).max(180), commandHash: z.string().regex(/^[a-f0-9]{64}$/), source: ProjectPlanSource, planId: z.string().uuid(), createdAt: z.string().datetime() }).strict();
-type Document = { schemaVersion: 1; tenantId: string; records: BusinessRecord[]; projectHandoffs?: z.infer<typeof ProjectPlanReceipt>[] };
+const CompletedWorkInput = z.object({
+  tenant_id: z.string().min(1).max(80),
+  client_contact_id: z.string().uuid(),
+  title: BusinessRecordDetails.shape.title,
+  completed_on: z.string().date(),
+  notes: BusinessRecordDetails.shape.notes,
+  request_id: z.string().regex(/^[A-Za-z0-9_:-]{8,180}$/u),
+}).strict();
+const CompletedWorkReceipt = z.object({
+  requestHash: z.string().regex(/^[a-f0-9]{64}$/u),
+  commandHash: z.string().regex(/^[a-f0-9]{64}$/u),
+  projectId: z.string().uuid(),
+  customer: BusinessRecordDetails.shape.customer,
+  actorId: z.string().min(1).max(180),
+  createdAt: z.string().datetime(),
+}).strict();
+const CompletedWorkReceipts = z.array(CompletedWorkReceipt).optional();
+type Document = {
+  schemaVersion: 1;
+  tenantId: string;
+  records: BusinessRecord[];
+  projectHandoffs?: z.infer<typeof ProjectPlanReceipt>[];
+  completedWorkRequests?: z.infer<typeof CompletedWorkReceipt>[];
+};
 const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../.local/business-workspaces");
 const locks = new Map<string, Promise<unknown>>();
 type ClientContactLookup = (tenantId: string, contactId: string) => Promise<boolean>;
+type CompletedWorkContact = { id: string; orgId: string; name: string; organization: string | null; status: string; type: string; crmStage: string | null };
+type CompletedWorkContactLookup = (tenantId: string, contactId: string) => Promise<CompletedWorkContact | null>;
 
 const savedClientContact: ClientContactLookup = async (tenantId, contactId) => {
   const { prisma } = await import("../access/prisma-runtime.js");
@@ -60,6 +86,27 @@ const savedClientContact: ClientContactLookup = async (tenantId, contactId) => {
     throw businessError("BUSINESS_CLIENT_SOURCE_UNAVAILABLE", "Saved CRM contacts are unavailable.", 503);
   }
 };
+
+const savedCompletedWorkContact: CompletedWorkContactLookup = async (tenantId, contactId) => {
+  const { prisma } = await import("../access/prisma-runtime.js");
+  if (!prisma) throw businessError("BUSINESS_CLIENT_SOURCE_UNAVAILABLE", "Saved CRM contacts are unavailable.", 503);
+  try {
+    return await prisma.contact.findFirst({ where: { orgId: tenantId, id: contactId },
+      select: { id: true, orgId: true, name: true, organization: true, status: true, type: true, crmStage: true } });
+  } catch {
+    throw businessError("BUSINESS_CLIENT_SOURCE_UNAVAILABLE", "Saved CRM contacts are unavailable.", 503);
+  }
+};
+
+function isActiveCompletedWorkClient(contact: CompletedWorkContact) {
+  const status = contact.status.trim().toLowerCase();
+  const type = contact.type.trim().toLowerCase();
+  const stage = contact.crmStage?.trim().toLowerCase() ?? "";
+  const inactive = ["lost", "archived", "inactive"];
+  if (inactive.includes(status) || inactive.includes(type) || inactive.includes(stage)) return false;
+  return ["won", "client", "active-client"].includes(status) || ["client", "active-client"].includes(type)
+    || /^(active )?(client|customer)$/u.test(stage);
+}
 
 async function assertProjectFields(
   tenantId: string, kind: BusinessRecord["kind"], fields: Pick<BusinessRecord, "clientContactId" | "completedOn">, lookup: ClientContactLookup,
@@ -91,7 +138,7 @@ async function readDocument(tenantId: string, root?: string): Promise<Document> 
     throw error; // Corrupt or ambiguous data is never silently reset.
   }
 }
-async function mutate<T>(tenantId: string, root: string | undefined, operation: (document: Document) => T | Promise<T>, guard?: { admit(): Promise<void>; assertCurrent(): void }) {
+async function mutate<T>(tenantId: string, root: string | undefined, operation: (document: Document) => T | Promise<T>, guard?: { admit(): Promise<void>; assertCurrent(): void }, unchanged?: (result: T) => boolean) {
   const path = documentPath(tenantId, root);
   const previous = locks.get(path) ?? Promise.resolve();
   const current = previous.catch(() => undefined).then(async () => {
@@ -99,6 +146,7 @@ async function mutate<T>(tenantId: string, root: string | undefined, operation: 
     const document = await readDocument(tenantId, root);
     await guard?.admit(); guard?.assertCurrent();
     const result = await operation(document);
+    if (unchanged?.(result)) return result;
     await mkdir(dirname(path), { recursive: true });
     const temporary = path + "." + randomUUID() + ".tmp";
     await writeFile(temporary, JSON.stringify(document, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
@@ -114,6 +162,11 @@ async function mutate<T>(tenantId: string, root: string | undefined, operation: 
   });
   locks.set(path, current);
   try { return await current; } finally { if (locks.get(path) === current) locks.delete(path); }
+}
+
+function initialBusinessRecord(fields: z.infer<typeof BusinessRecordInput>, id: string, tenantId: string, actor: string, createdAt: string): BusinessRecord {
+  return { ...fields, id, tenantId, businessId: tenantId, ws: tenantId,
+    version: 1, createdAt, updatedAt: createdAt, updatedBy: actor };
 }
 function assertWorkflowPolicy(record: z.infer<typeof BusinessRecordInput>, tenantId: string) {
   const status = record.status.toLowerCase().replace(/[ _]+/g, "-");
@@ -214,13 +267,72 @@ export async function createBusinessRecordOnce(tenantId: string, input: unknown,
     if (existing) return { record: existing, created: false };
     if (intakeKey && document.records.length >= 10_000) throw businessError("INQUIRY_QUEUE_FULL", "Please contact the shop directly.", 503);
     await assertProjectFields(tenantId, parsed.kind, parsed, lookup);
-    const now = new Date().toISOString();
-    const record: BusinessRecord = { ...parsed, id, tenantId, businessId: tenantId, ws: tenantId,
-      version: 1, createdAt: now, updatedAt: now, updatedBy: actor };
+    const record = initialBusinessRecord(parsed, id, tenantId, actor, new Date().toISOString());
     document.records.push(record);
     return { record, created: true };
   });
 }
+
+/** Save one completed project and its private request acknowledgement together. */
+export async function saveCompletedClientWork(options: {
+  tenantId: string;
+  input: unknown;
+  actor: string;
+  root?: string;
+  asOf?: Date;
+  lookup?: CompletedWorkContactLookup;
+}) {
+  const { tenantId, actor, root, lookup = savedCompletedWorkContact } = options;
+  const validation = CompletedWorkInput.safeParse(options.input);
+  if (!validation.success) throw businessError("COMPLETED_WORK_INVALID", "Check the title, completion date, and saved client.", 400);
+  const input = validation.data;
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || input.tenant_id !== tenantId) {
+    throw businessError("COMPLETED_WORK_SCOPE", "Select ChicagoShots to record completed client work.", 403);
+  }
+  const requestHash = createHash("sha256").update(JSON.stringify(["completed-work-request-v1", tenantId, input.request_id])).digest("hex");
+  const commandHash = createHash("sha256").update(JSON.stringify([input.client_contact_id, input.title, input.completed_on, input.notes])).digest("hex");
+  const fields = (customer: string) => BusinessRecordInput.parse({
+    kind: "project", status: "complete", clientContactId: input.client_contact_id, title: input.title,
+    completedOn: input.completed_on, notes: input.notes, customer,
+  });
+  return mutate(tenantId, root, async document => {
+    const journal = CompletedWorkReceipts.safeParse(document.completedWorkRequests);
+    if (!journal.success) throw businessError("COMPLETED_WORK_RECEIPTS_INVALID", "Saved completed work could not be verified.", 503);
+    const receipts = journal.data ?? [];
+    if (new Set(receipts.map(row => row.requestHash)).size !== receipts.length
+      || new Set(receipts.map(row => row.projectId)).size !== receipts.length) {
+      throw businessError("COMPLETED_WORK_RECEIPTS_INVALID", "Saved completed work could not be verified.", 503);
+    }
+    const receipt = receipts.find(row => row.requestHash === requestHash);
+    if (receipt) {
+      if (receipt.commandHash !== commandHash) {
+        throw businessError("COMPLETED_WORK_RETRY_CONFLICT", "This request already records different completed work.", 409);
+      }
+      const linked = document.records.filter(row => row.id === receipt.projectId);
+      if (linked.length !== 1 || linked[0].kind !== "project") {
+        throw businessError("COMPLETED_WORK_RECEIPTS_INVALID", "The original completed work could not be verified.", 503);
+      }
+      return { record: initialBusinessRecord(fields(receipt.customer), receipt.projectId, tenantId, receipt.actorId, receipt.createdAt), created: false };
+    }
+    if (input.completed_on > chicagoDate(options.asOf ?? new Date())) {
+      throw businessError("COMPLETED_WORK_DATE_INVALID", "Choose today or an earlier completion date in Chicago.", 400);
+    }
+    const contact = await lookup(tenantId, input.client_contact_id);
+    if (!contact || contact.id !== input.client_contact_id || contact.orgId !== tenantId || !isActiveCompletedWorkClient(contact)) {
+      throw businessError("COMPLETED_WORK_CLIENT_NOT_FOUND", "Choose an active saved ChicagoShots client.", 404);
+    }
+    const customer = (contact.organization?.trim() || contact.name.trim()).slice(0, 180);
+    const parsed = fields(customer);
+    assertWorkflowPolicy(parsed, tenantId);
+    const record = initialBusinessRecord(parsed, randomUUID(), tenantId, actor, new Date().toISOString());
+    document.records.push(record);
+    document.completedWorkRequests = [...receipts, CompletedWorkReceipt.parse({
+      requestHash, commandHash, projectId: record.id, customer: parsed.customer, actorId: actor, createdAt: record.createdAt,
+    })];
+    return { record, created: true };
+  }, undefined, result => !result.created);
+}
+
 export async function updateBusinessRecord(tenantId: string, id: string, input: unknown, actor: string, root?: string, lookup: ClientContactLookup = savedClientContact) {
   const validation = BusinessRecordPatch.safeParse(input);
   if (!validation.success) throw businessError("BUSINESS_RECORD_INVALID", "Check the record fields and try again.", 400);

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -15,6 +15,7 @@ const chrome = [process.env.CHROME_PATH, 'C:\\Program Files\\Google\\Chrome\\App
 assert.ok(chrome, 'An owned hidden Chrome is required.'); mkdirSync(artifacts, { recursive: true });
 const orgA = 'synthetic-org-A', orgB = 'synthetic-org-B', followId = 'follow-1', stamp = '2026-12-05T01:00:00.000Z';
 const historyTenant = 'client-chicagoshots', historyFirst = '0afcabb0-1a92-410d-b02f-d0c940771ab0', historySecond = '0afcabb0-1a92-410d-b02f-d0c940771ab1';
+const completionPath = '/api/business-workspaces/projects/completed';
 const historyReceiptId = '0afcabb0-1a92-410d-b02f-d0c940771ab2', historyReceiptPath = '/api/finance/transactions/payment-briar/receipt/file';
 const historyReceiptContent = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 const historyReceiptBytes = Buffer.from(historyReceiptContent, 'base64');
@@ -102,6 +103,33 @@ const server = createServer((request, response) => { void (async () => {
     finish(); return;
   }
   assert.ok([orgA, orgB, historyTenant].includes(tenant), 'All native requests carry the current fixture organization.'); assert.ok(request.headers['x-phantomforce-session']);
+  if (url.pathname === completionPath) {
+    assert.equal(request.method, 'POST');
+    assert.equal(tenant, historyTenant);
+    assert.equal(request.headers.authorization, 'Bearer synthetic-crm-token-A');
+    assert.equal(body.tenant_id, tenant);
+    assert.deepEqual(Object.keys(body).sort(), ['client_contact_id', 'completed_on', 'notes', 'request_id', 'tenant_id', 'title']);
+    assert.match(body.request_id, /^[0-9a-f-]{36}$/u);
+    const client = data.tenants.get(tenant).find(contact => contact.id === body.client_contact_id && contact.type === 'client');
+    assert.ok(client, 'The submitted contact must be a saved client in the exact fixture workspace.');
+    const attempts = data.completedWork ??= new Map();
+    const existing = attempts.get(body.request_id);
+    if (existing) {
+      if (JSON.stringify(existing.body) !== JSON.stringify(body)) return json(409, { ok:false, error:'Synthetic request details changed' });
+      return json(200, { ok:true, tenant_id:tenant, record:existing.record, created:false });
+    }
+    const record = { id:randomUUID(), tenantId:tenant, businessId:tenant, ws:tenant, kind:'project', status:'complete', version:1,
+      title:body.title, notes:body.notes, completedOn:body.completed_on, clientContactId:client.id,
+      customer:client.organization || client.name, due:'', createdAt:stamp, updatedAt:stamp, updatedBy:'synthetic-owner', metadata:{} };
+    attempts.set(body.request_id, { body, record });
+    if (data.loseCompletionResponse) {
+      data.loseCompletionResponse = false;
+      return json(503, { ok:false, error:'Synthetic save response unavailable' });
+    }
+    const finish = () => json(200, { ok:true, tenant_id:tenant, record, created:true });
+    if (data.holdCompletion) { data.holdCompletion = false; data.held.push(finish); return; }
+    finish(); return;
+  }
   if (url.pathname === '/api/workforce/actions' && request.method === 'GET') return json(200, { ok: true, tenant_id: tenant, actions: [] });
   if (url.pathname === `/orgs/${tenant}/crm` && request.method === 'GET') {
     const result = { ok: true, contacts: clone(data.tenants.get(tenant)), settings: { dailyPullTarget: 5, sourceMode: 'manual', brain: { crmPreferences: { followUpDays: 3 } } }, autopilot: { state: 'paused', blockers: ['Synthetic inbox not connected'], outcomes: {} } };
@@ -117,7 +145,9 @@ const server = createServer((request, response) => { void (async () => {
     const partial = data.historyPartial === true;
     const history = {
       ok: true, tenant_id: data.historyForeign ? orgB : tenant, contactId,
-      projects: [{id:second?'project-briar':'project-aurora',title:second?'Briar completed shoot':'Aurora private shoot',status:'complete',due:null,completedOn:'2026-12-09'}],
+      projects: [...(data.completedWork?.values() || [])].map(entry => entry.record).filter(row => row.clientContactId === contactId)
+        .map(({ id, title, status, completedOn }) => ({ id, title, status, completedOn, due:null }))
+        .concat({id:second?'project-briar':'project-aurora',title:second?'Briar completed shoot':'Aurora private shoot',status:'complete',due:null,completedOn:'2026-12-09'}),
       invoices: second ? [{id:'invoice-briar',number:'INV-BRIAR',issueDate:'2026-12-09',dueDate:'2026-12-18',status:'sent',currency:'USD',
         totalMinor:20000,matchedMinor:partial?null:5000,balanceMinor:partial?null:15000,
         payments:partial?null:[{id:'payment-briar',date:'2026-12-10',amountMinor:5000,receipt:{
@@ -292,8 +322,91 @@ try {
   await until("!document.querySelector('[data-client-business-history]')");
   check(callsFor(historyKey).filter(row=>row.path.endsWith('/business-history')).every(row=>row.method==='GET'&&row.tenant===historyTenant), 'The history view performs only same-workspace reads');
 
+  const completionKey='client-history-completed-390',completionData=doc(completionKey);
+  const completeAction='[data-client-history-log-work]',completeForm='[data-client-completed-work-form]';
+  const completeSubmit='[data-client-completed-work-submit]',completeDate=`${completeForm} [name="completedOn"]`;
+  const completedWrites=()=>callsFor(completionKey).filter(row=>row.path===completionPath);
+  const completedTitle='Backdated Briar interview edit',completedDate='2026-11-14',completedNotes='Approved final cut delivered earlier.';
+  const selectHistoryClient=id=>click('[data-act=select-client][data-id="'+id+'"]');
+  const fillCompleted=async (title,date,notes)=>{
+    await change(`${completeForm} [name="title"]`,title,'input');
+    await change(completeDate,date,'input');
+    await change(`${completeForm} [name="notes"]`,notes,'input');
+  };
+  await visit(390,completionKey);
+  await selectHistoryClient(historySecond);
+  await until('document.querySelector("[data-client-business-history]")?.textContent.includes("Briar completed shoot")');
+  await click(completeAction);
+  const completedFields=await evaluate(`(() => {const form=document.querySelector(${JSON.stringify(completeForm)});
+    return {names:[...new FormData(form).keys()].sort(),date:form.elements.completedOn.value,max:form.elements.completedOn.max,
+      client:document.querySelector('[data-act=select-client][aria-pressed=true]')?.dataset.id};})()`);
+  check(JSON.stringify(completedFields.names)===JSON.stringify(['completedOn','notes','title'])&&
+    completedFields.date===completedFields.max&&completedFields.client===historySecond,
+    'Log completed work fixes the selected client, with an editable title, Chicago completion date and notes');
+  await fillCompleted(completedTitle,'9999-12-31',completedNotes);
+  await evaluate(`document.querySelector(${JSON.stringify(completeForm)}).requestSubmit()`);
+  check(completedWrites().length===0&&await evaluate(`!document.querySelector(${JSON.stringify(completeDate)}).validity.valid`),
+    'A future completion date cannot send a project write');
+  await change(completeDate,completedDate,'input');
+  await capture('log-completed-work-390');
+  completionData.loseCompletionResponse=true;
+  const readCount=callsFor(completionKey).filter(row=>row.path.endsWith('/business-history')).length;
+  await click(completeSubmit);
+  await until('Boolean(document.querySelector("[data-client-completed-work-error]")?.textContent.trim())');
+  const originalCompletion=completedWrites()[0]?.body;
+  check(completionData.completedWork.size===1&&originalCompletion.tenant_id===historyTenant&&
+    originalCompletion.client_contact_id===historySecond&&originalCompletion.completed_on===completedDate&&
+    originalCompletion.title===completedTitle&&originalCompletion.notes===completedNotes&&
+    await evaluate(`document.querySelector(${JSON.stringify(completeDate)}).value==='${completedDate}'&&
+      document.querySelector(${JSON.stringify(completeDate)}).matches(':disabled')`),
+    'A committed 503 keeps the exact backdated client work locked for retry');
+  const completedRecord=completionData.completedWork.get(originalCompletion.request_id).record;
+  const savedProjectLink=`.client-history-actions [data-client-history-open-project="${completedRecord.id}"]`;
+  const savedProjectRow=`[data-client-history-project="${completedRecord.id}"]`;
+  await click(completeSubmit);
+  await until(`!document.querySelector(${JSON.stringify(completeForm)})&&!!document.querySelector(${JSON.stringify(savedProjectLink)})`,
+    'Verified save did not reload the native client history.');
+  check(completedWrites().length===2&&JSON.stringify(completedWrites()[1].body)===JSON.stringify(originalCompletion)&&
+    completionData.completedWork.size===1&&completedRecord.status==='complete'&&
+    callsFor(completionKey).filter(row=>row.path.endsWith('/business-history')).length>readCount&&
+    await evaluate(`document.querySelectorAll(${JSON.stringify(savedProjectRow)}).length===1&&
+      document.querySelector(${JSON.stringify(savedProjectLink)}).getAttribute('href')==='#page/business-projects'&&
+      document.activeElement.matches('[data-client-completed-work-notice]')`),
+    'The same request confirms one completed project, and native history reload provides its Projects link');
+  await evaluate("window.addEventListener('pf:open-client-history-record', event=>qa.routes.push(event.detail))");
+  await click(savedProjectLink);
+  const completedRoute=await evaluate('qa.routes.at(-1)');
+  check(completedRoute?.recordId===completedRecord.id&&completedRoute.contactId===historySecond&&
+    completedRoute.tenantId===historyTenant&&completedRoute.kind==='project',
+    'The completed-project link emits only the verified client and record context');
+
+  const delayedTitle='Delayed Briar delivery';
+  await click(completeAction);
+  await fillCompleted(delayedTitle,completedDate,'Private next saved project.');
+  await evaluate(`qa.oldCompletionForm=document.querySelector(${JSON.stringify(completeForm)})`);
+  completionData.holdCompletion=true;
+  await click(completeSubmit); await held(completionKey);
+  await selectHistoryClient(historyFirst);
+  await until('document.querySelector("[data-client-business-history]")?.textContent.includes("Aurora private shoot")');
+  await release(completionKey);
+  await evaluate('qa.oldCompletionForm.dispatchEvent(new SubmitEvent("submit",{bubbles:true,cancelable:true}))');
+  await pause(75);
+  check(completedWrites().length===3&&completedWrites()[2].body.client_contact_id===historySecond&&
+    await evaluate(`!document.querySelector(${JSON.stringify(completeForm)})&&
+      !document.querySelector('[data-client-business-history]').textContent.includes(${JSON.stringify(delayedTitle)})`),
+    'The late save and stale form cannot display or write Briar work after selecting Aurora');
+  await selectHistoryClient(historySecond);
+  await until(`document.querySelector('[data-client-business-history]')?.textContent.includes(${JSON.stringify(delayedTitle)})`);
+  check(completionData.completedWork.size===2,'Reopening Briar finds the second saved record without another create');
+  await evaluate("qa.identity={...qa.identity,orgRole:'member',role:'client'};qa.switch('session')");
+  await until('document.querySelector("[data-client-directory-search]")');
+  check(await evaluate(`!document.querySelector(${JSON.stringify(completeAction)})&&!document.querySelector(${JSON.stringify(completeForm)})`)&&
+    completedWrites().length===3,'Read-only client view exposes no completed-work creation control');
+
   await cdp.settle(); check(!external.length && !serverErrors.length && !cdp.errors.length, 'No external request, synthetic server error or uncaught product error occurred.');
-  check(requests.every(row => row.method === 'GET' || row.method === 'PATCH' && /^\/orgs\/synthetic-org-[AB]\/crm\/contacts\//u.test(row.path) || row.method === 'POST' && row.path === `/orgs/${orgA}/crm/contacts`), 'Only native metadata reads and explicit exact-contact mutations were exercised.');
+  check(requests.every(row => row.method === 'GET' || row.method === 'PATCH' && /^\/orgs\/synthetic-org-[AB]\/crm\/contacts\//u.test(row.path) ||
+    row.method === 'POST' && (row.path === `/orgs/${orgA}/crm/contacts` || row.path === completionPath&&row.key===completionKey&&row.tenant===historyTenant)),
+    'Only native metadata reads, explicit contact changes and scoped completed-project saves were exercised.');
   const result = { ok: true, suite: 'crm-ack-browser', checks, viewports: [320, 390, 1440], actualCrmRender: true, actualOrgClient: true, hiddenOwnedProfile: true, loopbackOnly: true, noProviderCalls: true, layouts, artifacts };
   writeFileSync(path.join(artifacts, 'report.json'), JSON.stringify(result, null, 2)); console.log(JSON.stringify(result));
 } catch (error) {

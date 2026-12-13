@@ -1,5 +1,5 @@
-import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261212-318";
-import { invoiceStatusLabel } from "./invoice-issuance.js?v=phantom-live-20261212-318";
+import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261212-319";
+import { invoiceIssuanceToday, invoiceStatusLabel } from "./invoice-issuance.js?v=phantom-live-20261212-319";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const CURRENCY = /^[A-Z]{3}$/u;
@@ -169,12 +169,51 @@ function projectHistory(projects, projectHref) {
     </details>` : ""}`;
 }
 
-export function renderClientBusinessHistory({ model, state = "idle", error = "", projectHref, invoiceHref, canDownload = false } = {}) {
+export function renderClientCompletedWork({ draft, today = invoiceIssuanceToday(), clientLabel = "" } = {}) {
+  if (!draft) return "";
+  const { title = "", completedOn = today, notes = "", error = "", busy = false, pending = false } = draft;
+  const locked = busy || pending;
+  return `<form class="client-completed-work" id="client-completed-work-form" data-client-completed-work-form
+    aria-labelledby="client-completed-work-title" aria-busy="${Boolean(busy)}" data-preserve-workspace>
+    <header>
+      <h4 id="client-completed-work-title">Log completed work</h4>
+      ${clientLabel ? `<p class="client-history-meta">For ${escape(clientLabel)}</p>` : ""}
+    </header>
+    <div class="client-completed-work-fields">
+      <label>Project title<input name="title" type="text" maxlength="180" required value="${escape(title)}" ${locked ? "disabled" : ""} /></label>
+      <label>Completed on<input name="completedOn" type="date" required value="${escape(completedOn)}" max="${escape(today)}" ${locked ? "disabled" : ""} /></label>
+    </div>
+    <label>Notes (optional)<textarea name="notes" rows="2" maxlength="6000" ${locked ? "disabled" : ""}>${escape(notes)}</textarea></label>
+    ${error ? `<p class="client-completed-work-error" role="alert" data-client-completed-work-error>${escape(error)}</p>` : ""}
+    <div class="client-completed-work-actions">
+      <button type="button" class="btn btn-quiet" data-client-completed-work-cancel ${locked ? "disabled" : ""}>Cancel</button>
+      <button type="submit" class="btn btn-primary" data-client-completed-work-submit ${busy ? "disabled" : ""}>${busy ? "Saving…" : pending ? "Retry original save" : "Save completed work"}</button>
+    </div>
+  </form>`;
+}
+
+export function renderClientBusinessHistory({
+  model, state = "idle", error = "", projectHref, invoiceHref, canDownload = false,
+  canLogCompletedWork = false, completedWorkDraft = null, today, clientLabel, completedWorkNotice = "", completedWorkProjectId,
+} = {}) {
   const ready = state === "ready" && Boolean(model);
   const retry = state === "error" || ready;
+  const showLogAction = canLogCompletedWork && ready && !completedWorkDraft;
+  const notice = `<p class="client-history-meta" role="status" data-client-completed-work-notice tabindex="-1">${escape(completedWorkNotice)}</p>`;
+  const savedProjectUrl = ready && completedWorkNotice && model.projects?.some(row => row.id === completedWorkProjectId)
+    ? projectHref?.(completedWorkProjectId) : null;
+  const workFeedback = savedProjectUrl === "#page/business-projects"
+    ? `<div class="client-history-actions">${notice}${recordLink("project", completedWorkProjectId, "View saved project", () => savedProjectUrl)}</div>`
+    : notice;
   return `<section class="client-business-history" data-client-business-history aria-label="Work &amp; invoices">
     <div class="client-history-heading"><h3>Work &amp; invoices</h3>
-      ${retry ? '<button class="btn btn-quiet" type="button" data-client-history-retry>Refresh history</button>' : ""}</div>
+      ${retry || showLogAction ? `<div class="client-history-actions">
+        ${retry ? '<button class="btn btn-quiet" type="button" data-client-history-retry>Refresh history</button>' : ""}
+        ${showLogAction ? '<button class="btn" type="button" data-client-history-log-work>Log completed work</button>' : ""}
+      </div>` : ""}
+    </div>
+    ${canLogCompletedWork ? `${workFeedback}
+      ${renderClientCompletedWork({ draft: completedWorkDraft, today, clientLabel })}` : ""}
     ${ready ? `${canDownload && model.invoices?.some(invoice => invoice.payments?.some(row => row.receipt?.attachment))
       ? '<p class="client-history-meta" role="status" data-client-history-download-status></p>' : ""}
     <div class="client-history-columns">

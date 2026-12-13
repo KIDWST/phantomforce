@@ -16,7 +16,7 @@ import {
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { CHICAGOSHOTS_TENANT_ID, authorizedBusinessWorkspaces, databaseBusinessWorkspaces, bindBusinessRequest, businessAssistantContext, businessCanManage, businessError, businessHermesEnvironment, businessProfile, selectedBusinessTenant } from "./business-workspaces/business-scope.js";
-import { createBusinessRecord, importBusinessGear, listBusinessRecords, updateBusinessRecord } from "./business-workspaces/business-records.js";
+import { createBusinessRecord, importBusinessGear, listBusinessRecords, saveCompletedClientWork, updateBusinessRecord } from "./business-workspaces/business-records.js";
 import { readClientBusinessHistory } from "./business-workspaces/client-business-history.js";
 import { readStudioPriorities } from "./business-workspaces/studio-priorities.js";
 import { registerOccasionallyOddInquiries } from "./business-workspaces/occasionally-odd-inquiries.js";
@@ -1241,6 +1241,32 @@ app.post("/api/business-workspaces/records", async (request, reply) => {
   const tenantId = selectedBusinessTenant(session, tenant_id);
   if (!businessCanManage(session, tenantId)) return reply.code(403).send({ ok: false, error: "Business owner or administrator access is required." });
   return { ok: true, tenant_id: tenantId, record: await createBusinessRecord(tenantId, input, session.userId || session.id) };
+});
+
+const completedWorkSubmittedBody = new WeakMap<FastifyRequest, unknown>();
+app.post("/api/business-workspaces/projects/completed", {
+  onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+  preValidation: async request => {
+    // Validate the submitted DTO even when the shared business hook fills in its tenant selector.
+    const body = request.body;
+    completedWorkSubmittedBody.set(request, body && typeof body === "object" && !Array.isArray(body) ? { ...body } : body);
+  },
+}, async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const tenantId = selectedBusinessTenant(session);
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || !businessCanManage(session, tenantId)) {
+    return reply.code(403).send({ ok: false, error: "Select ChicagoShots with owner or administrator access to record completed client work." });
+  }
+  try {
+    const saved = await saveCompletedClientWork({ tenantId, actor: session.userId || session.id, input: completedWorkSubmittedBody.get(request) });
+    return { ok: true, tenant_id: tenantId, ...saved };
+  } catch (error) {
+    if (error instanceof Error && "statusCode" in error && typeof error.statusCode === "number") {
+      return reply.code(error.statusCode).send({ ok: false, error: error.message, code: "code" in error ? error.code : undefined });
+    }
+    return reply.code(503).send({ ok: false, error: "Completed work could not be confirmed. Retry the same request to check." });
+  }
 });
 
 app.patch("/api/business-workspaces/records/:id", async (request, reply) => {

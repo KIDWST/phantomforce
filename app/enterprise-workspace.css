@@ -607,6 +607,31 @@ form.invoice-match-control { display: grid; max-width: 440px; }
   display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px;
 }
 .client-history-heading .btn { min-height: 36px; }
+.client-history-actions, .client-completed-work-actions {
+  display: flex; flex-wrap: wrap; align-items: center; gap: 6px 8px;
+}
+.client-completed-work {
+  display: grid; gap: 10px; min-width: 0; padding: 12px;
+  border: 1px solid var(--history-line, var(--line)); border-radius: 8px;
+}
+.client-completed-work header { display: grid; gap: 3px; overflow-wrap: anywhere; }
+.client-completed-work :is(h4, p) { margin: 0; }
+.client-completed-work-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: 8px; }
+.client-completed-work label { display: grid; gap: 4px; min-width: 0; font-size: 13px; }
+.client-completed-work :is(input, textarea) {
+  box-sizing: border-box; width: 100%; min-width: 0; min-height: 40px; padding: 6px 8px;
+  border: 1px solid var(--history-line, var(--line)); border-radius: 6px;
+  background: var(--pf-workspace-canvas, #141416); color: var(--pf-workspace-text, var(--ink)); font: inherit;
+}
+.client-completed-work input[type="date"] { color-scheme: dark; }
+.client-completed-work textarea { min-height: 62px; resize: vertical; }
+.client-completed-work :is(input, textarea):focus-visible {
+  outline: 2px solid var(--history-accent, #ff5a64); outline-offset: 2px;
+}
+.client-completed-work-actions { justify-content: flex-end; }
+.client-completed-work-actions .btn { min-height: 36px; }
+.client-completed-work-error { color: #ffa2a9; font-size: 13px; overflow-wrap: anywhere; }
+[data-client-completed-work-notice]:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; }
 .client-history-columns {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 12px 20px;
 }
