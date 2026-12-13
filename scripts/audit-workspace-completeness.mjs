@@ -1801,6 +1801,8 @@ const server=createServer((req,res)=>{
      last_event_at:'2026-12-12T15:00:00Z',sources:{direct:140,google:110},
      sports_page:{page_views:websiteMetricsMode==='sports-zero'?0:7,
        cta_clicks:websiteMetricsMode==='sports-zero'?0:2,at_capacity:websiteMetricsMode==='capped'},
+     ...(websiteMetricsMode==='legacy-opening'?{}:{sports_opening:websiteMetricsMode==='awaiting-opening'?null:{home_views:12,
+       clicks:websiteMetricsMode==='sports-zero'?0:5,at_capacity:websiteMetricsMode==='capped'}}),
      activity:{observedAt:'2026-12-13T05:20:00.000Z',from:websiteActivityFrom,through:websiteActivityThrough,timeZone:'UTC',
        atCapacity:websiteMetricsMode==='capped',days},
    });
@@ -3024,18 +3026,19 @@ try{
   const requestsTileNode=`document.querySelector(${JSON.stringify(requestsTile)})`;
   const requestsTileCount=`${requestsTileNode}?.querySelector('strong')?.textContent`;
   const sportsActivity="document.querySelector('[data-cs-sports-activity]')";
-  const sportsValues=(pageViews,bookingClicks,savedRequests)=>`(() => {
+  const sportsValues=(pageViews,bookingClicks,savedRequests,openingClicks='5')=>`(() => {
     const block=${sportsActivity};
     const terms=block?.querySelectorAll('dt')||[];
     const values=new Map(Array.from(terms,term=>[term.textContent.trim(),term.nextElementSibling?.textContent.trim()]));
-    return values.get('Page views')===${JSON.stringify(pageViews)}&&
+    return values.get('Homepage Sports link clicks')===${JSON.stringify(openingClicks)}&&
+      values.get('Page views')===${JSON.stringify(pageViews)}&&
       values.get('Booking link clicks')===${JSON.stringify(bookingClicks)}&&
       values.get('Saved requests from Sports landing')===${JSON.stringify(savedRequests)};
   })()`;
   await until(`${requestsTileNode}?.textContent.includes('New website requests')&&${requestsTileCount}==='1'`,
     'Studio counts the one new saved request instead of the three legacy inquiries');
   await until(sportsValues('7','2','1'),
-    'Sports activity displays measured page views and booking clicks separately from saved requests');
+    'Sports activity separates homepage link clicks, Sports page views, booking clicks and saved requests');
   assert.ok(await evaluate(`${sportsActivity}?.closest('.cs-site-panel')?.querySelector('header')?.textContent.includes('Last 30 days')`),
     'Sports activity is shown in the 30-day Website performance panel');
   const requestReads=()=>calls.slice(beforeJobReport).filter(call=>call.path===websiteRequestSummaryPath);
@@ -3119,6 +3122,10 @@ try{
     ${websiteMetric('cta_click')}?.getAttribute('aria-pressed')==='true'&&document.activeElement===${websiteMetric('cta_click')}&&
     !/\\d\\s*%/u.test(${websiteDelta}?.textContent||'')&&/13 (?:of|\\/) 14/u.test(${websiteActivity}.textContent)`),
     'A sparse refreshed range keeps the selected metric and focus, distinguishes unavailable days from actual zero, and suppresses comparison');
+  await refreshWebsite('legacy-opening',sportsValues('7','2','1','Unavailable'),
+    'An older browser measurement response leaves only the homepage link count unavailable');
+  await refreshWebsite('awaiting-opening',sportsValues('7','2','1','Awaiting website activity'),
+    'An explicit ready source awaiting the first observed homepage visit explains the missing link count');
   if(width===390){
     await refreshWebsite('capped',`${websiteValue(websiteMissingDate)}==='3'&&/capacity|limit/iu.test(${websiteActivity}?.textContent||'')`,
       'Website activity did not report that its otherwise complete days are capped');
@@ -3128,8 +3135,8 @@ try{
       'Capped browser activity is identified while the saved Sports request count remains verified');
   }
   websiteRequestSummaryMode='non-sports';
-  await refreshWebsite('sports-zero',sportsValues('0','0','0'),
-    'Verified browser activity and saved Sports requests can each show zero');
+  await refreshWebsite('sports-zero',sportsValues('0','0','0','0'),
+    'Instrumented homepage views with no link clicks show zero independently of the Sports browser and request counts');
   websiteRequestSummaryMode='new';
   await refreshWebsite('uninitialized',`${websitePanel}?.textContent.includes('No saved website measurements yet.')&&!${websiteActivity}`,
     'An uninitialized source was not explained without an activity chart');
@@ -3137,12 +3144,19 @@ try{
     'A failed website read did not clear the old activity independently of the rest of Studio');
   assert.ok(await evaluate("!!document.querySelector('.cs-operations')&&!!document.querySelector('.cs-growth-card')"),
     'Website measurement failure preserves independent Studio sources');
-  assert.ok(await evaluate(sportsValues('Unavailable','Unavailable','1')),
-    'Website-only failure clears both browser counts while retaining verified saved Sports requests');
+  assert.ok(await evaluate(sportsValues('Unavailable','Unavailable','1','Unavailable')),
+    'Website-only failure clears the three browser counts while retaining verified saved Sports requests');
   await refreshWebsite('full',`${websiteActivity}&&/50%|100%/u.test(${websiteDelta}?.textContent||'')&&${sportsValues('7','2','1')}`,
     'A later authorized refresh did not restore saved website activity');
   await evaluate(`${sportsActivity}.scrollIntoView({block:'center',behavior:'instant'})`);
   assert.equal((await auditState()).overflow,0,'Sports activity fits the viewport at the audited widths');
+  assert.ok(await evaluate(`(() => {
+    const grid = ${sportsActivity}?.querySelector('dl');
+    if (!grid || grid.querySelectorAll('dt').length !== 4) return false;
+    const columns = getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length;
+    const wideAt = 30 * parseFloat(getComputedStyle(document.documentElement).fontSize);
+    return grid.scrollWidth <= grid.clientWidth + 1 && columns === (grid.clientWidth >= wideAt ? 4 : 2);
+  })()`),'All four Sports counts fit a balanced grid at the available panel width');
   results.push({scope,width,route:'chicagoshots',scenario:'sports-page-activity',health:'passed',
     screenshot:await capture('sports-page-activity-'+width)});
   const currentWebsiteReads=calls.slice(beforeJobReport).filter(call=>call.path===websiteMetricsPath);

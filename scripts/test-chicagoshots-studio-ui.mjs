@@ -99,6 +99,29 @@ assert.match(run('siteMarkup(verifiedSite)'), /Page views<\/dt><dd>0/u);
 const traffic = run('siteMarkup({ ...verifiedSite, page_views: 15, inquiry_starts: 4, sources: { google: 9, facebook: 6, unrecognized: 7 } })');
 assert.match(traffic, /Page views<\/dt><dd>15[\s\S]*Forms started<\/dt><dd>4[\s\S]*Google[\s\S]*Facebook/u);
 assert.doesNotMatch(traffic, /unrecognized/u);
+const openingCount = /<dt>Homepage Sports link clicks<\/dt><dd(?: data-unavailable)?>([^<]+)<\/dd>/u;
+const sportsActivity = (opening, siteFields = {}) => run(`siteMarkup({ ...verifiedSite, page_views: 15, cta_clicks: 3,
+  sports_page: { page_views: 8, cta_clicks: 2, at_capacity: false },
+  ...${JSON.stringify({ sports_opening: opening, ...siteFields })} }, 1)`);
+assert.equal(sportsActivity(null).match(openingCount)?.[1], 'Unavailable');
+assert.equal(sportsActivity(null, { measurement_state: 'ready' }).match(openingCount)?.[1], 'Awaiting website activity');
+assert.equal(sportsActivity(undefined).match(openingCount)?.[1], 'Unavailable', 'Legacy responses do not imply zero clicks');
+assert.equal(sportsActivity({ home_views: 5, clicks: 0, at_capacity: false }).match(openingCount)?.[1], '0');
+const knownOpening = sportsActivity({ home_views: null, clicks: 4, at_capacity: true });
+assert.equal(knownOpening.match(openingCount)?.[1], '4', 'Recorded clicks are viewable without a recorded homepage view');
+assert.match(knownOpening, /Page views<\/dt><dd>8<\/dd>[\s\S]*Booking link clicks<\/dt><dd>2<\/dd>[\s\S]*Saved requests from Sports landing<\/dt><dd>1<\/dd>/u);
+assert.match(knownOpening, /Browser counts may be incomplete/u);
+for (const invalid of [
+  { home_views: null, clicks: 0, at_capacity: false }, { home_views: 16, clicks: 2, at_capacity: false },
+  { home_views: 3, clicks: 50001, at_capacity: false }, { home_views: 3, clicks: 2.5, at_capacity: false },
+  { home_views: 3, clicks: 2, at_capacity: 'false' }, { clicks: 2, at_capacity: false },
+]) assert.equal(sportsActivity(invalid).match(openingCount)?.[1], 'Unavailable');
+const measuredOpening = { home_views: 3, clicks: 2, at_capacity: false };
+assert.equal(sportsActivity(measuredOpening, { tenant_id: 'other-workspace' }).match(openingCount)?.[1], 'Unavailable');
+assert.equal(sportsActivity(measuredOpening, { measurement_state: 'uninitialized' }).match(openingCount)?.[1], 'Unavailable');
+run('studioState.status = "loading"');
+assert.equal(sportsActivity(measuredOpening).match(openingCount)?.[1], 'Checking…');
+run('studioState.status = "ready"');
 assert.match(run('metricsMarkup({ inquiries: { new: 8 }, newWebsiteRequests: 0 })'), /data-open-ws="business-bookings">\s*<span>New website requests<\/span><strong>0[\s\S]*Active projects<\/span><strong>—/u);
 assert.match(run('metricsMarkup({ inquiries: { new: 8 } })'), /New website requests<\/span><strong>—<\/strong>\s*<small>Unavailable<\/small>/u);
 const metricool = run("socialMarkup({ socials: { available: true, connected: 0, total: 7, providers: [{ name: 'Unlinked native account' }] } })");

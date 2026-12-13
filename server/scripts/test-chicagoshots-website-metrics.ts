@@ -13,15 +13,17 @@ import {
 
 const base = resolve(tmpdir());
 const dir = await mkdtemp(join(base, 'cs-metrics-'));
-const file = join(dir, 'events.json'), trendsFile = join(dir, 'trends.json');
+const file = join(dir, 'events.json'), trendsFile = join(dir, 'trends.json'), openingFile = join(dir, 'opening.json');
 const priorFile = process.env.PHANTOMFORCE_CHICAGOSHOTS_WEBSITE_FILE;
 process.env.PHANTOMFORCE_CHICAGOSHOTS_WEBSITE_FILE = file;
 const now = new Date('2026-11-06T12:00:00Z');
-const event = (signal: ChicagoShotsWebsiteSignal = 'page_view') => ({
+type TestWebsiteEvent = ChicagoShotsWebsiteSignal | 'sports_opening_click';
+const event = (signal: TestWebsiteEvent = 'page_view') => ({
   id: randomUUID(), session: randomUUID(), event: signal, page: '/', source: 'direct', campaign: '',
 });
-const saved = (at: string, signal?: ChicagoShotsWebsiteSignal) => ({ ...event(signal), at });
-const document = (events: ReturnType<typeof saved>[]) => JSON.stringify({ version: 1, events });
+const saved = (at: string, signal?: TestWebsiteEvent) => ({ ...event(signal), at });
+type StoredTestEvent = ReturnType<typeof saved> & { sports_opening_available?: true };
+const document = (events: StoredTestEvent[]) => JSON.stringify({ version: 1, events });
 const app = Fastify();
 const originalOpen = fs.open;
 
@@ -30,6 +32,7 @@ try {
   assert.equal(missing.measurement_state, 'uninitialized');
   assert.equal(missing.activity, null);
   assert.equal(missing.sports_page, null, 'No file means Sports page totals were not measured.');
+  assert.equal(missing.sports_opening, null, 'Missing storage does not establish zero opening clicks.');
   assert.equal(missing.page_views, 0, 'Legacy aggregate remains compatible on missing storage.');
 
   const first = event();
@@ -52,6 +55,7 @@ try {
   const empty = await websiteMetrics(trendsFile, at);
   assert.equal(empty.measurement_state, 'ready');
   assert.deepEqual(empty.sports_page, { page_views: 0, cta_clicks: 0, at_capacity: false });
+  assert.equal(empty.sports_opening, null, 'An empty journal does not establish opening measurement.');
   assert.deepEqual(empty.activity, {
     observedAt: anchor, from: '2026-12-19', through: '2027-01-01', timeZone: 'UTC', atCapacity: false, days: [],
   }, 'An initialized empty file confirms no observed dates.');
@@ -102,6 +106,7 @@ try {
     measured.inquiry_submissions, measured.last_event_at, measured.sources], [4, 3, 2, 1, 1, anchor, { direct: 3, google: 1 }]);
   assert.deepEqual(measured.sports_page, { page_views: 1, cta_clicks: 1, at_capacity: false },
     'Sports totals include only that path within the same rolling window, including the exact cutoff.');
+  assert.equal(measured.sports_opening, null, 'Legacy records alone leave the opening measurement unavailable.');
   assert.equal(await readFile(trendsFile, 'utf8'), serialized, 'Metrics are strictly read-only.');
   const series = await readChicagoShotsWebsiteSeries(trendsFile, at);
   assert.deepEqual(series.days.filter(row => row.date >= '2026-12-19' && row.date <= '2027-01-01')
@@ -110,14 +115,59 @@ try {
   const payload = JSON.stringify(measured);
   assert.ok(!payload.includes(firstView.campaign) && events.every(row => !payload.includes(row.id) && !payload.includes(row.session)));
 
+  const openingView: StoredTestEvent = { ...saved('2026-12-03T00:00:00.000Z'), sports_opening_available: true };
+  const openingClick = { ...saved('2026-12-20T12:00:00.000Z', 'sports_opening_click'), campaign: 'private_opening_campaign' };
+  const outsideOpeningWindow: StoredTestEvent[] = [
+    { ...saved('2026-12-02T23:59:59.999Z'), sports_opening_available: true },
+    saved('2026-12-02T23:59:59.999Z', 'sports_opening_click'),
+    { ...saved('2027-01-02T00:00:00.001Z'), sports_opening_available: true },
+    saved('2027-01-02T00:00:00.001Z', 'sports_opening_click'),
+  ];
+  await writeFile(openingFile, document([...events, ...outsideOpeningWindow]));
+  assert.equal((await websiteMetrics(openingFile, at)).sports_opening, null,
+    'Availability and clicks outside the observed rolling window do not establish measurement.');
+
+  await writeFile(openingFile, document([...events, ...outsideOpeningWindow, openingView]));
+  const measuredZero = await websiteMetrics(openingFile, at);
+  assert.deepEqual(measuredZero.sports_opening, { home_views: 1, clicks: 0, at_capacity: false },
+    'An availability view at the inclusive cutoff establishes a measured zero clicks.');
+  assert.equal(measuredZero.page_views, measured.page_views + 1, 'Flagged Home views remain ordinary views too.');
+
+  const serializedOpening = document([...events, ...outsideOpeningWindow, openingView, openingClick]);
+  await writeFile(openingFile, serializedOpening);
+  const measuredOpening = await websiteMetrics(openingFile, at);
+  assert.deepEqual(measuredOpening.sports_opening, { home_views: 1, clicks: 1, at_capacity: false });
+  assert.deepEqual(measuredOpening.sports_page, measured.sports_page, 'Opening clicks are separate from Sports booking clicks.');
+  assert.equal(measuredOpening.cta_clicks, measured.cta_clicks, 'Opening clicks are separate from all booking clicks.');
+  assert.equal(measuredOpening.visit_sessions, measuredZero.visit_sessions, 'A click-only session is not a site visit.');
+  assert.deepEqual(measuredOpening.activity, measuredZero.activity, 'Opening clicks do not add a legacy activity day.');
+  const openingPayload = JSON.stringify(measuredOpening);
+  assert.ok(!openingPayload.includes(openingClick.id) && !openingPayload.includes(openingClick.session) &&
+    !openingPayload.includes(openingClick.campaign), 'Only aggregate opening measurements are returned.');
+  assert.equal(await readFile(openingFile, 'utf8'), serializedOpening);
+
+  await writeFile(openingFile, document([openingClick]));
+  const clickOnly = await websiteMetrics(openingFile, at);
+  assert.deepEqual(clickOnly.sports_opening, { home_views: null, clicks: 1, at_capacity: false },
+    'A recorded click survives even when no availability view was observed.');
+  assert.equal(clickOnly.last_event_at, openingClick.at, 'Opening clicks still count as a website event.');
+  assert.deepEqual(clickOnly.activity?.days, []);
+
+  const invalidStored = JSON.stringify({ version: 1, events: [{ ...openingView, page: '/sports' }] });
+  await writeFile(openingFile, invalidStored);
+  await assert.rejects(websiteMetrics(openingFile, at), { code: 'CHICAGOSHOTS_WEBSITE_UNAVAILABLE' });
+  assert.equal(await readFile(openingFile, 'utf8'), invalidStored, 'A misplaced stored flag fails closed without rewriting.');
+
   const limited = Array.from({ length: CHICAGOSHOTS_WEBSITE_LIMITS.events }, (_, index) => ({
     ...sportsClick, id: '00000000-0000-4000-8000-' + index.toString(16).padStart(12, '0'),
   }));
-  await writeFile(trendsFile, document(limited));
+  const lastRetained = limited.at(-1)!;
+  await writeFile(trendsFile, document([...limited.slice(0, -1), { ...openingClick, id: lastRetained.id }]));
   const atCapacity = await websiteMetrics(trendsFile, at);
   assert.equal(atCapacity.activity?.atCapacity, true, 'Capacity concerns the whole retained file, even outside activity dates.');
   assert.deepEqual(atCapacity.activity?.days, []);
-  assert.deepEqual(atCapacity.sports_page, { page_views: 0, cta_clicks: CHICAGOSHOTS_WEBSITE_LIMITS.events, at_capacity: true });
+  assert.deepEqual(atCapacity.sports_page, { page_views: 0, cta_clicks: CHICAGOSHOTS_WEBSITE_LIMITS.events - 1, at_capacity: true });
+  assert.deepEqual(atCapacity.sports_opening, { home_views: null, clicks: 1, at_capacity: true });
   await writeFile(trendsFile, document([...limited, firstView]));
   await assert.rejects(websiteMetrics(trendsFile, at), { code: 'CHICAGOSHOTS_WEBSITE_UNAVAILABLE' });
   await writeFile(trendsFile, document([firstView, firstView]));
@@ -138,11 +188,38 @@ try {
     assert.equal(denied.headers['cache-control'], 'no-store');
     assert.equal(denied.json().activity, undefined);
     assert.equal(denied.json().sports_page, undefined);
+    assert.equal(denied.json().sports_opening, undefined);
   }
   const optedOut = await app.inject({ method: 'POST', url: publicRoute, headers: { ...headers, dnt: '1' }, payload: event() });
   assert.equal(optedOut.json().recorded, false);
   const invalid = await app.inject({ method: 'POST', url: publicRoute, headers, payload: { ...event(), secret: 'no' } });
   assert.equal(invalid.statusCode, 400);
+  const httpOpeningView = { ...event(), sports_opening_available: true, campaign: 'private_opening_http' };
+  const httpOpeningClick = event('sports_opening_click');
+  for (const invalidOpening of [
+    { ...httpOpeningView, sports_opening_available: false },
+    { ...httpOpeningView, page: '/sports' },
+    { ...httpOpeningView, event: 'cta_click' },
+    { ...httpOpeningClick, page: '/sports' },
+    { ...httpOpeningClick, sports_opening_available: true },
+    { ...httpOpeningClick, destination: '/sports/' },
+  ]) {
+    const rejected = await app.inject({ method: 'POST', url: publicRoute, headers, payload: invalidOpening });
+    assert.equal(rejected.statusCode, 400);
+    assert.equal(rejected.json().error, 'invalid_website_event');
+  }
+  const openingRemoteAddress = '192.0.2.10';
+  const privateOpening = await app.inject({
+    method: 'POST', url: publicRoute, headers: { ...headers, dnt: '1' }, remoteAddress: openingRemoteAddress,
+    payload: event('sports_opening_click'),
+  });
+  assert.equal(privateOpening.statusCode, 202);
+  assert.equal(privateOpening.json().recorded, false);
+  for (const [payload, recorded] of [[httpOpeningView, true], [httpOpeningClick, true], [httpOpeningClick, false]] as const) {
+    const accepted = await app.inject({ method: 'POST', url: publicRoute, headers, remoteAddress: openingRemoteAddress, payload });
+    assert.equal(accepted.statusCode, 202);
+    assert.equal(accepted.json().recorded, recorded);
+  }
   const duplicate = { ...event(), page: '/sports' };
   for (let count = 0; count < 300; count++) {
     const accepted = await app.inject({ method: 'POST', url: publicRoute, headers, payload: duplicate });
@@ -158,7 +235,11 @@ try {
     assert.equal(readable.json().measurement_state, 'ready');
     assert.equal(readable.json().activity?.timeZone, 'UTC');
     assert.deepEqual(readable.json().sports_page, { page_views: 1, cta_clicks: 0, at_capacity: false });
-    assert.ok(!readable.body.includes(duplicate.id) && !readable.body.includes(duplicate.session));
+    assert.deepEqual(readable.json().sports_opening, { home_views: 1, clicks: 1, at_capacity: false });
+    for (const rawEvent of [duplicate, httpOpeningView, httpOpeningClick]) {
+      assert.ok(!readable.body.includes(rawEvent.id) && !readable.body.includes(rawEvent.session));
+    }
+    assert.ok(!readable.body.includes(httpOpeningView.campaign));
     assert.equal('events' in readable.json(), false);
   }
   await writeFile(file, 'corrupt fixture');
@@ -166,6 +247,7 @@ try {
   assert.equal(unavailable.statusCode, 503);
   assert.equal(unavailable.json().activity, undefined);
   assert.equal(unavailable.json().sports_page, undefined);
+  assert.equal(unavailable.json().sports_opening, undefined);
   assert.equal(await readFile(file, 'utf8'), 'corrupt fixture');
 
   console.log('PASS website metrics verified snapshot, completed UTC activity, legacy totals, privacy, limits, and access.');

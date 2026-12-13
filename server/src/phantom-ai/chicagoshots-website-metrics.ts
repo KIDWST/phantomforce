@@ -13,13 +13,22 @@ export type ChicagoShotsWebsiteSignal=typeof CHICAGOSHOTS_WEBSITE_SIGNALS[number
 export const CHICAGOSHOTS_WEBSITE_LIMITS=Object.freeze({events:50000,bytes:32*1024*1024,calendarDays:30});
 const dayMs = 86_400_000;
 const activityDays = 14;
-const eventSchema=z.object({
+const sportsOpeningClick = 'sports_opening_click';
+const websiteEventShape=z.object({
   id:z.string().uuid(),session:z.string().uuid(),
-  event:z.enum(CHICAGOSHOTS_WEBSITE_SIGNALS),
+  event:z.enum([...CHICAGOSHOTS_WEBSITE_SIGNALS, sportsOpeningClick]),
   page:z.enum(['/','/sports','/events','/podcasts','/weddings']),
   source:z.enum(['direct','instagram','facebook','tiktok','youtube','linkedin','google','email','referral','other']),
   campaign:z.string().max(80).regex(/^[a-zA-Z0-9_-]*$/).default(''),
+  sports_opening_available: z.literal(true).optional(),
 }).strict();
+
+function validSportsOpeningScope(event: z.output<typeof websiteEventShape>) {
+  if (event.event === sportsOpeningClick) return event.page === '/' && event.sports_opening_available === undefined;
+  return event.sports_opening_available === undefined || (event.page === '/' && event.event === 'page_view');
+}
+
+const eventSchema = websiteEventShape.refine(validSportsOpeningScope);
 type WebsiteEvent=z.infer<typeof eventSchema>&{at:string};
 let lock:Promise<unknown>=Promise.resolve();
 const filePath=(override?:string)=>resolve(override||process.env.PHANTOMFORCE_CHICAGOSHOTS_WEBSITE_FILE||defaultFile);
@@ -42,7 +51,8 @@ async function privateDirectory(directory:string){
 }
 const regular=(info:Stats)=>info.isFile()&&!info.isSymbolicLink()&&info.nlink===1&&info.size<=CHICAGOSHOTS_WEBSITE_LIMITS.bytes;
 const stable=(before:Stats,after:Stats)=>regular(after)&&before.dev===after.dev&&before.ino===after.ino&&before.size===after.size&&before.mtimeMs===after.mtimeMs&&before.ctimeMs===after.ctimeMs;
-const storedSchema=z.object({version:z.literal(1),events:z.array(eventSchema.extend({at:z.string().datetime()})).max(CHICAGOSHOTS_WEBSITE_LIMITS.events)}).strict();
+const storedEventSchema = websiteEventShape.extend({ at: z.string().datetime() }).refine(validSportsOpeningScope);
+const storedSchema=z.object({version:z.literal(1),events:z.array(storedEventSchema).max(CHICAGOSHOTS_WEBSITE_LIMITS.events)}).strict();
 async function readSnapshot(target:string):Promise<{present:boolean;events:WebsiteEvent[]}>{
   let handle,existed=false;
   try{await privateDirectory(dirname(target));const before=await lstat(target);existed=true;if(!regular(before))unavailable();
@@ -89,7 +99,7 @@ function dailyWebsiteBuckets(observed: ObservedWebsiteEvent[], from: string, thr
   const days = new Map<string, WebsiteDailyBucket & { lastAt: number }>();
   for (const { event, at } of observed) {
     const date = event.at.slice(0, 10);
-    if (date < from || date > through) continue;
+    if (event.event === sportsOpeningClick || date < from || date > through) continue;
     const bucket = days.get(date) || { date, counts: websiteCounts(), recordedAt: event.at, lastAt: at };
     bucket.counts[event.event]++;
     if (at > bucket.lastAt) {
@@ -112,7 +122,7 @@ export async function readChicagoShotsWebsiteSeries(file?: string, at = new Date
   if (!source.present) unavailable();
   const startDate = source.dateOffset(1 - CHICAGOSHOTS_WEBSITE_LIMITS.calendarDays), endDate = source.dateOffset(0);
   const last = source.observed.reduce<ObservedWebsiteEvent | null>((latest, row) =>
-    latest === null || row.at > latest.at ? row : latest, null);
+    row.event.event !== sportsOpeningClick && (latest === null || row.at > latest.at) ? row : latest, null);
   return {
     tenantId: 'client-chicagoshots', observedAt: source.observedAt, window: { startDate, endDate, timeZone: 'UTC' },
     coverage: { partial: true, eventLimit: CHICAGOSHOTS_WEBSITE_LIMITS.events, atCapacity: source.atCapacity,
@@ -138,11 +148,19 @@ export async function websiteMetrics(file?: string, now = new Date()) {
   const cutoff = source.checkedAt - CHICAGOSHOTS_WEBSITE_LIMITS.calendarDays * dayMs;
   const counts = websiteCounts();
   const sportsPage = { page_views: 0, cta_clicks: 0, at_capacity: source.atCapacity };
+  let homeViewsWithSportsLink = 0;
+  let sportsOpeningClicks = 0;
   const visits = new Set<string>();
   const sources = new Map<WebsiteEvent['source'], number>();
   let lastEventAt: string | null = null;
   for (const { event, at } of source.observed) {
     if (at < cutoff) continue;
+    if (lastEventAt === null || event.at > lastEventAt) lastEventAt = event.at;
+    if (event.event === sportsOpeningClick) {
+      sportsOpeningClicks++;
+      continue;
+    }
+    if (event.sports_opening_available) homeViewsWithSportsLink++;
     counts[event.event]++;
     if (event.page === '/sports') {
       if (event.event === 'page_view') sportsPage.page_views++;
@@ -152,8 +170,10 @@ export async function websiteMetrics(file?: string, now = new Date()) {
       visits.add(event.session);
       sources.set(event.source, (sources.get(event.source) ?? 0) + 1);
     }
-    if (lastEventAt === null || event.at > lastEventAt) lastEventAt = event.at;
   }
+  const sportsOpening = homeViewsWithSportsLink > 0 || sportsOpeningClicks > 0
+    ? { home_views: homeViewsWithSportsLink || null, clicks: sportsOpeningClicks, at_capacity: source.atCapacity }
+    : null;
   const from = source.dateOffset(-activityDays), through = source.dateOffset(-1);
   const activity = source.present ? {
     observedAt: source.observedAt, from, through, timeZone: 'UTC' as const, atCapacity: source.atCapacity,
@@ -167,6 +187,7 @@ export async function websiteMetrics(file?: string, now = new Date()) {
     limitations: 'Up to 50,000 events; browser-reported, not verified buyers, revenue, or cross-device unique people.',
     measurement_state: source.present ? 'ready' as const : 'uninitialized' as const,
     sports_page: source.present ? sportsPage : null,
+    sports_opening: sportsOpening,
     activity,
   };
 }

@@ -26,11 +26,19 @@ async function rejects(work: Promise<unknown>, code: string) { await assert.reje
 const loadCurrentSession = async (id: string) => expired || id !== sessionId ? undefined : { id: "db:" + (wrongIdentity ? "different-session" : sessionId), authSessionId: sessionId, userId,
   label: "Fixture", role: "client", canManageAccess: false, memberships: [{ orgId: A, orgName: "Fixture ChicagoShots", role }, { orgId: B, orgName: "Fixture HFD", role }, ...(duplicateMembership ? [{ orgId: A, orgName: A, role }] : [])] } as AccessSession;
 const actor = () => ({ tenantId: A, userId, authSessionId: sessionId });
-function event(at: string, signal: "page_view" | "cta_click" | "inquiry_start" | "inquiry_submit" = "page_view", index?: number) {
+function event(at: string, signal: "page_view" | "cta_click" | "inquiry_start" | "inquiry_submit" | "sports_opening_click" = "page_view", index?: number) {
   return { id: index === undefined ? randomUUID() : "00000000-0000-4000-8000-" + index.toString(16).padStart(12, "0"), session: visitor, event: signal, page: "/", source: "direct", campaign: marker, at };
 }
-const rows = [event("2026-10-01T00:00:00.000Z"), event("2026-10-30T23:00:00.000Z"), event("2026-10-31T00:00:00.000Z"),
-  event("2026-11-27T08:00:00.000Z", "cta_click"), event("2026-11-29T10:00:00.000Z", "inquiry_start"), event("2026-11-29T11:00:00.000Z", "inquiry_submit")];
+const rows = [
+  event("2026-10-01T00:00:00.000Z"),
+  event("2026-10-30T23:00:00.000Z"),
+  { ...event("2026-10-31T00:00:00.000Z"), sports_opening_available: true },
+  event("2026-11-27T08:00:00.000Z", "cta_click"),
+  event("2026-11-28T08:00:00.000Z", "sports_opening_click"),
+  event("2026-11-29T10:00:00.000Z", "inquiry_start"),
+  event("2026-11-29T11:00:00.000Z", "inquiry_submit"),
+  event("2026-11-29T19:59:59.000Z", "sports_opening_click"),
+];
 const document = (events: ReturnType<typeof event>[]) => JSON.stringify({ version: 1, events });
 const seed = async () => writeFile(file, document(rows));
 const originalFetch = globalThis.fetch, originalOpen = fs.open;
@@ -44,10 +52,10 @@ try {
   await assert.rejects(lstat(file), { code: "ENOENT" }); checks++;
   await seed(); const actual = await readChicagoShotsWebsiteSeries(file, new Date(NOW));
   equal(actual.window, { startDate: "2026-10-31", endDate: "2026-11-29", timeZone: "UTC" });
-  equal(actual.days.map(row => row.date), ["2026-10-31", "2026-11-27", "2026-11-29"], "No unobserved date is filled with zero");
+  equal(actual.days.map(row => row.date), ["2026-10-31", "2026-11-27", "2026-11-29"], "A date with only opening clicks is not observed by the four linked metrics");
   equal(actual.days.map(row => row.counts), [
     { page_view: 1, cta_click: 0, inquiry_start: 0, inquiry_submit: 0 }, { page_view: 0, cta_click: 1, inquiry_start: 0, inquiry_submit: 0 }, { page_view: 0, cta_click: 0, inquiry_start: 1, inquiry_submit: 1 }]);
-  equal(actual.days.at(-1)!.recordedAt, "2026-11-29T11:00:00.000Z");
+  equal(actual.days.at(-1)!.recordedAt, "2026-11-29T11:00:00.000Z", "An opening click does not move the latest linked metric timestamp");
   equal(actual.coverage, { partial: true, eventLimit: 50000, atCapacity: false, lastEventAt: "2026-11-29T11:00:00.000Z", missingDays: "unavailable" });
   ok(!JSON.stringify(actual).includes(visitor) && !JSON.stringify(actual).includes(marker) && rows.every(row => !JSON.stringify(actual).includes(row.id)), "Only aggregate counts/timestamps leave the reader");
   equal((await websiteMetrics(file, new Date(NOW))).page_views, 2, "Existing Studio rolling-30-day reporting retains its original semantics");
@@ -113,7 +121,7 @@ try {
   duplicateMembership = true; await rejects(adapter.read(A, definition), "ANALYTICS_SOURCE_AUTHORITY"); duplicateMembership = false;
   wrongIdentity = true; await rejects(adapter.read(A, definition), "ANALYTICS_SOURCE_AUTHORITY"); wrongIdentity = false;
   await rejects(adapter.read(B, definition), "ANALYTICS_SOURCE_WEBSITE_UNAVAILABLE");
-  for (const patch of [{ metric: "buyers" }, { reference: "https://example.test/" }, { bindingVersion: "wrong" }, { semantics: "snapshot" }]) await rejects(adapter.read(A, { ...definition, ...patch } as typeof definition), "ANALYTICS_SOURCE_WEBSITE_UNAVAILABLE");
+  for (const patch of [{ metric: "buyers" }, { metric: "sports_opening_click" }, { reference: "https://example.test/" }, { bindingVersion: "wrong" }, { semantics: "snapshot" }]) await rejects(adapter.read(A, { ...definition, ...patch } as typeof definition), "ANALYTICS_SOURCE_WEBSITE_UNAVAILABLE");
   const mutableActor = actor(), mutableDefinition = structuredClone(definition), snapshotAdapter = factory.analyticsAdaptersFactory(mutableActor)[0]!;
   const capturedRead = snapshotAdapter.read(A, mutableDefinition); mutableActor.tenantId = B; mutableActor.userId = "different-user"; mutableDefinition.metric = "inquiry_submit";
   equal((await capturedRead).points.map(point => point.value), [1, 0, 0], "Caller-owned actor and metric cannot relabel an in-flight read");
