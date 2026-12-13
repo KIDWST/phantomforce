@@ -4,6 +4,24 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-project-outcomes",
+      "status": "active",
+      "title": "Studio shows verified outcomes for recently started ChicagoShots projects",
+      "ownerDecision": "The private ChicagoShots dashboard should connect the owner's real project, delivery, and accounting work.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/chicagoshots-studio.js",
+          "pattern": "function mountProjectOutcomes[\\s\\S]*studioCurrent\\(lease\\)[\\s\\S]*canManageActiveOrg\\(\\)[\\s\\S]*/api/business-workspaces/chicagoshots/project-outcomes",
+          "description": "The report reads only within the current authorized ChicagoShots Studio scope."
+        },
+        {
+          "file": "app/js/chicagoshots-studio.js",
+          "pattern": "data-cs-project-outcomes-slot[\\s\\S]*if \\(projectOutcomesSlot && mayViewBilling\\)[\\s\\S]*lease\\.projectOutcomes\\?\\.destroy\\(\\)",
+          "description": "Studio keeps the project outcomes panel under its private reports gate."
+        }
+      ]
+    },
+    {
       "id": "chicagoshots-calendar-event-project-draft",
       "status": "active",
       "title": "ChicagoShots can review a new project from a saved Google Calendar event",

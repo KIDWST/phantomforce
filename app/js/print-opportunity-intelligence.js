@@ -1,4 +1,4 @@
-import { nonnegative, printEconomics } from "./print-opportunity-core.js?v=phantom-live-20261213-349";
+import { nonnegative, printEconomics } from "./print-opportunity-core.js?v=phantom-live-20261213-350";
 
 const normalized = value => String(value || "").trim().toLowerCase().replace(/\s+/g, " ");
 const measured = value => nonnegative(value) !== null && Number(value) > 0;

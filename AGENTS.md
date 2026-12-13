@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - ChicagoShots Project outcomes in Studio (build350).** See distinct days with new projects and verified completion, deliveries, billing and collection for projects started in the selected period. Totals use saved private records, with a separate state for unavailable evidence.
+
 - **December 13, 2026 - Draft a ChicagoShots project from a Google Calendar event (build349).** A fresh check of the selected Calendar event opens the native Projects editor with its title and Chicago work date. Owners and admins can review the details, assign a client and save explicitly.
 
 - **December 13, 2026 - Draft a Google Calendar event from a ChicagoShots project (build348).** The saved Projects record opens the existing Calendar editor with its checked title and an eligible target day. Staff choose the actual date and time and explicitly save to the current connected calendar. Browser Back restores the exact project.

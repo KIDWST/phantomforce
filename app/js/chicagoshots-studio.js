@@ -1,13 +1,14 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261213-349";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261213-349";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261213-349";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261213-349";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-349";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261213-349";
-import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261213-349";
-import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261213-349";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-349";
-import { renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261213-349";
+import { currentWs, session } from "./store.js?v=phantom-live-20261213-350";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261213-350";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261213-350";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261213-350";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-350";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261213-350";
+import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261213-350";
+import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261213-350";
+import { mountChicagoShotsProjectOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261213-350";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-350";
+import { renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261213-350";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -53,6 +54,7 @@ export function disposeChicagoShotsStudio(root) {
   previous?.schedule?.destroy();
   previous?.jobFinance?.destroy();
   previous?.billingActivity?.destroy();
+  previous?.projectOutcomes?.destroy();
   for (const controller of previous?.controllers || []) controller.abort();
   for (const url of thumbUrls.values()) URL.revokeObjectURL(url);
   thumbUrls.clear(); inquiryCrmStates.clear(); studioState = { status: 'idle', data: null, error: '', upload: null, uploadCampaignId: '' };
@@ -289,6 +291,19 @@ function mountBillingActivity(root, lease) {
       window.dispatchEvent(new CustomEvent("pf:open-studio-priority-record", {
         detail: { kind: "invoice", recordId, tenantId: lease.workspace },
       }));
+    },
+  });
+}
+
+function mountProjectOutcomes(root, lease) {
+  lease.projectOutcomesRoot = root;
+  lease.projectOutcomes = mountChicagoShotsProjectOutcomes(root, {
+    isCurrent: () => studioCurrent(lease) && root.isConnected && canManageActiveOrg(),
+    loadReport(days, { signal }) {
+      const query = new URLSearchParams({ days: String(days) });
+      return api("/api/business-workspaces/chicagoshots/project-outcomes?" + query, {
+        redirect: "error", preserveOnForbidden: true, signal,
+      }, lease);
     },
   });
 }
@@ -862,6 +877,7 @@ function renderDashboard(data = {}) {
     ${partial && data.production ? runwayMarkup(data.production, studioState.workspace) : ""}
     ${metricsMarkup(data)}
     ${operationsMarkup()}
+    <div data-cs-project-outcomes-slot></div>
     <div data-cs-billing-activity-slot></div>
     <div data-cs-job-finance-slot></div>
     <div class="cs-dashboard-performance"><section class="cs-growth" data-cs-studio-analytics aria-label="Social performance"></section>${siteMarkup(data.website)}</div>
@@ -928,7 +944,7 @@ function wire(root) {
     void lease.growth?.refresh();
     await Promise.all([
       loadStudio(true), loadPriorities(true, lease), lease.schedule?.refresh({ force: true }),
-      lease.jobFinance?.refresh(), lease.billingActivity?.refresh(),
+      lease.jobFinance?.refresh(), lease.billingActivity?.refresh(), lease.projectOutcomes?.refresh(),
     ]);
     if (restoreFocus && studioCurrent(lease) && root.ownerDocument.activeElement === root.ownerDocument.body) {
       root.querySelector("[data-cs-refresh]")?.focus({ preventScroll: true });
@@ -1025,6 +1041,19 @@ function rerender() {
   }
 
   const mayViewBilling = lease.workspace === TENANT_ID && lease.token && canManageActiveOrg();
+  const projectOutcomesSlot = studioRoot.querySelector("[data-cs-project-outcomes-slot]");
+  if (projectOutcomesSlot && mayViewBilling) {
+    if (lease.projectOutcomesRoot) {
+      projectOutcomesSlot.replaceWith(lease.projectOutcomesRoot);
+      if (focused && lease.projectOutcomesRoot.contains(focused)) focused.focus({ preventScroll: true });
+    } else mountProjectOutcomes(projectOutcomesSlot, lease);
+  } else {
+    lease.projectOutcomes?.destroy();
+    lease.projectOutcomes = null;
+    lease.projectOutcomesRoot = null;
+    projectOutcomesSlot?.remove();
+  }
+
   const billingSlot = studioRoot.querySelector("[data-cs-billing-activity-slot]");
   if (billingSlot && mayViewBilling) {
     if (lease.billingActivityRoot) {

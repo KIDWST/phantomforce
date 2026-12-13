@@ -369,6 +369,14 @@
 .cs-job-finance-row [data-cs-job-finance-unavailable] { color:var(--cs-muted); }
 .cs-job-finance-footer { justify-content:space-between; border-top:1px solid var(--cs-line); padding-top:10px; }
 
+.cs-project-outcomes-counts {
+  display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,128px),1fr)); gap:8px; margin:10px 0 0;
+}
+.cs-project-outcomes-counts > div { min-width:0; padding:10px 12px; border:1px solid var(--cs-line); border-radius:6px; }
+.cs-project-outcomes-counts dt { color:var(--cs-muted); font-size:12px; }
+.cs-project-outcomes-counts dd { margin:4px 0 0; font-size:18px; font-weight:720; font-variant-numeric:tabular-nums; }
+.cs-project-outcomes-counts [data-cs-outcomes-unavailable] { color:var(--cs-muted); font-size:13px; }
+
 .cs-billing-toolbar,.cs-billing-period-form,.cs-billing-kinds { display:flex; flex-wrap:wrap; align-items:end; gap:8px 12px; }
 .cs-billing-toolbar { justify-content:space-between; }
 .cs-billing-period-form,.cs-billing-kinds { margin-top:12px; }

@@ -33,7 +33,8 @@ const legacyBookingsMode=process.argv.includes('--legacy-bookings');
 const studioPartial=process.argv.includes('--studio-partial');
 const openReceivables=process.argv.includes('--open-receivables');
 const billingActivity=process.argv.includes('--billing-activity');
-const operatingOverview=process.argv.includes('--operating-overview')||openReceivables||billingActivity;
+const projectOutcomes=process.argv.includes('--project-outcomes');
+const operatingOverview=process.argv.includes('--operating-overview')||openReceivables||billingActivity||projectOutcomes;
 const jobDeliveryMode=process.argv.includes('--job-deliveries');
 const projectCalendarHandoff=process.argv.includes('--project-calendar-handoff');
 const calendarProjectDraft=process.argv.includes('--calendar-project-draft');
@@ -45,6 +46,21 @@ const websiteActivityDays=Array.from({length:14},(_,index)=>({
  counts:{page_view:index<7?10:20,cta_click:index<7?2:3,inquiry_start:index>=7?1:0,inquiry_submit:index===13?2:0},
 }));
 let websiteMetricsMode='full';
+const projectOutcomesPath='/api/business-workspaces/chicagoshots/project-outcomes';
+const projectOutcomesPrivate={
+  name:'Synthetic private outcome customer',
+  id:'synthetic-private-outcome-contact-id',
+  amount:'$9,876,543.21',
+};
+const projectOutcomesThirty={
+  projectsStarted:9,projectCreationDays:6,projectsCompleted:5,projectsDelivered:4,
+  projectsInvoiced:3,projectsCollected:1,projectsMissingIssueDate:2,
+};
+const projectOutcomesNinety={
+  projectsStarted:17,projectCreationDays:11,projectsCompleted:8,projectsDelivered:0,
+  projectsInvoiced:null,projectsCollected:null,projectsMissingIssueDate:null,
+};
+let projectOutcomesMode='current',releaseProjectOutcomes=null;
 const jobFinanceProjectId='00000000-0000-4000-8000-000000000105';
 const jobFinanceInvoiceId='synthetic-invoice-105';
 const jobFinanceReportPath='/api/business-workspaces/chicagoshots/job-finances';
@@ -743,6 +759,32 @@ const server=createServer((req,res)=>{
      ...(dueDeliveryFeed==='legacy'?{}:{dueDeliveries:dueDeliveryFeed==='unavailable'?null:deliveryQueueFeed}),
    });
  }
+ if(projectOutcomes&&u.pathname===projectOutcomesPath){
+   entry.scopedProjectOutcomesRead=scope===scopes[0]&&req.method==='GET'&&
+     req.headers['x-phantomforce-business']===workflowTenant&&
+     req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner';
+   if(!entry.scopedProjectOutcomesRead||projectOutcomesMode==='denied'){
+     return json(403,{ok:false,error:projectOutcomesPrivate.name});
+   }
+   const days=Number(u.searchParams.get('days'));
+   if([...u.searchParams.keys()].join(',')!=='days'||![30,90].includes(days)){
+     protocolErrors.push('Project outcomes requested an invalid period');
+     return json(400,{ok:false,error:'synthetic_invalid_outcomes_period'});
+   }
+   entry.projectOutcomesDays=days;
+   const metrics=days===30?projectOutcomesThirty:projectOutcomesNinety;
+   const report={ok:true,tenant_id:tenant,days,from:days===30?'2026-11-13':'2026-09-14',to:'2026-12-12',...metrics};
+   if(projectOutcomesMode==='empty')for(const key of Object.keys(metrics))report[key]=0;
+   if(projectOutcomesMode==='malformed'){
+     return ok({...report,projectsCompleted:projectOutcomesPrivate.name,projectId:projectOutcomesPrivate.id,
+       amount:projectOutcomesPrivate.amount});
+   }
+   if(projectOutcomesMode==='hold'){
+     releaseProjectOutcomes=()=>{if(!res.destroyed)ok(report);};
+     return;
+   }
+   return ok(report);
+ }
  if(operatingOverview&&u.pathname===jobFinanceReportPath){
    entry.scopedJobFinanceRead=scope===scopes[0]&&req.headers['x-phantomforce-business']===workflowTenant&&
      req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner';
@@ -1152,6 +1194,107 @@ async function auditProjectArchive(scope,width,click) {
  }
  await evaluate('auditJobArchive.restore()');
  results.push({scope,width,route:'business-projects',scenario:'job-accounting-export',health:'passed',screenshot});
+}
+
+async function auditProjectOutcomes(scope,width){
+ const before=calls.length,beforeErrors=pageErrors.length;
+ const panelSelector='[data-cs-project-outcomes]';
+ const periodSelector='[data-cs-outcomes-period]';
+ const refreshSelector='[data-cs-outcomes-refresh]';
+ const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
+ const panel=node(panelSelector),status=node('[data-cs-outcomes-status]');
+ const metric=key=>node('[data-cs-outcomes-metric="'+key+'"]');
+ const read=()=>calls.slice(before).filter(call=>call.path===projectOutcomesPath);
+ const click=selector=>evaluate(node(selector)+'.click()');
+ const period=days=>evaluate(node(periodSelector)+'.value='+JSON.stringify(String(days))+';'+
+   node(periodSelector)+'.dispatchEvent(new Event("change",{bubbles:true}))');
+ const privateDiagnosticHidden=()=>evaluate('!'+JSON.stringify(Object.values(projectOutcomesPrivate))+
+   '.some(value=>document.body.textContent.includes(value))');
+ const containsStatus=message=>status+'?.textContent.includes('+JSON.stringify(message)+')';
+ const hasMetric=(key,value)=>metric(key)+'?.textContent.trim()==='+JSON.stringify(String(value));
+ const missing=node('[data-cs-outcomes-missing-date]');
+ const rangeDate=value=>node('[data-cs-outcomes-range] time[datetime="'+value+'"]');
+ const resultText=node('[data-cs-outcomes-results]')+'?.textContent';
+ projectOutcomesMode='current';
+ try{
+   await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'America/New_York'});
+   await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope+'#page/chicagoshots'});
+   await until('location.hash==="#page/chicagoshots"&&'+panel,'Studio rendered the private Project outcomes card');
+   assert.ok(await evaluate(panel+'&&!'+panel+'.open'),'Project outcomes starts collapsed');
+   assert.equal(read().length,0,'A collapsed report does not load private outcome metrics');
+
+   await click(panelSelector+' > summary');
+   await until(hasMetric('projectsStarted',9)+'&&'+hasMetric('projectCreationDays',6),
+     'The thirty-day report shows saved project creation and distinct days');
+   for(const [key,value] of Object.entries(projectOutcomesThirty)){
+     if(key!=='projectsMissingIssueDate'){
+       assert.ok(await evaluate(hasMetric(key,value)),'Current period shows '+key);
+     }
+   }
+   assert.ok(await evaluate(missing+'?.textContent.includes("2")'),'The dated cohort discloses projects with a missing invoice issue date');
+   assert.deepEqual(read().map(call=>call.projectOutcomesDays),[30]);
+   assert.ok(await evaluate(rangeDate('2026-11-13')+'&&'+rangeDate('2026-12-12')),
+     'The thirty-day window shows Chicago dates even when the browser has reached Dec 13');
+   await evaluate(panel+'.scrollIntoView({block:"start",behavior:"instant"})');
+   assert.equal((await auditState()).overflow,0,'Project outcomes fits the current viewport');
+   results.push({scope,width,route:'project-outcomes',health:'passed',screenshot:await capture('project-outcomes-'+width)});
+
+   await period(90);
+   await until(hasMetric('projectsStarted',17)+'&&'+containsStatus('Some project outcomes are unavailable.'),
+     'The ninety-day refresh keeps the verified outcomes while a source is unavailable');
+   assert.ok(await evaluate(hasMetric('projectsDelivered',0)+'&&'+hasMetric('projectsInvoiced','Unavailable')+
+     '&&'+hasMetric('projectsCollected','Unavailable')+'&&!'+missing),
+     'A verified zero is distinct from unavailable invoices and payment evidence');
+   assert.equal(read().at(-1)?.projectOutcomesDays,90);
+   assert.ok(await evaluate(rangeDate('2026-09-14')+'&&'+rangeDate('2026-12-12')),
+     'The ninety-day window covers the full selected Chicago period');
+
+   projectOutcomesMode='empty';
+   const beforeEmpty=read().length;
+   await click(refreshSelector);
+   await until(resultText+'?.includes("No projects were started in this period.")','An empty cohort has its own verified state');
+   assert.ok(await evaluate('!'+node('[data-cs-outcomes-metric]')),'A verified empty period clears the previous metrics');
+   assert.equal(read().length,beforeEmpty+1,'Refresh fetches the selected period again');
+   assert.equal(read().at(-1)?.projectOutcomesDays,90);
+
+   projectOutcomesMode='malformed';
+   await click(refreshSelector);
+   await until(containsStatus('Saved project outcomes are unavailable.'),'Malformed evidence is refused');
+   assert.ok(await evaluate('!'+node('[data-cs-outcomes-metric]')),'Malformed evidence cannot leave previous metrics in the report');
+   assert.ok(await privateDiagnosticHidden(),'Unexpected names, IDs, and amounts do not enter the Studio page');
+
+   projectOutcomesMode='hold';
+   await click(refreshSelector);
+   for(let attempt=0;attempt<100&&!releaseProjectOutcomes;attempt++)await pause(30);
+   assert.ok(releaseProjectOutcomes,'A ninety-day response can be delayed in flight');
+   projectOutcomesMode='current';
+   await period(30);
+   await until(hasMetric('projectsStarted',9),'The new thirty-day period can complete before the earlier request');
+   releaseProjectOutcomes();
+   releaseProjectOutcomes=null;
+   await pause(180);
+   assert.ok(await evaluate(hasMetric('projectsStarted',9)),'A stale ninety-day response cannot overwrite the active period');
+
+   projectOutcomesMode='denied';
+   await click(refreshSelector);
+   await until('!'+panel+'&&!'+node('[data-cs-outcomes-metric]'),
+     'Loss of access removes the report and stale private outcomes');
+   assert.ok(await privateDiagnosticHidden(),'A rejected response does not disclose its private diagnostic');
+   assert.ok(read().length>=7&&read().every(call=>call.scopedProjectOutcomesRead&&call.method==='GET'),
+     'Every outcomes request is an authorized selected-workspace read');
+
+   const beforeSwitch=read().length;
+   await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope=phantomforce-internal-owner#page/business-projects'});
+   await until('document.documentElement.dataset.activeNav==="business-projects"&&'+node('[data-console]')+
+     '?.dataset.workspaceTenant==="phantomforce-internal"','The other workspace opened its own Projects');
+   assert.ok(await evaluate('!'+panel+'&&!'+node('[data-cs-outcomes-metric]')),'Another workspace cannot see ChicagoShots outcomes');
+   assert.equal(read().length,beforeSwitch,'The other workspace does not request ChicagoShots outcomes');
+   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+ }finally{
+   releaseProjectOutcomes?.();
+   releaseProjectOutcomes=null;
+   projectOutcomesMode='current';
+ }
 }
 
 async function auditBillingActivity(scope,width){
@@ -1697,7 +1840,7 @@ try{
   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
   results.push({scope:'chicagoshots-owner',width,route:'studio-schedule',health:'passed',screenshot});
  }
- if(operatingOverview&&!openReceivables&&!billingActivity)for(const width of[390,1440]){
+ if(operatingOverview&&!openReceivables&&!billingActivity&&!projectOutcomes)for(const width of[390,1440]){
   const scope='chicagoshots-owner',beforeErrors=pageErrors.length,beforeJobReport=calls.length;
   multipleProjectDrafts=width===1440;
   websiteMetricsMode='full';
@@ -2308,6 +2451,10 @@ try{
  if(billingActivity)for(const width of[390,1440]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
   await auditBillingActivity('chicagoshots-owner',width);
+ }
+ if(projectOutcomes)for(const width of[390,1440]){
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await auditProjectOutcomes('chicagoshots-owner',width);
  }
  if(requestProjectLink)for(const width of [390,1440]){
   const scope='chicagoshots-owner', before=calls.length;
