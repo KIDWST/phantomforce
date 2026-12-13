@@ -4,6 +4,29 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-open-invoice-balances",
+      "status": "active",
+      "title": "ChicagoShots can review verified open invoice balances by due-date age",
+      "ownerDecision": "The private ChicagoShots workspace should make client billing and received payments easy to manage from Studio.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/invoice-payments.js",
+          "pattern": "function openInvoiceReceivables[\\s\\S]*verifiedInvoiceBalances\\(invoices, transactions, options, false\\)[\\s\\S]*Date\\.parse\\(invoice\\.dueDate[\\s\\S]*totals\\.set\\(invoice\\.currency, currencyTotal\\)",
+          "description": "The worklist uses verified matched payments, exact invoice due dates and separate currency totals."
+        },
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "function savedCollectionBalances[\\s\\S]*openInvoiceReceivables\\(financeUi\\.invoices, evidence\\.transactions, options\\)[\\s\\S]*payment_evidence_verified !== true[\\s\\S]*data-invoice-open-balance",
+          "description": "Native Accounting verifies scoped payment evidence before showing balances or aging."
+        },
+        {
+          "file": "app/js/chicagoshots-priorities.js",
+          "pattern": "footer: canManageBilling \\?[\\s\\S]*data-cs-open-invoice-balances",
+          "description": "Studio offers the open balances worklist directly to billing managers."
+        }
+      ]
+    },
+    {
       "id": "chicagoshots-metricool-connection-recovery",
       "status": "active",
       "title": "ChicagoShots Studio makes failed report refreshes actionable",

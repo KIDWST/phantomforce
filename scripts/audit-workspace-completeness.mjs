@@ -31,7 +31,8 @@ const faultMode=process.argv.includes('--render-fault');let faultReady=false,hol
 const directMode=process.argv.includes('--direct-records');let recordKind='project';
 const legacyBookingsMode=process.argv.includes('--legacy-bookings');
 const studioPartial=process.argv.includes('--studio-partial');
-const operatingOverview=process.argv.includes('--operating-overview');
+const openReceivables=process.argv.includes('--open-receivables');
+const operatingOverview=process.argv.includes('--operating-overview')||openReceivables;
 const jobDeliveryMode=process.argv.includes('--job-deliveries');
 const websiteMetricsPath='/phantom-ai/ops/chicagoshots/website-metrics';
 const websiteActivityFrom='2026-11-29',websiteActivityThrough='2026-12-12';
@@ -98,6 +99,35 @@ const studioOverdue=[
  id,number,dueDate,totalMinor,matchedMinor,balanceMinor:totalMinor-matchedMinor,currency,
 }));
 let overdueLedgerFault=false;
+const receivablesRows=[
+  {id:'receivable-legacy',number:'AR-LEGACY',dueDate:'2026-09-12',currency:'USD',totalMinor:10000,clientCompany:'Synthetic Legacy Sports Club',age:'late-91',balanceMinor:5500},
+  {id:'receivable-90',number:'AR-90',dueDate:'2026-09-13',currency:'USD',totalMinor:2200,age:'late-61-90',balanceMinor:2200},
+  {id:'receivable-31',number:'AR-31',dueDate:'2026-11-11',currency:'EUR',totalMinor:2345,age:'late-31-60',balanceMinor:2345},
+  {id:'receivable-30-eur',number:'AR-30-EUR',dueDate:'2026-11-12',currency:'EUR',totalMinor:9100,age:'late-1-30',balanceMinor:9100},
+  {id:'receivable-30-usd',number:'AR-30-USD',dueDate:'2026-11-12',currency:'USD',totalMinor:777,age:'late-1-30',balanceMinor:777},
+  {id:'receivable-today',number:'AR-TODAY',dueDate:'2026-12-12',currency:'USD',totalMinor:1200,age:'current',balanceMinor:1200},
+  {id:'receivable-future',number:'AR-FUTURE',dueDate:'2026-12-19',currency:'EUR',totalMinor:1820,age:'current',balanceMinor:1820},
+];
+const receivablesExcluded=[
+  {id:'receivable-covered',number:'AR-COVERED',dueDate:'2026-12-11',currency:'USD',totalMinor:1975,status:'sent'},
+  {id:'receivable-paid',number:'AR-PAID',dueDate:'2026-11-12',currency:'USD',totalMinor:3380,status:'paid'},
+  {id:'receivable-void',number:'AR-VOID',dueDate:'2026-12-10',currency:'EUR',totalMinor:2580,status:'void'},
+  {id:'receivable-draft',number:'AR-DRAFT',dueDate:'2026-12-20',currency:'USD',totalMinor:4960,status:'draft'},
+];
+let receivablesFixture=null;
+function receivableInvoice(row,tenant){
+  const { id,number,dueDate,currency,totalMinor,clientCompany,status='sent' }=row;
+  const issuedOn=id==='receivable-legacy'||status==='draft'?undefined:'2026-09-01';
+  return { id,number,dueDate,currency,totalMinor,tenantId:tenant,status,clientCompany,issuedOn,
+    clientName:'Synthetic receivables client',clientEmail:'collections@example.invalid',clientAddress:'Synthetic location',
+    issueDate:'2026-09-01',lineItems:[{description:'Synthetic coverage',quantity:1,unitPriceMinor:totalMinor,amountMinor:totalMinor}],
+    subtotalMinor:totalMinor,taxRatePct:0,taxMinor:0,discountMinor:0,notes:'',source:'manual',updatedAt:'2026-12-01T17:00:00Z' };
+}
+function receivablePayment(id,amountMinor,tenant){
+  return { id:id+'-payment',tenantId:tenant,currency:'USD',amountMinor,testMode:false,
+    description:'Synthetic received payment',date:'2026-12-10',category:'Service income',source:'manual',
+    reconciliationStatus:'unreconciled',invoiceMatch:{id:id+'-match',invoiceId:id,matchedAt:'2026-12-10T19:00:00Z',matchedBy:'synthetic'} };
+}
 const forFinanceProject=id=>id===jobDraftInvoiceId||(multipleProjectDrafts&&id===secondJobDraftInvoiceId);
 const workflowTenant='client-chicagoshots', workflowClientId='00000000-0000-4000-8000-000000000130';
 const businessRecordsPath='/api/business-workspaces/records';
@@ -403,6 +433,19 @@ const server=createServer((req,res)=>{
      req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner'&&scope===scopes[0];
    if(verified&&!entry.scopedOverdueRead)return json(403,{ok:false});
    if(verified&&overdueLedgerFault)return json(503,{ok:false,error:'synthetic_ledger_unavailable'});
+   if(receivablesFixture){
+     const { version,empty }=receivablesFixture;
+     const transactions=[receivablePayment('receivable-covered',1975,tenant)];
+     if(!empty){
+       transactions.push(receivablePayment('receivable-legacy',version>=3?7500:4500,tenant));
+       const futureMatch=receivablePayment('receivable-later',1100,tenant);
+       Object.assign(futureMatch.invoiceMatch,{invoiceId:'receivable-legacy',matchedAt:'2026-12-13T06:01:00Z'});
+       transactions.push({...futureMatch,description:'Synthetic later match'});
+       if(version>=3)transactions.push(receivablePayment('receivable-today',1200,tenant));
+     }
+     return ok({ok:true,tenant_id:tenant,...(verified?{payment_evidence_verified:true}:{}),
+       document:{tenantId:tenant,version,transactions}});
+   }
    const partial=studioOverdue[0];
    return ok({ok:true,tenant_id:tenant,...(verified?{payment_evidence_verified:true}:{}),
      document:{tenantId:tenant,version:1,transactions:[
@@ -504,6 +547,12 @@ const server=createServer((req,res)=>{
    entry.scopedInvoiceRead=req.headers['x-phantomforce-business']===workflowTenant&&
      req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner'&&scope===scopes[0];
    if(invoiceReadFault)return json(invoiceReadFault,{ok:false,error:'synthetic_invoice_source_unavailable'});
+   if(receivablesFixture){
+     const { version,empty }=receivablesFixture;
+     const invoices=(empty?receivablesExcluded:[...receivablesExcluded,...receivablesRows.slice().reverse()])
+       .map(row=>receivableInvoice(row,tenant));
+     return ok({ok:true,tenant_id:tenant,tenantId:tenant,version,invoices});
+   }
    return ok({ok:true,tenant_id:tenant,tenantId:tenant,version:1,invoices:[{
    id:jobFinanceInvoiceId,number:'INV-JOB-105',projectId:jobFinanceProjectId,tenantId:tenant,status:'sent',
    clientName:'Synthetic camera client',clientEmail:'job@example.invalid',clientAddress:'Synthetic location',
@@ -760,6 +809,126 @@ async function auditProjectArchive(scope,width,click) {
  results.push({scope,width,route:'business-projects',scenario:'job-accounting-export',health:'passed',screenshot});
 }
 
+async function auditOpenReceivables(scope,width){
+ const node=selector=>`document.querySelector(${JSON.stringify(selector)})`;
+ const aging=node('[data-invoice-aging]');
+ const status=node('[data-invoice-status]');
+ const age=node('[data-invoice-age]');
+ const search=node('[data-invoice-search]');
+ const row=id=>node('[data-saved-invoice="'+id+'"]');
+ const balance=id=>`${row(id)}?.querySelector('[data-invoice-open-balance]')?.textContent`;
+ const rows="Array.from(document.querySelectorAll('[data-saved-invoice]'),row=>row.dataset.savedInvoice)";
+ const listIs=ids=>`JSON.stringify(${rows})===${JSON.stringify(JSON.stringify(ids))}`;
+ const click=selector=>evaluate(node(selector)+'.click()');
+ const change=(control,value,type='change')=>evaluate(`(() => {
+   const field=${control};
+   field.value=${JSON.stringify(value)};
+   field.dispatchEvent(new Event(${JSON.stringify(type)},{bubbles:true}));
+ })()`);
+ const studioShortcut='[data-cs-open-invoice-balances]';
+ const studio=`location.hash==='#page/chicagoshots'&&${node(studioShortcut)}`;
+ const openRoute=`location.hash==='#page/money'&&${status}?.value==='open-balance'`;
+ const refresh=()=>click('[data-act=invoice-overdue-refresh]');
+ const initialIds=receivablesRows.map(row=>row.id);
+ const matchesAmount=(value,currency,amount)=>new RegExp(currency+'\\s*'+amount.replace('.','\\.'),'u').test(value||'');
+ const hasTotals=(usd,eur)=>`(() => {
+   const text=${aging}?.querySelector('.finance-panel-head strong')?.textContent.replace(/\\s+/g,' ');
+   return text?.includes('USD ${usd}')&&text.includes('EUR ${eur}');
+ })()`;
+ const originalTotals=hasTotals('96.77','132.65');
+
+ receivablesFixture={version:2,empty:false};
+ overdueLedgerFault=width===390;
+ try{
+   await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'America/New_York'});
+   await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope});
+   await until(studio,'Studio did not render its Open balances shortcut');
+   const before=calls.length,beforeErrors=pageErrors.length;
+   await click(studioShortcut);
+   await until(openRoute,'Studio did not open Accounting with the Open balance filter selected');
+   if(overdueLedgerFault){
+     const unavailable=node('[data-invoice-open-status][role=alert]');
+     await until(`${unavailable}?.textContent.includes('could not be verified')`,
+       'Failed payment evidence must leave open balances unavailable');
+     assert.ok(await evaluate(`!${aging}&&${rows}.length===0`),
+       'Unverified records show neither aging totals nor invoice rows');
+     await until(`document.activeElement===${status}`,'An unavailable worklist still focuses the native invoice filter');
+     overdueLedgerFault=false;
+     await refresh();
+   }
+   await until(`${openRoute}&&${originalTotals}&&${listIs(initialIds)}`,
+     'Open balances should include future and due-today invoices, ordered by due date and excluding covered, paid, draft and void invoices');
+   await until(`document.activeElement===${status}`,'Open balances focuses the native invoice filter');
+   const bandText=await evaluate(`Object.fromEntries(Array.from(${aging}.querySelectorAll('[data-invoice-age-band]'),
+     band=>[band.dataset.invoiceAgeBand,band.textContent]))`);
+   for(const [band,amounts] of [
+     ['current',[['USD','12.00'],['EUR','18.20']]],
+     ['late-1-30',[['USD','7.77'],['EUR','91.00']]],
+     ['late-31-60',[['EUR','23.45']]],
+     ['late-61-90',[['USD','22.00']]],
+     ['late-91',[['USD','55.00']]],
+   ]){
+     for(const [currency,amount] of amounts)assert.ok(matchesAmount(bandText[band],currency,amount),
+       band+' contains its exact '+currency+' amount');
+   }
+   assert.ok(await evaluate(`${row('receivable-today')}?.querySelector('summary')?.textContent.includes('Due today')&&
+      ${row('receivable-future')}?.querySelector('summary')?.textContent.includes('Due 2026-12-19')`),
+     'Due today differs from a future due date using the Chicago reporting date');
+   assert.ok(matchesAmount(await evaluate(balance('receivable-legacy')),'USD','55.00'),
+     'A legacy sent invoice uses its recorded due date and deducts its matched amount');
+   await evaluate(`${aging}.scrollIntoView({block:'start',behavior:'instant'})`);
+   assert.equal(await evaluate('document.documentElement.scrollWidth-innerWidth'),0,'Open balances fits the viewport');
+   results.push({scope,width,route:'accounting-open-balances',health:'passed',
+     screenshot:await capture('accounting-open-balances-'+width)});
+
+   await change(age,'late-1-30');
+   await until(listIs(['receivable-30-eur','receivable-30-usd']),'Aging filter includes only the selected age band');
+   await change(search,'AR-30-EUR','input');
+   await until(`${listIs(['receivable-30-eur'])}&&${originalTotals}`,
+     'Search narrows the age-filtered worklist while the labeled all-open totals stay fixed');
+   await change(age,'current');
+   await until(`${rows}.length===0&&${originalTotals}`,'An empty filtered worklist is distinct from zero open balances');
+   await change(search,'','input');
+   await until(listIs(['receivable-today','receivable-future']),'The current age band includes due today and future rows');
+   await change(age,'all');
+   await change(search,'Synthetic Legacy Sports Club','input');
+   await until(listIs(['receivable-legacy']),'The open balances list can search the saved client company');
+   await evaluate(`${row('receivable-legacy')}.querySelector('summary').click()`);
+   await until(`${row('receivable-legacy')}?.open&&${row('receivable-legacy')}?.querySelector('[data-act=invoice-record-payment]')`,
+     'The matching saved invoice has its existing Record payment action');
+   await click('[data-saved-invoice=receivable-legacy] [data-act=invoice-record-payment]');
+   await until(`${row('receivable-legacy')}?.querySelector('[data-invoice-record-payment-form]')?.dataset.id==='receivable-legacy'`,
+     'Record payment opens the form on the exact saved invoice');
+   assert.ok(await evaluate(`${row('receivable-legacy')}.querySelector('[data-invoice-matched-amount]')?.textContent.includes('45.00')&&
+     ${row('receivable-legacy')}.querySelector('#invoice-record-payment-balance')?.textContent.includes('55.00')&&
+     !${row('receivable-legacy')}.textContent.includes('Synthetic later match')`),
+     'The expanded payment evidence and correction limit use the same Chicago cutoff as the open balance');
+   await click('[data-saved-invoice=receivable-legacy] [data-act=invoice-record-payment-cancel]');
+   await change(search,'','input');
+
+   receivablesFixture={version:3,empty:false};
+   await refresh();
+   await until(`${hasTotals('54.77','132.65')}&&${listIs(initialIds.filter(id=>id!=='receivable-today'))}`,
+     'An authoritative ledger refresh removes a fully covered invoice and updates mixed currency totals');
+   assert.ok(matchesAmount(await evaluate(balance('receivable-legacy')),'USD','25.00'),
+     'An updated payment changes the exact original saved invoice balance');
+   receivablesFixture={version:4,empty:true};
+   await refresh();
+   await until(`${aging}?.textContent.includes('No open balances')&&${rows}.length===0&&!${node('[data-invoice-open-status]')}`,
+     'A verified empty receivables list reports no open balances');
+   await evaluate('history.back()');
+   await until(studio,'Back from Open balances did not restore Studio');
+   const relevant=calls.slice(before).filter(call=>/^\/api\/(?:invoices|finance)(?:\/|$)/u.test(call.path));
+   assert.ok(relevant.some(call=>call.scopedInvoiceRead)&&relevant.some(call=>call.scopedOverdueRead)&&
+     relevant.every(call=>['GET','HEAD'].includes(call.method)),
+     'Open balances uses verified scoped reads and Cancel never writes an Accounting record');
+   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0,'Open balances has no browser exceptions');
+ }finally{
+   receivablesFixture=null;
+   overdueLedgerFault=false;
+ }
+}
+
 async function exercise(route,name) {
  const output=[];
  for(const [index,selector]of(actionSelectors[route]||[]).entries()){
@@ -880,7 +1049,7 @@ try{
   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
   results.push({scope:'chicagoshots-owner',width,route:'studio-schedule',health:'passed',screenshot});
  }
- if(operatingOverview)for(const width of[390,1440]){
+ if(operatingOverview&&!openReceivables)for(const width of[390,1440]){
   const scope='chicagoshots-owner',beforeErrors=pageErrors.length,beforeJobReport=calls.length;
   multipleProjectDrafts=width===1440;
   websiteMetricsMode='full';
@@ -1480,7 +1649,12 @@ try{
   results.push({scope,width,route:'money',health:'passed',screenshot:await capture('finance-'+width),state:money});
   await evaluate("(()=>{const form=document.querySelector('[data-finance-question]');form.elements.question.value='Review the recorded cash flow';form.requestSubmit();})()");
   await until("document.querySelector('[data-phantomai-chat-input]')?.value.includes('€250.00 net flow')",'Finance did not prefill scoped source context in PhantomBot');
+  await auditOpenReceivables(scope,width);
   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+ }
+ if(openReceivables)for(const width of[390,1440]){
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await auditOpenReceivables('chicagoshots-owner',width);
  }
  if(requestProjectLink)for(const width of [390,1440]){
   const scope='chicagoshots-owner', before=calls.length;

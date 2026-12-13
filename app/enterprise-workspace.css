@@ -429,6 +429,36 @@ html[data-command-os="2040"] body .phantom.command-os-enabled .dashboard-brief-m
 .finance-overview-head h3, .finance-insights h3 { margin: 0 0 6px; }
 .finance-overview-head p { margin: 0; }
 .finance-overview-head label, .finance-panel-head label { color: #bac8d7; font-size: 13px; }
+.finance-open-balance { justify-self: start; margin-block-start: 5px; white-space: normal; }
+.finance-aging {
+  margin-block: 4px 14px;
+  padding: 12px;
+  border: 1px solid var(--pf-workspace-line, #36363d);
+  border-radius: 9px;
+  background: var(--pf-workspace-surface, #18181c);
+}
+.finance-aging :is(h4, p) { margin: 0; }
+.finance-aging .finance-panel-head { margin-bottom: 4px; }
+.finance-aging-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 136px), 1fr));
+  gap: 8px;
+  list-style: none;
+  padding: 0;
+  margin: 10px 0 0;
+}
+.finance-aging-grid li {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  min-width: 0;
+  padding: 8px;
+  border: 1px solid var(--pf-workspace-line, #36363d);
+  border-radius: 6px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+.finance-aging-grid small { color: var(--pf-workspace-muted, #b0aeb6); }
 .accounting-export-dialog {
   --export-surface: var(--pf-workspace-surface, #18181c);
   --export-text: var(--pf-workspace-text, #f5f4f5);

@@ -1,8 +1,10 @@
 import assert from "node:assert/strict";
 import {
+  RECEIVABLE_AGE_BANDS,
   canMatchInvoicePayment,
   invoicePaymentMatchView,
   invoicePaymentViews,
+  openInvoiceReceivables,
   overdueInvoiceBalances,
   renderInvoicePaymentControl,
   renderInvoicePayments,
@@ -226,4 +228,61 @@ assert.equal(overdueInvoiceBalances(collectionsInvoices, [...collectionsLedger, 
 })], collectionsOptions), null);
 assert.equal(overdueInvoiceBalances([], [], collectionsOptions).size, 0);
 
-console.log("Invoice payment evidence, safe record forms, exact cents, eligibility, and retry controls verified.");
+const receivables = openInvoiceReceivables(collectionsInvoices, collectionsLedger, { asOf: overdueAt });
+assert.equal(receivables.today, overdueToday);
+assert.deepEqual([...receivables.items.keys()], ["earlier", "legacy-partial", "same-day", "later", "today", "future"]);
+assert.deepEqual(receivables.items.get("legacy-partial"), { balanceMinor: 8000, ageBand: "late-1-30", daysPastDue: 10 });
+assert.equal(receivables.payments.get("legacy-partial").balanceMinor, 8000, "Expanded payment evidence uses the same date and match cutoff as aging");
+assert.deepEqual(receivables.items.get("today"), { balanceMinor: 12345, ageBand: "current", daysPastDue: 0 });
+assert.deepEqual(receivables.items.get("future"), { balanceMinor: 12345, ageBand: "current", daysPastDue: -2 });
+assert.deepEqual(receivables.totals, new Map([["EUR", 12345], ["USD", 57380]]));
+assert.deepEqual(receivables.bands[0].totals, new Map([["USD", 24690]]));
+assert.deepEqual(receivables.bands[1].totals, new Map([["EUR", 12345], ["USD", 32690]]));
+assert.deepEqual(receivables.bands.map(band => band.count), [2, 4, 0, 0, 0]);
+assert.deepEqual(openInvoiceReceivables(collectionsInvoices, collectionsLedger, {
+  asOf: new Date("2026-12-13T06:00:00Z"),
+}).items.get("today"), { balanceMinor: 12345, ageBand: "late-1-30", daysPastDue: 1 }, "Chicago midnight moves a due-today balance into the first late band");
+
+assert.ok(Object.isFrozen(RECEIVABLE_AGE_BANDS) && RECEIVABLE_AGE_BANDS.every(Object.isFrozen));
+assert.deepEqual(RECEIVABLE_AGE_BANDS.map(band => band.label), [
+  "Due today or later", "1–30 days late", "31–60 days late", "61–90 days late", "91+ days late",
+]);
+const ageBoundaries = [
+  [-30, "current"], [0, "current"], [1, "late-1-30"], [30, "late-1-30"],
+  [31, "late-31-60"], [60, "late-31-60"], [61, "late-61-90"], [90, "late-61-90"], [91, "late-91"],
+];
+const businessDay = Date.parse(`${overdueToday}T00:00:00Z`);
+const aged = ageBoundaries.map(([age]) => collectionsInvoice(
+  `age-${age}`, new Date(businessDay - age * 86_400_000).toISOString().slice(0, 10),
+  { totalMinor: 123, currency: "JPY" },
+));
+const aging = openInvoiceReceivables(aged, [], collectionsOptions);
+assert.deepEqual([...aging.items], [...ageBoundaries].reverse().map(([age, ageBand]) => [
+  `age-${age}`, { balanceMinor: 123, ageBand, daysPastDue: age },
+]));
+assert.deepEqual(aging.bands.map(({ id, count, totals }) => [id, count, totals.get("JPY")]), [
+  ["current", 2, 246], ["late-1-30", 2, 246], ["late-31-60", 2, 246], ["late-61-90", 2, 246], ["late-91", 1, 123],
+]);
+assert.deepEqual(aging.totals, new Map([["JPY", 1107]]), "Legacy minor units stay exact for each currency");
+
+const issuedInvoices = [
+  collectionsInvoice("legacy-sent", "2026-12-16"),
+  collectionsInvoice("issued-today", "2026-12-16", { issuedOn: overdueToday }),
+  collectionsInvoice("future-issued", "2026-12-16", { issuedOn: "2026-12-13" }),
+];
+assert.deepEqual([...openInvoiceReceivables(issuedInvoices, [], collectionsOptions).items.keys()], ["issued-today", "legacy-sent"]);
+assert.equal(openInvoiceReceivables([collectionsInvoice("bad-issued", "2026-12-12", { issuedOn: "2026-02-30" })], [], collectionsOptions), null);
+assert.equal(openInvoiceReceivables([collectionsInvoice("bad-currency", "2026-12-13", { currency: "usd" })], [], collectionsOptions), null);
+assert.equal(openInvoiceReceivables(collectionsInvoices, null, collectionsOptions), null);
+assert.equal(openInvoiceReceivables(null, collectionsLedger, collectionsOptions), null);
+assert.equal(openInvoiceReceivables(collectionsInvoices, [], { ...collectionsOptions, today: "2026-11-31" }), null);
+assert.equal(openInvoiceReceivables(collectionsInvoices, [...collectionsLedger, collectPayment("bad-current-payment", 20, "today", {
+  invoiceMatch: { ...target("today"), matchedAt: "invalid" },
+})], collectionsOptions), null);
+assert.equal(openInvoiceReceivables(collectionsInvoices, [...collectionsLedger, { ...part, amountMinor: 5000 }], collectionsOptions), null);
+const emptyReceivables = openInvoiceReceivables([], [], collectionsOptions);
+assert.equal(emptyReceivables.items.size, 0);
+assert.equal(emptyReceivables.totals.size, 0);
+assert.ok(emptyReceivables.bands.every(band => band.count === 0 && band.totals.size === 0));
+
+console.log("Invoice payment evidence, safe record forms, exact cents, retry controls, and receivables aging verified.");

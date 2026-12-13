@@ -1,8 +1,9 @@
-import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261213-343";
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-343";
+import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261213-344";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-344";
 
 const PAYMENT_CATEGORIES = new Set(["Sales income", "Service income"]);
 const MAX_MINOR = 100_000_000_000;
+const DAY_MS = 86_400_000;
 const CURRENCY = /^[A-Z]{3}$/u;
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
@@ -69,8 +70,7 @@ export function invoicePaymentViews(invoices, transactions) {
   }));
 }
 
-// Collections reports what is due through the current Chicago business day.
-export function overdueInvoiceBalances(invoices, transactions, { today, asOf = new Date() } = {}) {
+function verifiedInvoiceBalances(invoices, transactions, { today, asOf = new Date() } = {}, overdueOnly) {
   const cutoff = asOf?.getTime?.();
   if (!Array.isArray(invoices) || !Array.isArray(transactions) || !Number.isFinite(cutoff)) return null;
   const day = today ?? invoiceIssuanceToday(asOf);
@@ -82,7 +82,11 @@ export function overdueInvoiceBalances(invoices, transactions, { today, asOf = n
     if (!Number.isSafeInteger(invoice.totalMinor) || Math.abs(invoice.totalMinor) > MAX_MINOR) return null;
     if (invoice.totalMinor <= 0) continue;
     if (!validInvoiceIssuedOn(invoice.dueDate, invoice.dueDate)) return null;
-    if (invoice.dueDate >= day) continue;
+    if (overdueOnly && invoice.dueDate >= day) continue;
+    if (!overdueOnly && invoice.issuedOn !== undefined) {
+      if (!validInvoiceIssuedOn(invoice.issuedOn, invoice.issuedOn)) return null;
+      if (invoice.issuedOn > day) continue;
+    }
     if (!recordId(invoice.id) || !recordId(invoice.tenantId) || typeof invoice.currency !== "string" ||
         !CURRENCY.test(invoice.currency) || candidates.has(invoice.id)) return null;
     candidates.set(invoice.id, invoice);
@@ -115,13 +119,49 @@ export function overdueInvoiceBalances(invoices, transactions, { today, asOf = n
   const ordered = [...candidates.values()]
     .sort((first, second) => first.dueDate.localeCompare(second.dueDate) || first.id.localeCompare(second.id));
   const payments = invoicePaymentViews(ordered, eligible);
-  const overdue = new Map();
+  const rows = [];
   for (const invoice of ordered) {
     const payment = payments.get(invoice.id);
     if (!Number.isSafeInteger(payment?.matchedMinor)) return null;
-    if (payment.balanceMinor > 0) overdue.set(invoice.id, payment.balanceMinor);
+    if (payment.balanceMinor > 0) rows.push({ invoice, balanceMinor: payment.balanceMinor });
   }
-  return overdue;
+  return { today: day, rows, payments };
+}
+
+// Collections reports which saved sent invoices are already overdue in Chicago.
+export function overdueInvoiceBalances(invoices, transactions, options) {
+  const report = verifiedInvoiceBalances(invoices, transactions, options, true);
+  return report && new Map(report.rows.map(({ invoice, balanceMinor }) => [invoice.id, balanceMinor]));
+}
+
+export const RECEIVABLE_AGE_BANDS = Object.freeze([
+  { id: "current", label: "Due today or later" },
+  { id: "late-1-30", label: "1–30 days late" },
+  { id: "late-31-60", label: "31–60 days late" },
+  { id: "late-61-90", label: "61–90 days late" },
+  { id: "late-91", label: "91+ days late" },
+].map(band => Object.freeze(band)));
+
+export function openInvoiceReceivables(invoices, transactions, options) {
+  const report = verifiedInvoiceBalances(invoices, transactions, options, false);
+  if (!report) return null;
+  const { today, rows, payments } = report;
+  const businessDay = Date.parse(today + "T00:00:00Z");
+  const items = new Map();
+  const bands = RECEIVABLE_AGE_BANDS.map(band => ({ ...band, count: 0, totals: new Map() }));
+  const totals = new Map();
+  for (const { invoice, balanceMinor } of rows) {
+    const daysPastDue = (businessDay - Date.parse(invoice.dueDate + "T00:00:00Z")) / DAY_MS;
+    const band = bands[Math.max(0, Math.min(bands.length - 1, Math.ceil(daysPastDue / 30)))];
+    const currencyTotal = (totals.get(invoice.currency) ?? 0) + balanceMinor;
+    const bandTotal = (band.totals.get(invoice.currency) ?? 0) + balanceMinor;
+    if (!Number.isSafeInteger(currencyTotal) || !Number.isSafeInteger(bandTotal)) return null;
+    items.set(invoice.id, { balanceMinor, ageBand: band.id, daysPastDue });
+    totals.set(invoice.currency, currencyTotal);
+    band.count++;
+    band.totals.set(invoice.currency, bandTotal);
+  }
+  return { today, items, bands, totals, payments };
 }
 
 const matchStatusLabel = {

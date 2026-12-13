@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - ChicagoShots open invoice balances (build344).** Studio and Accounting open the saved sent-invoice worklist after verifying matched payments. The oldest due dates appear first, with aging filters, separate currency totals, and existing payment actions on exact invoices.
+
 - **December 13, 2026 - Metricool connection recovery in ChicagoShots Studio (build343).** Verified permission and sign-in errors keep authorized saved charts and link to the existing connection settings. A reconnect keeps the selected brand and its eligible reports when the new Metricool grant verifies that exact brand.
 
 - **December 13, 2026 - Dated social measurements and Facebook Reels in ChicagoShots Studio (build342).** A sparse social report shows its latest reported value and date when the weekly headline is unavailable. Reel video views has its own chart and one-click report analysis with the exact Facebook series.

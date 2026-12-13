@@ -1,12 +1,12 @@
 /* Internal review of saved requests. No public form or commercial authoring UI. */
-import { createProjectBookingClient } from './project-booking-settings.js?v=phantom-live-20261213-343';
-import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261213-343';
-import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261213-343';
-import { createProjectHandoffClient, isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261213-343';
-import { renderProjectPricingEvidence } from './project-pricing.js?v=phantom-live-20261213-343';
-import { renderProjectCalendarEvidence } from './project-calendar.js?v=phantom-live-20261213-343';
-import { projectOwnerEscape as esc, projectOwnerNonce as nonce, projectOwnerOpaque as opaque } from './project-owner-client.js?v=phantom-live-20261213-343';
-import { captureOrgCrmScope, fetchOrgCrm } from './orgs.js?v=phantom-live-20261213-343';
+import { createProjectBookingClient } from './project-booking-settings.js?v=phantom-live-20261213-344';
+import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261213-344';
+import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261213-344';
+import { createProjectHandoffClient, isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261213-344';
+import { renderProjectPricingEvidence } from './project-pricing.js?v=phantom-live-20261213-344';
+import { renderProjectCalendarEvidence } from './project-calendar.js?v=phantom-live-20261213-344';
+import { projectOwnerEscape as esc, projectOwnerNonce as nonce, projectOwnerOpaque as opaque } from './project-owner-client.js?v=phantom-live-20261213-344';
+import { captureOrgCrmScope, fetchOrgCrm } from './orgs.js?v=phantom-live-20261213-344';
 
 const mounted = new WeakMap();
 const EVENTS = ['pf:business-switch-start', 'pf:session-change', 'pagehide'];
@@ -60,7 +60,7 @@ function loadStyles(root) {
   const document = root.ownerDocument;
   if (!document?.head) return;
   for (const name of ['project-request-desk', 'project-review', 'project-calendar']) {
-    const href = new URL(`../${name}.css?v=phantom-live-20261213-343`, import.meta.url).href;
+    const href = new URL(`../${name}.css?v=phantom-live-20261213-344`, import.meta.url).href;
     if ([...document.head.querySelectorAll('link[rel="stylesheet"]')].some(link => link.href === href)) continue;
     const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = href; link.dataset.projectRequestStyle = name; document.head.append(link);
   }
