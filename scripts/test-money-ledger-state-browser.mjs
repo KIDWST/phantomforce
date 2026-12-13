@@ -1,6 +1,6 @@
 /* Actual Accounting renderer, isolated static assets and synthetic ledger only. */
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { existsSync,mkdirSync,readFileSync,writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -11,9 +11,11 @@ const chromePath=[process.env.CHROME_PATH,'C:/Program Files/Google/Chrome/Applic
 const token=readFileSync(path.join(root,'app/js/workspaces.js'),'utf8').match(/store\.js\?v=([^"]+)/u)[1],tenant='client-chicagoshots',calls=[],blocked=[],errors=[],pause=ms=>new Promise(r=>setTimeout(r,ms));
 let loseInvoiceResponse=false,loseMatchResponse=false,holdMatch=false,releaseMatch=null;
 let loseIssueResponse=false,holdIssue=false,releaseIssue=null,invoiceVersion=1;
+let holdReceiptFile=false,releaseReceiptFile=null;
 const invoiceAttempts=new Map();
 const matchAttempts=new Map();
 const issueAttempts=new Map();
+const receiptFiles=new Map(),receiptFileReads=[];
 let mode='error',connection='configuration_required',failWrite=false,hold=null,finish=null,rows=[],version=0,invoices=[],invoiceMode='ready',invoiceDenial=null,origin,browser,cdp,checks=0;
 const check=(v,n)=>{assert.ok(v,n);checks++;};
 const documentFor=t=>({schemaVersion:1,tenantId:t,version,transactions:rows.filter(r=>r.tenantId===t),updatedAt:new Date().toISOString(),summary:{},importBatches:[],audit:[]});
@@ -24,6 +26,7 @@ const secondPaymentId='00000000-0000-4000-8000-000000000905';
 const smallInvoiceId='00000000-0000-4000-8000-000000000906';
 const otherTenant='other-synthetic-business';
 const matchPath=id=>'/api/finance/transactions/'+id+'/invoice-match';
+const receiptPath=id=>'/api/finance/transactions/'+id+'/receipt';
 const issuePath=id=>'/api/invoices/'+id+'/issue';
 const invoiceDocument=t=>({tenantId:t,version:invoiceVersion,invoices:invoices.filter(row=>row.tenantId===t)});
 const mutableCalls=since=>calls.slice(since).filter(call=>!['GET','HEAD'].includes(call.method));
@@ -95,9 +98,38 @@ const server=createServer(async(req,res)=>{const u=new URL(req.url,'http://local
   const row=rows.find(r=>r.tenantId===t&&r.id===receiptRoute[1]);
   if(!row)return json(404,{ok:false});
   if((row.receipt?.id??null)!==body.expected_receipt_id)return json(409,{ok:false,error:'The receipt changed.'});
-  row.receipt={id:randomUUID(),reference:body.reference,url:body.url};
+  let attachment=row.receipt?.attachment;
+  if(body.attachment===null){
+   attachment=undefined;
+   receiptFiles.delete(row.id);
+  }else if(body.attachment){
+   const file=body.attachment,bytes=Buffer.from(file.content_base64,'base64');
+   attachment={fileName:file.file_name,mediaType:file.media_type,byteLength:bytes.length,sha256:createHash('sha256').update(bytes).digest('hex')};
+   receiptFiles.set(row.id,bytes);
+  }
+  row.receipt={id:randomUUID(),reference:body.reference,url:body.url,savedAt:new Date().toISOString(),savedBy:'synthetic',
+   ...(attachment?{attachment}:{})};
   version++;
   return json(200,{ok:true,tenant_id:t,receipt:row.receipt,document:documentFor(t)});
+ }
+ const receiptFileRoute=/^\/api\/finance\/transactions\/([^/]+)\/receipt\/file$/u.exec(u.pathname);
+ if(receiptFileRoute&&req.method==='GET'){
+  const id=decodeURIComponent(receiptFileRoute[1]),receiptId=u.searchParams.get('receipt_id');
+  const authorized=/^Bearer synthetic-token-/u.test(req.headers.authorization||'')&&req.headers.authorization!=='Bearer synthetic-token-receipt-reader';
+  receiptFileReads.push({id,tenant:t,receiptId,authorized});
+  if(!authorized||t!==tenant)return json(403,{ok:false});
+  const saved=rows.find(row=>row.tenantId===t&&row.id===id&&row.receipt?.id===receiptId)?.receipt?.attachment;
+  const bytes=receiptFiles.get(id);
+  if(!saved||!bytes)return json(404,{ok:false});
+  const send=()=>{
+   if(res.destroyed)return;
+   res.writeHead(200,{'content-type':saved.mediaType,'content-length':bytes.length,'cache-control':'private, no-store',
+    'x-content-type-options':'nosniff','content-disposition':`attachment; filename*=UTF-8''${encodeURIComponent(saved.fileName)}`});
+   res.end(bytes);
+  };
+  if(holdReceiptFile){holdReceiptFile=false;releaseReceiptFile=send;}
+  else send();
+  return;
  }
  const paymentMatchRoute=/^\/api\/finance\/transactions\/([^/]+)\/invoice-match$/u.exec(u.pathname);
  if(paymentMatchRoute&&req.method==='PATCH'){
@@ -154,6 +186,10 @@ const issueOpen=id=>`document.querySelector('[data-act="invoice-issue-open"][dat
 const setIssuedOn=value=>evaluate(`const date=${issueForm}.elements.issuedOn;date.value=${JSON.stringify(value)};
    date.dispatchEvent(new Event('input',{bubbles:true}));date.dispatchEvent(new Event('change',{bubbles:true}));`);
 const submitIssue=()=>evaluate(`${issueForm}.requestSubmit()`);
+const receiptForm="document.querySelector('[data-finance-receipt-form]')";
+const transactionReceiptButton=(action,id)=>`document.querySelector('[data-act="${action}"][data-id="${id}"]')`;
+const receiptDownload=id=>`document.querySelector('[data-finance-receipt-download="${id}"]')`;
+const invoiceReceiptDownload=id=>`document.querySelector('[data-invoice-payment-receipt-download="${id}"]')`;
 async function visit(width=390){await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/qa'});await until("!!document.querySelector('.finance-shell')");}
 async function screenshot(name){check(await evaluate('document.documentElement.scrollWidth<=innerWidth+1'),name+' fits width');const shot=await cdp.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});writeFileSync(path.join(artifacts,name+'.png'),Buffer.from(shot.data,'base64'));}
 async function submit(){await evaluate("const f=document.querySelector('[data-finance-form]');for(const[k,v]of Object.entries({description:'Exact draft & equipment',amount:'123.45',account:'Production account'})){f.elements[k].value=v;f.elements[k].dispatchEvent(new Event('input',{bubbles:true}));}f.requestSubmit()");}
@@ -396,5 +432,100 @@ try{
    mutableCalls(switchedIssueStart)[0].path===issuePath(secondIssueId),
    'The late issue response and stale form cannot populate another business or issue that invoice again');
 
+ const receiptName='Studio deposit receipt.png',receiptMedia='image/png';
+ const receiptContent='iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+ const receiptBytes=Buffer.from(receiptContent,'base64');
+ const receiptMetadata={fileName:receiptName,mediaType:receiptMedia,byteLength:receiptBytes.length,sha256:createHash('sha256').update(receiptBytes).digest('hex')};
+ const receiptEdit=transactionReceiptButton('receipt-edit',secondPaymentId);
+ const originalCash=secondPayment.amountMinor,originalMatch=secondPayment.invoiceMatch.id,originalNumber=invoices.length;
+ await evaluate(`qa.tenant='${tenant}';qa.identity='receipt-owner';qa.mount()`);await ready();
+ await until(`!!${receiptEdit}`);
+ await evaluate(`${receiptEdit}.click()`);
+ await until(`!!${receiptForm}?.querySelector('[data-finance-receipt-file-input]')`);
+ const receiptWriteStart=calls.length;
+ await evaluate(`const input=${receiptForm}.querySelector('[data-finance-receipt-file-input]');
+   const bytes=Uint8Array.from(atob(${JSON.stringify(receiptContent)}),value=>value.charCodeAt(0));
+   const transfer=new DataTransfer();
+   transfer.items.add(new File([bytes],${JSON.stringify(receiptName)},{type:${JSON.stringify(receiptMedia)}}));
+   input.files=transfer.files; input.dispatchEvent(new Event('change',{bubbles:true}));`);
+ await until(`!${receiptForm}.querySelector('[type=submit]').disabled`);
+ failWrite=true;
+ await evaluate(`${receiptForm}.requestSubmit()`);
+ await until(`!!${receiptForm}?.querySelector('[role=alert]')`);
+ check(mutableCalls(receiptWriteStart).length===1&&
+   await evaluate(`${receiptForm}.textContent.includes(${JSON.stringify(receiptName)})`),
+   'A failed receipt upload keeps the originally chosen file available for retry');
+ await evaluate(`${receiptForm}.requestSubmit()`);
+ await until(`!!${receiptDownload(secondPaymentId)}`);
+ const attachmentWrites=mutableCalls(receiptWriteStart);
+ check(attachmentWrites.length===2&&attachmentWrites.every(call=>call.method==='PATCH'&&call.path===receiptPath(secondPaymentId)&&call.tenant===tenant)&&
+   JSON.stringify(attachmentWrites[0].body)===JSON.stringify(attachmentWrites[1].body)&&
+   attachmentWrites[1].body.reference===receiptName&&
+   JSON.stringify(attachmentWrites[1].body.attachment)===JSON.stringify({file_name:receiptName,media_type:receiptMedia,content_base64:receiptContent})&&
+   JSON.stringify(secondPayment.receipt?.attachment)===JSON.stringify(receiptMetadata)&&
+   secondPayment.amountMinor===originalCash&&secondPayment.invoiceMatch.id===originalMatch&&invoices.length===originalNumber,
+   'A file alone saves using its filename as the reference, replays identical file bytes, and leaves accounting values intact');
+
+ const revisedReference='Second installment deposit proof',metadataEditStart=calls.length;
+ await evaluate(`${receiptEdit}.click();const entry=${receiptForm}.elements.reference;
+   entry.value=${JSON.stringify(revisedReference)};entry.dispatchEvent(new Event('input',{bubbles:true}));${receiptForm}.requestSubmit();`);
+ await until(`!${receiptForm}`);
+ const metadataEdit=mutableCalls(metadataEditStart);
+ check(metadataEdit.length===1&&metadataEdit[0].body.reference===revisedReference&&!Object.hasOwn(metadataEdit[0].body,'attachment')&&
+   JSON.stringify(secondPayment.receipt?.attachment)===JSON.stringify(receiptMetadata),
+   'Editing only receipt text omits attachment and preserves the stored file');
+ await visit();await ready();
+ await until(`!!${receiptDownload(secondPaymentId)}`);
+ await evaluate(`const anchorClick=HTMLAnchorElement.prototype.click,makeUrl=URL.createObjectURL.bind(URL);
+   qa.receiptDownloads=[];qa.receiptBlobs=new Map();
+   URL.createObjectURL=blob=>{const url=makeUrl(blob);qa.receiptBlobs.set(url,blob);return url;};
+   HTMLAnchorElement.prototype.click=function(){
+     const blob=qa.receiptBlobs.get(this.href);
+     if(!blob) return anchorClick.call(this);
+     const name=this.download;
+     void blob.arrayBuffer().then(buffer=>qa.receiptDownloads.push({
+       name,type:blob.type,content:btoa(String.fromCharCode(...new Uint8Array(buffer))),
+     }));
+   };`);
+ const downloadStart=calls.length,readStart=receiptFileReads.length,currentReceiptId=secondPayment.receipt.id;
+ await evaluate(`${receiptDownload(secondPaymentId)}.click()`);
+ await until("qa.receiptDownloads.length===1");
+ await until(`!!${invoiceReceiptDownload(secondPaymentId)}`);
+ await evaluate(`${invoiceRow(targetInvoiceId)}.open=true;${invoiceReceiptDownload(secondPaymentId)}.click()`);
+ await until("qa.receiptDownloads.length===2");
+ const expectedFile={name:receiptName,type:receiptMedia,content:receiptContent};
+ check(JSON.stringify(await evaluate("qa.receiptDownloads"))===JSON.stringify([expectedFile,expectedFile])&&
+   mutableCalls(downloadStart).length===0&&receiptFileReads.length===readStart+2&&
+   receiptFileReads.slice(readStart).every(read=>read.id===secondPaymentId&&read.tenant===tenant&&read.receiptId===currentReceiptId&&read.authorized),
+   'After reopening Accounting, transaction and matched invoice download identical bytes, MIME and name through authenticated receipt reads');
+ await screenshot('invoice-receipt-file-390');
+
+ holdReceiptFile=true;
+ await evaluate(`qa.oldReceiptDownload=${receiptDownload(secondPaymentId)};qa.oldReceiptDownload.click()`);
+ for(let i=0;i<100&&!releaseReceiptFile;i++)await pause(20);
+ check(typeof releaseReceiptFile==='function','Fixture holds the protected file response while the active business changes');
+ const pendingReceiptReads=receiptFileReads.length;
+ await evaluate(`qa.tenant='${otherTenant}';qa.identity='receipt-other-owner';qa.mount()`);await ready();
+ releaseReceiptFile();releaseReceiptFile=null;
+ await evaluate("qa.oldReceiptDownload.click()");
+ await pause(100);
+ check(await evaluate(`qa.receiptDownloads.length===2&&!${receiptDownload(secondPaymentId)}`)&&receiptFileReads.length===pendingReceiptReads,
+   'A delayed receipt file and stale control cannot deliver a blob or start another read in the new business');
+ await evaluate(`qa.tenant='${tenant}';qa.identity='receipt-reader';qa.role='member';qa.mount()`);await ready();
+ await until(`!!${invoiceRow(targetInvoiceId)}`);
+ check(await evaluate(`!${receiptDownload(secondPaymentId)}&&!${invoiceReceiptDownload(secondPaymentId)}&&!${receiptEdit}`),
+   'Read-only users do not get private file download or receipt edit controls');
+ await evaluate("qa.identity='receipt-owner-detach';qa.role='owner';qa.mount()");await ready();
+ await until(`!!${receiptDownload(secondPaymentId)}`);
+ const detachStart=calls.length;
+ await evaluate(`${receiptEdit}.click();${receiptForm}.querySelector('[data-finance-receipt-remove-file]').click();`);
+ await until(`${receiptForm}?.querySelector('[data-finance-receipt-remove-file]')?.checked`);
+ await evaluate(`${receiptForm}.requestSubmit()`);
+ await until(`!${receiptDownload(secondPaymentId)}&&!${receiptForm}`);
+ const detach=mutableCalls(detachStart);
+ check(detach.length===1&&detach[0].body.attachment===null&&!secondPayment.receipt.attachment&&
+   secondPayment.receipt.reference===revisedReference&&secondPayment.amountMinor===originalCash&&secondPayment.invoiceMatch.id===originalMatch,
+   'Explicit attachment removal keeps the receipt reference and match while removing the stored file');
+
  check(blocked.length===0&&errors.length===0,'No external requests or execution errors');console.log(JSON.stringify({ok:true,checks,artifacts,syntheticOnly:true,providerRequests:0,realLedgerWrites:0,payments:0}));
-}catch(error){if(cdp)try{await screenshot('failure');}catch{}throw error;}finally{cdp?.close();browser?.kill();server.close();}
+}catch(error){if(cdp)try{await screenshot('failure');}catch{}throw error;}finally{releaseReceiptFile?.();cdp?.close();browser?.kill();server.close();}

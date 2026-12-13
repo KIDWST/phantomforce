@@ -682,6 +682,7 @@ import {
 } from "./crm/crm-lifecycle.js";
 import {
   addFinanceTransaction,
+  getCurrentFinanceReceiptFile,
   getFinanceLedger,
   importFinanceTransactions,
   publicFinanceLedger,
@@ -690,6 +691,7 @@ import {
   setFinanceInvoiceMatch,
   voidFinanceTransaction,
 } from "./finance/finance-ledger-store.js";
+import { FinanceReceiptAttachmentInput, financeReceiptUploadBodyLimit, receiptAttachmentDisposition } from "./finance/finance-receipt-files.js";
 import {
   InvoiceStoreError,
   createInvoice,
@@ -860,6 +862,11 @@ const FinanceReceiptReferenceSchema = z.object({
   expected_receipt_id: z.string().uuid().nullable(),
   reference: z.string().trim().min(1).max(200),
   url: z.string().trim().max(2048).nullable(),
+  attachment: FinanceReceiptAttachmentInput.nullable().optional(),
+}).strict();
+const FinanceReceiptFileQuery = z.object({
+  tenant_id: FinanceReceiptReferenceSchema.shape.tenant_id,
+  receipt_id: z.string().uuid(),
 }).strict();
 const FinanceInvoiceMatchSchema = z.object({
   tenant_id: z.string().min(1).max(80).regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/u),
@@ -1969,13 +1976,15 @@ app.post("/api/finance/transactions/:transactionId/reconcile", async (request, r
   }
 });
 
-app.patch("/api/finance/transactions/:transactionId/receipt", async (request, reply) => {
-  reply.header("Cache-Control", "private, no-store");
+app.patch("/api/finance/transactions/:transactionId/receipt", {
+  bodyLimit: financeReceiptUploadBodyLimit,
+  onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+}, async (request, reply) => {
   const session = requireAccessSession(request, reply);
   if (!session) return reply;
   const params = FinanceTransactionParamsSchema.safeParse(request.params ?? {});
   const parsed = FinanceReceiptReferenceSchema.safeParse(request.body ?? {});
-  if (!params.success || !parsed.success) return reply.status(400).send({ ok: false, error: "Check the receipt reference and link." });
+  if (!params.success || !parsed.success) return reply.status(400).send({ ok: false, error: "Check the receipt reference, link, and attached file." });
   const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
   if (tenantId !== parsed.data.tenant_id || !canManageWorkspaceModules(session, tenantId)) {
     return reply.status(403).send({ ok: false, error: "Owner or admin access is required to save a receipt reference." });
@@ -1983,7 +1992,7 @@ app.patch("/api/finance/transactions/:transactionId/receipt", async (request, re
   try {
     const result = await saveFinanceReceiptReference({
       tenantId, actor: session.userId || session.id, transactionId: params.data.transactionId,
-      expectedReceiptId: parsed.data.expected_receipt_id, reference: parsed.data.reference, url: parsed.data.url,
+      expectedReceiptId: parsed.data.expected_receipt_id, reference: parsed.data.reference, url: parsed.data.url, attachment: parsed.data.attachment,
     });
     return { ok: true, tenant_id: tenantId, receipt: result.result.receipt, document: publicFinanceLedger(result.document), ...workspaceRecordSafety };
   } catch (error) {
@@ -1992,7 +2001,38 @@ app.patch("/api/finance/transactions/:transactionId/receipt", async (request, re
     if (reason === "receipt_conflict") return reply.status(409).send({ ok: false, error: "The receipt changed. Refresh the ledger before editing again." });
     if (reason === "invalid_receipt_reference") return reply.status(400).send({ ok: false, error: "Enter a receipt reference of up to 200 characters." });
     if (reason === "invalid_receipt_url") return reply.status(400).send({ ok: false, error: "Use an HTTPS receipt link without a username or password." });
+    if (reason === "invalid_receipt_attachment") return reply.status(400).send({ ok: false, error: "Attach a valid PDF, JPEG, PNG, or WebP file with its matching filename extension." });
+    if (reason === "receipt_attachment_too_large") return reply.status(413).send({ ok: false, error: "Receipt files must be 5 MiB or smaller." });
     return reply.status(503).send({ ok: false, error: "The receipt reference could not be confirmed. Refresh the ledger to check before retrying." });
+  }
+});
+
+app.get("/api/finance/transactions/:transactionId/receipt/file", {
+  onRequest: async (_request, reply) => {
+    reply.header("Cache-Control", "private, no-store").header("X-Content-Type-Options", "nosniff");
+  },
+}, async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const params = FinanceTransactionParamsSchema.safeParse(request.params ?? {});
+  const parsed = FinanceReceiptFileQuery.safeParse(request.query ?? {});
+  if (!params.success || !parsed.success) return reply.status(400).send({ ok: false, error: "Choose a current receipt file." });
+  const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
+  if (tenantId !== parsed.data.tenant_id || !canManageWorkspaceModules(session, tenantId)) {
+    return reply.status(403).send({ ok: false, error: "Owner or admin access is required to download a receipt file." });
+  }
+  try {
+    const { attachment, bytes } = await getCurrentFinanceReceiptFile({
+      tenantId, transactionId: params.data.transactionId, receiptId: parsed.data.receipt_id,
+    });
+    return reply.type(attachment.mediaType)
+      .header("Content-Disposition", receiptAttachmentDisposition(attachment))
+      .header("Content-Length", attachment.byteLength)
+      .send(bytes);
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "";
+    if (reason === "receipt_attachment_not_found") return reply.status(404).send({ ok: false, error: "Current receipt file not found." });
+    return reply.status(503).send({ ok: false, error: "The receipt file is unavailable." });
   }
 });
 

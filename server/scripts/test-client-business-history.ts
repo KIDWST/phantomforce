@@ -71,8 +71,10 @@ try {
     return transactionId;
   }
   const paymentId = await match("PRIVATE_DESCRIPTION", 10_000, "2030-04-04");
-  await saveFinanceReceiptReference({
+  const savedReceipt = await saveFinanceReceiptReference({
     ...ledgerScope, transactionId: paymentId, expectedReceiptId: null, reference: "Studio receipt", url: "https://example.test/receipt",
+    attachment: { file_name: "Studio receipt.pdf", media_type: "application/pdf",
+      content_base64: Buffer.from("%PDF-1.7\n%%EOF\n").toString("base64") },
   });
   await match("Future payment", 2_000, "2030-04-05");
   const voidedPayment = await match("Voided payment", 1_000, "2030-04-04");
@@ -91,7 +93,10 @@ try {
   assert.deepEqual(history.invoices?.find(row => row.id === invoiceId), {
     id: invoiceId, number: first.result.invoice.number, issueDate: "2030-04-02", dueDate: "2030-04-30",
     status: "draft", totalMinor: 25_000, currency: "USD", matchedMinor: 10_000, balanceMinor: 15_000,
-    payments: [{ id: paymentId, date: "2030-04-04", amountMinor: 10_000, receipt: { reference: "Studio receipt", url: "https://example.test/receipt" } }],
+    payments: [{ id: paymentId, date: "2030-04-04", amountMinor: 10_000, receipt: {
+      id: savedReceipt.result.receipt.id, reference: "Studio receipt", url: "https://example.test/receipt",
+      attachment: savedReceipt.result.receipt.attachment,
+    } }],
   });
   const paid = history.invoices?.find(row => row.id === paidId);
   assert.deepEqual([paid?.matchedMinor, paid?.balanceMinor, paid?.payments], [0, 25_000, []]);

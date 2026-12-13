@@ -367,7 +367,14 @@ async function proxyToApi(req, res) {
     for (const [name,value] of Object.entries({"cache-control":"private, no-store","referrer-policy":"no-referrer","x-frame-options":"DENY","content-security-policy":"default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"})) res.setHeader(name,value);
   }
   const metaWebhook = req.method === "POST" && /^\/api\/native-meta\/callbacks\/[1-9][0-9]{0,79}\/webhook$/u.test(apiPath);
-  const bodyLimit = stripeWebhook ? stripeWebhookBodyLimit : metaWebhook ? 8 * 1024 * 1024 : 6_000_000;
+  const receiptPath = /^\/api\/finance\/transactions\/[^/]{1,360}\/receipt(?:\/file)?$/u.test(apiPath);
+  const receiptUpload = req.method === "PATCH" && receiptPath && apiPath.endsWith("/receipt");
+  if (receiptPath) {
+    res.setHeader("cache-control", "private, no-store");
+    res.setHeader("x-content-type-options", "nosniff");
+  }
+  // A 5 MiB receipt expands to nearly 7 MB as base64 JSON.
+  const bodyLimit = stripeWebhook ? stripeWebhookBodyLimit : metaWebhook ? 8 * 1024 * 1024 : receiptUpload ? 7 * 1024 * 1024 : 6_000_000;
   const headers = { ...req.headers };
   if (stripeWebhook) {
     // The buffered body gets its own framing from fetch. Stripe needs only its signature and content type.
@@ -382,8 +389,9 @@ async function proxyToApi(req, res) {
   }
   delete headers.host;
   delete headers["content-length"];
+  if (receiptUpload) delete headers["transfer-encoding"];
 
-  const declaredOversize = stripeWebhook && Number(req.headers["content-length"]) > bodyLimit;
+  const declaredOversize = (stripeWebhook || receiptUpload) && Number(req.headers["content-length"]) > bodyLimit;
   const body = declaredOversize ? null
     : req.method === "GET" || req.method === "HEAD" ? undefined
       : await readRequestBody(req, bodyLimit).catch(() => null);
@@ -400,7 +408,7 @@ async function proxyToApi(req, res) {
   });
   const relay = async (upstream) => {
     const responseHeaders = { ...Object.fromEntries(upstream.headers), ...securityHeaders(), ...res.getHeaders() };
-    responseHeaders["cache-control"] = "no-store";
+    responseHeaders["cache-control"] = receiptPath ? "private, no-store" : "no-store";
     if (metaApi) responseHeaders["referrer-policy"] = "no-referrer";
     if (genericSocialCallback) { responseHeaders["referrer-policy"] = "no-referrer"; responseHeaders["x-frame-options"] = "DENY"; }
     res.writeHead(upstream.status, responseHeaders);

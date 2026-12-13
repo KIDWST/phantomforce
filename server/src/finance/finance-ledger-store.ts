@@ -2,6 +2,10 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  prepareReceiptAttachment, readReceiptAttachmentFile, readReceiptAttachmentMetadata, sameReceiptAttachment,
+  writeReceiptAttachmentFile, type FinanceReceiptAttachment, type ReceiptAttachmentInput,
+} from "./finance-receipt-files.js";
 import { getInvoiceDocument } from "./invoice-store.js";
 
 export type FinanceSource = "manual" | "file_import" | "provider_sync";
@@ -12,6 +16,7 @@ export type FinanceReceiptReference = {
   url: string | null;
   savedAt: string;
   savedBy: string;
+  attachment?: FinanceReceiptAttachment;
 };
 
 export type FinanceInvoiceMatch = {
@@ -121,8 +126,11 @@ function readReceipt(value: unknown): FinanceReceiptReference | undefined {
   if (typeof value.url !== "string" && value.url !== null) return;
   const reference = cleanText(value.reference, 200);
   if (!reference || !Number.isFinite(Date.parse(value.savedAt))) return;
-  try { return { id: value.id, reference, url: receiptUrl(value.url), savedAt: value.savedAt, savedBy: value.savedBy }; }
+  let url;
+  try { url = receiptUrl(value.url); }
   catch { return; }
+  const attachment = readReceiptAttachmentMetadata(value.attachment);
+  return { id: value.id, reference, url, savedAt: value.savedAt, savedBy: value.savedBy, ...(attachment ? { attachment } : {}) };
 }
 
 function readInvoiceMatch(value: unknown): FinanceInvoiceMatch {
@@ -428,7 +436,7 @@ export async function reconcileFinanceTransaction(options: { tenantId: string; a
   }, options.root);
 }
 
-/** A receipt reference adds supporting evidence to an existing ledger entry. */
+/** Replace receipt details after verifying the prepared file and current ledger receipt. */
 export async function saveFinanceReceiptReference(options: {
   tenantId: string;
   actor: string;
@@ -436,23 +444,48 @@ export async function saveFinanceReceiptReference(options: {
   expectedReceiptId: string | null;
   reference: string;
   url: string | null;
+  attachment?: ReceiptAttachmentInput | null;
   root?: string;
 }) {
   const reference = cleanText(options.reference, 200);
   if (!reference || options.reference.length > 200 || /[\u0000-\u001f\u007f]/u.test(options.reference)) throw new Error("invalid_receipt_reference");
   const url = receiptUrl(options.url);
-  return mutate(options.tenantId, options.actor, (document) => {
+  const replacement = options.attachment ? prepareReceiptAttachment(options.attachment) : undefined;
+  return mutate(options.tenantId, options.actor, async (document) => {
     if (document.tenantId !== options.tenantId) throw new Error("ledger_tenant_mismatch");
     const transaction = document.transactions.find(row => row.id === options.transactionId && !row.voidedAt && !row.testMode);
     if (!transaction) throw new Error("transaction_not_found");
     const receipt = transaction.receipt;
-    if (receipt?.reference === reference && receipt.url === url) return { receipt, changed: false };
-    if ((receipt?.id ?? null) !== options.expectedReceiptId) throw new Error("receipt_conflict");
-    const saved = { id: randomUUID(), reference, url, savedAt: new Date().toISOString(), savedBy: options.actor };
+    const attachment = options.attachment === undefined ? receipt?.attachment : replacement?.metadata;
+    const unchanged = receipt?.reference === reference && receipt.url === url && sameReceiptAttachment(receipt.attachment, attachment);
+    if (!unchanged && (receipt?.id ?? null) !== options.expectedReceiptId) throw new Error("receipt_conflict");
+    if (replacement) await writeReceiptAttachmentFile(financeLedgerRoot(options.root), document.tenantId, replacement);
+    if (unchanged) return { receipt, changed: false };
+    const saved = { id: randomUUID(), reference, url, savedAt: new Date().toISOString(), savedBy: options.actor,
+      ...(attachment ? { attachment } : {}) };
     transaction.receipt = saved;
-    audit(document, options.actor, transaction.id, "transaction_receipt_saved", "Saved supporting receipt reference.");
+    const summary = replacement ? "Saved supporting receipt file." : receipt?.attachment && !attachment
+      ? "Removed supporting receipt file." : "Saved supporting receipt reference.";
+    audit(document, options.actor, transaction.id, "transaction_receipt_saved", summary);
     return { receipt: saved, changed: true };
   }, options.root, result => !result.changed);
+}
+
+export async function getCurrentFinanceReceiptFile(options: {
+  tenantId: string;
+  transactionId: string;
+  receiptId: string;
+  root?: string;
+}) {
+  return withTenantLock(options.tenantId, async () => {
+    const ledger = await getFinanceLedger(options.tenantId, "system", options.root, { strictScope: true });
+    if (ledger.tenantId !== options.tenantId) throw new Error("ledger_tenant_mismatch");
+    const transaction = ledger.transactions.find(row => row.id === options.transactionId && !row.voidedAt && !row.testMode);
+    const receipt = transaction?.receipt;
+    if (!receipt?.attachment || receipt.id !== options.receiptId) throw new Error("receipt_attachment_not_found");
+    const bytes = await readReceiptAttachmentFile(financeLedgerRoot(options.root), ledger.tenantId, receipt.attachment);
+    return { attachment: receipt.attachment, bytes };
+  });
 }
 
 export function isSavedCustomerPayment(transaction: FinanceTransaction) {

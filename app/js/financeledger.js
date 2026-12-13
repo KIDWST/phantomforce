@@ -1,4 +1,4 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261212-316";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261212-317";
 
 const authHeaders = (json = false) => {
   const token = session.token();
@@ -57,12 +57,92 @@ export async function reconcileFinanceLedgerTransaction(transactionId, status = 
   });
 }
 
-export async function saveFinanceReceiptReference(transactionId, { receiptId, reference, url }) {
+const receiptFileLimit = 5 * 1024 * 1024;
+const receiptMediaTypes = Object.freeze({
+  pdf: "application/pdf",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  png: "image/png",
+  webp: "image/webp",
+});
+
+function receiptFileType(name) {
+  if (typeof name !== "string" || name.length > 180 || /[\\/:*?"<>|\u0000-\u001f\u007f-\u009f\u202a-\u202e\u2066-\u2069\ud800-\udfff]/u.test(name)) return null;
+  const extension = /^.+\.([a-z]+)$/iu.exec(name.trimEnd())?.[1].toLowerCase();
+  return Object.hasOwn(receiptMediaTypes, extension) ? receiptMediaTypes[extension] : null;
+}
+
+export function financeReceiptAttachmentView(value) {
+  const mediaType = receiptFileType(value?.fileName);
+  if (!mediaType || mediaType !== value.mediaType ||
+      !Number.isSafeInteger(value.byteLength) || value.byteLength < 1 || value.byteLength > receiptFileLimit ||
+      typeof value.sha256 !== "string" || !/^[0-9a-f]{64}$/u.test(value.sha256)) return null;
+  const { fileName, byteLength, sha256 } = value;
+  return { fileName, mediaType, byteLength, sha256 };
+}
+
+export function validateFinanceReceiptFile(file) {
+  const mediaType = receiptFileType(file.name);
+  if (!mediaType) {
+    throw new Error("Choose a PDF, JPEG, PNG, or WebP file.");
+  }
+  if (!file.size || file.size > receiptFileLimit) throw new Error("Choose a receipt file up to 5 MiB.");
+  return mediaType;
+}
+
+async function receiptFileHash(bytes) {
+  if (!globalThis.crypto?.subtle) return null;
+  const digest = await globalThis.crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export async function encodeFinanceReceiptFile(file) {
+  const mediaType = validateFinanceReceiptFile(file);
+  const bytes = new Uint8Array(await file.arrayBuffer());
+  let binary = "";
+  for (let offset = 0; offset < bytes.length; offset += 8192) {
+    binary += String.fromCharCode(...bytes.subarray(offset, offset + 8192));
+  }
+  return {
+    attachment: { file_name: file.name, media_type: mediaType, content_base64: btoa(binary) },
+    sha256: await receiptFileHash(bytes),
+  };
+}
+
+export async function readFinanceReceiptFile(transactionId, receipt, tenant) {
+  const metadata = financeReceiptAttachmentView(receipt?.attachment);
+  if (!metadata || tenant !== currentTenantId()) throw new Error("This receipt is unavailable in the current workspace.");
+  const query = new URLSearchParams({ tenant_id: tenant, receipt_id: receipt.id });
+  const response = await fetch(
+    "/api/finance/transactions/" + encodeURIComponent(transactionId) + "/receipt/file?" + query,
+    { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(25000), headers: authHeaders() },
+  );
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw new Error(friendlyBackendError(response.status, payload?.error, {
+      authMessage: "Sign in to download this receipt.", fallbackPrefix: "Receipt download failed",
+    }));
+  }
+  if (response.headers.get("Content-Type") !== metadata.mediaType) throw new Error("The saved receipt file could not be verified.");
+  const blob = await response.blob();
+  if (blob.size !== metadata.byteLength) throw new Error("The saved receipt file could not be verified.");
+  const digest = await receiptFileHash(await blob.arrayBuffer());
+  if (digest && digest !== metadata.sha256) {
+    throw new Error("The saved receipt file could not be verified.");
+  }
+  return blob;
+}
+
+export async function saveFinanceReceiptReference(transactionId, { receiptId, reference, url, attachment }) {
   return api(`/api/finance/transactions/${encodeURIComponent(transactionId)}/receipt`, {
     method: "PATCH",
     cache: "no-store",
     redirect: "error",
-    body: JSON.stringify({ tenant_id: currentTenantId(), expected_receipt_id: receiptId, reference, url: url || null }),
+    signal: AbortSignal.timeout(30000),
+    body: JSON.stringify({
+      tenant_id: currentTenantId(), expected_receipt_id: receiptId, reference, url: url || null,
+      ...(attachment === undefined ? {} : { attachment }),
+    }),
   });
 }
 

@@ -499,6 +499,27 @@ html[data-command-os="2040"] body .phantom.command-os-enabled .dashboard-brief-m
 .invoice-issuance p { color: var(--pf-workspace-muted, var(--muted)); overflow-wrap: anywhere; }
 .invoice-issuance .invoice-issuance-error { color: #ffa2a9; }
 .invoice-issuance-stamp time { font-variant-numeric: tabular-nums; font-weight: 650; }
+.finance-entry.finance-receipt-editor > label:nth-child(2) { grid-column: auto; }
+.finance-receipt-editor > :is(p, .finance-receipt-file, .finance-toolbar) { grid-column: 1 / -1; }
+.finance-receipt-editor p { margin: 0; overflow-wrap: anywhere; }
+.finance-receipt-file { display: grid; gap: 5px; min-width: 0; }
+.finance-receipt-file input[type="file"] { height: auto; min-height: 38px; padding: 5px; }
+.finance-receipt-file input::file-selector-button {
+  padding: 4px 8px; margin-inline-end: 8px; border: 1px solid var(--pf-workspace-line, var(--line));
+  border-radius: 4px; color: inherit; background: var(--pf-workspace-surface, #141416); cursor: pointer;
+}
+.finance-receipt-file .finance-receipt-remove-file {
+  display: inline-flex; align-items: center; justify-self: start; gap: 7px; min-height: 32px; font-size: 13px;
+}
+.finance-receipt-remove-file input[type="checkbox"] {
+  width: 16px; height: 16px; padding: 0; margin: 0; accent-color: var(--pf-workspace-accent, #ff5a64);
+}
+.finance-receipt-file-selection, .finance-receipt-proof {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 3px 8px; min-width: 0;
+}
+.finance-receipt-file-selection > p:empty { display: none; }
+.finance-receipt-file-selection .btn, .finance-receipt-proof .btn { min-height: 34px; }
+[data-client-history-download-status]:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; }
 .invoice-payment-evidence {
   display: grid; gap: 8px; padding: 12px; margin: 12px 0;
   border: 1px solid var(--pf-workspace-line, var(--line)); border-radius: 8px;

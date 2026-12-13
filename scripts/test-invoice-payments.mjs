@@ -74,6 +74,15 @@ assert.match(renderInvoicePayments(null, "USD"), /evidence is unavailable/i);
 const blockedLink = invoicePaymentViews(invoices, [{ ...partial, receipt: { reference: "Unsafe URL", url: "javascript:alert()" } }]);
 assert.match(renderInvoicePayments(blockedLink.get("partial"), "USD"), /Receipt Unsafe URL/);
 assert.doesNotMatch(renderInvoicePayments(blockedLink.get("partial"), "USD"), /javascript:/);
+const receiptId = "0fd186cc-9f7a-4a16-8bc7-9434cf0e89cd";
+const attachment = { fileName: "Receipt & notes.pdf", mediaType: "application/pdf", byteLength: 16, sha256: "a".repeat(64) };
+const attached = invoicePaymentViews(invoices, [{ ...partial, receipt: { ...partial.receipt, id: receiptId, attachment } }]);
+assert.match(renderInvoicePayments(attached.get("partial"), "USD", "sent", { canDownload: true }),
+  /data-invoice-payment-receipt-download="partial-payment"\s*data-receipt-id="0fd186cc-9f7a-4a16-8bc7-9434cf0e89cd" aria-label="Download receipt file Receipt &amp; notes.pdf"/);
+assert.doesNotMatch(renderInvoicePayments(attached.get("partial"), "USD", "sent"), /receipt-download/);
+const badAttachment = { ...partial.receipt, id: receiptId, attachment: { ...attachment, mediaType: "image/jpeg" } };
+assert.doesNotMatch(renderInvoicePayments(invoicePaymentViews(invoices, [{ ...partial, receipt: badAttachment }]).get("partial"),
+  "USD", "sent", { canDownload: true }), /receipt-download/);
 
 const props = { transaction: tx("unmatched", 1500), invoices, payments, canManage: true };
 const choices = renderInvoicePaymentControl({ ...props, editing: true, selection: "partial" });

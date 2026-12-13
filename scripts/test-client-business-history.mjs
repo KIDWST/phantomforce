@@ -55,6 +55,18 @@ assert.match(markup, /data-client-history-payment="payment-one"/);
 assert.match(markup, /data-client-history-receipt href="https:\/\/example\.invalid\/proof\?receipt=007&amp;test=1" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer"/);
 assert.match(markup, /Receipt Receipt &lt;007&gt;/);
 assert.match(markup, /No receipt attached/);
+const receiptId = "0fd186cc-9f7a-4a16-8bc7-9434cf0e89cd";
+const attachment = { fileName: "Receipt & notes.pdf", mediaType: "application/pdf", byteLength: 16, sha256: "a".repeat(64) };
+const attachedInvoice = invoice("invoice-one", {
+  matchedMinor: 4500, balanceMinor: 7845,
+  payments: [{ ...payment, receipt: { ...payment.receipt, id: receiptId, attachment } }],
+});
+const attached = clientBusinessHistoryView({ ...envelope, invoices: [attachedInvoice] }, scope);
+assert.match(render(attached, { canDownload: true }),
+  /data-client-history-receipt-download="payment-one"\s*data-receipt-id="0fd186cc-9f7a-4a16-8bc7-9434cf0e89cd" aria-label="Download receipt file Receipt &amp; notes.pdf"/);
+assert.match(render(attached, { canDownload: true }), /role="status" data-client-history-download-status/);
+assert.doesNotMatch(render(attached), /receipt-download/);
+assert.doesNotMatch(render(model, { canDownload: true }), /receipt-download/);
 assert.match(markup, /Matched payments are unavailable/);
 assert.match(markup, /data-client-history-retry/);
 assert.doesNotMatch(render(model, { invoiceHref: () => "https://outside.invalid/" }), /outside.invalid/);

@@ -1,8 +1,9 @@
-import { financeReceiptLink } from "./financeledger.js?v=phantom-live-20261212-316";
+import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261212-317";
 
 const PAYMENT_CATEGORIES = new Set(["Sales income", "Service income"]);
 const CURRENCY = /^[A-Z]{3}$/u;
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 const dateLabel = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
 
 const escape = value => String(value ?? "").replace(/[&<>"']/gu, char => (
@@ -34,7 +35,8 @@ export function canMatchInvoicePayment(transaction) {
 
 function evidenceReceipt(receipt) {
   if (typeof receipt?.reference !== "string" || !receipt.reference.trim() || receipt.reference.length > 200) return null;
-  return { reference: receipt.reference, url: financeReceiptLink(receipt.url) };
+  const attachment = UUID.test(receipt.id ?? "") ? financeReceiptAttachmentView(receipt.attachment) : null;
+  return { reference: receipt.reference, url: financeReceiptLink(receipt.url), ...(attachment ? { id: receipt.id, attachment } : {}) };
 }
 
 export function invoicePaymentViews(invoices, transactions) {
@@ -79,7 +81,7 @@ function transactionDate(value) {
     : "Date unavailable";
 }
 
-export function renderInvoicePayments(view, currency, invoiceStatus) {
+export function renderInvoicePayments(view, currency, invoiceStatus, { canDownload = false } = {}) {
   if (!view || !CURRENCY.test(currency)) return '<p class="ws-note">Payment evidence is unavailable. Refresh the ledger to check matched payments.</p>';
   const { matchedMinor, balanceMinor, totalMinor, transactions, status } = view;
   const balanceLabel = invoiceStatus === "paid" ? "Unmatched amount" : "Remaining balance";
@@ -89,13 +91,18 @@ export function renderInvoicePayments(view, currency, invoiceStatus) {
     <div><dt>${balanceLabel}</dt><dd data-invoice-balance>${balanceMinor === null ? "—" : escape(amountLabel(balanceMinor, currency))}</dd></div></dl>
     ${balanceMinor !== null && matchedMinor > totalMinor ? '<p>Matches exceed the invoice total.</p>' : ""}
     ${transactions.length ? `<ul>${transactions.map(row => {
-      const receipt = row.receipt
-        ? row.receipt.url
-          ? `<a href="${escape(row.receipt.url)}" target="_blank" rel="noopener noreferrer">Receipt ${escape(row.receipt.reference)}</a>`
-          : `<span>Receipt ${escape(row.receipt.reference)}</span>`
+      const receipt = row.receipt;
+      const reference = receipt
+        ? receipt.url
+          ? `<a href="${escape(receipt.url)}" target="_blank" rel="noopener noreferrer">Receipt ${escape(receipt.reference)}</a>`
+          : `<span>Receipt ${escape(receipt.reference)}</span>`
         : "No receipt attached";
+      const download = canDownload && receipt?.attachment
+        ? `<button type="button" class="btn btn-quiet" data-invoice-payment-receipt-download="${escape(row.id)}"
+          data-receipt-id="${escape(receipt.id)}" aria-label="Download receipt file ${escape(receipt.attachment.fileName)}">Download receipt file</button>`
+        : "";
       return `<li><span>${transactionDate(row.date)} · ${escape(row.description)}</span>
-        <strong>${escape(amountLabel(row.amountMinor, currency))}</strong><small>${receipt}</small></li>`;
+        <strong>${escape(amountLabel(row.amountMinor, currency))}</strong><small class="finance-receipt-proof">${reference}${download}</small></li>`;
     }).join("")}</ul>` : ""}
   </section>`;
 }

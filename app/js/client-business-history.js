@@ -1,8 +1,9 @@
-import { financeReceiptLink } from "./financeledger.js?v=phantom-live-20261212-316";
-import { invoiceStatusLabel } from "./invoice-issuance.js?v=phantom-live-20261212-316";
+import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261212-317";
+import { invoiceStatusLabel } from "./invoice-issuance.js?v=phantom-live-20261212-317";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const CURRENCY = /^[A-Z]{3}$/u;
+const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 const invoiceStatuses = { draft: "Draft", sent: "Sent · recorded", paid: "Paid · recorded", void: "Void" };
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
 const previewLimit = 3;
@@ -34,7 +35,8 @@ function paymentView(raw, seen) {
     if (!bounded(raw.receipt?.reference, 200)) throw invalid();
     const url = financeReceiptLink(raw.receipt.url);
     if (raw.receipt.url !== null && !url) throw invalid();
-    receipt = { reference: raw.receipt.reference, url };
+    const attachment = UUID.test(raw.receipt.id ?? "") ? financeReceiptAttachmentView(raw.receipt.attachment) : null;
+    receipt = { reference: raw.receipt.reference, url, ...(attachment ? { id: raw.receipt.id, attachment } : {}) };
   }
   return { id: raw.id, date: raw.date, amountMinor: raw.amountMinor, receipt };
 }
@@ -106,18 +108,24 @@ function projectRow(project, projectHref) {
   </li>`;
 }
 
-function paymentRow(payment, currency) {
-  const receipt = payment.receipt
-    ? payment.receipt.url
-      ? `<a data-client-history-receipt href="${escape(payment.receipt.url)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Receipt ${escape(payment.receipt.reference)}</a>`
-      : `<span data-client-history-receipt>Receipt ${escape(payment.receipt.reference)}</span>`
+function paymentRow(payment, currency, canDownload) {
+  const receipt = payment.receipt;
+  const reference = receipt
+    ? receipt.url
+      ? `<a data-client-history-receipt href="${escape(receipt.url)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">Receipt ${escape(receipt.reference)}</a>`
+      : `<span data-client-history-receipt>Receipt ${escape(receipt.reference)}</span>`
     : '<span class="client-history-meta">No receipt attached</span>';
+  const download = canDownload && receipt?.attachment
+    ? `<button type="button" class="btn btn-quiet" data-client-history-receipt-download="${escape(payment.id)}"
+      data-receipt-id="${escape(receipt.id)}" aria-label="Download receipt file ${escape(receipt.attachment.fileName)}">Download receipt file</button>`
+    : "";
   return `<li class="client-history-payment-row" data-client-history-payment="${escape(payment.id)}">
-    <span>${time(payment.date) || "Payment date unavailable"}</span><strong>${amount(payment.amountMinor, currency)}</strong>${receipt}
+    <span>${time(payment.date) || "Payment date unavailable"}</span><strong>${amount(payment.amountMinor, currency)}</strong>
+    <span class="finance-receipt-proof">${reference}${download}</span>
   </li>`;
 }
 
-function invoiceRow(invoice, invoiceHref) {
+function invoiceRow(invoice, invoiceHref, canDownload) {
   const { id, number, totalMinor, status, currency, dueDate, issueDate, issuedOn, matchedMinor, balanceMinor, payments } = invoice;
   const label = status === "paid" ? "Unmatched amount" : "Remaining balance";
   const documentDate = issueDate && `${status === "draft" || issuedOn ? "Invoice date" : "Issued"} ${time(issueDate)}`;
@@ -133,7 +141,7 @@ function invoiceRow(invoice, invoiceHref) {
       </dl>
       ${payments.length ? `<details class="client-history-disclosure">
         <summary>${payments.length} matched payment${payments.length === 1 ? "" : "s"}</summary>
-        <ul>${payments.map(row => paymentRow(row, currency)).join("")}</ul>
+        <ul>${payments.map(row => paymentRow(row, currency, canDownload)).join("")}</ul>
       </details>` : ""}
     `}
   </li>`;
@@ -161,16 +169,18 @@ function projectHistory(projects, projectHref) {
     </details>` : ""}`;
 }
 
-export function renderClientBusinessHistory({ model, state = "idle", error = "", projectHref, invoiceHref } = {}) {
+export function renderClientBusinessHistory({ model, state = "idle", error = "", projectHref, invoiceHref, canDownload = false } = {}) {
   const ready = state === "ready" && Boolean(model);
   const retry = state === "error" || ready;
   return `<section class="client-business-history" data-client-business-history aria-label="Work &amp; invoices">
     <div class="client-history-heading"><h3>Work &amp; invoices</h3>
       ${retry ? '<button class="btn btn-quiet" type="button" data-client-history-retry>Refresh history</button>' : ""}</div>
-    ${ready ? `<div class="client-history-columns">
+    ${ready ? `${canDownload && model.invoices?.some(invoice => invoice.payments?.some(row => row.receipt?.attachment))
+      ? '<p class="client-history-meta" role="status" data-client-history-download-status></p>' : ""}
+    <div class="client-history-columns">
       <div><h4>Projects</h4>${projectHistory(model.projects, projectHref)}</div>
       <div><h4>Saved invoices</h4>${model.invoices === null ? '<p class="client-history-meta">Saved invoices are unavailable.</p>'
-        : model.invoices.length ? preview(model.invoices, invoice => invoiceRow(invoice, invoiceHref), "invoice", "data-client-history-more-invoices")
+        : model.invoices.length ? preview(model.invoices, invoice => invoiceRow(invoice, invoiceHref, canDownload), "invoice", "data-client-history-more-invoices")
           : '<p class="client-history-meta">No saved invoices linked to this client.</p>'}</div>
     </div>` : state === "error"
       ? `<p role="alert" class="client-history-meta">${escape(error || "Saved client history is unavailable.")}</p>`

@@ -4,6 +4,35 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-private-receipt-files",
+      "status": "active",
+      "title": "Attach and retrieve private receipt files from saved financial records",
+      "ownerDecision": "Keep receipts with the right business transactions and make them available through matched invoices and the linked client history.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "data-finance-receipt-file-input[\\s\\S]*data-finance-receipt-download[\\s\\S]*saveServerFinanceReceipt\\(draft\\.transactionId,[^\\n]*attachment",
+          "description": "Accounting exposes the receipt picker and download and saves the file with the existing receipt details."
+        },
+        {
+          "file": "app/js/invoice-payments.js",
+          "pattern": "data-invoice-payment-receipt-download",
+          "description": "A matched invoice offers a download for its recorded payment attachment."
+        },
+        {
+          "file": "app/js/client-business-history.js",
+          "pattern": "data-client-history-receipt-download",
+          "description": "Client history can retrieve the same saved evidence through its exact invoice payment."
+        },
+        {
+          "file": "server/src/index.ts",
+          "pattern": "\"/api/finance/transactions/:transactionId/receipt/file\"[\\s\\S]*canManageWorkspaceModules[\\s\\S]*getCurrentFinanceReceiptFile",
+          "description": "The private binary route requires workspace management access and resolves an exact current receipt."
+        }
+      ],
+      "forbiddenPatterns": []
+    },
+    {
       "id": "chicagoshots-record-invoices-issued",
       "status": "active",
       "title": "Record actual issue dates from native saved invoices",

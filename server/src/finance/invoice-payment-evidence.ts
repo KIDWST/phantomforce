@@ -1,4 +1,4 @@
-import { isSavedCustomerPayment, type FinanceTransaction } from "./finance-ledger-store.js";
+import { isSavedCustomerPayment, type FinanceReceiptReference, type FinanceTransaction } from "./finance-ledger-store.js";
 import type { Invoice } from "./invoice-store.js";
 import { recordedDate } from "./recorded-business-date.js";
 
@@ -8,7 +8,7 @@ type Payment = {
   id: string;
   date: string;
   amountMinor: number;
-  receipt: { reference: string; url: string | null } | null;
+  receipt: Pick<FinanceReceiptReference, "id" | "reference" | "url" | "attachment"> | null;
 };
 
 export function invoicePayments(invoices: Invoice[], transactions: FinanceTransaction[], asOf: Date, today: string) {
@@ -25,7 +25,9 @@ export function invoicePayments(invoices: Invoice[], transactions: FinanceTransa
     const entries = grouped.get(match.invoiceId) ?? [];
     entries.push({
       id: row.id, date, amountMinor: row.amountMinor,
-      receipt: receipt && Date.parse(receipt.savedAt) <= asOf.getTime() ? { reference: receipt.reference, url: receipt.url } : null,
+      receipt: receipt && Date.parse(receipt.savedAt) <= asOf.getTime() ? {
+        id: receipt.id, reference: receipt.reference, url: receipt.url, ...(receipt.attachment ? { attachment: receipt.attachment } : {}),
+      } : null,
     });
     grouped.set(match.invoiceId, entries);
   }

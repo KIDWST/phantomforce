@@ -10,7 +10,7 @@ import {
   addMemory, toggleMemoryRemember, forgetMemory, forgetChatHistory, memoryStats, memoryRetention, chatHistoryStats, chatHistoryRetention,
   session, currentTenantId,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261212-316";
+} from "./store.js?v=phantom-live-20261212-317";
 import {
   isDatabaseSession, canManageActiveOrg, fetchServerApprovals, fetchOrgRuns, decideServerRun,
   activeOrgId,
@@ -18,19 +18,19 @@ import {
   fetchOrgCrm, fetchClientBusinessHistory, saveOrgCrmSettings, createOrgCrmContact, pullOrgCrmContacts, updateOrgCrmContact, deleteOrgCrmContact,
   captureOrgCrmScope, isOrgCrmScopeCurrent, assertOrgCrmScope,
   proposeWorkGraphAction, fetchWorkGraphActions,
-} from "./orgs.js?v=phantom-live-20261212-316";
+} from "./orgs.js?v=phantom-live-20261212-317";
 import {
   proposalServerAvailable, loadProposals,
   createProposal as createServerProposal,
   updateProposal as updateServerProposal,
   deleteProposal as deleteServerProposal,
-} from "./proposalpipeline.js?v=phantom-live-20261212-316";
+} from "./proposalpipeline.js?v=phantom-live-20261212-317";
 import {
   approvalServerAvailable, loadWorkspaceApprovals,
   createWorkspaceApproval as createServerWorkspaceApproval,
   decideWorkspaceApproval as decideServerWorkspaceApproval,
   deleteWorkspaceApproval as deleteServerWorkspaceApproval,
-} from "./approvalpipeline.js?v=phantom-live-20261212-316";
+} from "./approvalpipeline.js?v=phantom-live-20261212-317";
 import {
   financeServerAvailable, loadFinanceLedger,
   createFinanceTransaction as createServerFinanceTransaction,
@@ -39,18 +39,19 @@ import {
   saveFinanceReceiptReference as saveServerFinanceReceipt,
   saveFinanceInvoiceMatch,
   voidFinanceLedgerTransaction as voidServerFinanceTransaction,
+  financeReceiptAttachmentView, validateFinanceReceiptFile, encodeFinanceReceiptFile, readFinanceReceiptFile,
   financeContentKey, financeReceiptLink, createInvoiceOnServer, recordInvoiceIssuedOnServer,
-} from "./financeledger.js?v=phantom-live-20261212-316";
-import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261212-316";
-import { canMatchInvoicePayment, invoicePaymentMatchView, invoicePaymentViews, renderInvoicePayments, renderInvoicePaymentControl } from "./invoice-payments.js?v=phantom-live-20261212-316";
-import { canRecordInvoiceIssuance, invoiceStatusLabel, invoiceIssuanceToday, validInvoiceIssuedOn, renderInvoiceIssuance } from "./invoice-issuance.js?v=phantom-live-20261212-316";
-import { mountInvoiceComposer } from "./invoice-composer.js?v=phantom-live-20261212-316";
-import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261212-316";
-import { clientBusinessHistoryView, renderClientBusinessHistory } from "./client-business-history.js?v=phantom-live-20261212-316";
-import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261212-316";
-import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261212-316";
-import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261212-316";
-import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261212-316";
+} from "./financeledger.js?v=phantom-live-20261212-317";
+import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261212-317";
+import { canMatchInvoicePayment, invoicePaymentMatchView, invoicePaymentViews, renderInvoicePayments, renderInvoicePaymentControl } from "./invoice-payments.js?v=phantom-live-20261212-317";
+import { canRecordInvoiceIssuance, invoiceStatusLabel, invoiceIssuanceToday, validInvoiceIssuedOn, renderInvoiceIssuance } from "./invoice-issuance.js?v=phantom-live-20261212-317";
+import { mountInvoiceComposer } from "./invoice-composer.js?v=phantom-live-20261212-317";
+import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261212-317";
+import { clientBusinessHistoryView, renderClientBusinessHistory } from "./client-business-history.js?v=phantom-live-20261212-317";
+import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261212-317";
+import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261212-317";
+import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261212-317";
+import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261212-317";
 
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const title = (s) => String(s || "").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -1643,7 +1644,7 @@ function mountClientBusinessHistory(slot, scope, contactId) {
   const paint = () => {
     if (!current()) return;
     root.innerHTML = renderClientBusinessHistory({
-      model: active.model, state: active.state, error: active.error,
+      model: active.model, state: active.state, error: active.error, canDownload: true,
       projectHref: () => destinations.project, invoiceHref: () => destinations.invoice,
     });
   };
@@ -1685,6 +1686,17 @@ function mountClientBusinessHistory(slot, scope, contactId) {
   root.addEventListener("click", event => {
     if (!current()) return;
     if (event.target.closest("[data-client-history-retry]")) { void load(); return; }
+    const download = event.target.closest("[data-client-history-receipt-download]");
+    if (download) {
+      const id = download.dataset.clientHistoryReceiptDownload;
+      const payment = active.model?.invoices?.flatMap(invoice => invoice.payments ?? []).find(row => row.id === id);
+      const status = root.querySelector("[data-client-history-download-status]");
+      if (status) status.textContent = "";
+      void downloadFinanceReceipt(download, id, payment?.receipt, scope.ws, current).catch(error => {
+        if (status && current()) status.textContent = error.message || "The receipt could not be downloaded.";
+      });
+      return;
+    }
     const link = event.target.closest("[data-client-history-open-project], [data-client-history-open-invoice]");
     if (!link) return;
     event.preventDefault();
@@ -3155,7 +3167,7 @@ function invoiceIssuanceMarkup(invoice, scope) {
 
 function savedInvoicesMarkup(payments) {
   const state=financeUi.invoiceState,rows=filteredSavedInvoices(),page=financeUi.invoicePage,shown=rows.slice(page*20,page*20+20);
-  return `<section class="finance-panel" data-saved-invoices><div class="finance-panel-head"><h3>Saved invoices</h3><div class="finance-toolbar">${canCreateInvoice(financeUi.scope) ? '<button type="button" class="btn btn-primary" data-act="invoice-compose">New invoice</button>' : ''}<button type="button" class="btn btn-quiet" data-act="invoice-refresh" ${state==="loading"?"disabled":""}>${state==="error"?"Retry invoices":"Refresh invoices"}</button></div></div><div data-invoice-composer-slot></div>${financeUi.invoiceNotice ? `<p role="status">${esc(financeUi.invoiceNotice)}</p>` : ''}<p class="ws-note">Record when a draft has been sent or handed to the client. View matched payments on each invoice.</p>${state === "ready" && financeUi.invoices?.length ? `<label class="finance-invoice-search">Find an invoice<input type="search" data-invoice-search maxlength="160" value="${esc(financeUi.invoiceSearch)}" placeholder="Invoice number, client, or company"></label>` : ""}${state==="idle"||state==="loading"?'<p role="status">Loading saved invoices…</p>':state==="error"?`<p role="alert">${esc(financeUi.invoiceError||"Saved invoices are unavailable. Retry to check them.")}</p>`:!rows.length?(financeUi.invoiceSearch.trim() ? '<p>No invoices match this search.</p>' : '<p>No saved invoices yet.</p>'):`<p>Showing ${page*20+1}–${page*20+shown.length} of ${rows.length} saved invoices. Each amount keeps its invoice currency.</p>${shown.map(row=>`<details data-saved-invoice="${esc(row.id)}"${row.id === financeUi.openInvoiceId ? ' open' : ''}><summary>${esc(row.number)} · ${esc(row.clientName)} · ${esc(invoiceAmount(row.totalMinor,row.currency))} ${esc(row.currency)} · ${esc(invoiceStatusLabel(row))}</summary><p>Invoice date ${esc(row.issueDate)} · Due ${esc(row.dueDate)}</p><p class="ws-note">${[row.clientCompany, row.clientEmail, row.clientAddress].filter(Boolean).map(esc).join(" · ")}</p><div role="list" aria-label="Invoice line items">${row.lineItems.map(line=>`<p role="listitem">${esc(line.description)} · ${line.quantity} × ${esc(invoiceAmount(line.unitPriceMinor,row.currency))} = ${esc(invoiceAmount(line.amountMinor,row.currency))}</p>`).join("")}</div><p>Subtotal ${esc(invoiceAmount(row.subtotalMinor,row.currency))} · Tax ${esc(invoiceAmount(row.taxMinor,row.currency))} (${row.taxRatePct}%) · Discount ${esc(invoiceAmount(row.discountMinor,row.currency))}</p><p><strong>Total ${esc(invoiceAmount(row.totalMinor,row.currency))} ${esc(row.currency)}</strong></p>${row.notes?`<p class="ws-note">${esc(row.notes)}</p>`:""}<p class="ws-note">Saved source: ${esc(row.source==="phantom_ai"?"PhantomBot":row.source==="document_analysis"?"Document analysis":"Manual entry")} · Updated ${esc(new Date(row.updatedAt).toLocaleString())}</p>${invoiceIssuanceMarkup(row, financeUi.scope)}${renderInvoicePayments(payments?.get(row.id), row.currency, row.status)}<button type="button" class="btn" data-act="invoice-print" data-id="${esc(row.id)}">Print / Save PDF</button></details>`).join("")}<div class="finance-toolbar">${page?'<button type="button" class="btn btn-quiet" data-act="invoice-newer">Newer invoices</button>':""}${(page+1)*20<rows.length?'<button type="button" class="btn btn-quiet" data-act="invoice-older">Older invoices</button>':""}</div>`}</section>`;
+  return `<section class="finance-panel" data-saved-invoices><div class="finance-panel-head"><h3>Saved invoices</h3><div class="finance-toolbar">${canCreateInvoice(financeUi.scope) ? '<button type="button" class="btn btn-primary" data-act="invoice-compose">New invoice</button>' : ''}<button type="button" class="btn btn-quiet" data-act="invoice-refresh" ${state==="loading"?"disabled":""}>${state==="error"?"Retry invoices":"Refresh invoices"}</button></div></div><div data-invoice-composer-slot></div>${financeUi.invoiceNotice ? `<p role="status">${esc(financeUi.invoiceNotice)}</p>` : ''}<p class="ws-note">Record when a draft has been sent or handed to the client. View matched payments on each invoice.</p>${state === "ready" && financeUi.invoices?.length ? `<label class="finance-invoice-search">Find an invoice<input type="search" data-invoice-search maxlength="160" value="${esc(financeUi.invoiceSearch)}" placeholder="Invoice number, client, or company"></label>` : ""}${state==="idle"||state==="loading"?'<p role="status">Loading saved invoices…</p>':state==="error"?`<p role="alert">${esc(financeUi.invoiceError||"Saved invoices are unavailable. Retry to check them.")}</p>`:!rows.length?(financeUi.invoiceSearch.trim() ? '<p>No invoices match this search.</p>' : '<p>No saved invoices yet.</p>'):`<p>Showing ${page*20+1}–${page*20+shown.length} of ${rows.length} saved invoices. Each amount keeps its invoice currency.</p>${shown.map(row=>`<details data-saved-invoice="${esc(row.id)}"${row.id === financeUi.openInvoiceId ? ' open' : ''}><summary>${esc(row.number)} · ${esc(row.clientName)} · ${esc(invoiceAmount(row.totalMinor,row.currency))} ${esc(row.currency)} · ${esc(invoiceStatusLabel(row))}</summary><p>Invoice date ${esc(row.issueDate)} · Due ${esc(row.dueDate)}</p><p class="ws-note">${[row.clientCompany, row.clientEmail, row.clientAddress].filter(Boolean).map(esc).join(" · ")}</p><div role="list" aria-label="Invoice line items">${row.lineItems.map(line=>`<p role="listitem">${esc(line.description)} · ${line.quantity} × ${esc(invoiceAmount(line.unitPriceMinor,row.currency))} = ${esc(invoiceAmount(line.amountMinor,row.currency))}</p>`).join("")}</div><p>Subtotal ${esc(invoiceAmount(row.subtotalMinor,row.currency))} · Tax ${esc(invoiceAmount(row.taxMinor,row.currency))} (${row.taxRatePct}%) · Discount ${esc(invoiceAmount(row.discountMinor,row.currency))}</p><p><strong>Total ${esc(invoiceAmount(row.totalMinor,row.currency))} ${esc(row.currency)}</strong></p>${row.notes?`<p class="ws-note">${esc(row.notes)}</p>`:""}<p class="ws-note">Saved source: ${esc(row.source==="phantom_ai"?"PhantomBot":row.source==="document_analysis"?"Document analysis":"Manual entry")} · Updated ${esc(new Date(row.updatedAt).toLocaleString())}</p>${invoiceIssuanceMarkup(row, financeUi.scope)}${renderInvoicePayments(payments?.get(row.id), row.currency, row.status, { canDownload: financeUi.state === "ready" && !financeUi.denied && financeManager() })}<button type="button" class="btn" data-act="invoice-print" data-id="${esc(row.id)}">Print / Save PDF</button></details>`).join("")}<div class="finance-toolbar">${page?'<button type="button" class="btn btn-quiet" data-act="invoice-newer">Newer invoices</button>':""}${(page+1)*20<rows.length?'<button type="button" class="btn btn-quiet" data-act="invoice-older">Older invoices</button>':""}</div>`}</section>`;
 }
 async function loadSavedInvoices(rerender,force=false) {
   const scope=ensureFinanceScope(),tenant=currentTenantId();
@@ -3200,7 +3212,28 @@ function financeReceiptView(receipt) {
   if (typeof receipt.reference !== "string" || !receipt.reference.trim() || receipt.reference.length > 200) return null;
   const url = financeReceiptLink(receipt.url);
   if (receipt.url !== null && !url) return null;
-  return { id: receipt.id, reference: receipt.reference, url };
+  const attachment = financeReceiptAttachmentView(receipt.attachment);
+  return { id: receipt.id, reference: receipt.reference, url, ...(attachment ? { attachment } : {}) };
+}
+
+async function downloadFinanceReceipt(button, transactionId, receipt, tenant, current) {
+  if (!receipt?.attachment || receipt.id !== button.dataset.receiptId || button.disabled || !button.isConnected || !current()) return;
+  button.disabled = true;
+  try {
+    const blob = await readFinanceReceiptFile(transactionId, receipt, tenant);
+    if (!button.isConnected || !current()) return;
+    const url = URL.createObjectURL(blob);
+    const link = button.ownerDocument.createElement("a");
+    link.href = url;
+    link.download = receipt.attachment.fileName;
+    button.ownerDocument.body.append(link);
+    try { link.click(); } finally {
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 30000);
+    }
+  } finally {
+    if (button.isConnected) button.disabled = false;
+  }
 }
 async function loadFinanceConnections(tenant,scope) {
   try {
@@ -3339,11 +3372,29 @@ const emptyTransactionFilters = {
 
 function receiptEditorMarkup(draft, canWrite, busy) {
   if (!draft) return "";
-  return `<form class="finance-entry" data-finance-receipt-form aria-labelledby="finance-receipt-title" aria-busy="${busy}">
+  const selectedName = draft.attachmentFile?.name;
+  const savedName = draft.attachment?.fileName;
+  return `<form class="finance-entry finance-receipt-editor" data-finance-receipt-form aria-labelledby="finance-receipt-title" aria-busy="${busy}">
     <p id="finance-receipt-title"><strong>${draft.receiptId ? "Edit receipt" : "Add receipt"}</strong> · ${esc(draft.description)}</p>
-    <label><span>Receipt reference</span><input id="finance-receipt-reference" name="reference" maxlength="200" required value="${esc(draft.reference)}" ${busy ? "disabled" : ""} /></label>
+    <label><span>Receipt reference</span><input id="finance-receipt-reference" name="reference" maxlength="200" placeholder="Receipt number or file name" value="${esc(draft.reference)}" ${busy ? "disabled" : ""} /></label>
     <label><span>Receipt link (optional)</span><input name="url" type="url" maxlength="2048" placeholder="https://" value="${esc(draft.url)}" ${busy ? "disabled" : ""} /></label>
-    <p class="ws-note">Use a receipt number or file name. Saving keeps the existing transaction amount and status.</p>
+    <div class="finance-receipt-file">
+      <label><span>Receipt file (optional)</span>
+        <input name="receipt_attachment" data-finance-receipt-file-input type="file"
+          accept=".pdf,.jpg,.jpeg,.png,.webp,application/pdf,image/jpeg,image/png,image/webp"
+          aria-describedby="finance-receipt-file-help" ${busy ? "disabled" : ""} />
+      </label>
+      <p class="ws-note" id="finance-receipt-file-help">PDF, JPEG, PNG or WebP, up to 5 MiB.</p>
+      ${savedName ? `<p class="ws-note" data-finance-receipt-saved-file>Saved file · ${esc(savedName)}</p>` : ""}
+      <div class="finance-receipt-file-selection">
+        <p class="ws-note" data-finance-receipt-file-selection>${selectedName ? `Selected file · ${esc(selectedName)}` : ""}</p>
+        ${selectedName ? `<button type="button" class="btn btn-quiet" data-act="receipt-clear-file" data-finance-receipt-clear-file ${busy ? "disabled" : ""}>Clear selection</button>` : ""}
+      </div>
+      ${savedName ? `<label class="finance-receipt-remove-file">
+        <input type="checkbox" name="removeAttachment" data-finance-receipt-remove-file ${draft.removeAttachment ? "checked" : ""} ${busy || selectedName ? "disabled" : ""} />
+        Remove saved file
+      </label>` : ""}
+    </div>
     ${draft.error ? `<p role="alert">${esc(draft.error)}</p>` : ""}
     <div class="finance-toolbar">
       <button type="submit" class="btn" ${!canWrite ? "disabled" : ""}>${busy ? "Saving…" : "Save receipt"}</button>
@@ -3472,8 +3523,9 @@ function renderMoney(el, rerender) {
                 <b>${esc(tx.description)}</b>
                 <i>${esc(tx.account)} · ${esc(tx.category)} · ${esc(tx.source)}</i>
                 ${receipt ? `<i data-finance-receipt-reference>Receipt ${esc(receipt.reference)}</i>` : ""}
-                ${receipt?.url || !readOnly ? `<div class="finance-toolbar">
-                  ${receipt?.url ? `<a href="${esc(receipt.url)}" target="_blank" rel="noopener noreferrer">Open receipt</a>` : ""}
+                ${receipt?.url || receipt?.attachment || !readOnly ? `<div class="finance-toolbar">
+                  ${receipt?.url ? `<a href="${esc(receipt.url)}" target="_blank" rel="noopener noreferrer">Open receipt link</a>` : ""}
+                  ${receipt?.attachment && !readOnly ? `<button type="button" class="btn btn-quiet" data-finance-receipt-download="${esc(tx.id)}" data-receipt-id="${esc(receipt.id)}" aria-label="Download receipt ${esc(receipt.attachment.fileName)}">Download receipt</button>` : ""}
                   ${!readOnly ? `<button class="btn btn-quiet" data-act="receipt-edit" data-id="${esc(tx.id)}" type="button" ${!canWrite ? "disabled" : ""}>${receipt ? "Edit receipt" : "Add receipt"}</button>` : ""}
                 </div>` : ""}
                 ${renderInvoicePaymentControl({
@@ -3719,6 +3771,23 @@ function renderMoney(el, rerender) {
     });
   }
 
+  el.querySelectorAll("[data-finance-receipt-download], [data-invoice-payment-receipt-download]").forEach(button => {
+    button.onclick = async () => {
+      const id = button.dataset.financeReceiptDownload || button.dataset.invoicePaymentReceiptDownload;
+      const receipt = financeUi.receipts.get(id);
+      const current = () => el.isConnected && financeScopeCurrent(scope) && !financeUi.denied
+        && financeManager() && financeUi.receipts.get(id)?.id === receipt?.id;
+      try {
+        await downloadFinanceReceipt(button, id, receipt, currentTenantId(), current);
+      } catch (error) {
+        if (current()) {
+          financeUi.notice = error.message || "The receipt could not be downloaded.";
+          rerender();
+        }
+      }
+    };
+  });
+
   const receiptForm = el.querySelector("[data-finance-receipt-form]");
   if (receiptForm) {
     const updateReceiptDraft = () => {
@@ -3727,12 +3796,39 @@ function renderMoney(el, rerender) {
       Object.assign(draft, { reference: String(fields.get("reference") || ""), url: String(fields.get("url") || ""), error: "" });
       return draft;
     };
-    receiptForm.oninput = () => { if (financeScopeCurrent(scope) && !financeUi.busy) updateReceiptDraft(); };
+    receiptForm.oninput = event => {
+      if (!financeScopeCurrent(scope) || financeUi.busy || event.target.matches("[data-finance-receipt-file-input], [data-finance-receipt-remove-file]")) return;
+      updateReceiptDraft();
+    };
+    receiptForm.onchange = event => {
+      if (!writable()) return;
+      const field = event.target;
+      const draft = updateReceiptDraft();
+      if (field.matches("[data-finance-receipt-file-input]") && field.files?.[0]) {
+        const file = field.files[0];
+        try {
+          validateFinanceReceiptFile(file);
+          draft.attachmentFile = file;
+          draft.removeAttachment = false;
+        } catch (error) {
+          draft.error = error.message;
+        }
+      } else if (field.matches("[data-finance-receipt-remove-file]")) {
+        draft.removeAttachment = field.checked;
+        if (field.checked) draft.attachmentFile = null;
+      } else {
+        return;
+      }
+      const selector = field.matches("[data-finance-receipt-file-input]")
+        ? "[data-finance-receipt-file-input]" : "[data-finance-receipt-remove-file]";
+      rerender();
+      el.querySelector(selector)?.focus({ preventScroll: true });
+    };
     receiptForm.onsubmit = async event => {
       event.preventDefault();
       if (!writable()) return;
       const draft = updateReceiptDraft();
-      const reference = draft.reference.trim().replace(/\s+/g, " ");
+      const reference = (draft.reference.trim() || draft.attachmentFile?.name || "").replace(/\s+/g, " ");
       const url = financeReceiptLink(draft.url.trim());
       if (!reference || (draft.url.trim() && !url)) {
         draft.error = reference ? "Use a valid HTTPS receipt link." : "Enter a receipt reference.";
@@ -3742,21 +3838,32 @@ function renderMoney(el, rerender) {
       financeUi.busy = true;
       rerender();
       try {
-        const payload = await saveServerFinanceReceipt(draft.transactionId, { receiptId: draft.receiptId, reference, url });
+        const encoded = draft.attachmentFile ? await encodeFinanceReceiptFile(draft.attachmentFile) : null;
+        if (!financeScopeCurrent(scope) || !financeManager() || financeUi.denied || financeUi.receiptDraft !== draft) return;
+        const attachment = encoded?.attachment ?? (draft.removeAttachment ? null : undefined);
+        const payload = await saveServerFinanceReceipt(draft.transactionId, { receiptId: draft.receiptId, reference, url, attachment });
         if (!financeScopeCurrent(scope)) return;
         const ledger = financePayload(payload, currentTenantId());
         const row = ledger.transactions.find(item => item.id === draft.transactionId && !item.voidedAt && !item.testMode);
         const saved = financeReceiptView(row?.receipt);
-        if (!saved || saved.id !== payload.receipt?.id || saved.reference !== reference || saved.url !== url) throw new Error("The receipt reference could not be confirmed. Refresh to check the ledger.");
+        const savedFile = saved?.attachment;
+        const fileConfirmed = encoded
+          ? savedFile?.fileName === encoded.attachment.file_name && savedFile.mediaType === encoded.attachment.media_type
+            && savedFile.byteLength === draft.attachmentFile.size && (!encoded.sha256 || savedFile.sha256 === encoded.sha256)
+          : !draft.removeAttachment || !savedFile;
+        if (!fileConfirmed || !saved || saved.id !== payload.receipt?.id || saved.reference !== reference || saved.url !== url) {
+          throw new Error("The receipt could not be confirmed. Refresh to check the ledger.");
+        }
         applyServerFinanceDocument(ledger, ws);
         financeUi.receiptDraft = null;
-        financeUi.notice = "Receipt reference saved.";
+        financeUi.notice = "Receipt saved.";
       } catch (error) {
         if (!financeScopeCurrent(scope)) return;
         if ([401, 403].includes(error?.status)) {
-          Object.assign(financeUi, { state: "error", denied: true, receipts: new Map(), receiptDraft: null, notice: "Current workspace access is required to save a receipt." });
+          forgetDeniedFinance();
+          financeUi.notice = "Current workspace access is required to save a receipt.";
         } else {
-          draft.error = error instanceof Error ? error.message : "The receipt reference could not be confirmed.";
+          draft.error = error instanceof Error ? error.message : "The receipt could not be confirmed.";
         }
       } finally {
         if (financeScopeCurrent(scope)) {
@@ -3933,9 +4040,21 @@ function renderMoney(el, rerender) {
       const transaction = ledger.find(row => row.id === id);
       if (!transaction) return;
       const receipt = financeUi.receipts.get(id);
-      financeUi.receiptDraft = { transactionId: id, description: transaction.description, receiptId: receipt?.id ?? null, reference: receipt?.reference ?? "", url: receipt?.url ?? "", error: "" };
+      financeUi.receiptDraft = {
+        transactionId: id, description: transaction.description, receiptId: receipt?.id ?? null,
+        reference: receipt?.reference ?? "", url: receipt?.url ?? "", attachment: receipt?.attachment ?? null,
+        attachmentFile: null, removeAttachment: false, error: "",
+      };
       rerender();
       el.ownerDocument.getElementById("finance-receipt-reference")?.focus();
+    },
+    "receipt-clear-file": () => {
+      const draft = financeUi.receiptDraft;
+      if (!writable() || !draft?.attachmentFile) return;
+      draft.attachmentFile = null;
+      draft.error = "";
+      rerender();
+      el.querySelector("[data-finance-receipt-file-input]")?.focus({ preventScroll: true });
     },
     "receipt-cancel": () => {
       if (!financeScopeCurrent(scope) || financeUi.busy) return;
@@ -4290,7 +4409,7 @@ function renderMemory(el, rerender) {
       if (!brainPanel.open || brainPanel.dataset.mounted) return;
       brainPanel.dataset.mounted = "1";
       const mount = brainPanel.querySelector("[data-memory-brain-mount]");
-      import("./brain.js?v=phantom-live-20261212-316")
+      import("./brain.js?v=phantom-live-20261212-317")
         .then((mod) => { if (mount && mount.isConnected) mod.renderPhantomBrain(mount); })
         .catch(() => { if (mount) mount.innerHTML = `<p class="ws-note">The brain panel could not load. Check that the backend on the admin PC is running, then reopen this section.</p>`; });
     });

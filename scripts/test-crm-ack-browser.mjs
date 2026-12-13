@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
@@ -14,6 +15,11 @@ const chrome = [process.env.CHROME_PATH, 'C:\\Program Files\\Google\\Chrome\\App
 assert.ok(chrome, 'An owned hidden Chrome is required.'); mkdirSync(artifacts, { recursive: true });
 const orgA = 'synthetic-org-A', orgB = 'synthetic-org-B', followId = 'follow-1', stamp = '2026-12-05T01:00:00.000Z';
 const historyTenant = 'client-chicagoshots', historyFirst = '0afcabb0-1a92-410d-b02f-d0c940771ab0', historySecond = '0afcabb0-1a92-410d-b02f-d0c940771ab1';
+const historyReceiptId = '0afcabb0-1a92-410d-b02f-d0c940771ab2', historyReceiptPath = '/api/finance/transactions/payment-briar/receipt/file';
+const historyReceiptContent = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
+const historyReceiptBytes = Buffer.from(historyReceiptContent, 'base64');
+const historyReceiptAttachment = { fileName: 'Briar payment proof.png', mediaType: 'image/png',
+  byteLength: historyReceiptBytes.length, sha256: createHash('sha256').update(historyReceiptBytes).digest('hex') };
 const documents = new Map(), requests = [], external = [], serverErrors = [], layouts = [];
 let origin, browser, cdp, checks = 0;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -78,9 +84,23 @@ const server = createServer((request, response) => { void (async () => {
     try { assert.ok(statSync(target).isFile()); response.writeHead(200, { 'content-type': target.endsWith('.js') ? 'text/javascript' : target.endsWith('.woff2') ? 'font/woff2' : 'text/css', 'cache-control': 'no-store' }); response.end(readFileSync(target)); } catch { json(404, {}); } return;
   }
   if (url.pathname === '/favicon.ico') { response.writeHead(204); response.end(); return; }
-  const key = request.headers['x-fixture-case'], data = doc(key), tenant = request.headers['x-phantomforce-business']; let raw = '';
+  const key = request.headers['x-fixture-case'], data = doc(key), receiptFile = url.pathname === historyReceiptPath;
+  const tenant = receiptFile ? url.searchParams.get('tenant_id') : request.headers['x-phantomforce-business']; let raw = '';
   for await (const chunk of request) { raw += chunk; assert.ok(raw.length <= 65536, 'Synthetic CRM request is bounded.'); }
   const body = raw ? JSON.parse(raw) : undefined; requests.push({ key, tenant, method: request.method, path: url.pathname, body });
+  if (receiptFile) {
+    assert.equal(request.method, 'GET');
+    assert.equal(request.headers.authorization, 'Bearer synthetic-crm-token-A');
+    assert.deepEqual([...url.searchParams.entries()], [['tenant_id', historyTenant], ['receipt_id', historyReceiptId]]);
+    const finish = () => {
+      if (response.destroyed) return;
+      response.writeHead(200, { 'content-type': historyReceiptAttachment.mediaType, 'content-length': historyReceiptBytes.length,
+        'cache-control': 'private, no-store', 'x-content-type-options': 'nosniff' });
+      response.end(historyReceiptBytes);
+    };
+    if (data.holdReceiptFile) { data.holdReceiptFile = false; data.held.push(finish); return; }
+    finish(); return;
+  }
   assert.ok([orgA, orgB, historyTenant].includes(tenant), 'All native requests carry the current fixture organization.'); assert.ok(request.headers['x-phantomforce-session']);
   if (url.pathname === '/api/workforce/actions' && request.method === 'GET') return json(200, { ok: true, tenant_id: tenant, actions: [] });
   if (url.pathname === `/orgs/${tenant}/crm` && request.method === 'GET') {
@@ -100,7 +120,9 @@ const server = createServer((request, response) => { void (async () => {
       projects: [{id:second?'project-briar':'project-aurora',title:second?'Briar completed shoot':'Aurora private shoot',status:'complete',due:null,completedOn:'2026-12-09'}],
       invoices: second ? [{id:'invoice-briar',number:'INV-BRIAR',issueDate:'2026-12-09',dueDate:'2026-12-18',status:'sent',currency:'USD',
         totalMinor:20000,matchedMinor:partial?null:5000,balanceMinor:partial?null:15000,
-        payments:partial?null:[{id:'payment-briar',date:'2026-12-10',amountMinor:5000,receipt:{reference:'Synthetic Briar proof',url:'https://example.test/briar-proof'}}],
+        payments:partial?null:[{id:'payment-briar',date:'2026-12-10',amountMinor:5000,receipt:{
+          id:historyReceiptId,reference:'Synthetic Briar proof',url:'https://example.test/briar-proof',attachment:historyReceiptAttachment,
+        }}],
       }] : [],
     };
     if (data.historyHold === contactId) { data.historyHold = null; data.held.push(() => json(200, history)); return; }
@@ -231,10 +253,34 @@ try {
   const route = await evaluate('qa.routes.at(-1)');
   check(route?.kind === 'invoice' && route.contactId === historySecond && route.tenantId === historyTenant && route.recordId === 'invoice-briar', 'Invoice navigation carries only the verified selected record context');
   await capture('client-history-390');
+
+  const receiptDownload = '[data-client-history-receipt-download="payment-briar"]';
+  await click('[data-client-history-invoice="invoice-briar"] details summary');
+  await evaluate(`(() => { const create = URL.createObjectURL.bind(URL), click = HTMLAnchorElement.prototype.click, blobs = new Map();
+    qa.downloads = []; qa.receiptBlobs = blobs;
+    URL.createObjectURL = blob => { const url = create(blob); blobs.set(url, blob); return url; };
+    HTMLAnchorElement.prototype.click = function() {
+      const blob = blobs.get(this.href); if (!blob) return click.call(this);
+      const name = this.download;
+      void blob.arrayBuffer().then(bytes => qa.downloads.push({ name, mediaType: blob.type,
+        content: btoa(String.fromCharCode(...new Uint8Array(bytes))) }));
+    };
+  })()`);
+  await click(receiptDownload);
+  await until('qa.downloads.length===1', 'The authenticated file was not downloaded from Client History.');
+  const expectedDownload = { name: historyReceiptAttachment.fileName, mediaType: historyReceiptAttachment.mediaType, content: historyReceiptContent };
+  check(JSON.stringify(await evaluate('qa.downloads[0]')) === JSON.stringify(expectedDownload) &&
+    callsFor(historyKey).filter(row => row.path === historyReceiptPath).length === 1,
+    'Client History downloads the exact persisted binary through the authorized receipt route');
+  doc(historyKey).holdReceiptFile = true;
+  await click(receiptDownload); await held(historyKey);
   doc(historyKey).historyPartial = true;
   await change('[data-client-directory-search]', '', 'input');
   await click('[data-act=select-client][data-id="' + historyFirst + '"]');
   await until('document.querySelector("[data-client-business-history]")?.textContent.includes("Aurora private shoot")');
+  await release(historyKey); await pause(100);
+  check(await evaluate('qa.downloads.length===1&&qa.receiptBlobs.size===1&&!document.querySelector("[data-client-history-receipt-download]")'),
+    'Changing clients before the receipt response arrives discards the old download');
   await click('[data-act=select-client][data-id="' + historySecond + '"]');
   await until('document.querySelector("[data-client-business-history]")?.textContent.includes("Matched payments are unavailable.")');
   check(await evaluate("document.querySelector('[data-client-history-invoice]').textContent.includes('200.00')&&!document.querySelector('[data-client-history-balance]')"), 'Ledger outage leaves the saved invoice amount visible without inventing a balance');
