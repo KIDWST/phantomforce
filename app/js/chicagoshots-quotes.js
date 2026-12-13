@@ -1,5 +1,5 @@
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-370";
-import { sameQuoteProjectSource } from "./proposalpipeline.js?v=phantom-live-20261213-370";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-371";
+import { sameQuoteProjectSource } from "./proposalpipeline.js?v=phantom-live-20261213-371";
 
 const mounts = new WeakMap();
 const MAX_MINOR = 100_000_000;
@@ -22,8 +22,18 @@ function acceptance(quote) {
     ? receipt : null;
 }
 
+function activeSentReceipt(quote) {
+  const version = exactVersion(quote);
+  return version && quote.sentReceipts?.find(receipt => receipt.versionId === version.id && receipt.payloadHash === version.payloadHash);
+}
+
+function awaitingReply(quote) {
+  return quote?.pkg === "custom" && quote.status === "sent" && !quote.acceptanceReceipt ? activeSentReceipt(quote) : null;
+}
+
 function canEdit(quote) {
-  return quote?.pkg === "custom" && quote.status === "draft" && !quote.acceptanceReceipt && Boolean(exactVersion(quote));
+  return quote?.pkg === "custom" && !quote.acceptanceReceipt && Boolean(exactVersion(quote)) &&
+    (quote.status === "draft" || Boolean(awaitingReply(quote)));
 }
 
 function canAccept(quote) {
@@ -31,6 +41,10 @@ function canAccept(quote) {
   return Boolean(quote?.pkg === "custom" && !quote.acceptanceReceipt &&
     ["draft", "sent-ready", "sent", "won"].includes(quote.status) &&
     Number.isSafeInteger(version?.priceMinor) && version.priceMinor > 0 && Array.isArray(version.scope) && version.scope.length);
+}
+
+function canRecordSent(quote) {
+  return canAccept(quote) && ["draft", "sent-ready", "sent"].includes(quote.status) && !activeSentReceipt(quote);
 }
 
 function invoiceAcceptance(quote) {
@@ -98,7 +112,7 @@ const matchesTerms = (actual, expected) => actual.client === expected.client &&
 function quoteStatus(quote, receipt) {
   if (receipt) return "Acceptance recorded";
   return {
-    draft: "Draft", "sent-ready": "Ready to send", sent: "Sent", lost: "Lost",
+    draft: "Draft", "sent-ready": "Ready to send", sent: awaitingReply(quote) ? "Awaiting reply" : "Send unverified", lost: "Closed",
     won: "Won · acceptance unverified", "invoice-ready": "Invoice-ready · acceptance unverified",
   }[quote.status] || "Status unavailable";
 }
@@ -106,10 +120,28 @@ function quoteStatus(quote, receipt) {
 function receiptMarkup(receipt) {
   if (!receipt) return "";
   const actualDate = validInvoiceIssuedOn(receipt.acceptedOn)
-    ? `<p>Accepted <time datetime="${escape(receipt.acceptedOn)}">${escape(dateLabel.format(new Date(`${receipt.acceptedOn}T00:00:00Z`)))}</time></p>`
+    ? `<p>Accepted ${calendarTime(receipt.acceptedOn)}</p>`
     : "<p>Actual acceptance date unavailable.</p>";
   const reference = receipt.evidenceReference ? `<p>${escape(receipt.evidenceReference)}</p>` : "";
   return `<div class="cs-quote-receipt" data-cs-quote-receipt>${actualDate}${reference}</div>`;
+}
+
+function calendarTime(day) {
+  return `<time datetime="${escape(day)}">${escape(dateLabel.format(new Date(`${day}T00:00:00Z`)))}</time>`;
+}
+
+function sentMarkup(quote, today) {
+  if (!quote.sentReceipts?.length) return "";
+  const current = activeSentReceipt(quote);
+  const canShowAge = awaitingReply(quote) && validInvoiceIssuedOn(current.sentOn, today);
+  const days = canShowAge ? (Date.parse(today) - Date.parse(current.sentOn)) / 86_400_000 : null;
+  const age = days === null ? "" : days === 0 ? " · Today" : ` · ${days} day${days === 1 ? "" : "s"} ago`;
+  const history = quote.sentReceipts.map(saved => {
+    const version = quote.versions.find(item => item?.id === saved.versionId);
+    return `<li>Version ${escape(version.versionNumber)} · Sent ${calendarTime(saved.sentOn)}<p>${escape(saved.evidenceReference)}</p></li>`;
+  }).join("");
+  return `${current ? `<p data-cs-quote-sent>Sent ${calendarTime(current.sentOn)}${age}</p>` : ""}
+    <details data-cs-quote-send-history><summary>Send history</summary><ul class="cs-quote-scope">${history}</ul></details>`;
 }
 
 function scopeMarkup(terms) {
@@ -121,7 +153,7 @@ function projectMarkup(source) {
   return source ? `<p data-cs-quote-project>Job · ${escape(source.title)}</p>` : "";
 }
 
-function cardMarkup(quote, locked, invoiceEnabled) {
+function cardMarkup(quote, locked, invoiceEnabled, today) {
   const terms = quoteTerms(quote);
   const receipt = acceptance(quote);
   const id = escape(quote.id);
@@ -132,11 +164,14 @@ function cardMarkup(quote, locked, invoiceEnabled) {
     ${terms.contact && terms.contact !== terms.client ? `<p>Contact · ${escape(terms.contact)}</p>` : ""}
     ${scopeMarkup(terms)}
     ${terms.timeline && terms.timeline !== "Timeline not set." ? `<p>Timing · ${escape(terms.timeline)}</p>` : ""}
+    ${sentMarkup(quote, today)}
     ${receiptMarkup(receipt)}
     <div class="cs-quote-actions">
       <button type="button" class="btn" data-cs-quote-copy="${id}" ${locked ? "disabled" : ""}>Copy quote</button>
       ${invoiceEnabled && invoiceAcceptance(quote) ? `<button type="button" class="btn btn-primary" data-cs-quote-invoice="${id}" ${locked ? "disabled" : ""}>Create invoice draft</button>` : ""}
-      ${canEdit(quote) ? `<button type="button" class="btn btn-quiet" data-cs-quote-edit="${id}" ${locked ? "disabled" : ""}>Edit quote</button>` : ""}
+      ${canRecordSent(quote) ? `<button type="button" class="btn btn-quiet" data-cs-quote-send="${id}" ${locked ? "disabled" : ""}>Record sent</button>` : ""}
+      ${canEdit(quote) ? `<button type="button" class="btn btn-quiet" data-cs-quote-edit="${id}" ${locked ? "disabled" : ""}>${awaitingReply(quote) ? "Revise quote" : "Edit quote"}</button>` : ""}
+      ${awaitingReply(quote) ? `<button type="button" class="btn btn-quiet" data-cs-quote-close="${id}" ${locked ? "disabled" : ""}>Close quote</button>` : ""}
       ${canAccept(quote) ? `<button type="button" class="btn btn-quiet" data-cs-quote-accept="${id}" ${locked ? "disabled" : ""}>Record acceptance</button>` : ""}
     </div>
   </article>`;
@@ -158,31 +193,37 @@ function formMarkup(pane, busy, error) {
     </section>`;
   }
   const accepting = pane.kind === "accept";
-  const label = busy ? "Saving…" : pane.attempt ? "Retry exact save" : accepting ? "Save acceptance" : "Save quote";
+  const sending = pane.kind === "send";
+  const closing = pane.kind === "close";
+  const saveLabel = { accept: "Save acceptance", send: "Save sent record", close: "Confirm close" }[pane.kind] || "Save quote";
+  const label = busy ? "Saving…" : pane.attempt ? "Retry exact save" : saveLabel;
   const actions = `<div class="cs-quote-actions">
     <button type="submit" class="btn btn-primary" ${busy ? "disabled" : ""}>${label}</button>
     <button type="button" class="btn btn-quiet" data-cs-quote-cancel ${disabled}>Cancel</button>
   </div>`;
   const { fields } = pane;
-  if (accepting) {
+  if (accepting || sending || closing) {
     const { version } = pane;
-    return `<form class="cs-quote-form" data-cs-quote-accept-form aria-label="Record quote acceptance" aria-busy="${busy}">
-      <h4>Record acceptance</h4>
+    const title = accepting ? "Record acceptance" : sending ? "Record sent" : "Close quote";
+    const formType = accepting ? "accept" : sending ? "send" : "close";
+    return `<form class="cs-quote-form" data-cs-quote-${formType}-form aria-label="${title}" aria-busy="${busy}">
+      <h4>${title}</h4>
       <p>${escape(version.client)} · Version ${escape(version.versionNumber)} · <strong>${escape(amountLabel(version))}</strong></p>
       ${projectMarkup(pane.projectSource)}
       ${version.contact && version.contact !== version.client ? `<p>Contact · ${escape(version.contact)}</p>` : ""}
       ${scopeMarkup(version)}
       ${version.timeline && version.timeline !== "Timeline not set." ? `<p>Timing · ${escape(version.timeline)}</p>` : ""}
-      <div class="cs-quote-fields">
-        <label>Actual acceptance date (Chicago)<input name="acceptedOn" type="date" required max="${invoiceIssuanceToday()}" value="${escape(fields.acceptedOn)}" ${disabled}></label>
-        <label>Acceptance reference<input name="evidenceReference" maxlength="240" required value="${escape(fields.evidenceReference)}" placeholder="Email subject, message link, or signed quote reference" ${disabled}></label>
-      </div>
+      ${closing ? "<p>Remove this quote from Awaiting reply? Its sent record will stay on the quote.</p>" : `<div class="cs-quote-fields">
+        <label>${sending ? "Actual sent date (Chicago)" : "Actual acceptance date (Chicago)"}<input name="${sending ? "sentOn" : "acceptedOn"}" type="date" required max="${invoiceIssuanceToday()}" value="${escape(sending ? fields.sentOn : fields.acceptedOn)}" ${disabled}></label>
+        <label>${sending ? "Send reference" : "Acceptance reference"}<input name="evidenceReference" maxlength="240" required value="${escape(fields.evidenceReference)}" placeholder="${sending ? "Email subject or sent message link" : "Email subject, message link, or signed quote reference"}" ${disabled}></label>
+      </div>`}
       ${alert}${actions}
     </form>`;
   }
   const readonly = pane.projectSource ? "readonly" : "";
-  return `<form class="cs-quote-form" data-cs-quote-form ${pane.projectSource ? "data-cs-quote-project-form" : ""} aria-label="${pane.kind === "create" ? "New quote" : "Edit quote"}" aria-busy="${busy}">
-    <h4>${pane.kind === "create" ? "New quote" : "Edit quote"}</h4>
+  const title = pane.kind === "create" ? "New quote" : pane.sentReceipt ? "Revise quote" : "Edit quote";
+  return `<form class="cs-quote-form" data-cs-quote-form ${pane.projectSource ? "data-cs-quote-project-form" : ""} aria-label="${title}" aria-busy="${busy}">
+    <h4>${title}</h4>
     ${projectMarkup(pane.projectSource)}
     <div class="cs-quote-fields">
       <label>Buyer<input name="client" maxlength="140" required value="${escape(fields.client)}" ${readonly} ${disabled}></label>
@@ -236,12 +277,13 @@ function invoiceDraftMarkup(pane, busy, error) {
 }
 
 export function mountChicagoShotsQuotes(root, {
-  isCurrent, loadQuotes, createQuote, editQuote, acceptQuote,
+  isCurrent, loadQuotes, createQuote, editQuote, acceptQuote, recordQuoteSent, closeQuote,
   loadQuoteDraftProject, loadQuoteInvoiceDraft, createQuoteInvoiceDraft, openQuoteInvoice,
 }) {
   mounts.get(root)?.destroy();
   let loading = false, busy = false, ready = false, pane = null;
   let quotes = [], notice = "", error = "";
+  let filter = "all";
   let pendingProjectDraft = null;
   const invoiceEnabled = typeof loadQuoteInvoiceDraft === "function" && typeof createQuoteInvoiceDraft === "function" &&
     typeof openQuoteInvoice === "function";
@@ -267,6 +309,12 @@ export function mountChicagoShotsQuotes(root, {
   function paint(focus = "") {
     if (!active()) return;
     const locked = loading || busy || Boolean(pane);
+    const today = invoiceIssuanceToday();
+    const awaiting = ready ? quotes.map(quote => ({ quote, receipt: awaitingReply(quote) }))
+      .filter(item => item.receipt)
+      .sort((a, b) => a.receipt.sentOn.localeCompare(b.receipt.sentOn) || a.quote.id.localeCompare(b.quote.id))
+      .map(item => item.quote) : [];
+    const shown = ready ? filter === "awaiting" ? awaiting : quotes : [];
     root.innerHTML = `<section class="cs-quotes" data-cs-quotes aria-busy="${loading || busy}">
       <div class="cs-quote-top"><h3>ChicagoShots quotes</h3><div class="cs-quote-actions">
         <button type="button" class="btn btn-primary" data-cs-quote-new ${locked || !ready ? "disabled" : ""}>New quote</button>
@@ -275,8 +323,13 @@ export function mountChicagoShotsQuotes(root, {
       ${notice ? `<p role="status">${escape(notice)}</p>` : ""}
       ${error && !pane ? `<p role="alert">${escape(error)}</p>` : ""}
       ${loading ? '<p role="status">Loading saved quotes…</p>' : ""}
+      ${ready ? `<div class="cs-quote-actions" role="group" aria-label="Filter quotes">
+        <button type="button" class="btn ${filter === "all" ? "" : "btn-quiet"}" data-cs-quote-filter="all" aria-pressed="${filter === "all"}" ${locked ? "disabled" : ""}>All quotes</button>
+        <button type="button" class="btn ${filter === "awaiting" ? "" : "btn-quiet"}" data-cs-quote-filter="awaiting" aria-pressed="${filter === "awaiting"}" ${locked ? "disabled" : ""}>Awaiting reply (${awaiting.length})</button>
+      </div>` : ""}
       ${formMarkup(pane, busy, error)}
-      <div class="cs-quotes-list">${quotes.map(quote => cardMarkup(quote, locked || !ready, invoiceEnabled)).join("") || (ready ? "<p>No saved quotes yet.</p>" : "")}</div>
+      <div class="cs-quotes-list">${shown.map(quote => cardMarkup(quote, locked, invoiceEnabled, today)).join("") ||
+        (ready ? filter === "awaiting" ? "<p>No quotes awaiting reply.</p>" : "<p>No saved quotes yet.</p>" : "")}</div>
     </section>`;
     if (focus) root.querySelector(focus)?.focus({ preventScroll: true });
   }
@@ -310,10 +363,12 @@ export function mountChicagoShotsQuotes(root, {
 
   function openForm(kind, quote) {
     if (locked() || !ready) return;
-    if (kind === "edit" && !canEdit(quote) || kind === "accept" && !canAccept(quote)) return;
+    if ((kind === "edit" && !canEdit(quote)) || (kind === "accept" && !canAccept(quote)) ||
+        (kind === "send" && !canRecordSent(quote)) || (kind === "close" && !awaitingReply(quote))) return;
     pane = {
-      kind, id: quote?.id, version: exactVersion(quote),
-      fields: kind === "accept" ? { acceptedOn: "", evidenceReference: "" } : initialTerms(quote),
+      kind, id: quote?.id, version: exactVersion(quote), sentReceipt: awaitingReply(quote),
+      fields: kind === "accept" ? { acceptedOn: "", evidenceReference: "" }
+        : kind === "send" ? { sentOn: "", evidenceReference: "" } : initialTerms(quote),
       projectSource: quote?.projectSource,
     };
     if (kind === "edit" && pane.projectSource) {
@@ -321,7 +376,8 @@ export function mountChicagoShotsQuotes(root, {
     }
     notice = "";
     error = "";
-    paint(kind === "accept" ? '[name="acceptedOn"]' : pane.projectSource ? '[name="amount"]' : '[name="client"]');
+    const focus = { accept: '[name="acceptedOn"]', send: '[name="sentOn"]', close: '[data-cs-quote-cancel]' };
+    paint(focus[kind] || (pane.projectSource ? '[name="amount"]' : '[name="client"]'));
   }
 
   function locked() { return !active() || loading || busy || Boolean(pane); }
@@ -443,8 +499,11 @@ export function mountChicagoShotsQuotes(root, {
   function onClick(event) {
     const button = event.target.closest("button");
     if (!active() || !button || !root.contains(button) || button.disabled) return;
-    const { csQuoteEdit, csQuoteAccept, csQuoteCopy, csQuoteInvoice } = button.dataset;
-    if (button.hasAttribute("data-cs-quote-cancel") && pane && !pane.attempt && !busy) {
+    const { csQuoteEdit, csQuoteAccept, csQuoteCopy, csQuoteInvoice, csQuoteSend, csQuoteClose, csQuoteFilter } = button.dataset;
+    if (!locked() && (csQuoteFilter === "all" || csQuoteFilter === "awaiting")) {
+      filter = csQuoteFilter;
+      paint(`[data-cs-quote-filter="${filter}"]`);
+    } else if (button.hasAttribute("data-cs-quote-cancel") && pane && !pane.attempt && !busy) {
       const selector = pane.kind === "invoice" ? `[data-cs-quote-invoice="${CSS.escape(pane.id)}"]`
         : pane.id ? `[data-cs-quote-id="${CSS.escape(pane.id)}"] button` : "[data-cs-quote-new]";
       pane = null; error = ""; paint(selector);
@@ -457,6 +516,8 @@ export function mountChicagoShotsQuotes(root, {
     } else if (button.hasAttribute("data-cs-quote-refresh") && !locked()) {
       notice = ""; void refresh();
     } else if (button.hasAttribute("data-cs-quote-new")) openForm("create");
+    else if (csQuoteSend) openForm("send", quotes.find(quote => quote.id === csQuoteSend));
+    else if (csQuoteClose) openForm("close", quotes.find(quote => quote.id === csQuoteClose));
     else if (csQuoteEdit) openForm("edit", quotes.find(quote => quote.id === csQuoteEdit));
     else if (csQuoteAccept) openForm("accept", quotes.find(quote => quote.id === csQuoteAccept));
     else if (csQuoteInvoice) openInvoiceDraft(quotes.find(quote => quote.id === csQuoteInvoice));
@@ -529,6 +590,16 @@ export function mountChicagoShotsQuotes(root, {
   function buildAttempt(form, entry) {
     entry.fields = { ...Object.fromEntries(new FormData(form)), ...entry.projectBuyer };
     const version = entry.version && { versionId: entry.version.id, payloadHash: entry.version.payloadHash };
+    if (entry.kind === "close") return version;
+    if (entry.kind === "send") {
+      const { sentOn } = entry.fields;
+      const evidenceReference = entry.fields.evidenceReference.trim();
+      if (!validInvoiceIssuedOn(sentOn)) throw new Error("Enter the actual sent date through today in Chicago.");
+      if (!evidenceReference || evidenceReference.length > 240 || /[\u0000-\u001f\u007f]/u.test(evidenceReference)) {
+        throw new Error("Enter a send reference up to 240 characters.");
+      }
+      return { ...version, sentOn, evidenceReference };
+    }
     if (entry.kind === "accept") {
       const { acceptedOn } = entry.fields;
       const evidenceReference = entry.fields.evidenceReference.trim();
@@ -557,8 +628,17 @@ export function mountChicagoShotsQuotes(root, {
         receipt.acceptedOn === attempt.acceptedOn && receipt.evidenceReference === attempt.evidenceReference &&
         receipt.totalMinor === entry.version.priceMinor && receipt.currency === entry.version.currency);
     }
+    if (entry.kind === "send") {
+      return saved.sentReceipts?.some(receipt => receipt.versionId === attempt.versionId && receipt.payloadHash === attempt.payloadHash &&
+        receipt.sentOn === attempt.sentOn && receipt.evidenceReference === attempt.evidenceReference);
+    }
     const version = exactVersion(saved);
-    return Boolean(version && saved.status === "draft" && !saved.acceptanceReceipt && matchesTerms(version, attempt.patch));
+    if (entry.sentReceipt && !saved.sentReceipts?.some(receipt => receipt.id === entry.sentReceipt.id)) return false;
+    if (entry.kind === "close") return saved.status === "lost" && !saved.acceptanceReceipt &&
+      version?.id === attempt.versionId && version.payloadHash === attempt.payloadHash;
+    const unchangedSentVersion = entry.sentReceipt && awaitingReply(saved) && version?.id === attempt.versionId;
+    return Boolean(version && (saved.status === "draft" || unchangedSentVersion) && !saved.acceptanceReceipt &&
+      matchesTerms(version, attempt.patch));
   }
 
   async function savedAfterConflict(entry, attempt) {
@@ -574,12 +654,14 @@ export function mountChicagoShotsQuotes(root, {
     else quotes[index] = saved;
     pane = null;
     error = "";
-    notice = entry.kind === "accept" ? "Acceptance recorded." : "Quote saved.";
+    notice = { accept: "Acceptance recorded.", send: "Sent record saved.", close: "Quote closed." }[entry.kind] || "Quote saved.";
+    return filter === "awaiting" && !awaitingReply(saved) ? '[data-cs-quote-filter="awaiting"]'
+      : `[data-cs-quote-id="${CSS.escape(saved.id)}"] button`;
   }
 
   async function onSubmit(event) {
     const form = event.target;
-    if (!form.matches("[data-cs-quote-form], [data-cs-quote-accept-form], [data-cs-quote-invoice-form]")) return;
+    if (!form.matches("[data-cs-quote-form], [data-cs-quote-accept-form], [data-cs-quote-invoice-form], [data-cs-quote-send-form], [data-cs-quote-close-form]")) return;
     event.preventDefault();
     if (!active() || busy || !pane) return;
     const entry = pane;
@@ -602,12 +684,13 @@ export function mountChicagoShotsQuotes(root, {
     try {
       let saved;
       if (entry.kind === "accept") saved = await acceptQuote(entry.id, attempt);
+      else if (entry.kind === "send") saved = await recordQuoteSent(entry.id, attempt);
+      else if (entry.kind === "close") saved = await closeQuote(entry.id, attempt);
       else if (entry.kind === "edit") saved = await editQuote(entry.id, attempt);
       else saved = await createQuote(attempt);
       if (!active()) return;
       if (!matchesSaved(entry, saved, attempt)) throw new Error("The save response did not confirm this exact quote.");
-      applySaved(entry, saved);
-      focus = `[data-cs-quote-id="${CSS.escape(saved.id)}"] button`;
+      focus = applySaved(entry, saved);
     } catch (err) {
       if (!active()) return;
       if (clearUnavailable(err)) {
@@ -617,8 +700,7 @@ export function mountChicagoShotsQuotes(root, {
           const saved = await savedAfterConflict(entry, attempt);
           if (!active()) return;
           if (saved) {
-            applySaved(entry, saved);
-            focus = `[data-cs-quote-id="${CSS.escape(saved.id)}"] button`;
+            focus = applySaved(entry, saved);
           } else if (entry.projectDraftIntent && ["proposal_project_changed", "quote_project_not_available", "quote_project_client_missing"].includes(err.code)) {
             entry.kind = "project";
             entry.attempt = null;

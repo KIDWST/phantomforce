@@ -1,14 +1,14 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261213-370";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261213-370";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261213-370";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261213-370";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-370";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261213-370";
-import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261213-370";
-import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261213-370";
-import { mountChicagoShotsProjectOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261213-370";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-370";
-import { renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261213-370";
+import { currentWs, session } from "./store.js?v=phantom-live-20261213-371";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261213-371";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261213-371";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261213-371";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-371";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261213-371";
+import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261213-371";
+import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261213-371";
+import { mountChicagoShotsProjectOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261213-371";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-371";
+import { renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261213-371";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;

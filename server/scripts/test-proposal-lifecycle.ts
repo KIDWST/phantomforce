@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
@@ -303,6 +303,203 @@ async function assertProjectBoundQuoteHttp(options: {
   });
 }
 
+type SendReceipt = {
+  id: string; tenantId: string; proposalId: string; versionId: string; payloadHash: string;
+  sentOn: string; evidenceReference: string; recordedAt: string; recordedBy: string;
+};
+type QuoteWithSendReceipts = ProposalDraft & { sentReceipts?: SendReceipt[] };
+type SentResponse = {
+  ok: true; tenant_id: string; sent_receipt: SendReceipt; proposal: QuoteWithSendReceipts; outbound_action_executed: boolean;
+};
+
+async function assertQuoteSendEvidenceHttp(options: { app: FastifyInstance; owner: TestHeaders; member: TestHeaders; tenantId: string }) {
+  const { app, owner, member, tenantId } = options;
+  const api = "/api/proposals";
+  const today = chicagoDate(new Date());
+  const currentQuotes = () => getProposalDocument(tenantId, "fixture-owner");
+  const post = (url: string, payload: Record<string, unknown>, headers: TestHeaders = owner) =>
+    app.inject({ method: "POST", url, headers, payload });
+  const create = async (client: string, legacy = false) => {
+    const response = await post(api, { tenant_id: tenantId, proposal: {
+      id: randomUUID(), client, contact: "Fixture contact", priceMinor: 58000, currency: "USD",
+      scope: ["Fixture sports coverage"], timeline: "One fixture game", pkg: legacy ? "growth" : "custom",
+      status: legacy ? "sent" : "draft",
+    } });
+    assert.equal(response.statusCode, 200, response.body);
+    return response.json<{ proposal: QuoteWithSendReceipts }>().proposal;
+  };
+  const activeVersion = (quote: QuoteWithSendReceipts) => {
+    const current = quote.versions.find(version => version.id === quote.activeVersionId);
+    assert.ok(current);
+    return current;
+  };
+  const versionFields = (quote: QuoteWithSendReceipts) => ({
+    version_id: quote.activeVersionId, payload_hash: activeVersion(quote).payloadHash,
+  });
+  const edit = (quote: QuoteWithSendReceipts, patch: Record<string, unknown>) => post(`${api}/${quote.id}`, {
+    tenant_id: tenantId, expected_version_id: quote.activeVersionId, expected_payload_hash: activeVersion(quote).payloadHash, patch,
+  });
+  const sendFacts = (quote: QuoteWithSendReceipts, reference: string) => ({
+    tenant_id: tenantId, ...versionFields(quote), sent_on: today, evidence_reference: reference,
+  });
+  const sendPath = (quote: QuoteWithSendReceipts) => `${api}/${quote.id}/record-sent`;
+  const checkReceipt = (receipt: SendReceipt, quote: QuoteWithSendReceipts, reference: string) => {
+    assert.equal(receipt.tenantId, tenantId);
+    assert.equal(receipt.proposalId, quote.id);
+    assert.equal(receipt.versionId, quote.activeVersionId);
+    assert.equal(receipt.payloadHash, activeVersion(quote).payloadHash);
+    assert.equal(receipt.sentOn, today);
+    assert.equal(receipt.evidenceReference, reference);
+    assert.ok(receipt.id && receipt.recordedBy && Number.isFinite(Date.parse(receipt.recordedAt)));
+  };
+  const versionOne = await create("Fixture send lifecycle");
+  const changed = await edit(versionOne, { priceMinor: 62000 });
+  assert.equal(changed.statusCode, 200, changed.body);
+  const versionTwo = changed.json<{ proposal: QuoteWithSendReceipts }>().proposal;
+  const reference = "Private fixture message ref  A";
+  const facts = sendFacts(versionTwo, reference);
+  const before = await currentQuotes();
+  for (const response of await Promise.all([post(sendPath(versionTwo), facts, member), post(sendPath(versionTwo), facts, {})])) {
+    assert.ok([401, 403].includes(response.statusCode), response.body);
+    assert.equal(response.headers["cache-control"], "private, no-store");
+    assert.ok(!response.body.includes(reference));
+  }
+  for (const input of [
+    { evidence_reference: undefined }, { evidence_reference: "  " }, { evidence_reference: "x".repeat(241) },
+    { evidence_reference: "Private fixture\nreference" }, { sent_on: "2026-02-30" },
+    { sent_on: chicagoDate(new Date(Date.now() + 2 * 86_400_000)) },
+  ]) {
+    const denied = await post(sendPath(versionTwo), { ...facts, ...input });
+    assert.equal(denied.statusCode, 400, denied.body);
+  }
+  for (const input of [sendFacts(versionOne, reference), { ...facts, payload_hash: "0".repeat(64) }]) {
+    const denied = await post(sendPath(versionTwo), input);
+    assert.equal(denied.statusCode, 409, denied.body);
+    assert.equal(denied.json().code, "proposal_version_changed");
+  }
+  assert.deepEqual(await currentQuotes(), before, "rejected send commands do not add evidence or change the draft");
+
+  const competing = await Promise.all(Array.from({ length: 4 }, () => post(sendPath(versionTwo), facts)));
+  const recorded = competing.map(response => {
+    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(response.headers["cache-control"], "private, no-store");
+    return response.json<SentResponse>();
+  });
+  const [first] = recorded;
+  checkReceipt(first.sent_receipt, versionTwo, reference);
+  for (const result of recorded) {
+    assert.equal(result.ok, true);
+    assert.equal(result.tenant_id, tenantId);
+    assert.equal(result.outbound_action_executed, false);
+    assert.equal(result.proposal.status, "sent");
+    assert.equal(result.proposal.activeVersionId, versionTwo.activeVersionId);
+    assert.deepEqual(result.sent_receipt, first.sent_receipt);
+    assert.deepEqual(result.proposal.sentReceipts, [first.sent_receipt]);
+  }
+  const afterFirst = await currentQuotes();
+  assert.equal(afterFirst.version, before.version + 1, "concurrent retries record one send and one durable revision");
+  assert.ok(!JSON.stringify(afterFirst.audit).includes(reference), "private evidence references stay out of audit summaries");
+  const deniedReader = await app.inject({ method: "GET", url: `${api}?tenant_id=${tenantId}`, headers: member });
+  assert.equal(deniedReader.statusCode, 403, deniedReader.body);
+  assert.ok(!deniedReader.body.includes(reference));
+  const unchanged = await edit(first.proposal, { priceMinor: activeVersion(first.proposal).priceMinor });
+  assert.equal(unchanged.statusCode, 200, unchanged.body);
+  assert.equal(unchanged.json().proposal.status, "sent");
+  assert.deepEqual(await currentQuotes(), afterFirst);
+
+  const revised = await edit(first.proposal, { scope: ["Revised fixture coverage"] });
+  assert.equal(revised.statusCode, 200, revised.body);
+  const versionThree = revised.json<{ proposal: QuoteWithSendReceipts }>().proposal;
+  assert.equal(versionThree.status, "draft");
+  assert.notEqual(versionThree.activeVersionId, first.sent_receipt.versionId);
+  assert.deepEqual(versionThree.sentReceipts, [first.sent_receipt]);
+  assert.deepEqual(versionThree.versions.find(version => version.id === first.sent_receipt.versionId), activeVersion(versionTwo));
+  const afterRevision = await currentQuotes();
+  const historical = await post(sendPath(versionThree), facts);
+  assert.equal(historical.statusCode, 200, historical.body);
+  assert.deepEqual(historical.json<SentResponse>().sent_receipt, first.sent_receipt);
+  assert.equal(historical.json<SentResponse>().proposal.status, "draft");
+  const conflict = await post(sendPath(versionThree), { ...facts, evidence_reference: "Different fixture response" });
+  assert.equal(conflict.statusCode, 409, conflict.body);
+  assert.equal(conflict.json().code, "proposal_sent_evidence_conflict");
+  assert.deepEqual(await currentQuotes(), afterRevision, "historical retry and conflicting evidence preserve the latest version");
+
+  const secondReference = "Private fixture message ref B";
+  const secondFacts = sendFacts(versionThree, secondReference);
+  const secondResponse = await post(sendPath(versionThree), secondFacts);
+  assert.equal(secondResponse.statusCode, 200, secondResponse.body);
+  const second = secondResponse.json<SentResponse>();
+  checkReceipt(second.sent_receipt, versionThree, secondReference);
+  assert.equal(second.proposal.status, "sent");
+  assert.notEqual(second.sent_receipt.id, first.sent_receipt.id);
+  assert.deepEqual(second.proposal.sentReceipts, [first.sent_receipt, second.sent_receipt]);
+  const accepted = await post(`${api}/${versionThree.id}/accept`, {
+    tenant_id: tenantId, ...versionFields(versionThree), accepted_on: today, evidence_reference: "Fixture approval of the revised quote",
+  });
+  assert.equal(accepted.statusCode, 200, accepted.body);
+  assert.equal(accepted.json().proposal.status, "won");
+  assert.deepEqual(accepted.json().proposal.sentReceipts, second.proposal.sentReceipts);
+  const afterAcceptance = await currentQuotes();
+  const acceptedRetry = await post(sendPath(versionThree), secondFacts);
+  assert.equal(acceptedRetry.statusCode, 200, acceptedRetry.body);
+  assert.deepEqual(acceptedRetry.json<SentResponse>().sent_receipt, second.sent_receipt);
+  assert.deepEqual(await currentQuotes(), afterAcceptance);
+
+  const closing = await create("Fixture declined quote");
+  const closingFacts = sendFacts(closing, "Fixture send before closing");
+  const closingRecorded = await post(sendPath(closing), closingFacts);
+  assert.equal(closingRecorded.statusCode, 200, closingRecorded.body);
+  const sentBeforeClose = closingRecorded.json<SentResponse>();
+  const closed = await edit(sentBeforeClose.proposal, { status: "lost" });
+  assert.equal(closed.statusCode, 200, closed.body);
+  assert.equal(closed.json().proposal.status, "lost");
+  assert.equal(closed.json().proposal.acceptanceReceipt, null);
+  assert.equal(closed.json().outbound_action_executed, false);
+  assert.deepEqual(closed.json().proposal.sentReceipts, sentBeforeClose.proposal.sentReceipts);
+  const afterClose = await currentQuotes();
+  const retryClosed = await post(sendPath(closing), closingFacts);
+  assert.equal(retryClosed.statusCode, 200, retryClosed.body);
+  assert.equal(retryClosed.json<SentResponse>().proposal.status, "lost");
+  assert.deepEqual(retryClosed.json<SentResponse>().sent_receipt, sentBeforeClose.sent_receipt);
+  const lostAcceptance = await post(`${api}/${closing.id}/accept`, {
+    tenant_id: tenantId, ...versionFields(closing), accepted_on: today, evidence_reference: "Declined fixture quote",
+  });
+  assert.equal(lostAcceptance.statusCode, 409, lostAcceptance.body);
+  const deleting = await app.inject({ method: "DELETE", url: `${api}/${closing.id}?tenant_id=${tenantId}`, headers: owner });
+  assert.equal(deleting.statusCode, 409, deleting.body);
+  assert.equal(deleting.json().code, "proposal_sent_immutable");
+  assert.deepEqual(await currentQuotes(), afterClose, "closing and retries keep the original send receipt on the saved quote");
+
+  const neverSent = await create("Fixture unshared closed quote");
+  const closedDraft = await edit(neverSent, { status: "lost" });
+  assert.equal(closedDraft.statusCode, 200, closedDraft.body);
+  const beforeClosedSend = await currentQuotes();
+  const deniedClosedSend = await post(sendPath(neverSent), sendFacts(neverSent, "No send occurred before closing"));
+  assert.equal(deniedClosedSend.statusCode, 409, deniedClosedSend.body);
+  assert.equal(deniedClosedSend.json().code, "proposal_sent_status_conflict");
+  assert.deepEqual(await currentQuotes(), beforeClosedSend);
+
+  const legacy = await create("Fixture legacy Chicago proposal", true);
+  const legacyBefore = await currentQuotes();
+  const legacySend = await post(sendPath(legacy), sendFacts(legacy, "Fixture legacy proposal"));
+  assert.equal(legacySend.statusCode, 404, legacySend.body);
+  assert.equal(legacySend.json().code, "proposal_sent_not_found");
+  assert.equal(legacy.status, "sent");
+  assert.ok(!legacy.sentReceipts?.length);
+  assert.deepEqual(await currentQuotes(), legacyBefore);
+  const otherTenant = "phantomforce";
+  const external = await createProposalDraft({ tenantId: otherTenant, actor: "fixture-owner", proposal: {
+    client: "Fixture other workspace", pkg: "growth", price: 10, status: "sent", scope: ["Fixture legacy scope"],
+  } });
+  const externalBefore = await readFile(external.path);
+  const outside = await post(sendPath(external.result), {
+    ...sendFacts(external.result, "Fixture other workspace reference"), tenant_id: otherTenant,
+  }, { ...owner, "x-phantomforce-business": otherTenant });
+  assert.equal(outside.statusCode, 403, outside.body);
+  assert.equal(outside.json().code, "proposal_sent_scope");
+  assert.deepEqual(await readFile(external.path), externalBefore, "foreign proposal records remain byte-for-byte unchanged");
+}
+
 // Use the migrated disposable database for the linked project and invoice HTTP scenario.
 const testDatabase = process.env.PHANTOMFORCE_QUOTE_INVOICE_TEST_DATABASE_URL;
 if (testDatabase) {
@@ -593,6 +790,7 @@ try {
     assert.deepEqual(emptyHandoff.json(), { ok: true, tenant_id: chicago.tenantId, invoice: null, projects: [] });
     const hiddenHandoff = await app.inject({ method: "GET", url: draftUrl, headers: member });
     assert.equal(hiddenHandoff.statusCode, 403, hiddenHandoff.body);
+    await assertQuoteSendEvidenceHttp({ app, owner, member, tenantId: chicago.tenantId });
     const unavailableProjectDraft = `${api}/project-draft?tenant_id=${chicago.tenantId}&project_id=${randomUUID()}`;
     const hiddenProjectDraft = await app.inject({ method: "GET", url: unavailableProjectDraft, headers: member });
     assert.equal(hiddenProjectDraft.statusCode, 403, hiddenProjectDraft.body);
@@ -639,6 +837,7 @@ try {
     scopedQuoteAgreement: true,
     privateAgreementHttp: true,
     privateQuoteInvoiceDraftHttp: true,
+    privateQuoteSendEvidenceHttp: true,
     linkedQuoteInvoiceDraftHttp: testDatabase ? "passed" : "skipped without PHANTOMFORCE_QUOTE_INVOICE_TEST_DATABASE_URL",
     projectBoundQuoteHttp: testDatabase ? "passed" : "skipped without PHANTOMFORCE_QUOTE_INVOICE_TEST_DATABASE_URL",
   }, null, 2));

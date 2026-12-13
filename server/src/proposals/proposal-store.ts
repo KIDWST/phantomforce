@@ -77,6 +77,7 @@ export type ProposalDraft = {
   versions: ProposalVersion[];
   activeVersionId: string;
   acceptanceReceipt: ProposalAcceptanceReceipt | null;
+  sentReceipts?: ProposalSentReceipt[];
   conversion: ProposalConversionRecord | null;
   setupSlotId: string;
   projectSource?: ProjectQuoteSource;
@@ -91,7 +92,7 @@ export type ProposalAuditEntry = {
   tenantId: string;
   actor: string;
   proposalId: string;
-  eventType: "created" | "updated" | "versioned" | "accepted" | "converted" | "deleted";
+  eventType: "created" | "updated" | "versioned" | "sent" | "accepted" | "converted" | "deleted";
   summary: string;
   createdAt: string;
 };
@@ -116,6 +117,19 @@ const acceptanceOnlyStatuses = new Set(["won", "invoice-ready"]);
 const chicagoProposalStatuses = z.enum(["draft", "sent-ready", "sent", "lost"]);
 const plainText = (length: number) => z.string().trim().max(length).regex(/^[^\u0000-\u001f\u007f]*$/u);
 const evidenceReferenceSchema = plainText(240).min(1);
+const sentReceiptSchema = z.object({
+  id: z.string().uuid(),
+  tenantId: z.literal(CHICAGOSHOTS_TENANT_ID),
+  proposalId: z.string().min(1).max(90),
+  versionId: z.string().min(1).max(90),
+  payloadHash: z.string().regex(/^[a-f0-9]{64}$/u),
+  sentOn: z.string().date(),
+  evidenceReference: evidenceReferenceSchema,
+  recordedAt: z.string().datetime(),
+  recordedBy: plainText(120).min(1),
+}).strict();
+type ProposalSentReceipt = z.output<typeof sentReceiptSchema>;
+const sentReceiptsSchema = z.array(sentReceiptSchema);
 const chicagoProposalContent = z.object({
   client: plainText(140).min(1),
   contact: plainText(140).optional(),
@@ -320,6 +334,23 @@ function normalizeAcceptance(value: unknown, proposal: ProposalDraft): ProposalA
   };
 }
 
+function readSentReceipts(value: unknown, proposal: ProposalDraft): ProposalSentReceipt[] | undefined {
+  if (value === undefined || proposal.tenantId !== CHICAGOSHOTS_TENANT_ID) return;
+  const parsed = sentReceiptsSchema.safeParse(value);
+  const versions = new Map<string, string | null>();
+  for (const version of proposal.versions) {
+    versions.set(version.id, versions.has(version.id) ? null : version.payloadHash);
+  }
+  if (!parsed.success || proposal.pkg !== "custom" ||
+      new Set(parsed.data.map(receipt => receipt.id)).size !== parsed.data.length ||
+      new Set(parsed.data.map(receipt => receipt.versionId)).size !== parsed.data.length ||
+      parsed.data.some(receipt => receipt.proposalId !== proposal.id || versions.get(receipt.versionId) !== receipt.payloadHash ||
+        receipt.sentOn > chicagoDate(new Date(receipt.recordedAt)))) {
+    throw new ProposalPolicyError("proposal_sent_receipts_invalid", 503, "The saved quote send history could not be verified.");
+  }
+  return parsed.data.length ? parsed.data : undefined;
+}
+
 function normalizeConversion(value: unknown, proposal: ProposalDraft): ProposalConversionRecord | null {
   if (!isRecord(value) || !proposal.acceptanceReceipt) return null;
   if (cleanText(value.acceptanceReceiptId, 90) !== proposal.acceptanceReceipt.id) return null;
@@ -381,6 +412,7 @@ export function normalizeProposalDraft(value: unknown, tenantId: string, actor: 
     versions: existing?.versions.map((version) => structuredClone(version)) ?? [],
     activeVersionId: existing?.activeVersionId ?? "",
     acceptanceReceipt: existing?.acceptanceReceipt ? structuredClone(existing.acceptanceReceipt) : null,
+    ...(existing?.sentReceipts ? { sentReceipts: structuredClone(existing.sentReceipts) } : {}),
     conversion: existing?.conversion ? structuredClone(existing.conversion) : null,
     setupSlotId: cleanText(source.setupSlotId ?? existing?.setupSlotId, 80),
     ...(existing?.projectSource ? { projectSource: existing.projectSource } : {}),
@@ -419,6 +451,8 @@ export async function readProposalDocument(tenantId: string, root?: string): Pro
       proposal.activeVersionId = proposal.versions.some((version) => version.id === cleanText(source.activeVersionId, 90))
         ? cleanText(source.activeVersionId, 90)
         : proposal.versions.at(-1)!.id;
+      const sentReceipts = readSentReceipts(source.sentReceipts, proposal);
+      if (sentReceipts) proposal.sentReceipts = sentReceipts;
       proposal.acceptanceReceipt = normalizeAcceptance(source.acceptanceReceipt, proposal);
       proposal.conversion = normalizeConversion(source.conversion, proposal);
       return proposal;
@@ -557,11 +591,23 @@ export async function updateProposalDraft(options: {
     }
     const next = normalizeProposalDraft(nextSource, document.tenantId, options.actor, existing);
     const nextHash = payloadHash(versionPayload(next));
-    if (custom && activeVersion?.payloadHash === nextHash && next.status === existing.status) {
+    const termsChanged = activeVersion?.payloadHash !== nextHash;
+    if (custom && existing.sentReceipts?.some(receipt => receipt.versionId === activeVersion?.id)) {
+      if (existing.status === "lost" && (termsChanged || next.status !== "lost")) {
+        proposalConflict("proposal_closed", "This sent quote is closed. Create a new quote for different terms.");
+      }
+      if (termsChanged) {
+        if (patch.status === "lost") proposalConflict("proposal_close_terms_changed", "Close the saved quote before changing its terms.");
+        next.status = "draft";
+      } else if (next.status !== "sent" && next.status !== "lost") {
+        proposalConflict("proposal_sent_status_fixed", "The quote was sent. Revise the terms or close the quote.");
+      }
+    }
+    if (custom && !termsChanged && next.status === existing.status) {
       replay();
       return existing;
     }
-    if (!activeVersion || activeVersion.payloadHash !== nextHash) {
+    if (termsChanged) {
       const version = makeProposalVersion(next, options.actor);
       next.versions.push(version);
       next.activeVersionId = version.id;
@@ -572,6 +618,67 @@ export async function updateProposalDraft(options: {
     Object.assign(existing, next, { id: existing.id, createdAt: existing.createdAt });
     document.audit.push(audit(document.tenantId, options.actor, existing.id, "updated", `Updated proposal draft for ${existing.client}`));
     return existing;
+  }, options.root);
+}
+
+export async function recordProposalSent(options: {
+  tenantId: string;
+  proposalId: string;
+  versionId: string;
+  expectedPayloadHash: string;
+  actor: string;
+  sentOn: string;
+  evidenceReference: string;
+  now?: Date;
+  root?: string;
+}) {
+  if (options.tenantId !== CHICAGOSHOTS_TENANT_ID) {
+    throw new ProposalPolicyError("proposal_sent_scope", 403, "Select ChicagoShots to record a sent quote.");
+  }
+  return mutateProposalDocument(options.tenantId, options.actor, (document, replay) => {
+    const proposal = document.proposals.find(candidate => candidate.id === options.proposalId);
+    if (!proposal || proposal.pkg !== "custom") {
+      throw new ProposalPolicyError("proposal_sent_not_found", 404, "Choose a saved ChicagoShots quote.");
+    }
+
+    const version = proposal.versions.find(candidate => candidate.id === options.versionId);
+    if (!version || version.payloadHash !== options.expectedPayloadHash) {
+      proposalConflict("proposal_version_changed", "The quote changed. Refresh and review the version that was sent.");
+    }
+    const prior = proposal.sentReceipts?.find(receipt => receipt.versionId === version.id);
+    if (!prior && version.id !== proposal.activeVersionId) {
+      proposalConflict("proposal_version_changed", "The quote changed. Review the current version before recording a send.");
+    }
+
+    const now = options.now ?? new Date();
+    const sentOn = recordedDate(options.sentOn);
+    const evidence = evidenceReferenceSchema.safeParse(options.evidenceReference);
+    if (!sentOn || sentOn > chicagoDate(now) || !evidence.success) {
+      throw new ProposalPolicyError("proposal_sent_evidence_required", 400,
+        "Enter the send date through today in Chicago and a short reference to the message or handoff.");
+    }
+    if (prior) {
+      if (prior.sentOn !== sentOn || prior.evidenceReference !== evidence.data) {
+        proposalConflict("proposal_sent_evidence_conflict", "This version already has a different recorded send.");
+      }
+      replay();
+      return prior;
+    }
+    if (proposal.acceptanceReceipt || !["draft", "sent-ready", "sent"].includes(proposal.status)) {
+      proposalConflict("proposal_sent_status_conflict", "Only an open, unaccepted quote can record a new send.");
+    }
+
+    const receipt: ProposalSentReceipt = {
+      id: randomUUID(), tenantId: CHICAGOSHOTS_TENANT_ID, proposalId: proposal.id, versionId: version.id,
+      payloadHash: version.payloadHash, sentOn, evidenceReference: evidence.data, recordedAt: now.toISOString(),
+      recordedBy: cleanText(options.actor, 120) || "system",
+    };
+    (proposal.sentReceipts ??= []).push(receipt);
+    proposal.status = "sent";
+    proposal.updated = receipt.recordedAt;
+    proposal.updatedBy = receipt.recordedBy;
+    document.audit.push(audit(document.tenantId, options.actor, proposal.id, "sent", "Recorded the send for proposal version " + version.versionNumber));
+    return receipt;
   }, options.root);
 }
 
@@ -681,6 +788,9 @@ export async function deleteProposalDraft(options: { tenantId: string; proposalI
     const existing = document.proposals.find((proposal) => proposal.id === options.proposalId);
     if (document.tenantId === CHICAGOSHOTS_TENANT_ID && existing?.acceptanceReceipt) {
       proposalConflict("proposal_accepted_immutable", "The client agreement is recorded and must be kept with the quote.");
+    }
+    if (document.tenantId === CHICAGOSHOTS_TENANT_ID && existing?.sentReceipts?.length) {
+      proposalConflict("proposal_sent_immutable", "The send history is recorded. Close the quote to keep it with its evidence.");
     }
     document.proposals = document.proposals.filter((proposal) => proposal.id !== options.proposalId);
     document.audit.push(audit(document.tenantId, options.actor, options.proposalId, "deleted", `Deleted proposal draft ${existing?.client || options.proposalId}`));

@@ -47,12 +47,13 @@ const documentInvoiceReview=process.argv.includes('--document-invoice-review');
 const invoiceOriginalMode=process.argv.includes('--invoice-original');
 const nativeInvoiceImport=process.argv.includes('--native-invoice-import');
 const invoiceCompletedWork=process.argv.includes('--invoice-completed-work');
+const chicagoQuoteFollowups=process.argv.includes('--chicagoshots-quote-followups');
 const chicagoProjectQuote=process.argv.includes('--chicagoshots-project-quote');
 const chicagoQuoteInvoicing=process.argv.includes('--chicagoshots-quote-invoicing');
 const chicagoQuotes=process.argv.includes('--chicagoshots-quotes')||chicagoQuoteInvoicing;
 const firstProjectMember={...scopes[0],key:'chicagoshots-member',orgRole:'member'};
 const firstProjectAdmin={...scopes[0],key:'chicagoshots-admin',orgRole:'admin'};
-const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview||invoiceOriginalMode||nativeInvoiceImport||invoiceCompletedWork||verifiedPaidInvoices||chicagoQuotes||chicagoProjectQuote?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
+const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview||invoiceOriginalMode||nativeInvoiceImport||invoiceCompletedWork||verifiedPaidInvoices||chicagoQuotes||chicagoProjectQuote||chicagoQuoteFollowups?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
 const releaseFirstProjectRecords=new Set();
 let firstProjectSource='ready';
 
@@ -638,6 +639,27 @@ function syntheticQuoteVersion(proposal,versionNumber) {
    createdAt:quoteAuditAt,createdBy:quoteAuditEditor,pkg:'custom',retainer:'',pain:'',leadId:null,expiresAt:''};
 }
 
+const followupMainId='00000000-0000-4000-8000-000000000901';
+const followupOlderId='00000000-0000-4000-8000-000000000902';
+const followupLegacyId='00000000-0000-4000-8000-000000000903';
+const followupReadyId='00000000-0000-4000-8000-000000000904';
+const followupSentOn='2026-12-11';
+const followupReference='Synthetic sent message Q-901';
+const followupRevisedReference='Synthetic sent message Q-901 revision';
+let followupRows=[],followupRevision=0,followupLoseAck=false,followupListUnavailable=false;
+
+function followupQuote(id,client,status) {
+ const terms={client,contact:'',priceMinor:125037,currency:'USD',scope:quoteAuditScope,timeline:quoteAuditTimeline};
+ const version={...syntheticQuoteVersion(terms,1),id:id+'-v1'};
+ return {...terms,id,status,tenantId:workflowTenant,ws:workflowTenant,serverBacked:true,price:terms.priceMinor/100,
+   acceptanceReceipt:null,activeVersionId:version.id,versions:[version],pkg:'custom',updated:quoteAuditAt};
+}
+
+function followupSentReceipt(quote,version,sentOn,evidenceReference) {
+ return {id:quote.id+'-sent-'+version.versionNumber,tenantId:workflowTenant,proposalId:quote.id,versionId:version.id,
+   payloadHash:version.payloadHash,sentOn,evidenceReference,recordedAt:quoteAuditAt,recordedBy:quoteAuditEditor};
+}
+
 const server=createServer((req,res)=>{
  const u=new URL(req.url,'http://localhost'),json=(status,value)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(value));};
  if(u.pathname==='/favicon.ico'){res.writeHead(204);res.end();return;}
@@ -658,6 +680,87 @@ const server=createServer((req,res)=>{
    entry.fixture=quoteDraftVersionChanged?'chicagoshots-project-quote-stale-records':'chicagoshots-project-quote-records';
    const target=quoteDraftVersionChanged?{...quoteDraftProject,version:2,updatedAt:'2026-12-12T20:00:00.000Z'}:quoteDraftProject;
    return json(200,{ok:true,tenant_id:tenant,canManage:scope.orgRole!=='member',records:[quoteDraftSibling,quoteDraftUnlinked,target]});
+ }
+ if(chicagoQuoteFollowups&&/^\/api\/proposals(?:\/|$)/u.test(u.pathname)){
+   const scoped=authorization==='Bearer synthetic-'+scope.key&&scope.tenant===workflowTenant&&
+     tenant===workflowTenant&&req.headers['x-phantomforce-business']===workflowTenant&&
+     req.headers['x-phantomforce-session']==='synthetic-'+scope.key;
+   if(!scoped||scope.orgRole==='member'){
+     entry.fixture='chicagoshots-followup-denied';
+     return json(403,{ok:false,error:'synthetic_quote_scope_denied'});
+   }
+   const document=()=>({schemaVersion:2,tenantId:tenant,version:followupRevision,
+     proposals:followupRows,audit:[],updatedAt:quoteAuditAt,updatedBy:quoteAuditEditor,checksum:'0'.repeat(64)});
+   if(u.pathname==='/api/proposals'&&req.method==='GET'){
+     assert.equal(u.searchParams.get('tenant_id'),tenant);
+     entry.fixture=followupListUnavailable?'chicagoshots-followup-list-unavailable':'chicagoshots-followup-list';
+     return followupListUnavailable?json(503,{ok:false,error:'synthetic_followup_source_unavailable'})
+       :json(200,{ok:true,tenant_id:tenant,document:document()});
+   }
+   if(req.method==='POST'){
+     let raw='';
+     req.on('data',chunk=>{raw+=chunk;});
+     req.on('end',()=>{
+       try {
+         const quote=followupRows.find(item=>item.id===followupMainId);
+         const version=quote.versions.at(-1);
+         const quotePath='/api/proposals/'+quote.id;
+         const body=JSON.parse(raw);
+         assert.equal(body.tenant_id,tenant);
+         if(u.pathname===quotePath+'/record-sent'){
+           assert.deepEqual(body,{tenant_id:tenant,version_id:version.id,payload_hash:version.payloadHash,
+             sent_on:followupSentOn,evidence_reference:version.versionNumber===1?followupReference:followupRevisedReference});
+           quote.sentReceipts??=[];
+           const replay=quote.sentReceipts.find(item=>item.versionId===version.id);
+           const receipt=replay??followupSentReceipt(quote,version,body.sent_on,body.evidence_reference);
+           if(!replay){
+             quote.sentReceipts.push(receipt);
+             quote.status='sent';
+             followupRevision++;
+           }
+           if(followupLoseAck){
+             followupLoseAck=false;
+             entry.fixture='chicagoshots-followup-sent-unconfirmed';
+             return json(503,{ok:false,error:'synthetic_send_receipt_ack_lost'});
+           }
+           entry.fixture=replay?'chicagoshots-followup-sent-replay':'chicagoshots-followup-sent-recorded';
+           return json(200,{ok:true,tenant_id:tenant,sent_receipt:receipt,proposal:quote,document:document()});
+         }
+
+         assert.equal(u.pathname,quotePath);
+         assert.equal(body.expected_version_id,version.id);
+         assert.equal(body.expected_payload_hash,version.payloadHash);
+         assert.equal(quote.status,'sent');
+         const changes=body.patch;
+         if(changes.status==='lost'){
+           assert.deepEqual(changes,{status:'lost'});
+           assert.equal(quote.sentReceipts.length,2);
+           quote.status='lost';
+           followupRevision++;
+           entry.fixture='chicagoshots-followup-closed';
+         }else{
+           const noop=changes.priceMinor===version.priceMinor;
+           assert.deepEqual(changes,{client:version.client,contact:version.contact,currency:version.currency,
+             priceMinor:noop?version.priceMinor:129995,scope:version.scope,timeline:version.timeline});
+           assert.equal(version.versionNumber,1);
+           if(!noop){
+             Object.assign(quote,changes,{price:changes.priceMinor/100,status:'draft'});
+             const next={...syntheticQuoteVersion(quote,2),id:quote.id+'-v2'};
+             quote.versions.push(next);
+             quote.activeVersionId=next.id;
+             followupRevision++;
+           }
+           entry.fixture=noop?'chicagoshots-followup-unchanged':'chicagoshots-followup-revised';
+         }
+         return json(200,{ok:true,tenant_id:tenant,proposal:quote,document:document()});
+       }catch(error){
+         protocolErrors.push(error.message);
+         return json(400,{ok:false,error:'synthetic_followup_invalid'});
+       }
+     });
+     return;
+   }
+   return json(404,{ok:false,error:'synthetic_followup_route_missing'});
  }
  if((chicagoQuotes||chicagoProjectQuote)&&/^\/api\/proposals(?:\/|$)/u.test(u.pathname)){
    const scoped=authorization==='Bearer synthetic-'+scope.key&&scope.tenant===workflowTenant&&
@@ -2772,7 +2875,7 @@ async function auditState(){return evaluate('(()=>{'+visibleCode+"const root=doc
 try{
  const profile=path.join(artifacts,'browser-profile');mkdirSync(profile);browser=spawn(chromePath,['--headless=new','--remote-debugging-port=0','--remote-allow-origins=*','--user-data-dir='+profile,'--disable-gpu','--disable-extensions','--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check','about:blank'],{windowsHide:true,stdio:'ignore'});const portFile=path.join(profile,'DevToolsActivePort');for(let i=0;i<100&&!existsSync(portFile);i++)await pause(80);assert.ok(existsSync(portFile));const debug='http://127.0.0.1:'+readFileSync(portFile,'utf8').split('\n')[0],target=await fetch(debug+'/json/new?about:blank',{method:'PUT'}).then(r=>r.json());cdp=connect(target.webSocketDebuggerUrl);await cdp.send('Page.enable');await cdp.send('Runtime.enable');await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*'}]});await cdp.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
  const seed="(()=>{if(location.pathname!=='/app/index.html')return;const key=new URLSearchParams(location.search).get('auditScope'),scope="+JSON.stringify(auditScopes)+".find(s=>s.key===key);if(!scope)return;localStorage.clear();sessionStorage.clear();localStorage.setItem('pf.session.v3',JSON.stringify({role:'admin',name:'Isolated audit owner',label:'Synthetic workspace audit',ws:scope.tenant,sessionId:'synthetic-'+key,database:true,orgId:scope.tenant,orgRole:scope.orgRole||'owner',workspaceProfile:'business',businessProfile:scope.profile,isSuperAdmin:scope.operator,canManageAccess:scope.operator,memberships:[{orgId:scope.tenant,orgName:scope.operator?'PhantomForce':'ChicagoShots',role:scope.orgRole||'owner'}]}));sessionStorage.setItem('pf.live.sessionToken.v1','synthetic-'+key);window.__auditPrompts=[];window.prompt=message=>{__auditPrompts.push(String(message));return null};window.confirm=()=>false;window.open=()=>null;const realFetch=window.fetch.bind(window);window.fetch=(input,init)=>{const url=new URL(typeof input==='string'?input:input.url,location.href);if(url.origin!==location.origin)return Promise.resolve(new Response('{\"ok\":false}',{status:503,headers:{'content-type':'application/json'}}));return realFetch(input,init)};})();";
- await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff||calendarProjectDraft||projectAccountingRoundTrip||unbilledWorkQueue||documentInvoiceReview||invoiceCompletedWork||verifiedPaidInvoices||chicagoQuotes)?`;(()=>{
+ await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff||calendarProjectDraft||projectAccountingRoundTrip||unbilledWorkQueue||documentInvoiceReview||invoiceCompletedWork||verifiedPaidInvoices||chicagoQuotes||chicagoQuoteFollowups)?`;(()=>{
    const RealDate=window.Date, instant=RealDate.parse(${JSON.stringify(studioSchedule?scheduleClock:(projectCalendarHandoff||calendarProjectDraft)?handoffClock:'2026-12-13T05:30:00.000Z')});
    window.Date=new Proxy(RealDate,{
      apply:()=>new RealDate(instant).toString(),
@@ -4158,6 +4261,137 @@ try{
     screenshot:composerCapture,restoredProject:await capture('chicagoshots-project-quote-back-'+width)});
  }
 
+ if(chicagoQuoteFollowups)for(const [width,identity] of [[390,scopes[0]],[1440,firstProjectAdmin]]){
+  const before=calls.length,beforeErrors=pageErrors.length;
+  const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
+  const click=selector=>evaluate(node(selector)+'.click()');
+  const tab='[data-accounting-tab="offers"]';
+  const card=id=>'[data-cs-quote-id="'+id+'"]';
+  const main=card(followupMainId);
+  const awaiting='[data-cs-quote-filter="awaiting"]',all='[data-cs-quote-filter="all"]';
+  const count=number=>node(awaiting)+'?.textContent.trim()==="Awaiting reply ('+number+')"';
+  const send='[data-cs-quote-send-form]',close='[data-cs-quote-close-form]',edit='[data-cs-quote-form]';
+  const field=(form,name)=>node(form+' [name="'+name+'"]');
+  const enter=(form,name,value)=>evaluate(field(form,name)+'.value='+JSON.stringify(value));
+  const submit=form=>click(form+' [type=submit]');
+  const writes=()=>calls.slice(before).filter(call=>call.method!=='GET'&&
+    /^\/(?:api\/(?:proposals|invoices|finance)|phantom-ai\/ops.*send)/u.test(call.path));
+  const queued=()=>evaluate('[...document.querySelectorAll("[data-cs-quote-id]")].map(node=>node.dataset.csQuoteId)');
+  const primary=followupQuote(followupMainId,'Synthetic follow-up buyer','draft');
+  const older=followupQuote(followupOlderId,'Synthetic oldest sent quote','sent');
+  older.sentReceipts=[followupSentReceipt(older,older.versions[0],'2026-12-09','Synthetic older send evidence')];
+  followupRows=[primary,older,followupQuote(followupLegacyId,'Synthetic unverified send','sent'),
+    followupQuote(followupReadyId,'Synthetic ready quote','sent-ready')];
+  followupRevision=1;followupLoseAck=width===390;followupListUnavailable=false;
+
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'Asia/Tokyo'});
+  await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+identity.key+'&followup='+width+'#page/money'});
+  await until(node(tab),'Accounting offers the Quotes tab');
+  await click(tab);
+  await until(count(1)+'&&'+node(main),'The verified older quote is the only saved quote awaiting reply');
+  assert.ok(await evaluate(node(card(followupLegacyId))+'.textContent.includes("Send unverified")'));
+  assert.ok(!await evaluate(node(card(followupLegacyId)+' [data-cs-quote-sent]')));
+  await evaluate('Object.defineProperty(navigator,"clipboard",{configurable:true,value:{writeText:async text=>{window.auditCopiedQuote=text;}}})');
+  await click(main+' [data-cs-quote-copy]');
+  await until('window.auditCopiedQuote?.includes("Synthetic follow-up buyer")','Copy uses the actual quote text');
+  assert.ok(await evaluate(count(1)));
+  assert.deepEqual(writes(),[],'Copy does not claim a send or call a write route');
+
+  await click(main+' [data-cs-quote-send]');
+  await until(node(send),'An explicit Record sent action opens the evidence form');
+  assert.equal(await evaluate(field(send,'sentOn')+'.value'),'');
+  assert.equal(await evaluate(field(send,'evidenceReference')+'.value'),'');
+  assert.equal(await evaluate(field(send,'sentOn')+'.max'),'2026-12-12','The maximum is Chicago today even on a Tokyo browser');
+  await submit(send);
+  await enter(send,'sentOn','2026-12-13');
+  await enter(send,'evidenceReference',followupReference);
+  await submit(send);
+  assert.deepEqual(writes(),[],'An empty or future date cannot create a sent record');
+  await enter(send,'sentOn',followupSentOn);
+  await submit(send);
+  if(width===390){
+   await until(node(send+' [role=alert]')+'?.textContent.includes("Retry the exact save")',
+     'An interrupted save offers exact retry');
+   assert.ok(await evaluate(count(1)+'&&!'+node(main+' [data-cs-quote-sent]')),'An interrupted reply cannot move the card into the queue');
+   assert.equal(await evaluate(field(send,'sentOn')+'.value'),followupSentOn);
+   assert.equal(await evaluate(field(send,'evidenceReference')+'.value'),followupReference);
+   await submit(send);
+  }
+  await until(count(2)+'&&'+node(main+' [data-cs-quote-sent]')+'?.textContent.includes("1 day ago")',
+    'The verified quote enters the queue at its actual Chicago sent date');
+  assert.equal(await evaluate(node(main+' [data-cs-quote-sent] time')+'.dateTime'),followupSentOn);
+  assert.equal(primary.sentReceipts.length,1);
+  await click(awaiting);
+  assert.deepEqual(await queued(),[followupOlderId,followupMainId],'The queue is oldest first and excludes draft, ready and unverified rows');
+  const state=await auditState();
+  assert.ok(state.overflow<=2);
+  const queueCapture=await capture('chicagoshots-quote-followups-'+width);
+
+  const revise=main+' [data-cs-quote-edit]';
+  assert.equal(await evaluate(node(revise)+'.textContent.trim()'),'Revise quote');
+  await click(revise);
+  await until(node(edit),'A verified sent quote can be revised');
+  await submit(edit);
+  await until(count(2)+'&&!'+node(edit),'Saving unchanged terms preserves the sent version and queue');
+  assert.equal(primary.versions.length,1);
+  await click(revise);
+  await until(node(edit));
+  await enter(edit,'amount','1299.95');
+  await submit(edit);
+  await until(count(1)+'&&!'+node(main),'A revised unsent version is removed from Awaiting reply');
+  assert.equal(primary.status,'draft');
+  assert.equal(primary.versions.length,2);
+  assert.equal(primary.sentReceipts.length,1);
+  await click(all);
+  assert.ok(await evaluate(node(main+' [data-cs-quote-send-history]')+'?.textContent.includes('+JSON.stringify(followupReference)+')'));
+  assert.ok(!await evaluate(node(main+' [data-cs-quote-sent]')),'The earlier sent receipt cannot appear as a send of version two');
+
+  await click(main+' [data-cs-quote-send]');
+  await until(node(send));
+  await enter(send,'sentOn',followupSentOn);
+  await enter(send,'evidenceReference',followupRevisedReference);
+  await submit(send);
+  await until(count(2)+'&&!'+node(send),'A separately recorded send returns the revised version to the queue');
+  assert.equal(primary.sentReceipts.length,2);
+  await click(awaiting);
+  await click(main+' [data-cs-quote-close]');
+  await until(node(close),'Close asks for explicit confirmation');
+  assert.equal(primary.status,'sent');
+  await click(close+' [data-cs-quote-cancel]');
+  assert.equal(primary.status,'sent');
+  await click(main+' [data-cs-quote-close]');
+  await until(node(close));
+  await submit(close);
+  await until(count(1)+'&&!'+node(close)+'&&!'+node(main),'A deliberate close removes only the exact quote from Awaiting reply');
+  assert.equal(primary.status,'lost');
+  assert.equal(primary.sentReceipts.length,2);
+  await click(all);
+  assert.ok(await evaluate(node(main)+'?.textContent.includes("Closed")&&'+
+    node(main+' [data-cs-quote-send-history]')+'?.textContent.includes('+JSON.stringify(followupRevisedReference)+')'));
+
+  followupListUnavailable=true;
+  await click('[data-cs-quote-refresh]');
+  await until(node('[data-cs-quotes] [role=alert]')+'&&!'+node(awaiting),'An unavailable source cannot show an authoritative zero or cached queue count');
+  followupListUnavailable=false;
+  await click('[data-cs-quote-refresh]');
+  await until(count(1),'A confirmed refresh restores the queue');
+  const sendWrites=width===390?['chicagoshots-followup-sent-unconfirmed','chicagoshots-followup-sent-replay']
+    :['chicagoshots-followup-sent-recorded'];
+  assert.deepEqual(writes().map(call=>call.fixture),[...sendWrites,'chicagoshots-followup-unchanged',
+    'chicagoshots-followup-revised','chicagoshots-followup-sent-recorded','chicagoshots-followup-closed']);
+  for(const other of [firstProjectMember,scopes[1]]){
+   await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+other.key+'&followup='+width+'#page/money'});
+   await until(node(tab),'Other scopes open their accounting shell');
+   if(await evaluate(node(tab+':enabled')))await click(tab);
+   await until(node(tab)+'?.getAttribute("aria-pressed")==="true"','Other scope resolves Quotes tab');
+   assert.ok(!await evaluate(node(awaiting)+'||'+node('[data-cs-quote-send],[data-cs-quote-close]')),
+     'The ChicagoShots quote queue and its actions stay private to ChicagoShots managers');
+  }
+  assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+  results.push({scope:identity.key,width,route:'chicagoshots-quote-followups',health:'passed',screenshot:queueCapture,state});
+ }
+
  if(chicagoQuotes)for(const [width,identity,loseAcceptance] of [[390,scopes[0],true],[1440,firstProjectAdmin,false]]){
   const beforeCalls=calls.length,beforeErrors=pageErrors.length;
   const rootSelector='[data-cs-quotes]',form='[data-cs-quote-form]',acceptForm='[data-cs-quote-accept-form]';
@@ -5244,7 +5478,7 @@ try{
   assert.ok(await evaluate('window.__legacyRouteBody===document.querySelector("[data-workspace-page-body]")'),'Legacy route normalization must not cause repeated remounts');
   const state=await auditState();assert.ok(state.bodyLength>60&&state.overflow===0);results.push({scope:scope.key,width,route:'legacy-bookings',destination:expected,health:'rendered',...state,screenshot:await capture(scope.key+'-'+width+'-legacy-bookings')});
  }
- if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview&&!invoiceOriginalMode&&!nativeInvoiceImport&&!invoiceCompletedWork&&!verifiedPaidInvoices&&!chicagoQuotes&&!chicagoProjectQuote)for(const scope of inventory)for(const width of[1440,390]){
+ if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview&&!invoiceOriginalMode&&!nativeInvoiceImport&&!invoiceCompletedWork&&!verifiedPaidInvoices&&!chicagoQuotes&&!chicagoProjectQuote&&!chicagoQuoteFollowups)for(const scope of inventory)for(const width of[1440,390]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key});await until("!document.querySelector('[data-phantom]')?.hidden&&document.querySelectorAll('[data-nav-id]').length>0",'Shell did not open: '+scope.key);await pause(850);
   const nav=await evaluate("(()=>{const seen=new Set();return [...document.querySelectorAll('.sidebar [data-nav-id]')].filter(e=>!e.disabled&&!e.hasAttribute('aria-disabled')&&!seen.has(e.dataset.navId)&&seen.add(e.dataset.navId)).map(e=>({id:e.dataset.navId,label:e.textContent.trim()}));})()");writeFileSync(path.join(artifacts,scope.key+'-'+width+'-nav.json'),JSON.stringify(nav,null,2));console.log(JSON.stringify({progress:'inventory',scope:scope.key,width,routes:nav.map(n=>n.id),fixtureOnly:true}));
   for(const [index,item]of nav.entries()){

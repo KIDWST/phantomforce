@@ -678,6 +678,7 @@ import {
   getProposalDocument,
   ProposalPolicyError,
   publicProposalDocument,
+  recordProposalSent,
   updateProposalDraft,
 } from "./proposals/proposal-store.js";
 import { getQuoteInvoiceDraft, QuoteInvoiceDraftInput, QuoteInvoiceDraftQuery, saveQuoteInvoiceDraft } from "./finance/quote-invoice-drafts.js";
@@ -868,6 +869,13 @@ const ProposalAcceptBodySchema = z.object({
   accepted_on: z.string().max(10).optional(),
   evidence_reference: z.string().max(240).optional(),
 });
+const ProposalSentBodySchema = z.object({
+  tenant_id: z.literal(CHICAGOSHOTS_TENANT_ID),
+  version_id: z.string().min(1).max(90),
+  payload_hash: z.string().regex(/^[a-f0-9]{64}$/u),
+  sent_on: z.string().max(10),
+  evidence_reference: z.string().max(240),
+}).strict();
 const ProposalConvertBodySchema = z.object({
   tenant_id: z.string().trim().max(80).optional(),
   idempotency_key: z.string().trim().min(1).max(180).optional(),
@@ -2077,6 +2085,41 @@ app.post("/api/proposals/:proposalId", async (request, reply) => {
     if (error instanceof ProposalPolicyError) return sendProposalPolicyError(reply, error);
     if (tenantId === CHICAGOSHOTS_TENANT_ID && !(error instanceof Error && error.message === "Proposal draft not found.")) throw error;
     return reply.status(404).send({ ok: false, error: error instanceof Error ? error.message : "Proposal draft not found." });
+  }
+});
+
+const quoteSentSubmitted = new WeakMap<FastifyRequest, unknown>();
+app.post("/api/proposals/:proposalId/record-sent", {
+  onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+  preValidation: async request => {
+    const body = request.body;
+    quoteSentSubmitted.set(request, body && typeof body === "object" && !Array.isArray(body) ? { ...body } : body);
+  },
+}, async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const tenantId = session.businessTenantId;
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || !businessCanManage(session, tenantId)) {
+    return reply.code(403).send({ ok: false, code: "proposal_sent_scope", error: "ChicagoShots owner or admin access is required." });
+  }
+  const params = ProposalParamsSchema.safeParse(request.params);
+  const body = ProposalSentBodySchema.safeParse(quoteSentSubmitted.get(request));
+  if (!params.success || !body.success) {
+    return reply.code(400).send({ ok: false, code: "proposal_sent_input", error: "Review the saved quote and send evidence." });
+  }
+  try {
+    const { result, document } = await recordProposalSent({
+      tenantId, proposalId: params.data.proposalId, actor: session.userId || session.id,
+      versionId: body.data.version_id, expectedPayloadHash: body.data.payload_hash,
+      sentOn: body.data.sent_on, evidenceReference: body.data.evidence_reference,
+    });
+    return { ok: true, tenant_id: tenantId, sent_receipt: result,
+      proposal: document.proposals.find(row => row.id === params.data.proposalId),
+      document: publicProposalDocument(document), ...workspaceRecordSafety };
+  } catch (error) {
+    if (error instanceof ProposalPolicyError) return sendProposalPolicyError(reply, error);
+    return reply.code(503).send({ ok: false, code: "proposal_sent_unavailable",
+      error: "The quote send could not be confirmed. Retry the same record to check." });
   }
 });
 

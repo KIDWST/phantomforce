@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - ChicagoShots quote follow-ups (build371).** Record a real send against the exact quote version. Awaiting reply shows the oldest outstanding sends first. Revisions and closures keep the send history.
+
 - **December 13, 2026 - Quote from a ChicagoShots job (build370).** Projects starts an unsent quote using the verified job and CRM buyer. The accepted version keeps that exact relationship through native invoice drafting.
 
 - **December 13, 2026 - ChicagoShots accepted quotes to invoices (build369).** Review the agreed amount, select a saved client-linked job, and save a native Accounting draft. Retrying or reopening the quote finds the same invoice.

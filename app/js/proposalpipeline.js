@@ -1,4 +1,5 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261213-370";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261213-371";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-371";
 
 const authHeaders = (json = false) => {
   const token = session.token();
@@ -111,6 +112,30 @@ function sameQuoteTerms(left, right) {
     left.currency === right.currency && left.timeline === right.timeline && JSON.stringify(left.scope) === JSON.stringify(right.scope);
 }
 
+const sentReceiptFields = ["id", "tenantId", "proposalId", "versionId", "payloadHash",
+  "sentOn", "evidenceReference", "recordedAt", "recordedBy"];
+
+function checkQuoteSentReceipts(quote) {
+  if (quote.sentReceipts === undefined) return;
+  if (!Array.isArray(quote.sentReceipts) || (quote.sentReceipts.length && quote.pkg !== "custom")) throw invalidQuote();
+  const versions = new Set();
+  const receipts = new Set();
+  for (const receipt of quote.sentReceipts) {
+    if (!receipt || typeof receipt.id !== "string" || !quoteId.test(receipt.id) || receipts.has(receipt.id) ||
+        receipt.tenantId !== chicagoShots || receipt.proposalId !== quote.id ||
+        !quoteText(receipt.versionId, 120) || !quoteId.test(receipt.versionId) || versions.has(receipt.versionId) ||
+        typeof receipt.payloadHash !== "string" || !versionHash.test(receipt.payloadHash) ||
+        !quoteText(receipt.evidenceReference, 240) || !receipt.evidenceReference.trim() ||
+        !quoteText(receipt.recordedBy, 120) || !receipt.recordedBy.trim() || !validUpdatedAt(receipt.recordedAt) ||
+        !validInvoiceIssuedOn(receipt.sentOn, invoiceIssuanceToday(new Date(receipt.recordedAt)))) throw invalidQuote();
+    const matches = quote.versions.filter(version => version?.id === receipt.versionId);
+    if (matches.length !== 1 || matches[0].payloadHash !== receipt.payloadHash ||
+        !Number.isSafeInteger(matches[0].versionNumber) || matches[0].versionNumber < 1) throw invalidQuote();
+    versions.add(receipt.versionId);
+    receipts.add(receipt.id);
+  }
+}
+
 function checkedQuotes(response) {
   const doc = response?.document;
   if (response?.ok !== true || response.tenant_id !== chicagoShots || doc?.tenantId !== chicagoShots ||
@@ -133,6 +158,7 @@ function checkedQuotes(response) {
     if (quote.projectSource !== undefined && (!validQuoteProjectSource(quote.projectSource) || quote.pkg !== "custom")) throw invalidQuote();
     if (!sameQuoteProjectSource(active.projectSource, quote.projectSource)) throw invalidQuote();
 
+    checkQuoteSentReceipts(quote);
     const receipt = quote.acceptanceReceipt;
     if (receipt != null) {
       if (receipt.tenantId !== chicagoShots || receipt.proposalId !== quote.id || receipt.versionId !== active.id ||
@@ -177,12 +203,15 @@ export function createChicagoShotsQuoteClient({ isCurrent, signal, onAccessDenie
     });
   }
 
-  async function savedQuote(path, id, body) {
-    if (typeof id !== "string" || !quoteId.test(id)) throw invalidQuote();
-    const response = await request(path, body);
+  function checkedSavedQuote(response, id) {
     const quote = checkedQuotes(response).find(item => item.id === id);
     if (!quote || response.proposal?.id !== id || response.proposal.activeVersionId !== quote.activeVersionId) throw invalidQuote();
     return quote;
+  }
+
+  async function savedQuote(path, id, body) {
+    if (typeof id !== "string" || !quoteId.test(id)) throw invalidQuote();
+    return checkedSavedQuote(await request(path, body), id);
   }
 
   return {
@@ -207,6 +236,27 @@ export function createChicagoShotsQuoteClient({ isCurrent, signal, onAccessDenie
         patch, expected_version_id: versionId, expected_payload_hash: payloadHash,
       });
       if (!quotedInputMatches(quote, patch)) throw invalidQuote();
+      return quote;
+    },
+    async recordQuoteSent(id, { versionId, payloadHash, sentOn, evidenceReference }) {
+      if (typeof id !== "string" || !quoteId.test(id)) throw invalidQuote();
+      const response = await request("/" + encodeURIComponent(id) + "/record-sent", {
+        version_id: versionId, payload_hash: payloadHash, sent_on: sentOn, evidence_reference: evidenceReference,
+      });
+      const quote = checkedSavedQuote(response, id);
+      const receipt = quote.sentReceipts?.find(item => item.versionId === versionId);
+      if (!receipt || receipt.payloadHash !== payloadHash || receipt.sentOn !== sentOn ||
+          receipt.evidenceReference !== evidenceReference.trim() ||
+          !sentReceiptFields.every(key => receipt[key] === response.sent_receipt?.[key])) throw invalidQuote();
+      return quote;
+    },
+    async closeQuote(id, { versionId, payloadHash }) {
+      const quote = await savedQuote("/" + encodeURIComponent(id), id, {
+        patch: { status: "lost" }, expected_version_id: versionId, expected_payload_hash: payloadHash,
+      });
+      const version = quote.versions.find(item => item?.id === quote.activeVersionId);
+      if (quote.status !== "lost" || quote.acceptanceReceipt || version.id !== versionId ||
+          version.payloadHash !== payloadHash) throw invalidQuote();
       return quote;
     },
     async acceptQuote(id, { versionId, payloadHash, acceptedOn, evidenceReference }) {
