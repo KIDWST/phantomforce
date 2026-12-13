@@ -19,6 +19,8 @@ const mobileHistoryCase = 'client-history-390', desktopHistoryCase = 'client-his
 const financedHistoryCases = new Set([mobileHistoryCase, desktopHistoryCase]);
 const completionPath = '/api/business-workspaces/projects/completed';
 const startProjectPath = '/api/business-workspaces/projects/start';
+const importPreviewPath = '/orgs/' + historyTenant + '/crm/contacts/import/preview';
+const importApplyPath = '/orgs/' + historyTenant + '/crm/contacts/import/apply';
 const historyReceiptId = '0afcabb0-1a92-410d-b02f-d0c940771ab2', historyReceiptPath = '/api/finance/transactions/payment-briar/receipt/file';
 const historyReceiptContent = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 const historyReceiptBytes = Buffer.from(historyReceiptContent, 'base64');
@@ -62,14 +64,15 @@ export const PACKAGES=[{id:'core',name:'Synthetic package',price:1500}],RETAINER
 export const resolveApproval=()=>{},moneyView=()=>({}),addMemory=()=>{},toggleMemoryRemember=()=>{},forgetMemory=()=>{},forgetChatHistory=()=>{},memoryStats=()=>({}),memoryRetention=()=>'',chatHistoryStats=()=>({}),chatHistoryRetention=()=>'';
 `;
 const adapters = new Map([
-  ['/app/js/proposalpipeline.js', `export const proposalServerAvailable=()=>false,loadProposals=async()=>({ok:true,document:{proposals:[]}}),createProposal=async()=>{throw Error('Unexpected proposal write')},updateProposal=createProposal,deleteProposal=createProposal;`],
+  ['/app/js/proposalpipeline.js', `export const proposalServerAvailable=()=>false,loadProposals=async()=>({ok:true,document:{proposals:[]}}),createProposal=async()=>{throw Error('Unexpected proposal write')},updateProposal=createProposal,deleteProposal=createProposal,createChicagoShotsQuoteClient=()=>{throw Error('Unexpected quote client')},sameQuoteProjectSource=createChicagoShotsQuoteClient;`],
   ['/app/js/approvalpipeline.js', `export const approvalServerAvailable=()=>false,loadWorkspaceApprovals=async()=>({ok:true,document:{approvals:[]}}),createWorkspaceApproval=async()=>{throw Error('Unexpected approval write')},decideWorkspaceApproval=createWorkspaceApproval,deleteWorkspaceApproval=createWorkspaceApproval;`],
   ['/app/js/production-core.js', `export const mountProductionCorePanel=()=>{throw Error('Unexpected production panel')};`],
   ['/app/js/connection-center.js', `export const getEmailConnectionSnapshot=async()=>({state:'available',provider:'Synthetic inbox',message:'Synthetic native source only',sendReady:false,trackingReady:false,replySyncReady:false});`],
 ]);
 function html(key) {
-  const initialTenant = key.startsWith('client-history-') || key.startsWith('client-pitch-') ? historyTenant : orgA;
-  const initialView = key.startsWith('client-pitch-') ? 'leads' : initialTenant === historyTenant ? 'clients' : 'followups';
+  const opensLeads = key.startsWith('client-pitch-') || key.startsWith('client-import-');
+  const initialTenant = key.startsWith('client-history-') || opensLeads ? historyTenant : orgA;
+  const initialView = opensLeads ? 'leads' : initialTenant === historyTenant ? 'clients' : 'followups';
   return `<!doctype html><html lang="en" data-command-os="2040" data-business="${initialTenant}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${['phantom', 'command-os', 'business-workspaces', 'enterprise-workspace', 'workspace-mobile-integrity'].map(name => `<link rel="stylesheet" href="/app/${name}.css">`).join('')}<style>body{margin:0;background:#0b121b;display:block!important;overflow:visible!important;height:auto!important;min-height:100vh!important}main{box-sizing:border-box;min-width:0;max-width:1600px;width:100%;margin:auto;padding:14px}</style></head><body><main id="mount"></main><script>
 window.qa={key:${JSON.stringify(key)},tenant:${JSON.stringify(initialTenant)},token:'synthetic-crm-token-A',sequence:0,storage:{[${JSON.stringify(initialTenant + ':pf.relationships.view.v1')} ]:${JSON.stringify(initialView)}},signals:[],activityWrites:[],saves:[],routes:[]};
 qa.identity={database:true,orgId:qa.tenant,orgRole:'owner',role:'admin',userId:'synthetic-owner',sessionId:'synthetic-crm-session-A',memberships:[{orgId:qa.tenant,orgName:'Synthetic organization A'}]};qa.native=structuredClone(qa.identity);
@@ -232,6 +235,43 @@ const server = createServer((request, response) => { void (async () => {
     });
     if (data.historyHold === contactId) { data.historyHold = null; data.held.push(() => json(200, history)); return; }
     return json(200, history);
+  }
+  if (url.pathname === importPreviewPath || url.pathname === importApplyPath) {
+    assert.equal(request.method, 'POST');
+    assert.equal(tenant, historyTenant);
+    assert.ok(key.startsWith('client-import-'));
+    assert.equal(request.headers.authorization, 'Bearer synthetic-crm-token-A');
+    assert.equal(request.headers['x-phantomforce-session'], 'synthetic-crm-session-A');
+    const contacts = data.tenants.get(tenant);
+    const preview = url.pathname === importPreviewPath;
+    assert.deepEqual(Object.keys(body).sort(), preview ? ['rows'] : ['planId', 'rows']);
+    assert.equal(body.rows.length, 4);
+    const identity = row => [row.name.trim().toLowerCase(), row.organization.trim().toLowerCase()].join('|');
+    const seen = new Set();
+    const rows = body.rows.map(({ name, organization }) => {
+      const candidate = identity({ name, organization });
+      const status = seen.has(candidate) ? 'duplicate' : contacts.some(contact => identity(contact) === candidate) ? 'existing' : 'new';
+      seen.add(candidate);
+      return { name, organization, status };
+    });
+    const planId = createHash('sha256').update(JSON.stringify({ rows: body.rows, statuses: rows.map(row => row.status) })).digest('hex');
+    if (preview) {
+      assert.ok(body.rows.every(row => row.status === 'new' && row.type === 'prospect' && row.tags.includes('consent:unknown')));
+      return json(200, { ok: true, tenant_id: 'client-chicagoshots', planId, rows });
+    }
+    if (data.addContactBeforeImport) {
+      data.addContactBeforeImport = false;
+      contacts.push(applyPatch(savedContact('concurrent-import', tenant), body.rows[0]));
+      return json(409, { ok: false, code: 'CRM_IMPORT_STALE', error: 'This import preview is out of date. Refresh it before importing.' });
+    }
+    assert.equal(body.planId, planId, 'Apply uses an exact current preview of the same rows.');
+    const finish = () => {
+      const accepted = body.rows.filter((_, index) => rows[index].status === 'new');
+      for (const row of accepted) contacts.push(applyPatch(savedContact(randomUUID(), tenant), row));
+      json(200, { ok: true, tenant_id: 'client-chicagoshots', created: accepted.length, skipped: rows.length - accepted.length });
+    };
+    if (data.holdImportApply) { data.holdImportApply = false; data.held.push(finish); return; }
+    finish(); return;
   }
   if (url.pathname === `/orgs/${tenant}/crm/contacts` && request.method === 'POST') {
     const next = data.next || {}; data.next = null;
@@ -740,6 +780,93 @@ try {
     await evaluate('!document.querySelector(' + JSON.stringify(startForm) + ')&&!document.body.textContent.includes("Private project before business change")'),
     'The pending project reply and detached form cannot expose or create a project in the next business');
 
+  const importKey = 'client-import-390', importDesktopKey = 'client-import-1440';
+  const importReview = '[data-crm-import-review]', importApply = '[data-crm-import-apply]';
+  const importRefresh = '[data-crm-import-refresh]', importCancel = '[data-crm-import-cancel]';
+  const importCalls = (key, route) => callsFor(key).filter(row => row.path === route);
+  const importCsv = [
+    '"name","company","email","status","tags","notes"',
+    '"Aster Saturdays","Aster Club","","new","lane:sports-fitness","Unconfirmed coverage interest"',
+    '"Saved follow-up person","Synthetic company","follow-1@example.test","new","",""',
+    '"Aster Saturdays","Aster Club","","new","lane:sports-fitness","A repeated row"',
+    '"Cedar Tournaments","Cedar League","","new","lane:sports-fitness","Unsent offer"',
+  ].join('\r\n');
+  const selectImportFile = () => evaluate(`(() => {
+    const input = document.querySelector('[data-crm-import]');
+    if (!input || input.disabled) throw Error('CRM CSV file input is unavailable.');
+    const transfer = new DataTransfer();
+    transfer.items.add(new File([${JSON.stringify(importCsv)}], 'scoped-prospects.csv', { type: 'text/csv' }));
+    input.files = transfer.files;
+    input.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+  const reviewText = () => evaluate(`document.querySelector(${JSON.stringify(importReview)})?.innerText`);
+  const reviewHasCounts = (fresh, skipped) => {
+    const expected = JSON.stringify(fresh + ' new · ' + skipped + ' skipped');
+    return `document.querySelector(${JSON.stringify(importReview)})?.textContent.includes(${expected})`;
+  };
+  await visit(390, importKey);
+  const importData = doc(importKey);
+  const originalContacts = clone(importData.tenants.get(historyTenant));
+  await selectImportFile();
+  await until(reviewHasCounts(2, 2), 'The selected file did not display a mixed CRM preview.');
+  const originalPreview = await reviewText();
+  check(!importCalls(importKey, importApplyPath).length &&
+    JSON.stringify(importData.tenants.get(historyTenant)) === JSON.stringify(originalContacts) &&
+    ['Aster Saturdays', 'Aster Club', 'Saved follow-up person', 'Existing', 'Duplicate', 'Cedar Tournaments', 'Cedar League']
+      .every(label => originalPreview.includes(label)),
+    'Selecting a CSV previews the scoped names, organizations and classifications without an import.');
+  await capture('crm-import-review-390');
+
+  importData.addContactBeforeImport = true;
+  await click(importApply);
+  await until(`document.querySelector(${JSON.stringify(importRefresh)})`, 'A changed CRM did not offer a fresh preview.');
+  check(importCalls(importKey, importApplyPath).length === 1 && importCalls(importKey, importPreviewPath).length === 1 &&
+    await evaluate(`!document.querySelector(${JSON.stringify(importApply)}) || document.querySelector(${JSON.stringify(importApply)}).disabled`),
+    'A conflict invalidates apply and requires an explicit preview refresh.');
+  const rejectedApply = importCalls(importKey, importApplyPath)[0].body;
+  check(JSON.stringify(rejectedApply.rows) === JSON.stringify(importCalls(importKey, importPreviewPath)[0].body.rows),
+    'Apply sends the exact CSV rows originally reviewed.');
+
+  await click(importRefresh);
+  await until(reviewHasCounts(1, 3), 'The fresh preview did not reflect the independently saved contact.');
+  check(importCalls(importKey, importApplyPath).length === 1 && importCalls(importKey, importPreviewPath).length === 2 &&
+    !importData.tenants.get(historyTenant).some(row => row.name === 'Cedar Tournaments'),
+    'Refreshing a conflicted preview does not create the remaining approved prospect.');
+  importData.holdImportApply = true;
+  await click(importApply);
+  await held(importKey);
+  const acceptedApply = importCalls(importKey, importApplyPath)[1].body;
+  check(acceptedApply.planId !== rejectedApply.planId &&
+    JSON.stringify(acceptedApply.rows) === JSON.stringify(rejectedApply.rows) &&
+    await evaluate('!qa.store.state.leads.some(row=>row.name==="Cedar Tournaments")'),
+    'The explicit second apply uses the refreshed plan and waits for a server acknowledgment.');
+  await release(importKey);
+  await until('qa.store.state.leads.some(row=>row.name==="Cedar Tournaments")',
+    'The acknowledged import did not refresh the native ChicagoShots list.');
+  check(importCalls(importKey, importApplyPath).length === 2 &&
+    importData.tenants.get(historyTenant).filter(row => row.name === 'Cedar Tournaments').length === 1 &&
+    importData.tenants.get(historyTenant).filter(row => row.name === 'Aster Saturdays').length === 1 &&
+    JSON.stringify(importData.tenants.get(historyTenant).slice(0, originalContacts.length)) === JSON.stringify(originalContacts) &&
+    await evaluate(`!document.querySelector(${JSON.stringify(importReview)})`),
+    'The acknowledged import creates only the remaining prospect and leaves each preexisting contact intact.');
+
+  await visit(1440, importDesktopKey);
+  await selectImportFile();
+  await until(reviewHasCounts(2, 2));
+  await click(importCancel);
+  await until(`!document.querySelector(${JSON.stringify(importReview)})`);
+  check(!importCalls(importDesktopKey, importApplyPath).length, 'Canceling a reviewed import sends no apply.');
+  await selectImportFile();
+  await until(reviewHasCounts(2, 2));
+  await evaluate(`qa.oldImportApply=document.querySelector(${JSON.stringify(importApply)})`);
+  await evaluate("qa.switch('org')");
+  await until(`qa.tenant===${JSON.stringify(orgB)}&&!document.querySelector(${JSON.stringify(importReview)})`);
+  await evaluate('qa.oldImportApply.click()');
+  await pause(75);
+  check(!importCalls(importDesktopKey, importApplyPath).length &&
+    await evaluate('!document.body.textContent.includes("Aster Saturdays")'),
+    'Switching businesses clears the review and prevents a captured action from applying it.');
+
   await cdp.settle();
   check(!external.length && !serverErrors.length && !cdp.errors.length,
     'No external request, synthetic server error or uncaught product error occurred. ' +
@@ -747,8 +874,9 @@ try {
   check(requests.every(row => row.method === 'GET' || row.method === 'PATCH' && /^\/orgs\/synthetic-org-[AB]\/crm\/contacts\//u.test(row.path) ||
     row.method === 'POST' && (row.path === `/orgs/${orgA}/crm/contacts` ||
       row.path === completionPath && row.key === completionKey && row.tenant === historyTenant ||
-      row.path === startProjectPath && [startKey, startDesktopKey].includes(row.key) && row.tenant === historyTenant)),
-    'Only native metadata reads, explicit contact changes and scoped project saves were exercised.');
+      row.path === startProjectPath && [startKey, startDesktopKey].includes(row.key) && row.tenant === historyTenant ||
+      [importPreviewPath, importApplyPath].includes(row.path) && [importKey, importDesktopKey].includes(row.key) && row.tenant === historyTenant)),
+    'Only native metadata reads, explicit contact changes, scoped project saves and scoped imports were exercised.');
   const result = { ok: true, suite: 'crm-ack-browser', checks, viewports: [320, 390, 1440], actualCrmRender: true, actualOrgClient: true, hiddenOwnedProfile: true, loopbackOnly: true, noProviderCalls: true, layouts, artifacts };
   writeFileSync(path.join(artifacts, 'report.json'), JSON.stringify(result, null, 2)); console.log(JSON.stringify(result));
 } catch (error) {

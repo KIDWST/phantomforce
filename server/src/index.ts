@@ -62,6 +62,7 @@ import { registerChicagoShotsFeedbackRoutes } from "./business-workspaces/chicag
 import { registerQuickBookingRoutes } from "./business-workspaces/quick-booking-routes.js";
 import { registerProjectBookingRoutes } from "./business-workspaces/project-booking-routes.js";
 import { assertCurrentJobClientManager, createChicagoShotsJobClient, JobClientError, type JobClientActor } from "./crm/chicagoshots-job-client.js";
+import { applyChicagoShotsContactImport, ChicagoShotsImportPlanChanged, previewChicagoShotsContactImport } from "./crm/chicagoshots-contact-import.js";
 import { registerProjectIntelligenceRoutes } from "./business-workspaces/project-intelligence-routes.js";
 import { registerProjectPricingRoutes } from "./business-workspaces/project-pricing-routes.js";
 import { registerProjectCalendarRoutes } from "./business-workspaces/project-calendar-routes.js";
@@ -4317,6 +4318,48 @@ app.post("/orgs/:orgId/crm/contacts", async (request, reply) => {
   });
   return { ok: true, contact: crmContactView(contact) };
 });
+
+const CrmContactImportSchema = z.object({
+  rows: z.array(CrmContactSchema).min(1).max(500),
+  planId: z.string().regex(/^[a-f0-9]{64}$/u).optional(),
+});
+
+for (const action of ["preview", "apply"] as const) {
+  app.post(`/orgs/:orgId/crm/contacts/import/${action}`, {
+    bodyLimit: 6_000_000,
+    onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+  }, async (request, reply) => {
+    const { orgId } = request.params as { orgId: string };
+    const session = requireOrgManager(request, reply, orgId);
+    if (!session) return reply;
+    const scopeFailure = { ok: false, error: "Open ChicagoShots with current owner or admin access to import contacts." };
+    if (orgId !== CHICAGOSHOTS_TENANT_ID || request.headers["x-phantomforce-business"] !== orgId ||
+        session.businessTenantId !== orgId || session.id !== "db:" + session.authSessionId || !session.userId || !session.authSessionId) {
+      return reply.code(403).send(scopeFailure);
+    }
+    if (!prisma) return reply.code(503).send({ ok: false, error: "ChicagoShots CRM is currently unavailable." });
+    const actor = { userId: session.userId, authSessionId: session.authSessionId };
+    const parsed = CrmContactImportSchema.safeParse(request.body);
+    if (!parsed.success) return reply.code(400).send({ ok: false, error: "Check the contact fields and include between 1 and 500 valid rows." });
+    const { planId } = parsed.data;
+    if (action === "apply" && !planId) return reply.code(400).send({ ok: false, error: "Review the contacts before importing." });
+    const rows = parsed.data.rows.map(row => ({ ...crmContactWrite(row), orgId, name: row.name }));
+    try {
+      if (action === "apply" && planId) {
+        const result = await applyChicagoShotsContactImport(prisma, actor, rows, planId);
+        return { ok: true, tenant_id: orgId, ...result };
+      }
+      const plan = await previewChicagoShotsContactImport(prisma, actor, rows);
+      return { ok: true, tenant_id: orgId, ...plan };
+    } catch (cause) {
+      if (cause instanceof JobClientError && cause.code === "JOB_CLIENT_SCOPE") return reply.code(403).send(scopeFailure);
+      if (cause instanceof ChicagoShotsImportPlanChanged) {
+        return reply.code(409).send({ ok: false, error: "The import preview changed. Review the contacts again before importing." });
+      }
+      return reply.code(503).send({ ok: false, error: "ChicagoShots CRM could not confirm the import. Check its status before trying again." });
+    }
+  });
+}
 
 const jobClientInput = new WeakMap<FastifyRequest, unknown>();
 const jobClientResponses = new WeakMap<FastifyRequest, JobClientActor>();

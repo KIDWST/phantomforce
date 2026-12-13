@@ -10,28 +10,29 @@ import {
   addMemory, toggleMemoryRemember, forgetMemory, forgetChatHistory, memoryStats, memoryRetention, chatHistoryStats, chatHistoryRetention,
   session, currentTenantId,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261213-391";
+} from "./store.js?v=phantom-live-20261213-392";
 import {
   isDatabaseSession, canManageActiveOrg, fetchServerApprovals, fetchOrgRuns, decideServerRun,
   activeOrgId,
   fetchOrgAuditEvents,
   fetchOrgCrm, fetchClientBusinessHistory, logCompletedClientWork, startClientProject, saveOrgCrmSettings, createOrgCrmContact, pullOrgCrmContacts, updateOrgCrmContact, deleteOrgCrmContact,
+  previewChicagoShotsCrmImport, applyChicagoShotsCrmImport,
   captureOrgCrmScope, isOrgCrmScopeCurrent, assertOrgCrmScope,
   proposeWorkGraphAction, fetchWorkGraphActions,
-} from "./orgs.js?v=phantom-live-20261213-391";
+} from "./orgs.js?v=phantom-live-20261213-392";
 import {
   proposalServerAvailable, loadProposals, createChicagoShotsQuoteClient,
   createProposal as createServerProposal,
   updateProposal as updateServerProposal,
   deleteProposal as deleteServerProposal,
-} from "./proposalpipeline.js?v=phantom-live-20261213-391";
-import { mountChicagoShotsQuotes } from "./chicagoshots-quotes.js?v=phantom-live-20261213-391";
+} from "./proposalpipeline.js?v=phantom-live-20261213-392";
+import { mountChicagoShotsQuotes } from "./chicagoshots-quotes.js?v=phantom-live-20261213-392";
 import {
   approvalServerAvailable, loadWorkspaceApprovals,
   createWorkspaceApproval as createServerWorkspaceApproval,
   decideWorkspaceApproval as decideServerWorkspaceApproval,
   deleteWorkspaceApproval as deleteServerWorkspaceApproval,
-} from "./approvalpipeline.js?v=phantom-live-20261213-391";
+} from "./approvalpipeline.js?v=phantom-live-20261213-392";
 import {
   financeServerAvailable, loadFinanceLedger, loadInvoices,
   createFinanceTransaction as createServerFinanceTransaction,
@@ -43,30 +44,30 @@ import {
   financeReceiptAttachmentView, validateFinanceReceiptFile, encodeFinanceReceiptFile, readFinanceReceiptFile,
   readInvoiceOriginalFile, saveInvoiceOriginalOnServer, importCustomerInvoiceOnServer,
   financeContentKey, financeReceiptLink, createInvoiceOnServer, updateInvoiceDraftOnServer, recordInvoiceIssuedOnServer, voidInvoiceOnServer,
-} from "./financeledger.js?v=phantom-live-20261213-391";
-import { financeExpenseForm, validateFinanceExpense, expenseProjectChoices, expenseProjectView } from "./finance-expense.js?v=phantom-live-20261213-391";
+} from "./financeledger.js?v=phantom-live-20261213-392";
+import { financeExpenseForm, validateFinanceExpense, expenseProjectChoices, expenseProjectView } from "./finance-expense.js?v=phantom-live-20261213-392";
 import {
   canEditExpenseProject, canLinkExpenseProject, canSaveExpenseProjectLink, expenseProjectLinkMarkup, expenseProjectLinkOptions,
   projectLinkRevision,
-} from "./finance-expense-link.js?v=phantom-live-20261213-391";
-import { planAccountingExport } from "./accounting-export.js?v=phantom-live-20261213-391";
-import { openAccountingExportDialog } from "./accounting-export-dialog.js?v=phantom-live-20261213-391";
-import { buildStoredZip } from "./zip-store.js?v=phantom-live-20261213-391";
-import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261213-391";
-import { mountInvoiceEmailDraft } from "./invoice-email-draft.js?v=phantom-live-20261213-391";
-import { canMatchInvoicePayment, invoicePaymentMatchView, invoicePaymentViews, openInvoiceReceivables, overdueInvoiceBalances, readInvoicePaymentReceiptPreview, RECEIVABLE_AGE_BANDS, renderInvoicePayments, renderInvoicePaymentControl, validateInvoicePaymentDraft, verifiedPaidInvoiceIds } from "./invoice-payments.js?v=phantom-live-20261213-391";
-import { canRecordHistoricalInvoiceIssuance, canRecordInvoiceIssuance, invoiceStatusLabel, invoiceIssuanceToday, validInvoiceIssuedOn, renderInvoiceIssuance } from "./invoice-issuance.js?v=phantom-live-20261213-391";
-import { checkedDocumentInvoiceReview, mountInvoiceComposer } from "./invoice-composer.js?v=phantom-live-20261213-391";
-import { invoiceOriginalNumber, normalizeInvoiceOriginalNumber } from "./invoice-original-number.js?v=phantom-live-20261213-391";
-import { canVoidSavedInvoice, invoiceVoidAction, renderInvoiceVoidForm, validInvoiceVoidReason, validInvoiceVoidedOn, invoiceVoidHistory } from "./invoice-void.js?v=phantom-live-20261213-391";
-import { renderProjectInvoiceHandoff } from "./project-invoice-handoff.js?v=phantom-live-20261213-391";
-import { mountInvoiceProjectLink } from "./invoice-project-link.js?v=phantom-live-20261213-391";
-import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261213-391";
-import { clientBusinessHistoryView, renderClientBusinessHistory, validClientProjectTargetDate } from "./client-business-history.js?v=phantom-live-20261213-391";
-import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261213-391";
-import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261213-391";
-import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261213-391";
-import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261213-391";
+} from "./finance-expense-link.js?v=phantom-live-20261213-392";
+import { planAccountingExport } from "./accounting-export.js?v=phantom-live-20261213-392";
+import { openAccountingExportDialog } from "./accounting-export-dialog.js?v=phantom-live-20261213-392";
+import { buildStoredZip } from "./zip-store.js?v=phantom-live-20261213-392";
+import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261213-392";
+import { mountInvoiceEmailDraft } from "./invoice-email-draft.js?v=phantom-live-20261213-392";
+import { canMatchInvoicePayment, invoicePaymentMatchView, invoicePaymentViews, openInvoiceReceivables, overdueInvoiceBalances, readInvoicePaymentReceiptPreview, RECEIVABLE_AGE_BANDS, renderInvoicePayments, renderInvoicePaymentControl, validateInvoicePaymentDraft, verifiedPaidInvoiceIds } from "./invoice-payments.js?v=phantom-live-20261213-392";
+import { canRecordHistoricalInvoiceIssuance, canRecordInvoiceIssuance, invoiceStatusLabel, invoiceIssuanceToday, validInvoiceIssuedOn, renderInvoiceIssuance } from "./invoice-issuance.js?v=phantom-live-20261213-392";
+import { checkedDocumentInvoiceReview, mountInvoiceComposer } from "./invoice-composer.js?v=phantom-live-20261213-392";
+import { invoiceOriginalNumber, normalizeInvoiceOriginalNumber } from "./invoice-original-number.js?v=phantom-live-20261213-392";
+import { canVoidSavedInvoice, invoiceVoidAction, renderInvoiceVoidForm, validInvoiceVoidReason, validInvoiceVoidedOn, invoiceVoidHistory } from "./invoice-void.js?v=phantom-live-20261213-392";
+import { renderProjectInvoiceHandoff } from "./project-invoice-handoff.js?v=phantom-live-20261213-392";
+import { mountInvoiceProjectLink } from "./invoice-project-link.js?v=phantom-live-20261213-392";
+import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261213-392";
+import { clientBusinessHistoryView, renderClientBusinessHistory, validClientProjectTargetDate } from "./client-business-history.js?v=phantom-live-20261213-392";
+import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261213-392";
+import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261213-392";
+import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261213-392";
+import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261213-392";
 
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const title = (s) => String(s || "").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -86,7 +87,7 @@ const financeUi = { loadedTenant: "", loadingTenant: "", ledgerVersion: 0, expen
 const operatorUi = { followQuery: "", followFilter: "action", followPage: 1, clientId: "", clientQuery: "", auditQuery: "", notice: "" };
 const relationshipsUi = {
   view: "leads", scope: "", editorOpen: false, editingId: "", settingsOpen: false,
-  busy: false, importBusy: false,
+  busy: false, importBusy: false, importReview: null,
 };
 const crmEmailUi = { scope: "", state: "checking", provider: "", message: "", loading: false };
 const communicationServerSync = { scope: "", state: "idle", lastAt: 0, error: "" };
@@ -255,7 +256,7 @@ function assertCrmUiScope(scope) { if (!crmUiCurrent(scope)) throw Object.assign
 if (typeof window !== "undefined") for (const event of ["pf:business-switch-start", "pf:session-change", "pagehide"]) window.addEventListener(event, () => {
   crmUiEpoch++; crmPending.clear(); crmFailures.clear(); clientWorkDrafts.clear();
   relationshipsUi.editorValues = null; relationshipsUi.settingsValues = null;
-  relationshipsUi.busy = false; relationshipsUi.importBusy = false;
+  relationshipsUi.busy = false; relationshipsUi.importBusy = false; relationshipsUi.importReview = null;
   closeClientBusinessHistory();
   leadsUi.loadedOrg = ""; leadsUi.loadingOrg = ""; leadsUi.researching = false; leadsUi.notice = ''; leadsUi.prompt = ''; operatorUi.notice = ''; crmLoadRequest = null;
 });
@@ -284,7 +285,7 @@ function wireCrmMutations(el, rerender, scope) {
     el.querySelectorAll('[data-id], [data-follow-consent]').forEach(control => { if ((control.dataset.id || control.dataset.followConsent) === operation.contactId) { control.disabled = true; control.setAttribute('aria-busy', 'true'); } });
   }
   if (relationshipsUi.busy) el.querySelectorAll('[data-crm-contact-form], [data-crm-settings-form]').forEach(form => form.querySelectorAll('input, select, textarea, button').forEach(control => { control.disabled = true; }));
-  if (relationshipsUi.importBusy) { const input = el.querySelector('[data-crm-import]'); if (input) input.disabled = true; }
+  if (relationshipsUi.importBusy) el.querySelectorAll('[data-crm-import], [data-crm-import-pick]').forEach(control => { control.disabled = true; });
   if (crmFailures.get(`${scope.ws}:contact:new`)?.uncertain) { const form = el.querySelector('[data-crm-contact-form]'); if (form && !form.dataset.contactId) { const submit = form.querySelector('[type="submit"]'); if (submit) submit.disabled = true; } }
   const focus = relationshipsUi.restoreFocus;
   if (focus && crmUiCurrent(scope)) {
@@ -362,6 +363,7 @@ function syncRelationshipUiScope(ws) {
   relationshipsUi.settingsOpen = false;
   relationshipsUi.busy = false;
   relationshipsUi.importBusy = false;
+  relationshipsUi.importReview = null;
   leadsUi.autopilot = null;
   leadsUi.researching = false;
   leadsUi.query = "";
@@ -521,7 +523,7 @@ function exportRelationshipCsv(records, orgName) {
   setTimeout(() => URL.revokeObjectURL(link.href), 1000);
 }
 
-function parseRelationshipCsv(text) {
+function parseRelationshipCsv(text, limit = 500) {
   const rows = [];
   let row = [], cell = "", quoted = false;
   for (let index = 0; index < text.length; index += 1) {
@@ -538,7 +540,7 @@ function parseRelationshipCsv(text) {
   if (rows.length < 2) return [];
   const headers = rows.shift().map((value) => value.trim().toLowerCase().replace(/\s+/gu, ""));
   const pick = (record, ...names) => names.map((name) => record[headers.indexOf(name)]).find((value) => value !== undefined) || "";
-  return rows.slice(0, 500).map((record) => {
+  return rows.slice(0, limit).map((record) => {
     const statusRaw = pick(record, "status", "stage").toLowerCase();
     const status = statusRaw.includes("client") || statusRaw === "won" ? "won" : statusRaw.includes("proposal") ? "proposal" : statusRaw.includes("follow") ? "follow-up" : statusRaw.includes("lost") || statusRaw.includes("archive") ? "lost" : "new";
     return {
@@ -554,6 +556,59 @@ function parseRelationshipCsv(text) {
       dueAt: crmDueIso(pick(record, "due", "duedate")), lastTouchAt: null,
     };
   }).filter((record) => record.name);
+}
+
+function chicagoShotsImportReviewMarkup() {
+  const review = relationshipsUi.importReview;
+  if (!review) return "";
+  const busy = relationshipsUi.importBusy;
+  const planned = review.preview?.rows || [];
+  const newCount = planned.filter(row => row.status === "new").length;
+  const labels = { new: "New", existing: "Existing", duplicate: "Duplicate in file" };
+  return `<section class="crm-editor" data-crm-import-review aria-label="Review ChicagoShots CRM import" aria-busy="${busy}">
+    <h3 tabindex="-1">Review ChicagoShots CRM import</h3>
+    <p>${esc(review.fileName)}</p>
+    ${leadsUi.notice ? `<p role="status">${esc(leadsUi.notice)}</p>` : ""}
+    ${review.preview ? `
+      <p>${newCount} new · ${planned.length - newCount} skipped</p>
+      <ul>${planned.map((row, index) => {
+        const input = review.rows[index];
+        const company = row.organization === row.name ? "" : row.organization;
+        const details = [row.name, company, input.email, input.type === "client" ? "Client" : "Prospect"].filter(Boolean);
+        return `<li>${details.map(esc).join(" · ")} · <strong>${labels[row.status]}</strong></li>`;
+      }).join("")}</ul>
+    ` : ""}
+    <div class="crm-overview-actions">
+      ${review.preview && newCount ? `<button type="button" class="btn btn-primary" data-crm-import-apply ${busy ? "disabled" : ""}>Import ${newCount} into ChicagoShots</button>` : ""}
+      ${!review.preview ? `<button type="button" class="btn" data-crm-import-refresh ${busy ? "disabled" : ""}>Refresh preview</button>` : ""}
+      <button type="button" class="btn" data-crm-import-cancel ${busy ? "disabled" : ""}>${review.preview && !newCount ? "Close" : "Cancel"}</button>
+    </div>
+  </section>`;
+}
+
+async function loadChicagoShotsImportPreview(review, scope, repaint) {
+  relationshipsUi.importBusy = true;
+  leadsUi.notice = "Checking these rows against saved ChicagoShots contacts.";
+  repaint();
+  try {
+    const result = await previewChicagoShotsCrmImport(review.rows, { scope: scope.native });
+    assertCrmUiScope(scope);
+    if (!result.ok) {
+      leadsUi.notice = result.status === 400
+        ? "One or more CSV rows contain invalid data. Check the file and choose it again."
+        : "Could not check the CSV against saved contacts. Refresh the preview to try again.";
+      return;
+    }
+    review.preview = result;
+    leadsUi.notice = result.rows.some(row => row.status === "new") ? "" : "All rows already exist or repeat another row in this file.";
+  } catch {
+    if (crmUiCurrent(scope)) leadsUi.notice = "Could not check the CSV against saved contacts. Refresh the preview to try again.";
+  } finally {
+    if (crmUiCurrent(scope)) {
+      relationshipsUi.importBusy = false;
+      repaint();
+    }
+  }
 }
 
 function normalizeSocialHandle(value) {
@@ -2143,16 +2198,18 @@ function renderRelationships(el, rerender) {
       : crmEmailUi.message || "Drafting and approvals are live; a secure email broker is required for provider sending, tracking, and replies.";
   const editing = relationshipsUi.editingId ? records.find((lead) => lead.id === relationshipsUi.editingId) || null : null;
   const clientDirectoryOpen = ws === "client-chicagoshots" && relationshipsUi.view === "clients";
+  const hasScopedImport = scope.database && ws === "client-chicagoshots" && canEdit;
   el.innerHTML = `
     <div class="crm-app" data-crm-account="${esc(ws)}">
       <section class="crm-desk-head">
         <div class="crm-desk-title"><span>${esc(prefs.pipelineName)}${canEdit ? "" : " · View only"}</span></div>
         <div class="crm-overview-actions">
-          ${canEdit ? `<button class="btn btn-primary" type="button" data-crm-add>+ Add contact</button><label class="btn crm-import-button">Import CSV<input type="file" accept=".csv,text/csv" data-crm-import hidden /></label>` : ""}
+          ${canEdit ? `<button class="btn btn-primary" type="button" data-crm-add>+ Add contact</button><button class="btn" type="button" data-crm-import-pick>Import CSV</button><input type="file" accept=".csv,text/csv" data-crm-import hidden />` : ""}
           <button class="btn" type="button" data-crm-export ${records.length ? "" : "disabled"}>Export</button>
           <button class="btn btn-quiet" type="button" data-crm-settings>Customize</button>
         </div>
       </section>
+      ${hasScopedImport && relationshipsUi.importReview ? chicagoShotsImportReviewMarkup() : ""}
       ${clientDirectoryOpen ? "" : `<section class="crm-metrics" aria-label="Relationship summary">
         <article><span>Pipeline</span><b>${leads.filter((lead) => lead.status !== "lost").length.toLocaleString()}</b><i>${fmtMoney(pipelineValue)}</i></article>
         <article><span>Clients</span><b>${activeClients.length.toLocaleString()}</b><i>active</i></article>
@@ -2165,7 +2222,7 @@ function renderRelationships(el, rerender) {
         <div class="crm-mail-counts"><span><b>${verifiedEmailCount}</b> email sent</span><span><b>${Number(outcomes.followUpNeeded || 0)}</b> follow-up needed</span><span><b>${verifiedReplyCount}</b> replies</span><span><b>${setupBlockerCount}</b> setup blocker${setupBlockerCount === 1 ? "" : "s"}</span></div>
         <button class="btn" type="button" ${emailConnected ? "data-crm-settings" : `data-open-ws="settings" data-settings-target="media" data-settings-focus="Email"`}>${autopilotRunning ? "Autopilot settings" : emailConnected ? "Finish once" : emailAvailable ? `Connect ${preferredEmail}` : "Connection settings"}</button>
       </section>`}
-      ${leadsUi.notice ? `<div class="ops-notice" role="status" aria-live="polite">${esc(leadsUi.notice)}</div>` : ""}
+      ${leadsUi.notice && !(hasScopedImport && relationshipsUi.importReview) ? `<div class="ops-notice" role="status" aria-live="polite">${esc(leadsUi.notice)}</div>` : ""}
       ${crmMutationMarkup()}
       ${relationshipsUi.editorOpen ? contactEditorHtml(editing, prefs, canEdit) : ""}
       ${relationshipsUi.settingsOpen ? relationshipSettingsHtml(settings, prefs, canEdit) : ""}
@@ -2310,17 +2367,34 @@ function renderRelationships(el, rerender) {
     } });
   });
 
+  el.querySelector("[data-crm-import-pick]")?.addEventListener("click", () => {
+    if (crmUiCurrent(scope) && canEditRelationships() && !relationshipsUi.importBusy) el.querySelector("[data-crm-import]")?.click();
+  });
   el.querySelector("[data-crm-import]")?.addEventListener("change", async (event) => {
     const file = event.currentTarget.files?.[0];
     if (!file || !crmUiCurrent(scope) || !canEditRelationships() || relationshipsUi.importBusy || crmFailures.get(`${scope.ws}:import`)?.uncertain) return;
     relationshipsUi.importBusy = true;
+    relationshipsUi.importReview = null;
     let imports;
-    try { imports = parseRelationshipCsv(await file.text()); assertCrmUiScope(scope); }
+    try { imports = parseRelationshipCsv(await file.text(), hasScopedImport ? Infinity : 500); assertCrmUiScope(scope); }
     catch (error) { if (crmUiCurrent(scope)) { relationshipsUi.importBusy = false; leadsUi.notice = 'The CSV could not be read in this organization. No import was started.'; repaint(); } return; }
     if (!imports.length) {
       leadsUi.notice = "No valid contacts were found. Include a Name or Contact column in the CSV.";
       relationshipsUi.importBusy = false;
       repaint();
+      return;
+    }
+    if (hasScopedImport) {
+      if (imports.length > 500) {
+        relationshipsUi.importBusy = false;
+        leadsUi.notice = "Choose a CSV with up to 500 relationship rows.";
+        repaint();
+        return;
+      }
+      const review = { fileName: file.name, rows: imports, preview: null };
+      relationshipsUi.importReview = review;
+      await loadChicagoShotsImportPreview(review, scope, repaint);
+      if (crmUiCurrent(scope) && relationshipsUi.importReview === review) el.querySelector("[data-crm-import-review] h3")?.focus();
       return;
     }
     if (!window.confirm(`Import ${imports.length} relationship${imports.length === 1 ? "" : "s"} into ${leadWorkspaceName(ws)}?`)) { relationshipsUi.importBusy = false; return; }
@@ -2350,6 +2424,48 @@ function renderRelationships(el, rerender) {
     if (uncertain) crmFailures.set(`${ws}:import`, { scope, message: leadsUi.notice, uncertain: true, retryable: false });
     if (created) pushActivity("Relationships", `imported ${created} CRM relationship${created === 1 ? "" : "s"}.`, ws);
     store.save(); repaint();
+  });
+  el.querySelector("[data-crm-import-cancel]")?.addEventListener("click", () => {
+    if (!crmUiCurrent(scope) || relationshipsUi.importBusy) return;
+    relationshipsUi.importReview = null;
+    leadsUi.notice = "";
+    repaint();
+    el.querySelector("[data-crm-import-pick]")?.focus();
+  });
+  el.querySelector("[data-crm-import-refresh]")?.addEventListener("click", () => {
+    const review = relationshipsUi.importReview;
+    if (!crmUiCurrent(scope) || !canEditRelationships() || !review || review.preview || relationshipsUi.importBusy) return;
+    void loadChicagoShotsImportPreview(review, scope, repaint);
+  });
+  el.querySelector("[data-crm-import-apply]")?.addEventListener("click", async () => {
+    const review = relationshipsUi.importReview;
+    if (!crmUiCurrent(scope) || !canEditRelationships() || !review?.preview || relationshipsUi.importBusy) return;
+    relationshipsUi.importBusy = true;
+    repaint();
+    try {
+      const result = await applyChicagoShotsCrmImport(review.rows, review.preview, { scope: scope.native });
+      assertCrmUiScope(scope);
+      if (result.ok) {
+        relationshipsUi.importReview = null;
+        leadsUi.notice = `Imported ${result.created} into ChicagoShots · ${result.skipped} skipped.`;
+        invalidateOrgCrmCache(ws);
+      } else {
+        review.preview = null;
+        leadsUi.notice = result.status === 409
+          ? "This import preview is out of date. Refresh it before importing."
+          : "CRM could not confirm this import. Refresh the preview to check which contacts are already saved.";
+      }
+    } catch {
+      if (crmUiCurrent(scope)) {
+        review.preview = null;
+        leadsUi.notice = "CRM could not confirm this import. Refresh the preview to check which contacts are already saved.";
+      }
+    } finally {
+      if (crmUiCurrent(scope)) {
+        relationshipsUi.importBusy = false;
+        repaint();
+      }
+    }
   });
   wireCrmMutations(el, repaint, scope);
 }
@@ -5966,7 +6082,7 @@ function renderMoney(el, rerender, { expenseReview = false, projectExpenseDraft,
     let documentReview = null;
     if (mediaType === "application/pdf") {
       try {
-        const { analyzeFile } = await import("./docanalyzer.js?v=phantom-live-20261213-391");
+        const { analyzeFile } = await import("./docanalyzer.js?v=phantom-live-20261213-392");
         const analysis = await analyzeFile(file);
         const parsed = analysis.documentInvoiceReview;
         if (parsed) documentReview = checkedDocumentInvoiceReview({ ...parsed, notes: "" });
@@ -7402,7 +7518,7 @@ function renderMemory(el, rerender) {
       if (!brainPanel.open || brainPanel.dataset.mounted) return;
       brainPanel.dataset.mounted = "1";
       const mount = brainPanel.querySelector("[data-memory-brain-mount]");
-      import("./brain.js?v=phantom-live-20261213-391")
+      import("./brain.js?v=phantom-live-20261213-392")
         .then((mod) => { if (mount && mount.isConnected) mod.renderPhantomBrain(mount); })
         .catch(() => { if (mount) mount.innerHTML = `<p class="ws-note">The brain panel could not load. Check that the backend on the admin PC is running, then reopen this section.</p>`; });
     });

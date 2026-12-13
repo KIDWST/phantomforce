@@ -390,6 +390,63 @@ try {
   assert((await readFile(requestFile)).equals(originalBriefBytes), "Creating a historical job client cannot alter intake.");
   console.log("PASS: Historical job client creation is exact on retry, supports name-only clients, and keeps email conflicts and other scopes separate.");
 
+  const importRows = [
+    { name: `${emailPrefix} Existing CSV row`, email: prospect.email!.toUpperCase(), notes: "Leave the saved prospect untouched." },
+    { name: `${emailPrefix} CSV prospect`, organization: "Sports club", tags: ["consent:unknown"] },
+    { name: `${emailPrefix} CSV PROSPECT`, organization: "sports club", email: `${emailPrefix}-csv@example.test` },
+  ];
+  const importCrm = (kind: "preview" | "apply", payload: object, auth?: Record<string, string>, tenant = orgId) =>
+    app.inject({ method: "POST", url: `/orgs/${tenant}/crm/contacts/import/${kind}`, payload,
+      headers: { ...auth, "x-phantomforce-business": tenant } });
+  for (const [response, status] of [
+    [await importCrm("preview", { rows: importRows }), 401],
+    [await importCrm("preview", { rows: importRows }, member), 403],
+    [await importCrm("preview", { rows: importRows }, foreign, foreignOrgId), 403],
+    [await importCrm("preview", { rows: [] }, owner), 400],
+    [await importCrm("preview", { rows: Array(501).fill(importRows[0]) }, owner), 400],
+  ] as const) {
+    assert.equal(response.statusCode, status, response.body);
+    assert.equal(response.headers["cache-control"], "private, no-store");
+    assert(!Object.hasOwn(response.json(), "rows"));
+  }
+  const countBeforeImport = await db.contact.count({ where: { orgId } });
+  const [ownerPreview, adminPreview] = await Promise.all([
+    importCrm("preview", { rows: importRows }, owner), importCrm("preview", { rows: importRows }, admin),
+  ]);
+  for (const response of [ownerPreview, adminPreview]) {
+    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(response.headers["cache-control"], "private, no-store");
+    assert.equal(response.json().tenant_id, orgId);
+    assert.match(response.json().planId, /^[a-f0-9]{64}$/);
+    assert.deepEqual(response.json().rows, [
+      { name: importRows[0]!.name, organization: "", status: "existing" },
+      { name: importRows[1]!.name, organization: "Sports club", status: "new" },
+      { name: importRows[2]!.name, organization: "sports club", status: "duplicate" },
+    ]);
+  }
+  assert.equal(await db.contact.count({ where: { orgId } }), countBeforeImport);
+  const originalImport = { rows: importRows, planId: ownerPreview.json().planId };
+  const sameBatch = await Promise.all([
+    importCrm("apply", originalImport, owner), importCrm("apply", originalImport, owner),
+  ]);
+  for (const response of sameBatch) {
+    assert.equal(response.statusCode, 200, response.body);
+    assert.equal(response.headers["cache-control"], "private, no-store");
+    assert.deepEqual(response.json(), { ok: true, tenant_id: orgId, created: 1, skipped: 2 });
+  }
+  const staleImport = await importCrm("apply", { rows: importRows, planId: adminPreview.json().planId }, admin);
+  const modifiedImport = await importCrm("apply", {
+    ...originalImport, rows: [{ ...importRows[0], notes: "Changed after review." }, ...importRows.slice(1)],
+  }, owner);
+  assert.equal(staleImport.statusCode, 409);
+  assert.equal(modifiedImport.statusCode, 409);
+  assert.equal(await db.contact.count({ where: { orgId } }), countBeforeImport + 1);
+  assert.deepEqual(await db.contact.findUniqueOrThrow({ where: { id: prospect.id } }), prospect);
+  const csvAudits = await db.auditEvent.findMany({ where: { orgId, targetType: "chicagoshots_crm_import" } });
+  assert.equal(csvAudits.length, 1);
+  assert.deepEqual(Object.keys(csvAudits[0]!.payload as object).sort(), ["created", "requestHash", "skipped"]);
+  console.log("PASS: CSV import reviews scoped matches and applies the exact batch once without changing existing contacts.");
+
   await db.org.create({ data: { id: retiredOrgId, name: "Retired fixture" } });
   createdRetiredOrg = true;
   const [both, other, retiredOnly, platformOwner] = await Promise.all([
@@ -426,6 +483,7 @@ try {
     await db.auditEvent.deleteMany({ where: { orgId, targetType: "chicagoshots_inquiry", targetId: { in: inquiryIds } } });
     await db.auditEvent.deleteMany({ where: { orgId, targetType: "chicagoshots_project_request" } });
     await db.auditEvent.deleteMany({ where: { orgId, targetType: "chicagoshots_job_client_request" } });
+    await db.auditEvent.deleteMany({ where: { orgId, targetType: "chicagoshots_crm_import", actor: { in: userIds } } });
     await db.contact.deleteMany({ where: { orgId, OR: [{ email: { startsWith: emailPrefix } }, { name: { startsWith: emailPrefix } }] } });
   }
   if (userIds.length) await db.user.deleteMany({ where: { id: { in: userIds } } });

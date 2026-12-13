@@ -6,8 +6,8 @@
    when the backend doesn't advertise database auth, none of these
    surfaces render and the app behaves exactly as before. */
 
-import { ctx, session } from "./store.js?v=phantom-live-20261213-391";
-import { accountErrorMessage, accountSignInResult } from "./account-errors.js?v=phantom-live-20261213-391";
+import { ctx, session } from "./store.js?v=phantom-live-20261213-392";
+import { accountErrorMessage, accountSignInResult } from "./account-errors.js?v=phantom-live-20261213-392";
 
 export const isDatabaseSession = () => !!ctx.session?.database;
 export const isCustomerOrgSession = () => !!(ctx.session?.database || ctx.session?.localCustomer);
@@ -395,6 +395,26 @@ export async function saveOrgCrmSettings(settings, options = {}) { return crmApi
 export async function createOrgCrmContact(contact, options = {}) {
   const scope = options.scope || captureOrgCrmScope();
   return crmContactResult(await crmApi("/contacts", { ...options, scope, method: "POST", body: contact }), scope);
+}
+
+export async function previewChicagoShotsCrmImport(rows, { scope = captureOrgCrmScope() } = {}) {
+  assertOrgCrmScope(scope);
+  if (scope.orgId !== "client-chicagoshots" || !canManageActiveOrg()) return { ok: false, status: 403 };
+  const result = await scopedCrmRequest("/orgs/client-chicagoshots/crm/contacts/import/preview", { scope, method: "POST", redirect: "error", body: { rows } });
+  if (!result.ok) return result;
+  if (!/^[a-f0-9]{64}$/u.test(result.planId) || !Array.isArray(result.rows) || result.rows.length !== rows.length ||
+      result.rows.some((row, index) => row?.name !== rows[index].name || row.organization !== rows[index].organization ||
+        !["new", "existing", "duplicate"].includes(row.status))) return { ok: false, status: 502 };
+  return result;
+}
+
+export async function applyChicagoShotsCrmImport(rows, preview, { scope = captureOrgCrmScope() } = {}) {
+  assertOrgCrmScope(scope);
+  if (scope.orgId !== "client-chicagoshots" || !canManageActiveOrg()) return { ok: false, status: 403 };
+  const result = await scopedCrmRequest("/orgs/client-chicagoshots/crm/contacts/import/apply", { scope, method: "POST", redirect: "error", body: { rows, planId: preview.planId } });
+  if (!result.ok) return result;
+  const expected = preview.rows.filter((row) => row.status === "new").length;
+  return result.created === expected && result.skipped === rows.length - expected ? result : { ok: false, status: 502, uncertain: true };
 }
 
 export async function createJobClient(contact, { signal, scope = captureOrgCrmScope() } = {}) {

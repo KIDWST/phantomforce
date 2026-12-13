@@ -1,4 +1,4 @@
-import { createGmailMailboxClient } from "./gmail-mailbox-client.js?v=phantom-live-20261213-391";
+import { createGmailMailboxClient } from "./gmail-mailbox-client.js?v=phantom-live-20261213-392";
 export const mailboxEscape = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const esc = mailboxEscape;
 export function mailboxActivityDescriptor(mailbox, message, cacheRevision) {
