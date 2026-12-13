@@ -7,7 +7,8 @@ import type { ProjectBookingClientLinkWriter } from "./project-booking-client-li
 
 const sourceEvidenceToken = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u;
 const sourceLandingOrigins = new Set(["https://chicagoshots.com", "https://www.chicagoshots.com"]);
-const sourceLandingPaths = new Set(["/", "/sports", "/sports/elgin-steelers-playoffs", "/events", "/podcasts", "/weddings", "/portfolio", "/reviews"]);
+const footballCoverageLanding = "/sports/football-coverage";
+const sourceLandingPaths = new Set(["/", "/sports", "/sports/elgin-steelers-playoffs", footballCoverageLanding, "/events", "/podcasts", "/weddings", "/portfolio", "/reviews"]);
 
 function sourceLandingPath(value: string) {
   if (!value) return "";
@@ -96,6 +97,7 @@ export function createProjectBookingService(options: { store: ProjectBookingStor
           newSubmissions: submissions.filter(submission => submission.stage === "new").length,
           totalSubmissions: submissions.length,
           sportsLandingSubmissions: recentSubmissions.filter(submission => sourceLandingPath(submission.attribution.landingUrl) === "/sports").length,
+          footballCoverageLandingSubmissions: recentSubmissions.filter(submission => sourceLandingPath(submission.attribution.landingUrl) === footballCoverageLanding).length,
           sportsDateRangeSubmissions: recentSubmissions.filter(hasSportsDateRange).length,
           sportsMultiDateSubmissions: recentSubmissions.filter(submission => submission.sportsCoverage === "multi-date").length,
         },

@@ -125,6 +125,23 @@ assert.match(sportsActivity(null, { elgin_film: { page_views: 4, cta_clicks: 0, 
   /Elgin film page views<\/dt><dd>4<\/dd>[\s\S]*Elgin film booking clicks<\/dt><dd>0<\/dd>[\s\S]*Browser counts may be incomplete/u);
 assert.doesNotMatch(sportsActivity(null, { elgin_film: { page_views: 16, cta_clicks: 0, at_capacity: false } }),
   /Elgin film page views/u, 'Film counts cannot exceed the corresponding total');
+const footballActivity = (browser, requests) => run(`siteMarkup(${JSON.stringify(browser)}, 0, 0, 0, ${JSON.stringify(requests)})`);
+const footballWebsite = { ok: true, tenant_id: 'client-chicagoshots', measurement_state: 'ready',
+  visit_sessions: 10, page_views: 15, cta_clicks: 3, inquiry_starts: 0, inquiry_submissions: 0 };
+const footballPage = { page_views: 4, cta_clicks: 0, at_capacity: true };
+assert.doesNotMatch(footballActivity(footballWebsite, 0), /data-cs-football-activity/u, 'A pre-launch zero does not expose the new row');
+assert.doesNotMatch(footballActivity({ ...footballWebsite, football_coverage: { ...footballPage, page_views: 0 } }, 0),
+  /data-cs-football-activity/u, 'Browser zeroes alone do not expose the row');
+assert.match(footballActivity(null, 2), /Football page views<\/dt><dd data-unavailable>Unavailable<\/dd>[\s\S]*Football booking link clicks<\/dt><dd data-unavailable>Unavailable<\/dd>[\s\S]*Saved requests from Football landing<\/dt><dd>2/u,
+  'A verified landing request remains readable without browser activity');
+assert.match(footballActivity({ ...footballWebsite, football_coverage: footballPage }, 0),
+  /Football page views<\/dt><dd>4<\/dd>[\s\S]*Football booking link clicks<\/dt><dd>0<\/dd>[\s\S]*Saved requests from Football landing<\/dt><dd>0<\/dd>[\s\S]*Browser counts may be incomplete/u);
+assert.match(footballActivity({ ...footballWebsite, football_coverage: footballPage }, undefined),
+  /Saved requests from Football landing<\/dt><dd data-unavailable>Unavailable/u, 'Older request summaries do not imply zero');
+assert.doesNotMatch(footballActivity({ ...footballWebsite, football_coverage: { ...footballPage, page_views: 16 } }, null),
+  /data-cs-football-activity/u, 'The dedicated views cannot exceed the corresponding journal total');
+assert.doesNotMatch(footballActivity({ ...footballWebsite, tenant_id: 'other-workspace', football_coverage: footballPage }, null),
+  /data-cs-football-activity/u, 'A foreign website source cannot reveal the football row');
 for (const invalid of [
   { home_views: null, clicks: 0, at_capacity: false }, { home_views: 16, clicks: 2, at_capacity: false },
   { home_views: 3, clicks: 50001, at_capacity: false }, { home_views: 3, clicks: 2.5, at_capacity: false },

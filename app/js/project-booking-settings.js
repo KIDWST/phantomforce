@@ -1,13 +1,13 @@
 /* One editable project form, immutable answers, and scoped owner review tools. */
-import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261213-382';
-import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261213-382';
-import { renderProjectPricing } from './project-pricing.js?v=phantom-live-20261213-382';
-import { renderProjectCalendar } from './project-calendar.js?v=phantom-live-20261213-382';
-import { isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261213-382';
+import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261213-383';
+import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261213-383';
+import { renderProjectPricing } from './project-pricing.js?v=phantom-live-20261213-383';
+import { renderProjectCalendar } from './project-calendar.js?v=phantom-live-20261213-383';
+import { isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261213-383';
 const PATH = '/api/business-workspaces/project-booking';
 function loadProjectStyles(root) {
   const document=root.ownerDocument; if(!document?.head||!document.createElement)return;
-  for(const name of ['project-review','project-calendar']) { const href=new URL(`../${name}.css?v=phantom-live-20261213-382`,import.meta.url).href; if([...document.head.querySelectorAll('link[rel="stylesheet"]')].some(link=>link.href===href))continue; const link=document.createElement('link'); link.rel='stylesheet'; link.href=href; link.dataset.projectOwnerStyle=name; document.head.append(link); }
+  for(const name of ['project-review','project-calendar']) { const href=new URL(`../${name}.css?v=phantom-live-20261213-383`,import.meta.url).href; if([...document.head.querySelectorAll('link[rel="stylesheet"]')].some(link=>link.href===href))continue; const link=document.createElement('link'); link.rel='stylesheet'; link.href=href; link.dataset.projectOwnerStyle=name; document.head.append(link); }
 }
 const EVENTS = ['pf:business-switch-start', 'pf:session-change', 'pagehide'];
 const TYPES = Object.freeze({ text: 'Short text', textarea: 'Long answer', email: 'Email', phone: 'Phone', url: 'Website link', number: 'Number', date: 'Date', time: 'Time', select: 'Choose one', multiselect: 'Choose several', checkbox: 'Yes / no' });
@@ -25,6 +25,7 @@ export const PROJECT_BOOKING_LANDING_LABELS = Object.freeze({
   '/': 'Homepage',
   '/sports': 'Sports page',
   '/sports/elgin-steelers-playoffs': 'Elgin Steelers film',
+  '/sports/football-coverage': 'Football coverage',
   '/events': 'Events page',
   '/podcasts': 'Podcasts page',
   '/weddings': 'Weddings page',

@@ -15,10 +15,11 @@ const dayMs = 86_400_000;
 const activityDays = 14;
 const sportsOpeningClick = 'sports_opening_click';
 const elginFilmPage = '/sports/elgin-steelers-playoffs';
+const footballCoveragePage = '/sports/football-coverage';
 const websiteEventShape=z.object({
   id:z.string().uuid(),session:z.string().uuid(),
   event:z.enum([...CHICAGOSHOTS_WEBSITE_SIGNALS, sportsOpeningClick]),
-  page:z.enum(['/','/sports',elginFilmPage,'/events','/podcasts','/weddings']),
+  page:z.enum(['/','/sports',elginFilmPage,footballCoveragePage,'/events','/podcasts','/weddings']),
   source:z.enum(['direct','instagram','facebook','tiktok','youtube','linkedin','google','email','referral','other']),
   campaign:z.string().max(80).regex(/^[a-zA-Z0-9_-]*$/).default(''),
   sports_opening_available: z.literal(true).optional(),
@@ -150,7 +151,10 @@ export async function websiteMetrics(file?: string, now = new Date()) {
   const counts = websiteCounts();
   const sportsPage = { page_views: 0, cta_clicks: 0, at_capacity: source.atCapacity };
   const elginFilm = { ...sportsPage };
-  const pageTotals: Partial<Record<WebsiteEvent['page'], typeof sportsPage>> = { '/sports': sportsPage, [elginFilmPage]: elginFilm };
+  const footballCoverage = { ...sportsPage };
+  const pageTotals: Partial<Record<WebsiteEvent['page'], typeof sportsPage>> = {
+    '/sports': sportsPage, [elginFilmPage]: elginFilm, [footballCoveragePage]: footballCoverage,
+  };
   let homeViewsWithSportsLink = 0;
   let sportsOpeningClicks = 0;
   const visits = new Set<string>();
@@ -192,6 +196,7 @@ export async function websiteMetrics(file?: string, now = new Date()) {
     measurement_state: source.present ? 'ready' as const : 'uninitialized' as const,
     sports_page: source.present ? sportsPage : null,
     elgin_film: elginFilm.page_views > 0 || elginFilm.cta_clicks > 0 ? elginFilm : null,
+    football_coverage: footballCoverage.page_views > 0 || footballCoverage.cta_clicks > 0 ? footballCoverage : null,
     sports_opening: sportsOpening,
     activity,
   };

@@ -1885,9 +1885,10 @@ const server=createServer((req,res)=>{
    return ok({
      ok:true,tenant_id:tenant,canManage:true,
      counts:{newSubmissions:websiteRequestSummaryMode==='reviewing'?0:1,totalSubmissions:1,
-       sportsLandingSubmissions:['non-sports','home-sports-date-range','home-sports-multi-date'].includes(websiteRequestSummaryMode)?0:1,
+       sportsLandingSubmissions:['non-sports','home-sports-date-range','home-sports-multi-date','football-landing'].includes(websiteRequestSummaryMode)?0:1,
        sportsDateRangeSubmissions:websiteRequestSummaryMode==='home-sports-date-range'?1:0,
-       sportsMultiDateSubmissions:websiteRequestSummaryMode==='home-sports-multi-date'?1:0},
+       sportsMultiDateSubmissions:websiteRequestSummaryMode==='home-sports-multi-date'?1:0,
+       footballCoverageLandingSubmissions:websiteRequestSummaryMode==='football-landing'?1:0},
    });
  }
  if(operatingOverview&&u.pathname===websiteRequestListPath&&scope===scopes[0]&&tenant===workflowTenant){
@@ -1913,7 +1914,8 @@ const server=createServer((req,res)=>{
        cta_clicks:websiteMetricsMode==='sports-zero'?0:2,at_capacity:websiteMetricsMode==='capped'},
      ...(websiteMetricsMode==='legacy-opening'?{}:{sports_opening:websiteMetricsMode==='awaiting-opening'?null:{home_views:12,
        clicks:websiteMetricsMode==='sports-zero'?0:5,at_capacity:websiteMetricsMode==='capped'}}),
-     elgin_film:websiteMetricsMode==='elgin-observed'?{page_views:4,cta_clicks:1,at_capacity:false}:null,
+     elgin_film:['elgin-observed','football-observed'].includes(websiteMetricsMode)?{page_views:4,cta_clicks:1,at_capacity:false}:null,
+     football_coverage:websiteMetricsMode==='football-observed'?{page_views:5,cta_clicks:0,at_capacity:false}:null,
      activity:{observedAt:'2026-12-13T05:20:00.000Z',from:websiteActivityFrom,through:websiteActivityThrough,timeZone:'UTC',
        atCapacity:websiteMetricsMode==='capped',days},
    });
@@ -3299,6 +3301,22 @@ try{
   })()`),'Sports browser activity and saved requests each fit their own row');
   results.push({scope,width,route:'chicagoshots',scenario:'sports-page-activity',health:'passed',
     screenshot:await capture('sports-page-activity-'+width)});
+  const footballActivity=`${sportsActivity}?.querySelector('[data-cs-football-activity]')`;
+  const footballValues=(...values)=>`JSON.stringify([...(${footballActivity}?.querySelectorAll('dd')||[])].map(term=>term.textContent.trim()))===${JSON.stringify(JSON.stringify(values))}`;
+  assert.ok(await evaluate(`!${footballActivity}`),'The football row stays hidden before the first observed visit, click or saved request');
+  await refreshRequests('football-landing','1','A verified Football coverage landing request loads in Studio');
+  assert.ok(await evaluate(`${footballValues('Unavailable','Unavailable','1')}&&${sportsValues('7','2','0')}&&${filmActivity}`),
+    'Football landing requests are independent of browser measurement and other Sports landing sources');
+  await refreshWebsite('football-observed',`${footballValues('5','0','1')}&&${filmActivity}?.querySelectorAll('dd')[0]?.textContent==='4'`,
+    'Football browser views and a measured zero booking-click count coexist with the saved request and Elgin film');
+  await evaluate(`${footballActivity}.scrollIntoView({block:'center',behavior:'instant'})`);
+  assert.equal((await auditState()).overflow,0,'The dedicated football metrics fit the audited viewport');
+  results.push({scope,width,route:'chicagoshots',scenario:'football-coverage-activity',health:'passed',
+    screenshot:await capture('football-coverage-activity-'+width)});
+  await refreshRequests('unavailable','—','A failed native summary does not show a stale attributed booking');
+  assert.ok(await evaluate(footballValues('5','0','Unavailable')),'Measured football traffic stays visible when saved requests are unavailable');
+  await refreshRequests('new','1','The authoritative request summary resumes');
+  assert.ok(await evaluate(footballValues('5','0','0')),'A verified zero remains visible when the dedicated page has measured traffic');
   const currentWebsiteReads=calls.slice(beforeJobReport).filter(call=>call.path===websiteMetricsPath);
   assert.ok(currentWebsiteReads.length>0&&currentWebsiteReads.every(call=>call.method==='GET'&&call.scopedWebsiteRead),
     'Studio activity reads use only the existing exact workspace and session route');

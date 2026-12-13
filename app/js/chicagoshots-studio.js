@@ -1,14 +1,14 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261213-382";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261213-382";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261213-382";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261213-382";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-382";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261213-382";
-import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261213-382";
-import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261213-382";
-import { mountChicagoShotsProjectOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261213-382";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-382";
-import { renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261213-382";
+import { currentWs, session } from "./store.js?v=phantom-live-20261213-383";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261213-383";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261213-383";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261213-383";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-383";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261213-383";
+import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261213-383";
+import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261213-383";
+import { mountChicagoShotsProjectOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261213-383";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-383";
+import { renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261213-383";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -387,7 +387,7 @@ async function loadStudio(force = false) {
   const previousData = sameWorkspace ? studioState.data : null;
   studioState = { ...studioState, workspace, status: "loading", data: {
     ...previousData, newWebsiteRequests: null, sportsLandingRequests: null,
-    sportsDateRangeRequests: null, sportsMultiDateRequests: null,
+    sportsDateRangeRequests: null, sportsMultiDateRequests: null, footballCoverageLandingRequests: null,
   }, error: "" };
   rerender();
   try {
@@ -417,6 +417,7 @@ async function loadStudio(force = false) {
       sportsLandingRequests: requestCount("sportsLandingSubmissions"),
       sportsDateRangeRequests: requestCount("sportsDateRangeSubmissions"),
       sportsMultiDateRequests: requestCount("sportsMultiDateSubmissions"),
+      footballCoverageLandingRequests: requestCount("footballCoverageLandingSubmissions"),
     };
     if (desk.status !== 'fulfilled') {
       if (productionRecords(production, workspace) || website?.ok || verifiedRequestCount) {
@@ -867,7 +868,7 @@ function crmMarkup(data) {
     </section>`;
 }
 
-function siteMarkup(website, sportsLandingRequests, sportsDateRangeRequests, sportsMultiDateRequests) {
+function siteMarkup(website, sportsLandingRequests, sportsDateRangeRequests, sportsMultiDateRequests, footballCoverageLandingRequests) {
   const belongsToStudio = website?.ok === true && website.tenant_id === TENANT_ID;
   const uninitialized = belongsToStudio && website.measurement_state === "uninitialized";
   const metrics = [
@@ -880,10 +881,16 @@ function siteMarkup(website, sportsLandingRequests, sportsDateRangeRequests, spo
   const page = available ? website.sports_page : null;
   const sportViews = measuredCount(page?.page_views) && page.page_views <= website.page_views ? page.page_views : null;
   const sportClicks = measuredCount(page?.cta_clicks) && page.cta_clicks <= website.cta_clicks ? page.cta_clicks : null;
-  const film = available && studioState.status !== "loading" ? website.elgin_film : null;
-  const filmMeasured = measuredCount(film?.page_views) && film.page_views <= website.page_views
-    && measuredCount(film.cta_clicks) && film.cta_clicks <= website.cta_clicks
-    && typeof film.at_capacity === "boolean" && (film.page_views > 0 || film.cta_clicks > 0);
+  const observedPage = (key) => {
+    const row = available && studioState.status !== "loading" ? website[key] : null;
+    return measuredCount(row?.page_views) && row.page_views <= website.page_views
+      && measuredCount(row.cta_clicks) && row.cta_clicks <= website.cta_clicks
+      && typeof row.at_capacity === "boolean" && (row.page_views > 0 || row.cta_clicks > 0) ? row : null;
+  };
+  const film = observedPage("elgin_film");
+  const football = observedPage("football_coverage");
+  const showFootball = studioState.status !== "loading" && (football ||
+    (measuredCount(footballCoverageLandingRequests) && footballCoverageLandingRequests > 0));
   const opening = available && studioState.status !== "loading" ? website.sports_opening : null;
   const openingMeasured = measuredCount(opening?.clicks) && opening.clicks <= 50_000
     && typeof opening.at_capacity === "boolean"
@@ -912,10 +919,14 @@ function siteMarkup(website, sportsLandingRequests, sportsDateRangeRequests, spo
       <h3 id="cs-sports-activity-title">Sports coverage</h3>
       <dl class="cs-site-metrics cs-sports-metrics" aria-label="Sports website activity">${sportsMetrics(sportsTraffic)}</dl>
       <dl class="cs-site-metrics cs-sports-metrics cs-sports-requests" aria-label="Saved sports requests">${sportsMetrics(sportsRequests)}</dl>
-      ${filmMeasured ? `<dl class="cs-site-metrics cs-sports-requests" aria-label="Elgin Steelers film activity">${sportsMetrics([
+      ${film ? `<dl class="cs-site-metrics cs-sports-requests" aria-label="Elgin Steelers film activity">${sportsMetrics([
         ["Elgin film page views", film.page_views], ["Elgin film booking clicks", film.cta_clicks],
       ])}</dl>` : ""}
-      ${page?.at_capacity === true || (openingMeasured && opening.at_capacity) || (filmMeasured && film.at_capacity)
+      ${showFootball ? `<dl class="cs-site-metrics cs-sports-metrics cs-sports-requests" data-cs-football-activity aria-label="Football coverage landing">${sportsMetrics([
+        ["Football page views", football?.page_views], ["Football booking link clicks", football?.cta_clicks],
+        ["Saved requests from Football landing", footballCoverageLandingRequests],
+      ])}</dl>` : ""}
+      ${page?.at_capacity === true || (openingMeasured && opening.at_capacity) || film?.at_capacity || football?.at_capacity
         ? '<p class="cs-site-note">Saved website event limit reached. Browser counts may be incomplete.</p>' : ""}
     </section>
     ${available ? `${sources.length ? `<div class="cs-site-sources"><h3>Top sources by page views</h3><ul>
@@ -954,7 +965,9 @@ function renderDashboard(data = {}) {
     <div data-cs-project-outcomes-slot></div>
     <div data-cs-billing-activity-slot></div>
     <div data-cs-job-finance-slot></div>
-    <div class="cs-dashboard-performance"><section class="cs-growth" data-cs-studio-analytics aria-label="Social performance"></section>${siteMarkup(data.website, data.sportsLandingRequests, data.sportsDateRangeRequests, data.sportsMultiDateRequests)}</div>
+    <div class="cs-dashboard-performance"><section class="cs-growth" data-cs-studio-analytics aria-label="Social performance"></section>${siteMarkup(
+      data.website, data.sportsLandingRequests, data.sportsDateRangeRequests, data.sportsMultiDateRequests, data.footballCoverageLandingRequests,
+    )}</div>
     ${ready ? runwayMarkup(data.production, studioState.workspace) : ""}
     ${ready ? `${websiteInboxMarkup(data)}
       <details class="cs-studio-tools" data-cs-studio-tools ${studioState.toolsOpen ? "open" : ""}>

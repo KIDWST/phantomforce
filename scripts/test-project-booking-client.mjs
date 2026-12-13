@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createProjectBookingClient, projectBookingSettingsView, projectBookingDefinition, projectBookingPreview } from '../app/js/project-booking-settings.js';
+import { createProjectBookingClient, projectBookingSettingsView, projectBookingDefinition, projectBookingPreview, PROJECT_BOOKING_LANDING_LABELS } from '../app/js/project-booking-settings.js';
 export const tenant = 'client-chicagoshots', submissionId = 'S'.repeat(43);
 export function projectFixture() {
   const field = (id,type,label,role,options=[]) => ({id,type,label,help:'',placeholder:'',required:false,visible:true,options,...(role?{role}:{})});
@@ -29,6 +29,9 @@ export async function runProjectBookingClientChecks() {
   raw.submissions[0].sourceEvidence=recordedSource;
   assert.deepEqual(projectBookingSettingsView(raw,tenant).submissions[0].sourceEvidence,recordedSource);
   check(Object.isFrozen(projectBookingSettingsView(raw,tenant).submissions[0].sourceEvidence),'The safe website source is copied and frozen.');
+  raw.submissions[0].sourceEvidence={...recordedSource,landingPath:'/sports/football-coverage'};
+  const footballLanding=projectBookingSettingsView(raw,tenant).submissions[0].sourceEvidence.landingPath;
+  check(PROJECT_BOOKING_LANDING_LABELS[footballLanding]==='Football coverage','The canonical football landing has a public-facing source label in Requests.');
   raw.submissions[0].sourceEvidence={campaign:'<script>',source:'email',medium:'',landingPath:'/sports?private=1'};
   const projected=projectBookingSettingsView(raw,tenant).submissions[0].sourceEvidence;
   check(projected?.source==='email'&&!projected.campaign&&!projected.landingPath,'Unsafe optional labels and noncanonical URLs cannot enter the saved request view.');
