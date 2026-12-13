@@ -10,7 +10,7 @@ import {
   addMemory, toggleMemoryRemember, forgetMemory, forgetChatHistory, memoryStats, memoryRetention, chatHistoryStats, chatHistoryRetention,
   session, currentTenantId,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261212-312";
+} from "./store.js?v=phantom-live-20261212-313";
 import {
   isDatabaseSession, canManageActiveOrg, fetchServerApprovals, fetchOrgRuns, decideServerRun,
   activeOrgId,
@@ -18,35 +18,37 @@ import {
   fetchOrgCrm, saveOrgCrmSettings, createOrgCrmContact, pullOrgCrmContacts, updateOrgCrmContact, deleteOrgCrmContact,
   captureOrgCrmScope, isOrgCrmScopeCurrent, assertOrgCrmScope,
   proposeWorkGraphAction, fetchWorkGraphActions,
-} from "./orgs.js?v=phantom-live-20261212-312";
+} from "./orgs.js?v=phantom-live-20261212-313";
 import {
   proposalServerAvailable, loadProposals,
   createProposal as createServerProposal,
   updateProposal as updateServerProposal,
   deleteProposal as deleteServerProposal,
-} from "./proposalpipeline.js?v=phantom-live-20261212-312";
+} from "./proposalpipeline.js?v=phantom-live-20261212-313";
 import {
   approvalServerAvailable, loadWorkspaceApprovals,
   createWorkspaceApproval as createServerWorkspaceApproval,
   decideWorkspaceApproval as decideServerWorkspaceApproval,
   deleteWorkspaceApproval as deleteServerWorkspaceApproval,
-} from "./approvalpipeline.js?v=phantom-live-20261212-312";
+} from "./approvalpipeline.js?v=phantom-live-20261212-313";
 import {
   financeServerAvailable, loadFinanceLedger,
   createFinanceTransaction as createServerFinanceTransaction,
   importFinanceLedger as importServerFinanceLedger,
   reconcileFinanceLedgerTransaction as reconcileServerFinanceTransaction,
   saveFinanceReceiptReference as saveServerFinanceReceipt,
+  saveFinanceInvoiceMatch,
   voidFinanceLedgerTransaction as voidServerFinanceTransaction,
   financeContentKey, financeReceiptLink, createInvoiceOnServer,
-} from "./financeledger.js?v=phantom-live-20261212-312";
-import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261212-312";
-import { mountInvoiceComposer } from "./invoice-composer.js?v=phantom-live-20261212-312";
-import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261212-312";
-import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261212-312";
-import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261212-312";
-import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261212-312";
-import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261212-312";
+} from "./financeledger.js?v=phantom-live-20261212-313";
+import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261212-313";
+import { canMatchInvoicePayment, invoicePaymentMatchView, invoicePaymentViews, renderInvoicePayments, renderInvoicePaymentControl } from "./invoice-payments.js?v=phantom-live-20261212-313";
+import { mountInvoiceComposer } from "./invoice-composer.js?v=phantom-live-20261212-313";
+import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261212-313";
+import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261212-313";
+import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261212-313";
+import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261212-313";
+import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261212-313";
 
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const title = (s) => String(s || "").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -2812,7 +2814,7 @@ function connectorLabel(connector) {
 function financeScopeKey() { const account=session.get()||{}; return JSON.stringify([currentTenantId(),session.token(),account.sessionId,account.userId,account.orgId,account.orgRole,account.database,account.localCustomer]); }
 function ensureFinanceScope() {
   const key=financeScopeKey();
-  if(financeUi.scope!==key) { closeInvoiceDraft(); Object.assign(financeUi,{scope:key,loadedTenant:"",loadingTenant:"",notice:"",serverSummary:null,state:"idle",connectors:null,manualDraft:null,pendingTransaction:null,pendingImport:null,busy:false,denied:false,invoiceState:"idle",invoices:null,invoiceError:"",invoicePage:0,currency:"USD",txPage:0,txFilter:"all",manageOpen:false,question:"",receipts:new Map(),receiptDraft:null,invoiceNotice:"",invoiceSearch:"",openInvoiceId:""}); }
+  if(financeUi.scope!==key) { closeInvoiceDraft(); Object.assign(financeUi,{scope:key,loadedTenant:"",loadingTenant:"",notice:"",serverSummary:null,state:"idle",connectors:null,manualDraft:null,pendingTransaction:null,pendingImport:null,busy:false,denied:false,invoiceState:"idle",invoices:null,invoiceError:"",invoicePage:0,currency:"USD",txPage:0,txFilter:"all",manageOpen:false,question:"",receipts:new Map(),receiptDraft:null,paymentTransactions:new Map(),invoiceMatchDraft:null,invoiceNotice:"",invoiceSearch:"",openInvoiceId:""}); }
   return key;
 }
 let invoiceDraft = null;
@@ -2975,9 +2977,9 @@ function filteredSavedInvoices() {
   return (financeUi.invoices || []).filter(row => [row.number, row.clientName, row.clientCompany].some(value => String(value || "").toLowerCase().includes(query)));
 }
 
-function savedInvoicesMarkup() {
+function savedInvoicesMarkup(payments) {
   const state=financeUi.invoiceState,rows=filteredSavedInvoices(),page=financeUi.invoicePage,shown=rows.slice(page*20,page*20+20);
-  return `<section class="finance-panel" data-saved-invoices><div class="finance-panel-head"><h3>Saved invoices</h3><div class="finance-toolbar">${canCreateInvoice(financeUi.scope) ? '<button type="button" class="btn btn-primary" data-act="invoice-compose">New invoice</button>' : ''}<button type="button" class="btn btn-quiet" data-act="invoice-refresh" ${state==="loading"?"disabled":""}>${state==="error"?"Retry invoices":"Refresh invoices"}</button></div></div><div data-invoice-composer-slot></div>${financeUi.invoiceNotice ? `<p role="status">${esc(financeUi.invoiceNotice)}</p>` : ''}<p class="ws-note">Invoices are saved documents. “Sent” and “Paid” are recorded statuses; this list does not verify delivery or a payment-provider receipt.</p>${state === "ready" && financeUi.invoices?.length ? `<label class="finance-invoice-search">Find an invoice<input type="search" data-invoice-search maxlength="160" value="${esc(financeUi.invoiceSearch)}" placeholder="Invoice number, client, or company"></label>` : ""}${state==="idle"||state==="loading"?'<p role="status">Loading saved invoices…</p>':state==="error"?`<p role="alert">${esc(financeUi.invoiceError||"Saved invoices are unavailable. Retry to check them.")}</p>`:!rows.length?(financeUi.invoiceSearch.trim() ? '<p>No invoices match this search.</p>' : '<p>No saved invoices yet.</p>'):`<p>Showing ${page*20+1}–${page*20+shown.length} of ${rows.length} saved invoices. Each amount keeps its invoice currency.</p>${shown.map(row=>`<details data-saved-invoice="${esc(row.id)}"${row.id === financeUi.openInvoiceId ? ' open' : ''}><summary>${esc(row.number)} · ${esc(row.clientName)} · ${esc(invoiceAmount(row.totalMinor,row.currency))} ${esc(row.currency)} · ${esc(row.status==="draft"?"Draft":row.status==="void"?"Void":row.status==="sent"?"Sent · recorded":"Paid · recorded")}</summary><p>Issued ${esc(row.issueDate)} · Due ${esc(row.dueDate)}</p><p class="ws-note">${[row.clientCompany, row.clientEmail, row.clientAddress].filter(Boolean).map(esc).join(" · ")}</p><div role="list" aria-label="Invoice line items">${row.lineItems.map(line=>`<p role="listitem">${esc(line.description)} · ${line.quantity} × ${esc(invoiceAmount(line.unitPriceMinor,row.currency))} = ${esc(invoiceAmount(line.amountMinor,row.currency))}</p>`).join("")}</div><p>Subtotal ${esc(invoiceAmount(row.subtotalMinor,row.currency))} · Tax ${esc(invoiceAmount(row.taxMinor,row.currency))} (${row.taxRatePct}%) · Discount ${esc(invoiceAmount(row.discountMinor,row.currency))}</p><p><strong>Total ${esc(invoiceAmount(row.totalMinor,row.currency))} ${esc(row.currency)}</strong></p>${row.notes?`<p class="ws-note">${esc(row.notes)}</p>`:""}<p class="ws-note">Saved source: ${esc(row.source==="phantom_ai"?"PhantomBot":row.source==="document_analysis"?"Document analysis":"Manual entry")} · Updated ${esc(new Date(row.updatedAt).toLocaleString())}</p><button type="button" class="btn" data-act="invoice-print" data-id="${esc(row.id)}">Print / Save PDF</button></details>`).join("")}<div class="finance-toolbar">${page?'<button type="button" class="btn btn-quiet" data-act="invoice-newer">Newer invoices</button>':""}${(page+1)*20<rows.length?'<button type="button" class="btn btn-quiet" data-act="invoice-older">Older invoices</button>':""}</div>`}</section>`;
+  return `<section class="finance-panel" data-saved-invoices><div class="finance-panel-head"><h3>Saved invoices</h3><div class="finance-toolbar">${canCreateInvoice(financeUi.scope) ? '<button type="button" class="btn btn-primary" data-act="invoice-compose">New invoice</button>' : ''}<button type="button" class="btn btn-quiet" data-act="invoice-refresh" ${state==="loading"?"disabled":""}>${state==="error"?"Retry invoices":"Refresh invoices"}</button></div></div><div data-invoice-composer-slot></div>${financeUi.invoiceNotice ? `<p role="status">${esc(financeUi.invoiceNotice)}</p>` : ''}<p class="ws-note">Invoices are saved documents. “Sent” and “Paid” are recorded statuses; this list does not verify delivery or a payment-provider receipt.</p>${state === "ready" && financeUi.invoices?.length ? `<label class="finance-invoice-search">Find an invoice<input type="search" data-invoice-search maxlength="160" value="${esc(financeUi.invoiceSearch)}" placeholder="Invoice number, client, or company"></label>` : ""}${state==="idle"||state==="loading"?'<p role="status">Loading saved invoices…</p>':state==="error"?`<p role="alert">${esc(financeUi.invoiceError||"Saved invoices are unavailable. Retry to check them.")}</p>`:!rows.length?(financeUi.invoiceSearch.trim() ? '<p>No invoices match this search.</p>' : '<p>No saved invoices yet.</p>'):`<p>Showing ${page*20+1}–${page*20+shown.length} of ${rows.length} saved invoices. Each amount keeps its invoice currency.</p>${shown.map(row=>`<details data-saved-invoice="${esc(row.id)}"${row.id === financeUi.openInvoiceId ? ' open' : ''}><summary>${esc(row.number)} · ${esc(row.clientName)} · ${esc(invoiceAmount(row.totalMinor,row.currency))} ${esc(row.currency)} · ${esc(row.status==="draft"?"Draft":row.status==="void"?"Void":row.status==="sent"?"Sent · recorded":"Paid · recorded")}</summary><p>Issued ${esc(row.issueDate)} · Due ${esc(row.dueDate)}</p><p class="ws-note">${[row.clientCompany, row.clientEmail, row.clientAddress].filter(Boolean).map(esc).join(" · ")}</p><div role="list" aria-label="Invoice line items">${row.lineItems.map(line=>`<p role="listitem">${esc(line.description)} · ${line.quantity} × ${esc(invoiceAmount(line.unitPriceMinor,row.currency))} = ${esc(invoiceAmount(line.amountMinor,row.currency))}</p>`).join("")}</div><p>Subtotal ${esc(invoiceAmount(row.subtotalMinor,row.currency))} · Tax ${esc(invoiceAmount(row.taxMinor,row.currency))} (${row.taxRatePct}%) · Discount ${esc(invoiceAmount(row.discountMinor,row.currency))}</p><p><strong>Total ${esc(invoiceAmount(row.totalMinor,row.currency))} ${esc(row.currency)}</strong></p>${row.notes?`<p class="ws-note">${esc(row.notes)}</p>`:""}<p class="ws-note">Saved source: ${esc(row.source==="phantom_ai"?"PhantomBot":row.source==="document_analysis"?"Document analysis":"Manual entry")} · Updated ${esc(new Date(row.updatedAt).toLocaleString())}</p>${renderInvoicePayments(payments?.get(row.id), row.currency, row.status)}<button type="button" class="btn" data-act="invoice-print" data-id="${esc(row.id)}">Print / Save PDF</button></details>`).join("")}<div class="finance-toolbar">${page?'<button type="button" class="btn btn-quiet" data-act="invoice-newer">Newer invoices</button>':""}${(page+1)*20<rows.length?'<button type="button" class="btn btn-quiet" data-act="invoice-older">Older invoices</button>':""}</div>`}</section>`;
 }
 async function loadSavedInvoices(rerender,force=false) {
   const scope=ensureFinanceScope(),tenant=currentTenantId();
@@ -2988,7 +2990,7 @@ async function loadSavedInvoices(rerender,force=false) {
   try{
     const account=session.get()||{},response=await fetch("/api/invoices?tenant_id="+encodeURIComponent(tenant),{cache:"no-store",redirect:"error",referrerPolicy:"no-referrer",signal:AbortSignal.timeout(15000),headers:{Authorization:"Bearer "+session.token(),...(account.sessionId?{"x-phantomforce-session":account.sessionId}:{}),"x-phantomforce-business":tenant}});
     if(!current())return;
-    if([401,403].includes(response.status)){try{void response.body?.cancel().catch(()=>{});}catch{}closeInvoiceDraft();Object.assign(financeUi,{state:"error",denied:true,invoices:null,invoiceNotice:"",invoiceSearch:"",openInvoiceId:"",manualDraft:null,pendingTransaction:null,pendingImport:null,connectors:null});throw new Error("Current workspace access is required to read saved invoices.");}
+    if([401,403].includes(response.status)){try{void response.body?.cancel().catch(()=>{});}catch{}forgetDeniedFinance();throw new Error("Current workspace access is required to read saved invoices.");}
     if(!response.ok)throw new Error("Saved invoices are unavailable. Retry to check them.");
     const reader=response.body?.getReader(),chunks=[];let size=0;
     if(reader){try{for(;;){const part=await reader.read();if(!current()){void reader.cancel().catch(()=>{});return;}if(part.done)break;size+=part.value.byteLength;if(size>64*1024*1024){void reader.cancel().catch(()=>{});throw new Error("The saved invoice response is too large to display. No records were omitted.");}chunks.push(part.value);}}finally{reader.releaseLock();}}
@@ -3000,6 +3002,16 @@ async function loadSavedInvoices(rerender,force=false) {
   }catch(error){if(!current())return;financeUi.invoiceState="error";financeUi.invoices=null;financeUi.invoiceError=error instanceof Error&&/^(Saved invoices|Current workspace access|The saved invoice)/u.test(error.message)?error.message:"Saved invoices are unavailable. Retry to check them.";}
   finally{if(current())rerender();}
 }
+function forgetDeniedFinance() {
+  closeInvoiceDraft();
+  Object.assign(financeUi, {
+    state: "error", denied: true, invoices: null, invoiceState: "error",
+    invoiceError: "Current workspace access is required to read saved invoices.",
+    invoiceNotice: "", invoiceSearch: "", openInvoiceId: "", manualDraft: null, pendingTransaction: null,
+    pendingImport: null, connectors: null, receiptDraft: null, receipts: new Map(), paymentTransactions: new Map(), invoiceMatchDraft: null,
+  });
+}
+
 function financePayload(payload,tenant) {
   const doc=payload?.document;
   if(payload?.ok!==true||payload.tenant_id!==tenant||!doc||doc.tenantId!==tenant||!Number.isSafeInteger(doc.version)||doc.version<0||!Array.isArray(doc.transactions)||!doc.transactions.every(row=>row&&row.tenantId===tenant&&Number.isSafeInteger(row.amountMinor)&&typeof row.testMode==="boolean"&&typeof row.description==="string"&&typeof row.date==="string"&&Number.isFinite(Date.parse(row.date))))throw new Error("Saved accounting records could not be verified. Refresh before continuing.");
@@ -3044,6 +3056,9 @@ function applyServerFinanceDocument(document, ws) {
   const finance = store.state.finance;
   financeUi.receipts = new Map(document.transactions.filter(row => !row.voidedAt && !row.testMode && row.receipt)
     .map(row => [row.id, financeReceiptView(row.receipt)]).filter(([, receipt]) => receipt));
+  financeUi.paymentTransactions = new Map(document.transactions
+    .filter(row => !row.voidedAt && !row.testMode && typeof row.id === "string" && row.id)
+    .map(row => [row.id, { ...row, receipt: financeUi.receipts.get(row.id) ?? null, invoiceMatch: invoicePaymentMatchView(row.invoiceMatch) }]));
   const authoritative = document.transactions
     .filter((transaction) => !transaction.voidedAt && !transaction.testMode)
     .map((transaction) => ({
@@ -3170,7 +3185,8 @@ function renderMoney(el, rerender) {
   const invoices = invoiceReady ? financeUi.invoices : null;
   const currencies = [...new Set(["USD", ...ledger.map(row => row.currency || "USD"), ...(invoices || []).map(row => row.currency)])].sort();
   const currency = currencies.includes(financeUi.currency) ? financeUi.currency : "USD";
-  const overview = projectFinanceOverview(ledger, invoices, currency);
+  const payments = invoicePaymentViews(invoices, verified ? [...financeUi.paymentTransactions.values()] : null);
+  const overview = projectFinanceOverview(ledger, invoices, currency, undefined, payments);
   const inCurrency = ledger.filter(row => (row.currency || "USD") === currency);
   const filtered = inCurrency.filter(row => {
     switch (financeUi.txFilter) {
@@ -3200,7 +3216,7 @@ function renderMoney(el, rerender) {
         <div class="stat"><span>Net cash flow</span><b>${verified ? esc(invoiceAmount(overview.net, currency)) : "—"}</b><i>${verified ? overview.count + " recorded entries through today" : "Ledger unavailable"}</i></div>
         <div class="stat"><span>Recorded cash inflow</span><b>${verified ? esc(invoiceAmount(overview.incoming, currency)) : "—"}</b><i>Positive ledger entries</i></div>
         <div class="stat"><span>Recorded cash outflow</span><b>${verified ? esc(invoiceAmount(overview.outgoing, currency)) : "—"}</b><i>Negative ledger entries</i></div>
-        <div class="stat"><span>Open invoices</span><b>${invoiceReady ? esc(invoiceAmount(overview.receivable, currency)) : "—"}</b><i>${invoiceReady ? overview.overdueCount + " past due · saved invoice status" : "Saved invoices unavailable"}</i></div>
+        <div class="stat"><span>Open invoices</span><b>${invoiceReady ? esc(invoiceAmount(overview.receivable, currency)) : "—"}</b><i>${invoiceReady ? overview.overdueCount + (overview.paymentsKnown ? " past due · after matched payments" : " past due · saved invoice status") : "Saved invoices unavailable"}</i></div>
       </div>
       <div class="finance-grid finance-insights">
         <section class="finance-panel"><h3>Six months of activity</h3>${verified ? cashFlowMarkup(overview, currency) : '<p class="ws-note">Refresh to verify the saved ledger.</p>'}
@@ -3268,7 +3284,10 @@ function renderMoney(el, rerender) {
         </div>
         ${receiptEditorMarkup(financeUi.receiptDraft, canWrite, financeUi.busy)}
         <div class="finance-table" role="table" aria-label="Business transactions">
-          ${recent.map((tx) => { const receipt = financeUi.receipts.get(tx.id); return `
+          ${recent.map((tx) => {
+            const receipt = financeUi.receipts.get(tx.id);
+            const activeMatchDraft = financeUi.invoiceMatchDraft?.transactionId === tx.id ? financeUi.invoiceMatchDraft : null;
+            return `
             <article class="finance-row ${tx.amount < 0 ? "is-out" : "is-in"}" role="row">
               <time>${esc(fmtDate(tx.date))}</time>
               <div>
@@ -3279,6 +3298,18 @@ function renderMoney(el, rerender) {
                   ${receipt?.url ? `<a href="${esc(receipt.url)}" target="_blank" rel="noopener noreferrer">Open receipt</a>` : ""}
                   ${!readOnly ? `<button class="btn btn-quiet" data-act="receipt-edit" data-id="${esc(tx.id)}" type="button" ${!canWrite ? "disabled" : ""}>${receipt ? "Edit receipt" : "Add receipt"}</button>` : ""}
                 </div>` : ""}
+                ${renderInvoicePaymentControl({
+                  transaction: financeUi.paymentTransactions.get(tx.id),
+                  invoices,
+                  payments,
+                  canManage: verified && !readOnly && (Boolean(activeMatchDraft) || (!financeUi.invoiceMatchDraft?.attempt && !financeUi.busy)),
+                  editing: Boolean(activeMatchDraft),
+                  selection: activeMatchDraft?.invoiceId,
+                  busy: financeUi.busy && Boolean(activeMatchDraft),
+                  pending: Boolean(activeMatchDraft?.attempt),
+                  retryInvoiceId: activeMatchDraft?.attempt?.invoiceId,
+                  error: activeMatchDraft?.error,
+                })}
               </div>
               <strong>${esc(invoiceAmount(Math.round(tx.amount * 100), tx.currency || "USD"))}</strong>
               <span class="finance-reconciliation">${tx.reconciliationStatus === "reconciled" ? "Reconciled" : "Unreconciled"}</span>
@@ -3288,7 +3319,7 @@ function renderMoney(el, rerender) {
         </div>
         ${filtered.length > pageSize ? `<div class="finance-toolbar"><button type="button" class="btn btn-quiet" data-act="tx-prev" ${page === 0 ? "disabled" : ""}>Previous</button><span>${page * pageSize + 1}–${page * pageSize + recent.length} of ${filtered.length}</span><button type="button" class="btn btn-quiet" data-act="tx-next" ${(page + 1) * pageSize >= filtered.length ? "disabled" : ""}>Next</button></div>` : ""}
       </section>
-      ${savedInvoicesMarkup()}
+      ${savedInvoicesMarkup(payments)}
     </section>`;
   el.querySelector("[data-finance-manage]").ontoggle = event => {
     if (event.currentTarget.isConnected && financeScopeCurrent(scope)) financeUi.manageOpen = event.currentTarget.open;
@@ -3322,6 +3353,114 @@ function renderMoney(el, rerender) {
   // soon as anything else re-derives finance state, and the write is lost.
   const financeNow = () => store.state.finance;
   const writable=()=>financeScopeCurrent(scope)&&financeUi.state==="ready"&&!financeUi.denied&&financeServerAvailable()&&financeManager()&&!financeUi.busy;
+  const canWriteMatch = (invoiceId = "") => writable() && (invoiceId === null || financeUi.invoiceState === "ready");
+  const makeMatchDraft = (transactionId, transaction) => ({
+    transactionId,
+    matchId: transaction.invoiceMatch?.id ?? null,
+    invoiceId: transaction.invoiceMatch?.invoiceId ?? "",
+    error: "",
+    attempt: null,
+  });
+
+  function focusMatch(transactionId) {
+    const owner = el.ownerDocument;
+    const form = [...owner.querySelectorAll("[data-finance-invoice-match-form]")].find(node => node.dataset.id === transactionId);
+    const action = [...owner.querySelectorAll('[data-act="invoice-match-edit"], [data-act="invoice-match-remove"], [data-act="invoice-match-retry"]')]
+      .find(node => node.dataset.id === transactionId && !node.disabled);
+    const select = form?.elements.namedItem("invoiceId");
+    const editorAction = select && !select.disabled ? select : form?.querySelector('button[type="submit"]:not(:disabled)');
+    (editorAction || action)?.focus({ preventScroll: true });
+  }
+
+  async function writeInvoiceMatch(draft, invoiceId) {
+    if (financeUi.invoiceMatchDraft !== draft || !(draft.attempt ? writable() : canWriteMatch(invoiceId))) return;
+    if (draft.attempt && draft.attempt.invoiceId !== invoiceId) return;
+    const tenant = currentTenantId();
+    const previousInvoiceId = financeUi.paymentTransactions.get(draft.transactionId)?.invoiceMatch?.invoiceId;
+    draft.attempt ||= { requestId: crypto.randomUUID(), expectedMatchId: draft.matchId, invoiceId };
+    draft.error = "";
+    financeUi.busy = true;
+    rerender();
+    try {
+      const response = await saveFinanceInvoiceMatch(draft.transactionId, draft.attempt);
+      if (!financeScopeCurrent(scope)) return;
+      const verified = financePayload(response, tenant);
+      const recordedMatch = invoicePaymentMatchView(response.match);
+      const currentRow = verified.transactions.find(row => row.id === draft.transactionId);
+      const currentMatch = invoicePaymentMatchView(currentRow?.invoiceMatch);
+      if (!currentRow || (invoiceId === null ? response.match !== null : recordedMatch?.invoiceId !== invoiceId)) {
+        throw new Error("Unable to confirm the saved match.");
+      }
+      const currentMatchId = currentMatch?.id ?? null, recordedMatchId = recordedMatch?.id ?? null;
+      if (response.replayed !== true && currentMatchId !== recordedMatchId) throw new Error("Unable to confirm the saved match.");
+      applyServerFinanceDocument(verified, ws);
+      financeUi.invoiceMatchDraft = null;
+      const visibleInvoiceId = currentMatch?.invoiceId || invoiceId || previousInvoiceId;
+      const invoiceIndex = filteredSavedInvoices().findIndex(row => row.id === visibleInvoiceId);
+      if (invoiceIndex >= 0) {
+        financeUi.openInvoiceId = visibleInvoiceId;
+        financeUi.invoicePage = Math.floor(invoiceIndex / 20);
+      }
+      financeUi.notice = response.replayed && currentMatchId !== recordedMatchId
+        ? "The match changed after the original update. The ledger now shows its current state."
+        : invoiceId ? "Payment matched to invoice." : "Invoice match removed.";
+    } catch (error) {
+      if (!financeScopeCurrent(scope)) return;
+      if ([401, 403].includes(error.status)) {
+        ++invoiceLoadGeneration;
+        forgetDeniedFinance();
+        financeUi.notice = "Sign in with current workspace access to match payments.";
+      } else if (error.status === 409) {
+        draft.attempt = null;
+        draft.error = error.message || "This match changed. Review the saved ledger.";
+        try {
+          const refreshed = await loadFinanceLedger();
+          if (!financeScopeCurrent(scope)) return;
+          const verified = financePayload(refreshed, tenant);
+          applyServerFinanceDocument(verified, ws);
+          const savedMatch = financeUi.paymentTransactions.get(draft.transactionId)?.invoiceMatch;
+          draft.matchId = savedMatch?.id ?? null;
+          draft.invoiceId = savedMatch?.invoiceId ?? draft.invoiceId;
+        } catch (refreshError) {
+          if (!financeScopeCurrent(scope)) return;
+          if ([401, 403].includes(refreshError.status)) {
+            ++invoiceLoadGeneration;
+            forgetDeniedFinance();
+            financeUi.notice = "Sign in with current workspace access to match payments.";
+          } else draft.error = "The ledger could not be refreshed. Refresh before matching.";
+        }
+      } else if (error.status >= 400 && error.status < 500 && ![408, 425, 429].includes(error.status)) {
+        draft.attempt = null;
+        draft.error = error.message || "This transaction could not be matched.";
+      } else {
+        draft.error = "The update could not be confirmed. Retry the original request.";
+      }
+    } finally {
+      if (financeScopeCurrent(scope)) {
+        financeUi.busy = false;
+        rerender();
+        focusMatch(draft.transactionId);
+      }
+    }
+  }
+
+  const matchForm = el.querySelector("[data-finance-invoice-match-form]");
+  if (matchForm) {
+    const select = matchForm.elements.namedItem("invoiceId");
+    select?.addEventListener("change", () => {
+      const draft = financeUi.invoiceMatchDraft;
+      if (canWriteMatch() && draft?.transactionId === matchForm.dataset.id && !draft.attempt) draft.invoiceId = select.value;
+    });
+    matchForm.addEventListener("submit", event => {
+      event.preventDefault();
+      const draft = financeUi.invoiceMatchDraft;
+      if (draft?.transactionId !== matchForm.dataset.id || !(draft.attempt ? writable() : canWriteMatch())) return;
+      const invoiceId = draft.attempt?.invoiceId ?? select?.value;
+      if (!invoiceId) return;
+      draft.invoiceId = invoiceId;
+      void writeInvoiceMatch(draft, invoiceId);
+    });
+  }
   const receiptForm = el.querySelector("[data-finance-receipt-form]");
   if (receiptForm) {
     const updateReceiptDraft = () => {
@@ -3504,6 +3643,33 @@ function renderMoney(el, rerender) {
     };
   });
   bindActions(el, {
+    "invoice-match-edit": id => {
+      if (!canWriteMatch() || financeUi.invoiceMatchDraft?.attempt) return;
+      const transaction = financeUi.paymentTransactions.get(id);
+      if (!canMatchInvoicePayment(transaction) || transaction.invoiceMatch) return;
+      financeUi.invoiceMatchDraft = makeMatchDraft(id, transaction);
+      rerender();
+      focusMatch(id);
+    },
+    "invoice-match-remove": id => {
+      if (!canWriteMatch(null) || financeUi.invoiceMatchDraft?.attempt && financeUi.invoiceMatchDraft.transactionId !== id) return;
+      const transaction = financeUi.paymentTransactions.get(id);
+      const previous = financeUi.invoiceMatchDraft?.transactionId === id ? financeUi.invoiceMatchDraft : null;
+      if (!transaction || (!transaction.invoiceMatch && !previous?.attempt)) return;
+      financeUi.invoiceMatchDraft = previous || makeMatchDraft(id, transaction);
+      void writeInvoiceMatch(financeUi.invoiceMatchDraft, null);
+    },
+    "invoice-match-retry": id => {
+      const draft = financeUi.invoiceMatchDraft;
+      if (draft?.transactionId === id && draft.attempt) void writeInvoiceMatch(draft, draft.attempt.invoiceId);
+    },
+    "invoice-match-cancel": id => {
+      const draft = financeUi.invoiceMatchDraft;
+      if (!financeScopeCurrent(scope) || financeUi.busy || draft?.transactionId !== id || draft.attempt) return;
+      financeUi.invoiceMatchDraft = null;
+      rerender();
+      focusMatch(id);
+    },
     "receipt-edit": id => {
       if (!writable()) return;
       const transaction = ledger.find(row => row.id === id);
@@ -3838,7 +4004,7 @@ function renderMemory(el, rerender) {
       if (!brainPanel.open || brainPanel.dataset.mounted) return;
       brainPanel.dataset.mounted = "1";
       const mount = brainPanel.querySelector("[data-memory-brain-mount]");
-      import("./brain.js?v=phantom-live-20261212-312")
+      import("./brain.js?v=phantom-live-20261212-313")
         .then((mod) => { if (mount && mount.isConnected) mod.renderPhantomBrain(mount); })
         .catch(() => { if (mount) mount.innerHTML = `<p class="ws-note">The brain panel could not load. Check that the backend on the admin PC is running, then reopen this section.</p>`; });
     });

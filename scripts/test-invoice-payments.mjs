@@ -1,0 +1,114 @@
+import assert from "node:assert/strict";
+import {
+  canMatchInvoicePayment,
+  invoicePaymentMatchView,
+  invoicePaymentViews,
+  renderInvoicePaymentControl,
+  renderInvoicePayments,
+} from "../app/js/invoice-payments.js";
+
+const tenantId = "client-chicagoshots";
+const invoice = (id, overrides = {}) => ({
+  id, tenantId, currency: "USD", number: `INV-${id}`, clientName: "Studio & Client", status: "sent",
+  totalMinor: 12345, ...overrides,
+});
+const invoices = [
+  invoice("partial"), invoice("covered"), invoice("draft", { status: "draft" }),
+  invoice("old-paid", { status: "paid" }), invoice("void", { status: "void" }),
+  invoice("foreign", { currency: "EUR" }), invoice("small", { totalMinor: 1499 }),
+  invoice("other-tenant", { tenantId: "other-tenant" }), invoice("no-charge", { totalMinor: 0 }),
+];
+const target = invoiceId => ({ id: `match-${invoiceId}`, invoiceId, matchedAt: "2026-12-12T22:00:00Z", matchedBy: "actor-one" });
+const tx = (id, amountMinor, overrides = {}) => ({
+  id, tenantId, date: "2026-12-12", description: "Payment recorded for Studio", currency: "USD", category: "Sales income",
+  testMode: false, voidedAt: null, amountMinor, ...overrides,
+});
+const partial = tx("partial-payment", 4500, {
+  invoiceMatch: target("partial"), date: "2026-12-11", description: "<script>invalid markup</script>",
+  receipt: { reference: 'Studio "December"', url: "https://example.invalid/receipt?site=a&document=b" },
+});
+const covered = tx("covered-payment", 12345, { invoiceMatch: target("covered"), category: "Service income" });
+const payments = invoicePaymentViews(invoices, [
+  partial, partial, covered,
+  tx("void-transaction", 9900, { invoiceMatch: target("partial"), voidedAt: "2026-12-12" }),
+  tx("test-transaction", 9900, { invoiceMatch: target("partial"), testMode: true }),
+  tx("wrong-currency", 9900, { invoiceMatch: target("partial"), currency: "EUR" }),
+  tx("wrong-tenant", 9900, { invoiceMatch: target("partial"), tenantId: "other-tenant" }),
+  tx("wrong-category", 9900, { invoiceMatch: target("partial"), category: "Sales income transfer" }),
+  tx("negative", -20, { invoiceMatch: target("partial") }),
+  tx("fractional", 20.5, { invoiceMatch: target("partial") }),
+  tx("bad-link", 30, { invoiceMatch: { ...target("partial"), matchedAt: "sometime" } }),
+]);
+
+assert.deepEqual(invoicePaymentMatchView(partial.invoiceMatch), partial.invoiceMatch);
+assert.equal(invoicePaymentMatchView({ ...partial.invoiceMatch, invoiceId: "" }), null);
+assert.equal(canMatchInvoicePayment(covered), true);
+assert.equal(canMatchInvoicePayment(tx("unsupported", 100, { category: "Other income" })), false);
+assert.equal(canMatchInvoicePayment(tx("zero", 0)), false);
+assert.equal(invoicePaymentViews(invoices, null), null);
+assert.equal(invoicePaymentViews(null, []), null);
+assert.equal(invoicePaymentViews(invoices, []).get("partial").balanceMinor, 12345);
+assert.equal(payments.get("partial").transactions.length, 1);
+assert.equal(payments.get("partial").matchedMinor, 4500);
+assert.equal(payments.get("partial").balanceMinor, 7845);
+assert.equal(payments.get("partial").status, "partial");
+assert.equal(payments.get("covered").balanceMinor, 0);
+assert.equal(payments.get("covered").status, "covered");
+assert.equal(payments.get("old-paid").matchedMinor, 0);
+assert.equal(payments.get("old-paid").balanceMinor, 12345);
+assert.equal(payments.get("void").balanceMinor, null);
+
+const evidence = renderInvoicePayments(payments.get("partial"), "USD");
+const usd = new Intl.NumberFormat(undefined, { style: "currency", currency: "USD" });
+assert.ok(evidence.includes(`data-invoice-matched-amount>${usd.format(45)}`));
+assert.ok(evidence.includes(`data-invoice-balance>${usd.format(78.45)}`));
+assert.match(evidence, /datetime="2026-12-11"/);
+assert.match(evidence, /receipt\?site=a&amp;document=b/);
+assert.match(evidence, /Receipt Studio &quot;December&quot;/);
+assert.match(evidence, /&lt;script&gt;/);
+assert.doesNotMatch(evidence, /<script>/);
+assert.match(renderInvoicePayments(payments.get("covered"), "USD"), /Invoice total covered/);
+assert.match(renderInvoicePayments(payments.get("old-paid"), "USD", "paid"), /Unmatched amount/);
+assert.doesNotMatch(renderInvoicePayments(payments.get("old-paid"), "USD", "paid"), /Remaining balance/);
+assert.match(renderInvoicePayments(null, "USD"), /evidence is unavailable/i);
+const blockedLink = invoicePaymentViews(invoices, [{ ...partial, receipt: { reference: "Unsafe URL", url: "javascript:alert()" } }]);
+assert.match(renderInvoicePayments(blockedLink.get("partial"), "USD"), /Receipt Unsafe URL/);
+assert.doesNotMatch(renderInvoicePayments(blockedLink.get("partial"), "USD"), /javascript:/);
+
+const props = { transaction: tx("unmatched", 1500), invoices, payments, canManage: true };
+const choices = renderInvoicePaymentControl({ ...props, editing: true, selection: "partial" });
+assert.match(choices, /data-finance-invoice-match-form data-id="unmatched" data-preserve-workspace/);
+assert.match(choices, /<label>Invoice<select name="invoiceId" required/);
+assert.match(choices, /option value="partial" selected/);
+assert.match(choices, /option value="draft"/);
+assert.match(choices, /option value="old-paid"/);
+assert.match(choices, /unmatched · Paid \(recorded\)/);
+assert.match(choices, /Studio &amp; Client/);
+assert.doesNotMatch(choices, /option value="(?:covered|void|foreign|small|other-tenant|no-charge)"/);
+assert.match(renderInvoicePaymentControl(props), /data-act="invoice-match-edit" data-id="unmatched"/);
+assert.equal(renderInvoicePaymentControl({ ...props, canManage: false }), "");
+assert.match(renderInvoicePaymentControl({ ...props, transaction: tx("larger", 99999), editing: true }), /No invoices in this currency/);
+
+const matchedProps = { ...props, transaction: partial };
+const matchedControl = renderInvoicePaymentControl(matchedProps);
+assert.match(matchedControl, /data-finance-invoice-match-reference>Matched to INV-partial · Studio &amp; Client/);
+assert.match(matchedControl, /data-act="invoice-match-remove" data-id="partial-payment"/);
+assert.doesNotMatch(renderInvoicePaymentControl({ ...matchedProps, canManage: false }), /invoice-match-remove/);
+assert.match(renderInvoicePaymentControl({ ...matchedProps, pending: true }), /Retry remove match/);
+for (const [control, retryInvoiceId] of [[matchedProps, "partial"], [props, null]]) {
+  const refreshed = renderInvoicePaymentControl({ ...control, retryInvoiceId, pending: true, error: "Check the original result." });
+  assert.match(refreshed, /data-preserve-workspace/);
+  assert.match(refreshed, /data-act="invoice-match-retry"/);
+  assert.match(refreshed, /role="alert">Check the original result/);
+  assert.doesNotMatch(refreshed, /data-act="invoice-match-(remove|edit)"/);
+}
+const retry = renderInvoicePaymentControl({
+  ...props, invoices: [], editing: true, selection: "partial", pending: true, error: "<script>network</script>",
+});
+assert.match(retry, /name="invoiceId" required disabled/);
+assert.match(retry, /<option value="partial" selected>Original invoice selection/);
+assert.match(retry, /type="submit"\s*>Retry match/);
+assert.match(retry, /invoice-match-cancel" data-id="unmatched" disabled/);
+assert.match(retry, /role="alert">&lt;script&gt;network&lt;\/script&gt;/);
+
+console.log("Invoice payment evidence, eligibility, and exact retry controls verified.");

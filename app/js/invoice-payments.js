@@ -1,0 +1,160 @@
+import { financeReceiptLink } from "./financeledger.js?v=phantom-live-20261212-313";
+
+const PAYMENT_CATEGORIES = new Set(["Sales income", "Service income"]);
+const CURRENCY = /^[A-Z]{3}$/u;
+const DATE = /^\d{4}-\d{2}-\d{2}$/u;
+const dateLabel = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
+
+const escape = value => String(value ?? "").replace(/[&<>"']/gu, char => (
+  { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]
+));
+
+// The invoice and ledger stores both use hundredths, including legacy currencies.
+function amountLabel(minor, currency) {
+  return new Intl.NumberFormat(undefined, {
+    style: "currency", currency, minimumFractionDigits: 2, maximumFractionDigits: 2,
+  }).format(minor / 100);
+}
+
+function recordId(value) {
+  return typeof value === "string" && value.length <= 90 && Boolean(value.trim());
+}
+
+export function invoicePaymentMatchView(match) {
+  if (!match || !recordId(match.id) || !recordId(match.invoiceId) ||
+      typeof match.matchedAt !== "string" || !Number.isFinite(Date.parse(match.matchedAt)) ||
+      typeof match.matchedBy !== "string" || !match.matchedBy.trim() || match.matchedBy.length > 120) return null;
+  return { id: match.id, invoiceId: match.invoiceId, matchedAt: match.matchedAt, matchedBy: match.matchedBy };
+}
+
+export function canMatchInvoicePayment(transaction) {
+  return Boolean(transaction && recordId(transaction.id) && transaction.testMode === false && !transaction.voidedAt &&
+    PAYMENT_CATEGORIES.has(transaction.category) && Number.isSafeInteger(transaction.amountMinor) && transaction.amountMinor > 0);
+}
+
+function evidenceReceipt(receipt) {
+  if (typeof receipt?.reference !== "string" || !receipt.reference.trim() || receipt.reference.length > 200) return null;
+  return { reference: receipt.reference, url: financeReceiptLink(receipt.url) };
+}
+
+export function invoicePaymentViews(invoices, transactions) {
+  if (!Array.isArray(invoices) || !Array.isArray(transactions)) return null;
+  const byInvoice = new Map();
+  for (const invoice of invoices) {
+    if (!recordId(invoice?.id) || !CURRENCY.test(invoice.currency) ||
+        !Number.isSafeInteger(invoice.totalMinor) || invoice.totalMinor < 0) continue;
+    byInvoice.set(invoice.id, { invoice, transactions: [], matchedMinor: 0 });
+  }
+  const seen = new Set();
+  for (const row of transactions) {
+    if (!canMatchInvoicePayment(row) || seen.has(row.id)) continue;
+    const match = invoicePaymentMatchView(row.invoiceMatch);
+    const payment = byInvoice.get(match?.invoiceId);
+    if (!payment || row.tenantId !== payment.invoice.tenantId || row.currency !== payment.invoice.currency) continue;
+    seen.add(row.id);
+    payment.matchedMinor += row.amountMinor;
+    payment.transactions.push({
+      id: row.id, date: row.date, description: row.description, amountMinor: row.amountMinor, receipt: evidenceReceipt(row.receipt),
+    });
+  }
+  return new Map([...byInvoice].map(([id, { invoice, matchedMinor, transactions }]) => {
+    transactions.sort((first, second) => String(second.date).localeCompare(String(first.date)) || first.id.localeCompare(second.id));
+    const balanceMinor = invoice.status === "void" ? null : Math.max(0, invoice.totalMinor - matchedMinor);
+    const status = balanceMinor === null ? "void" : matchedMinor === 0 ? "unmatched" : balanceMinor > 0 ? "partial" : "covered";
+    return [id, { matchedMinor, balanceMinor, totalMinor: invoice.totalMinor, transactions, status }];
+  }));
+}
+
+const matchStatusLabel = {
+  unmatched: "No matched payments",
+  partial: "Partial payment matched",
+  covered: "Invoice total covered",
+  void: "Void invoice",
+};
+
+function transactionDate(value) {
+  const date = DATE.test(value ?? "") && new Date(value + "T00:00:00Z");
+  return date && Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === value
+    ? `<time datetime="${escape(value)}">${escape(dateLabel.format(date))}</time>`
+    : "Date unavailable";
+}
+
+export function renderInvoicePayments(view, currency, invoiceStatus) {
+  if (!view || !CURRENCY.test(currency)) return '<p class="ws-note">Payment evidence is unavailable. Refresh the ledger to check matched payments.</p>';
+  const { matchedMinor, balanceMinor, totalMinor, transactions, status } = view;
+  const balanceLabel = invoiceStatus === "paid" ? "Unmatched amount" : "Remaining balance";
+  return `<section class="invoice-payment-evidence" aria-label="Matched ledger payments">
+    <p class="invoice-payment-label">${matchStatusLabel[status]}</p>
+    <dl><div><dt>Matched payments</dt><dd data-invoice-matched-amount>${escape(amountLabel(matchedMinor, currency))}</dd></div>
+    <div><dt>${balanceLabel}</dt><dd data-invoice-balance>${balanceMinor === null ? "—" : escape(amountLabel(balanceMinor, currency))}</dd></div></dl>
+    ${balanceMinor !== null && matchedMinor > totalMinor ? '<p>Matches exceed the invoice total.</p>' : ""}
+    ${transactions.length ? `<ul>${transactions.map(row => {
+      const receipt = row.receipt
+        ? row.receipt.url
+          ? `<a href="${escape(row.receipt.url)}" target="_blank" rel="noopener noreferrer">Receipt ${escape(row.receipt.reference)}</a>`
+          : `<span>Receipt ${escape(row.receipt.reference)}</span>`
+        : "No receipt attached";
+      return `<li><span>${transactionDate(row.date)} · ${escape(row.description)}</span>
+        <strong>${escape(amountLabel(row.amountMinor, currency))}</strong><small>${receipt}</small></li>`;
+    }).join("")}</ul>` : ""}
+  </section>`;
+}
+
+function eligibleInvoices(transaction, invoices, payments) {
+  return invoices.filter(invoice => invoice.tenantId === transaction.tenantId && invoice.currency === transaction.currency &&
+    invoice.status !== "void" && (payments.get(invoice.id)?.balanceMinor ?? 0) >= transaction.amountMinor);
+}
+
+export function renderInvoicePaymentControl({
+  transaction, invoices, payments, canManage = false, editing = false, busy = false, error = "", selection = "", pending = false,
+  retryInvoiceId,
+}) {
+  if (!canMatchInvoicePayment(transaction)) return "";
+  const match = invoicePaymentMatchView(transaction.invoiceMatch);
+  const id = escape(transaction.id);
+  const alert = error ? `<p role="alert">${escape(error)}</p>` : "";
+  const invoice = match && invoices?.find(row => row.id === match.invoiceId && row.tenantId === transaction.tenantId);
+  const label = invoice ? `Matched to ${escape(invoice.number)} · ${escape(invoice.clientName)}` : "Matched to a saved invoice";
+  const reference = `<span data-finance-invoice-match-reference>${label}</span>`;
+  if (canManage && pending && (match ? typeof retryInvoiceId === "string" : retryInvoiceId === null)) {
+    return `<div class="invoice-match-control" aria-busy="${busy}" data-preserve-workspace>
+      ${match ? reference : ""}
+      <button class="btn" type="button" data-act="invoice-match-retry" data-id="${id}" ${busy ? "disabled" : ""}>${busy ? "Checking…" : "Retry original match change"}</button>
+      ${alert}
+    </div>`;
+  }
+  if (match) {
+    return `<div class="invoice-match-control" aria-busy="${busy}"${pending ? ' data-preserve-workspace' : ""}>
+      ${reference}
+      ${canManage ? `<button class="btn btn-quiet" type="button" data-act="invoice-match-remove" data-id="${id}" ${busy ? "disabled" : ""}>${busy ? "Removing…" : pending ? "Retry remove match" : "Remove match"}</button>` : ""}
+      ${alert}
+    </div>`;
+  }
+  if (!canManage) return "";
+  const ready = Array.isArray(invoices) && Boolean(payments);
+  if (!editing) {
+    return `<div class="invoice-match-control">
+      <button class="btn btn-quiet" type="button" data-act="invoice-match-edit" data-id="${id}" ${busy || !ready ? "disabled" : ""}>Match invoice</button>
+      ${alert}
+    </div>`;
+  }
+  const options = ready ? eligibleInvoices(transaction, invoices, payments) : [];
+  const locked = busy || pending;
+  const errorOrEmpty = alert || (!ready
+    ? '<p role="status">Refresh invoices and the ledger to check available balances.</p>'
+    : !options.length ? '<p role="status">No invoices in this currency have room for the full payment.</p>' : "");
+  return `<form class="invoice-match-control" data-finance-invoice-match-form data-id="${id}" data-preserve-workspace
+    aria-label="Match transaction to invoice" aria-busy="${busy}">
+    ${options.length || pending ? `<label>Invoice<select name="invoiceId" required ${locked ? "disabled" : ""}>
+      <option value="">Choose an invoice</option>
+      ${options.map(invoice => `<option value="${escape(invoice.id)}"${selection === invoice.id ? " selected" : ""}>${escape(invoice.number)} · ${escape(invoice.clientName)}
+        · ${escape(amountLabel(payments.get(invoice.id).balanceMinor, invoice.currency))} ${invoice.status === "paid" ? "unmatched · Paid (recorded)" : "remaining"}</option>`).join("")}
+      ${pending && selection && !options.some(invoice => invoice.id === selection) ? `<option value="${escape(selection)}" selected>Original invoice selection</option>` : ""}
+    </select></label>` : ""}
+    ${errorOrEmpty}
+    <div>
+      <button class="btn" type="submit" ${busy || !options.length && !pending ? "disabled" : ""}>${busy ? "Saving…" : pending ? "Retry match" : "Save match"}</button>
+      <button class="btn btn-quiet" type="button" data-act="invoice-match-cancel" data-id="${id}" ${locked ? "disabled" : ""}>Cancel</button>
+    </div>
+  </form>`;
+}

@@ -9,12 +9,29 @@ import { fileURLToPath } from 'node:url';
 const root=fileURLToPath(new URL('../',import.meta.url)),artifacts=path.join(root,'tmp/money-ledger-state',new Date().toISOString().replace(/[:.]/g,'-'));mkdirSync(artifacts,{recursive:true});
 const chromePath=[process.env.CHROME_PATH,'C:/Program Files/Google/Chrome/Application/chrome.exe','/usr/bin/chromium'].filter(Boolean).find(existsSync);assert.ok(chromePath);
 const token=readFileSync(path.join(root,'app/js/workspaces.js'),'utf8').match(/store\.js\?v=([^"]+)/u)[1],tenant='client-chicagoshots',calls=[],blocked=[],errors=[],pause=ms=>new Promise(r=>setTimeout(r,ms));
-let loseInvoiceResponse=false;
+let loseInvoiceResponse=false,loseMatchResponse=false,holdMatch=false,releaseMatch=null;
 const invoiceAttempts=new Map();
+const matchAttempts=new Map();
 let mode='error',connection='configuration_required',failWrite=false,hold=null,finish=null,rows=[],version=0,invoices=[],invoiceMode='ready',invoiceDenial=null,origin,browser,cdp,checks=0;
 const check=(v,n)=>{assert.ok(v,n);checks++;};
 const documentFor=t=>({schemaVersion:1,tenantId:t,version,transactions:rows.filter(r=>r.tenantId===t),updatedAt:new Date().toISOString(),summary:{},importBatches:[],audit:[]});
 const invoice=(index=0,currency='USD')=>({id:'invoice-'+index,number:'INV-'+String(index+1).padStart(4,'0'),tenantId:tenant,status:index===0?'paid':'draft',clientName:'Synthetic invoice client '+index,clientEmail:'invoice@example.invalid',clientAddress:'Synthetic location',issueDate:'2026-12-07',dueDate:'2026-12-21',currency,lineItems:[{description:'Production scope <img src=x onerror=alert(1)>',quantity:1,unitPriceMinor:12345,amountMinor:12345}],subtotalMinor:12345,taxRatePct:0,taxMinor:0,discountMinor:0,totalMinor:12345,notes:'Original invoice terms and full production context.',source:'phantom_ai',createdAt:'2026-12-07T17:00:00Z',createdBy:'synthetic',updatedAt:'2026-12-07T17:00:00Z'});
+const paymentId='00000000-0000-4000-8000-000000000901',targetInvoiceId='00000000-0000-4000-8000-000000000902';
+const foreignInvoiceId='00000000-0000-4000-8000-000000000903',voidInvoiceId='00000000-0000-4000-8000-000000000904';
+const secondPaymentId='00000000-0000-4000-8000-000000000905';
+const smallInvoiceId='00000000-0000-4000-8000-000000000906';
+const otherTenant='other-synthetic-business';
+const matchPath=id=>'/api/finance/transactions/'+id+'/invoice-match';
+const mutableCalls=since=>calls.slice(since).filter(call=>!['GET','HEAD'].includes(call.method));
+const paymentRow=(id, description, fields={})=>({
+ id,tenantId:tenant,description,date:'2026-12-07',createdAt:'2026-12-07T17:00:00Z',amountMinor:4500,currency:'USD',
+ category:'Service income',account:'Studio checking',source:'file_import',sourceReference:'fixture:'+id,testMode:false,
+ voidedAt:null,reconciliationStatus:'unreconciled',...fields,
+});
+const eligibleFixturePayment=row=>row && !row.voidedAt && !row.testMode && row.amountMinor>0 && ['Sales income','Service income'].includes(row.category);
+const eligibleFixtureInvoice=(invoice,payment)=>invoice && invoice.status!=='void' && invoice.currency===payment.currency
+ && invoice.totalMinor>=payment.amountMinor+rows.filter(row=>row!==payment&&row.tenantId===payment.tenantId&&row.invoiceMatch?.invoiceId===invoice.id)
+   .reduce((total,row)=>total+row.amountMinor,0);
 const server=createServer(async(req,res)=>{const u=new URL(req.url,'http://localhost'),json=(status,value)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(value));};
  if(u.pathname==='/qa'){res.writeHead(200,{'content-type':'text/html'});res.end('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app/phantom.css"><link rel="stylesheet" href="/app/enterprise-workspace.css"><style>body{margin:0;background:#0d141a}main{max-width:1180px;margin:auto;padding:16px;box-sizing:border-box}</style><main id="mount"></main><script type="module">import{WORKSPACE_DEFS}from"/app/js/workspaces.js";import{ctx,session,store}from"/app/js/store.js?v='+token+'";window.qa={tenant:"'+tenant+'",role:"owner",identity:"A",store,mount(){ctx.session={database:true,orgId:qa.tenant,orgRole:qa.role,sessionId:"synthetic-"+qa.identity,userId:"fixture-"+qa.identity};session.set({...ctx.session,token:"synthetic-token-"+qa.identity});WORKSPACE_DEFS.money.render(document.querySelector("#mount"),qa.render)},render(){WORKSPACE_DEFS.money.render(document.querySelector("#mount"),qa.render)}};qa.mount();</script>');return;}
  if(u.pathname.startsWith('/app/')){const file=path.resolve(root,'.'+u.pathname);if(!file.startsWith(path.resolve(root,'app')+path.sep)||!existsSync(file)){res.writeHead(404);res.end();return;}res.writeHead(200,{'content-type':file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'application/octet-stream'});res.end(readFileSync(file));return;}
@@ -50,12 +67,55 @@ const server=createServer(async(req,res)=>{const u=new URL(req.url,'http://local
   version++;
   return json(200,{ok:true,tenant_id:t,receipt:row.receipt,document:documentFor(t)});
  }
+ const paymentMatchRoute=/^\/api\/finance\/transactions\/([^/]+)\/invoice-match$/u.exec(u.pathname);
+ if(paymentMatchRoute&&req.method==='PATCH'){
+  if(t!==tenant||req.headers.authorization==='Bearer synthetic-token-payment-reader')return json(403,{ok:false});
+  const row=rows.find(item=>item.tenantId===t&&item.id===paymentMatchRoute[1]);
+  if(!eligibleFixturePayment(row))return json(404,{ok:false});
+  const priorAttempt=matchAttempts.get(body.request_id);
+  if(priorAttempt){
+   if(priorAttempt.transactionId!==row.id||priorAttempt.invoiceId!==body.invoice_id||priorAttempt.expectedId!==body.expected_match_id)return json(409,{ok:false});
+   return json(200,{ok:true,tenant_id:t,match:priorAttempt.match,replayed:true,document:documentFor(t)});
+  }
+  if(body.invoice_id!==null&&!eligibleFixtureInvoice(invoices.find(item=>item.tenantId===t&&item.id===body.invoice_id),row))return json(409,{ok:false});
+  const prior=row.invoiceMatch??null;
+  if((prior?.id??null)!==body.expected_match_id){
+   if(!body.request_id&&(prior?.invoiceId??null)===body.invoice_id)return json(200,{ok:true,tenant_id:t,match:prior,replayed:true,document:documentFor(t)});
+   return json(409,{ok:false,error:'The invoice match changed.'});
+  }
+  if((prior?.invoiceId??null)!==body.invoice_id){
+   if(body.invoice_id===null)delete row.invoiceMatch;
+   else row.invoiceMatch={id:randomUUID(),invoiceId:body.invoice_id,matchedAt:new Date().toISOString(),matchedBy:'synthetic'};
+   version++;
+  }
+  const match=row.invoiceMatch??null;
+  if(body.request_id)matchAttempts.set(body.request_id,{transactionId:row.id,invoiceId:body.invoice_id,expectedId:body.expected_match_id,match});
+  const result={ok:true,tenant_id:t,match,replayed:false,document:documentFor(t)};
+  if(loseMatchResponse){loseMatchResponse=false;return json(503,{ok:false});}
+  if(holdMatch){
+   holdMatch=false;
+   releaseMatch=()=>{if(!res.destroyed)json(200,result);};
+   return;
+  }
+  return json(200,result);
+ }
  return json(503,{ok:false});
 });await new Promise(r=>server.listen(0,'127.0.0.1',r));origin='http://127.0.0.1:'+server.address().port;
 function connect(url){const socket=new WebSocket(url),pending=new Map();let seq=0;const opened=new Promise(r=>socket.addEventListener('open',r,{once:true}));socket.addEventListener('message',e=>{const m=JSON.parse(String(e.data));if(m.method==='Runtime.exceptionThrown')errors.push(m.params.exceptionDetails.exception?.description||m.params.exceptionDetails.text);if(m.method==='Fetch.requestPaused'){const e=m.params,allow=e.request.url.startsWith(origin+'/')||e.request.url==='about:blank'||e.request.url.startsWith('data:');if(!allow)blocked.push(e.request.url);void send(allow?'Fetch.continueRequest':'Fetch.failRequest',allow?{requestId:e.requestId}:{requestId:e.requestId,errorReason:'BlockedByClient'}).catch(error=>{if(error.message!=='Invalid InterceptionId.')errors.push(error.message);});}const p=pending.get(m.id);if(p){pending.delete(m.id);clearTimeout(p.timer);m.error?p.reject(Error(m.error.message)):p.resolve(m.result);}});async function send(method,params={}){await opened;return new Promise((resolve,reject)=>{const id=++seq,timer=setTimeout(()=>reject(Error('Owned fixture timeout')),20000);pending.set(id,{resolve,reject,timer});socket.send(JSON.stringify({id,method,params}));});}return{send,close:()=>socket.close()};}
 async function evaluate(expression){const r=await cdp.send('Runtime.evaluate',{expression:'{'+expression+'}',returnByValue:true,awaitPromise:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result?.value;}
 async function until(expression){for(let i=0;i<120;i++){if(await evaluate(expression).catch(()=>false))return;await pause(40);}throw Error('Did not settle: '+expression);}
 const ready=()=>until("document.querySelector('.finance-authority')?.textContent==='Saved ledger loaded'");
+const matchForm="document.querySelector('[data-finance-invoice-match-form]')";
+const matchedAmounts=`(() => {
+ const detail=document.querySelector('[data-saved-invoice="${targetInvoiceId}"]');
+ return ['[data-invoice-matched-amount]','[data-invoice-balance]'].map(selector=>detail?.querySelector(selector)?.textContent ?? '');
+})()`;
+const editMatch=id=>evaluate(`document.querySelector('[data-act="invoice-match-edit"][data-id="${id}"]').click()`);
+const removeMatch=id=>evaluate(`document.querySelector('[data-act="invoice-match-remove"][data-id="${id}"]').click()`);
+async function pickInvoice(id){
+ await evaluate(`const picker=${matchForm}.elements.invoiceId;picker.value=${JSON.stringify(id)};picker.dispatchEvent(new Event('change',{bubbles:true}));`);
+}
+async function submitMatch(){await evaluate(`${matchForm}.querySelector('button[type="submit"]').click()`);}
 async function visit(width=390){await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/qa'});await until("!!document.querySelector('.finance-shell')");}
 async function screenshot(name){check(await evaluate('document.documentElement.scrollWidth<=innerWidth+1'),name+' fits width');const shot=await cdp.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});writeFileSync(path.join(artifacts,name+'.png'),Buffer.from(shot.data,'base64'));}
 async function submit(){await evaluate("const f=document.querySelector('[data-finance-form]');for(const[k,v]of Object.entries({description:'Exact draft & equipment',amount:'123.45',account:'Production account'})){f.elements[k].value=v;f.elements[k].dispatchEvent(new Event('input',{bubbles:true}));}f.requestSubmit()");}
@@ -115,5 +175,108 @@ try{
  await screenshot('invoice-draft-saved-390');
  await evaluate(`const search=document.querySelector('[data-invoice-search]');search.value='QA Athletics';search.dispatchEvent(new Event('input',{bubbles:true}));`);
  check(await evaluate("document.querySelectorAll('[data-saved-invoice]').length===1&&!!document.querySelector('[data-saved-invoice=invoice-42]')&&document.activeElement.matches('[data-invoice-search]')"),'Company search isolates the saved invoice and keeps keyboard focus');
+
+ const proof={id:randomUUID(),reference:'Existing payment receipt',url:'https://example.invalid/receipt/matching',savedAt:'2026-12-07T17:00:00Z',savedBy:'synthetic'};
+ const payment=paymentRow(paymentId,'Client paid first installment',{receipt:proof});
+ const secondPayment=paymentRow(secondPaymentId,'Client paid second installment',{amountMinor:3000});
+ rows.push(payment,secondPayment,
+   paymentRow('synthetic-transfer','A bank transfer',{category:'Transfer'}),
+   paymentRow('synthetic-loan','A loan deposit',{category:'Loan'}),
+   paymentRow('synthetic-negative','Client refund',{amountMinor:-1000}),
+   paymentRow('synthetic-test','Test payment',{testMode:true}),
+   paymentRow('synthetic-void','Voided payment',{voidedAt:'2026-12-08T17:00:00Z'}));
+ version++;
+ const targetInvoice={...invoice(90),id:targetInvoiceId,status:'sent'};
+ const smallInvoice=invoice(93);
+ invoices.push(targetInvoice,
+   {...invoice(91,'EUR'),id:foreignInvoiceId,status:'sent'},
+   {...invoice(92),id:voidInvoiceId,status:'void'},
+   {...smallInvoice,id:smallInvoiceId,subtotalMinor:2000,totalMinor:2000,lineItems:[{...smallInvoice.lineItems[0],amountMinor:2000,unitPriceMinor:2000}]});
+ await visit(390);await ready();
+ await until(`!!document.querySelector('[data-act="invoice-match-edit"][data-id="${paymentId}"]')`);
+ const eligiblePaymentIds=await evaluate("[...document.querySelectorAll('[data-act=invoice-match-edit]')].map(button=>button.dataset.id).sort()");
+ check(eligiblePaymentIds.length===2&&eligiblePaymentIds[0]===paymentId&&eligiblePaymentIds[1]===secondPaymentId,
+   'Only eligible saved customer income shows Match invoice. Transfers, loans, refunds, void rows, and test rows cannot be linked');
+ await editMatch(paymentId);
+ check(await evaluate(`(() => {const picker=${matchForm}?.elements.invoiceId;return document.activeElement===picker&&
+   [...picker.options].some(option=>option.value==='${targetInvoiceId}')&&
+   [...picker.options].every(option=>!${JSON.stringify([foreignInvoiceId,voidInvoiceId,smallInvoiceId])}.includes(option.value));})()`),
+   'Match editor focuses its invoice selector and omits other currency, void, and insufficient balance invoices');
+ await pickInvoice(targetInvoiceId);
+ const matchStart=calls.length,unmatchedRowCount=rows.length,beforeVersion=version;
+ loseMatchResponse=true;
+ await submitMatch();
+ await until(`!!${matchForm}?.querySelector('[role=alert]')`);
+ const committedMatchId=payment.invoiceMatch?.id;
+ check(Boolean(committedMatchId)&&version===beforeVersion+1&&await evaluate(`${matchForm}?.elements.invoiceId.value==='${targetInvoiceId}'`),
+   'An ambiguous match response retains the selected invoice while exactly one saved association exists');
+ await submitMatch();
+ await until(`${matchedAmounts}[0].includes('$45.00')&&${matchedAmounts}[1].includes('$78.45')`);
+ const matchRequestId=mutableCalls(matchStart)[0]?.body.request_id;
+ const expectedMatch={tenant_id:tenant,invoice_id:targetInvoiceId,expected_match_id:null,request_id:matchRequestId};
+ check(JSON.stringify(mutableCalls(matchStart))===JSON.stringify([
+   {path:matchPath(paymentId),method:'PATCH',tenant,body:expectedMatch},
+   {path:matchPath(paymentId),method:'PATCH',tenant,body:expectedMatch},
+ ])&&matchAttempts.has(matchRequestId)&&rows.length===unmatchedRowCount&&version===beforeVersion+1&&payment.invoiceMatch.id===committedMatchId&&targetInvoice.status==='sent',
+   'Both attempts replay the same CAS once and never add cash, an invoice, or change invoice status');
+ check(await evaluate(`[...document.querySelectorAll('[data-finance-invoice-match-reference]')].some(ref=>ref.textContent.includes('${targetInvoice.number}'))&&
+   [...document.querySelectorAll('[data-finance-receipt-reference]')].some(ref=>ref.textContent.includes('Existing payment receipt'))`)&&payment.receipt===proof,
+   'The payment row shows its linked invoice and keeps the existing receipt');
+ await visit(390);await ready();
+ await until(`${matchedAmounts}[0].includes('$45.00')&&${matchedAmounts}[1].includes('$78.45')`);
+ check(await evaluate("document.querySelector('.finance-stats .stat:last-child b').textContent==='$78.45'"),
+   'Reload verifies the saved amount and remaining open balance');
+ check(await evaluate("[...document.querySelectorAll('.finance-row')].every(row=>row.scrollWidth<=row.clientWidth+1)"),
+   'Payment and reconciliation labels do not overflow their mobile ledger rows');
+ await screenshot('payment-matched-390');
+
+ const newerMatchId=randomUUID();
+ payment.invoiceMatch={...payment.invoiceMatch,id:newerMatchId};
+ version++;
+ const unlinkStart=calls.length;
+ await removeMatch(paymentId);
+ await until("!!document.querySelector('.invoice-match-control [role=alert]')");
+ const staleUnlink=mutableCalls(unlinkStart)[0]?.body;
+ check(payment.invoiceMatch.id===newerMatchId&&staleUnlink.expected_match_id===committedMatchId&&!!staleUnlink.request_id,
+   'Unmatch uses the displayed association ID and cannot remove a concurrent match revision');
+ loseMatchResponse=true;
+ await removeMatch(paymentId);
+ await until("document.querySelector('.invoice-match-control [role=alert]')?.textContent.includes('original request')");
+ const currentUnlink=mutableCalls(unlinkStart)[1]?.body;
+ check(!payment.invoiceMatch&&!!currentUnlink.request_id,'The fixture saved the removal before its response was lost');
+ await evaluate("document.querySelector('[data-act=finance-refresh]').click()");
+ const retrySelector='[data-act=invoice-match-retry][data-id="'+paymentId+'"]';
+ await until("!!document.querySelector("+JSON.stringify(retrySelector)+")");
+ await evaluate("document.querySelector("+JSON.stringify(retrySelector)+").click()");
+ await until(`${matchedAmounts}[0].includes('$0.00')&&${matchedAmounts}[1].includes('$123.45')`);
+ await until("!document.querySelector('[data-act=invoice-match-retry]')");
+ check(mutableCalls(unlinkStart).length===3&&JSON.stringify(mutableCalls(unlinkStart)[2].body)===JSON.stringify(currentUnlink)&&
+   currentUnlink.tenant_id===tenant&&currentUnlink.invoice_id===null&&currentUnlink.expected_match_id===newerMatchId&&
+   matchAttempts.has(currentUnlink.request_id)&&currentUnlink.request_id!==staleUnlink.request_id&&
+   payment.invoiceMatch===undefined&&payment.receipt===proof&&rows.length===unmatchedRowCount,
+   'After refresh, retrying the original removal confirms the resulting balance and preserves the receipt and ledger amount');
+
+ await editMatch(secondPaymentId);
+ await pickInvoice(targetInvoiceId);
+ await evaluate(`qa.discardedMatchForm=${matchForm}`);
+ const switchStart=calls.length;
+ holdMatch=true;
+ await submitMatch();
+ for(let i=0;i<100&&!releaseMatch;i++)await pause(20);
+ check(typeof releaseMatch==='function','Fixture held a completed match response pending a workspace switch');
+ await evaluate(`qa.tenant='${otherTenant}';qa.identity='other-payment-owner';qa.mount()`);await ready();
+ await until("document.querySelector('[data-saved-invoices]').textContent.includes('Synthetic invoice client 99')");
+ releaseMatch();releaseMatch=null;
+ await evaluate("qa.discardedMatchForm.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));");
+ await pause(100);
+ check(await evaluate(`!${matchForm}&&!document.querySelector('[data-saved-invoices]').textContent.includes('${targetInvoice.number}')&&
+    !document.querySelector('.finance-table').textContent.includes('Client paid second installment')`)&&
+    mutableCalls(switchStart).length===1&&mutableCalls(switchStart)[0].tenant===tenant&&secondPayment.invoiceMatch?.invoiceId===targetInvoiceId,
+   'Late ChicagoShots response and stale submit cannot surface its ledger, open a draft, or write in another workspace');
+ await evaluate(`qa.tenant='${tenant}';qa.role='member';qa.identity='payment-reader';qa.mount()`);await ready();
+ await until(`${matchedAmounts}[0].includes('$30.00')&&${matchedAmounts}[1].includes('$93.45')`);
+ check(await evaluate("!document.querySelector('[data-act=invoice-match-edit], [data-act=invoice-match-remove], [data-finance-invoice-match-form]')")&&mutableCalls(switchStart).length===1,
+   'Read-only access can see the recorded match and balance without controls or requests that change it');
+
  check(blocked.length===0&&errors.length===0,'No external requests or execution errors');console.log(JSON.stringify({ok:true,checks,artifacts,syntheticOnly:true,providerRequests:0,realLedgerWrites:0,payments:0}));
 }catch(error){if(cdp)try{await screenshot('failure');}catch{}throw error;}finally{cdp?.close();browser?.kill();server.close();}

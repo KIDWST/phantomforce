@@ -1,4 +1,4 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261212-312";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261212-313";
 
 const authHeaders = (json = false) => {
   const token = session.token();
@@ -63,6 +63,18 @@ export async function saveFinanceReceiptReference(transactionId, { receiptId, re
     cache: "no-store",
     redirect: "error",
     body: JSON.stringify({ tenant_id: currentTenantId(), expected_receipt_id: receiptId, reference, url: url || null }),
+  });
+}
+
+export async function saveFinanceInvoiceMatch(transactionId, { invoiceId, expectedMatchId, requestId }) {
+  const tenant = currentTenantId(), account = session.get() || {};
+  return api(`/api/finance/transactions/${encodeURIComponent(transactionId)}/invoice-match`, {
+    method: "PATCH",
+    cache: "no-store",
+    redirect: "error",
+    signal: AbortSignal.timeout(20000),
+    headers: { "x-phantomforce-business": tenant, ...(account.sessionId ? { "x-phantomforce-session": account.sessionId } : {}) },
+    body: JSON.stringify({ tenant_id: tenant, invoice_id: invoiceId, expected_match_id: expectedMatchId, request_id: requestId }),
   });
 }
 

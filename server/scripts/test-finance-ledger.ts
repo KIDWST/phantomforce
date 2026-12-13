@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -9,8 +9,10 @@ import {
   publicFinanceLedger,
   reconcileFinanceTransaction,
   saveFinanceReceiptReference,
+  setFinanceInvoiceMatch,
   voidFinanceTransaction,
 } from "../src/finance/finance-ledger-store.js";
+import { createInvoice } from "../src/finance/invoice-store.js";
 
 const root = await mkdtemp(join(tmpdir(), "phantomforce-finance-ledger-"));
 
@@ -274,6 +276,93 @@ try {
   assert.equal(legacyReload.transactions[0].createdBy, "historical-adapter");
   assert.equal(legacyReload.transactions[0].reconciledBy, "real-reviewer");
 
+  const matchOptions = { tenantId: "org-matching", actor: "owner-fixture", root, invoiceRoot: join(root, "invoices") };
+  const invoiceStore = { tenantId: matchOptions.tenantId, actor: matchOptions.actor, root: matchOptions.invoiceRoot };
+  const invoiceDetails = { clientName: "Matching fixture", currency: "USD", lineItems: [{ description: "Photo session", quantity: 1, unitPriceMinor: 10_000 }] };
+  const firstInvoice = await createInvoice({ ...invoiceStore, invoice: { ...invoiceDetails, totalMinor: 999_999 } });
+  const invoiceId = firstInvoice.result.invoice.id;
+  assert.equal(firstInvoice.result.invoice.totalMinor, 10_000, "Invoice line items determine the balance.");
+  const secondInvoice = await createInvoice({ ...invoiceStore, invoice: invoiceDetails });
+  const foreignInvoice = await createInvoice({ ...invoiceStore, tenantId: "org-foreign", invoice: invoiceDetails });
+  const voidInvoice = await createInvoice({ ...invoiceStore, invoice: { ...invoiceDetails, status: "void" } });
+  const ledgerPayment = async (description: string, amountMinor: number, extras: Record<string, unknown> = {}) =>
+    (await addFinanceTransaction({
+      ...matchOptions,
+      transaction: { description, amountMinor, currency: "USD", category: "Sales income", ...extras },
+    })).result.transaction;
+  const firstPayment = await ledgerPayment("First partial payment", 4_000, { invoiceMatch: { invoiceId } });
+  const secondPayment = await ledgerPayment("Second partial payment", 6_000, { category: "Service income" });
+  const overpayment = await ledgerPayment("Too much", 6_001);
+  assert.equal(firstPayment.invoiceMatch, undefined, "Manual input cannot choose an invoice match.");
+  const receipt = await saveFinanceReceiptReference({
+    ...matchOptions, transactionId: firstPayment.id, reference: "Fixture receipt", url: null, expectedReceiptId: null,
+  });
+  const invoiceBytes = await readFile(firstInvoice.path, "utf8");
+  const originalAttach = {
+    ...matchOptions, transactionId: firstPayment.id, expectedMatchId: null, invoiceId, requestId: "initial-attach",
+  };
+  await assert.rejects(setFinanceInvoiceMatch({ ...originalAttach, tenantId: "org-foreign" }), /transaction_not_found/u);
+  await assert.rejects(setFinanceInvoiceMatch({ ...originalAttach, invoiceId: foreignInvoice.result.invoice.id }), /invoice_not_found/u);
+  await assert.rejects(setFinanceInvoiceMatch({ ...originalAttach, invoiceId: voidInvoice.result.invoice.id }), /invoice_ineligible/u);
+  const wrongCurrency = await ledgerPayment("Different currency", 2_000, { currency: "CAD" });
+  await assert.rejects(setFinanceInvoiceMatch({ ...originalAttach, transactionId: wrongCurrency.id }), /invoice_currency_mismatch/u);
+  const ineligible = await Promise.all([
+    ledgerPayment("Refund", -500),
+    ledgerPayment("Loan", 500, { category: "Loan" }),
+    ledgerPayment("Transfer", 600, { category: "Transfer" }),
+    ledgerPayment("Uncategorized inflow", 700, { category: "Uncategorized" }),
+    ledgerPayment("Test fixture", 800, { testMode: true }),
+    ledgerPayment("Voided fixture", 900),
+  ]);
+  await voidFinanceTransaction({ ...matchOptions, transactionId: ineligible.at(-1)!.id });
+  for (const payment of ineligible) {
+    await assert.rejects(setFinanceInvoiceMatch({ ...originalAttach, transactionId: payment.id }), /invoice_payment_ineligible/u);
+  }
+  const beforeMatching = publicFinanceLedger(await getFinanceLedger(matchOptions.tenantId, matchOptions.actor, root));
+  const attach = await setFinanceInvoiceMatch(originalAttach);
+  assert.ok(attach.result.match);
+  assert.equal(attach.result.match.invoiceId, invoiceId);
+  assert.equal(attach.result.replayed, false);
+  assert.equal(attach.document.audit.at(-1)?.eventType, "transaction_invoice_matched");
+  assert.deepEqual(attach.document.transactions.find(row => row.id === firstPayment.id)?.receipt, receipt.result.receipt);
+  assert.deepEqual(publicFinanceLedger(attach.document).summary, beforeMatching.summary);
+  assert.equal(attach.document.transactions.length, beforeMatching.transactions.length);
+  assert.equal(Object.hasOwn(publicFinanceLedger(attach.document), "invoiceMatchRequests"), false);
+  const attachRetry = await setFinanceInvoiceMatch(originalAttach);
+  assert.equal(attachRetry.result.replayed, true);
+  assert.deepEqual(attachRetry.result.match, attach.result.match);
+  assert.equal(attachRetry.document.version, attach.document.version);
+  await assert.rejects(setFinanceInvoiceMatch({ ...originalAttach, invoiceId: secondInvoice.result.invoice.id }), /invoice_match_request_conflict/u);
+  await assert.rejects(setFinanceInvoiceMatch({ ...originalAttach, invoiceId: secondInvoice.result.invoice.id, requestId: "relink",
+    expectedMatchId: attach.result.match.id }), /invoice_match_conflict/u);
+
+  await assert.rejects(setFinanceInvoiceMatch({ ...originalAttach, transactionId: overpayment.id, requestId: "too-much" }), /invoice_payment_exceeds_balance/u);
+  const competingPayment = await ledgerPayment("Competing remainder", 6_000);
+  const balanceRace = await Promise.allSettled([secondPayment, competingPayment].map(payment =>
+    setFinanceInvoiceMatch({ ...originalAttach, transactionId: payment.id, requestId: payment.id })));
+  assert.equal(balanceRace.filter(result => result.status === "fulfilled").length, 1, "Concurrent matches share the canonical remaining balance.");
+  const raceRejection = balanceRace.find(result => result.status === "rejected");
+  assert.match(String(raceRejection?.reason), /invoice_payment_exceeds_balance/u);
+  const detach = { ...originalAttach, invoiceId: null, requestId: "detach-original", expectedMatchId: attach.result.match.id };
+  const removed = await setFinanceInvoiceMatch(detach);
+  assert.equal(removed.result.match, null);
+  assert.equal(removed.document.audit.at(-1)?.eventType, "transaction_invoice_unmatched");
+  assert.equal(removed.document.audit.at(-1)?.invoiceMatchId, attach.result.match.id);
+  assert.deepEqual(removed.document.transactions.find(row => row.id === firstPayment.id)?.receipt, receipt.result.receipt);
+  const lateAttach = await setFinanceInvoiceMatch(originalAttach);
+  assert.equal(lateAttach.result.replayed, true);
+  assert.deepEqual(lateAttach.result.match, attach.result.match);
+  assert.equal(lateAttach.document.transactions.find(row => row.id === firstPayment.id)?.invoiceMatch, undefined);
+  assert.equal(lateAttach.document.version, removed.document.version);
+  const newMatch = await setFinanceInvoiceMatch({ ...originalAttach, requestId: "attach-to-other-invoice", invoiceId: secondInvoice.result.invoice.id });
+  assert.ok(newMatch.result.match);
+  const lateRemove = await setFinanceInvoiceMatch(detach);
+  assert.equal(lateRemove.result.replayed, true);
+  assert.equal(lateRemove.result.match, null);
+  assert.deepEqual(lateRemove.document.transactions.find(row => row.id === firstPayment.id)?.invoiceMatch, newMatch.result.match);
+  await assert.rejects(setFinanceInvoiceMatch({ ...detach, requestId: "new-stale-removal" }), /invoice_match_conflict/u);
+  assert.equal(await readFile(firstInvoice.path, "utf8"), invoiceBytes, "Matching must not change invoice bytes or status.");
+
   console.log(JSON.stringify({
     ok: true,
     product: "Accounting ledger",
@@ -289,6 +378,8 @@ try {
     callerProvenanceIgnored: true,
     serverOwnedAuditMetadata: true,
     historicalReadPreserved: true,
+    invoiceMatchesAreScopedAndWhole: true,
+    invoiceMatchReplayAndConcurrency: true,
   }, null, 2));
 } finally {
   await rm(root, { recursive: true, force: true });

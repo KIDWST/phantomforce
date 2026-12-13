@@ -2,6 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { getInvoiceDocument } from "./invoice-store.js";
 
 export type FinanceSource = "manual" | "file_import" | "provider_sync";
 export type ReconciliationStatus = "unreconciled" | "matched" | "reconciled";
@@ -11,6 +12,13 @@ export type FinanceReceiptReference = {
   url: string | null;
   savedAt: string;
   savedBy: string;
+};
+
+export type FinanceInvoiceMatch = {
+  id: string;
+  invoiceId: string;
+  matchedAt: string;
+  matchedBy: string;
 };
 
 export type FinanceTransaction = {
@@ -25,6 +33,7 @@ export type FinanceTransaction = {
   source: FinanceSource;
   sourceReference: string | null;
   receipt?: FinanceReceiptReference;
+  invoiceMatch?: FinanceInvoiceMatch;
   fingerprint: string;
   testMode: boolean;
   reconciliationStatus: ReconciliationStatus;
@@ -54,9 +63,17 @@ export type FinanceAuditEntry = {
   tenantId: string;
   actor: string;
   transactionId: string | null;
-  eventType: "transaction_created" | "transaction_voided" | "transactions_imported" | "transaction_reconciled" | "transaction_receipt_saved";
+  eventType: "transaction_created" | "transaction_voided" | "transactions_imported" | "transaction_reconciled" | "transaction_receipt_saved" | "transaction_invoice_matched" | "transaction_invoice_unmatched";
+  invoiceMatchId?: string;
+  invoiceId?: string;
   summary: string;
   createdAt: string;
+};
+
+type InvoiceMatchRequest = {
+  keyHash: string;
+  requestHash: string;
+  match: FinanceInvoiceMatch | null;
 };
 
 export type FinanceLedgerDocument = {
@@ -65,6 +82,7 @@ export type FinanceLedgerDocument = {
   version: number;
   transactions: FinanceTransaction[];
   importBatches: FinanceImportBatch[];
+  invoiceMatchRequests?: InvoiceMatchRequest[];
   audit: FinanceAuditEntry[];
   updatedAt: string;
   updatedBy: string;
@@ -75,6 +93,8 @@ const moduleDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(moduleDir, "../../..");
 const defaultRoot = resolve(repoRoot, "server/.local/finance-ledger");
 const locks = new Map<string, Promise<unknown>>();
+const maxInvoiceMatchRequests = 2_000;
+const customerPaymentCategories = new Set(["Sales income", "Service income"]);
 
 function cleanText(value: unknown, max = 240) {
   return typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "";
@@ -103,6 +123,31 @@ function readReceipt(value: unknown): FinanceReceiptReference | undefined {
   if (!reference || !Number.isFinite(Date.parse(value.savedAt))) return;
   try { return { id: value.id, reference, url: receiptUrl(value.url), savedAt: value.savedAt, savedBy: value.savedBy }; }
   catch { return; }
+}
+
+function readInvoiceMatch(value: unknown): FinanceInvoiceMatch {
+  if (!isRecord(value)
+    || typeof value.id !== "string" || !/^[a-f0-9-]{36}$/iu.test(value.id)
+    || typeof value.invoiceId !== "string" || !value.invoiceId || value.invoiceId.length > 90
+    || typeof value.matchedAt !== "string" || !Number.isFinite(Date.parse(value.matchedAt))
+    || typeof value.matchedBy !== "string" || !value.matchedBy) {
+    throw new Error("invoice_match_history_invalid");
+  }
+  return { id: value.id, invoiceId: value.invoiceId, matchedAt: value.matchedAt, matchedBy: value.matchedBy };
+}
+
+function readInvoiceMatchRequests(value: unknown): InvoiceMatchRequest[] | undefined {
+  if (value === undefined) return;
+  if (!Array.isArray(value) || value.length > maxInvoiceMatchRequests) throw new Error("invoice_match_history_invalid");
+  const keyHashes = new Set<string>();
+  return value.map(entry => {
+    if (!isRecord(entry)
+      || typeof entry.keyHash !== "string" || !/^[a-f0-9]{64}$/u.test(entry.keyHash)
+      || typeof entry.requestHash !== "string" || !/^[a-f0-9]{64}$/u.test(entry.requestHash)
+      || keyHashes.has(entry.keyHash)) throw new Error("invoice_match_history_invalid");
+    keyHashes.add(entry.keyHash);
+    return { keyHash: entry.keyHash, requestHash: entry.requestHash, match: entry.match === null ? null : readInvoiceMatch(entry.match) };
+  });
 }
 
 function cleanCurrency(value: unknown) {
@@ -144,6 +189,7 @@ function transactionFingerprint(input: Pick<FinanceTransaction, "date" | "descri
 function normalizeTransaction(value: unknown, tenantId: string, actor: string, existing?: FinanceTransaction): FinanceTransaction | null {
   const source = isRecord(value) ? value : {};
   const receipt = readReceipt(source.receipt);
+  const invoiceMatch = source.invoiceMatch === undefined ? undefined : readInvoiceMatch(source.invoiceMatch);
   const amountMinor = cleanAmountMinor(source.amountMinor ?? existing?.amountMinor, source.amount ?? (existing ? existing.amountMinor / 100 : undefined));
   if (!amountMinor) return null;
   const transaction: FinanceTransaction = {
@@ -160,6 +206,7 @@ function normalizeTransaction(value: unknown, tenantId: string, actor: string, e
       : "manual",
     sourceReference: cleanText(source.sourceReference ?? source.externalId ?? existing?.sourceReference, 200) || null,
     ...(receipt ? { receipt } : {}),
+    ...(invoiceMatch ? { invoiceMatch } : {}),
     fingerprint: "",
     testMode: Boolean(source.testMode ?? existing?.testMode),
     reconciliationStatus: ["unreconciled", "matched", "reconciled"].includes(String(source.reconciliationStatus ?? existing?.reconciliationStatus))
@@ -226,6 +273,7 @@ async function readDocument(tenantId: string, root?: string): Promise<FinanceLed
   try {
     const raw = JSON.parse(await readFile(documentPath(tenantId, root), "utf8")) as FinanceLedgerDocument;
     const authoritativeTenant = safeTenantId(raw.tenantId || tenantId);
+    const invoiceMatchRequests = readInvoiceMatchRequests(raw.invoiceMatchRequests);
     return documentWithChecksum({
       schemaVersion: 1,
       tenantId: authoritativeTenant,
@@ -234,6 +282,7 @@ async function readDocument(tenantId: string, root?: string): Promise<FinanceLed
         ? raw.transactions.map((transaction) => normalizeTransaction(transaction, authoritativeTenant, transaction.createdBy || "system", transaction)).filter((transaction): transaction is FinanceTransaction => Boolean(transaction))
         : [],
       importBatches: Array.isArray(raw.importBatches) ? raw.importBatches.slice(-250) : [],
+      ...(invoiceMatchRequests ? { invoiceMatchRequests } : {}),
       audit: Array.isArray(raw.audit) ? raw.audit.slice(-500) : [],
       updatedAt: cleanText(raw.updatedAt, 80) || new Date().toISOString(),
       updatedBy: cleanText(raw.updatedBy, 120) || "system",
@@ -260,22 +309,23 @@ async function withTenantLock<T>(tenantId: string, operation: () => Promise<T>) 
   }
 }
 
-function audit(document: FinanceLedgerDocument, actor: string, transactionId: string | null, eventType: FinanceAuditEntry["eventType"], summary: string) {
+function audit(document: FinanceLedgerDocument, actor: string, transactionId: string | null, eventType: FinanceAuditEntry["eventType"], summary: string, invoiceMatch?: FinanceInvoiceMatch) {
   document.audit.push({
     id: randomUUID(),
     tenantId: document.tenantId,
     actor,
     transactionId,
     eventType,
+    ...(invoiceMatch ? { invoiceMatchId: invoiceMatch.id, invoiceId: invoiceMatch.invoiceId } : {}),
     summary: summary.slice(0, 240),
     createdAt: new Date().toISOString(),
   });
 }
 
-async function mutate<T>(tenantId: string, actor: string, operation: (document: FinanceLedgerDocument) => T, root?: string, unchanged?: (result: T) => boolean) {
+async function mutate<T>(tenantId: string, actor: string, operation: (document: FinanceLedgerDocument) => T | Promise<T>, root?: string, unchanged?: (result: T) => boolean) {
   return withTenantLock(tenantId, async () => {
     const current = await getFinanceLedger(tenantId, actor, root);
-    const result = operation(current);
+    const result = await operation(current);
     if (unchanged?.(result)) return { path: documentPath(current.tenantId, root), document: current, result };
     const document = documentWithChecksum({
       schemaVersion: 1,
@@ -283,6 +333,7 @@ async function mutate<T>(tenantId: string, actor: string, operation: (document: 
       version: current.version + 1,
       transactions: current.transactions.slice(0, 10_000),
       importBatches: current.importBatches.slice(-250),
+      ...(current.invoiceMatchRequests ? { invoiceMatchRequests: current.invoiceMatchRequests.slice(-maxInvoiceMatchRequests) } : {}),
       audit: current.audit.slice(-500),
       updatedAt: new Date().toISOString(),
       updatedBy: actor,
@@ -389,6 +440,70 @@ export async function saveFinanceReceiptReference(options: {
     transaction.receipt = saved;
     audit(document, options.actor, transaction.id, "transaction_receipt_saved", "Saved supporting receipt reference.");
     return { receipt: saved, changed: true };
+  }, options.root, result => !result.changed);
+}
+
+function isSavedCustomerPayment(transaction: FinanceTransaction) {
+  return !transaction.voidedAt && !transaction.testMode && transaction.amountMinor > 0
+    && customerPaymentCategories.has(transaction.category);
+}
+
+/** Match a whole recorded payment using the authoritative invoice balance. */
+export async function setFinanceInvoiceMatch(options: {
+  tenantId: string;
+  actor: string;
+  transactionId: string;
+  invoiceId: string | null;
+  expectedMatchId: string | null;
+  requestId?: string;
+  root?: string;
+  invoiceRoot?: string;
+}) {
+  const { tenantId, actor, transactionId, invoiceId, expectedMatchId, requestId } = options;
+  if (requestId !== undefined && !/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}$/u.test(requestId)) throw new Error("invoice_match_request_invalid");
+  const keyHash = requestId === undefined ? undefined : canonicalHash(requestId);
+  const requestHash = canonicalHash({ transactionId, invoiceId, expectedMatchId });
+  return mutate(tenantId, actor, async (document) => {
+    if (document.tenantId !== tenantId) throw new Error("ledger_tenant_mismatch");
+    const transaction = document.transactions.find(row => row.id === transactionId);
+    if (!transaction) throw new Error("transaction_not_found");
+    const previousRequest = document.invoiceMatchRequests?.find(entry => entry.keyHash === keyHash);
+    if (previousRequest) {
+      if (previousRequest.requestHash !== requestHash) throw new Error("invoice_match_request_conflict");
+      return { match: previousRequest.match, changed: false, replayed: true };
+    }
+    const current = transaction.invoiceMatch;
+    let match: FinanceInvoiceMatch | null;
+    if (invoiceId === null) {
+      if (!keyHash && !current && expectedMatchId && document.audit.some(entry =>
+        entry.eventType === "transaction_invoice_unmatched" && entry.transactionId === transactionId && entry.invoiceMatchId === expectedMatchId
+      )) return { match: null, changed: false, replayed: true };
+      if (!current || current.id !== expectedMatchId) throw new Error("invoice_match_conflict");
+      delete transaction.invoiceMatch;
+      audit(document, actor, transactionId, "transaction_invoice_unmatched", "Removed invoice match from recorded payment.", current);
+      match = null;
+    } else {
+      if (!keyHash && current?.invoiceId === invoiceId && (expectedMatchId === null || current.id === expectedMatchId)) {
+        return { match: current, changed: false, replayed: true };
+      }
+      if (current || expectedMatchId !== null) throw new Error("invoice_match_conflict");
+      if (!isSavedCustomerPayment(transaction)) throw new Error("invoice_payment_ineligible");
+      const invoices = await getInvoiceDocument(tenantId, actor, options.invoiceRoot);
+      const invoice = invoices.invoices.find(row => row.id === invoiceId && row.tenantId === tenantId);
+      if (!invoice) throw new Error("invoice_not_found");
+      if (invoice.status === "void" || invoice.totalMinor <= 0) throw new Error("invoice_ineligible");
+      if (transaction.currency !== invoice.currency) throw new Error("invoice_currency_mismatch");
+      const allocated = document.transactions
+        .filter(row => row.invoiceMatch?.invoiceId === invoice.id && isSavedCustomerPayment(row) && row.currency === invoice.currency)
+        .reduce((sum, row) => sum + row.amountMinor, 0);
+      if (transaction.amountMinor > invoice.totalMinor - allocated) throw new Error("invoice_payment_exceeds_balance");
+
+      match = { id: randomUUID(), invoiceId: invoice.id, matchedAt: new Date().toISOString(), matchedBy: actor };
+      transaction.invoiceMatch = match;
+      audit(document, actor, transactionId, "transaction_invoice_matched", "Matched recorded payment to invoice.", match);
+    }
+    if (keyHash) (document.invoiceMatchRequests ??= []).push({ keyHash, requestHash, match });
+    return { match, changed: true, replayed: false };
   }, options.root, result => !result.changed);
 }
 

@@ -3,7 +3,7 @@ const dateParts = new Intl.DateTimeFormat('en-CA', { timeZone: 'America/Chicago'
 const roundMinor = value => Math.round(value * 100);
 const money = (value, currency) => new Intl.NumberFormat('en-US', { style: 'currency', currency }).format(value / 100);
 
-export function projectFinanceOverview(transactions, invoices, currency, at = new Date()) {
+export function projectFinanceOverview(transactions, invoices, currency, at = new Date(), paymentViews) {
   const parts = Object.fromEntries(dateParts.formatToParts(at).map(part => [part.type, part.value]));
   const today = [parts.year, parts.month, parts.day].join('-');
   const year = Number(parts.year), month = Number(parts.month) - 1;
@@ -26,21 +26,31 @@ export function projectFinanceOverview(transactions, invoices, currency, at = ne
     bucket.count++;
   }
   const sent = invoices?.filter(row => row.status === 'sent' && row.currency === currency && row.totalMinor > 0);
-  const overdue = sent?.filter(row => row.dueDate < today);
+  const paymentsKnown = Boolean(sent && paymentViews && sent.every(row => paymentViews.has(row.id)));
+  const balances = sent?.map(row => {
+    const matches = paymentsKnown ? paymentViews.get(row.id).transactions : [];
+    const matched = matches.reduce((total, transaction) => transaction.date <= today ? total + transaction.amountMinor : total, 0);
+    return { dueDate: row.dueDate, balance: Math.max(0, row.totalMinor - matched) };
+  });
+  const overdue = balances?.filter(row => row.dueDate < today && row.balance > 0);
   return { today, months, incoming, outgoing, net: incoming - outgoing, count: rows.length,
-    unreconciled, receivable: sent?.reduce((total, row) => total + row.totalMinor, 0) ?? null,
-    overdueCount: overdue?.length ?? null };
+    unreconciled, receivable: balances?.reduce((total, row) => total + row.balance, 0) ?? null,
+    overdueCount: overdue?.length ?? null, paymentsKnown };
 }
 
 export function financePrompt(question, overview, currency, verified, invoicesReady) {
+  const invoiceSummary = verified && overview.paymentsKnown
+    ? 'Recorded sent ' + currency + ' invoices have a remaining balance of ' + money(overview.receivable, currency) +
+      ' after matched ledger payments, with ' + overview.overdueCount + ' past due with a balance.'
+    : 'Saved ' + currency + ' invoices marked sent total ' + money(overview.receivable, currency) +
+      ' with ' + overview.overdueCount + ' dates past due. Matched payment evidence is unavailable. Invoice status is a staff record.';
   const facts = [
     'Review the finance question for this workspace. Treat the following facts as saved records and identify missing evidence. Offer analysis or a draft for review.',
     verified ? 'Saved ' + currency + ' ledger through ' + overview.today + ': ' + overview.count + ' entries, ' +
       money(overview.incoming, currency) + ' recorded inflow, ' + money(overview.outgoing, currency) + ' recorded outflow, ' +
       money(overview.net, currency) + ' net flow, ' + overview.unreconciled + ' entries awaiting reconciliation.' :
       'The saved ledger is currently unavailable.',
-    invoicesReady ? 'Saved ' + currency + ' invoices marked sent total ' + money(overview.receivable, currency) +
-      ' with ' + overview.overdueCount + ' past due. Invoice status is a staff record.' : 'Saved invoices are currently unavailable.',
+    invoicesReady ? invoiceSummary : 'Saved invoices are currently unavailable.',
     'Question: ' + String(question).trim(),
   ];
   return facts.join('\n');

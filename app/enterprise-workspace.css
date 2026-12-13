@@ -480,6 +480,40 @@ html[data-command-os="2040"] body .phantom.command-os-enabled .dashboard-brief-m
 @media (max-width: 440px) {
   .invoice-composer-details { grid-template-columns: minmax(0, 1fr); }
 }
+.invoice-payment-evidence {
+  display: grid; gap: 8px; padding: 12px; margin: 12px 0;
+  border: 1px solid var(--pf-workspace-line, var(--line)); border-radius: 8px;
+}
+.invoice-payment-evidence p { margin: 0; }
+.invoice-payment-label { font-weight: 700; }
+.invoice-payment-evidence dl, .invoice-payment-evidence ul {
+  display: grid; gap: 6px; min-width: 0; padding: 0; margin: 0;
+}
+.invoice-payment-evidence dl > div, .invoice-payment-evidence li {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px;
+  align-items: baseline; overflow-wrap: anywhere;
+}
+.invoice-payment-evidence dd { margin: 0; font-weight: 700; }
+.invoice-payment-evidence :is(dd, strong) { font-variant-numeric: tabular-nums; }
+.invoice-payment-evidence li { border-top: 1px solid var(--pf-workspace-line, var(--line)); padding-top: 8px; }
+.invoice-payment-evidence li small { grid-column: 1 / -1; }
+.invoice-match-control {
+  display: flex; flex-wrap: wrap; align-items: baseline; gap: 5px 8px; min-width: 0; margin-top: 4px;
+}
+.invoice-match-control :is(span, p) { overflow-wrap: anywhere; }
+.invoice-match-control > span { font-size: 12px; }
+.invoice-match-control .btn { min-height: 34px; }
+form.invoice-match-control { display: grid; max-width: 440px; }
+.invoice-match-control label { display: grid; gap: 4px; min-width: 0; font-size: 13px; }
+.invoice-match-control select {
+  box-sizing: border-box; width: 100%; min-width: 0; min-height: 36px; padding: 5px 8px;
+  border: 1px solid var(--pf-workspace-line, var(--line)); border-radius: 6px;
+  color: var(--pf-workspace-text, var(--ink)); background: var(--pf-workspace-canvas, #141416); font: inherit;
+}
+.invoice-match-control p { width: 100%; margin: 0; font-size: 13px; }
+.invoice-match-control select:focus-visible {
+  outline: 2px solid var(--pf-workspace-accent, #ff5a64); outline-offset: 2px;
+}
 .finance-management > summary { cursor: pointer; font-weight: 650; }
 .finance-management[open] > summary { margin-bottom: 14px; }
 .finance-cash-legend { display: flex; gap: 14px; font-size: 12px; color: #bac8d7; }

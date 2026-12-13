@@ -152,10 +152,10 @@ const transactions = [
   tx('2026-12-10', 900), tx('2026-12-08', 250, 'EUR'),
 ];
 const invoices = [
-  { status: 'sent', currency: 'USD', totalMinor: 23000, dueDate: '2026-12-08' },
-  { status: 'sent', currency: 'USD', totalMinor: 2000, dueDate: '2026-12-09' },
-  { status: 'paid', currency: 'USD', totalMinor: 99000, dueDate: '2026-12-03' },
-  { status: 'sent', currency: 'EUR', totalMinor: 45000, dueDate: '2026-12-08' },
+  { id: 'one', status: 'sent', currency: 'USD', totalMinor: 23000, dueDate: '2026-12-08' },
+  { id: 'two', status: 'sent', currency: 'USD', totalMinor: 2000, dueDate: '2026-12-09' },
+  { id: 'old-paid', status: 'paid', currency: 'USD', totalMinor: 99000, dueDate: '2026-12-03' },
+  { id: 'eur', status: 'sent', currency: 'EUR', totalMinor: 45000, dueDate: '2026-12-08' },
 ];
 const overview = projectFinanceOverview(transactions, invoices, 'USD', t);
 assert.equal(overview.today, '2026-12-09');
@@ -170,4 +170,18 @@ assert.match(financePrompt('Review cash flow', overview, 'USD', true, true), /\$
 assert.equal(projectFinanceOverview(transactions, null, 'EUR', t).receivable, null);
 assert.equal(projectFinanceOverview(transactions, invoices, 'EUR', t).net, 25000);
 assert.match(financePrompt('Review cash flow', overview, 'USD', false, false), /ledger is currently unavailable/);
+assert.equal(overview.paymentsKnown, false);
+assert.match(financePrompt('Review cash flow', overview, 'USD', true, true), /Matched payment evidence is unavailable/);
+const paymentViews = new Map([
+  ['one', { transactions: [{ date: '2026-12-08', amountMinor: 23000 }] }],
+  ['two', { transactions: [{ date: '2026-12-09', amountMinor: 500 }, { date: '2026-12-10', amountMinor: 1500 }] }],
+  ['old-paid', { transactions: [{ date: '2026-12-09', amountMinor: 3000 }] }],
+]);
+const matchedOverview = projectFinanceOverview(transactions, invoices, 'USD', t, paymentViews);
+assert.equal(matchedOverview.paymentsKnown, true);
+assert.equal(matchedOverview.receivable, 1500);
+assert.equal(matchedOverview.overdueCount, 0);
+assert.equal(matchedOverview.net, overview.net);
+assert.match(financePrompt('Review cash flow', matchedOverview, 'USD', true, true), /\$15\.00 after matched ledger payments/);
+assert.equal(projectFinanceOverview(transactions, invoices, 'EUR', t, paymentViews).paymentsKnown, false);
 console.log('ChicagoShots growth windows, source gaps, currency totals, and finance prompt verified.');

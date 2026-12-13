@@ -685,6 +685,7 @@ import {
   publicFinanceLedger,
   reconcileFinanceTransaction,
   saveFinanceReceiptReference,
+  setFinanceInvoiceMatch,
   voidFinanceTransaction,
 } from "./finance/finance-ledger-store.js";
 import {
@@ -850,6 +851,12 @@ const FinanceReceiptReferenceSchema = z.object({
   expected_receipt_id: z.string().uuid().nullable(),
   reference: z.string().trim().min(1).max(200),
   url: z.string().trim().max(2048).nullable(),
+}).strict();
+const FinanceInvoiceMatchSchema = z.object({
+  tenant_id: z.string().min(1).max(80).regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/u),
+  invoice_id: z.string().trim().min(1).max(90).nullable(),
+  expected_match_id: z.string().uuid().nullable(),
+  request_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.:-]{0,119}$/u).optional(),
 }).strict();
 const FinanceTransactionCreateSchema = z.object({
   tenant_id: z.string().trim().max(80).optional(),
@@ -1962,6 +1969,50 @@ app.patch("/api/finance/transactions/:transactionId/receipt", async (request, re
     if (reason === "invalid_receipt_reference") return reply.status(400).send({ ok: false, error: "Enter a receipt reference of up to 200 characters." });
     if (reason === "invalid_receipt_url") return reply.status(400).send({ ok: false, error: "Use an HTTPS receipt link without a username or password." });
     return reply.status(503).send({ ok: false, error: "The receipt reference could not be confirmed. Refresh the ledger to check before retrying." });
+  }
+});
+
+app.patch("/api/finance/transactions/:transactionId/invoice-match", async (request, reply) => {
+  reply.header("Cache-Control", "private, no-store");
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const params = FinanceTransactionParamsSchema.safeParse(request.params ?? {});
+  const parsed = FinanceInvoiceMatchSchema.safeParse(request.body ?? {});
+  if (!params.success || !parsed.success) return reply.status(400).send({ ok: false, error: "Check the saved invoice and payment match details." });
+  const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
+  if (tenantId !== parsed.data.tenant_id || !canManageWorkspaceModules(session, tenantId)) {
+    return reply.status(403).send({ ok: false, error: "Owner or admin access is required to match recorded payments." });
+  }
+  try {
+    const result = await setFinanceInvoiceMatch({
+      tenantId, actor: session.userId || session.id, transactionId: params.data.transactionId,
+      invoiceId: parsed.data.invoice_id, expectedMatchId: parsed.data.expected_match_id, requestId: parsed.data.request_id,
+    });
+    return {
+      ok: true, tenant_id: tenantId, match: result.result.match, replayed: result.result.replayed,
+      document: publicFinanceLedger(result.document), ...workspaceRecordSafety,
+    };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "";
+    switch (reason) {
+      case "transaction_not_found":
+        return reply.status(404).send({ ok: false, error: "Saved transaction not found." });
+      case "invoice_not_found":
+        return reply.status(404).send({ ok: false, error: "Saved invoice not found." });
+      case "invoice_match_request_conflict":
+      case "invoice_match_conflict":
+        return reply.status(409).send({ ok: false, error: "The payment match changed. Refresh the ledger before editing again." });
+      case "invoice_payment_ineligible":
+        return reply.status(409).send({ ok: false, error: "Choose a recorded sales or service payment with a positive amount." });
+      case "invoice_ineligible":
+        return reply.status(409).send({ ok: false, error: "Choose a non-void saved invoice with a positive total." });
+      case "invoice_currency_mismatch":
+        return reply.status(409).send({ ok: false, error: "The payment and invoice use different currencies." });
+      case "invoice_payment_exceeds_balance":
+        return reply.status(409).send({ ok: false, error: "This payment exceeds the invoice’s unmatched balance." });
+      default:
+        return reply.status(503).send({ ok: false, error: "The invoice match could not be confirmed. Refresh the ledger before retrying." });
+    }
   }
 });
 
