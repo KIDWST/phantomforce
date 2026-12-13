@@ -142,6 +142,20 @@ assert.doesNotMatch(footballActivity({ ...footballWebsite, football_coverage: { 
   /data-cs-football-activity/u, 'The dedicated views cannot exceed the corresponding journal total');
 assert.doesNotMatch(footballActivity({ ...footballWebsite, tenant_id: 'other-workspace', football_coverage: footballPage }, null),
   /data-cs-football-activity/u, 'A foreign website source cannot reveal the football row');
+const basketballActivity = (browser, requests, footballRequests = 0) => run(
+  'siteMarkup(' + JSON.stringify(browser) + ', 0, 0, 0, ' + JSON.stringify(footballRequests) + ', ' + JSON.stringify(requests) + ')');
+assert.doesNotMatch(basketballActivity(footballWebsite, 0), /data-cs-basketball-activity/u,
+  'A verified empty count stays quiet until real basketball traffic or a saved request arrives');
+assert.match(basketballActivity(null, 1), /Basketball page views<\/dt><dd data-unavailable>Unavailable<\/dd>[\s\S]*Saved requests from Basketball landing<\/dt><dd>1/u);
+const measuredBasketball = { ...footballWebsite, football_coverage: footballPage,
+  basketball_coverage: { page_views: 0, cta_clicks: 2, at_capacity: true } };
+assert.match(basketballActivity(measuredBasketball, 0, 3),
+  /Saved requests from Football landing<\/dt><dd>3<\/dd>[\s\S]*Basketball page views<\/dt><dd>0<\/dd>[\s\S]*Basketball booking link clicks<\/dt><dd>2<\/dd>[\s\S]*Saved requests from Basketball landing<\/dt><dd>0<\/dd>/u);
+assert.match(basketballActivity(measuredBasketball, undefined),
+  /Saved requests from Basketball landing<\/dt><dd data-unavailable>Unavailable/u);
+assert.doesNotMatch(basketballActivity({ ...measuredBasketball, basketball_coverage: { page_views: 0, cta_clicks: 4, at_capacity: false } }, 0),
+  /data-cs-basketball-activity/u, 'A dedicated basketball count cannot exceed the site total');
+assert.doesNotMatch(basketballActivity({ ...measuredBasketball, tenant_id: 'other-workspace' }, 0), /data-cs-basketball-activity/u);
 for (const invalid of [
   { home_views: null, clicks: 0, at_capacity: false }, { home_views: 16, clicks: 2, at_capacity: false },
   { home_views: 3, clicks: 50001, at_capacity: false }, { home_views: 3, clicks: 2.5, at_capacity: false },

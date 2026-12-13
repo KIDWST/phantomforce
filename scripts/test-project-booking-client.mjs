@@ -32,6 +32,9 @@ export async function runProjectBookingClientChecks() {
   raw.submissions[0].sourceEvidence={...recordedSource,landingPath:'/sports/football-coverage'};
   const footballLanding=projectBookingSettingsView(raw,tenant).submissions[0].sourceEvidence.landingPath;
   check(PROJECT_BOOKING_LANDING_LABELS[footballLanding]==='Football coverage','The canonical football landing has a public-facing source label in Requests.');
+  raw.submissions[0].sourceEvidence={...recordedSource,landingPath:'/sports/basketball-coverage'};
+  const basketballLanding=projectBookingSettingsView(raw,tenant).submissions[0].sourceEvidence.landingPath;
+  check(PROJECT_BOOKING_LANDING_LABELS[basketballLanding]==='Basketball coverage','The canonical basketball landing has a source label in Requests.');
   raw.submissions[0].sourceEvidence={campaign:'<script>',source:'email',medium:'',landingPath:'/sports?private=1'};
   const projected=projectBookingSettingsView(raw,tenant).submissions[0].sourceEvidence;
   check(projected?.source==='email'&&!projected.campaign&&!projected.landingPath,'Unsafe optional labels and noncanonical URLs cannot enter the saved request view.');

@@ -1,5 +1,5 @@
-import { financeReceiptAttachmentView, readFinanceReceiptFile } from "./financeledger.js?v=phantom-live-20261213-386";
-import { invoicePaidByMatches } from "./invoice-payments.js?v=phantom-live-20261213-386";
+import { financeReceiptAttachmentView, readFinanceReceiptFile } from "./financeledger.js?v=phantom-live-20261213-387";
+import { invoicePaidByMatches } from "./invoice-payments.js?v=phantom-live-20261213-387";
 
 const currencyPattern = /^[A-Z]{3}$/u;
 const datePattern = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/u;

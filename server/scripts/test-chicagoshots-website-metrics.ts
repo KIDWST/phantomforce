@@ -16,6 +16,7 @@ const dir = await mkdtemp(join(base, 'cs-metrics-'));
 const file = join(dir, 'events.json'), trendsFile = join(dir, 'trends.json'), openingFile = join(dir, 'opening.json');
 const elginFile = join(dir, 'elgin.json'), elginPage = '/sports/elgin-steelers-playoffs';
 const footballPage = '/sports/football-coverage';
+const basketballPage = '/sports/basketball-coverage';
 const priorFile = process.env.PHANTOMFORCE_CHICAGOSHOTS_WEBSITE_FILE;
 process.env.PHANTOMFORCE_CHICAGOSHOTS_WEBSITE_FILE = file;
 const now = new Date('2026-11-06T12:00:00Z');
@@ -37,6 +38,7 @@ try {
   assert.equal(missing.sports_opening, null, 'Missing storage does not establish zero opening clicks.');
   assert.equal(missing.elgin_film, null, 'Missing storage does not establish zero Elgin activity.');
   assert.equal(missing.football_coverage, null, 'Missing storage does not establish zero football coverage activity.');
+  assert.equal(missing.basketball_coverage, null, 'Missing storage does not establish basketball coverage activity.');
   assert.equal(missing.page_views, 0, 'Legacy aggregate remains compatible on missing storage.');
 
   const first = event();
@@ -212,6 +214,30 @@ try {
   await writeFile(elginFile, document([footballClick]));
   assert.deepEqual((await websiteMetrics(elginFile, at)).football_coverage, { page_views: 0, cta_clicks: 1, at_capacity: false });
 
+  const basketballView = { ...saved('2026-12-03T00:00:00.000Z'), page: basketballPage };
+  const basketballClick = { ...saved('2026-12-20T12:00:00.000Z', 'cta_click'), page: basketballPage };
+  const basketballBackground = [
+    ...footballBackground, footballView, footballClick,
+    { ...saved('2026-12-02T23:59:59.999Z'), page: basketballPage },
+    { ...saved('2027-01-02T00:00:00.001Z', 'cta_click'), page: basketballPage },
+    { ...saved('2026-12-21T12:00:00.000Z', 'inquiry_start'), page: basketballPage },
+  ];
+  await writeFile(elginFile, document(basketballBackground));
+  assert.equal((await websiteMetrics(elginFile, at)).basketball_coverage, null,
+    'Old or future events and other signals do not establish basketball activity.');
+  await writeFile(elginFile, document([...basketballBackground, basketballView, basketballClick]));
+  const measuredBasketball = await websiteMetrics(elginFile, at);
+  assert.deepEqual(measuredBasketball.basketball_coverage, { page_views: 1, cta_clicks: 1, at_capacity: false });
+  assert.deepEqual(measuredBasketball.football_coverage, footballMeasured.football_coverage);
+  assert.deepEqual(measuredBasketball.sports_page, footballMeasured.sports_page);
+  assert.deepEqual(measuredBasketball.elgin_film, footballMeasured.elgin_film);
+  assert.equal(measuredBasketball.page_views, footballMeasured.page_views + 1);
+  assert.equal(measuredBasketball.cta_clicks, footballMeasured.cta_clicks + 1);
+  const basketballDaily = (await readChicagoShotsWebsiteSeries(elginFile, at)).days.find(row => row.date === '2026-12-20');
+  assert.equal(basketballDaily?.counts.cta_click, 3, 'All three dedicated landing clicks enter the established daily series.');
+  await writeFile(elginFile, document([basketballClick]));
+  assert.deepEqual((await websiteMetrics(elginFile, at)).basketball_coverage, { page_views: 0, cta_clicks: 1, at_capacity: false });
+
   const limited = Array.from({ length: CHICAGOSHOTS_WEBSITE_LIMITS.events }, (_, index) => ({
     ...sportsClick, id: '00000000-0000-4000-8000-' + index.toString(16).padStart(12, '0'),
   }));
@@ -311,6 +337,29 @@ try {
     assert.equal(accepted.json().recorded, recorded);
     assert.equal(accepted.json().football_coverage, undefined);
   }
+  const httpBasketballView = { ...event(), page: basketballPage, campaign: 'private_basketball_http' };
+  const httpBasketballClick = { ...event('cta_click'), page: basketballPage };
+  for (const page of [basketballPage + '/', basketballPage + '/index.html', basketballPage + '/private-child',
+    basketballPage + '-other', basketballPage + '?secret=hidden']) {
+    const rejected = await app.inject({ method: 'POST', url: publicRoute, headers, payload: { ...httpBasketballView, page } });
+    assert.equal(rejected.statusCode, 400, 'Only the exact normalized basketball event page is accepted.');
+  }
+  const foreignBasketball = await app.inject({ method: 'POST', url: publicRoute,
+    headers: { ...headers, origin: 'https://chicagoshots.com.example.invalid' }, payload: httpBasketballView });
+  assert.equal(foreignBasketball.statusCode, 403);
+  const privateBasketball = await app.inject({ method: 'POST', url: publicRoute,
+    headers, payload: { ...httpBasketballView, customerEmail: 'not-recorded@example.invalid' } });
+  assert.equal(privateBasketball.statusCode, 400);
+  const optOutBasketball = await app.inject({ method: 'POST', url: publicRoute,
+    headers: { ...headers, dnt: '1' }, payload: httpBasketballView });
+  assert.equal(optOutBasketball.statusCode, 202);
+  assert.equal(optOutBasketball.json().recorded, false);
+  for (const [payload, recorded] of [[httpBasketballView, true], [httpBasketballClick, true], [httpBasketballClick, false]] as const) {
+    const accepted = await app.inject({ method: 'POST', url: publicRoute, headers, remoteAddress: openingRemoteAddress, payload });
+    assert.equal(accepted.statusCode, 202);
+    assert.equal(accepted.json().recorded, recorded);
+    assert.equal(accepted.json().basketball_coverage, undefined);
+  }
   const duplicate = { ...event(), page: '/sports' };
   for (let count = 0; count < 300; count++) {
     const accepted = await app.inject({ method: 'POST', url: publicRoute, headers, payload: duplicate });
@@ -329,10 +378,13 @@ try {
     assert.deepEqual(readable.json().sports_opening, { home_views: 1, clicks: 1, at_capacity: false });
     assert.deepEqual(readable.json().elgin_film, { page_views: 1, cta_clicks: 1, at_capacity: false });
     assert.deepEqual(readable.json().football_coverage, { page_views: 1, cta_clicks: 1, at_capacity: false });
-    for (const rawEvent of [duplicate, httpOpeningView, httpOpeningClick, httpElginView, httpElginClick, httpFootballView, httpFootballClick]) {
+    assert.deepEqual(readable.json().basketball_coverage, { page_views: 1, cta_clicks: 1, at_capacity: false });
+    for (const rawEvent of [duplicate, httpOpeningView, httpOpeningClick, httpElginView, httpElginClick,
+      httpFootballView, httpFootballClick, httpBasketballView, httpBasketballClick]) {
       assert.ok(!readable.body.includes(rawEvent.id) && !readable.body.includes(rawEvent.session));
     }
-    assert.ok(!readable.body.includes(httpOpeningView.campaign) && !readable.body.includes(httpElginView.campaign) && !readable.body.includes(httpFootballView.campaign));
+    assert.ok(!readable.body.includes(httpOpeningView.campaign) && !readable.body.includes(httpElginView.campaign)
+      && !readable.body.includes(httpFootballView.campaign) && !readable.body.includes(httpBasketballView.campaign));
     assert.equal('events' in readable.json(), false);
   }
   await writeFile(file, 'corrupt fixture');

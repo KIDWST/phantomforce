@@ -16,10 +16,11 @@ const activityDays = 14;
 const sportsOpeningClick = 'sports_opening_click';
 const elginFilmPage = '/sports/elgin-steelers-playoffs';
 const footballCoveragePage = '/sports/football-coverage';
+const basketballCoveragePage = '/sports/basketball-coverage';
 const websiteEventShape=z.object({
   id:z.string().uuid(),session:z.string().uuid(),
   event:z.enum([...CHICAGOSHOTS_WEBSITE_SIGNALS, sportsOpeningClick]),
-  page:z.enum(['/','/sports',elginFilmPage,footballCoveragePage,'/events','/podcasts','/weddings']),
+  page:z.enum(['/','/sports',elginFilmPage,footballCoveragePage,basketballCoveragePage,'/events','/podcasts','/weddings']),
   source:z.enum(['direct','instagram','facebook','tiktok','youtube','linkedin','google','email','referral','other']),
   campaign:z.string().max(80).regex(/^[a-zA-Z0-9_-]*$/).default(''),
   sports_opening_available: z.literal(true).optional(),
@@ -152,8 +153,10 @@ export async function websiteMetrics(file?: string, now = new Date()) {
   const sportsPage = { page_views: 0, cta_clicks: 0, at_capacity: source.atCapacity };
   const elginFilm = { ...sportsPage };
   const footballCoverage = { ...sportsPage };
+  const basketballCoverage = { ...sportsPage };
   const pageTotals: Partial<Record<WebsiteEvent['page'], typeof sportsPage>> = {
-    '/sports': sportsPage, [elginFilmPage]: elginFilm, [footballCoveragePage]: footballCoverage,
+    '/sports': sportsPage, [elginFilmPage]: elginFilm,
+    [footballCoveragePage]: footballCoverage, [basketballCoveragePage]: basketballCoverage,
   };
   let homeViewsWithSportsLink = 0;
   let sportsOpeningClicks = 0;
@@ -197,6 +200,7 @@ export async function websiteMetrics(file?: string, now = new Date()) {
     sports_page: source.present ? sportsPage : null,
     elgin_film: elginFilm.page_views > 0 || elginFilm.cta_clicks > 0 ? elginFilm : null,
     football_coverage: footballCoverage.page_views > 0 || footballCoverage.cta_clicks > 0 ? footballCoverage : null,
+    basketball_coverage: basketballCoverage.page_views > 0 || basketballCoverage.cta_clicks > 0 ? basketballCoverage : null,
     sports_opening: sportsOpening,
     activity,
   };

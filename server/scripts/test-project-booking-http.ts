@@ -42,7 +42,7 @@ try {
     r.headers["access-control-allow-origin"] === publicHeaders.origin &&
     !(await readdir(root)).some(n => n.endsWith(".json")), "anonymous receipt lookup reports an empty journal and does not initialize it");
   r = await app.inject({ url: summaryPath, headers: privateHeaders });
-  assert.deepEqual(r.json(), { ok: true, tenant_id: actor.tenantId, canManage: true, counts: { newSubmissions: 0, totalSubmissions: 0, sportsLandingSubmissions: 0, sportsDateRangeSubmissions: 0, sportsMultiDateSubmissions: 0, footballCoverageLandingSubmissions: 0 } }); checks++;
+  assert.deepEqual(r.json(), { ok: true, tenant_id: actor.tenantId, canManage: true, counts: { newSubmissions: 0, totalSubmissions: 0, sportsLandingSubmissions: 0, sportsDateRangeSubmissions: 0, sportsMultiDateSubmissions: 0, footballCoverageLandingSubmissions: 0, basketballCoverageLandingSubmissions: 0 } }); checks++;
   check(r.statusCode === 200 && r.headers["cache-control"] === "private, no-store" && r.headers["x-content-type-options"] === "nosniff",
     "verified empty request count stays private and uncacheable");
   check(!(await readdir(root)).some(n => n.endsWith(".json")), "empty summary read doesn't initialize the journal");
@@ -54,7 +54,7 @@ try {
   check(!r.body.includes(body.answers.name) && !r.body.includes(body.answers.email) && !r.body.includes(body.answers.project_brief), "public acknowledgement contains no private answers");
   check(!r.body.includes("sourceEvidence") && !r.body.includes("winter_sports") && !r.body.includes("instagram")
     && !r.body.includes("sportsLandingSubmissions") && !r.body.includes("sportsDateRangeSubmissions") && !r.body.includes("sportsMultiDateSubmissions")
-    && !r.body.includes("footballCoverageLandingSubmissions"),
+    && !r.body.includes("footballCoverageLandingSubmissions") && !r.body.includes("basketballCoverageLandingSubmissions"),
     "public receipt does not disclose attribution or aggregate counts");
   const filename = join(root, (await readdir(root)).find(n => /^project-booking_.*\.json$/u.test(n))!), bytes = await readFile(filename);
   check(!bytes.toString().includes(body.answers.email), "actual HTTP write encrypted");
@@ -65,7 +65,7 @@ try {
   r = await app.inject({ url: summaryPath + "?offset=1", headers: privateHeaders });
   check(r.statusCode === 400 && !Object.hasOwn(r.json(), "counts"), "summary rejects a paginated read");
   r = await app.inject({ url: summaryPath, headers: privateHeaders });
-  assert.deepEqual(r.json(), { ok: true, tenant_id: actor.tenantId, canManage: true, counts: { newSubmissions: 1, totalSubmissions: 1, sportsLandingSubmissions: 1, sportsDateRangeSubmissions: 1, sportsMultiDateSubmissions: 0, footballCoverageLandingSubmissions: 0 } }); checks++;
+  assert.deepEqual(r.json(), { ok: true, tenant_id: actor.tenantId, canManage: true, counts: { newSubmissions: 1, totalSubmissions: 1, sportsLandingSubmissions: 1, sportsDateRangeSubmissions: 1, sportsMultiDateSubmissions: 0, footballCoverageLandingSubmissions: 0, basketballCoverageLandingSubmissions: 0 } }); checks++;
   check(r.statusCode === 200 && (await readFile(filename)).equals(bytes), "new request count returns only counts and leaves the journal unchanged");
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: { ...body, startedAt: now - 172800000 } }); check(r.statusCode === 200 && r.json().submission.id === receipt.submission.id && (await readFile(filename)).equals(bytes), "exact old HTTP retry preserves original receipt and bytes");
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: { ...body, answers: { ...body.answers, project_brief: "Changed brief" } } }); check(r.statusCode === 409 && r.json().code === "PROJECT_BOOKING_CONFLICT", "meaningful edited retry conflicts");
@@ -99,7 +99,7 @@ try {
   const reviewed = await ui.stage(id, { expectedVersion: 1, requestId: randomBytes(32).toString("base64url"), stage: "reviewing" });
   check(reviewed.submissions.find((s: any) => s.id === id).stage === "reviewing", "original request moved into review");
   r = await app.inject({ url: summaryPath, headers: privateHeaders });
-  assert.deepEqual(r.json().counts, { newSubmissions: 0, totalSubmissions: 1, sportsLandingSubmissions: 1, sportsDateRangeSubmissions: 1, sportsMultiDateSubmissions: 0, footballCoverageLandingSubmissions: 0 }); checks++;
+  assert.deepEqual(r.json().counts, { newSubmissions: 0, totalSubmissions: 1, sportsLandingSubmissions: 1, sportsDateRangeSubmissions: 1, sportsMultiDateSubmissions: 0, footballCoverageLandingSubmissions: 0, basketballCoverageLandingSubmissions: 0 }); checks++;
   const staged = await ui.stage(id, { expectedVersion: 2, requestId: randomBytes(32).toString("base64url"), stage: "qualified" }); check(staged.submissions.find((s: any) => s.id === id).stage === "qualified", "actual owner records review stage without reserving dates");
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: body }); check(r.json().submission.status === "requested" && !r.body.includes("booked"), "manual owner stage never turns original public receipt into provider confirmation");
   role = "member"; r = await app.inject({ url: privatePath, headers: privateHeaders }); check(r.statusCode === 403 && !r.body.includes(body.answers.email), "current role revocation purges private list"); role = "owner";
@@ -132,6 +132,7 @@ try {
   if (!current.published.enabled) await ui.pause(true, current.version);
   const form = (await app.inject({ url: publicPath })).json().form;
   const footballPath = "/sports/football-coverage";
+  const basketballPath = "/sports/basketball-coverage";
   const cases = [
     { key: "legacy-no-source", attribution: undefined, evidence: undefined },
     { key: "unknown-first-party-path", attribution: { campaignTag: "lead name", utmSource: "answer@example.test",
@@ -158,12 +159,23 @@ try {
       "https://chicagoshots.com.evil.example" + footballPath + "/",
       "https://chicagoshots.com:4141" + footballPath + "/",
     ].map((landingUrl, index) => ({ key: "unapproved-football-source-" + index, attribution: { landingUrl }, evidence: undefined })),
+    { key: "basketball-trailing-slash", attribution: { landingUrl: "https://chicagoshots.com" + basketballPath + "/" },
+      evidence: { campaign: "", source: "", medium: "", landingPath: basketballPath } },
+    { key: "basketball-index-alias", attribution: { landingUrl: "https://www.chicagoshots.com" + basketballPath + "/index.html?private=basketball-tracking#sample" },
+      evidence: { campaign: "", source: "", medium: "", landingPath: basketballPath } },
+    ...[
+      "https://chicagoshots.com" + basketballPath + "-private-variant",
+      "https://chicagoshots.com" + basketballPath + "/private-basketball-child",
+      "https://chicagoshots.com.evil.example" + basketballPath + "/",
+      "https://chicagoshots.com:4141" + basketballPath + "/",
+    ].map((landingUrl, index) => ({ key: "unapproved-basketball-source-" + index, attribution: { landingUrl }, evidence: undefined })),
   ];
   const fixtureIds = new Map<string, string>();
   for (const fixture of cases) {
     const response = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders,
       remoteAddress: "198.51.100.21", payload: { ...body, attribution: fixture.attribution, idempotencyKey: fixture.key, formVersion: form.version, formDigest: form.digest } });
-    check(response.statusCode === 201 && !response.body.includes("sourceEvidence") && !response.body.includes("footballCoverageLandingSubmissions"),
+    check(response.statusCode === 201 && !response.body.includes("sourceEvidence") && !response.body.includes("footballCoverageLandingSubmissions")
+      && !response.body.includes("basketballCoverageLandingSubmissions"),
       "public receipt shape remains unchanged for " + fixture.key);
     fixtureIds.set(fixture.key, response.json().submission.id);
   }
@@ -173,7 +185,8 @@ try {
   check(listResponse.statusCode === 200 && !listResponse.body.includes("private-synthetic-path") && !listResponse.body.includes("answer@example.test")
     && !listResponse.body.includes("outside.example") && !listResponse.body.includes("evil.example")
     && !listResponse.body.includes("private-film-child") && !listResponse.body.includes("film-inquiry")
-    && !listResponse.body.includes("private-football-child") && !listResponse.body.includes("private-variant") && !listResponse.body.includes("hidden-football"),
+    && !listResponse.body.includes("private-football-child") && !listResponse.body.includes("private-variant") && !listResponse.body.includes("hidden-football")
+    && !listResponse.body.includes("private-basketball-child") && !listResponse.body.includes("basketball-tracking"),
     "unsafe labels, URLs and unknown path text are absent from private list");
   for (const fixture of cases) {
     const fixtureId = fixtureIds.get(fixture.key);
@@ -206,8 +219,8 @@ try {
   const beforeRange = await readCounts();
   // Every source fixture supplied two dates; non-Sports landing paths and missing attribution still count.
   check(beforeRange.sportsDateRangeSubmissions === cases.length + 3 && beforeRange.sportsLandingSubmissions === 4 &&
-    beforeRange.footballCoverageLandingSubmissions === 2,
-    "Only the two approved football landings count as football; Elgin, Sports and dated requests retain their own counts");
+    beforeRange.footballCoverageLandingSubmissions === 2 && beforeRange.basketballCoverageLandingSubmissions === 2,
+    "Approved football and basketball landings count independently of other Sports requests");
   const homeRange = await rangePost("home", body.answers, "https://chicagoshots.com/");
   check(homeRange.statusCode === 201, "a Sports date range submitted from Home is saved");
   const afterHomeRange = await readCounts();
@@ -247,8 +260,9 @@ try {
     assert(sports);
     const cutoff = now - 30 * 86_400_000;
     const football = tx.doc.submissions.find(row => row.id === fixtureIds.get("football-index-alias"));
-    assert(football);
-    const windowRecords = [sports, football].flatMap(source => [cutoff, cutoff - 1, now + 1].map(createdAt => ({
+    const basketball = tx.doc.submissions.find(row => row.id === fixtureIds.get("basketball-index-alias"));
+    assert(football && basketball);
+    const windowRecords = [sports, football, basketball].flatMap(source => [cutoff, cutoff - 1, now + 1].map(createdAt => ({
       ...source,
       id: randomBytes(32).toString("base64url"),
       keyHash: randomBytes(32).toString("hex"),
@@ -260,18 +274,19 @@ try {
   check(expandedRows.json().counts.returnedSubmissions === 100 && expandedRows.json().counts.nextOffset === 100,
     "native request list remains paginated");
   // Source cases, seeded requests, and two submissions that committed before response races.
-  const requestedCount = cases.length + 1 + excluded.length + 101 + 6 + 2;
+  const requestedCount = cases.length + 1 + excluded.length + 101 + 9 + 2;
   const expectedSportsLanding = beforeRange.sportsLandingSubmissions + excluded.length + 1;
-  const expectedDateRanges = afterHomeRange.sportsDateRangeSubmissions + 2;
+  const expectedDateRanges = afterHomeRange.sportsDateRangeSubmissions + 3;
   const expectedFootballLanding = beforeRange.footballCoverageLandingSubmissions + 1;
+  const expectedBasketballLanding = beforeRange.basketballCoverageLandingSubmissions + 1;
   role = "admin";
   entitlement = false;
   r = await app.inject({ url: summaryPath, headers: privateHeaders });
   assert.deepEqual(r.json(), { ok: true, tenant_id: actor.tenantId, canManage: false,
     counts: { newSubmissions: requestedCount, totalSubmissions: requestedCount + 1,
       sportsLandingSubmissions: expectedSportsLanding, sportsDateRangeSubmissions: expectedDateRanges, sportsMultiDateSubmissions: 0,
-      footballCoverageLandingSubmissions: expectedFootballLanding } }); checks++;
-  check(r.statusCode === 200, "Sports and football measures include the exact cutoff and exclude older and future requests beyond the first page");
+      footballCoverageLandingSubmissions: expectedFootballLanding, basketballCoverageLandingSubmissions: expectedBasketballLanding } }); checks++;
+  check(r.statusCode === 200, "Sports coverage measures include the exact cutoff and exclude older and future requests beyond the first page");
   changeAtSend = true;
   r = await app.inject({ url: summaryPath, headers: privateHeaders });
   check(r.statusCode === 409 && r.json().code === "PROJECT_BOOKING_VIEW_CHANGED" && !Object.hasOwn(r.json(), "counts"),
