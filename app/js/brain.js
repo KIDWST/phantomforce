@@ -1,6 +1,6 @@
-import { currentTenantId, currentWs, session, wsName } from "./store.js?v=phantom-live-20261213-373";
-import { esc } from "./workspaces.js?v=phantom-live-20261213-373";
-import { renderOrganizationGraph } from "./orggraph.js?v=phantom-live-20261213-373";
+import { currentTenantId, currentWs, session, wsName } from "./store.js?v=phantom-live-20261213-374";
+import { esc } from "./workspaces.js?v=phantom-live-20261213-374";
+import { renderOrganizationGraph } from "./orggraph.js?v=phantom-live-20261213-374";
 
 const state = {
   loading: true,

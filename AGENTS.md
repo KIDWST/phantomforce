@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - ChicagoShots sports date-range demand (build374).** Studio counts saved Sports or athlete requests with a distinct first and last date over 30 days across all website entry pages. The Sports landing count and browser activity keep their existing meaning.
+
 - **December 13, 2026 - ChicagoShots quote email drafts (build373).** Prepare email uses the exact saved, open project quote version and the email on its verified ChicagoShots CRM contact. Review the recipient and terms, then open your mail app or copy the message. Sending from your mail app and recording the actual send are separate actions.
 
 - **December 13, 2026 - ChicagoShots homepage Sports link measurement (build372).** Studio shows observed opening-link clicks independently from Sports page visits, booking clicks and saved requests. Older traffic does not set the new count to zero.

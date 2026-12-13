@@ -34,6 +34,19 @@ function sourceEvidenceFields(attribution: ProjectSubmission["attribution"]) {
   return Object.values(evidence).some(Boolean) ? { sourceEvidence: evidence } : {};
 }
 
+const projectDateAnswer = z.string().date();
+
+function hasSportsDateRange(submission: ProjectSubmission) {
+  const answerFor = (role: "projectType" | "dateStart" | "dateEnd") => {
+    const field = submission.formSnapshot.fields.find(field => field.visible && field.role === role);
+    return field ? submission.answers[field.id] : undefined;
+  };
+  if (answerFor("projectType") !== "Sports or athlete") return false;
+  const start = projectDateAnswer.safeParse(answerFor("dateStart"));
+  const end = projectDateAnswer.safeParse(answerFor("dateEnd"));
+  return start.success && end.success && end.data > start.data;
+}
+
 const clientLinkCommand = z.object({
   expectedRevision: z.number().int().positive().safe(),
   formDigest: ProjectDigest,
@@ -74,15 +87,16 @@ export function createProjectBookingService(options: { store: ProjectBookingStor
       const submissions = tx.doc.submissions;
       const checkedAt = now();
       const cutoff = checkedAt - 30 * 86_400_000;
-      const sportsLandingSubmissions = submissions.filter(submission => {
+      const recentSubmissions = submissions.filter(submission => {
         const receivedAt = Date.parse(submission.createdAt);
-        return receivedAt >= cutoff && receivedAt <= checkedAt && sourceLandingPath(submission.attribution.landingUrl) === "/sports";
-      }).length;
+        return receivedAt >= cutoff && receivedAt <= checkedAt;
+      });
       return issue(tx, tx.doc, {
         counts: {
           newSubmissions: submissions.filter(submission => submission.stage === "new").length,
           totalSubmissions: submissions.length,
-          sportsLandingSubmissions,
+          sportsLandingSubmissions: recentSubmissions.filter(submission => sourceLandingPath(submission.attribution.landingUrl) === "/sports").length,
+          sportsDateRangeSubmissions: recentSubmissions.filter(hasSportsDateRange).length,
         },
       });
     }),

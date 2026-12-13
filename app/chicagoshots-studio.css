@@ -446,13 +446,12 @@
 .cs-site-metrics > div { display:grid; min-width:0; gap:3px; }
 .cs-site-metrics dt { color:var(--cs-muted); font-size:12px; }
 .cs-site-metrics dd { margin:0; color:var(--cs-cream); font-size:clamp(18px,2vw,24px); font-weight:680; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
-.cs-sports-activity { display:grid; gap:8px; min-width:0; padding-top:12px; border-top:1px solid var(--cs-line); container:cs-sports-activity / inline-size; }
+.cs-sports-activity { display:grid; gap:8px; min-width:0; padding-top:12px; border-top:1px solid var(--cs-line); }
 .cs-sports-activity h3 { font-size:14px; }
 .cs-sports-activity .cs-site-metrics > div { grid-template-rows:1fr auto; }
 .cs-sports-activity dd[data-unavailable] { color:var(--cs-muted); font-size:13px; }
-@container cs-sports-activity (min-width:30rem) {
-  .cs-sports-activity .cs-site-metrics { grid-template-columns:repeat(4,minmax(0,1fr)); }
-}
+.cs-sports-activity .cs-sports-traffic { grid-template-columns:repeat(3,minmax(0,1fr)); }
+.cs-sports-requests { padding-top:8px; border-top:1px solid var(--cs-line); }
 .cs-website-activity { display:grid; gap:8px; min-width:0; padding-top:12px; border-top:1px solid var(--cs-line); }
 .cs-website-activity h3 { font-size:14px; }
 .cs-website-activity-metrics { display:flex; flex-wrap:wrap; gap:5px; min-width:0; }

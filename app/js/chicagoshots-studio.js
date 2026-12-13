@@ -1,14 +1,14 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261213-373";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261213-373";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261213-373";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261213-373";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-373";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261213-373";
-import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261213-373";
-import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261213-373";
-import { mountChicagoShotsProjectOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261213-373";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-373";
-import { renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261213-373";
+import { currentWs, session } from "./store.js?v=phantom-live-20261213-374";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261213-374";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261213-374";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261213-374";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-374";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261213-374";
+import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261213-374";
+import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261213-374";
+import { mountChicagoShotsProjectOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261213-374";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-374";
+import { renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261213-374";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -370,7 +370,7 @@ async function loadStudio(force = false) {
   if (!sameWorkspace) inquiryCrmStates.clear();
   const crmStatesAtLoad = new Map(inquiryCrmStates);
   const previousData = sameWorkspace ? studioState.data : null;
-  studioState = { ...studioState, workspace, status: "loading", data: { ...previousData, newWebsiteRequests: null, sportsLandingRequests: null }, error: "" };
+  studioState = { ...studioState, workspace, status: "loading", data: { ...previousData, newWebsiteRequests: null, sportsLandingRequests: null, sportsDateRangeRequests: null }, error: "" };
   rerender();
   try {
     const [desk, websiteResult, productionResult, requestSummaryResult] = await Promise.allSettled([
@@ -396,9 +396,11 @@ async function loadStudio(force = false) {
       && requestCounts.newSubmissions <= requestCounts.totalSubmissions ? requestCounts.newSubmissions : null;
     const sportsLandingRequests = verifiedRequestCount && measuredCount(requestCounts.sportsLandingSubmissions)
       && requestCounts.sportsLandingSubmissions <= requestCounts.totalSubmissions ? requestCounts.sportsLandingSubmissions : null;
+    const sportsDateRangeRequests = verifiedRequestCount && measuredCount(requestCounts.sportsDateRangeSubmissions)
+      && requestCounts.sportsDateRangeSubmissions <= requestCounts.totalSubmissions ? requestCounts.sportsDateRangeSubmissions : null;
     if (desk.status !== 'fulfilled') {
       if (productionRecords(production, workspace) || website?.ok || verifiedRequestCount) {
-        studioState = { ...studioState, status: 'partial', data: { production, website, newWebsiteRequests, sportsLandingRequests }, error: 'Some Studio sources are unavailable.' };
+        studioState = { ...studioState, status: 'partial', data: { production, website, newWebsiteRequests, sportsLandingRequests, sportsDateRangeRequests }, error: 'Some Studio sources are unavailable.' };
         rerender();
         return;
       }
@@ -409,6 +411,7 @@ async function loadStudio(force = false) {
     data.production = production;
     data.newWebsiteRequests = newWebsiteRequests;
     data.sportsLandingRequests = sportsLandingRequests;
+    data.sportsDateRangeRequests = sportsDateRangeRequests;
     for (const [id, state] of crmStatesAtLoad) {
       if (!state.pending && inquiryCrmStates.get(id) === state) inquiryCrmStates.delete(id);
     }
@@ -849,7 +852,7 @@ function crmMarkup(data) {
     </section>`;
 }
 
-function siteMarkup(website, sportsLandingRequests) {
+function siteMarkup(website, sportsLandingRequests, sportsDateRangeRequests) {
   const belongsToStudio = website?.ok === true && website.tenant_id === TENANT_ID;
   const uninitialized = belongsToStudio && website.measurement_state === "uninitialized";
   const metrics = [
@@ -868,11 +871,17 @@ function siteMarkup(website, sportsLandingRequests) {
     && (opening.home_views === null || (measuredCount(opening.home_views) && opening.home_views <= website.page_views))
     && (opening.clicks > 0 || opening.home_views > 0);
   const openingAwaiting = available && website.measurement_state === "ready" && website.sports_opening === null;
-  const sports = [
+  const sportsTraffic = [
     ["Homepage Sports link clicks", openingMeasured ? opening.clicks : null, openingAwaiting ? "Awaiting website activity" : null],
     ["Page views", sportViews], ["Booking link clicks", sportClicks],
-    ["Saved requests from Sports landing", sportsLandingRequests],
   ];
+  const sportsRequests = [
+    ["Saved requests from Sports landing", sportsLandingRequests],
+    ["Sports requests with a date range", sportsDateRangeRequests],
+  ];
+  const sportsMetrics = (rows) => rows.map(([label, value, status]) =>
+    `<div><dt>${label}</dt>${measuredCount(value) ? `<dd>${displayCount(value)}</dd>`
+      : `<dd data-unavailable>${studioState.status === "loading" ? "Checking…" : status || "Unavailable"}</dd>`}</div>`).join("");
   const sources = available ? Object.entries(website.sources || {})
     .filter(([source, count]) => Object.hasOwn(WEBSITE_SOURCES, source) && measuredCount(count) && count > 0 && count <= website.page_views)
     .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0])).slice(0, 4) : [];
@@ -881,8 +890,8 @@ function siteMarkup(website, sportsLandingRequests) {
     ${available ? `<dl class="cs-site-metrics">${metrics.map(([label, value]) => `<div><dt>${label}</dt><dd>${displayCount(value)}</dd></div>`).join("")}</dl>` : ""}
     <section class="cs-sports-activity" data-cs-sports-activity aria-labelledby="cs-sports-activity-title">
       <h3 id="cs-sports-activity-title">Sports coverage</h3>
-      <dl class="cs-site-metrics">${sports.map(([label, value, status]) => `<div><dt>${label}</dt>${measuredCount(value)
-        ? `<dd>${displayCount(value)}</dd>` : `<dd data-unavailable>${studioState.status === "loading" ? "Checking…" : status || "Unavailable"}</dd>`}</div>`).join("")}</dl>
+      <dl class="cs-site-metrics cs-sports-traffic" aria-label="Sports website activity">${sportsMetrics(sportsTraffic)}</dl>
+      <dl class="cs-site-metrics cs-sports-requests" aria-label="Saved sports requests">${sportsMetrics(sportsRequests)}</dl>
       ${page?.at_capacity === true || (openingMeasured && opening.at_capacity) ? '<p class="cs-site-note">Saved website event limit reached. Browser counts may be incomplete.</p>' : ""}
     </section>
     ${available ? `${sources.length ? `<div class="cs-site-sources"><h3>Top sources by page views</h3><ul>
@@ -921,7 +930,7 @@ function renderDashboard(data = {}) {
     <div data-cs-project-outcomes-slot></div>
     <div data-cs-billing-activity-slot></div>
     <div data-cs-job-finance-slot></div>
-    <div class="cs-dashboard-performance"><section class="cs-growth" data-cs-studio-analytics aria-label="Social performance"></section>${siteMarkup(data.website, data.sportsLandingRequests)}</div>
+    <div class="cs-dashboard-performance"><section class="cs-growth" data-cs-studio-analytics aria-label="Social performance"></section>${siteMarkup(data.website, data.sportsLandingRequests, data.sportsDateRangeRequests)}</div>
     ${ready ? runwayMarkup(data.production, studioState.workspace) : ""}
     ${ready ? `${websiteInboxMarkup(data)}
       <details class="cs-studio-tools" data-cs-studio-tools ${studioState.toolsOpen ? "open" : ""}>

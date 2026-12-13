@@ -1797,7 +1797,8 @@ const server=createServer((req,res)=>{
    return ok({
      ok:true,tenant_id:tenant,canManage:true,
      counts:{newSubmissions:websiteRequestSummaryMode==='reviewing'?0:1,totalSubmissions:1,
-       sportsLandingSubmissions:websiteRequestSummaryMode==='non-sports'?0:1},
+       sportsLandingSubmissions:['non-sports','home-sports-date-range'].includes(websiteRequestSummaryMode)?0:1,
+       sportsDateRangeSubmissions:websiteRequestSummaryMode==='home-sports-date-range'?1:0},
    });
  }
  if(operatingOverview&&u.pathname===websiteRequestListPath&&scope===scopes[0]&&tenant===workflowTenant){
@@ -3046,14 +3047,15 @@ try{
   const requestsTileNode=`document.querySelector(${JSON.stringify(requestsTile)})`;
   const requestsTileCount=`${requestsTileNode}?.querySelector('strong')?.textContent`;
   const sportsActivity="document.querySelector('[data-cs-sports-activity]')";
-  const sportsValues=(pageViews,bookingClicks,savedRequests,openingClicks='5')=>`(() => {
+  const sportsValues=(pageViews,bookingClicks,savedRequests,openingClicks='5',dateRangeRequests='0')=>`(() => {
     const block=${sportsActivity};
     const terms=block?.querySelectorAll('dt')||[];
     const values=new Map(Array.from(terms,term=>[term.textContent.trim(),term.nextElementSibling?.textContent.trim()]));
     return values.get('Homepage Sports link clicks')===${JSON.stringify(openingClicks)}&&
       values.get('Page views')===${JSON.stringify(pageViews)}&&
       values.get('Booking link clicks')===${JSON.stringify(bookingClicks)}&&
-      values.get('Saved requests from Sports landing')===${JSON.stringify(savedRequests)};
+      values.get('Saved requests from Sports landing')===${JSON.stringify(savedRequests)}&&
+      values.get('Sports requests with a date range')===${JSON.stringify(dateRangeRequests)};
   })()`;
   await until(`${requestsTileNode}?.textContent.includes('New website requests')&&${requestsTileCount}==='1'`,
     'Studio counts the one new saved request instead of the three legacy inquiries');
@@ -3071,13 +3073,15 @@ try{
   };
   await refreshRequests('reviewing','0','A saved request in review leaves a verified zero new request count');
   assert.ok(await evaluate(sportsValues('7','2','1')),'Reviewing an existing request preserves the count from the Sports landing');
+  await refreshRequests('home-sports-date-range','1','A saved Sports request can arrive from a different landing page');
+  assert.ok(await evaluate(sportsValues('7','2','0','5','1')),'A saved Sports date range does not depend on Sports landing attribution');
   await refreshRequests('unavailable','—','A failed native read clears the old count without substituting legacy inquiries');
-  assert.ok(await evaluate(sportsValues('7','2','Unavailable')),
+  assert.ok(await evaluate(sportsValues('7','2','Unavailable','5','Unavailable')),
     'A failed native read clears the saved requests value and keeps measured Sports activity');
   assert.ok(await evaluate("!!document.querySelector('.cs-growth-card')&&document.querySelector('.cs-metrics')?.textContent.includes('2 overdue')"),
     'Request source failure preserves independent social and CRM content');
   await refreshRequests('denied','—','Restricted request access leaves a dash without closing Studio');
-  assert.ok(await evaluate(sportsValues('7','2','Unavailable')),
+  assert.ok(await evaluate(sportsValues('7','2','Unavailable','5','Unavailable')),
     'Restricted native access leaves browser activity visible and saved Sports requests unavailable');
   await refreshRequests('new','1','A later authorized refresh restores the new website request count');
   assert.ok(await evaluate(sportsValues('7','2','1')),'Authorized refresh restores the saved Sports request count');
@@ -3171,12 +3175,14 @@ try{
   await evaluate(`${sportsActivity}.scrollIntoView({block:'center',behavior:'instant'})`);
   assert.equal((await auditState()).overflow,0,'Sports activity fits the viewport at the audited widths');
   assert.ok(await evaluate(`(() => {
-    const grid = ${sportsActivity}?.querySelector('dl');
-    if (!grid || grid.querySelectorAll('dt').length !== 4) return false;
-    const columns = getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length;
-    const wideAt = 30 * parseFloat(getComputedStyle(document.documentElement).fontSize);
-    return grid.scrollWidth <= grid.clientWidth + 1 && columns === (grid.clientWidth >= wideAt ? 4 : 2);
-  })()`),'All four Sports counts fit a balanced grid at the available panel width');
+    const block = ${sportsActivity};
+    return [['.cs-sports-traffic', 3], ['.cs-sports-requests', 2]].every(([selector, count]) => {
+      const grid = block?.querySelector(selector);
+      if (!grid || grid.querySelectorAll('dt').length !== count) return false;
+      const columns = getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length;
+      return grid.scrollWidth <= grid.clientWidth + 1 && columns === count;
+    });
+  })()`),'Sports browser activity and saved requests each fit their own row');
   results.push({scope,width,route:'chicagoshots',scenario:'sports-page-activity',health:'passed',
     screenshot:await capture('sports-page-activity-'+width)});
   const currentWebsiteReads=calls.slice(beforeJobReport).filter(call=>call.path===websiteMetricsPath);

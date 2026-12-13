@@ -111,6 +111,10 @@ const knownOpening = sportsActivity({ home_views: null, clicks: 4, at_capacity: 
 assert.equal(knownOpening.match(openingCount)?.[1], '4', 'Recorded clicks are viewable without a recorded homepage view');
 assert.match(knownOpening, /Page views<\/dt><dd>8<\/dd>[\s\S]*Booking link clicks<\/dt><dd>2<\/dd>[\s\S]*Saved requests from Sports landing<\/dt><dd>1<\/dd>/u);
 assert.match(knownOpening, /Browser counts may be incomplete/u);
+const savedDateRanges = /<dt>Sports requests with a date range<\/dt><dd(?: data-unavailable)?>([^<]+)<\/dd>/u;
+assert.equal(run('siteMarkup(verifiedSite, 0, 2)').match(savedDateRanges)?.[1], '2');
+assert.equal(run('siteMarkup(null, 1, 0)').match(savedDateRanges)?.[1], '0', 'Saved requests remain readable without browser analytics');
+assert.equal(run('siteMarkup(verifiedSite, 1)').match(savedDateRanges)?.[1], 'Unavailable', 'A legacy summary has no verified date-range count');
 for (const invalid of [
   { home_views: null, clicks: 0, at_capacity: false }, { home_views: 16, clicks: 2, at_capacity: false },
   { home_views: 3, clicks: 50001, at_capacity: false }, { home_views: 3, clicks: 2.5, at_capacity: false },
