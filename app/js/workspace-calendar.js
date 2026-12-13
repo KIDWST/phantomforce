@@ -1,14 +1,22 @@
-import {renderWorkspaceCalendarTasks, workspaceCalendarTaskLabel} from './workspace-calendar-tasks.js?v=phantom-live-20261213-347';
-import {renderDueTaskNotifications} from './due-task-notifications.js?v=phantom-live-20261213-347';
-import {createProjectCalendarClient, renderProjectCalendarConnection, projectCalendarTimeChoices} from './project-calendar.js?v=phantom-live-20261213-347';
-import {renderWorkspaceCalendarEditor} from './workspace-calendar-editor.js?v=phantom-live-20261213-347';
-import {projectOwnerEscape as esc} from './project-owner-client.js?v=phantom-live-20261213-347';
+import {renderWorkspaceCalendarTasks, workspaceCalendarTaskLabel} from './workspace-calendar-tasks.js?v=phantom-live-20261213-348';
+import {renderDueTaskNotifications} from './due-task-notifications.js?v=phantom-live-20261213-348';
+import {createProjectCalendarClient, renderProjectCalendarConnection, projectCalendarTimeChoices} from './project-calendar.js?v=phantom-live-20261213-348';
+import {renderWorkspaceCalendarEditor} from './workspace-calendar-editor.js?v=phantom-live-20261213-348';
+import {projectOwnerEscape as esc} from './project-owner-client.js?v=phantom-live-20261213-348';
 
 const mounted = new WeakMap();
+const openedProjectDrafts = new WeakSet();
 const scopeEvents = ['pf:business-switch-start', 'pf:session-change', 'pagehide'];
 const syncInterval = 5 * 60 * 1000;
 const chicago = 'America/Chicago';
 const weekdays = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+const draftConnectionMessages = {
+  configuration_required: 'Set up Google Calendar to finish the project event.',
+  disconnected: 'Connect Google Calendar to finish the project event.',
+  connected: 'Select an owned Google calendar to finish the project event.',
+  authorizing: 'Finish Google sign-in to continue the project event.',
+  attention: 'Check Google Calendar access to finish the project event.',
+};
 const validDay = day => typeof day === 'string' && /^\d{4}-\d{2}-\d{2}$/u.test(day) &&
   Number.isFinite(Date.parse(day)) && new Date(day).toISOString().slice(0, 10) === day;
 const utcDay = day => new Date(day + 'T12:00:00Z');
@@ -55,7 +63,7 @@ function loadStyles(root) {
   const doc = root.ownerDocument;
   if (!doc.head) return;
   for (const name of ['workspace-calendar', 'project-calendar', 'project-review', 'workspace-calendar-editor']) {
-    const href = new URL(`../${name}.css?v=phantom-live-20261213-347`, import.meta.url).href;
+    const href = new URL(`../${name}.css?v=phantom-live-20261213-348`, import.meta.url).href;
     if ([...doc.head.querySelectorAll('link[rel=stylesheet]')].some(link => link.href === href)) continue;
     const link = doc.createElement('link');
     link.rel = 'stylesheet';
@@ -79,6 +87,11 @@ export function renderWorkspaceCalendar(root, options) {
   let snapshot = null, eventAttempt = null, tasksAttempt = null, failure = null, syncing = false;
   let month, selected, shownRange, view = 'month', dayChosen = false;
   let syncCompletion, writingEvent = false;
+  const initialDraft = options.initialDraft;
+  let projectDraft = options.getTenant() === 'client-chicagoshots' && typeof initialDraft?.title === 'string' &&
+    initialDraft.title.trim() && initialDraft.title.length <= 300 && !/[\u0000-\u001f\u007f]/u.test(initialDraft.title) &&
+    typeof initialDraft.isCurrent === 'function' ? initialDraft : null;
+  let promptedForDraft = false;
   const active = () => !disposed && mounted.get(root) === controller && (options.isActive?.() ?? true) && scope() === captured;
 
   const controller = {
@@ -99,7 +112,7 @@ export function renderWorkspaceCalendar(root, options) {
       notifications?.destroy();
       tasks?.destroy();
       editor?.reset();
-      snapshot = native = null;
+      snapshot = native = projectDraft = null;
       if (mounted.get(root) === controller) {
         mounted.delete(root);
         root.replaceChildren();
@@ -243,6 +256,34 @@ export function renderWorkspaceCalendar(root, options) {
       <div><strong>${name}</strong>${row.location ? `<span>${esc(row.location)}</span>` : ''}</div>${edit}</li>`;
   }
 
+  function updateProjectDraft(range, details) {
+    const statusLabel = find('[data-wcal-settings-status]');
+    statusLabel.textContent = details;
+    if (!projectDraft?.isCurrent() || openedProjectDrafts.has(projectDraft)) {
+      projectDraft = null;
+      return;
+    }
+
+    if (range && canReadEvents() && !connectionFailed) {
+      const { day } = projectDraft;
+      const eligibleDay = validDay(day) && day >= zonedDay(wallClock(), chicago) ? day : '';
+      if (openEditor(newEvent, eligibleDay, null, projectDraft)) {
+        openedProjectDrafts.add(projectDraft);
+        projectDraft = null;
+      }
+      return;
+    }
+    if (!verified && !connectionFailed) return;
+
+    if (connectionFailed) statusLabel.textContent = 'Refresh Google Calendar to finish the project event.';
+    else if (!native.canManage) statusLabel.textContent = 'Workspace manager access is required to finish the project event.';
+    else statusLabel.textContent = draftConnectionMessages[native.state] ?? details;
+    if (!promptedForDraft) {
+      promptedForDraft = true;
+      showSettings(true);
+    }
+  }
+
   function paint() {
     if (!active()) return;
     const todayStamp = today();
@@ -258,13 +299,13 @@ export function renderWorkspaceCalendar(root, options) {
       ['red', 'This month could not load in the selected calendar’s time zone.'];
     status.dataset.state = signal;
     find('[data-wcal-tooltip]').textContent = details;
-    find('[data-wcal-settings-status]').textContent = details;
     syncNowButton.hidden = !native?.canManage || (!native.connection && !connectionFailed);
     syncNowButton.disabled = syncing || writingEvent;
     newEvent.hidden = !range || !canReadEvents();
     find('[data-wcal-month]').textContent = range?.label ?? monthLabel.format(utcDay(month + '-01'));
     if (!range) {
       body.replaceChildren();
+      updateProjectDraft(range, details);
       return;
     }
     root.querySelectorAll('[data-wcal-view]').forEach(button => {
@@ -301,6 +342,7 @@ export function renderWorkspaceCalendar(root, options) {
     if (focusedDay) find(`[data-wcal-day="${focusedDay}"]`)?.focus({ preventScroll: true });
     if (focused.wcalEditEvent) editButton(focused.wcalEditEvent)?.focus({ preventScroll: true });
     if (focused.wcalAddEvent) find('[data-wcal-add-event]')?.focus({ preventScroll: true });
+    updateProjectDraft(range, details);
   }
 
   function selectDay(day) {
@@ -393,15 +435,19 @@ export function renderWorkspaceCalendar(root, options) {
     return [...body.querySelectorAll('[data-wcal-edit-event]')].find(button => button.dataset.wcalEditEvent === id);
   }
 
-  function openEditor(trigger, day = selected, event = null) {
+  function openEditor(trigger, day = selected, event = null, draft = null) {
     const calendar = selectedCalendar();
     if (!canReadEvents() || writingEvent || !calendar) return;
     showSettings(false);
-    editor.open({ trigger, day, event, calendarName: calendar.name, zone: calendar.timezone, binding: connectionKey(native) });
+    return editor.open({
+      trigger, day, event, projectDraft: draft, calendarName: calendar.name,
+      zone: calendar.timezone, binding: connectionKey(native),
+    });
   }
 
   async function saveEvent(details, event, requestId) {
-    const sameCalendar = () => active() && canReadEvents() && connectionKey(native) === details.binding;
+    const sameCalendar = () => active() && canReadEvents() && connectionKey(native) === details.binding &&
+      (!details.projectDraft || details.projectDraft.isCurrent());
     const unavailable = 'The connected Google calendar changed. Open the editor on the current calendar.';
     if (!sameCalendar() || writingEvent) throw new Error(unavailable);
     writingEvent = true;

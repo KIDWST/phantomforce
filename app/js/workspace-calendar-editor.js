@@ -1,4 +1,4 @@
-import { projectCalendarTimeChoices } from './project-calendar.js?v=phantom-live-20261213-347';
+import { projectCalendarTimeChoices } from './project-calendar.js?v=phantom-live-20261213-348';
 
 const offsetDate = (date, days) => new Date(Date.parse(date) + days * 86400000).toISOString().slice(0, 10);
 
@@ -111,25 +111,27 @@ export function renderWorkspaceCalendarEditor(dialog, options) {
   function open(details) {
     if (context || !options.isActive()) return;
     context = details;
-    const { event, day, zone, calendarName } = details;
+    const { event, day, zone, calendarName, projectDraft } = details;
     form.reset();
     setBusy(false);
     setFeedback();
-    heading.textContent = event ? 'Edit Google event' : 'New Google event';
+    form.toggleAttribute('data-wcal-project-draft', Boolean(projectDraft));
+    heading.textContent = event ? 'Edit Google event' : projectDraft ? 'Draft Google event' : 'New Google event';
     find('[data-wcal-event-destination]').textContent = 'Google Calendar · ' + calendarName;
     timeZone.textContent = 'Times use ' + zone.replaceAll('_', ' ') + '.';
-    field('title').value = event?.title ?? '';
+    field('title').value = event?.title ?? projectDraft?.title ?? '';
     field('location').value = event?.location ?? '';
     field('allDay').checked = event?.allDay ?? false;
-    const [start, startTime] = event?.allDay === false ? localMinute(event.start, zone) : [event?.start ?? day, '09:00'];
-    const [end, endTime] = event?.allDay === false ? localMinute(event.end, zone) : [event ? offsetDate(event.end, -1) : day, '10:00'];
+    const [start, startTime] = event?.allDay === false ? localMinute(event.start, zone) : [event?.start ?? day, projectDraft ? '' : '09:00'];
+    const [end, endTime] = event?.allDay === false ? localMinute(event.end, zone) : [event ? offsetDate(event.end, -1) : day, projectDraft ? '' : '10:00'];
     field('start').value = start;
     field('end').value = end;
     field('startTime').value = startTime;
     field('endTime').value = endTime;
     syncTimes(true);
     dialog.showModal();
-    field('title').focus();
+    field(projectDraft ? (start ? 'startTime' : 'start') : 'title').focus();
+    return true;
   }
 
   closeButton.addEventListener('click', () => close());

@@ -4,6 +4,24 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-project-calendar-draft",
+      "status": "active",
+      "title": "Saved ChicagoShots projects can draft a private Google Calendar event",
+      "ownerDecision": "ChicagoShots work should be manageable from saved private projects and the native Google Calendar.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/business-hub.js",
+          "pattern": "data-draft-project-calendar[\\s\\S]*initialDraft: options\\.initialCalendarDraft",
+          "description": "Projects exposes the scoped draft action and the Calendar workspace passes on the one-time request."
+        },
+        {
+          "file": "app/js/main.js",
+          "pattern": "function draftChicagoShotsProjectCalendarEvent[\\s\\S]*canManageActiveOrg\\(\\)[\\s\\S]*kind: 'calendar-draft'[\\s\\S]*calendarDraft: \\{ title, day, isCurrent \\}",
+          "description": "The native Calendar editor receives scoped project details without an automatic event write."
+        }
+      ]
+    },
+    {
       "id": "chicagoshots-dated-billing-spending",
       "status": "active",
       "title": "ChicagoShots Billing activity keeps matched collections and recorded spending together",

@@ -35,6 +35,7 @@ const openReceivables=process.argv.includes('--open-receivables');
 const billingActivity=process.argv.includes('--billing-activity');
 const operatingOverview=process.argv.includes('--operating-overview')||openReceivables||billingActivity;
 const jobDeliveryMode=process.argv.includes('--job-deliveries');
+const projectCalendarHandoff=process.argv.includes('--project-calendar-handoff');
 const websiteMetricsPath='/phantom-ai/ops/chicagoshots/website-metrics';
 const websiteActivityFrom='2026-11-29',websiteActivityThrough='2026-12-12';
 const websiteMissingDate='2026-12-07',websiteZeroDate='2026-12-08';
@@ -324,6 +325,20 @@ const requestLinkedRecord={
 let requestProjectWrongSource=false;
 const studioSchedule=process.argv.includes('--studio-schedule');
 const calendarPath='/api/business-workspaces/project-calendar';
+const handoffClock='2026-12-13T06:30:00.000Z';
+const handoffProjectTitle='Synthetic tournament shoot';
+const handoffProjectDay='2026-12-13';
+const handoffProject=deliveryRecord('00000000-0000-4000-8000-000000000370','project',handoffProjectTitle,{
+  status:'production',due:handoffProjectDay,customer:'Private synthetic customer',notes:'Private synthetic production notes',
+});
+const handoffProjects=[
+  {...handoffProject,id:'00000000-0000-4000-8000-000000000369',due:'2026-12-22'},
+  handoffProject,
+  {...handoffProject,id:'00000000-0000-4000-8000-000000000371',title:'Synthetic project with a past date',due:'2026-12-12'},
+  {...handoffProject,id:'00000000-0000-4000-8000-000000000372',title:'Synthetic completed project',status:'complete',completedOn:'2026-12-11',due:'2026-12-11'},
+];
+let handoffProjectChanged=false, holdHandoffProjectRead=false, releaseHandoffProjectRead;
+let handoffCalendarState='ready', handoffEvent;
 const scheduleClock='2026-11-01T00:30:00.000Z',scheduleToday='2026-10-31';
 const scheduleRange={expectedVersion:3,from:'2026-10-31T05:00:00.000Z',to:'2026-11-05T06:00:00.000Z'};
 const populatedScheduleDays=['2026-10-31','2026-11-01','2026-11-04'];
@@ -358,6 +373,69 @@ const server=createServer((req,res)=>{
  if(faultMode&&u.pathname==='/app/js/audit-render-source.js'){if(holdRender){holdRender=false;releaseRender=()=>{res.writeHead(200,{'content-type':'text/javascript'});res.end('export const markup="<section data-audit-recovered><h2>Recovered workspace fixture</h2><p>The actual shell awaited this native module.</p></section>";');};return;}res.writeHead(faultReady?200:404,{'content-type':'text/javascript'});res.end(faultReady?'export const markup="<section data-audit-recovered><h2>Recovered workspace fixture</h2><p>The actual shell awaited this native module.</p></section>";':'/* Deliberately unavailable native module. */');return;}
  if(u.pathname.startsWith('/app/')){const target=path.resolve(sourceRoot,'.'+decodeURIComponent(u.pathname));if(!target.startsWith(path.resolve(sourceRoot,'app')+path.sep))return json(403,{});try{if(!statSync(target).isFile())throw Error();const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.webp':'image/webp','.jpg':'image/jpeg','.woff2':'font/woff2','.glb':'model/gltf-binary','.mp4':'video/mp4'}[path.extname(target)]||'application/octet-stream';res.writeHead(200,{'content-type':mime,'cache-control':'no-store'});res.end(fixtureContent(target,u.pathname));}catch{json(404,{ok:false});}return;}
  const scope=String(req.headers.authorization||'').includes('chicagoshots-owner')?scopes[0]:scopes[1],tenant=String(req.headers['x-phantomforce-business']||u.searchParams.get('tenant_id')||scope.tenant),entry={path:u.pathname,method:req.method,tenant,at:Date.now(),fixture:'unavailable'};calls.push(entry);
+ if(projectCalendarHandoff && scope===scopes[0] && tenant===workflowTenant &&
+    (u.pathname===businessRecordsPath || u.pathname.startsWith(calendarPath))){
+   const scoped=req.headers['x-phantomforce-business']===workflowTenant &&
+     req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner';
+   if(req.method==='GET' && u.pathname===businessRecordsPath){
+     entry.fixture='synthetic-handoff-projects';
+     entry.scopedProjectRead=scoped;
+     const records=handoffProjectChanged?handoffProjects.map(item=>item.id===handoffProject.id
+       ? {...item,version:item.version+1,title:'Project renamed in another tab'} : item):handoffProjects;
+     const finish=()=>{if(!res.destroyed)json(200,{ok:true,tenant_id:tenant,canManage:true,records});};
+     if(holdHandoffProjectRead){holdHandoffProjectRead=false;releaseHandoffProjectRead=finish;return;}
+     return finish();
+   }
+   if(req.method==='GET' && u.pathname===calendarPath) return json(200,calendarFixture(handoffCalendarState));
+   if(req.method==='GET' && u.pathname===calendarPath+'/due-tasks'){
+     return json(200,{ok:true,tenant_id:tenant,canManage:true,state:'ready',today:handoffProjectDay,through:'2026-12-18',
+       observedAt:handoffClock,truncated:false,tasks:[]});
+   }
+   if(req.method==='GET' && u.pathname===calendarPath+'/due-tasks/notifications'){
+     return json(200,{ok:true,tenant_id:tenant,canManage:true,available:false,deviceFingerprints:[]});
+   }
+   if(req.method==='POST' && [calendarPath+'/events',calendarPath+'/events/create',calendarPath+'/settings'].includes(u.pathname)){
+     let raw='';
+     req.on('data',chunk=>{raw+=chunk;});
+     req.on('end',()=>{
+       try{
+         const body=JSON.parse(raw),status=calendarFixture(handoffCalendarState);
+         assert.equal(scoped,true);
+         assert.equal(body.expectedVersion,status.version);
+         if(u.pathname===calendarPath+'/settings'){
+           assert.equal(handoffCalendarState,'connected');
+           assert.equal(body.calendarId,status.calendars[0].id);
+           handoffCalendarState='ready';
+           entry.fixture='synthetic-handoff-select-calendar';
+           return json(200,calendarFixture(handoffCalendarState));
+         }
+         assert.equal(handoffCalendarState,'ready');
+         if(u.pathname===calendarPath+'/events/create'){
+           assert.deepEqual(Object.keys(body).sort(),['event','expectedVersion','requestId']);
+           assert.match(body.requestId,/^[0-9a-f-]{36}$/u);
+           assert.deepEqual(body.event,{title:handoffProjectTitle,location:'',start:handoffProjectDay+'T10:15:00-06:00',
+             end:handoffProjectDay+'T11:45:00-06:00',allDay:false});
+           assert.equal(handoffEvent,undefined,'Only one synthetic event per viewport');
+           handoffEvent={...body.event,id:'synthetic-created-'+body.requestId,etag:'"synthetic-creation-v1"'};
+           entry.fixture='synthetic-handoff-calendar-create';
+           return json(200,{...status,event:handoffEvent});
+         }
+         assert.deepEqual(Object.keys(body).sort(),['expectedVersion','from','to']);
+         const calendar=status.calendars[0];
+         entry.fixture='synthetic-handoff-calendar-read';
+         return json(200,{...status,eventFeed:{calendarId:calendar.id,calendarName:calendar.name,timezone:calendar.timezone,
+           from:body.from,to:body.to,observedAt:handoffClock,
+           events:handoffEvent&&handoffEvent.start>=body.from&&handoffEvent.start<body.to?[handoffEvent]:[],
+           truncated:false,limit:500}});
+       }catch(error){
+         protocolErrors.push(error.message);
+         json(400,{ok:false,error:'synthetic_invalid_project_calendar_handoff'});
+       }
+     });
+     return;
+   }
+   return json(503,{ok:false,error:'synthetic_unexpected_project_calendar_handoff'});
+ }
  if(studioSchedule&&u.pathname.startsWith(calendarPath)&&tenant==='client-chicagoshots'&&scope===scopes[0]){
    const rotated=String(req.headers.authorization||'').endsWith('-rotated');
    entry.scopedManagerRead=req.headers['x-phantomforce-business']===tenant&&
@@ -1423,8 +1501,8 @@ async function auditState(){return evaluate('(()=>{'+visibleCode+"const root=doc
 try{
  const profile=path.join(artifacts,'browser-profile');mkdirSync(profile);browser=spawn(chromePath,['--headless=new','--remote-debugging-port=0','--remote-allow-origins=*','--user-data-dir='+profile,'--disable-gpu','--disable-extensions','--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check','about:blank'],{windowsHide:true,stdio:'ignore'});const portFile=path.join(profile,'DevToolsActivePort');for(let i=0;i<100&&!existsSync(portFile);i++)await pause(80);assert.ok(existsSync(portFile));const debug='http://127.0.0.1:'+readFileSync(portFile,'utf8').split('\n')[0],target=await fetch(debug+'/json/new?about:blank',{method:'PUT'}).then(r=>r.json());cdp=connect(target.webSocketDebuggerUrl);await cdp.send('Page.enable');await cdp.send('Runtime.enable');await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*'}]});await cdp.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
  const seed="(()=>{if(location.pathname!=='/app/index.html')return;const key=new URLSearchParams(location.search).get('auditScope'),scope="+JSON.stringify(scopes)+".find(s=>s.key===key);if(!scope)return;localStorage.clear();sessionStorage.clear();localStorage.setItem('pf.session.v3',JSON.stringify({role:'admin',name:'Isolated audit owner',label:'Synthetic workspace audit',ws:scope.tenant,sessionId:'synthetic-'+key,database:true,orgId:scope.tenant,orgRole:'owner',workspaceProfile:'business',businessProfile:scope.profile,isSuperAdmin:scope.operator,canManageAccess:scope.operator,memberships:[{orgId:scope.tenant,orgName:scope.operator?'PhantomForce':'ChicagoShots',role:'owner'}]}));sessionStorage.setItem('pf.live.sessionToken.v1','synthetic-'+key);window.__auditPrompts=[];window.prompt=message=>{__auditPrompts.push(String(message));return null};window.confirm=()=>false;window.open=()=>null;const realFetch=window.fetch.bind(window);window.fetch=(input,init)=>{const url=new URL(typeof input==='string'?input:input.url,location.href);if(url.origin!==location.origin)return Promise.resolve(new Response('{\"ok\":false}',{status:503,headers:{'content-type':'application/json'}}));return realFetch(input,init)};})();";
- await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview)?`;(()=>{
-   const RealDate=window.Date, instant=RealDate.parse(${JSON.stringify(studioSchedule?scheduleClock:'2026-12-13T05:30:00.000Z')});
+ await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff)?`;(()=>{
+   const RealDate=window.Date, instant=RealDate.parse(${JSON.stringify(studioSchedule?scheduleClock:projectCalendarHandoff?handoffClock:'2026-12-13T05:30:00.000Z')});
    window.Date=new Proxy(RealDate,{
      apply:()=>new RealDate(instant).toString(),
      construct:(DateClass,argumentsList,target)=>Reflect.construct(DateClass,argumentsList.length?argumentsList:[instant],target),
@@ -2168,6 +2246,131 @@ try{
   assert.ok(calls.slice(before).filter(call=>call.path.includes('/project-booking')||call.path.includes('/project-handoff')||call.path==='/api/business-workspaces/records')
     .every(call=>call.method==='GET'),'Opening a saved request and its linked project only reads workspace records');
  }
+ if(projectCalendarHandoff)for(const width of [390,1440]){
+  const scope='chicagoshots-owner', before=calls.length, beforeErrors=pageErrors.length;
+  const projectRoute='#page/business-projects',calendarRoute='#page/business-calendar';
+  const baseUrl=origin+'/app/index.html?auditScope='+scope;
+  const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
+  const select=id=>'[data-select-business-record="'+id+'"]';
+  const detail=id=>'[data-business-record-detail="'+id+'"]';
+  const draft=id=>'[data-draft-project-calendar="'+id+'"]';
+  const click=selector=>evaluate(node(selector)+'.click()');
+  const modal='[data-wcal-event-editor][open]';
+  const field=name=>node(modal+' [name="'+name+'"]');
+  const writes=()=>calls.slice(before).filter(call=>call.path===calendarPath+'/events/create');
+  async function openJob(record){
+    await until(node(select(record.id)),'The saved project did not appear in Projects');
+    await click(select(record.id));
+    await until(node(detail(record.id)),'Projects did not select the exact saved job');
+  }
+  async function openDraft(record){
+    await until(node(draft(record.id))+'&&!'+node(draft(record.id))+'.disabled','The selected project did not offer a Calendar draft');
+    await click(draft(record.id));
+  }
+  async function expectedDraft(record,date){
+    await until('location.hash==='+JSON.stringify(calendarRoute)+'&&'+node(modal+' [data-wcal-project-draft]'),
+      'Calendar did not open the project draft in its native event editor');
+    const inputs=await evaluate('({title:'+field('title')+'.value,start:'+field('start')+'.value,end:'+field('end')+
+      '.value,startTime:'+field('startTime')+'.value,endTime:'+field('endTime')+'.value,location:'+field('location')+
+      '.value,allDay:'+field('allDay')+'.checked,zone:'+node('[data-wcal-event-timezone]')+'.textContent,target:'+
+      node('[data-wcal-event-destination]')+'.textContent})');
+    assert.deepEqual(inputs,{title:record.title,start:date,end:date,startTime:'',endTime:'',location:'',allDay:false,
+      zone:'Times use America/Chicago.',target:'Google Calendar · ChicagoShots projects'});
+    const formText=await evaluate(node(modal)+'.textContent');
+    assert.ok(!formText.includes(handoffProject.customer)&&!formText.includes(handoffProject.notes));
+  }
+  async function backTo(record){
+    await evaluate('history.back()');
+    await until('location.hash==='+JSON.stringify(projectRoute)+'&&'+node(detail(record.id)),
+      'Back did not return to the exact selected native project');
+  }
+  handoffProjectChanged=false;holdHandoffProjectRead=false;handoffCalendarState='ready';handoffEvent=undefined;
+  await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'America/Los_Angeles'});
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await cdp.send('Page.navigate',{url:baseUrl+projectRoute});
+
+  await openJob(handoffProjects[3]);
+  assert.ok(await evaluate('!'+node(draft(handoffProjects[3].id))),'A completed job does not offer a new scheduling draft');
+  await openJob(handoffProject);
+  const beforeDraft=calls.length;
+  await openDraft(handoffProject);
+  await expectedDraft(handoffProject,handoffProjectDay);
+  assert.ok(calls.slice(beforeDraft).some(call=>call.path===businessRecordsPath&&call.method==='GET'&&call.scopedProjectRead),
+    'Drafting rereads the saved project under the current ChicagoShots session');
+  assert.equal(writes().length,0,'Opening the editor makes no Google event write');
+  await click('[data-wcal-event-save]');
+  assert.equal(writes().length,0,'A timed project draft needs actual times before a write');
+  assert.equal((await auditState()).overflow,0,'Draft Calendar event fits the current viewport');
+  results.push({scope,width,route:'project-calendar-handoff',health:'passed',screenshot:await capture('project-calendar-handoff-'+width)});
+  await click('[data-wcal-editor-cancel]');
+  await until('!'+node(modal),'Cancel closes the project Calendar editor');
+  assert.equal(writes().length,0,'Cancel makes no Google event write');
+  await backTo(handoffProject);
+
+  await openJob(handoffProjects[2]);
+  await openDraft(handoffProjects[2]);
+  await expectedDraft(handoffProjects[2],'');
+  await click('[data-wcal-editor-cancel]');
+  await backTo(handoffProjects[2]);
+
+  await openJob(handoffProject);
+  handoffProjectChanged=true;
+  await openDraft(handoffProject);
+  await until(node('[data-project-calendar-status]')+'?.textContent.toLowerCase().includes("refresh")',
+    'When the selected saved project changes, the draft is blocked with a refresh notice');
+  assert.ok(await evaluate('location.hash==='+JSON.stringify(projectRoute)+'&&!'+node(modal)),
+    'Changed project evidence cannot open a draft for a same-name job');
+  handoffProjectChanged=false;
+  await cdp.send('Page.navigate',{url:baseUrl+projectRoute});
+  await openJob(handoffProject);
+  if(width===390){
+    handoffCalendarState='connected';
+    await openDraft(handoffProject);
+    await until('location.hash==='+JSON.stringify(calendarRoute)+'&&'+node('[data-wcal-settings]:not([hidden])')+'&&'+
+      node('[data-wcal-settings-status]')+'?.textContent.includes("finish the project event")',
+      'An incomplete Calendar connection offers actionable setup for the pending project draft');
+    assert.ok(await evaluate('!'+node(modal)),'An unready Google connection cannot open the native editor');
+    assert.equal(writes().length,0,'An incomplete Google connection makes no event write');
+    await until(node('[data-pc-calendar-form] button[type=submit]:not(:disabled)'),'The configured account can select its owned Calendar');
+    await evaluate(node('[data-pc-calendar-form] [name=calendarId]')+".value='synthetic-owned-calendar'");
+    await click('[data-pc-calendar-form] button[type=submit]');
+  }else{
+    await openDraft(handoffProject);
+  }
+  await expectedDraft(handoffProject,handoffProjectDay);
+  for(const [name,value] of [['startTime','10:15'],['endTime','11:45']]){
+    await evaluate(field(name)+'.value='+JSON.stringify(value)+';'+field(name)+'.dispatchEvent(new Event("input",{bubbles:true}))');
+  }
+  await click('[data-wcal-event-save]');
+  await until('!'+node(modal)+'&&'+node('[data-wcal-event-announcement]')+'?.textContent.includes("Event saved to Google Calendar")',
+    'Deliberate save confirms the exact timed Google event in native Calendar');
+  assert.equal(writes().length,1,'Only the explicit reviewed date/time produces a single create request');
+  assert.equal(writes()[0].fixture,'synthetic-handoff-calendar-create');
+  await backTo(handoffProject);
+  assert.ok(calls.slice(before).filter(call=>call.path===businessRecordsPath).every(call=>call.method==='GET'),
+    'Calendar scheduling never changes Projects, status, or target dates');
+
+  if(width===1440){
+    holdHandoffProjectRead=true;
+    await openDraft(handoffProject);
+    for(let attempt=0;attempt<100&&!releaseHandoffProjectRead;attempt++)await pause(30);
+    assert.ok(releaseHandoffProjectRead,'A fresh project read can outlive its original view');
+    await click('.sidebar [data-nav-id="business-calendar"]');
+    await until('location.hash==='+JSON.stringify(calendarRoute)+'&&'+node('[data-wcal-new-event]:not([hidden])'),
+      'The operator can navigate directly to Calendar while the project refresh is unresolved');
+    releaseHandoffProjectRead();
+    releaseHandoffProjectRead=undefined;
+    await pause(200);
+    assert.ok(await evaluate('!'+node(modal)),'A late project read cannot open an editor after leaving Projects');
+    await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope=phantomforce-internal-owner'+projectRoute});
+    await until('document.documentElement.dataset.activeNav==="business-projects"&&'+node('[data-business-hub]')+
+      '?.getAttribute("aria-busy")==="false"','The other business loaded its own Projects');
+    assert.ok(await evaluate('!'+node('[data-draft-project-calendar]')+'&&!'+node(modal)),
+      'Another workspace cannot inherit the private ChicagoShots Calendar draft');
+  }
+  assert.equal(writes().length,1);
+  assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+ }
  if(jobDeliveryMode)for(const width of [390,1440]){
   const scope='chicagoshots-owner', before=calls.length, beforeErrors=pageErrors.length;
   savedJobDelivery=null; originalDeliveryRequest=null; deliveryWrongProject=false;
@@ -2285,7 +2488,7 @@ try{
   assert.ok(await evaluate('window.__legacyRouteBody===document.querySelector("[data-workspace-page-body]")'),'Legacy route normalization must not cause repeated remounts');
   const state=await auditState();assert.ok(state.bodyLength>60&&state.overflow===0);results.push({scope:scope.key,width,route:'legacy-bookings',destination:expected,health:'rendered',...state,screenshot:await capture(scope.key+'-'+width+'-legacy-bookings')});
  }
- if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode)for(const scope of inventory)for(const width of[1440,390]){
+ if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff)for(const scope of inventory)for(const width of[1440,390]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key});await until("!document.querySelector('[data-phantom]')?.hidden&&document.querySelectorAll('[data-nav-id]').length>0",'Shell did not open: '+scope.key);await pause(850);
   const nav=await evaluate("(()=>{const seen=new Set();return [...document.querySelectorAll('.sidebar [data-nav-id]')].filter(e=>!e.disabled&&!e.hasAttribute('aria-disabled')&&!seen.has(e.dataset.navId)&&seen.add(e.dataset.navId)).map(e=>({id:e.dataset.navId,label:e.textContent.trim()}));})()");writeFileSync(path.join(artifacts,scope.key+'-'+width+'-nav.json'),JSON.stringify(nav,null,2));console.log(JSON.stringify({progress:'inventory',scope:scope.key,width,routes:nav.map(n=>n.id),fixtureOnly:true}));
   for(const [index,item]of nav.entries()){
@@ -2315,4 +2518,4 @@ try{
  const finalSourceDigest=appSourceDigest();assert.equal(finalSourceDigest,sourceDigest,'Application sources changed during this audit; rerun after the source freeze.');
  const flagged=results.flatMap(row=>{const base={scope:row.scope,width:row.width,route:row.route};return[...(!row.expectedBaselineDefect&&!['rendered','passed','policy-skipped'].includes(row.health)?[{...base,health:row.health}]:[]),...(row.actions||[]).filter(action=>['exception','blank-after-action'].includes(action.result)||action.after?.overflow>2).map(action=>({...base,action:action.selector,health:action.result,overflow:action.after?.overflow}))];});
  const report={ok:protocolErrors.length===0&&flagged.length===0,fixtureOnly:true,liveAudit:false,operationalReadiness:'Not established by rendered UI. See source/action matrix and provider prerequisites.',nativeServicesUsed:0,providerRequests:0,mutationsApplied:0,sourceCommit,sourceState:ref?'committed-baseline':'working-tree',sourceDigest,finalSourceDigest,artifacts,inventory,results,flagged,protocolErrors,blocked,calls};writeFileSync(path.join(artifacts,'report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify({complete:true,artifacts,captures:results.filter(r=>r.screenshot).length,flagged,blocked:blocked.length,protocolErrors}));if(!report.ok)process.exitCode=1;
-}catch(error){writeFileSync(path.join(artifacts,'fatal.json'),JSON.stringify({error:error.stack,results,calls,blocked,pageErrors},null,2));throw error;}finally{releaseScheduleTasks?.();releaseScheduleEvents?.();cdp?.close();browser?.kill();server.close();}
+}catch(error){writeFileSync(path.join(artifacts,'fatal.json'),JSON.stringify({error:error.stack,results,calls,blocked,pageErrors},null,2));throw error;}finally{releaseHandoffProjectRead?.();releaseScheduleTasks?.();releaseScheduleEvents?.();cdp?.close();browser?.kill();server.close();}

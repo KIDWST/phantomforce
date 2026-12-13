@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - Draft a Google Calendar event from a ChicagoShots project (build348).** The saved Projects record opens the existing Calendar editor with its checked title and an eligible target day. Staff choose the actual date and time and explicitly save to the current connected calendar. Browser Back restores the exact project.
+
 - **December 13, 2026 - ChicagoShots dated spending in Studio (build347).** Billing activity shows recorded business spending and matched payments after spending for the same Chicago dates, separated by currency. An expense opens the exact saved Accounting transaction and its receipt controls.
 
 - **December 13, 2026 - ChicagoShots historical invoice issue dates (build346).** Review saved sent or paid invoices with a missing issue date from Billing activity in Studio. Recording the known Chicago date keeps the invoice status and billing evidence intact. The report counts it in the corresponding period.

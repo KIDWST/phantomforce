@@ -1,4 +1,4 @@
-import {createProjectOwnerTransport,projectOwnerOpaque as opaque,projectOwnerDigest as digest,projectOwnerText as text,projectOwnerInteger as integer,projectOwnerStamp as stamp,projectOwnerFreeze as freeze,projectOwnerContract as invalid} from './project-owner-client.js?v=phantom-live-20261213-347';
+import {createProjectOwnerTransport,projectOwnerOpaque as opaque,projectOwnerDigest as digest,projectOwnerText as text,projectOwnerInteger as integer,projectOwnerStamp as stamp,projectOwnerFreeze as freeze,projectOwnerContract as invalid} from './project-owner-client.js?v=phantom-live-20261213-348';
 const UUID=/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/iu;
 
 export function isProjectHandoffClientId(value) {
