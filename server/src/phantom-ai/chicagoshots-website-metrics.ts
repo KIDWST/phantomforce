@@ -11,6 +11,8 @@ const defaultFile=resolve(root,'server/.local/chicagoshots-website/events.json')
 export const CHICAGOSHOTS_WEBSITE_SIGNALS=['page_view','cta_click','inquiry_start','inquiry_submit'] as const;
 export type ChicagoShotsWebsiteSignal=typeof CHICAGOSHOTS_WEBSITE_SIGNALS[number];
 export const CHICAGOSHOTS_WEBSITE_LIMITS=Object.freeze({events:50000,bytes:32*1024*1024,calendarDays:30});
+const dayMs = 86_400_000;
+const activityDays = 14;
 const eventSchema=z.object({
   id:z.string().uuid(),session:z.string().uuid(),
   event:z.enum(CHICAGOSHOTS_WEBSITE_SIGNALS),
@@ -56,40 +58,111 @@ async function readSnapshot(target:string):Promise<{present:boolean;events:Websi
 }
 async function snapshot(file?:string){const target=filePath(file);let changed=false;for(let attempt=0;attempt<2;attempt++){try{const value=await readSnapshot(target);if(changed&&!value.present)unavailable();return value;}catch(error){if(error instanceof ChangedWebsiteSnapshot&&attempt===0){changed=true;continue;}return unavailable();}}return unavailable();}
 async function load(file?:string):Promise<WebsiteEvent[]>{return (await snapshot(file)).events;}
+type WebsiteCounts = Record<ChicagoShotsWebsiteSignal, number>;
+type ObservedWebsiteEvent = { event: WebsiteEvent; at: number };
+type WebsiteDailyBucket = { date: string; counts: WebsiteCounts; recordedAt: string };
+
+function websiteCounts(): WebsiteCounts {
+  return { page_view: 0, cta_click: 0, inquiry_start: 0, inquiry_submit: 0 };
+}
+
+async function observeWebsiteSnapshot(file: string | undefined, at: Date) {
+  const captured = new Date(at.getTime());
+  const checkedAt = captured.getTime();
+  if (!Number.isSafeInteger(checkedAt) || checkedAt <= 0) unavailable();
+  const observedAt = captured.toISOString();
+  const midnightUTC = Math.floor(checkedAt / dayMs) * dayMs;
+  const dateOffset = (days: number) => new Date(midnightUTC + days * dayMs).toISOString().slice(0, 10);
+  const source = await snapshot(file);
+  const observed: ObservedWebsiteEvent[] = [];
+  for (const event of source.events) {
+    const time = Date.parse(event.at);
+    if (time <= checkedAt) observed.push({ event, at: time });
+  }
+  return {
+    present: source.present, atCapacity: source.events.length === CHICAGOSHOTS_WEBSITE_LIMITS.events,
+    checkedAt, observedAt, dateOffset, observed,
+  };
+}
+
+function dailyWebsiteBuckets(observed: ObservedWebsiteEvent[], from: string, through: string): WebsiteDailyBucket[] {
+  const days = new Map<string, WebsiteDailyBucket & { lastAt: number }>();
+  for (const { event, at } of observed) {
+    const date = event.at.slice(0, 10);
+    if (date < from || date > through) continue;
+    const bucket = days.get(date) || { date, counts: websiteCounts(), recordedAt: event.at, lastAt: at };
+    bucket.counts[event.event]++;
+    if (at > bucket.lastAt) {
+      bucket.recordedAt = event.at;
+      bucket.lastAt = at;
+    }
+    days.set(date, bucket);
+  }
+  return [...days.values()].sort((a, b) => a.date.localeCompare(b.date))
+    .map(({ date, counts, recordedAt }) => ({ date, counts, recordedAt }));
+}
+
 export type ChicagoShotsWebsiteSeries={tenantId:'client-chicagoshots';observedAt:string;window:{startDate:string;endDate:string;timeZone:'UTC'};
   coverage:{partial:true;eventLimit:50000;atCapacity:boolean;lastEventAt:string|null;missingDays:'unavailable'};
-  days:Array<{date:string;counts:Record<ChicagoShotsWebsiteSignal,number>;recordedAt:string}>};
+  days:WebsiteDailyBucket[]};
 /** Aggregate-only reader. Raw visitor/session IDs and campaign/source fields
  * remain inside this module. Sparse dates never imply unobserved zero traffic. */
-export async function readChicagoShotsWebsiteSeries(file?:string,at:Date=new Date()):Promise<ChicagoShotsWebsiteSeries>{
-  const checkedAt=at.getTime();if(!Number.isSafeInteger(checkedAt)||checkedAt<=0)unavailable();const captured=new Date(checkedAt),endDate=captured.toISOString().slice(0,10),startDate=new Date(Date.UTC(captured.getUTCFullYear(),captured.getUTCMonth(),captured.getUTCDate()-29)).toISOString().slice(0,10),start=Date.parse(startDate+'T00:00:00.000Z'),source=await snapshot(file);
-  if(!source.present)unavailable();const observed=source.events.filter(event=>Date.parse(event.at)<=checkedAt);
-  const days=new Map<string,{date:string;counts:Record<ChicagoShotsWebsiteSignal,number>;recordedAt:string}>();let lastEventAt:string|null=null;
-  for(const event of observed){if(lastEventAt===null||Date.parse(event.at)>Date.parse(lastEventAt))lastEventAt=event.at;if(Date.parse(event.at)<start)continue;const date=event.at.slice(0,10),bucket=days.get(date)||{date,counts:{page_view:0,cta_click:0,inquiry_start:0,inquiry_submit:0},recordedAt:event.at};bucket.counts[event.event]++;if(Date.parse(event.at)>Date.parse(bucket.recordedAt))bucket.recordedAt=event.at;days.set(date,bucket);}
-  return {tenantId:'client-chicagoshots',observedAt:captured.toISOString(),window:{startDate,endDate,timeZone:'UTC'},coverage:{partial:true,eventLimit:50000,atCapacity:source.events.length===50000,lastEventAt,missingDays:'unavailable'},days:[...days.values()].sort((a,b)=>a.date.localeCompare(b.date))};
+export async function readChicagoShotsWebsiteSeries(file?: string, at = new Date()): Promise<ChicagoShotsWebsiteSeries> {
+  const source = await observeWebsiteSnapshot(file, at);
+  if (!source.present) unavailable();
+  const startDate = source.dateOffset(1 - CHICAGOSHOTS_WEBSITE_LIMITS.calendarDays), endDate = source.dateOffset(0);
+  const last = source.observed.reduce<ObservedWebsiteEvent | null>((latest, row) =>
+    latest === null || row.at > latest.at ? row : latest, null);
+  return {
+    tenantId: 'client-chicagoshots', observedAt: source.observedAt, window: { startDate, endDate, timeZone: 'UTC' },
+    coverage: { partial: true, eventLimit: CHICAGOSHOTS_WEBSITE_LIMITS.events, atCapacity: source.atCapacity,
+      lastEventAt: last?.event.at ?? null, missingDays: 'unavailable' },
+    days: dailyWebsiteBuckets(source.observed, startDate, endDate),
+  };
 }
 export async function recordWebsiteEvent(value:unknown,file?:string,now=new Date()){
   const event=eventSchema.parse(value),prior=lock;
   let release=()=>{};lock=new Promise<void>(r=>{release=r;});await prior.catch(()=>{});
   try{
-    const cutoff=now.getTime()-30*86400000;
+    const cutoff=now.getTime()-CHICAGOSHOTS_WEBSITE_LIMITS.calendarDays*dayMs;
     const events=(await load(file)).filter(row=>Date.parse(row.at)>=cutoff);
     if(events.some(row=>row.id===event.id))return {recorded:false,duplicate:true};
     events.push({...event,at:now.toISOString()});
     const target=filePath(file),temporary=target+'.'+randomUUID()+'.tmp';await mkdir(dirname(target),{recursive:true});
-    await writeFile(temporary,JSON.stringify({version:1,events:events.slice(-50000)})+'\n','utf8');await rename(temporary,target);
+    await writeFile(temporary,JSON.stringify({version:1,events:events.slice(-CHICAGOSHOTS_WEBSITE_LIMITS.events)})+'\n','utf8');await rename(temporary,target);
     return {recorded:true,duplicate:false};
   }finally{release();}
 }
-export async function websiteMetrics(file?:string,now=new Date()){
-  const events=(await load(file)).filter(row=>Date.parse(row.at)>=now.getTime()-30*86400000&&Date.parse(row.at)<=now.getTime());
-  const count=(name:string)=>events.filter(row=>row.event===name).length;
-  const visits=events.filter(row=>row.event==='page_view');
-  return {tenant_id:'client-chicagoshots',period:'Last 30 days',page_views:count('page_view'),visit_sessions:new Set(visits.map(row=>row.session)).size,
-    cta_clicks:count('cta_click'),inquiry_starts:count('inquiry_start'),inquiry_submissions:count('inquiry_submit'),
-    last_event_at:events.map(row=>row.at).sort().at(-1)||null,
-    sources:Object.fromEntries([...new Set(visits.map(row=>row.source))].map(source=>[source,visits.filter(row=>row.source===source).length])),
-    source:'First-party browser events',limitations:'Up to 50,000 events; browser-reported, not verified buyers, revenue, or cross-device unique people.'};
+export async function websiteMetrics(file?: string, now = new Date()) {
+  const source = await observeWebsiteSnapshot(file, now);
+  const cutoff = source.checkedAt - CHICAGOSHOTS_WEBSITE_LIMITS.calendarDays * dayMs;
+  const counts = websiteCounts();
+  const visits = new Set<string>();
+  const sources = new Map<WebsiteEvent['source'], number>();
+  let lastEventAt: string | null = null;
+  for (const { event, at } of source.observed) {
+    if (at < cutoff) continue;
+    counts[event.event]++;
+    if (event.event === 'page_view') {
+      visits.add(event.session);
+      sources.set(event.source, (sources.get(event.source) ?? 0) + 1);
+    }
+    if (lastEventAt === null || event.at > lastEventAt) lastEventAt = event.at;
+  }
+  const from = source.dateOffset(-activityDays), through = source.dateOffset(-1);
+  const activity = source.present ? {
+    observedAt: source.observedAt, from, through, timeZone: 'UTC' as const, atCapacity: source.atCapacity,
+    days: dailyWebsiteBuckets(source.observed, from, through).map(({ date, counts }) => ({ date, counts })),
+  } : null;
+  return {
+    tenant_id: 'client-chicagoshots', period: 'Last 30 days', page_views: counts.page_view, visit_sessions: visits.size,
+    cta_clicks: counts.cta_click, inquiry_starts: counts.inquiry_start, inquiry_submissions: counts.inquiry_submit,
+    last_event_at: lastEventAt, sources: Object.fromEntries(sources),
+    source: 'First-party browser events',
+    limitations: 'Up to 50,000 events; browser-reported, not verified buyers, revenue, or cross-device unique people.',
+    measurement_state: source.present ? 'ready' as const : 'uninitialized' as const,
+    activity,
+  };
 }
 export function registerChicagoShotsWebsiteRoutes(app:FastifyInstance,authorize:(request:FastifyRequest,reply:FastifyReply)=>unknown){
   const rates=new Map<string,{at:number,n:number}>();

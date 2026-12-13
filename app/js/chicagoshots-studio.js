@@ -1,11 +1,12 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261212-336";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261212-336";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261212-336";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261212-336";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261212-336";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261212-336";
-import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261212-336";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261212-336";
+import { currentWs, session } from "./store.js?v=phantom-live-20261213-337";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261213-337";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261213-337";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261213-337";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-337";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261213-337";
+import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261213-337";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-337";
+import { renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261213-337";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -19,6 +20,11 @@ const STUDIO_OPERATIONS = [
 ];
 const WEBSITE_SOURCES = { direct: "Direct", instagram: "Instagram", facebook: "Facebook", tiktok: "TikTok",
   youtube: "YouTube", linkedin: "LinkedIn", google: "Google", email: "Email", referral: "Referral", other: "Other" };
+const WEBSITE_ACTIVITY_METRICS = new Set(["page_view", "cta_click", "inquiry_start", "inquiry_submit"]);
+const WEBSITE_ACTIVITY_ATTRIBUTE = "data-cs-website-activity-metric";
+const WEBSITE_ACTIVITY_CONTROL = `[${WEBSITE_ACTIVITY_ATTRIBUTE}]`;
+const websiteMetricSelector = metric => `[${WEBSITE_ACTIVITY_ATTRIBUTE}="${metric}"]`;
+const WEBSITE_DAILY_DETAILS = "[data-cs-website-daily]";
 const INQUIRY_LABELS = { new: "New", reviewing: "Reviewing", qualified: "Qualified", booked: "Booked", closed: "Closed" };
 const chicagoDay = new Intl.DateTimeFormat("en-CA", { dateStyle: "short", timeZone: "America/Chicago" });
 const eventDay = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeric", year: "numeric", timeZone: "UTC" });
@@ -765,14 +771,17 @@ function crmMarkup(data) {
 }
 
 function siteMarkup(website) {
-  const available = website?.ok === true;
+  const belongsToStudio = website?.ok === true && website.tenant_id === TENANT_ID;
+  const uninitialized = belongsToStudio && website.measurement_state === "uninitialized";
   const metrics = [
     ["Visit sessions", website?.visit_sessions], ["Page views", website?.page_views],
     ["Inquiry clicks", website?.cta_clicks], ["Forms started", website?.inquiry_starts],
-    ["Form successes", website?.inquiry_submissions],
+    ["Browser form submissions", website?.inquiry_submissions],
   ];
+  const available = belongsToStudio && (website.measurement_state === undefined || website.measurement_state === "ready")
+    && metrics.every(([, count]) => measuredCount(count) && count <= 50_000);
   const sources = available ? Object.entries(website.sources || {})
-    .filter(([source, count]) => Object.hasOwn(WEBSITE_SOURCES, source) && measuredCount(count) && count > 0)
+    .filter(([source, count]) => Object.hasOwn(WEBSITE_SOURCES, source) && measuredCount(count) && count > 0 && count <= website.page_views)
     .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0])).slice(0, 4) : [];
   return `<section class="cs-site-panel" aria-labelledby="cs-site-performance">
     <header><div><h2 id="cs-site-performance">Website performance</h2><p>ChicagoShots.com · Last 30 days</p></div><button class="cs-button" type="button" data-open-ws="sites">Website</button></header>
@@ -780,8 +789,10 @@ function siteMarkup(website) {
       ${sources.length ? `<div class="cs-site-sources"><h3>Top sources by page views</h3><ul>
         ${sources.map(([source, count]) => `<li><span>${WEBSITE_SOURCES[source]}</span><i aria-hidden="true" style="--cs-source-width:${count / sources[0][1] * 100}%"></i><strong>${displayCount(count)}</strong></li>`).join("")}
       </ul></div>` : '<p class="cs-site-note">No traffic sources recorded in this period.</p>'}
-      <p class="cs-site-note">First-party browser activity${website.last_event_at ? " · Last recorded " + esc(shortDate(website.last_event_at)) : ""}</p>` :
-      `<p class="cs-site-note" role="status">${studioState.status === "loading" ? "Checking website measurements…" : "Website measurements are unavailable."}</p>`}
+      <p class="cs-site-note">First-party browser activity${Number.isFinite(Date.parse(website.last_event_at)) ? " · Last recorded " + esc(shortDate(website.last_event_at)) : ""}</p>
+      <div data-cs-website-activity-slot></div>` :
+      `<p class="cs-site-note" role="status">${uninitialized ? "No saved website measurements yet."
+        : studioState.status === "loading" ? "Checking website measurements…" : "Website measurements are unavailable."}</p>`}
   </section>`;
 }
 
@@ -821,9 +832,25 @@ function renderDashboard(data = {}) {
   </div>`;
 }
 
+function paintWebsiteActivity(slot, lease) {
+  slot.innerHTML = renderChicagoShotsWebsiteActivity(studioState.data?.website?.activity, lease.websiteMetric);
+  const details = slot.querySelector(WEBSITE_DAILY_DETAILS);
+  if (details) details.open = Boolean(lease.websiteDailyOpen);
+}
+
 function wire(root) {
   const lease = captureStudio();
   const on = (selector, event, action) => root.querySelectorAll(selector).forEach(node => node.addEventListener(event, (...args) => { if (studioCurrent(lease)) return action(...args); }));
+  on("[data-cs-website-activity-slot]", "click", event => {
+    const button = event.target.closest(WEBSITE_ACTIVITY_CONTROL);
+    const selected = button?.dataset.csWebsiteActivityMetric;
+    if (!WEBSITE_ACTIVITY_METRICS.has(selected) || button.getAttribute("aria-pressed") === "true") return;
+    const slot = event.currentTarget;
+    lease.websiteDailyOpen = Boolean(slot.querySelector(WEBSITE_DAILY_DETAILS)?.open);
+    lease.websiteMetric = selected;
+    paintWebsiteActivity(slot, lease);
+    slot.querySelector(websiteMetricSelector(selected))?.focus({ preventScroll: true });
+  });
   on("[data-cs-operation]", "click", ({ currentTarget }) => {
     const operation = STUDIO_OPERATIONS.find(({ id }) => id === currentTarget.dataset.csOperation);
     if (!operation) return;
@@ -918,7 +945,20 @@ function rerender() {
   const growth = lease.growth?.root;
   const focused = studioRoot.ownerDocument?.activeElement;
   const focusedOperation = focused?.dataset?.csOperation;
+  const focusedWebsiteMetric = focused?.dataset?.csWebsiteActivityMetric;
+  const websiteDetails = studioRoot.querySelector(WEBSITE_DAILY_DETAILS);
+  const focusedWebsiteDaily = focused === websiteDetails?.querySelector("summary");
+  if (websiteDetails) lease.websiteDailyOpen = websiteDetails.open;
   studioRoot.innerHTML = renderDashboard(studioState.data || {});
+  const activitySlot = studioRoot.querySelector("[data-cs-website-activity-slot]");
+  if (activitySlot) {
+    paintWebsiteActivity(activitySlot, lease);
+    if (WEBSITE_ACTIVITY_METRICS.has(focusedWebsiteMetric)) {
+      activitySlot.querySelector(websiteMetricSelector(focusedWebsiteMetric))?.focus({ preventScroll: true });
+    } else if (focusedWebsiteDaily) {
+      activitySlot.querySelector(WEBSITE_DAILY_DETAILS + " > summary")?.focus({ preventScroll: true });
+    }
+  }
   const prioritiesSlot = studioRoot.querySelector("[data-cs-priorities-slot]");
   if (prioritiesSlot && lease.prioritiesRoot) {
     prioritiesSlot.replaceWith(lease.prioritiesRoot);

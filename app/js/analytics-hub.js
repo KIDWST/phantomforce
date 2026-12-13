@@ -4,13 +4,13 @@
 import {
   store, session, currentTenantId, moneyView, fmtMoney,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261212-336";
-import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261212-336";
-import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261212-336";
-import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261212-336";
-import { createAnalyticsSourceClient, readAnalyticsBrowserSources, analyticsImportKey } from "./analytics-source-client.js?v=phantom-live-20261212-336";
-import { mountWorkflowActivity } from "./workflow-activity.js?v=phantom-live-20261212-336";
-import { renderMetricoolAnalytics } from "./metricool-analytics.js?v=phantom-live-20261212-336";
+} from "./store.js?v=phantom-live-20261213-337";
+import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261213-337";
+import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261213-337";
+import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261213-337";
+import { createAnalyticsSourceClient, readAnalyticsBrowserSources, analyticsImportKey } from "./analytics-source-client.js?v=phantom-live-20261213-337";
+import { mountWorkflowActivity } from "./workflow-activity.js?v=phantom-live-20261213-337";
+import { renderMetricoolAnalytics } from "./metricool-analytics.js?v=phantom-live-20261213-337";
 
 const LAST_DOMAIN_KEY = "pf.analytics.lastDomain.v2";
 // ChicagoShots starts on its existing Metricool connection. Keep its earlier

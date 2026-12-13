@@ -32,6 +32,14 @@ const directMode=process.argv.includes('--direct-records');let recordKind='proje
 const legacyBookingsMode=process.argv.includes('--legacy-bookings');
 const studioPartial=process.argv.includes('--studio-partial');
 const operatingOverview=process.argv.includes('--operating-overview');
+const websiteMetricsPath='/phantom-ai/ops/chicagoshots/website-metrics';
+const websiteActivityFrom='2026-11-29',websiteActivityThrough='2026-12-12';
+const websiteMissingDate='2026-12-07',websiteZeroDate='2026-12-08';
+const websiteActivityDays=Array.from({length:14},(_,index)=>({
+ date:new Date(Date.UTC(2026,10,29+index)).toISOString().slice(0,10),
+ counts:{page_view:index<7?10:20,cta_click:index<7?2:3,inquiry_start:index>=7?1:0,inquiry_submit:index===13?2:0},
+}));
+let websiteMetricsMode='full';
 const jobFinanceProjectId='00000000-0000-4000-8000-000000000105';
 const jobFinanceInvoiceId='synthetic-invoice-105';
 const jobFinanceReportPath='/api/business-workspaces/chicagoshots/job-finances';
@@ -222,10 +230,26 @@ const server=createServer((req,res)=>{
    ok:true,tenant_id:tenant,crm:{summary:{contacts_total:31,organizations_total:24,open_pipeline_value:12100,
      follow_ups_due_or_ready:5,follow_ups_overdue:2}},inquiries:{new:3,total:8,recent:[]},approvals:{pending_total:2},
  });
- if(operatingOverview&&u.pathname==='/phantom-ai/ops/chicagoshots/website-metrics')return ok({
-   ok:true,tenant_id:tenant,page_views:160,visit_sessions:123,cta_clicks:27,inquiry_starts:12,inquiry_submissions:7,
-   last_event_at:'2026-12-09T15:00:00Z',sources:{direct:95,google:65},
- });
+ if(operatingOverview&&u.pathname===websiteMetricsPath){
+   entry.scopedWebsiteRead=scope===scopes[0]&&req.method==='GET'&&req.headers['x-phantomforce-business']===workflowTenant&&
+     req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner';
+   if(!entry.scopedWebsiteRead)return json(403,{ok:false,error:'synthetic_website_scope_required'});
+   if(websiteMetricsMode==='error')return json(503,{ok:false,error:'synthetic_website_source_unavailable'});
+   if(websiteMetricsMode==='uninitialized')return ok({
+     ok:true,tenant_id:tenant,measurement_state:'uninitialized',activity:null,page_views:0,visit_sessions:0,
+     cta_clicks:0,inquiry_starts:0,inquiry_submissions:0,last_event_at:null,sources:{},
+   });
+   const days=websiteMetricsMode==='sparse'
+     ? websiteActivityDays.filter(row=>row.date!==websiteMissingDate).map(row=>row.date===websiteZeroDate
+       ? {...row,counts:{...row.counts,cta_click:0}} : row)
+     : websiteActivityDays;
+   return ok({
+     ok:true,tenant_id:tenant,measurement_state:'ready',page_views:280,visit_sessions:123,cta_clicks:42,inquiry_starts:12,inquiry_submissions:7,
+     last_event_at:'2026-12-12T15:00:00Z',sources:{direct:140,google:110},
+     activity:{observedAt:'2026-12-13T05:20:00.000Z',from:websiteActivityFrom,through:websiteActivityThrough,timeZone:'UTC',
+       atCapacity:websiteMetricsMode==='capped',days},
+   });
+ }
  if(operatingOverview&&u.pathname==='/api/business-workspaces/chicagoshots/studio-priorities'){
    if(priorityFault)return json(priorityFault,{ok:false,error:'synthetic_priority_source_unavailable'});
    return ok({ok:true,tenant_id:tenant,today:'2026-12-12',through:'2026-12-19',canManageBilling:true,
@@ -694,6 +718,7 @@ try{
  if(operatingOverview)for(const width of[390,1440]){
   const scope='chicagoshots-owner',beforeErrors=pageErrors.length,beforeJobReport=calls.length;
   multipleProjectDrafts=width===1440;
+  websiteMetricsMode='full';
   const projectDraftChooser='[data-project-invoice-handoff]';
   const invoiceComposer='[data-invoice-composer]';
   const click=selector=>evaluate('document.querySelector('+JSON.stringify(selector)+').click()');
@@ -705,10 +730,75 @@ try{
   })()`;
   const noInvoiceWrite=before=>calls.slice(before).every(call=>!/^\/api\/(?:invoices|finance)(?:\/|$)/u.test(call.path) ||
     ['GET','HEAD'].includes(call.method));
+  await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'America/Los_Angeles'});
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
   await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope});
   await until("location.hash==='#page/chicagoshots'&&document.querySelector('.cs-growth-card')?.innerText.includes('+20%')&&document.querySelector('.cs-site-panel')?.innerText.includes('123')&&document.querySelector('.cs-metrics')?.innerText.includes('2 overdue')",'Studio Home did not load its scoped source summaries');
   assert.ok(await evaluate("document.querySelector('.cs-site-sources')?.innerText.includes('Google')"));
+  const websitePanel="document.querySelector('.cs-site-panel')";
+  const websiteActivity="document.querySelector('[data-cs-website-activity]')";
+  const websiteDaily="document.querySelector('[data-cs-website-daily]')";
+  const websiteDelta="document.querySelector('[data-cs-website-activity-delta]')";
+  const websiteMetric=signal=>`document.querySelector('[data-cs-website-activity-metric="${signal}"]')`;
+  const websiteValue=date=>`document.querySelector('[data-cs-website-day="${date}"] [data-cs-website-day-value]')?.textContent.trim()`;
+  const websiteReads=()=>calls.filter(call=>call.path===websiteMetricsPath);
+  const chooseWebsiteMetric=signal=>evaluate(`${websiteMetric(signal)}.focus();${websiteMetric(signal)}.click()`);
+  const refreshWebsite=async (state,condition,label)=>{
+    const before=websiteReads().length;
+    websiteMetricsMode=state;
+    await click('[data-cs-refresh]');
+    await until(`${condition}&&document.querySelector('[data-cs-refresh]:not(:disabled)')`,label);
+    assert.equal(websiteReads().length,before+1,'Dashboard refresh uses exactly one existing website source read');
+  };
+  await until(`${websiteActivity}&&${websiteDelta}?.textContent.includes('100%')`,
+    'Studio did not show the website comparison from fourteen complete recorded days');
+  assert.ok(await evaluate(`${websiteMetric('page_view')}?.getAttribute('aria-pressed')==='true'&&
+    /UTC/u.test(${websiteActivity}.textContent)`),'The website card defaults to Page views and identifies the complete UTC window');
+  const beforeWebsiteInteraction=websiteReads().length;
+  await click('[data-cs-website-daily] > summary');
+  await until(`${websiteDaily}?.open`);
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-cs-website-day]')].map(row=>row.dataset.csWebsiteDay)"),
+    websiteActivityDays.map(row=>row.date),'Daily values cover exactly the fourteen complete UTC days through yesterday');
+  await chooseWebsiteMetric('inquiry_submit');
+  await until(`${websiteMetric('inquiry_submit')}?.getAttribute('aria-pressed')==='true'`);
+  assert.ok(await evaluate(`${websiteValue(websiteActivityThrough)}==='2'&&
+    !/Infinity|NaN|\\d\\s*%/u.test(${websiteDelta}?.textContent||'')`),
+    'Forms submitted retains the measured count and avoids a percentage against a zero previous week');
+  await chooseWebsiteMetric('cta_click');
+  await until(`${websiteMetric('cta_click')}?.getAttribute('aria-pressed')==='true'&&${websiteDelta}?.textContent.includes('50%')`,
+    'Switching to Inquiry clicks did not recalculate the selected comparison');
+  assert.ok(await evaluate(`${websiteDaily}.open&&document.activeElement===${websiteMetric('cta_click')}`),
+    'Changing a metric retains the open date disclosure and keyboard focus');
+  assert.equal(websiteReads().length,beforeWebsiteInteraction,'Switching activity metrics and dates uses only the already saved source');
+  await evaluate(`${websiteActivity}.scrollIntoView({block:'start'})`);
+  assert.equal((await auditState()).overflow,0,'The expanded website activity fits the viewport');
+  results.push({scope,width,route:'chicagoshots',scenario:'website-activity',health:'passed',
+    screenshot:await capture('website-activity-'+width)});
+
+  await refreshWebsite('sparse',`${websiteValue(websiteMissingDate)}==='Unavailable'`,
+    'An omitted date was not shown as unavailable after dashboard refresh');
+  assert.ok(await evaluate(`${websiteValue(websiteZeroDate)}==='0'&&${websiteDaily}.open&&
+    ${websiteMetric('cta_click')}?.getAttribute('aria-pressed')==='true'&&document.activeElement===${websiteMetric('cta_click')}&&
+    !/\\d\\s*%/u.test(${websiteDelta}?.textContent||'')&&/13 (?:of|\\/) 14/u.test(${websiteActivity}.textContent)`),
+    'A sparse refreshed range keeps the selected metric and focus, distinguishes unavailable days from actual zero, and suppresses comparison');
+  if(width===390){
+    await refreshWebsite('capped',`${websiteValue(websiteMissingDate)}==='3'&&/capacity|limit/iu.test(${websiteActivity}?.textContent||'')`,
+      'Website activity did not report that its otherwise complete days are capped');
+    assert.ok(await evaluate(`!/\\d\\s*%/u.test(${websiteDelta}?.textContent||'')`),
+      'A capacity-limited source does not support a percentage comparison');
+  }
+  await refreshWebsite('uninitialized',`${websitePanel}?.textContent.includes('No saved website measurements yet.')&&!${websiteActivity}`,
+    'An uninitialized source was not explained without an activity chart');
+  await refreshWebsite('error',`${websitePanel}?.textContent.includes('Website measurements are unavailable.')&&!${websiteActivity}`,
+    'A failed website read did not clear the old activity independently of the rest of Studio');
+  assert.ok(await evaluate("!!document.querySelector('.cs-operations')&&!!document.querySelector('.cs-growth-card')"),
+    'Website measurement failure preserves independent Studio sources');
+  await refreshWebsite('full',`${websiteActivity}&&/50%|100%/u.test(${websiteDelta}?.textContent||'')`,
+    'A later authorized refresh did not restore saved website activity');
+  const currentWebsiteReads=calls.slice(beforeJobReport).filter(call=>call.path===websiteMetricsPath);
+  assert.ok(currentWebsiteReads.length>0&&currentWebsiteReads.every(call=>call.method==='GET'&&call.scopedWebsiteRead),
+    'Studio activity reads use only the existing exact workspace and session route');
+
   await until("document.querySelector('[data-cs-priorities]')?.textContent.includes('Youth athletics edits') && document.querySelector('[data-cs-priorities]')?.textContent.includes('INV-SYNTHETIC')",'Studio priorities did not render source-backed records');
   const draftLink='[data-cs-priority-lane="invoice-drafts"] [data-cs-priority-invoice="'+jobDraftInvoiceId+'"]';
   const savedDraft='[data-saved-invoice="'+jobDraftInvoiceId+'"]';

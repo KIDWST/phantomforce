@@ -1,5 +1,5 @@
-import { ctx, currentTenantId, session } from './store.js?v=phantom-live-20261212-336';
-import { disposeSiteStudio, renderSiteStudio } from './sitestudio.js?v=phantom-live-20261212-336';
+import { ctx, currentTenantId, session } from './store.js?v=phantom-live-20261213-337';
+import { disposeSiteStudio, renderSiteStudio } from './sitestudio.js?v=phantom-live-20261213-337';
 
 const tenant = 'client-chicagoshots';
 const siteUrl = 'https://chicagoshots.com/';
@@ -69,7 +69,18 @@ export function renderChicagoShotsWebsite(root, { openWorkspace, openSignals, fe
       if (!response.ok) throw new Error('Website traffic unavailable');
       const report = await response.json();
       if (!ownsView()) return;
-      if (report.ok !== true || report.tenant_id !== tenant || stats.some(([key]) => !Number.isSafeInteger(report[key]) || report[key] < 0)) throw new Error('Invalid website report');
+      if (report.ok !== true || report.tenant_id !== tenant) throw new Error('Invalid website report');
+      if (report.measurement_state === 'uninitialized') {
+        for (const slot of slots.values()) slot.textContent = '—';
+        sourceChart.hidden = true;
+        sourceChart.replaceChildren();
+        status.textContent = 'No saved website measurements yet.';
+        return;
+      }
+      if ((report.measurement_state !== undefined && report.measurement_state !== 'ready') ||
+          stats.some(([key]) => !Number.isSafeInteger(report[key]) || report[key] < 0 || report[key] > 50_000)) {
+        throw new Error('Invalid website report');
+      }
       for (const [key, slot] of slots) slot.textContent = format.format(report[key]);
       const breakdown = Object.entries(sources).map(([key, label]) => [label, report.sources?.[key]])
         .filter(([, value]) => Number.isSafeInteger(value) && value > 0 && value <= report.page_views)

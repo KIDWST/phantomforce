@@ -1,8 +1,31 @@
 {
   "schemaVersion": 1,
-  "lastUpdated": "2026-12-12",
+  "lastUpdated": "2026-12-13",
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
+    {
+      "id": "chicagoshots-studio-website-trends",
+      "status": "active",
+      "title": "ChicagoShots Studio charts recorded website activity and preserves missing days",
+      "ownerDecision": "ChicagoShots Studio uses saved business measurements to show activity and change.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/phantom-ai/chicagoshots-website-metrics.ts",
+          "pattern": "activityDays = 14[\\s\\S]*source\\.dateOffset\\(-activityDays\\)[\\s\\S]*source\\.dateOffset\\(-1\\)[\\s\\S]*measurement_state: source\\.present",
+          "description": "Daily values use completed UTC dates, and the private report distinguishes an uninitialized source."
+        },
+        {
+          "file": "app/js/chicagoshots-website-activity.js",
+          "pattern": "counts: recordedDays\\.get\\(date\\) \\?\\? null[\\s\\S]*recorded === DAYS && !source\\.atCapacity[\\s\\S]*Weekly comparison unavailable",
+          "description": "Missing dates remain unavailable, and weekly comparisons require both weeks and an uncapped source."
+        },
+        {
+          "file": "app/js/chicagoshots-studio.js",
+          "pattern": "data-cs-website-activity-slot[\\s\\S]*renderChicagoShotsWebsiteActivity\\(studioState\\.data\\?\\.website\\?\\.activity",
+          "description": "The chart uses the existing Studio website report."
+        }
+      ]
+    },
     {
       "id": "chicagoshots-start-project-from-client",
       "status": "active",
@@ -2451,7 +2474,7 @@
       "requiredPatterns": [
         {
           "file": "server/src/phantom-ai/chicagoshots-website-metrics.ts",
-          "pattern": "readChicagoShotsWebsiteSeries[\\s\\S]*partial:true"
+          "pattern": "readChicagoShotsWebsiteSeries[\\s\\S]*partial:\\s*true"
         },
         {
           "file": "server/src/business-workspaces/chicagoshots-website-analytics.ts",

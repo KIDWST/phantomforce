@@ -15,16 +15,16 @@ import {
   workspaceStorageSetItem,
   session,
   ctx,
-} from "./store.js?v=phantom-live-20261212-336";
-import { mountAgentConsole } from "./agentops.js?v=phantom-live-20261212-336";
-import { renderAutomation } from "./brandops.js?v=phantom-live-20261212-336";
-import { handleCommand, handleSmartCommand, handleInvoiceRequest } from "./command.js?v=phantom-live-20261212-336";
-import { esc } from "./workspaces.js?v=phantom-live-20261212-336";
-import { analyzeFile, humanSize } from "./docanalyzer.js?v=phantom-live-20261212-336";
-import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261212-336";
-import { getMediaRetentionDays, setMediaRetentionDays, MEDIA_RETENTION_OPTIONS, loadContentAssets, contentAssetDisplayUrl, registerContentAsset } from "./contenthub.js?v=phantom-live-20261212-336";
-import { setCompanionState } from "./companion.js?v=phantom-live-20261212-336";
-import { mountPhantomPresence } from "./phantom-presence.js?v=phantom-live-20261212-336";
+} from "./store.js?v=phantom-live-20261213-337";
+import { mountAgentConsole } from "./agentops.js?v=phantom-live-20261213-337";
+import { renderAutomation } from "./brandops.js?v=phantom-live-20261213-337";
+import { handleCommand, handleSmartCommand, handleInvoiceRequest } from "./command.js?v=phantom-live-20261213-337";
+import { esc } from "./workspaces.js?v=phantom-live-20261213-337";
+import { analyzeFile, humanSize } from "./docanalyzer.js?v=phantom-live-20261213-337";
+import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261213-337";
+import { getMediaRetentionDays, setMediaRetentionDays, MEDIA_RETENTION_OPTIONS, loadContentAssets, contentAssetDisplayUrl, registerContentAsset } from "./contenthub.js?v=phantom-live-20261213-337";
+import { setCompanionState } from "./companion.js?v=phantom-live-20261213-337";
+import { mountPhantomPresence } from "./phantom-presence.js?v=phantom-live-20261213-337";
 import {
   getOperatorBrainChoices,
   getOperatorBrainMesh,
@@ -32,12 +32,12 @@ import {
   getOperatorInfrastructureStatus,
   hydrateOperatorBrainMesh,
   setOperatorBrainChoice,
-} from "./settings.js?v=phantom-live-20261212-336";
+} from "./settings.js?v=phantom-live-20261213-337";
 import {
   buildPromptIntegrityEnvelope,
   MAX_PROMPT_CHARS,
   promptSizeError,
-} from "./prompt-integrity.js?v=phantom-live-20261212-336";
+} from "./prompt-integrity.js?v=phantom-live-20261213-337";
 
 const TABS = ["chat", "automations", "media", "memory", "activity"];
 const TASKS_KEY = "pf.phantombot.tasks.v1";
@@ -2216,7 +2216,7 @@ function mountMemoryTab() {
   const mount = pane("memory")?.querySelector("[data-phantomai-memory-mount]");
   if (!mount || mount.dataset.mounted) return;
   mount.dataset.mounted = "1";
-  import("./brain.js?v=phantom-live-20261212-336")
+  import("./brain.js?v=phantom-live-20261213-337")
     .then((module) => { if (mount.isConnected) module.renderPhantomBrain(mount); })
     .catch(() => { mount.innerHTML = `<p class="ws-note">Memory could not load. Try again in a moment.</p>`; });
 }
