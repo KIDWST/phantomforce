@@ -182,6 +182,7 @@ const InvoiceDraftEditInput = z.object({
 const InvoiceImportInput = z.object({
   tenant_id: z.string().min(1).max(80),
   idempotencyKey: InvoiceRequestKey,
+  issuedOn: z.string().date().refine(value => !value.startsWith("0000")).optional(),
   invoice: InvoiceDraftEditInput.shape.invoice.extend({
     ...InvoiceLinks.shape,
     status: z.literal("draft").optional(),
@@ -659,7 +660,11 @@ export async function createInvoice(options: CreateInvoiceOptions) {
   return persistNewInvoice(options);
 }
 
-async function persistNewInvoice(options: CreateInvoiceOptions, original?: PreparedInvoiceOriginal) {
+async function persistNewInvoice(options: CreateInvoiceOptions, imported?: {
+  original: PreparedInvoiceOriginal;
+  issuedOn?: string;
+}) {
+  const { original, issuedOn } = imported ?? {};
   const source = isRecord(options.invoice) ? structuredClone(options.invoice) : {};
   const links = InvoiceLinks.safeParse(source);
   if (!links.success) throw new InvoiceStoreError("INVOICE_LINK_INVALID", 400, "Choose a valid project and CRM contact.");
@@ -669,7 +674,9 @@ async function persistNewInvoice(options: CreateInvoiceOptions, original?: Prepa
   const hasLinks = Boolean(links.data.clientContactId || links.data.projectId);
   const keyHash = key.data ? canonicalHash(["invoice-create-key-v1", key.data]) : undefined;
   const fieldsIntent = keyHash ? invoiceIntentHash(source, candidate) : undefined;
-  const intentHash = original ? canonicalHash(["invoice-import-v1", fieldsIntent, original.metadata]) : fieldsIntent;
+  const intentHash = original
+    ? canonicalHash(["invoice-import-v1", fieldsIntent, original.metadata, ...(issuedOn ? [issuedOn] : [])])
+    : fieldsIntent;
   const storage = invoiceStoreRoot(options.root);
 
   return mutate<CreateInvoiceResult>(options.tenantId, options.actor, async (document) => {
@@ -704,6 +711,10 @@ async function persistNewInvoice(options: CreateInvoiceOptions, original?: Prepa
     if (hasLinks && candidate.status !== "draft") throw new InvoiceStoreError("INVOICE_DRAFT_REQUIRED", 400, "Create linked invoices as drafts.");
     const verified = hasLinks ? await linkedInvoiceFields(document.tenantId, source, links.data) : undefined;
     const invoice = { ...candidate, ...verified, number: nextNumber(document) };
+    if (issuedOn) {
+      invoice.status = "sent";
+      invoice.issuedOn = issuedOn;
+    }
     if (original) {
       await writeReceiptAttachmentFile(storage, document.tenantId, original);
       invoice.originalAttachment = original.metadata;
@@ -715,6 +726,9 @@ async function persistNewInvoice(options: CreateInvoiceOptions, original?: Prepa
     });
     audit(document, options.actor, invoice.id, "invoice_created", `Created ${invoice.number} for ${invoice.clientName} — ${(invoice.totalMinor / 100).toFixed(2)} ${invoice.currency}`);
     if (original) audit(document, options.actor, invoice.id, "invoice_original_changed", "Saved the imported invoice original.");
+    if (issuedOn) {
+      audit(document, options.actor, invoice.id, "invoice_issued", `Recorded ${invoice.number} as issued on ${issuedOn}.`, { issuedOn });
+    }
     return { changed: true, result: { invoice, created: true } };
   }, options.root, original ? { strictScope: true, preserveExistingInvoices: true } : undefined);
 }
@@ -727,9 +741,12 @@ export async function importInvoice(options: { tenantId: string; actor: string; 
   if (!parsed.success) {
     throw new InvoiceStoreError("INVOICE_IMPORT_INVALID", 400, "Check the invoice details and choose the original file before saving.");
   }
-  const { tenant_id, invoice, idempotencyKey, originalAttachment } = parsed.data;
+  const { tenant_id, invoice, idempotencyKey, originalAttachment, issuedOn } = parsed.data;
   if (tenant_id !== options.tenantId) {
     throw new InvoiceStoreError("INVOICE_IMPORT_SCOPE", 403, "Select ChicagoShots to import an invoice.");
+  }
+  if (issuedOn && issuedOn > chicagoDate(new Date())) {
+    throw new InvoiceStoreError("INVOICE_ISSUANCE_DATE_FUTURE", 400, "Choose today or an earlier date in Chicago.");
   }
   if (invoice.dueDate < invoice.issueDate) {
     throw new InvoiceStoreError("INVOICE_IMPORT_INVALID", 400, "The due date must be on or after the issue date.");
@@ -751,7 +768,7 @@ export async function importInvoice(options: { tenantId: string; actor: string; 
   const original = prepareInvoiceOriginal(originalAttachment);
   const result = await persistNewInvoice({
     ...options, invoice: { ...invoice, status: "draft", source: "document_analysis" }, idempotencyKey,
-  }, original);
+  }, { original, issuedOn });
   return { ...result, originalSha256: original.metadata.sha256 };
 }
 

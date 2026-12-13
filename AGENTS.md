@@ -105,6 +105,7 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - ChicagoShots already-issued invoice import (build359).** An owner or admin can save the original file, reviewed invoice, and actual issue date together. The Accounting import still defaults to a draft.
 - **December 13, 2026 - ChicagoShots verified paid invoices (build358).** Accounting, Clients, and Projects show Paid from exact verified matched payments on sent invoices. Accounting uses current ledger evidence for the Paid and Sent filters.
 
 - **December 13, 2026 - ChicagoShots customer invoice import (build357).** Accounting previews supported invoice fields locally, collects missing details, and saves the exact original and draft together on explicit submission. Exact file repeats open the existing invoice.

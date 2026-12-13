@@ -83,6 +83,11 @@ try {
     for (const changes of [
       { tenant_id: undefined },
       { idempotencyKey: undefined },
+      { issuedOn: "" },
+      { issuedOn: null },
+      { issuedOn: "2026-02-30" },
+      { issuedOn: "0000-01-01" },
+      { issuedOn: "9999-12-31" },
       { originalAttachment: undefined },
       { originalAttachment: { ...original, file_name: "Not a JPEG.jpg", media_type: "image/jpeg" } },
       { invoice: { ...fields, issueDate: undefined } },
@@ -107,7 +112,8 @@ try {
     await mkdir(dirname(blobPath), { recursive: true });
     await writeFile(blobPath, Buffer.alloc(originalBytes.length, 0x61));
     assert.equal((await submit(request)).statusCode, 503);
-    assert.equal(await readFile(invoicePath, "utf8"), originalDocument, "An unavailable original cannot leave a draft.");
+    assert.equal((await tryInput({ issuedOn: "2026-10-12" })).statusCode, 503);
+    assert.equal(await readFile(invoicePath, "utf8"), originalDocument, "An unavailable original cannot leave any invoice or audit.");
     await rm(blobPath);
 
     const linkedRequest = { ...request, invoice: { ...fields, projectId: project.id } };
@@ -161,7 +167,64 @@ try {
       payload: { tenant_id: tenantId, idempotencyKey: linkedRequest.idempotencyKey, invoice: linkedRequest.invoice } });
     assert.equal(ordinaryAttempt.statusCode, 409, ordinaryAttempt.body);
     assert.equal(ordinaryAttempt.json().code, "INVOICE_RETRY_CONFLICT");
+    const issuedOn = "2026-10-12";
+    const attemptToIssueExistingDraft = await submit({ ...linkedRequest, issuedOn });
+    assert.equal(attemptToIssueExistingDraft.statusCode, 409, attemptToIssueExistingDraft.body);
+    assert.equal(attemptToIssueExistingDraft.json().code, "INVOICE_RETRY_CONFLICT");
+    const duplicateDraft = await submit({ ...simultaneousDuplicate, issuedOn });
+    assert.equal(duplicateDraft.statusCode, 200, duplicateDraft.body);
+    assert.equal(duplicateDraft.json().duplicateOriginal, true);
+    assert.equal(duplicateDraft.json().invoice.id, first.invoice.id);
+    assert.equal(duplicateDraft.json().invoice.status, "draft");
+    assert.equal(duplicateDraft.json().invoice.issuedOn, undefined);
     assert.equal(await readFile(invoicePath, "utf8"), beforeRepeat, "Exact replies and duplicate imports perform no write.");
+
+    const issuedBytes = Buffer.from("%PDF-1.7\nSynthetic already issued invoice evidence.\n%%EOF");
+    const issuedRequest = {
+      ...linkedRequest, idempotencyKey: randomUUID(), issuedOn,
+      originalAttachment: { ...original, file_name: "Previously issued.pdf", content_base64: issuedBytes.toString("base64") },
+    };
+    const issuedResponse = await submit(issuedRequest);
+    assert.equal(issuedResponse.statusCode, 200, issuedResponse.body);
+    const issuedImport = issuedResponse.json();
+    assert.equal(issuedImport.created, true);
+    assert.equal(issuedImport.duplicateOriginal, false);
+    const issuedInvoice = issuedImport.invoice;
+    assert.equal(issuedInvoice.status, "sent");
+    assert.equal(issuedInvoice.projectId, project.id);
+    assert.equal(issuedInvoice.issueDate, fields.issueDate);
+    assert.equal(issuedInvoice.issuedOn, issuedOn);
+    assert.equal(issuedImport.originalSha256, digest(issuedBytes));
+    assert.deepEqual((await app.inject({ method: "GET", url: fileUrl(issuedInvoice.id), headers })).rawPayload, issuedBytes);
+
+    const beforeIssuedRetry = await readFile(invoicePath, "utf8");
+    const issuedRetry = await submit(issuedRequest);
+    assert.equal(issuedRetry.statusCode, 200, issuedRetry.body);
+    assert.equal(issuedRetry.json().created, false);
+    assert.equal(issuedRetry.json().duplicateOriginal, false);
+    assert.deepEqual(issuedRetry.json().invoice, issuedInvoice);
+    for (const changedDate of ["2026-10-13", undefined]) {
+      const change = await submit({ ...issuedRequest, issuedOn: changedDate });
+      assert.equal(change.statusCode, 409, change.body);
+      assert.equal(change.json().code, "INVOICE_RETRY_CONFLICT");
+    }
+    const duplicateIssued = await submit({ ...issuedRequest, idempotencyKey: randomUUID(), issuedOn: "2026-10-13" });
+    assert.equal(duplicateIssued.statusCode, 200, duplicateIssued.body);
+    assert.equal(duplicateIssued.json().created, false);
+    assert.equal(duplicateIssued.json().duplicateOriginal, true);
+    assert.deepEqual(duplicateIssued.json().invoice, issuedInvoice);
+    assert.equal(await readFile(invoicePath, "utf8"), beforeIssuedRetry);
+
+    const issuedActivity = async (date: string) => {
+      const response = await app.inject({ method: "GET", headers, url:
+        "/api/business-workspaces/chicagoshots/billing-activity?kind=issued&from=" + date + "&to=" + date });
+      assert.equal(response.statusCode, 200, response.body);
+      return response.json().items.find((row: { invoiceId: string }) => row.invoiceId === issuedInvoice.id);
+    };
+    const activityRow = await issuedActivity(issuedOn);
+    assert.equal(activityRow?.date, issuedOn);
+    assert.equal(activityRow?.amountMinor, issuedInvoice.totalMinor);
+    assert.equal(await issuedActivity(fields.issueDate), undefined);
 
     const maximum = Buffer.concat([originalBytes, Buffer.alloc(5 * 1024 * 1024 - originalBytes.length)]);
     const maximumRequest = {
@@ -224,13 +287,17 @@ try {
     assert.ok(view.json().invoices.some((row: Invoice) => row.id === linkedLegacy.id));
     assert.doesNotMatch(view.body, /Recorded résumé|originalAttachment|originalHash|originalSha256/u);
     const recorded = await getInvoiceDocument(tenantId, actor, root);
-    assert.equal(recorded.invoices.length, 3);
-    assert.equal(recorded.audit.filter(row => row.eventType === "invoice_created").length, 3);
+    assert.equal(recorded.invoices.length, 4);
+    assert.equal(recorded.audit.filter(row => row.eventType === "invoice_created").length, 4);
+    const issuanceAudit = recorded.audit.filter(row => row.eventType === "invoice_issued");
+    assert.equal(issuanceAudit.length, 1);
+    assert.equal(issuanceAudit[0]?.invoiceId, issuedInvoice.id);
+    assert.equal(issuanceAudit[0]?.issuedOn, issuedOn);
     await assert.rejects(readFile(join(ledger, tenantId + ".json")), { code: "ENOENT" });
   } finally {
     await app.close();
   }
-  console.log("PASS atomic ChicagoShots invoice imports, draft and project evidence, original bytes, idempotency, duplicates, scope and maximum upload.");
+  console.log("PASS atomic ChicagoShots invoice imports, draft and historical issuance, original bytes, idempotency, duplicates, scope and maximum upload.");
 } finally {
   await rm(sandbox, { recursive: true, force: true });
 }

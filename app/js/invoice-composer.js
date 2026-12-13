@@ -1,3 +1,5 @@
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-359";
+
 const MAX_ITEMS = 100;
 const MAX_MINOR = 100_000_000_000;
 const MAX_QUANTITY_HUNDREDTHS = 10_000_000;
@@ -248,8 +250,15 @@ export function mountInvoiceComposer(root, {
             <label><span>Company</span><input name="clientCompany" maxlength="180" value="${escape(defaults.clientCompany)}"></label>
             <label><span>Client email</span><input ${edit ? 'type="text" inputmode="email"' : 'type="email"'} name="clientEmail" maxlength="160" value="${escape(defaults.clientEmail)}"></label>
             <label><span>Currency</span><input name="currency" value="${escape(documentReview ? defaults.currency : defaults.currency || "USD")}" maxlength="3" spellcheck="false" required${lockedCurrency ? ' readonly aria-describedby="invoice-composer-matched-note"' : ""}></label>
-            <label><span>Issue date</span><input type="date" name="issueDate" value="${escape(issueDate)}" required></label>
+            <label><span>${originalImport ? "Document issue date" : "Issue date"}</span><input type="date" name="issueDate" value="${escape(issueDate)}" required></label>
             <label><span>Due date</span><input type="date" name="dueDate" value="${escape(dueDate)}" required></label>
+            ${originalImport ? `<label class="invoice-import-issued-choice">
+              <input type="checkbox" name="alreadyIssued" data-invoice-import-already-issued>
+              <span>Already issued</span>
+            </label>
+            <label data-invoice-import-issued-date hidden><span>Actual issue date (Chicago)</span>
+              <input type="date" name="issuedOn" data-invoice-import-issued-on max="${invoiceIssuanceToday()}" required disabled>
+            </label>` : ""}
             <label class="invoice-composer-wide"><span>Billing address</span><textarea name="clientAddress" maxlength="400" rows="2">${escape(defaults.clientAddress)}</textarea></label>
           </div>
           <fieldset class="invoice-composer-items">
@@ -288,11 +297,14 @@ export function mountInvoiceComposer(root, {
   const status = form.querySelector("[data-invoice-save-status]");
   const alert = form.querySelector("[data-invoice-error]");
   const directory = form.querySelector("[data-invoice-directory-status]");
+  const alreadyIssued = form.elements.alreadyIssued;
+  const issuedOnField = form.elements.issuedOn;
   const clientFields = ["clientName", "clientEmail", "clientCompany"];
   const edited = new Set();
   let clientOptions = new Map(), projectOptions = new Map();
   let pendingClient = defaults.clientContactId || "", pendingProject = defaults.projectId || "";
-  let disposed = false, busy = false, saved = false, reloadRequired = false, retryPayload = retryInvoice;
+  let disposed = false, busy = false, saved = false, reloadRequired = false;
+  let retryPayload = retryInvoice ? { invoice: retryInvoice } : null;
   const active = () => !disposed && root.isConnected && isCurrent();
   const locked = () => disabled || busy || saved || reloadRequired || Boolean(retryPayload);
   const lineRows = () => [...lines.querySelectorAll("[data-invoice-line]")];
@@ -317,8 +329,16 @@ export function mountInvoiceComposer(root, {
     form.setAttribute("aria-busy", String(busy));
     submit.disabled = disabled || busy || saved || reloadRequired;
     submit.hidden = reloadRequired && Boolean(reload);
-    submit.textContent = busy ? (edit ? "Saving changes…" : "Saving draft…")
-      : retryPayload ? (edit ? "Retry original changes" : "Retry original draft") : saveLabel;
+    const issuedImport = retryPayload ? Boolean(retryPayload.issuedOn) : Boolean(alreadyIssued?.checked);
+    if (issuedOnField) {
+      issuedOnField.disabled = !issuedImport;
+      issuedOnField.closest("label").hidden = !issuedImport;
+      issuedOnField.max = invoiceIssuanceToday();
+    }
+    submit.textContent = issuedImport
+      ? (busy ? "Saving issued invoice…" : retryPayload ? "Retry original import" : "Save issued invoice and original")
+      : busy ? (edit ? "Saving changes…" : "Saving draft…")
+        : retryPayload ? (edit ? "Retry original changes" : "Retry original draft") : saveLabel;
     if (close) close.disabled = busy || Boolean(retryPayload);
     if (reload) {
       reload.hidden = !reloadRequired;
@@ -435,11 +455,17 @@ export function mountInvoiceComposer(root, {
   function onInput(event) {
     if (locked() || !active()) return;
     edited.add(event.target.name);
+    if (issuedOnField && event.target === issuedOnField) issuedOnField.max = invoiceIssuanceToday();
     preview();
   }
 
   function onChange(event) {
     if (edit || locked() || !active()) return;
+    if (alreadyIssued && event.target === alreadyIssued) {
+      if (!alreadyIssued.checked) issuedOnField.value = "";
+      showError();
+      syncControls();
+    }
     if (event.target.name === "clientContactId") {
       pendingClient = "";
       const client = clientOptions.get(event.target.value);
@@ -472,32 +498,35 @@ export function mountInvoiceComposer(root, {
     event.preventDefault();
     if (!active() || disabled || busy || saved || reloadRequired) return;
     showError("");
-    let invoice;
+    let payload = retryPayload;
     try {
-      if (retryPayload) {
-        invoice = retryPayload;
-      } else {
+      if (!payload) {
         const values = draft();
         const linkedClient = projectOptions.get(boundProjectId ?? values.projectId)?.clientContactId;
         if (linkedClient && values.clientContactId && linkedClient !== values.clientContactId) {
           throw new Error(boundProjectId ? "Choose the saved client linked to this project." : "Choose the saved client linked to this project, or remove the project from the draft.");
         }
-        invoice = editRules ? buildInvoiceEdit(values, editRules).invoice : buildInvoiceDraft(values, { fixedProjectId: boundProjectId }).invoice;
+        const issuedOn = alreadyIssued?.checked ? issuedOnField.value : undefined;
+        if (issuedOn !== undefined && !validInvoiceIssuedOn(issuedOn)) {
+          throw new Error("Choose the actual issue date, through today in Chicago.");
+        }
+        const invoice = editRules ? buildInvoiceEdit(values, editRules).invoice : buildInvoiceDraft(values, { fixedProjectId: boundProjectId }).invoice;
+        payload = { invoice, issuedOn };
       }
     } catch (error) {
       showError(error.message);
       return;
     }
     busy = true;
-    status.textContent = edit ? "Saving changes…" : "Saving invoice draft…";
+    status.textContent = payload.issuedOn ? "Saving issued invoice…" : edit ? "Saving changes…" : "Saving invoice draft…";
     syncControls();
     try {
-      const result = await saveDraft(invoice);
+      const result = await saveDraft(payload.invoice, { issuedOn: payload.issuedOn });
       if (!active()) return;
       if (result?.ok !== true) throw Object.assign(new Error("The save result could not be verified."), { retryExact: true });
       retryPayload = null;
       saved = true;
-      status.textContent = edit ? "Invoice changes saved." : "Invoice draft saved.";
+      status.textContent = payload.issuedOn ? "Issued invoice saved." : edit ? "Invoice changes saved." : "Invoice draft saved.";
     } catch (error) {
       if (!active()) return;
       if (edit && error?.reloadRequired === true) {
@@ -506,12 +535,13 @@ export function mountInvoiceComposer(root, {
       } else if (error?.retryResolved === true) {
         retryPayload = null;
       } else if (retryPayload || error?.retryExact === true) {
-        retryPayload = invoice;
+        retryPayload = payload;
       }
       status.textContent = "";
       showError(retryPayload
-        ? (edit ? "The save result could not be verified. Retry the original changes to check it."
-          : "The save result could not be verified. Retry the original draft to check it.")
+        ? (retryPayload.issuedOn ? "The save result could not be verified. Retry the original import to check it."
+          : edit ? "The save result could not be verified. Retry the original changes to check it."
+            : "The save result could not be verified. Retry the original draft to check it.")
         : error?.message || (reloadRequired ? "This draft changed. Reload the saved draft." : "The invoice draft could not be saved."));
     } finally {
       busy = false;

@@ -388,6 +388,8 @@ const nativeScannedInvoice={
   lineItems:[{description:'Scan review service',quantity:1,unitPriceMinor:7250,amountMinor:7250}],
 };
 const nativeRenamedInvoice='synthetic-printed-invoice-copy.pdf';
+const nativeActualIssueDate='2026-10-29';
+const nativeDuplicateIssueDate='2026-11-06';
 const nativeInvoiceImports=new Map();
 let nativeInvoiceRecords=[], nativeImportRev=1, nativeImportLoseAck=false, nativePdfBytes, nativeScanBytes;
 const invoiceOriginalTargetId='00000000-0000-4000-8000-000000000845';
@@ -642,7 +644,9 @@ const server=createServer((req,res)=>{
    const invoiceDocument=()=>({tenantId:tenant,version:nativeImportRev,
      invoices:tenant!==workflowTenant?[]:canManage?nativeInvoiceRecords:nativeInvoiceRecords.map(({originalAttachment,...row})=>row)});
    if(u.pathname==='/api/finance/ledger'&&req.method==='GET'){
-     return json(200,{ok:true,tenant_id:tenant,document:{tenantId:tenant,version:1,transactions:[]}});
+     const verified=u.searchParams.get('verify_payments')==='1';
+     return json(200,{ok:true,tenant_id:tenant,...(verified?{payment_evidence_verified:true}:{}),
+       document:{tenantId:tenant,version:1,transactions:[]}});
    }
    if(u.pathname==='/api/invoices'&&req.method==='GET'){
      if(!scoped)return json(403,{ok:false,error:'synthetic_native_import_access_required'});
@@ -655,16 +659,20 @@ const server=createServer((req,res)=>{
      req.on('data',chunk=>{raw+=chunk;});
      req.on('end',()=>{
        try{
-         const body=JSON.parse(raw), {invoice,originalAttachment}=body;
-         assert.deepEqual(Object.keys(body).sort(),['idempotencyKey','invoice','originalAttachment','tenant_id']);
+         const body=JSON.parse(raw), {invoice,originalAttachment,issuedOn}=body;
+         const scan=originalAttachment.media_type==='image/png';
+         const renamed=originalAttachment.file_name===nativeRenamedInvoice;
+         const fields=['idempotencyKey','invoice','originalAttachment','tenant_id'];
+         if(!scan)fields.push('issuedOn');
+         assert.deepEqual(Object.keys(body).sort(),fields.sort());
+         assert.equal(issuedOn,scan?undefined:renamed?nativeDuplicateIssueDate:nativeActualIssueDate,
+           'The import sends the expressly reviewed actual issue date separately from the document date');
          assert.equal(body.tenant_id,tenant);
          assert.match(body.idempotencyKey,/^[0-9a-f-]{36}$/u);
          assert.equal(invoice.status,'draft');
          assert.equal(invoice.source,'document_analysis');
          assert.equal(invoice.projectId,undefined);
          assert.equal(invoice.clientContactId,undefined);
-         const scan=originalAttachment.media_type==='image/png';
-         const renamed=originalAttachment.file_name===nativeRenamedInvoice;
          const selected=scan?nativeScannedInvoice:printedInvoice;
          const bytes=scan?nativeScanBytes:nativePdfBytes;
          const sha256=createHash('sha256').update(bytes).digest('hex');
@@ -701,6 +709,7 @@ const server=createServer((req,res)=>{
          const subtotalMinor=lineItems.reduce((sum,line)=>sum+line.amountMinor,0);
          const invoiceRow={...invoice,id:scan?nativeScannedInvoiceId:nativeImportedInvoiceId,
            number:scan?'INV-NATIVE-SCAN-01':'INV-NATIVE-IMPORT-01',tenantId:tenant,
+           ...(issuedOn?{status:'sent',issuedOn}:{}),
            lineItems,subtotalMinor,taxMinor:0,totalMinor:subtotalMinor,updatedAt:'2026-12-12T15:00:00.000Z',
            originalAttachment:{fileName:originalAttachment.file_name,mediaType:originalAttachment.media_type,
              byteLength:bytes.length,sha256}};
@@ -3490,6 +3499,8 @@ try{
   const reviewedItems=()=>evaluate('[...document.querySelectorAll('+JSON.stringify(rows)+')].map(row=>['+
     'row.querySelector("[name=description]").value,Number(row.querySelector("[name=quantity]").value),'+
     'Number(row.querySelector("[name=unitPrice]").value)])');
+  const markIssued=()=>click(composer+' [name="alreadyIssued"]');
+  const actualDate=field('issuedOn');
 
   nativeInvoiceRecords=[];
   nativeInvoiceImports.clear();
@@ -3505,28 +3516,53 @@ try{
   assert.ok(await evaluate(field('notes')+'.value.includes('+JSON.stringify(printedInvoice.reference)+')'));
   assert.deepEqual(await reviewedItems(),printedInvoice.lineItems.map(row=>[row.description,row.quantity,row.unitPriceMinor/100]));
   assert.equal(await evaluate(node(save)+'.textContent.trim()'),'Save draft and original');
+  assert.ok(await evaluate('Boolean('+field('alreadyIssued')+')'),'Accounting offers an explicit already-issued choice');
+  assert.equal(await evaluate(field('alreadyIssued')+'.checked'),false,'Import offers a draft by default');
+  await markIssued();
+  await until(actualDate+'&&!'+actualDate+'.disabled','Choosing already issued exposes the actual issue date');
+  assert.equal(await evaluate(actualDate+'.value'),'','The original invoice date must never seed actual issuance');
+  assert.equal(await evaluate(node(form)+'.checkValidity()'),false,'Issued import requires an explicit actual date');
+  await evaluate(node(form)+'.requestSubmit()');
+  assert.equal(writes().length,0,'Toggling the option or attempting to save it blank must make no writes');
+  assert.equal(await evaluate(field('issueDate')+'.value'),printedInvoice.issueDate,'The document date remains independent');
+  await setField('issuedOn','2099-12-31');
+  assert.equal(await evaluate(node(form)+'.checkValidity()'),false,'Actual issuance cannot be dated in the future');
+  await evaluate(node(form)+'.requestSubmit()');
+  assert.equal(writes().length,0,'A future actual date must not write');
+  await setField('issuedOn',nativeActualIssueDate);
+  assert.equal(await evaluate(node(save)+'.textContent.trim()'),'Save issued invoice and original');
   assert.equal((await auditState()).overflow,0);
   record('native-invoice-import-review',await capture('native-invoice-import-review-'+width));
 
   await setField('unitPrice','54.25');
   nativeImportLoseAck=true;
   await click(save);
-  await until(node(save)+'?.textContent.trim()==="Retry original draft"',
-    'A lost acknowledgement keeps the original import save ready for exact retry');
+  await until(node(save)+'?.textContent.trim()==="Retry original import"',
+    'A lost acknowledgement keeps the original issued import ready for exact retry');
   assert.deepEqual(writes().map(call=>call.fixture),['native-invoice-import-ack-lost']);
   assert.equal(nativeInvoiceRecords.length,1,'The first write committed exactly one invoice despite the lost response');
   await click(save);
-  await until(node(saved)+'?.open&&!'+node(composer)+'&&document.body.textContent.includes("Draft and original already saved")',
-    'Exact retry must verify and reopen the existing invoice and its original');
+  await until(node(saved)+'?.open&&!'+node(composer)+'&&'+node(saved+' [data-invoice-issued-on]')+
+    '?.dateTime==='+JSON.stringify(nativeActualIssueDate),
+    'Exact retry must reopen the existing issued invoice and preserve the actual issue date');
   assert.equal(nativeImportRev,2,'Retry must not create a second invoice revision');
   assert.deepEqual(writes().map(call=>call.fixture),['native-invoice-import-ack-lost','native-invoice-import-replayed']);
   assert.equal(writes()[0].requestId,writes()[1].requestId);
   assert.ok(await evaluate(node(saved)+'.textContent.includes('+JSON.stringify(printedInvoice.name)+')'));
   assert.equal(nativeInvoiceRecords[0].totalMinor,15200,'Saved total uses the explicitly reviewed rate');
+  assert.equal(nativeInvoiceRecords[0].status,'sent');
+  assert.equal(nativeInvoiceRecords[0].issueDate,printedInvoice.issueDate);
+  assert.equal(nativeInvoiceRecords[0].issuedOn,nativeActualIssueDate);
+  assert.ok(await evaluate(node(saved)+'.textContent.includes('+JSON.stringify('Invoice date '+printedInvoice.issueDate)+')'),
+    'The saved invoice displays the original document date independently of actual issuance');
 
   await open(manager,'renamed-original');
   await stage(nativeRenamedInvoice,nativePdfBytes,'application/pdf');
   await setField('clientName','Synthetic edited duplicate client');
+  await markIssued();
+  await until(actualDate+'&&!'+actualDate+'.disabled');
+  assert.equal(await evaluate(actualDate+'.value'),'','Reimport never guesses an actual issue date');
+  await setField('issuedOn',nativeDuplicateIssueDate);
   await click(save);
   await until(node(saved)+'?.open&&!'+node(composer)+'&&document.body.textContent.includes("Original already saved with")',
     'A new import with the same bytes opens the existing invoice even after a filename change');
@@ -3536,6 +3572,8 @@ try{
   assert.equal(nativeImportRev,2,'A new duplicate import does not update the invoice');
   assert.equal(nativeInvoiceRecords[0].clientName,printedInvoice.client,'Duplicate review changes must not update the saved invoice');
   assert.equal(nativeInvoiceRecords[0].originalAttachment.fileName,printedInvoice.name);
+  assert.equal(nativeInvoiceRecords[0].issuedOn,nativeActualIssueDate,'A duplicate cannot rewrite confirmed issuance');
+  assert.equal(await evaluate(node(saved+' [data-invoice-issued-on]')+'.dateTime'),nativeActualIssueDate);
   record('native-invoice-import-deduplicated',await capture('native-invoice-import-deduplicated-'+width));
 
   await open(manager,'scan');
@@ -3557,6 +3595,15 @@ try{
     'native-invoice-import-duplicate','native-invoice-import-saved']);
   assert.equal(nativeImportRev,3);
   assert.equal(nativeInvoiceRecords.length,2);
+  assert.equal(nativeInvoiceRecords.find(row=>row.id===nativeScannedInvoiceId)?.status,'draft');
+  assert.equal(nativeInvoiceRecords.find(row=>row.id===nativeScannedInvoiceId)?.issuedOn,undefined);
+  await click(scanned+' [data-act="invoice-issue-open"]');
+  const savedDraftIssueDate=scanned+' [data-finance-invoice-issue-form] [name="issuedOn"]';
+  await until(node(savedDraftIssueDate),'A saved document-derived draft has an explicit issue date form');
+  assert.equal(await evaluate(node(savedDraftIssueDate)+'.value'),'',
+    'Opening Record issued for an existing imported draft leaves actual issuance blank');
+  await click(scanned+' [data-act="invoice-issue-cancel"]');
+  assert.equal(writes().length,4,'Opening and canceling the saved draft issuer leaves both invoice and ledger untouched');
 
   await open(firstProjectMember.key,'member');
   await until(accounting+'&&'+node(saved)+'&&'+node(scanned),
