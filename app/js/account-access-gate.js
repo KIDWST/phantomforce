@@ -1,11 +1,11 @@
 /* Shared account access on the canonical app. Choosing Admin changes the
    sign-in destination, never the account's server-verified authority. */
-import { ctx, session, ownerLogin } from "./store.js?v=phantom-live-20261213-372";
+import { ctx, session, ownerLogin } from "./store.js?v=phantom-live-20261213-373";
 import {
   fetchAuthConfig, databaseLogin, databaseLogout,
   databaseForgotUsername, databaseForgotPassword, databaseResetPassword,
   databaseAcceptInvitation, databaseVerify2fa,
-} from "./orgs.js?v=phantom-live-20261213-372";
+} from "./orgs.js?v=phantom-live-20261213-373";
 
 const esc = value => String(value ?? "").replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
 export const hasPlatformAdminAccess = account => account?.role === "admin"

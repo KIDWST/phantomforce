@@ -1,5 +1,5 @@
-import { ctx, currentTenantId, session } from './store.js?v=phantom-live-20261213-372';
-import { disposeSiteStudio, renderSiteStudio } from './sitestudio.js?v=phantom-live-20261213-372';
+import { ctx, currentTenantId, session } from './store.js?v=phantom-live-20261213-373';
+import { disposeSiteStudio, renderSiteStudio } from './sitestudio.js?v=phantom-live-20261213-373';
 
 const tenant = 'client-chicagoshots';
 const siteUrl = 'https://chicagoshots.com/';

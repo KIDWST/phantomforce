@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - ChicagoShots quote email drafts (build373).** Prepare email uses the exact saved, open project quote version and the email on its verified ChicagoShots CRM contact. Review the recipient and terms, then open your mail app or copy the message. Sending from your mail app and recording the actual send are separate actions.
+
 - **December 13, 2026 - ChicagoShots homepage Sports link measurement (build372).** Studio shows observed opening-link clicks independently from Sports page visits, booking clicks and saved requests. Older traffic does not set the new count to zero.
 
 - **December 13, 2026 - ChicagoShots quote follow-ups (build371).** Record a real send against the exact quote version. Awaiting reply shows the oldest outstanding sends first. Revisions and closures keep the send history.

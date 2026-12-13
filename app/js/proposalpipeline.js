@@ -1,5 +1,5 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261213-372";
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-372";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261213-373";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-373";
 
 const authHeaders = (json = false) => {
   const token = session.token();
@@ -222,6 +222,18 @@ export function createChicagoShotsQuoteClient({ isCurrent, signal, onAccessDenie
       if (!validRecordUuid(projectId)) throw invalidQuote();
       const response = await request("/project-draft?tenant_id=" + chicagoShots + "&project_id=" + encodeURIComponent(projectId));
       return checkedQuoteDraftProject(response, projectId);
+    },
+    async prepareQuoteEmail(id, { versionId, payloadHash }) {
+      if (typeof id !== "string" || !quoteId.test(id) || typeof versionId !== "string" || !quoteId.test(versionId) ||
+          typeof payloadHash !== "string" || !versionHash.test(payloadHash)) throw invalidQuote();
+      const query = new URLSearchParams({ tenant_id: chicagoShots, version_id: versionId, payload_hash: payloadHash });
+      const response = await request("/" + encodeURIComponent(id) + "/email-draft?" + query);
+      const draft = response?.draft;
+      if (response?.ok !== true || response.tenant_id !== chicagoShots || draft?.proposalId !== id ||
+          draft.versionId !== versionId || draft.payloadHash !== payloadHash ||
+          typeof draft.recipient !== "string" || draft.recipient.length > 254 ||
+          !/^[A-Z0-9_!$%&'*+\/=\x60{|}~^.-]+@[A-Z0-9.-]+\.[A-Z]{2,}$/iu.test(draft.recipient)) throw invalidQuote();
+      return draft.recipient;
     },
     async createQuote(proposal) {
       const quote = await savedQuote("", proposal.id, { proposal });

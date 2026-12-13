@@ -303,6 +303,134 @@ async function assertProjectBoundQuoteHttp(options: {
   });
 }
 
+async function assertQuoteEmailDraftHttp(options: {
+  app: FastifyInstance; owner: TestHeaders; member: TestHeaders; tenantId: string;
+  client: { id: string; name: string; organization: string | null; email: string | null };
+  otherClientId: string; setClientEmail(email: string | null): Promise<unknown>;
+}) {
+  const { app, owner, member, tenantId, client, otherClientId, setClientEmail } = options;
+  const { createBusinessRecord, listBusinessRecords, updateBusinessRecord } = await import("../src/business-workspaces/business-records.js");
+  const { getInvoiceDocument } = await import("../src/finance/invoice-store.js");
+  const { financeLedgerRoot } = await import("../src/finance/finance-ledger-store.js");
+  const actor = "fixture-owner";
+  const job = await createBusinessRecord(tenantId, {
+    kind: "project", title: "Fixture job for an email draft", status: "briefing", customer: client.organization ?? client.name,
+    clientContactId: client.id,
+  }, actor);
+  const proposal = {
+    id: randomUUID(), client: client.organization ?? client.name, contact: client.organization ? client.name : "",
+    priceMinor: 52500, currency: "USD", scope: ["Fixture game coverage"], pkg: "custom", status: "draft",
+    projectSource: { projectId: job.id, clientContactId: client.id, projectUpdatedAt: job.updatedAt },
+  };
+  const api = "/api/proposals";
+  const create = (fields: Record<string, unknown>) => app.inject({ method: "POST", url: api, headers: owner,
+    payload: { tenant_id: tenantId, proposal: fields },
+  });
+  const saved = await create(proposal);
+  assert.equal(saved.statusCode, 200, saved.body);
+  const quote = saved.json<{ proposal: ProposalDraft }>().proposal;
+  const activeVersion = (row: ProposalDraft) => {
+    const version = row.versions.find(entry => entry.id === row.activeVersionId);
+    assert.ok(version);
+    return version;
+  };
+  const prepare = (row: ProposalDraft, headers: TestHeaders = owner, overrides: Record<string, string> = {}) => {
+    const version = activeVersion(row);
+    const query = new URLSearchParams({ tenant_id: tenantId, version_id: version.id, payload_hash: version.payloadHash, ...overrides });
+    return app.inject({ method: "GET", url: `${api}/${row.id}/email-draft?${query}`, headers });
+  };
+  const ledgerPath = join(financeLedgerRoot(), `${tenantId}.json`);
+  const applicationRecords = () => Promise.all([
+    getProposalDocument(tenantId, actor), listBusinessRecords(tenantId), getInvoiceDocument(tenantId, actor),
+    readFile(ledgerPath).catch((error: NodeJS.ErrnoException) => {
+      if (error.code === "ENOENT") return null;
+      throw error;
+    }),
+  ]);
+  const preparedAddress = (row: ProposalDraft, recipient: string) => ({
+    ok: true, tenant_id: tenantId, draft: { proposalId: row.id, versionId: row.activeVersionId, payloadHash: activeVersion(row).payloadHash, recipient },
+  });
+  assert.ok(client.email);
+  const original = await applicationRecords();
+  const fetchBefore = globalThis.fetch;
+  let outboundCalls = 0;
+  globalThis.fetch = async () => {
+    outboundCalls++;
+    throw new Error("Unexpected outbound call while preparing a quote email.");
+  };
+  try {
+    for (const response of await Promise.all([prepare(quote), prepare(quote)])) {
+      assert.equal(response.statusCode, 200, response.body);
+      assert.equal(response.headers["cache-control"], "private, no-store");
+      const { ok, tenant_id, draft, outbound_action_executed } = response.json();
+      assert.deepEqual({ ok, tenant_id, draft }, preparedAddress(quote, client.email));
+      assert.notEqual(outbound_action_executed, true);
+    }
+    for (const [headers, expected] of [[{}, 401], [member, 403]] as const) {
+      const response = await prepare(quote, headers);
+      assert.equal(response.statusCode, expected, response.body);
+      assert.equal(response.headers["cache-control"], "private, no-store");
+      assert.ok(!response.body.includes(client.email));
+    }
+    const outOfScope = await prepare(quote, { ...owner, "x-phantomforce-business": "phantomforce" }, { tenant_id: "phantomforce" });
+    assert.equal(outOfScope.statusCode, 403, outOfScope.body);
+    assert.ok(!outOfScope.body.includes(client.email));
+    for (const overrides of [{ version_id: randomUUID() }, { payload_hash: "0".repeat(64) }]) {
+      const mismatch = await prepare(quote, owner, overrides);
+      assert.equal(mismatch.statusCode, 409, mismatch.body);
+      assert.equal(mismatch.json().code, "proposal_version_changed");
+      assert.ok(!mismatch.body.includes(client.email));
+    }
+    const suppliedRecipient = await prepare(quote, owner, { recipient: "spoofed@example.test" });
+    assert.equal(suppliedRecipient.statusCode, 400, suppliedRecipient.body);
+    assert.deepEqual(await applicationRecords(), original, "repeated preparation and rejected reads do not change quotes, jobs, invoices, or ledger");
+
+    const changed = await app.inject({ method: "POST", url: `${api}/${quote.id}`, headers: owner, payload: {
+      tenant_id: tenantId, patch: { priceMinor: 55000 }, expected_version_id: quote.activeVersionId,
+      expected_payload_hash: activeVersion(quote).payloadHash,
+    } });
+    assert.equal(changed.statusCode, 200, changed.body);
+    const revised = changed.json<{ proposal: ProposalDraft }>().proposal;
+    assert.notEqual(revised.activeVersionId, quote.activeVersionId);
+    const stale = await prepare(quote);
+    assert.equal(stale.statusCode, 409, stale.body);
+    assert.equal(stale.json().code, "proposal_version_changed");
+    assert.ok(!stale.body.includes(client.email));
+    const unlinked = await create({ ...proposal, id: randomUUID(), projectSource: undefined });
+    assert.equal(unlinked.statusCode, 200, unlinked.body);
+    const unlinkedResponse = await prepare(unlinked.json<{ proposal: ProposalDraft }>().proposal);
+    assert.equal(unlinkedResponse.statusCode, 409, unlinkedResponse.body);
+    assert.equal(unlinkedResponse.json().code, "proposal_email_project_required");
+    assert.ok(!unlinkedResponse.body.includes(client.email));
+
+    for (const email of [null, "not-an-email", "fixture@example.test\r\nBcc: another@example.test"]) {
+      await setClientEmail(email);
+      const missing = await prepare(revised);
+      assert.equal(missing.statusCode, 409, missing.body);
+      assert.equal(missing.json().code, "proposal_email_recipient_unavailable");
+      assert.ok(!missing.body.includes(client.email));
+    }
+    const updatedEmail = "Fixture.Updated+ops@Example.Test";
+    await setClientEmail(`  ${updatedEmail}  `);
+    const current = await prepare(revised);
+    assert.equal(current.statusCode, 200, current.body);
+    const { ok, tenant_id, draft } = current.json();
+    assert.deepEqual({ ok, tenant_id, draft }, preparedAddress(revised, updatedEmail));
+
+    await updateBusinessRecord(tenantId, job.id, { expectedVersion: job.version, clientContactId: otherClientId }, actor);
+    const afterClientChange = await applicationRecords();
+    const wrongClient = await prepare(revised);
+    assert.equal(wrongClient.statusCode, 409, wrongClient.body);
+    assert.equal(wrongClient.json().code, "proposal_email_project_changed");
+    assert.ok(!wrongClient.body.includes(updatedEmail) && !wrongClient.body.includes("other-fixture@example.test"));
+    assert.deepEqual(await applicationRecords(), afterClientChange, "the changed job cannot silently redirect or mutate the saved quote");
+  } finally {
+    globalThis.fetch = fetchBefore;
+    await setClientEmail(client.email);
+  }
+  assert.equal(outboundCalls, 0, "email preparation never calls a mail or other external provider");
+}
+
 type SendReceipt = {
   id: string; tenantId: string; proposalId: string; versionId: string; payloadHash: string;
   sentOn: string; evidenceReference: string; recordedAt: string; recordedBy: string;
@@ -797,6 +925,12 @@ try {
     const missingProjectDraft = await app.inject({ method: "GET", url: unavailableProjectDraft, headers: owner });
     assert.equal(missingProjectDraft.statusCode, 404, missingProjectDraft.body);
     assert.equal(missingProjectDraft.headers["cache-control"], "private, no-store");
+    const missingEmailDraft = `${api}/${randomUUID()}/email-draft?tenant_id=${chicago.tenantId}&version_id=${httpVersion.id}&payload_hash=${httpVersion.payloadHash}`;
+    for (const [headers, statusCode] of [[{}, 401], [member, 403], [owner, 404]] as const) {
+      const response = await app.inject({ method: "GET", url: missingEmailDraft, headers });
+      assert.equal(response.statusCode, statusCode, response.body);
+      assert.equal(response.headers["cache-control"], "private, no-store");
+    }
     if (testDatabase) {
       assert.ok(prisma);
       await prisma.org.upsert({ where: { id: chicago.tenantId }, update: {}, create: { id: chicago.tenantId, name: "ChicagoShots fixture" } });
@@ -817,6 +951,9 @@ try {
         },
       });
       await assertProjectBoundQuoteHttp({ app, owner, member, tenantId: chicago.tenantId, projects, client, otherClientId: otherClient.id });
+      await assertQuoteEmailDraftHttp({ app, owner, member, tenantId: chicago.tenantId, client, otherClientId: otherClient.id,
+        setClientEmail: email => prisma.contact.update({ where: { id: client.id, orgId: chicago.tenantId }, data: { email } }),
+      });
     }
   } finally {
     await app.close();
@@ -838,8 +975,10 @@ try {
     privateAgreementHttp: true,
     privateQuoteInvoiceDraftHttp: true,
     privateQuoteSendEvidenceHttp: true,
+    privateQuoteEmailDraftHttp: true,
     linkedQuoteInvoiceDraftHttp: testDatabase ? "passed" : "skipped without PHANTOMFORCE_QUOTE_INVOICE_TEST_DATABASE_URL",
     projectBoundQuoteHttp: testDatabase ? "passed" : "skipped without PHANTOMFORCE_QUOTE_INVOICE_TEST_DATABASE_URL",
+    quoteEmailDraftHttp: testDatabase ? "passed" : "skipped without PHANTOMFORCE_QUOTE_INVOICE_TEST_DATABASE_URL",
   }, null, 2));
 } finally {
   await rm(root, { recursive: true, force: true });

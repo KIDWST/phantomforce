@@ -683,6 +683,7 @@ import {
 } from "./proposals/proposal-store.js";
 import { getQuoteInvoiceDraft, QuoteInvoiceDraftInput, QuoteInvoiceDraftQuery, saveQuoteInvoiceDraft } from "./finance/quote-invoice-drafts.js";
 import { ProjectQuoteSourceError, readProjectQuoteDraft } from "./proposals/project-quote-source.js";
+import { prepareQuoteEmailDraft } from "./proposals/quote-email-draft.js";
 import {
   buildCrmMergePreview,
   crmContactFingerprint,
@@ -876,6 +877,7 @@ const ProposalSentBodySchema = z.object({
   sent_on: z.string().max(10),
   evidence_reference: z.string().max(240),
 }).strict();
+const ProposalEmailDraftQuerySchema = ProposalSentBodySchema.pick({ tenant_id: true, version_id: true, payload_hash: true });
 const ProposalConvertBodySchema = z.object({
   tenant_id: z.string().trim().max(80).optional(),
   idempotency_key: z.string().trim().min(1).max(180).optional(),
@@ -2085,6 +2087,37 @@ app.post("/api/proposals/:proposalId", async (request, reply) => {
     if (error instanceof ProposalPolicyError) return sendProposalPolicyError(reply, error);
     if (tenantId === CHICAGOSHOTS_TENANT_ID && !(error instanceof Error && error.message === "Proposal draft not found.")) throw error;
     return reply.status(404).send({ ok: false, error: error instanceof Error ? error.message : "Proposal draft not found." });
+  }
+});
+
+const quoteEmailDraftQuery = new WeakMap<FastifyRequest, unknown>();
+app.get("/api/proposals/:proposalId/email-draft", {
+  onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+  preValidation: async request => {
+    // The business hook can normalize tenant fields. Check the original query as submitted.
+    quoteEmailDraftQuery.set(request, { ...(request.query as Record<string, unknown>) });
+  },
+}, async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const tenantId = session.businessTenantId;
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || !businessCanManage(session, tenantId)) {
+    return reply.code(403).send({ ok: false, code: "proposal_email_scope", error: "ChicagoShots owner or admin access is required." });
+  }
+  const params = ProposalParamsSchema.safeParse(request.params);
+  const query = ProposalEmailDraftQuerySchema.safeParse(quoteEmailDraftQuery.get(request));
+  if (!params.success || !query.success) {
+    return reply.code(400).send({ ok: false, code: "proposal_email_input", error: "Choose the current saved quote version." });
+  }
+  try {
+    const draft = await prepareQuoteEmailDraft({
+      proposalId: params.data.proposalId, versionId: query.data.version_id, payloadHash: query.data.payload_hash,
+    });
+    return { ok: true, tenant_id: tenantId, draft };
+  } catch (error) {
+    if (error instanceof ProposalPolicyError) return sendProposalPolicyError(reply, error);
+    return reply.code(503).send({ ok: false, code: "proposal_email_unavailable",
+      error: "The quote email could not be prepared. Try again." });
   }
 });
 

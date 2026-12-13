@@ -625,7 +625,9 @@ const quoteDraftSibling={...quoteDraftProject,id:'00000000-0000-4000-8000-000000
   customer:'Different saved client',clientContactId:'00000000-0000-4000-8000-000000000094',due:'2026-12-15'};
 const quoteDraftUnlinked={...quoteDraftProject,id:'00000000-0000-4000-8000-000000000095',
   title:'Synthetic job with no linked client',customer:'',clientContactId:null,due:'2026-12-17'};
-let quoteDraftVersionChanged=false;
+let quoteDraftVersionChanged=false,quoteEmailDraftStale=false;
+const quoteEmailRecipient='synthetic-quote-buyer@example.test';
+const quoteEmailStaleMessage='The quote changed. Refresh and review the current version before preparing its email.';
 const quoteDraftSelection={projectId:quoteDraftProject.id,clientContactId:quoteDraftProject.clientContactId,
   projectUpdatedAt:quoteDraftProject.updatedAt};
 const quoteDraftSource={...quoteDraftSelection,title:quoteDraftProject.title};
@@ -785,6 +787,24 @@ const server=createServer((req,res)=>{
      return json(200,{ok:true,tenant_id:tenant,project:{id:quoteDraftProject.id,title:quoteDraftProject.title,
        clientContactId:quoteDraftProject.clientContactId,updatedAt:quoteDraftProject.updatedAt,
        buyer:quoteAuditBuyer,contact:quoteAuditContact}});
+   }
+   if(chicagoProjectQuote&&req.method==='GET'&&/^\/api\/proposals\/[^/]+\/email-draft$/u.test(u.pathname)){
+     const version=quoteAuditRecord?.versions.find(candidate=>candidate.id===quoteAuditRecord.activeVersionId);
+     if(!version||u.pathname!=='/api/proposals/'+quoteAuditRecord.id+'/email-draft'||
+       u.searchParams.size!==3||u.searchParams.get('tenant_id')!==tenant||
+       u.searchParams.get('version_id')!==version.id||u.searchParams.get('payload_hash')!==version.payloadHash||
+       version.projectSource?.projectId!==quoteDraftProject.id||
+       version.projectSource?.clientContactId!==quoteDraftProject.clientContactId){
+       protocolErrors.push('Email preparation must request the exact saved job, tenant and quote version.');
+       return json(400,{ok:false,error:'synthetic_quote_email_binding_invalid'});
+     }
+     if(quoteEmailDraftStale){
+       entry.fixture='chicagoshots-project-quote-email-stale';
+       return json(409,{ok:false,code:'proposal_version_changed',error:quoteEmailStaleMessage});
+     }
+     entry.fixture='chicagoshots-project-quote-email-draft';
+     return json(200,{ok:true,tenant_id:tenant,draft:{proposalId:quoteAuditRecord.id,
+       versionId:version.id,payloadHash:version.payloadHash,recipient:quoteEmailRecipient}});
    }
    const invoicePath=quoteAuditRecord&&u.pathname==='/api/proposals/'+quoteAuditRecord.id+'/invoice-draft';
    const invoiceSummary=()=>quoteInvoice&&{id:quoteInvoice.id,number:quoteInvoice.number,
@@ -4218,7 +4238,7 @@ try{
   const writes=()=>calls.slice(before).filter(call=>call.method!=='GET'&&
     (call.path===businessRecordsPath||/^\/api\/(?:proposals|invoices|finance)(?:\/|$)/u.test(call.path)));
   const contextReads=()=>calls.slice(before).filter(call=>call.fixture==='chicagoshots-project-quote-context');
-  quoteAuditRecord=null;quoteAuditRevisionNumber=0;quoteDraftVersionChanged=false;
+  quoteAuditRecord=null;quoteAuditRevisionNumber=0;quoteDraftVersionChanged=false;quoteEmailDraftStale=false;
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
   await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+identity.key+'&projectQuote='+width+'#page/business-projects'});
   await until(onProjects+'&&'+node(select(quoteDraftProject))+'&&'+node(select(quoteDraftSibling)),
@@ -4265,6 +4285,63 @@ try{
   assert.deepEqual(quoteAuditRecord.projectSource,quoteDraftSource);
   assert.deepEqual(quoteAuditRecord.versions[0].projectSource,quoteDraftSource);
   assert.deepEqual(writes().map(call=>call.fixture),['chicagoshots-project-quote-created']);
+
+  const draftCard='[data-cs-quote-id="'+quoteAuditRecord.id+'"]';
+  const prepare=draftCard+' [data-cs-quote-prepare]';
+  const emailPane='[data-cs-quote-email-draft]';
+  const emailFields=['recipient','subject','message'];
+  const emailField=name=>node(emailPane+' [name="'+name+'"]');
+  const emailLink=emailPane+' [data-cs-quote-email-open]';
+  const beforeEmail=calls.length;
+  const beforeEmailBlocked=blocked.length;
+  await until(node(prepare+':enabled'),'A saved project quote can prepare an email');
+  await click(prepare);
+  await until(node(emailLink+'[href^="mailto:"]')+'&&'+emailField('recipient')+'?.value==='+JSON.stringify(quoteEmailRecipient),
+    'The scoped recipient and email link appear only after the verified lookup');
+  const fields=Object.fromEntries(await Promise.all(emailFields.map(async name=>[name,await evaluate(emailField(name)+'.value')])));
+  assert.equal(fields.recipient,quoteEmailRecipient);
+  assert.ok(fields.subject.includes(quoteDraftProject.title),'The subject names the exact saved job');
+  assert.match(fields.subject,/\b(?:v|version\s*)1\b/iu,'The subject identifies the saved quote version');
+  assert.match(fields.message,/1,250\.37/u);
+  assert.match(fields.message,/(?:CAD|CA\$)/u);
+  assert.ok(await evaluate('['+emailFields.map(emailField).join(',')+'].every(field=>field.readOnly)'),
+    'The draft previews the verified terms without editing the saved quote');
+  for(const term of [...quoteAuditScope,quoteAuditTimeline]){
+    assert.ok(fields.message.includes(term),'The email contains the exact saved quote terms');
+  }
+  const mailto=new URL(await evaluate(node(emailLink)+'.getAttribute("href")'));
+  assert.equal(mailto.protocol,'mailto:');
+  assert.equal(decodeURIComponent(mailto.pathname),fields.recipient);
+  assert.equal(mailto.searchParams.get('subject'),fields.subject);
+  assert.equal(mailto.searchParams.get('body')?.replace(/\r\n/g,'\n'),fields.message.replace(/\r\n/g,'\n'));
+  await click(emailPane+' [data-cs-quote-cancel]');
+  await until('!'+node(emailPane)+'&&'+node(prepare+':enabled'),'Cancel clears the private email preview');
+
+  quoteEmailDraftStale=true;
+  await click(prepare);
+  const emailReload='[data-cs-quote-email-reload]';
+  const emailAlert=node(emailPane+' [role="alert"]');
+  await until('/\\bchanged\\b[\\s\\S]*\\brefresh\\b/i.test('+emailAlert+'?.textContent ?? "")&&'+
+    node(emailReload+':enabled')+'&&!'+node(emailLink)+'&&'+node(draftCard),
+    'A stale quote keeps the saved card and refresh action without exposing an email link');
+  assert.ok(!await evaluate(emailField('recipient')),'A stale lookup never restores the previously prepared recipient');
+  const beforeEmailRefresh=calls.length;
+  quoteEmailDraftStale=false;
+  await click(emailReload);
+  await until('!'+node(emailPane)+'&&'+node(prepare+':enabled'),
+    'Refreshing after a stale lookup clears the preview and reloads the saved quote');
+  assert.ok(calls.slice(beforeEmailRefresh).some(call=>call.method==='GET'&&call.fixture==='chicagoshots-quote-list'),
+    'The stale preview refreshes saved quotes without retrying an out-of-date email lookup');
+  const draftRequests=calls.slice(beforeEmail).filter(call=>call.path.endsWith('/email-draft'));
+  assert.deepEqual(draftRequests.map(call=>[call.method,call.fixture]),[
+    ['GET','chicagoshots-project-quote-email-draft'],
+    ['GET','chicagoshots-project-quote-email-stale'],
+  ]);
+  assert.deepEqual(calls.slice(beforeEmail).filter(call=>!['GET','HEAD','OPTIONS'].includes(call.method)),[],
+    'Preparing or cancelling an email must not save, record sent, or send anything');
+  assert.deepEqual(blocked.slice(beforeEmailBlocked).filter(url=>/^mailto:/iu.test(url)),[],
+    'Preparing and cancelling a draft must not launch the email client');
+
   await evaluate('history.back()');
   await until(onProjects+'&&'+node(action+':enabled'),'Back restores the same saved job in Projects');
   assert.ok(!await evaluate(node(detail(quoteDraftSibling))),'The other same-title job is never substituted');

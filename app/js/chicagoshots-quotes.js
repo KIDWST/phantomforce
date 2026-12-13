@@ -1,5 +1,5 @@
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-372";
-import { sameQuoteProjectSource } from "./proposalpipeline.js?v=phantom-live-20261213-372";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-373";
+import { sameQuoteProjectSource } from "./proposalpipeline.js?v=phantom-live-20261213-373";
 
 const mounts = new WeakMap();
 const MAX_MINOR = 100_000_000;
@@ -153,7 +153,7 @@ function projectMarkup(source) {
   return source ? `<p data-cs-quote-project>Job · ${escape(source.title)}</p>` : "";
 }
 
-function cardMarkup(quote, locked, invoiceEnabled, today) {
+function cardMarkup(quote, locked, invoiceEnabled, emailEnabled, today) {
   const terms = quoteTerms(quote);
   const receipt = acceptance(quote);
   const id = escape(quote.id);
@@ -168,6 +168,7 @@ function cardMarkup(quote, locked, invoiceEnabled, today) {
     ${receiptMarkup(receipt)}
     <div class="cs-quote-actions">
       <button type="button" class="btn" data-cs-quote-copy="${id}" ${locked ? "disabled" : ""}>Copy quote</button>
+      ${emailEnabled && quote.projectSource && canRecordSent(quote) ? `<button type="button" class="btn" data-cs-quote-prepare="${id}" ${locked ? "disabled" : ""}>Prepare email</button>` : ""}
       ${invoiceEnabled && invoiceAcceptance(quote) ? `<button type="button" class="btn btn-primary" data-cs-quote-invoice="${id}" ${locked ? "disabled" : ""}>Create invoice draft</button>` : ""}
       ${canRecordSent(quote) ? `<button type="button" class="btn btn-quiet" data-cs-quote-send="${id}" ${locked ? "disabled" : ""}>Record sent</button>` : ""}
       ${canEdit(quote) ? `<button type="button" class="btn btn-quiet" data-cs-quote-edit="${id}" ${locked ? "disabled" : ""}>${awaitingReply(quote) ? "Revise quote" : "Edit quote"}</button>` : ""}
@@ -177,9 +178,53 @@ function cardMarkup(quote, locked, invoiceEnabled, today) {
   </article>`;
 }
 
+function quoteEmailDraft(quote, recipient) {
+  const version = exactVersion(quote);
+  const subject = "ChicagoShots quote · " + quote.projectSource.title + " · Version " + version.versionNumber;
+  const message = [
+    version.contact ? "Hi " + version.contact + "," : "Hi,",
+    "",
+    "Here’s the ChicagoShots quote for " + quote.projectSource.title + ".",
+    "",
+    "Total · " + amountLabel(version),
+    ...version.scope.map(line => "• " + line),
+    ...(version.timeline === "Timeline not set." || !version.timeline ? [] : ["Timing · " + version.timeline]),
+    "",
+    "Please reply if you’d like to confirm these terms.",
+    "",
+    "ChicagoShots",
+  ].join("\r\n");
+  const address = encodeURIComponent(recipient).replace("%40", "@");
+  const query = new URLSearchParams({ subject, body: message }).toString().replaceAll("+", "%20");
+  const link = "mailto:" + address + "?" + query;
+  return { recipient, subject, message, link: link.length <= 1800 ? link : "" };
+}
+
+function emailDraftMarkup(pane, busy, error) {
+  const draft = pane.draft;
+  return `<section class="cs-quote-form" data-cs-quote-email-draft aria-label="Quote email draft" aria-busy="${busy}">
+    <h4>Quote email draft</h4>
+    ${busy ? '<p role="status">Checking the saved quote and CRM email…</p>' : ""}
+    ${error ? `<p role="alert">${escape(error)}</p>` : ""}
+    ${draft ? `<div class="cs-quote-fields">
+      <label>To<input name="recipient" readonly value="${escape(draft.recipient)}"></label>
+      <label>Subject<input name="subject" readonly value="${escape(draft.subject)}"></label>
+      <label class="cs-quote-wide">Message<textarea name="message" readonly rows="9">${escape(draft.message)}</textarea></label>
+    </div>` : ""}
+    ${pane.copied ? '<p role="status">Message copied.</p>' : ""}
+    <div class="cs-quote-actions">
+      ${draft?.link ? `<a class="btn btn-primary" data-cs-quote-email-open href="${escape(draft.link)}">Open in email app</a>` : ""}
+      ${draft ? '<button type="button" class="btn" data-cs-quote-email-copy>Copy message</button>'
+        : `<button type="button" class="btn" data-cs-quote-email-reload ${busy ? "disabled" : ""}>${pane.refreshQuotes ? "Refresh quotes" : "Check again"}</button>`}
+      <button type="button" class="btn btn-quiet" data-cs-quote-cancel>Close</button>
+    </div>
+  </section>`;
+}
+
 function formMarkup(pane, busy, error) {
   if (!pane) return "";
   if (pane.kind === "invoice") return invoiceDraftMarkup(pane, busy, error);
+  if (pane.kind === "email") return emailDraftMarkup(pane, busy, error);
   const disabled = busy || pane.attempt ? "disabled" : "";
   const alert = error ? `<p role="alert">${escape(error)}</p>` : "";
   if (pane.kind === "project") {
@@ -278,7 +323,7 @@ function invoiceDraftMarkup(pane, busy, error) {
 
 export function mountChicagoShotsQuotes(root, {
   isCurrent, loadQuotes, createQuote, editQuote, acceptQuote, recordQuoteSent, closeQuote,
-  loadQuoteDraftProject, loadQuoteInvoiceDraft, createQuoteInvoiceDraft, openQuoteInvoice,
+  loadQuoteDraftProject, loadQuoteInvoiceDraft, createQuoteInvoiceDraft, openQuoteInvoice, prepareQuoteEmail,
 }) {
   mounts.get(root)?.destroy();
   let loading = false, busy = false, ready = false, pane = null;
@@ -287,6 +332,7 @@ export function mountChicagoShotsQuotes(root, {
   let pendingProjectDraft = null;
   const invoiceEnabled = typeof loadQuoteInvoiceDraft === "function" && typeof createQuoteInvoiceDraft === "function" &&
     typeof openQuoteInvoice === "function";
+  const emailEnabled = typeof prepareQuoteEmail === "function";
   const active = () => mounts.get(root) === controller && root.isConnected && isCurrent();
   const controller = {
     openProjectDraft(intent) {
@@ -328,7 +374,7 @@ export function mountChicagoShotsQuotes(root, {
         <button type="button" class="btn ${filter === "awaiting" ? "" : "btn-quiet"}" data-cs-quote-filter="awaiting" aria-pressed="${filter === "awaiting"}" ${locked ? "disabled" : ""}>Awaiting reply (${awaiting.length})</button>
       </div>` : ""}
       ${formMarkup(pane, busy, error)}
-      <div class="cs-quotes-list">${shown.map(quote => cardMarkup(quote, locked, invoiceEnabled, today)).join("") ||
+      <div class="cs-quotes-list">${shown.map(quote => cardMarkup(quote, locked, invoiceEnabled, emailEnabled, today)).join("") ||
         (ready ? filter === "awaiting" ? "<p>No quotes awaiting reply.</p>" : "<p>No saved quotes yet.</p>" : "")}</div>
     </section>`;
     if (focus) root.querySelector(focus)?.focus({ preventScroll: true });
@@ -496,11 +542,70 @@ export function mountChicagoShotsQuotes(root, {
     }
   }
 
+  async function checkQuoteEmail(entry) {
+    busy = true;
+    entry.draft = null;
+    error = "";
+    paint('[data-cs-quote-email-draft] [data-cs-quote-cancel]');
+    let focus = "[data-cs-quote-email-reload]";
+    try {
+      const { id, version } = entry;
+      const recipient = await prepareQuoteEmail(id, { versionId: version.id, payloadHash: version.payloadHash });
+      if (!active() || pane !== entry) return;
+      entry.draft = quoteEmailDraft(entry.quote, recipient);
+      focus = '[name="recipient"]';
+    } catch (err) {
+      if (!active() || pane !== entry) return;
+      if (clearUnavailable(err)) {
+        busy = false;
+        paint("[data-cs-quote-refresh]");
+        return;
+      }
+      entry.refreshQuotes = ["proposal_version_changed", "proposal_email_status_conflict"].includes(err.code);
+      error = {
+        proposal_version_changed: "The quote changed. Refresh to review the current version.",
+        proposal_email_status_conflict: "This quote’s status changed. Refresh the saved quotes.",
+        proposal_email_recipient_unavailable: "Add a valid email for this client in CRM, then check again.",
+        proposal_email_project_changed: "The job or its linked client changed. Review the job before preparing the email.",
+      }[err.code] || err.message || "The saved quote and CRM email could not be checked.";
+    } finally {
+      if (active() && pane === entry) { busy = false; paint(focus); }
+    }
+  }
+
+  async function copyQuoteEmail(entry) {
+    try {
+      await navigator.clipboard.writeText(entry.draft.message);
+      if (active() && pane === entry) { entry.copied = true; error = ""; }
+    } catch {
+      if (active() && pane === entry) { entry.copied = false; error = "Could not copy the message."; }
+    }
+    if (active() && pane === entry) paint("[data-cs-quote-email-copy]");
+  }
+
   function onClick(event) {
     const button = event.target.closest("button");
     if (!active() || !button || !root.contains(button) || button.disabled) return;
     const { csQuoteEdit, csQuoteAccept, csQuoteCopy, csQuoteInvoice, csQuoteSend, csQuoteClose, csQuoteFilter } = button.dataset;
-    if (!locked() && (csQuoteFilter === "all" || csQuoteFilter === "awaiting")) {
+    if (!locked() && emailEnabled && button.dataset.csQuotePrepare) {
+      const quote = quotes.find(item => item.id === button.dataset.csQuotePrepare);
+      if (!quote?.projectSource || !canRecordSent(quote)) return;
+      pane = { kind: "email", id: quote.id, version: exactVersion(quote), quote };
+      notice = "";
+      void checkQuoteEmail(pane);
+    } else if (pane?.kind === "email" && button.hasAttribute("data-cs-quote-cancel")) {
+      const selector = '[data-cs-quote-prepare="' + CSS.escape(pane.id) + '"]';
+      pane = null; busy = false; error = ""; paint(selector);
+    } else if (!busy && pane?.kind === "email" && button.hasAttribute("data-cs-quote-email-reload")) {
+      if (pane.refreshQuotes) {
+        pane = null;
+        void refresh();
+      } else {
+        void checkQuoteEmail(pane);
+      }
+    } else if (!busy && pane?.kind === "email" && pane.draft && button.hasAttribute("data-cs-quote-email-copy")) {
+      void copyQuoteEmail(pane);
+    } else if (!locked() && (csQuoteFilter === "all" || csQuoteFilter === "awaiting")) {
       filter = csQuoteFilter;
       paint(`[data-cs-quote-filter="${filter}"]`);
     } else if (button.hasAttribute("data-cs-quote-cancel") && pane && !pane.attempt && !busy) {
