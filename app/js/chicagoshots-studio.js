@@ -1,11 +1,11 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261212-331";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261212-331";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261212-331";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261212-331";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261212-331";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261212-331";
-import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261212-331";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261212-331";
+import { currentWs, session } from "./store.js?v=phantom-live-20261212-332";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261212-332";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261212-332";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261212-332";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261212-332";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261212-332";
+import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261212-332";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261212-332";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -199,6 +199,10 @@ function mountPriorities(root, lease) {
     if (event.target.closest("[data-cs-open-invoice-drafts]")) {
       const drafts = model?.invoiceDrafts;
       if (model?.canManageBilling && drafts && drafts.count > drafts.items.length) studioOpts.onOpenInvoiceDrafts?.();
+      return;
+    }
+    if (event.target.closest("[data-cs-open-overdue-invoices]")) {
+      if (model?.canManageBilling && model.overdueInvoices?.count > 0) studioOpts.onOpenOverdueInvoices?.();
       return;
     }
 

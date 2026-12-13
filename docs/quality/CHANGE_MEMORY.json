@@ -410,6 +410,30 @@
       "forbiddenPatterns": []
     },
     {
+      "id": "chicagoshots-overdue-invoice-queue",
+      "status": "active",
+      "title": "Open and settle overdue invoices from ChicagoShots Studio",
+      "ownerDecision": "ChicagoShots is the primary private operations workspace. Studio needs a complete list of invoices that still need payment.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/main.js",
+          "pattern": "function openChicagoShotsOverdueInvoices[\\s\\S]*selectSavedInvoiceStatus\\('overdue'[\\s\\S]*routeWorkspace\\('money'",
+          "description": "Studio opens the native Accounting filter."
+        },
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "payment_evidence_verified[\\s\\S]*data-invoice-overdue-balance",
+          "description": "Accounting requires verified evidence for the overdue amounts."
+        },
+        {
+          "file": "server/src/index.ts",
+          "pattern": "parsed\\.data\\.verify_payments[\\s\\S]*strictMatchedPayment: true[\\s\\S]*payment_evidence_verified: true",
+          "description": "Payment verification checks the exact workspace and matched records."
+        }
+      ],
+      "forbiddenPatterns": []
+    },
+    {
       "id": "chicagoshots-client-history",
       "status": "active",
       "title": "Show linked ChicagoShots work and invoices from Clients",

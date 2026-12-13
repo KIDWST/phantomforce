@@ -27,6 +27,7 @@ const expenseAttempts=new Map();
 const projectLinkAttempts=new Map();
 const invoiceLinkAttempts=new Map();
 const receiptFiles=new Map(),receiptFileReads=[];
+let overdueLedgerMode='ready';
 let mode='error',connection='configuration_required',failWrite=false,hold=null,finish=null,rows=[],version=0,invoices=[],invoiceMode='ready',invoiceDenial=null,origin,browser,cdp,checks=0;
 const check=(v,n)=>{assert.ok(v,n);checks++;};
 const documentFor=t=>({schemaVersion:1,tenantId:t,version,transactions:rows.filter(r=>r.tenantId===t),updatedAt:new Date().toISOString(),summary:{},importBatches:[],audit:[]});
@@ -102,7 +103,11 @@ const server=createServer(async(req,res)=>{const u=new URL(req.url,'http://local
  }
  if(u.pathname.startsWith('/app/')){const file=path.resolve(root,'.'+u.pathname);if(!file.startsWith(path.resolve(root,'app')+path.sep)||!existsSync(file)){res.writeHead(404);res.end();return;}res.writeHead(200,{'content-type':file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'application/octet-stream'});res.end(readFileSync(file));return;}
  if(u.pathname==='/favicon.ico'){res.writeHead(204);res.end();return;}
- const body=['POST','DELETE','PATCH'].includes(req.method)?JSON.parse(await new Promise(resolve=>{let s='';req.on('data',c=>s+=c);req.on('end',()=>resolve(s||'{}'));})):null,t=u.searchParams.get('tenant_id')||body?.tenant_id||tenant;calls.push({path:u.pathname,method:req.method,tenant:t,body});
+ const body=['POST','DELETE','PATCH'].includes(req.method)?JSON.parse(await new Promise(resolve=>{let s='';req.on('data',c=>s+=c);req.on('end',()=>resolve(s||'{}'));})):null,t=u.searchParams.get('tenant_id')||body?.tenant_id||tenant;const verifyPayments=u.pathname==='/api/finance/ledger'&&u.searchParams.get('verify_payments')==='1';
+ calls.push({path:u.pathname,method:req.method,tenant:t,body,...(verifyPayments?{verifyPayments,
+  scopedPaymentRead:req.headers['x-phantomforce-business']===t&&
+   req.headers.authorization==='Bearer synthetic-token-A'&&req.headers['x-phantomforce-session']==='synthetic-A',
+ }: {})});
  if(u.pathname==='/api/connections/status')return json(200,{ok:true,tenant_id:t,connectors:['finance-bank','finance-card'].map(id=>({id,state:connection}))});
  if(u.pathname===recordsPath&&req.method==='GET'){
   const canManage=!['Bearer synthetic-token-expense-reader','Bearer synthetic-token-link-reader','Bearer synthetic-token-invoice-link-reader'].includes(req.headers.authorization);
@@ -359,7 +364,19 @@ const server=createServer(async(req,res)=>{const u=new URL(req.url,'http://local
   return json(200,response(attempt,false));
  }
  if(u.pathname==='/api/invoices'){if(invoiceDenial){const denial=invoiceDenial;invoiceDenial=null;res.writeHead(denial.status,{'content-type':'text/html'});res.flushHeaders();if(denial.held)finish=()=>{if(!res.destroyed)res.end('<html>PRIVATE</html>');};else res.end('<html>PRIVATE</html>');return;}if(invoiceMode==='error')return json(503,{ok:false,error:'private_invoice_failure'});return json(200,{ok:true,tenant_id:t,...invoiceDocument(t),updatedAt:new Date().toISOString(),summary:{totalMinor:999999999,currency:'USD'}});}
- if(u.pathname==='/api/finance/ledger'){if(hold){hold=null;const value={ok:true,tenant_id:t,document:documentFor(t)};res.writeHead(200,{'content-type':'application/json'});res.flushHeaders();finish=()=>{if(!res.destroyed)res.end(JSON.stringify(value));};return;}return mode==='error'?json(503,{ok:false,error:'private_internal_failure'}):json(200,{ok:true,tenant_id:t,document:documentFor(t)});}
+ if(u.pathname==='/api/finance/ledger'){
+  if(mode==='error'||(verifyPayments&&overdueLedgerMode==='error'))return json(503,{ok:false,error:'private_internal_failure'});
+  const value={ok:true,tenant_id:t,document:documentFor(t),
+   ...(verifyPayments&&overdueLedgerMode==='ready'?{payment_evidence_verified:true}:{})};
+  if(hold){
+   hold=null;
+   res.writeHead(200,{'content-type':'application/json'});
+   res.flushHeaders();
+   finish=()=>{if(!res.destroyed)res.end(JSON.stringify(value));};
+   return;
+  }
+  return json(200,value);
+ }
  if(u.pathname==='/api/finance/transactions'){if(failWrite){failWrite=false;return json(503,{ok:false});}const prior=rows.find(r=>r.tenantId===t&&r.sourceReference===body.transaction.sourceReference);if(!prior){rows.push({...body.transaction,id:'transaction-'+(++version),tenantId:t,testMode:false,voidedAt:null,createdAt:new Date().toISOString(),reconciliationStatus:'unreconciled'});}return json(200,{ok:true,tenant_id:t,document:documentFor(t),duplicate:!!prior});}
  if(u.pathname==='/api/finance/import'){if(failWrite){failWrite=false;return json(503,{ok:false});}return json(200,{ok:true,tenant_id:t,document:documentFor(t),batch:{created:0,duplicates:body.transactions.length}});}
  const receiptRoute=/^\/api\/finance\/transactions\/([^/]+)\/receipt$/u.exec(u.pathname);
@@ -1682,6 +1699,118 @@ try{
  await ready();await until(`!!${invoiceRow(unassignedInvoice.id)}`);
  check(await evaluate(`!${linkAction(unassignedInvoice.id)}&&!${invoiceLinkForm}`)&&mutableCalls(movedInvoiceLinkStart).length===1,
    'Read-only members see the invoice without project assignment controls');
+
+ check(await evaluate(`!${invoiceStatusFilter}?.querySelector('option[value=overdue]')`),
+  'Read-only members do not get an unusable Overdue filter');
+ const chicagoParts=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{
+  timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit',
+ }).formatToParts().map(({type,value})=>[type,value]));
+ const chicagoDate=[chicagoParts.year,chicagoParts.month,chicagoParts.day].join('-');
+ const offsetDate=days=>new Date(Date.parse(chicagoDate+'T00:00:00Z')+days*86400000).toISOString().slice(0,10);
+ const ageingInvoice=(index,days,fields={})=>({
+  ...invoice(index),status:'sent',issueDate:offsetDate(-16),issuedOn:offsetDate(-16),dueDate:offsetDate(days),
+  createdAt:offsetDate(-16)+'T17:00:00Z',updatedAt:offsetDate(-16)+'T17:00:00Z',...fields,
+ });
+ const oldestOverdue=ageingInvoice(801,-5,{issuedOn:undefined,clientCompany:'Synthetic school collections'});
+ const euroOverdue=ageingInvoice(802,-3,{currency:'EUR',clientCompany:'Synthetic European collections'});
+ const wrongCurrencyMatch=ageingInvoice(803,-3);
+ const laterOverdue=ageingInvoice(804,-2);
+ const fullyMatched=ageingInvoice(805,-6);
+ const dueTodayInvoice=ageingInvoice(806,0);
+ const settledOrDraft=['draft','paid','void'].map((status,index)=>ageingInvoice(807+index,-7,{status}));
+ const expectedOverdue=[oldestOverdue,euroOverdue,wrongCurrencyMatch,laterOverdue].map(row=>row.id);
+ const matchedRow=(item,amountMinor,fields={})=>paymentRow(randomUUID(),'Synthetic payment evidence',{
+  date:offsetDate(-1),amountMinor,currency:item.currency,
+  invoiceMatch:{id:randomUUID(),invoiceId:item.id,matchedAt:offsetDate(-1)+'T17:00:00Z',matchedBy:'synthetic'},
+  ...fields,
+ });
+ invoices=[...settledOrDraft,dueTodayInvoice,fullyMatched,laterOverdue,wrongCurrencyMatch,euroOverdue,oldestOverdue];
+ rows=[
+  matchedRow(oldestOverdue,4500),
+  matchedRow(fullyMatched,fullyMatched.totalMinor),
+  matchedRow(wrongCurrencyMatch,wrongCurrencyMatch.totalMinor,{currency:'EUR'}),
+  matchedRow(laterOverdue,laterOverdue.totalMinor,{date:offsetDate(1)}),
+ ];
+ version++;
+ invoiceVersion++;
+ await visit(390);
+ await ready();
+ await until(`!!${invoiceStatusFilter}?.querySelector('option[value=overdue]')`);
+ const overdueStart=calls.length;
+ const overdueStatus="document.querySelector('[data-invoice-overdue-status]')";
+ const overdueTotals="document.querySelector('[data-invoice-overdue-totals]')";
+ const refreshOverdue=()=>evaluate("document.querySelector('[data-act=invoice-overdue-refresh]').click()");
+ const overdueIds="Array.from(document.querySelectorAll('[data-saved-invoice]'),row=>row.dataset.savedInvoice)";
+ const hasOverdueIds=ids=>`JSON.stringify(${overdueIds})===${JSON.stringify(JSON.stringify(ids))}`;
+ const ageingBalance=id=>`${invoiceRow(id)}?.querySelector('[data-invoice-overdue-balance]')?.textContent`;
+ const unavailable=`/unavailable|could not|couldn't|unable/i.test(${overdueStatus}?.textContent||'')`;
+ overdueLedgerMode='error';
+ await setInvoiceStatusFilter('overdue');
+ await until(unavailable);
+ check(await evaluate(`${invoiceStatusFilter}.value==='overdue'&&!${overdueIds}.length&&!${overdueTotals}&&
+   document.querySelector('.finance-authority').textContent==='Saved ledger loaded'`),
+  'A verified-payment read failure cannot show any overdue rows or totals even while the regular ledger is available');
+ const missingEvidenceStart=calls.length;
+ overdueLedgerMode='unverified';
+ await refreshOverdue();
+ await until(unavailable);
+ check(calls.slice(missingEvidenceStart).some(call=>call.verifyPayments)&&await evaluate(`!${overdueIds}.length&&!${overdueTotals}`),
+  'Successful ordinary ledger data without payment verification cannot substantiate the overdue list');
+ overdueLedgerMode='ready';
+ await refreshOverdue();
+ await until(hasOverdueIds(expectedOverdue));
+ check(await evaluate(`${ageingBalance(oldestOverdue.id)}?.includes('78.45')&&
+   ${ageingBalance(euroOverdue.id)}?.includes('123.45')&&${ageingBalance(wrongCurrencyMatch.id)}?.includes('123.45')&&
+   ${ageingBalance(laterOverdue.id)}?.includes('123.45')&&${overdueTotals}?.textContent.includes('325.35')&&
+   ${overdueTotals}?.textContent.includes('123.45')`),
+  'Known overdue totals preserve currencies and show only real remaining balances for legacy and issued invoices');
+ await setInvoiceSearchFilter('Synthetic European collections');
+ await until(hasOverdueIds([euroOverdue.id]));
+ check(await evaluate(`${invoiceStatusFilter}.value==='overdue'`),'Searching by organization keeps the native Overdue filter active');
+ await setInvoiceSearchFilter('');
+ await until(hasOverdueIds(expectedOverdue));
+ check(calls.slice(overdueStart).some(call=>call.verifyPayments&&call.scopedPaymentRead)&&mutableCalls(overdueStart).length===0,
+  'Native Accounting obtains authorized verified payment evidence without writing while filtering');
+ await screenshot('accounting-overdue-390','[data-saved-invoices]');
+ await openRecordPayment(oldestOverdue.id);
+ await setRecordPaymentFields({amount:'78.45',receivedOn:chicagoDate});
+ const overduePaymentStart=calls.length,previousInvoice=JSON.stringify(oldestOverdue),previousRows=rows.length;
+ loseRecordedPaymentResponse=true;
+ await evaluate(`${recordPaymentForm}.requestSubmit()`);
+ await until(`Boolean(${recordPaymentForm}?.querySelector('[data-invoice-record-payment-error]')?.textContent.trim())`);
+ await refreshOverdue();
+ await until(`${recordPaymentForm}?.elements.amount.value==='78.45'&&
+   ${recordPaymentForm}.elements.amount.matches(':disabled')&&!!${invoiceRow(oldestOverdue.id)}?.open`);
+ await evaluate(`${recordPaymentForm}.querySelector('[data-invoice-record-payment-save]').click()`);
+ await until(`!${recordPaymentForm}&&${hasOverdueIds(expectedOverdue.slice(1))}`);
+ const overdueWrites=mutableCalls(overduePaymentStart);
+ check(overdueWrites.length===2&&overdueWrites.every(call=>call.path===recordPaymentPath(oldestOverdue.id)&&call.method==='POST')&&
+   overdueWrites[0].body.amount_minor===7845&&rows.length===previousRows+1&&JSON.stringify(oldestOverdue)===previousInvoice&&
+   JSON.stringify(overdueWrites[0].body)===JSON.stringify(overdueWrites[1].body)&&
+   await evaluate(`${invoiceStatusFilter}.value==='overdue'&&
+    (document.activeElement===${invoiceStatusFilter}||document.activeElement===${overdueStatus})`),
+  'Full payment exits Overdue, preserves focus and saved invoice status, and a lost acknowledgement reuses the exact request once');
+ await setInvoiceStatusFilter('all');
+ await until(`!!${invoiceRow(oldestOverdue.id)}`);
+ check(await evaluate(`${invoiceRow(oldestOverdue.id)}?.querySelector('[data-invoice-balance]')?.textContent.includes('0.00')`),
+  'The paid balance is reflected on the same native invoice in All statuses');
+
+ const additionalOverdue=Array.from({length:19},(_,index)=>ageingInvoice(850+index,-1));
+ invoices.push(...additionalOverdue.slice().reverse());
+ invoiceVersion++;
+ const pagedOverdue=[...expectedOverdue.slice(1),...additionalOverdue.map(row=>row.id)];
+ const pagesStart=calls.length;
+ await setInvoiceStatusFilter('overdue');
+ await until(hasOverdueIds(pagedOverdue.slice(0,20)));
+ const nextOverdue="document.querySelector('[data-act=invoice-older]')";
+ const previousOverdue="document.querySelector('[data-act=invoice-newer]')";
+ await evaluate(`${nextOverdue}.click()`);
+ await until(hasOverdueIds(pagedOverdue.slice(20)));
+ check(await evaluate(`${invoiceStatusFilter}.value==='overdue'&&!${nextOverdue}&&!!${previousOverdue}`),
+  'The final Overdue page exposes every remaining invoice beyond the first twenty');
+ await evaluate(`${previousOverdue}.click()`);
+ await until(hasOverdueIds(pagedOverdue.slice(0,20)));
+ check(mutableCalls(pagesStart).length===0,'Overdue page navigation preserves the same sorted read-only scope');
 
  check(blocked.length===0&&errors.length===0,'No external requests or execution errors');console.log(JSON.stringify({ok:true,checks,artifacts,syntheticOnly:true,providerRequests:0,realLedgerWrites:0,payments:0}));
 }catch(error){

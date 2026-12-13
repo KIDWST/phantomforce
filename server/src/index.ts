@@ -2041,12 +2041,27 @@ app.delete("/api/proposals/:proposalId", async (request, reply) => {
   return { ok: true, tenant_id: tenantId, proposal: result.result, document: publicProposalDocument(result.document), ...workspaceRecordSafety };
 });
 
-app.get("/api/finance/ledger", async (request, reply) => {
+const FinanceLedgerQuery = CustomizationTenantQuerySchema.extend({ verify_payments: z.literal("1").optional() });
+app.get("/api/finance/ledger", {
+  onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+}, async (request, reply) => {
   const session = requireAccessSession(request, reply);
   if (!session) return reply;
-  const parsed = CustomizationTenantQuerySchema.safeParse(request.query ?? {});
+  const parsed = FinanceLedgerQuery.safeParse(request.query ?? {});
   if (!parsed.success) return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
   const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
+  if (parsed.data.verify_payments) {
+    if (session.businessTenantId !== CHICAGOSHOTS_TENANT_ID || tenantId !== CHICAGOSHOTS_TENANT_ID ||
+        !businessCanManage(session, tenantId)) {
+      return reply.code(403).send({ ok: false, error: "ChicagoShots owner or admin access is required to verify invoice payments." });
+    }
+    try {
+      const document = await getFinanceLedger(tenantId, session.id, undefined, { strictScope: true, strictMatchedPayment: true });
+      return { ok: true, tenant_id: tenantId, payment_evidence_verified: true, document: publicFinanceLedger(document), ...workspaceRecordSafety };
+    } catch {
+      return reply.code(503).send({ ok: false, error: "Saved invoice payments could not be verified." });
+    }
+  }
   const document = await getFinanceLedger(tenantId, session.id);
   return { ok: true, tenant_id: tenantId, document: publicFinanceLedger(document), ...workspaceRecordSafety };
 });

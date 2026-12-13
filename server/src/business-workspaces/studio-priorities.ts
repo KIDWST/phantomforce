@@ -29,7 +29,7 @@ export async function readStudioPriorities(options: {
   const [projectSource, invoiceSource, ledgerSource] = await Promise.allSettled([
     listBusinessRecords(tenantId, options.projectsRoot),
     canManageBilling ? getInvoiceDocument(tenantId, "system", options.invoicesRoot, { strictScope: true }) : null,
-    canManageBilling ? getFinanceLedger(tenantId, "system", options.ledgerRoot, { strictScope: true }) : null,
+    canManageBilling ? getFinanceLedger(tenantId, "system", options.ledgerRoot, { strictScope: true, strictMatchedPayment: true }) : null,
   ]);
 
   const storedProjects = projectSource.status === "fulfilled" ? projectSource.value.filter(row => row.kind === "project") : null;

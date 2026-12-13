@@ -415,6 +415,7 @@ async function readDocument(tenantId: string, root?: string, options?: LedgerRea
   try {
     const raw = JSON.parse(await readFile(documentPath(tenantId, root), "utf8")) as FinanceLedgerDocument;
     if (options?.strictScope && (raw.schemaVersion !== 1 || raw.tenantId !== tenantId || !Array.isArray(raw.transactions)
+      || (options.strictMatchedPayment && raw.transactions.length > maxTransactions)
       || raw.transactions.some(row => !hasVerifiedHistoryScope(row, tenantId, options.strictMatchedPayment === true)))) {
       throw new Error("ledger_history_source_invalid");
     }

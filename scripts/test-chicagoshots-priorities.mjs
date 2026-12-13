@@ -38,6 +38,7 @@ assert.match(html, /Invoice date <time datetime="2026-12-18"/);
 assert.match(html, /League &lt;A&gt; &amp; Team B/);
 assert.match(html, /data-cs-open-invoice-drafts>View all drafts/);
 assert.match(html, /data-cs-priority-lane="overdue-invoices"/);
+assert.match(html, /data-cs-open-overdue-invoices>View overdue invoices/);
 assert.match(html, /Through <time datetime="2027-01-09"/);
 assert.match(html, /data-cs-priority-count>5<\/span>/);
 assert.equal([...html.matchAll(/data-cs-priority-project=/gu)].length, 5);
@@ -66,28 +67,32 @@ assert.doesNotMatch(html, /data-cs-priorities-retry/);
 const empty = { count: 0, items: [] };
 assert.match(render({ ...data, dueProjects: empty }), /No projects due in this window/);
 assert.match(render({ ...data, unbilledWork: empty }), /No completed projects without a linked invoice/);
-assert.match(render({ ...data, overdueInvoices: empty }), /No overdue sent invoices with a balance/);
+const overdueEmpty = render({ ...data, overdueInvoices: empty });
+assert.match(overdueEmpty, /No overdue sent invoices with a balance/);
+assert.doesNotMatch(overdueEmpty, /data-cs-open-overdue-invoices/);
 assert.match(render({ ...data, invoiceDrafts: empty }), /No invoice drafts to issue/);
 assert.doesNotMatch(render({ ...data, invoiceDrafts: { count: 3, items: invoiceDrafts.items } }), /data-cs-open-invoice-drafts/);
 const restricted = render({ ...data, canManageBilling: false, unbilledWork: null, invoiceDrafts: null, overdueInvoices: null });
 assert.equal([...restricted.matchAll(/Available to workspace owners and admins/gu)].length, 2);
-assert.doesNotMatch(restricted, /data-cs-priority-invoice|data-cs-priorities-retry|invoice-drafts/);
+assert.doesNotMatch(restricted, /data-cs-priority-invoice|data-cs-priorities-retry|invoice-drafts|data-cs-open-overdue-invoices/);
 const draftsUnknown = render({ ...data, invoiceDrafts: null });
 assert.match(draftsUnknown, /Saved invoice drafts are unavailable/);
 assert.match(draftsUnknown, /data-cs-priorities-retry/);
 assert.match(draftsUnknown, /data-cs-priority-invoice="invoice-one"/);
+assert.match(draftsUnknown, /data-cs-open-overdue-invoices/);
 assert.doesNotMatch(draftsUnknown, /No invoice drafts to issue|data-cs-open-invoice-drafts/);
 const partial = render({ ...data, overdueInvoices: null });
 assert.match(partial, /Saved invoice balances are unavailable/);
 assert.match(partial, /data-cs-priorities-retry/);
 assert.match(partial, /data-cs-priority-project="project-past"/);
 assert.match(partial, /data-cs-priority-invoice="invoice-draft-one"/);
-assert.doesNotMatch(partial, /No overdue sent invoices/);
+assert.doesNotMatch(partial, /No overdue sent invoices|data-cs-open-overdue-invoices/);
 const failed = renderChicagoShotsPriorities({ state: "error", error: "<Offline>" });
 assert.match(failed, /role="alert">&lt;Offline&gt;/);
 assert.match(failed, /data-cs-priorities-retry/);
 assert.match(renderChicagoShotsPriorities({ state: "loading" }), /aria-busy="true"/);
-assert.doesNotMatch(renderChicagoShotsPriorities({ state: "denied" }), /data-cs-priorities-retry/);
+assert.doesNotMatch(renderChicagoShotsPriorities({ model, state: "loading" }), /data-cs-open-overdue-invoices/);
+assert.doesNotMatch(renderChicagoShotsPriorities({ model, state: "denied" }), /data-cs-priorities-retry|data-cs-open-overdue-invoices/);
 
 for (const invalid of [
   { ...data, tenant_id: "other" },
@@ -104,6 +109,7 @@ for (const invalid of [
   { ...data, invoiceDrafts: { count: 1, items: [{ ...invoiceDrafts.items[0], issueDate: "2026-02-30" }] } },
   { ...data, invoiceDrafts: { count: 1, items: [{ ...invoiceDrafts.items[0], totalMinor: 1.25 }] } },
   { ...data, invoiceDrafts: { count: 1, items: [{ ...invoiceDrafts.items[0], clientLabel: false }] } },
+  { ...data, overdueInvoices: { count: 4, items: overdueInvoices.items } },
   { ...data, overdueInvoices: { count: 1, items: [{ ...overdueInvoices.items[0], balanceMinor: 0 }] } },
   { ...data, overdueInvoices: { count: 1, items: [{ ...overdueInvoices.items[0], dueDate: data.today }] } },
 ]) {

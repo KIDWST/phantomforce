@@ -138,6 +138,8 @@ function priorityLanes({ today, through, canManageBilling, dueProjects, unbilled
       empty: "No overdue sent invoices with a balance.", unavailable: "Saved invoice balances are unavailable.",
       render: row => link("invoice", row.id, row.number,
         `<span class="cs-priority-amount">${amount(row.balanceMinor, row.currency)} remaining</span> · Due ${time(row.dueDate, today)}`),
+      footer: canManageBilling && overdueInvoices?.count > 0
+        ? '<button class="cs-button cs-priority-more" type="button" data-cs-open-overdue-invoices>View overdue invoices</button>' : "",
     })}
   </div>`;
 }

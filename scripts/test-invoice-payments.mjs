@@ -3,6 +3,7 @@ import {
   canMatchInvoicePayment,
   invoicePaymentMatchView,
   invoicePaymentViews,
+  overdueInvoiceBalances,
   renderInvoicePaymentControl,
   renderInvoicePayments,
   validateInvoicePaymentDraft,
@@ -172,5 +173,57 @@ const resolvedForm = renderInvoicePayments(payments.get("covered"), "USD", "sent
 });
 assert.match(resolvedForm, /data-invoice-record-payment-save disabled/);
 assert.doesNotMatch(resolvedForm, /data-act="invoice-record-payment-cancel" data-id="partial" disabled/);
+
+const overdueAt = new Date("2026-12-13T05:50:00Z"); // Dec 12, 11:50 p.m. in Chicago.
+const overdueToday = "2026-12-12";
+const collectionsInvoice = (id, dueDate, overrides = {}) => invoice(id, { dueDate, ...overrides });
+const collectionsInvoices = [
+  collectionsInvoice("legacy-partial", "2026-12-02"), collectionsInvoice("later", "2026-12-10"),
+  collectionsInvoice("earlier", "2026-12-01", { currency: "EUR" }), collectionsInvoice("covered", "2026-12-03"),
+  collectionsInvoice("draft", "2026-12-04", { status: "draft" }), collectionsInvoice("paid", "2026-12-03", { status: "paid" }),
+  collectionsInvoice("void", "2026-12-08", { status: "void" }), collectionsInvoice("credit", "2026-12-05", { totalMinor: -100 }),
+  collectionsInvoice("no-charge", "2026-12-10", { totalMinor: 0 }), collectionsInvoice("today", overdueToday),
+  collectionsInvoice("future", "2026-12-14"), collectionsInvoice("same-day", "2026-12-02"),
+];
+const collectPayment = (id, amount, invoiceId, overrides = {}) => tx(id, amount, {
+  invoiceMatch: target(invoiceId), ...overrides,
+});
+const part = collectPayment("payment-partial", 4000, "legacy-partial");
+const collectionsLedger = [
+  part, part, collectPayment("payment-today", 345, "legacy-partial"),
+  collectPayment("payment-covered", 12345, "covered"), collectPayment("payment-void", 9900, "legacy-partial", { voidedAt: "2026-12-12" }),
+  collectPayment("payment-test", 9900, "legacy-partial", { testMode: true }),
+  collectPayment("payment-negative", -900, "legacy-partial"),
+  collectPayment("wrong-currency", 600, "legacy-partial", { currency: "EUR" }),
+  collectPayment("wrong-tenant", 600, "legacy-partial", { tenantId: "other-tenant" }),
+  collectPayment("wrong-category", 600, "legacy-partial", { category: "Transfer" }),
+  collectPayment("future-receipt-day", 3000, "legacy-partial", { date: "2026-12-13" }),
+  collectPayment("future-match-time", 5000, "legacy-partial", {
+    date: "2026-12-11", invoiceMatch: { ...target("legacy-partial"), matchedAt: "2026-12-13T05:50:01Z" },
+  }),
+  collectPayment("ignored-payment-unrelated", 456, "draft", { date: "unknown" }),
+];
+const collectionsOptions = { today: overdueToday, asOf: overdueAt };
+assert.deepEqual([...overdueInvoiceBalances(collectionsInvoices, collectionsLedger, collectionsOptions)], [
+  ["earlier", 12345], ["legacy-partial", 8000], ["same-day", 12345], ["later", 12345],
+]);
+assert.deepEqual([...overdueInvoiceBalances(collectionsInvoices, collectionsLedger, { asOf: overdueAt })], [
+  ["earlier", 12345], ["legacy-partial", 8000], ["same-day", 12345], ["later", 12345],
+]);
+assert.ok(overdueInvoiceBalances(collectionsInvoices, collectionsLedger, {
+  asOf: new Date("2026-12-13T06:00:00Z"),
+}).has("today"), "Chicago midnight makes the previous day's invoice overdue");
+assert.equal(overdueInvoiceBalances(collectionsInvoices, [], collectionsOptions).get("covered"), 12345);
+assert.equal(overdueInvoiceBalances(collectionsInvoices, null, collectionsOptions), null);
+assert.equal(overdueInvoiceBalances(null, collectionsLedger, collectionsOptions), null);
+assert.equal(overdueInvoiceBalances(collectionsInvoices, [], { ...collectionsOptions, today: "2026-11-31" }), null);
+assert.equal(overdueInvoiceBalances([collectionsInvoice("unverified", "2026-02-30")], [], collectionsOptions), null);
+assert.equal(overdueInvoiceBalances([collectionsInvoice("unverified", "2026-12-02", { currency: "usd" })], [], collectionsOptions), null);
+assert.equal(overdueInvoiceBalances([...collectionsInvoices, collectionsInvoices[0]], [], collectionsOptions), null);
+assert.equal(overdueInvoiceBalances(collectionsInvoices, [...collectionsLedger, { ...part, amountMinor: 5000 }], collectionsOptions), null);
+assert.equal(overdueInvoiceBalances(collectionsInvoices, [...collectionsLedger, collectPayment("malformed", 20, "legacy-partial", {
+  invoiceMatch: { ...target("legacy-partial"), matchedAt: "invalid" },
+})], collectionsOptions), null);
+assert.equal(overdueInvoiceBalances([], [], collectionsOptions).size, 0);
 
 console.log("Invoice payment evidence, safe record forms, exact cents, eligibility, and retry controls verified.");

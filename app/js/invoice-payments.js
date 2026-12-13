@@ -1,5 +1,5 @@
-import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261212-331";
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261212-331";
+import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261212-332";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261212-332";
 
 const PAYMENT_CATEGORIES = new Set(["Sales income", "Service income"]);
 const MAX_MINOR = 100_000_000_000;
@@ -67,6 +67,61 @@ export function invoicePaymentViews(invoices, transactions) {
     const status = balanceMinor === null ? "void" : matchedMinor === 0 ? "unmatched" : balanceMinor > 0 ? "partial" : "covered";
     return [id, { matchedMinor, balanceMinor, totalMinor: invoice.totalMinor, transactions, status }];
   }));
+}
+
+// Collections reports what is due through the current Chicago business day.
+export function overdueInvoiceBalances(invoices, transactions, { today, asOf = new Date() } = {}) {
+  const cutoff = asOf?.getTime?.();
+  if (!Array.isArray(invoices) || !Array.isArray(transactions) || !Number.isFinite(cutoff)) return null;
+  const day = today ?? invoiceIssuanceToday(asOf);
+  if (!validInvoiceIssuedOn(day, day)) return null;
+
+  const candidates = new Map();
+  for (const invoice of invoices) {
+    if (invoice?.status !== "sent") continue;
+    if (!Number.isSafeInteger(invoice.totalMinor) || Math.abs(invoice.totalMinor) > MAX_MINOR) return null;
+    if (invoice.totalMinor <= 0) continue;
+    if (!validInvoiceIssuedOn(invoice.dueDate, invoice.dueDate)) return null;
+    if (invoice.dueDate >= day) continue;
+    if (!recordId(invoice.id) || !recordId(invoice.tenantId) || typeof invoice.currency !== "string" ||
+        !CURRENCY.test(invoice.currency) || candidates.has(invoice.id)) return null;
+    candidates.set(invoice.id, invoice);
+  }
+
+  const eligible = [];
+  const seen = new Map();
+  for (const row of transactions) {
+    const invoice = candidates.get(row?.invoiceMatch?.invoiceId);
+    if (!invoice || row.tenantId !== invoice.tenantId || row.currency !== invoice.currency ||
+        !PAYMENT_CATEGORIES.has(row.category) || row.testMode === true || row.amountMinor <= 0) continue;
+    if (row.voidedAt) {
+      if (typeof row.voidedAt !== "string" || !Number.isFinite(Date.parse(row.voidedAt))) return null;
+      continue;
+    }
+    const match = invoicePaymentMatchView(row.invoiceMatch);
+    if (!match || !canMatchInvoicePayment(row) || row.amountMinor > MAX_MINOR ||
+        !validInvoiceIssuedOn(row.date, row.date)) return null;
+    if (row.date > day || Date.parse(match.matchedAt) > cutoff) continue;
+    const signature = JSON.stringify([match.invoiceId, match.matchedAt, row.date, row.amountMinor]);
+    const duplicate = seen.get(row.id);
+    if (duplicate !== undefined) {
+      if (duplicate !== signature) return null;
+      continue;
+    }
+    seen.set(row.id, signature);
+    eligible.push(row);
+  }
+
+  const ordered = [...candidates.values()]
+    .sort((first, second) => first.dueDate.localeCompare(second.dueDate) || first.id.localeCompare(second.id));
+  const payments = invoicePaymentViews(ordered, eligible);
+  const overdue = new Map();
+  for (const invoice of ordered) {
+    const payment = payments.get(invoice.id);
+    if (!Number.isSafeInteger(payment?.matchedMinor)) return null;
+    if (payment.balanceMinor > 0) overdue.set(invoice.id, payment.balanceMinor);
+  }
+  return overdue;
 }
 
 const matchStatusLabel = {

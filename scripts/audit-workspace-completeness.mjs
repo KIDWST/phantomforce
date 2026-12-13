@@ -64,6 +64,15 @@ const studioDrafts=[
   ['synthetic-draft-108','INV-DRAFT-108','Synthetic team company','2026-12-08',8750],
   ['synthetic-draft-109','INV-DRAFT-109','Synthetic school company','2026-12-09',32000],
 ].map(([id,number,clientLabel,issueDate,totalMinor])=>({id,number,clientLabel,issueDate,totalMinor,currency:'USD'}));
+const studioOverdue=[
+  ['synthetic-invoice-103','INV-SYNTHETIC','2026-12-08',12345,4500,'USD'],
+  ['synthetic-invoice-110','INV-OVERDUE-110','2026-12-09',2500,0,'EUR'],
+  ['synthetic-invoice-111','INV-OVERDUE-111','2026-12-09',5400,0,'USD'],
+  ['synthetic-invoice-112','INV-OVERDUE-112','2026-12-10',3700,0,'USD'],
+].map(([id,number,dueDate,totalMinor,matchedMinor,currency])=>({
+ id,number,dueDate,totalMinor,matchedMinor,balanceMinor:totalMinor-matchedMinor,currency,
+}));
+let overdueLedgerFault=false;
 const forFinanceProject=id=>id===jobDraftInvoiceId||(multipleProjectDrafts&&id===secondJobDraftInvoiceId);
 const workflowTenant='client-chicagoshots', workflowClientId='00000000-0000-4000-8000-000000000130';
 const workflowProjectId='00000000-0000-4000-8000-000000000131', workflowProjectName='Synthetic client kickoff';
@@ -206,7 +215,7 @@ const server=createServer((req,res)=>{
      dueProjects:{count:1,items:[{id:'00000000-0000-4000-8000-000000000101',title:'Youth athletics edits',due:'2026-12-11'}]},
      unbilledWork:{count:1,items:[{id:'00000000-0000-4000-8000-000000000102',title:'Tournament coverage',completedOn:'2026-12-08',clientLabel:'Synthetic athletics'}]},
      invoiceDrafts:{count:studioDrafts.length,items:studioDrafts.slice(0,3)},
-     overdueInvoices:{count:1,items:[{id:'synthetic-invoice-103',number:'INV-SYNTHETIC',dueDate:'2026-12-08',balanceMinor:7845,currency:'USD'}]},
+     overdueInvoices:{count:studioOverdue.length,items:studioOverdue.slice(0,3).map(({id,number,dueDate,balanceMinor,currency})=>({id,number,dueDate,balanceMinor,currency}))},
    });
  }
  if(operatingOverview&&u.pathname===jobFinanceReportPath){
@@ -224,10 +233,24 @@ const server=createServer((req,res)=>{
    return ok({ok:true,tenant_id:tenant,today:'2026-12-12',sources:{invoices:true,ledger:!jobFinanceLedgerMissing},
      currencies,currency,page,page_size,total:rows.length,items});
  }
- if(operatingOverview&&u.pathname==='/api/finance/ledger')return ok({ok:true,tenant_id:tenant,document:{tenantId:tenant,version:1,transactions:[
-   {id:'synthetic-ledger-entry',tenantId:tenant,amountMinor:19000,currency:'USD',testMode:false,description:'Synthetic cash entry',date:'2026-12-01',reconciliationStatus:'unreconciled'},
-   {id:'synthetic-euro-entry',tenantId:tenant,amountMinor:25000,currency:'EUR',testMode:false,description:'Synthetic euro entry',date:'2026-12-02',reconciliationStatus:'reconciled'},
- ]}});
+ if(operatingOverview&&u.pathname==='/api/finance/ledger'){
+   const verified=u.searchParams.get('verify_payments')==='1';
+   entry.scopedOverdueRead=verified&&u.searchParams.get('tenant_id')===workflowTenant&&
+     req.headers['x-phantomforce-business']===workflowTenant&&
+     req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner'&&scope===scopes[0];
+   if(verified&&!entry.scopedOverdueRead)return json(403,{ok:false});
+   if(verified&&overdueLedgerFault)return json(503,{ok:false,error:'synthetic_ledger_unavailable'});
+   const partial=studioOverdue[0];
+   return ok({ok:true,tenant_id:tenant,...(verified?{payment_evidence_verified:true}:{}),
+     document:{tenantId:tenant,version:1,transactions:[
+       {id:'synthetic-ledger-entry',tenantId:tenant,amountMinor:14500,currency:'USD',testMode:false,description:'Synthetic cash entry',date:'2026-12-01',reconciliationStatus:'unreconciled'},
+       {id:'synthetic-euro-entry',tenantId:tenant,amountMinor:25000,currency:'EUR',testMode:false,description:'Synthetic euro entry',date:'2026-12-02',reconciliationStatus:'reconciled'},
+       {id:'synthetic-partial-payment',tenantId:tenant,amountMinor:partial.matchedMinor,currency:partial.currency,
+         testMode:false,description:'Synthetic partial payment',date:'2026-12-10',category:'Service income',source:'manual',
+         reconciliationStatus:'unreconciled',invoiceMatch:{id:'synthetic-partial-match',invoiceId:partial.id,
+           matchedAt:'2026-12-10T19:00:00Z',matchedBy:'synthetic'}},
+     ]}});
+ }
  if(operatingOverview&&tenant===workflowTenant&&u.pathname==='/orgs/'+workflowTenant+'/crm'){
    return ok({ok:true,tenant_id:tenant,contacts:[{id:workflowClientId,ws:tenant,name:'Synthetic client',
      company:'Synthetic client company',organization:'Synthetic client company',status:'won',type:'client',
@@ -280,6 +303,13 @@ const server=createServer((req,res)=>{
    lineItems:[{description:'Synthetic camera package',quantity:1,unitPriceMinor:totalMinor,amountMinor:totalMinor}],
    subtotalMinor:totalMinor,taxRatePct:0,taxMinor:0,discountMinor:0,totalMinor,notes:'',source:'manual',
    updatedAt:issueDate+'T17:00:00Z',
+ })),...studioOverdue.slice().reverse().map(({id,number,dueDate,totalMinor,currency})=>({
+   id,number,dueDate,currency,tenantId:tenant,status:'sent',issueDate:'2026-12-01',
+   issuedOn:id===studioOverdue[0].id?undefined:'2026-12-01',clientName:'Synthetic collections client',
+   clientEmail:'job@example.invalid',clientAddress:'Synthetic location',
+   lineItems:[{description:'Synthetic photo coverage',quantity:1,unitPriceMinor:totalMinor,amountMinor:totalMinor}],
+   subtotalMinor:totalMinor,taxRatePct:0,taxMinor:0,discountMinor:0,totalMinor,notes:'',
+   source:'manual',updatedAt:'2026-12-01T17:00:00Z',
  }))]});
  }
  if(channelPaths.has(u.pathname))return ok(createChannelMetadataFixtures('manager_empty',{tenantId:tenant,now:Date.now()})[channelPaths.get(u.pathname)]);
@@ -331,8 +361,8 @@ async function auditState(){return evaluate('(()=>{'+visibleCode+"const root=doc
 try{
  const profile=path.join(artifacts,'browser-profile');mkdirSync(profile);browser=spawn(chromePath,['--headless=new','--remote-debugging-port=0','--remote-allow-origins=*','--user-data-dir='+profile,'--disable-gpu','--disable-extensions','--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check','about:blank'],{windowsHide:true,stdio:'ignore'});const portFile=path.join(profile,'DevToolsActivePort');for(let i=0;i<100&&!existsSync(portFile);i++)await pause(80);assert.ok(existsSync(portFile));const debug='http://127.0.0.1:'+readFileSync(portFile,'utf8').split('\n')[0],target=await fetch(debug+'/json/new?about:blank',{method:'PUT'}).then(r=>r.json());cdp=connect(target.webSocketDebuggerUrl);await cdp.send('Page.enable');await cdp.send('Runtime.enable');await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*'}]});await cdp.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
  const seed="(()=>{if(location.pathname!=='/app/index.html')return;const key=new URLSearchParams(location.search).get('auditScope'),scope="+JSON.stringify(scopes)+".find(s=>s.key===key);if(!scope)return;localStorage.clear();sessionStorage.clear();localStorage.setItem('pf.session.v3',JSON.stringify({role:'admin',name:'Isolated audit owner',label:'Synthetic workspace audit',ws:scope.tenant,sessionId:'synthetic-'+key,database:true,orgId:scope.tenant,orgRole:'owner',workspaceProfile:'business',businessProfile:scope.profile,isSuperAdmin:scope.operator,canManageAccess:scope.operator,memberships:[{orgId:scope.tenant,orgName:scope.operator?'PhantomForce':'ChicagoShots',role:'owner'}]}));sessionStorage.setItem('pf.live.sessionToken.v1','synthetic-'+key);window.__auditPrompts=[];window.prompt=message=>{__auditPrompts.push(String(message));return null};window.confirm=()=>false;window.open=()=>null;const realFetch=window.fetch.bind(window);window.fetch=(input,init)=>{const url=new URL(typeof input==='string'?input:input.url,location.href);if(url.origin!==location.origin)return Promise.resolve(new Response('{\"ok\":false}',{status:503,headers:{'content-type':'application/json'}}));return realFetch(input,init)};})();";
- await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+(studioSchedule?`;(()=>{
-   const RealDate=window.Date, instant=RealDate.parse(${JSON.stringify(scheduleClock)});
+ await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview)?`;(()=>{
+   const RealDate=window.Date, instant=RealDate.parse(${JSON.stringify(studioSchedule?scheduleClock:'2026-12-13T05:30:00.000Z')});
    window.Date=new Proxy(RealDate,{
      apply:()=>new RealDate(instant).toString(),
      construct:(DateClass,argumentsList,target)=>Reflect.construct(DateClass,argumentsList.length?argumentsList:[instant],target),
@@ -518,6 +548,38 @@ try{
   await until(draftStudioCheck,'Back from the exact saved invoice did not restore Studio');
   assert.ok(calls.slice(beforeDraftOpen).every(call => !/^\/api\/(?:invoices|finance)(?:\/|$)/u.test(call.path) ||
     ['GET','HEAD'].includes(call.method)), 'Opening the saved Studio draft must not submit any Accounting write');
+  const beforeOverdueOpen=calls.length;
+  const overdueShortcut='[data-cs-open-overdue-invoices]';
+  const overdueFilter="document.querySelector('[data-invoice-status]')";
+  const overdueListing=`location.hash==='#page/money'&&${overdueFilter}?.value==='overdue'`;
+  overdueLedgerFault=width===390;
+  assert.match(await evaluate("document.querySelector('[data-cs-open-overdue-invoices]')?.textContent"),/View overdue invoices/u);
+  await click(overdueShortcut);
+  await until(overdueListing,'Studio did not open Accounting with the Overdue filter selected');
+  if(overdueLedgerFault){
+    const unavailable="document.querySelector('[data-invoice-overdue-status]')?.textContent";
+    await until(`/unavailable|could not|couldn't|unable/i.test(${unavailable}||'')`,'Overdue did not report that saved payment evidence is unavailable');
+    assert.ok(await evaluate(`${overdueListing}&&!document.querySelector('[data-saved-invoice]')&&
+      !document.querySelector('[data-invoice-overdue-totals]')`),'Unverified payment evidence cannot expose an overdue list or totals');
+    overdueLedgerFault=false;
+    await click('[data-act=invoice-overdue-refresh]');
+  }
+  await until(`${overdueListing}&&
+    JSON.stringify(Array.from(document.querySelectorAll('[data-saved-invoice]'),row=>row.dataset.savedInvoice))===
+      ${JSON.stringify(JSON.stringify(studioOverdue.map(row=>row.id)))}`,
+    'The complete overdue list must include the fourth saved invoice, sort by due date and ID, and exclude other invoices');
+  const partialRow=`document.querySelector('[data-saved-invoice="${studioOverdue[0].id}"]')`;
+  assert.ok(await evaluate(`${partialRow}.querySelector('[data-invoice-overdue-balance]')?.textContent.includes('78.45')`),
+    'The oldest saved invoice shows its remaining balance after the matched payment');
+  assert.ok(await evaluate(`document.activeElement===${overdueFilter}`),'Overdue opens with keyboard focus on the invoice filter');
+  results.push({scope,width,route:'accounting-overdue',health:'passed',screenshot:await capture('accounting-overdue-'+width)});
+  await evaluate(`${partialRow}.querySelector('summary').click()`);
+  await until(`${partialRow}?.open&&!!${partialRow}.querySelector('[data-act=invoice-record-payment]')`,
+    'The overdue row must open the native Record payment action');
+  await evaluate('history.back()');
+  await until(draftStudioCheck,'Back from overdue invoices did not restore Studio');
+  assert.ok(calls.slice(beforeOverdueOpen).some(call=>call.scopedOverdueRead)&&noInvoiceWrite(beforeOverdueOpen),
+    'The Studio handoff reads scoped verified payments and never changes Accounting');
   const dash=await auditState();assert.equal(dash.overflow,0);
   assert.ok(await evaluate("Boolean(document.querySelector('.cs-operations')?.compareDocumentPosition(document.querySelector('.cs-dashboard-performance')) & Node.DOCUMENT_POSITION_FOLLOWING)"),'Operations belongs above Social performance');
   results.push({scope,width,route:'chicagoshots',health:'passed',screenshot:await capture('growth-'+width),state:dash});
