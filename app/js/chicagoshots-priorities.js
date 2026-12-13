@@ -1,0 +1,138 @@
+const TENANT_ID = "client-chicagoshots";
+const PREVIEW_LIMIT = 3;
+const DATE = /^\d{4}-\d{2}-\d{2}$/u;
+const CURRENCY = /^[A-Z]{3}$/u;
+const dayLabel = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
+const historicDayLabel = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
+
+const escape = value => String(value ?? "").replace(/[&<>"']/gu, char => (
+  { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]
+));
+const invalid = () => new Error("Saved Studio priorities could not be verified.");
+const text = (value, max) => typeof value === "string" && value.length <= max && Boolean(value.trim());
+
+function date(value) {
+  if (typeof value !== "string" || !DATE.test(value)) return null;
+  const parsed = new Date(value + "T00:00:00Z");
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === value ? parsed : null;
+}
+
+function laneView(raw, read, seen = new Set()) {
+  if (raw === null) return null;
+  if (!raw || !Number.isSafeInteger(raw.count) || raw.count < 0 ||
+      !Array.isArray(raw.items) || raw.items.length !== Math.min(raw.count, PREVIEW_LIMIT)) throw invalid();
+  return {
+    count: raw.count,
+    items: raw.items.map(row => {
+      if (!text(row?.id, 90) || seen.has(row.id)) throw invalid();
+      seen.add(row.id);
+      return read(row);
+    }),
+  };
+}
+
+export function chicagoShotsPrioritiesView(payload, { tenantId = TENANT_ID } = {}) {
+  if (payload?.ok !== true || tenantId !== TENANT_ID || payload.tenant_id !== tenantId ||
+      typeof payload.canManageBilling !== "boolean") throw invalid();
+  const { today, through, canManageBilling } = payload;
+  const weekEnd = date(today);
+  if (!weekEnd) throw invalid();
+  weekEnd.setUTCDate(weekEnd.getUTCDate() + 7);
+  if (!date(through) || through !== weekEnd.toISOString().slice(0, 10) ||
+      !canManageBilling && (payload.unbilledWork !== null || payload.overdueInvoices !== null)) throw invalid();
+
+  const projects = new Set();
+  const dueProjects = laneView(payload.dueProjects, row => {
+    if (!text(row.title, 180) || !date(row.due) || row.due > through) throw invalid();
+    return { id: row.id, title: row.title, due: row.due };
+  }, projects);
+  const unbilledWork = laneView(payload.unbilledWork, row => {
+    if (!text(row.title, 180) || row.completedOn !== null && (!date(row.completedOn) || row.completedOn > today) ||
+        row.clientLabel !== null && !text(row.clientLabel, 180)) throw invalid();
+    return { id: row.id, title: row.title, completedOn: row.completedOn, clientLabel: row.clientLabel };
+  }, projects);
+  const overdueInvoices = laneView(payload.overdueInvoices, row => {
+    if (!text(row.number, 90) || !date(row.dueDate) || row.dueDate >= today ||
+        !Number.isSafeInteger(row.balanceMinor) || row.balanceMinor <= 0 ||
+        typeof row.currency !== "string" || !CURRENCY.test(row.currency)) throw invalid();
+    return { id: row.id, number: row.number, dueDate: row.dueDate, balanceMinor: row.balanceMinor, currency: row.currency };
+  });
+  return { today, through, canManageBilling, dueProjects, unbilledWork, overdueInvoices };
+}
+
+function time(value, today) {
+  const format = value.slice(0, 4) === today.slice(0, 4) ? dayLabel : historicDayLabel;
+  return `<time datetime="${escape(value)}">${escape(format.format(date(value)))}</time>`;
+}
+
+function amount(value, currency) {
+  return escape(new Intl.NumberFormat(undefined, {
+    style: "currency", currency, currencyDisplay: "code", minimumFractionDigits: 2, maximumFractionDigits: 2,
+  }).format(value / 100));
+}
+
+function link(type, id, label, detail, urgent = false) {
+  const route = type === "project" ? "#page/business-projects" : "#page/money";
+  return `<li><a class="cs-priority-link" href="${route}" data-cs-priority-${type}="${escape(id)}">
+    <span class="cs-priority-record"><strong>${escape(label)}</strong>
+      <span class="cs-priority-detail"${urgent ? ' data-cs-priority-urgent' : ""}>${detail}</span></span>
+    <span class="cs-priority-arrow" aria-hidden="true">→</span>
+  </a></li>`;
+}
+
+function priorityLane({ id, label, subtitle, source, empty, unavailable, restricted, render }) {
+  const count = source?.count;
+  return `<section class="cs-priority-lane" data-cs-priority-lane="${id}" aria-label="${escape(label)}">
+    <header><div><h3>${escape(label)}</h3>${subtitle ? `<p>${subtitle}</p>` : ""}</div>
+      ${count === undefined ? "" : `<span class="cs-priority-count" data-cs-priority-count>${count}</span>`}</header>
+    ${source?.items.length ? `<ul>${source.items.map(render).join("")}</ul>`
+      : `<p class="cs-priority-empty">${escape(restricted ? "Available to workspace owners and admins." : source ? empty : unavailable)}</p>`}
+  </section>`;
+}
+
+function priorityLanes({ today, through, canManageBilling, dueProjects, unbilledWork, overdueInvoices }) {
+  return `<div class="cs-priority-grid">
+    ${priorityLane({
+      id: "due-projects", label: "Project deadlines", subtitle: `Through ${time(through, today)}`, source: dueProjects,
+      empty: "No projects due in this window.", unavailable: "Saved project deadlines are unavailable.",
+      render: row => {
+        const overdue = row.due < today;
+        const detail = row.due === today ? '<time datetime="' + row.due + '">Due today</time>'
+          : `${overdue ? "Overdue · " : "Due "}${time(row.due, today)}`;
+        return link("project", row.id, row.title, detail, overdue);
+      },
+    })}
+    ${priorityLane({
+      id: "unbilled-work", label: "Completed work without a linked invoice", source: unbilledWork,
+      empty: "No completed projects without a linked invoice.", unavailable: "Saved project and invoice links are unavailable.",
+      restricted: !canManageBilling,
+      render: row => {
+        const completed = row.completedOn ? `Completed ${time(row.completedOn, today)}` : "Completion date unavailable";
+        return link("project", row.id, row.title, [completed, escape(row.clientLabel)].filter(Boolean).join(" · "));
+      },
+    })}
+    ${priorityLane({
+      id: "overdue-invoices", label: "Overdue invoices", source: overdueInvoices, restricted: !canManageBilling,
+      subtitle: overdueInvoices?.count ? "Sent invoices · after matched payments" : "",
+      empty: "No overdue sent invoices with a balance.", unavailable: "Saved invoice balances are unavailable.",
+      render: row => link("invoice", row.id, row.number,
+        `<span class="cs-priority-amount">${amount(row.balanceMinor, row.currency)} remaining</span> · Due ${time(row.dueDate, today)}`),
+    })}
+  </div>`;
+}
+
+export function renderChicagoShotsPriorities({ model, state = "idle", error = "" } = {}) {
+  const ready = state === "ready" && Boolean(model);
+  const incomplete = ready && (model.dueProjects === null ||
+    model.canManageBilling && (model.unbilledWork === null || model.overdueInvoices === null));
+  const retry = state === "error" || incomplete;
+  return `<section class="cs-priorities" data-cs-priorities aria-label="Studio priorities" aria-busy="${state === "loading"}">
+    <div class="cs-priorities-heading"><h2>Studio priorities</h2>
+      ${retry ? '<button class="cs-button" type="button" data-cs-priorities-retry>Refresh priorities</button>' : ""}</div>
+    ${ready ? priorityLanes(model) : state === "error"
+      ? `<p class="cs-priority-empty" role="alert">${escape(error || "Saved Studio priorities are unavailable.")}</p>`
+      : state === "denied"
+        ? '<p class="cs-priority-empty">Saved Studio priorities are unavailable for this account.</p>'
+        : '<p class="cs-priority-empty" role="status">Loading saved priorities…</p>'}
+  </section>`;
+}

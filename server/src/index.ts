@@ -15,9 +15,10 @@ import {
 } from "@phantomforce/contracts";
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
-import { authorizedBusinessWorkspaces, databaseBusinessWorkspaces, bindBusinessRequest, businessAssistantContext, businessCanManage, businessError, businessHermesEnvironment, businessProfile, selectedBusinessTenant } from "./business-workspaces/business-scope.js";
+import { CHICAGOSHOTS_TENANT_ID, authorizedBusinessWorkspaces, databaseBusinessWorkspaces, bindBusinessRequest, businessAssistantContext, businessCanManage, businessError, businessHermesEnvironment, businessProfile, selectedBusinessTenant } from "./business-workspaces/business-scope.js";
 import { createBusinessRecord, importBusinessGear, listBusinessRecords, updateBusinessRecord } from "./business-workspaces/business-records.js";
 import { readClientBusinessHistory } from "./business-workspaces/client-business-history.js";
+import { readStudioPriorities } from "./business-workspaces/studio-priorities.js";
 import { registerOccasionallyOddInquiries } from "./business-workspaces/occasionally-odd-inquiries.js";
 import { registerCommerceRoutes } from "./business-workspaces/commerce-routes.js";
 import { registerOperationsInboxRoutes } from "./business-workspaces/operations-inbox-routes.js";
@@ -1192,6 +1193,21 @@ app.get("/api/business-workspaces/records", async (request, reply) => {
   if (!session) return reply;
   const tenantId = selectedBusinessTenant(session, (request.query as { tenant_id?: string })?.tenant_id);
   return { ok: true, tenant_id: tenantId, canManage: businessCanManage(session, tenantId), records: await listBusinessRecords(tenantId) };
+});
+
+app.get("/api/business-workspaces/chicagoshots/studio-priorities", {
+  onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+}, async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const tenantId = selectedBusinessTenant(session);
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID) return reply.code(403).send({ ok: false, error: "business_scope_mismatch" });
+  const canManageBilling = businessCanManage(session, tenantId);
+  const role = session.memberships?.find(membership => membership.orgId === tenantId)?.role ?? session.orgRole;
+  if (!canManageBilling && role !== "member") {
+    return reply.code(403).send({ ok: false, error: "studio_staff_required" });
+  }
+  return { ok: true, tenant_id: tenantId, ...await readStudioPriorities({ canManageBilling }) };
 });
 
 app.post("/api/business-workspaces/records/gear-import", async (request, reply) => {

@@ -1,6 +1,7 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261212-314";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261212-314";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261212-314";
+import { currentWs, session } from "./store.js?v=phantom-live-20261212-315";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261212-315";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261212-315";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261212-315";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -61,7 +62,7 @@ function authHeaders(extra = {}, lease = captureStudio()) {
   };
 }
 
-async function api(path, options = {}, lease = captureStudio(), decode = response => response.json().catch(() => ({}))) {
+async function api(path, { preserveOnForbidden = false, ...options } = {}, lease = captureStudio(), decode = response => response.json().catch(() => ({}))) {
   if (!studioCurrent(lease)) throw new Error('Current Studio access is required.');
   const controller = new AbortController(); lease.controllers.add(controller);
   try { const response = await fetch(path, {
@@ -70,6 +71,10 @@ async function api(path, options = {}, lease = captureStudio(), decode = respons
     signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000), ...(options.signal ? [options.signal] : [])]), cache: 'no-store', referrerPolicy: 'no-referrer',
   });
   if (!studioCurrent(lease)) { void response.body?.cancel().catch(() => {}); throw new Error('The Studio view changed.'); }
+  if (response.status === 403 && preserveOnForbidden) {
+    void response.body?.cancel().catch(() => {});
+    throw Object.assign(new Error("Studio priorities are unavailable for this account."), { status: 403 });
+  }
   if ([401,403].includes(response.status)) { void response.body?.cancel().catch(() => {}); disposeChicagoShotsStudio(lease.root); lease.root.innerHTML = '<section class="cs-state" role="alert"><h2>Studio access changed.</h2><p>Sign in again or reopen Studio to verify your current access.</p></section>'; throw new Error('Current Studio access is required.'); }
   const payload = await decode(response);
   if (!studioCurrent(lease)) throw new Error('The Studio view changed.');
@@ -140,6 +145,65 @@ async function copyCampaignLink(tag, name) {
   } catch {
     notify(`Copy this tracked link: ${link}`, lease);
   }
+}
+
+function paintPriorities(lease) {
+  if (!studioCurrent(lease) || !lease.prioritiesRoot?.isConnected) return;
+  lease.prioritiesRoot.innerHTML = renderChicagoShotsPriorities(lease.priorities || {});
+}
+
+async function loadPriorities(force = false, lease = captureStudio()) {
+  if (!studioCurrent(lease) || lease.workspace !== TENANT_ID || !lease.token) return;
+  const status = lease.priorities?.state;
+  if (status && (status === "loading" || !force)) return;
+  lease.priorities = { state: "loading" };
+  paintPriorities(lease);
+  try {
+    const payload = await api("/api/business-workspaces/chicagoshots/studio-priorities", { redirect: "error", preserveOnForbidden: true }, lease);
+    if (!studioCurrent(lease)) return;
+    const model = chicagoShotsPrioritiesView(payload, { tenantId: lease.workspace });
+    lease.priorities = { state: "ready", model };
+  } catch (error) {
+    if (!studioCurrent(lease)) return;
+    lease.priorities = error?.status === 403
+      ? { state: "denied" }
+      : { state: "error", error: "Studio priorities are unavailable." };
+  }
+  paintPriorities(lease);
+}
+
+function mountPriorities(root, lease) {
+  lease.prioritiesRoot = root;
+  root.addEventListener("click", async event => {
+    if (!studioCurrent(lease) || !root.isConnected) return;
+    const retry = event.target.closest("[data-cs-priorities-retry]");
+    if (retry) {
+      const owner = root.ownerDocument;
+      const restoreFocus = owner.activeElement === retry;
+      await loadPriorities(true, lease);
+      if (restoreFocus && studioCurrent(lease) && owner.activeElement === owner.body) {
+        const next = root.querySelector("[data-cs-priorities-retry]") || root.querySelector("h2");
+        if (next?.tagName === "H2") next.tabIndex = -1;
+        next?.focus({ preventScroll: true });
+      }
+      return;
+    }
+
+    const link = event.target.closest("[data-cs-priority-project], [data-cs-priority-invoice]");
+    if (!link) return;
+    event.preventDefault();
+    const model = lease.priorities?.model, projectId = link.dataset.csPriorityProject, invoiceId = link.dataset.csPriorityInvoice;
+    const recordId = projectId || invoiceId;
+    if (!recordId || !model) return;
+    const verified = projectId
+      ? [model.dueProjects, model.unbilledWork].some(lane => lane?.items.some(row => row.id === projectId))
+      : model.canManageBilling && model.overdueInvoices?.items.some(row => row.id === invoiceId);
+    if (!verified) return;
+    window.dispatchEvent(new CustomEvent("pf:open-studio-priority-record", {
+      detail: { kind: projectId ? "project" : "invoice", recordId, tenantId: lease.workspace },
+    }));
+  });
+  paintPriorities(lease);
 }
 
 async function loadStudio(force = false) {
@@ -653,6 +717,7 @@ function renderDashboard(data = {}) {
     ${dashboardHeading()}
     ${studioState.error ? `<p class="cs-dashboard-note" role="status">${esc(studioState.error)}</p>` : ""}
     ${partial && data.production ? runwayMarkup(data.production, studioState.workspace) : ""}
+    <div data-cs-priorities-slot></div>
     ${metricsMarkup(data)}
     ${operationsMarkup()}
     <div class="cs-dashboard-performance"><section class="cs-growth" data-cs-studio-analytics aria-label="Social performance"></section>${siteMarkup(data.website)}</div>
@@ -701,7 +766,7 @@ function wire(root) {
   on("[data-cs-refresh]", "click", async ({ currentTarget }) => {
     const restoreFocus = currentTarget === root.ownerDocument?.activeElement;
     void lease.growth?.refresh();
-    await loadStudio(true);
+    await Promise.all([loadStudio(true), loadPriorities(true, lease)]);
     if (restoreFocus && studioCurrent(lease) && root.ownerDocument.activeElement === root.ownerDocument.body) {
       root.querySelector("[data-cs-refresh]")?.focus({ preventScroll: true });
     }
@@ -765,6 +830,14 @@ function rerender() {
   const focused = studioRoot.ownerDocument?.activeElement;
   const focusedOperation = focused?.dataset?.csOperation;
   studioRoot.innerHTML = renderDashboard(studioState.data || {});
+  const prioritiesSlot = studioRoot.querySelector("[data-cs-priorities-slot]");
+  if (prioritiesSlot && lease.prioritiesRoot) {
+    prioritiesSlot.replaceWith(lease.prioritiesRoot);
+    if (focused && lease.prioritiesRoot.contains(focused)) focused.focus({ preventScroll: true });
+  } else if (prioritiesSlot && lease.workspace === TENANT_ID && lease.token) {
+    mountPriorities(prioritiesSlot, lease);
+  }
+
   const slot = studioRoot.querySelector("[data-cs-studio-analytics]");
   if (slot && growth) {
     slot.replaceWith(growth);
@@ -783,7 +856,8 @@ function rerender() {
 }
 
 export function renderChicagoShotsStudio(root, opts = {}) {
-  beginStudioLease(root, opts);
+  const lease = beginStudioLease(root, opts);
   if (studioState.status === "loading" && studioState.workspace === currentWs()) rerender();
   void loadStudio(true);
+  void loadPriorities(false, lease);
 }

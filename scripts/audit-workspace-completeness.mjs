@@ -32,6 +32,7 @@ const directMode=process.argv.includes('--direct-records');let recordKind='proje
 const legacyBookingsMode=process.argv.includes('--legacy-bookings');
 const studioPartial=process.argv.includes('--studio-partial');
 const operatingOverview=process.argv.includes('--operating-overview');
+let priorityFault=0;
 const actionSelectors={dashboard:['[data-new-business-work]','[data-business-desk-entry]'],comms:['[data-gm-view="mail"]'],chicagoshots:['[data-open-ws="business-bookings"]'],leads:['[data-crm-add]'],'business-bookings':['[data-new-business-work]'],'business-calendar':['[data-new-business-work]'],'business-projects':['[data-new-business-work]'],'business-deliverables':['[data-new-business-work]'],'business-gear':['[data-new-business-work]'],'business-templates':['[data-business-template]'],'business-assets':['[data-files-upload]','[data-business-route="content"]'],'business-channels':['[data-channel-open="gmail"]','[data-business-route="settings"]'],'business-records':['[data-cr-refresh]'],media:['[data-ml-tab="assets"]','[data-ml-tab="pending"]','[data-ml-tab="library"]','[data-ml-tab="edit"]'],content:['[data-ch-tab="ideas"]','[data-ch-tab="drafts"]','[data-ch-tab="library"]','[data-ch-tab="calendar"]'],money:['[data-accounting-tab="offers"]','[data-accounting-tab="review"]','[data-accounting-tab="overview"]'],'business-social':['[data-ig-inbox]'],analytics:['[data-an-shared-refresh]','[data-metricool-action="check"]'],sites:['[data-ss-panel="store"]','[data-ss-panel="website"]'],phantomai:['[data-phantomai-tab="memory"]','[data-phantomai-tab="automations"]','[data-phantomai-tab="media"]'],automation:['[data-au-tab="configured"]','[data-au-tab="recipes"]','[data-au-tab="logs"]'],phantomhunter:['[data-hunter-retry]'],memory:['[data-memory-cat="preference"]'],settings:['[data-set-tab="chat"]','[data-set-tab="loop"]'],promptlibrary:['[data-pl-add-open]'],intelligence:['[data-ci-retry]'],runtime:['[data-act="refresh-runtime"]'],adminos:['[data-admin-jump="settings"]'],developer:['[data-open-ws="workforce"]'],planner:['[data-pl-refresh]'],vacation:['[data-retry]'],phantomstore:['[data-ps-tab="library"]','[data-ps-tab="submit"]'],bookings:['[data-act="add"]']};
 const channelPaths=new Map([['/api/business-workspaces/mailboxes','gmail'],['/api/business-workspaces/youtube','youtube'],['/api/business-workspaces/facebook-pages','facebook'],['/api/business-workspaces/instagram','instagram'],['/phantom-ai/ops/social-analytics/status','generic']]);
 function identity(scope){return{id:'synthetic-'+scope.key,label:'Isolated audit owner',orgId:scope.tenant,orgRole:'owner',workspaceProfile:'business',businessProfile:scope.profile,isSuperAdmin:scope.operator,canManageAccess:scope.operator,memberships:[{orgId:scope.tenant,orgName:scope.operator?'PhantomForce':'ChicagoShots',role:'owner'}]};}
@@ -72,6 +73,14 @@ const server=createServer((req,res)=>{
    ok:true,tenant_id:tenant,page_views:160,visit_sessions:123,cta_clicks:27,inquiry_starts:12,inquiry_submissions:7,
    last_event_at:'2026-12-09T15:00:00Z',sources:{direct:95,google:65},
  });
+ if(operatingOverview&&u.pathname==='/api/business-workspaces/chicagoshots/studio-priorities'){
+   if(priorityFault)return json(priorityFault,{ok:false,error:'synthetic_priority_source_unavailable'});
+   return ok({ok:true,tenant_id:tenant,today:'2026-12-12',through:'2026-12-19',canManageBilling:true,
+     dueProjects:{count:1,items:[{id:'00000000-0000-4000-8000-000000000101',title:'Youth athletics edits',due:'2026-12-11'}]},
+     unbilledWork:{count:1,items:[{id:'00000000-0000-4000-8000-000000000102',title:'Tournament coverage',completedOn:'2026-12-08',clientLabel:'Synthetic athletics'}]},
+     overdueInvoices:{count:1,items:[{id:'synthetic-invoice-103',number:'INV-SYNTHETIC',dueDate:'2026-12-08',balanceMinor:7845,currency:'USD'}]},
+   });
+ }
  if(operatingOverview&&u.pathname==='/api/finance/ledger')return ok({ok:true,tenant_id:tenant,document:{tenantId:tenant,version:1,transactions:[
    {id:'synthetic-ledger-entry',tenantId:tenant,amountMinor:19000,currency:'USD',testMode:false,description:'Synthetic cash entry',date:'2026-12-01',reconciliationStatus:'unreconciled'},
    {id:'synthetic-euro-entry',tenantId:tenant,amountMinor:25000,currency:'EUR',testMode:false,description:'Synthetic euro entry',date:'2026-12-02',reconciliationStatus:'reconciled'},
@@ -124,6 +133,24 @@ try{
   await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope});
   await until("location.hash==='#page/chicagoshots'&&document.querySelector('.cs-growth-card')?.innerText.includes('+20%')&&document.querySelector('.cs-site-panel')?.innerText.includes('123')&&document.querySelector('.cs-metrics')?.innerText.includes('2 overdue')",'Studio Home did not load its scoped source summaries');
   assert.ok(await evaluate("document.querySelector('.cs-site-sources')?.innerText.includes('Google')"));
+  await until("document.querySelector('[data-cs-priorities]')?.textContent.includes('Youth athletics edits') && document.querySelector('[data-cs-priorities]')?.textContent.includes('INV-SYNTHETIC')",'Studio priorities did not render source-backed records');
+  const priorityText=await evaluate("document.querySelector('[data-cs-priorities]').textContent");
+  assert.ok(priorityText.includes('Tournament coverage')&&priorityText.includes('78.45'),'Studio priorities show the source-backed work and balance');
+  if(width===390){
+    priorityFault=503;
+    await evaluate("document.querySelector('[data-cs-refresh]').click()");
+    await until("document.querySelector('[data-cs-priorities-retry]') && !document.querySelector('[data-cs-priority-invoice]')",'A failed priority read clears old rows and offers retry');
+    assert.ok(await evaluate("Boolean(document.querySelector('.cs-operations')) && Boolean(document.querySelector('.cs-dashboard-performance'))"),'A priority outage leaves the Studio dashboard usable');
+    priorityFault=0;
+    await evaluate("document.querySelector('[data-cs-priorities-retry]').click()");
+    await until("document.querySelector('[data-cs-priority-invoice]')?.textContent.includes('INV-SYNTHETIC')",'Priority retry did not recover verified data');
+    priorityFault=403;
+    await evaluate("document.querySelector('[data-cs-refresh]').click()");
+    await until("document.querySelector('[data-cs-priorities]')?.textContent.includes('unavailable for this account') && document.querySelector('.cs-operations')",'A permissions denial on the priority feed must preserve the rest of Studio');
+    priorityFault=0;
+    await evaluate("document.querySelector('[data-cs-refresh]').click()");
+    await until("document.querySelector('[data-cs-priority-invoice]')?.textContent.includes('INV-SYNTHETIC')",'An authorized refresh did not restore priorities');
+  }
   const dash=await auditState();assert.equal(dash.overflow,0);
   assert.ok(await evaluate("Boolean(document.querySelector('.cs-operations')?.compareDocumentPosition(document.querySelector('.cs-dashboard-performance')) & Node.DOCUMENT_POSITION_FOLLOWING)"),'Operations belongs above Social performance');
   results.push({scope,width,route:'chicagoshots',health:'passed',screenshot:await capture('growth-'+width),state:dash});

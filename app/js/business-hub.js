@@ -1,19 +1,19 @@
-import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261212-314";
-import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261212-314";
-import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261212-314";
-import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261212-314";
-import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261212-314";
-import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261212-314";
-import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261212-314";
-import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261212-314";
-import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261212-314";
-import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261212-314";
-import { renderProjectRequestDesk } from "./project-request-desk.js?v=phantom-live-20261212-314";
-import { renderWorkspaceCalendar } from "./workspace-calendar.js?v=phantom-live-20261212-314";
-import { renderWorkspaceFiles } from "./workspace-files.js?v=phantom-live-20261212-314";
-import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=phantom-live-20261212-314";
-import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-live-20261212-314";
-import { gearEditorMetadata, gearMatches, gearPageFor, readGearImport, renderGearEditorFields, renderGearInventory } from "./gear-inventory.js?v=phantom-live-20261212-314";
+import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261212-315";
+import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261212-315";
+import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261212-315";
+import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261212-315";
+import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261212-315";
+import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261212-315";
+import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261212-315";
+import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261212-315";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261212-315";
+import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261212-315";
+import { renderProjectRequestDesk } from "./project-request-desk.js?v=phantom-live-20261212-315";
+import { renderWorkspaceCalendar } from "./workspace-calendar.js?v=phantom-live-20261212-315";
+import { renderWorkspaceFiles } from "./workspace-files.js?v=phantom-live-20261212-315";
+import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=phantom-live-20261212-315";
+import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-live-20261212-315";
+import { gearEditorMetadata, gearMatches, gearPageFor, readGearImport, renderGearEditorFields, renderGearInventory } from "./gear-inventory.js?v=phantom-live-20261212-315";
 
 const mounted = new WeakMap();
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -109,7 +109,7 @@ export function renderBusinessHub(root, options = {}) {
   let workflowController = null, workflowRoot = null;
   let editorRoot = null, editorState = null;
   let clientDirectory = new Map(), clientStatus = 'idle';
-  let clientHistoryProject = remote && chicagoShots && section === 'projects' ? options.clientHistoryProject : null;
+  let initialProjectFocus = remote && chicagoShots && section === 'projects' ? options.initialProjectFocus : null;
   const disclosures = new Map();
   const recordControllers = new Set();
   let websiteSelectionFocused = false, intakeSelectionFocused = false;
@@ -250,9 +250,9 @@ export function renderBusinessHub(root, options = {}) {
       if ([401,403].includes(error.status)) { invalidate(); if (root.isConnected) { const warning=root.ownerDocument.createElement('p'); warning.className='business-alert'; warning.setAttribute('role','alert'); warning.textContent='Current workspace access is required. Reopen this workspace after checking access.'; root.replaceChildren(warning); } return; }
       state.records = []; state.status = "error"; state.error = error.message || "Workspace records could not load.";
     }
-    const project = state.status === 'ready' ? clientHistoryProject : null;
-    if (project) clientHistoryProject = null;
-    const focusedProject = project?.isCurrent() && selectClientHistoryProject(project);
+    const project = state.status === 'ready' ? initialProjectFocus : null;
+    if (project) initialProjectFocus = null;
+    const focusedProject = project?.isCurrent() && selectSavedProject(project);
     paint();
     if (focusedProject) {
       const detail = root.querySelector('[data-business-record-detail] h2');
@@ -378,12 +378,12 @@ export function renderBusinessHub(root, options = {}) {
       });
   }
 
-  function selectClientHistoryProject({ recordId, contactId }) {
+  function selectSavedProject({ recordId, contactId = null }) {
     const record = currentRecord(recordId);
     if (state.section !== 'projects' || record?.kind !== 'project' || record.localDraft ||
-        record.clientContactId !== contactId || !Number.isSafeInteger(record.version) || record.version < 1 ||
+        (contactId !== null && record.clientContactId !== contactId) || !Number.isSafeInteger(record.version) || record.version < 1 ||
         ['tenantId', 'businessId', 'ws'].some(key => record[key] !== undefined && record[key] !== businessId)) {
-      state.notice = "This project is no longer linked to the selected client or is unavailable.";
+      state.notice = contactId === null ? "This saved project is unavailable." : "This project is no longer linked to the selected client or is unavailable.";
       return '';
     }
     Object.assign(state, { search: '', filter: 'all', type: 'all' });
@@ -725,7 +725,7 @@ export function renderBusinessHub(root, options = {}) {
       const template = profile.templates.find(item => item.id === button.dataset.templateEmailOpen);
       if (!mount || !template) return;
       try {
-        const { mountTemplateEmail } = await import('./template-email.js?v=phantom-live-20261212-314');
+        const { mountTemplateEmail } = await import('./template-email.js?v=phantom-live-20261212-315');
         if (active() && state.canManage && mount.isConnected) mountTemplateEmail(mount, template, { isActive: () => active() && state.canManage, navigate, returnFocus: button });
       } catch { if (active() && mount.isConnected) mount.textContent = 'Could not open the email composer. Try again.'; }
     }));

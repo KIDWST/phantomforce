@@ -7,6 +7,8 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { businessError, businessProfile, validBusinessTenant } from "./business-scope.js";
 
+export const CHICAGOSHOTS_PROJECT_STAGES = ["draft", "briefing", "production", "editing", "review", "complete"] as const;
+
 const BusinessRecordDetails = z.object({
   kind: z.enum(["project", "automation", "shoot", "edit", "delivery", "social", "gear", "order", "product", "campaign", "licensing", "template"]),
   title: z.string().trim().min(1).max(180),
@@ -118,7 +120,7 @@ function assertWorkflowPolicy(record: z.infer<typeof BusinessRecordInput>, tenan
   const profileId = businessProfile(tenantId)?.id;
   const workflows: Record<string, Record<string, string[]>> = {
     phantomforce: { project: ["draft", "scoping", "building", "review", "complete"], automation: ["draft", "scoping", "review", "ready"], template: ["draft", "review", "ready"] },
-    chicagoshots: { project: ["draft", "briefing", "production", "editing", "review", "complete"], gear: ["draft", "available", "reserved", "checked-out", "maintenance", "retired"], shoot: ["draft", "briefing", "scheduled", "captured", "complete"], edit: ["draft", "editing", "review", "ready", "complete"], delivery: ["draft", "preparing", "review", "ready", "complete"], social: ["draft", "editing", "review", "ready"], template: ["draft", "review", "ready"] },
+    chicagoshots: { project: [...CHICAGOSHOTS_PROJECT_STAGES], gear: ["draft", "available", "reserved", "checked-out", "maintenance", "retired"], shoot: ["draft", "briefing", "scheduled", "captured", "complete"], edit: ["draft", "editing", "review", "ready", "complete"], delivery: ["draft", "preparing", "review", "ready", "complete"], social: ["draft", "editing", "review", "ready"], template: ["draft", "review", "ready"] },
     "hot-flash-docs": { project: ["draft", "planning", "recording", "editing", "review", "complete"], edit: ["draft", "editing", "review", "ready", "complete"], social: ["draft", "editing", "review", "ready"], campaign: ["draft", "planning", "review", "ready", "complete"], template: ["draft", "review", "ready"] },
     "gridiron-queens": { project: ["draft", "planning", "production", "editing", "review", "complete"], shoot: ["draft", "briefing", "scheduled", "captured", "complete"], edit: ["draft", "editing", "review", "ready", "complete"], social: ["draft", "editing", "review", "ready"], campaign: ["draft", "planning", "review", "ready", "complete"], template: ["draft", "review", "ready"] },
     occasionallyodd: { order: ["draft", "quoted", "confirmed", "production", "quality-check", "ready", "complete"], product: ["draft", "design", "review", "production", "quality-check", "ready"], campaign: ["draft", "planning", "review", "ready", "complete"], licensing: ["draft", "research", "review", "awaiting-response", "complete"], template: ["draft", "review", "ready"] },

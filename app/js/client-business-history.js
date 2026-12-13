@@ -1,4 +1,4 @@
-import { financeReceiptLink } from "./financeledger.js?v=phantom-live-20261212-314";
+import { financeReceiptLink } from "./financeledger.js?v=phantom-live-20261212-315";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const CURRENCY = /^[A-Z]{3}$/u;
