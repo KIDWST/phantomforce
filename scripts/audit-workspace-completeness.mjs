@@ -633,9 +633,16 @@ const quoteDraftSibling={...quoteDraftProject,id:'00000000-0000-4000-8000-000000
   projectRequestSource:undefined};
 const quoteDraftUnlinked={...quoteDraftProject,id:'00000000-0000-4000-8000-000000000095',
   title:'Synthetic job with no linked client',customer:'',clientContactId:null,due:'2026-12-17',projectRequestSource:undefined};
+const quoteRequestReferenceLines=[
+  'Synthetic league schedule, revised after registration',
+  'https://schedule.example.test/fieldhouse/'+'first-round-'.repeat(60),
+  'http://schedule.example.test/backup',
+  '<b data-quote-fixture-reference>Schedule note stays literal.</b>',
+];
 const quoteOriginalRequest={status:'available',sportsCoverage:'multi-date',
   dateStart:'2027-01-10',dateEnd:'2027-03-14',timeStart:'10:00',location:'Synthetic venue B, Court 4',
   deliverables:['One team recap','Sponsor interviews'],
+  reference:quoteRequestReferenceLines.join('\n'),
   brief:'Visitor wants both opening games. <b data-quote-fixture-markup>Keep this inline note literal.</b>'};
 let quoteDraftVersionChanged=false,quoteOriginalRequestUnavailable=false,quoteEmailDraftStale=false;
 const quoteEmailRecipient='synthetic-quote-buyer@example.test';
@@ -854,6 +861,8 @@ const server=createServer((req,res)=>{
            assert.deepEqual(input,{id:input.id,client:quoteAuditBuyer,contact:bound?quoteAuditContact:'',
              priceMinor:125037,currency:'CAD',scope:quoteAuditScope,timeline:quoteAuditTimeline,
              pkg:'custom',status:'draft',pain:'',retainer:'',...(bound?{projectSource:quoteDraftSelection}:{})});
+           if(bound)assert.deepEqual(body,{tenant_id:tenant,proposal:input},
+             'The quote save envelope carries quote terms and job binding only');
            const saved={...input,...(bound?{projectSource:quoteDraftSource}:{})};
            const version=syntheticQuoteVersion(saved,1);
            quoteAuditRecord={...saved,tenantId:tenant,ws:tenant,serverBacked:true,price:input.priceMinor/100,
@@ -4305,6 +4314,7 @@ try{
   const field=name=>node(form+' [name="'+name+'"]');
   const originalRequest=form+' [data-cs-quote-original-request]';
   const requestSummary=originalRequest+' > summary';
+  const requestReference='[...'+node(originalRequest)+'.querySelectorAll("dt")].find(item=>item.textContent.trim()==="Schedule or references")?.nextElementSibling';
   const onProjects="location.hash==='#page/business-projects'";
   const onMoney="location.hash==='#page/money'";
   const writes=()=>calls.slice(before).filter(call=>call.method!=='GET'&&
@@ -4358,6 +4368,19 @@ try{
     'The requested date range and start time are visible with their original machine-readable values');
   assert.ok(!await evaluate(node(originalRequest+' [data-quote-fixture-markup]')),
     'The original brief is shown as escaped text');
+  const schedule=await evaluate('(()=>{const value='+requestReference+';if(!value)return null;'+
+    'const range=document.createRange();range.selectNodeContents(value);const selection=getSelection();'+
+    'selection.removeAllRanges();selection.addRange(range);const selected=selection.toString();selection.removeAllRanges();'+
+    'const bounds=value.getBoundingClientRect(),rects=[...range.getClientRects()];return {text:value.textContent,'+
+    'visibleText:value.innerText,selected,userSelect:getComputedStyle(value).userSelect,children:value.childElementCount,'+
+    'lines:new Set(rects.map(rect=>rect.top)).size,fits:rects.every(rect=>rect.left>=bounds.left-1&&rect.right<=bounds.right+1)};})()');
+  assert.ok(schedule,'Original request shows a Schedule or references row');
+  assert.equal(schedule.text,quoteOriginalRequest.reference,'The schedule reference keeps each original line as text');
+  assert.equal(schedule.visibleText,quoteOriginalRequest.reference,'The displayed schedule keeps line breaks');
+  assert.equal(schedule.children,0,'Schedule markup and web URLs remain inert');
+  assert.notEqual(schedule.userSelect,'none');
+  assert.equal(schedule.selected,quoteOriginalRequest.reference,'The owner can select and copy the exact reference text');
+  assert.ok(schedule.lines>quoteRequestReferenceLines.length&&schedule.fits,'A long schedule URL wraps inside its row');
   for(const name of ['amount','scope','timeline'])assert.equal(await evaluate(field(name)+'.value'),'');
   const originalRequestCapture=await capture('chicagoshots-project-quote-request-'+width);
   await click(requestSummary);
@@ -4403,8 +4426,9 @@ try{
   for(const term of [...quoteAuditScope,quoteAuditTimeline]){
     assert.ok(fields.message.includes(term),'The email contains the exact saved quote terms');
   }
-  for(const requestTerm of [quoteOriginalRequest.location,...quoteOriginalRequest.deliverables,quoteOriginalRequest.brief]){
-    assert.ok(!fields.message.includes(requestTerm),'The email excludes unquoted request details');
+  for(const requestTerm of [quoteOriginalRequest.location,...quoteOriginalRequest.deliverables,
+    quoteOriginalRequest.brief,...quoteRequestReferenceLines]){
+    assert.ok(!Object.values(fields).some(value=>value.includes(requestTerm)),'The email excludes unquoted request details');
   }
   const mailto=new URL(await evaluate(node(emailLink)+'.getAttribute("href")'));
   assert.equal(mailto.protocol,'mailto:');
@@ -4455,6 +4479,7 @@ try{
      'An unavailable request shows a clear read-only message');
    assert.ok(!await evaluate(node(originalRequest)+'.innerText.includes('+JSON.stringify(quoteOriginalRequest.location)+')'),
      'An unavailable request cannot reuse the previous linked context');
+   assert.ok(!await evaluate(requestReference),'An unavailable request cannot reuse the previous schedule');
    for(const name of ['amount','scope','timeline'])assert.equal(await evaluate(field(name)+'.value'),'');
    await evaluate('history.back()');
    await until(onProjects+'&&'+node(action+':enabled'),'Back still restores the original saved job when its request is unavailable');

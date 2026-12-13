@@ -1,5 +1,5 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261213-380";
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-380";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261213-381";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-381";
 
 const authHeaders = (json = false) => {
   const token = session.token();
@@ -80,7 +80,7 @@ function checkedOriginalRequest(value) {
   if (value === undefined) return undefined;
   const unavailable = { status: "unavailable" };
   if (!value || value.status !== "available") return unavailable;
-  const { sportsCoverage, dateStart, dateEnd, timeStart, location, deliverables, brief } = value;
+  const { sportsCoverage, dateStart, dateEnd, timeStart, location, deliverables, brief, reference } = value;
   if ((sportsCoverage !== undefined && sportsCoverage !== "single-game" && sportsCoverage !== "multi-date") ||
       (dateStart !== undefined && !requestDate(dateStart)) || (dateEnd !== undefined && !requestDate(dateEnd)) ||
       (dateStart && dateEnd && dateEnd < dateStart) ||
@@ -88,7 +88,8 @@ function checkedOriginalRequest(value) {
       (location !== undefined && !requestText(location, 1000)) || (brief !== undefined && !requestText(brief, 6000)) ||
       (deliverables !== undefined && (!Array.isArray(deliverables) || deliverables.length > 60 ||
         !deliverables.every(item => requestText(item, 1000))))) return unavailable;
-  const details = { sportsCoverage, dateStart, dateEnd, timeStart, location, deliverables, brief };
+  const details = { sportsCoverage, dateStart, dateEnd, timeStart, location, deliverables, brief,
+    reference: requestText(reference, 6000) && reference.trim() ? reference : undefined };
   return { status: "available", ...Object.fromEntries(Object.entries(details).filter(([, field]) => field !== undefined)) };
 }
 

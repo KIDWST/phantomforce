@@ -50,6 +50,7 @@ function reviewFields(row: Omit<ProjectSubmission, "keyHash" | "contentHash">) {
     location: text("location", 1000),
     deliverables: deliverables.length ? deliverables : undefined,
     brief: text("brief", 6000),
+    reference: text("reference", 6000),
   };
 }
 

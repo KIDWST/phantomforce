@@ -7,6 +7,7 @@ import Fastify from "fastify";
 import type { AccessSession } from "../src/access/session.js";
 import { createBusinessRecord, listBusinessRecords } from "../src/business-workspaces/business-records.js";
 import { CHICAGOSHOTS_TENANT_ID as tenantId } from "../src/business-workspaces/business-scope.js";
+import { projectDefinition, type ProjectFormDefinition } from "../src/business-workspaces/project-booking-schema.js";
 import { createProjectBookingService } from "../src/business-workspaces/project-booking-service.js";
 import { createProjectBookingStore } from "../src/business-workspaces/project-booking-storage.js";
 import { createProjectHandoffService } from "../src/business-workspaces/project-handoff-service.js";
@@ -69,13 +70,14 @@ try {
   const answers = {
     project_type: "Sports or athlete", name: "Original buyer field", email: "not-exposed@example.invalid", phone: "000-000-0123",
     project_brief: "Cover the league opener and championship, focusing on two courts.",
-    deliverables: ["Highlight film", "Social clips"], references: "private-client-folder",
+    deliverables: ["Highlight film", "Social clips"],
+    references: "https://fixture.example.invalid/league-schedule\nPool assignments and finals notes",
     date_start: "2027-01-02", date_end: "2027-01-04", time_start: "17:30", time_end: "21:00",
     location: "Chicago fixture fieldhouse",
   };
-  async function submit(fields: typeof answers, sportsCoverage?: "multi-date") {
+  async function submit(fields: Record<string, unknown>, sportsCoverage?: "multi-date", published = form) {
     const saved = await booking.submit({
-      idempotencyKey: randomUUID(), formId: form.formId, formDigest: form.digest, formVersion: form.version,
+      idempotencyKey: randomUUID(), formId: published.formId, formDigest: published.digest, formVersion: published.version,
       answers: fields, sportsCoverage, startedAt: now - 10_000,
     });
     assert("submission" in saved && saved.submission);
@@ -92,7 +94,9 @@ try {
   }
   const submissionId = await submit(answers, "multi-date");
   const plan = await makePlan(submissionId);
-  const olderPlan = await makePlan(await submit(answers));
+  const { references, ...answersWithoutReference } = answers;
+  const olderPlan = await makePlan(await submit(answersWithoutReference));
+  const blankReferencePlan = await makePlan(await submit({ ...answersWithoutReference, references: "  " }));
   const standalone = await createBusinessRecord(tenantId, { kind: "project", title: "Standalone job" }, actor.userId, recordRoot);
   function get(id: string, authorization = "fixture-native", business: string = tenantId) {
     return app.inject({ url: "/api/proposals/project-draft?tenant_id=" + tenantId + "&project_id=" + id,
@@ -106,6 +110,7 @@ try {
   const expected = {
     status: "available", sportsCoverage: "multi-date", dateStart: answers.date_start, dateEnd: answers.date_end,
     timeStart: answers.time_start, location: answers.location, deliverables: answers.deliverables, brief: answers.project_brief,
+    reference: references,
   };
 
   let response = await get(plan.id);
@@ -114,13 +119,14 @@ try {
   assert.deepEqual(response.json().project.originalRequest, expected);
   assert.equal(response.json().project.buyer, fixtureClient.organization);
   assert.equal(response.json().project.contact, fixtureClient.name);
-  for (const hidden of [answers.email, answers.phone, answers.references, submissionId]) {
+  for (const hidden of [answers.email, answers.phone, submissionId]) {
     assert(!response.body.includes(hidden));
   }
 
   response = await get(olderPlan.id);
-  const { sportsCoverage: _coverage, ...olderExpected } = expected;
+  const { sportsCoverage: _coverage, reference: _reference, ...olderExpected } = expected;
   assert.deepEqual(response.json().project.originalRequest, olderExpected);
+  assert.deepEqual((await get(blankReferencePlan.id)).json().project.originalRequest, olderExpected);
   response = await get(standalone.id);
   assert.equal(response.statusCode, 200, response.body);
   assert.equal(Object.hasOwn(response.json().project, "originalRequest"), false);
@@ -193,10 +199,49 @@ try {
   assert.equal(response.statusCode, 200, response.body);
   assert.deepEqual(response.json().project.originalRequest, { status: "unavailable" });
 
+  async function publish(definition: ProjectFormDefinition) {
+    const current = await booking.status(actor);
+    const draft = await booking.draft(actor, current.version, definition);
+    assert(draft.draft);
+    return (await booking.publish(actor, draft.version, draft.draft.digest)).published;
+  }
+  const definition = projectDefinition(form);
+  const referenceField = definition.fields.find(field => field.role === "reference");
+  assert(referenceField);
+  const customForm = await publish({
+    ...definition,
+    fields: definition.fields.map(field => field === referenceField
+      ? { ...field, id: "league_schedule", label: "League schedule" }
+      : field),
+  });
+  const longReference = references + "\n" + "x".repeat(6000 - references.length - 1);
+  const customPlan = await makePlan(await submit({ ...answersWithoutReference, league_schedule: longReference }, "multi-date", customForm));
+
+  const hiddenForm = await publish({
+    ...definition,
+    fields: [
+      ...definition.fields.map(field => field === referenceField ? { ...field, id: "hidden_reference", visible: false } : field),
+      { ...referenceField, role: undefined },
+    ],
+  });
+  const wrongRoleAnswer = "ANSWER_WITHOUT_REFERENCE_ROLE";
+  const hiddenPlan = await makePlan(await submit({ ...answersWithoutReference, references: wrongRoleAnswer }, undefined, hiddenForm));
+
+  const readOnlyFiles = [requestFile, recordFile];
+  const beforeReads = await Promise.all(readOnlyFiles.map(file => readFile(file)));
+  response = await get(customPlan.id);
+  assert.equal(response.statusCode, 200, response.body);
+  assert.deepEqual(response.json().project.originalRequest, { ...expected, reference: longReference });
+  response = await get(hiddenPlan.id);
+  assert.equal(response.statusCode, 200, response.body);
+  assert.deepEqual(response.json().project.originalRequest, olderExpected);
+  assert(!response.body.includes(wrongRoleAnswer));
+  assert.deepEqual(await Promise.all(readOnlyFiles.map(file => readFile(file))), beforeReads);
+
   response = await get(randomUUID());
   assert.equal(response.statusCode, 404);
   assert.equal(response.headers["cache-control"], "private, no-store");
-  console.log("PASS private quote request context: exact linked brief and v2 sports coverage, both access fences, tamper rejection and no quote writes.");
+  console.log("PASS private quote request context: exact linked brief, schedule reference and v2 sports coverage, both access fences, tamper rejection and no quote writes.");
 } finally {
   await app.close();
   assert.equal(dirname(resolve(workRoot)), resolve(tmpdir()));

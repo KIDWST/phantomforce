@@ -1,6 +1,6 @@
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-380";
-import { sameQuoteProjectSource } from "./proposalpipeline.js?v=phantom-live-20261213-380";
-import { PROJECT_BOOKING_SPORTS_COVERAGE_LABELS } from "./project-booking-settings.js?v=phantom-live-20261213-380";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-381";
+import { sameQuoteProjectSource } from "./proposalpipeline.js?v=phantom-live-20261213-381";
+import { PROJECT_BOOKING_SPORTS_COVERAGE_LABELS } from "./project-booking-settings.js?v=phantom-live-20261213-381";
 
 const mounts = new WeakMap();
 const MAX_MINOR = 100_000_000;
@@ -154,7 +154,7 @@ function originalRequestMarkup(request) {
   if (!request) return "";
   let content = "<p>Original request details are unavailable.</p>";
   if (request.status === "available") {
-    const { sportsCoverage, dateStart, dateEnd, timeStart, location, deliverables, brief } = request;
+    const { sportsCoverage, dateStart, dateEnd, timeStart, location, deliverables, brief, reference } = request;
     const dates = [...new Set([dateStart, dateEnd].filter(Boolean))].map(calendarTime).join(" – ");
     const requestedDeliverables = deliverables?.map(item => item.trim()).filter(Boolean) ?? [];
     const values = [
@@ -162,6 +162,7 @@ function originalRequestMarkup(request) {
       [!dateStart && dateEnd ? "Requested last date" : "Requested dates", dates],
       ["Requested start time", timeStart ? '<time datetime="' + escape(timeStart) + '">' + escape(timeStart) + "</time>" : ""],
       ["Requested location", escape(location?.trim())],
+      ["Schedule or references", escape(reference)],
       ["Requested deliverables", requestedDeliverables.length
         ? '<ul class="cs-quote-scope">' + requestedDeliverables.map(item => "<li>" + escape(item) + "</li>").join("") + "</ul>" : ""],
       ["Client’s brief", escape(brief?.trim())],

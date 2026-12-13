@@ -696,7 +696,7 @@ html[data-command-os="2040"] body .phantom.command-os-enabled .dashboard-brief-m
 .cs-quote-request > p { margin-top: 8px; color: var(--pf-workspace-muted, #aaaab4); }
 .cs-quote-request > dl { display: grid; gap: 8px; margin: 8px 0 0; }
 .cs-quote-request dt { font-weight: 650; }
-.cs-quote-request dd { margin: 2px 0 0; white-space: pre-wrap; }
+.cs-quote-request dd { min-width: 0; margin: 2px 0 0; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
 .cs-quotes .cs-quote-request > summary:focus-visible {
   outline: 2px solid var(--pf-workspace-accent, #ff5a64); outline-offset: 2px;
 }

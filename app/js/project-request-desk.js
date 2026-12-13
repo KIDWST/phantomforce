@@ -1,12 +1,12 @@
 /* Internal review of saved requests. No public form or commercial authoring UI. */
-import { createProjectBookingClient, PROJECT_BOOKING_LANDING_LABELS, PROJECT_BOOKING_SPORTS_COVERAGE_LABELS } from './project-booking-settings.js?v=phantom-live-20261213-380';
-import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261213-380';
-import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261213-380';
-import { createProjectHandoffClient, isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261213-380';
-import { renderProjectPricingEvidence } from './project-pricing.js?v=phantom-live-20261213-380';
-import { renderProjectCalendarEvidence } from './project-calendar.js?v=phantom-live-20261213-380';
-import { projectOwnerEscape as esc, projectOwnerNonce as nonce, projectOwnerOpaque as opaque } from './project-owner-client.js?v=phantom-live-20261213-380';
-import { captureOrgCrmScope, fetchOrgCrm } from './orgs.js?v=phantom-live-20261213-380';
+import { createProjectBookingClient, PROJECT_BOOKING_LANDING_LABELS, PROJECT_BOOKING_SPORTS_COVERAGE_LABELS } from './project-booking-settings.js?v=phantom-live-20261213-381';
+import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261213-381';
+import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261213-381';
+import { createProjectHandoffClient, isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261213-381';
+import { renderProjectPricingEvidence } from './project-pricing.js?v=phantom-live-20261213-381';
+import { renderProjectCalendarEvidence } from './project-calendar.js?v=phantom-live-20261213-381';
+import { projectOwnerEscape as esc, projectOwnerNonce as nonce, projectOwnerOpaque as opaque } from './project-owner-client.js?v=phantom-live-20261213-381';
+import { captureOrgCrmScope, fetchOrgCrm } from './orgs.js?v=phantom-live-20261213-381';
 
 const mounted = new WeakMap();
 const EVENTS = ['pf:business-switch-start', 'pf:session-change', 'pagehide'];
@@ -80,7 +80,7 @@ function loadStyles(root) {
   const document = root.ownerDocument;
   if (!document?.head) return;
   for (const name of ['project-request-desk', 'project-review', 'project-calendar']) {
-    const href = new URL(`../${name}.css?v=phantom-live-20261213-380`, import.meta.url).href;
+    const href = new URL(`../${name}.css?v=phantom-live-20261213-381`, import.meta.url).href;
     if ([...document.head.querySelectorAll('link[rel="stylesheet"]')].some(link => link.href === href)) continue;
     const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = href; link.dataset.projectRequestStyle = name; document.head.append(link);
   }
