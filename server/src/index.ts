@@ -676,6 +676,7 @@ import {
   createProposalDraft,
   deleteProposalDraft,
   getProposalDocument,
+  ProposalPolicyError,
   publicProposalDocument,
   updateProposalDraft,
 } from "./proposals/proposal-store.js";
@@ -862,6 +863,8 @@ const ProposalAcceptBodySchema = z.object({
   tenant_id: z.string().trim().max(80).optional(),
   version_id: z.string().trim().min(1).max(120),
   payload_hash: z.string().trim().regex(/^[a-f0-9]{64}$/iu),
+  accepted_on: z.string().max(10).optional(),
+  evidence_reference: z.string().max(240).optional(),
 });
 const ProposalConvertBodySchema = z.object({
   tenant_id: z.string().trim().max(80).optional(),
@@ -922,6 +925,10 @@ const WorkspaceRecordCreateBodySchema = z.object({
 const WorkspaceRecordPatchBodySchema = z.object({
   tenant_id: z.string().trim().max(80).optional(),
   patch: z.unknown(),
+});
+const ProposalPatchBodySchema = WorkspaceRecordPatchBodySchema.extend({
+  expected_version_id: z.string().trim().min(1).max(120).optional(),
+  expected_payload_hash: z.string().trim().regex(/^[a-f0-9]{64}$/iu).optional(),
 });
 const CrmProspectLanesBodySchema = z.object({
   tenant_id: z.string().trim().max(80).optional(),
@@ -1981,12 +1988,25 @@ app.delete("/api/crm/leads/:leadId", async (request, reply) => {
   return { ok: true, tenant_id: tenantId, lead: result.result, document: publicCrmPipelineDocument(result.document), ...workspaceRecordSafety };
 });
 
+function allowProposalWorkspace(session: AccessSession, tenantId: string, reply: FastifyReply) {
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID) return true;
+  reply.header("Cache-Control", "private, no-store");
+  if (businessCanManage(session, tenantId)) return true;
+  reply.code(403).send({ ok: false, error: "ChicagoShots owner or administrator access is required." });
+  return false;
+}
+
+function sendProposalPolicyError(reply: FastifyReply, error: ProposalPolicyError) {
+  return reply.code(error.statusCode).send({ ok: false, code: error.code, error: error.message });
+}
+
 app.get("/api/proposals", async (request, reply) => {
   const session = requireAccessSession(request, reply);
   if (!session) return reply;
   const parsed = CustomizationTenantQuerySchema.safeParse(request.query ?? {});
   if (!parsed.success) return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
   const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
+  if (!allowProposalWorkspace(session, tenantId, reply)) return reply;
   const document = await getProposalDocument(tenantId, session.id);
   return { ok: true, tenant_id: tenantId, document: publicProposalDocument(document), ...workspaceRecordSafety };
 });
@@ -2000,8 +2020,14 @@ app.post("/api/proposals", async (request, reply) => {
     return reply.status(400).send({ ok: false, error: parsed.success ? "A proposal draft is required." : parsed.error.flatten() });
   }
   const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
-  const result = await createProposalDraft({ tenantId, proposal: parsed.data.proposal, actor: session.id });
-  return { ok: true, tenant_id: tenantId, proposal: result.result, document: publicProposalDocument(result.document), ...workspaceRecordSafety };
+  if (!allowProposalWorkspace(session, tenantId, reply)) return reply;
+  try {
+    const result = await createProposalDraft({ tenantId, proposal: parsed.data.proposal, actor: session.id });
+    return { ok: true, tenant_id: tenantId, proposal: result.result, document: publicProposalDocument(result.document), ...workspaceRecordSafety };
+  } catch (error) {
+    if (error instanceof ProposalPolicyError) return sendProposalPolicyError(reply, error);
+    throw error;
+  }
 });
 
 app.post("/api/proposals/:proposalId", async (request, reply) => {
@@ -2009,14 +2035,20 @@ app.post("/api/proposals/:proposalId", async (request, reply) => {
   if (!session) return reply;
   if (!canWriteCrm(session)) return reply.status(403).send({ ok: false, error: "Proposal write access is required." });
   const params = ProposalParamsSchema.safeParse(request.params ?? {});
-  const parsed = WorkspaceRecordPatchBodySchema.safeParse(request.body ?? {});
+  const parsed = ProposalPatchBodySchema.safeParse(request.body ?? {});
   if (!params.success) return reply.status(400).send({ ok: false, error: params.error.flatten() });
   if (!parsed.success) return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
   const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
+  if (!allowProposalWorkspace(session, tenantId, reply)) return reply;
   try {
-    const result = await updateProposalDraft({ tenantId, proposalId: params.data.proposalId, patch: parsed.data.patch, actor: session.id });
+    const result = await updateProposalDraft({
+      tenantId, proposalId: params.data.proposalId, patch: parsed.data.patch, actor: session.id,
+      expectedVersionId: parsed.data.expected_version_id, expectedPayloadHash: parsed.data.expected_payload_hash,
+    });
     return { ok: true, tenant_id: tenantId, proposal: result.result, document: publicProposalDocument(result.document), ...workspaceRecordSafety };
   } catch (error) {
+    if (error instanceof ProposalPolicyError) return sendProposalPolicyError(reply, error);
+    if (tenantId === CHICAGOSHOTS_TENANT_ID && !(error instanceof Error && error.message === "Proposal draft not found.")) throw error;
     return reply.status(404).send({ ok: false, error: error instanceof Error ? error.message : "Proposal draft not found." });
   }
 });
@@ -2030,16 +2062,22 @@ app.post("/api/proposals/:proposalId/accept", async (request, reply) => {
   if (!params.success) return reply.status(400).send({ ok: false, error: params.error.flatten() });
   if (!parsed.success) return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
   const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
+  if (!allowProposalWorkspace(session, tenantId, reply)) return reply;
   try {
     const result = await acceptProposalVersion({
       tenantId,
       proposalId: params.data.proposalId,
       versionId: parsed.data.version_id,
       expectedPayloadHash: parsed.data.payload_hash,
+      acceptedOn: parsed.data.accepted_on,
+      evidenceReference: parsed.data.evidence_reference,
       actor: session.id,
     });
     return { ok: true, tenant_id: tenantId, acceptance_receipt: result.result, proposal: result.document.proposals.find((proposal) => proposal.id === params.data.proposalId), document: publicProposalDocument(result.document), ...workspaceRecordSafety };
   } catch (error) {
+    if (error instanceof ProposalPolicyError) return sendProposalPolicyError(reply, error);
+    if (tenantId === CHICAGOSHOTS_TENANT_ID && !(error instanceof Error &&
+        ["Proposal draft not found.", "proposal_expired", "lost_proposal_cannot_be_accepted"].includes(error.message))) throw error;
     const message = error instanceof Error ? error.message : "Proposal acceptance failed.";
     const status = message.includes("not found") ? 404 : 409;
     return reply.status(status).send({ ok: false, error: message });
@@ -2054,6 +2092,7 @@ app.post("/api/proposals/:proposalId/convert", async (request, reply) => {
   if (!params.success) return reply.status(400).send({ ok: false, error: params.error.flatten() });
   if (!parsed.success) return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
   const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
+  if (!allowProposalWorkspace(session, tenantId, reply)) return reply;
   if (!canManageWorkspaceModules(session, tenantId)) {
     return reply.status(403).send({ ok: false, error: "Owner or admin access is required to convert accepted proposals." });
   }
@@ -2081,8 +2120,14 @@ app.delete("/api/proposals/:proposalId", async (request, reply) => {
   if (!params.success) return reply.status(400).send({ ok: false, error: params.error.flatten() });
   if (!parsed.success) return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
   const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
-  const result = await deleteProposalDraft({ tenantId, proposalId: params.data.proposalId, actor: session.id });
-  return { ok: true, tenant_id: tenantId, proposal: result.result, document: publicProposalDocument(result.document), ...workspaceRecordSafety };
+  if (!allowProposalWorkspace(session, tenantId, reply)) return reply;
+  try {
+    const result = await deleteProposalDraft({ tenantId, proposalId: params.data.proposalId, actor: session.id });
+    return { ok: true, tenant_id: tenantId, proposal: result.result, document: publicProposalDocument(result.document), ...workspaceRecordSafety };
+  } catch (error) {
+    if (error instanceof ProposalPolicyError) return sendProposalPolicyError(reply, error);
+    throw error;
+  }
 });
 
 const FinanceLedgerQuery = CustomizationTenantQuerySchema.extend({

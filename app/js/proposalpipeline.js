@@ -1,4 +1,4 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261213-367";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261213-368";
 
 const authHeaders = (json = false) => {
   const token = session.token();
@@ -8,7 +8,12 @@ const authHeaders = (json = false) => {
 async function api(path, options = {}) {
   const response = await fetch(path, { ...options, headers: { ...authHeaders(Boolean(options.body)), ...(options.headers || {}) } });
   const payload = await response.json().catch(() => null);
-  if (!response.ok) throw new Error(friendlyBackendError(response.status, payload?.error, { authMessage: "Sign in to load server-backed proposals." }));
+  if (!response.ok) {
+    const code = payload?.code || payload?.error;
+    throw Object.assign(new Error(friendlyBackendError(response.status, payload?.error, { authMessage: "Sign in to load server-backed proposals." })), {
+      status: response.status, ...(/^[a-z_]{4,90}$/i.test(code || "") ? { code } : {}),
+    });
+  }
   return payload;
 }
 
@@ -40,4 +45,117 @@ export async function updateProposal(proposalId, patch) {
 
 export async function deleteProposal(proposalId) {
   return api(`/api/proposals/${encodeURIComponent(proposalId)}?${proposalTenantQuery()}`, { method: "DELETE" });
+}
+
+const chicagoShots = "client-chicagoshots";
+const quoteId = /^[a-z0-9_-]{1,120}$/iu;
+const versionHash = /^[a-f0-9]{64}$/u;
+const quoteStatuses = new Set(["draft", "sent-ready", "sent", "won", "lost", "invoice-ready"]);
+const quoteText = (value, limit) => typeof value === "string" && value.length <= limit && !/[\u0000-\u001f\u007f]/u.test(value);
+const invalidQuote = () => Object.assign(new Error("Saved quote data could not be confirmed. Refresh before continuing."), { code: "quote_response_invalid" });
+
+function sameQuoteTerms(left, right) {
+  return left?.client === right.client && left.contact === right.contact && left.priceMinor === right.priceMinor &&
+    left.currency === right.currency && left.timeline === right.timeline && JSON.stringify(left.scope) === JSON.stringify(right.scope);
+}
+
+function checkedQuotes(response) {
+  const doc = response?.document;
+  if (response?.ok !== true || response.tenant_id !== chicagoShots || doc?.tenantId !== chicagoShots ||
+      !Number.isSafeInteger(doc.version) || doc.version < 0 || !Array.isArray(doc.proposals) || doc.proposals.length > 500) throw invalidQuote();
+  const ids = new Set();
+  for (const quote of doc.proposals) {
+    if (!quote || quote.tenantId !== chicagoShots || quote.ws !== chicagoShots || quote.serverBacked !== true ||
+        typeof quote.id !== "string" || !quoteId.test(quote.id) || ids.has(quote.id) || !quoteStatuses.has(quote.status) ||
+        !quoteText(quote.client, 140) || !quote.client || !quoteText(quote.contact, 140) || !quoteText(quote.timeline, 240) ||
+        !Number.isSafeInteger(quote.priceMinor) || quote.priceMinor < 0 || quote.priceMinor > 100_000_000 ||
+        typeof quote.currency !== "string" || !/^[A-Z]{3}$/u.test(quote.currency) || !Array.isArray(quote.scope) ||
+        quote.scope.length > 20 || quote.scope.some(line => !quoteText(line, 240))) throw invalidQuote();
+    ids.add(quote.id);
+
+    const versions = Array.isArray(quote.versions) ? quote.versions.filter(version => version?.id === quote.activeVersionId) : [];
+    const active = versions[0];
+    if (versions.length !== 1 || typeof active.id !== "string" || !quoteId.test(active.id) ||
+        typeof active.payloadHash !== "string" || !versionHash.test(active.payloadHash) ||
+        !Number.isSafeInteger(active.versionNumber) || active.versionNumber < 1 || !sameQuoteTerms(active, quote)) throw invalidQuote();
+
+    const receipt = quote.acceptanceReceipt;
+    if (receipt != null) {
+      if (receipt.tenantId !== chicagoShots || receipt.proposalId !== quote.id || receipt.versionId !== active.id ||
+          receipt.versionNumber !== active.versionNumber || receipt.payloadHash !== active.payloadHash ||
+          receipt.totalMinor !== quote.priceMinor || receipt.currency !== quote.currency ||
+          !quoteText(receipt.id, 120) || !receipt.id || !quoteText(receipt.acceptedAt, 80) ||
+          !Number.isFinite(Date.parse(receipt.acceptedAt)) || !quoteText(receipt.acceptedBy, 120) || !receipt.acceptedBy ||
+          ((receipt.acceptedOn !== undefined || receipt.evidenceReference !== undefined) &&
+           (!(typeof receipt.acceptedOn === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(receipt.acceptedOn)) ||
+            !quoteText(receipt.evidenceReference, 240) || !receipt.evidenceReference.trim()))) throw invalidQuote();
+    }
+  }
+  return doc.proposals;
+}
+
+function quotedInputMatches(quote, input) {
+  const clean = value => String(value ?? "").replace(/\s+/gu, " ").trim();
+  const client = clean(input.client);
+  const timeline = clean(input.timeline);
+  return sameQuoteTerms(quote, {
+    client, contact: clean(input.contact), priceMinor: input.priceMinor,
+    currency: input.currency, scope: input.scope.map(clean),
+    timeline: timeline || (quote.timeline === "Timeline not set." ? quote.timeline : ""),
+  });
+}
+
+export function createChicagoShotsQuoteClient({ isCurrent, signal, onAccessDenied }) {
+  function request(path, body) {
+    if (!isCurrent() || currentTenantId() !== chicagoShots) throw invalidQuote();
+    const sessionId = session.get()?.sessionId;
+    return api("/api/proposals" + path, {
+      credentials: "same-origin", cache: "no-store", redirect: "error", referrerPolicy: "no-referrer",
+      signal: AbortSignal.any([signal, AbortSignal.timeout(20_000)]),
+      headers: { "x-phantomforce-business": chicagoShots, ...(sessionId ? { "x-phantomforce-session": sessionId } : {}) },
+      ...(body ? { method: "POST", body: JSON.stringify({ tenant_id: chicagoShots, ...body }) } : {}),
+    }).then(result => {
+      if (!isCurrent()) throw invalidQuote();
+      return result;
+    }).catch(error => {
+      if (isCurrent() && [401, 403].includes(error.status)) onAccessDenied();
+      throw error;
+    });
+  }
+
+  async function savedQuote(path, id, body) {
+    if (typeof id !== "string" || !quoteId.test(id)) throw invalidQuote();
+    const response = await request(path, body);
+    const quote = checkedQuotes(response).find(item => item.id === id);
+    if (!quote || response.proposal?.id !== id || response.proposal.activeVersionId !== quote.activeVersionId) throw invalidQuote();
+    return quote;
+  }
+
+  return {
+    async loadQuotes() {
+      return checkedQuotes(await request("?tenant_id=" + chicagoShots));
+    },
+    async createQuote(proposal) {
+      const quote = await savedQuote("", proposal.id, { proposal });
+      const original = quote.versions.find(version => version?.versionNumber === 1);
+      if (quote.pkg !== "custom" || !original || !quotedInputMatches(original, proposal)) throw invalidQuote();
+      return quote;
+    },
+    async editQuote(id, { patch, versionId, payloadHash }) {
+      const quote = await savedQuote("/" + encodeURIComponent(id), id, {
+        patch, expected_version_id: versionId, expected_payload_hash: payloadHash,
+      });
+      if (!quotedInputMatches(quote, patch)) throw invalidQuote();
+      return quote;
+    },
+    async acceptQuote(id, { versionId, payloadHash, acceptedOn, evidenceReference }) {
+      const quote = await savedQuote("/" + encodeURIComponent(id) + "/accept", id, {
+        version_id: versionId, payload_hash: payloadHash, accepted_on: acceptedOn, evidence_reference: evidenceReference,
+      });
+      const receipt = quote.acceptanceReceipt;
+      if (!receipt || receipt.versionId !== versionId || receipt.payloadHash !== payloadHash ||
+          receipt.acceptedOn !== acceptedOn || receipt.evidenceReference !== evidenceReference.trim()) throw invalidQuote();
+      return quote;
+    },
+  };
 }

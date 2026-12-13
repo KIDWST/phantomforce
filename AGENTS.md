@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - Private ChicagoShots quotes (build368).** Accounting Quotes supports custom terms and a recorded external acceptance against the exact version, including the actual Chicago date and reference.
+
 - **December 13, 2026 - Verified paid ChicagoShots work in Studio (build367).** Project outcomes counts delivered and fully paid jobs by actual evidence dates and repeat paying clients by exact client links. The separate project cohort uses the date a project was recorded in PhantomForce.
 
 - **December 13, 2026 - ChicagoShots completed work from an invoice (build366).** From an unlinked saved invoice, log completed work with the actual date, then review the selected job in the original invoice and save its link.

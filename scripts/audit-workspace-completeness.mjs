@@ -47,9 +47,10 @@ const documentInvoiceReview=process.argv.includes('--document-invoice-review');
 const invoiceOriginalMode=process.argv.includes('--invoice-original');
 const nativeInvoiceImport=process.argv.includes('--native-invoice-import');
 const invoiceCompletedWork=process.argv.includes('--invoice-completed-work');
+const chicagoQuotes=process.argv.includes('--chicagoshots-quotes');
 const firstProjectMember={...scopes[0],key:'chicagoshots-member',orgRole:'member'};
 const firstProjectAdmin={...scopes[0],key:'chicagoshots-admin',orgRole:'admin'};
-const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview||invoiceOriginalMode||nativeInvoiceImport||invoiceCompletedWork||verifiedPaidInvoices?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
+const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview||invoiceOriginalMode||nativeInvoiceImport||invoiceCompletedWork||verifiedPaidInvoices||chicagoQuotes?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
 const releaseFirstProjectRecords=new Set();
 let firstProjectSource='ready';
 
@@ -595,6 +596,25 @@ function fixtureContent(target,pathname){
  }
  return content;
 }
+const quoteAuditBuyer='Synthetic Fieldhouse League';
+const quoteAuditContact='Synthetic scheduling contact';
+const quoteAuditReference='Synthetic reply Q-14';
+const quoteAuditScope=['One game-day film','Two short cutdowns'];
+const quoteAuditRevision=['One game-day film','Three short cutdowns'];
+const quoteAuditTimeline='First review three business days after filming';
+const quoteAuditAcceptedOn='2026-12-11';
+const quoteAuditAt='2026-12-13T05:30:00.000Z';
+const quoteAuditEditor='synthetic-chicagoshots-owner';
+let quoteAuditRecord=null,quoteAuditRevisionNumber=0,quoteAuditAcceptanceRequest=null,quoteAuditLoseAcceptance=false;
+
+function syntheticQuoteVersion(proposal,versionNumber) {
+ const {client,contact,priceMinor,currency,scope,timeline}=proposal;
+ const content={client,contact,priceMinor,currency,scope,timeline};
+ return {...content,id:'00000000-0000-4000-8000-0000000000'+(80+versionNumber),
+   versionNumber,payloadHash:createHash('sha256').update(JSON.stringify(content)).digest('hex'),
+   createdAt:quoteAuditAt,createdBy:quoteAuditEditor,pkg:'custom',retainer:'',pain:'',leadId:null,expiresAt:''};
+}
+
 const server=createServer((req,res)=>{
  const u=new URL(req.url,'http://localhost'),json=(status,value)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(value));};
  if(u.pathname==='/favicon.ico'){res.writeHead(204);res.end();return;}
@@ -608,6 +628,92 @@ const server=createServer((req,res)=>{
  const authorization=String(req.headers.authorization||'');
  const scope=auditScopes.find(candidate=>authorization==='Bearer synthetic-'+candidate.key)||scopes[1];
  const tenant=String(req.headers['x-phantomforce-business']||u.searchParams.get('tenant_id')||scope.tenant),entry={path:u.pathname,method:req.method,tenant,at:Date.now(),fixture:'unavailable'};calls.push(entry);
+ if(chicagoQuotes&&/^\/api\/proposals(?:\/|$)/u.test(u.pathname)){
+   const scoped=authorization==='Bearer synthetic-'+scope.key&&scope.tenant===workflowTenant&&
+     tenant===workflowTenant&&req.headers['x-phantomforce-business']===workflowTenant&&
+     req.headers['x-phantomforce-session']==='synthetic-'+scope.key;
+   if(!scoped||scope.orgRole==='member'){
+     entry.fixture='chicagoshots-quote-denied';
+     return json(403,{ok:false,error:'synthetic_quote_scope_denied'});
+   }
+   const document=()=>({schemaVersion:1,tenantId:tenant,version:quoteAuditRevisionNumber,
+     proposals:quoteAuditRecord?[quoteAuditRecord]:[],audit:[],updatedAt:quoteAuditAt,updatedBy:quoteAuditEditor,checksum:'0'.repeat(64)});
+   if(u.pathname==='/api/proposals'&&req.method==='GET'){
+     entry.fixture='chicagoshots-quote-list';
+     return json(200,{ok:true,tenant_id:tenant,document:document()});
+   }
+   if(req.method==='POST'){
+     let raw='';
+     req.on('data',chunk=>{raw+=chunk;});
+     req.on('end',()=>{
+       try{
+         const body=JSON.parse(raw);
+         assert.equal(body.tenant_id,tenant);
+         if(u.pathname==='/api/proposals'){
+           const input=body.proposal;
+           assert.ok(!quoteAuditRecord,'Fixture creates only one quote per owner visit');
+           assert.match(input.id,/^[a-f0-9-]{36}$/u);
+           assert.deepEqual(input,{id:input.id,client:quoteAuditBuyer,contact:'',
+             priceMinor:125037,currency:'CAD',scope:quoteAuditScope,timeline:quoteAuditTimeline,
+             pkg:'custom',status:'draft',pain:'',retainer:''});
+           const version=syntheticQuoteVersion(input,1);
+           quoteAuditRecord={...input,tenantId:tenant,ws:tenant,serverBacked:true,price:input.priceMinor/100,
+             leadId:null,expiresAt:'',setupSlotId:'',createdAt:quoteAuditAt,updated:quoteAuditAt,updatedBy:quoteAuditEditor,
+             acceptanceReceipt:null,conversion:null,activeVersionId:version.id,versions:[version]};
+           quoteAuditRevisionNumber++;
+           entry.fixture='chicagoshots-quote-created';
+           return json(200,{ok:true,tenant_id:tenant,proposal:quoteAuditRecord,document:document()});
+         }
+         assert.ok(quoteAuditRecord,'An exact saved quote is required before an edit or acceptance');
+         const version=quoteAuditRecord.versions.at(-1);
+         const proposalPath='/api/proposals/'+quoteAuditRecord.id;
+         if(u.pathname===proposalPath){
+           assert.equal(body.expected_version_id,version.id);
+           assert.equal(body.expected_payload_hash,version.payloadHash);
+           assert.equal(body.patch.contact,quoteAuditContact);
+           assert.equal(body.patch.priceMinor,129995);
+           assert.deepEqual(body.patch.scope,quoteAuditRevision);
+           const next={...quoteAuditRecord,contact:body.patch.contact,priceMinor:body.patch.priceMinor,
+             price:body.patch.priceMinor/100,scope:body.patch.scope};
+           const nextVersion=syntheticQuoteVersion(next,2);
+           quoteAuditRecord={...next,activeVersionId:nextVersion.id,versions:[version,nextVersion]};
+           quoteAuditRevisionNumber++;
+           entry.fixture='chicagoshots-quote-edited';
+           return json(200,{ok:true,tenant_id:tenant,proposal:quoteAuditRecord,document:document()});
+         }
+         assert.equal(u.pathname,proposalPath+'/accept');
+         assert.deepEqual(body,{tenant_id:tenant,version_id:version.id,payload_hash:version.payloadHash,
+           accepted_on:quoteAuditAcceptedOn,evidence_reference:quoteAuditReference});
+         assert.equal(version.versionNumber,2);
+         if(quoteAuditAcceptanceRequest){
+           assert.deepEqual(body,quoteAuditAcceptanceRequest,'Acceptance retries preserve the reviewed evidence and version');
+           entry.fixture='chicagoshots-quote-acceptance-replay';
+         } else {
+           quoteAuditAcceptanceRequest=body;
+           quoteAuditRecord={...quoteAuditRecord,status:'won',acceptanceReceipt:{
+             id:'00000000-0000-4000-8000-000000000089',tenantId:tenant,proposalId:quoteAuditRecord.id,
+             versionId:version.id,versionNumber:version.versionNumber,payloadHash:version.payloadHash,totalMinor:version.priceMinor,
+             currency:version.currency,acceptedAt:quoteAuditAt,acceptedBy:quoteAuditEditor,
+             acceptedOn:body.accepted_on,evidenceReference:body.evidence_reference,
+           }};
+           quoteAuditRevisionNumber++;
+           if(quoteAuditLoseAcceptance){
+             entry.fixture='chicagoshots-quote-acceptance-unconfirmed';
+             return json(503,{ok:false,error:'synthetic_quote_acceptance_ack_lost'});
+           }
+           entry.fixture='chicagoshots-quote-accepted';
+         }
+         return json(200,{ok:true,tenant_id:tenant,proposal:quoteAuditRecord,
+           acceptance_receipt:quoteAuditRecord.acceptanceReceipt,document:document()});
+       }catch(error){
+         protocolErrors.push(error.message);
+         return json(400,{ok:false,error:'synthetic_quote_invalid'});
+       }
+     });
+     return;
+   }
+   return json(404,{ok:false,error:'synthetic_quote_route_missing'});
+ }
  if(verifiedPaidInvoices&&tenant===workflowTenant&&scope.tenant===workflowTenant){
    const scoped=req.headers['x-phantomforce-business']===tenant&&
      req.headers['x-phantomforce-session']==='synthetic-'+scope.key;
@@ -2575,7 +2681,7 @@ async function auditState(){return evaluate('(()=>{'+visibleCode+"const root=doc
 try{
  const profile=path.join(artifacts,'browser-profile');mkdirSync(profile);browser=spawn(chromePath,['--headless=new','--remote-debugging-port=0','--remote-allow-origins=*','--user-data-dir='+profile,'--disable-gpu','--disable-extensions','--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check','about:blank'],{windowsHide:true,stdio:'ignore'});const portFile=path.join(profile,'DevToolsActivePort');for(let i=0;i<100&&!existsSync(portFile);i++)await pause(80);assert.ok(existsSync(portFile));const debug='http://127.0.0.1:'+readFileSync(portFile,'utf8').split('\n')[0],target=await fetch(debug+'/json/new?about:blank',{method:'PUT'}).then(r=>r.json());cdp=connect(target.webSocketDebuggerUrl);await cdp.send('Page.enable');await cdp.send('Runtime.enable');await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*'}]});await cdp.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
  const seed="(()=>{if(location.pathname!=='/app/index.html')return;const key=new URLSearchParams(location.search).get('auditScope'),scope="+JSON.stringify(auditScopes)+".find(s=>s.key===key);if(!scope)return;localStorage.clear();sessionStorage.clear();localStorage.setItem('pf.session.v3',JSON.stringify({role:'admin',name:'Isolated audit owner',label:'Synthetic workspace audit',ws:scope.tenant,sessionId:'synthetic-'+key,database:true,orgId:scope.tenant,orgRole:scope.orgRole||'owner',workspaceProfile:'business',businessProfile:scope.profile,isSuperAdmin:scope.operator,canManageAccess:scope.operator,memberships:[{orgId:scope.tenant,orgName:scope.operator?'PhantomForce':'ChicagoShots',role:scope.orgRole||'owner'}]}));sessionStorage.setItem('pf.live.sessionToken.v1','synthetic-'+key);window.__auditPrompts=[];window.prompt=message=>{__auditPrompts.push(String(message));return null};window.confirm=()=>false;window.open=()=>null;const realFetch=window.fetch.bind(window);window.fetch=(input,init)=>{const url=new URL(typeof input==='string'?input:input.url,location.href);if(url.origin!==location.origin)return Promise.resolve(new Response('{\"ok\":false}',{status:503,headers:{'content-type':'application/json'}}));return realFetch(input,init)};})();";
- await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff||calendarProjectDraft||projectAccountingRoundTrip||unbilledWorkQueue||documentInvoiceReview||invoiceCompletedWork||verifiedPaidInvoices)?`;(()=>{
+ await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff||calendarProjectDraft||projectAccountingRoundTrip||unbilledWorkQueue||documentInvoiceReview||invoiceCompletedWork||verifiedPaidInvoices||chicagoQuotes)?`;(()=>{
    const RealDate=window.Date, instant=RealDate.parse(${JSON.stringify(studioSchedule?scheduleClock:(projectCalendarHandoff||calendarProjectDraft)?handoffClock:'2026-12-13T05:30:00.000Z')});
    window.Date=new Proxy(RealDate,{
      apply:()=>new RealDate(instant).toString(),
@@ -3888,6 +3994,110 @@ try{
   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
  }
 
+ if(chicagoQuotes)for(const [width,identity,loseAcceptance] of [[390,scopes[0],true],[1440,firstProjectAdmin,false]]){
+  const beforeCalls=calls.length,beforeErrors=pageErrors.length;
+  const rootSelector='[data-cs-quotes]',form='[data-cs-quote-form]',acceptForm='[data-cs-quote-accept-form]';
+  const input=(formSelector,name)=>formSelector+' [name="'+name+'"]';
+  const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
+  const click=selector=>evaluate(node(selector)+'.click()');
+  const fieldValue=selector=>evaluate(node(selector)+'.value');
+  const enter=(selector,value)=>evaluate('(()=>{const field='+node(selector)+';field.value='+JSON.stringify(value)+
+   ';field.dispatchEvent(new Event("input",{bubbles:true}));field.dispatchEvent(new Event("change",{bubbles:true}));return field.value;})()');
+  const quoteWrites=()=>calls.slice(beforeCalls).filter(call=>call.path.startsWith('/api/proposals')&&call.method==='POST');
+  quoteAuditRecord=null;quoteAuditRevisionNumber=0;quoteAuditAcceptanceRequest=null;quoteAuditLoseAcceptance=loseAcceptance;
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'Asia/Tokyo'});
+  await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+identity.key+'&quotesWidth='+width+'#page/money'});
+  await until(node('[data-accounting-tab="offers"]'),'Accounting Quotes tab is available');
+  await click('[data-accounting-tab="offers"]');
+  const newQuote=rootSelector+' [data-cs-quote-new]';
+  await until(node(newQuote+':enabled'),'ChicagoShots owner has a custom quote composer');
+  assert.ok(calls.slice(beforeCalls).some(call=>call.fixture==='chicagoshots-quote-list'),'Quote UI reads scoped saved proposals');
+  assert.doesNotMatch(await evaluate(node(rootSelector)+'.textContent'),/\bCore\b|\bretainer\b|\$1,500/u);
+  await click(newQuote);
+  await until(node(form),'An explicit new-quote action opens the blank form');
+  for(const name of ['client','contact','amount','scope'])assert.equal(await fieldValue(input(form,name)),'','New quotes leave '+name+' blank');
+  assert.equal(quoteWrites().length,0,'Opening a quote form cannot write anything');
+  const initial={client:quoteAuditBuyer,amount:'1250.37',currency:'CAD',scope:quoteAuditScope.join('\n'),timeline:quoteAuditTimeline};
+  for(const [name,value] of Object.entries(initial))assert.equal(await enter(input(form,name),value),value);
+  await click(form+' [type="submit"]');
+  await until(node('[data-cs-quote-id]')+'?.textContent.includes('+JSON.stringify(quoteAuditBuyer)+')','The exact saved quote is displayed');
+  assert.equal(quoteWrites().length,1);
+  const card='[data-cs-quote-id="'+quoteAuditRecord.id+'"]';
+  await click(card+' [data-cs-quote-edit]');
+  await until(node(input(form,'amount')),'The saved quote can be edited');
+  assert.equal(await fieldValue(input(form,'amount')),'1250.37');
+  assert.equal(await fieldValue(input(form,'contact')),'','A saved blank contact remains blank on revision');
+  await enter(input(form,'contact'),quoteAuditContact);
+  await enter(input(form,'amount'),'1299.95');
+  await enter(input(form,'scope'),quoteAuditRevision.join('\n'));
+  await click(form+' [type="submit"]');
+  await until(node(card)+'?.textContent.includes('+JSON.stringify(quoteAuditRevision[1])+')','The newer scope is displayed after the edit');
+  assert.ok((await evaluate(node(card)+'.textContent')).includes(quoteAuditContact),'A separately entered contact appears on the revised quote');
+  assert.equal(quoteWrites().length,2);
+  await click(card+' [data-cs-quote-accept]');
+  await until(node(acceptForm),'An explicit acceptance action opens the version review');
+  assert.equal(await fieldValue(input(acceptForm,'acceptedOn')),'','The actual buyer acceptance date is never prefilled');
+  assert.equal(await fieldValue(input(acceptForm,'evidenceReference')),'','Acceptance reference is never manufactured');
+  assert.equal(await evaluate(node(input(acceptForm,'acceptedOn'))+'.max'),'2026-12-12','Latest acceptance day follows Chicago business time');
+  assert.ok(await evaluate(node(acceptForm)+'.textContent.includes("1,299.95")'),'Acceptance shows the reviewed amount for the latest version');
+  await click(acceptForm+' [type="submit"]');
+  assert.equal(quoteWrites().length,2,'Empty acceptance cannot record a buyer agreement');
+  await enter(input(acceptForm,'acceptedOn'),quoteAuditAcceptedOn);
+  await click(acceptForm+' [type="submit"]');
+  assert.equal(quoteWrites().length,2,'Acceptance cannot be saved without its evidence reference');
+  await enter(input(acceptForm,'evidenceReference'),quoteAuditReference);
+  await enter(input(acceptForm,'acceptedOn'),'2026-12-13');
+  await click(acceptForm+' [type="submit"]');
+  assert.equal(quoteWrites().length,2,'A future Chicago business date cannot be recorded');
+  await enter(input(acceptForm,'acceptedOn'),quoteAuditAcceptedOn);
+  await click(acceptForm+' [type="submit"]');
+  if(loseAcceptance){
+   await until(node(acceptForm+' [type="submit"]:enabled'),'A lost response preserves the same acceptance attempt for recovery');
+   assert.ok(!await evaluate(node(card+' [data-cs-quote-receipt]')),'A lost acknowledgement cannot display optimistic acceptance');
+   assert.equal(await fieldValue(input(acceptForm,'acceptedOn')),quoteAuditAcceptedOn);
+   assert.equal(await fieldValue(input(acceptForm,'evidenceReference')),quoteAuditReference);
+   await click(acceptForm+' [type="submit"]');
+  }
+  const receipt=card+' [data-cs-quote-receipt]';
+  await until(node(receipt)+'?.textContent.includes('+JSON.stringify(quoteAuditReference)+')','The saved acceptance receipt displays its reference');
+  assert.equal(await evaluate(node(receipt+' time[datetime]')+'.getAttribute("datetime")'),quoteAuditAcceptedOn);
+  assert.ok(!await evaluate(node(card+' [data-cs-quote-edit]:enabled')),'Accepted quote remains locked');
+  assert.deepEqual(quoteWrites().map(call=>call.fixture),[
+   'chicagoshots-quote-created','chicagoshots-quote-edited',...(loseAcceptance?
+    ['chicagoshots-quote-acceptance-unconfirmed','chicagoshots-quote-acceptance-replay']:['chicagoshots-quote-accepted']),
+  ]);
+  assert.equal(calls.slice(beforeCalls).filter(call=>call.method==='POST'&&/^\/(?:api\/(?:invoices|finance)|phantom-ai\/ops.*send)/u.test(call.path)).length,0,
+   'Recording a buyer acceptance does not create an invoice, charge, or send anything');
+  const state=await auditState();
+  assert.ok(state.overflow<=2,'Quotes remain within the viewport');
+  assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0,'Quote interaction has no browser exception');
+  results.push({scope:identity.key,width,route:'chicagoshots-quotes',health:'passed',
+   screenshot:await capture('chicagoshots-quotes-'+width),state});
+  if(!loseAcceptance){
+   await cdp.send('Page.reload',{ignoreCache:true});
+   await until(node('[data-accounting-tab="offers"]'),'Accounting Quotes returns after reload');
+   await click('[data-accounting-tab="offers"]');
+   await until(node(receipt)+'?.textContent.includes('+JSON.stringify(quoteAuditReference)+')',
+    'The recorded receipt is restored from the API after reload');
+   assert.equal(quoteWrites().length,3,'Reloading a recorded quote does not save or accept it again');
+  }
+ }
+ if(chicagoQuotes){
+  const beforeCalls=calls.length;
+  await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+firstProjectMember.key+'#page/money'});
+  await until("!!document.querySelector('[data-workspace-page-body]')?.textContent.trim()", 'Member Accounting route settles');
+  if(await evaluate("!!document.querySelector('[data-accounting-tab=offers]:enabled')")){
+   await evaluate("document.querySelector('[data-accounting-tab=offers]').click()");
+   await until("document.querySelector('[data-accounting-tab=offers]')?.getAttribute('aria-pressed')==='true'"+
+     "&&!document.querySelector('[data-cs-quotes][aria-busy=true]')",'Member Quotes route settles');
+  }
+  assert.ok(!await evaluate("!!document.querySelector('[data-cs-quote-new]:enabled,[data-cs-quote-accept]:enabled')"),
+   'Workspace members cannot create or accept owner quotes');
+  assert.ok(!await evaluate('document.querySelector("[data-workspace-page-body]").textContent.includes('+JSON.stringify(quoteAuditReference)+')'),
+   'Buyer acceptance evidence cannot leak through the member view');
+  assert.equal(calls.slice(beforeCalls).filter(call=>call.method==='POST'&&call.path.startsWith('/api/proposals')).length,0);
+ }
  if(invoiceCompletedWork)for(const [width,staleAfterJob] of [[390,false],[1440,false],[390,true]]){
   const linkedClient=width===390;
   const scope=linkedClient?scopes[0].key:firstProjectAdmin.key;
@@ -4803,7 +5013,7 @@ try{
   assert.ok(await evaluate('window.__legacyRouteBody===document.querySelector("[data-workspace-page-body]")'),'Legacy route normalization must not cause repeated remounts');
   const state=await auditState();assert.ok(state.bodyLength>60&&state.overflow===0);results.push({scope:scope.key,width,route:'legacy-bookings',destination:expected,health:'rendered',...state,screenshot:await capture(scope.key+'-'+width+'-legacy-bookings')});
  }
- if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview&&!invoiceOriginalMode&&!nativeInvoiceImport&&!invoiceCompletedWork&&!verifiedPaidInvoices)for(const scope of inventory)for(const width of[1440,390]){
+ if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview&&!invoiceOriginalMode&&!nativeInvoiceImport&&!invoiceCompletedWork&&!verifiedPaidInvoices&&!chicagoQuotes)for(const scope of inventory)for(const width of[1440,390]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key});await until("!document.querySelector('[data-phantom]')?.hidden&&document.querySelectorAll('[data-nav-id]').length>0",'Shell did not open: '+scope.key);await pause(850);
   const nav=await evaluate("(()=>{const seen=new Set();return [...document.querySelectorAll('.sidebar [data-nav-id]')].filter(e=>!e.disabled&&!e.hasAttribute('aria-disabled')&&!seen.has(e.dataset.navId)&&seen.add(e.dataset.navId)).map(e=>({id:e.dataset.navId,label:e.textContent.trim()}));})()");writeFileSync(path.join(artifacts,scope.key+'-'+width+'-nav.json'),JSON.stringify(nav,null,2));console.log(JSON.stringify({progress:'inventory',scope:scope.key,width,routes:nav.map(n=>n.id),fixtureOnly:true}));
   for(const [index,item]of nav.entries()){

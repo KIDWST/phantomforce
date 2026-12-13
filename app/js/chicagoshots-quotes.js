@@ -1,0 +1,389 @@
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-368";
+
+const mounts = new WeakMap();
+const MAX_MINOR = 100_000_000;
+const ISO_CURRENCY = /^[A-Z]{3}$/u;
+const PAYLOAD_HASH = /^[a-f0-9]{64}$/iu;
+const dateLabel = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
+
+const escape = value => String(value ?? "").replace(/[&<>"']/gu, char => (
+  { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]
+));
+const clean = value => String(value ?? "").trim().replace(/\s+/gu, " ");
+
+function exactVersion(quote) {
+  return quote?.versions?.find(version => version.id === quote.activeVersionId && PAYLOAD_HASH.test(version.payloadHash));
+}
+
+function acceptance(quote) {
+  const receipt = quote.acceptanceReceipt;
+  return receipt && quote.versions?.some(version => version.id === receipt.versionId && version.payloadHash === receipt.payloadHash)
+    ? receipt : null;
+}
+
+function canEdit(quote) {
+  return quote?.pkg === "custom" && quote.status === "draft" && !quote.acceptanceReceipt && Boolean(exactVersion(quote));
+}
+
+function canAccept(quote) {
+  const version = exactVersion(quote);
+  return Boolean(quote?.pkg === "custom" && !quote.acceptanceReceipt &&
+    ["draft", "sent-ready", "sent", "won"].includes(quote.status) &&
+    Number.isSafeInteger(version?.priceMinor) && version.priceMinor > 0 && Array.isArray(version.scope) && version.scope.length);
+}
+
+function quoteTerms(quote) {
+  return exactVersion(quote) ?? quote;
+}
+
+function amountLabel(terms) {
+  if (!Number.isSafeInteger(terms.priceMinor) || !ISO_CURRENCY.test(terms.currency)) return "Amount unavailable";
+  return new Intl.NumberFormat(undefined, {
+    style: "currency", currency: terms.currency, currencyDisplay: "code", minimumFractionDigits: 2, maximumFractionDigits: 2,
+  }).format(terms.priceMinor / 100);
+}
+
+function amountMinor(value) {
+  const match = /^(\d{1,7})(?:\.(\d{1,2}))?$/u.exec(value.trim());
+  if (!match) return null;
+  const minor = Number(match[1]) * 100 + Number((match[2] ?? "").padEnd(2, "0"));
+  return minor > 0 && minor <= MAX_MINOR ? minor : null;
+}
+
+function initialTerms(quote) {
+  if (!quote) return { client: "", contact: "", amount: "", currency: "USD", scope: "", timeline: "" };
+  const terms = quoteTerms(quote);
+  return {
+    client: terms.client,
+    contact: terms.contact,
+    amount: (terms.priceMinor / 100).toFixed(2),
+    currency: terms.currency,
+    scope: terms.scope.join("\n"),
+    timeline: terms.timeline === "Timeline not set." ? "" : terms.timeline,
+  };
+}
+
+function readTerms(fields) {
+  const client = clean(fields.client);
+  const contact = clean(fields.contact);
+  const currency = clean(fields.currency).toUpperCase();
+  const priceMinor = amountMinor(fields.amount);
+  const timeline = clean(fields.timeline);
+  const scope = fields.scope.split(/\r?\n/u).map(clean).filter(Boolean);
+  if (!client || client.length > 140 || contact.length > 140) throw new Error("Enter the buyer and an optional contact, up to 140 characters each.");
+  if (priceMinor === null) throw new Error("Enter a positive amount with up to two decimal places, up to 1,000,000.00.");
+  if (!ISO_CURRENCY.test(currency)) throw new Error("Enter a three-letter currency code such as USD.");
+  if (!scope.length || scope.length > 20 || scope.some(line => line.length > 240)) {
+    throw new Error("Enter 1 to 20 scope lines, up to 240 characters per line.");
+  }
+  if (timeline.length > 240) throw new Error("Keep the timing to 240 characters.");
+  return { client, contact, priceMinor, currency, scope, timeline };
+}
+
+const matchesTerms = (actual, expected) => actual.client === expected.client &&
+  actual.contact === expected.contact && actual.currency === expected.currency &&
+  actual.priceMinor === expected.priceMinor && (actual.timeline === expected.timeline || !expected.timeline && actual.timeline === "Timeline not set.") &&
+  Array.isArray(actual.scope) && actual.scope.length === expected.scope.length &&
+  actual.scope.every((line, index) => line === expected.scope[index]);
+
+function quoteStatus(quote, receipt) {
+  if (receipt) return "Acceptance recorded";
+  return {
+    draft: "Draft", "sent-ready": "Ready to send", sent: "Sent", lost: "Lost",
+    won: "Won · acceptance unverified", "invoice-ready": "Invoice-ready · acceptance unverified",
+  }[quote.status] || "Status unavailable";
+}
+
+function receiptMarkup(receipt) {
+  if (!receipt) return "";
+  const actualDate = validInvoiceIssuedOn(receipt.acceptedOn)
+    ? `<p>Accepted <time datetime="${escape(receipt.acceptedOn)}">${escape(dateLabel.format(new Date(`${receipt.acceptedOn}T00:00:00Z`)))}</time></p>`
+    : "<p>Actual acceptance date unavailable.</p>";
+  const reference = receipt.evidenceReference ? `<p>${escape(receipt.evidenceReference)}</p>` : "";
+  return `<div class="cs-quote-receipt" data-cs-quote-receipt>${actualDate}${reference}</div>`;
+}
+
+function scopeMarkup(terms) {
+  const items = terms.scope?.map(line => `<li>${escape(line)}</li>`).join("") || "";
+  return items ? `<ul class="cs-quote-scope">${items}</ul>` : "";
+}
+
+function cardMarkup(quote, locked) {
+  const terms = quoteTerms(quote);
+  const receipt = acceptance(quote);
+  const id = escape(quote.id);
+  return `<article class="cs-quote-card" data-cs-quote-id="${id}">
+    <div class="cs-quote-top"><div><h4>${escape(terms.client)}</h4><p>${escape(quoteStatus(quote, receipt))}${terms.versionNumber ? ` · Version ${escape(terms.versionNumber)}` : ""}</p></div>
+      <strong>${escape(amountLabel(terms))}</strong></div>
+    ${terms.contact && terms.contact !== terms.client ? `<p>Contact · ${escape(terms.contact)}</p>` : ""}
+    ${scopeMarkup(terms)}
+    ${terms.timeline && terms.timeline !== "Timeline not set." ? `<p>Timing · ${escape(terms.timeline)}</p>` : ""}
+    ${receiptMarkup(receipt)}
+    <div class="cs-quote-actions">
+      <button type="button" class="btn" data-cs-quote-copy="${id}" ${locked ? "disabled" : ""}>Copy quote</button>
+      ${canEdit(quote) ? `<button type="button" class="btn btn-quiet" data-cs-quote-edit="${id}" ${locked ? "disabled" : ""}>Edit quote</button>` : ""}
+      ${canAccept(quote) ? `<button type="button" class="btn btn-quiet" data-cs-quote-accept="${id}" ${locked ? "disabled" : ""}>Record acceptance</button>` : ""}
+    </div>
+  </article>`;
+}
+
+function formMarkup(pane, busy, error) {
+  if (!pane) return "";
+  const disabled = busy || pane.attempt ? "disabled" : "";
+  const alert = error ? `<p role="alert">${escape(error)}</p>` : "";
+  const accepting = pane.kind === "accept";
+  const label = busy ? "Saving…" : pane.attempt ? "Retry exact save" : accepting ? "Save acceptance" : "Save quote";
+  const actions = `<div class="cs-quote-actions">
+    <button type="submit" class="btn btn-primary" ${busy ? "disabled" : ""}>${label}</button>
+    <button type="button" class="btn btn-quiet" data-cs-quote-cancel ${disabled}>Cancel</button>
+  </div>`;
+  const { fields } = pane;
+  if (accepting) {
+    const { version } = pane;
+    return `<form class="cs-quote-form" data-cs-quote-accept-form aria-label="Record quote acceptance" aria-busy="${busy}">
+      <h4>Record acceptance</h4>
+      <p>${escape(version.client)} · Version ${escape(version.versionNumber)} · <strong>${escape(amountLabel(version))}</strong></p>
+      ${version.contact && version.contact !== version.client ? `<p>Contact · ${escape(version.contact)}</p>` : ""}
+      ${scopeMarkup(version)}
+      ${version.timeline && version.timeline !== "Timeline not set." ? `<p>Timing · ${escape(version.timeline)}</p>` : ""}
+      <div class="cs-quote-fields">
+        <label>Actual acceptance date (Chicago)<input name="acceptedOn" type="date" required max="${invoiceIssuanceToday()}" value="${escape(fields.acceptedOn)}" ${disabled}></label>
+        <label>Acceptance reference<input name="evidenceReference" maxlength="240" required value="${escape(fields.evidenceReference)}" placeholder="Email subject, message link, or signed quote reference" ${disabled}></label>
+      </div>
+      ${alert}${actions}
+    </form>`;
+  }
+  return `<form class="cs-quote-form" data-cs-quote-form aria-label="${pane.kind === "create" ? "New quote" : "Edit quote"}" aria-busy="${busy}">
+    <h4>${pane.kind === "create" ? "New quote" : "Edit quote"}</h4>
+    <div class="cs-quote-fields">
+      <label>Buyer<input name="client" maxlength="140" required value="${escape(fields.client)}" ${disabled}></label>
+      <label>Contact (optional)<input name="contact" maxlength="140" value="${escape(fields.contact)}" ${disabled}></label>
+      <label>Amount<input name="amount" inputmode="decimal" maxlength="10" required value="${escape(fields.amount)}" ${disabled}></label>
+      <label>Currency<input name="currency" maxlength="3" required value="${escape(fields.currency)}" ${disabled}></label>
+      <label class="cs-quote-wide">Scope<textarea name="scope" maxlength="4820" rows="4" required placeholder="One deliverable per line" ${disabled}>${escape(fields.scope)}</textarea></label>
+      <label class="cs-quote-wide">Timing (optional)<input name="timeline" maxlength="240" value="${escape(fields.timeline)}" ${disabled}></label>
+    </div>
+    ${alert}${actions}
+  </form>`;
+}
+
+export function mountChicagoShotsQuotes(root, { isCurrent, loadQuotes, createQuote, editQuote, acceptQuote }) {
+  mounts.get(root)?.destroy();
+  let loading = false, busy = false, ready = false, pane = null;
+  let quotes = [], notice = "", error = "";
+  const active = () => mounts.get(root) === controller && root.isConnected && isCurrent();
+  const controller = {
+    destroy() {
+      if (mounts.get(root) !== controller) return;
+      mounts.delete(root);
+      root.removeEventListener("click", onClick);
+      root.removeEventListener("submit", onSubmit);
+      root.replaceChildren();
+    },
+  };
+
+  function paint(focus = "") {
+    if (!active()) return;
+    const locked = loading || busy || Boolean(pane);
+    root.innerHTML = `<section class="cs-quotes" data-cs-quotes aria-busy="${loading || busy}">
+      <div class="cs-quote-top"><h3>ChicagoShots quotes</h3><div class="cs-quote-actions">
+        <button type="button" class="btn btn-primary" data-cs-quote-new ${locked || !ready ? "disabled" : ""}>New quote</button>
+        <button type="button" class="btn btn-quiet" data-cs-quote-refresh ${locked ? "disabled" : ""}>Refresh</button>
+      </div></div>
+      ${notice ? `<p role="status">${escape(notice)}</p>` : ""}
+      ${error && !pane ? `<p role="alert">${escape(error)}</p>` : ""}
+      ${loading ? '<p role="status">Loading saved quotes…</p>' : ""}
+      ${formMarkup(pane, busy, error)}
+      <div class="cs-quotes-list">${quotes.map(quote => cardMarkup(quote, locked || !ready)).join("") || (ready ? "<p>No saved quotes yet.</p>" : "")}</div>
+    </section>`;
+    if (focus) root.querySelector(focus)?.focus({ preventScroll: true });
+  }
+
+  async function refresh() {
+    if (!active() || busy || loading || pane) return;
+    loading = true;
+    ready = false;
+    error = "";
+    paint();
+    try {
+      const saved = await loadQuotes();
+      if (active()) { quotes = saved; ready = true; }
+    } catch (err) {
+      if (active() && !clearUnavailable(err)) error = err.message || "Saved quotes could not be loaded.";
+    } finally {
+      if (active()) { loading = false; paint(); }
+    }
+  }
+
+  function clearUnavailable(err) {
+    if (err.status !== 401 && err.status !== 403) return false;
+    ready = false;
+    quotes = [];
+    pane = null;
+    notice = "";
+    error = "Sign in with access to ChicagoShots quotes.";
+    return true;
+  }
+
+  function openForm(kind, quote) {
+    if (locked() || !ready) return;
+    if (kind === "edit" && !canEdit(quote) || kind === "accept" && !canAccept(quote)) return;
+    pane = {
+      kind, id: quote?.id, version: exactVersion(quote),
+      fields: kind === "accept" ? { acceptedOn: "", evidenceReference: "" } : initialTerms(quote),
+    };
+    notice = "";
+    error = "";
+    paint(kind === "accept" ? '[name="acceptedOn"]' : '[name="client"]');
+  }
+
+  function locked() { return !active() || loading || busy || Boolean(pane); }
+
+  async function copyQuote(quote, button) {
+    const terms = quoteTerms(quote);
+    const shouldRefocus = () => root.ownerDocument.activeElement === button
+      ? `[data-cs-quote-copy="${CSS.escape(quote.id)}"]` : "";
+    const lines = [
+      `Quote for ${terms.client}${terms.versionNumber ? ` · Version ${terms.versionNumber}` : ""}`,
+      amountLabel(terms),
+      "",
+      ...terms.scope.map(line => `• ${line}`),
+      terms.timeline && terms.timeline !== "Timeline not set." ? `Timing · ${terms.timeline}` : "",
+    ];
+    try {
+      await navigator.clipboard.writeText(lines.join("\n").trim());
+      if (active() && !pane) { notice = "Quote copied."; error = ""; paint(shouldRefocus()); }
+    } catch {
+      if (active() && !pane) { error = "Could not copy the quote."; notice = ""; paint(shouldRefocus()); }
+    }
+  }
+
+  function onClick(event) {
+    const button = event.target.closest("button");
+    if (!active() || !button || !root.contains(button) || button.disabled) return;
+    const { csQuoteEdit, csQuoteAccept, csQuoteCopy } = button.dataset;
+    if (button.hasAttribute("data-cs-quote-cancel") && pane && !pane.attempt && !busy) {
+      const selector = pane.id ? `[data-cs-quote-id="${CSS.escape(pane.id)}"] button` : "[data-cs-quote-new]";
+      pane = null; error = ""; paint(selector);
+    } else if (button.hasAttribute("data-cs-quote-refresh") && !locked()) {
+      notice = ""; void refresh();
+    } else if (button.hasAttribute("data-cs-quote-new")) openForm("create");
+    else if (csQuoteEdit) openForm("edit", quotes.find(quote => quote.id === csQuoteEdit));
+    else if (csQuoteAccept) openForm("accept", quotes.find(quote => quote.id === csQuoteAccept));
+    else if (csQuoteCopy && !locked()) {
+      const quote = quotes.find(item => item.id === csQuoteCopy);
+      if (quote) void copyQuote(quote, button);
+    }
+  }
+
+  function buildAttempt(form, entry) {
+    entry.fields = Object.fromEntries(new FormData(form));
+    const version = entry.version && { versionId: entry.version.id, payloadHash: entry.version.payloadHash };
+    if (entry.kind === "accept") {
+      const { acceptedOn } = entry.fields;
+      const evidenceReference = entry.fields.evidenceReference.trim();
+      if (!validInvoiceIssuedOn(acceptedOn)) throw new Error("Enter the actual acceptance date through today in Chicago.");
+      if (!evidenceReference || evidenceReference.length > 240) throw new Error("Enter an acceptance reference up to 240 characters.");
+      return { ...version, acceptedOn, evidenceReference };
+    }
+    const terms = readTerms(entry.fields);
+    if (entry.kind === "edit") return { ...version, patch: terms };
+    return { id: crypto.randomUUID(), ...terms, pkg: "custom", status: "draft", pain: "", retainer: "" };
+  }
+
+  function matchesSaved(entry, saved, attempt) {
+    if (saved?.id !== (entry.id ?? attempt.id) || saved.pkg !== "custom") return false;
+    if (entry.kind === "create") {
+      const original = saved.versions?.find(version => version.versionNumber === 1);
+      return Boolean(original && matchesTerms(original, attempt));
+    }
+    if (entry.kind === "accept") {
+      const receipt = acceptance(saved);
+      return Boolean(receipt && receipt.versionId === attempt.versionId && receipt.payloadHash === attempt.payloadHash &&
+        receipt.acceptedOn === attempt.acceptedOn && receipt.evidenceReference === attempt.evidenceReference &&
+        receipt.totalMinor === entry.version.priceMinor && receipt.currency === entry.version.currency);
+    }
+    const version = exactVersion(saved);
+    return Boolean(version && saved.status === "draft" && !saved.acceptanceReceipt && matchesTerms(version, attempt.patch));
+  }
+
+  async function savedAfterConflict(entry, attempt) {
+    const current = await loadQuotes();
+    if (!active()) return null;
+    quotes = current;
+    return current.find(saved => matchesSaved(entry, saved, attempt)) ?? null;
+  }
+
+  function applySaved(entry, saved) {
+    const index = quotes.findIndex(quote => quote.id === saved.id);
+    if (index === -1) quotes.unshift(saved);
+    else quotes[index] = saved;
+    pane = null;
+    error = "";
+    notice = entry.kind === "accept" ? "Acceptance recorded." : "Quote saved.";
+  }
+
+  async function onSubmit(event) {
+    const form = event.target;
+    if (!form.matches("[data-cs-quote-form], [data-cs-quote-accept-form]")) return;
+    event.preventDefault();
+    if (!active() || busy || !pane) return;
+    const entry = pane;
+    error = "";
+    try {
+      entry.attempt ??= buildAttempt(form, entry);
+    } catch (err) {
+      error = err.message;
+      paint();
+      return;
+    }
+    const attempt = entry.attempt;
+    busy = true;
+    paint();
+    let focus = 'form button[type="submit"]';
+    try {
+      let saved;
+      if (entry.kind === "accept") saved = await acceptQuote(entry.id, attempt);
+      else if (entry.kind === "edit") saved = await editQuote(entry.id, attempt);
+      else saved = await createQuote(attempt);
+      if (!active()) return;
+      if (!matchesSaved(entry, saved, attempt)) throw new Error("The save response did not confirm this exact quote.");
+      applySaved(entry, saved);
+      focus = `[data-cs-quote-id="${CSS.escape(saved.id)}"] button`;
+    } catch (err) {
+      if (!active()) return;
+      if (clearUnavailable(err)) {
+        focus = "[data-cs-quote-refresh]";
+      } else if (err.status === 409 || err.status === 404) {
+        try {
+          const saved = await savedAfterConflict(entry, attempt);
+          if (!active()) return;
+          if (saved) {
+            applySaved(entry, saved);
+            focus = `[data-cs-quote-id="${CSS.escape(saved.id)}"] button`;
+          } else {
+            pane = null;
+            notice = "";
+            error = "The saved quote changed. Review its current version before trying again.";
+            focus = "[data-cs-quote-refresh]";
+          }
+        } catch {
+          if (active()) error = "The current quote could not be checked. Retry the exact save.";
+        }
+      } else if (err.status === 400 || err.status === 422) {
+        entry.attempt = null;
+        error = err.message || "Check the quote details.";
+      } else {
+        error = "The save could not be confirmed. Retry the exact save.";
+      }
+    } finally {
+      if (active()) { busy = false; paint(focus); }
+    }
+  }
+
+  mounts.set(root, controller);
+  root.addEventListener("click", onClick);
+  root.addEventListener("submit", onSubmit);
+  void refresh();
+  return controller;
+}

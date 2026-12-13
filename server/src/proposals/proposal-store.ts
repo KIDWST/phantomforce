@@ -2,6 +2,9 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
+import { CHICAGOSHOTS_TENANT_ID } from "../business-workspaces/business-scope.js";
+import { chicagoDate, recordedDate } from "../finance/recorded-business-date.js";
 
 export type ProposalStatus = "draft" | "sent-ready" | "sent" | "won" | "lost" | "invoice-ready";
 
@@ -33,6 +36,8 @@ export type ProposalAcceptanceReceipt = {
   payloadHash: string;
   acceptedAt: string;
   acceptedBy: string;
+  acceptedOn?: string;
+  evidenceReference?: string;
   totalMinor: number;
   currency: string;
 };
@@ -103,6 +108,46 @@ const repoRoot = resolve(moduleDir, "../../..");
 const defaultRoot = resolve(repoRoot, "server/.local/proposals");
 const locks = new Map<string, Promise<unknown>>();
 const STATUSES = new Set(["draft", "sent-ready", "sent", "won", "lost", "invoice-ready"]);
+const acceptanceOnlyStatuses = new Set(["won", "invoice-ready"]);
+const chicagoProposalStatuses = z.enum(["draft", "sent-ready", "sent", "lost"]);
+const plainText = (length: number) => z.string().trim().max(length).regex(/^[^\u0000-\u001f\u007f]*$/u);
+const evidenceReferenceSchema = plainText(240).min(1);
+const chicagoProposalContent = z.object({
+  client: plainText(140).min(1),
+  contact: plainText(140).optional(),
+  priceMinor: z.number().int().positive().max(100_000_000),
+  currency: z.string().regex(/^[A-Z]{3}$/u),
+  scope: z.array(plainText(240).min(1)).min(1).max(20),
+  timeline: plainText(240).optional(),
+});
+const chicagoProposalCreate = chicagoProposalContent.extend({
+  id: z.string().uuid(),
+  pkg: z.literal("custom"),
+  status: z.literal("draft"),
+  pain: z.literal("").optional(),
+  retainer: z.literal("").optional(),
+}).strict();
+const chicagoProposalPatch = chicagoProposalContent.partial().extend({
+  status: chicagoProposalStatuses.optional(),
+}).strict();
+
+export class ProposalPolicyError extends Error {
+  constructor(public readonly code: string, public readonly statusCode: number, message: string) {
+    super(message);
+  }
+}
+
+function proposalConflict(code: string, message: string): never {
+  throw new ProposalPolicyError(code, 409, message);
+}
+
+function invalidChicagoProposal(): never {
+  throw new ProposalPolicyError("proposal_invalid", 400, "Review the client, amount, currency and scope before saving the quote.");
+}
+
+function isChicagoCustomProposal(tenantId: string, pkg: unknown) {
+  return tenantId === CHICAGOSHOTS_TENANT_ID && cleanText(pkg, 80) === "custom";
+}
 
 function safeTenantId(tenantId: string) {
   return tenantId.trim().replace(/[^a-zA-Z0-9_.:-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 80) || "unknown";
@@ -211,16 +256,17 @@ function makeProposalVersion(proposal: ProposalDraft, actor: string, createdAt =
 function normalizeVersion(value: unknown, proposal: ProposalDraft, fallbackNumber: number): ProposalVersion | null {
   if (!isRecord(value)) return null;
   const priceMinor = cleanPriceMinor(value.priceMinor, value.price);
+  const custom = isChicagoCustomProposal(proposal.tenantId, value.pkg || proposal.pkg);
   const normalized = {
     client: cleanText(value.client, 140) || proposal.client,
-    contact: cleanText(value.contact, 140) || proposal.contact,
+    contact: custom ? cleanText(value.contact, 140) : cleanText(value.contact, 140) || proposal.contact,
     pkg: cleanText(value.pkg, 80) || proposal.pkg,
     priceMinor,
     currency: cleanCurrency(value.currency),
     retainer: cleanText(value.retainer, 80),
-    pain: cleanText(value.pain, 600) || proposal.pain,
+    pain: custom ? cleanText(value.pain, 600) : cleanText(value.pain, 600) || proposal.pain,
     scope: cleanScope(value.scope),
-    timeline: cleanText(value.timeline, 240) || proposal.timeline,
+    timeline: custom ? cleanText(value.timeline, 240) : cleanText(value.timeline, 240) || proposal.timeline,
     leadId: cleanText(value.leadId, 120) || null,
     expiresAt: cleanIsoDate(value.expiresAt),
   };
@@ -240,6 +286,8 @@ function normalizeAcceptance(value: unknown, proposal: ProposalDraft): ProposalA
   if (!isRecord(value)) return null;
   const version = proposal.versions.find((candidate) => candidate.id === cleanText(value.versionId, 90));
   if (!version || cleanText(value.payloadHash, 64) !== version.payloadHash) return null;
+  const acceptedOn = recordedDate(value.acceptedOn);
+  const evidence = evidenceReferenceSchema.safeParse(value.evidenceReference);
   return {
     id: cleanText(value.id, 90) || randomUUID(),
     tenantId: proposal.tenantId,
@@ -249,6 +297,7 @@ function normalizeAcceptance(value: unknown, proposal: ProposalDraft): ProposalA
     payloadHash: version.payloadHash,
     acceptedAt: cleanIsoDate(value.acceptedAt) || proposal.updated,
     acceptedBy: cleanText(value.acceptedBy, 120) || "system",
+    ...(acceptedOn && evidence.success ? { acceptedOn, evidenceReference: evidence.data } : {}),
     totalMinor: version.priceMinor,
     currency: version.currency,
   };
@@ -287,6 +336,7 @@ export function normalizeProposalDraft(value: unknown, tenantId: string, actor: 
   const source = isRecord(value) ? value : {};
   const now = new Date().toISOString();
   const client = cleanText(source.client ?? existing?.client, 140) || "New client";
+  const custom = isChicagoCustomProposal(tenantId, source.pkg ?? existing?.pkg);
   const priceWasPatched = Object.prototype.hasOwnProperty.call(source, "price")
     && (!existing || Number(source.price) !== existing.price);
   const priceMinor = priceWasPatched && !Number.isInteger(Number(source.priceMinor))
@@ -299,16 +349,16 @@ export function normalizeProposalDraft(value: unknown, tenantId: string, actor: 
     // must never make this record appear under another organization.
     ws: safeTenantId(tenantId),
     client,
-    contact: cleanText(source.contact ?? existing?.contact, 140) || client,
+    contact: cleanText(source.contact ?? existing?.contact, 140) || (custom ? "" : client),
     pkg: cleanText(source.pkg ?? existing?.pkg, 80) || "core",
     price: priceMinor / 100,
     priceMinor,
     currency: cleanCurrency(source.currency ?? existing?.currency),
     retainer: cleanText(source.retainer ?? existing?.retainer, 80),
     status: cleanStatus(source.status ?? existing?.status),
-    pain: cleanText(source.pain ?? existing?.pain, 600) || "Capture the pain in one sentence.",
+    pain: cleanText(source.pain ?? existing?.pain, 600) || (custom ? "" : "Capture the pain in one sentence."),
     scope: cleanScope(source.scope ?? existing?.scope),
-    timeline: cleanText(source.timeline ?? existing?.timeline, 240) || "Timeline not set.",
+    timeline: cleanText(source.timeline ?? existing?.timeline, 240) || (custom ? "" : "Timeline not set."),
     leadId: cleanText(source.leadId ?? existing?.leadId, 120) || null,
     expiresAt: cleanIsoDate(source.expiresAt ?? existing?.expiresAt),
     versions: existing?.versions.map((version) => structuredClone(version)) ?? [],
@@ -327,9 +377,15 @@ export async function readProposalDocument(tenantId: string, root?: string): Pro
   try {
     const raw = JSON.parse(await readFile(documentPath(tenantId, root), "utf8")) as ProposalDocument;
     const authoritativeTenantId = safeTenantId(raw.tenantId || tenantId);
+    if (tenantId === CHICAGOSHOTS_TENANT_ID && authoritativeTenantId !== tenantId) {
+      throw new ProposalPolicyError("proposal_scope_mismatch", 409, "The saved quotes do not match this workspace.");
+    }
     const proposals = Array.isArray(raw.proposals) ? raw.proposals.map((persisted) => {
       const proposal = normalizeProposalDraft(persisted, authoritativeTenantId, persisted.updatedBy || "system");
       const source: Record<string, unknown> = isRecord(persisted) ? persisted : {};
+      if (authoritativeTenantId === CHICAGOSHOTS_TENANT_ID) {
+        proposal.updated = cleanIsoDate(source.updated) || proposal.updated;
+      }
       proposal.versions = Array.isArray(source.versions)
         ? source.versions.map((version: unknown, index: number) => normalizeVersion(version, proposal, index + 1)).filter((version: ProposalVersion | null): version is ProposalVersion => Boolean(version))
         : [];
@@ -374,10 +430,12 @@ function audit(tenantId: string, actor: string, proposalId: string, eventType: P
   return { id: randomUUID(), tenantId, actor, proposalId, eventType, summary: summary.slice(0, 240), createdAt: new Date().toISOString() };
 }
 
-async function mutateProposalDocument<T>(tenantId: string, actor: string, operation: (document: ProposalDocument) => T, root?: string) {
+async function mutateProposalDocument<T>(tenantId: string, actor: string, operation: (document: ProposalDocument, replay: () => void) => T, root?: string) {
   return withTenantLock(tenantId, async () => {
     const current = await getProposalDocument(tenantId, actor, root);
-    const result = operation(current);
+    let unchanged = false;
+    const result = operation(current, () => { unchanged = true; });
+    if (unchanged) return { path: documentPath(current.tenantId, root), document: current, result };
     const now = new Date().toISOString();
     const document = documentWithChecksum({
       schemaVersion: 2,
@@ -394,8 +452,28 @@ async function mutateProposalDocument<T>(tenantId: string, actor: string, operat
 }
 
 export async function createProposalDraft(options: { tenantId: string; proposal: unknown; actor: string; root?: string }) {
-  return mutateProposalDocument(options.tenantId, options.actor, (document) => {
-    const proposal = normalizeProposalDraft(options.proposal, document.tenantId, options.actor);
+  return mutateProposalDocument(options.tenantId, options.actor, (document, replay) => {
+    const source = isRecord(options.proposal) ? options.proposal : {};
+    const custom = isChicagoCustomProposal(document.tenantId, source.pkg);
+    const checked = custom ? chicagoProposalCreate.safeParse(source) : null;
+    if (checked && !checked.success) invalidChicagoProposal();
+    const proposal = normalizeProposalDraft(checked?.data ?? options.proposal, document.tenantId, options.actor);
+    if (document.tenantId === CHICAGOSHOTS_TENANT_ID && acceptanceOnlyStatuses.has(proposal.status)) {
+      proposalConflict("proposal_acceptance_required", "Record the client agreement to accept this quote.");
+    }
+    if (document.tenantId === CHICAGOSHOTS_TENANT_ID) {
+      const existing = document.proposals.find(row => row.id === proposal.id);
+      if (existing) {
+        if (!custom || existing.versions[0]?.payloadHash !== payloadHash(versionPayload(proposal))) {
+          proposalConflict("proposal_create_conflict", "This quote ID already belongs to different saved terms.");
+        }
+        replay();
+        return existing;
+      }
+      if (document.proposals.length >= 500) {
+        proposalConflict("proposal_capacity_reached", "The workspace quote limit is reached. Existing quotes were kept.");
+      }
+    }
     const version = makeProposalVersion(proposal, options.actor, proposal.createdAt);
     proposal.versions = [version];
     proposal.activeVersionId = version.id;
@@ -405,18 +483,43 @@ export async function createProposalDraft(options: { tenantId: string; proposal:
   }, options.root);
 }
 
-export async function updateProposalDraft(options: { tenantId: string; proposalId: string; patch: unknown; actor: string; root?: string }) {
-  return mutateProposalDocument(options.tenantId, options.actor, (document) => {
+export async function updateProposalDraft(options: {
+  tenantId: string; proposalId: string; patch: unknown; actor: string; root?: string;
+  expectedVersionId?: string; expectedPayloadHash?: string;
+}) {
+  return mutateProposalDocument(options.tenantId, options.actor, (document, replay) => {
     const existing = document.proposals.find((proposal) => proposal.id === options.proposalId);
     if (!existing) throw new Error("Proposal draft not found.");
-    const patch = isRecord(options.patch) ? options.patch : {};
+    const chicago = document.tenantId === CHICAGOSHOTS_TENANT_ID;
+    if (chicago && existing.acceptanceReceipt) {
+      proposalConflict("proposal_accepted_immutable", "The client agreement is recorded. Create a new quote for different terms.");
+    }
+    let patch = isRecord(options.patch) ? options.patch : {};
+    const activeVersion = existing.versions.find((version) => version.id === existing.activeVersionId) ?? existing.versions.at(-1);
+    const custom = isChicagoCustomProposal(document.tenantId, existing.pkg);
+    if (custom) {
+      if (!options.expectedVersionId || !options.expectedPayloadHash ||
+          options.expectedVersionId !== activeVersion?.id || options.expectedPayloadHash !== activeVersion.payloadHash) {
+        proposalConflict("proposal_version_changed", "The quote changed. Refresh and review the saved version first.");
+      }
+      const checked = chicagoProposalPatch.safeParse(options.patch);
+      if (!checked.success) invalidChicagoProposal();
+      patch = checked.data;
+    }
+    if (chicago && (acceptanceOnlyStatuses.has(cleanStatus(patch.status)) ||
+        (!custom && isChicagoCustomProposal(document.tenantId, patch.pkg)))) {
+      proposalConflict("proposal_acceptance_required", "Record the client agreement to accept a quote, or create a new custom draft.");
+    }
     const nextSource: Record<string, unknown> = { ...existing, ...patch };
     if (Object.prototype.hasOwnProperty.call(patch, "price") && !Object.prototype.hasOwnProperty.call(patch, "priceMinor")) {
       nextSource.priceMinor = undefined;
     }
     const next = normalizeProposalDraft(nextSource, document.tenantId, options.actor, existing);
-    const activeVersion = existing.versions.find((version) => version.id === existing.activeVersionId) ?? existing.versions.at(-1);
     const nextHash = payloadHash(versionPayload(next));
+    if (custom && activeVersion?.payloadHash === nextHash && next.status === existing.status) {
+      replay();
+      return existing;
+    }
     if (!activeVersion || activeVersion.payloadHash !== nextHash) {
       const version = makeProposalVersion(next, options.actor);
       next.versions.push(version);
@@ -437,23 +540,43 @@ export async function acceptProposalVersion(options: {
   versionId: string;
   expectedPayloadHash: string;
   actor: string;
+  acceptedOn?: string;
+  evidenceReference?: string;
+  now?: Date;
   root?: string;
 }) {
-  return mutateProposalDocument(options.tenantId, options.actor, (document) => {
+  return mutateProposalDocument(options.tenantId, options.actor, (document, replay) => {
     const proposal = document.proposals.find((candidate) => candidate.id === options.proposalId);
     if (!proposal) throw new Error("Proposal draft not found.");
+    const chicago = document.tenantId === CHICAGOSHOTS_TENANT_ID;
     const version = proposal.versions.find((candidate) => candidate.id === options.versionId);
-    if (!version) throw new Error("Proposal version not found.");
-    if (version.id !== proposal.activeVersionId) throw new Error("proposal_version_not_active");
-    if (version.payloadHash !== options.expectedPayloadHash) throw new Error("proposal_payload_changed");
-    if (version.expiresAt && Date.parse(version.expiresAt) <= Date.now()) throw new Error("proposal_expired");
-    if (proposal.status === "lost") throw new Error("lost_proposal_cannot_be_accepted");
+    if (!version) {
+      if (chicago) proposalConflict("proposal_version_changed", "The quote changed. Review the current terms before recording the agreement.");
+      throw new Error("Proposal version not found.");
+    }
+    const now = options.now ?? new Date();
+    if (version.id !== proposal.activeVersionId || version.payloadHash !== options.expectedPayloadHash) {
+      if (chicago) proposalConflict("proposal_version_changed", "The quote changed. Review the current terms before recording the agreement.");
+      throw new Error(version.id !== proposal.activeVersionId ? "proposal_version_not_active" : "proposal_payload_changed");
+    }
+    const acceptedOn = chicago ? recordedDate(options.acceptedOn) : null;
+    const evidence = chicago ? evidenceReferenceSchema.safeParse(options.evidenceReference) : null;
+    if (chicago && (!acceptedOn || acceptedOn > chicagoDate(now) || !evidence?.success)) {
+      throw new ProposalPolicyError("proposal_acceptance_evidence_required", 400,
+        "Enter the client acceptance date through today and a short plain-text reference to their agreement.");
+    }
     if (proposal.acceptanceReceipt) {
-      if (proposal.acceptanceReceipt.versionId === version.id && proposal.acceptanceReceipt.payloadHash === version.payloadHash) {
+      if (proposal.acceptanceReceipt.versionId === version.id && proposal.acceptanceReceipt.payloadHash === version.payloadHash &&
+          (!chicago || (proposal.acceptanceReceipt.acceptedOn === acceptedOn &&
+            evidence?.success && proposal.acceptanceReceipt.evidenceReference === evidence.data))) {
+        replay();
         return proposal.acceptanceReceipt;
       }
+      if (chicago) proposalConflict("proposal_acceptance_evidence_conflict", "This quote already has a different recorded agreement.");
       throw new Error("proposal_already_accepted");
     }
+    if (version.expiresAt && Date.parse(version.expiresAt) <= now.getTime()) throw new Error("proposal_expired");
+    if (proposal.status === "lost") throw new Error("lost_proposal_cannot_be_accepted");
     const receipt: ProposalAcceptanceReceipt = {
       id: randomUUID(),
       tenantId: document.tenantId,
@@ -461,8 +584,9 @@ export async function acceptProposalVersion(options: {
       versionId: version.id,
       versionNumber: version.versionNumber,
       payloadHash: version.payloadHash,
-      acceptedAt: new Date().toISOString(),
+      acceptedAt: now.toISOString(),
       acceptedBy: cleanText(options.actor, 120) || "system",
+      ...(acceptedOn && evidence?.success ? { acceptedOn, evidenceReference: evidence.data } : {}),
       totalMinor: version.priceMinor,
       currency: version.currency,
     };
@@ -514,6 +638,9 @@ export async function convertAcceptedProposal(options: {
 export async function deleteProposalDraft(options: { tenantId: string; proposalId: string; actor: string; root?: string }) {
   return mutateProposalDocument(options.tenantId, options.actor, (document) => {
     const existing = document.proposals.find((proposal) => proposal.id === options.proposalId);
+    if (document.tenantId === CHICAGOSHOTS_TENANT_ID && existing?.acceptanceReceipt) {
+      proposalConflict("proposal_accepted_immutable", "The client agreement is recorded and must be kept with the quote.");
+    }
     document.proposals = document.proposals.filter((proposal) => proposal.id !== options.proposalId);
     document.audit.push(audit(document.tenantId, options.actor, options.proposalId, "deleted", `Deleted proposal draft ${existing?.client || options.proposalId}`));
     return existing ?? null;

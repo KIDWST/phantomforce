@@ -662,6 +662,46 @@ html[data-command-os="2040"] body .phantom.command-os-enabled .dashboard-brief-m
 .finance-expense :is(input, select):focus-visible {
   outline: 2px solid var(--pf-workspace-accent, #ff5a64); outline-offset: 2px;
 }
+/* ChicagoShots quotes share Accounting's surfaces and controls. */
+.cs-quotes { display: grid; max-width: 64rem; min-width: 0; gap: 14px; }
+.cs-quotes-list { display: grid; min-width: 0; gap: 12px; }
+.cs-quotes :is(h3, h4, p) { margin: 0; overflow-wrap: anywhere; }
+.cs-quote-top, .cs-quote-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.cs-quote-top { justify-content: space-between; gap: 10px 16px; }
+.cs-quote-card, .cs-quote-form {
+  display: grid; gap: 12px; min-width: 0; padding: clamp(12px, 2vw, 18px);
+  border: 1px solid var(--pf-workspace-line, var(--line)); border-radius: 9px;
+  background: var(--pf-workspace-surface, #18181c);
+}
+.cs-quote-card :is(h4, strong) { overflow-wrap: anywhere; }
+.cs-quote-card .cs-quote-top p, .cs-quote-card > p { color: var(--pf-workspace-muted, #aaaab4); font-size: 13px; }
+.cs-quote-card .cs-quote-top > strong { font-size: 1.06rem; font-variant-numeric: tabular-nums; }
+.cs-quote-scope { display: grid; gap: 3px; padding-inline-start: 18px; margin: 0; overflow-wrap: anywhere; }
+.cs-quote-receipt {
+  margin: 0; padding: 9px 10px; font-size: 13px; overflow-wrap: anywhere;
+  border-inline-start: 2px solid var(--pf-workspace-accent, #ff5a64);
+  background: var(--pf-workspace-canvas, #141416);
+}
+.cs-quote-receipt div { display: flex; flex-wrap: wrap; gap: 4px 9px; }
+.cs-quote-receipt dt { color: var(--pf-workspace-muted, #aaaab4); }
+.cs-quote-receipt dd { margin: 0; min-width: 0; }
+.cs-quote-fields {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 10px;
+}
+.cs-quote-wide { grid-column: 1 / -1; }
+.cs-quote-form label { display: grid; gap: 5px; align-content: start; min-width: 0; font-size: 13px; }
+.cs-quote-form :is(input, textarea) {
+  box-sizing: border-box; width: 100%; min-width: 0; min-height: 40px; padding: 7px 9px;
+  border: 1px solid var(--pf-workspace-line, var(--line)); border-radius: 6px;
+  color: var(--pf-workspace-text, var(--ink)); background: var(--pf-workspace-canvas, #141416); font: inherit;
+}
+.cs-quote-form textarea { resize: vertical; }
+.cs-quote-form input[type="date"] { color-scheme: dark; }
+.cs-quotes :is(input, textarea):focus-visible {
+  outline: 2px solid var(--pf-workspace-accent, #ff5a64); outline-offset: 2px;
+}
+.cs-quotes [role="alert"] { color: #ffa2a9; font-size: 13px; }
+
 .finance-expense-file-pick { position: relative; justify-items: start; }
 .finance-expense-file-pick input[type="file"] {
   position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; clip-path: inset(50%); overflow: hidden;
