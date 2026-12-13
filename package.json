@@ -110,7 +110,7 @@
     "test:customer-plan-switching": "node scripts/test-customer-plan-switching.mjs",
     "test:phantomplay-unlocked": "node scripts/test-phantomplay-unlocked-workspaces.mjs",
     "test:seatbelt-posture": "node scripts/test-seatbelt-posture.mjs && npm run test:seatbelt-posture --workspace @phantomforce/server",
-    "test:stripe-billing": "node scripts/test-stripe-billing.mjs && npm run test:stripe-billing --workspace @phantomforce/server",
+    "test:stripe-billing": "node scripts/test-stripe-billing.mjs && node scripts/test-stripe-webhook-gateway.mjs && npm run test:stripe-billing --workspace @phantomforce/server",
     "test:change-memory": "node scripts/guard-change-memory.mjs",
     "test:phantom-hunter": "npm run test:phantom-hunter --workspace @phantomforce/server && node scripts/test-phantom-hunter-ui.mjs",
     "test:admin-ui": "node scripts/test-admin-ui-system.mjs",

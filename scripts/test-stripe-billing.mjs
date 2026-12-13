@@ -9,6 +9,11 @@ const settings = read("app/js/settings.js");
 const schema = read("server/prisma/schema.prisma");
 const migration = read("server/prisma/migrations/20260722094500_stripe_billing/migration.sql");
 
+const rawBodyRegistration = server.indexOf("await app.register(fastifyRawBody,");
+const stripeWebhookRoute = server.indexOf('app.post("/billing/stripe/webhook"');
+assert(rawBodyRegistration >= 0 && rawBodyRegistration < stripeWebhookRoute,
+  "Fastify must register the raw body plugin before declaring the Stripe webhook route.");
+
 assert.match(server, /await app\.register\(fastifyRawBody,[\s\S]*encoding: false[\s\S]*runFirst: true/u,
   "Stripe webhook signatures require raw request bytes before parsing.");
 assert.match(server, /app\.post\("\/billing\/stripe\/webhook", \{ config: \{ rawBody: true \} \}/u,

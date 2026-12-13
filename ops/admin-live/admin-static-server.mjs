@@ -28,6 +28,8 @@ const repoRoot = path.resolve(argValue("--root", process.env.PF_ADMIN_REPO_ROOT 
 const port = Number(argValue("--port", process.env.PF_ADMIN_PORT || "5177"));
 const host = argValue("--host", process.env.PF_ADMIN_HOST || "127.0.0.1");
 const apiOrigin = argValue("--api", process.env.PF_ADMIN_API_ORIGIN || "http://127.0.0.1:5190").replace(/\/$/, "");
+const stripeWebhookPath = "/billing/stripe/webhook";
+const stripeWebhookBodyLimit = 1024 * 1024;
 const apiPort = (() => {
   try {
     const parsed = new URL(apiOrigin);
@@ -271,6 +273,11 @@ async function fileExists(filePath) {
   }
 }
 
+function isStripeWebhookPost(req) {
+  return req.method === "POST" && req.url === stripeWebhookPath
+    && /^app\.phantomforce\.online(?::443)?$/iu.test(req.headers.host || "");
+}
+
 function shouldProxy(urlPath) {
   return urlPath === "/api/public/chicagoshots/inquiries"
     || /^\/api\/public\/chicagoshots\/quick-booking(?:\/(?:slots|bookings|requests))?$/u.test(urlPath)
@@ -348,6 +355,7 @@ async function proxyToApi(req, res) {
   if (isMetricoolPublisherApiPath(apiPath) || isQuickBookingApiPath(apiPath)) {
     for (const [name, value] of Object.entries({ "cache-control": "private, no-store", "referrer-policy": "no-referrer", "x-content-type-options": "nosniff", "x-frame-options": "DENY", "content-security-policy": "default-src 'none'; sandbox" })) res.setHeader(name, value);
   }
+  const stripeWebhook = apiPath === stripeWebhookPath;
   const metaApi = apiPath.startsWith("/api/native-meta/");
   const publicWebsiteSignals = /^\/api\/public\/workspace-websites\/[A-Za-z0-9][A-Za-z0-9_.-]{0,79}\/[A-Za-z0-9_-]{43}\/(?:install\.js|events)$/u.test(apiPath);
   // Keep the collector's privacy policy on successful responses and errors.
@@ -358,8 +366,15 @@ async function proxyToApi(req, res) {
     // privacy, including when the API is unavailable.
     for (const [name,value] of Object.entries({"cache-control":"private, no-store","referrer-policy":"no-referrer","x-frame-options":"DENY","content-security-policy":"default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"})) res.setHeader(name,value);
   }
-  const bodyLimit = req.method === "POST" && /^\/api\/native-meta\/callbacks\/[1-9][0-9]{0,79}\/webhook$/u.test(apiPath) ? 8 * 1024 * 1024 : 6_000_000;
+  const metaWebhook = req.method === "POST" && /^\/api\/native-meta\/callbacks\/[1-9][0-9]{0,79}\/webhook$/u.test(apiPath);
+  const bodyLimit = stripeWebhook ? stripeWebhookBodyLimit : metaWebhook ? 8 * 1024 * 1024 : 6_000_000;
   const headers = { ...req.headers };
+  if (stripeWebhook) {
+    // The buffered body gets its own framing from fetch. Stripe needs only its signature and content type.
+    for (const name of Object.keys(headers)) {
+      if (name !== "stripe-signature" && name !== "content-type") delete headers[name];
+    }
+  }
   const originalHost = req.headers.host;
   if (originalHost) {
     headers["x-forwarded-host"] = originalHost;
@@ -368,7 +383,10 @@ async function proxyToApi(req, res) {
   delete headers.host;
   delete headers["content-length"];
 
-  const body = req.method === "GET" || req.method === "HEAD" ? undefined : await readRequestBody(req, bodyLimit).catch(() => null);
+  const declaredOversize = stripeWebhook && Number(req.headers["content-length"]) > bodyLimit;
+  const body = declaredOversize ? null
+    : req.method === "GET" || req.method === "HEAD" ? undefined
+      : await readRequestBody(req, bodyLimit).catch(() => null);
   if (body === null) {
     send(res, 413, JSON.stringify({ ok: false, error: "Request body is too large." }), "application/json; charset=utf-8");
     return;
@@ -378,6 +396,7 @@ async function proxyToApi(req, res) {
     method: req.method,
     headers,
     body,
+    ...(stripeWebhook ? { redirect: "error" } : {}),
   });
   const relay = async (upstream) => {
     const responseHeaders = { ...Object.fromEntries(upstream.headers), ...securityHeaders(), ...res.getHeaders() };
@@ -396,7 +415,8 @@ async function proxyToApi(req, res) {
   try {
     await relay(await forward());
   } catch (error) {
-    const recovered = await recoverAdminApi();
+    // Stripe retries unacknowledged delivery. A public callback cannot launch service recovery.
+    const recovered = !stripeWebhook && await recoverAdminApi();
     const safeToRetry = req.method === "GET" || req.method === "HEAD";
     if (recovered && safeToRetry) {
       try {
@@ -1128,7 +1148,7 @@ createServer(async (req, res) => {
     return;
   }
 
-  if (shouldProxy(urlPath)) {
+  if (shouldProxy(urlPath) || isStripeWebhookPost(req)) {
     await proxyToApi(req, res);
     return;
   }

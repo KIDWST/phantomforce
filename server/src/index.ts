@@ -4050,6 +4050,16 @@ app.post("/orgs/:orgId/billing/stripe/portal", async (request, reply) => {
   }
 });
 
+/* Stripe signatures are calculated over the exact request bytes. Capture a
+   Buffer only on the dedicated webhook route; every other JSON route keeps
+   Fastify's normal parser and memory profile. */
+await app.register(fastifyRawBody, {
+  field: "rawBody",
+  global: false,
+  encoding: false,
+  runFirst: true,
+});
+
 app.post("/billing/stripe/webhook", { config: { rawBody: true } }, async (request, reply) => {
   const rawBody = request.rawBody;
   const signatureHeader = request.headers["stripe-signature"];
@@ -7541,16 +7551,6 @@ app.get("/api/phantomplay", async (request, reply) => {
       provider_called: false,
     });
   }
-});
-
-/* Stripe signatures are calculated over the exact request bytes. Capture a
-   Buffer only on the dedicated webhook route; every other JSON route keeps
-   Fastify's normal parser and memory profile. */
-await app.register(fastifyRawBody, {
-  field: "rawBody",
-  global: false,
-  encoding: false,
-  runFirst: true,
 });
 
 app.get("/api/phantomplay/dev-mode/:gameId/source", async (request, reply) => {

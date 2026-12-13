@@ -29,13 +29,15 @@ Copy the commented Stripe block in `server/.env.example` into the actual server 
 - `STRIPE_WEBHOOK_SECRET` for the exact receiving endpoint
 - the `STRIPE_PRICE_*` values for the plans/intervals you sell
 
-Set the public webhook endpoint in Stripe to:
+Register the PhantomForce app's public webhook endpoint in Stripe Workbench.
 
 ```text
-https://admin.phantomforce.online/billing/stripe/webhook
+https://app.phantomforce.online/billing/stripe/webhook
 ```
 
-The reverse proxy must pass the untouched request body and `Stripe-Signature` header to the PhantomForce server. Subscribe that endpoint to:
+The app gateway forwards POST requests at this exact path, preserving the raw body and `Stripe-Signature` header for verification by the billing service. Use Stripe's test mode to verify the public delivery before configuring a live endpoint. [Stripe webhook delivery and signature checks](https://docs.stripe.com/events/manage-webhook-endpoints#signature-errors)
+
+Enable these events for this destination.
 
 - `checkout.session.completed`
 - `customer.subscription.created`

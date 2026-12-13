@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - Stripe webhook delivery.** The canonical app gateway forwards only the dedicated Stripe webhook POST to native signature verification, preserving its raw request body. The app registers raw capture before the webhook and keeps Checkout and plan-management authority unchanged.
+
 - **December 12, 2026 - One-click Studio summary (build307).** AI summary flips the card and starts analysis. Reopening the same report reuses its result. If a report is refreshing when the card opens, analysis starts once the current report is ready.
 
 - **December 12, 2026 - Studio summary recovery (build306).** Studio can bring up the existing guarded local AI listener on demand and uses a smaller prompt. It also rechecks the saved report and retries once when a connection revision changes during analysis.

@@ -19,6 +19,11 @@ const { requiresWrite, makePaywallPreHandler } = await import("../src/access/pay
 assert(requiresWrite("GET", "/client-access-workflow") === false, "GET is free (view)");
 assert(requiresWrite("HEAD", "/anything") === false, "HEAD is free");
 assert(requiresWrite("POST", "/auth/demo-login") === false, "login is free");
+assert(!requiresWrite("POST", "/billing/stripe/webhook"), "Stripe delivers signed requests without an app session");
+for (const method of ["PUT", "PATCH", "DELETE"]) assert(requiresWrite(method, "/billing/stripe/webhook"), "Only the Stripe delivery method reaches signature verification");
+for (const url of ["/billing/stripe/webhook/", "/billing/stripe/webhook?test=1", "/billing/stripe/webhook/other", "/orgs/example/billing/stripe/checkout-session"]) {
+  assert(requiresWrite("POST", url), "The Stripe signature route cannot exempt another billing request");
+}
 assert(requiresWrite("POST", "/api/public/chicagoshots/inquiries") === false, "public ChicagoShots inquiry intake is route-guarded");
 assert(requiresWrite("POST", "/api/public/chicagoshots/inquiries/anything") === true, "ChicagoShots public intake exemption is exact");
 assert(!requiresWrite("POST", "/api/public/chicagoshots/quick-booking/bookings"), "Exact public booking reaches its availability and receipt boundary");
