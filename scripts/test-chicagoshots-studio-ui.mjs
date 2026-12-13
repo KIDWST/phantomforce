@@ -92,18 +92,19 @@ run(`
   wire(inboxRoot);
 `);
 
-assert.match(run("websiteInboxMarkup({ inquiries: { new: 0, recent: [] } })"), /No website inquiries yet/u);
-assert.match(run("websiteInboxMarkup({})"), /website inbox is unavailable/u);
+assert.equal(run("websiteInboxMarkup({ inquiries: { new: 0, recent: [] } })"), "");
+assert.match(run("websiteInboxMarkup({})"), /Earlier website inquiries are unavailable/u);
 run('const verifiedSite = { ok: true, tenant_id: TENANT_ID, visit_sessions: 0, page_views: 0, cta_clicks: 0, inquiry_starts: 0, inquiry_submissions: 0 }');
 assert.match(run('siteMarkup(verifiedSite)'), /Page views<\/dt><dd>0/u);
 const traffic = run('siteMarkup({ ...verifiedSite, page_views: 15, inquiry_starts: 4, sources: { google: 9, facebook: 6, unrecognized: 7 } })');
 assert.match(traffic, /Page views<\/dt><dd>15[\s\S]*Forms started<\/dt><dd>4[\s\S]*Google[\s\S]*Facebook/u);
 assert.doesNotMatch(traffic, /unrecognized/u);
-assert.match(run('metricsMarkup({ inquiries: { new: 0 } })'), /New website inquiries<\/span><strong>0[\s\S]*Active projects<\/span><strong>—/u);
+assert.match(run('metricsMarkup({ inquiries: { new: 8 }, newWebsiteRequests: 0 })'), /data-open-ws="business-bookings">\s*<span>New website requests<\/span><strong>0[\s\S]*Active projects<\/span><strong>—/u);
+assert.match(run('metricsMarkup({ inquiries: { new: 8 } })'), /New website requests<\/span><strong>—<\/strong>\s*<small>Unavailable<\/small>/u);
 const metricool = run("socialMarkup({ socials: { available: true, connected: 0, total: 7, providers: [{ name: 'Unlinked native account' }] } })");
 assert.match(metricool, /Publish with Metricool[\s\S]*data-cs-open-publishing[\s\S]*data-cs-open-social/u);
 assert.doesNotMatch(metricool, /0 \/ 7|Unlinked native account|data-cs-connect/u, 'Native inventory cannot appear as the Metricool account list.');
-assert.match(run("websiteInboxMarkup(studioState.data)"), /Elite &lt;sports&gt;[\s\S]*Requested date[\s\S]*Chicago[\s\S]*Add to CRM[\s\S]*In CRM/u);
+assert.match(run("websiteInboxMarkup(studioState.data)"), /Earlier website inquiries[\s\S]*Elite &lt;sports&gt;[\s\S]*Requested date[\s\S]*Chicago[\s\S]*Add to CRM[\s\S]*In CRM/u);
 assert.doesNotMatch(run("websiteInboxMarkup({ inquiries: { ...inbox, can_add_to_crm: false } })"), /data-cs-inquiry-add/u);
 assert.equal(run('inquiryPriority(unlinked, calendarDay("2026-11-28"))'), 0);
 assert.equal(run('inquiryPriority({ ...unlinked, eventDate: "2026-02-29" }, calendarDay("2026-11-28"))'), 1);

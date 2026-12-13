@@ -60,6 +60,9 @@ const websiteActivityDays=Array.from({length:14},(_,index)=>({
  counts:{page_view:index<7?10:20,cta_click:index<7?2:3,inquiry_start:index>=7?1:0,inquiry_submit:index===13?2:0},
 }));
 let websiteMetricsMode='full';
+const websiteRequestSummaryPath='/api/business-workspaces/project-booking/summary';
+const websiteRequestListPath='/api/business-workspaces/project-booking/submissions';
+let websiteRequestSummaryMode='new';
 const projectOutcomesPath='/api/business-workspaces/chicagoshots/project-outcomes';
 const projectOutcomesPrivate={
   name:'Synthetic private outcome customer',
@@ -1351,6 +1354,24 @@ const server=createServer((req,res)=>{
    ok:true,tenant_id:tenant,crm:{summary:{contacts_total:31,organizations_total:24,open_pipeline_value:12100,
      follow_ups_due_or_ready:5,follow_ups_overdue:2}},inquiries:{new:3,total:8,recent:[]},approvals:{pending_total:2},
  });
+ if(operatingOverview&&u.pathname===websiteRequestSummaryPath){
+   entry.scopedWebsiteRequestRead=scope===scopes[0]&&req.method==='GET'&&
+     req.headers['x-phantomforce-business']===workflowTenant&&
+     req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner';
+   if(!entry.scopedWebsiteRequestRead||websiteRequestSummaryMode==='denied'){
+     return json(403,{ok:false,error:'synthetic_request_scope_required'});
+   }
+   if(websiteRequestSummaryMode==='unavailable'){
+     return json(503,{ok:false,error:'synthetic_request_source_unavailable'});
+   }
+   return ok({
+     ok:true,tenant_id:tenant,canManage:true,
+     counts:{newSubmissions:websiteRequestSummaryMode==='reviewing'?0:1,totalSubmissions:1},
+   });
+ }
+ if(operatingOverview&&u.pathname===websiteRequestListPath&&scope===scopes[0]&&tenant===workflowTenant){
+   return ok(projectFixture());
+ }
  if(operatingOverview&&u.pathname===websiteMetricsPath){
    entry.scopedWebsiteRead=scope===scopes[0]&&req.method==='GET'&&req.headers['x-phantomforce-business']===workflowTenant&&
      req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner';
@@ -2531,6 +2552,7 @@ try{
   const scope='chicagoshots-owner',beforeErrors=pageErrors.length,beforeJobReport=calls.length;
   multipleProjectDrafts=width===1440;
   websiteMetricsMode='full';
+  websiteRequestSummaryMode='new';
   dueDeliveryFeed='ready';
   dueDeliveryWrongParent=false;
   clientDeliverySource='ready';
@@ -2551,6 +2573,40 @@ try{
   await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope});
   await until("location.hash==='#page/chicagoshots'&&document.querySelector('.cs-growth-card')?.innerText.includes('+20%')&&document.querySelector('.cs-site-panel')?.innerText.includes('123')&&document.querySelector('.cs-metrics')?.innerText.includes('2 overdue')",'Studio Home did not load its scoped source summaries');
   assert.ok(await evaluate("document.querySelector('.cs-site-sources')?.innerText.includes('Google')"));
+  const requestsTile='.cs-metrics [data-open-ws="business-bookings"]';
+  const requestsTileNode=`document.querySelector(${JSON.stringify(requestsTile)})`;
+  const requestsTileCount=`${requestsTileNode}?.querySelector('strong')?.textContent`;
+  await until(`${requestsTileNode}?.textContent.includes('New website requests')&&${requestsTileCount}==='1'`,
+    'Studio counts the one new saved request instead of the three legacy inquiries');
+  const requestReads=()=>calls.slice(beforeJobReport).filter(call=>call.path===websiteRequestSummaryPath);
+  const refreshRequests=async (state,count,label)=>{
+    const before=requestReads().length;
+    websiteRequestSummaryMode=state;
+    await click('[data-cs-refresh]');
+    await until(`${requestsTileCount}===${JSON.stringify(count)}&&document.querySelector('[data-cs-refresh]:not(:disabled)')`,label);
+    assert.equal(requestReads().length,before+1,'Each Studio refresh reads the current request summary once');
+  };
+  await refreshRequests('reviewing','0','A saved request in review leaves a verified zero new request count');
+  await refreshRequests('unavailable','—','A failed native read clears the old count without substituting legacy inquiries');
+  assert.ok(await evaluate("!!document.querySelector('.cs-growth-card')&&document.querySelector('.cs-metrics')?.textContent.includes('2 overdue')"),
+    'Request source failure preserves independent social and CRM content');
+  await refreshRequests('denied','—','Restricted request access leaves a dash without closing Studio');
+  await refreshRequests('new','1','A later authorized refresh restores the new website request count');
+  assert.ok(requestReads().every(call=>call.scopedWebsiteRequestRead),'The summary uses only scoped, authenticated GETs');
+  const beforeOpenRequests=calls.length;
+  await click(requestsTile);
+  const firstSavedRequest=`document.querySelector('[data-prd-open="${requestFixtureId}"]')`;
+  await until(`location.hash==='#page/business-bookings'&&${firstSavedRequest}?.textContent.includes('Synthetic client')`,
+    'The Studio total leads straight to the original saved request desk');
+  assert.ok(calls.slice(beforeOpenRequests).some(call=>call.path===websiteRequestListPath&&call.method==='GET'&&call.tenant===workflowTenant),
+    'Opening Requests loads the scoped native list');
+  assert.ok(calls.slice(beforeOpenRequests).every(call=>!call.path.startsWith('/api/business-workspaces/project-booking')||call.method==='GET'),
+    'Opening Requests does not change any saved requests');
+  results.push({scope,width,route:'business-bookings',scenario:'studio-website-requests',health:'passed',
+    screenshot:await capture('studio-website-requests-'+width)});
+  await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope+'#page/chicagoshots'});
+  await until(`location.hash==='#page/chicagoshots'&&${requestsTileCount}==='1'&&document.querySelector('[data-cs-refresh]:not(:disabled)')`,
+    'Reopening Studio reloads the scoped summary');
   const websitePanel="document.querySelector('.cs-site-panel')";
   const websiteActivity="document.querySelector('[data-cs-website-activity]')";
   const websiteDaily="document.querySelector('[data-cs-website-daily]')";

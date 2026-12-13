@@ -18,6 +18,7 @@ const app = Fastify({ logger: false });
 app.addHook("onSend", async request => { if (revokeAtSend && request.url.startsWith(privatePath)) { revokeAtSend = false; role = "member"; }
   if (changeAtSend) { changeAtSend = false; await store.transaction(null, "pause", async tx => { await tx.save({ ...tx.doc, published: { ...tx.doc.published, enabled: !tx.doc.published.enabled } }); }); } });
 registerProjectBookingRoutes(app, { root, encryption, calendar: { root: join(root, "calendar"), encryption, environmentConfiguration: () => null, authorizeStanding: async () => entitlement }, now: () => now, authorize: (request, reply) => { if (request.headers.authorization === "Bearer synthetic-auth") return structuredClone(session); reply.code(401).send({ ok: false, code: "AUTH_REQUIRED" }); return undefined; }, loadCurrentSession: load, canWrite: async () => entitlement });
+const summaryPath = privatePath + "/summary";
 const publicHeaders = { origin: "https://chicagoshots.com", "content-type": "application/json", "sec-fetch-site": "cross-site" }, privateHeaders = { origin: "https://app.phantomforce.online", authorization: "Bearer synthetic-auth", "content-type": "application/json", "x-phantomforce-business": actor.tenantId, "x-phantomforce-session": actor.authSessionId };
 let checks = 0; const check = (v: unknown, label: string) => { assert(v, label); checks++; };
 try {
@@ -25,6 +26,11 @@ try {
   check(!r.body.includes("call") && !r.body.includes("durationMinutes") && !r.body.includes("accessToken"), "public project form never exposes call/provider model");
   check(r.headers["cache-control"] === "no-store" && r.headers["referrer-policy"] === "no-referrer", "public form privacy headers");
   check(!(await readdir(root)).some(n => n.endsWith(".json")), "public GET doesn't initialize document");
+  r = await app.inject({ url: summaryPath, headers: privateHeaders });
+  assert.deepEqual(r.json(), { ok: true, tenant_id: actor.tenantId, canManage: true, counts: { newSubmissions: 0, totalSubmissions: 0 } }); checks++;
+  check(r.statusCode === 200 && r.headers["cache-control"] === "private, no-store" && r.headers["x-content-type-options"] === "nosniff",
+    "verified empty request count stays private and uncacheable");
+  check(!(await readdir(root)).some(n => n.endsWith(".json")), "empty summary read doesn't initialize the journal");
   r = await app.inject({ method: "OPTIONS", url: publicPath + "/submissions", headers: { origin: "https://chicagoshots.com" } }); check(r.statusCode === 204, "exact site preflight permitted");
   const body = { idempotencyKey: "synthetic-http-project", formId: config.form.formId, formVersion: config.form.version, formDigest: config.form.digest, answers: { project_type: "Sports or athlete", project_brief: "A synthetic game-day brief with interviews and a highlight film.", name: "Private synthetic client", email: "private@example.test", date_start: "2027-01-02", date_end: "2027-01-03" }, website: "", startedAt: now - 10000, attribution: { campaignTag: "winter_sports", utmCampaign: "fallback_campaign", utmSource: "instagram", utmMedium: "social", landingUrl: "https://www.chicagoshots.com/sports/index.html?private=hidden#editor", referrerUrl: "https://instagram.com/private/path" } };
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: { ...publicHeaders, origin: "https://evil.example" }, payload: body }); check(r.statusCode === 403, "unknown public origin denied");
@@ -34,6 +40,15 @@ try {
   check(!r.body.includes("sourceEvidence") && !r.body.includes("winter_sports") && !r.body.includes("instagram"), "public receipt does not disclose attribution");
   const filename = join(root, (await readdir(root)).find(n => /^project-booking_.*\.json$/u.test(n))!), bytes = await readFile(filename);
   check(!bytes.toString().includes(body.answers.email), "actual HTTP write encrypted");
+  r = await app.inject({ url: summaryPath });
+  check(r.statusCode === 401 && !Object.hasOwn(r.json(), "counts"), "summary requires an authenticated manager");
+  r = await app.inject({ url: summaryPath, headers: { ...privateHeaders, "x-phantomforce-business": "other" } });
+  check(r.statusCode === 403 && !Object.hasOwn(r.json(), "counts"), "summary rejects mismatched workspace");
+  r = await app.inject({ url: summaryPath + "?offset=1", headers: privateHeaders });
+  check(r.statusCode === 400 && !Object.hasOwn(r.json(), "counts"), "summary rejects a paginated read");
+  r = await app.inject({ url: summaryPath, headers: privateHeaders });
+  assert.deepEqual(r.json(), { ok: true, tenant_id: actor.tenantId, canManage: true, counts: { newSubmissions: 1, totalSubmissions: 1 } }); checks++;
+  check(r.statusCode === 200 && (await readFile(filename)).equals(bytes), "new request count returns only counts and leaves the journal unchanged");
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: { ...body, startedAt: now - 172800000 } }); check(r.statusCode === 200 && r.json().submission.id === receipt.submission.id && (await readFile(filename)).equals(bytes), "exact old HTTP retry preserves original receipt and bytes");
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: { ...body, answers: { ...body.answers, project_brief: "Changed brief" } } }); check(r.statusCode === 409 && r.json().code === "PROJECT_BOOKING_CONFLICT", "meaningful edited retry conflicts");
   r = await app.inject({ url: privatePath }); check(r.statusCode === 401 && !r.body.includes(body.answers.name), "anonymous manager read denied");
@@ -55,7 +70,11 @@ try {
   const paused = await ui.pause(false, published.version); r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: { ...body, idempotencyKey: "new-paused-http-schema" } }); check(r.statusCode === 409 && r.json().code === "PROJECT_BOOKING_PAUSED", "explicit pause rejects new work");
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: body }); check(r.statusCode === 200 && r.json().submission.id === id, "saved original receipt survives edited paused form");
   r = await app.inject({ method: "POST", url: privatePath + "/submissions/" + id + "/status", headers: privateHeaders, payload: { expectedVersion: 1, requestId: randomBytes(32).toString("base64url"), stage: "booked" } }); check(r.statusCode === 409 && r.json().code === "PROJECT_BOOKING_CALENDAR_REQUIRED", "calendar-unverified bookings fail closed");
-  const staged = await ui.stage(id, { expectedVersion: 1, requestId: randomBytes(32).toString("base64url"), stage: "qualified" }); check(staged.submissions.find((s: any) => s.id === id).stage === "qualified", "actual owner records review stage without reserving dates");
+  const reviewed = await ui.stage(id, { expectedVersion: 1, requestId: randomBytes(32).toString("base64url"), stage: "reviewing" });
+  check(reviewed.submissions.find((s: any) => s.id === id).stage === "reviewing", "original request moved into review");
+  r = await app.inject({ url: summaryPath, headers: privateHeaders });
+  assert.deepEqual(r.json().counts, { newSubmissions: 0, totalSubmissions: 1 }); checks++;
+  const staged = await ui.stage(id, { expectedVersion: 2, requestId: randomBytes(32).toString("base64url"), stage: "qualified" }); check(staged.submissions.find((s: any) => s.id === id).stage === "qualified", "actual owner records review stage without reserving dates");
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: body }); check(r.json().submission.status === "requested" && !r.body.includes("booked"), "manual owner stage never turns original public receipt into provider confirmation");
   role = "member"; r = await app.inject({ url: privatePath, headers: privateHeaders }); check(r.statusCode === 403 && !r.body.includes(body.answers.email), "current role revocation purges private list"); role = "owner";
   revokeAtSend = true; r = await app.inject({ url: privatePath + "/submissions/" + id, headers: privateHeaders }); check(r.statusCode === 403 && !r.body.includes(body.answers.project_brief) && !r.body.includes("winter_sports"), "late role revocation blocks already-read full brief and source evidence"); role = "owner";
@@ -63,11 +82,19 @@ try {
   await ui.load(); entitlement = false; r = await app.inject({ url: privatePath, headers: privateHeaders }); check(r.statusCode === 200 && !r.json().canManage, "current manager read remains available without write entitlement");
   r = await app.inject({ method: "POST", url: privatePath + "/pause", headers: privateHeaders, payload: { expectedVersion: paused.version, enabled: true } }); check(r.statusCode === 403, "removed write entitlement cannot mutate"); entitlement = true;
   r = await app.inject({ method: "POST", url: privatePath + "/pause", headers: { ...privateHeaders, origin: "https://evil.example" }, payload: { expectedVersion: paused.version, enabled: true } }); check(r.statusCode === 403, "private origin guard retained");
+  role = "member";
+  r = await app.inject({ url: summaryPath, headers: privateHeaders });
+  check(r.statusCode === 403 && !Object.hasOwn(r.json(), "counts"), "read-only membership cannot see request counts");
+  role = "owner";
+  revokeAtSend = true;
+  r = await app.inject({ url: summaryPath, headers: privateHeaders });
+  check(r.statusCode === 403 && !Object.hasOwn(r.json(), "counts"), "late role change withholds counts already read");
+  role = "owner";
   const projection = createProjectBookingProjections({ root, encryption, now: () => now, loadCurrentSession: load }).inboxFactory(actor), inbox = await projection.read(); check(inbox.items.length === 1 && inbox.items[0].source === "native-project-booking" && inbox.items[0].categoryId === "inquiries" && inbox.items[0].status === "waiting", "actual request-actor Inbox previews canonical manual stage");
   check(inbox.items[0].readOnlySource && await projection.triage(inbox.items[0].id, {}) === null, "generic Inbox never writes duplicate project body or stage");
   const sourceFence = await projection.prepareView!(inbox); role = "member"; await assert.rejects(() => projection.prepareView!(inbox)); checks++; role = "owner";
   changeAtSend = true; r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: { ...body, idempotencyKey: "unknown-after-save", formVersion: published.published.version, formDigest: published.published.digest } });
-  // The head hook toggles back on only AFTER this paused submit; get current form then exercise committed response race.
+  // The first submission commits before the hook pauses the form. Reopen it before the next response race.
   const enabledNow = (await app.inject({ url: publicPath })).json().form;
   if (!enabledNow.enabled) { const state = (await app.inject({ url: privatePath, headers: privateHeaders })).json(); await app.inject({ method: "POST", url: privatePath + "/pause", headers: privateHeaders, payload: { expectedVersion: state.version, enabled: true } }); }
   const fresh = (await app.inject({ url: publicPath })).json().form, uncertain = { ...body, idempotencyKey: "committed-before-response-race", formVersion: fresh.version, formDigest: fresh.digest };
@@ -119,6 +146,32 @@ try {
     }
   }
   check((await readFile(filename)).equals(fixtureBytes), "all source evidence fixture reads leave booking custody unchanged");
+  await store.transaction(actor, "submit", async tx => {
+    const original = tx.doc.submissions.find(row => row.id === fixtureIds.get("legacy-no-source"));
+    assert(original);
+    const additional = Array.from({ length: 101 }, (_, index) => ({
+      ...original,
+      id: randomBytes(32).toString("base64url"),
+      keyHash: randomBytes(32).toString("hex"),
+      createdAt: new Date(now + 1000 * (index + 1)).toISOString(),
+    }));
+    await tx.save({ ...tx.doc, submissions: [...tx.doc.submissions, ...additional] });
+  });
+  const expandedRows = await app.inject({ url: privatePath + "/submissions", headers: privateHeaders });
+  check(expandedRows.json().counts.returnedSubmissions === 100 && expandedRows.json().counts.nextOffset === 100,
+    "native request list remains paginated");
+  const requestedCount = cases.length + 101 + 2; // Source cases, seeded requests, and two submissions that committed before response races.
+  role = "admin";
+  entitlement = false;
+  r = await app.inject({ url: summaryPath, headers: privateHeaders });
+  assert.deepEqual(r.json(), { ok: true, tenant_id: actor.tenantId, canManage: false, counts: { newSubmissions: requestedCount, totalSubmissions: requestedCount + 1 } }); checks++;
+  check(r.statusCode === 200, "manager can verify counts beyond the first page with read access");
+  changeAtSend = true;
+  r = await app.inject({ url: summaryPath, headers: privateHeaders });
+  check(r.statusCode === 409 && r.json().code === "PROJECT_BOOKING_VIEW_CHANGED" && !Object.hasOwn(r.json(), "counts"),
+    "late source revision withholds stale counts");
+  role = "owner";
+  entitlement = true;
   const siteSource = process.env.PHANTOMFORCE_CHICAGOSHOTS_PROJECT_SOURCE;
   if (siteSource) { const site = await import("data:text/javascript;base64," + Buffer.from(await readFile(siteSource, "utf8")).toString("base64")); check(site.parseProjectBookingForm(config).digest === config.form.digest, "actual website parser accepts real published schema"); check(site.parseProjectBookingReceipt(receipt, config.form.version).status === "requested", "actual website parser accepts real private acknowledgement DTO"); }
   ui.destroy(); console.log(`PASS ${checks} project-form HTTP/actual-client/Inbox checks${siteSource ? " including ChicagoShots public parser bridge" : ""}; synthetic inject only.`);

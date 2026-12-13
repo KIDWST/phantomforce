@@ -68,6 +68,15 @@ export function createProjectBookingService(options: { store: ProjectBookingStor
   }
   const receipt = (tx: Tx, doc: ProjectBookingDocument, row: ProjectSubmission, replayed: boolean) => issue(tx, doc, { received: true, submission: { id: row.id, status: row.status, createdAt: row.createdAt, formVersion: row.formVersion }, message: row.formSnapshot.successMessage, replayed });
   return {
+    summary: (actor: ProjectBookingActor) => store.transaction(actor, "read", tx => {
+      const submissions = tx.doc.submissions;
+      return issue(tx, tx.doc, {
+        counts: {
+          newSubmissions: submissions.filter(submission => submission.stage === "new").length,
+          totalSubmissions: submissions.length,
+        },
+      });
+    }),
     status: (actor: ProjectBookingActor, offset = 0) => store.transaction(actor, "read", tx => issue(tx, tx.doc, status(tx.doc, z.number().int().min(0).max(1000).parse(offset)))),
     publicForm: () => store.transaction(null, "read", tx => issue(tx, tx.doc, { form: tx.doc.published })),
     detail: (actor: ProjectBookingActor, rawId: string) => { const id = ProjectOpaque.parse(rawId); return store.transaction(actor, "read", tx => { const row = tx.doc.submissions.find(s => s.id === id); if (!row) fail("PROJECT_BOOKING_NOT_FOUND", 404);

@@ -1,14 +1,14 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261213-362";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261213-362";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261213-362";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261213-362";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-362";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261213-362";
-import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261213-362";
-import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261213-362";
-import { mountChicagoShotsProjectOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261213-362";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-362";
-import { renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261213-362";
+import { currentWs, session } from "./store.js?v=phantom-live-20261213-363";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261213-363";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261213-363";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261213-363";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-363";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261213-363";
+import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261213-363";
+import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261213-363";
+import { mountChicagoShotsProjectOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261213-363";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-363";
+import { renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261213-363";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -369,23 +369,33 @@ async function loadStudio(force = false) {
   const sequence = ++lease.sequence;
   if (!sameWorkspace) inquiryCrmStates.clear();
   const crmStatesAtLoad = new Map(inquiryCrmStates);
-  studioState = { ...studioState, workspace, status: "loading", error: "" };
+  const previousData = sameWorkspace ? studioState.data : null;
+  studioState = { ...studioState, workspace, status: "loading", data: { ...previousData, newWebsiteRequests: null }, error: "" };
   rerender();
   try {
-    const [desk, websiteResult, productionResult] = await Promise.allSettled([
+    const [desk, websiteResult, productionResult, requestSummaryResult] = await Promise.allSettled([
       api("/phantom-ai/ops/chicagoshots/studio?limit=12"),
       api("/phantom-ai/ops/chicagoshots/website-metrics"),
       api("/api/business-workspaces/records", {
         headers: { "x-phantomforce-business": workspace },
         signal: AbortSignal.timeout(10_000),
       }),
+      api("/api/business-workspaces/project-booking/summary", {
+        preserveOnForbidden: true,
+        signal: AbortSignal.timeout(8_000),
+      }),
     ]);
     if (!studioCurrent(lease) || sequence !== lease.sequence) return;
     const website = websiteResult.status === 'fulfilled' ? websiteResult.value : null;
     const production = productionResult.status === 'fulfilled' ? productionResult.value : null;
+    const requestSummary = requestSummaryResult.status === "fulfilled" ? requestSummaryResult.value : null;
+    const requestCounts = requestSummary?.counts;
+    const newWebsiteRequests = requestSummary?.ok === true && requestSummary.tenant_id === workspace
+      && measuredCount(requestCounts?.newSubmissions) && measuredCount(requestCounts.totalSubmissions)
+      && requestCounts.newSubmissions <= requestCounts.totalSubmissions ? requestCounts.newSubmissions : null;
     if (desk.status !== 'fulfilled') {
-      if (productionRecords(production, workspace) || website?.ok) {
-        studioState = { ...studioState, status: 'partial', data: { production, website }, error: 'Some Studio sources are unavailable.' };
+      if (productionRecords(production, workspace) || website?.ok || measuredCount(newWebsiteRequests)) {
+        studioState = { ...studioState, status: 'partial', data: { production, website, newWebsiteRequests }, error: 'Some Studio sources are unavailable.' };
         rerender();
         return;
       }
@@ -394,6 +404,7 @@ async function loadStudio(force = false) {
     const data = desk.value;
     data.website = website;
     data.production = production;
+    data.newWebsiteRequests = newWebsiteRequests;
     for (const [id, state] of crmStatesAtLoad) {
       if (!state.pending && inquiryCrmStates.get(id) === state) inquiryCrmStates.delete(id);
     }
@@ -648,7 +659,7 @@ function metricsMarkup(data) {
   const records = productionRecords(data.production, studioState.workspace);
   const active = records?.filter(record => record.kind === "project" && ACTIVE_PROJECT.has(record.status)).length;
   const metrics = [
-    { label: "New website inquiries", value: data.inquiries?.new, detail: data.inquiries?.total === 200 ? "From the latest 200 inquiries" : "Awaiting review", route: "comms" },
+    { label: "New website requests", value: data.newWebsiteRequests, detail: "Awaiting review", route: "business-bookings" },
     { label: "Active projects", value: active, detail: "Briefing through review", route: "business-projects" },
     { label: "Follow-ups due", value: crm?.follow_ups_due_or_ready, detail: measuredCount(crm?.follow_ups_overdue) ? displayCount(crm.follow_ups_overdue) + " overdue · NexProspex" : "NexProspex", route: "leads" },
     { label: "Pending approvals", value: data.approvals?.pending_total, detail: "Awaiting a decision", route: "automation" },
@@ -757,19 +768,20 @@ function inquiryRowMarkup(inquiry, canAdd, today) {
 function websiteInboxMarkup(data) {
   const inbox = data.inquiries;
   const available = Array.isArray(inbox?.recent);
+  if (available && inbox.recent.length === 0) return "";
   const today = calendarDay(chicagoDay.format(new Date()));
   const inquiries = available ? [...inbox.recent].sort((a, b) => inquiryPriority(a, today) - inquiryPriority(b, today)) : [];
   const newCount = inbox?.new;
   return `
     <section class="cs-inbox" aria-labelledby="cs-inbox-title" data-cs-inbox>
       <header class="cs-inbox-head">
-        <div><p class="cs-eyebrow">CHICAGOSHOTS.COM</p><h2 id="cs-inbox-title">Website inquiries</h2></div>
+        <div><p class="cs-eyebrow">CHICAGOSHOTS.COM</p><h2 id="cs-inbox-title">Earlier website inquiries</h2></div>
         ${available && Number.isInteger(newCount) ? `<p class="cs-inbox-count"><b>${newCount.toLocaleString()}</b> new ${newCount === 1 ? "request" : "requests"}</p>` : ""}
         <button class="cs-button" type="button" data-cs-inbox-crm>Open CRM</button>
       </header>
       ${inquiries.length
         ? `<ol class="cs-inquiry-list">${inquiries.map((inquiry) => inquiryRowMarkup(inquiry, inbox.can_add_to_crm === true, today)).join("")}</ol>`
-        : `<p class="cs-inbox-empty">${available ? "No website inquiries yet. Requests from your contact form will appear here." : "The website inbox is unavailable. Refresh to try again."}</p>`}
+        : `<p class="cs-inbox-empty">Earlier website inquiries are unavailable. Refresh to try again.</p>`}
     </section>`;
 }
 

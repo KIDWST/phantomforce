@@ -70,6 +70,10 @@ export function registerProjectBookingRoutes(app: FastifyInstance, options: Proj
   };
   const privateRoute = (mutation: boolean, work: (ctx: NonNullable<Awaited<ReturnType<typeof context>>>, request: FastifyRequest) => Promise<object>) => async (request: FastifyRequest, reply: FastifyReply) => { try { const ctx = await context(request, reply, mutation); if (!ctx) return reply; const value = await work(ctx, request); return capture(request, ctx.service, value, { tenant_id: ctx.actor.tenantId, canManage: ctx.canManage }, ctx.authority); } catch (error) { return failure(error, reply); } };
   app.get(PROJECT_BOOKING_PRIVATE_PATH, {logLevel:"silent",onSend},privateRoute(false,({service,actor},r)=>{empty.parse(r.query);return service.status(actor);}));
+  app.get(PROJECT_BOOKING_PRIVATE_PATH + "/summary", { logLevel: "silent", onSend }, privateRoute(false, ({ service, actor }, request) => {
+    empty.parse(request.query);
+    return service.summary(actor);
+  }));
   app.get(PROJECT_BOOKING_PRIVATE_PATH+"/submissions",{logLevel:"silent",onSend},privateRoute(false,({service,actor},r)=>{const q=z.object({offset:z.coerce.number().int().min(0).max(1000).default(0)}).strict().parse(r.query);return service.status(actor,q.offset);}));
   app.get(PROJECT_BOOKING_PRIVATE_PATH+"/submissions/:id",{logLevel:"silent",onSend},privateRoute(false,({service,actor},r)=>{empty.parse(r.query);return service.detail(actor,z.object({id:ProjectOpaque}).strict().parse(r.params).id);}));
   app.post(PROJECT_BOOKING_PRIVATE_PATH+"/draft",{logLevel:"silent",bodyLimit:327680,onSend},privateRoute(true,({service,actor},r)=>{empty.parse(r.query);const b=z.object({expectedVersion:version,form:ProjectFormDefinitionSchema}).strict().parse(r.body);return service.draft(actor,b.expectedVersion,b.form);}));

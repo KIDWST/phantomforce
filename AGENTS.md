@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - ChicagoShots Studio website request count (build363).** Studio counts new entries from the current project booking form and opens Requests. Earlier form records remain accessible in Studio.
+
 - **December 13, 2026 - ChicagoShots website request source (build362).** Requests shows the saved campaign and website source when reported. Campaign search works on the loaded page.
 - **December 13, 2026 - ChicagoShots CRM pitch drafts (build361).** New and Follow-up leads can copy a ChicagoShots project pitch. Copying leaves the recorded lead stage unchanged.
 - **December 13, 2026 - ChicagoShots clients from website requests (build360).** Review the submitted contact and save or match a client from the request. The existing project draft selects the exact verified ChicagoShots client.
