@@ -1,4 +1,5 @@
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-369";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-370";
+import { sameQuoteProjectSource } from "./proposalpipeline.js?v=phantom-live-20261213-370";
 
 const mounts = new WeakMap();
 const MAX_MINOR = 100_000_000;
@@ -116,6 +117,10 @@ function scopeMarkup(terms) {
   return items ? `<ul class="cs-quote-scope">${items}</ul>` : "";
 }
 
+function projectMarkup(source) {
+  return source ? `<p data-cs-quote-project>Job · ${escape(source.title)}</p>` : "";
+}
+
 function cardMarkup(quote, locked, invoiceEnabled) {
   const terms = quoteTerms(quote);
   const receipt = acceptance(quote);
@@ -123,6 +128,7 @@ function cardMarkup(quote, locked, invoiceEnabled) {
   return `<article class="cs-quote-card" data-cs-quote-id="${id}">
     <div class="cs-quote-top"><div><h4>${escape(terms.client)}</h4><p>${escape(quoteStatus(quote, receipt))}${terms.versionNumber ? ` · Version ${escape(terms.versionNumber)}` : ""}</p></div>
       <strong>${escape(amountLabel(terms))}</strong></div>
+    ${projectMarkup(quote.projectSource)}
     ${terms.contact && terms.contact !== terms.client ? `<p>Contact · ${escape(terms.contact)}</p>` : ""}
     ${scopeMarkup(terms)}
     ${terms.timeline && terms.timeline !== "Timeline not set." ? `<p>Timing · ${escape(terms.timeline)}</p>` : ""}
@@ -141,6 +147,16 @@ function formMarkup(pane, busy, error) {
   if (pane.kind === "invoice") return invoiceDraftMarkup(pane, busy, error);
   const disabled = busy || pane.attempt ? "disabled" : "";
   const alert = error ? `<p role="alert">${escape(error)}</p>` : "";
+  if (pane.kind === "project") {
+    return `<section class="cs-quote-form" data-cs-quote-project-load aria-label="New quote from a job" aria-busy="${busy}">
+      <h4>New quote from a job</h4>
+      ${busy ? '<p role="status">Checking the saved job and client…</p>' : alert}
+      <div class="cs-quote-actions">
+        <button type="button" class="btn" data-cs-quote-project-reload ${disabled}>Reload saved job</button>
+        <button type="button" class="btn btn-quiet" data-cs-quote-cancel ${disabled}>Cancel</button>
+      </div>
+    </section>`;
+  }
   const accepting = pane.kind === "accept";
   const label = busy ? "Saving…" : pane.attempt ? "Retry exact save" : accepting ? "Save acceptance" : "Save quote";
   const actions = `<div class="cs-quote-actions">
@@ -153,6 +169,7 @@ function formMarkup(pane, busy, error) {
     return `<form class="cs-quote-form" data-cs-quote-accept-form aria-label="Record quote acceptance" aria-busy="${busy}">
       <h4>Record acceptance</h4>
       <p>${escape(version.client)} · Version ${escape(version.versionNumber)} · <strong>${escape(amountLabel(version))}</strong></p>
+      ${projectMarkup(pane.projectSource)}
       ${version.contact && version.contact !== version.client ? `<p>Contact · ${escape(version.contact)}</p>` : ""}
       ${scopeMarkup(version)}
       ${version.timeline && version.timeline !== "Timeline not set." ? `<p>Timing · ${escape(version.timeline)}</p>` : ""}
@@ -163,11 +180,13 @@ function formMarkup(pane, busy, error) {
       ${alert}${actions}
     </form>`;
   }
-  return `<form class="cs-quote-form" data-cs-quote-form aria-label="${pane.kind === "create" ? "New quote" : "Edit quote"}" aria-busy="${busy}">
+  const readonly = pane.projectSource ? "readonly" : "";
+  return `<form class="cs-quote-form" data-cs-quote-form ${pane.projectSource ? "data-cs-quote-project-form" : ""} aria-label="${pane.kind === "create" ? "New quote" : "Edit quote"}" aria-busy="${busy}">
     <h4>${pane.kind === "create" ? "New quote" : "Edit quote"}</h4>
+    ${projectMarkup(pane.projectSource)}
     <div class="cs-quote-fields">
-      <label>Buyer<input name="client" maxlength="140" required value="${escape(fields.client)}" ${disabled}></label>
-      <label>Contact (optional)<input name="contact" maxlength="140" value="${escape(fields.contact)}" ${disabled}></label>
+      <label>Buyer<input name="client" maxlength="140" required value="${escape(fields.client)}" ${readonly} ${disabled}></label>
+      <label>${pane.projectSource ? "Contact" : "Contact (optional)"}<input name="contact" maxlength="140" value="${escape(fields.contact)}" ${readonly} ${disabled}></label>
       <label>Amount<input name="amount" inputmode="decimal" maxlength="10" required value="${escape(fields.amount)}" ${disabled}></label>
       <label>Currency<input name="currency" maxlength="3" required value="${escape(fields.currency)}" ${disabled}></label>
       <label class="cs-quote-wide">Scope<textarea name="scope" maxlength="4820" rows="4" required placeholder="One deliverable per line" ${disabled}>${escape(fields.scope)}</textarea></label>
@@ -178,7 +197,7 @@ function formMarkup(pane, busy, error) {
 }
 
 function invoiceDraftMarkup(pane, busy, error) {
-  const { version, projects, invoice, receipt, attempt, currencyUnsupported } = pane;
+  const { version, projects, invoice, receipt, attempt, currencyUnsupported, projectSource } = pane;
   const cancel = `<button type="button" class="btn btn-quiet" data-cs-quote-cancel ${busy || attempt ? "disabled" : ""}>${invoice ? "Close" : "Cancel"}</button>`;
   const alert = error ? `<p role="alert">${escape(error)}</p>` : "";
   const amount = amountLabel({ priceMinor: receipt.totalMinor, currency: receipt.currency });
@@ -192,13 +211,14 @@ function invoiceDraftMarkup(pane, busy, error) {
       </div>`;
   } else if (!projects?.length) {
     controls = `${busy ? '<p role="status">Loading saved jobs…</p>' :
-      projects ? '<p>No saved jobs are linked to a CRM client. Link a client to the job, then reload.</p>' : ""}
+      projects ? projectSource ? '<p>The job or client on this quote is unavailable. Check the saved job before drafting an invoice.</p>'
+        : '<p>No saved jobs are linked to a CRM client. Link a client to the job, then reload.</p>' : ""}
       ${alert}<div class="cs-quote-actions">
         <button type="button" class="btn" data-cs-quote-invoice-reload ${busy ? "disabled" : ""}>Reload saved jobs</button>${cancel}
       </div>`;
   } else {
     const options = projects.map(item => `<option value="${escape(item.id)}" ${item.id === pane.projectId ? "selected" : ""}>${escape(item.title)}${item.customer ? ` · ${escape(item.customer)}` : ""}${item.hasInvoices ? " · Linked invoices" : ""}</option>`).join("");
-    controls = `<label>Saved job<select name="projectId" required ${busy || attempt || currencyUnsupported ? "disabled" : ""}>
+    controls = `<label>Saved job<select name="projectId" required ${busy || attempt || currencyUnsupported || projectSource ? "disabled" : ""}>
         <option value="">Choose a client-linked job</option>${options}
       </select></label>
       ${project ? `<p>Job customer · ${escape(project.customer || "Linked CRM client")}</p>` : ""}
@@ -210,21 +230,30 @@ function invoiceDraftMarkup(pane, busy, error) {
   return `<form class="cs-quote-form" data-cs-quote-invoice-form aria-label="Create invoice draft" aria-busy="${busy}">
     <h4>${invoice ? "Saved invoice" : "Create invoice draft"}</h4>
     <p>Quote buyer · ${escape(version.client)} · Version ${escape(version.versionNumber)} · <strong>${escape(amount)}</strong></p>
+    ${projects?.length && projectSource ? "" : projectMarkup(projectSource)}
     ${controls}
   </form>`;
 }
 
 export function mountChicagoShotsQuotes(root, {
   isCurrent, loadQuotes, createQuote, editQuote, acceptQuote,
-  loadQuoteInvoiceDraft, createQuoteInvoiceDraft, openQuoteInvoice,
+  loadQuoteDraftProject, loadQuoteInvoiceDraft, createQuoteInvoiceDraft, openQuoteInvoice,
 }) {
   mounts.get(root)?.destroy();
   let loading = false, busy = false, ready = false, pane = null;
   let quotes = [], notice = "", error = "";
+  let pendingProjectDraft = null;
   const invoiceEnabled = typeof loadQuoteInvoiceDraft === "function" && typeof createQuoteInvoiceDraft === "function" &&
     typeof openQuoteInvoice === "function";
   const active = () => mounts.get(root) === controller && root.isConnected && isCurrent();
   const controller = {
+    openProjectDraft(intent) {
+      if (!active() || !intent?.isCurrent?.() || pendingProjectDraft || pane ||
+          typeof loadQuoteDraftProject !== "function") return false;
+      pendingProjectDraft = intent;
+      startProjectDraft();
+      return true;
+    },
     destroy() {
       if (mounts.get(root) !== controller) return;
       mounts.delete(root);
@@ -264,7 +293,7 @@ export function mountChicagoShotsQuotes(root, {
     } catch (err) {
       if (active() && !clearUnavailable(err)) error = err.message || "Saved quotes could not be loaded.";
     } finally {
-      if (active()) { loading = false; paint(); }
+      if (active()) { loading = false; paint(); startProjectDraft(); }
     }
   }
 
@@ -272,6 +301,7 @@ export function mountChicagoShotsQuotes(root, {
     if (err.status !== 401 && err.status !== 403) return false;
     ready = false;
     quotes = [];
+    pendingProjectDraft = null;
     pane = null;
     notice = "";
     error = "Sign in with access to ChicagoShots quotes.";
@@ -284,13 +314,60 @@ export function mountChicagoShotsQuotes(root, {
     pane = {
       kind, id: quote?.id, version: exactVersion(quote),
       fields: kind === "accept" ? { acceptedOn: "", evidenceReference: "" } : initialTerms(quote),
+      projectSource: quote?.projectSource,
     };
+    if (kind === "edit" && pane.projectSource) {
+      pane.projectBuyer = { client: pane.version.client, contact: pane.version.contact };
+    }
     notice = "";
     error = "";
-    paint(kind === "accept" ? '[name="acceptedOn"]' : '[name="client"]');
+    paint(kind === "accept" ? '[name="acceptedOn"]' : pane.projectSource ? '[name="amount"]' : '[name="client"]');
   }
 
   function locked() { return !active() || loading || busy || Boolean(pane); }
+
+  function startProjectDraft() {
+    if (!pendingProjectDraft || locked() || !ready) return;
+    const intent = pendingProjectDraft;
+    pendingProjectDraft = null;
+    if (!intent.isCurrent()) return;
+    pane = { kind: "project", projectDraftIntent: intent, fields: initialTerms() };
+    notice = "";
+    void verifyProjectDraft(pane);
+  }
+
+  async function verifyProjectDraft(entry) {
+    const intent = entry.projectDraftIntent;
+    busy = true;
+    error = "";
+    paint();
+    let focus = "[data-cs-quote-project-reload]";
+    try {
+      const project = intent.isCurrent() && await loadQuoteDraftProject(intent.projectId);
+      if (!active()) return;
+      if (!project || !intent.isCurrent()) {
+        pane = null;
+        error = "Open the saved job again to draft its quote.";
+        focus = "[data-cs-quote-new]";
+        return;
+      }
+      entry.projectSource = {
+        projectId: project.id, clientContactId: project.clientContactId,
+        projectUpdatedAt: project.updatedAt, title: project.title,
+      };
+      entry.projectBuyer = { client: project.buyer, contact: project.contact };
+      entry.fields = { ...entry.fields, ...entry.projectBuyer };
+      entry.kind = "create";
+      focus = '[name="amount"]';
+    } catch (err) {
+      if (!active() || clearUnavailable(err)) return;
+      error = err.code === "quote_project_client_missing" ? "Link a saved CRM client to this job, then reload."
+        : err.code === "quote_project_not_available" ? "This saved job is unavailable. Check the job in Projects."
+        : "The saved job and client could not be checked. Reload to try again.";
+    } finally {
+      if (active()) { busy = false; paint(focus); }
+    }
+  }
 
   async function loadInvoiceDraft(entry) {
     busy = true;
@@ -300,16 +377,22 @@ export function mountChicagoShotsQuotes(root, {
     try {
       const { invoice, projects } = await loadQuoteInvoiceDraft(entry.id);
       if (!active()) return;
-      entry.projects = projects;
+      entry.projects = entry.projectSource ? projects.filter(project => project.id === entry.projectSource.projectId &&
+        project.clientContactId === entry.projectSource.clientContactId) : projects;
+      if (entry.projectSource && entry.projects.length) entry.projectId = entry.projects[0].id;
       entry.invoice = invoice;
       if (invoice) {
         entry.invoiceNotice = "This quote already has an invoice.";
         focus = "[data-cs-quote-invoice-open]";
-      } else if (projects.length) {
-        focus = '[name="projectId"]';
+      } else if (entry.projects.length) {
+        focus = entry.projectSource ? '[data-cs-quote-invoice-form] button[type="submit"]' : '[name="projectId"]';
       }
     } catch (err) {
-      if (active() && !clearUnavailable(err)) error = "Saved jobs and the invoice could not be checked. Reload to try again.";
+      if (active() && !clearUnavailable(err)) {
+        error = err.code === "QUOTE_INVOICE_PROJECT_CHANGED"
+          ? "The job’s CRM client changed after the quote was saved. Review the job before drafting an invoice."
+          : "Saved jobs and the invoice could not be checked. Reload to try again.";
+      }
     } finally {
       if (active()) { busy = false; paint(focus); }
     }
@@ -319,7 +402,8 @@ export function mountChicagoShotsQuotes(root, {
     if (locked() || !ready || !invoiceEnabled) return;
     const receipt = invoiceAcceptance(quote);
     if (!receipt) return;
-    pane = { kind: "invoice", id: quote.id, version: exactVersion(quote), receipt, projectId: "", projects: null, invoice: null };
+    pane = { kind: "invoice", id: quote.id, version: exactVersion(quote), receipt,
+      projectSource: quote.projectSource, projectId: "", projects: null, invoice: null };
     notice = "";
     void loadInvoiceDraft(pane);
   }
@@ -364,6 +448,8 @@ export function mountChicagoShotsQuotes(root, {
       const selector = pane.kind === "invoice" ? `[data-cs-quote-invoice="${CSS.escape(pane.id)}"]`
         : pane.id ? `[data-cs-quote-id="${CSS.escape(pane.id)}"] button` : "[data-cs-quote-new]";
       pane = null; error = ""; paint(selector);
+    } else if (!busy && pane?.kind === "project" && button.hasAttribute("data-cs-quote-project-reload")) {
+      void verifyProjectDraft(pane);
     } else if (!busy && pane?.kind === "invoice" && !pane.attempt && !pane.invoice && button.hasAttribute("data-cs-quote-invoice-reload")) {
       void loadInvoiceDraft(pane);
     } else if (!busy && pane?.kind === "invoice" && pane.invoice && button.hasAttribute("data-cs-quote-invoice-open")) {
@@ -382,7 +468,7 @@ export function mountChicagoShotsQuotes(root, {
 
   function onChange(event) {
     const select = event.target;
-    if (!active() || busy || pane?.kind !== "invoice" || pane.attempt || pane.currencyUnsupported ||
+    if (!active() || busy || pane?.kind !== "invoice" || pane.attempt || pane.currencyUnsupported || pane.projectSource ||
         !select.matches('[data-cs-quote-invoice-form] [name="projectId"]')) return;
     pane.projectId = select.value;
     error = "";
@@ -392,7 +478,8 @@ export function mountChicagoShotsQuotes(root, {
   async function saveInvoiceDraft(entry, form) {
     if (entry.invoice || entry.currencyUnsupported) return;
     if (!entry.attempt) {
-      const project = entry.projects?.find(item => item.id === form.elements.projectId?.value);
+      const projectId = entry.projectSource?.projectId ?? form.elements.projectId?.value;
+      const project = entry.projects?.find(item => item.id === projectId);
       if (!project) return;
       const { receipt } = entry;
       entry.projectId = project.id;
@@ -427,7 +514,9 @@ export function mountChicagoShotsQuotes(root, {
         entry.attempt = null;
         entry.projectId = "";
         entry.projects = null;
-        error = "The selected job or accepted quote changed. Reload saved jobs and review it before saving.";
+        error = err.code === "QUOTE_INVOICE_PROJECT_CHANGED"
+          ? "The job’s CRM client changed after the quote was saved. Review the job before drafting an invoice."
+          : "The selected job or accepted quote changed. Reload saved jobs and review it before saving.";
         focus = "[data-cs-quote-invoice-reload]";
       } else {
         error = "The draft save could not be confirmed. Retry the exact save.";
@@ -438,7 +527,7 @@ export function mountChicagoShotsQuotes(root, {
   }
 
   function buildAttempt(form, entry) {
-    entry.fields = Object.fromEntries(new FormData(form));
+    entry.fields = { ...Object.fromEntries(new FormData(form)), ...entry.projectBuyer };
     const version = entry.version && { versionId: entry.version.id, payloadHash: entry.version.payloadHash };
     if (entry.kind === "accept") {
       const { acceptedOn } = entry.fields;
@@ -448,12 +537,16 @@ export function mountChicagoShotsQuotes(root, {
       return { ...version, acceptedOn, evidenceReference };
     }
     const terms = readTerms(entry.fields);
+    if (entry.projectBuyer) Object.assign(terms, entry.projectBuyer);
     if (entry.kind === "edit") return { ...version, patch: terms };
-    return { id: crypto.randomUUID(), ...terms, pkg: "custom", status: "draft", pain: "", retainer: "" };
+    const { projectId, clientContactId, projectUpdatedAt } = entry.projectSource ?? {};
+    return { id: crypto.randomUUID(), ...terms, pkg: "custom", status: "draft", pain: "", retainer: "",
+      ...(entry.projectSource ? { projectSource: { projectId, clientContactId, projectUpdatedAt } } : {}) };
   }
 
   function matchesSaved(entry, saved, attempt) {
     if (saved?.id !== (entry.id ?? attempt.id) || saved.pkg !== "custom") return false;
+    if (!sameQuoteProjectSource(saved.projectSource, entry.projectSource)) return false;
     if (entry.kind === "create") {
       const original = saved.versions?.find(version => version.versionNumber === 1);
       return Boolean(original && matchesTerms(original, attempt));
@@ -526,6 +619,11 @@ export function mountChicagoShotsQuotes(root, {
           if (saved) {
             applySaved(entry, saved);
             focus = `[data-cs-quote-id="${CSS.escape(saved.id)}"] button`;
+          } else if (entry.projectDraftIntent && ["proposal_project_changed", "quote_project_not_available", "quote_project_client_missing"].includes(err.code)) {
+            entry.kind = "project";
+            entry.attempt = null;
+            error = "The job or its CRM client changed. Reload the job to review it before saving.";
+            focus = "[data-cs-quote-project-reload]";
           } else {
             pane = null;
             notice = "";

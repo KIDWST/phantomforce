@@ -1,4 +1,4 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261213-369";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261213-370";
 
 const authHeaders = (json = false) => {
   const token = session.token();
@@ -59,6 +59,26 @@ const validRecordUuid = value => typeof value === "string" && recordUuid.test(va
 const validUpdatedAt = value => quoteText(value, 80) && Number.isFinite(Date.parse(value));
 const invalidQuoteInvoice = () => new Error("The quote invoice response could not be verified.");
 
+function validQuoteProjectSource(value) {
+  return value && validRecordUuid(value.projectId) && validRecordUuid(value.clientContactId) &&
+    validUpdatedAt(value.projectUpdatedAt) && quoteText(value.title, 180) && Boolean(value.title.trim());
+}
+
+export function sameQuoteProjectSource(saved, expected) {
+  if (!saved || !expected) return saved === expected;
+  return saved.projectId === expected.projectId && saved.clientContactId === expected.clientContactId &&
+    saved.projectUpdatedAt === expected.projectUpdatedAt && (expected.title === undefined || saved.title === expected.title);
+}
+
+function checkedQuoteDraftProject(response, projectId) {
+  const project = response?.project;
+  if (response?.ok !== true || response.tenant_id !== chicagoShots || project?.id !== projectId ||
+      !validQuoteProjectSource({ projectId: project.id, clientContactId: project.clientContactId,
+        projectUpdatedAt: project.updatedAt, title: project.title }) ||
+      !quoteText(project.buyer, 140) || !project.buyer.trim() || !quoteText(project.contact, 140)) throw invalidQuote();
+  return project;
+}
+
 function checkedQuoteInvoice(response) {
   if (response?.ok !== true || response.tenant_id !== chicagoShots) throw invalidQuoteInvoice();
   const invoice = response.invoice;
@@ -110,6 +130,8 @@ function checkedQuotes(response) {
     if (versions.length !== 1 || typeof active.id !== "string" || !quoteId.test(active.id) ||
         typeof active.payloadHash !== "string" || !versionHash.test(active.payloadHash) ||
         !Number.isSafeInteger(active.versionNumber) || active.versionNumber < 1 || !sameQuoteTerms(active, quote)) throw invalidQuote();
+    if (quote.projectSource !== undefined && (!validQuoteProjectSource(quote.projectSource) || quote.pkg !== "custom")) throw invalidQuote();
+    if (!sameQuoteProjectSource(active.projectSource, quote.projectSource)) throw invalidQuote();
 
     const receipt = quote.acceptanceReceipt;
     if (receipt != null) {
@@ -128,10 +150,10 @@ function checkedQuotes(response) {
 
 function quotedInputMatches(quote, input) {
   const clean = value => String(value ?? "").replace(/\s+/gu, " ").trim();
-  const client = clean(input.client);
   const timeline = clean(input.timeline);
   return sameQuoteTerms(quote, {
-    client, contact: clean(input.contact), priceMinor: input.priceMinor,
+    client: quote.projectSource ? input.client : clean(input.client),
+    contact: quote.projectSource ? input.contact : clean(input.contact), priceMinor: input.priceMinor,
     currency: input.currency, scope: input.scope.map(clean),
     timeline: timeline || (quote.timeline === "Timeline not set." ? quote.timeline : ""),
   });
@@ -167,10 +189,17 @@ export function createChicagoShotsQuoteClient({ isCurrent, signal, onAccessDenie
     async loadQuotes() {
       return checkedQuotes(await request("?tenant_id=" + chicagoShots));
     },
+    async loadQuoteDraftProject(projectId) {
+      if (!validRecordUuid(projectId)) throw invalidQuote();
+      const response = await request("/project-draft?tenant_id=" + chicagoShots + "&project_id=" + encodeURIComponent(projectId));
+      return checkedQuoteDraftProject(response, projectId);
+    },
     async createQuote(proposal) {
       const quote = await savedQuote("", proposal.id, { proposal });
       const original = quote.versions.find(version => version?.versionNumber === 1);
-      if (quote.pkg !== "custom" || !original || !quotedInputMatches(original, proposal)) throw invalidQuote();
+      if (quote.pkg !== "custom" || !original || !quotedInputMatches(original, proposal) ||
+          !sameQuoteProjectSource(quote.projectSource, proposal.projectSource) ||
+          !sameQuoteProjectSource(original.projectSource, quote.projectSource)) throw invalidQuote();
       return quote;
     },
     async editQuote(id, { patch, versionId, payloadHash }) {

@@ -4,6 +4,7 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { FastifyInstance } from "fastify";
+import type { BusinessRecord } from "../src/business-workspaces/business-records.js";
 import { chicagoDate } from "../src/finance/recorded-business-date.js";
 import {
   acceptProposalVersion,
@@ -14,6 +15,7 @@ import {
   ProposalPolicyError,
   publicProposalDocument,
   updateProposalDraft,
+  type ProposalDraft,
 } from "../src/proposals/proposal-store.js";
 
 type TestHeaders = Record<string, string>;
@@ -157,6 +159,148 @@ async function assertQuoteInvoiceDraftHttp(options: {
   assert.deepEqual(retry.json<DraftSave>(), { ok: true, tenant_id: tenantId, created: false, invoice: first.invoice });
   assert.deepEqual((await get()).json<DraftView>().invoice, first.invoice);
   assert.deepEqual(await getInvoiceDocument(tenantId, actor), editedStore, "retrying must not replace an edited native invoice");
+  return { existingJob, differentJob, noClientJob, foreignJob };
+}
+
+async function assertProjectBoundQuoteHttp(options: {
+  app: FastifyInstance; owner: TestHeaders; member: TestHeaders; tenantId: string;
+  projects: { existingJob: BusinessRecord; differentJob: BusinessRecord; noClientJob: BusinessRecord; foreignJob: BusinessRecord };
+  client: { id: string; name: string; organization: string | null }; otherClientId: string;
+}) {
+  const { app, owner, member, tenantId, projects, client, otherClientId } = options;
+  const { existingJob, differentJob, noClientJob, foreignJob } = projects;
+  const { updateBusinessRecord } = await import("../src/business-workspaces/business-records.js");
+  const { getInvoiceDocument } = await import("../src/finance/invoice-store.js");
+  const actor = "fixture-owner";
+  const api = "/api/proposals";
+  const query = `?tenant_id=${tenantId}`;
+  const post = (url: string, payload: Record<string, unknown>) => app.inject({ method: "POST", url, headers: owner, payload });
+  const get = (url: string, headers: TestHeaders = owner) => app.inject({ method: "GET", url, headers });
+  const draftContext = (id: string) => `${api}/project-draft${query}&project_id=${id}`;
+  const currentQuotes = () => getProposalDocument(tenantId, actor);
+  const before = await currentQuotes();
+  const draft = await get(draftContext(existingJob.id));
+  assert.equal(draft.statusCode, 200, draft.body);
+  assert.equal(draft.headers["cache-control"], "private, no-store");
+  type DraftContext = { id: string; title: string; updatedAt: string; clientContactId: string; buyer: string; contact: string };
+  const context = draft.json<{ ok: true; tenant_id: string; project: DraftContext }>();
+  assert.deepEqual(context, { ok: true, tenant_id: tenantId, project: {
+    id: existingJob.id, title: existingJob.title, updatedAt: existingJob.updatedAt,
+    clientContactId: client.id, buyer: client.organization, contact: client.name,
+  } });
+  for (const response of await Promise.all([get(draftContext(existingJob.id), {}), get(draftContext(existingJob.id), member)])) {
+    assert.ok([401, 403].includes(response.statusCode), response.body);
+    assert.doesNotMatch(response.body, /Existing fixture project|Fixture CRM name/u);
+  }
+  for (const project of [noClientJob, foreignJob]) {
+    const response = await get(draftContext(project.id));
+    assert.ok([404, 409].includes(response.statusCode), response.body);
+  }
+  const { buyer, contact, updatedAt } = context.project;
+  const projectSource = { projectId: existingJob.id, clientContactId: client.id, projectUpdatedAt: updatedAt };
+  const expectedSource = { ...projectSource, title: existingJob.title };
+  const proposal = {
+    id: randomUUID(), client: buyer, contact, priceMinor: 62500, currency: "CAD", scope: ["Fixture event photography"],
+    timeline: "One fixture event", pkg: "custom", status: "draft", pain: "", retainer: "", projectSource,
+  };
+  const create = (fields = proposal) => post(api, { tenant_id: tenantId, proposal: fields });
+  for (const input of [
+    { ...proposal, client: "Unrelated buyer" }, { ...proposal, contact: "Unrelated contact" },
+    { ...proposal, projectSource: { ...projectSource, clientContactId: otherClientId } },
+    { ...proposal, projectSource: { ...projectSource, projectUpdatedAt: "2000-01-01T00:00:00.000Z" } },
+  ]) {
+    const denied = await create(input);
+    assert.equal(denied.statusCode, 409, denied.body);
+    assert.equal(denied.json().code, "proposal_project_changed");
+  }
+  assert.deepEqual(await currentQuotes(), before, "draft context and rejected project bindings do not save quotes");
+  const created = await create();
+  assert.equal(created.statusCode, 200, created.body);
+  const original = created.json<{ proposal: ProposalDraft }>().proposal;
+  assert.equal(original.client, buyer);
+  assert.equal(original.contact, contact);
+  assert.deepEqual(original.projectSource, expectedSource);
+  assert.deepEqual(original.versions[0].projectSource, expectedSource);
+  const afterCreate = await currentQuotes();
+  const edit = (patch: Record<string, unknown>) => post(`${api}/${original.id}`, {
+    tenant_id: tenantId, patch, expected_version_id: original.activeVersionId, expected_payload_hash: original.versions[0].payloadHash,
+  });
+  for (const patch of [{ client: "Another buyer" }, { contact: "Different contact" }]) {
+    const denied = await edit(patch);
+    assert.equal(denied.statusCode, 409, denied.body);
+    assert.equal(denied.json().code, "proposal_project_buyer_fixed");
+  }
+  assert.equal((await edit({ projectSource: { ...projectSource, projectId: differentJob.id } })).statusCode, 400);
+  assert.deepEqual(await currentQuotes(), afterCreate, "denied buyer and source edits do not change the saved quote");
+  const editedPrice = 65750;
+  const revised = await edit({ priceMinor: editedPrice });
+  assert.equal(revised.statusCode, 200, revised.body);
+  const editedQuote = revised.json<{ proposal: ProposalDraft }>().proposal;
+  const active = editedQuote.versions.at(-1)!;
+  assert.equal(editedQuote.versions.length, 2);
+  assert.deepEqual(editedQuote.versions[0], original.versions[0]);
+  assert.deepEqual(active.projectSource, expectedSource);
+  assert.deepEqual(editedQuote.projectSource, expectedSource);
+  assert.equal(active.priceMinor, editedPrice);
+  const renamed = await updateBusinessRecord(tenantId, existingJob.id, {
+    title: "Renamed fixture project", expectedVersion: existingJob.version,
+  }, actor);
+  assert.notEqual(renamed.updatedAt, existingJob.updatedAt);
+  const afterEdit = await currentQuotes();
+  const retry = await create();
+  assert.equal(retry.statusCode, 200, retry.body);
+  assert.deepEqual(retry.json<{ proposal: ProposalDraft }>().proposal, afterEdit.proposals.find(row => row.id === original.id));
+  assert.deepEqual(await currentQuotes(), afterEdit, "an exact original retry does not rewrite the quote after the job changes");
+  const staleBinding = await create({ ...proposal, id: randomUUID() });
+  assert.equal(staleBinding.statusCode, 409, staleBinding.body);
+  assert.equal(staleBinding.json().code, "proposal_project_changed");
+  const forgedRetry = await create({ ...proposal, projectSource: { ...projectSource, projectId: differentJob.id } });
+  assert.equal(forgedRetry.statusCode, 409, forgedRetry.body);
+  assert.deepEqual(await currentQuotes(), afterEdit);
+
+  const acceptance = await post(`${api}/${original.id}/accept`, {
+    tenant_id: tenantId, version_id: active.id, payload_hash: active.payloadHash,
+    accepted_on: chicagoDate(new Date()), evidence_reference: "Fixture buyer's approval of the revised scope",
+  });
+  assert.equal(acceptance.statusCode, 200, acceptance.body);
+  const receipt = acceptance.json<{ acceptance_receipt: NonNullable<ProposalDraft["acceptanceReceipt"]> }>().acceptance_receipt;
+  assert.equal(receipt.payloadHash, active.payloadHash);
+  assert.equal(receipt.totalMinor, editedPrice);
+  const invoiceUrl = `${api}/${original.id}/invoice-draft`;
+  const available = await get(invoiceUrl + query);
+  assert.equal(available.statusCode, 200, available.body);
+  assert.deepEqual(available.json<DraftView>().projects.map(({ id, updatedAt, clientContactId }) => ({ id, updatedAt, clientContactId })), [
+    { id: existingJob.id, updatedAt: renamed.updatedAt, clientContactId: client.id },
+  ]);
+  const invoiceInput = {
+    tenant_id: tenantId, version_id: active.id, payload_hash: active.payloadHash, acceptance_receipt_id: receipt.id,
+    project_id: existingJob.id, project_updated_at: renamed.updatedAt, client_contact_id: client.id,
+  };
+  const beforeInvoice = await getInvoiceDocument(tenantId, actor);
+  for (const change of [
+    { project_id: differentJob.id, project_updated_at: differentJob.updatedAt }, { client_contact_id: otherClientId },
+  ]) {
+    const denied = await post(invoiceUrl, { ...invoiceInput, ...change });
+    assert.equal(denied.statusCode, 409, denied.body);
+  }
+  assert.deepEqual(await getInvoiceDocument(tenantId, actor), beforeInvoice, "forged job and client selections never save an invoice");
+  const billed = await post(invoiceUrl, invoiceInput);
+  assert.equal(billed.statusCode, 200, billed.body);
+  const invoice = billed.json<DraftSave>();
+  assert.equal(invoice.created, true);
+  assert.equal(invoice.invoice.projectId, existingJob.id);
+  assert.equal(invoice.invoice.status, "draft");
+  const persisted = await getInvoiceDocument(tenantId, actor);
+  assert.equal(persisted.invoices.length, beforeInvoice.invoices.length + 1);
+  const stored = persisted.invoices.find(row => row.id === invoice.invoice.id);
+  assert.ok(stored);
+  assert.equal(stored.clientContactId, client.id);
+  assert.equal(stored.totalMinor, editedPrice);
+  assert.equal(stored.currency, "CAD");
+  assert.deepEqual(stored.quoteSource, {
+    proposalId: original.id, versionId: active.id, payloadHash: active.payloadHash, receiptId: receipt.id,
+    projectId: existingJob.id, clientContactId: client.id,
+  });
 }
 
 // Use the migrated disposable database for the linked project and invoice HTTP scenario.
@@ -392,7 +536,7 @@ try {
   else delete process.env.DATABASE_URL;
   const { prisma } = await import("../src/access/prisma-runtime.js");
   const { app } = await import("../src/index.js");
-  let fixtureClientId: string | undefined;
+  const fixtureClientIds: string[] = [];
   try {
     async function login(sessionId: string) {
       const result = await app.inject({ method: "POST", url: "/auth/demo-login", payload: { sessionId } });
@@ -449,6 +593,12 @@ try {
     assert.deepEqual(emptyHandoff.json(), { ok: true, tenant_id: chicago.tenantId, invoice: null, projects: [] });
     const hiddenHandoff = await app.inject({ method: "GET", url: draftUrl, headers: member });
     assert.equal(hiddenHandoff.statusCode, 403, hiddenHandoff.body);
+    const unavailableProjectDraft = `${api}/project-draft?tenant_id=${chicago.tenantId}&project_id=${randomUUID()}`;
+    const hiddenProjectDraft = await app.inject({ method: "GET", url: unavailableProjectDraft, headers: member });
+    assert.equal(hiddenProjectDraft.statusCode, 403, hiddenProjectDraft.body);
+    const missingProjectDraft = await app.inject({ method: "GET", url: unavailableProjectDraft, headers: owner });
+    assert.equal(missingProjectDraft.statusCode, 404, missingProjectDraft.body);
+    assert.equal(missingProjectDraft.headers["cache-control"], "private, no-store");
     if (testDatabase) {
       assert.ok(prisma);
       await prisma.org.upsert({ where: { id: chicago.tenantId }, update: {}, create: { id: chicago.tenantId, name: "ChicagoShots fixture" } });
@@ -456,17 +606,23 @@ try {
         orgId: chicago.tenantId, name: "Fixture CRM name", organization: quote.client, email: "fixture@example.test",
         status: "client", type: "client", crmStage: "Client",
       } });
-      fixtureClientId = client.id;
-      await assertQuoteInvoiceDraftHttp({ app, owner, member, tenantId: chicago.tenantId, quoteId: quote.id, clientId: client.id,
+      fixtureClientIds.push(client.id);
+      const otherClient = await prisma.contact.create({ data: {
+        orgId: chicago.tenantId, name: "Different fixture client", email: "other-fixture@example.test",
+        status: "client", type: "client", crmStage: "Client",
+      } });
+      fixtureClientIds.push(otherClient.id);
+      const projects = await assertQuoteInvoiceDraftHttp({ app, owner, member, tenantId: chicago.tenantId, quoteId: quote.id, clientId: client.id,
         accepted: {
           version_id: accepted.versionId, payload_hash: accepted.payloadHash, acceptance_receipt_id: accepted.id,
           totalMinor: accepted.totalMinor, currency: accepted.currency, evidenceReference: accepted.evidenceReference,
         },
       });
+      await assertProjectBoundQuoteHttp({ app, owner, member, tenantId: chicago.tenantId, projects, client, otherClientId: otherClient.id });
     }
   } finally {
     await app.close();
-    if (fixtureClientId) await prisma?.contact.deleteMany({ where: { id: fixtureClientId, orgId: chicago.tenantId } });
+    if (fixtureClientIds.length) await prisma?.contact.deleteMany({ where: { id: { in: fixtureClientIds }, orgId: chicago.tenantId } });
     await prisma?.$disconnect();
   }
 
@@ -484,6 +640,7 @@ try {
     privateAgreementHttp: true,
     privateQuoteInvoiceDraftHttp: true,
     linkedQuoteInvoiceDraftHttp: testDatabase ? "passed" : "skipped without PHANTOMFORCE_QUOTE_INVOICE_TEST_DATABASE_URL",
+    projectBoundQuoteHttp: testDatabase ? "passed" : "skipped without PHANTOMFORCE_QUOTE_INVOICE_TEST_DATABASE_URL",
   }, null, 2));
 } finally {
   await rm(root, { recursive: true, force: true });

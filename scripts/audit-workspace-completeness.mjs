@@ -47,11 +47,12 @@ const documentInvoiceReview=process.argv.includes('--document-invoice-review');
 const invoiceOriginalMode=process.argv.includes('--invoice-original');
 const nativeInvoiceImport=process.argv.includes('--native-invoice-import');
 const invoiceCompletedWork=process.argv.includes('--invoice-completed-work');
+const chicagoProjectQuote=process.argv.includes('--chicagoshots-project-quote');
 const chicagoQuoteInvoicing=process.argv.includes('--chicagoshots-quote-invoicing');
 const chicagoQuotes=process.argv.includes('--chicagoshots-quotes')||chicagoQuoteInvoicing;
 const firstProjectMember={...scopes[0],key:'chicagoshots-member',orgRole:'member'};
 const firstProjectAdmin={...scopes[0],key:'chicagoshots-admin',orgRole:'admin'};
-const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview||invoiceOriginalMode||nativeInvoiceImport||invoiceCompletedWork||verifiedPaidInvoices||chicagoQuotes?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
+const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview||invoiceOriginalMode||nativeInvoiceImport||invoiceCompletedWork||verifiedPaidInvoices||chicagoQuotes||chicagoProjectQuote?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
 const releaseFirstProjectRecords=new Set();
 let firstProjectSource='ready';
 
@@ -614,10 +615,24 @@ const quoteInvoiceProject={id:'00000000-0000-4000-8000-000000000092',title:'Synt
 const quoteInvoiceProjects=[{...quoteInvoiceProject,id:'00000000-0000-4000-8000-000000000091',
   title:'Synthetic Fieldhouse Semifinal',updatedAt:'2026-12-12T18:30:00.000Z',hasInvoices:true},quoteInvoiceProject];
 let quoteInvoice=null,quoteInvoiceRequest=null;
+const quoteProjectDraftPath='/api/proposals/project-draft';
+const quoteDraftProject=deliveryRecord(quoteInvoiceProject.id,'project',quoteInvoiceProject.title,{
+  status:'production',customer:'Older project display name',due:'2026-12-18',
+  clientContactId:workflowClientId,updatedAt:quoteInvoiceProject.updatedAt,
+});
+const quoteDraftSibling={...quoteDraftProject,id:'00000000-0000-4000-8000-000000000093',
+  customer:'Different saved client',clientContactId:'00000000-0000-4000-8000-000000000094',due:'2026-12-15'};
+const quoteDraftUnlinked={...quoteDraftProject,id:'00000000-0000-4000-8000-000000000095',
+  title:'Synthetic job with no linked client',customer:'',clientContactId:null,due:'2026-12-17'};
+let quoteDraftVersionChanged=false;
+const quoteDraftSelection={projectId:quoteDraftProject.id,clientContactId:quoteDraftProject.clientContactId,
+  projectUpdatedAt:quoteDraftProject.updatedAt};
+const quoteDraftSource={...quoteDraftSelection,title:quoteDraftProject.title};
 
 function syntheticQuoteVersion(proposal,versionNumber) {
  const {client,contact,priceMinor,currency,scope,timeline}=proposal;
- const content={client,contact,priceMinor,currency,scope,timeline};
+ const content={client,contact,priceMinor,currency,scope,timeline,
+   ...(proposal.projectSource?{projectSource:proposal.projectSource}:{})};
  return {...content,id:'00000000-0000-4000-8000-0000000000'+(80+versionNumber),
    versionNumber,payloadHash:createHash('sha256').update(JSON.stringify(content)).digest('hex'),
    createdAt:quoteAuditAt,createdBy:quoteAuditEditor,pkg:'custom',retainer:'',pain:'',leadId:null,expiresAt:''};
@@ -636,7 +651,15 @@ const server=createServer((req,res)=>{
  const authorization=String(req.headers.authorization||'');
  const scope=auditScopes.find(candidate=>authorization==='Bearer synthetic-'+candidate.key)||scopes[1];
  const tenant=String(req.headers['x-phantomforce-business']||u.searchParams.get('tenant_id')||scope.tenant),entry={path:u.pathname,method:req.method,tenant,at:Date.now(),fixture:'unavailable'};calls.push(entry);
- if(chicagoQuotes&&/^\/api\/proposals(?:\/|$)/u.test(u.pathname)){
+ if(chicagoProjectQuote&&u.pathname===businessRecordsPath&&req.method==='GET'&&tenant===workflowTenant){
+   const scoped=authorization==='Bearer synthetic-'+scope.key&&scope.tenant===workflowTenant&&
+     req.headers['x-phantomforce-business']===workflowTenant&&req.headers['x-phantomforce-session']==='synthetic-'+scope.key;
+   if(!scoped)return json(403,{ok:false,error:'synthetic_project_scope_denied'});
+   entry.fixture=quoteDraftVersionChanged?'chicagoshots-project-quote-stale-records':'chicagoshots-project-quote-records';
+   const target=quoteDraftVersionChanged?{...quoteDraftProject,version:2,updatedAt:'2026-12-12T20:00:00.000Z'}:quoteDraftProject;
+   return json(200,{ok:true,tenant_id:tenant,canManage:scope.orgRole!=='member',records:[quoteDraftSibling,quoteDraftUnlinked,target]});
+ }
+ if((chicagoQuotes||chicagoProjectQuote)&&/^\/api\/proposals(?:\/|$)/u.test(u.pathname)){
    const scoped=authorization==='Bearer synthetic-'+scope.key&&scope.tenant===workflowTenant&&
      tenant===workflowTenant&&req.headers['x-phantomforce-business']===workflowTenant&&
      req.headers['x-phantomforce-session']==='synthetic-'+scope.key;
@@ -649,6 +672,16 @@ const server=createServer((req,res)=>{
    if(u.pathname==='/api/proposals'&&req.method==='GET'){
      entry.fixture='chicagoshots-quote-list';
      return json(200,{ok:true,tenant_id:tenant,document:document()});
+   }
+   if(chicagoProjectQuote&&u.pathname===quoteProjectDraftPath&&req.method==='GET'){
+     if(u.searchParams.get('tenant_id')!==tenant||u.searchParams.get('project_id')!==quoteDraftProject.id){
+       protocolErrors.push('The quote composer must request the exact saved project and tenant.');
+       return json(404,{ok:false,error:'synthetic_quote_project_invalid'});
+     }
+     entry.fixture='chicagoshots-project-quote-context';
+     return json(200,{ok:true,tenant_id:tenant,project:{id:quoteDraftProject.id,title:quoteDraftProject.title,
+       clientContactId:quoteDraftProject.clientContactId,updatedAt:quoteDraftProject.updatedAt,
+       buyer:quoteAuditBuyer,contact:quoteAuditContact}});
    }
    const invoicePath=quoteAuditRecord&&u.pathname==='/api/proposals/'+quoteAuditRecord.id+'/invoice-draft';
    const invoiceSummary=()=>quoteInvoice&&{id:quoteInvoice.id,number:quoteInvoice.number,
@@ -670,15 +703,17 @@ const server=createServer((req,res)=>{
            const input=body.proposal;
            assert.ok(!quoteAuditRecord,'Fixture creates only one quote per owner visit');
            assert.match(input.id,/^[a-f0-9-]{36}$/u);
-           assert.deepEqual(input,{id:input.id,client:quoteAuditBuyer,contact:'',
+           const bound=chicagoProjectQuote&&Boolean(input.projectSource);
+           assert.deepEqual(input,{id:input.id,client:quoteAuditBuyer,contact:bound?quoteAuditContact:'',
              priceMinor:125037,currency:'CAD',scope:quoteAuditScope,timeline:quoteAuditTimeline,
-             pkg:'custom',status:'draft',pain:'',retainer:''});
-           const version=syntheticQuoteVersion(input,1);
-           quoteAuditRecord={...input,tenantId:tenant,ws:tenant,serverBacked:true,price:input.priceMinor/100,
+             pkg:'custom',status:'draft',pain:'',retainer:'',...(bound?{projectSource:quoteDraftSelection}:{})});
+           const saved={...input,...(bound?{projectSource:quoteDraftSource}:{})};
+           const version=syntheticQuoteVersion(saved,1);
+           quoteAuditRecord={...saved,tenantId:tenant,ws:tenant,serverBacked:true,price:input.priceMinor/100,
              leadId:null,expiresAt:'',setupSlotId:'',createdAt:quoteAuditAt,updated:quoteAuditAt,updatedBy:quoteAuditEditor,
              acceptanceReceipt:null,conversion:null,activeVersionId:version.id,versions:[version]};
            quoteAuditRevisionNumber++;
-           entry.fixture='chicagoshots-quote-created';
+           entry.fixture=bound?'chicagoshots-project-quote-created':'chicagoshots-quote-created';
            return json(200,{ok:true,tenant_id:tenant,proposal:quoteAuditRecord,document:document()});
          }
          assert.ok(quoteAuditRecord,'An exact saved quote is required before an edit or acceptance');
@@ -4050,6 +4085,79 @@ try{
   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
  }
 
+ if(chicagoProjectQuote)for(const [width,identity] of [[390,scopes[0]],[1440,firstProjectAdmin]]){
+  const before=calls.length,beforeErrors=pageErrors.length;
+  const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
+  const click=selector=>evaluate(node(selector)+'.click()');
+  const detail=project=>'[data-business-record-detail="'+project.id+'"]';
+  const select=project=>'[data-select-business-record="'+project.id+'"]';
+  const target=detail(quoteDraftProject);
+  const action=target+' [data-draft-project-quote]';
+  const status=target+' [data-project-quote-status]';
+  const form='[data-cs-quote-project-form]';
+  const field=name=>node(form+' [name="'+name+'"]');
+  const onProjects="location.hash==='#page/business-projects'";
+  const onMoney="location.hash==='#page/money'";
+  const writes=()=>calls.slice(before).filter(call=>call.method!=='GET'&&
+    (call.path===businessRecordsPath||/^\/api\/(?:proposals|invoices|finance)(?:\/|$)/u.test(call.path)));
+  const contextReads=()=>calls.slice(before).filter(call=>call.fixture==='chicagoshots-project-quote-context');
+  quoteAuditRecord=null;quoteAuditRevisionNumber=0;quoteDraftVersionChanged=false;
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+identity.key+'&projectQuote='+width+'#page/business-projects'});
+  await until(onProjects+'&&'+node(select(quoteDraftProject))+'&&'+node(select(quoteDraftSibling)),
+    'Projects loads two different jobs with the same title');
+  await click(select(quoteDraftUnlinked));
+  await until(node(detail(quoteDraftUnlinked)),'The job with no CRM client opens');
+  assert.ok(!await evaluate(node(detail(quoteDraftUnlinked)+' [data-draft-project-quote]')),
+    'Projects offers quote drafting when the saved job has a linked CRM client');
+  await click(select(quoteDraftProject));
+  await until(node(action+':enabled'),'The exact saved job offers Draft quote');
+
+  quoteDraftVersionChanged=true;
+  await click(action);
+  await until(onProjects+'&&'+node(status)+'?.textContent.includes("saved project or its client changed")',
+    'A changed saved job blocks the handoff');
+  assert.ok(calls.slice(before).some(call=>call.fixture==='chicagoshots-project-quote-stale-records'));
+  assert.equal(contextReads().length,0);
+  assert.deepEqual(writes(),[]);
+
+  quoteDraftVersionChanged=false;
+  const retry=calls.length;
+  await click(action);
+  await until(onMoney+'&&'+node(form),'Accounting opens the verified saved-job quote composer');
+  assert.ok(calls.slice(retry).some(call=>call.fixture==='chicagoshots-project-quote-records'),
+    'The handoff checks the exact job again before opening Accounting');
+  assert.equal(contextReads().length,1);
+  assert.equal(await evaluate(node(form+' [data-cs-quote-project]')+'.textContent.trim()'),'Job · '+quoteDraftProject.title);
+  for(const [name,value] of Object.entries({client:quoteAuditBuyer,contact:quoteAuditContact})){
+   assert.equal(await evaluate(field(name)+'.value'),value);
+   assert.equal(await evaluate(field(name)+'.readOnly'),true);
+  }
+  for(const name of ['amount','scope','timeline'])assert.equal(await evaluate(field(name)+'.value'),'');
+  assert.equal(await evaluate('document.activeElement==='+field('amount')),true);
+  assert.deepEqual(writes(),[],'Opening the bound quote composer is read-only');
+  const composerCapture=await capture('chicagoshots-project-quote-form-'+width);
+  const terms={amount:'1250.37',currency:'CAD',scope:quoteAuditScope.join('\n'),timeline:quoteAuditTimeline};
+  await evaluate('(()=>{for(const [name,value] of Object.entries('+JSON.stringify(terms)+')){const field='+
+    node(form)+'.elements.namedItem(name);field.value=value;field.dispatchEvent(new Event("input",{bubbles:true}));}})()');
+  assert.deepEqual(writes(),[],'Entering quote terms is read-only before Save');
+  await click(form+' [type="submit"]');
+  await until(node('[data-cs-quote-id] [data-cs-quote-project]')+
+    '?.textContent.includes('+JSON.stringify(quoteDraftProject.title)+')&&!'+node(form),
+    'Save shows the saved quote with the verified project');
+  assert.deepEqual(quoteAuditRecord.projectSource,quoteDraftSource);
+  assert.deepEqual(quoteAuditRecord.versions[0].projectSource,quoteDraftSource);
+  assert.deepEqual(writes().map(call=>call.fixture),['chicagoshots-project-quote-created']);
+  await evaluate('history.back()');
+  await until(onProjects+'&&'+node(action+':enabled'),'Back restores the same saved job in Projects');
+  assert.ok(!await evaluate(node(detail(quoteDraftSibling))),'The other same-title job is never substituted');
+  assert.equal(await evaluate('document.activeElement==='+node(target+' h2')),true);
+  assert.deepEqual(writes().map(call=>call.fixture),['chicagoshots-project-quote-created']);
+  assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+  results.push({scope:identity.key,width,route:'chicagoshots-project-quote',health:'passed',
+    screenshot:composerCapture,restoredProject:await capture('chicagoshots-project-quote-back-'+width)});
+ }
+
  if(chicagoQuotes)for(const [width,identity,loseAcceptance] of [[390,scopes[0],true],[1440,firstProjectAdmin,false]]){
   const beforeCalls=calls.length,beforeErrors=pageErrors.length;
   const rootSelector='[data-cs-quotes]',form='[data-cs-quote-form]',acceptForm='[data-cs-quote-accept-form]';
@@ -5136,7 +5244,7 @@ try{
   assert.ok(await evaluate('window.__legacyRouteBody===document.querySelector("[data-workspace-page-body]")'),'Legacy route normalization must not cause repeated remounts');
   const state=await auditState();assert.ok(state.bodyLength>60&&state.overflow===0);results.push({scope:scope.key,width,route:'legacy-bookings',destination:expected,health:'rendered',...state,screenshot:await capture(scope.key+'-'+width+'-legacy-bookings')});
  }
- if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview&&!invoiceOriginalMode&&!nativeInvoiceImport&&!invoiceCompletedWork&&!verifiedPaidInvoices&&!chicagoQuotes)for(const scope of inventory)for(const width of[1440,390]){
+ if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview&&!invoiceOriginalMode&&!nativeInvoiceImport&&!invoiceCompletedWork&&!verifiedPaidInvoices&&!chicagoQuotes&&!chicagoProjectQuote)for(const scope of inventory)for(const width of[1440,390]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key});await until("!document.querySelector('[data-phantom]')?.hidden&&document.querySelectorAll('[data-nav-id]').length>0",'Shell did not open: '+scope.key);await pause(850);
   const nav=await evaluate("(()=>{const seen=new Set();return [...document.querySelectorAll('.sidebar [data-nav-id]')].filter(e=>!e.disabled&&!e.hasAttribute('aria-disabled')&&!seen.has(e.dataset.navId)&&seen.add(e.dataset.navId)).map(e=>({id:e.dataset.navId,label:e.textContent.trim()}));})()");writeFileSync(path.join(artifacts,scope.key+'-'+width+'-nav.json'),JSON.stringify(nav,null,2));console.log(JSON.stringify({progress:'inventory',scope:scope.key,width,routes:nav.map(n=>n.id),fixtureOnly:true}));
   for(const [index,item]of nav.entries()){

@@ -681,6 +681,7 @@ import {
   updateProposalDraft,
 } from "./proposals/proposal-store.js";
 import { getQuoteInvoiceDraft, QuoteInvoiceDraftInput, QuoteInvoiceDraftQuery, saveQuoteInvoiceDraft } from "./finance/quote-invoice-drafts.js";
+import { ProjectQuoteSourceError, readProjectQuoteDraft } from "./proposals/project-quote-source.js";
 import {
   buildCrmMergePreview,
   crmContactFingerprint,
@@ -2012,6 +2013,28 @@ app.get("/api/proposals", async (request, reply) => {
   return { ok: true, tenant_id: tenantId, document: publicProposalDocument(document), ...workspaceRecordSafety };
 });
 
+const ProjectQuoteDraftQuery = z.object({ tenant_id: z.literal(CHICAGOSHOTS_TENANT_ID), project_id: z.string().uuid() }).strict();
+app.get("/api/proposals/project-draft", {
+  onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+}, async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const tenantId = session.businessTenantId;
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || !businessCanManage(session, tenantId)) {
+    return reply.code(403).send({ ok: false, error: "ChicagoShots owner or admin access is required." });
+  }
+  const query = ProjectQuoteDraftQuery.safeParse(request.query);
+  if (!query.success) return reply.code(400).send({ ok: false, error: "Choose a saved ChicagoShots job." });
+  try {
+    return { ok: true, tenant_id: tenantId, project: await readProjectQuoteDraft(query.data.project_id) };
+  } catch (error) {
+    if (error instanceof ProjectQuoteSourceError) {
+      return reply.code(error.statusCode).send({ ok: false, code: error.code, error: error.message });
+    }
+    return reply.code(503).send({ ok: false, error: "The selected job and CRM client could not be verified." });
+  }
+});
+
 app.post("/api/proposals", async (request, reply) => {
   const session = requireAccessSession(request, reply);
   if (!session) return reply;
@@ -2027,6 +2050,9 @@ app.post("/api/proposals", async (request, reply) => {
     return { ok: true, tenant_id: tenantId, proposal: result.result, document: publicProposalDocument(result.document), ...workspaceRecordSafety };
   } catch (error) {
     if (error instanceof ProposalPolicyError) return sendProposalPolicyError(reply, error);
+    if (error instanceof ProjectQuoteSourceError) {
+      return reply.code(error.statusCode).send({ ok: false, code: error.code, error: error.message });
+    }
     throw error;
   }
 });

@@ -43,13 +43,20 @@ function invoiceSummary(invoice: Invoice) {
 }
 
 export async function getQuoteInvoiceDraft(proposalId: string, actor: string) {
-  const { source } = await verifiedQuote(proposalId, actor);
+  const { version, source } = await verifiedQuote(proposalId, actor);
   const document = await getInvoiceDocument(tenantId, actor, undefined, { strictScope: true, strictProjectEvidence: true });
   const invoice = findAcceptedQuoteInvoice(document.invoices, source);
   if (invoice) return { invoice: invoiceSummary(invoice), projects: [] };
 
-  const projects = (await listBusinessRecords(tenantId)).filter(row => row.kind === "project" && row.clientContactId);
-  if (!projects.length) return { invoice: null, projects: [] };
+  const bound = version.projectSource;
+  const projects = (await listBusinessRecords(tenantId)).filter(row => row.kind === "project" && row.clientContactId &&
+    (!bound || bound.projectId === row.id && bound.clientContactId === row.clientContactId));
+  const changed = () => new InvoiceStoreError("QUOTE_INVOICE_PROJECT_CHANGED", 409,
+    "The quote's saved job or its linked client changed. Review that job before drafting the invoice.");
+  if (!projects.length) {
+    if (bound) throw changed();
+    return { invoice: null, projects: [] };
+  }
   if (!prisma) throw new InvoiceStoreError("QUOTE_INVOICE_CLIENTS_UNAVAILABLE", 503, "Saved project clients are unavailable.");
   const contactIds = [...new Set(projects.flatMap(row => row.clientContactId ? [row.clientContactId] : []))];
   const contacts = await prisma.contact.findMany({
@@ -57,6 +64,7 @@ export async function getQuoteInvoiceDraft(proposalId: string, actor: string) {
     select: { id: true, name: true, organization: true },
   });
   const clients = new Map(contacts.map(row => [row.id, row]));
+  if (bound && !clients.has(bound.clientContactId)) throw changed();
   const label = (value: string) => value.replace(/[\u0000-\u001f\u007f]+/gu, " ").trim().slice(0, 180);
   const invoicedProjects = new Set(document.invoices.filter(row => row.status !== "void").map(row => row.projectId));
   return {
@@ -76,6 +84,10 @@ export async function saveQuoteInvoiceDraft(proposalId: string, actor: string, i
   if (source.versionId !== input.version_id || source.payloadHash !== input.payload_hash ||
       source.receiptId !== input.acceptance_receipt_id) {
     throw new InvoiceStoreError("QUOTE_INVOICE_ACCEPTANCE_CHANGED", 409, "Reload the quote to verify the accepted version.");
+  }
+  const bound = version.projectSource;
+  if (bound && (bound.projectId !== input.project_id || bound.clientContactId !== input.client_contact_id)) {
+    throw new InvoiceStoreError("QUOTE_INVOICE_PROJECT_MISMATCH", 409, "Draft this invoice for the job and client on the accepted quote.");
   }
   const { result } = await createAcceptedQuoteInvoice(tenantId, actor, {
     source: { ...source, projectId: input.project_id, clientContactId: input.client_contact_id },

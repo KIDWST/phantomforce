@@ -6,6 +6,8 @@ import { z } from "zod";
 import { CHICAGOSHOTS_TENANT_ID } from "../business-workspaces/business-scope.js";
 import { chicagoDate, recordedDate } from "../finance/recorded-business-date.js";
 
+import { ProjectQuoteSelection, ProjectQuoteSource, readProjectQuoteDraft, sameProjectQuoteSelection } from "./project-quote-source.js";
+
 export type ProposalStatus = "draft" | "sent-ready" | "sent" | "won" | "lost" | "invoice-ready";
 
 export type ProposalVersion = {
@@ -25,6 +27,7 @@ export type ProposalVersion = {
   timeline: string;
   leadId: string | null;
   expiresAt: string;
+  projectSource?: ProjectQuoteSource;
 };
 
 export type ProposalAcceptanceReceipt = {
@@ -76,6 +79,7 @@ export type ProposalDraft = {
   acceptanceReceipt: ProposalAcceptanceReceipt | null;
   conversion: ProposalConversionRecord | null;
   setupSlotId: string;
+  projectSource?: ProjectQuoteSource;
   createdAt: string;
   updated: string;
   updatedBy: string;
@@ -126,6 +130,7 @@ const chicagoProposalCreate = chicagoProposalContent.extend({
   status: z.literal("draft"),
   pain: z.literal("").optional(),
   retainer: z.literal("").optional(),
+  projectSource: ProjectQuoteSelection.optional(),
 }).strict();
 const chicagoProposalPatch = chicagoProposalContent.partial().extend({
   status: chicagoProposalStatuses.optional(),
@@ -221,7 +226,7 @@ function documentWithChecksum(document: Omit<ProposalDocument, "checksum">): Pro
   return { ...document, checksum: checksum(document) };
 }
 
-function versionPayload(proposal: Pick<ProposalDraft, "client" | "contact" | "pkg" | "priceMinor" | "currency" | "retainer" | "pain" | "scope" | "timeline" | "leadId" | "expiresAt">) {
+function versionPayload(proposal: Pick<ProposalDraft, "client" | "contact" | "pkg" | "priceMinor" | "currency" | "retainer" | "pain" | "scope" | "timeline" | "leadId" | "expiresAt" | "projectSource">) {
   return {
     client: proposal.client,
     contact: proposal.contact,
@@ -234,6 +239,7 @@ function versionPayload(proposal: Pick<ProposalDraft, "client" | "contact" | "pk
     timeline: proposal.timeline,
     leadId: proposal.leadId,
     expiresAt: proposal.expiresAt,
+    ...(proposal.projectSource ? { projectSource: proposal.projectSource } : {}),
   };
 }
 
@@ -254,7 +260,10 @@ function makeProposalVersion(proposal: ProposalDraft, actor: string, createdAt =
 }
 
 function normalizeVersion(value: unknown, proposal: ProposalDraft, fallbackNumber: number): ProposalVersion | null {
-  if (!isRecord(value)) return null;
+  if (!isRecord(value)) {
+    if (proposal.projectSource) throw new ProposalPolicyError("proposal_project_source_invalid", 503, "The quote's saved job could not be verified.");
+    return null;
+  }
   const priceMinor = cleanPriceMinor(value.priceMinor, value.price);
   const custom = isChicagoCustomProposal(proposal.tenantId, value.pkg || proposal.pkg);
   const normalized = {
@@ -269,7 +278,15 @@ function normalizeVersion(value: unknown, proposal: ProposalDraft, fallbackNumbe
     timeline: custom ? cleanText(value.timeline, 240) : cleanText(value.timeline, 240) || proposal.timeline,
     leadId: cleanText(value.leadId, 120) || null,
     expiresAt: cleanIsoDate(value.expiresAt),
+    ...(proposal.projectSource ? { projectSource: proposal.projectSource } : {}),
   };
+  if (proposal.tenantId === CHICAGOSHOTS_TENANT_ID && (value.projectSource !== undefined || proposal.projectSource)) {
+    const source = ProjectQuoteSource.safeParse(value.projectSource);
+    if (!source.success || !sameProjectQuoteSelection(source.data, proposal.projectSource) ||
+        source.data.title !== proposal.projectSource?.title || value.payloadHash !== payloadHash(normalized)) {
+      throw new ProposalPolicyError("proposal_project_source_invalid", 503, "The quote's saved job could not be verified.");
+    }
+  }
   return {
     id: cleanText(value.id, 90) || randomUUID(),
     versionNumber: Number.isInteger(value.versionNumber) && Number(value.versionNumber) > 0
@@ -366,6 +383,7 @@ export function normalizeProposalDraft(value: unknown, tenantId: string, actor: 
     acceptanceReceipt: existing?.acceptanceReceipt ? structuredClone(existing.acceptanceReceipt) : null,
     conversion: existing?.conversion ? structuredClone(existing.conversion) : null,
     setupSlotId: cleanText(source.setupSlotId ?? existing?.setupSlotId, 80),
+    ...(existing?.projectSource ? { projectSource: existing.projectSource } : {}),
     createdAt: cleanText(existing?.createdAt ?? source.createdAt, 80) || now,
     updated: now,
     updatedBy: cleanText(actor, 120) || "system",
@@ -385,6 +403,13 @@ export async function readProposalDocument(tenantId: string, root?: string): Pro
       const source: Record<string, unknown> = isRecord(persisted) ? persisted : {};
       if (authoritativeTenantId === CHICAGOSHOTS_TENANT_ID) {
         proposal.updated = cleanIsoDate(source.updated) || proposal.updated;
+        if (source.projectSource !== undefined) {
+          const checked = ProjectQuoteSource.safeParse(source.projectSource);
+          if (!checked.success || proposal.pkg !== "custom" || !Array.isArray(source.versions) || !source.versions.length) {
+            throw new ProposalPolicyError("proposal_project_source_invalid", 503, "The quote's saved job could not be verified.");
+          }
+          proposal.projectSource = checked.data;
+        }
       }
       proposal.versions = Array.isArray(source.versions)
         ? source.versions.map((version: unknown, index: number) => normalizeVersion(version, proposal, index + 1)).filter((version: ProposalVersion | null): version is ProposalVersion => Boolean(version))
@@ -430,11 +455,11 @@ function audit(tenantId: string, actor: string, proposalId: string, eventType: P
   return { id: randomUUID(), tenantId, actor, proposalId, eventType, summary: summary.slice(0, 240), createdAt: new Date().toISOString() };
 }
 
-async function mutateProposalDocument<T>(tenantId: string, actor: string, operation: (document: ProposalDocument, replay: () => void) => T, root?: string) {
+async function mutateProposalDocument<T>(tenantId: string, actor: string, operation: (document: ProposalDocument, replay: () => void) => T | Promise<T>, root?: string) {
   return withTenantLock(tenantId, async () => {
     const current = await getProposalDocument(tenantId, actor, root);
     let unchanged = false;
-    const result = operation(current, () => { unchanged = true; });
+    const result = await operation(current, () => { unchanged = true; });
     if (unchanged) return { path: documentPath(current.tenantId, root), document: current, result };
     const now = new Date().toISOString();
     const document = documentWithChecksum({
@@ -452,11 +477,13 @@ async function mutateProposalDocument<T>(tenantId: string, actor: string, operat
 }
 
 export async function createProposalDraft(options: { tenantId: string; proposal: unknown; actor: string; root?: string }) {
-  return mutateProposalDocument(options.tenantId, options.actor, (document, replay) => {
+  return mutateProposalDocument(options.tenantId, options.actor, async (document, replay) => {
     const source = isRecord(options.proposal) ? options.proposal : {};
     const custom = isChicagoCustomProposal(document.tenantId, source.pkg);
     const checked = custom ? chicagoProposalCreate.safeParse(source) : null;
     if (checked && !checked.success) invalidChicagoProposal();
+    if (document.tenantId === CHICAGOSHOTS_TENANT_ID && !custom && source.projectSource !== undefined) invalidChicagoProposal();
+    const selection = checked?.success ? checked.data.projectSource : undefined;
     const proposal = normalizeProposalDraft(checked?.data ?? options.proposal, document.tenantId, options.actor);
     if (document.tenantId === CHICAGOSHOTS_TENANT_ID && acceptanceOnlyStatuses.has(proposal.status)) {
       proposalConflict("proposal_acceptance_required", "Record the client agreement to accept this quote.");
@@ -464,7 +491,9 @@ export async function createProposalDraft(options: { tenantId: string; proposal:
     if (document.tenantId === CHICAGOSHOTS_TENANT_ID) {
       const existing = document.proposals.find(row => row.id === proposal.id);
       if (existing) {
-        if (!custom || existing.versions[0]?.payloadHash !== payloadHash(versionPayload(proposal))) {
+        if (existing.projectSource) proposal.projectSource = existing.projectSource;
+        if (!custom || !sameProjectQuoteSelection(selection, existing.projectSource) ||
+            existing.versions[0]?.payloadHash !== payloadHash(versionPayload(proposal))) {
           proposalConflict("proposal_create_conflict", "This quote ID already belongs to different saved terms.");
         }
         replay();
@@ -473,6 +502,14 @@ export async function createProposalDraft(options: { tenantId: string; proposal:
       if (document.proposals.length >= 500) {
         proposalConflict("proposal_capacity_reached", "The workspace quote limit is reached. Existing quotes were kept.");
       }
+    }
+    if (selection) {
+      const project = await readProjectQuoteDraft(selection.projectId);
+      if (project.clientContactId !== selection.clientContactId || project.updatedAt !== selection.projectUpdatedAt ||
+          project.buyer !== proposal.client || project.contact !== proposal.contact) {
+        proposalConflict("proposal_project_changed", "The job or its CRM buyer changed. Reopen the project to review it.");
+      }
+      proposal.projectSource = { ...selection, title: project.title };
     }
     const version = makeProposalVersion(proposal, options.actor, proposal.createdAt);
     proposal.versions = [version];
@@ -505,6 +542,10 @@ export async function updateProposalDraft(options: {
       const checked = chicagoProposalPatch.safeParse(options.patch);
       if (!checked.success) invalidChicagoProposal();
       patch = checked.data;
+      if (existing.projectSource && ((patch.client !== undefined && patch.client !== existing.client) ||
+          (patch.contact !== undefined && patch.contact !== existing.contact))) {
+        proposalConflict("proposal_project_buyer_fixed", "The buyer and contact come from the job linked to this quote.");
+      }
     }
     if (chicago && (acceptanceOnlyStatuses.has(cleanStatus(patch.status)) ||
         (!custom && isChicagoCustomProposal(document.tenantId, patch.pkg)))) {
