@@ -1,6 +1,6 @@
-import { ctx, currentTenantId, session } from './store.js?v=phantom-live-20261213-366';
-import { fetchOrgCrm, proposeWorkGraphAction } from './orgs.js?v=phantom-live-20261213-366';
-import { buildPromptIntegrityEnvelope } from './prompt-integrity.js?v=phantom-live-20261213-366';
+import { ctx, currentTenantId, session } from './store.js?v=phantom-live-20261213-367';
+import { fetchOrgCrm, proposeWorkGraphAction } from './orgs.js?v=phantom-live-20261213-367';
+import { buildPromptIntegrityEnvelope } from './prompt-integrity.js?v=phantom-live-20261213-367';
 
 const tenant = 'client-chicagoshots';
 const email = /^[^\s@,;<>]+@[^\s@,;<>]+\.[^\s@,;<>]+$/u;

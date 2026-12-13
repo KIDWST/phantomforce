@@ -73,10 +73,12 @@ const projectOutcomesPrivate={
 const projectOutcomesThirty={
   projectsStarted:9,projectCreationDays:6,projectsCompleted:5,projectsDelivered:4,
   projectsInvoiced:3,projectsCollected:1,projectsMissingIssueDate:2,
+  paidWork:{jobs:3,repeatClients:1},
 };
 const projectOutcomesNinety={
   projectsStarted:17,projectCreationDays:11,projectsCompleted:8,projectsDelivered:0,
   projectsInvoiced:null,projectsCollected:null,projectsMissingIssueDate:null,
+  paidWork:null,
 };
 let projectOutcomesMode='current',releaseProjectOutcomes=null;
 const jobFinanceProjectId='00000000-0000-4000-8000-000000000105';
@@ -1531,7 +1533,12 @@ const server=createServer((req,res)=>{
    entry.projectOutcomesDays=days;
    const metrics=days===30?projectOutcomesThirty:projectOutcomesNinety;
    const report={ok:true,tenant_id:tenant,days,from:days===30?'2026-11-13':'2026-09-14',to:'2026-12-12',...metrics};
-   if(projectOutcomesMode==='empty')for(const key of Object.keys(metrics))report[key]=0;
+   if(projectOutcomesMode==='empty'||projectOutcomesMode==='historical-paid'){
+     for(const key of Object.keys(metrics))if(key!=='paidWork')report[key]=0;
+     report.paidWork=projectOutcomesMode==='empty'?{jobs:0,repeatClients:0}:projectOutcomesThirty.paidWork;
+   }
+   if(projectOutcomesMode==='older-server')delete report.paidWork;
+   if(projectOutcomesMode==='malformed-paid')report.paidWork={jobs:projectOutcomesPrivate.name,repeatClients:1};
    if(projectOutcomesMode==='malformed'){
      return ok({...report,projectsCompleted:projectOutcomesPrivate.name,projectId:projectOutcomesPrivate.id,
        amount:projectOutcomesPrivate.amount});
@@ -2031,9 +2038,17 @@ async function auditProjectOutcomes(scope,width){
    await until(hasMetric('projectsStarted',9)+'&&'+hasMetric('projectCreationDays',6),
      'The thirty-day report shows saved project creation and distinct days');
    for(const [key,value] of Object.entries(projectOutcomesThirty)){
-     if(key!=='projectsMissingIssueDate'){
+     if(!['projectsMissingIssueDate','paidWork'].includes(key)){
        assert.ok(await evaluate(hasMetric(key,value)),'Current period shows '+key);
      }
+   }
+   assert.ok(await evaluate(hasMetric('paidDeliveredJobs',3)+'&&'+hasMetric('repeatPaidClients',1)),
+     'The thirty-day report shows delivered and paid jobs and repeat paying clients');
+   for(const [key,label] of [
+     ['projectsStarted','Projects recorded'],['projectCreationDays','Days with project records'],
+     ['paidDeliveredJobs','Delivered and paid jobs'],['repeatPaidClients','Repeat paying clients'],
+   ]){
+     assert.equal(await evaluate(metric(key)+'?.previousElementSibling?.textContent.trim()'),label);
    }
    assert.ok(await evaluate(missing+'?.textContent.includes("2")'),'The dated cohort discloses projects with a missing invoice issue date');
    assert.deepEqual(read().map(call=>call.projectOutcomesDays),[30]);
@@ -2043,12 +2058,23 @@ async function auditProjectOutcomes(scope,width){
    assert.equal((await auditState()).overflow,0,'Project outcomes fits the current viewport');
    results.push({scope,width,route:'project-outcomes',health:'passed',screenshot:await capture('project-outcomes-'+width)});
 
+   for(const mode of ['older-server','malformed-paid']){
+     projectOutcomesMode=mode;
+     await click(refreshSelector);
+     await until(hasMetric('projectsStarted',9)+'&&'+hasMetric('paidDeliveredJobs','Unavailable')+
+       '&&'+hasMetric('repeatPaidClients','Unavailable'),
+       'Unavailable paid evidence preserves results from '+mode+' responses');
+     assert.ok(await privateDiagnosticHidden(),'Unexpected paid evidence does not enter the report');
+   }
+   projectOutcomesMode='current';
    await period(90);
    await until(hasMetric('projectsStarted',17)+'&&'+containsStatus('Some project outcomes are unavailable.'),
      'The ninety-day refresh keeps the verified outcomes while a source is unavailable');
    assert.ok(await evaluate(hasMetric('projectsDelivered',0)+'&&'+hasMetric('projectsInvoiced','Unavailable')+
      '&&'+hasMetric('projectsCollected','Unavailable')+'&&!'+missing),
      'A verified zero is distinct from unavailable invoices and payment evidence');
+   assert.ok(await evaluate(hasMetric('paidDeliveredJobs','Unavailable')+'&&'+hasMetric('repeatPaidClients','Unavailable')),
+     'Missing paid work evidence does not become zero or suppress the verified cohort');
    assert.equal(read().at(-1)?.projectOutcomesDays,90);
    assert.ok(await evaluate(rangeDate('2026-09-14')+'&&'+rangeDate('2026-12-12')),
      'The ninety-day window covers the full selected Chicago period');
@@ -2056,10 +2082,18 @@ async function auditProjectOutcomes(scope,width){
    projectOutcomesMode='empty';
    const beforeEmpty=read().length;
    await click(refreshSelector);
-   await until(resultText+'?.includes("No projects were started in this period.")','An empty cohort has its own verified state');
-   assert.ok(await evaluate('!'+node('[data-cs-outcomes-metric]')),'A verified empty period clears the previous metrics');
+   await until(resultText+'?.includes("No projects were recorded in this period.")','An empty cohort has its own verified state');
+   assert.ok(await evaluate('!'+metric('projectsStarted')+'&&'+hasMetric('paidDeliveredJobs',0)+'&&'+hasMetric('repeatPaidClients',0)),
+     'A verified empty cohort keeps the explicit zero paid work counts');
    assert.equal(read().length,beforeEmpty+1,'Refresh fetches the selected period again');
    assert.equal(read().at(-1)?.projectOutcomesDays,90);
+
+   projectOutcomesMode='historical-paid';
+   await click(refreshSelector);
+   await until(hasMetric('paidDeliveredJobs',3)+'&&'+hasMetric('repeatPaidClients',1),
+     'Jobs recorded before the selected period can contribute paid work');
+   assert.ok(await evaluate(resultText+'?.includes("No projects were recorded in this period.")'),
+     'Paid work does not count as new project records');
 
    projectOutcomesMode='malformed';
    await click(refreshSelector);
@@ -2077,7 +2111,8 @@ async function auditProjectOutcomes(scope,width){
    releaseProjectOutcomes();
    releaseProjectOutcomes=null;
    await pause(180);
-   assert.ok(await evaluate(hasMetric('projectsStarted',9)),'A stale ninety-day response cannot overwrite the active period');
+   assert.ok(await evaluate(hasMetric('projectsStarted',9)+'&&'+hasMetric('paidDeliveredJobs',3)+'&&'+hasMetric('repeatPaidClients',1)),
+     'A stale ninety-day response cannot overwrite the active cohort or paid work');
 
    projectOutcomesMode='denied';
    await click(refreshSelector);

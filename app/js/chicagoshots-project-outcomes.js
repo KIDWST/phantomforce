@@ -1,7 +1,7 @@
 const chicagoShots = "client-chicagoshots";
 const metrics = [
-  ["projectsStarted", "Projects started"],
-  ["projectCreationDays", "Days with project starts"],
+  ["projectsStarted", "Projects recorded"],
+  ["projectCreationDays", "Days with project records"],
   ["projectsCompleted", "Completed"],
   ["projectsDelivered", "Delivered"],
   ["projectsInvoiced", "Invoiced"],
@@ -37,28 +37,48 @@ function checkedReport(raw, days) {
       projectCreationDays > days || (projectsStarted > 0 && projectCreationDays === 0) ||
       (projectsCollected !== null && (projectsInvoiced === null || projectsCollected > projectsInvoiced))) throw invalid();
 
-  return { from, to, counts };
+  const paid = raw.paidWork;
+  const validCount = count => Number.isSafeInteger(count) && count >= 0;
+  const paidWork = paid && validCount(paid.jobs) && validCount(paid.repeatClients) && paid.repeatClients <= paid.jobs
+    ? paid : null;
+  return { from, to, counts, paidWork };
 }
 
-function reportMarkup({ from, to, counts }) {
-  const range = `<p class="cs-job-finance-status" data-cs-outcomes-range>
-    Projects started <time datetime="${from.toISOString().slice(0, 10)}">${dateLabel.format(from)}</time>
-    to <time datetime="${to.toISOString().slice(0, 10)}">${dateLabel.format(to)}</time> · Chicago
-  </p>`;
+function metricMarkup(key, label, count) {
+  return `<div><dt>${label}</dt>
+    <dd data-cs-outcomes-metric="${key}"${count === null ? " data-cs-outcomes-unavailable" : ""}>${count === null
+      ? "Unavailable" : formatCount.format(count)}</dd></div>`;
+}
+
+function recordedProjectMarkup(counts) {
   if (Object.values(counts).every(value => value === 0)) {
-    return `${range}<p class="cs-job-finance-empty">No projects were started in this period.</p>`;
+    return '<p class="cs-job-finance-empty">No projects were recorded in this period.</p>';
   }
   const { projectsMissingIssueDate } = counts;
-  return `${range}
-    <dl class="cs-project-outcomes-counts" aria-label="Outcomes for projects started in this period">
-      ${metrics.map(([key, label]) => `<div><dt>${label}</dt>
-        <dd data-cs-outcomes-metric="${key}"${counts[key] === null ? " data-cs-outcomes-unavailable" : ""}>${counts[key] === null
-          ? "Unavailable" : formatCount.format(counts[key])}</dd></div>`).join("")}
+  return `
+    <dl class="cs-project-outcomes-counts" aria-label="Outcomes for projects recorded in this period">
+      ${metrics.map(([key, label]) => metricMarkup(key, label, counts[key])).join("")}
     </dl>
     <p class="cs-job-finance-status">Fully collected requires recorded issue dates and matched payments that cover all positive issued invoices.</p>
     ${projectsMissingIssueDate > 0 ? `<p class="cs-job-finance-status" data-cs-outcomes-missing-date>
       ${formatCount.format(projectsMissingIssueDate)} ${projectsMissingIssueDate === 1 ? "project has" : "projects have"} an active invoice without a verified issue date.
     </p>` : ""}`;
+}
+
+function reportMarkup({ from, to, counts, paidWork }) {
+  return `<p class="cs-job-finance-status" data-cs-outcomes-range>
+    <time datetime="${from.toISOString().slice(0, 10)}">${dateLabel.format(from)}</time>
+    to <time datetime="${to.toISOString().slice(0, 10)}">${dateLabel.format(to)}</time> · Chicago
+  </p>
+  <dl class="cs-project-outcomes-counts" aria-label="Paid work in this period">
+    ${metricMarkup("paidDeliveredJobs", "Delivered and paid jobs", paidWork?.jobs ?? null)}
+    ${metricMarkup("repeatPaidClients", "Repeat paying clients", paidWork?.repeatClients ?? null)}
+  </dl>
+  <p class="cs-job-finance-status">Jobs count once they’re completed, delivered, and all issued invoices are paid. Repeat clients also have a qualifying job on an earlier date.</p>
+  <div class="cs-project-outcomes-cohort">
+    <h3>Projects recorded in PhantomForce</h3>
+    ${recordedProjectMarkup(counts)}
+  </div>`;
 }
 
 export function mountChicagoShotsProjectOutcomes(root, { isCurrent, loadReport }) {

@@ -11,7 +11,7 @@ import {
 } from "../src/business-workspaces/chicagoshots-project-outcomes.js";
 import { CHICAGOSHOTS_TENANT_ID as tenantId } from "../src/business-workspaces/business-scope.js";
 import { addFinanceTransaction, setFinanceInvoiceMatch } from "../src/finance/finance-ledger-store.js";
-import { createInvoice, recordInvoiceIssued, setInvoiceStatus } from "../src/finance/invoice-store.js";
+import { createInvoice, importInvoice, recordInvoiceIssued, setInvoiceStatus } from "../src/finance/invoice-store.js";
 
 const root = await mkdtemp(join(tmpdir(), "pf-project-outcomes-"));
 const projectsRoot = join(root, "projects");
@@ -45,11 +45,11 @@ async function createDraft(projectId: string | undefined, amountMinor: number, c
   } })).result.invoice;
 }
 
-async function issue(projectId: string | undefined, amountMinor: number, currency = "USD", late = false) {
+async function issue(projectId: string | undefined, amountMinor: number, currency = "USD", late = false, issuedOn = "2030-03-07") {
   const draft = await createDraft(projectId, amountMinor, currency);
   return (await recordInvoiceIssued({
     ...invoiceScope, invoiceId: draft.id, expectedUpdatedAt: draft.updatedAt, requestId: randomUUID(),
-    issuedOn: late ? "2030-04-05" : "2030-03-07", asOf: late ? afterMidnight : asOf,
+    issuedOn: late ? "2030-04-05" : issuedOn, asOf: late ? afterMidnight : asOf,
   })).result.invoice;
 }
 
@@ -67,6 +67,7 @@ try {
   const empty = {
     ...period, projectsStarted: 0, projectCreationDays: 0, projectsCompleted: 0,
     projectsDelivered: 0, projectsInvoiced: 0, projectsCollected: 0, projectsMissingIssueDate: 0,
+    paidWork: { jobs: 0, repeatClients: 0 },
   };
   assert.deepEqual(await read(), empty);
   for (const path of [projectsPath, invoicePath, ledgerPath]) await assert.rejects(readFile(path), { code: "ENOENT" });
@@ -128,6 +129,7 @@ try {
   const report = {
     ...period, projectsStarted: 5, projectCreationDays: 3, projectsCompleted: 1,
     projectsDelivered: 2, projectsInvoiced: 3, projectsCollected: 1, projectsMissingIssueDate: 2,
+    paidWork: { jobs: 1, repeatClients: 0 },
   };
   assert.deepEqual(await read(), report);
   assert.deepEqual(await read(90), {
@@ -182,30 +184,128 @@ try {
   invalidProjectDates.records.find((row: { id: string }) => row.id === collected.id).completedOn = "2030-02-30";
   invalidProjectDates.records.find((row: { id: string }) => row.id === delivery.id).deliveredOn = "not a date";
   await writeFile(projectsPath, JSON.stringify(invalidProjectDates));
-  assert.deepEqual(await read(), { ...report, projectsCompleted: null, projectsDelivered: null });
+  assert.deepEqual(await read(), { ...report, projectsCompleted: null, projectsDelivered: null, paidWork: null });
   invalidProjectDates.records.push(invalidProjectDates.records[0]);
   await writeFile(projectsPath, JSON.stringify(invalidProjectDates));
   const unavailable = await read();
-  assert.deepEqual(Object.values(unavailable).slice(3), Array(7).fill(null));
+  assert.deepEqual(Object.values(unavailable).slice(3), Array(8).fill(null));
   await writeFile(projectsPath, before[0]);
 
   const badLedger = JSON.parse(before[2]);
   const original = badLedger.transactions.find((row: { id: string }) => row.id === matched);
   badLedger.transactions.push({ ...original, id: randomUUID() });
   await writeFile(ledgerPath, JSON.stringify(badLedger));
-  assert.deepEqual(await read(), { ...report, projectsCollected: null });
+  assert.deepEqual(await read(), { ...report, projectsCollected: null, paidWork: null });
   await writeFile(ledgerPath, before[2]);
 
   const badInvoices = JSON.parse(before[1]);
   badInvoices.invoices.push(badInvoices.invoices[0]);
   await writeFile(invoicePath, JSON.stringify(badInvoices));
   assert.deepEqual(await read(), {
-    ...report, projectsInvoiced: null, projectsCollected: null, projectsMissingIssueDate: null,
+    ...report, projectsInvoiced: null, projectsCollected: null, projectsMissingIssueDate: null, paidWork: null,
   });
+  await writeFile(invoicePath, before[1]);
+
+  async function completedJob(title: string, completedOn: string, deliveredOn: string) {
+    const project = await createProject(title, completedOn);
+    await createDelivery(project.id, deliveredOn);
+    return project;
+  }
+
+  const earlier = await completedJob("PRIVATE_HISTORICAL_IMPORT", "2025-02-22", "2025-02-24");
+  const imported = await importInvoice({ ...invoiceScope, input: {
+    tenant_id: tenantId, idempotencyKey: randomUUID(), issuedOn: "2025-02-25", originalInvoiceNumber: "PRIVATE_ORIGINAL_42",
+    invoice: {
+      projectId: earlier.id, clientName: "PRIVATE_BILLING_NAME", clientCompany: "", clientEmail: "", clientAddress: "",
+      currency: "USD", issueDate: "2025-02-25", dueDate: "2025-03-10",
+      lineItems: [{ description: "PRIVATE_IMPORTED_LINE", quantity: 1, unitPriceMinor: 100 }],
+      taxRatePct: 0, discountMinor: 0, notes: "",
+    },
+    originalAttachment: {
+      file_name: "PRIVATE_OLD_INVOICE.pdf", media_type: "application/pdf",
+      content_base64: Buffer.from("%PDF-1.7\nSynthetic historical paid work.\n%%EOF").toString("base64"),
+    },
+  } });
+  await pay(imported.result.invoice.id, 100, "USD", "2025-02-26");
+
+  const february = await completedJob("PRIVATE_LAST_QUARTER", "2030-02-20", "2030-02-22");
+  await pay((await issue(february.id, 100, "USD", false, "2030-02-23")).id, 100, "USD", "2030-02-26");
+
+  const returnJob = await completedJob("PRIVATE_RETURN_JOB", "2030-03-11", "2030-03-12");
+  await createDelivery(returnJob.id, "2030-03-29");
+  const returnUsd = await issue(returnJob.id, 1_000);
+  await pay(returnUsd.id, 300, "USD", "2030-03-20"); // Store intentionally out of economic date order.
+  await pay(returnUsd.id, 700, "USD", "2030-03-09");
+  await pay((await issue(returnJob.id, 900, "CAD")).id, 900, "CAD", "2030-03-15");
+
+  const returnAgain = await completedJob("PRIVATE_RETURN_AGAIN", "2030-03-22", "2030-03-22");
+  await pay((await issue(returnAgain.id, 200)).id, 200, "USD", "2030-03-23");
+
+  const sameDay = await completedJob("PRIVATE_SAME_DAY", "2030-03-12", "2030-03-12");
+  await pay((await issue(sameDay.id, 150)).id, 150, "USD", "2030-03-12");
+  const sameDayAgain = await completedJob("PRIVATE_SAME_DAY_AGAIN", "2030-03-10", "2030-03-12");
+  await pay((await issue(sameDayAgain.id, 200)).id, 200, "USD", "2030-03-05");
+
+  const lateDelivery = await completedJob("PRIVATE_DELIVERED_AFTER_PAYMENT", "2030-03-27", "2030-04-03");
+  const lateInvoice = await issue(lateDelivery.id, 250);
+  const latePaymentId = await pay(lateInvoice.id, 250, "USD", "2030-03-20");
+
+  const partialJob = await completedJob("PRIVATE_PARTIAL_FINAL_INVOICE", "2030-03-20", "2030-03-25");
+  await pay((await issue(partialJob.id, 100)).id, 100, "USD", "2030-03-24");
+  await pay((await issue(partialJob.id, 1_000, "CAD")).id, 500, "CAD", "2030-03-24");
+  await pay((await createDraft(partialJob.id, 500, "CAD")).id, 500, "CAD", "2030-03-24");
+
+  const draftJob = await completedJob("PRIVATE_DRAFT_DEPOSIT", "2030-03-21", "2030-03-30");
+  await pay((await createDraft(draftJob.id, 500, "USD")).id, 500, "USD", "2030-03-24");
+
+  const undatedIssue = await completedJob("PRIVATE_UNDATED_ACTUAL_ISSUE", "2030-03-22", "2030-03-30");
+  const undatedInvoice = await createDraft(undatedIssue.id, 500, "USD");
+  await setInvoiceStatus({ ...invoiceScope, invoiceId: undatedInvoice.id, status: "paid" });
+  await pay(undatedInvoice.id, 500, "USD", "2030-03-24");
+
+  const ready = JSON.parse(await readFile(projectsPath, "utf8"));
+  const returningClient = randomUUID();
+  const concurrentClient = randomUUID();
+  for (const record of ready.records as { id: string; clientContactId?: string; createdAt: string }[]) {
+    // Supply verified client associations for the synthetic locally linked job records.
+    if ([earlier.id, returnJob.id, returnAgain.id].includes(record.id)) record.clientContactId = returningClient;
+    if ([sameDay.id, sameDayAgain.id].includes(record.id)) record.clientContactId = concurrentClient;
+    if (record.id === earlier.id) record.createdAt = "2030-04-04T18:00:00.000Z";
+  }
+  await writeFile(projectsPath, JSON.stringify(ready));
+
+  assert.deepEqual((await read()).paidWork, { jobs: 6, repeatClients: 1 });
+  assert.deepEqual((await read(90)).paidWork, { jobs: 7, repeatClients: 1 });
+  const beforeLastSplit = await readChicagoShotsProjectOutcomes({ ...roots, asOf: new Date("2030-03-19T01:00:00Z") });
+  assert.deepEqual(beforeLastSplit.paidWork, { jobs: 3, repeatClients: 0 });
+  const olderProjects = await readChicagoShotsProjectOutcomes({ ...roots, asOf: new Date("2030-04-21T19:00:00Z") });
+  assert.deepEqual(olderProjects.paidWork, { jobs: 3, repeatClients: 1 });
+
+  const savedInvoices = JSON.parse(await readFile(invoicePath, "utf8"));
+  const clientless = savedInvoices.invoices.find((row: { id: string }) => row.id === lateInvoice.id);
+  clientless.clientContactId = concurrentClient;
+  await writeFile(invoicePath, JSON.stringify(savedInvoices));
+  assert.deepEqual((await read()).paidWork, { jobs: 6, repeatClients: 1 });
+  const inconsistentClients = structuredClone(savedInvoices);
+  inconsistentClients.invoices.find((row: { id: string }) => row.id === returnUsd.id).clientContactId = concurrentClient;
+  await writeFile(invoicePath, JSON.stringify(inconsistentClients));
+  assert.equal((await read()).paidWork, null);
+  await writeFile(invoicePath, JSON.stringify(savedInvoices));
+
+  const storedLedger = JSON.parse(await readFile(ledgerPath, "utf8"));
+  const latePayment = storedLedger.transactions.find((row: { id: string }) => row.id === latePaymentId);
+  const inconsistent = structuredClone(storedLedger);
+  inconsistent.transactions.find((row: { id: string }) => row.id === latePaymentId).currency = "EUR";
+  await writeFile(ledgerPath, JSON.stringify(inconsistent));
+  assert.equal((await read()).paidWork, null);
+  await writeFile(ledgerPath, JSON.stringify(storedLedger));
+  await setFinanceInvoiceMatch({ ...ledgerScope, invoiceRoot: invoicesRoot, invoiceId: null,
+    transactionId: latePaymentId, expectedMatchId: latePayment.invoiceMatch.id });
+  assert.deepEqual((await read()).paidWork, { jobs: 5, repeatClients: 1 });
 } finally {
   if (previousProjectRoot === undefined) delete process.env.PHANTOMFORCE_BUSINESS_RECORDS_DIR;
   else process.env.PHANTOMFORCE_BUSINESS_RECORDS_DIR = previousProjectRoot;
   await rm(root, { recursive: true, force: true });
 }
 
-console.log("PASS ChicagoShots project outcomes cohort dates, exact delivery and collection, partial evidence, response privacy and scope.");
+console.log("PASS ChicagoShots project cohorts and verified paid work, split payments, historical imports, return clients, partial evidence, privacy and scope.");

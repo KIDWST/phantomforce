@@ -376,6 +376,8 @@
 .cs-project-outcomes-counts dt { color:var(--cs-muted); font-size:12px; }
 .cs-project-outcomes-counts dd { margin:4px 0 0; font-size:18px; font-weight:720; font-variant-numeric:tabular-nums; }
 .cs-project-outcomes-counts [data-cs-outcomes-unavailable] { color:var(--cs-muted); font-size:13px; }
+.cs-project-outcomes-cohort { margin-top:16px; padding-top:14px; border-top:1px solid var(--cs-line); }
+.cs-project-outcomes-cohort h3 { margin:0; font-size:14px; font-weight:700; }
 
 .cs-billing-toolbar,.cs-billing-period-form,.cs-billing-kinds { display:flex; flex-wrap:wrap; align-items:end; gap:8px 12px; }
 .cs-billing-toolbar { justify-content:space-between; }
