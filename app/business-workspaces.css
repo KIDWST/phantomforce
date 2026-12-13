@@ -214,6 +214,17 @@ color:var(--business-ink);background:var(--business-background);font-family:"Ins
 .business-form-grid{display:grid;grid-template-columns:repeat(2, minmax(0, 1fr));gap:17px;}
 .business-form-grid label{display:grid;gap:8px;min-width:0;color:var(--business-muted);font-size:11px;}
 .business-form-wide{grid-column:1 / -1;}
+.business-delivery-fields{display:grid;gap:12px;min-width:0;margin:0;padding:12px;border:1px solid var(--business-line);border-radius:6px;}
+.business-delivery-fields legend{padding:0 5px;color:var(--business-muted);}
+.business-delivery-fields p{margin:0;overflow-wrap:anywhere;}
+.business-delivery-fields[hidden],.business-delivery-fields [hidden]{display:none !important;}
+.business-job-deliverables{margin:14px 0;padding-top:12px;border-top:1px solid var(--business-line);}
+.business-job-deliverables > header,.business-job-deliverable-heading{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;}
+.business-job-deliverables > ul{display:grid;gap:8px;list-style:none;margin:10px 0 0;padding:0;}
+.business-job-deliverables > ul > li{display:grid;gap:8px;min-width:0;padding:10px;border:1px solid var(--business-line);border-radius:6px;}
+.business-job-deliverables .business-text-button{min-width:0;text-align:left;overflow-wrap:anywhere;}
+.business-job-deliverables dl{margin:0;}
+.business-job-deliverables li > .business-button{justify-self:start;}
 .business-checklist{margin:0;padding:14px 18px;border:1px solid var(--business-line);border-radius:6px;color:var(--business-muted);font-size:11px;line-height:1.7;}
 .business-checklist legend{padding:0 5px;color:var(--business-accent);}
 .business-checklist div{margin:4px 0;}

@@ -1331,6 +1331,9 @@ app.post("/api/business-workspaces/records", async (request, reply) => {
     if (error instanceof Error && "statusCode" in error && typeof error.statusCode === "number") {
       return reply.code(error.statusCode).send({ ok: false, error: error.message, code: "code" in error ? error.code : undefined });
     }
+    if (input.projectId !== undefined || input.requestId !== undefined) {
+      return reply.code(503).send({ ok: false, code: "DELIVERY_WRITE_UNCONFIRMED", error: "The delivery could not be confirmed. Retry the same request to check." });
+    }
     return reply.code(503).send({ ok: false, error: "The saved work record could not be confirmed." });
   }
 });

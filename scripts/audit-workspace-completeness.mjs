@@ -32,6 +32,7 @@ const directMode=process.argv.includes('--direct-records');let recordKind='proje
 const legacyBookingsMode=process.argv.includes('--legacy-bookings');
 const studioPartial=process.argv.includes('--studio-partial');
 const operatingOverview=process.argv.includes('--operating-overview');
+const jobDeliveryMode=process.argv.includes('--job-deliveries');
 const websiteMetricsPath='/phantom-ai/ops/chicagoshots/website-metrics';
 const websiteActivityFrom='2026-11-29',websiteActivityThrough='2026-12-12';
 const websiteMissingDate='2026-12-07',websiteZeroDate='2026-12-08';
@@ -99,6 +100,26 @@ const studioOverdue=[
 let overdueLedgerFault=false;
 const forFinanceProject=id=>id===jobDraftInvoiceId||(multipleProjectDrafts&&id===secondJobDraftInvoiceId);
 const workflowTenant='client-chicagoshots', workflowClientId='00000000-0000-4000-8000-000000000130';
+const businessRecordsPath='/api/business-workspaces/records';
+const deliveryJobId='00000000-0000-4000-8000-000000000190';
+const otherDeliveryJobId='00000000-0000-4000-8000-000000000191';
+const newDeliveryId='00000000-0000-4000-8000-000000000192';
+const legacyDeliveryId='00000000-0000-4000-8000-000000000193';
+const otherDeliveryId='00000000-0000-4000-8000-000000000194';
+const deliveryTitle='Synthetic match gallery';
+const deliveryDue='2026-12-17', deliveredOn='2026-12-10';
+const deliveryRecord=(id,kind,title,fields={})=>({
+  id,kind,title,tenantId:workflowTenant,businessId:workflowTenant,ws:workflowTenant,version:1,
+  status:'draft',customer:'',due:'',notes:'',metadata:{},createdAt:'2026-12-10T16:00:00Z',
+  updatedAt:'2026-12-10T16:00:00Z',...fields,
+});
+const deliveryJob=deliveryRecord(deliveryJobId,'project','Synthetic duplicate-name job',{status:'production'});
+const deliveryRecords=[
+  deliveryJob, {...deliveryJob,id:otherDeliveryJobId},
+  deliveryRecord(legacyDeliveryId,'delivery','Synthetic standalone gallery',{status:'complete'}),
+  deliveryRecord(otherDeliveryId,'delivery','Synthetic unrelated gallery',{projectId:otherDeliveryJobId}),
+];
+let savedJobDelivery=null, originalDeliveryRequest=null, deliveryWrongProject=false;
 const workflowClientHistoryPath=`/orgs/${workflowTenant}/crm/contacts/${workflowClientId}/business-history`;
 const workflowProjectId='00000000-0000-4000-8000-000000000131', workflowProjectName='Synthetic client kickoff';
 const workflowProjectDue='2027-01-05';
@@ -219,6 +240,56 @@ const server=createServer((req,res)=>{
      }catch(error){
        protocolErrors.push(error.message);
        json(400,{ok:false,error:'synthetic_project_start_invalid'});
+     }
+   });
+   return;
+ }
+ const isDeliveryCreate=req.method==='POST'&&u.pathname===businessRecordsPath;
+ const isDeliveryUpdate=req.method==='PATCH'&&u.pathname===businessRecordsPath+'/'+newDeliveryId;
+ if(jobDeliveryMode&&(isDeliveryCreate||isDeliveryUpdate)){
+   let raw='';
+   req.on('data',chunk=>{raw+=chunk;});
+   req.on('end',()=>{
+     try{
+       assert.equal(scope,scopes[0]);
+       assert.equal(req.headers['x-phantomforce-business'],workflowTenant);
+       assert.equal(req.headers['x-phantomforce-session'],'synthetic-chicagoshots-owner');
+       const body=JSON.parse(raw);
+       entry.body=body;
+       assert.equal(body.tenant_id??tenant,workflowTenant);
+       assert.equal(body.title,deliveryTitle);
+       assert.equal(body.due,deliveryDue);
+       if(isDeliveryCreate){
+         assert.equal(body.kind,'delivery');
+         assert.equal(body.status,'draft');
+         assert.equal(body.projectId,deliveryJobId);
+         assert.match(body.requestId,/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u);
+         assert.ok(!body.deliveredOn,'A target date does not prove delivery');
+         if(!savedJobDelivery){
+           originalDeliveryRequest=body;
+           savedJobDelivery=deliveryRecord(newDeliveryId,'delivery',deliveryTitle,{
+             projectId:deliveryJobId,due:body.due,notes:body.notes,metadata:body.metadata,
+           });
+           entry.fixture='synthetic-delivery-committed-unconfirmed';
+           return json(503,{ok:false,code:'DELIVERY_WRITE_UNCONFIRMED'});
+         }
+         assert.deepEqual(body,originalDeliveryRequest,'Retry uses the exact original delivery request');
+         entry.fixture='synthetic-delivery-replay';
+       }else{
+         assert.ok(savedJobDelivery);
+         assert.ok(!Object.hasOwn(body,'kind'),'PATCH cannot change workflow kind');
+         assert.equal(body.expectedVersion,savedJobDelivery.version);
+         assert.equal(body.status,'complete');
+         assert.ok(!body.projectId||body.projectId===deliveryJobId,'PATCH cannot change the parent job');
+         assert.equal(body.deliveredOn,deliveredOn);
+         savedJobDelivery={...savedJobDelivery,status:body.status,version:savedJobDelivery.version+1,
+           ...(body.deliveredOn?{deliveredOn:body.deliveredOn}:{})};
+         entry.fixture='synthetic-delivery-transition';
+       }
+       return json(200,{ok:true,tenant_id:tenant,record:savedJobDelivery});
+     }catch(error){
+       protocolErrors.push(error.message);
+       json(400,{ok:false,error:'synthetic_delivery_request_invalid'});
      }
    });
    return;
@@ -423,6 +494,16 @@ const server=createServer((req,res)=>{
    }
  }
  if(channelPaths.has(u.pathname))return ok(createChannelMetadataFixtures('manager_empty',{tenantId:tenant,now:Date.now()})[channelPaths.get(u.pathname)]);
+ if(jobDeliveryMode&&u.pathname==='/api/business-workspaces/project-booking/submissions'&&scope===scopes[0]&&tenant===workflowTenant){
+   const dto=projectFixture();
+   dto.submissions=[];
+   dto.counts={totalSubmissions:0,returnedSubmissions:0,offset:0,nextOffset:null};
+   return ok(dto);
+ }
+ if(jobDeliveryMode&&u.pathname===businessRecordsPath&&scope===scopes[0]&&tenant===workflowTenant){
+   const visibleDelivery=deliveryWrongProject?{...savedJobDelivery,projectId:otherDeliveryJobId}:savedJobDelivery;
+   return ok({ok:true,tenant_id:tenant,canManage:true,records:visibleDelivery?[...deliveryRecords,visibleDelivery]:deliveryRecords});
+ }
  if(operatingOverview&&u.pathname==='/api/business-workspaces/records'){
    return ok({ok:true,tenant_id:tenant,canManage:true,records:[{id:jobFinanceProjectId,tenantId:tenant,businessId:tenant,ws:tenant,
      kind:'project',status:'complete',version:1,title:'Synthetic tournament project',completedOn:'2026-12-05',clientContactId:workflowClientId,
@@ -1202,6 +1283,113 @@ try{
   assert.ok(calls.slice(before).filter(call=>call.path.includes('/project-booking')||call.path.includes('/project-handoff')||call.path==='/api/business-workspaces/records')
     .every(call=>call.method==='GET'),'Opening a saved request and its linked project only reads workspace records');
  }
+ if(jobDeliveryMode)for(const width of [390,1440]){
+  const scope='chicagoshots-owner', before=calls.length, beforeErrors=pageErrors.length;
+  savedJobDelivery=null; originalDeliveryRequest=null; deliveryWrongProject=false;
+  const projects='#page/business-projects', deliverables='#page/business-deliverables';
+  const baseUrl=origin+'/app/index.html?auditScope='+scope;
+  const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
+  const record=id=>'[data-select-business-record="'+id+'"]';
+  const detail=id=>'[data-business-record-detail="'+id+'"]';
+  const click=selector=>evaluate(node(selector)+'.click()');
+  const openJob=async id=>{
+    await until(node(record(id)),'The exact job did not load');
+    await click(record(id));
+    await until(node(detail(id)+' [data-job-deliverables]'),'The selected job did not show its deliverables');
+  };
+  const editor='[data-business-editor]', submit=editor+' button[type="submit"]';
+  const row='[data-job-deliverable-open="'+newDeliveryId+'"]';
+  const linkedRow='[data-job-deliverable="'+newDeliveryId+'"]';
+  const attachDate='[data-job-deliverable-record-date="'+newDeliveryId+'"]';
+  const dated=detail(deliveryJobId)+' [data-job-deliverables] time[datetime="'+deliveredOn+'"]';
+  const actualInput=editor+' [name="deliveredOn"]';
+  const reverse='[data-open-delivery-project]';
+  const localWrites=()=>calls.slice(before).filter(call=>!['GET','HEAD'].includes(call.method));
+
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await cdp.send('Page.navigate',{url:baseUrl+projects});
+  await openJob(deliveryJobId);
+  const panel=detail(deliveryJobId)+' [data-job-deliverables]';
+  assert.ok(await evaluate('!'+node(panel)+".textContent.includes('Synthetic unrelated gallery')&&!"+
+    node(panel)+".textContent.includes('Synthetic standalone gallery')"),
+    'Same-name jobs and standalone deliveries cannot leak into the selected job');
+  await click(panel+' [data-job-deliverable-add]');
+  await until(node(editor),'Add deliverable did not open the native editor');
+  await evaluate('(()=>{const form='+node(editor)+';form.elements.title.value='+JSON.stringify(deliveryTitle)+
+    ';form.elements.due.value='+JSON.stringify(deliveryDue)+
+    ';form.elements.notes.value="Synthetic delivered-file reference.";form.requestSubmit();})()');
+  await until(node(submit)+"?.textContent.includes('Retry original save')",'Unknown save did not offer an exact retry');
+  assert.equal(localWrites().length,1,'The browser did not silently retry or create another record');
+  assert.equal(savedJobDelivery?.id,newDeliveryId,'The fixture committed the original delivery before losing confirmation');
+  await click(submit);
+  await until(node(panel+' '+row)+'&&!'+node(editor),'The exact replay did not show the confirmed draft on its job');
+  assert.equal(localWrites().length,2);
+  assert.ok(await evaluate('!'+node(dated)),'A saved draft does not show an actual delivery date');
+  assert.ok(await evaluate(node(linkedRow+' time[datetime="'+deliveryDue+'"]')),
+    'The saved target date remains visible independently of actual delivery');
+
+  await click(attachDate);
+  await until(node(actualInput),'The record delivery action did not open an actual date input');
+  assert.ok(await evaluate(node(actualInput)+'.required&&'+node(actualInput)+'.value===""'));
+  await click(submit);
+  assert.equal(localWrites().length,2,'A blank actual date must not send a completion write');
+  await evaluate('(()=>{const form='+node(editor)+';form.elements.deliveredOn.value="2099-01-01";form.requestSubmit();})()');
+  assert.ok(await evaluate(node(actualInput)+'.validity.rangeOverflow'));
+  assert.equal(localWrites().length,2,'A future actual date must not send a completion write');
+  await evaluate('(()=>{const form='+node(editor)+';form.elements.deliveredOn.value='+JSON.stringify(deliveredOn)+
+    ';form.requestSubmit();})()');
+  await until(node(dated)+'&&!'+node(editor),'The saved delivery did not display its actual date');
+  assert.ok(await evaluate(node(linkedRow+" .business-stage")+"?.textContent.trim()==='Delivered'"));
+  assert.ok(await evaluate(node(detail(deliveryJobId)+" li[aria-current='step']")+
+    "?.textContent.trim()==='Production'"),'Completing the delivery must not advance the parent job');
+  assert.equal(localWrites().length,3);
+  assert.equal(savedJobDelivery.version,2);
+
+  await cdp.send('Page.reload',{ignoreCache:true});
+  await openJob(deliveryJobId);
+  await until(node(dated),'Actual delivery date did not survive a fresh workspace read');
+  await evaluate(node(panel)+".scrollIntoView({block:'center',behavior:'instant'})");
+  const layout=await auditState();
+  assert.equal(layout.overflow,0);
+  results.push({scope,width,route:'chicagoshots-job-deliveries',health:'passed',
+    screenshot:await capture('chicagoshots-job-deliveries-'+width),state:layout});
+
+  await openJob(otherDeliveryJobId);
+  assert.ok(await evaluate(node(detail(otherDeliveryJobId)+' [data-job-deliverable-open="'+otherDeliveryId+'"]')+'&&!'+node(row)),
+    'A same-name job must show only its exact linked deliverable');
+  await click('.sidebar [data-nav-id="business-deliverables"]');
+  await until('location.hash==='+JSON.stringify(deliverables)+'&&'+node(record(newDeliveryId)),'Deliverables did not load the exact linked record');
+  await click(record(legacyDeliveryId));
+  assert.ok(await evaluate(node(detail(legacyDeliveryId))+'&&!'+node(reverse)),'Legacy completed delivery stays readable without inventing a parent job');
+  await click(record(newDeliveryId));
+  await until(node(reverse),'Linked delivery did not offer its Open project action');
+  const beforeReverse=calls.length;
+  await click(reverse);
+  await until('location.hash==='+JSON.stringify(projects)+'&&'+node(dated)+'&&document.activeElement==='+node(detail(deliveryJobId)+' h2'),
+    'Open project did not load and focus the exact verified job');
+  assert.ok(calls.slice(beforeReverse).some(call=>call.path===businessRecordsPath&&call.method==='GET'&&call.tenant===workflowTenant));
+
+  await click('.sidebar [data-nav-id="business-deliverables"]');
+  await until('location.hash==='+JSON.stringify(deliverables)+'&&'+node(record(newDeliveryId)),'Linked delivery did not reload for the stale-link case');
+  await click(record(newDeliveryId));
+  await until(node(reverse),'Reverse relationship could not be exercised');
+  deliveryWrongProject=true;
+  await click(reverse);
+  await until('location.hash==='+JSON.stringify(projects)+'&&'+node('.business-notice')+
+    "?.textContent.toLowerCase().includes('could not be verified')",'The changed delivery-to-job relationship should be rejected on the project read');
+  assert.ok(await evaluate('!'+node('[data-business-record-detail]')),'A changed relationship must not focus either job');
+  await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope=phantomforce-internal-owner'+projects});
+  await until("document.documentElement.dataset.activeNav==='business-projects'&&document.querySelector('[data-business-hub]')?.getAttribute('aria-busy')==='false'",
+    'The alternate workspace did not settle in Projects');
+  assert.ok(await evaluate('!'+node(record(deliveryJobId))+'&&!'+node('[data-job-deliverables]')),
+    'Switching workspace must discard ChicagoShots job delivery details');
+  assert.deepEqual(localWrites().map(call=>[call.method,call.path,call.fixture]),[
+    ['POST',businessRecordsPath,'synthetic-delivery-committed-unconfirmed'],
+    ['POST',businessRecordsPath,'synthetic-delivery-replay'],
+    ['PATCH',businessRecordsPath+'/'+newDeliveryId,'synthetic-delivery-transition'],
+  ],'Only the explicit delivery writes reach the synthetic API');
+  assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+ }
  if(legacyBookingsMode)for(const scope of inventory)for(const width of[1440,390]){
   const expected=scope.profile==='client-chicagoshots'?'business-bookings':'comms';
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
@@ -1212,7 +1400,7 @@ try{
   assert.ok(await evaluate('window.__legacyRouteBody===document.querySelector("[data-workspace-page-body]")'),'Legacy route normalization must not cause repeated remounts');
   const state=await auditState();assert.ok(state.bodyLength>60&&state.overflow===0);results.push({scope:scope.key,width,route:'legacy-bookings',destination:expected,health:'rendered',...state,screenshot:await capture(scope.key+'-'+width+'-legacy-bookings')});
  }
- if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink)for(const scope of inventory)for(const width of[1440,390]){
+ if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode)for(const scope of inventory)for(const width of[1440,390]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key});await until("!document.querySelector('[data-phantom]')?.hidden&&document.querySelectorAll('[data-nav-id]').length>0",'Shell did not open: '+scope.key);await pause(850);
   const nav=await evaluate("(()=>{const seen=new Set();return [...document.querySelectorAll('.sidebar [data-nav-id]')].filter(e=>!e.disabled&&!e.hasAttribute('aria-disabled')&&!seen.has(e.dataset.navId)&&seen.add(e.dataset.navId)).map(e=>({id:e.dataset.navId,label:e.textContent.trim()}));})()");writeFileSync(path.join(artifacts,scope.key+'-'+width+'-nav.json'),JSON.stringify(nav,null,2));console.log(JSON.stringify({progress:'inventory',scope:scope.key,width,routes:nav.map(n=>n.id),fixtureOnly:true}));
   for(const [index,item]of nav.entries()){

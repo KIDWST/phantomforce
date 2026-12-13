@@ -4,6 +4,24 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-job-deliveries",
+      "status": "active",
+      "title": "Track actual delivery dates on exact ChicagoShots jobs",
+      "ownerDecision": "ChicagoShots jobs should keep their associated work and completion evidence in the private workspace.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/business-workspaces/business-records.ts",
+          "pattern": "job-delivery-request-v1[\\s\\S]*assertDeliveryProject\\(document, parsed\\.projectId\\)[\\s\\S]*assertDeliveryDate\\(parsed[\\s\\S]*document\\.deliveryCreateRequests",
+          "description": "A linked delivery verifies the saved project and date and stores an exact original receipt."
+        },
+        {
+          "file": "app/js/business-hub.js",
+          "pattern": "data-job-deliverable-add[\\s\\S]*data-job-deliverable-record-date[\\s\\S]*Actual delivery date",
+          "description": "Projects opens the linked record and records the actual delivery date separately from the target."
+        }
+      ]
+    },
+    {
       "id": "chicagoshots-link-client-on-project-request",
       "status": "active",
       "title": "ChicagoShots request drafts keep the exact saved client and original brief",

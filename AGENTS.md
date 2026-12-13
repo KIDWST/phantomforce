@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - Track deliverables on a ChicagoShots job (build339).** Projects shows its own saved deliverables and can add or record delivery with an actual Chicago date. Delivery and target dates stay separate from whole-job completion. The native Deliverables view verifies the exact related job before opening it.
+
 - **December 13, 2026 - Link a saved client while reviewing a ChicagoShots request (build338).** Choose an active ChicagoShots client on a new production draft or save it unassigned. The original brief stays attached to the exact Projects record, and either page can open the other. Client history and later invoices can use the saved CRM ID.
 
 - **December 13, 2026 - ChicagoShots website activity in Studio (build337).** Website performance shows 14 completed UTC days for page views, inquiry clicks, form starts and browser form submissions. Dates without saved events stay unavailable. Weekly change requires both weeks to have records on every date and the saved event log to be below its capacity.

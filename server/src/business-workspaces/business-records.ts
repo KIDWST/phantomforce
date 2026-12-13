@@ -36,6 +36,11 @@ const BusinessRecordDetails = z.object({
 export const BusinessRecordInput = BusinessRecordDetails.extend({
   clientContactId: z.string().uuid().nullable().optional(),
   completedOn: z.string().date().nullable().optional(),
+  projectId: z.string().uuid().optional(),
+  deliveredOn: z.string().date().optional(),
+});
+const BusinessRecordCreate = BusinessRecordInput.extend({
+  requestId: z.string().uuid().transform(value => value.toLowerCase()).optional(),
 });
 export const BusinessRecordPatch = BusinessRecordInput.omit({ kind: true }).partial().extend({
   expectedVersion: z.number().int().positive().optional(),
@@ -67,6 +72,13 @@ const ClientWorkReceipt = z.object({
   createdAt: z.string().datetime(),
 }).strict();
 const ClientWorkReceipts = z.array(ClientWorkReceipt).optional();
+const DeliveryCreateReceipts = z.array(z.object({
+  requestHash: z.string().regex(/^[a-f0-9]{64}$/u),
+  commandHash: z.string().regex(/^[a-f0-9]{64}$/u),
+  deliveryId: z.string().uuid(),
+  actorId: z.string().min(1).max(180),
+  createdAt: z.string().datetime(),
+}).strict()).max(10_000);
 type Document = {
   schemaVersion: 1;
   tenantId: string;
@@ -74,6 +86,7 @@ type Document = {
   projectHandoffs?: z.infer<typeof ProjectPlanReceipt>[];
   completedWorkRequests?: z.infer<typeof ClientWorkReceipt>[];
   startedClientProjectRequests?: z.infer<typeof ClientWorkReceipt>[];
+  deliveryCreateRequests?: z.infer<typeof DeliveryCreateReceipts>;
 };
 const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../.local/business-workspaces");
 const locks = new Map<string, Promise<unknown>>();
@@ -148,6 +161,50 @@ function assertProjectCompletionDate(
   }
   if (supplied > chicagoDate(asOf)) {
     throw businessError("PROJECT_COMPLETION_DATE_INVALID", "Choose today or an earlier completion date in Chicago.", 400);
+  }
+}
+
+function invalidBusinessRecord(error: z.ZodError) {
+  if (error.issues.some(issue => issue.path[0] === "projectId")) {
+    return businessError("DELIVERY_LINK_INVALID", "Choose a saved project for this delivery.", 400);
+  }
+  if (error.issues.some(issue => issue.path[0] === "deliveredOn")) {
+    return businessError("DELIVERY_DATE_INVALID", "Enter an actual delivery date in YYYY-MM-DD format.", 400);
+  }
+  if (error.issues.some(issue => issue.path[0] === "requestId")) {
+    return businessError("DELIVERY_REQUEST_INVALID", "Reopen the delivery form before saving.", 400);
+  }
+  return businessError("BUSINESS_RECORD_INVALID", "Check the record fields and try again.", 400);
+}
+
+function assertDeliveryScope(tenantId: string, record: z.infer<typeof BusinessRecordInput>) {
+  if (record.projectId === undefined && record.deliveredOn === undefined) return;
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || record.kind !== "delivery" || record.projectId === undefined) {
+    throw businessError("DELIVERY_LINK_INVALID", "Delivery links and dates require a ChicagoShots delivery with a saved project.", 400);
+  }
+}
+
+function assertDeliveryProject(document: Document, projectId: string) {
+  const projects = document.records.filter(record => record.id === projectId);
+  if (projects.length !== 1 || projects[0].kind !== "project") {
+    throw businessError("DELIVERY_PROJECT_UNAVAILABLE", "The saved project could not be verified in ChicagoShots.", 409);
+  }
+}
+
+function assertDeliveryDate(
+  record: z.infer<typeof BusinessRecordInput>, supplied: string | undefined, asOf: Date = new Date(), previous?: BusinessRecord,
+) {
+  const complete = record.status.toLowerCase() === "complete";
+  const needsDate = complete && (!previous?.projectId || previous.status.toLowerCase() !== "complete");
+  if (complete && (!recordedDate(record.deliveredOn) || (needsDate && supplied === undefined))) {
+    throw businessError("DELIVERY_DATE_REQUIRED", "Enter the actual delivery date to mark this work complete.", 400);
+  }
+  if (supplied === undefined) return;
+  if (!complete && !recordedDate(previous?.deliveredOn)) {
+    throw businessError("DELIVERY_DATE_INVALID", "Mark this delivery Complete to record its first delivery date.", 400);
+  }
+  if (supplied > chicagoDate(asOf)) {
+    throw businessError("DELIVERY_DATE_INVALID", "Choose today or an earlier delivery date in Chicago.", 400);
   }
 }
 
@@ -293,11 +350,48 @@ export async function createBusinessRecordOnce(
   tenantId: string, input: unknown, actor: string, intakeKey?: string, root?: string,
   lookup: ClientContactLookup = savedClientContact, options: Pick<ProjectCorrectionOptions, "asOf"> = {},
 ) {
-  const validation = BusinessRecordInput.safeParse(input);
-  if (!validation.success) throw businessError("BUSINESS_RECORD_INVALID", "Check the record fields and try again.", 400);
-  const parsed = validation.data;
+  const validation = BusinessRecordCreate.safeParse(input);
+  if (!validation.success) throw invalidBusinessRecord(validation.error);
+  const { requestId, ...parsed } = validation.data;
+  assertDeliveryScope(tenantId, parsed);
+  if ((parsed.projectId !== undefined && (!requestId || intakeKey)) || (requestId && !parsed.projectId)) {
+    throw businessError("DELIVERY_REQUEST_INVALID", "Use a delivery request ID when creating a linked delivery.", 400);
+  }
   assertWorkflowPolicy(parsed, tenantId);
+  const deliveryRequestHash = requestId
+    ? createHash("sha256").update(JSON.stringify(["job-delivery-request-v1", tenantId, requestId])).digest("hex") : undefined;
+  const deliveryCommandHash = deliveryRequestHash
+    ? createHash("sha256").update(JSON.stringify(["job-delivery-command-v1", parsed])).digest("hex") : undefined;
   return mutate(tenantId, root, async (document) => {
+    if (parsed.projectId && deliveryRequestHash && deliveryCommandHash) {
+      assertDeliveryProject(document, parsed.projectId);
+      const validated = DeliveryCreateReceipts.safeParse(document.deliveryCreateRequests === undefined ? [] : document.deliveryCreateRequests);
+      const invalid = () => businessError("DELIVERY_WRITE_UNCONFIRMED", "The saved delivery could not be verified. Refresh the project before saving again.", 503);
+      if (!validated.success) throw invalid();
+      const receipts = validated.data;
+      if (new Set(receipts.map(receipt => receipt.requestHash)).size !== receipts.length
+        || new Set(receipts.map(receipt => receipt.deliveryId)).size !== receipts.length) throw invalid();
+      const original = receipts.find(receipt => receipt.requestHash === deliveryRequestHash);
+      if (original) {
+        const conflict = () => businessError("DELIVERY_RETRY_CONFLICT", "This request no longer matches the saved delivery. Refresh the project to review it.", 409);
+        if (original.actorId !== actor || original.commandHash !== deliveryCommandHash) throw conflict();
+        const saved = document.records.filter(record => record.id === original.deliveryId);
+        if (saved.length !== 1 || saved[0].kind !== "delivery") throw invalid();
+        if (saved[0].projectId !== parsed.projectId) throw conflict();
+        return { record: initialBusinessRecord(parsed, original.deliveryId, tenantId, original.actorId, original.createdAt), created: false };
+      }
+      if (receipts.length >= 10_000 || document.records.length >= 10_000) {
+        throw businessError("DELIVERY_CAPACITY", "This workspace has reached its delivery record limit.", 409);
+      }
+      assertDeliveryDate(parsed, parsed.deliveredOn, options.asOf);
+      await assertProjectFields(tenantId, parsed.kind, parsed, lookup);
+      const record = initialBusinessRecord(parsed, randomUUID(), tenantId, actor, new Date().toISOString());
+      document.records.push(record);
+      document.deliveryCreateRequests = [...receipts, {
+        requestHash: deliveryRequestHash, commandHash: deliveryCommandHash, deliveryId: record.id, actorId: actor, createdAt: record.createdAt,
+      }];
+      return { record, created: true };
+    }
     const digest = intakeKey ? createHash("sha256").update(`${tenantId}:website-intake:${intakeKey}`).digest("hex") : null;
     const id = digest ? `${digest.slice(0,8)}-${digest.slice(8,12)}-4${digest.slice(13,16)}-a${digest.slice(17,20)}-${digest.slice(20,32)}` : randomUUID();
     const existing = intakeKey ? document.records.find((record) => record.id === id) : undefined;
@@ -308,7 +402,7 @@ export async function createBusinessRecordOnce(
     const record = initialBusinessRecord(parsed, id, tenantId, actor, new Date().toISOString());
     document.records.push(record);
     return { record, created: true };
-  });
+  }, undefined, result => deliveryRequestHash !== undefined && !result.created);
 }
 
 function readClientWorkReceipts(value: unknown, invalid: () => Error) {
@@ -432,7 +526,7 @@ export async function updateBusinessRecord(
   lookup: ClientContactLookup = savedClientContact, options: ProjectCorrectionOptions = {},
 ) {
   const validation = BusinessRecordPatch.safeParse(input);
-  if (!validation.success) throw businessError("BUSINESS_RECORD_INVALID", "Check the record fields and try again.", 400);
+  if (!validation.success) throw invalidBusinessRecord(validation.error);
   const patch = validation.data;
   const save = (verifyClientLink?: (projectId: string, clientContactId: string | null) => Promise<void>) => mutate(tenantId, root, async (document) => {
     const index = document.records.findIndex((record) => record.id === id);
@@ -444,6 +538,14 @@ export async function updateBusinessRecord(
     const { expectedVersion: _version, ...changes } = patch;
     const record = { ...previous, ...changes, metadata: { ...previous.metadata, ...changes.metadata },
       version: previous.version + 1, updatedAt: new Date().toISOString(), updatedBy: actor };
+    assertDeliveryScope(tenantId, record);
+    if (record.projectId) {
+      if (patch.expectedVersion === undefined) {
+        throw businessError("DELIVERY_VERSION_REQUIRED", "Refresh the saved delivery before making changes.", 409);
+      }
+      assertDeliveryProject(document, record.projectId);
+      assertDeliveryDate(record, changes.deliveredOn, options.asOf, previous);
+    }
     assertWorkflowPolicy(record, tenantId);
     assertProjectCompletionDate(tenantId, record, changes.completedOn, options.asOf, previous);
     const clientLinkChanged = changes.clientContactId !== undefined && changes.clientContactId !== (previous.clientContactId ?? null);

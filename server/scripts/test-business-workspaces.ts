@@ -240,7 +240,46 @@ try {
   const afterEdit = await gearImport([tagged]);
   assert.deepEqual(afterEdit.json(), { ok: true, tenant_id: "client-chicagoshots", imported: 0, skipped: 1 });
   assert.deepEqual((await listBusinessRecords("client-chicagoshots")).map(row => row.title), ["Renamed by owner"]);
-  console.log("PASS business workspaces: " + checks + " core assertions plus authenticated HTTP checks, including atomic and retry-safe Gear import.");
+  const recordsUrl = "/api/business-workspaces/records";
+  const chicagoHeaders = headers("client-chicagoshots");
+  const job = await app.inject({ method: "POST", url: recordsUrl, headers: chicagoHeaders, payload: {
+    kind: "project", title: "Synthetic delivery job", status: "production",
+  } });
+  assert.equal(job.statusCode, 200, job.body);
+  const projectRecord = job.json().record;
+  const delivery = { kind: "delivery", title: "Synthetic project gallery", projectId: projectRecord.id, requestId: randomUUID() };
+
+  const readOnlyHeaders = { authorization: "Bearer " + clientLogin.json().token, "x-phantomforce-business": "client-chicagoshots" };
+  const deniedDelivery = await app.inject({ method: "POST", url: recordsUrl, headers: readOnlyHeaders, payload: delivery });
+  assert.equal(deniedDelivery.statusCode, 403);
+  const deniedScope = await app.inject({ method: "POST", url: recordsUrl, headers: headers("hot-flash-docs"), payload: delivery });
+  assert.equal(deniedScope.statusCode, 400);
+  assert.equal(deniedScope.json().code, "DELIVERY_LINK_INVALID");
+
+  const postDelivery = () => app.inject({ method: "POST", url: recordsUrl, headers: chicagoHeaders, payload: delivery });
+  const [firstDelivery, retryDelivery] = await Promise.all([postDelivery(), postDelivery()]);
+  assert.equal(firstDelivery.statusCode, 200, firstDelivery.body);
+  assert.equal(retryDelivery.statusCode, 200, retryDelivery.body);
+  assert.match(firstDelivery.headers["cache-control"], /no-store/);
+  assert.deepEqual(firstDelivery.json(), retryDelivery.json());
+  const deliveryRecord = firstDelivery.json().record;
+  const deliveryUrl = recordsUrl + "/" + deliveryRecord.id;
+  const incompleteEvidence = await app.inject({ method: "PATCH", url: deliveryUrl, headers: chicagoHeaders, payload: {
+    expectedVersion: deliveryRecord.version, status: "complete",
+  } });
+  assert.equal(incompleteEvidence.statusCode, 400);
+  assert.equal(incompleteEvidence.json().code, "DELIVERY_DATE_REQUIRED");
+  const savedDelivery = await app.inject({ method: "PATCH", url: deliveryUrl, headers: chicagoHeaders, payload: {
+    expectedVersion: deliveryRecord.version, status: "complete", deliveredOn: "2024-02-29",
+  } });
+  assert.equal(savedDelivery.statusCode, 200, savedDelivery.body);
+  assert.equal(savedDelivery.json().record.deliveredOn, "2024-02-29");
+  const readDeliveries = await app.inject({ method: "GET", url: recordsUrl, headers: readOnlyHeaders });
+  assert.equal(readDeliveries.statusCode, 200, readDeliveries.body);
+  const reread = readDeliveries.json().records;
+  assert.deepEqual(reread.find((row: { id: string }) => row.id === projectRecord.id), projectRecord);
+  assert.deepEqual(reread.filter((row: { projectId?: string }) => row.projectId === projectRecord.id), [savedDelivery.json().record]);
+  console.log("PASS business workspaces: " + checks + " assertions including scoped HTTP delivery, linked retry and Gear import.");
 } finally {
   await app.close();
 }
