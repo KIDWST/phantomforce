@@ -1,13 +1,13 @@
 /* One editable project form, immutable answers, and scoped owner review tools. */
-import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261213-361';
-import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261213-361';
-import { renderProjectPricing } from './project-pricing.js?v=phantom-live-20261213-361';
-import { renderProjectCalendar } from './project-calendar.js?v=phantom-live-20261213-361';
-import { isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261213-361';
+import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261213-362';
+import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261213-362';
+import { renderProjectPricing } from './project-pricing.js?v=phantom-live-20261213-362';
+import { renderProjectCalendar } from './project-calendar.js?v=phantom-live-20261213-362';
+import { isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261213-362';
 const PATH = '/api/business-workspaces/project-booking';
 function loadProjectStyles(root) {
   const document=root.ownerDocument; if(!document?.head||!document.createElement)return;
-  for(const name of ['project-review','project-calendar']) { const href=new URL(`../${name}.css?v=phantom-live-20261213-361`,import.meta.url).href; if([...document.head.querySelectorAll('link[rel="stylesheet"]')].some(link=>link.href===href))continue; const link=document.createElement('link'); link.rel='stylesheet'; link.href=href; link.dataset.projectOwnerStyle=name; document.head.append(link); }
+  for(const name of ['project-review','project-calendar']) { const href=new URL(`../${name}.css?v=phantom-live-20261213-362`,import.meta.url).href; if([...document.head.querySelectorAll('link[rel="stylesheet"]')].some(link=>link.href===href))continue; const link=document.createElement('link'); link.rel='stylesheet'; link.href=href; link.dataset.projectOwnerStyle=name; document.head.append(link); }
 }
 const EVENTS = ['pf:business-switch-start', 'pf:session-change', 'pagehide'];
 const TYPES = Object.freeze({ text: 'Short text', textarea: 'Long answer', email: 'Email', phone: 'Phone', url: 'Website link', number: 'Number', date: 'Date', time: 'Time', select: 'Choose one', multiselect: 'Choose several', checkbox: 'Yes / no' });
@@ -20,6 +20,15 @@ const CLIENT_SAVE_ERRORS = Object.freeze({
   PROJECT_BOOKING_CLIENT_LINK_CHANGED: 'The client previously saved from this request could not be verified. Check ChicagoShots CRM.',
   PROJECT_BOOKING_CLIENT_SOURCE_CHANGED: 'The saved request changed. Refresh requests and review its contact details.',
   PROJECT_BOOKING_CONFLICT: 'The saved request changed. Refresh requests and review its contact details.',
+});
+export const PROJECT_BOOKING_LANDING_LABELS = Object.freeze({
+  '/': 'Homepage',
+  '/sports': 'Sports page',
+  '/events': 'Events page',
+  '/podcasts': 'Podcasts page',
+  '/weddings': 'Weddings page',
+  '/portfolio': 'Portfolio',
+  '/reviews': 'Reviews page',
 });
 const mounted = new WeakMap();
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -49,6 +58,13 @@ function publishedForm(raw) {
   if (!object(raw) || !opaque(raw.formId) || !integer(raw.version) || raw.version < 1 || !digest(raw.digest) || typeof raw.enabled !== 'boolean') throw invalid();
   return { formId: raw.formId, version: raw.version, digest: raw.digest, enabled: raw.enabled, ...projectBookingDefinition(raw) };
 }
+function projectBookingSourceFields(raw) {
+  if (!object(raw)) return {};
+  const label = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u.test(value) ? value : '';
+  const landingPath = typeof raw.landingPath === 'string' && Object.hasOwn(PROJECT_BOOKING_LANDING_LABELS, raw.landingPath) ? raw.landingPath : '';
+  const sourceEvidence = { campaign: label(raw.campaign), source: label(raw.source), medium: label(raw.medium), landingPath };
+  return Object.values(sourceEvidence).some(Boolean) ? { sourceEvidence } : {};
+}
 function submissionDetails(row) {
   if (!object(row) || !opaque(row.id) || row.status !== 'requested' || !Object.hasOwn(STAGES,row.stage) || !integer(row.revision) || row.revision < 1 || !stamp(row.createdAt) || !integer(row.formVersion) || row.formVersion < 1 || !digest(row.formDigest) || !object(row.answers)) throw invalid();
   const snapshot = publishedForm(row.formSnapshot);
@@ -58,7 +74,7 @@ function submissionDetails(row) {
     if (!keys.has(id) || !(text(value, 6000) || typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value) || Array.isArray(value) && value.length <= 60 && value.every(item => text(item, 180)))) throw invalid();
     return [id, Array.isArray(value) ? [...value] : value];
   }));
-  return { id: row.id, createdAt: row.createdAt, status: 'requested', stage: row.stage, revision: row.revision, formVersion: row.formVersion, formDigest: row.formDigest, formSnapshot: snapshot, answers };
+  return { id: row.id, createdAt: row.createdAt, status: 'requested', stage: row.stage, revision: row.revision, formVersion: row.formVersion, formDigest: row.formDigest, formSnapshot: snapshot, answers, ...projectBookingSourceFields(row.sourceEvidence) };
 }
 export function projectBookingSettingsView(raw, tenant) {
   if (!object(raw) || raw.ok !== true || tenant !== 'client-chicagoshots' || raw.tenant_id !== tenant || !integer(raw.version) || typeof raw.canManage !== 'boolean' || !Array.isArray(raw.submissions) || raw.submissions.length > 100) throw invalid();
@@ -67,7 +83,7 @@ export function projectBookingSettingsView(raw, tenant) {
   const submissions = raw.submissions.map(row => {
     if (!object(row) || !opaque(row.id) || row.status !== 'requested' || !Object.hasOwn(STAGES,row.stage) || !integer(row.revision) || row.revision < 1 || !stamp(row.createdAt) || !integer(row.formVersion) || row.formVersion < 1 || !digest(row.formDigest) || !object(row.summary) || !integer(row.answerCount, 40)) throw invalid();
     const summary = Object.fromEntries(Object.keys(ROLES).map(key => { const value = row.summary[key] ?? ''; if (!(text(value, 1000) || typeof value === 'number' && Number.isFinite(value) || typeof value === 'boolean')) throw invalid(); return [key, value]; }));
-    return { id: row.id, createdAt: row.createdAt, status: 'requested', stage: row.stage, revision: row.revision, formVersion: row.formVersion, formDigest: row.formDigest, answerCount: row.answerCount, summary };
+    return { id: row.id, createdAt: row.createdAt, status: 'requested', stage: row.stage, revision: row.revision, formVersion: row.formVersion, formDigest: row.formDigest, answerCount: row.answerCount, summary, ...projectBookingSourceFields(row.sourceEvidence) };
   });
   const counts = raw.counts;
   if (new Set(submissions.map(row => row.id)).size !== submissions.length || !object(counts) || !integer(counts.totalSubmissions, 1000) || counts.returnedSubmissions !== submissions.length || !integer(counts.offset, counts.totalSubmissions) || counts.offset + submissions.length > counts.totalSubmissions || !(counts.nextOffset === null || integer(counts.nextOffset, counts.totalSubmissions) && counts.nextOffset === counts.offset + submissions.length && counts.nextOffset > counts.offset)) throw invalid();

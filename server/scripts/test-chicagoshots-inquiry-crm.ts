@@ -150,7 +150,7 @@ try {
   const privateBookingHeaders = { origin: "https://app.phantomforce.online", "x-phantomforce-business": orgId };
   const config = (await app.inject({ url: publicBooking })).json().form;
   const bookingStore = createProjectBookingStore({ root: bookingRoot, authorize: async () => true });
-  async function requestFor(email: string) {
+  async function requestFor(email: string, attribution?: Record<string, string>) {
     const result = await app.inject({
       method: "POST",
       url: publicBooking + "/submissions",
@@ -168,9 +168,11 @@ try {
           project_brief: "Private original request detail",
         },
         startedAt: Date.now() - 10000,
+        ...(attribution ? { attribution } : {}),
       },
     });
     assert.equal(result.statusCode, 201, result.body);
+    assert(!result.body.includes("sourceEvidence"));
     return String(result.json().submission.id);
   }
   async function proofFor(id: string) {
@@ -189,13 +191,29 @@ try {
     });
   }
   const projectEmail = emailPrefix + "-PROJECT@example.test";
-  const projectId = await requestFor(projectEmail);
+  const projectId = await requestFor(projectEmail, {
+    campaignTag: "pilot-winter-league", utmSource: "email", utmMedium: "outreach",
+    landingUrl: "https://chicagoshots.com/sports/?fixture=private", referrerUrl: "https://outside.example/private",
+  });
   const otherProjectId = await requestFor(projectEmail.toLowerCase());
   const matchId = await requestFor(emailPrefix + "-client-match@example.test");
   const ambiguousId = await requestFor(emailPrefix + "-client-ambiguous@example.test");
   const prospectId = await requestFor(emailPrefix + "-client-prospect@example.test");
   const requestFile = join(bookingRoot, (await readdir(bookingRoot)).find(name => /^project-booking_.*\.json$/u.test(name))!);
   const originalBriefBytes = await readFile(requestFile);
+  const privateList = await app.inject({ url: bookingPath + "/submissions", headers: { ...privateBookingHeaders, ...owner } });
+  const privateDetail = await app.inject({ url: bookingPath + "/submissions/" + projectId, headers: { ...privateBookingHeaders, ...admin } });
+  const deniedDetail = await app.inject({ url: bookingPath + "/submissions/" + projectId, headers: { ...privateBookingHeaders, ...member } });
+  const expectedSource = { campaign: "pilot-winter-league", source: "email", medium: "outreach", landingPath: "/sports" };
+  assert.equal(privateList.statusCode, 200);
+  assert.equal(privateDetail.statusCode, 200);
+  assert.deepEqual(privateList.json().submissions.find((row: { id: string }) => row.id === projectId).sourceEvidence, expectedSource);
+  assert.deepEqual(privateDetail.json().submission.sourceEvidence, expectedSource);
+  assert(!Object.hasOwn(privateList.json().submissions.find((row: { id: string }) => row.id === otherProjectId), "sourceEvidence"));
+  assert(!privateList.body.includes("outside.example") && !privateList.body.includes("fixture=private"));
+  assert.equal(deniedDetail.statusCode, 403);
+  assert(!deniedDetail.body.includes("pilot-winter-league"));
+  assert((await readFile(requestFile)).equals(originalBriefBytes));
   const proof = await proofFor(projectId);
   const otherProof = await proofFor(otherProjectId);
   const command = { ...proof, company: "Reviewed fixture club" };

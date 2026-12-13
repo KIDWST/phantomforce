@@ -192,6 +192,7 @@
 .prd-detail-heading small,
 .prd-detail > p { color: var(--business-muted); }
 .prd-detail-heading p { margin: 0 0 3px; }
+.prd-detail-heading [data-prd-source] { display: block; margin-top: 4px; }
 .prd-detail [data-prd-stage] { border-top: 1px solid var(--business-line); padding-top: 12px; }
 .prd-detail [data-prd-stage] p,
 .prd-linked-plan p { margin: 0 0 8px; }

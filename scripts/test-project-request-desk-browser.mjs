@@ -22,11 +22,12 @@ const prospect={...activeClient,id:'00000000-0000-4000-8000-000000000503',name:'
 const foreignContact={...activeClient,id:'00000000-0000-4000-8000-000000000504',ws:'foreign-fixture',
  name:'Wrong-workspace synthetic contact'};
 const firstClientId='00000000-0000-4000-8000-000000000505';
+const pilotSource={campaign:'winter-league-test',source:'email',medium:'outreach',landingPath:'/sports'};
 let dto,original,plans,analysis,stageReceipts,planReceipts,mode='ready',failStage=false,failPlan=false,denial=null,browser,cdp,origin,checks=0;
 let crmMode='ready', requestClients, interruptedClientSaves=[];
 const calls=[],blocked=[],errors=[],pause=ms=>new Promise(resolve=>setTimeout(resolve,ms)),check=(value,label)=>{assert.ok(value,label);checks++;};
 const page=offset=>({...dto,submissions:dto.submissions.slice(offset,offset+2),counts:{totalSubmissions:dto.submissions.length,returnedSubmissions:dto.submissions.slice(offset,offset+2).length,offset,nextOffset:offset+2<dto.submissions.length?offset+2:null}});
-function reset(){dto=projectFixture();original=projectDetailFixture();dto.submissions=Array.from({length:3},(_,index)=>({...structuredClone(dto.submissions[0]),id:index===0?submissionId:String.fromCharCode(84+index).repeat(43),stage:index===1?'reviewing':'new',summary:{...dto.submissions[0].summary,name:'Synthetic request '+index,projectType:index===1?'Wedding':'Sports',dateStart:index===2?'':'2026-12-18'}}));plans=new Map();analysis=new Map();stageReceipts=new Map();planReceipts=new Map();requestClients=new Map();mode=crmMode='ready';failStage=failPlan=false;interruptedClientSaves=[];denial=null;}
+function reset(){dto=projectFixture();original=projectDetailFixture();dto.submissions=Array.from({length:3},(_,index)=>({...structuredClone(dto.submissions[0]),id:index===0?submissionId:String.fromCharCode(84+index).repeat(43),stage:index===1?'reviewing':'new',summary:{...dto.submissions[0].summary,name:'Synthetic request '+index,projectType:index===1?'Wedding':'Sports',dateStart:index===2?'':'2026-12-18'},...(index===0?{sourceEvidence:pilotSource}:{})}));plans=new Map();analysis=new Map();stageReceipts=new Map();planReceipts=new Map();requestClients=new Map();mode=crmMode='ready';failStage=failPlan=false;interruptedClientSaves=[];denial=null;}
 reset();
 const handoff=id=>({ok:true,tenant_id:tenant,canManage:dto.canManage,source:{submissionId:id,revision:dto.submissions.find(row=>row.id===id)?.revision||1,formId:dto.published.formId,formVersion:1,formDigest:'a'.repeat(64),contentHash:'b'.repeat(64)},plan:plans.get(id)||null,created:false,externalActions:false});
 function planFromRequest(id,client){
@@ -100,7 +101,7 @@ const server=createServer(async(req,res)=>{
    if(prior)assert.deepEqual(prior,body);else{if(body.expectedVersion!==row.revision)return json(409,{ok:false});row.stage=body.stage;row.revision++;dto.version++;stageReceipts.set(body.requestId,body);}
    if(failStage){failStage=false;return json(503,{ok:false});}return json(200,page(0));
   }
-  if(/\/submissions\/[A-Za-z0-9_-]{43}$/u.test(url.pathname)){if(!row)return json(404,{ok:false});return json(200,{...original,canManage:dto.canManage,version:dto.version,submission:{...original.submission,id,rowUnused:undefined,stage:row.stage,revision:row.revision,answers:{...original.submission.answers,name:row.summary.name,email:row.summary.email}}});}
+  if(/\/submissions\/[A-Za-z0-9_-]{43}$/u.test(url.pathname)){if(!row)return json(404,{ok:false});return json(200,{...original,canManage:dto.canManage,version:dto.version,submission:{...original.submission,id,rowUnused:undefined,stage:row.stage,revision:row.revision,sourceEvidence:row.sourceEvidence,attribution:{landingUrl:'https://chicagoshots.com/sports/?private=NOT_FOR_DISPLAY',referrerUrl:'https://not-for-display.example'},answers:{...original.submission.answers,name:row.summary.name,email:row.summary.email}}});}
   return json(200,page(Number(url.searchParams.get('offset')||0)));
  }return json(404,{ok:false});
 });await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));origin='http://127.0.0.1:'+server.address().port;
@@ -121,7 +122,15 @@ try{
   check(await evaluate("document.querySelector('[data-prd-stats]').textContent.includes('Saved requests3')&&document.querySelector('[data-prd-stats]').textContent.includes('Loaded page2')"),'Total and page coverage remain separate');
   await evaluate("const q=document.querySelector('[data-prd-search]');q.value='wedding';q.dispatchEvent(new Event('input',{bubbles:true}))");check(await evaluate("document.querySelectorAll('[data-prd-open]').length===1&&document.querySelector('[data-prd-list]').textContent.includes('Synthetic request 1')"),'Search filters saved loaded page without generating work');
   await evaluate("document.querySelector('[data-prd-filter]').value='new';document.querySelector('[data-prd-filter]').dispatchEvent(new Event('change',{bubbles:true}))");check(await evaluate("document.querySelector('[data-prd-list]').textContent.includes('No matches on this page')"),'Stage/search combined empty is not empty-all');
-  await evaluate("document.querySelector('[data-prd-search]').value='';document.querySelector('[data-prd-search]').dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-prd-filter]').value='all';document.querySelector('[data-prd-filter]').dispatchEvent(new Event('change',{bubbles:true}))");await open();
+  const beforeCampaignSearch=calls.length;
+  await evaluate("const q=document.querySelector('[data-prd-search]');q.value='winter-league-test';q.dispatchEvent(new Event('input',{bubbles:true}))");
+  check(await evaluate("document.querySelectorAll('[data-prd-open]').length===1&&document.querySelector('[data-prd-list]').textContent.includes('Synthetic request 0')")&&
+    calls.length===beforeCampaignSearch,'A saved campaign can be found within the loaded page without new requests or writes.');
+  await evaluate("document.querySelector('[data-prd-search]').value='';document.querySelector('[data-prd-search]').dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-prd-filter]').value='all';document.querySelector('[data-prd-filter]').dispatchEvent(new Event('change',{bubbles:true}))");await open(dto.submissions[1].id);
+  check(await evaluate("!document.querySelector('[data-prd-source]')"),'An older untagged request keeps the brief without a source claim.');
+  await open();
+  check(await evaluate(`(()=>{const row=document.querySelector('[data-prd-source]');return row&&['winter-league-test','email','outreach','Sports'].every(value=>row.textContent.includes(value))&&!document.querySelector('[data-prd-detail]').textContent.includes('NOT_FOR_DISPLAY')&&!document.querySelector('[data-prd-detail]').textContent.includes('not-for-display.example')})()`),
+    'The opened request shows the captured campaign, source, medium and readable landing page without private URL data.');
   check(await evaluate("document.querySelector('.prd-original').textContent.includes('Full original brief')&&!document.querySelector('.prd-original img')&&!document.querySelector('.prd-original input')"),'Original snapshot is complete escaped read-only evidence');
   const reads=calls.length;await evaluate("document.querySelector('[data-ai-analyze]').click()");await until("document.querySelector('[data-ai-content]').textContent.includes('venue access')");
   check(calls.slice(reads).filter(call=>call.method==='POST').length===1&&await evaluate('qa.analyses>=2'),'Manual Analyze uses actual native source only on click and reports its saved result');

@@ -5,6 +5,33 @@ import { ProjectFormDefinitionSchema, ProjectSubmitSchema, ProjectAttributionSch
 import type { ProjectBookingStore, ProjectBookingViewFence } from "./project-booking-storage.js";
 import type { ProjectBookingClientLinkWriter } from "./project-booking-client-link.js";
 
+const sourceEvidenceToken = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u;
+const sourceLandingOrigins = new Set(["https://chicagoshots.com", "https://www.chicagoshots.com"]);
+const sourceLandingPaths = new Set(["/", "/sports", "/events", "/podcasts", "/weddings", "/portfolio", "/reviews"]);
+
+function sourceEvidenceFields(attribution: ProjectSubmission["attribution"]) {
+  const token = (value: string) => sourceEvidenceToken.test(value) ? value : "";
+  let landingPath = "";
+  if (attribution.landingUrl) {
+    try {
+      const landing = new URL(attribution.landingUrl);
+      const path = landing.pathname.replace(/\/index\.html$/u, "/").replace(/\/+$/u, "") || "/";
+      if (!landing.username && !landing.password && sourceLandingOrigins.has(landing.origin) && sourceLandingPaths.has(path)) {
+        landingPath = path;
+      }
+    } catch {
+      // Older or malformed landing values cannot supply a label.
+    }
+  }
+  const evidence = {
+    campaign: token(attribution.campaignTag) || token(attribution.utmCampaign),
+    source: token(attribution.utmSource),
+    medium: token(attribution.utmMedium),
+    landingPath,
+  };
+  return Object.values(evidence).some(Boolean) ? { sourceEvidence: evidence } : {};
+}
+
 const clientLinkCommand = z.object({
   expectedRevision: z.number().int().positive().safe(),
   formDigest: ProjectDigest,
@@ -28,7 +55,7 @@ export function createProjectBookingService(options: { store: ProjectBookingStor
     const rows = [...doc.submissions].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
     if (offset > rows.length) fail("PROJECT_BOOKING_INPUT", 400);
     const base = { version: doc.version, published: doc.published, draft: doc.draft ? { digest: doc.draft.digest, ...ProjectFormDefinitionSchema.parse(doc.draft.definition) } : null };
-    const view = (s: ProjectSubmission) => ({ id: s.id, status: s.status, stage: s.stage, revision: s.revision, createdAt: s.createdAt, updatedAt: s.decisions.at(-1)?.createdAt || s.createdAt, formVersion: s.formVersion, formDigest: s.formDigest, summary: projectSubmissionSummary(s), answerCount: Object.keys(s.answers).length });
+    const view = (s: ProjectSubmission) => ({ id: s.id, status: s.status, stage: s.stage, revision: s.revision, createdAt: s.createdAt, updatedAt: s.decisions.at(-1)?.createdAt || s.createdAt, formVersion: s.formVersion, formDigest: s.formDigest, summary: projectSubmissionSummary(s), answerCount: Object.keys(s.answers).length, ...sourceEvidenceFields(s.attribution) });
     const submissions: ReturnType<typeof view>[] = []; let bytes = Buffer.byteLength(JSON.stringify(base)) + 2048;
     for (const row of rows.slice(offset, offset + 100)) { const item = view(row), size = Buffer.byteLength(JSON.stringify(item)) + 1; if (bytes + size > 1572864) break; submissions.push(item); bytes += size; }
     return { ...base, submissions,
@@ -44,7 +71,7 @@ export function createProjectBookingService(options: { store: ProjectBookingStor
     status: (actor: ProjectBookingActor, offset = 0) => store.transaction(actor, "read", tx => issue(tx, tx.doc, status(tx.doc, z.number().int().min(0).max(1000).parse(offset)))),
     publicForm: () => store.transaction(null, "read", tx => issue(tx, tx.doc, { form: tx.doc.published })),
     detail: (actor: ProjectBookingActor, rawId: string) => { const id = ProjectOpaque.parse(rawId); return store.transaction(actor, "read", tx => { const row = tx.doc.submissions.find(s => s.id === id); if (!row) fail("PROJECT_BOOKING_NOT_FOUND", 404);
-      const { keyHash: _key, contentHash: _content, ...submission } = row; return issue(tx, tx.doc, { version: tx.doc.version, submission: { ...submission, summary: projectSubmissionSummary(row, 6000) } }); }); },
+      const { keyHash: _key, contentHash: _content, ...submission } = row; return issue(tx, tx.doc, { version: tx.doc.version, submission: { ...submission, summary: projectSubmissionSummary(row, 6000), ...sourceEvidenceFields(row.attribution) } }); }); },
     linkClient(actor: ProjectBookingActor, rawId: string, raw: unknown, write: ProjectBookingClientLinkWriter) {
       const id = ProjectOpaque.parse(rawId);
       const input = clientLinkCommand.parse(raw);

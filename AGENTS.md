@@ -105,6 +105,7 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - ChicagoShots website request source (build362).** Requests shows the saved campaign and website source when reported. Campaign search works on the loaded page.
 - **December 13, 2026 - ChicagoShots CRM pitch drafts (build361).** New and Follow-up leads can copy a ChicagoShots project pitch. Copying leaves the recorded lead stage unchanged.
 - **December 13, 2026 - ChicagoShots clients from website requests (build360).** Review the submitted contact and save or match a client from the request. The existing project draft selects the exact verified ChicagoShots client.
 - **December 13, 2026 - ChicagoShots already-issued invoice import (build359).** An owner or admin can save the original file, reviewed invoice, and actual issue date together. The Accounting import still defaults to a draft.

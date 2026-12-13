@@ -26,11 +26,12 @@ try {
   check(r.headers["cache-control"] === "no-store" && r.headers["referrer-policy"] === "no-referrer", "public form privacy headers");
   check(!(await readdir(root)).some(n => n.endsWith(".json")), "public GET doesn't initialize document");
   r = await app.inject({ method: "OPTIONS", url: publicPath + "/submissions", headers: { origin: "https://chicagoshots.com" } }); check(r.statusCode === 204, "exact site preflight permitted");
-  const body = { idempotencyKey: "synthetic-http-project", formId: config.form.formId, formVersion: config.form.version, formDigest: config.form.digest, answers: { project_type: "Sports or athlete", project_brief: "A synthetic game-day brief with interviews and a highlight film.", name: "Private synthetic client", email: "private@example.test", date_start: "2027-01-02", date_end: "2027-01-03" }, website: "", startedAt: now - 10000, attribution: { campaignTag: "winter_sports", utmSource: "instagram" } };
+  const body = { idempotencyKey: "synthetic-http-project", formId: config.form.formId, formVersion: config.form.version, formDigest: config.form.digest, answers: { project_type: "Sports or athlete", project_brief: "A synthetic game-day brief with interviews and a highlight film.", name: "Private synthetic client", email: "private@example.test", date_start: "2027-01-02", date_end: "2027-01-03" }, website: "", startedAt: now - 10000, attribution: { campaignTag: "winter_sports", utmCampaign: "fallback_campaign", utmSource: "instagram", utmMedium: "social", landingUrl: "https://www.chicagoshots.com/sports/index.html?private=hidden#editor", referrerUrl: "https://instagram.com/private/path" } };
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: { ...publicHeaders, origin: "https://evil.example" }, payload: body }); check(r.statusCode === 403, "unknown public origin denied");
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: { ...body, tenantId: "other" } }); check(r.statusCode === 400, "public caller cannot choose tenant");
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: body }); const receipt = r.json(); check(r.statusCode === 201 && receipt.submission.status === "requested", "actual public POST saves structured project request");
   check(!r.body.includes(body.answers.name) && !r.body.includes(body.answers.email) && !r.body.includes(body.answers.project_brief), "public acknowledgement contains no private answers");
+  check(!r.body.includes("sourceEvidence") && !r.body.includes("winter_sports") && !r.body.includes("instagram"), "public receipt does not disclose attribution");
   const filename = join(root, (await readdir(root)).find(n => /^project-booking_.*\.json$/u.test(n))!), bytes = await readFile(filename);
   check(!bytes.toString().includes(body.answers.email), "actual HTTP write encrypted");
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: { ...body, startedAt: now - 172800000 } }); check(r.statusCode === 200 && r.json().submission.id === receipt.submission.id && (await readFile(filename)).equals(bytes), "exact old HTTP retry preserves original receipt and bytes");
@@ -38,7 +39,13 @@ try {
   r = await app.inject({ url: privatePath }); check(r.statusCode === 401 && !r.body.includes(body.answers.name), "anonymous manager read denied");
   r = await app.inject({ url: privatePath, headers: { ...privateHeaders, "x-phantomforce-business": "other" } }); check(r.statusCode === 403 && !r.body.includes(body.answers.name), "forged workspace denied");
   r = await app.inject({ url: privatePath, headers: privateHeaders }); let owner = r.json(); check(r.statusCode === 200 && projectBookingSettingsView(owner, actor.tenantId).submissions[0].summary.dateStart === "2027-01-02", "actual owner parser accepts canonical project date summary");
+  const evidence = { campaign: "winter_sports", source: "instagram", medium: "social", landingPath: "/sports" };
+  assert.deepEqual(owner.submissions[0].sourceEvidence, evidence); checks++;
+  check(!r.body.includes("fallback_campaign") && !r.body.includes("landingUrl") && !r.body.includes("referrerUrl") && !r.body.includes("private=hidden"), "private list includes only compact source evidence");
   const id = receipt.submission.id; r = await app.inject({ url: privatePath + "/submissions/" + id, headers: privateHeaders }); check(r.statusCode === 200 && r.json().submission.answers.project_brief === body.answers.project_brief && r.json().submission.formSnapshot.digest === config.form.digest, "explicit private detail returns original full questions and brief");
+  assert.deepEqual(r.json().submission.sourceEvidence, evidence); checks++;
+  check(r.json().submission.attribution.landingUrl === "https://www.chicagoshots.com/sports/index.html" && r.json().submission.attribution.referrerUrl === "https://instagram.com", "existing private detail attribution stays compatible");
+  check((await readFile(filename)).equals(bytes), "source evidence reads do not modify the stored request");
   const ui = createProjectBookingClient({ getTenant: () => actor.tenantId, getToken: () => "synthetic-auth", getSessionId: () => actor.authSessionId, eventTarget: new EventTarget(), fetcher: async (url: string, init: RequestInit) => { const response = await app.inject({ method: init.method as any, url, headers: { ...(init.headers as object), origin: "https://app.phantomforce.online" }, ...(init.body ? { payload: JSON.parse(String(init.body)) } : {}) }); return new Response(response.body, { status: response.statusCode, headers: { "content-type": "application/json" } }); } });
   const loaded = await ui.load(), detail = await ui.detail(id); check(loaded.submissions.length === 1 && detail.submission.answers.project_brief === body.answers.project_brief, "actual owner client bridges real GET/detail DTOs");
   const draft = { ...loaded.published, title: "Custom project request" }; for (const key of ["formId", "version", "digest", "enabled"]) delete (draft as any)[key];
@@ -51,7 +58,7 @@ try {
   const staged = await ui.stage(id, { expectedVersion: 1, requestId: randomBytes(32).toString("base64url"), stage: "qualified" }); check(staged.submissions.find((s: any) => s.id === id).stage === "qualified", "actual owner records review stage without reserving dates");
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: body }); check(r.json().submission.status === "requested" && !r.body.includes("booked"), "manual owner stage never turns original public receipt into provider confirmation");
   role = "member"; r = await app.inject({ url: privatePath, headers: privateHeaders }); check(r.statusCode === 403 && !r.body.includes(body.answers.email), "current role revocation purges private list"); role = "owner";
-  revokeAtSend = true; r = await app.inject({ url: privatePath + "/submissions/" + id, headers: privateHeaders }); check(r.statusCode === 403 && !r.body.includes(body.answers.project_brief), "late role revocation blocks already-read full brief"); role = "owner";
+  revokeAtSend = true; r = await app.inject({ url: privatePath + "/submissions/" + id, headers: privateHeaders }); check(r.statusCode === 403 && !r.body.includes(body.answers.project_brief) && !r.body.includes("winter_sports"), "late role revocation blocks already-read full brief and source evidence"); role = "owner";
   changeAtSend = true; r = await app.inject({ url: privatePath, headers: privateHeaders }); check(r.statusCode === 409 && r.json().code === "PROJECT_BOOKING_VIEW_CHANGED" && !r.body.includes(body.answers.email), "later private head uses distinct unknown-view error without stale PII");
   await ui.load(); entitlement = false; r = await app.inject({ url: privatePath, headers: privateHeaders }); check(r.statusCode === 200 && !r.json().canManage, "current manager read remains available without write entitlement");
   r = await app.inject({ method: "POST", url: privatePath + "/pause", headers: privateHeaders, payload: { expectedVersion: paused.version, enabled: true } }); check(r.statusCode === 403, "removed write entitlement cannot mutate"); entitlement = true;
@@ -67,6 +74,51 @@ try {
   changeAtSend = true; r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: uncertain }); check(r.statusCode === 409 && r.json().code === "PROJECT_BOOKING_VIEW_CHANGED", "post-save late head race preserves unknown-outcome code");
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: uncertain }); check(r.statusCode === 200 && r.json().replayed && r.json().submission.status === "requested", "same frozen request recovers actual post-save receipt even after pause");
   assert.throws(() => sourceFence.assertCurrent()); checks++;
+
+  const current = (await app.inject({ url: privatePath, headers: privateHeaders })).json();
+  if (!current.published.enabled) await ui.pause(true, current.version);
+  const form = (await app.inject({ url: publicPath })).json().form;
+  const cases = [
+    { key: "legacy-no-source", attribution: undefined, evidence: undefined },
+    { key: "unknown-first-party-path", attribution: { campaignTag: "lead name", utmSource: "answer@example.test",
+      utmMedium: "https://outside.example/media", utmCampaign: "z".repeat(81), landingUrl: "https://chicagoshots.com/private-synthetic-path" }, evidence: undefined },
+    { key: "lookalike-host", attribution: { campaignTag: "unsafe label", utmCampaign: "fallback-valid",
+      utmSource: "site_partner", landingUrl: "https://chicagoshots.com.evil.example/sports#private" },
+      evidence: { campaign: "fallback-valid", source: "site_partner", medium: "", landingPath: "" } },
+    { key: "nonstandard-origin-port", attribution: { landingUrl: "https://chicagoshots.com:4141/sports/" }, evidence: undefined },
+    { key: "home-source", attribution: { landingUrl: "https://chicagoshots.com/index.html?preview=private" },
+      evidence: { campaign: "", source: "", medium: "", landingPath: "/" } },
+  ];
+  const fixtureIds = new Map<string, string>();
+  for (const fixture of cases) {
+    const response = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders,
+      payload: { ...body, attribution: fixture.attribution, idempotencyKey: fixture.key, formVersion: form.version, formDigest: form.digest } });
+    check(response.statusCode === 201 && !response.body.includes("sourceEvidence"), "public receipt shape remains unchanged for " + fixture.key);
+    fixtureIds.set(fixture.key, response.json().submission.id);
+  }
+  const fixtureBytes = await readFile(filename);
+  const listResponse = await app.inject({ url: privatePath + "/submissions", headers: privateHeaders });
+  const sourceRows = listResponse.json().submissions;
+  check(listResponse.statusCode === 200 && !listResponse.body.includes("private-synthetic-path") && !listResponse.body.includes("answer@example.test")
+    && !listResponse.body.includes("outside.example") && !listResponse.body.includes("evil.example"),
+    "unsafe labels, URLs and unknown path text are absent from private list");
+  for (const fixture of cases) {
+    const fixtureId = fixtureIds.get(fixture.key);
+    const listItem = sourceRows.find((row: any) => row.id === fixtureId);
+    const detailResponse = await app.inject({ url: privatePath + "/submissions/" + fixtureId, headers: privateHeaders });
+    const detailItem = detailResponse.json().submission;
+    check(detailResponse.statusCode === 200 && !!listItem && !!detailItem, "private source fixture reads succeed for " + fixture.key);
+    if (fixture.evidence) {
+      assert.deepEqual(listItem.sourceEvidence, fixture.evidence); checks++;
+      assert.deepEqual(detailItem.sourceEvidence, fixture.evidence); checks++;
+    } else {
+      check(!Object.hasOwn(listItem, "sourceEvidence") && !Object.hasOwn(detailItem, "sourceEvidence"), "missing or unsupported source stays absent for " + fixture.key);
+    }
+    if (fixture.key === "unknown-first-party-path") {
+      check(detailItem.attribution.campaignTag === "lead name" && detailItem.attribution.landingUrl === "https://chicagoshots.com/private-synthetic-path", "projection does not rewrite private original attribution");
+    }
+  }
+  check((await readFile(filename)).equals(fixtureBytes), "all source evidence fixture reads leave booking custody unchanged");
   const siteSource = process.env.PHANTOMFORCE_CHICAGOSHOTS_PROJECT_SOURCE;
   if (siteSource) { const site = await import("data:text/javascript;base64," + Buffer.from(await readFile(siteSource, "utf8")).toString("base64")); check(site.parseProjectBookingForm(config).digest === config.form.digest, "actual website parser accepts real published schema"); check(site.parseProjectBookingReceipt(receipt, config.form.version).status === "requested", "actual website parser accepts real private acknowledgement DTO"); }
   ui.destroy(); console.log(`PASS ${checks} project-form HTTP/actual-client/Inbox checks${siteSource ? " including ChicagoShots public parser bridge" : ""}; synthetic inject only.`);

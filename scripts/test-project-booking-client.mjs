@@ -16,6 +16,13 @@ export async function runProjectBookingClientChecks() {
   check(result.submissions[0].status==='requested'&&result.submissions[0].stage==='new','request receipt and internal stage stay separate');
   check(!JSON.stringify(result.submissions).includes('formSnapshot')&&Object.isFrozen(result),'bounded summaries do not duplicate full briefs');
   check(JSON.stringify(raw)===JSON.stringify(projectFixture()),'input not mutated');
+  const recordedSource={campaign:'winter-league-test',source:'email',medium:'outreach',landingPath:'/sports'};
+  raw.submissions[0].sourceEvidence=recordedSource;
+  assert.deepEqual(projectBookingSettingsView(raw,tenant).submissions[0].sourceEvidence,recordedSource);
+  check(Object.isFrozen(projectBookingSettingsView(raw,tenant).submissions[0].sourceEvidence),'The safe website source is copied and frozen.');
+  raw.submissions[0].sourceEvidence={campaign:'<script>',source:'email',medium:'',landingPath:'/sports?private=1'};
+  const projected=projectBookingSettingsView(raw,tenant).submissions[0].sourceEvidence;
+  check(projected?.source==='email'&&!projected.campaign&&!projected.landingPath,'Unsafe optional labels and noncanonical URLs cannot enter the saved request view.');
   check(projectBookingDefinition({...raw.published,fields:[]}).fields.length===0,'owner can remove every question without forced contact/call fields');
   const preview=projectBookingPreview(raw.published); check(preview.includes('type="date"')&&!preview.includes(' min=')&&!preview.includes('fetch('),'preview uses native flexible date fields and no transport');
   raw.published.fields[0].label='<img src=x onerror=alert(1)>'; check(projectBookingPreview(raw.published).includes('&lt;img')&&!projectBookingPreview(raw.published).includes('<img'),'preview escapes user-edited labels');
@@ -28,6 +35,11 @@ export async function runProjectBookingClientChecks() {
   check(calls[0].init.headers['x-phantomforce-business']===tenant&&calls[0].init.headers.Authorization==='Bearer synthetic-token'&&calls[0].init.headers['x-phantomforce-session']==='synthetic-login','native scope headers');
   check(calls[0].init.cache==='no-store'&&calls[0].init.redirect==='error'&&calls[0].init.referrerPolicy==='no-referrer','private bounded transport');
   const detail=await f.client.detail(submissionId);check(detail.submission.answers.brief.includes('Full original')&&detail.submission.formSnapshot.version===1,'explicit detail returns immutable original questions and full answers');
+  const evidenceFixture=fixture(async()=>{const data=projectDetailFixture();return Response.json({...data,submission:{...data.submission,sourceEvidence:recordedSource,attribution:{referrerUrl:'https://private.example'}}});});
+  const evidenceDetail=await evidenceFixture.client.detail(submissionId);
+  assert.deepEqual(evidenceDetail.submission.sourceEvidence,recordedSource);
+  check(!Object.hasOwn(evidenceDetail.submission,'attribution')&&!detail.submission.sourceEvidence,'Only projected source fields are retained and older requests keep working.');
+  evidenceFixture.client.destroy();
   await f.client.saveDraft(projectBookingDefinition(projectFixture().published),3);check(JSON.parse(calls.at(-1).init.body).expectedVersion===3&&calls.at(-1).url.endsWith('/draft'),'draft uses reviewed CAS and explicit save');
   await f.client.publish('b'.repeat(64),4);check(JSON.parse(calls.at(-1).init.body).draftDigest==='b'.repeat(64),'publish pins acknowledged draft digest');
   await f.client.pause(false,5);check(JSON.parse(calls.at(-1).init.body).enabled===false,'pause is explicit and independent of submissions');
