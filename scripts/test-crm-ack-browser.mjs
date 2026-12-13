@@ -16,6 +16,7 @@ assert.ok(chrome, 'An owned hidden Chrome is required.'); mkdirSync(artifacts, {
 const orgA = 'synthetic-org-A', orgB = 'synthetic-org-B', followId = 'follow-1', stamp = '2026-12-05T01:00:00.000Z';
 const historyTenant = 'client-chicagoshots', historyFirst = '0afcabb0-1a92-410d-b02f-d0c940771ab0', historySecond = '0afcabb0-1a92-410d-b02f-d0c940771ab1';
 const completionPath = '/api/business-workspaces/projects/completed';
+const startProjectPath = '/api/business-workspaces/projects/start';
 const historyReceiptId = '0afcabb0-1a92-410d-b02f-d0c940771ab2', historyReceiptPath = '/api/finance/transactions/payment-briar/receipt/file';
 const historyReceiptContent = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
 const historyReceiptBytes = Buffer.from(historyReceiptContent, 'base64');
@@ -34,8 +35,8 @@ function doc(key) {
   const fixture = documents.get(key);
   if (!fixture.tenants.has(historyTenant)) fixture.tenants.set(historyTenant, [
     savedContact(followId, historyTenant),
-    savedContact(historyFirst, historyTenant, {name:'Aurora client',company:'Aurora Media',status:'won',type:'client'}),
-    savedContact(historySecond, historyTenant, {name:'Briar client',company:'Briar Sports',status:'won',type:'client'}),
+    savedContact(historyFirst, historyTenant, {name:'Aurora client',company:'Aurora Media',organization:'Aurora Media',status:'won',type:'client'}),
+    savedContact(historySecond, historyTenant, {name:'Briar client',company:'Briar Sports',organization:'Briar Sports',status:'won',type:'client'}),
   ]);
   return fixture;
 }
@@ -130,6 +131,42 @@ const server = createServer((request, response) => { void (async () => {
     if (data.holdCompletion) { data.holdCompletion = false; data.held.push(finish); return; }
     finish(); return;
   }
+  if (url.pathname === startProjectPath) {
+    assert.equal(request.method, 'POST');
+    assert.equal(tenant, historyTenant);
+    assert.equal(request.headers.authorization, 'Bearer synthetic-crm-token-A');
+    assert.equal(request.headers['x-phantomforce-session'], 'synthetic-crm-session-A');
+    assert.equal(body.tenant_id, tenant);
+    const required = ['client_contact_id', 'request_id', 'tenant_id', 'title'];
+    const allowed = [...required, 'due_on', 'notes'];
+    assert.ok(required.every(field => Object.hasOwn(body, field)) && Object.keys(body).every(field => allowed.includes(field)));
+    assert.match(body.request_id, /^[0-9a-f-]{36}$/u);
+    assert.ok(body.due_on == null || /^\d{4}-\d{2}-\d{2}$/u.test(body.due_on));
+    const client = data.tenants.get(tenant).find(contact => contact.id === body.client_contact_id && contact.type === 'client' && contact.status === 'won');
+    assert.ok(client, 'Starting work must use a saved active client from this exact workspace.');
+    const attempts = data.startedProjects ??= new Map();
+    const existing = attempts.get(body.request_id);
+    if (existing) {
+      if (JSON.stringify(existing.body) !== JSON.stringify(body)) return json(409, { ok:false, error:'Synthetic request details changed' });
+      if (data.wrongStartAcknowledgment) {
+        data.wrongStartAcknowledgment = false;
+        return json(200, { ok:true, tenant_id:tenant, record:{ ...existing.record, clientContactId:historyFirst }, created:false });
+      }
+      return json(200, { ok:true, tenant_id:tenant, record:existing.record, created:false });
+    }
+    const record = { id:randomUUID(), tenantId:tenant, businessId:tenant, ws:tenant, kind:'project', status:'briefing', version:1,
+      title:body.title, notes:body.notes ?? '', clientContactId:client.id, customer:client.organization || client.name,
+      due:body.due_on ?? '', createdAt:stamp, updatedAt:stamp, updatedBy:'synthetic-owner', metadata:{} };
+    attempts.set(body.request_id, { body, record });
+    if (data.loseStartResponse) {
+      const status = data.loseStartResponse;
+      data.loseStartResponse = false;
+      return json(status, { ok:false, error:'Synthetic project response unavailable' });
+    }
+    const finish = () => json(200, { ok:true, tenant_id:tenant, record, created:true });
+    if (data.holdStart) { data.holdStart = false; data.held.push(finish); return; }
+    finish(); return;
+  }
   if (url.pathname === '/api/workforce/actions' && request.method === 'GET') return json(200, { ok: true, tenant_id: tenant, actions: [] });
   if (url.pathname === `/orgs/${tenant}/crm` && request.method === 'GET') {
     const result = { ok: true, contacts: clone(data.tenants.get(tenant)), settings: { dailyPullTarget: 5, sourceMode: 'manual', brain: { crmPreferences: { followUpDays: 3 } } }, autopilot: { state: 'paused', blockers: ['Synthetic inbox not connected'], outcomes: {} } };
@@ -145,8 +182,9 @@ const server = createServer((request, response) => { void (async () => {
     const partial = data.historyPartial === true;
     const history = {
       ok: true, tenant_id: data.historyForeign ? orgB : tenant, contactId,
-      projects: [...(data.completedWork?.values() || [])].map(entry => entry.record).filter(row => row.clientContactId === contactId)
-        .map(({ id, title, status, completedOn }) => ({ id, title, status, completedOn, due:null }))
+      projects: [...(data.startedProjects?.values() || []), ...(data.completedWork?.values() || [])]
+        .map(entry => entry.record).filter(row => row.clientContactId === contactId)
+        .map(({ id, title, status, completedOn, due }) => ({ id, title, status, completedOn:completedOn ?? null, due:due || null }))
         .concat({id:second?'project-briar':'project-aurora',title:second?'Briar completed shoot':'Aurora private shoot',status:'complete',due:null,completedOn:'2026-12-09'}),
       invoices: second ? [{id:'invoice-briar',number:'INV-BRIAR',issueDate:'2026-12-09',dueDate:'2026-12-18',status:'sent',currency:'USD',
         totalMinor:20000,matchedMinor:partial?null:5000,balanceMinor:partial?null:15000,
@@ -403,10 +441,147 @@ try {
   check(await evaluate(`!document.querySelector(${JSON.stringify(completeAction)})&&!document.querySelector(${JSON.stringify(completeForm)})`)&&
     completedWrites().length===3,'Read-only client view exposes no completed-work creation control');
 
+  const startKey = 'client-history-start-390';
+  const startDesktopKey = 'client-history-start-1440';
+  const startData = doc(startKey);
+  const startDesktopData = doc(startDesktopKey);
+  const startAction = '[data-client-history-start-project]';
+  const startForm = '[data-client-start-project-form]';
+  const startSubmit = '[data-client-start-project-submit]';
+  const startDate = startForm + ' [name="dueOn"]';
+  const startTitle = 'Briar tournament production brief';
+  const startDue = '2030-04-09';
+  const startNotes = 'Confirm two cameras and send the internal shoot brief.';
+  const startWrites = key => callsFor(key).filter(row => row.path === startProjectPath);
+  const fillStartedProject = async (title, date, notes) => {
+    await change(startForm + ' [name="title"]', title, 'input');
+    await change(startDate, date, 'input');
+    await change(startForm + ' [name="notes"]', notes, 'input');
+  };
+  await visit(390, startKey);
+  await selectHistoryClient(historySecond);
+  await until('document.querySelector("[data-client-business-history]")?.textContent.includes("Briar completed shoot")');
+  check(await evaluate('!!document.querySelector("[data-client-history-start-project]")&&!!document.querySelector("[data-client-history-log-work]")') &&
+    startWrites(startKey).length === 0,
+    'A saved active client offers Start project and Log completed work without creating either automatically');
+  await click(startAction);
+  const startFields = await evaluate('(() => {const form=document.querySelector(' + JSON.stringify(startForm) + ');return {'
+    + 'names:[...new FormData(form).keys()].sort(),due:form.elements.dueOn.value,required:form.elements.dueOn.required,'
+    + 'max:form.elements.dueOn.max,client:document.querySelector("[data-act=select-client][aria-pressed=true]")?.dataset.id,'
+    + 'focus:document.activeElement===form.elements.title,completedForm:!!document.querySelector("[data-client-completed-work-form]")};})()');
+  check(JSON.stringify(startFields.names) === JSON.stringify(['dueOn', 'notes', 'title']) &&
+    startFields.due === '' && !startFields.required && startFields.max === '' && startFields.client === historySecond &&
+    startFields.focus && !startFields.completedForm && startWrites(startKey).length === 0,
+    'Start project fixes the selected client, focuses the title, and leaves its target date and notes optional');
+  await fillStartedProject(startTitle, startDue, startNotes);
+  await capture('start-client-project-390');
+  startData.loseStartResponse = 429;
+  const startReadCount = callsFor(startKey).filter(row => row.path.endsWith('/business-history')).length;
+  await click(startSubmit);
+  await until('Boolean(document.querySelector("[data-client-start-project-error]")?.textContent.trim())',
+    'An unconfirmed start did not expose its retry.');
+  const originalStart = startWrites(startKey)[0]?.body;
+  check(startWrites(startKey).length === 1 && startData.startedProjects.size === 1 &&
+    originalStart.tenant_id === historyTenant && originalStart.client_contact_id === historySecond &&
+    originalStart.title === startTitle && originalStart.due_on === startDue && originalStart.notes === startNotes &&
+    await evaluate('(()=>{const form=document.querySelector(' + JSON.stringify(startForm) + ');return form?.elements.title.value==='
+      + JSON.stringify(startTitle) + '&&form.elements.title.disabled&&form.elements.dueOn.value===' + JSON.stringify(startDue)
+      + '&&form.elements.notes.value===' + JSON.stringify(startNotes) + '&&!document.querySelector("[data-client-start-project-notice]")})()'),
+    'An unconfirmed reply keeps the original title, due date, notes and client locked for exact retry');
+  const started = startData.startedProjects.get(originalStart.request_id).record;
+  const startLink = '.client-history-actions [data-client-history-open-project="' + started.id + '"]';
+  const startRow = '[data-client-history-project="' + started.id + '"]';
+  startData.wrongStartAcknowledgment = true;
+  await click(startSubmit);
+  await until('Boolean(document.querySelector("[data-client-start-project-error]")?.textContent.trim())');
+  check(startWrites(startKey).length === 2 &&
+    await evaluate('document.querySelector(' + JSON.stringify(startForm) + ')?.elements.title.disabled&&!document.querySelector('
+      + JSON.stringify(startLink) + ')'), 'A confirmation naming a different client cannot expose a project link or unlock the exact retry');
+  await click(startSubmit);
+  await until('!document.querySelector(' + JSON.stringify(startForm) + ')&&!!document.querySelector(' + JSON.stringify(startLink) + ')',
+    'Starting the project did not refresh saved history and expose the exact project link.');
+  const retriedStarts = startWrites(startKey);
+  check(retriedStarts.length === 3 && retriedStarts.every(write => JSON.stringify(write.body) === JSON.stringify(originalStart)) &&
+    startData.startedProjects.size === 1 && started.status === 'briefing' && started.customer === 'Briar Sports' &&
+    !Object.hasOwn(started, 'completedOn') && callsFor(startKey).filter(row => row.path.endsWith('/business-history')).length > startReadCount &&
+    await evaluate('(()=>{const row=document.querySelector(' + JSON.stringify(startRow) + ');return document.querySelectorAll('
+      + JSON.stringify(startRow) + ').length===1&&row.textContent.includes("Briefing")&&row.querySelector("time")?.dateTime==='
+      + JSON.stringify(startDue) + '&&document.querySelector(' + JSON.stringify(startLink)
+      + ').getAttribute("href")==="#page/business-projects"&&document.activeElement.matches("[data-client-start-project-notice]")})()'),
+    'Exact retry confirms one briefing project and its target date through the freshly loaded native client history');
+  await evaluate("window.addEventListener('pf:open-client-history-record', event=>qa.routes.push(event.detail))");
+  await click(startLink);
+  const startedRoute = await evaluate('qa.routes.at(-1)');
+  check(startedRoute?.recordId === started.id && startedRoute.contactId === historySecond &&
+    startedRoute.tenantId === historyTenant && startedRoute.kind === 'project',
+    'Started-project navigation carries the exact saved project and client to Projects');
+
+  const delayedStartTitle = 'Briar private next shoot brief';
+  await click(startAction);
+  await fillStartedProject(delayedStartTitle, startDue, 'A separate private briefing.');
+  await evaluate('qa.oldStartForm=document.querySelector(' + JSON.stringify(startForm) + ')');
+  startData.holdStart = true;
+  await click(startSubmit); await held(startKey);
+  await selectHistoryClient(historyFirst);
+  await until('document.querySelector("[data-client-business-history]")?.textContent.includes("Aurora private shoot")');
+  await release(startKey);
+  await evaluate('qa.oldStartForm.dispatchEvent(new SubmitEvent("submit",{bubbles:true,cancelable:true}))');
+  await pause(75);
+  check(startWrites(startKey).length === 4 && startWrites(startKey)[3].body.client_contact_id === historySecond &&
+    await evaluate('!document.querySelector(' + JSON.stringify(startForm) + ')&&!document.querySelector("[data-client-business-history]").textContent.includes('
+      + JSON.stringify(delayedStartTitle) + ')'),
+    'A late Start project reply and stale form cannot write or display another client’s project');
+  await selectHistoryClient(historySecond);
+  await until('document.querySelector("[data-client-business-history]")?.textContent.includes(' + JSON.stringify(delayedStartTitle) + ')');
+  check(startData.startedProjects.size === 2 && startWrites(startKey).length === 4,
+    'Returning to the original client reads the already saved project without another write');
+  await evaluate("qa.identity={...qa.identity,orgRole:'member',role:'client'};qa.switch('session')");
+  await until('!!document.querySelector("[data-client-directory-search]")');
+  check(await evaluate('!document.querySelector(' + JSON.stringify(startAction) + ')&&!document.querySelector('
+    + JSON.stringify(startForm) + ')') && startWrites(startKey).length === 4,
+    'Read-only access exposes no project start action or write');
+
+  await visit(1440, startDesktopKey);
+  await selectHistoryClient(historySecond);
+  await until('document.querySelector("[data-client-business-history]")?.textContent.includes("Briar completed shoot")');
+  await click(startAction);
+  await click('[data-client-start-project-cancel]');
+  check(startWrites(startDesktopKey).length === 0 &&
+    await evaluate('!document.querySelector(' + JSON.stringify(startForm) + ')'),
+    'Canceling the Start project editor sends no request');
+  await click(startAction);
+  await change(startForm + ' [name="title"]', 'Briar optional details briefing', 'input');
+  await capture('start-client-project-1440');
+  await click(startSubmit);
+  await until('document.querySelector("[data-client-business-history]")?.textContent.includes("Briar optional details briefing")');
+  const optionalWrite = startWrites(startDesktopKey)[0]?.body;
+  const optionalProject = startDesktopData.startedProjects.get(optionalWrite.request_id).record;
+  check(optionalWrite.due_on == null && optionalProject.due === '' && optionalProject.notes === '' &&
+    optionalProject.status === 'briefing' && !Object.hasOwn(optionalProject, 'completedOn') &&
+    await evaluate('(()=>{const row=document.querySelector(\'[data-client-history-project="' + optionalProject.id
+      + '"]\');return row?.textContent.includes("Briefing")&&!row.querySelector("time")})()'),
+    'A title alone starts an active briefing without inventing a target or completion date');
+
+  await click(startAction);
+  await change(startForm + ' [name="title"]', 'Private project before business change', 'input');
+  await evaluate('qa.oldStartForm=document.querySelector(' + JSON.stringify(startForm) + ')');
+  startDesktopData.holdStart = true;
+  await click(startSubmit); await held(startDesktopKey);
+  await evaluate("qa.switch('org')");
+  await until('qa.tenant===' + JSON.stringify(orgB) + '&&!document.querySelector("[data-client-business-history]")');
+  await release(startDesktopKey);
+  await evaluate('qa.oldStartForm.dispatchEvent(new SubmitEvent("submit",{bubbles:true,cancelable:true}))');
+  await pause(75);
+  check(startWrites(startDesktopKey).length === 2 && startWrites(startDesktopKey).every(row => row.tenant === historyTenant) &&
+    await evaluate('!document.querySelector(' + JSON.stringify(startForm) + ')&&!document.body.textContent.includes("Private project before business change")'),
+    'The pending project reply and detached form cannot expose or create a project in the next business');
+
   await cdp.settle(); check(!external.length && !serverErrors.length && !cdp.errors.length, 'No external request, synthetic server error or uncaught product error occurred.');
   check(requests.every(row => row.method === 'GET' || row.method === 'PATCH' && /^\/orgs\/synthetic-org-[AB]\/crm\/contacts\//u.test(row.path) ||
-    row.method === 'POST' && (row.path === `/orgs/${orgA}/crm/contacts` || row.path === completionPath&&row.key===completionKey&&row.tenant===historyTenant)),
-    'Only native metadata reads, explicit contact changes and scoped completed-project saves were exercised.');
+    row.method === 'POST' && (row.path === `/orgs/${orgA}/crm/contacts` ||
+      row.path === completionPath && row.key === completionKey && row.tenant === historyTenant ||
+      row.path === startProjectPath && [startKey, startDesktopKey].includes(row.key) && row.tenant === historyTenant)),
+    'Only native metadata reads, explicit contact changes and scoped project saves were exercised.');
   const result = { ok: true, suite: 'crm-ack-browser', checks, viewports: [320, 390, 1440], actualCrmRender: true, actualOrgClient: true, hiddenOwnedProfile: true, loopbackOnly: true, noProviderCalls: true, layouts, artifacts };
   writeFileSync(path.join(artifacts, 'report.json'), JSON.stringify(result, null, 2)); console.log(JSON.stringify(result));
 } catch (error) {

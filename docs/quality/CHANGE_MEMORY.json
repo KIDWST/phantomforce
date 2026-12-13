@@ -4,6 +4,29 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-start-project-from-client",
+      "status": "active",
+      "title": "Start a ChicagoShots project from its saved client",
+      "ownerDecision": "The owner's private workspace should make the existing client and company the starting point for new paid work.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/client-business-history.js",
+          "pattern": "data-client-start-project-form[\\s\\S]*data-client-history-start-project",
+          "description": "Work & invoices opens a small form directly from the active client."
+        },
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "function mountClientBusinessHistory[\\s\\S]*draft\\.pending = Object\\.freeze[\\s\\S]*startClientProject\\(contactId, attempt[\\s\\S]*active\\.workReceipt = \\{ mode, projectId: result\\.record\\.id \\}",
+          "description": "The scoped form retains the original request and uses the exact native project on confirmation."
+        },
+        {
+          "file": "server/src/business-workspaces/business-records.ts",
+          "pattern": "function startClientProject[\\s\\S]*status: \\\"briefing\\\"[\\s\\S]*START_PROJECT_RETRY_CONFLICT[\\s\\S]*isActiveCompletedWorkClient[\\s\\S]*document\\.startedClientProjectRequests",
+          "description": "The server verifies the exact active client and creates one Briefing record with the retry receipt."
+        }
+      ]
+    },
+    {
       "id": "chicagoshots-project-corrections",
       "status": "active",
       "title": "Keep ChicagoShots completion dates and client links accurate",
@@ -201,7 +224,7 @@
         },
         {
           "file": "app/js/workspaces.js",
-          "pattern": "function mountClientBusinessHistory[\\s\\S]*draft\\.pending = Object\\.freeze[\\s\\S]*logCompletedClientWork\\(contactId, attempt[\\s\\S]*completedWorkProjectId",
+          "pattern": "function mountClientBusinessHistory[\\s\\S]*draft\\.pending = Object\\.freeze[\\s\\S]*logCompletedClientWork\\(contactId, attempt[\\s\\S]*active\\.workReceipt = \\{ mode, projectId: result\\.record\\.id \\}",
           "description": "The selected client is fixed, and the verified project returns to that client's history."
         },
         {

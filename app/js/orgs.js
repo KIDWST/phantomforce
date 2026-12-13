@@ -6,8 +6,8 @@
    when the backend doesn't advertise database auth, none of these
    surfaces render and the app behaves exactly as before. */
 
-import { ctx, session } from "./store.js?v=phantom-live-20261212-326";
-import { accountErrorMessage, accountSignInResult } from "./account-errors.js?v=phantom-live-20261212-326";
+import { ctx, session } from "./store.js?v=phantom-live-20261212-327";
+import { accountErrorMessage, accountSignInResult } from "./account-errors.js?v=phantom-live-20261212-327";
 
 export const isDatabaseSession = () => !!ctx.session?.database;
 export const isCustomerOrgSession = () => !!(ctx.session?.database || ctx.session?.localCustomer);
@@ -355,6 +355,28 @@ export async function logCompletedClientWork(contactId, attempt, { scope = captu
   if (!record || record.tenantId !== scope.orgId || record.businessId !== scope.orgId || record.ws !== scope.orgId ||
       record.kind !== "project" || record.status !== "complete" || record.clientContactId !== contactId ||
       record.completedOn !== completedOn || record.title !== title || record.notes !== notes || record.version !== 1 ||
+      typeof record.id !== "string" || !/^[A-Za-z0-9_-]{1,120}$/u.test(record.id) || typeof result.created !== "boolean") {
+    return { ok: false, status: 502, uncertain: true, error: "The saved project could not be confirmed." };
+  }
+  return result;
+}
+
+export async function startClientProject(contactId, attempt, { scope = captureOrgCrmScope(), signal } = {}) {
+  assertOrgCrmScope(scope);
+  if (scope.orgId !== "client-chicagoshots" || !canManageActiveOrg()) {
+    return { ok: false, status: 403, error: "Owner or admin access is required to start a project." };
+  }
+  const { title, dueOn = "", notes = "", requestId } = attempt;
+  const result = await scopedCrmRequest("/api/business-workspaces/projects/start", {
+    scope, method: "POST", signal, redirect: "error",
+    body: { tenant_id: scope.orgId, client_contact_id: contactId, title, ...(dueOn ? { due_on: dueOn } : {}), notes, request_id: requestId },
+  });
+  if (!result.ok) return [408, 425, 429].includes(result.status) ? { ...result, uncertain: true } : result;
+  const record = result.record;
+  if (result.tenant_id !== scope.orgId || !record || record.tenantId !== scope.orgId ||
+      record.businessId !== scope.orgId || record.ws !== scope.orgId || record.kind !== "project" ||
+      record.status !== "briefing" || record.clientContactId !== contactId || record.completedOn !== undefined ||
+      record.due !== dueOn || record.title !== title || record.notes !== notes || record.version !== 1 ||
       typeof record.id !== "string" || !/^[A-Za-z0-9_-]{1,120}$/u.test(record.id) || typeof result.created !== "boolean") {
     return { ok: false, status: 502, uncertain: true, error: "The saved project could not be confirmed." };
   }

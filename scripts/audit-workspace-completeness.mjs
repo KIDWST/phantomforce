@@ -35,6 +35,10 @@ const operatingOverview=process.argv.includes('--operating-overview');
 const jobFinanceProjectId='00000000-0000-4000-8000-000000000105';
 const jobFinanceInvoiceId='synthetic-invoice-105';
 const jobFinanceIssueDate='2026-12-05', jobFinanceDueDate='2026-12-19';
+const workflowTenant='client-chicagoshots', workflowClientId='00000000-0000-4000-8000-000000000130';
+const workflowProjectId='00000000-0000-4000-8000-000000000131', workflowProjectName='Synthetic client kickoff';
+const workflowProjectDue='2027-01-05';
+let workflowProject=null;
 const studioSchedule=process.argv.includes('--studio-schedule');
 const calendarPath='/api/business-workspaces/project-calendar';
 const scheduleClock='2026-11-01T00:30:00.000Z',scheduleToday='2026-10-31';
@@ -117,6 +121,34 @@ const server=createServer((req,res)=>{
      return;
    }
  }
+ if(operatingOverview&&scope===scopes[0]&&tenant===workflowTenant
+    &&req.method==='POST'&&u.pathname==='/api/business-workspaces/projects/start'){
+   let raw='';
+   req.on('data',chunk=>{raw+=chunk;});
+   req.on('end',()=>{
+     try{
+       const body=JSON.parse(raw);
+       assert.equal(req.headers['x-phantomforce-business'],workflowTenant);
+       assert.equal(body.tenant_id,workflowTenant);
+       assert.equal(body.client_contact_id,workflowClientId);
+       assert.equal(body.title,workflowProjectName);
+       assert.equal(body.due_on,workflowProjectDue);
+       assert.equal(body.notes,'Synthetic delivery brief.');
+       assert.match(body.request_id,/^[0-9a-f-]{36}$/u);
+       assert.equal(workflowProject,null);
+       const instant='2026-12-12T18:00:00.000Z';
+       workflowProject={id:workflowProjectId,kind:'project',status:'briefing',version:1,clientContactId:workflowClientId,
+         title:body.title,due:body.due_on,notes:body.notes,customer:'Synthetic client company',
+         tenantId:tenant,businessId:tenant,ws:tenant,metadata:{},createdAt:instant,updatedAt:instant,updatedBy:'audit'};
+       entry.fixture='synthetic-project-start';
+       json(200,{ok:true,tenant_id:tenant,record:workflowProject,created:true});
+     }catch(error){
+       protocolErrors.push(error.message);
+       json(400,{ok:false,error:'synthetic_project_start_invalid'});
+     }
+   });
+   return;
+ }
  if(!['GET','HEAD'].includes(req.method))return json(503,{ok:false,error:'isolated_audit_mutation_disabled'});
  const ok=value=>{entry.fixture='synthetic-empty';json(200,value);};
  if(u.pathname==='/session')return ok({ok:true,session:identity(scope)});
@@ -150,6 +182,20 @@ const server=createServer((req,res)=>{
    {id:'synthetic-ledger-entry',tenantId:tenant,amountMinor:19000,currency:'USD',testMode:false,description:'Synthetic cash entry',date:'2026-12-01',reconciliationStatus:'unreconciled'},
    {id:'synthetic-euro-entry',tenantId:tenant,amountMinor:25000,currency:'EUR',testMode:false,description:'Synthetic euro entry',date:'2026-12-02',reconciliationStatus:'reconciled'},
  ]}});
+ if(operatingOverview&&tenant===workflowTenant&&u.pathname==='/orgs/'+workflowTenant+'/crm'){
+   return ok({ok:true,tenant_id:tenant,contacts:[{id:workflowClientId,ws:tenant,name:'Synthetic client',
+     company:'Synthetic client company',organization:'Synthetic client company',status:'won',type:'client',
+     crmStage:'Active Client',tags:[],value:0,updatedAt:'2026-12-12T18:00:00.000Z'}],settings:{}});
+ }
+ if(operatingOverview&&tenant===workflowTenant&&u.pathname==='/orgs/'+workflowTenant+'/crm/contacts/'+workflowClientId+'/business-history'){
+   const projects=workflowProject?[{id:workflowProject.id,title:workflowProject.title,status:workflowProject.status,
+     due:workflowProject.due,completedOn:null}]:[];
+   return ok({ok:true,tenant_id:tenant,contactId:workflowClientId,projects,invoices:[]});
+ }
+ if(operatingOverview&&u.pathname==='/api/business-workspaces/chicagoshots/projects/'+workflowProjectId+'/finances'){
+   return ok({ok:true,tenant_id:tenant,project_id:workflowProjectId,today:'2026-12-12',
+     currency_totals:[],invoices:{count:0,items:[]},expenses:{count:0,items:[]}});
+ }
  if(operatingOverview&&u.pathname==='/api/business-workspaces/chicagoshots/projects/'+jobFinanceProjectId+'/finances'){
    return ok({ok:true,tenant_id:tenant,project_id:jobFinanceProjectId,today:'2026-12-12',
      currency_totals:[{currency:'USD',invoiced_minor:9700,received_minor:5000,outstanding_minor:4700,expenses_minor:3500}],
@@ -172,7 +218,7 @@ const server=createServer((req,res)=>{
    return ok({ok:true,tenant_id:tenant,canManage:true,records:[{id:jobFinanceProjectId,tenantId:tenant,businessId:tenant,ws:tenant,
      kind:'project',status:'complete',version:1,title:'Synthetic tournament project',completedOn:'2026-12-05',
      due:'2026-12-05',customer:'Synthetic team',notes:'Synthetic saved job.',
-   }]});
+   },...(workflowProject?[workflowProject]:[])]});
  }
  if(u.pathname==='/api/business-workspaces/records')return ok({ok:true,tenant_id:tenant,canManage:true,records:directMode?[{id:'synthetic-direct-record',businessId:tenant,version:1,title:'Synthetic direct-route production plan',kind:recordKind,status:'draft',due:'2026-12-15',customer:'Synthetic direct-route client',metadata:{notes:'Synthetic source only. No live customer or provider read.'}}]:studioPartial?[{id:'synthetic-surviving-shoot',businessId:tenant,ws:tenant,version:1,title:'Synthetic saved shoot survives source failure',kind:'shoot',status:'scheduled',due:'2099-12-15',customer:'Synthetic fixture only',metadata:{notes:'Synthetic saved source. No live customer or provider read.'}}]:[]});
  if(u.pathname==='/api/business-workspaces/custom-records/summary')return ok({ok:true,tenant_id:tenant,types:[],recent:[],updatedAt:new Date().toISOString()});
@@ -352,6 +398,42 @@ try{
   ]) {
     await evaluate(`document.querySelector('[data-cs-operation=${operation.id}]').click()`);
     await until(`location.hash === '#page/${operation.route}' && (${operation.ready})`, `Studio ${operation.id} did not reach its native destination`);
+    if (operation.id === 'clients') {
+      await until("document.querySelector('[data-client-history-start-project]')",
+        'The actual CRM Clients tab did not offer to start the selected client project');
+      assert.equal(workflowProject,null,'Opening the client record does not create a project');
+      await evaluate("document.querySelector('[data-client-history-start-project]').click()");
+      await until("document.querySelector('[data-client-start-project-form]')",'The scoped project form did not open');
+      await evaluate(`(() => {
+        const form = document.querySelector('[data-client-start-project-form]');
+        form.elements.title.value=${JSON.stringify(workflowProjectName)};
+        form.elements.dueOn.value=${JSON.stringify(workflowProjectDue)};
+        form.elements.notes.value='Synthetic delivery brief.';
+        form.requestSubmit();
+      })()`);
+      const projectLink = '.client-history-actions [data-client-history-open-project="'+workflowProjectId+'"]';
+      await until(`document.querySelector(${JSON.stringify(projectLink)})&&document.querySelector('[data-client-start-project-notice]')`,
+        'The project start did not acknowledge the saved project and exact native link');
+      assert.equal(workflowProject?.clientContactId,workflowClientId);
+      const handoff = await evaluate(`(() => {
+        let detail;
+        window.addEventListener('pf:open-client-history-record', event => { detail = event.detail; }, { once: true });
+        document.querySelector(${JSON.stringify(projectLink)}).click();
+        return detail;
+      })()`);
+      assert.deepEqual(handoff, {kind:'project',recordId:workflowProjectId,contactId:workflowClientId,tenantId:workflowTenant},
+        'CRM must hand off the acknowledged project with its exact client and business');
+      await until(`(() => {
+        const detail = document.querySelector('[data-business-record-detail="${workflowProjectId}"] h2');
+        return location.hash==='#page/business-projects'&&detail?.textContent===${JSON.stringify(workflowProjectName)}&&document.activeElement===detail;
+      })()`,
+        'Open project did not select the same saved job in the actual workspace');
+      await evaluate('history.back()');
+      await until(`location.hash==='#page/clients'&&document.querySelector('[data-client-history-start-project]')&&
+        document.querySelector('[data-client-history-open-project="${workflowProjectId}"]')?.textContent===${JSON.stringify(workflowProjectName)}`,
+        'Back did not return to the client and the saved Work & invoices view');
+      workflowProject=null;
+    }
     if (operation.id === 'projects') {
       await until("document.querySelector('[data-project-finance]')?.textContent.includes('INV-JOB-105')&&document.querySelector('[data-project-finance]')?.textContent.includes('Field rental')",
         'Projects did not load the saved job and its financial evidence in the shell');

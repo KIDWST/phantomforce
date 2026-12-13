@@ -1,5 +1,5 @@
-import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261212-326";
-import { invoiceIssuanceToday, invoiceStatusLabel } from "./invoice-issuance.js?v=phantom-live-20261212-326";
+import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261212-327";
+import { invoiceIssuanceToday, invoiceStatusLabel } from "./invoice-issuance.js?v=phantom-live-20261212-327";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const CURRENCY = /^[A-Z]{3}$/u;
@@ -169,51 +169,66 @@ function projectHistory(projects, projectHref) {
     </details>` : ""}`;
 }
 
-export function renderClientCompletedWork({ draft, today = invoiceIssuanceToday(), clientLabel = "" } = {}) {
+export function validClientProjectTargetDate(value) {
+  return value === "" || Boolean(date(value) && !value.startsWith("0000"));
+}
+
+function renderClientWorkForm({ draft, today = invoiceIssuanceToday(), clientLabel = "" } = {}) {
   if (!draft) return "";
-  const { title = "", completedOn = today, notes = "", error = "", busy = false, pending = false } = draft;
+  const starting = draft.mode === "start";
+  const { title = "", dueOn = "", completedOn = today, notes = "", error = "", busy = false, pending = false } = draft;
   const locked = busy || pending;
-  return `<form class="client-completed-work" id="client-completed-work-form" data-client-completed-work-form
-    aria-labelledby="client-completed-work-title" aria-busy="${Boolean(busy)}" data-preserve-workspace>
+  const name = starting ? "client-start-project" : "client-completed-work";
+  const hooks = starting
+    ? { form: "data-client-start-project-form", error: "data-client-start-project-error", cancel: "data-client-start-project-cancel", submit: "data-client-start-project-submit" }
+    : { form: "data-client-completed-work-form", error: "data-client-completed-work-error", cancel: "data-client-completed-work-cancel", submit: "data-client-completed-work-submit" };
+  return `<form class="client-completed-work" id="${name}-form" ${hooks.form}
+    aria-labelledby="${name}-title" aria-busy="${Boolean(busy)}" data-preserve-workspace>
     <header>
-      <h4 id="client-completed-work-title">Log completed work</h4>
+      <h4 id="${name}-title">${starting ? "Start project" : "Log completed work"}</h4>
       ${clientLabel ? `<p class="client-history-meta">For ${escape(clientLabel)}</p>` : ""}
     </header>
     <div class="client-completed-work-fields">
       <label>Project title<input name="title" type="text" maxlength="180" required value="${escape(title)}" ${locked ? "disabled" : ""} /></label>
-      <label>Completed on<input name="completedOn" type="date" required value="${escape(completedOn)}" max="${escape(today)}" ${locked ? "disabled" : ""} /></label>
+      ${starting
+        ? `<label>Target date (optional)<input name="dueOn" type="date" value="${escape(dueOn)}" ${locked ? "disabled" : ""} /></label>`
+        : `<label>Completed on<input name="completedOn" type="date" required value="${escape(completedOn)}" max="${escape(today)}" ${locked ? "disabled" : ""} /></label>`}
     </div>
-    <label>Notes (optional)<textarea name="notes" rows="2" maxlength="6000" ${locked ? "disabled" : ""}>${escape(notes)}</textarea></label>
-    ${error ? `<p class="client-completed-work-error" role="alert" data-client-completed-work-error>${escape(error)}</p>` : ""}
+    <label>${starting ? "Brief (optional)" : "Notes (optional)"}<textarea name="notes" rows="2" maxlength="6000" ${locked ? "disabled" : ""}>${escape(notes)}</textarea></label>
+    ${error ? `<p class="client-completed-work-error" role="alert" ${hooks.error}>${escape(error)}</p>` : ""}
     <div class="client-completed-work-actions">
-      <button type="button" class="btn btn-quiet" data-client-completed-work-cancel ${locked ? "disabled" : ""}>Cancel</button>
-      <button type="submit" class="btn btn-primary" data-client-completed-work-submit ${busy ? "disabled" : ""}>${busy ? "Saving…" : pending ? "Retry original save" : "Save completed work"}</button>
+      <button type="button" class="btn btn-quiet" ${hooks.cancel} ${locked ? "disabled" : ""}>Cancel</button>
+      <button type="submit" class="btn btn-primary" ${hooks.submit} ${busy ? "disabled" : ""}>${busy ? "Saving…" : pending ? "Retry original save" : starting ? "Save project" : "Save completed work"}</button>
     </div>
   </form>`;
 }
 
+function clientWorkFeedback(receipt, projects, projectHref) {
+  if (!receipt) return "";
+  const started = receipt.mode === "start";
+  const notice = `<p class="client-history-meta" role="status" ${started ? "data-client-start-project-notice" : "data-client-completed-work-notice"} tabindex="-1">${started ? "Project started." : "Completed work saved."}</p>`;
+  if (projects?.some(row => row.id === receipt.projectId) && projectHref?.(receipt.projectId) === "#page/business-projects") {
+    return `<div class="client-history-actions">${notice}${recordLink("project", receipt.projectId, "View saved project", projectHref)}</div>`;
+  }
+  return notice;
+}
+
 export function renderClientBusinessHistory({
   model, state = "idle", error = "", projectHref, invoiceHref, canDownload = false,
-  canLogCompletedWork = false, completedWorkDraft = null, today, clientLabel, completedWorkNotice = "", completedWorkProjectId,
+  canSaveWork = false, workDraft = null, workReceipt = null, today, clientLabel,
 } = {}) {
   const ready = state === "ready" && Boolean(model);
   const retry = state === "error" || ready;
-  const showLogAction = canLogCompletedWork && ready && !completedWorkDraft;
-  const notice = `<p class="client-history-meta" role="status" data-client-completed-work-notice tabindex="-1">${escape(completedWorkNotice)}</p>`;
-  const savedProjectUrl = ready && completedWorkNotice && model.projects?.some(row => row.id === completedWorkProjectId)
-    ? projectHref?.(completedWorkProjectId) : null;
-  const workFeedback = savedProjectUrl === "#page/business-projects"
-    ? `<div class="client-history-actions">${notice}${recordLink("project", completedWorkProjectId, "View saved project", () => savedProjectUrl)}</div>`
-    : notice;
+  const showWorkActions = canSaveWork && ready && !workDraft;
   return `<section class="client-business-history" data-client-business-history aria-label="Work &amp; invoices">
     <div class="client-history-heading"><h3>Work &amp; invoices</h3>
-      ${retry || showLogAction ? `<div class="client-history-actions">
+      ${retry || showWorkActions ? `<div class="client-history-actions">
         ${retry ? '<button class="btn btn-quiet" type="button" data-client-history-retry>Refresh history</button>' : ""}
-        ${showLogAction ? '<button class="btn" type="button" data-client-history-log-work>Log completed work</button>' : ""}
+        ${showWorkActions ? '<button class="btn btn-primary" type="button" data-client-history-start-project>Start project</button><button class="btn" type="button" data-client-history-log-work>Log completed work</button>' : ""}
       </div>` : ""}
     </div>
-    ${canLogCompletedWork ? `${workFeedback}
-      ${renderClientCompletedWork({ draft: completedWorkDraft, today, clientLabel })}` : ""}
+    ${canSaveWork ? `${clientWorkFeedback(workReceipt, ready ? model.projects : null, projectHref)}
+      ${renderClientWorkForm({ draft: workDraft, today, clientLabel })}` : ""}
     ${ready ? `${canDownload && model.invoices?.some(invoice => invoice.payments?.some(row => row.receipt?.attachment))
       ? '<p class="client-history-meta" role="status" data-client-history-download-status></p>' : ""}
     <div class="client-history-columns">

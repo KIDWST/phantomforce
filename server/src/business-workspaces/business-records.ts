@@ -55,7 +55,10 @@ const CompletedWorkInput = z.object({
   notes: BusinessRecordDetails.shape.notes,
   request_id: z.string().regex(/^[A-Za-z0-9_:-]{8,180}$/u),
 }).strict();
-const CompletedWorkReceipt = z.object({
+const StartClientProjectInput = CompletedWorkInput.omit({ completed_on: true }).extend({
+  due_on: z.string().date().nullable().optional(),
+});
+const ClientWorkReceipt = z.object({
   requestHash: z.string().regex(/^[a-f0-9]{64}$/u),
   commandHash: z.string().regex(/^[a-f0-9]{64}$/u),
   projectId: z.string().uuid(),
@@ -63,13 +66,14 @@ const CompletedWorkReceipt = z.object({
   actorId: z.string().min(1).max(180),
   createdAt: z.string().datetime(),
 }).strict();
-const CompletedWorkReceipts = z.array(CompletedWorkReceipt).optional();
+const ClientWorkReceipts = z.array(ClientWorkReceipt).optional();
 type Document = {
   schemaVersion: 1;
   tenantId: string;
   records: BusinessRecord[];
   projectHandoffs?: z.infer<typeof ProjectPlanReceipt>[];
-  completedWorkRequests?: z.infer<typeof CompletedWorkReceipt>[];
+  completedWorkRequests?: z.infer<typeof ClientWorkReceipt>[];
+  startedClientProjectRequests?: z.infer<typeof ClientWorkReceipt>[];
 };
 const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../.local/business-workspaces");
 const locks = new Map<string, Promise<unknown>>();
@@ -301,6 +305,15 @@ export async function createBusinessRecordOnce(
   });
 }
 
+function readClientWorkReceipts(value: unknown, invalid: () => Error) {
+  const journal = ClientWorkReceipts.safeParse(value);
+  if (!journal.success) throw invalid();
+  const receipts = journal.data ?? [];
+  if (new Set(receipts.map(row => row.requestHash)).size !== receipts.length
+    || new Set(receipts.map(row => row.projectId)).size !== receipts.length) throw invalid();
+  return receipts;
+}
+
 /** Save one completed project and its private request acknowledgement together. */
 export async function saveCompletedClientWork(options: {
   tenantId: string;
@@ -324,13 +337,8 @@ export async function saveCompletedClientWork(options: {
     completedOn: input.completed_on, notes: input.notes, customer,
   });
   return mutate(tenantId, root, async document => {
-    const journal = CompletedWorkReceipts.safeParse(document.completedWorkRequests);
-    if (!journal.success) throw businessError("COMPLETED_WORK_RECEIPTS_INVALID", "Saved completed work could not be verified.", 503);
-    const receipts = journal.data ?? [];
-    if (new Set(receipts.map(row => row.requestHash)).size !== receipts.length
-      || new Set(receipts.map(row => row.projectId)).size !== receipts.length) {
-      throw businessError("COMPLETED_WORK_RECEIPTS_INVALID", "Saved completed work could not be verified.", 503);
-    }
+    const receipts = readClientWorkReceipts(document.completedWorkRequests, () =>
+      businessError("COMPLETED_WORK_RECEIPTS_INVALID", "Saved completed work could not be verified.", 503));
     const receipt = receipts.find(row => row.requestHash === requestHash);
     if (receipt) {
       if (receipt.commandHash !== commandHash) {
@@ -354,8 +362,62 @@ export async function saveCompletedClientWork(options: {
     assertWorkflowPolicy(parsed, tenantId);
     const record = initialBusinessRecord(parsed, randomUUID(), tenantId, actor, new Date().toISOString());
     document.records.push(record);
-    document.completedWorkRequests = [...receipts, CompletedWorkReceipt.parse({
+    document.completedWorkRequests = [...receipts, ClientWorkReceipt.parse({
       requestHash, commandHash, projectId: record.id, customer: parsed.customer, actorId: actor, createdAt: record.createdAt,
+    })];
+    return { record, created: true };
+  }, undefined, result => !result.created);
+}
+
+/** Start one private project from an active CRM client with a durable original acknowledgement. */
+export async function startClientProject(options: {
+  tenantId: string;
+  actor: string;
+  input: unknown;
+  root?: string;
+  lookup?: CompletedWorkContactLookup;
+}) {
+  const { tenantId, actor, root, lookup = savedCompletedWorkContact } = options;
+  const parsed = StartClientProjectInput.safeParse(options.input);
+  if (!parsed.success) throw businessError("START_PROJECT_INVALID", "Check the title, target date, and saved client.", 400);
+  const input = parsed.data;
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || input.tenant_id !== tenantId) {
+    throw businessError("START_PROJECT_SCOPE", "Select ChicagoShots to start a client project.", 403);
+  }
+  const due = input.due_on ?? "";
+  const requestHash = createHash("sha256").update(JSON.stringify(["start-client-project-request-v1", tenantId, input.request_id])).digest("hex");
+  const commandHash = createHash("sha256").update(JSON.stringify([input.client_contact_id, input.title, due, input.notes])).digest("hex");
+  const fields = (customer: string) => BusinessRecordInput.parse({
+    kind: "project", status: "briefing", clientContactId: input.client_contact_id, title: input.title,
+    due, notes: input.notes, customer,
+  });
+
+  return mutate(tenantId, root, async document => {
+    const invalidReceipt = () => businessError("START_PROJECT_RECEIPTS_INVALID", "The saved project could not be verified.", 503);
+    const receipts = readClientWorkReceipts(document.startedClientProjectRequests, invalidReceipt);
+    const original = receipts.find(receipt => receipt.requestHash === requestHash);
+    if (original) {
+      if (original.commandHash !== commandHash) {
+        throw businessError("START_PROJECT_RETRY_CONFLICT", "This request already started a different project.", 409);
+      }
+      const linked = document.records.filter(record => record.id === original.projectId);
+      if (linked.length !== 1 || linked[0].kind !== "project") throw invalidReceipt();
+      return { record: initialBusinessRecord(fields(original.customer), original.projectId, tenantId, original.actorId, original.createdAt), created: false };
+    }
+    if (document.records.length >= 10_000 || receipts.length >= 10_000) {
+      throw businessError("START_PROJECT_CAPACITY", "This workspace has reached its project record limit.", 409);
+    }
+    const contact = await lookup(tenantId, input.client_contact_id);
+    if (!contact || contact.id !== input.client_contact_id || contact.orgId !== tenantId || !isActiveCompletedWorkClient(contact)) {
+      throw businessError("START_PROJECT_CLIENT_NOT_FOUND", "Choose an active saved ChicagoShots client.", 404);
+    }
+    const customer = (contact.organization?.trim() || contact.name.trim()).slice(0, 180);
+    const project = fields(customer);
+    assertWorkflowPolicy(project, tenantId);
+    const record = initialBusinessRecord(project, randomUUID(), tenantId, actor, new Date().toISOString());
+    document.records.push(record);
+    document.startedClientProjectRequests = [...receipts, ClientWorkReceipt.parse({
+      requestHash, commandHash, projectId: record.id, customer: record.customer, actorId: actor, createdAt: record.createdAt,
     })];
     return { record, created: true };
   }, undefined, result => !result.created);

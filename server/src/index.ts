@@ -16,7 +16,7 @@ import {
 import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { CHICAGOSHOTS_TENANT_ID, authorizedBusinessWorkspaces, databaseBusinessWorkspaces, bindBusinessRequest, businessAssistantContext, businessCanManage, businessError, businessHermesEnvironment, businessProfile, selectedBusinessTenant } from "./business-workspaces/business-scope.js";
-import { createBusinessRecord, importBusinessGear, listBusinessRecords, saveCompletedClientWork, updateBusinessRecord } from "./business-workspaces/business-records.js";
+import { createBusinessRecord, importBusinessGear, listBusinessRecords, saveCompletedClientWork, startClientProject, updateBusinessRecord } from "./business-workspaces/business-records.js";
 import { readClientBusinessHistory } from "./business-workspaces/client-business-history.js";
 import { readStudioPriorities } from "./business-workspaces/studio-priorities.js";
 import { readChicagoShotsProjectFinances } from "./business-workspaces/chicagoshots-project-finances.js";
@@ -1309,6 +1309,32 @@ app.post("/api/business-workspaces/projects/completed", {
       return reply.code(error.statusCode).send({ ok: false, error: error.message, code: "code" in error ? error.code : undefined });
     }
     return reply.code(503).send({ ok: false, error: "Completed work could not be confirmed. Retry the same request to check." });
+  }
+});
+
+const startProjectSubmittedBody = new WeakMap<FastifyRequest, unknown>();
+app.post("/api/business-workspaces/projects/start", {
+  onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+  preValidation: async request => {
+    // Compare the original tenant selector to the explicitly selected business.
+    const body = request.body;
+    startProjectSubmittedBody.set(request, body && typeof body === "object" && !Array.isArray(body) ? { ...body } : body);
+  },
+}, async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const tenantId = session.businessTenantId;
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || !businessCanManage(session, tenantId)) {
+    return reply.code(403).send({ ok: false, code: "START_PROJECT_SCOPE", error: "Select ChicagoShots with owner or administrator access to start a client project." });
+  }
+  try {
+    const saved = await startClientProject({ tenantId, actor: session.userId || session.id, input: startProjectSubmittedBody.get(request) });
+    return { ok: true, tenant_id: tenantId, ...saved };
+  } catch (error) {
+    if (error instanceof Error && "statusCode" in error && typeof error.statusCode === "number") {
+      return reply.code(error.statusCode).send({ ok: false, error: error.message, code: "code" in error ? error.code : undefined });
+    }
+    return reply.code(503).send({ ok: false, code: "START_PROJECT_UNCONFIRMED", error: "The project could not be confirmed. Retry the same request to check." });
   }
 });
 

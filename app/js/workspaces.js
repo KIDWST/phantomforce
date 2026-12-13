@@ -10,27 +10,27 @@ import {
   addMemory, toggleMemoryRemember, forgetMemory, forgetChatHistory, memoryStats, memoryRetention, chatHistoryStats, chatHistoryRetention,
   session, currentTenantId,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261212-326";
+} from "./store.js?v=phantom-live-20261212-327";
 import {
   isDatabaseSession, canManageActiveOrg, fetchServerApprovals, fetchOrgRuns, decideServerRun,
   activeOrgId,
   fetchOrgAuditEvents,
-  fetchOrgCrm, fetchClientBusinessHistory, logCompletedClientWork, saveOrgCrmSettings, createOrgCrmContact, pullOrgCrmContacts, updateOrgCrmContact, deleteOrgCrmContact,
+  fetchOrgCrm, fetchClientBusinessHistory, logCompletedClientWork, startClientProject, saveOrgCrmSettings, createOrgCrmContact, pullOrgCrmContacts, updateOrgCrmContact, deleteOrgCrmContact,
   captureOrgCrmScope, isOrgCrmScopeCurrent, assertOrgCrmScope,
   proposeWorkGraphAction, fetchWorkGraphActions,
-} from "./orgs.js?v=phantom-live-20261212-326";
+} from "./orgs.js?v=phantom-live-20261212-327";
 import {
   proposalServerAvailable, loadProposals,
   createProposal as createServerProposal,
   updateProposal as updateServerProposal,
   deleteProposal as deleteServerProposal,
-} from "./proposalpipeline.js?v=phantom-live-20261212-326";
+} from "./proposalpipeline.js?v=phantom-live-20261212-327";
 import {
   approvalServerAvailable, loadWorkspaceApprovals,
   createWorkspaceApproval as createServerWorkspaceApproval,
   decideWorkspaceApproval as decideServerWorkspaceApproval,
   deleteWorkspaceApproval as deleteServerWorkspaceApproval,
-} from "./approvalpipeline.js?v=phantom-live-20261212-326";
+} from "./approvalpipeline.js?v=phantom-live-20261212-327";
 import {
   financeServerAvailable, loadFinanceLedger, loadInvoices,
   createFinanceTransaction as createServerFinanceTransaction,
@@ -41,25 +41,25 @@ import {
   voidFinanceLedgerTransaction as voidServerFinanceTransaction,
   financeReceiptAttachmentView, validateFinanceReceiptFile, encodeFinanceReceiptFile, readFinanceReceiptFile,
   financeContentKey, financeReceiptLink, createInvoiceOnServer, updateInvoiceDraftOnServer, recordInvoiceIssuedOnServer,
-} from "./financeledger.js?v=phantom-live-20261212-326";
-import { financeExpenseForm, validateFinanceExpense, expenseProjectChoices, expenseProjectView } from "./finance-expense.js?v=phantom-live-20261212-326";
+} from "./financeledger.js?v=phantom-live-20261212-327";
+import { financeExpenseForm, validateFinanceExpense, expenseProjectChoices, expenseProjectView } from "./finance-expense.js?v=phantom-live-20261212-327";
 import {
   canEditExpenseProject, canLinkExpenseProject, canSaveExpenseProjectLink, expenseProjectLinkMarkup, expenseProjectLinkOptions,
   projectLinkRevision,
-} from "./finance-expense-link.js?v=phantom-live-20261212-326";
-import { planAccountingExport } from "./accounting-export.js?v=phantom-live-20261212-326";
-import { openAccountingExportDialog } from "./accounting-export-dialog.js?v=phantom-live-20261212-326";
-import { buildStoredZip } from "./zip-store.js?v=phantom-live-20261212-326";
-import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261212-326";
-import { canMatchInvoicePayment, invoicePaymentMatchView, invoicePaymentViews, renderInvoicePayments, renderInvoicePaymentControl, validateInvoicePaymentDraft } from "./invoice-payments.js?v=phantom-live-20261212-326";
-import { canRecordInvoiceIssuance, invoiceStatusLabel, invoiceIssuanceToday, validInvoiceIssuedOn, renderInvoiceIssuance } from "./invoice-issuance.js?v=phantom-live-20261212-326";
-import { mountInvoiceComposer } from "./invoice-composer.js?v=phantom-live-20261212-326";
-import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261212-326";
-import { clientBusinessHistoryView, renderClientBusinessHistory } from "./client-business-history.js?v=phantom-live-20261212-326";
-import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261212-326";
-import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261212-326";
-import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261212-326";
-import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261212-326";
+} from "./finance-expense-link.js?v=phantom-live-20261212-327";
+import { planAccountingExport } from "./accounting-export.js?v=phantom-live-20261212-327";
+import { openAccountingExportDialog } from "./accounting-export-dialog.js?v=phantom-live-20261212-327";
+import { buildStoredZip } from "./zip-store.js?v=phantom-live-20261212-327";
+import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261212-327";
+import { canMatchInvoicePayment, invoicePaymentMatchView, invoicePaymentViews, renderInvoicePayments, renderInvoicePaymentControl, validateInvoicePaymentDraft } from "./invoice-payments.js?v=phantom-live-20261212-327";
+import { canRecordInvoiceIssuance, invoiceStatusLabel, invoiceIssuanceToday, validInvoiceIssuedOn, renderInvoiceIssuance } from "./invoice-issuance.js?v=phantom-live-20261212-327";
+import { mountInvoiceComposer } from "./invoice-composer.js?v=phantom-live-20261212-327";
+import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261212-327";
+import { clientBusinessHistoryView, renderClientBusinessHistory, validClientProjectTargetDate } from "./client-business-history.js?v=phantom-live-20261212-327";
+import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261212-327";
+import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261212-327";
+import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261212-327";
+import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261212-327";
 
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const title = (s) => String(s || "").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -221,7 +221,7 @@ function canEditRelationships() {
 
 let crmUiEpoch = 0;
 const crmPending = new Map(), crmFailures = new Map();
-const clientCompletedWorkDrafts = new Map();
+const clientWorkDrafts = new Map();
 function crmUiScope(ws = leadWorkspaceId()) {
   if (ws !== leadWorkspaceId()) throw new Error("Open this contact's organization before saving changes.");
   return { ws, epoch: crmUiEpoch, database: isDatabaseSession(), native: isDatabaseSession() ? captureOrgCrmScope(ws) : null,
@@ -233,7 +233,7 @@ function crmUiCurrent(scope) {
 }
 function assertCrmUiScope(scope) { if (!crmUiCurrent(scope)) throw Object.assign(new Error("CRM organization or sign-in changed. Reopen this view."), { name: "AbortError" }); }
 if (typeof window !== "undefined") for (const event of ["pf:business-switch-start", "pf:session-change", "pagehide"]) window.addEventListener(event, () => {
-  crmUiEpoch++; crmPending.clear(); crmFailures.clear(); clientCompletedWorkDrafts.clear();
+  crmUiEpoch++; crmPending.clear(); crmFailures.clear(); clientWorkDrafts.clear();
   relationshipsUi.editorValues = null; relationshipsUi.settingsValues = null;
   relationshipsUi.busy = false; relationshipsUi.importBusy = false;
   closeClientBusinessHistory();
@@ -1622,7 +1622,7 @@ function closeClientBusinessHistory() {
   clientBusinessHistory = null;
   active.request?.abort();
   active.write?.abort();
-  const draft = clientCompletedWorkDrafts.get(active.contactId);
+  const draft = clientWorkDrafts.get(active.contactId);
   if (draft) draft.busy = false;
   active.observer.disconnect();
   active.root.remove();
@@ -1651,14 +1651,14 @@ function mountClientBusinessHistory(slot, scope, contact) {
   const observer = new MutationObserver(() => {
     if (!root.isConnected && clientBusinessHistory === active) closeClientBusinessHistory();
   });
-  const active = { scope, contactId, clientLabel, root, observer, request: null, write: null, model: null, state: "loading", error: "", completedWorkNotice: "", completedWorkProjectId: "" };
+  const active = { scope, contactId, clientLabel, root, observer, request: null, write: null, model: null, state: "loading", error: "", workReceipt: null };
   clientBusinessHistory = active;
   slot.append(root);
   observer.observe(root.ownerDocument.body, { childList: true, subtree: true });
 
   const current = () => clientBusinessHistory === active && root.isConnected
     && operatorUi.clientId === contactId && crmUiCurrent(scope) && canEditRelationships();
-  const canLog = () => {
+  const canSaveWork = () => {
     if (!current() || scope.ws !== "client-chicagoshots" || !scope.database || active.state === "denied") return false;
     const client = store.state.leads.find(row => row.ws === scope.ws && row.id === contactId);
     const inactive = ["lost", "archived", "inactive"];
@@ -1670,12 +1670,19 @@ function mountClientBusinessHistory(slot, scope, contact) {
     if (!current()) return;
     root.innerHTML = renderClientBusinessHistory({
       model: active.model, state: active.state, error: active.error, canDownload: true,
-      canLogCompletedWork: canLog(), completedWorkDraft: clientCompletedWorkDrafts.get(contactId),
-      today: invoiceIssuanceToday(), clientLabel: active.clientLabel, completedWorkNotice: active.completedWorkNotice,
-      completedWorkProjectId: active.model?.projects?.some(project => project.id === active.completedWorkProjectId) ? active.completedWorkProjectId : "",
+      canSaveWork: canSaveWork(), workDraft: clientWorkDrafts.get(contactId),
+      today: invoiceIssuanceToday(), clientLabel: active.clientLabel, workReceipt: active.workReceipt,
       projectHref: () => destinations.project, invoiceHref: () => destinations.invoice,
     });
   };
+
+  function denyWork(message) {
+    clientWorkDrafts.delete(contactId);
+    active.model = null;
+    active.workReceipt = null;
+    active.state = "denied";
+    active.error = message;
+  }
 
   async function load() {
     if (!current()) return;
@@ -1690,12 +1697,11 @@ function mountClientBusinessHistory(slot, scope, contact) {
     try {
       const payload = await fetchClientBusinessHistory(contactId, { scope: scope.native, signal: controller.signal });
       if (!matchesRequest()) return;
-      if (!payload?.ok) {
-        const denied = [401, 403].includes(payload?.status);
-        active.state = denied ? "denied" : "error";
-        if (denied) clientCompletedWorkDrafts.delete(contactId);
-        active.error = denied ? "Owner or admin access is required to view this client’s work and invoices."
-          : "This client’s saved history is unavailable.";
+      if (!payload?.ok && [401, 403].includes(payload?.status)) {
+        denyWork("Owner or admin access is required to view this client’s work and invoices.");
+      } else if (!payload?.ok) {
+        active.state = "error";
+        active.error = "This client’s saved history is unavailable.";
       } else {
         active.model = clientBusinessHistoryView(payload, { tenantId: scope.ws, contactId });
         active.state = "ready";
@@ -1712,43 +1718,55 @@ function mountClientBusinessHistory(slot, scope, contact) {
     }
   }
 
-  function updateCompletedWorkDraft(form, draft) {
+  const workFormSelector = "[data-client-start-project-form], [data-client-completed-work-form]";
+  const workLaunchSelector = "[data-client-history-start-project], [data-client-history-log-work]";
+  function matchingWorkDraft(form) {
+    const draft = clientWorkDrafts.get(contactId);
+    return form && draft?.mode === (form.hasAttribute("data-client-start-project-form") ? "start" : "completed") ? draft : null;
+  }
+
+  function updateWorkDraft(form, draft) {
     const fields = new FormData(form);
+    const dateField = draft.mode === "start" ? "dueOn" : "completedOn";
     Object.assign(draft, {
       title: String(fields.get("title") || ""),
-      completedOn: String(fields.get("completedOn") || ""),
+      [dateField]: String(fields.get(dateField) || ""),
       notes: String(fields.get("notes") || ""),
     });
   }
 
   root.addEventListener("input", event => {
-    const form = event.target.closest("[data-client-completed-work-form]");
-    const draft = clientCompletedWorkDrafts.get(contactId);
-    if (form && draft && canLog() && !draft.pending && !draft.busy) updateCompletedWorkDraft(form, draft);
+    const form = event.target.closest(workFormSelector);
+    const draft = matchingWorkDraft(form);
+    if (draft && canSaveWork() && !draft.pending && !draft.busy) updateWorkDraft(form, draft);
   });
 
   root.addEventListener("submit", async event => {
-    const form = event.target.closest("[data-client-completed-work-form]");
+    const form = event.target.closest(workFormSelector);
     if (!form) return;
     event.preventDefault();
-    const draft = clientCompletedWorkDrafts.get(contactId);
-    if (!draft || !canLog() || active.write || draft.busy) return;
+    const draft = matchingWorkDraft(form);
+    if (!draft || !canSaveWork() || active.write || draft.busy) return;
+    const mode = draft.mode;
+    const starting = mode === "start";
+    const dateField = starting ? "dueOn" : "completedOn";
     if (!draft.pending) {
-      updateCompletedWorkDraft(form, draft);
+      updateWorkDraft(form, draft);
       const title = draft.title.trim();
-      if (!title || title.length > 180 || draft.notes.length > 6000 || !validInvoiceIssuedOn(draft.completedOn)) {
+      const dateValid = starting ? validClientProjectTargetDate(draft.dueOn) : validInvoiceIssuedOn(draft.completedOn);
+      if (!title || title.length > 180 || draft.notes.length > 6000 || !dateValid) {
         draft.error = !title || title.length > 180 ? "Enter a project title of up to 180 characters."
-          : draft.notes.length > 6000 ? "Keep notes to 6,000 characters." : "Choose the actual completion date through today in Chicago.";
+          : draft.notes.length > 6000 ? (starting ? "Keep the brief to 6,000 characters." : "Keep notes to 6,000 characters.")
+            : starting ? "Choose a valid target date." : "Choose the actual completion date through today in Chicago.";
         paint();
-        root.querySelector(!title || title.length > 180 ? '[name="title"]' :
-          draft.notes.length > 6000 ? '[name="notes"]' : '[name="completedOn"]')?.focus();
+        const field = !title || title.length > 180 ? "title" : draft.notes.length > 6000 ? "notes" : dateField;
+        root.querySelector(`[name="${field}"]`)?.focus();
         return;
       }
-      draft.pending = Object.freeze({ title, completedOn: draft.completedOn, notes: draft.notes.trim(), requestId: crypto.randomUUID() });
+      draft.pending = Object.freeze({ title, [dateField]: draft[dateField], notes: draft.notes.trim(), requestId: crypto.randomUUID() });
     }
     const attempt = draft.pending;
-    active.completedWorkNotice = "";
-    active.completedWorkProjectId = "";
+    active.workReceipt = null;
     draft.error = "";
     draft.busy = true;
     const controller = new AbortController();
@@ -1756,35 +1774,38 @@ function mountClientBusinessHistory(slot, scope, contact) {
     paint();
 
     const matches = () => current() && active.write === controller;
+    const uncertainMessage = "The save could not be confirmed. Retrying will check the same project.";
     try {
-      const result = await logCompletedClientWork(contactId, attempt, { scope: scope.native, signal: controller.signal });
+      const options = { scope: scope.native, signal: controller.signal };
+      const result = starting ? await startClientProject(contactId, attempt, options)
+        : await logCompletedClientWork(contactId, attempt, options);
       if (!matches()) return;
       if (result.ok) {
-        clientCompletedWorkDrafts.delete(contactId);
-        active.completedWorkNotice = "Completed work saved.";
-        active.completedWorkProjectId = result.record.id;
+        clientWorkDrafts.delete(contactId);
+        active.workReceipt = { mode, projectId: result.record.id };
         await load();
       } else if ([401, 403].includes(result.status)) {
-        clientCompletedWorkDrafts.delete(contactId);
-        active.model = null;
-        active.state = "denied";
-        active.error = "Owner or admin access is required to log completed work.";
+        denyWork(starting ? "Owner or admin access is required to start a project." : "Owner or admin access is required to log completed work.");
       } else if (result.uncertain) {
-        draft.error = "The save could not be confirmed. Retrying will check the same project.";
+        draft.error = uncertainMessage;
       } else {
         draft.pending = null;
-        draft.error = result.error || "The completed work could not be saved. Check the details and try again.";
+        draft.error = result.error || (starting ? "The project could not be saved. Check the details and try again."
+          : "The completed work could not be saved. Check the details and try again.");
       }
     } catch {
-      if (matches()) draft.error = "The save could not be confirmed. Retrying will check the same project.";
+      if (matches()) draft.error = uncertainMessage;
     } finally {
       if (matches()) {
         active.write = null;
         draft.busy = false;
         paint();
-        const focusTarget = clientCompletedWorkDrafts.has(contactId)
-          ? root.querySelector("[data-client-completed-work-submit]")
-          : root.querySelector("[data-client-completed-work-notice]") ?? root.querySelector("[data-client-history-log-work]");
+        const submitSelector = starting ? "[data-client-start-project-submit]" : "[data-client-completed-work-submit]";
+        const noticeSelector = starting ? "[data-client-start-project-notice]" : "[data-client-completed-work-notice]";
+        const launchSelector = starting ? "[data-client-history-start-project]" : "[data-client-history-log-work]";
+        const focusTarget = clientWorkDrafts.has(contactId)
+          ? root.querySelector(submitSelector)
+          : root.querySelector(noticeSelector) ?? root.querySelector(launchSelector);
         focusTarget?.focus({ preventScroll: true });
       }
     }
@@ -1796,21 +1817,23 @@ function mountClientBusinessHistory(slot, scope, contact) {
       if (!active.write) void load();
       return;
     }
-    if (event.target.closest("[data-client-history-log-work]")) {
-      if (!canLog() || active.state !== "ready" || clientCompletedWorkDrafts.has(contactId)) return;
-      active.completedWorkNotice = "";
-      active.completedWorkProjectId = "";
-      clientCompletedWorkDrafts.set(contactId, { title: "", completedOn: invoiceIssuanceToday(), notes: "", error: "", busy: false, pending: null });
+    const launch = event.target.closest(workLaunchSelector);
+    if (launch) {
+      if (!canSaveWork() || active.state !== "ready" || clientWorkDrafts.has(contactId)) return;
+      const starting = launch.hasAttribute("data-client-history-start-project");
+      active.workReceipt = null;
+      clientWorkDrafts.set(contactId, { mode: starting ? "start" : "completed", title: "", notes: "", error: "", busy: false, pending: null,
+        ...(starting ? { dueOn: "" } : { completedOn: invoiceIssuanceToday() }) });
       paint();
-      root.querySelector("[data-client-completed-work-form] [name='title']")?.focus();
+      root.querySelector(workFormSelector)?.querySelector("[name='title']")?.focus();
       return;
     }
-    if (event.target.closest("[data-client-completed-work-cancel]")) {
-      const draft = clientCompletedWorkDrafts.get(contactId);
-      if (!canLog() || !draft || draft.pending || draft.busy) return;
-      clientCompletedWorkDrafts.delete(contactId);
+    if (event.target.closest("[data-client-start-project-cancel], [data-client-completed-work-cancel]")) {
+      const draft = matchingWorkDraft(event.target.closest(workFormSelector));
+      if (!canSaveWork() || !draft || draft.pending || draft.busy) return;
+      clientWorkDrafts.delete(contactId);
       paint();
-      root.querySelector("[data-client-history-log-work]")?.focus();
+      root.querySelector(draft.mode === "start" ? "[data-client-history-start-project]" : "[data-client-history-log-work]")?.focus();
       return;
     }
     const download = event.target.closest("[data-client-history-receipt-download]");
@@ -5484,7 +5507,7 @@ function renderMemory(el, rerender) {
       if (!brainPanel.open || brainPanel.dataset.mounted) return;
       brainPanel.dataset.mounted = "1";
       const mount = brainPanel.querySelector("[data-memory-brain-mount]");
-      import("./brain.js?v=phantom-live-20261212-326")
+      import("./brain.js?v=phantom-live-20261212-327")
         .then((mod) => { if (mount && mount.isConnected) mod.renderPhantomBrain(mount); })
         .catch(() => { if (mount) mount.innerHTML = `<p class="ws-note">The brain panel could not load. Check that the backend on the admin PC is running, then reopen this section.</p>`; });
     });
