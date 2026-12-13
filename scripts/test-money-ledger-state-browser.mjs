@@ -907,10 +907,21 @@ try{
  await visit();await ready();
  await until(`!!${receiptDownload(secondPaymentId)}`);
  await evaluate(`const anchorClick=HTMLAnchorElement.prototype.click,makeUrl=URL.createObjectURL.bind(URL);
-   qa.receiptDownloads=[];qa.receiptBlobs=new Map();
-   URL.createObjectURL=blob=>{const url=makeUrl(blob);qa.receiptBlobs.set(url,blob);return url;};
+   qa.receiptDownloads=[];qa.receiptPreviews=[];qa.receiptBlobs=new Map();
+   URL.createObjectURL=blob=>{
+     if(qa.failReceiptPreview) throw new DOMException('Synthetic local preview failure','NotSupportedError');
+     const url=makeUrl(blob);qa.receiptBlobs.set(url,blob);return url;
+   };
    HTMLAnchorElement.prototype.click=function(){
      const blob=qa.receiptBlobs.get(this.href);
+     if(qa.captureReceiptPreview&&this.target==='_blank'){
+       const preview={href:this.href,target:this.target,rel:this.rel,download:this.getAttribute('download'),type:blob?.type??null};
+       if(!blob){qa.receiptPreviews.push(preview);return;}
+       void blob.arrayBuffer().then(buffer=>qa.receiptPreviews.push({
+         ...preview,content:btoa(String.fromCharCode(...new Uint8Array(buffer))),
+       }));
+       return;
+     }
      if(!blob) return anchorClick.call(this);
      const name=this.download;
      void blob.arrayBuffer().then(buffer=>qa.receiptDownloads.push({
@@ -1223,12 +1234,19 @@ try{
  await openRecordPayment(bankInvoice.id);
  await until(`!!${recordPaymentForm}`);
  const received='2026-12-10',account='Studio euro checking';
- check(await evaluate(`(() => {const f=${recordPaymentForm},currency=f.elements.currency;
+ const previewAction=recordPaymentForm+'.querySelector(\'[data-act="invoice-record-payment-preview-file"]\')';
+ const previewStatus=recordPaymentForm+'.querySelector(\'[data-invoice-record-payment-preview-status]\')';
+ check(await evaluate(`(() => {const f=${recordPaymentForm},currency=f.elements.currency,date=f.elements.receivedOn;
    return f.dataset.id==='${bankInvoice.id}'&&f.textContent.includes('EUR')&&(!currency||currency.readOnly||currency.disabled)&&
-     f.elements.amount.value===''&&f.elements.receivedOn.value===f.elements.receivedOn.max;
- })()`),'Record payment starts with blank amount, today in Chicago, and the saved invoice currency fixed');
+     f.elements.amount.value===''&&date.value===''&&date.required&&date.validity.valueMissing&&Boolean(date.max)&&!${previewAction};
+ })()`),'Amount and received date start blank, the date is required, and currency stays fixed to the invoice');
  const paymentStart=calls.length,preRecordedCount=rows.length,preRecordedVersion=version;
  const prePaymentInvoice=JSON.stringify(bankInvoice),prePaymentInvoiceCount=invoices.length;
+ await setRecordPaymentFields({amount:'40.00',account});
+ await evaluate(`${recordPaymentForm}.requestSubmit()`);
+ await until(`/received date/i.test(${recordPaymentForm}.querySelector('[data-invoice-record-payment-error]')?.textContent)`);
+ check(mutableCalls(paymentStart).length===0&&rows.length===preRecordedCount&&version===preRecordedVersion,
+   'A valid amount without an explicitly selected date saves nothing');
  await setRecordPaymentFields({amount:'999.00',receivedOn:received});
  await evaluate(`${recordPaymentForm}.requestSubmit()`);
  await until(`Boolean(${recordPaymentForm}.querySelector('[data-invoice-record-payment-error]')?.textContent.trim())`);
@@ -1237,13 +1255,51 @@ try{
  await evaluate(`${recordPaymentForm}.requestSubmit()`);
  check(mutableCalls(paymentStart).length===0&&await evaluate(`!${recordPaymentForm}.elements.receivedOn.validity.valid`),
    'A future received date remains invalid and sends no payment request');
- await setRecordPaymentFields({receivedOn:received});
+ await setRecordPaymentFields({receivedOn:''});
  await evaluate(`const input=${recordPaymentForm}.querySelector('[data-invoice-record-payment-file]');
    const bytes=Uint8Array.from(atob(${JSON.stringify(receiptContent)}),value=>value.charCodeAt(0));
    const transfer=new DataTransfer();
    transfer.items.add(new File([bytes],${JSON.stringify(receiptName)},{type:${JSON.stringify(receiptMedia)}}));
+   const originalSlice=Blob.prototype.slice;
+   Blob.prototype.slice=function(start,end,...args){
+     const part=originalSlice.call(this,start,end,...args);
+     if(this.name===${JSON.stringify(receiptName)}&&start===0&&end===20){
+       const read=part.arrayBuffer.bind(part);
+       part.arrayBuffer=()=>new Promise(resolve=>{qa.finishReceiptRead=resolve;}).then(read);
+     }
+     return part;
+   };
+   qa.restoreReceiptSlice=()=>{Blob.prototype.slice=originalSlice;};
    input.files=transfer.files; input.dispatchEvent(new Event('change',{bubbles:true}));`);
  await until(`${recordPaymentForm}.querySelector('[data-invoice-record-payment-file-name]')?.textContent.includes(${JSON.stringify(receiptName)})`);
+ check(await evaluate(`${previewAction}?.disabled&&/Checking receipt/.test(${previewStatus}?.textContent)&&typeof qa.finishReceiptRead==='function'`),
+   'Preview becomes available only after selection has prepared the file bytes');
+ await evaluate('qa.restoreReceiptSlice();qa.finishReceiptRead();');
+ await until(`${previewAction}?.disabled===false`);
+ const previewCallStart=calls.length,previewBlockedStart=blocked.length;
+ await evaluate(`qa.captureReceiptPreview=true;qa.failReceiptPreview=true;
+   qa.originalPreviewWindowOpen=window.open;qa.previewWindowOpenCalls=0;
+   window.open=()=>{qa.previewWindowOpenCalls++;return null;};
+   ${previewAction}.click();`);
+ await until(`Boolean(${previewStatus}?.textContent.trim())`);
+ check(await evaluate(`qa.receiptPreviews.length===0&&${recordPaymentForm}.elements.receivedOn.value===''&&
+   ${recordPaymentForm}.querySelector('[data-invoice-record-payment-file-name]').textContent.includes(${JSON.stringify(receiptName)})`),
+   'A local preview error keeps the selected original and leaves the actual date blank');
+ await evaluate(`qa.failReceiptPreview=false;${previewAction}.click()`);
+ await until('qa.receiptPreviews.length===1');
+ const capturedPreview=await evaluate('qa.receiptPreviews[0]');
+ check(capturedPreview.href.startsWith('blob:'+origin+'/')&&capturedPreview.target==='_blank'&&
+   capturedPreview.rel.split(/\s+/u).includes('noopener')&&capturedPreview.rel.split(/\s+/u).includes('noreferrer')&&
+   capturedPreview.download===null&&capturedPreview.type===receiptMedia&&capturedPreview.content===receiptContent&&
+   await evaluate(`(() => {const f=${recordPaymentForm};return qa.previewWindowOpenCalls===0&&f.elements.receivedOn.value===''&&
+     f.elements.amount.value==='40.00'&&f.elements.account.value===${JSON.stringify(account)};})()`),
+   'Preview receipt opens the exact typed original through a local isolated anchor and leaves the received date blank');
+ await evaluate('window.open=qa.originalPreviewWindowOpen;qa.captureReceiptPreview=false;');
+ check(calls.length===previewCallStart&&blocked.length===previewBlockedStart&&rows.length===preRecordedCount&&
+   version===preRecordedVersion&&JSON.stringify(bankInvoice)===prePaymentInvoice,
+   'Previewing the attachment makes no external request and leaves the invoice and ledger intact');
+
+ await setRecordPaymentFields({receivedOn:received});
  loseRecordedPaymentResponse=true;
  await evaluate(`${recordPaymentForm}.requestSubmit()`);
  await until(`Boolean(${recordPaymentForm}?.querySelector('[data-invoice-record-payment-error]')?.textContent.trim())`);

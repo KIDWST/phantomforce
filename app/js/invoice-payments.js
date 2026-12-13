@@ -1,5 +1,5 @@
-import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261213-388";
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-388";
+import { financeReceiptAttachmentView, financeReceiptLink, validateFinanceReceiptFile } from "./financeledger.js?v=phantom-live-20261213-389";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-389";
 
 const PAYMENT_CATEGORIES = new Set(["Sales income", "Service income"]);
 const MAX_MINOR = 100_000_000_000;
@@ -221,6 +221,22 @@ export function validateInvoicePaymentDraft(draft = {}, { today = invoiceIssuanc
   };
 }
 
+export async function readInvoicePaymentReceiptPreview(file) {
+  const mediaType = validateFinanceReceiptFile(file);
+  const bytes = new Uint8Array(await file.slice(0, 20).arrayBuffer());
+  const prefix = String.fromCharCode(...bytes);
+  const matchesType = {
+    "application/pdf": () => /^%PDF-[12]\.\d[\r\n]/u.test(prefix),
+    "image/jpeg": () => bytes.length >= 5 && prefix.startsWith("\xff\xd8\xff"),
+    "image/png": () => prefix.startsWith("\x89PNG\r\n\x1a\n"),
+    "image/webp": () => bytes.length >= 20 && prefix.startsWith("RIFF") &&
+      new DataView(bytes.buffer).getUint32(4, true) === file.size - 8 &&
+      /^WEBP(?:VP8 |VP8L|VP8X)/u.test(prefix.slice(8)),
+  };
+  if (!matchesType[mediaType]()) throw new Error("The receipt contents do not match the selected file type.");
+  return file.slice(0, file.size, mediaType);
+}
+
 function recordPaymentMarkup(view, currency, invoiceId, recording, today) {
   const id = escape(invoiceId);
   if (!recording) {
@@ -242,7 +258,7 @@ function recordPaymentMarkup(view, currency, invoiceId, recording, today) {
         ${hasBalance ? `<span class="ws-note" id="invoice-record-payment-balance">Up to ${escape(amountLabel(view.balanceMinor, currency))}</span>` : ""}
       </label>
       <label>Received on (Chicago)
-        <input name="receivedOn" type="date" required value="${escape(recording.receivedOn ?? today)}" max="${escape(today)}" ${disabled} />
+        <input name="receivedOn" type="date" required value="${escape(recording.receivedOn ?? "")}" max="${escape(today)}" ${disabled} />
       </label>
       <label>Payment method or account (optional)
         <input name="account" type="text" maxlength="120" value="${escape(recording.account ?? "")}" ${disabled} />
@@ -260,8 +276,11 @@ function recordPaymentMarkup(view, currency, invoiceId, recording, today) {
       <p class="ws-note" id="invoice-record-payment-file-help">PDF, JPEG, PNG or WebP, up to 5 MiB.</p>
       ${fileName ? `<div class="finance-receipt-file-selection">
         <p class="ws-note" data-invoice-record-payment-file-name>Selected file · ${escape(fileName)}</p>
+        <button type="button" class="btn btn-quiet" data-act="invoice-record-payment-preview-file" data-id="${id}"
+          aria-label="Preview receipt in a new tab" ${locked || !recording.attachmentPreview?.blob ? "disabled" : ""}>Preview receipt</button>
         <button type="button" class="btn btn-quiet" data-act="invoice-record-payment-clear-file" data-id="${id}" ${disabled}>Clear selection</button>
-      </div>` : ""}
+      </div>
+      <p class="ws-note" role="status" data-invoice-record-payment-preview-status>${escape(recording.attachmentPreview?.status ?? "")}</p>` : ""}
     </div>
     ${recording.error ? `<p role="alert" data-invoice-record-payment-error>${escape(recording.error)}</p>`
       : !hasBalance && !pending ? '<p class="ws-note">A remaining balance is required to record a payment.</p>' : ""}

@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - Review a receipt before recording a ChicagoShots payment (build389).** The payment editor requires the actual received date and can open the selected PDF or image locally for review. Preview keeps the exact invoice and draft in place. Saving still records the matched payment and original attachment together.
+
 - **December 13, 2026 - Prepare a first reply from a saved ChicagoShots request (build388).** Requests rechecks the selected original and prepares a reply addressed to its submitted email. The editable message can ask for missing quote details, and the owner can copy it or open it in their email app.
 
 - **December 13, 2026 - Measure ChicagoShots basketball coverage interest and saved requests (build387).** There is a separate Studio row for measured basketball coverage views, quote clicks and verified requests that began on the basketball landing. Requests keep the original verified landing source.

@@ -7,6 +7,7 @@ import {
   invoicePaymentViews,
   openInvoiceReceivables,
   overdueInvoiceBalances,
+  readInvoicePaymentReceiptPreview,
   renderInvoicePaymentControl,
   renderInvoicePayments,
   validateInvoicePaymentDraft,
@@ -141,6 +142,7 @@ for (const [invalid, message] of [
   [{ amount: "1e2" }, /decimal places/],
   [{ amount: "1000000000.01" }, /supported/],
   [{ amount: "78.46" }, /remaining invoice balance/],
+  [{ receivedOn: "" }, /valid received date/],
   [{ receivedOn: "2026-12-13" }, /valid received date/],
   [{ receivedOn: "2026-02-29" }, /valid received date/],
   [{ account: "a".repeat(121) }, /120 characters/],
@@ -157,9 +159,23 @@ assert.doesNotMatch(renderInvoicePayments(payments.get("covered"), "USD", "sent"
 const form = renderInvoicePayments(partialView, "USD", "sent", { ...recordOptions, recording: { invoiceId: "partial" } });
 assert.match(form, /data-invoice-record-payment-form data-id="partial"/);
 assert.match(form, /name="amount"[^>]+value=""/);
-assert.match(form, /name="receivedOn" type="date" required value="2026-12-12" max="2026-12-12"/);
+assert.match(form, /name="receivedOn" type="date" required value="" max="2026-12-12"/);
 assert.match(form, /Amount received \(USD\)/);
 assert.match(form, /name="receipt_attachment" data-invoice-record-payment-file/);
+assert.doesNotMatch(form, /data-act="invoice-record-payment-preview-file"/);
+const withReceipt = renderInvoicePayments(partialView, "USD", "sent", {
+  ...recordOptions, recording: { ...paymentDraft, invoiceId: "partial", attachmentFile: { name: "Receipt & notes.pdf" } },
+});
+assert.match(withReceipt, /name="receivedOn" type="date" required value="2026-12-12" max="2026-12-12"/);
+assert.match(withReceipt, /<button type="button"[^>]*data-act="invoice-record-payment-preview-file" data-id="partial"[^>]*>Preview receipt/);
+const pdfBytes = new TextEncoder().encode("%PDF-1.7\nSynthetic receipt preview fixture\n%%EOF");
+const previewPdf = await readInvoicePaymentReceiptPreview(new File([pdfBytes], "receipt.pdf", { type: "text/html" }));
+assert.equal(previewPdf.type, "application/pdf");
+assert.deepEqual(new Uint8Array(await previewPdf.arrayBuffer()), pdfBytes);
+await assert.rejects(readInvoicePaymentReceiptPreview(
+  new File(["<html>Not a receipt</html>"], "forged.pdf", { type: "application/pdf" }),
+), /contents do not match the selected file type/);
+
 const pendingRecord = {
   ...recordOptions, recording: {
     ...paymentDraft, invoiceId: "partial", attempt: { requestId: "payment-1" },
