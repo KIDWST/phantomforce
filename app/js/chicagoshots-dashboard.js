@@ -1,5 +1,5 @@
-import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, metricoolRecoveryMessage, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261213-354';
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261213-354';
+import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, metricoolRecoveryMessage, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261213-355';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261213-355';
 
 const tenant = 'client-chicagoshots';
 const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });

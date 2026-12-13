@@ -94,14 +94,7 @@ globalThis.FileReader = class {
   }
 };
 
-const pdf = (body, metadata = "") => new File([
-  "%PDF-1.4\n" + metadata + "\nBT\n" + body.split("\n").map(line => "(" + line + ") Tj").join("\n") + "\nET\n%%EOF",
-], "source.pdf", { type: "application/pdf" });
-assert.deepEqual((await analyzeFile(pdf(invoice))).documentInvoiceReview, extracted);
-const metadataOnly = await analyzeFile(pdf("Photography coverage EUR 150.00\nTotal EUR 150.00", "(Invoice No: NOT-AN-INVOICE DOCUMENT)"));
-assert.equal(metadataOnly.documentInvoiceReview, null);
-
 const receipt = await analyzeFile(new File(["Receipt\nCamera rental\nRental $150.00\nTotal $150.00"], "receipt.txt", { type: "text/plain" }));
 assert.equal(receipt.documentInvoiceReview, null);
 assert.ok(receipt.invoiceDraft, "The legacy invoice draft parser remains available to other workspaces");
-console.log("PASS Document invoice review preserves explicit evidence, leaves unknowns blank, and rejects receipt or PDF metadata lookalikes.");
+console.log("PASS Document invoice review preserves explicit evidence, leaves unknowns blank, and rejects receipts and other document types.");

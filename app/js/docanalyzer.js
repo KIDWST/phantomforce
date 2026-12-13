@@ -7,6 +7,8 @@
    vision model is connected server-side, the image data URL is also sent for a
    richer description (see phantomai.js) — this module is the always-works base. */
 
+import { readPdfDocumentText } from "./pdf-document-text.js?v=phantom-live-20261213-355";
+
 const TEXTUAL = /\.(txt|csv|tsv|md|markdown|json|log|html?|xml|yml|yaml|rtf|ics|vcf)$/i;
 const TEXT_MIME = /^(text\/|application\/(json|xml|csv|x-yaml|rtf|xhtml))/i;
 
@@ -38,15 +40,6 @@ export function readAsText(file) {
     r.readAsText(file);
   });
 }
-function readAsArrayBuffer(file) {
-  return new Promise((resolve, reject) => {
-    const r = new FileReader();
-    r.onload = () => resolve(r.result);
-    r.onerror = () => reject(new Error("read failed"));
-    r.readAsArrayBuffer(file);
-  });
-}
-
 export function humanSize(bytes) {
   const b = Number(bytes) || 0;
   if (b < 1024) return `${b} B`;
@@ -315,25 +308,6 @@ export function parseInvoiceReview(text = "", originalName = "") {
   };
 }
 
-/* Best-effort text pull from a PDF: works for uncompressed text streams; many
-   modern PDFs compress content, in which case we honestly report that. */
-function pdfStrings(source) {
-  return [...source.matchAll(/\(((?:\\.|[^()\\])*)\)/gu)]
-    .map(match => match[1].replace(/\\([()\\])/gu, "$1")).filter(value => /[a-z0-9]/iu.test(value));
-}
-
-async function pdfText(file) {
-  try {
-    const buf = new Uint8Array(await readAsArrayBuffer(file));
-    let ascii = "";
-    for (let i = 0; i < buf.length; i++) { const c = buf[i]; ascii += c >= 32 && c < 127 ? String.fromCharCode(c) : c === 10 ? "\n" : " "; }
-    const text = pdfStrings(ascii).join(" ").replace(/\s{2,}/gu, " ").trim();
-    const invoiceText = [...ascii.matchAll(/\bBT\b([\s\S]*?)\bET\b/gu)]
-      .flatMap(match => pdfStrings(match[1])).join("\n");
-    return { text: text.length > 40 ? text : "", invoiceText };
-  } catch { return { text: "", invoiceText: "" }; }
-}
-
 /* ---- top-level analyze --------------------------------------------------- */
 export async function analyzeFile(file) {
   const kind = fileKind(file);
@@ -356,10 +330,10 @@ export async function analyzeFile(file) {
   }
 
   if (kind === "text" || kind === "pdf") {
-    const pdf = kind === "pdf" ? await pdfText(file) : null;
+    const pdf = kind === "pdf" ? await readPdfDocumentText(file) : null;
     const text = pdf ? pdf.text : await readAsText(file);
     const parsed = text ? parseDocument(text) : null;
-    const documentInvoiceReview = parseInvoiceReview(pdf ? pdf.invoiceText : text, file.name);
+    const documentInvoiceReview = parseInvoiceReview(text, file.name);
     const findings = [];
     let invoiceDraft = null;
     let summary = "";
@@ -380,8 +354,10 @@ export async function analyzeFile(file) {
         };
       }
     } else if (kind === "pdf") {
-      summary = "PDF attached — its text is compressed so I couldn't read it directly. Connect a vision model for full extraction, or tell me the details.";
-      findings.push("Compressed PDF · text not directly readable");
+      summary = pdf.status === "password" ? "This PDF is password protected. Open the original and enter its invoice details manually."
+        : pdf.status === "limit" ? "This PDF is too large or took too long to read. Enter its invoice details manually."
+        : pdf.status === "no-text" ? "This PDF has no selectable text. Use the original to enter its invoice details manually."
+        : "This PDF could not be read. Check the original before entering the invoice details.";
     } else {
       summary = "Empty or unreadable document.";
     }

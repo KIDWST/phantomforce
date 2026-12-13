@@ -1,8 +1,8 @@
-import { currentTenantId, session } from "./store.js?v=phantom-live-20261213-354";
-import { loadClientSetupDocument } from "./clientsetup.js?v=phantom-live-20261213-354";
-import { loadCrmLeads } from "./crmpipeline.js?v=phantom-live-20261213-354";
-import { loadProposals } from "./proposalpipeline.js?v=phantom-live-20261213-354";
-import { loadWorkspaceApprovals } from "./approvalpipeline.js?v=phantom-live-20261213-354";
+import { currentTenantId, session } from "./store.js?v=phantom-live-20261213-355";
+import { loadClientSetupDocument } from "./clientsetup.js?v=phantom-live-20261213-355";
+import { loadCrmLeads } from "./crmpipeline.js?v=phantom-live-20261213-355";
+import { loadProposals } from "./proposalpipeline.js?v=phantom-live-20261213-355";
+import { loadWorkspaceApprovals } from "./approvalpipeline.js?v=phantom-live-20261213-355";
 
 const RECORD_TTL_MS = 45_000;
 
