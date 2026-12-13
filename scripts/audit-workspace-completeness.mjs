@@ -32,6 +32,22 @@ const directMode=process.argv.includes('--direct-records');let recordKind='proje
 const legacyBookingsMode=process.argv.includes('--legacy-bookings');
 const studioPartial=process.argv.includes('--studio-partial');
 const operatingOverview=process.argv.includes('--operating-overview');
+const studioSchedule=process.argv.includes('--studio-schedule');
+const calendarPath='/api/business-workspaces/project-calendar';
+const scheduleClock='2026-11-01T00:30:00.000Z',scheduleToday='2026-10-31';
+const scheduleRange={expectedVersion:3,from:'2026-10-31T05:00:00.000Z',to:'2026-11-05T06:00:00.000Z'};
+const populatedScheduleDays=['2026-10-31','2026-11-01','2026-11-04'];
+const scheduleEvents=[
+ {id:'ongoing',title:'Ongoing shoot at window start',start:'2026-10-31T03:00:00.000Z',end:'2026-11-01T01:15:00.000Z',allDay:false},
+ {id:'timed',title:'Timed Sunday edit',start:'2026-11-01T16:30:00.000Z',end:'2026-11-01T17:00:00.000Z',allDay:false},
+ {id:'fifth-day',title:'All-day fifth day shoot',start:'2026-11-04',end:'2026-11-05',allDay:true},
+ {id:'last-minute',title:'Fifth day late review',start:'2026-11-05T05:30:00.000Z',end:'2026-11-05T05:55:00.000Z',allDay:false},
+ {id:'end-before',title:'Outside at first midnight',start:'2026-10-31T03:00:00.000Z',end:scheduleRange.from,allDay:false},
+ {id:'beyond',title:'Outside at next midnight',start:scheduleRange.to,end:'2026-11-05T07:00:00.000Z',allDay:false},
+ {id:'beyond-allday',title:'Outside sixth calendar date',start:'2026-11-05',end:'2026-11-06',allDay:true},
+];
+let scheduleEventsFault=0,scheduleTasksFault=0,scheduleTaskConsentRequired=false,holdScheduleEvents=false,releaseScheduleEvents=null,nativeCalendarOpened=false;
+let holdScheduleRecovery=false,releaseScheduleTasks=null;
 let priorityFault=0;
 const actionSelectors={dashboard:['[data-new-business-work]','[data-business-desk-entry]'],comms:['[data-gm-view="mail"]'],chicagoshots:['[data-open-ws="business-bookings"]'],leads:['[data-crm-add]'],'business-bookings':['[data-new-business-work]'],'business-calendar':['[data-new-business-work]'],'business-projects':['[data-new-business-work]'],'business-deliverables':['[data-new-business-work]'],'business-gear':['[data-new-business-work]'],'business-templates':['[data-business-template]'],'business-assets':['[data-files-upload]','[data-business-route="content"]'],'business-channels':['[data-channel-open="gmail"]','[data-business-route="settings"]'],'business-records':['[data-cr-refresh]'],media:['[data-ml-tab="assets"]','[data-ml-tab="pending"]','[data-ml-tab="library"]','[data-ml-tab="edit"]'],content:['[data-ch-tab="ideas"]','[data-ch-tab="drafts"]','[data-ch-tab="library"]','[data-ch-tab="calendar"]'],money:['[data-accounting-tab="offers"]','[data-accounting-tab="review"]','[data-accounting-tab="overview"]'],'business-social':['[data-ig-inbox]'],analytics:['[data-an-shared-refresh]','[data-metricool-action="check"]'],sites:['[data-ss-panel="store"]','[data-ss-panel="website"]'],phantomai:['[data-phantomai-tab="memory"]','[data-phantomai-tab="automations"]','[data-phantomai-tab="media"]'],automation:['[data-au-tab="configured"]','[data-au-tab="recipes"]','[data-au-tab="logs"]'],phantomhunter:['[data-hunter-retry]'],memory:['[data-memory-cat="preference"]'],settings:['[data-set-tab="chat"]','[data-set-tab="loop"]'],promptlibrary:['[data-pl-add-open]'],intelligence:['[data-ci-retry]'],runtime:['[data-act="refresh-runtime"]'],adminos:['[data-admin-jump="settings"]'],developer:['[data-open-ws="workforce"]'],planner:['[data-pl-refresh]'],vacation:['[data-retry]'],phantomstore:['[data-ps-tab="library"]','[data-ps-tab="submit"]'],bookings:['[data-act="add"]']};
 const channelPaths=new Map([['/api/business-workspaces/mailboxes','gmail'],['/api/business-workspaces/youtube','youtube'],['/api/business-workspaces/facebook-pages','facebook'],['/api/business-workspaces/instagram','instagram'],['/phantom-ai/ops/social-analytics/status','generic']]);
@@ -52,6 +68,52 @@ const server=createServer((req,res)=>{
  if(faultMode&&u.pathname==='/app/js/audit-render-source.js'){if(holdRender){holdRender=false;releaseRender=()=>{res.writeHead(200,{'content-type':'text/javascript'});res.end('export const markup="<section data-audit-recovered><h2>Recovered workspace fixture</h2><p>The actual shell awaited this native module.</p></section>";');};return;}res.writeHead(faultReady?200:404,{'content-type':'text/javascript'});res.end(faultReady?'export const markup="<section data-audit-recovered><h2>Recovered workspace fixture</h2><p>The actual shell awaited this native module.</p></section>";':'/* Deliberately unavailable native module. */');return;}
  if(u.pathname.startsWith('/app/')){const target=path.resolve(sourceRoot,'.'+decodeURIComponent(u.pathname));if(!target.startsWith(path.resolve(sourceRoot,'app')+path.sep))return json(403,{});try{if(!statSync(target).isFile())throw Error();const mime={'.html':'text/html','.js':'text/javascript','.css':'text/css','.json':'application/json','.svg':'image/svg+xml','.png':'image/png','.webp':'image/webp','.jpg':'image/jpeg','.woff2':'font/woff2','.glb':'model/gltf-binary','.mp4':'video/mp4'}[path.extname(target)]||'application/octet-stream';res.writeHead(200,{'content-type':mime,'cache-control':'no-store'});res.end(fixtureContent(target,u.pathname));}catch{json(404,{ok:false});}return;}
  const scope=String(req.headers.authorization||'').includes('chicagoshots-owner')?scopes[0]:scopes[1],tenant=String(req.headers['x-phantomforce-business']||u.searchParams.get('tenant_id')||scope.tenant),entry={path:u.pathname,method:req.method,tenant,at:Date.now(),fixture:'unavailable'};calls.push(entry);
+ if(studioSchedule&&u.pathname.startsWith(calendarPath)&&tenant==='client-chicagoshots'&&scope===scopes[0]){
+   const rotated=String(req.headers.authorization||'').endsWith('-rotated');
+   entry.scopedManagerRead=req.headers['x-phantomforce-business']===tenant&&
+     req.headers['x-phantomforce-session']===(rotated?'synthetic-rotated-session':'synthetic-chicagoshots-owner');
+   if(req.method==='GET'&&u.pathname===calendarPath)return json(200,calendarFixture());
+   if(req.method==='GET'&&u.pathname===calendarPath+'/due-tasks'){
+     entry.refresh=u.searchParams.get('refresh');
+     if(scheduleTasksFault)return json(scheduleTasksFault,{ok:false,error:'synthetic_private_tasks_diagnostic'});
+     if(scheduleTaskConsentRequired)return json(200,{ok:true,tenant_id:tenant,canManage:true,state:'tasks_permission_required',
+       today:scheduleToday,through:'2026-11-05',observedAt:null,truncated:false,tasks:[]});
+     const taskFeed={ok:true,tenant_id:tenant,canManage:true,state:'ready',today:scheduleToday,through:'2026-11-05',
+       observedAt:scheduleClock,truncated:false,tasks:rotated?[]:[
+         {id:'today',title:scheduleEventsFault?'Task survives event outage':'Task due today',dueDate:scheduleToday,daysLeft:0,shortForm:null,longForm:null},
+         {id:'fifth',title:'Task due on fifth day',dueDate:'2026-11-04',daysLeft:4,shortForm:null,longForm:null},
+         {id:'sixth',title:'Task beyond five dates',dueDate:'2026-11-05',daysLeft:5,shortForm:null,longForm:null},
+       ]};
+     if(holdScheduleRecovery){releaseScheduleTasks=()=>{if(!res.destroyed)json(200,taskFeed);};return;}
+     return json(200,taskFeed);
+   }
+   if(req.method==='POST'&&u.pathname===calendarPath+'/events'){
+     let body='';
+     req.on('data',chunk=>{body+=chunk;});
+     req.on('end',()=>{
+       try{
+         const range=JSON.parse(body);
+         entry.range=range;
+         assert.deepEqual(Object.keys(range).sort(),['expectedVersion','from','to']);
+         assert.equal(range.expectedVersion,scheduleRange.expectedVersion);
+         if(!nativeCalendarOpened)assert.deepEqual(range,scheduleRange);
+         entry.fixture='synthetic-calendar-read';
+         if(scheduleEventsFault)return json(scheduleEventsFault,{ok:false,error:'synthetic_private_events_diagnostic'});
+         const status=calendarFixture(),calendar=status.calendars[0],held=holdScheduleEvents;
+         const events=held?[{...scheduleEvents[0],title:'Late private schedule response'}]:rotated?[]:scheduleEvents;
+         const feed={calendarId:calendar.id,calendarName:calendar.name,timezone:calendar.timezone,from:range.from,to:range.to,
+           observedAt:scheduleClock,events,truncated:false,limit:500};
+         const finish=()=>{if(!res.destroyed)json(200,{...status,eventFeed:feed});};
+         if(held||holdScheduleRecovery){holdScheduleEvents=false;releaseScheduleEvents=finish;return;}
+         finish();
+       }catch(error){
+         protocolErrors.push(error.message);
+         json(400,{ok:false,error:'synthetic_invalid_calendar_read'});
+       }
+     });
+     return;
+   }
+ }
  if(!['GET','HEAD'].includes(req.method))return json(503,{ok:false,error:'isolated_audit_mutation_disabled'});
  const ok=value=>{entry.fixture='synthetic-empty';json(200,value);};
  if(u.pathname==='/session')return ok({ok:true,session:identity(scope)});
@@ -126,7 +188,110 @@ async function auditState(){return evaluate('(()=>{'+visibleCode+"const root=doc
 try{
  const profile=path.join(artifacts,'browser-profile');mkdirSync(profile);browser=spawn(chromePath,['--headless=new','--remote-debugging-port=0','--remote-allow-origins=*','--user-data-dir='+profile,'--disable-gpu','--disable-extensions','--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check','about:blank'],{windowsHide:true,stdio:'ignore'});const portFile=path.join(profile,'DevToolsActivePort');for(let i=0;i<100&&!existsSync(portFile);i++)await pause(80);assert.ok(existsSync(portFile));const debug='http://127.0.0.1:'+readFileSync(portFile,'utf8').split('\n')[0],target=await fetch(debug+'/json/new?about:blank',{method:'PUT'}).then(r=>r.json());cdp=connect(target.webSocketDebuggerUrl);await cdp.send('Page.enable');await cdp.send('Runtime.enable');await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*'}]});await cdp.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
  const seed="(()=>{if(location.pathname!=='/app/index.html')return;const key=new URLSearchParams(location.search).get('auditScope'),scope="+JSON.stringify(scopes)+".find(s=>s.key===key);if(!scope)return;localStorage.clear();sessionStorage.clear();localStorage.setItem('pf.session.v3',JSON.stringify({role:'admin',name:'Isolated audit owner',label:'Synthetic workspace audit',ws:scope.tenant,sessionId:'synthetic-'+key,database:true,orgId:scope.tenant,orgRole:'owner',workspaceProfile:'business',businessProfile:scope.profile,isSuperAdmin:scope.operator,canManageAccess:scope.operator,memberships:[{orgId:scope.tenant,orgName:scope.operator?'PhantomForce':'ChicagoShots',role:'owner'}]}));sessionStorage.setItem('pf.live.sessionToken.v1','synthetic-'+key);window.__auditPrompts=[];window.prompt=message=>{__auditPrompts.push(String(message));return null};window.confirm=()=>false;window.open=()=>null;const realFetch=window.fetch.bind(window);window.fetch=(input,init)=>{const url=new URL(typeof input==='string'?input:input.url,location.href);if(url.origin!==location.origin)return Promise.resolve(new Response('{\"ok\":false}',{status:503,headers:{'content-type':'application/json'}}));return realFetch(input,init)};})();";
- await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed});
+ await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+(studioSchedule?`;(()=>{
+   const RealDate=window.Date, instant=RealDate.parse(${JSON.stringify(scheduleClock)});
+   window.Date=new Proxy(RealDate,{
+     apply:()=>new RealDate(instant).toString(),
+     construct:(DateClass,argumentsList,target)=>Reflect.construct(DateClass,argumentsList.length?argumentsList:[instant],target),
+     get:(DateClass,key)=>key==='now'?()=>instant:Reflect.get(DateClass,key),
+   });
+ })()`:"")});
+ if(studioSchedule)for(const width of[390,1440]){
+  const beforeCalls=calls.length,beforeErrors=pageErrors.length;
+  const panel="document.querySelector('[data-cs-schedule]')";
+  const day=date=>`document.querySelector('[data-cs-schedule-day="${date}"]')`;
+  const source=name=>`document.querySelector('[data-cs-schedule-status="${name}"]')`;
+  const settled="document.querySelector('[data-cs-schedule-refresh]:not(:disabled)')";
+  const ready=`${settled}&&${panel}?.textContent.includes('Fifth day late review')&&${panel}?.textContent.includes('Task due on fifth day')`;
+  const refresh=()=>evaluate("document.querySelector('[data-cs-schedule-refresh]').click()");
+  nativeCalendarOpened=false;
+  await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'America/Los_Angeles'});
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope=chicagoshots-owner'});
+  await until(ready,'Studio did not load its native Google events and Tasks summary');
+  assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-cs-schedule-day]')].map(day=>day.dataset.csScheduleDay)"),populatedScheduleDays);
+  assert.ok(await evaluate(`${day(scheduleToday)}.textContent.includes('Ongoing shoot at window start')&&
+    ${day(scheduleToday)}.textContent.includes('Task due today')&&
+    ${day('2026-11-01')}.textContent.includes('Timed Sunday edit')&&
+    ${day('2026-11-01')}.textContent.includes('10:30')&&
+    ${day('2026-11-04')}.textContent.includes('All-day fifth day shoot')&&
+    ${day('2026-11-04')}.textContent.includes('Fifth day late review')&&
+    ${panel}.querySelector('[data-cs-schedule-event=ongoing]').hasAttribute('data-cs-schedule-ongoing')&&
+    ${panel}.querySelector('[data-cs-schedule-event=fifth-day]').textContent.includes('All day')&&
+    !${panel}.textContent.includes('Outside')&&!${panel}.textContent.includes('Task beyond five dates')`),
+  'Chicago day grouping includes ongoing and fifth-day events and Tasks, excluding either outside midnight');
+  assert.equal(await evaluate("document.documentElement.scrollWidth-innerWidth"),0,'Studio schedule fits the viewport');
+  const screenshot=await capture('studio-schedule-'+width);
+  if(width===390){
+    scheduleEventsFault=503;
+    await refresh();
+    await until(`${settled}&&${source('events')}?.dataset.state==='unavailable'&&${panel}?.textContent.includes('Task survives event outage')`,
+      'An events outage must leave the independent, current Google Tasks visible');
+    assert.ok(await evaluate(`!${panel}.textContent.includes('synthetic_private_events_diagnostic')`));
+    assert.ok(calls.slice(beforeCalls).some(call=>call.path===calendarPath+'/due-tasks'&&call.method==='GET'&&call.refresh==='1'),
+      'Explicit Studio refresh checks Google Tasks through the existing refresh read');
+    scheduleEventsFault=0;
+    await refresh();await until(ready,'Refresh did not recover the events source after its outage');
+    scheduleTaskConsentRequired=true;
+    await refresh();
+    await until(`${settled}&&${source('tasks')}?.dataset.state==='tasks_permission_required'&&
+      ${panel}.querySelector('[data-cs-schedule-event]')&&!${panel}.querySelector('[data-cs-schedule-task]')`,
+      'A Google Tasks consent requirement belongs to Tasks and preserves the authorized events');
+    scheduleTaskConsentRequired=false;
+    scheduleTasksFault=403;
+    await refresh();
+    await until(`${settled}&&${source('tasks')}?.dataset.state==='denied'&&!${panel}.querySelector('[data-cs-schedule-event],[data-cs-schedule-task]')`,
+      'A source permissions denial must clear both private schedules immediately');
+    assert.ok(await evaluate(`document.querySelector('.cs-operations')&&!${panel}.textContent.includes('synthetic_private_tasks_diagnostic')`));
+    scheduleTasksFault=0;
+    holdScheduleRecovery=true;
+    await refresh();
+    for(let i=0;i<120&&!releaseScheduleEvents&&!releaseScheduleTasks;i++)await pause(20);
+    assert.ok(releaseScheduleEvents||releaseScheduleTasks,'An explicit retry rechecks the sources after an access denial');
+    assert.ok(await evaluate(`!${panel}.querySelector('[data-cs-schedule-event],[data-cs-schedule-task]')`),
+      'Access recovery does not render previous manager data while current reads are held');
+    holdScheduleRecovery=false;
+    releaseScheduleEvents?.();releaseScheduleEvents=null;
+    releaseScheduleTasks?.();releaseScheduleTasks=null;
+    await until(ready,'An authorized retry did not restore the schedule after a denial');
+    nativeCalendarOpened=true;
+    await evaluate("document.querySelector('[data-cs-schedule-calendar]').click()");
+    await until("location.hash==='#page/business-calendar'&&document.querySelector('[data-business-hub]')",
+      'Studio Calendar action did not open the native Calendar');
+    await evaluate("history.back()");
+    await until(`location.hash==='#page/chicagoshots'&&${ready}`,'Back from Calendar did not restore the Studio schedule');
+    nativeCalendarOpened=false;
+  }
+  holdScheduleEvents=true;
+  await refresh();
+  for(let i=0;i<120&&!releaseScheduleEvents;i++)await pause(20);
+  assert.equal(typeof releaseScheduleEvents,'function','The synthetic Calendar read must be in flight before changing scope');
+  await evaluate(`(async()=>{
+    const {ctx,session}=await import('/app/js/store.js?v='+window.PHANTOM_BUILD);
+    const next={...ctx.session,sessionId:'synthetic-rotated-session',userId:'synthetic-rotated-user'};
+    if(${width}!==390){
+      window.dispatchEvent(new Event('pf:business-switch-start'));
+      next.orgId=next.ws='phantomforce-internal';
+    }
+    ctx.session=next;
+    session.set({...next,token:${JSON.stringify(width===390?'synthetic-chicagoshots-owner-rotated':'synthetic-phantomforce-internal-owner')}});
+  })()`);
+  const noPriorSchedule=`!${panel}?.textContent.includes('Late private schedule response')&&
+    !${panel}?.textContent.includes('Task due on fifth day')`;
+  assert.ok(await evaluate(noPriorSchedule),'Scope change clears prior manager data before the delayed response');
+  releaseScheduleEvents();releaseScheduleEvents=null;
+  await pause(120);
+  assert.ok(await evaluate(noPriorSchedule),'A prior account or business cannot repopulate Studio after scope changes');
+  const requests=calls.slice(beforeCalls);
+  assert.ok(requests.filter(call=>!['GET','HEAD'].includes(call.method)).every(call=>call.path===calendarPath+'/events'&&
+    call.method==='POST'&&call.fixture==='synthetic-calendar-read'),'Schedule uses only native reads and never calls event, OAuth or task mutations');
+  assert.ok(requests.filter(call=>call.path.startsWith(calendarPath)).every(call=>call.scopedManagerRead),
+    'Calendar and Tasks requests carry the exact scoped manager identity');
+  assert.ok(requests.some(call=>call.path===calendarPath+'/events'&&JSON.stringify(call.range)===JSON.stringify(scheduleRange)),
+    'Studio reads the exact five-day native Calendar range across the Chicago clock change');
+  assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+  results.push({scope:'chicagoshots-owner',width,route:'studio-schedule',health:'passed',screenshot});
+ }
  if(operatingOverview)for(const width of[390,1440]){
   const scope='chicagoshots-owner',beforeErrors=pageErrors.length;
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
@@ -186,7 +351,7 @@ try{
   assert.ok(await evaluate('window.__legacyRouteBody===document.querySelector("[data-workspace-page-body]")'),'Legacy route normalization must not cause repeated remounts');
   const state=await auditState();assert.ok(state.bodyLength>60&&state.overflow===0);results.push({scope:scope.key,width,route:'legacy-bookings',destination:expected,health:'rendered',...state,screenshot:await capture(scope.key+'-'+width+'-legacy-bookings')});
  }
- if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview)for(const scope of inventory)for(const width of[1440,390]){
+ if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule)for(const scope of inventory)for(const width of[1440,390]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key});await until("!document.querySelector('[data-phantom]')?.hidden&&document.querySelectorAll('[data-nav-id]').length>0",'Shell did not open: '+scope.key);await pause(850);
   const nav=await evaluate("(()=>{const seen=new Set();return [...document.querySelectorAll('.sidebar [data-nav-id]')].filter(e=>!e.disabled&&!e.hasAttribute('aria-disabled')&&!seen.has(e.dataset.navId)&&seen.add(e.dataset.navId)).map(e=>({id:e.dataset.navId,label:e.textContent.trim()}));})()");writeFileSync(path.join(artifacts,scope.key+'-'+width+'-nav.json'),JSON.stringify(nav,null,2));console.log(JSON.stringify({progress:'inventory',scope:scope.key,width,routes:nav.map(n=>n.id),fixtureOnly:true}));
   for(const [index,item]of nav.entries()){
@@ -216,4 +381,4 @@ try{
  const finalSourceDigest=appSourceDigest();assert.equal(finalSourceDigest,sourceDigest,'Application sources changed during this audit; rerun after the source freeze.');
  const flagged=results.flatMap(row=>{const base={scope:row.scope,width:row.width,route:row.route};return[...(!row.expectedBaselineDefect&&!['rendered','passed','policy-skipped'].includes(row.health)?[{...base,health:row.health}]:[]),...(row.actions||[]).filter(action=>['exception','blank-after-action'].includes(action.result)||action.after?.overflow>2).map(action=>({...base,action:action.selector,health:action.result,overflow:action.after?.overflow}))];});
  const report={ok:protocolErrors.length===0&&flagged.length===0,fixtureOnly:true,liveAudit:false,operationalReadiness:'Not established by rendered UI. See source/action matrix and provider prerequisites.',nativeServicesUsed:0,providerRequests:0,mutationsApplied:0,sourceCommit,sourceState:ref?'committed-baseline':'working-tree',sourceDigest,finalSourceDigest,artifacts,inventory,results,flagged,protocolErrors,blocked,calls};writeFileSync(path.join(artifacts,'report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify({complete:true,artifacts,captures:results.filter(r=>r.screenshot).length,flagged,blocked:blocked.length,protocolErrors}));if(!report.ok)process.exitCode=1;
-}catch(error){writeFileSync(path.join(artifacts,'fatal.json'),JSON.stringify({error:error.stack,results,calls,blocked,pageErrors},null,2));throw error;}finally{cdp?.close();browser?.kill();server.close();}
+}catch(error){writeFileSync(path.join(artifacts,'fatal.json'),JSON.stringify({error:error.stack,results,calls,blocked,pageErrors},null,2));throw error;}finally{releaseScheduleTasks?.();releaseScheduleEvents?.();cdp?.close();browser?.kill();server.close();}

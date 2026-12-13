@@ -4,6 +4,36 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-studio-upcoming-schedule",
+      "status": "active",
+      "title": "Show the next five Chicago dates of Google events and tasks in Studio",
+      "ownerDecision": "Studio serves as the owner's private working dashboard. Upcoming provider events and dated tasks belong alongside source-backed ChicagoShots priorities.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/chicagoshots-studio.js",
+          "pattern": "function mountStudioSchedule[\\s\\S]*createStudioScheduleClient[\\s\\S]*data-cs-schedule-slot",
+          "description": "Studio mounts the schedule independently from analytics and other operating sources."
+        },
+        {
+          "file": "app/js/chicagoshots-studio-schedule.js",
+          "pattern": "function studioScheduleWindow[\\s\\S]*function renderStudioSchedule[\\s\\S]*data-cs-schedule-calendar",
+          "description": "The preview uses a bounded Chicago calendar window and links to the full Calendar."
+        },
+        {
+          "file": "app/js/chicagoshots-studio-schedule-client.js",
+          "pattern": "createProjectCalendarClient[\\s\\S]*studioScheduleWindow",
+          "description": "Studio uses the existing tenant-bound Google read client and the Chicago date window."
+        }
+      ],
+      "forbiddenPatterns": [
+        {
+          "file": "app/js/chicagoshots-studio-schedule-client.js",
+          "pattern": "\\.(?:createEvent|updateEvent|reserve|connectTasks|disconnect)\\(",
+          "description": "Studio schedule refreshes do not create events or change Google connections."
+        }
+      ]
+    },
+    {
       "id": "chicagoshots-record-received-invoice-payment",
       "status": "active",
       "title": "Record an already received payment and receipt from its saved invoice",

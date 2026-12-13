@@ -145,6 +145,34 @@
 .cs-priority-arrow { color:var(--cs-red); font-size:15px; }
 .cs-priority-amount { color:var(--cs-cream); font-weight:650; font-variant-numeric:tabular-nums; }
 .cs-priority-empty { margin:4px 0; }
+.cs-schedule { display:grid; gap:10px; min-width:0; }
+.cs-schedule-heading {
+  display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px;
+}
+.cs-schedule-heading h2 { margin:0; font:700 19px/1.2 "Bricolage Grotesque",sans-serif; }
+.cs-schedule-heading p, .cs-schedule-coverage p { margin:3px 0 0; color:var(--cs-muted); font-size:12px; line-height:1.4; }
+.cs-schedule-actions { display:flex; flex-wrap:wrap; gap:6px; }
+.cs-schedule-actions .cs-button { min-height:40px; padding:0 10px; border-radius:6px; background:var(--cs-panel); font-size:12px; }
+.cs-schedule :is(button, summary):focus-visible { outline:2px solid var(--cs-red); outline-offset:2px; border-radius:4px; }
+.cs-schedule-coverage {
+  display:grid; gap:4px; min-width:0; padding:6px 10px; border-inline-start:2px solid var(--cs-line);
+  overflow-wrap:anywhere;
+}
+.cs-schedule-coverage p { margin:0; }
+.cs-schedule-days { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr)); gap:8px; }
+.cs-schedule-day {
+  min-width:0; padding:9px 10px; border:1px solid var(--cs-line); border-radius:8px; background:var(--cs-panel);
+}
+.cs-schedule-day h3 { margin:0 0 4px; font:700 14px/1.3 "Bricolage Grotesque",sans-serif; }
+.cs-schedule-day ul { display:grid; gap:0; padding:0; margin:0; list-style:none; }
+.cs-schedule-day li { display:grid; gap:2px; padding:5px 0; border-top:1px solid var(--cs-line); overflow-wrap:anywhere; }
+.cs-schedule-day strong { font-size:13px; line-height:1.33; }
+.cs-schedule-row-meta,.cs-schedule-location { color:var(--cs-muted); font-size:11px; line-height:1.4; }
+.cs-schedule-day [data-cs-schedule-ongoing] .cs-schedule-row-meta {
+  color:color-mix(in srgb,var(--cs-red) 72%,var(--cs-cream));
+}
+.cs-schedule-day summary { padding:5px 0 0; font-size:12px; cursor:pointer; }
+.cs-schedule-day details[open] summary { margin-bottom:4px; }
 .cs-operations {
   display:grid; gap:10px; min-width:0;
 }

@@ -1,7 +1,9 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261212-321";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261212-321";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261212-321";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261212-321";
+import { currentWs, session } from "./store.js?v=phantom-live-20261212-322";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261212-322";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261212-322";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261212-322";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261212-322";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261212-322";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -39,6 +41,7 @@ export function disposeChicagoShotsStudio(root) {
   if (root && root !== studioRoot) return;
   studioEpoch++; const previous = studioLease; studioLease = null;
   previous?.growth?.dispose();
+  previous?.schedule?.destroy();
   for (const controller of previous?.controllers || []) controller.abort();
   for (const url of thumbUrls.values()) URL.revokeObjectURL(url);
   thumbUrls.clear(); inquiryCrmStates.clear(); studioState = { status: 'idle', data: null, error: '', upload: null, uploadCampaignId: '' };
@@ -204,6 +207,54 @@ function mountPriorities(root, lease) {
     }));
   });
   paintPriorities(lease);
+}
+
+function mountStudioSchedule(root, lease) {
+  lease.scheduleRoot = root;
+  const doc = root.ownerDocument;
+  const current = () => studioCurrent(lease) && root.isConnected;
+  const paint = state => {
+    if (!current()) return;
+    const focused = doc.activeElement;
+    const focusedControl = root.contains(focused)
+      ? ["[data-cs-schedule-refresh]", "[data-cs-schedule-calendar]", "details > summary"].find(selector => focused.matches(selector))
+      : "";
+    const focusedDay = focused?.closest("[data-cs-schedule-day]")?.dataset.csScheduleDay;
+    const expandedDays = new Set([...root.querySelectorAll("details[open]")].map(details =>
+      details.closest("[data-cs-schedule-day]")?.dataset.csScheduleDay));
+    root.innerHTML = renderStudioSchedule(state);
+    const days = [...root.querySelectorAll("[data-cs-schedule-day]")];
+    for (const day of days) {
+      const details = day.querySelector("details");
+      if (details && expandedDays.has(day.dataset.csScheduleDay)) details.open = true;
+    }
+    if (focusedControl) {
+      const target = focusedDay ? days.find(day => day.dataset.csScheduleDay === focusedDay) : root;
+      target?.querySelector(focusedControl)?.focus({ preventScroll: true });
+    }
+  };
+  root.addEventListener("click", event => {
+    if (!current()) return;
+    if (event.target.closest("[data-cs-schedule-calendar]")) {
+      studioOpts.openWorkspace?.("business-calendar");
+    } else if (event.target.closest("[data-cs-schedule-refresh]")) {
+      const restore = root.contains(doc.activeElement);
+      void lease.schedule?.refresh({ force: true }).finally(() => {
+        if (current() && restore && doc.activeElement === doc.body) {
+          (root.querySelector("[data-cs-schedule-refresh]:not(:disabled)") || root.querySelector("[data-cs-schedule-calendar]"))
+            ?.focus({ preventScroll: true });
+        }
+      });
+    }
+  });
+  const controller = createStudioScheduleClient({
+    getTenant: currentWs, getToken: () => session.token?.() || "",
+    getSessionId: () => session.get?.()?.sessionId || "", getIdentity: studioIdentity,
+    isActive: current, document: doc, onChange: paint,
+  });
+  lease.schedule = controller;
+  paint(controller.getState());
+  void controller.refresh();
 }
 
 async function loadStudio(force = false) {
@@ -403,11 +454,12 @@ async function createCampaign(form) {
 }
 
 function dashboardHeading() {
+  const showSchedule = studioLease?.workspace === TENANT_ID && Boolean(studioLease.token);
   const loading = studioState.status === "loading";
   return `<header class="cs-dashboard-heading">
     <div><p class="cs-eyebrow">CHICAGOSHOTS</p><h1>Studio</h1></div>
     <div class="cs-dashboard-actions">
-      <button type="button" class="cs-button" data-open-ws="business-calendar">Calendar</button>
+      ${showSchedule ? "" : '<button type="button" class="cs-button" data-open-ws="business-calendar">Calendar</button>'}
       <button type="button" class="cs-button" data-open-ws="analytics">Analytics</button>
       <button type="button" class="cs-button" data-cs-refresh ${loading ? "disabled" : ""}>${loading ? "Refreshing…" : "Refresh dashboard"}</button>
     </div>
@@ -716,8 +768,9 @@ function renderDashboard(data = {}) {
   return `<div class="cs-studio">
     ${dashboardHeading()}
     ${studioState.error ? `<p class="cs-dashboard-note" role="status">${esc(studioState.error)}</p>` : ""}
-    ${partial && data.production ? runwayMarkup(data.production, studioState.workspace) : ""}
+    <div data-cs-schedule-slot></div>
     <div data-cs-priorities-slot></div>
+    ${partial && data.production ? runwayMarkup(data.production, studioState.workspace) : ""}
     ${metricsMarkup(data)}
     ${operationsMarkup()}
     <div class="cs-dashboard-performance"><section class="cs-growth" data-cs-studio-analytics aria-label="Social performance"></section>${siteMarkup(data.website)}</div>
@@ -766,7 +819,7 @@ function wire(root) {
   on("[data-cs-refresh]", "click", async ({ currentTarget }) => {
     const restoreFocus = currentTarget === root.ownerDocument?.activeElement;
     void lease.growth?.refresh();
-    await Promise.all([loadStudio(true), loadPriorities(true, lease)]);
+    await Promise.all([loadStudio(true), loadPriorities(true, lease), lease.schedule?.refresh({ force: true })]);
     if (restoreFocus && studioCurrent(lease) && root.ownerDocument.activeElement === root.ownerDocument.body) {
       root.querySelector("[data-cs-refresh]")?.focus({ preventScroll: true });
     }
@@ -836,6 +889,16 @@ function rerender() {
     if (focused && lease.prioritiesRoot.contains(focused)) focused.focus({ preventScroll: true });
   } else if (prioritiesSlot && lease.workspace === TENANT_ID && lease.token) {
     mountPriorities(prioritiesSlot, lease);
+  }
+
+  const scheduleSlot = studioRoot.querySelector("[data-cs-schedule-slot]");
+  if (scheduleSlot && lease.scheduleRoot) {
+    scheduleSlot.replaceWith(lease.scheduleRoot);
+    if (focused && lease.scheduleRoot.contains(focused)) focused.focus({ preventScroll: true });
+  } else if (scheduleSlot && lease.workspace === TENANT_ID && lease.token) {
+    mountStudioSchedule(scheduleSlot, lease);
+  } else {
+    scheduleSlot?.remove();
   }
 
   const slot = studioRoot.querySelector("[data-cs-studio-analytics]");
