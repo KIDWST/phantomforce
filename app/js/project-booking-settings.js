@@ -1,13 +1,13 @@
 /* One editable project form, immutable answers, and scoped owner review tools. */
-import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261213-384';
-import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261213-384';
-import { renderProjectPricing } from './project-pricing.js?v=phantom-live-20261213-384';
-import { renderProjectCalendar } from './project-calendar.js?v=phantom-live-20261213-384';
-import { isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261213-384';
+import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261213-385';
+import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261213-385';
+import { renderProjectPricing } from './project-pricing.js?v=phantom-live-20261213-385';
+import { renderProjectCalendar } from './project-calendar.js?v=phantom-live-20261213-385';
+import { isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261213-385';
 const PATH = '/api/business-workspaces/project-booking';
 function loadProjectStyles(root) {
   const document=root.ownerDocument; if(!document?.head||!document.createElement)return;
-  for(const name of ['project-review','project-calendar']) { const href=new URL(`../${name}.css?v=phantom-live-20261213-384`,import.meta.url).href; if([...document.head.querySelectorAll('link[rel="stylesheet"]')].some(link=>link.href===href))continue; const link=document.createElement('link'); link.rel='stylesheet'; link.href=href; link.dataset.projectOwnerStyle=name; document.head.append(link); }
+  for(const name of ['project-review','project-calendar']) { const href=new URL(`../${name}.css?v=phantom-live-20261213-385`,import.meta.url).href; if([...document.head.querySelectorAll('link[rel="stylesheet"]')].some(link=>link.href===href))continue; const link=document.createElement('link'); link.rel='stylesheet'; link.href=href; link.dataset.projectOwnerStyle=name; document.head.append(link); }
 }
 const EVENTS = ['pf:business-switch-start', 'pf:session-change', 'pagehide'];
 const TYPES = Object.freeze({ text: 'Short text', textarea: 'Long answer', email: 'Email', phone: 'Phone', url: 'Website link', number: 'Number', date: 'Date', time: 'Time', select: 'Choose one', multiselect: 'Choose several', checkbox: 'Yes / no' });
@@ -108,7 +108,7 @@ export function createProjectBookingClient(options) {
   if (tenant !== 'client-chicagoshots') throw invalid();
   const requests = new Set(); let disposed = false;
   const active = () => { try { return !disposed && isActive() && identity() === captured; } catch { return false; } };
-  function destroy() { if (disposed) return; disposed = true; requests.forEach(controller => controller.abort()); requests.clear(); EVENTS.forEach(event => eventTarget?.removeEventListener(event, destroy)); eventTarget?.removeEventListener('storage', check); onInvalidate(); }
+  function destroy(reason) { if (disposed) return; disposed = true; requests.forEach(controller => controller.abort()); requests.clear(); EVENTS.forEach(event => eventTarget?.removeEventListener(event, destroy)); eventTarget?.removeEventListener('storage', check); onInvalidate(reason?.kind === 'authority' ? reason : { kind: 'scope' }); }
   function check() { if (!active()) destroy(); }
   EVENTS.forEach(event => eventTarget?.addEventListener(event, destroy)); eventTarget?.addEventListener('storage', check);
   async function request(path = '', body, clientSave = false) {
@@ -123,7 +123,7 @@ export function createProjectBookingClient(options) {
         // preserve private drafts while a malformed/held error stream loads.
         try { const canceled = response.body?.cancel?.(); void canceled?.catch?.(() => {}); } catch {}
         const error = Object.assign(new Error(response.status === 401 ? 'Sign in again to manage this form.' : 'Current workspace manager access is required.'), { status: response.status });
-        destroy(); throw error;
+        destroy({ kind: 'authority', status: response.status }); throw error;
       }
       let size = 0; const chunks = [], reader = response.body?.getReader?.();
       if (reader) { try { for (;;) { const part = await reader.read(); if (!active()) { destroy(); throw invalid(); } if (part.done) break; size += part.value.byteLength; if (size > 2 * 1024 * 1024) { await reader.cancel(); throw invalid(); } chunks.push(part.value); } } finally { reader.releaseLock(); } }

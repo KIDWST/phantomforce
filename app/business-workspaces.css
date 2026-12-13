@@ -229,6 +229,10 @@ color:var(--business-ink);background:var(--business-background);font-family:"Ins
 .business-checklist legend{padding:0 5px;color:var(--business-accent);}
 .business-checklist div{margin:4px 0;}
 .business-form-footer{display:flex;align-items:center;justify-content:space-between;gap:20px;margin-top:20px;}
+[data-job-client-editor]{margin:0;min-width:0;padding:12px 14px 14px;border:1px solid var(--business-line);border-radius:6px;}
+[data-job-client-editor] legend{padding:0 5px;color:var(--business-ink);font-size:12px;font-weight:600;}
+[data-job-client-editor] .business-form-footer{margin-top:0;justify-content:flex-start;gap:8px;}
+[data-job-client-status]:empty{display:none;}
 .business-form-footer p{color:var(--business-muted);font-size:11px;}
 .business-form-footer > button{flex:0 0 auto;}
 .business-form-error{margin-top:12px !important;color:#ffccc6;}

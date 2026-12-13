@@ -6,8 +6,8 @@
    when the backend doesn't advertise database auth, none of these
    surfaces render and the app behaves exactly as before. */
 
-import { ctx, session } from "./store.js?v=phantom-live-20261213-384";
-import { accountErrorMessage, accountSignInResult } from "./account-errors.js?v=phantom-live-20261213-384";
+import { ctx, session } from "./store.js?v=phantom-live-20261213-385";
+import { accountErrorMessage, accountSignInResult } from "./account-errors.js?v=phantom-live-20261213-385";
 
 export const isDatabaseSession = () => !!ctx.session?.database;
 export const isCustomerOrgSession = () => !!(ctx.session?.database || ctx.session?.localCustomer);
@@ -309,14 +309,14 @@ export function assertOrgCrmScope(scope) {
 function crmApi(suffix, { scope = captureOrgCrmScope(), ...options } = {}) {
   return scopedCrmRequest("/orgs/" + encodeURIComponent(scope.orgId) + "/crm" + suffix, { ...options, scope, legacyCrmEnvelope: true });
 }
-async function scopedCrmRequest(path, { scope, method = "GET", body, timeoutMs = 30000, signal, redirect, legacyCrmEnvelope = false }) {
+async function scopedCrmRequest(path, { scope, method = "GET", body, timeoutMs = 30000, signal, redirect, legacyCrmEnvelope = false, includeErrorCode = false }) {
   assertOrgCrmScope(scope);
   const captured = body === undefined ? undefined : structuredClone(body), controller = new AbortController();
   crmRequests.add(controller); const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const { ok, status, json } = await api(path, { businessTenant: scope.orgId, legacyCrmEnvelope, method, redirect, body: captured, signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal });
     assertOrgCrmScope(scope);
-    if (!ok || json?.ok !== true) return { ok: false, status, uncertain: method !== "GET" && (status >= 500 || ok), error: status === 401 ? "Sign in again before saving CRM changes." : status === 403 ? "Your current account cannot make this CRM change." : typeof json?.error === "string" ? json.error : "The CRM response could not be verified." };
+    if (!ok || json?.ok !== true) return { ok: false, status, uncertain: method !== "GET" && (status >= 500 || ok), ...(includeErrorCode && typeof json?.code === "string" ? { code: json.code } : {}), error: status === 401 ? "Sign in again before saving CRM changes." : status === 403 ? "Your current account cannot make this CRM change." : typeof json?.error === "string" ? json.error : "The CRM response could not be verified." };
     return { ...json, ok: true, status };
   } catch (error) {
     assertOrgCrmScope(scope);
@@ -395,6 +395,22 @@ export async function saveOrgCrmSettings(settings, options = {}) { return crmApi
 export async function createOrgCrmContact(contact, options = {}) {
   const scope = options.scope || captureOrgCrmScope();
   return crmContactResult(await crmApi("/contacts", { ...options, scope, method: "POST", body: contact }), scope);
+}
+
+export async function createJobClient(contact, { signal, scope = captureOrgCrmScope() } = {}) {
+  if (scope.orgId !== "client-chicagoshots") return { ok: false, status: 403, error: "Open the ChicagoShots job to add a client." };
+  const result = await scopedCrmRequest("/orgs/client-chicagoshots/crm/contacts/job-client", {
+    scope, signal, method: "POST", redirect: "error", body: contact, legacyCrmEnvelope: true, includeErrorCode: true,
+  });
+  if (!result.ok) return result;
+  const checked = crmContactResult(result, scope);
+  if (!checked.ok || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(checked.contact.id) ||
+      checked.contact.name !== contact.name || checked.contact.organization !== contact.organization ||
+      checked.contact.email !== contact.email || checked.contact.type !== "client" ||
+      checked.contact.crmStage !== "Active Client" || typeof checked.replayed !== "boolean") {
+    return { ok: false, status: 502, uncertain: true, error: "CRM returned a different client. Retry the original save." };
+  }
+  return checked;
 }
 
 export async function pullOrgCrmContacts(payload, options = {}) {

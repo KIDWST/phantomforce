@@ -310,6 +310,86 @@ try {
   assert((await readFile(requestFile)).equals(originalBriefBytes), "Contact creation cannot change request stage or encrypted brief");
   console.log("PASS: Signed ChicagoShots request-to-client flow preserves source bytes, reuses the exact active contact, and audits durable cross-request retries.");
 
+  const jobClientPath = `/orgs/${orgId}/crm/contacts/job-client`;
+  const jobClient = { requestId: randomUUID(), name: `${emailPrefix} Historical client`,
+    organization: "Historical fixture company", email: `${emailPrefix}-job-client@example.test` };
+  const addJobClient = (payload: object, auth?: Record<string, string>, tenant = orgId, url = jobClientPath) =>
+    app.inject({ method: "POST", url, payload, headers: { ...auth, "x-phantomforce-business": tenant } });
+  const deniedJobClient = [
+    [await addJobClient(jobClient), 401],
+    [await addJobClient(jobClient, member), 403],
+    [await addJobClient(jobClient, foreign, foreignOrgId, `/orgs/${foreignOrgId}/crm/contacts/job-client`), 403],
+  ] as const;
+  for (const [response, status] of deniedJobClient) {
+    assert.equal(response.statusCode, status, response.body);
+    assert.equal(response.headers["cache-control"], "private, no-store");
+    assert(!Object.hasOwn(response.json(), "contact"));
+  }
+  const wrongSelectedOrg = await headers(foreignOrgId, "owner", { additionalOrg: orgId });
+  assert.equal((await addJobClient(jobClient, wrongSelectedOrg)).json().code, "JOB_CLIENT_SCOPE");
+  const invalidJobClient = await addJobClient({ ...jobClient, notes: "Unexpected metadata" }, owner);
+  assert.equal(invalidJobClient.statusCode, 400);
+  assert.equal(invalidJobClient.json().code, "JOB_CLIENT_INPUT");
+
+  const attempts = await Promise.all([addJobClient(jobClient, owner), addJobClient(jobClient, admin)]);
+  assert(attempts.every(response => response.statusCode === 200), attempts.map(response => response.body).join("\n"));
+  assert.deepEqual(attempts.map(response => response.json().replayed).sort(), [false, true]);
+  const historicalClient = attempts[0]!.json().contact;
+  assert.equal(attempts[1]!.json().contact.id, historicalClient.id);
+  assert.equal(historicalClient.ws, orgId);
+  assert.equal(historicalClient.name, jobClient.name);
+  assert.equal(historicalClient.type, "client");
+  assert.equal(historicalClient.crmStage, "Active Client");
+  const existingJobClient = await db.contact.findUniqueOrThrow({ where: { id: historicalClient.id } });
+  for (const [payload, code] of [
+    [{ ...jobClient, name: "Different input" }, "JOB_CLIENT_RETRY_CONFLICT"],
+    [{ ...jobClient, requestId: randomUUID(), email: jobClient.email.toUpperCase() }, "JOB_CLIENT_EXISTS"],
+    [{ ...jobClient, requestId: randomUUID(), email: prospect.email }, "JOB_CLIENT_EMAIL_NOT_ACTIVE"],
+    [{ ...jobClient, requestId: randomUUID(), email: emailPrefix + "-client-ambiguous@example.test" }, "JOB_CLIENT_EMAIL_AMBIGUOUS"],
+  ] as const) {
+    const response = await addJobClient(payload, owner);
+    assert.equal(response.statusCode, 409, response.body);
+    assert.equal(response.json().code, code);
+    assert(!Object.hasOwn(response.json(), "contact") && !response.body.includes(historicalClient.id));
+  }
+  assert.deepEqual(await db.contact.findUniqueOrThrow({ where: { id: historicalClient.id } }), existingJobClient);
+  assert.deepEqual(await db.contact.findUniqueOrThrow({ where: { id: prospect.id } }), prospect);
+  await db.contact.update({ where: { id: historicalClient.id }, data: { crmStage: "Retention" } });
+  const changedClientReplay = await addJobClient(jobClient, admin);
+  assert.equal(changedClientReplay.statusCode, 409);
+  assert.equal(changedClientReplay.json().code, "JOB_CLIENT_REPLAY_UNAVAILABLE");
+
+  const nameOnly = { ...jobClient, requestId: randomUUID(), name: `${emailPrefix} Name only`, organization: "", email: "" };
+  const blankAttempts = await Promise.all([addJobClient(nameOnly, owner), addJobClient(nameOnly, admin)]);
+  assert(blankAttempts.every(response => response.statusCode === 200), blankAttempts.map(response => response.body).join("\n"));
+  assert.deepEqual(blankAttempts.map(response => response.json().replayed).sort(), [false, true]);
+  const blankContactId = blankAttempts[0]!.json().contact.id;
+  assert.equal(blankAttempts[1]!.json().contact.id, blankContactId);
+  assert.equal((await db.contact.findUniqueOrThrow({ where: { id: blankContactId } })).email, null);
+
+  const competing = { ...jobClient, requestId: randomUUID(), email: `${emailPrefix}-job-competing@example.test` };
+  const competingResults = await Promise.all([addJobClient(competing, owner), addJobClient({ ...competing, requestId: randomUUID() }, admin)]);
+  assert.deepEqual(competingResults.map(response => response.statusCode).sort(), [200, 409]);
+  assert.equal(competingResults.find(response => response.statusCode === 409)?.json().code, "JOB_CLIENT_EXISTS");
+  const jobClientReceipts = await db.auditEvent.findMany({ where: { orgId, targetType: "chicagoshots_job_client_request" } });
+  assert.equal(jobClientReceipts.length, 3);
+  assert(jobClientReceipts.every(receipt => !JSON.stringify(receipt.payload).includes(emailPrefix)));
+
+  const switched = await headers(orgId, "owner", { additionalOrg: foreignOrgId });
+  assert.equal((await addJobClient(nameOnly, switched)).statusCode, 200); // Warm the ordinary cached session.
+  await db.authSession.update({ where: { id: switched["x-phantomforce-session"] }, data: { activeOrgId: foreignOrgId } });
+  const wrongWorkspaceReplay = await addJobClient(nameOnly, switched);
+  assert.equal(wrongWorkspaceReplay.statusCode, 403);
+  assert(!Object.hasOwn(wrongWorkspaceReplay.json(), "contact"));
+
+  await db.contact.delete({ where: { id: blankContactId } });
+  const missingReplay = await addJobClient(nameOnly, owner);
+  assert.equal(missingReplay.statusCode, 409);
+  assert.equal(missingReplay.json().code, "JOB_CLIENT_REPLAY_UNAVAILABLE");
+  assert.equal(await db.contact.count({ where: { orgId, name: nameOnly.name } }), 0);
+  assert((await readFile(requestFile)).equals(originalBriefBytes), "Creating a historical job client cannot alter intake.");
+  console.log("PASS: Historical job client creation is exact on retry, supports name-only clients, and keeps email conflicts and other scopes separate.");
+
   await db.org.create({ data: { id: retiredOrgId, name: "Retired fixture" } });
   createdRetiredOrg = true;
   const [both, other, retiredOnly, platformOwner] = await Promise.all([
@@ -345,7 +425,8 @@ try {
   if (inquiryIds.length) {
     await db.auditEvent.deleteMany({ where: { orgId, targetType: "chicagoshots_inquiry", targetId: { in: inquiryIds } } });
     await db.auditEvent.deleteMany({ where: { orgId, targetType: "chicagoshots_project_request" } });
-    await db.contact.deleteMany({ where: { orgId, email: { startsWith: emailPrefix } } });
+    await db.auditEvent.deleteMany({ where: { orgId, targetType: "chicagoshots_job_client_request" } });
+    await db.contact.deleteMany({ where: { orgId, OR: [{ email: { startsWith: emailPrefix } }, { name: { startsWith: emailPrefix } }] } });
   }
   if (userIds.length) await db.user.deleteMany({ where: { id: { in: userIds } } });
   if (createdForeignOrg) await db.org.delete({ where: { id: foreignOrgId } });

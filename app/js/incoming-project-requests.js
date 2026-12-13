@@ -1,6 +1,6 @@
-import {createProjectHandoffClient} from './project-handoff-client.js?v=phantom-live-20261213-384';
-import {projectOwnerNonce as nonce} from './project-owner-client.js?v=phantom-live-20261213-384';
-import {createProjectBookingClient} from './project-booking-settings.js?v=phantom-live-20261213-384';
+import {createProjectHandoffClient} from './project-handoff-client.js?v=phantom-live-20261213-385';
+import {projectOwnerNonce as nonce} from './project-owner-client.js?v=phantom-live-20261213-385';
+import {createProjectBookingClient} from './project-booking-settings.js?v=phantom-live-20261213-385';
 const esc=v=>String(v??'').replace(/[&<>"']/gu,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[c]),mounted=new WeakMap();
 /* A read projection of original requests, never another production record store. */
 export function renderIncomingProjectRequests(root,options){
@@ -14,6 +14,11 @@ export function renderIncomingProjectRequests(root,options){
  async function open(id){if(!active()||busy)return;if(detail?.id===id){detail=null;handoff=null;paint();return;}const row=value?.submissions.find(r=>r.id===id);if(!row)return;const own=++sequence;busy=true;detailError='';detail=null;handoff=null;handoffError='';paint();try{const next=await client.detail(id);if(!active()||own!==sequence)return;const candidate=next.submission;if(candidate.id!==row.id||candidate.formVersion!==row.formVersion||candidate.formDigest!==row.formDigest)throw Error('The saved original changed. Refresh requests before reviewing it.');detail=candidate;try{handoff=await handoffClient.load(id);}catch(e){if(active())handoffError=e.message;}}catch(e){if(active())detailError=e.message;}finally{if(active()&&own===sequence){busy=false;paint();}}}
  async function checkPlan(){if(!active()||busy||!detail)return;const id=detail.id;busy=true;handoffError='';paint();try{const next=await handoffClient.load(id);if(!active()||detail?.id!==id)return;handoff=next;if(next.plan)pending.delete(id);}catch(e){if(active())handoffError=e.message;}finally{if(active()){busy=false;paint();}}}
  async function createPlan(){if(!active()||busy||!detail||!handoff?.canManage||handoff.plan)return;const id=detail.id;let body=pending.get(id);if(body&&(body.contentHash!==handoff.source.contentHash||body.formDigest!==handoff.source.formDigest)){handoffError='The original source changed. Check the linked plan before continuing.';paint();return;}body??={expectedRevision:handoff.source.revision,formDigest:handoff.source.formDigest,contentHash:handoff.source.contentHash,requestId:nonce()};pending.set(id,body);busy=true;handoffError='';paint();try{const next=await handoffClient.create(id,body);if(!active()||detail?.id!==id)return;handoff=next;if(next.plan){pending.delete(id);options.onPlanSaved?.(next.plan);}}catch(e){if(active())handoffError=e.message;}finally{if(active()){busy=false;paint();}}}
- handoffClient=createProjectHandoffClient({...options,isActive:active,onInvalidate:()=>{if(!active())return;controller.destroy();options.onDenied?.();}});
- client=createProjectBookingClient({...options,isActive:active,onInvalidate:()=>{if(!active())return;controller.destroy();options.onDenied?.();}});paint();void load(0);return controller;
+ function onInvalidate(reason){
+  if(!active())return;
+  controller.destroy();
+  if(reason?.kind==='authority')options.onDenied?.();
+ }
+ handoffClient=createProjectHandoffClient({...options,isActive:active,onInvalidate});
+ client=createProjectBookingClient({...options,isActive:active,onInvalidate});paint();void load(0);return controller;
 }

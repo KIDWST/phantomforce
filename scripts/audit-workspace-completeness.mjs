@@ -47,6 +47,7 @@ const documentInvoiceReview=process.argv.includes('--document-invoice-review');
 const invoiceOriginalMode=process.argv.includes('--invoice-original');
 const nativeInvoiceImport=process.argv.includes('--native-invoice-import');
 const invoiceCompletedWork=process.argv.includes('--invoice-completed-work');
+const historicalInvoiceClient=process.argv.includes('--chicagoshots-historical-client');
 const chicagoInvoiceEmail=process.argv.includes('--chicagoshots-invoice-email');
 const chicagoInvoiceReminder=process.argv.includes('--chicagoshots-invoice-reminder');
 const chicagoQuoteFollowups=process.argv.includes('--chicagoshots-quote-followups');
@@ -56,7 +57,7 @@ const chicagoQuoteInvoicing=process.argv.includes('--chicagoshots-quote-invoicin
 const chicagoQuotes=process.argv.includes('--chicagoshots-quotes')||chicagoQuoteInvoicing;
 const firstProjectMember={...scopes[0],key:'chicagoshots-member',orgRole:'member'};
 const firstProjectAdmin={...scopes[0],key:'chicagoshots-admin',orgRole:'admin'};
-const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview||invoiceOriginalMode||nativeInvoiceImport||invoiceCompletedWork||verifiedPaidInvoices||chicagoInvoiceEmail||chicagoInvoiceReminder||chicagoQuotes||chicagoProjectQuote||chicagoQuoteFollowups||studioQuoteFollowups?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
+const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview||invoiceOriginalMode||nativeInvoiceImport||invoiceCompletedWork||historicalInvoiceClient||verifiedPaidInvoices||chicagoInvoiceEmail||chicagoInvoiceReminder||chicagoQuotes||chicagoProjectQuote||chicagoQuoteFollowups||studioQuoteFollowups?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
 const releaseFirstProjectRecords=new Set();
 let firstProjectSource='ready';
 
@@ -491,6 +492,14 @@ const invoiceWorkOriginal={
     byteLength:500,sha256:'4'.repeat(64)},
 };
 let invoiceWorkRecord,invoiceWorkSavedProject,invoiceWorkProjectCommand,invoiceWorkLoseSaveAck,invoiceWorkStaleAfterJob;
+const invoiceWorkClientPath='/orgs/'+workflowTenant+'/crm/contacts/job-client';
+const historicalClientReview={name:'Reviewed synthetic billing contact',organization:'Reviewed synthetic team',
+  email:'billing+reviewed@example.invalid'};
+const historicalClientRecord={...historicalClientReview,id:workflowClientId,ws:workflowTenant,
+  type:'client',status:'won',crmStage:'Active Client'};
+let invoiceWorkHistoricalActive=false,historicalClientSaved,historicalClientCommand,historicalClientLoseAck;
+let historicalInvoiceLinkChanged=false;
+let releaseHistoricalClientAck;
 const deliveryJob=deliveryRecord(deliveryJobId,'project','Synthetic duplicate-name job',{status:'production'});
 const deliveryRecords=[
   deliveryJob, {...deliveryJob,id:otherDeliveryJobId},
@@ -1114,13 +1123,58 @@ const server=createServer((req,res)=>{
      return;
    }
  }
- if(invoiceCompletedWork&&tenant===workflowTenant&&scope.tenant===workflowTenant){
+ if(invoiceWorkHistoricalActive&&scope.tenant!==workflowTenant&&tenant===scope.tenant&&req.method==='GET'){
+   if(u.pathname==='/api/finance/ledger'){
+     return json(200,{ok:true,tenant_id:tenant,document:{tenantId:tenant,version:1,transactions:[]}});
+   }
+   if(u.pathname==='/api/invoices'){
+     return json(200,{ok:true,tenant_id:tenant,tenantId:tenant,version:1,
+       invoices:[{...invoiceWorkRecord,tenantId:tenant}]});
+   }
+ }
+ if((invoiceCompletedWork||invoiceWorkHistoricalActive)&&tenant===workflowTenant&&scope.tenant===workflowTenant){
    const scoped=req.headers['x-phantomforce-business']===tenant&&
      req.headers['x-phantomforce-session']==='synthetic-'+scope.key;
    if(u.pathname==='/orgs/'+workflowTenant+'/crm'&&req.method==='GET'){
      if(!scoped||scope.orgRole==='member')return json(403,{ok:false});
-     return json(200,{ok:true,tenant_id:tenant,contacts:[{id:workflowClientId,ws:tenant,name:invoiceWorkClientName,
-       organization:'Current synthetic CRM company',status:'won',type:'client',crmStage:'Active Client'}]});
+     const contacts=invoiceWorkHistoricalActive?(historicalClientSaved?[historicalClientSaved]:[]):
+       [{id:workflowClientId,ws:tenant,name:invoiceWorkClientName,
+         organization:'Current synthetic CRM company',status:'won',type:'client',crmStage:'Active Client'}];
+     entry.fixture=contacts.length?'invoice-completed-work-client-read':'invoice-completed-work-empty-clients';
+     return json(200,{ok:true,tenant_id:tenant,contacts});
+   }
+   if(invoiceWorkHistoricalActive&&u.pathname===invoiceWorkClientPath&&req.method==='POST'){
+     if(!scoped||scope.orgRole==='member')return json(403,{ok:false});
+     let raw='';
+     req.on('data',chunk=>{raw+=chunk;});
+     req.on('end',()=>{
+       try{
+         const body=JSON.parse(raw);
+         assert.match(body.requestId,/^[0-9a-f-]{36}$/u);
+         assert.deepEqual(body,{requestId:body.requestId,...historicalClientReview});
+         entry.body=body;
+         if(historicalClientCommand){
+           assert.deepEqual(body,historicalClientCommand,'Client retry preserves the original request and reviewed fields');
+           entry.fixture='invoice-completed-work-client-replayed';
+           return json(200,{ok:true,contact:historicalClientSaved,replayed:true});
+         }
+         historicalClientCommand=body;
+         historicalClientSaved=historicalClientRecord;
+         if(historicalClientLoseAck){
+           entry.fixture='invoice-completed-work-client-ack-lost';
+           releaseHistoricalClientAck=()=>{
+             if(!res.destroyed)json(503,{ok:false,error:'Synthetic client acknowledgement was lost.'});
+           };
+           return;
+         }
+         entry.fixture='invoice-completed-work-client-saved';
+         return json(200,{ok:true,contact:historicalClientSaved,replayed:false});
+       }catch(error){
+         protocolErrors.push(error.message);
+         return json(400,{ok:false,error:'Synthetic job client request rejected.'});
+       }
+     });
+     return;
    }
    if(u.pathname==='/api/finance/ledger'&&req.method==='GET'){
      return json(200,{ok:true,tenant_id:tenant,payment_evidence_verified:true,
@@ -1130,12 +1184,18 @@ const server=createServer((req,res)=>{
      invoices:invoiceWorkRecord?[invoiceWorkRecord]:[]});
    if(u.pathname==='/api/invoices'&&req.method==='GET'){
      if(!scoped)return json(403,{ok:false});
+     if(invoiceWorkHistoricalActive&&historicalInvoiceLinkChanged){
+       historicalInvoiceLinkChanged=false;
+       entry.fixture='invoice-completed-work-moved-link';
+       return json(200,{ok:true,tenant_id:tenant,tenantId:tenant,version:3,
+         invoices:[{...invoiceWorkRecord,projectId:'00000000-0000-4000-8000-000000000856',updatedAt:'2026-12-12T16:30:00.000Z'}]});
+     }
      entry.fixture='invoice-completed-work-invoice-read';
      return json(200,{ok:true,tenant_id:tenant,...invoiceDocument()});
    }
    if(u.pathname===businessRecordsPath&&req.method==='GET'){
      if(!scoped)return json(403,{ok:false});
-     entry.fixture='invoice-completed-work-projects-read';
+     entry.fixture=invoiceWorkSavedProject||!invoiceWorkHistoricalActive?'invoice-completed-work-projects-read':'invoice-completed-work-empty-projects';
      return json(200,{ok:true,tenant_id:tenant,canManage:scope.orgRole!=='member',
        records:invoiceWorkSavedProject?[invoiceWorkSavedProject]:[]});
    }
@@ -1154,6 +1214,11 @@ const server=createServer((req,res)=>{
            assert.equal(body.completedOn,invoiceWorkDate);
            assert.equal(body.clientContactId,workflowClientId);
            assert.match(body.requestId,/^[0-9a-f-]{36}$/u);
+           if(invoiceWorkHistoricalActive){
+             assert.equal(historicalClientSaved?.id,body.clientContactId,
+               'Saving the job uses the exact independently confirmed CRM client');
+             assert.ok(!raw.includes(historicalClientReview.email),'The verified CRM email stays out of the job command');
+           }
            assert.ok(!raw.includes(invoiceWorkOriginal.clientEmail)&&!raw.includes(invoiceWorkOriginal.clientAddress),
              'Historical invoice contact data does not enter the project command');
            if(invoiceWorkProjectCommand){
@@ -1163,7 +1228,7 @@ const server=createServer((req,res)=>{
            }
            invoiceWorkProjectCommand=body;
            invoiceWorkSavedProject=deliveryRecord(invoiceWorkProjectId,'project',body.title,{
-             customer:body.customer,status:body.status,completedOn:body.completedOn,clientContactId:body.clientContactId,
+             customer:body.customer,notes:body.notes,status:body.status,completedOn:body.completedOn,clientContactId:body.clientContactId,
            });
            if(invoiceWorkStaleAfterJob)invoiceWorkRecord={...invoiceWorkRecord,updatedAt:'2026-12-12T15:30:00.000Z'};
            if(invoiceWorkLoseSaveAck){
@@ -3067,7 +3132,7 @@ async function auditState(){return evaluate('(()=>{'+visibleCode+"const root=doc
 try{
  const profile=path.join(artifacts,'browser-profile');mkdirSync(profile);browser=spawn(chromePath,['--headless=new','--remote-debugging-port=0','--remote-allow-origins=*','--user-data-dir='+profile,'--disable-gpu','--disable-extensions','--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check','about:blank'],{windowsHide:true,stdio:'ignore'});const portFile=path.join(profile,'DevToolsActivePort');for(let i=0;i<100&&!existsSync(portFile);i++)await pause(80);assert.ok(existsSync(portFile));const debug='http://127.0.0.1:'+readFileSync(portFile,'utf8').split('\n')[0],target=await fetch(debug+'/json/new?about:blank',{method:'PUT'}).then(r=>r.json());cdp=connect(target.webSocketDebuggerUrl);await cdp.send('Page.enable');await cdp.send('Runtime.enable');await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*'}]});await cdp.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
  const seed="(()=>{if(location.pathname!=='/app/index.html')return;const key=new URLSearchParams(location.search).get('auditScope'),scope="+JSON.stringify(auditScopes)+".find(s=>s.key===key);if(!scope)return;localStorage.clear();sessionStorage.clear();localStorage.setItem('pf.session.v3',JSON.stringify({role:'admin',name:'Isolated audit owner',label:'Synthetic workspace audit',ws:scope.tenant,sessionId:'synthetic-'+key,database:true,orgId:scope.tenant,orgRole:scope.orgRole||'owner',workspaceProfile:'business',businessProfile:scope.profile,isSuperAdmin:scope.operator,canManageAccess:scope.operator,memberships:[{orgId:scope.tenant,orgName:scope.operator?'PhantomForce':'ChicagoShots',role:scope.orgRole||'owner'}]}));sessionStorage.setItem('pf.live.sessionToken.v1','synthetic-'+key);window.__auditPrompts=[];window.prompt=message=>{__auditPrompts.push(String(message));return null};window.confirm=()=>false;window.open=()=>null;const realFetch=window.fetch.bind(window);window.fetch=(input,init)=>{const url=new URL(typeof input==='string'?input:input.url,location.href);if(url.origin!==location.origin)return Promise.resolve(new Response('{\"ok\":false}',{status:503,headers:{'content-type':'application/json'}}));return realFetch(input,init)};})();";
- await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff||calendarProjectDraft||projectAccountingRoundTrip||unbilledWorkQueue||documentInvoiceReview||invoiceCompletedWork||verifiedPaidInvoices||chicagoInvoiceReminder||chicagoQuotes||chicagoQuoteFollowups||studioQuoteFollowups)?`;(()=>{
+ await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff||calendarProjectDraft||projectAccountingRoundTrip||unbilledWorkQueue||documentInvoiceReview||invoiceCompletedWork||historicalInvoiceClient||verifiedPaidInvoices||chicagoInvoiceReminder||chicagoQuotes||chicagoQuoteFollowups||studioQuoteFollowups)?`;(()=>{
    const RealDate=window.Date, instant=RealDate.parse(${JSON.stringify(studioSchedule?scheduleClock:(projectCalendarHandoff||calendarProjectDraft)?handoffClock:'2026-12-13T05:30:00.000Z')});
    window.Date=new Proxy(RealDate,{
      apply:()=>new RealDate(instant).toString(),
@@ -5434,6 +5499,172 @@ try{
   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
  }
 
+ if(historicalInvoiceClient)for(const [width,identity] of [[390,scopes[0]],[1440,firstProjectAdmin]]){
+  invoiceWorkHistoricalActive=true;
+  invoiceWorkRecord={...invoiceWorkOriginal};
+  invoiceWorkSavedProject=undefined;invoiceWorkProjectCommand=undefined;
+  invoiceWorkLoseSaveAck=false;invoiceWorkStaleAfterJob=false;
+  historicalClientSaved=undefined;historicalClientCommand=undefined;
+  historicalClientLoseAck=width===390;
+  historicalInvoiceLinkChanged=false;
+  const before=calls.length,beforeErrors=pageErrors.length;
+  const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
+  const click=selector=>evaluate(node(selector)+'.click()');
+  const card='[data-saved-invoice="'+nativeImportedInvoiceId+'"]';
+  const linkAction=card+' [data-act="invoice-project-link"]';
+  const openProject=card+' [data-act="invoice-open-linked-project"][data-id="'+nativeImportedInvoiceId+'"]';
+  const picker='[data-finance-invoice-project-editor]';
+  const editor='[data-business-editor][data-invoice-project-draft]';
+  const review='[data-job-client-editor]';
+  const add=editor+' [data-job-client-add]';
+  const saveClient=review+' [data-job-client-save]';
+  const saveJob=editor+' button[type="submit"]:enabled';
+  const field=name=>node(editor+' [name="'+name+'"]');
+  const reviewField=name=>node(review+' [name="'+name+'"]');
+  const input=(target,value)=>evaluate('(()=>{const input='+target+';input.value='+JSON.stringify(value)+
+    ';input.dispatchEvent(new Event("input",{bubbles:true}));})()');
+  const writes=()=>calls.slice(before).filter(call=>!['GET','HEAD','OPTIONS'].includes(call.method)&&
+    (call.path===businessRecordsPath||call.path.startsWith('/orgs/'+workflowTenant+'/crm')||/^\/api\/(?:invoices|finance)(?:\/|$)/u.test(call.path)));
+  const clientWrites=()=>writes().filter(call=>call.path===invoiceWorkClientPath);
+  const open=scope=>cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key+'&historicalClient='+width+'#page/money'});
+  const notes='Synthetic job notes entered before choosing the billing contact';
+
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await open(identity);
+  await until(node(card),'The historical invoice is available without a saved project or CRM client');
+  await click(card+' > summary');
+  assert.ok(!await evaluate(node(openProject)),'An unlinked invoice has no project to open');
+  await click(linkAction);
+  await until(node(picker+' [data-act="invoice-project-link-completed-work"]:enabled'),
+    'The historical invoice can start a completed job when the saved project directory is empty');
+  await click(picker+' [data-act="invoice-project-link-completed-work"]');
+  await until("location.hash==='#page/business-projects'&&"+node(add+':enabled')+'&&'+field('clientContactId')+
+    '?.textContent.includes("No saved CRM contacts")','The first completed job opens with an empty live CRM directory');
+  assert.ok(calls.slice(before).some(call=>call.fixture==='invoice-completed-work-empty-clients'));
+  assert.ok(calls.slice(before).some(call=>call.fixture==='invoice-completed-work-empty-projects'));
+  assert.equal(await evaluate(field('completedOn')+'.value'),'','The source invoice does not manufacture the job completion date');
+  await input(field('title'),invoiceWorkTitle);
+  await input(field('completedOn'),invoiceWorkDate);
+  await input(field('notes'),notes);
+  await click(add);
+  await until(node(review)+'&&'+reviewField('jobClientName'),'Add client opens the editable billing review');
+  for(const [name,value] of Object.entries({jobClientName:invoiceWorkOriginal.clientName,
+    jobClientCompany:invoiceWorkOriginal.clientCompany,jobClientEmail:invoiceWorkOriginal.clientEmail})){
+    assert.equal(await evaluate(reviewField(name)+'.value'),value,'The exact saved billing value is available for review');
+    assert.ok(await evaluate('!'+reviewField(name)+'.readOnly&&!'+reviewField(name)+'.disabled'),
+      'The billing value is editable before saving');
+  }
+  assert.deepEqual(writes(),[],'Opening the invoice, job draft and client review performs no writes');
+  const screenshot=await capture('chicagoshots-historical-client-review-'+width);
+  assert.equal((await auditState()).overflow,0);
+  await click(review+' [data-job-client-cancel]');
+  await until('!'+node(review)+'&&'+node(add+':enabled'),'The client review can be cancelled without losing the job');
+  assert.deepEqual(writes(),[]);
+  assert.equal(await evaluate(field('clientContactId')+'.value'),'');
+  await click(add);
+  await until(node(review)+'&&'+node(saveClient+':enabled'));
+  for(const [name,value] of Object.entries({jobClientName:historicalClientReview.name,
+    jobClientCompany:historicalClientReview.organization,jobClientEmail:historicalClientReview.email})){
+    await input(reviewField(name),value);
+  }
+  assert.deepEqual(writes(),[],'Editing the billing review does not save a client');
+  if(historicalClientLoseAck){
+    await evaluate('(()=>{const fetcher=window.fetch;window.__historicalClientAbort=false;'+
+      'window.fetch=async(input,options)=>{try{return await fetcher(input,options);}catch(error){'+
+      'if(String(input).includes("/crm/contacts/job-client")&&options?.signal?.aborted){'+
+      'setTimeout(()=>{window.__historicalClientAbort=true;},0);}throw error;}};})()');
+  }
+  await click(saveClient);
+  if(historicalClientLoseAck){
+    for(let i=0;i<120&&!releaseHistoricalClientAck;i++)await pause(20);
+    assert.equal(typeof releaseHistoricalClientAck,'function','The first request reaches CRM before its acknowledgement is held');
+    assert.ok(await evaluate(node(saveClient+'[disabled]')+'?.textContent.includes("Saving client")'));
+    await evaluate('window.dispatchEvent(new CustomEvent("pf:business-switch-start"))');
+    releaseHistoricalClientAck();releaseHistoricalClientAck=undefined;
+    await until('window.__historicalClientAbort===true','The first save settles as aborted while the workspace switch is pending');
+    assert.ok(!await evaluate(field('clientContactId')+'?.value'),'Cancellation cannot adopt the held client response');
+    await evaluate('window.dispatchEvent(new CustomEvent("pf:business-switch-failed"))');
+    await until(node(saveClient+':enabled')+'?.textContent.includes("Retry original client save")',
+      'A failed workspace switch restores the explicit retry for the unconfirmed original client save');
+    assert.deepEqual(writes().map(call=>call.fixture),['invoice-completed-work-client-ack-lost']);
+    assert.ok(await evaluate(reviewField('jobClientName')+'.disabled&&'+reviewField('jobClientEmail')+'.disabled'),
+      'The captured request stays locked until its exact retry is confirmed');
+    assert.ok(!invoiceWorkSavedProject&&!invoiceWorkRecord.projectId,'Unconfirmed client save cannot set a job or invoice project');
+    await click(saveClient);
+  }
+  await until('!'+node(review)+'&&'+field('clientContactId')+'?.value==='+JSON.stringify(workflowClientId),
+    'The same job editor selects the exact saved CRM client returned by the explicit client save');
+  assert.deepEqual(writes().map(call=>call.fixture),historicalClientLoseAck
+    ?['invoice-completed-work-client-ack-lost','invoice-completed-work-client-replayed']
+    :['invoice-completed-work-client-saved']);
+  assert.ok(clientWrites().every(call=>call.tenant===workflowTenant));
+  for(const [name,value] of Object.entries({title:invoiceWorkTitle,completedOn:invoiceWorkDate,notes})){
+    assert.equal(await evaluate(field(name)+'.value'),value,'Creating the client preserves the existing '+name);
+  }
+  assert.deepEqual(invoiceWorkRecord,invoiceWorkOriginal,'Saving the client leaves the source invoice untouched');
+  assert.ok(!invoiceWorkSavedProject,'Saving a client does not implicitly save a job');
+
+  await click(saveJob);
+  await until("location.hash==='#page/money'&&"+node(card+'[open]')+'&&'+
+    node(picker+' select[name="projectId"]')+'?.value==='+JSON.stringify(invoiceWorkProjectId),
+    'The explicit job save returns to the exact source invoice with the new job ready to link');
+  assert.equal(invoiceWorkSavedProject?.clientContactId,workflowClientId);
+  assert.equal(invoiceWorkSavedProject?.completedOn,invoiceWorkDate);
+  assert.equal(invoiceWorkSavedProject?.status,'complete');
+  assert.deepEqual(invoiceWorkRecord,invoiceWorkOriginal,'Saving the job does not implicitly update the invoice');
+  const beforeLink=writes().length;
+  await click(picker+' button[type="submit"]:enabled');
+  await until('!'+node(picker)+'&&'+node(openProject+':enabled'),
+    'An explicit link save reveals Open linked project on the same invoice');
+  assert.deepEqual(writes().slice(beforeLink).map(call=>call.fixture),['invoice-completed-work-link-saved']);
+  const {projectId,updatedAt,...savedInvoice}=invoiceWorkRecord;
+  const {updatedAt:originalRevision,...initialInvoice}=invoiceWorkOriginal;
+  assert.equal(projectId,invoiceWorkProjectId);
+  assert.notEqual(updatedAt,originalRevision);
+  assert.deepEqual(savedInvoice,initialInvoice,'Linking preserves the old billing name, email, issue date, amount, number and original file');
+
+  if(width===1440){
+    const afterSave=calls.length;
+    historicalInvoiceLinkChanged=true;
+    await click(openProject);
+    await until("location.hash==='#page/money'&&"+node('[data-saved-invoices] [role="status"]')+
+      '?.textContent.includes("project link changed")&&'+node(openProject+':enabled'),
+      'A newer project link cannot navigate to either project from the old saved invoice card');
+    assert.ok(calls.slice(afterSave).some(call=>call.fixture==='invoice-completed-work-moved-link'));
+    assert.ok(!calls.slice(afterSave).some(call=>call.path===businessRecordsPath));
+  }
+  const beforeOpen=calls.length,numberOfWrites=writes().length;
+  await click(openProject);
+  const target='[data-business-record-detail="'+invoiceWorkProjectId+'"]';
+  await until("location.hash==='#page/business-projects'&&"+node(target+' h2')+'?.textContent.includes('+JSON.stringify(invoiceWorkTitle)+')',
+    'Open linked project checks the saved invoice then opens its exact completed job');
+  const navigationReads=calls.slice(beforeOpen);
+  const exactInvoiceRead=navigationReads.findIndex(call=>call.method==='GET'&&call.fixture==='invoice-completed-work-invoice-read');
+  const exactProjectRead=navigationReads.findIndex(call=>call.method==='GET'&&call.fixture==='invoice-completed-work-projects-read');
+  assert.ok(exactInvoiceRead>=0&&exactProjectRead>exactInvoiceRead,'The exact saved invoice is checked before reading Projects');
+  assert.equal(await evaluate('document.activeElement==='+node(target+' h2')),true);
+  const beforeBack=calls.length;
+  await evaluate('history.back()');
+  await until("location.hash==='#page/money'&&"+node(card+'[open]')+'&&'+node(openProject+':enabled'),
+    'Back restores the original saved invoice with its exact linked project action');
+  assert.ok(calls.slice(beforeBack).some(call=>call.method==='GET'&&call.fixture==='invoice-completed-work-invoice-read'));
+  assert.equal(writes().length,numberOfWrites,'Opening the saved project and returning is read-only');
+
+  if(width===1440)for(const scope of [firstProjectMember,scopes[1]]){
+    await open(scope);
+    await until(node(card),'An ordinary invoice can still be read in the capability check');
+    await click(card+' > summary');
+    assert.ok(!await evaluate(node(openProject)+'||'+node(linkAction)+'||'+node(add)),
+      'Member access and other businesses do not expose ChicagoShots client or project actions');
+  }
+  assert.deepEqual(writes().slice(-2).map(call=>call.fixture),
+    ['invoice-completed-work-project-saved','invoice-completed-work-link-saved']);
+  assert.equal(writes().length,clientWrites().length+2,'Only deliberate client, job and invoice link saves have effects');
+  assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+  results.push({scope:identity.key,width,route:'chicagoshots-historical-client',health:'passed',screenshot});
+  invoiceWorkHistoricalActive=false;
+ }
+
  if(invoiceOriginalMode)for(const width of [390,1440]){
   const manager=width===390?scopes[0].key:firstProjectAdmin.key,member=firstProjectMember.key;
   const downloadDirectory=path.join(artifacts,'original-download-'+width);
@@ -6299,7 +6530,7 @@ try{
   assert.ok(await evaluate('window.__legacyRouteBody===document.querySelector("[data-workspace-page-body]")'),'Legacy route normalization must not cause repeated remounts');
   const state=await auditState();assert.ok(state.bodyLength>60&&state.overflow===0);results.push({scope:scope.key,width,route:'legacy-bookings',destination:expected,health:'rendered',...state,screenshot:await capture(scope.key+'-'+width+'-legacy-bookings')});
  }
- if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview&&!invoiceOriginalMode&&!nativeInvoiceImport&&!invoiceCompletedWork&&!verifiedPaidInvoices&&!chicagoInvoiceEmail&&!chicagoInvoiceReminder&&!chicagoQuotes&&!chicagoProjectQuote&&!chicagoQuoteFollowups&&!studioQuoteFollowups)for(const scope of inventory)for(const width of[1440,390]){
+ if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview&&!invoiceOriginalMode&&!nativeInvoiceImport&&!invoiceCompletedWork&&!historicalInvoiceClient&&!verifiedPaidInvoices&&!chicagoInvoiceEmail&&!chicagoInvoiceReminder&&!chicagoQuotes&&!chicagoProjectQuote&&!chicagoQuoteFollowups&&!studioQuoteFollowups)for(const scope of inventory)for(const width of[1440,390]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key});await until("!document.querySelector('[data-phantom]')?.hidden&&document.querySelectorAll('[data-nav-id]').length>0",'Shell did not open: '+scope.key);await pause(850);
   const nav=await evaluate("(()=>{const seen=new Set();return [...document.querySelectorAll('.sidebar [data-nav-id]')].filter(e=>!e.disabled&&!e.hasAttribute('aria-disabled')&&!seen.has(e.dataset.navId)&&seen.add(e.dataset.navId)).map(e=>({id:e.dataset.navId,label:e.textContent.trim()}));})()");writeFileSync(path.join(artifacts,scope.key+'-'+width+'-nav.json'),JSON.stringify(nav,null,2));console.log(JSON.stringify({progress:'inventory',scope:scope.key,width,routes:nav.map(n=>n.id),fixtureOnly:true}));
   for(const [index,item]of nav.entries()){
@@ -6329,4 +6560,4 @@ try{
  const finalSourceDigest=appSourceDigest();assert.equal(finalSourceDigest,sourceDigest,'Application sources changed during this audit; rerun after the source freeze.');
  const flagged=results.flatMap(row=>{const base={scope:row.scope,width:row.width,route:row.route};return[...(!row.expectedBaselineDefect&&!['rendered','passed','policy-skipped'].includes(row.health)?[{...base,health:row.health}]:[]),...(row.actions||[]).filter(action=>['exception','blank-after-action'].includes(action.result)||action.after?.overflow>2).map(action=>({...base,action:action.selector,health:action.result,overflow:action.after?.overflow}))];});
  const report={ok:protocolErrors.length===0&&flagged.length===0,fixtureOnly:true,liveAudit:false,operationalReadiness:'Not established by rendered UI. See source/action matrix and provider prerequisites.',nativeServicesUsed:0,providerRequests:0,mutationsApplied:0,sourceCommit,sourceState:ref?'committed-baseline':'working-tree',sourceDigest,finalSourceDigest,artifacts,inventory,results,flagged,protocolErrors,blocked,calls};writeFileSync(path.join(artifacts,'report.json'),JSON.stringify(report,null,2));console.log(JSON.stringify({complete:true,artifacts,captures:results.filter(r=>r.screenshot).length,flagged,blocked:blocked.length,protocolErrors}));if(!report.ok)process.exitCode=1;
-}catch(error){writeFileSync(path.join(artifacts,'fatal.json'),JSON.stringify({error:error.stack,results,calls,blocked,pageErrors},null,2));throw error;}finally{for(const release of releaseFirstProjectRecords)release();releaseEventProjectRead?.();releaseHandoffProjectRead?.();releaseScheduleTasks?.();releaseScheduleEvents?.();releaseInvoiceEmailRead?.();releaseReminderPayments?.();releaseReminderInvoices?.();cdp?.close();browser?.kill();server.close();}
+}catch(error){writeFileSync(path.join(artifacts,'fatal.json'),JSON.stringify({error:error.stack,results,calls,blocked,pageErrors},null,2));throw error;}finally{for(const release of releaseFirstProjectRecords)release();releaseEventProjectRead?.();releaseHandoffProjectRead?.();releaseScheduleTasks?.();releaseScheduleEvents?.();releaseInvoiceEmailRead?.();releaseReminderPayments?.();releaseReminderInvoices?.();releaseHistoricalClientAck?.();cdp?.close();browser?.kill();server.close();}

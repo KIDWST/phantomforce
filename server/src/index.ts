@@ -61,6 +61,7 @@ import { registerNativeMetaCallbackRoutes } from "./connectors/native-meta-callb
 import { registerChicagoShotsFeedbackRoutes } from "./business-workspaces/chicagoshots-feedback-routes.js";
 import { registerQuickBookingRoutes } from "./business-workspaces/quick-booking-routes.js";
 import { registerProjectBookingRoutes } from "./business-workspaces/project-booking-routes.js";
+import { assertCurrentJobClientManager, createChicagoShotsJobClient, JobClientError, type JobClientActor } from "./crm/chicagoshots-job-client.js";
 import { registerProjectIntelligenceRoutes } from "./business-workspaces/project-intelligence-routes.js";
 import { registerProjectPricingRoutes } from "./business-workspaces/project-pricing-routes.js";
 import { registerProjectCalendarRoutes } from "./business-workspaces/project-calendar-routes.js";
@@ -4315,6 +4316,55 @@ app.post("/orgs/:orgId/crm/contacts", async (request, reply) => {
     },
   });
   return { ok: true, contact: crmContactView(contact) };
+});
+
+const jobClientInput = new WeakMap<FastifyRequest, unknown>();
+const jobClientResponses = new WeakMap<FastifyRequest, JobClientActor>();
+function jobClientFailure(error: unknown) {
+  return error instanceof JobClientError ? error : new JobClientError("JOB_CLIENT_UNAVAILABLE");
+}
+app.post("/orgs/:orgId/crm/contacts/job-client", {
+  bodyLimit: 4096,
+  onRequest: async (_request, reply) => {
+    reply.header("Cache-Control", "private, no-store").header("Referrer-Policy", "no-referrer");
+  },
+  preValidation: async request => {
+    const body = request.body;
+    // The global business scope hook pins a tenant field onto JSON bodies.
+    jobClientInput.set(request, body && typeof body === "object" && !Array.isArray(body) ? { ...body } : body);
+  },
+  onSend: async (request, reply, payload) => {
+    const actor = jobClientResponses.get(request);
+    if (!actor) return payload;
+    jobClientResponses.delete(request);
+    try {
+      if (!prisma) throw new JobClientError("JOB_CLIENT_UNAVAILABLE");
+      await assertCurrentJobClientManager(prisma, actor);
+      return payload;
+    } catch (cause) {
+      const error = jobClientFailure(cause);
+      reply.code(error.statusCode).removeHeader("Content-Length");
+      return JSON.stringify({ ok: false, code: error.code, error: error.message });
+    }
+  },
+}, async (request, reply) => {
+  const { orgId } = request.params as { orgId: string };
+  const session = requireDatabaseSession(request, reply);
+  if (!session) return reply;
+  try {
+    if (orgId !== CHICAGOSHOTS_TENANT_ID || request.headers["x-phantomforce-business"] !== orgId ||
+        session.businessTenantId !== orgId || session.id !== "db:" + session.authSessionId || !session.userId || !session.authSessionId) {
+      throw new JobClientError("JOB_CLIENT_SCOPE");
+    }
+    if (!prisma) throw new JobClientError("JOB_CLIENT_UNAVAILABLE");
+    const actor = { userId: session.userId, authSessionId: session.authSessionId };
+    const { contact, replayed } = await createChicagoShotsJobClient(prisma, actor, jobClientInput.get(request));
+    jobClientResponses.set(request, actor);
+    return { ok: true, contact: crmContactView(contact), replayed };
+  } catch (cause) {
+    const error = jobClientFailure(cause);
+    return reply.code(error.statusCode).send({ ok: false, code: error.code, error: error.message });
+  }
 });
 
 app.post("/orgs/:orgId/crm/pull", async (request, reply) => {
