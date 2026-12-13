@@ -40,6 +40,33 @@ function invoiceCurrency(value, existingCurrency) {
   throw new Error("Enter a currency code that uses two decimal places, such as USD.");
 }
 
+export function checkedDocumentInvoiceReview(value) {
+  if (!value || !Array.isArray(value.lineItems) || value.lineItems.length > MAX_ITEMS ||
+      (!value.lineItems.length && !Number.isSafeInteger(value.sourceTotalMinor))) return null;
+  const bounded = (input, limit) => typeof input === 'string' ? input.replace(/\s+/gu, ' ').trim().slice(0, limit) : '';
+  const number = (input, maximum) => typeof input === 'number' && Number.isFinite(input) && input >= 0 && input <= maximum
+    ? String(input) : '';
+  let currency = '';
+  try { currency = invoiceCurrency(value.currency); } catch { /* Leave uncertain currency for review. */ }
+  return {
+    defaults: {
+      clientName: bounded(value.clientName, 160),
+      issueDate: dateOnly(value.issueDate) ? value.issueDate : '',
+      dueDate: dateOnly(value.dueDate) ? value.dueDate : '',
+      currency,
+      taxRatePct: number(value.taxRatePct, 100),
+      notes: typeof value.notes === 'string' ? value.notes.slice(0, 800).trim() : '',
+      lineItems: value.lineItems.map(line => ({
+        description: bounded(line?.description, 180), quantity: number(line?.quantity, MAX_QUANTITY_HUNDREDTHS / 100),
+        unitPrice: number(line?.unitPrice, MAX_MINOR / 100),
+      })),
+    },
+    itemLimitReached: value.itemLimitReached === true,
+    sourceTotalMinor: currency && Number.isSafeInteger(value.sourceTotalMinor) && value.sourceTotalMinor >= 0 && value.sourceTotalMinor <= MAX_MINOR
+      ? value.sourceTotalMinor : null,
+  };
+}
+
 function sameDecimal(value, saved, optional = false) {
   const input = String(value ?? "").trim();
   return optional && !input ? saved === 0
@@ -182,13 +209,14 @@ function safeOptions(items, labelFor) {
 
 export function mountInvoiceComposer(root, {
   clients = [], projects = [], defaults = {}, fixedProjectId, saveDraft, isCurrent = () => true,
-  onClose, onReload, edit, disabled = false, directoryStatus = "",
+  onClose, onReload, edit, disabled = false, directoryStatus = "", documentReview = null, retryInvoice = null,
 } = {}) {
   const boundProjectId = edit ? undefined : fixedProjectId || undefined;
-  const { issueDate, dueDate } = initialDates(defaults);
+  const { issueDate, dueDate } = documentReview ? defaults : initialDates(defaults);
   const editRules = edit ? { ...edit, existingCurrency: defaults.currency, existingInvoice: defaults } : null;
   const invoiceNumber = edit?.number || defaults.number;
-  const heading = edit ? (invoiceNumber ? `Edit draft · ${invoiceNumber}` : "Edit invoice draft") : "New invoice draft";
+  const heading = documentReview ? 'Review invoice from document'
+    : edit ? (invoiceNumber ? `Edit draft · ${invoiceNumber}` : "Edit invoice draft") : "New invoice draft";
   const saveLabel = edit ? "Save changes" : "Save invoice draft";
   const lockedCurrency = editRules && currencyLocked(editRules);
   const minimum = editRules ? matchedAmount(editRules) : 0;
@@ -196,11 +224,13 @@ export function mountInvoiceComposer(root, {
     ? `${defaults.currency} ${(minimum / 100).toFixed(2)} in matched payments. The invoice total must cover this amount.`
     : "";
   root.innerHTML = `
-    <section class="finance-panel invoice-composer" data-invoice-composer${edit ? " data-invoice-edit-mode" : ""} aria-label="${escape(heading)}">
+    <section class="finance-panel invoice-composer" data-invoice-composer${edit ? " data-invoice-edit-mode" : ""}${documentReview ? ' data-invoice-document-review' : ''} aria-label="${escape(heading)}">
       <header class="finance-panel-head"><h3 tabindex="-1">${escape(heading)}</h3>
         ${onClose ? '<button type="button" class="btn btn-quiet" data-invoice-close>Cancel</button>' : ""}
       </header>
       <form data-invoice-draft>
+        ${documentReview ? '<p class="ws-note">Check the recipient, dates, currency and amounts against the original invoice.</p>' : ''}
+        ${documentReview?.itemLimitReached ? `<p class="finance-notice">This draft can hold ${MAX_ITEMS} line items. Review the remaining items against the original invoice.</p>` : ''}
         <fieldset class="invoice-composer-inputs" data-invoice-fields>
           <p class="ws-note" data-invoice-directory-status hidden></p>
           ${edit ? `<dl class="invoice-composer-links">
@@ -213,9 +243,9 @@ export function mountInvoiceComposer(root, {
             <label><span>Client name</span><input name="clientName" maxlength="160" value="${escape(defaults.clientName)}" required></label>
             <label><span>Company</span><input name="clientCompany" maxlength="180" value="${escape(defaults.clientCompany)}"></label>
             <label><span>Client email</span><input ${edit ? 'type="text" inputmode="email"' : 'type="email"'} name="clientEmail" maxlength="160" value="${escape(defaults.clientEmail)}"></label>
-            <label><span>Currency</span><input name="currency" value="${escape(defaults.currency || "USD")}" maxlength="3" spellcheck="false" required${lockedCurrency ? ' readonly aria-describedby="invoice-composer-matched-note"' : ""}></label>
-            <label><span>Issue date</span><input type="date" name="issueDate" value="${issueDate}" required></label>
-            <label><span>Due date</span><input type="date" name="dueDate" value="${dueDate}" required></label>
+            <label><span>Currency</span><input name="currency" value="${escape(documentReview ? defaults.currency : defaults.currency || "USD")}" maxlength="3" spellcheck="false" required${lockedCurrency ? ' readonly aria-describedby="invoice-composer-matched-note"' : ""}></label>
+            <label><span>Issue date</span><input type="date" name="issueDate" value="${escape(issueDate)}" required></label>
+            <label><span>Due date</span><input type="date" name="dueDate" value="${escape(dueDate)}" required></label>
             <label class="invoice-composer-wide"><span>Billing address</span><textarea name="clientAddress" maxlength="400" rows="2">${escape(defaults.clientAddress)}</textarea></label>
           </div>
           <fieldset class="invoice-composer-items">
@@ -235,8 +265,9 @@ export function mountInvoiceComposer(root, {
           <div><dt>Discount</dt><dd data-invoice-total="discountMinor">—</dd></div>
           <div><dt>Total</dt><dd data-invoice-total="totalMinor">—</dd></div>
         </dl>
+        ${documentReview?.sourceTotalMinor != null ? '<p class="ws-note" data-invoice-document-total></p>' : ''}
         ${lockedCurrency ? `<p class="ws-note" id="invoice-composer-matched-note" data-invoice-edit-matched>${escape(matchedDescription)}${matchedDescription ? " " : ""}Matched payments lock the currency.</p>` : ""}
-        <p class="ws-note" data-invoice-save-status role="status"></p>
+        <p class="ws-note" data-invoice-save-status role="status">${retryInvoice ? 'Retry the original draft to confirm its save.' : ''}</p>
         <p class="finance-notice" data-invoice-error role="alert" hidden></p>
         ${edit && onReload ? '<button type="button" class="btn" data-invoice-reload-draft hidden>Reload saved draft</button>' : ""}
         <button type="submit" class="btn btn-primary" data-invoice-save>${saveLabel}</button>
@@ -257,7 +288,7 @@ export function mountInvoiceComposer(root, {
   const edited = new Set();
   let clientOptions = new Map(), projectOptions = new Map();
   let pendingClient = defaults.clientContactId || "", pendingProject = defaults.projectId || "";
-  let disposed = false, busy = false, saved = false, reloadRequired = false, retryPayload = null;
+  let disposed = false, busy = false, saved = false, reloadRequired = false, retryPayload = retryInvoice;
   const active = () => !disposed && root.isConnected && isCurrent();
   const locked = () => disabled || busy || saved || reloadRequired || Boolean(retryPayload);
   const lineRows = () => [...lines.querySelectorAll("[data-invoice-line]")];
@@ -314,6 +345,14 @@ export function mountInvoiceComposer(root, {
     });
     for (const cell of form.querySelectorAll("[data-invoice-total]")) {
       cell.textContent = format(charges?.[cell.dataset.invoiceTotal]);
+    }
+    const detectedTotal = form.querySelector('[data-invoice-document-total]');
+    if (detectedTotal) {
+      const sourceCurrency = documentReview.defaults.currency;
+      const total = new Intl.NumberFormat(undefined, { style: 'currency', currency: sourceCurrency, currencyDisplay: 'code' })
+        .format(documentReview.sourceTotalMinor / 100);
+      const differs = charges && (currency !== sourceCurrency || charges.totalMinor !== documentReview.sourceTotalMinor);
+      detectedTotal.textContent = `Detected document total ${total}.${differs ? ' Check the currency and line items against the original.' : ''}`;
     }
   }
 
@@ -460,7 +499,7 @@ export function mountInvoiceComposer(root, {
       if (edit && error?.reloadRequired === true) {
         reloadRequired = true;
         retryPayload = null;
-      } else if (edit && error?.retryResolved === true) {
+      } else if (error?.retryResolved === true) {
         retryPayload = null;
       } else if (retryPayload || error?.retryExact === true) {
         retryPayload = invoice;

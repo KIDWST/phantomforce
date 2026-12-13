@@ -6,14 +6,14 @@
    user-created automation records. No internal lanes or fabricated
    records are shown. */
 
-import { store, uid, visible, pushActivity, ago, currentWs, session } from "./store.js?v=phantom-live-20261213-353";
+import { store, uid, visible, pushActivity, ago, currentWs, session } from "./store.js?v=phantom-live-20261213-354";
 import {
   DAILY_IDEA_AUTOMATION_ID, dailyIdeaState, refreshDailyIdeas, saveDailyIdeaAutomation,
   DAILY_IDEA_CHANNELS, DAILY_IDEA_CONTENT_TYPES, DAILY_IDEA_FOCUS, DAILY_IDEA_STYLES,
-} from "./content-ideas.js?v=phantom-live-20261213-353";
-import { renderApprovals, renderRiskWatch, getAutomationRiskSummary } from "./workspaces.js?v=phantom-live-20261213-353";
-import { renderOperatorMiniSettings } from "./settings.js?v=phantom-live-20261213-353";
-import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261213-353";
+} from "./content-ideas.js?v=phantom-live-20261213-354";
+import { renderApprovals, renderRiskWatch, getAutomationRiskSummary } from "./workspaces.js?v=phantom-live-20261213-354";
+import { renderOperatorMiniSettings } from "./settings.js?v=phantom-live-20261213-354";
+import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261213-354";
 const runtimeWorkflowMounts = new WeakMap();
 
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));

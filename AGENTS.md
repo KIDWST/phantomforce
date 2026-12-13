@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - ChicagoShots document invoice review (build354).** PhantomBot prepares supported invoice text for private Accounting review. Explicitly supported dates, currency, line items and original references carry through, and Accounting saves only on explicit submission.
+
 - **December 13, 2026 - ChicagoShots unbilled project worklist (build353).** Studio links to all completed jobs with client evidence and no linked non-void invoice. Projects rechecks exact job and invoice evidence before opening the native invoice draft and refreshes the queue on return.
 
 - **December 13, 2026 - ChicagoShots project accounting handoff (build352).** Record expenses and receipts with the exact saved job selected. Refresh linked invoices before opening them. Back from Accounting restores the originating project and its current financials.

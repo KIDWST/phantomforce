@@ -14,8 +14,8 @@
    2. ai-proxy (ai-proxy/server.mjs) — the lighter self-hosted proxy, useful
       for local/dev setups that don't run the full server. */
 
-import { currentTenantId, session, workspaceStorageGetItem } from "./store.js?v=phantom-live-20261213-353";
-import { safeCanvasDataUrl } from "./imagefilters.js?v=phantom-live-20261213-353";
+import { currentTenantId, session, workspaceStorageGetItem } from "./store.js?v=phantom-live-20261213-354";
+import { safeCanvasDataUrl } from "./imagefilters.js?v=phantom-live-20261213-354";
 
 function authHeaders(extra = {}) {
   const token = session.token();

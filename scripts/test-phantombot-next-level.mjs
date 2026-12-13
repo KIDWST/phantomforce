@@ -39,7 +39,8 @@ assert.match(bot, /function nextMovesHtml[\s\S]*inferredNextMoves/u, "Completed 
 assert.match(bot, /function saveSessionName[\s\S]*function archiveActiveTask[\s\S]*function exportActiveTask/u, "Sessions must support rename, archive, and export.");
 assert.match(bot, /operator\?\.state === "awaiting_approval"[\s\S]*Approval needed/u, "Approval state must remain explicit and visible.");
 assert.match(bot, /const outbound = composeMessage\(prompt, attachments\)/u, "The exact user request must route without a mode directive appended.");
-assert.match(bot, /handleSmartCommand\(outbound, \{ effort: task\.effort \|\| "instant" \}\)/u, "The automatic intent router must receive every ordinary message directly.");
+assert.match(bot, /const command = chicagoShots && attachments\.length[\s\S]*? : outbound;\s*result = await handleSmartCommand\(command, \{ effort: task\.effort \|\| "instant" \}\)/u,
+  "The automatic router must receive ordinary requests unchanged and keep ChicagoShots attachment text out of fallback commands.");
 assert.doesNotMatch(bot, /data-phantombot-next[^\n]{0,220}(?:requestSubmit|submitPrompt)/u, "Recommended next moves must fill the composer without silently executing.");
 
 assert.match(main, /data-phantombot-model aria-haspopup="menu"/u, "The composer model control must expose a real menu instead of a dead listbox.");
@@ -61,7 +62,8 @@ assert.match(bot, /function trapModalFocus[\s\S]*event\.key !== "Tab"/u, "Phanto
 assert.match(bot, /function openCompactRail[\s\S]*aria-modal[\s\S]*stage\.setAttribute\("inert"/u, "The compact task rail must protect background content from keyboard interaction.");
 assert.match(bot, /if \(event\.key === "Escape"\)[\s\S]*closeSessionMenu\(\{ restoreFocus: true \}\)[\s\S]*closeDetailDrawer\(\{ restoreFocus: true \}\)[\s\S]*closeCompactRail\(\{ restoreFocus: true \}\)/u, "Escape must close each PhantomBot modal and restore focus.");
 
-assert.match(index, /data-admin-page-style href="\/app\/phantombot-next\.css\?v=phantom-live-[^"]+"/u, "The mission workspace stylesheet must be loaded by the initial document.");
+assert.match(index, /rel="preload" as="style" data-workspace-style-preload href="\/app\/phantombot-next\.css\?v=phantom-live-[^"]+"/u, "The initial document must preload the mission workspace stylesheet.");
+assert.match(main, /phantomai:\s*\[\s*"\/app\/phantombot-next\.css\?v=phantom-live-[^"]+"/u, "The shell must activate the stylesheet on the PhantomBot workspace.");
 assert.ok(index.indexOf("/app/phantombot-next.css") < index.indexOf("/app/admin-next.css"), "Admin Next must remain the final global authority.");
 assert.match(main, /\.\/phantomai\.js\?v=phantom-live-[^"]+/u, "The shell must fetch the upgraded PhantomBot module.");
 

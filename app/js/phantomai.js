@@ -15,16 +15,17 @@ import {
   workspaceStorageSetItem,
   session,
   ctx,
-} from "./store.js?v=phantom-live-20261213-353";
-import { mountAgentConsole } from "./agentops.js?v=phantom-live-20261213-353";
-import { renderAutomation } from "./brandops.js?v=phantom-live-20261213-353";
-import { handleCommand, handleSmartCommand, handleInvoiceRequest } from "./command.js?v=phantom-live-20261213-353";
-import { esc } from "./workspaces.js?v=phantom-live-20261213-353";
-import { analyzeFile, humanSize } from "./docanalyzer.js?v=phantom-live-20261213-353";
-import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261213-353";
-import { getMediaRetentionDays, setMediaRetentionDays, MEDIA_RETENTION_OPTIONS, loadContentAssets, contentAssetDisplayUrl, registerContentAsset } from "./contenthub.js?v=phantom-live-20261213-353";
-import { setCompanionState } from "./companion.js?v=phantom-live-20261213-353";
-import { mountPhantomPresence } from "./phantom-presence.js?v=phantom-live-20261213-353";
+} from "./store.js?v=phantom-live-20261213-354";
+import { mountAgentConsole } from "./agentops.js?v=phantom-live-20261213-354";
+import { renderAutomation } from "./brandops.js?v=phantom-live-20261213-354";
+import { handleCommand, handleSmartCommand, handleInvoiceRequest, isInvoiceRequest } from "./command.js?v=phantom-live-20261213-354";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-354";
+import { esc } from "./workspaces.js?v=phantom-live-20261213-354";
+import { analyzeFile, humanSize } from "./docanalyzer.js?v=phantom-live-20261213-354";
+import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261213-354";
+import { getMediaRetentionDays, setMediaRetentionDays, MEDIA_RETENTION_OPTIONS, loadContentAssets, contentAssetDisplayUrl, registerContentAsset } from "./contenthub.js?v=phantom-live-20261213-354";
+import { setCompanionState } from "./companion.js?v=phantom-live-20261213-354";
+import { mountPhantomPresence } from "./phantom-presence.js?v=phantom-live-20261213-354";
 import {
   getOperatorBrainChoices,
   getOperatorBrainMesh,
@@ -32,18 +33,20 @@ import {
   getOperatorInfrastructureStatus,
   hydrateOperatorBrainMesh,
   setOperatorBrainChoice,
-} from "./settings.js?v=phantom-live-20261213-353";
+} from "./settings.js?v=phantom-live-20261213-354";
 import {
   buildPromptIntegrityEnvelope,
   MAX_PROMPT_CHARS,
   promptSizeError,
-} from "./prompt-integrity.js?v=phantom-live-20261213-353";
+} from "./prompt-integrity.js?v=phantom-live-20261213-354";
 
 const TABS = ["chat", "automations", "media", "memory", "activity"];
 const TASKS_KEY = "pf.phantombot.tasks.v1";
 const BRIDGE_PROMPT_KEY = "pf.phantombot.bridgePrompt.v1";
 const MAX_TASKS = 30;
 const MAX_MESSAGES = 80;
+const CHICAGOSHOTS_TENANT = "client-chicagoshots";
+const INVOICE_REVIEW_PREFIX = "review-invoice-";
 const NEW_TASK_TITLE = "New session";
 const INTERRUPTED_REPLY = "This response was interrupted before it finished. Retry the message when you are ready.";
 const ACP_TERMINAL_STATES = new Set(["completed", "denied", "failed", "cancelled", "blocked"]);
@@ -106,6 +109,9 @@ let phantomMountOptions = {}, phantomRequestEpoch = 0;
 if (typeof window !== 'undefined') for (const event of ['pf:business-switch-start', 'pf:session-change', 'pagehide']) window.addEventListener(event, () => {
   phantomRequestEpoch++;
   runningRequest?.controller?.abort?.();
+  documentInvoiceReviews.clear();
+  pendingAttachments = [];
+  chatBindings?.clearAttachments?.();
 });
 function capturePhantomRequestScope() {
   const tenant = currentTenantId(), identity = ctx.session, token = session.token(), sessionId = identity?.sessionId || '', userId = identity?.userId, role = identity?.orgRole, orgId = identity?.orgId, epoch = phantomRequestEpoch;
@@ -174,6 +180,44 @@ let pendingAttachments = [];
 let attachSeq = 0;
 const draftStore = new Map();
 const invoiceStore = new Map();
+const documentInvoiceReviews = new Map();
+const attachmentAnalysisScopes = new WeakMap();
+
+function hasExplicitBillingAttachment(attachment) {
+  const name = attachment.name || "";
+  return Boolean(attachment.documentInvoiceReview ||
+    /(?:^|[\s._-])(?:invoice|receipt)(?=[\s._-]|$)/iu.test(name) ||
+    /^\s*(?:(?:tax|commercial|payment|purchase|sales) )?(?:invoice|receipt)(?:\s*$|\s*(?:#|no\.?\b|number\b))/imu.test(attachment.text || ""));
+}
+
+function addDocumentInvoiceReviewCard(task, message, attachment, requestIsCurrent) {
+  const review = attachment.documentInvoiceReview;
+  const analysisIsCurrent = attachmentAnalysisScopes.get(attachment);
+  if (!review || !analysisIsCurrent?.() || !canManageActiveOrg() ||
+      typeof phantomMountOptions.onReviewDocumentInvoice !== "function") return;
+  const id = INVOICE_REVIEW_PREFIX + (++attachSeq);
+  documentInvoiceReviews.set(id, {
+    taskId: task.id, messageId: message.id, analysisIsCurrent, requestIsCurrent,
+    review: Object.freeze({ ...review, lineItems: Object.freeze(review.lineItems.map(row => Object.freeze({ ...row }))) }),
+  });
+  if (documentInvoiceReviews.size > MAX_MESSAGES) documentInvoiceReviews.delete(documentInvoiceReviews.keys().next().value);
+  message.cards.push({
+    kicker: "Invoice review",
+    title: review.fileName ? `Review “${review.fileName}”` : "Review invoice from document",
+    body: review.lineItems.length ? `${review.lineItems.length} extracted line item${review.lineItems.length === 1 ? "" : "s"}` : "",
+    meta: "Check the extracted details and fill in any missing fields.",
+    actions: [{ label: "Review invoice draft", invoiceDraftId: id }],
+  });
+}
+
+function documentInvoiceReviewCurrent(id, entry) {
+  if (!entry || documentInvoiceReviews.get(id) !== entry || currentTenantId() !== CHICAGOSHOTS_TENANT ||
+      !canManageActiveOrg() || !entry.analysisIsCurrent() || !entry.requestIsCurrent() ||
+      taskState.workspace !== currentWs() || taskState.activeId !== entry.taskId) return false;
+  const task = taskState.tasks.find(candidate => candidate.id === entry.taskId);
+  return Boolean(task && !task.archived && task.messages.some(message => message.id === entry.messageId &&
+    message.cards.some(card => card.actions?.some(action => action.invoiceDraftId === id))));
+}
 function businessName() {
   try { return wsName(currentWs()) || "PhantomForce"; } catch { return "PhantomForce"; }
 }
@@ -1859,6 +1903,10 @@ function mountChatTab() {
     const prompt = String(rawPrompt || "").replace(/\u0000/g, "").trim();
     if ((!prompt && !attachments.length) || runningRequest) return;
     const requestIsCurrent = capturePhantomRequestScope(), onOpenTask = phantomMountOptions.onOpenTask;
+    const chicagoShots = currentTenantId() === CHICAGOSHOTS_TENANT;
+    const engineeringPrompt = isEngineeringPrompt(prompt);
+    const financialAttachmentReview = chicagoShots && attachments.length > 0 &&
+      (isInvoiceRequest(prompt) || attachments.some(hasExplicitBillingAttachment));
     let taskHandoff = null;
     const sizeError = promptSizeError(prompt);
     if (sizeError) {
@@ -1893,12 +1941,12 @@ function mountChatTab() {
     setBusy(true);
     try {
       const outbound = composeMessage(prompt, attachments);
-      const promptIntegrity = await buildPromptIntegrityEnvelope(outbound, {
+      const promptIntegrity = financialAttachmentReview ? null : await buildPromptIntegrityEnvelope(outbound, {
         messageId: message.id,
         conversationId: task.id,
       });
       if (!requestIsCurrent() || runningRequest?.id !== requestId) return;
-      if (isEngineeringPrompt(prompt) && session.token()) {
+      if (!financialAttachmentReview && engineeringPrompt && session.token()) {
         const started = await operatorApi("/phantom-ai/hermes-acp/sessions", {
           method: "POST",
           body: JSON.stringify({
@@ -1923,8 +1971,13 @@ function mountChatTab() {
         if (readRepliesAloud && !message.error) speakText(message.say);
         return;
       }
-      let result = null;
-      if (session.token()) {
+      let result = financialAttachmentReview ? {
+        say: !canManageActiveOrg() ? "Owner or admin access is required to review an invoice draft in this workspace."
+          : attachments.some(attachment => attachment.documentInvoiceReview && attachmentAnalysisScopes.get(attachment)?.())
+            ? "I found invoice details. Review the draft before deciding whether to save it."
+            : "I didn’t find enough clear invoice details to prepare a review draft.",
+      } : null;
+      if (!result && session.token()) {
         const hermesSelection = getOperatorHermesRuntimeSelection();
         const hermesBody = {
           task_id: task.id,
@@ -2019,8 +2072,10 @@ function mountChatTab() {
         }
       }
       if (!result?.say) {
-        result = await handleSmartCommand(outbound, { effort: task.effort || "instant" })
-          .catch(failure => !requestIsCurrent() ? null : failure?.noLocalFallback ? { say: 'The saved result could not be confirmed. Check current work before trying again.', noLocalFallback: true } : handleCommand(outbound));
+        const command = chicagoShots && attachments.length && isInvoiceRequest(outbound)
+          ? (prompt && !isInvoiceRequest(prompt) ? prompt : "Review the attached files.") : outbound;
+        result = await handleSmartCommand(command, { effort: task.effort || "instant" })
+          .catch(failure => !requestIsCurrent() ? null : failure?.noLocalFallback ? { say: 'The saved result could not be confirmed. Check current work before trying again.', noLocalFallback: true } : handleCommand(command));
       }
       const targetTask = taskState.tasks.find((item) => item.id === task.id);
       const targetMessage = targetTask?.messages.find((item) => item.id === message.id);
@@ -2035,8 +2090,11 @@ function mountChatTab() {
         const registered = registerContentAsset({ ...item, source: item.source || "PhantomBot" });
         return { ...item, assetId: registered?.asset?.id || item.assetId || item.id || "" };
       });
-      // A dropped document that parsed into an invoice draft gets a one-tap card.
       for (const a of attachments) {
+        if (chicagoShots) {
+          addDocumentInvoiceReviewCard(targetTask, targetMessage, a, requestIsCurrent);
+          continue;
+        }
         if (a.invoiceDraft && (a.invoiceDraft.lineItems || []).length) {
           const draftId = `draft-${++attachSeq}`;
           draftStore.set(draftId, a.invoiceDraft);
@@ -2138,6 +2196,7 @@ function mountChatTab() {
     });
   };
   async function addFiles(fileList) {
+    const analysisIsCurrent = capturePhantomRequestScope();
     const incoming = Array.from(fileList || []);
     const available = Math.max(0, 8 - pendingAttachments.length);
     const files = incoming.slice(0, available);
@@ -2145,6 +2204,7 @@ function mountChatTab() {
       setComposerStatus(`PhantomBot accepts up to 8 files per message. ${incoming.length - available} file${incoming.length - available === 1 ? " was" : "s were"} not added.`, "error", 5200);
     }
     for (const file of files) {
+      if (!analysisIsCurrent()) return;
       if (file.size > 25 * 1024 * 1024) {
         setComposerStatus(`${file.name} is larger than the 25 MB file limit and was not added.`, "error", 5200);
         continue;
@@ -2155,8 +2215,11 @@ function mountChatTab() {
       paintPending();
       try {
         const analyzed = await analyzeFile(file);
+        if (!analysisIsCurrent()) return;
         Object.assign(placeholder, analyzed, { id, status: "ready" });
+        attachmentAnalysisScopes.set(placeholder, analysisIsCurrent);
       } catch {
+        if (!analysisIsCurrent()) return;
         Object.assign(placeholder, { status: "ready", summary: "Could not read this file.", findings: [] });
       }
       paintPending();
@@ -2216,7 +2279,7 @@ function mountMemoryTab() {
   const mount = pane("memory")?.querySelector("[data-phantomai-memory-mount]");
   if (!mount || mount.dataset.mounted) return;
   mount.dataset.mounted = "1";
-  import("./brain.js?v=phantom-live-20261213-353")
+  import("./brain.js?v=phantom-live-20261213-354")
     .then((module) => { if (mount.isConnected) module.renderPhantomBrain(mount); })
     .catch(() => { mount.innerHTML = `<p class="ws-note">Memory could not load. Try again in a moment.</p>`; });
 }
@@ -2500,7 +2563,34 @@ function bindRootActions(root) {
       return;
     }
     if (button.dataset.invoiceCreate) {
-      const draft = draftStore.get(button.dataset.invoiceCreate);
+      const id = button.dataset.invoiceCreate;
+      if (id.startsWith(INVOICE_REVIEW_PREFIX)) {
+        const entry = documentInvoiceReviews.get(id);
+        const isCurrent = () => documentInvoiceReviewCurrent(id, entry);
+        const callback = phantomMountOptions.onReviewDocumentInvoice;
+        const context = button.closest("article[data-message-index]");
+        const message = activeTask().messages[Number(context?.dataset.messageIndex)];
+        if (!isCurrent() || message?.id !== entry?.messageId || typeof callback !== "function") {
+          setComposerStatus("Attach the invoice again in this workspace to review its details.", "error", 6000);
+          return;
+        }
+        button.disabled = true;
+        try {
+          if (await callback(entry.review, isCurrent) === false && isCurrent()) {
+            setComposerStatus("Accounting could not open the review draft. Try again.", "error", 6000);
+          }
+        } catch {
+          if (isCurrent()) setComposerStatus("Accounting could not open the review draft. Try again.", "error", 6000);
+        } finally {
+          if (button.isConnected && isCurrent()) button.disabled = false;
+        }
+        return;
+      }
+      if (currentTenantId() === CHICAGOSHOTS_TENANT) {
+        setComposerStatus("Attach the invoice again to open a review draft.", "error", 6000);
+        return;
+      }
+      const draft = draftStore.get(id);
       if (!draft) return;
       button.disabled = true; button.textContent = "Creating…";
       const result = await handleInvoiceRequest(null, { ...draft, hasEnough: true });
@@ -2700,7 +2790,10 @@ function bindKeyboardShortcuts() {
 }
 
 export function mountPhantomAI(root, options = {}) {
-  if (root) phantomMountOptions = { onOpenTask: typeof options.onOpenTask === 'function' ? options.onOpenTask : null };
+  if (root) phantomMountOptions = {
+    onOpenTask: typeof options.onOpenTask === "function" ? options.onOpenTask : null,
+    onReviewDocumentInvoice: typeof options.onReviewDocumentInvoice === "function" ? options.onReviewDocumentInvoice : null,
+  };
   if (!root || root.dataset.phantomaiMounted) return;
   root.dataset.phantomaiMounted = "1";
   rootEl = root;

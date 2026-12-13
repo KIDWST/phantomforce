@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { buildInvoiceDraft, buildInvoiceEdit } from "../app/js/invoice-composer.js";
+import { buildInvoiceDraft, buildInvoiceEdit, checkedDocumentInvoiceReview } from "../app/js/invoice-composer.js";
 
 const clientContactId = "5f11d4f0-02c4-4670-9f17-f7b1bb9fb028";
 const projectId = "a3925ac1-4dae-4ca8-8eff-ad10f3fc6812";
@@ -14,6 +14,24 @@ const draft = {
   ],
   taxRatePct: "8.75", discount: "15.12", notes: "Client PO 42",
 };
+
+const review = checkedDocumentInvoiceReview({
+  clientName: 'Example Team', issueDate: '2026-11-10', dueDate: '2026-11-24', currency: 'CAD',
+  lineItems: [{ description: 'Photo coverage', quantity: 1, unitPrice: 250 }],
+  sourceTotalMinor: 26000, notes: 'Original invoice number: CS-143\nSource document: example.txt', projectId,
+});
+assert.equal(review.sourceTotalMinor, 26000);
+assert.equal(buildInvoiceDraft(review.defaults).totals.totalMinor, 25000);
+assert.equal(buildInvoiceDraft(review.defaults).invoice.currency, 'CAD');
+assert.equal(buildInvoiceDraft(review.defaults).invoice.issueDate, '2026-11-10');
+assert.equal(buildInvoiceDraft(review.defaults).invoice.projectId, undefined);
+const incompleteReview = checkedDocumentInvoiceReview({
+  issueDate: '11/10/26', dueDate: '2026-02-30', currency: '$', sourceTotalMinor: 25000,
+  lineItems: [{ description: 'Photo coverage', quantity: 1, unitPrice: 250 }],
+});
+assert.deepEqual([incompleteReview.defaults.issueDate, incompleteReview.defaults.dueDate,
+  incompleteReview.defaults.currency, incompleteReview.sourceTotalMinor], ['', '', '', null]);
+assert.throws(() => buildInvoiceDraft({ ...incompleteReview.defaults, clientName: 'Example Team' }), /valid issue date and due date/i);
 
 assert.deepEqual(buildInvoiceDraft(draft), {
   invoice: {

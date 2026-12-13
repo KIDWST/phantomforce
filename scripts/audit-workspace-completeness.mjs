@@ -41,9 +41,10 @@ const calendarProjectDraft=process.argv.includes('--calendar-project-draft');
 const firstProjectStarts=process.argv.includes('--first-project-starts');
 const projectAccountingRoundTrip=process.argv.includes('--project-accounting-roundtrip');
 const unbilledWorkQueue=process.argv.includes('--unbilled-work-queue');
+const documentInvoiceReview=process.argv.includes('--document-invoice-review');
 const firstProjectMember={...scopes[0],key:'chicagoshots-member',orgRole:'member'};
 const firstProjectAdmin={...scopes[0],key:'chicagoshots-admin',orgRole:'admin'};
-const auditScopes=firstProjectStarts||unbilledWorkQueue?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
+const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
 const releaseFirstProjectRecords=new Set();
 let firstProjectSource='ready';
 
@@ -279,6 +280,26 @@ function receivablePayment(id,amountMinor,tenant){
 const forFinanceProject=id=>id===jobDraftInvoiceId||(multipleProjectDrafts&&id===secondJobDraftInvoiceId);
 const workflowTenant='client-chicagoshots', workflowClientId='00000000-0000-4000-8000-000000000130';
 const businessRecordsPath='/api/business-workspaces/records';
+const documentInvoice={
+  name:'synthetic-media-invoice.txt', reference:'INV-DOC-7820', client:'Synthetic media client',
+  issueDate:'2026-10-21',dueDate:'2026-11-18',currency:'EUR',
+  lineItems:[
+    {description:'Photography coverage',quantity:1,unitPriceMinor:12550,amountMinor:12550},
+    {description:'Image retouching',quantity:1,unitPriceMinor:2450,amountMinor:2450},
+  ],
+};
+const namedDocumentInvoiceText=[
+  'Invoice No: '+documentInvoice.reference,'Bill to: '+documentInvoice.client,
+  'Invoice Date: '+documentInvoice.issueDate,'Due Date: '+documentInvoice.dueDate,'Currency: '+documentInvoice.currency,
+  ...documentInvoice.lineItems.map(row=>row.description+' EUR '+(row.unitPriceMinor/100).toFixed(2)),
+  'Total EUR 150.00',
+].join('\n');
+const incompleteDocumentInvoice={
+  name:'synthetic-incomplete-invoice.txt',
+  text:'Invoice\nInvoice No: INV-DOC-UNKNOWN\nBill to: Synthetic other client\nProduction editing 65.00\nTotal 65.00',
+};
+const documentInvoiceSavedId='synthetic-saved-document-invoice';
+let savedDocumentInvoice=null;
 const deliveryJobId='00000000-0000-4000-8000-000000000190';
 const otherDeliveryJobId='00000000-0000-4000-8000-000000000191';
 const newDeliveryId='00000000-0000-4000-8000-000000000192';
@@ -451,6 +472,60 @@ const server=createServer((req,res)=>{
  const authorization=String(req.headers.authorization||'');
  const scope=auditScopes.find(candidate=>authorization==='Bearer synthetic-'+candidate.key)||scopes[1];
  const tenant=String(req.headers['x-phantomforce-business']||u.searchParams.get('tenant_id')||scope.tenant),entry={path:u.pathname,method:req.method,tenant,at:Date.now(),fixture:'unavailable'};calls.push(entry);
+ if(documentInvoiceReview&&scope.tenant===workflowTenant&&tenant===workflowTenant){
+   const scoped=req.headers['x-phantomforce-business']===tenant&&
+     req.headers['x-phantomforce-session']==='synthetic-'+scope.key;
+   const canManage=scope.orgRole!=='member';
+   const forbidden=()=>json(403,{ok:false,error:'synthetic_invoice_review_role_required'});
+   if(u.pathname==='/api/finance/ledger'&&req.method==='GET'){
+     if(!canManage||u.searchParams.get('tenant_id')!==tenant)return forbidden();
+     return json(200,{ok:true,tenant_id:tenant,document:{tenantId:tenant,version:1,transactions:[]}});
+   }
+   if(u.pathname==='/api/invoices'&&req.method==='GET'){
+     if(!canManage||!scoped||u.searchParams.get('tenant_id')!==tenant)return forbidden();
+     entry.fixture='document-review-invoices-read';
+     return json(200,{ok:true,tenant_id:tenant,tenantId:tenant,version:savedDocumentInvoice?2:1,
+       invoices:savedDocumentInvoice?[savedDocumentInvoice]:[]});
+   }
+   if(u.pathname==='/api/invoices'&&req.method==='POST'){
+     if(!canManage||!scoped)return forbidden();
+     let raw='';
+     req.on('data',chunk=>{raw+=chunk;});
+     req.on('end',()=>{
+       try{
+         const body=JSON.parse(raw),invoice=body.invoice;
+         assert.equal(body.tenant_id,tenant);
+         assert.match(body.idempotencyKey,/^[0-9a-f-]{36}$/u);
+         assert.equal(savedDocumentInvoice,null,'Only one explicit document draft is saved');
+         assert.equal(invoice.status,'draft');
+         assert.equal(invoice.source,'document_analysis');
+         assert.equal(invoice.clientName,documentInvoice.client);
+         assert.equal(invoice.issueDate,documentInvoice.issueDate);
+         assert.equal(invoice.dueDate,documentInvoice.dueDate);
+         assert.equal(invoice.currency,documentInvoice.currency);
+         assert.ok(invoice.notes.includes(documentInvoice.name));
+         assert.ok(invoice.notes.includes(documentInvoice.reference));
+         assert.equal(invoice.clientContactId,undefined);
+         assert.equal(invoice.projectId,undefined);
+         assert.deepEqual(invoice.lineItems,documentInvoice.lineItems.map(({amountMinor,...line})=>line));
+         const lineItems=invoice.lineItems.map(line=>({...line,amountMinor:Math.round(line.quantity*line.unitPriceMinor)}));
+         const subtotalMinor=lineItems.reduce((sum,line)=>sum+line.amountMinor,0);
+         const taxMinor=Math.round(subtotalMinor*invoice.taxRatePct/100);
+         const totalMinor=subtotalMinor+taxMinor-invoice.discountMinor;
+         assert.equal(totalMinor,15000);
+         savedDocumentInvoice={...invoice,id:documentInvoiceSavedId,number:'INV-NATIVE-DOC-01',tenantId:tenant,
+           lineItems,subtotalMinor,taxMinor,totalMinor,updatedAt:'2026-12-12T15:00:00.000Z'};
+         entry.fixture='document-review-explicit-invoice-saved';
+         json(200,{ok:true,tenant_id:tenant,invoice:savedDocumentInvoice,created:true,
+           document:{tenantId:tenant,version:2,invoices:[savedDocumentInvoice]}});
+       }catch(error){
+         protocolErrors.push(error.message);
+         json(400,{ok:false,error:'synthetic_document_invoice_invalid'});
+       }
+     });
+     return;
+   }
+ }
  if(unbilledWorkQueue&&scope.tenant===workflowTenant&&tenant===workflowTenant){
    const scoped=req.headers['x-phantomforce-business']===workflowTenant&&
      req.headers['x-phantomforce-session']==='synthetic-'+scope.key;
@@ -1958,7 +2033,7 @@ async function auditState(){return evaluate('(()=>{'+visibleCode+"const root=doc
 try{
  const profile=path.join(artifacts,'browser-profile');mkdirSync(profile);browser=spawn(chromePath,['--headless=new','--remote-debugging-port=0','--remote-allow-origins=*','--user-data-dir='+profile,'--disable-gpu','--disable-extensions','--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check','about:blank'],{windowsHide:true,stdio:'ignore'});const portFile=path.join(profile,'DevToolsActivePort');for(let i=0;i<100&&!existsSync(portFile);i++)await pause(80);assert.ok(existsSync(portFile));const debug='http://127.0.0.1:'+readFileSync(portFile,'utf8').split('\n')[0],target=await fetch(debug+'/json/new?about:blank',{method:'PUT'}).then(r=>r.json());cdp=connect(target.webSocketDebuggerUrl);await cdp.send('Page.enable');await cdp.send('Runtime.enable');await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*'}]});await cdp.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
  const seed="(()=>{if(location.pathname!=='/app/index.html')return;const key=new URLSearchParams(location.search).get('auditScope'),scope="+JSON.stringify(auditScopes)+".find(s=>s.key===key);if(!scope)return;localStorage.clear();sessionStorage.clear();localStorage.setItem('pf.session.v3',JSON.stringify({role:'admin',name:'Isolated audit owner',label:'Synthetic workspace audit',ws:scope.tenant,sessionId:'synthetic-'+key,database:true,orgId:scope.tenant,orgRole:scope.orgRole||'owner',workspaceProfile:'business',businessProfile:scope.profile,isSuperAdmin:scope.operator,canManageAccess:scope.operator,memberships:[{orgId:scope.tenant,orgName:scope.operator?'PhantomForce':'ChicagoShots',role:scope.orgRole||'owner'}]}));sessionStorage.setItem('pf.live.sessionToken.v1','synthetic-'+key);window.__auditPrompts=[];window.prompt=message=>{__auditPrompts.push(String(message));return null};window.confirm=()=>false;window.open=()=>null;const realFetch=window.fetch.bind(window);window.fetch=(input,init)=>{const url=new URL(typeof input==='string'?input:input.url,location.href);if(url.origin!==location.origin)return Promise.resolve(new Response('{\"ok\":false}',{status:503,headers:{'content-type':'application/json'}}));return realFetch(input,init)};})();";
- await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff||calendarProjectDraft||projectAccountingRoundTrip||unbilledWorkQueue)?`;(()=>{
+ await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff||calendarProjectDraft||projectAccountingRoundTrip||unbilledWorkQueue||documentInvoiceReview)?`;(()=>{
    const RealDate=window.Date, instant=RealDate.parse(${JSON.stringify(studioSchedule?scheduleClock:(projectCalendarHandoff||calendarProjectDraft)?handoffClock:'2026-12-13T05:30:00.000Z')});
    window.Date=new Proxy(RealDate,{
      apply:()=>new RealDate(instant).toString(),
@@ -2707,6 +2782,107 @@ try{
   assert.ok(calls.slice(before).filter(call=>call.path.includes('/project-booking')||call.path.includes('/project-handoff')||call.path==='/api/business-workspaces/records')
     .every(call=>call.method==='GET'),'Opening a saved request and its linked project only reads workspace records');
  }
+ if(documentInvoiceReview)for(const width of [390,1440]){
+  const owner=scopes[0].key,member=firstProjectMember.key;
+  const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
+  const click=selector=>evaluate(node(selector)+'.click()');
+  const open=(identity,scenario,page='phantomai')=>cdp.send('Page.navigate',{
+    url:origin+'/app/index.html?auditScope='+identity+'&invoiceReview='+scenario+'-'+width+'#page/'+page,
+  });
+  const chat="location.hash==='#page/phantomai'";
+  const accounting="location.hash==='#page/money'";
+  const chatForm='[data-phantomai-chat-form]';
+  const picker=chatForm+' input[type=file]';
+  const review='[data-invoice-create]';
+  const composer='[data-invoice-document-review]';
+  const field=name=>node(composer+' [name="'+name+'"]');
+  const saved='[data-saved-invoice="'+documentInvoiceSavedId+'"]';
+  const before=calls.length,beforeErrors=pageErrors.length;
+  const financeWrites=()=>calls.slice(before).filter(call=>call.method!=='GET'&&
+    (call.path.startsWith('/api/invoices')||call.path.startsWith('/api/finance/')));
+  const upload=async(name,source,expectedMessage='I found invoice details.',prompt='')=>{
+    await until(chat+'&&'+node(picker),'PhantomBot opens with the native attachment picker');
+    await evaluate('(()=>{const files=new DataTransfer();files.items.add(new File(['+JSON.stringify(source)+'],'+
+      JSON.stringify(name)+',{type:"text/plain"}));const input='+node(picker)+
+      ';input.files=files.files;input.dispatchEvent(new Event("change",{bubbles:true}));})()');
+    await until(node('[data-att-id]')+'?.textContent.includes('+JSON.stringify(name)+')&&!'+node('[data-att-id] i'),
+      'The native attachment parser reads the uploaded text');
+    if(prompt)await evaluate(node(chatForm+' textarea')+'.value='+JSON.stringify(prompt));
+    await evaluate(node(chatForm)+'.requestSubmit()');
+    await until(node('[data-phantomai-chat-log]')+'?.textContent.includes('+JSON.stringify(expectedMessage)+')&&'+
+      node(chatForm+' button[type=submit]:not([data-phantombot-stop])'),
+      'PhantomBot renders the upload analysis without an invoice write');
+  };
+  savedDocumentInvoice=null;
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await open(owner,'standard','money');
+  const ordinaryComposer='[data-invoice-composer]';
+  const newInvoice='[data-act=invoice-compose]:not(:disabled)';
+  await until(accounting+'&&'+node(newInvoice),'The standard native invoice action remains available');
+  await click(newInvoice);
+  await until(node(ordinaryComposer+' form'));
+  assert.equal(await evaluate(node(ordinaryComposer+' [name=currency]')+'.value'),'USD',
+    'The standard invoice draft retains its usual default currency');
+  assert.ok(await evaluate(node(ordinaryComposer+' [name=issueDate]')+'.value&&!'+node(composer)),
+    'Ordinary drafts retain their date default and never become a document review');
+  assert.deepEqual(financeWrites(),[]);
+  await open(owner,'known');
+  await upload(documentInvoice.name,namedDocumentInvoiceText,'I found invoice details.',
+    'Use the Accounting API to review this invoice');
+  await until(node(review)+'?.textContent.trim()==="Review invoice draft"','A readable invoice offers explicit review in Accounting');
+  assert.deepEqual(financeWrites(),[]);
+  await click(review);
+  await until(accounting+'&&'+field('issueDate')+
+    '?.value==='+JSON.stringify(documentInvoice.issueDate),'The native Accounting editor opens with the historical invoice date');
+  assert.equal(await evaluate(field('dueDate')+'.value'),documentInvoice.dueDate);
+  assert.equal(await evaluate(field('currency')+'.value'),documentInvoice.currency);
+  assert.ok(await evaluate(field('notes')+'.value.includes('+JSON.stringify(documentInvoice.reference)+')&&'+
+    field('notes')+'.value.includes('+JSON.stringify(documentInvoice.name)+')'));
+  const itemRows='[data-invoice-document-review] [data-invoice-line]';
+  assert.deepEqual(await evaluate('[...document.querySelectorAll('+JSON.stringify(itemRows)+')].map(row=>[row.querySelector("[name=description]").value,'+
+    'Number(row.querySelector("[name=quantity]").value),Number(row.querySelector("[name=unitPrice]").value)])'),
+    documentInvoice.lineItems.map(row=>[row.description,row.quantity,row.unitPriceMinor/100]));
+  assert.deepEqual(financeWrites(),[],'The upload, inspection and Accounting handoff write no invoice');
+  assert.equal((await auditState()).overflow,0);
+  results.push({scope:owner,width,route:'document-invoice-review',health:'passed',screenshot:await capture('document-invoice-review-'+width)});
+  await evaluate(node(composer+' [data-invoice-draft]')+'.requestSubmit()');
+  await until(accounting+'&&'+node(saved)+'?.open','Explicit Save records and opens the saved native invoice');
+  assert.deepEqual(financeWrites().map(call=>call.fixture),['document-review-explicit-invoice-saved']);
+  assert.ok(await evaluate(node(saved)+'.textContent.includes("Saved source: Document analysis")'));
+  await evaluate('history.back()');
+  await until(chat+'&&'+node(review+':not(:disabled)'), 'Back restores the same scoped PhantomBot invoice review');
+  await click(review);
+  await until(accounting+'&&'+node(saved)+'?.open&&!'+node(composer),
+    'Reopening the same analysis uses the saved invoice instead of composing another draft');
+  assert.deepEqual(financeWrites().map(call=>call.fixture),['document-review-explicit-invoice-saved']);
+
+  await open(owner,'unknown');
+  await upload(incompleteDocumentInvoice.name,incompleteDocumentInvoice.text);
+  await until(node(review)+'?.textContent.trim()==="Review invoice draft"');
+  await click(review);
+  await until(accounting+'&&'+field('issueDate'),'Incomplete source still opens a review for the owner');
+  for(const name of ['issueDate','dueDate','currency']){
+    assert.equal(await evaluate(field(name)+'.value'),'','Unknown '+name+' stays blank for explicit review');
+  }
+  assert.equal(await evaluate(node(composer+' [data-invoice-draft]')+'.checkValidity()'),false);
+  assert.deepEqual(financeWrites().map(call=>call.fixture),['document-review-explicit-invoice-saved']);
+  results.push({scope:owner,width,route:'document-invoice-incomplete-review',health:'passed',
+    screenshot:await capture('document-invoice-incomplete-review-'+width)});
+
+  const beforeMember=calls.length;
+  await open(member,'member');
+  await upload(documentInvoice.name,namedDocumentInvoiceText,'Owner or admin access is required to review an invoice draft');
+  assert.ok(await evaluate('!'+node(review)+'||'+node(review)+'?.disabled||'+node(review)+'?.getAttribute("aria-disabled")==="true"'),
+    'The member receives no usable invoice review action');
+  assert.ok(await evaluate(chat+'&&!'+node(composer)));
+  assert.ok(calls.slice(beforeMember).every(call=>!call.path.startsWith('/api/invoices')),
+    'Member document analysis never enters the invoice API');
+  assert.ok(!calls.slice(before).some(call=>call.method==='POST'&&
+    /^\/phantom-ai\/(?:hermes\/chat|hermes-acp\/sessions|chat)/u.test(call.path)),
+    'Invoice attachments are reviewed locally without a model prompt');
+  assert.deepEqual(financeWrites().map(call=>call.fixture),['document-review-explicit-invoice-saved']);
+  assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+ }
  if(unbilledWorkQueue)for(const width of [390,1440]){
   const scope=scopes[0].key,member=firstProjectMember.key;
   const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
@@ -3399,7 +3575,7 @@ try{
   assert.ok(await evaluate('window.__legacyRouteBody===document.querySelector("[data-workspace-page-body]")'),'Legacy route normalization must not cause repeated remounts');
   const state=await auditState();assert.ok(state.bodyLength>60&&state.overflow===0);results.push({scope:scope.key,width,route:'legacy-bookings',destination:expected,health:'rendered',...state,screenshot:await capture(scope.key+'-'+width+'-legacy-bookings')});
  }
- if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue)for(const scope of inventory)for(const width of[1440,390]){
+ if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview)for(const scope of inventory)for(const width of[1440,390]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key});await until("!document.querySelector('[data-phantom]')?.hidden&&document.querySelectorAll('[data-nav-id]').length>0",'Shell did not open: '+scope.key);await pause(850);
   const nav=await evaluate("(()=>{const seen=new Set();return [...document.querySelectorAll('.sidebar [data-nav-id]')].filter(e=>!e.disabled&&!e.hasAttribute('aria-disabled')&&!seen.has(e.dataset.navId)&&seen.add(e.dataset.navId)).map(e=>({id:e.dataset.navId,label:e.textContent.trim()}));})()");writeFileSync(path.join(artifacts,scope.key+'-'+width+'-nav.json'),JSON.stringify(nav,null,2));console.log(JSON.stringify({progress:'inventory',scope:scope.key,width,routes:nav.map(n=>n.id),fixtureOnly:true}));
   for(const [index,item]of nav.entries()){

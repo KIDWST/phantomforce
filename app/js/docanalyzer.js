@@ -165,21 +165,173 @@ export function parseDocument(text = "") {
   return { vendor, dateText, total, currency, lineItems, isInvoiceLike, taxRatePct, lineCount: lines.length, charCount: clean.length };
 }
 
+const INVOICE_NUMBER = /^invoice\s*(?:number\b|no\.?(?=[\s:]|$)|#)/iu;
+const INVOICE_ISSUE_DATE = /^(?:issue(?:d)? date|invoice date|date issued|issued on)\b/iu;
+const INVOICE_DUE_DATE = /^(?:due date|payment due(?: date)?|due on)\b/iu;
+const INVOICE_RECIPIENT = /^(?:bill(?:ed)? to)\b/iu;
+const INVOICE_CURRENCY = /^(?:invoice currency|currency)\b/iu;
+const INVOICE_TOTAL = /^(?:(?:grand|invoice) )?total(?: amount)?(?=\s*$|\s*:|\s+(?:[a-z]{3}\s+)?[$€£¥-]?\s*\d)/iu;
+const INVOICE_TAX = /^(?:tax(?: rate)?|vat(?: rate)?|gst(?: rate)?)(?=\s*$|\s*:|\s+\d)/iu;
+const INVOICE_HEADING = /^(?:(?:tax|commercial) )?invoice\s*:?\s*$/iu;
+const OTHER_FINANCIAL_HEADING = /^(?:(?:payment|purchase|sales|tax) )?receipt\b|^(?:(?:sales|price) )?(?:quote|estimate)\b|^(?:pro forma invoice|credit note|order confirmation)\b/iu;
+const INVOICE_LINE_METADATA = /^(?:invoice|bill(?:ed)? to|ship to|client|customer|from|vendor|seller|address|phone|e-?mail|date|issued|payment|paid|receipt|reference|order|purchase order|p\.?o\.?|currency|terms|total|subtotal|balance|amount due|tax|gst|vat|discount|change|deposit|cash|card|remit|bank|thank you)\b/iu;
+const safeReviewText = /^[^\p{Cc}\p{Cf}]+$/u;
+const monthNames = "jan feb mar apr may jun jul aug sep oct nov dec".split(" ");
+const currencyCodes = new Set(typeof Intl.supportedValuesOf === "function" ? Intl.supportedValuesOf("currency") : ["USD", "CAD", "EUR", "GBP"]);
+const maxInvoiceMinor = 100_000_000_000;
+
+function labeledInvoiceValues(lines, label) {
+  return lines.flatMap((line, index) => {
+    const match = label.exec(line);
+    if (!match) return [];
+    const value = line.slice(match[0].length).replace(/^\s*[:,#]?\s*/u, "").trim();
+    return [value || lines[index + 1] || ""];
+  });
+}
+
+function oneInvoiceValue(values, parse) {
+  const parsed = values.map(parse);
+  return parsed.length && parsed.every(value => value != null && value !== "" && value === parsed[0]) ? parsed[0] : null;
+}
+
+function invoiceDate(value) {
+  const validDate = (year, month, day) => {
+    if (year === "0000") return null;
+    const normalized = [year, String(month).padStart(2, "0"), String(day).padStart(2, "0")].join("-");
+    const date = new Date(normalized + "T00:00:00Z");
+    return Number.isFinite(date.getTime()) && date.toISOString().slice(0, 10) === normalized ? normalized : null;
+  };
+  const iso = /^(\d{4})-(\d{2})-(\d{2})$/u.exec(value);
+  if (iso) return validDate(iso[1], iso[2], iso[3]);
+  const numeric = /^(\d{1,2})[./-](\d{1,2})[./-](\d{4})$/u.exec(value);
+  if (numeric) {
+    const first = validDate(numeric[3], numeric[1], numeric[2]);
+    const second = validDate(numeric[3], numeric[2], numeric[1]);
+    return first && second && first !== second ? null : first || second;
+  }
+  const monthFirst = /^([a-z]{3,9})\.?\s+(\d{1,2}),?\s+(\d{4})$/iu.exec(value);
+  const dayFirst = /^(\d{1,2})\s+([a-z]{3,9})\.?\s+(\d{4})$/iu.exec(value);
+  if (!monthFirst && !dayFirst) return null;
+  const name = (monthFirst?.[1] ?? dayFirst[2]).toLowerCase();
+  const month = monthNames.indexOf(name.slice(0, 3)) + 1;
+  const fullMonth = month && new Intl.DateTimeFormat("en", { month: "long", timeZone: "UTC" })
+    .format(new Date(Date.UTC(2000, month - 1)));
+  if (!month || ![monthNames[month - 1], fullMonth.toLowerCase(), ...(month === 9 ? ["sept"] : [])].includes(name)) return null;
+  return validDate(monthFirst?.[3] ?? dayFirst[3], month, monthFirst?.[2] ?? dayFirst[1]);
+}
+
+function invoiceMoney(value) {
+  const match = /^(?:([a-z]{3})\s*)?[$€£¥]?\s*(-?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d{1,2})?)(?:\s+([a-z]{3}))?$/iu.exec(value);
+  if (!match) return null;
+  const currencies = [match[1], match[3]].filter(Boolean).map(code => code.toUpperCase());
+  if (currencies.some(code => !currencyCodes.has(code))) return null;
+  const amount = match[2].replaceAll(",", "");
+  const [whole, fraction = ""] = amount.replace("-", "").split(".");
+  const minor = (Number(whole) * 100 + Number(fraction.padEnd(2, "0"))) * (amount.startsWith("-") ? -1 : 1);
+  return Number.isSafeInteger(minor) && Math.abs(minor) <= maxInvoiceMinor ? { minor, currencies } : null;
+}
+
+const MAX_INVOICE_REVIEW_ITEMS = 100;
+
+function invoiceReviewItems(lines) {
+  const rows = [];
+  for (const line of lines) {
+    if (rows.length > MAX_INVOICE_REVIEW_ITEMS) break;
+    if (line.length > 240 || INVOICE_TOTAL.test(line) || INVOICE_LINE_METADATA.test(line) ||
+        /\b(?:description|qty)\s+(?:qty|quantity|unit price)\b/iu.test(line)) continue;
+    const columns = line.split(/\s*\|\s*|\t+/u);
+    if (columns.length === 4) {
+      const [description, rawQuantity, rawPrice, rawTotal] = columns.map(value => value.trim());
+      const quantity = Number(rawQuantity), price = invoiceMoney(rawPrice), total = invoiceMoney(rawTotal);
+      if (price && total && /^\d+(?:\.\d{1,2})?$/u.test(rawQuantity) && quantity >= .01 && quantity <= 100_000 &&
+          description.length >= 2 && description.length <= 180 && safeReviewText.test(description) &&
+          Math.round(quantity * price.minor) === total.minor) {
+        rows.push({ description, quantity, unitPrice: price.minor / 100, currencies: [...price.currencies, ...total.currencies] });
+      }
+      continue;
+    }
+    for (const separator of line.matchAll(/\s+/gu)) {
+      const price = invoiceMoney(line.slice(separator.index + separator[0].length));
+      if (!price) continue;
+      const label = line.slice(0, separator.index).trim();
+      const quantityLabel = /^(.*?)\s+[x×]\s*(\d+(?:\.\d{1,2})?)\s*@$/iu.exec(label);
+      const description = (quantityLabel?.[1] || label).replace(/[:–—-]\s*$/u, "").trim();
+      const quantity = quantityLabel ? Number(quantityLabel[2]) : 1;
+      if (description.length >= 2 && description.length <= 180 && safeReviewText.test(description) &&
+          /\p{L}/u.test(description) && !/\s\d+(\.\d+)?\s*$/u.test(description) &&
+          quantity >= .01 && quantity <= 100_000) {
+        rows.push({ description, quantity, unitPrice: price.minor / 100, currencies: price.currencies });
+      }
+      break;
+    }
+  }
+  return rows;
+}
+
+/** Best-effort evidence for review. This does not create or issue an invoice. */
+export function parseInvoiceReview(text = "", originalName = "") {
+  const lines = String(text).slice(0, 20_000).split(/\r\n?|\n/u).map(line => line.trim()).filter(Boolean);
+  const numbers = labeledInvoiceValues(lines, INVOICE_NUMBER);
+  const number = oneInvoiceValue(numbers,
+    value => /^[\p{L}\p{N}][\p{L}\p{N} ._/-]{0,79}$/u.test(value) ? value : null);
+  const billTo = labeledInvoiceValues(lines, INVOICE_RECIPIENT);
+  const issueDates = labeledInvoiceValues(lines, INVOICE_ISSUE_DATE);
+  const dueDates = labeledInvoiceValues(lines, INVOICE_DUE_DATE);
+  const totalValues = labeledInvoiceValues(lines, INVOICE_TOTAL);
+  const heading = lines.slice(0, 12);
+  const hasInvoiceEvidence = heading.some(line => INVOICE_HEADING.test(line)) ||
+    (number && issueDates.length && (billTo.length || dueDates.length || totalValues.length));
+  if (!hasInvoiceEvidence || (numbers.length > 1 && !number) ||
+      heading.some(line => OTHER_FINANCIAL_HEADING.test(line))) return null;
+
+  const rows = invoiceReviewItems(lines);
+  const totalMinor = oneInvoiceValue(totalValues, value => invoiceMoney(value)?.minor);
+  if (!rows.length && totalMinor === null) return null;
+  const explicitCurrency = labeledInvoiceValues(lines, INVOICE_CURRENCY).map(value => value.toUpperCase());
+  const allCurrency = new Set([...explicitCurrency, ...rows.flatMap(row => row.currencies),
+    ...totalValues.flatMap(value => invoiceMoney(value)?.currencies || [])]);
+  const currency = [...allCurrency][0];
+  const clientName = oneInvoiceValue(billTo, value =>
+    value.length <= 160 && safeReviewText.test(value) && /\p{L}/u.test(value) &&
+    ![INVOICE_NUMBER, INVOICE_ISSUE_DATE, INVOICE_DUE_DATE, INVOICE_CURRENCY, INVOICE_TOTAL].some(label => label.test(value)) &&
+    !/^(?:\d{4}-\d{2}-\d{2}|https?:\/\/)|(?:\p{Sc}|\b[A-Z]{3})\s*\d[\d,.]*\s*$/u.test(value) ? value : null);
+  const taxRatePct = oneInvoiceValue(labeledInvoiceValues(lines, INVOICE_TAX), value => {
+    const match = /^(\d{1,3}(?:\.\d{1,2})?)\s*%$/u.exec(value);
+    return match && Number(match[1]) <= 100 ? Number(match[1]) : null;
+  });
+  const basename = String(originalName).split(/[/\\]/u).at(-1)?.trim();
+  const fileName = basename && basename.length <= 180 && safeReviewText.test(basename) ? basename : "";
+  const notes = [number ? "Original invoice number: " + number : "", fileName ? "Source file: " + fileName : ""].filter(Boolean).join("\n");
+  return {
+    clientName: clientName || "", issueDate: oneInvoiceValue(issueDates, invoiceDate) || "",
+    dueDate: oneInvoiceValue(dueDates, invoiceDate) || "",
+    currency: allCurrency.size === 1 && currencyCodes.has(currency) ? currency : "",
+    lineItems: rows.slice(0, MAX_INVOICE_REVIEW_ITEMS)
+      .map(({ description, quantity, unitPrice }) => ({ description, quantity, unitPrice })),
+    ...(rows.length > MAX_INVOICE_REVIEW_ITEMS ? { itemLimitReached: true } : {}),
+    taxRatePct: taxRatePct ?? "", notes,
+    ...(fileName ? { fileName } : {}), ...(number ? { invoiceNumber: number } : {}),
+    ...(totalMinor !== null ? { sourceTotalMinor: totalMinor } : {}),
+  };
+}
+
 /* Best-effort text pull from a PDF: works for uncompressed text streams; many
    modern PDFs compress content, in which case we honestly report that. */
+function pdfStrings(source) {
+  return [...source.matchAll(/\(((?:\\.|[^()\\])*)\)/gu)]
+    .map(match => match[1].replace(/\\([()\\])/gu, "$1")).filter(value => /[a-z0-9]/iu.test(value));
+}
+
 async function pdfText(file) {
   try {
     const buf = new Uint8Array(await readAsArrayBuffer(file));
     let ascii = "";
     for (let i = 0; i < buf.length; i++) { const c = buf[i]; ascii += c >= 32 && c < 127 ? String.fromCharCode(c) : c === 10 ? "\n" : " "; }
-    // pull text between parentheses in BT/ET text objects, and Tj/TJ strings
-    const chunks = [];
-    const re = /\(((?:\\.|[^()\\])*)\)/g;
-    let m;
-    while ((m = re.exec(ascii))) { const t = m[1].replace(/\\([()\\])/g, "$1"); if (/[a-z0-9]/i.test(t)) chunks.push(t); }
-    const text = chunks.join(" ").replace(/\s{2,}/g, " ").trim();
-    return text.length > 40 ? text : "";
-  } catch { return ""; }
+    const text = pdfStrings(ascii).join(" ").replace(/\s{2,}/gu, " ").trim();
+    const invoiceText = [...ascii.matchAll(/\bBT\b([\s\S]*?)\bET\b/gu)]
+      .flatMap(match => pdfStrings(match[1])).join("\n");
+    return { text: text.length > 40 ? text : "", invoiceText };
+  } catch { return { text: "", invoiceText: "" }; }
 }
 
 /* ---- top-level analyze --------------------------------------------------- */
@@ -204,10 +356,10 @@ export async function analyzeFile(file) {
   }
 
   if (kind === "text" || kind === "pdf") {
-    let text = "";
-    if (kind === "text") text = await readAsText(file);
-    else text = await pdfText(file);
+    const pdf = kind === "pdf" ? await pdfText(file) : null;
+    const text = pdf ? pdf.text : await readAsText(file);
     const parsed = text ? parseDocument(text) : null;
+    const documentInvoiceReview = parseInvoiceReview(pdf ? pdf.invoiceText : text, file.name);
     const findings = [];
     let invoiceDraft = null;
     let summary = "";
@@ -233,7 +385,7 @@ export async function analyzeFile(file) {
     } else {
       summary = "Empty or unreadable document.";
     }
-    return { ...base, text: text.slice(0, 20000), parsed, findings, summary, invoiceDraft };
+    return { ...base, text: text.slice(0, 20000), parsed, findings, summary, invoiceDraft, documentInvoiceReview };
   }
 
   // other file kinds — metadata only
