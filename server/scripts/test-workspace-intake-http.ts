@@ -12,11 +12,11 @@ import { registerOperationsInboxRoutes } from "../src/business-workspaces/operat
 import { listOperationsInboxCategories } from "../src/business-workspaces/operations-inbox.js";
 import { registerAnalyticsSourceRoutes } from "../src/business-workspaces/analytics-source-routes.js";
 const temporary = await mkdtemp(join(tmpdir(), "pf-workspace-intake-http-")), root = join(temporary, "intake"), inboxRoot = join(temporary, "inbox"), analyticsRoot = join(temporary, "analytics"),
-  A = "hot-flash-docs", B = "gridiron-queens", C = "fixture-future-studio", sessionId = "fixture-intake-session-123456789", userId = "fixture-owner", origin = "https://app.phantomforce.online", app = Fastify();
+  A = "hot-flash-docs", B = "gridiron-queens", C = "fixture-future-studio", studio = "fixture-project-studio", sessionId = "fixture-intake-session-123456789", userId = "fixture-owner", origin = "https://app.phantomforce.online", app = Fastify();
 let clock = Date.parse("2026-11-29T20:00:00Z"), checks = 0, role = "owner", paid = true, membership = true, providerCalls = 0, sessionReads = 0, loseAfter = Infinity;
 const now = () => clock, equal = (actual: unknown, expected: unknown, message = "") => { assert.deepEqual(actual, expected, message); checks++; }, check = (value: unknown, message: string) => { assert.ok(value, message); checks++; };
 function session(): AccessSession { return { id: "db:" + sessionId, authSessionId: sessionId, userId, label: "Fixture", role: "client", canManageAccess: false, subscriptionActive: paid,
-  orgId: A, memberships: membership ? [A, B, C].map(orgId => ({ orgId, orgName: orgId, role })) : [] } as AccessSession; }
+  orgId: A, memberships: membership ? [A, B, C, studio].map(orgId => ({ orgId, orgName: orgId, role })) : [] } as AccessSession; }
 const loadCurrentSession = async (id: string) => { sessionReads++; if (sessionReads >= loseAfter) role = "member"; return id === sessionId ? session() : undefined; };
 const authorize = (request: { headers: Record<string, unknown> }, reply: { code: (code: number) => { send: (value: unknown) => unknown } }) => {
   if (request.headers["x-test-auth"] === "db") return session(); if (request.headers["x-test-auth"] === "legacy") return { ...session(), id: "legacy-api-key" };
@@ -38,6 +38,8 @@ try {
   const initial = await request("GET", settings); equal(initial.statusCode, 200, initial.body); equal(initial.json().form, null); equal((await request("POST", settings, { expectedVersion: 0, idempotencyKey: "http-create-key" }, A, "db", "https://attacker.test")).statusCode, 403);
   let response = await request("POST", settings, { expectedVersion: 0, idempotencyKey: "http-create-key" }); equal(response.statusCode, 201); let form = response.json().form;
   equal((await request("POST", settings, { expectedVersion: 0, idempotencyKey: "http-create-key" })).statusCode, 200);
+  equal((await request("POST", settings, { expectedVersion: 0, idempotencyKey: "http-create-key", preset: "studio-brief" })).statusCode, 409,
+    "Ordinary create receipts cannot be replayed as a preset");
   const publicPath = `/api/public/workspace-intake/${A}/${form.formId}`;
   equal((await request("GET", publicPath, undefined, A, "none")).statusCode, 404);
   response = await request("PATCH", settings, { expectedVersion: form.version, enabled: true, title: "Listener questions", intro: "Private questions and feedback" }); equal(response.statusCode, 200); form = response.json().form;
@@ -51,6 +53,44 @@ try {
   equal((await request("GET", genericPath.replace(C, "fixture-unowned-studio"), undefined, C, "none")).statusCode, 404);
   equal((await request("GET", genericPath.replace(C, A), undefined, A, "none")).statusCode, 404, "The random form ID cannot be routed into another workspace");
   equal((await request("POST", settings, { expectedVersion: 0, idempotencyKey: "unowned-brand-key" }, "fixture-unowned-studio")).statusCode, 403);
+
+  const studioCreate = { expectedVersion: 0, idempotencyKey: "studio-brief-create-key", preset: "studio-brief" };
+  equal((await request("POST", settings, { ...studioCreate, preset: "other" }, studio)).statusCode, 400);
+  response = await request("POST", settings, studioCreate, studio);
+  equal(response.statusCode, 201);
+  const studioForm = response.json().form;
+  equal([studioForm.title, studioForm.preset, studioForm.enabled, studioForm.allowedKinds], ["Project brief", "studio-brief", false, ["question"]]);
+  check(["project", "deliverables", "timing", "next decision"].every(field => studioForm.intro.includes(field)), "Studio form asks for the essentials of a project brief");
+  const studioPath = `/api/public/workspace-intake/${studio}/${studioForm.formId}`;
+  equal((await request("GET", studioPath, undefined, studio, "none")).statusCode, 404);
+  equal((await request("POST", studioPath + "/submissions", body(), studio, "none")).statusCode, 404);
+  response = await request("POST", settings, studioCreate, studio);
+  equal([response.statusCode, response.json().form.formId], [200, studioForm.formId]);
+  equal((await request("POST", settings, { expectedVersion: 0, idempotencyKey: studioCreate.idempotencyKey }, studio)).statusCode, 409,
+    "Preset create receipts cannot be replayed as an ordinary form");
+  equal((await request("PATCH", settings, { expectedVersion: 1, preset: "studio-brief", enabled: true }, studio)).statusCode, 400);
+  equal((await request("PATCH", settings, { expectedVersion: 1, enabled: true }, studio)).statusCode, 200);
+  response = await request("GET", studioPath, undefined, studio, "none");
+  equal(response.statusCode, 200);
+  equal(response.json().form, { title: studioForm.title, intro: studioForm.intro, preset: "studio-brief", allowedKinds: ["question"],
+    messageMaxLength: studioForm.messageMaxLength, privacy: studioForm.privacy });
+  const studioDocument = workspaceIntakeDocumentPath(studio, root), beforeWrongKinds = await readFile(studioDocument);
+  for (const kind of ["review", "concern"]) {
+    equal((await request("POST", studioPath + "/submissions", { ...body(), kind }, studio, "none")).statusCode, 400);
+  }
+  equal(await readFile(studioDocument), beforeWrongKinds, "Invalid kinds cannot create a private item or durable receipt");
+  const brief = { ...body(), message: "PRIVATE_INTAKE Studio portrait session, eight portraits, next Friday, select location." };
+  response = await request("POST", studioPath + "/submissions", brief, studio, "none");
+  equal(response.statusCode, 201);
+  const briefReceipt = response.json().receiptId;
+  const studioItems = (await request("GET", inbox, undefined, studio)).json().items.filter((row: { source: string }) => row.source === "hosted-intake");
+  equal(studioItems.map((row: { kind: string; categoryId: string }) => [row.kind, row.categoryId]), [["question", "questions"]],
+    "Studio briefs keep the canonical private inquiry subtype");
+  equal((await request("POST", studioPath + "/submissions", { ...brief, kind: "review" }, studio, "none")).statusCode, 409);
+  equal((await request("PATCH", settings, { expectedVersion: 2, enabled: false }, studio)).statusCode, 200);
+  response = await request("POST", studioPath + "/submissions", brief, studio, "none");
+  equal([response.statusCode, response.json().receiptId], [200, briefReceipt], "A paused preset form still recovers its committed receipt");
+
   const beforeHoneypot = await readFile(workspaceIntakeDocumentPath(A, root)); response = await request("POST", publicPath + "/submissions", { ...body(), website: "filled trap" }, A, "none");
   equal([response.statusCode, response.json().received, response.json().receiptId], [202, false, undefined]); check((await readFile(workspaceIntakeDocumentPath(A, root))).equals(beforeHoneypot), "Honeypot returns no fabricated durable receipt or stored item");
   equal((await request("POST", publicPath + "/submissions", body(), A, "none", "https://attacker.test")).statusCode, 403);

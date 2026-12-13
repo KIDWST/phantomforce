@@ -1,11 +1,11 @@
 /* Shared account access on the canonical app. Choosing Admin changes the
    sign-in destination, never the account's server-verified authority. */
-import { ctx, session, ownerLogin } from "./store.js?v=phantom-live-20261212-308";
+import { ctx, session, ownerLogin } from "./store.js?v=phantom-live-20261212-309";
 import {
   fetchAuthConfig, databaseLogin, databaseLogout, databaseSignup,
   databaseForgotUsername, databaseForgotPassword, databaseResetPassword,
   databaseAcceptInvitation, databaseVerify2fa,
-} from "./orgs.js?v=phantom-live-20261212-308";
+} from "./orgs.js?v=phantom-live-20261212-309";
 
 const esc = value => String(value ?? "").replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
 export const hasPlatformAdminAccess = account => account?.role === "admin"
@@ -96,6 +96,7 @@ export function mountAccountAccessGate({ card, gate, onEnter, workspaceProfileCh
       resetToken: linkTokens.reset,
       inviteToken: linkTokens.invite,
     };
+    let newPilotAccount = null;
     const clearLinkTokens = () => {
       linkTokens.reset = ""; linkTokens.invite = "";
       state.resetToken = ""; state.inviteToken = "";
@@ -115,9 +116,14 @@ export function mountAccountAccessGate({ card, gate, onEnter, workspaceProfileCh
         render();
         throw new Error("This account does not have PhantomForce admin access. Use Customer sign-in or your administrator account.");
       }
+      const studioPilotIntake = Boolean(newPilotAccount && nextSession?.database === true
+        && !nextSession.isSuperAdmin && !nextSession.canManageAccess && nextSession.orgRole === "owner"
+        && nextSession.orgId === newPilotAccount.orgId
+        && String(nextSession.email || "").toLowerCase() === newPilotAccount.email);
+      newPilotAccount = null;
       ctx.session = nextSession;
       clearLinkTokens();
-      onEnter();
+      onEnter({ studioPilotIntake });
     };
     const render = () => {
       const adminIntent = internalAdmin || state.access === "admin";
@@ -187,6 +193,7 @@ export function mountAccountAccessGate({ card, gate, onEnter, workspaceProfileCh
           if (state.busy || button.disabled) return;
           clearLinkTokens();
           state.access = button.dataset.authAccess; state.mode = "signin"; state.challenge = null; state.message = "";
+          if (state.access === "admin") newPilotAccount = null;
           try {
             const url = new URL(location.href);
             if (state.access === "admin") url.searchParams.set("access", "admin");
@@ -197,7 +204,11 @@ export function mountAccountAccessGate({ card, gate, onEnter, workspaceProfileCh
         };
       });
       card.querySelectorAll("[data-auth-mode]").forEach((btn) => {
-        btn.onclick = () => { if (state.busy) return; clearLinkTokens(); state.mode = btn.dataset.authMode; state.challenge = null; state.message = ""; render(); };
+        btn.onclick = () => {
+          if (state.busy) return;
+          if (btn.dataset.authMode !== "signin" || state.mode === "2fa") newPilotAccount = null;
+          clearLinkTokens(); state.mode = btn.dataset.authMode; state.challenge = null; state.message = ""; render();
+        };
       });
       card.querySelectorAll('input[name="workspaceProfile"]').forEach((input) => {
         input.onchange = () => {
@@ -236,8 +247,9 @@ export function mountAccountAccessGate({ card, gate, onEnter, workspaceProfileCh
           await doEnter(await databaseVerify2fa(state.challenge, String(data.get("code") || "")));
         } else if (state.mode === "signup") {
           const workspaceProfile = normalizeWorkspaceProfile(String(data.get("workspaceProfile") || "business"));
+          const email = String(data.get("email") || "").trim();
           const signup = await databaseSignup({
-            email: String(data.get("email") || "").trim(),
+            email,
             username: String(data.get("username") || "").trim() || undefined,
             name: String(data.get("name") || "").trim() || undefined,
             organizationName: String(data.get("organizationName") || "").trim() || undefined,
@@ -246,6 +258,9 @@ export function mountAccountAccessGate({ card, gate, onEnter, workspaceProfileCh
             ...(studioPilot ? { signupSource: STUDIO_PILOT } : {}),
             ...(studioPilot && data.get("studioPilotContact") === "yes" ? { studioPilotContact: true } : {}),
           });
+          if (studioPilot && signup?.ok === true && typeof signup.orgId === "string" && signup.orgId) {
+            newPilotAccount = { email: email.toLowerCase(), orgId: signup.orgId };
+          }
           saveWorkspaceProfile(signup?.workspaceProfile || workspaceProfile);
           state.mode = "signin"; state.message = "Account created. Sign in with your new credentials."; render();
         } else if (state.mode === "forgot-user") {

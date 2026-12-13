@@ -1,4 +1,4 @@
-import { createIntakeWorkflowClient, newWorkflowRequestId } from './intake-workflow-client.js?v=phantom-live-20261212-308';
+import { createIntakeWorkflowClient, newWorkflowRequestId } from './intake-workflow-client.js?v=phantom-live-20261212-309';
 const mounted = new WeakMap();
 const esc = value => String(value ?? '').replace(/[&<>"']/gu, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const labels = { off: 'Off', enabled: 'Enabled', paused: 'Paused', attention: 'Needs attention', preparing: 'Finish enabling' };
@@ -12,12 +12,17 @@ export function renderIntakeWorkflows(root, options) {
   if (tenantId === 'occasionally-odd') { root.innerHTML = ''; return { active: () => false, refresh: async () => {}, focus: () => false, destroy() {} }; }
   const state = { metadata: null, error: '', notice: '', busy: '', preview: null, review: null, pause: '', pendingEnable: null, taskConfirm: null, pinnedRun: null }; let disposed = false, client, refreshing = null, observer, timer, epoch = 0, pendingFocus = null;
   const active = () => !disposed && root.isConnected && mounted.get(root) === controller && client?.active();
-  const controller = { active, refresh, focus, destroy() { if (disposed) return; disposed = true; clearInterval(timer); observer?.disconnect(); client?.destroy(); state.metadata = state.preview = state.review = state.pendingEnable = state.taskConfirm = state.pinnedRun = pendingFocus = null; root.innerHTML = ''; } };
+  const controller = { active, refresh, focus, reviewState, destroy() { if (disposed) return; disposed = true; clearInterval(timer); observer?.disconnect(); client?.destroy(); state.metadata = state.preview = state.review = state.pendingEnable = state.taskConfirm = state.pinnedRun = pendingFocus = null; root.innerHTML = ''; options.onReviewState?.(); } };
   mounted.set(root, controller);
   client = createIntakeWorkflowClient({ ...options, tenantId, isActive: () => !disposed && root.isConnected && (options.isActive?.() ?? true),
     onInvalidate: () => controller.destroy(), onAuthorizationError: status => { state.preview = state.review = state.metadata = null; if (root.isConnected) root.innerHTML = `<section class="business-panel intake-workflows"><h2>Workflow access changed</h2><p role="alert">${status === 401 ? 'Sign in again and reopen workflows.' : 'Reopen this workspace with current manager access.'}</p></section>`; } });
   timer = setInterval(() => { if (!active()) { controller.destroy(); return; } if (!state.busy) void refresh(); }, 30_000);
   if (typeof MutationObserver !== 'undefined') { observer = new MutationObserver(() => { if (!root.isConnected) controller.destroy(); }); observer.observe(root.ownerDocument.documentElement, { childList: true, subtree: true }); }
+  function reviewState(formId) {
+    const metadata = state.metadata;
+    if (!active() || state.error || !metadata?.canManage || !metadata.forms.some(form => form.formId === formId && form.enabled)) return 'unknown';
+    return metadata.workflows.some(workflow => workflow.state === 'enabled') ? 'ready' : 'inactive';
+  }
   function accept(metadata) {
     const before = state.metadata, signature = value => JSON.stringify([value?.counters, value?.workflows.map(row => [row.workflowId, row.state, row.revision]), value?.runs.map(row => [row.reviewActionId, row.state, row.taskRevision, row.taskStatus])]);
     state.metadata = metadata; if (!metadata.canManage) { state.preview = state.review = state.pendingEnable = state.taskConfirm = state.pinnedRun = null; state.pause = ''; }
@@ -45,8 +50,9 @@ export function renderIntakeWorkflows(root, options) {
     const target = run ? [...root.querySelectorAll('[data-workflow-source]')].find(button => button.dataset.workflowSource === run.reviewActionId) : root.querySelector('[data-intake-workflows]');
     if (target && target.tagName !== 'BUTTON') target.setAttribute('tabindex', '-1'); target?.focus({ preventScroll: true }); target?.scrollIntoView?.({ block: 'center', behavior: 'auto' });
   }
-  async function refresh() {
-    if (!active() || refreshing) return refreshing;
+  async function refresh({ afterCurrent = false } = {}) {
+    if (!active()) return;
+    if (refreshing) return afterCurrent ? refreshing.then(() => refresh()) : refreshing;
     const started = epoch;
     refreshing = (async () => { try { let metadata; for (let tries = 0; ; tries++) { try { metadata = await client.status(); break; } catch (error) { if (tries || error.status !== 409 || !active()) throw error; } } if (active() && started === epoch) { accept(metadata); state.error = ''; } }
       catch (error) { if (active() && started === epoch) { state.metadata = state.preview = state.review = null; state.error = error.message; } }
@@ -102,11 +108,12 @@ export function renderIntakeWorkflows(root, options) {
   }
   function paint() {
     if (!active()) return;
+    options.onReviewState?.();
     const focused = root.ownerDocument?.activeElement?.getAttribute?.('data-workflow-control'), metadata = state.metadata, c = metadata?.counters;
     root.innerHTML = `<section class="business-panel intake-workflows" data-intake-workflows aria-busy="${Boolean(refreshing || state.busy)}"><header class="iw-heading"><div><p class="business-eyebrow">Incoming work</p><h2>Every submission gets a next step.</h2><p>Create a follow-up task, review the original, and keep a saved internal decision.</p></div><button class="business-button" type="button" data-workflow-refresh data-workflow-control="refresh" ${state.busy ? 'disabled' : ''}>Refresh</button></header>
       ${state.error ? `<p class="iw-alert" role="alert">${esc(state.error)}</p>` : ''}${state.notice ? `<p class="iw-notice" role="status">${esc(state.notice)}</p>` : ''}
       <ol class="iw-steps" aria-label="Workflow steps"><li><span>01</span>Intake arrives</li><li><span>02</span>Review original</li><li><span>03</span>Handle follow-up</li></ol><div class="iw-counts">${[['New submissions', c?.received], ['Open follow-ups', c?.openTasks], ['Pending reviews', c?.pendingReviews], ['Marked handled', c?.handledTasks]].map(([label, value]) => `<div><strong>${number(value)}</strong><span>${label}</span></div>`).join('')}</div>${metadata ? `<p class="iw-detail">${number(c.tasksCreated)} follow-up tasks created · ${number(c.outcomes)} internal review outcomes. Review and follow-up status are recorded separately.</p>` : ''}
-      ${!metadata ? `<p class="iw-detail">${state.error ? 'Saved workflow state is unavailable.' : 'Checking saved workflow state…'}</p>` : !metadata.canManage ? '<p class="iw-detail">A workspace owner or administrator manages workflow setup and private reviews.</p>' : `${!metadata.forms.some(form => form.enabled) ? '<div class="iw-setup"><p>Enable your hosted intake form before this workflow can process new submissions.</p><button class="business-button" type="button" data-workflow-open-intake>Open intake settings</button></div>' : ''}${metadata.workflows.map(card).join('')}`}
+      ${!metadata ? `<p class="iw-detail">${state.error ? 'Saved workflow state is unavailable.' : 'Checking saved workflow state…'}</p>` : !metadata.canManage ? '<p class="iw-detail">A workspace owner or administrator manages workflow setup and private reviews.</p>' : `${!metadata.forms.some(form => form.enabled) ? '<div class="iw-setup"><p>Enable your hosted intake form before this workflow can process new submissions.</p><button class="business-button" type="button" data-workflow-open-intake>Open intake settings</button></div>' : ''}${metadata.workflows.map(card).join('')}${options.showFormLink && metadata.forms.some(form => form.enabled) ? '<button class="business-text-button" type="button" data-workflow-open-intake>Back to form settings</button>' : ''}`}
       ${metadata?.runs.length ? `<section class="iw-runs" aria-label="Workflow receipts"><h3>Tasks and reviews</h3>${runRows(metadata)}${metadata.runs.length > 20 ? `<p class="iw-detail">Showing ${state.pinnedRun ? 'the selected item and recent receipts' : 'recent receipts'} · 20 of ${metadata.runs.length} saved items.</p>` : ''}</section>` : ''}${preview()}<p class="iw-detail">Internal work, review receipts and manager-recorded follow-up status. This workflow sends and publishes nothing.</p></section>`;
     root.querySelector('[data-workflow-refresh]')?.addEventListener('click', () => void refresh());
     root.querySelector('[data-workflow-open-intake]')?.addEventListener('click', () => { if (active()) options.onOpenIntake?.(); });

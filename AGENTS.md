@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - Studio pilot brief setup (build309).** A newly verified pilot owner opens the existing intake settings after sign-in. The project brief preset starts paused. Form settings offer the share controls after verifying that intake and internal review are both enabled.
+
 - **December 12, 2026 - Studio pilot signup (build308).** The public studio pilot leads to a Basic trial. Organization settings shows pilot signup counts and explicit setup requests to verified platform admins.
 
 - **December 12, 2026 - Stripe webhook delivery.** The canonical app gateway forwards only the dedicated Stripe webhook POST to native signature verification, preserving its raw request body. The app registers raw capture before the webhook. Workspace owners and administrators can open Checkout or billing recovery after trial expiry. Verified payment events remain the authority for paid access.

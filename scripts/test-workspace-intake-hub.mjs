@@ -14,10 +14,17 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms)), formId = 'F
 let checks = 0, browser, cdp, origin;
 const check = (value, label) => { assert.ok(value, label); checks++; };
 const forms = new Map(['hot-flash-docs', 'gridiron-queens'].map(tenant => [tenant, { version: 1, enabled: false, title: 'Contact ' + tenant, intro: 'Fixture private intake' }]));
-const config = tenant => ({ ok: true, tenant_id: tenant, canManage: true, form: { ...forms.get(tenant), formId, shareUrl: `https://app.phantomforce.online/app/intake.html?workspace=${tenant}&form=${formId}`, submissionCount: 0, capacity: 1000, privacy: { text: 'Private to this workspace.' } } });
-const workflowMetadata = tenant => ({ ok: true, tenant_id: tenant, schemaVersion: 1, canManage: true, forms: [{ formId, enabled: forms.get(tenant).enabled }],
-  workflows: [{ workflowId: 'hosted_intake_followup', name: 'Review new intake submissions', recipe: 'hosted_intake_followup_v1', definitionVersion: 0, definitionDigest: 'a'.repeat(64), supported: true, state: 'off', revision: 0, activationId: null, canEnable: false, counters: { received: 0, tasksCreated: 0, pendingReviews: 0, outcomes: 0 }, lastRunAt: null }],
-  runs: [], counters: { received: 0, tasksCreated: 0, pendingReviews: 0, outcomes: 0 }, externalSend: false });
+const studioTenant = 'fixture-studio-trial';
+forms.set(studioTenant, null);
+let reviewState = 'off';
+const config = tenant => ({ ok: true, tenant_id: tenant, canManage: true, form: forms.get(tenant) ? { ...forms.get(tenant), formId, shareUrl: `https://app.phantomforce.online/app/intake.html?workspace=${tenant}&form=${formId}`, submissionCount: 0, capacity: 1000, privacy: { text: 'Private to this workspace.' } } : null });
+const workflowMetadata = tenant => {
+  const form = forms.get(tenant);
+  const state = tenant === studioTenant ? reviewState : 'off', activated = state !== 'off';
+  return { ok: true, tenant_id: tenant, schemaVersion: 1, canManage: true, forms: form ? [{ formId, enabled: form.enabled }] : [],
+    workflows: [{ workflowId: 'hosted_intake_followup', name: 'Review new intake submissions', recipe: 'hosted_intake_followup_v1', definitionVersion: activated ? 1 : 0, definitionDigest: 'a'.repeat(64), supported: true, state, revision: state === 'paused' ? 2 : activated ? 1 : 0, activationId: activated ? 'A'.repeat(43) : null, canEnable: Boolean(form?.enabled && state !== 'enabled'), counters: { received: 0, tasksCreated: 0, pendingReviews: 0, outcomes: 0 }, lastRunAt: null }],
+    runs: [], counters: { received: 0, tasksCreated: 0, pendingReviews: 0, outcomes: 0 }, externalSend: false };
+};
 const store = `export const currentWs=()=>qa.tenant;export const ctx={session:{database:true,sessionId:'fixture-session'}};export const session={token:()=>qa.token};export const store={state:{businessWorkItems:[]}};export const uid=()=> 'fixture-id';export const pushActivity=()=>{};`;
 const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app/phantom.css"><link rel="stylesheet" href="/app/business-workspaces.css"><style>body{margin:0;background:#090f15}main{padding:14px;max-width:900px;margin:auto;box-sizing:border-box}.business-form-footer{flex-wrap:wrap}</style></head><body><main id="mount"></main><script type="module">
 import{renderBusinessHub}from'/app/js/business-hub.js';
@@ -39,6 +46,18 @@ const server = createServer(async (req, res) => {
   if (req.headers.authorization !== 'Bearer fixture-only-login' || !forms.has(tenant)) return json(403, {});
   if (url.pathname === '/api/business-workspaces/records') { pendingRecords.push(() => json(200, { ok: true, tenant_id: tenant, canManage: true, records: [] })); return; }
   if (url.pathname === '/api/workforce/workflows/intake-review' && req.method === 'GET') return json(200, workflowMetadata(tenant));
+  if (tenant === studioTenant && req.method === 'POST') {
+    if (url.pathname === '/api/workforce/workflows/intake-review/enable' && body?.formId === formId && forms.get(tenant)?.enabled) {
+      reviewState = 'enabled'; return json(200, workflowMetadata(tenant));
+    }
+    if (url.pathname === '/api/workforce/workflows/intake-review/pause' && body?.activationId === 'A'.repeat(43)) {
+      reviewState = 'paused'; return json(200, workflowMetadata(tenant));
+    }
+    if (url.pathname === '/api/business-workspaces/intake' && !forms.get(tenant) && body?.preset === 'studio-brief') {
+      forms.set(tenant, { version: 1, enabled: false, title: 'Project brief', intro: 'Tell us about your project.', preset: 'studio-brief' });
+      return json(201, config(tenant));
+    }
+  }
   if (url.pathname !== '/api/business-workspaces/intake') return json(404, {});
   if (req.method === 'PATCH') {
     // Headers arrive now, receipt body later. This also exercises final scope
@@ -93,6 +112,27 @@ try {
   const writes = requests.filter(row => row.method === 'PATCH'); check(writes.length === 2 && writes.every(row => row.tenant === 'hot-flash-docs'), 'Old actions retain original tenant scope');
   const beforeDetached = requests.length; await evaluate(`qa.oldDetachedForm.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))`); await pause(60); check(requests.length === beforeDetached, 'Detached old form handlers cannot submit again');
   const beforeDispose = requests.length; await evaluate(`qa.controller.dispose();document.querySelector('[data-intake-settings]').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))`); await pause(60); check(requests.length === beforeDispose, 'Hub dispose closes current intake handlers');
+
+  await evaluate(`qa.tenant=${JSON.stringify(studioTenant)};qa.mount('channels')`);
+  await until(`document.querySelector('[data-intake-create="studio-brief"]')`);
+  check(await evaluate(`document.querySelector('[data-intake-create="contact"]') !== null`), 'The ordinary contact form remains an available choice');
+  await evaluate(`document.querySelector('[data-intake-create="studio-brief"]').click()`);
+  await until(`document.querySelector('[data-brief-next][data-state=paused]')`);
+  check(await evaluate(`!document.querySelector('[data-intake-share]') && document.querySelector('[name=title]').value === 'Project brief'`), 'The studio draft starts paused without a share control');
+  await evaluate(`document.querySelector('[data-intake-settings]').elements.enabled.value='true';document.querySelector('[data-intake-settings]').requestSubmit()`);
+  await untilServer(() => pendingSaves.length === 1); pendingSaves.shift()();
+  await until(`document.querySelector('[data-brief-next][data-state=inactive]') && document.querySelector('[data-workflow-enable]')`);
+  check(await evaluate(`!document.querySelector('[data-intake-share]')`), 'Form acceptance alone never shows the studio link');
+  await evaluate(`document.querySelector('[data-brief-review]').click()`);
+  await until(`document.activeElement === document.querySelector('[data-intake-workflows]')`);
+  check(!requests.some(row => row.tenant === studioTenant && row.path.endsWith('/enable')), 'Opening review setup focuses the workflow without enabling it');
+  await evaluate(`document.querySelector('[data-workflow-enable]').click()`);
+  await until(`document.querySelector('[data-brief-next][data-state=ready] [data-intake-share]')`);
+  check(await evaluate(`new URL(document.querySelector('[data-intake-share]').value).searchParams.get('workspace') === ${JSON.stringify(studioTenant)}`), 'Verified review readiness reveals the link for the correct studio');
+  await evaluate(`document.querySelector('[data-workflow-pause]').click();document.querySelector('[data-workflow-confirm-pause]').click()`);
+  await until(`document.querySelector('[data-brief-next][data-state=inactive]')`);
+  check(await evaluate(`!document.querySelector('[data-intake-share]')`), 'Pausing review removes the studio share control again');
+  check(requests.filter(row => row.tenant === studioTenant && row.method !== 'GET').length === 4, 'The setup makes only the owner-requested writes');
   check(!blocked.length && !cdp.errors.length, 'No provider calls or uncaught errors occurred');
   const summary = { ok: true, suite: 'workspace-intake-hub', checks, loopbackOnly: true, realBusinessHub: true, realIntakeController: true, noUnrelatedChannelsRequests: true };
   writeFileSync(path.join(artifacts, 'summary.json'), JSON.stringify(summary, null, 2)); console.log(JSON.stringify({ ...summary, artifacts }));

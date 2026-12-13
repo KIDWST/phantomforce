@@ -36,6 +36,7 @@ const coreExpression = `import('/app/js/store.js?v='+window.PHANTOM_BUILD)`;
 const staticPort = await freePort(), debugPort = await freePort();
 const loopback = `http://127.0.0.1:${staticPort}`, base = `http://app.localhost:${staticPort}`;
 const requests = [], outcomes = [], tokens = new Map(), challenges = new Map();
+const pilotAccounts = new Map();
 let sequence = 0, legacyOnly = false, signupCount = 0, holdLogout = false, authUnavailableOnce = false;
 const pendingLogoutReplies = [];
 const scriptedLoginResponses = [];
@@ -43,11 +44,13 @@ const invitationToken = 'N'.repeat(43); let invitationAccepts = 0;
 const businesses = [{ id: 'phantomforce-internal', businessId: 'phantomforce', name: 'PhantomForce' }, { id: 'occasionally-odd', businessId: 'occasionally-odd', name: 'Occasionally Odd' }];
 const ownerSession = () => ({ id: 'access-owner-fixture', label: 'Owner fixture', orgId: 'phantomforce-internal', orgRole: 'owner', workspaceProfile: 'business', isSuperAdmin: true, canManageAccess: true, memberships: businesses.map(b => ({ orgId: b.id, orgName: b.name, role: 'owner' })) });
 const customerSession = () => ({ id: 'access-customer-fixture', label: 'Customer fixture', orgId: 'occasionally-odd', orgRole: 'member', workspaceProfile: 'business', isSuperAdmin: false, canManageAccess: false, memberships: [{ orgId: 'occasionally-odd', orgName: 'Occasionally Odd', role: 'member' }] });
-const issue = (kind, legacy = false) => {
+const issueSession = session => {
   const token = `isolated-access-fixture-${++sequence}`;
-  const session = legacy ? { id: 'owner-admin', role: 'admin', label: 'Owner fixture', name: 'Owner fixture', canManageAccess: true } : kind === 'owner' ? ownerSession() : customerSession();
   tokens.set(token, session); return { ok: true, token, session };
 };
+const issue = (kind, legacy = false) => issueSession(legacy
+  ? { id: 'owner-admin', role: 'admin', label: 'Owner fixture', name: 'Owner fixture', canManageAccess: true }
+  : kind === 'owner' ? ownerSession() : customerSession());
 const server = createServer(async (request, response) => {
   const pathname = new URL(request.url, loopback).pathname;
   const json = (status, value) => { response.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); response.end(JSON.stringify(value)); };
@@ -59,6 +62,7 @@ const server = createServer(async (request, response) => {
       path: pathname, method: request.method, keys: Object.keys(body).sort(),
       ...(pathname === '/auth/invitations/accept' ? { exactToken: body.token === invitationToken } : {}),
       ...(pathname === '/auth/signup' ? { studioPilot: body.signupSource === 'studio-pilot', contactRequested: body.studioPilotContact === true } : {}),
+      ...(pathname === '/api/business-workspaces/intake' ? { tenant: request.headers['x-phantomforce-business'] } : {}),
     });
     const token = String(request.headers.authorization || '').replace(/^Bearer /, ''), current = tokens.get(token);
     if (request.method === 'GET' && pathname === '/sessions') { if (authUnavailableOnce) { authUnavailableOnce = false; return json(200, { auth: { databaseAuthEnabled: false, databaseReachable: false, customerAuthEnabled: false, ownerProductionAuthEnabled: false }, sessions: [] }); } return json(200, { auth: { databaseAuthEnabled: !legacyOnly, customerAuthEnabled: !legacyOnly, ownerProductionAuthEnabled: legacyOnly, productionReady: true, ownerLoginKeyConfigured: true }, sessions: [] }); }
@@ -67,6 +71,8 @@ const server = createServer(async (request, response) => {
       if (scriptedLoginResponses.length) { const next = scriptedLoginResponses.shift(); return json(next.status, next.body); }
       if (legacyOnly) return json(503, { error: 'fixture_database_disabled' });
       if (body.password !== 'fixture-password') return json(401, { error: 'invalid_credentials' });
+      const pilot = pilotAccounts.get(body.email);
+      if (pilot) return json(200, issueSession(pilot));
       const kind = String(body.email).startsWith('owner') ? 'owner' : 'customer';
       if (String(body.email).includes('2fa')) { const challengeToken = `isolated-challenge-${++sequence}`; challenges.set(challengeToken, kind); return json(200, { ok: true, requires2fa: true, challengeToken }); }
       return json(200, issue(kind));
@@ -81,7 +87,16 @@ const server = createServer(async (request, response) => {
       return json(200, issue('owner', true));
     }
     if (request.method === 'POST' && pathname === '/auth/logout') { tokens.delete(token); if (holdLogout) { pendingLogoutReplies.push(() => json(200, { ok: true })); return; } return json(200, { ok: true }); }
-    if (request.method === 'POST' && pathname === '/auth/signup') { signupCount++; return json(200, { ok: true, workspaceProfile: { id: 'business' }, userId: 'new-customer-fixture' }); }
+    if (request.method === 'POST' && pathname === '/auth/signup') {
+      const id = ++signupCount;
+      const orgId = `new-studio-${id}`, userId = `new-customer-${id}`;
+      if (body.signupSource === 'studio-pilot') {
+        pilotAccounts.set(body.email, { id: `access-pilot-${id}`, userId, email: body.email, label: body.name, orgId, orgRole: 'owner',
+          workspaceProfile: 'business', isSuperAdmin: false, canManageAccess: false,
+          memberships: [{ orgId, orgName: body.organizationName, role: 'owner' }] });
+      }
+      return json(200, { ok: true, workspaceProfile: 'business', userId, orgId });
+    }
     if (request.method === 'POST' && pathname === '/auth/invitations/accept') {
       invitationAccepts++;
       if (body.token !== invitationToken) return json(400, { ok: false, error: 'invitation_not_found' });
@@ -90,8 +105,13 @@ const server = createServer(async (request, response) => {
     }
     if (request.method === 'GET' && pathname === '/api/business-workspaces') {
       if (!current) return json(401, { error: 'auth_required' });
+      if (pilotAccounts.has(current.email)) return json(200, { workspaces: current.memberships.map(member => ({ id: member.orgId, tenantId: member.orgId, name: member.orgName, role: member.role })) });
       const available = current.isSuperAdmin ? businesses : current.id === 'owner-admin' ? [{ id: 'phantomforce', businessId: 'phantomforce', name: 'PhantomForce' }] : businesses.filter(b => b.id === current.orgId);
       return json(200, { workspaces: available.map(b => ({ ...b, tenantId: b.id, role: current.canManageAccess ? 'owner' : 'member' })) });
+    }
+    if (request.method === 'GET' && pathname === '/api/business-workspaces/intake') {
+      if (!pilotAccounts.has(current?.email) || current.orgId !== request.headers['x-phantomforce-business']) return json(403, { ok: false, error: 'fixture_scope_mismatch' });
+      return json(200, { ok: true, tenant_id: current.orgId, canManage: true, form: null });
     }
     return json(503, { ok: false, error: 'isolated_test_api_disabled' });
   }
@@ -292,6 +312,10 @@ try {
   const sourceOnlySignup = requests.filter(r => r.path === '/auth/signup').at(-1);
   assert.equal(sourceOnlySignup.studioPilot, true);
   assert.equal(sourceOnlySignup.keys.includes('studioPilotContact'), false);
+  await credentials('owner@example.invalid');
+  await waitFor(cdp, `!document.querySelector('[data-phantom]').hidden && document.querySelector('[data-console]')?.dataset.consoleView === 'dashboard'`, 'An unrelated account after pilot signup must keep its regular home');
+  assert.equal(requests.filter(r => r.path === '/api/business-workspaces/intake').length, 0);
+  await signedOut();
 
   // Return to the same pilot link with a new document after its successful signup.
   await navigate();
@@ -306,8 +330,21 @@ try {
   assert.equal(optedInSignup.contactRequested, true);
   assert.equal(signupCount, 3);
   assert.equal((await identity()).tokenPresent, false);
+  await credentials('pilot-contact-requested@example.invalid');
+  await waitFor(cdp, `document.querySelector('[data-intake-create]') && document.activeElement === document.querySelector('[data-workspace-intake-settings]')`, 'Verified new pilot owner lands at the existing intake setup region');
+  assert.equal(new URL(await evaluate(cdp, 'location.href')).hash, '#page/business-channels');
+  assert.equal((await identity()).tenant, 'new-studio-3');
+  assert.ok(requests.some(r => r.path === '/api/business-workspaces/intake' && r.method === 'GET' && r.tenant === 'new-studio-3'));
+  assert.ok(requests.filter(r => r.path === '/api/business-workspaces/intake').every(r => r.method === 'GET' && r.tenant === 'new-studio-3'));
+  const completedPilotReads = requests.filter(r => r.path === '/api/business-workspaces/intake').length;
+  await signedOut();
+  await credentials('pilot-contact-requested@example.invalid');
+  await waitFor(cdp, `!document.querySelector('[data-phantom]').hidden && document.querySelector('[data-console]')?.dataset.consoleView === 'business-dashboard'`, 'Returning pilot owner retains the standard business home');
+  assert.equal(requests.filter(r => r.path === '/api/business-workspaces/intake').length, completedPilotReads);
+  await signedOut();
   await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
   outcomes.push('pilot source is attributed only after signup and setup contact requires explicit opt-in');
+  outcomes.push('single verified pilot account entry focuses existing read-only intake setup, unrelated and returning sign-ins keep their normal homes');
 
   await navigate('?start=Studio-pilot');
   await navigate('?start=studio-pilot&start=studio-pilot');
@@ -350,5 +387,5 @@ try {
   console.log(JSON.stringify({ ok: true, cases: outcomes.length, report: path.join(runDir, 'report.json') }));
 } catch (error) {
   console.error(error.stack); process.exitCode = 1;
-  if (cdp) { try { console.error('Account gate diagnostic: '+JSON.stringify(await evaluate(cdp, `({url:location.href,gateHidden:document.querySelector('[data-gate]')?.hidden,heading:document.querySelector('.gate-card h1')?.textContent,error:document.querySelector('[data-db-error]')?.textContent,form:document.querySelector('[data-auth-form]')?.dataset.authForm,body:location.href.startsWith('chrome-error:')?document.body.innerText.slice(0,700):null})`))); } catch {} }
+  if (cdp) { try { console.error('Account gate diagnostic: '+JSON.stringify(await evaluate(cdp, `({url:location.href,gateHidden:document.querySelector('[data-gate]')?.hidden,heading:document.querySelector('.gate-card h1')?.textContent,error:document.querySelector('[data-db-error]')?.textContent,form:document.querySelector('[data-auth-form]')?.dataset.authForm,console:document.querySelector('[data-console]')?.dataset.consoleView,page:document.querySelector('[data-console]')?.dataset.pageWs,workspace:document.querySelector('[data-console]')?.innerText.slice(0,500),intakeFocused:document.hasFocus() && document.activeElement?.hasAttribute('data-workspace-intake-settings'),body:location.href.startsWith('chrome-error:')?document.body.innerText.slice(0,700):null})`))); } catch {} }
 } finally { cdp?.close(); await stop(chrome); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }

@@ -12,15 +12,16 @@ import { businessError, businessProfiles, validBusinessTenant } from "./business
 export const WORKSPACE_INTAKE_KINDS = ["question", "review", "concern"] as const;
 export const WORKSPACE_INTAKE_PRIVACY = Object.freeze({ version: "workspace-intake-private-v1", text: "Your submission is private to this workspace's authorized team. It is not published as a testimonial or sent to a social platform." });
 export const WORKSPACE_INTAKE_LIMITS = Object.freeze({ submissions: 1000, message: 2000, bytes: 12 * 1024 * 1024, projected: 200 });
+const STUDIO_BRIEF_PRESET = "studio-brief";
 const integer = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), positive = integer.positive(), stamp = z.string().datetime({ offset: true }),
   opaque = z.string().regex(/^[A-Za-z0-9_-]{43}$/u), digest = z.string().regex(/^[a-f0-9]{64}$/u),
   line = (max: number) => z.string().trim().max(max).refine(value => !/[\u0000-\u001f\u007f]/u.test(value)),
   text = (max: number) => z.string().trim().max(max).refine(value => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value)).transform(value => value.replace(/\r\n/gu, "\n")),
-  kind = z.enum(WORKSPACE_INTAKE_KINDS), category = z.string().regex(/^[a-z][a-z0-9_-]{0,59}$/u);
+  kind = z.enum(WORKSPACE_INTAKE_KINDS), preset = z.literal(STUDIO_BRIEF_PRESET).optional(), category = z.string().regex(/^[a-z][a-z0-9_-]{0,59}$/u);
 export const WorkspaceIntakeSubmissionInput = z.object({ idempotencyKey: line(180).refine(value => value.length >= 8), kind, name: line(120).default(""),
   email: z.union([z.literal(""), z.string().trim().max(254).email()]).default(""), message: text(2000).refine(value => value.length > 0),
   startedAt: positive, website: line(300).default("") }).strict();
-export const WorkspaceIntakeCreateInput = z.object({ expectedVersion: z.literal(0), idempotencyKey: line(180).refine(value => value.length >= 8) }).strict();
+export const WorkspaceIntakeCreateInput = z.object({ expectedVersion: z.literal(0), idempotencyKey: line(180).refine(value => value.length >= 8), preset }).strict();
 export const WorkspaceIntakePatchInput = z.object({ expectedVersion: positive, title: line(120).refine(value => value.length > 0).optional(), intro: text(1000).optional(), enabled: z.boolean().optional() }).strict().refine(value => Object.keys(value).length > 1);
 const triage = z.object({ status: z.enum(["new", "open", "waiting", "resolved"]), priority: z.enum(["normal", "high"]), categoryId: category,
   assignee: line(180), notes: text(6000) }).strict();
@@ -28,7 +29,7 @@ export const WorkspaceIntakeTriageInput = triage.partial().extend({ expectedVers
 const submission = z.object({ id: z.string().uuid(), keyHash: digest, contentHash: digest, kind, name: line(120), email: z.union([z.literal(""), z.string().max(254).email()]),
   message: text(2000), createdAt: stamp, updatedAt: stamp, version: positive, verification: z.literal("visitor_submitted"), publicationStatus: z.literal("private"),
   quoteConsent: z.literal(false), privacyVersion: z.literal(WORKSPACE_INTAKE_PRIVACY.version), triage }).strict();
-const form = z.object({ id: opaque, version: positive, createKeyHash: digest, enabled: z.boolean(), title: line(120).refine(value => value.length > 0), intro: text(1000), createdAt: stamp, updatedAt: stamp }).strict();
+const form = z.object({ id: opaque, version: positive, createKeyHash: digest, enabled: z.boolean(), title: line(120).refine(value => value.length > 0), intro: text(1000), preset, createdAt: stamp, updatedAt: stamp }).strict();
 const document = z.object({ schemaVersion: z.literal(1), tenantId: z.string(), revision: positive, form, submissions: z.array(submission).max(1000) }).strict();
 export type WorkspaceIntakeSubmission = z.infer<typeof submission>;
 export type WorkspaceIntakeDocument = z.infer<typeof document>;
@@ -191,18 +192,29 @@ async function mutation<T>(ctx: Context, permission: () => Promise<void>, action
   });
   queues.set(ctx.path, work); try { return await work; } finally { if (queues.get(ctx.path) === work) queues.delete(ctx.path); }
 }
+function workspaceIntakeFormFields({ title, intro, preset }: WorkspaceIntakeDocument["form"]) {
+  const studioBrief = preset === STUDIO_BRIEF_PRESET;
+  return { title, intro, ...(preset ? { preset } : {}),
+    allowedKinds: studioBrief ? ["question" as const] : [...WORKSPACE_INTAKE_KINDS],
+    messageMaxLength: WORKSPACE_INTAKE_LIMITS.message,
+    privacy: studioBrief ? { ...WORKSPACE_INTAKE_PRIVACY, text: "Your brief goes to the studio's authorized team for private review." } : WORKSPACE_INTAKE_PRIVACY };
+}
 export function workspaceIntakeManagementView(tenantId: string, value: WorkspaceIntakeDocument | null) {
-  return value ? { formId: value.form.id, version: value.form.version, enabled: value.form.enabled, title: value.form.title, intro: value.form.intro,
+  return value ? { formId: value.form.id, version: value.form.version, enabled: value.form.enabled, ...workspaceIntakeFormFields(value.form),
     shareUrl: "https://app.phantomforce.online/app/intake.html?workspace=" + encodeURIComponent(tenantId) + "&form=" + value.form.id,
-    allowedKinds: [...WORKSPACE_INTAKE_KINDS], messageMaxLength: WORKSPACE_INTAKE_LIMITS.message, submissionCount: value.submissions.length, capacity: WORKSPACE_INTAKE_LIMITS.submissions, privacy: WORKSPACE_INTAKE_PRIVACY } : null;
+    submissionCount: value.submissions.length, capacity: WORKSPACE_INTAKE_LIMITS.submissions } : null;
 }
 export async function getWorkspaceIntake(tenantId: string, options: WorkspaceIntakeStoreOptions = {}) { const ctx = context(tenantId, options); await ctx.authorize(); const value = await read(ctx); await ctx.authorize(); return workspaceIntakeManagementView(tenantId, value); }
 export async function createWorkspaceIntake(tenantId: string, raw: unknown, options: WorkspaceIntakeStoreOptions = {}) {
-  const fields = input(WorkspaceIntakeCreateInput, raw), ctx = context(tenantId, options), key = hash(["hosted-intake-create-v1", fields.idempotencyKey]);
+  const fields = input(WorkspaceIntakeCreateInput, raw), ctx = context(tenantId, options);
+  const key = hash(["hosted-intake-create-v1", fields.idempotencyKey, ...(fields.preset ? [fields.preset] : [])]);
   return mutation(ctx, ctx.authorize, async previous => {
     if (previous) { if (previous.form.createKeyHash !== key) fail("CONFLICT"); return { value: previous, changed: false, result: { created: false, form: workspaceIntakeManagementView(tenantId, previous)! } }; }
+    const studioBrief = fields.preset === STUDIO_BRIEF_PRESET;
     const at = new Date(ctx.now()).toISOString(), value: WorkspaceIntakeDocument = { schemaVersion: 1, tenantId, revision: 1, form: { id: randomBytes(32).toString("base64url"), version: 1, createKeyHash: key, enabled: false,
-      title: (businessProfiles().find(row => row.tenantId === tenantId)?.name || tenantId).slice(0, 120), intro: "", createdAt: at, updatedAt: at }, submissions: [] };
+      title: studioBrief ? "Project brief" : (businessProfiles().find(row => row.tenantId === tenantId)?.name || tenantId).slice(0, 120),
+      intro: studioBrief ? "Tell us about your project, the deliverables you need, your timing, and the next decision you need to make." : "",
+      ...(fields.preset ? { preset: fields.preset } : {}), createdAt: at, updatedAt: at }, submissions: [] };
     return { value, changed: true, result: { created: true, form: workspaceIntakeManagementView(tenantId, value)! } };
   });
 }
@@ -214,7 +226,7 @@ export async function patchWorkspaceIntake(tenantId: string, raw: unknown, optio
 }
 export async function getPublicWorkspaceIntake(tenantId: string, formId: string, options: Pick<WorkspaceIntakeStoreOptions, "root" | "now"> = {}) {
   const ctx = context(tenantId, options), value = await read(ctx); if (!value || value.form.id !== formId || !value.form.enabled) fail("NOT_FOUND");
-  return { title: value.form.title, intro: value.form.intro, allowedKinds: [...WORKSPACE_INTAKE_KINDS], messageMaxLength: WORKSPACE_INTAKE_LIMITS.message, privacy: WORKSPACE_INTAKE_PRIVACY };
+  return workspaceIntakeFormFields(value.form);
 }
 export async function submitWorkspaceIntake(tenantId: string, formId: string, raw: unknown, options: Pick<WorkspaceIntakeStoreOptions, "root" | "now"> & { beforeCreate?: () => void | Promise<void> } = {}) {
   const fields = input(WorkspaceIntakeSubmissionInput, raw), ctx = context(tenantId, options), beforeCreate = options.beforeCreate;
@@ -223,7 +235,9 @@ export async function submitWorkspaceIntake(tenantId: string, formId: string, ra
   return mutation(ctx, async () => undefined, async value => {
     if (!value || value.form.id !== formId) fail("NOT_FOUND");
     const existing = value.submissions.find(row => row.keyHash === keyHash); if (existing) { if (existing.contentHash !== contentHash) fail("CONFLICT"); return { value, changed: false, result: { received: true as const, receiptId: existing.id, duplicate: true, quotePublished: false as const } }; }
-    if (!value.form.enabled) fail("NOT_FOUND"); if (fields.website) fail("INPUT"); const elapsed = ctx.now() - fields.startedAt; if (elapsed < 1500 || elapsed > 86400_000) fail("INPUT");
+    if (!value.form.enabled) fail("NOT_FOUND");
+    if ((observed.form.preset === STUDIO_BRIEF_PRESET || value.form.preset === STUDIO_BRIEF_PRESET) && fields.kind !== "question") fail("INPUT");
+    if (fields.website) fail("INPUT"); const elapsed = ctx.now() - fields.startedAt; if (elapsed < 1500 || elapsed > 86400_000) fail("INPUT");
     if (value.submissions.length >= WORKSPACE_INTAKE_LIMITS.submissions) fail("CAPACITY"); await beforeCreate?.();
     const at = new Date(ctx.now()).toISOString(), row: WorkspaceIntakeSubmission = { id: randomUUID(), keyHash, contentHash, kind: fields.kind, name: fields.name, email: fields.email, message: fields.message,
       createdAt: at, updatedAt: at, version: 1, verification: "visitor_submitted", publicationStatus: "private", quoteConsent: false, privacyVersion: WORKSPACE_INTAKE_PRIVACY.version,

@@ -31,7 +31,13 @@ const server = createServer(async (req, res) => {
   }
   if (url.pathname.startsWith('/api/public/workspace-intake/')) {
     if (mode === 'paused') return json(404, { ok: false });
-    if (req.method === 'GET') return json(200, { ok: true, form: { title: 'Hot Flash Docs <img src=x onerror="window.injected=true">', intro: 'Questions, reviews and concerns go straight to the team.', allowedKinds: ['question', 'review', 'concern'], messageMaxLength: 2000, privacy: { text: 'Private to this workspace. Not published as a testimonial.' } } });
+    if (req.method === 'GET') {
+      const studio = mode === 'studio' || mode === 'studio-invalid';
+      const form = studio
+        ? { preset: 'studio-brief', title: 'Production inquiry', intro: 'Tell the studio about your project.', allowedKinds: mode === 'studio-invalid' ? ['review'] : ['question'], privacy: { text: 'Only the authorized studio team can see your brief.' } }
+        : { title: 'Hot Flash Docs <img src=x onerror="window.injected=true">', intro: 'Questions, reviews and concerns go straight to the team.', allowedKinds: ['question', 'review', 'concern'], privacy: { text: 'Private to this workspace. Not published as a testimonial.' } };
+      return json(200, { ok: true, form: { ...form, messageMaxLength: 2000 } });
+    }
     if (mode === 'honeypot') return json(202, { ok: true, received: false });
     if (mode === 'retry' && !failedOnce) { publicReceipt = body; failedOnce = true; return json(503, { ok: false }); }
     if (publicReceipt) check(JSON.stringify(body) === JSON.stringify(publicReceipt), 'Retry preserves key, exact content and original start time.');
@@ -65,6 +71,17 @@ try {
     await evaluate(`document.querySelector('[name=enabled]').value='true';document.querySelector('[data-intake-settings]').requestSubmit()`); await until(`document.querySelector('#mount').textContent.includes('settings saved')`); check(saved.enabled, 'Explicit workspace settings enable the form.');
   }
   mode = 'retry'; publicReceipt = null; failedOnce = false; await visit(390); await evaluate(`document.querySelector('[name=message]').value='Synthetic retry';document.querySelector('[data-intake-form]').requestSubmit()`); await until(`!!document.querySelector('[role=alert]')`); check(await evaluate(`!document.querySelector('[data-intake-form]').hidden&&document.querySelector('[name=message]').value==='Synthetic retry'`), 'Ambiguous failure preserves the draft without claiming delivery.'); await evaluate(`document.querySelector('[data-intake-form]').requestSubmit()`); await until(`!document.querySelector('[data-intake-complete]').hidden`);
+  mode = 'studio'; publicReceipt = null; await visit(320);
+  check(await evaluate(`document.querySelector('[data-intake-kind]').hidden && document.querySelector('[data-intake-message-label]').textContent === 'Project brief' && document.querySelector('[name=message]').getAttribute('aria-describedby') === 'intake-brief-hint' && !document.querySelector('#intake-brief-hint').hidden && document.querySelector('[name=message]').maxLength === 2000`), 'Studio preset presents one required brief with a visible, accessible prompt.');
+  check(await evaluate(`document.querySelector('[data-intake-submit-label]').textContent === 'Send project brief' && document.querySelector('[data-intake-privacy]').textContent.includes('authorized studio team')`), 'Studio action and privacy use project brief language.');
+  await capture('studio-brief-320');
+  await evaluate(`document.querySelector('[name=message]').value='A product film and three cutdowns for March.';document.querySelector('[name=kind]').value='review';document.querySelector('[data-intake-form]').requestSubmit()`);
+  await until(`!document.querySelector('[data-intake-complete]').hidden`);
+  const brief = requests.at(-1).body;
+  check(brief.kind === 'question' && brief.message === 'A product film and three cutdowns for March.' && brief.email === '', 'The original brief uses the supported private submission kind and optional contact.');
+  check(await evaluate(`document.querySelector('[data-intake-complete-title]').textContent === 'Project brief received' && document.querySelector('[data-intake-saved-receipt]').textContent.includes('${receiptId}')`), 'Studio confirmation shows a verified receipt.');
+  mode = 'studio-invalid'; await visit(320);
+  check(await evaluate(`document.querySelector('[data-intake-form]').hidden && !!document.querySelector('[role=alert]')`), 'Studio preset rejects an unexpected submission kind.');
   mode = 'honeypot'; publicReceipt = null; await visit(390); await evaluate(`document.querySelector('[name=message]').value='Synthetic unconfirmed';document.querySelector('[data-intake-form]').requestSubmit()`); await until(`!!document.querySelector('[role=alert]')`); check(await evaluate(`document.querySelector('[data-intake-complete]').hidden`), 'Unconfirmed acceptance never fabricates a receipt.');
   mode = 'paused'; await visit(320); check(await evaluate(`document.querySelector('[data-intake-form]').hidden&&document.body.textContent.includes('not accepting')`), 'Paused public form stays unavailable.'); await capture('paused-320');
   mode = 'settings-error'; await visit(320, true); check(await evaluate(`!!document.querySelector('[data-intake-refresh]')&&!document.body.textContent.includes('PRIVATE_DIAGNOSTIC')`), 'Settings failure has a sanitized retry action.'); await capture('settings-error-320');
