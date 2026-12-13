@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - ChicagoShots dated spending in Studio (build347).** Billing activity shows recorded business spending and matched payments after spending for the same Chicago dates, separated by currency. An expense opens the exact saved Accounting transaction and its receipt controls.
+
 - **December 13, 2026 - ChicagoShots historical invoice issue dates (build346).** Review saved sent or paid invoices with a missing issue date from Billing activity in Studio. Recording the known Chicago date keeps the invoice status and billing evidence intact. The report counts it in the corresponding period.
 
 - **December 13, 2026 - ChicagoShots Billing activity in Studio (build345).** Choose a Chicago business-date period to compare recorded issuance and matched payments by currency. The private report opens exact invoices, including older invoices with payments received during the selected period.

@@ -259,12 +259,56 @@ try {
     });
     assert.equal(regularIssue.statusCode, 200, regularIssue.body);
     assert.equal(regularIssue.json().invoice.status, "sent");
+
+    const spendingDate = chicagoDate(new Date());
+    const paidExpense = (await addFinanceTransaction({ ...ledger, transaction: {
+      date: spendingDate, amountMinor: -1800, currency: "USD", category: "Equipment", description: "Fixture equipment cost",
+    } })).result.transaction;
+    const spendingReport = await app.inject({ method: "GET", headers, url:
+      "/api/business-workspaces/chicagoshots/billing-activity?kind=spent&from=" + spendingDate + "&to=" + spendingDate });
+    assert.equal(spendingReport.statusCode, 200, spendingReport.body);
+    assert.ok(spendingReport.json().items.some((row: { id: string; date: string; amountMinor: number }) =>
+      row.id === paidExpense.id && row.date === spendingDate && row.amountMinor === 1800));
+
+    const expenseDetails = (auth: Record<string, string> = headers, query = "verify_expenses=1") =>
+      app.inject({ method: "GET", url: "/api/finance/ledger?" + query, headers: auth });
+    const deniedExpenses = await Promise.all([
+      expenseDetails({}), expenseDetails({ authorization }), expenseDetails({ ...headers, authorization: member }),
+      expenseDetails(otherHeaders),
+    ]);
+    assert.deepEqual(deniedExpenses.map(response => response.statusCode), [401, 403, 403, 403]);
+    assert.ok(deniedExpenses.every(response => response.headers["cache-control"] === "private, no-store" &&
+      !response.body.includes(paidExpense.id)));
+    assert.equal((await expenseDetails(headers, "verify_expenses=true")).statusCode, 400);
+
+    const ledgerBeforeRead = await readFile(ledgerPath, "utf8");
+    const verifiedLedger = await expenseDetails();
+    assert.equal(verifiedLedger.statusCode, 200, verifiedLedger.body);
+    assert.equal(verifiedLedger.headers["cache-control"], "private, no-store");
+    assert.equal(verifiedLedger.json().expense_evidence_verified, true);
+    assert.equal(Object.hasOwn(verifiedLedger.json(), "payment_evidence_verified"), false);
+    assert.deepEqual(verifiedLedger.json().document.transactions.find((row: { id: string }) => row.id === paidExpense.id), paidExpense);
+    assert.equal(await readFile(ledgerPath, "utf8"), ledgerBeforeRead);
+
+    const malformedLedger = JSON.parse(ledgerBeforeRead);
+    malformedLedger.transactions.find((row: { id: string }) => row.id === paidExpense.id).currency = "not valid";
+    await writeFile(ledgerPath, JSON.stringify(malformedLedger));
+    try {
+      const unverified = await expenseDetails();
+      assert.equal(unverified.statusCode, 503, unverified.body);
+      assert.equal(unverified.headers["cache-control"], "private, no-store");
+      assert.equal(Object.hasOwn(unverified.json(), "document"), false);
+      assert.equal((await expenseDetails(headers, "verify_payments=1")).statusCode, 200);
+    } finally {
+      await writeFile(ledgerPath, ledgerBeforeRead);
+    }
   } finally {
     await app.close();
   }
   assert.equal((await getInvoiceDocument(tenantId, actor, invoicesRoot)).invoices.find(row => row.id === issued.id)?.status, "void");
   console.log("PASS audited ChicagoShots invoice void, exact retries, payment lock races, preserved evidence, and signed route scope.");
   console.log("PASS signed historical issue date route, ChicagoShots manager scope, correct dated report and existing draft issuance.");
+  console.log("PASS signed spending evidence, exact native ledger read, current scope and raw-fact validation.");
 } finally {
   if (dirname(resolve(root)) === base) await rm(root, { recursive: true, force: true });
 }

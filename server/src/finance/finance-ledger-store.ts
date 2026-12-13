@@ -411,6 +411,7 @@ type LedgerReadOptions = {
   strictScope: boolean;
   strictMatchedPayment?: boolean;
   strictBillingMatches?: boolean;
+  strictBillingSpending?: boolean;
   strictProjectEvidence?: boolean;
   projectLinkTransactionId?: string;
   strictExportReceipts?: boolean;
@@ -429,6 +430,7 @@ async function readDocument(tenantId: string, root?: string, options?: LedgerRea
         typeof row.category !== "string" || cleanText(row.category, 100) !== row.category))) {
       throw new Error("billing_match_evidence_invalid");
     }
+    if (options?.strictBillingSpending) billingSpending(raw, tenantId);
     if (options?.strictProjectEvidence && (!Array.isArray(raw.transactions) || raw.transactions.length > maxTransactions
       || raw.transactions.some(row => !hasVerifiedProjectExpense(row, tenantId)))) {
       throw new Error("expense_project_evidence_invalid");
@@ -505,12 +507,67 @@ async function withTenantLock<T>(tenantId: string, operation: () => Promise<T>) 
   }
 }
 
-/** Capture both billing documents under the same lock order as invoice payment writes. */
+const billingSpendingRow = z.object({
+  id: z.string().regex(/^[A-Za-z0-9_-]{1,90}$/u),
+  tenantId: z.string(),
+  date: z.string().date(),
+  currency: z.string().regex(/^[A-Z]{3}$/u),
+  amountMinor: z.number().int().min(-maxAmountMinor).max(-1),
+  description: expenseText(180).refine(Boolean),
+  category: expenseText(100).refine(Boolean),
+  source: z.enum(financeSources),
+  testMode: z.literal(false),
+  voidedAt: z.null(),
+});
+const nonSpendingCategory = /^(?:(?:(?:bank|internal|account) )?transfers?|owner draws?|loans?(?: (?:payments?|repayments?|principal|proceeds?))?)$/iu;
+
+function billingSpending(raw: unknown, tenantId: string) {
+  if (!isRecord(raw) || raw.schemaVersion !== 1 || raw.tenantId !== tenantId ||
+      !Array.isArray(raw.transactions) || raw.transactions.length > maxTransactions) {
+    throw new Error("billing_spending_evidence_invalid");
+  }
+
+  // Expense evidence does not depend on matching a payment to an invoice.
+  // Verify the raw cash-out records before a legacy reader can fill defaults.
+  const ids = new Set<string>();
+  const spending: Pick<FinanceTransaction, "id" | "date" | "currency" | "amountMinor" | "description" | "category">[] = [];
+  for (const row of raw.transactions) {
+    if (!isRecord(row) || (row.tenantId !== undefined && row.tenantId !== tenantId) ||
+        (typeof row.id === "string" && ids.has(row.id))) {
+      throw new Error("billing_spending_evidence_invalid");
+    }
+    if (typeof row.id === "string") ids.add(row.id);
+    if ((typeof row.amountMinor === "number" && Number.isSafeInteger(row.amountMinor) && row.amountMinor > 0) ||
+        row.testMode === true || (typeof row.voidedAt === "string" && Number.isFinite(Date.parse(row.voidedAt)))) continue;
+    if (typeof row.category === "string" && nonSpendingCategory.test(row.category.trim().replace(/[\s_-]+/gu, " "))) continue;
+
+    const entry = billingSpendingRow.safeParse(row);
+    if (!entry.success || entry.data.tenantId !== tenantId || row.invoiceMatch !== undefined ||
+        cleanText(row.description, 180) !== row.description || cleanText(row.category, 100) !== row.category) {
+      throw new Error("billing_spending_evidence_invalid");
+    }
+    const { id, date, currency, amountMinor, description, category } = entry.data;
+    spending.push({ id, date, currency, amountMinor: -amountMinor, description, category });
+  }
+  return spending;
+}
+
+async function readBillingSpending(tenantId: string, root?: string) {
+  try {
+    return billingSpending(JSON.parse(await readFile(documentPath(tenantId, root), "utf8")), tenantId);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return [];
+    throw error;
+  }
+}
+
+/** Capture all billing evidence under the same lock order as invoice payment writes. */
 export function readFinanceBillingEvidence(options: { tenantId: string; invoicesRoot?: string; ledgerRoot?: string }) {
   const { tenantId, invoicesRoot, ledgerRoot } = options;
   return withTenantLock(tenantId, () => withInvoiceStoreLock(tenantId, () => Promise.allSettled([
     getInvoiceDocument(tenantId, "system", invoicesRoot, { strictScope: true, strictBillingEvidence: true }),
     getFinanceLedger(tenantId, "system", ledgerRoot, { strictScope: true, strictMatchedPayment: true, strictBillingMatches: true }),
+    readBillingSpending(tenantId, ledgerRoot),
   ])));
 }
 

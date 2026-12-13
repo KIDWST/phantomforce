@@ -68,6 +68,17 @@ const jobFinanceIssueDate='2026-12-05', jobFinanceDueDate='2026-12-19';
 const billingActivityPath='/api/business-workspaces/chicagoshots/billing-activity';
 const billingToday='2026-12-12', billingPriorInvoiceId='synthetic-billing-invoice-prior';
 const billingEuroInvoiceId='synthetic-billing-invoice-eur';
+const billingEuroExpenseId='synthetic-billing-expense-eur';
+const billingEuroExpenseDescription='Synthetic lighting rental';
+const billingExpenseReceiptReference='SYNTHETIC-LIGHTING-456';
+const billingSpendRows=[
+  {id:'synthetic-billing-expense-gbp',description:'Synthetic editing hours',category:'Contractors',
+    date:'2026-12-11',currency:'GBP',amountMinor:4499},
+  {id:'synthetic-billing-expense-usd',description:'Synthetic recording fee',category:'Fees',
+    date:'2026-12-09',currency:'USD',amountMinor:780},
+  {id:billingEuroExpenseId,description:billingEuroExpenseDescription,category:'Equipment',
+    date:'2026-12-01',currency:'EUR',amountMinor:3012},
+];
 const billingRows={
   issued:[
     {id:billingPriorInvoiceId,invoiceId:billingPriorInvoiceId,invoiceNumber:'INV-PRIOR',clientLabel:'Synthetic prior period client',
@@ -90,6 +101,7 @@ const billingRows={
   ],
 };
 let billingActivityFixture=false,billingPaymentsUnavailable=false,billingActivityDenied=false;
+let billingInvoicesUnavailable=false,billingExpensesUnavailable=false,billingMalformedNet=false,billingChangedExpense=false;
 let interruptHistoricalBillingSave=false;
 const historicalBillingWrites=new Map();
 
@@ -99,8 +111,9 @@ function billingActivityResponse(tenant,{from,to,kind,page}) {
     id:invoice.id,invoiceId:invoice.id,invoiceNumber:invoice.number,clientLabel:invoice.clientName,
     date:invoice.issuedOn,currency:invoice.currency,amountMinor:invoice.totalMinor,
   }));
-  const issued=periodRows([...billingRows.issued,...historicalRows]);
-  const received=billingPaymentsUnavailable?null:periodRows(billingRows.received);
+  const issued=billingInvoicesUnavailable?null:periodRows([...billingRows.issued,...historicalRows]);
+  const received=billingInvoicesUnavailable||billingPaymentsUnavailable?null:periodRows(billingRows.received);
+  const spent=billingExpensesUnavailable?null:periodRows(billingSpendRows);
   const rollup=(rows,currency)=>{
     const matching=rows?.filter(row=>row.currency===currency);
     return {
@@ -108,15 +121,19 @@ function billingActivityResponse(tenant,{from,to,kind,page}) {
       count:matching?.length??null,
     };
   };
-  const currencies=[...new Set([...issued,...(received||[])].map(row=>row.currency))].sort().map(currency=>{
-    const invoice=rollup(issued,currency),payment=rollup(received,currency);
-    return {currency,issuedMinor:invoice.amount,issuedCount:invoice.count,
-      receivedMinor:payment.amount,receivedCount:payment.count};
+  const active=[...(issued??[]),...(received??[]),...(spent??[])];
+  const currencies=[...new Set(active.map(row=>row.currency))].sort().map(currency=>{
+    const invoice=rollup(issued,currency),payment=rollup(received,currency),expense=rollup(spent,currency);
+    const netMinor=payment.amount===null||expense.amount===null?null:payment.amount-expense.amount;
+    return {currency,issuedMinor:invoice.amount,issuedCount:invoice.count,receivedMinor:payment.amount,receivedCount:payment.count,
+      spentMinor:expense.amount,spentCount:expense.count,
+      netMinor:billingMalformedNet&&currency==='EUR'&&netMinor!==null?netMinor+1:netMinor};
   });
-  const entries=(kind==='issued'?issued:received)?.slice().sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id));
+  const entries=({issued,received,spent})[kind]?.slice().sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id));
   const pageSize=20, actualPage=Math.min(page,Math.max(1,Math.ceil((entries?.length??0)/pageSize)));
-  return {ok:true,tenant_id:tenant,today:billingToday,from,to,kind,sources:{invoices:true,payments:received!==null},
-    unrecordedIssuanceCount:historicalBillingDates.size-historicalBillingWrites.size,
+  return {ok:true,tenant_id:tenant,today:billingToday,from,to,kind,
+    sources:{invoices:issued!==null,payments:received!==null,expenses:spent!==null},
+    unrecordedIssuanceCount:issued===null?null:historicalBillingDates.size-historicalBillingWrites.size,
     currencies,page:actualPage,pageSize,total:entries?.length??null,
     items:entries?.slice((actualPage-1)*pageSize,actualPage*pageSize)??[]};
 }
@@ -583,14 +600,14 @@ const server=createServer((req,res)=>{
    const date=/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/u;
    if(!billingActivityFixture||JSON.stringify(keys)!==JSON.stringify(['from','kind','page','to'])||
       !date.test(from||'')||!date.test(to||'')||
-      from>to||to>billingToday||!['issued','received'].includes(kind)||!Number.isSafeInteger(page)||page<1){
+      from>to||to>billingToday||!['issued','received','spent'].includes(kind)||!Number.isSafeInteger(page)||page<1){
      protocolErrors.push('Invalid synthetic billing report query');
      return json(400,{ok:false});
    }
    return ok(billingActivityResponse(tenant,{from,to,kind,page}));
  }
  if(operatingOverview&&u.pathname==='/api/finance/ledger'){
-   const verified=u.searchParams.get('verify_payments')==='1';
+   const verified=u.searchParams.get('verify_payments')==='1', verifyExpenses=u.searchParams.get('verify_expenses')==='1';
    entry.scopedOverdueRead=verified&&u.searchParams.get('tenant_id')===workflowTenant&&
      req.headers['x-phantomforce-business']===workflowTenant&&
      req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner'&&scope===scopes[0];
@@ -610,8 +627,24 @@ const server=createServer((req,res)=>{
        document:{tenantId:tenant,version,transactions}});
    }
    const partial=studioOverdue[0];
+   const spendingLedgerRows=billingActivityFixture?[
+     ...billingSpendRows.map(row=>({...row,tenantId:tenant,
+       amountMinor:-(row.amountMinor+(row.id===billingEuroExpenseId&&billingChangedExpense?100:0)),
+       testMode:false,voidedAt:null,source:'manual',reconciliationStatus:'unreconciled',
+       ...(row.id===billingEuroExpenseId?{receipt:{id:'00000000-0000-4000-8000-000000000903',
+         reference:billingExpenseReceiptReference,url:null}}:{})})),
+     ...Array.from({length:19},(_,index)=>({id:'synthetic-eur-ledger-'+index,tenantId:tenant,
+       amountMinor:4500,currency:'EUR',date:'2026-12-02',testMode:false,voidedAt:null,
+       description:index===0?billingEuroExpenseDescription:'Synthetic EUR deposit '+index,
+       category:'Service income',source:'manual',reconciliationStatus:'unreconciled'})),
+   ]:[];
+   entry.scopedBillingLedgerRead=verifyExpenses&&billingActivityFixture&&scope===scopes[0]&&req.method==='GET'&&
+     u.searchParams.get('tenant_id')===workflowTenant&&req.headers['x-phantomforce-business']===workflowTenant&&
+     req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner';
+   if(verifyExpenses&&!entry.scopedBillingLedgerRead)return json(403,{ok:false});
    return ok({ok:true,tenant_id:tenant,...(verified?{payment_evidence_verified:true}:{}),
-     document:{tenantId:tenant,version:1,transactions:[
+     ...(verifyExpenses?{expense_evidence_verified:true}:{}),
+     document:{tenantId:tenant,version:billingChangedExpense?2:1,transactions:[...spendingLedgerRows,
        {id:'synthetic-ledger-entry',tenantId:tenant,amountMinor:14500,currency:'USD',testMode:false,description:'Synthetic cash entry',date:'2026-12-01',reconciliationStatus:'unreconciled'},
        {id:'synthetic-euro-entry',tenantId:tenant,amountMinor:25000,currency:'EUR',testMode:false,description:'Synthetic euro entry',date:'2026-12-02',reconciliationStatus:'reconciled'},
        {id:'synthetic-partial-payment',tenantId:tenant,amountMinor:partial.matchedMinor,currency:partial.currency,
@@ -987,8 +1020,13 @@ async function auditBillingActivity(scope,width){
    const issuedUsd=currency('USD','issued'),receivedUsd=currency('USD','received');
    const issuedEur=currency('EUR','issued'),receivedEur=currency('EUR','received');
    await until(`${panel}.open&&${row(jobFinanceInvoiceId)}&&${issuedUsd}?.includes('287.00')&&
-     ${issuedEur}?.includes('23.55')&&${receivedUsd}?.includes('50.00')&&${receivedEur}?.includes('12.50')`,
-     'ChicagoShots must display issued and received values independently for each currency');
+     ${issuedEur}?.includes('23.55')&&${receivedUsd}?.includes('50.00')&&${receivedEur}?.includes('12.50')&&
+     ${currency('USD','spent')}?.includes('7.80')&&${currency('USD','net')}?.includes('42.20')&&
+     ${currency('EUR','spent')}?.includes('30.12')&&${currency('EUR','net')}?.includes('17.62')&&
+     ${currency('EUR','net')}?.trim().startsWith('-')&&${currency('GBP','issued')}?.includes('0.00')&&
+     ${currency('GBP','received')}?.includes('0.00')&&${currency('GBP','spent')}?.includes('44.99')&&
+     ${currency('GBP','net')}?.trim().startsWith('-')`,
+     'ChicagoShots keeps billing, collections, spending, and positive or negative cash separate by currency, including currencies with spending only');
    latestQuery(query('2026-12-01','2026-12-12','issued'),'This month ends on the current Chicago date');
    if(width===1440){
      await click('[data-cs-billing-next]');
@@ -1001,7 +1039,8 @@ async function auditBillingActivity(scope,width){
 
    await selectPeriod('last-month');
    await until(`${row(billingPriorInvoiceId)}&&${issuedUsd}?.includes('72.00')&&${receivedUsd}?.includes('0.00')&&
-     !${node('[data-cs-billing-currency=EUR]')}`,'Last month must report verified zero payments and the saved November invoice');
+     ${currency('USD','spent')}?.includes('0.00')&&${currency('USD','net')}?.includes('0.00')&&
+     !${node('[data-cs-billing-currency=EUR]')}`,'Last month shows verified zero payments, spending, and cash alongside the saved November invoice');
    latestQuery(query('2026-11-01','2026-11-30','issued'),'Last month covers the full preceding Chicago month');
    await selectPeriod('this-month');
    await until(row(jobFinanceInvoiceId),'This month restores the December issued invoices');
@@ -1144,6 +1183,84 @@ async function auditBillingActivity(scope,width){
    await evaluate('history.back()');
    await until(`location.hash==='#page/chicagoshots'&&${panel}`,'Back restores the Studio report after checking the saved invoice');
 
+   const spentTab='[data-cs-billing-kind=spent]';
+   const expenseLink='[data-cs-billing-expense="'+billingEuroExpenseId+'"]';
+   const nativeExpense=node('[data-finance-transaction="'+billingEuroExpenseId+'"]');
+   const currencySelect=node('[data-finance-currency]');
+   const refresh=()=>click('[data-cs-billing-refresh]');
+   const openSpending=async()=>{
+     if(!await evaluate(`${panel}.open`))await click('[data-cs-billing-activity] > summary');
+     if(await evaluate(`${node('[data-cs-billing-period]')}.value!=='this-month'`))await selectPeriod('this-month');
+     await click(spentTab);
+     await until(`${node(spentTab)}.getAttribute('aria-pressed')==='true'&&${node(expenseLink)}`,
+       'Recorded spending shows the exact saved EUR transaction');
+   };
+   await openSpending();
+   latestQuery(query('2026-12-01','2026-12-12','spent'),'The spending tab reads the same Chicago date range');
+   await until(`${row(billingEuroExpenseId)}?.textContent.includes(${JSON.stringify(billingEuroExpenseDescription)})&&
+     ${row(billingEuroExpenseId)}.textContent.includes('Equipment')&&
+     ${row(billingEuroExpenseId)}.querySelector('time')?.dateTime==='2026-12-01'&&
+     ${row(billingEuroExpenseId)}.textContent.includes('30.12')&&
+     !${row(billingEuroInvoiceId)}&&!${row('synthetic-billing-prior-payment')}`,
+     'Spending lists saved expenses with their original date and category');
+   await evaluate(`${panel}.scrollIntoView({block:'start',behavior:'instant'})`);
+   await until(`${panel}.getBoundingClientRect().top<innerHeight/3&&
+     ${node(spentTab)}.getBoundingClientRect().bottom>0`,'The spending report is visible for its audit capture');
+   assert.equal(await evaluate('document.documentElement.scrollWidth-innerWidth'),0,'Spending fits the viewport');
+   results.push({scope,width,route:'chicagoshots',scenario:'billing-spending',health:'passed',
+     screenshot:await capture('billing-spending-'+width)});
+
+   billingInvoicesUnavailable=true;
+   await refresh();
+   await until(`${row(billingEuroExpenseId)}&&${issuedEur}?.includes('Unavailable')&&${receivedEur}?.includes('Unavailable')&&
+     ${currency('EUR','spent')}?.includes('30.12')&&${currency('EUR','net')}?.includes('Unavailable')&&!${node(reviewSelector)}`,
+     'Verified spending remains available when the invoices source fails');
+   billingInvoicesUnavailable=false;
+   billingExpensesUnavailable=true;
+   await refresh();
+   await until(`${issuedEur}?.includes('23.55')&&${receivedEur}?.includes('12.50')&&
+     ${currency('EUR','spent')}?.includes('Unavailable')&&${currency('EUR','net')}?.includes('Unavailable')&&
+     !${node(billingRowsSelector)}`,'Missing spending makes net unavailable and clears any previous expense rows');
+   billingExpensesUnavailable=false;
+   billingMalformedNet=true;
+   await refresh();
+   await until(`${node('[data-cs-billing-status]')}?.textContent.includes('could not be verified')&&
+     !${node(billingRowsSelector)}&&!${node('[data-cs-billing-currency]')}`,
+     'A malformed net is rejected without retaining previous report amounts or rows');
+   billingMalformedNet=false;
+   await refresh();
+   await until(node(expenseLink),'Refreshing restores verified spending');
+
+   const beforeExpense=calls.length;
+   await click(expenseLink);
+   const nativeReceipt=node('[data-finance-transaction="'+billingEuroExpenseId+'"] [data-finance-receipt-reference]');
+   await until(`location.hash==='#page/money'&&${nativeExpense}&&document.activeElement===${nativeExpense}&&
+     ${currencySelect}?.value==='EUR'&&${nativeReceipt}?.textContent.includes(${JSON.stringify(billingExpenseReceiptReference)})&&
+     ${nativeExpense}.textContent.includes('30.12')&&${node('[data-act=tx-prev]')}?.disabled===false`,
+     'Opening spending focuses the exact EUR expense and receipt, even though the native record is on page two');
+   let ledgerRequests=calls.slice(beforeExpense).filter(call=>call.path==='/api/finance/ledger');
+   assert.ok(ledgerRequests.some(call=>call.scopedBillingLedgerRead),'Opening a spending row verifies a fresh scoped ledger');
+   assert.ok(ledgerRequests.every(call=>call.method==='GET'),'Opening spending makes read-only ledger requests');
+   await evaluate('history.back()');
+   await until(`location.hash==='#page/chicagoshots'&&${panel}`,'Back returns to Studio after opening the native expense');
+
+   if(width===1440){
+     await openSpending();
+     const beforeChanged=calls.length;
+     billingChangedExpense=true;
+     await click(expenseLink);
+     const expenseNotice=node('[data-finance-expense-review-notice]');
+     await until(`location.hash==='#page/money'&&${expenseNotice}?.textContent.includes('expense changed')&&
+       !document.activeElement?.matches('[data-finance-transaction]')`,
+       'A changed expense is refused after a fresh read without focusing any other transaction');
+     ledgerRequests=calls.slice(beforeChanged).filter(call=>call.path==='/api/finance/ledger');
+     assert.ok(ledgerRequests.some(call=>call.scopedBillingLedgerRead),'Changed spending is rejected from current evidence');
+     assert.ok(ledgerRequests.every(call=>call.method==='GET'),'Rejecting changed spending never writes');
+     billingChangedExpense=false;
+     await evaluate('history.back()');
+     await until(`location.hash==='#page/chicagoshots'&&${panel}`,'Back restores Studio after rejecting changed spending');
+   }
+
    if(width===1440){
      if(!await evaluate(`${panel}.open`))await click('[data-cs-billing-activity] > summary');
      await until(node('[data-cs-billing-currency]'),'Saved totals appear before testing access loss');
@@ -1161,6 +1278,10 @@ async function auditBillingActivity(scope,width){
    billingActivityFixture=false;
    billingPaymentsUnavailable=false;
    billingActivityDenied=false;
+   billingInvoicesUnavailable=false;
+   billingExpensesUnavailable=false;
+   billingMalformedNet=false;
+   billingChangedExpense=false;
    interruptHistoricalBillingSave=false;
    historicalBillingWrites.clear();
  }

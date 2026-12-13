@@ -4,6 +4,29 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-dated-billing-spending",
+      "status": "active",
+      "title": "ChicagoShots Billing activity keeps matched collections and recorded spending together",
+      "ownerDecision": "The private ChicagoShots workspace should make receipts and business spending easy to review.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/chicagoshots-billing-activity.js",
+          "pattern": "data-cs-billing-spent[\\s\\S]*data-cs-billing-net[\\s\\S]*data-cs-billing-expense",
+          "description": "Currency totals include recorded spending and matched payments after spending, with native expense links."
+        },
+        {
+          "file": "app/js/main.js",
+          "pattern": "function openChicagoShotsBillingExpense[\\s\\S]*kind: 'expense'[\\s\\S]*openSavedExpenseRecord\\(expense,",
+          "description": "A Studio expense opens the native scoped Accounting transaction review."
+        },
+        {
+          "file": "server/src/finance/finance-ledger-store.ts",
+          "pattern": "function billingSpending[\\s\\S]*nonSpendingCategory\\.test[\\s\\S]*billingSpendingRow\\.safeParse[\\s\\S]*readBillingSpending\\(tenantId, ledgerRoot\\)",
+          "description": "Only verified actual spending is eligible, with excluded non-spending categories classified by the ledger."
+        }
+      ]
+    },
+    {
       "id": "chicagoshots-historical-invoice-issue-date",
       "status": "active",
       "title": "ChicagoShots can record known issue dates for older invoices",
@@ -700,7 +723,7 @@
         },
         {
           "file": "server/src/index.ts",
-          "pattern": "parsed\\.data\\.verify_payments[\\s\\S]*strictMatchedPayment: true[\\s\\S]*payment_evidence_verified: true",
+          "pattern": "const \\{ verify_payments: verifyPayments, verify_expenses: verifyExpenses \\} = parsed\\.data[\\s\\S]*session\\.businessTenantId !== CHICAGOSHOTS_TENANT_ID[\\s\\S]*!businessCanManage\\(session, tenantId\\)[\\s\\S]*strictMatchedPayment: Boolean\\(verifyPayments\\)[\\s\\S]*verifyPayments \\? \\{ payment_evidence_verified: true",
           "description": "Payment verification checks the exact workspace and matched records."
         }
       ],

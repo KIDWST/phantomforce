@@ -2069,7 +2069,10 @@ app.delete("/api/proposals/:proposalId", async (request, reply) => {
   return { ok: true, tenant_id: tenantId, proposal: result.result, document: publicProposalDocument(result.document), ...workspaceRecordSafety };
 });
 
-const FinanceLedgerQuery = CustomizationTenantQuerySchema.extend({ verify_payments: z.literal("1").optional() });
+const FinanceLedgerQuery = CustomizationTenantQuerySchema.extend({
+  verify_payments: z.literal("1").optional(),
+  verify_expenses: z.literal("1").optional(),
+});
 app.get("/api/finance/ledger", {
   onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
 }, async (request, reply) => {
@@ -2078,16 +2081,23 @@ app.get("/api/finance/ledger", {
   const parsed = FinanceLedgerQuery.safeParse(request.query ?? {});
   if (!parsed.success) return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
   const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
-  if (parsed.data.verify_payments) {
+  const { verify_payments: verifyPayments, verify_expenses: verifyExpenses } = parsed.data;
+  if (verifyPayments || verifyExpenses) {
+    const evidence = verifyExpenses ? "spending" : "invoice payments";
     if (session.businessTenantId !== CHICAGOSHOTS_TENANT_ID || tenantId !== CHICAGOSHOTS_TENANT_ID ||
         !businessCanManage(session, tenantId)) {
-      return reply.code(403).send({ ok: false, error: "ChicagoShots owner or admin access is required to verify invoice payments." });
+      return reply.code(403).send({ ok: false, error: `ChicagoShots owner or admin access is required to verify ${evidence}.` });
     }
     try {
-      const document = await getFinanceLedger(tenantId, session.id, undefined, { strictScope: true, strictMatchedPayment: true });
-      return { ok: true, tenant_id: tenantId, payment_evidence_verified: true, document: publicFinanceLedger(document), ...workspaceRecordSafety };
+      const document = await getFinanceLedger(tenantId, session.id, undefined, {
+        strictScope: true, strictMatchedPayment: Boolean(verifyPayments), strictBillingSpending: Boolean(verifyExpenses),
+      });
+      return { ok: true, tenant_id: tenantId,
+        ...(verifyPayments ? { payment_evidence_verified: true } : {}),
+        ...(verifyExpenses ? { expense_evidence_verified: true } : {}),
+        document: publicFinanceLedger(document), ...workspaceRecordSafety };
     } catch {
-      return reply.code(503).send({ ok: false, error: "Saved invoice payments could not be verified." });
+      return reply.code(503).send({ ok: false, error: `Saved ${evidence} could not be verified.` });
     }
   }
   const document = await getFinanceLedger(tenantId, session.id);

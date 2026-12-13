@@ -7,7 +7,7 @@ import Fastify from "fastify";
 import { attachDatabaseSession, type AccessSession } from "../src/access/session.js";
 import { CHICAGOSHOTS_TENANT_ID as tenantId } from "../src/business-workspaces/business-scope.js";
 import { readChicagoShotsBillingActivity, registerChicagoShotsBillingActivityRoutes } from "../src/business-workspaces/chicagoshots-billing-activity.js";
-import { addFinanceTransaction, setFinanceInvoiceMatch, voidFinanceTransaction } from "../src/finance/finance-ledger-store.js";
+import { addFinanceTransaction, importFinanceTransactions, saveFinanceReceiptReference, setFinanceInvoiceMatch, voidFinanceTransaction } from "../src/finance/finance-ledger-store.js";
 import { createInvoice, recordInvoiceIssued, setInvoiceStatus } from "../src/finance/invoice-store.js";
 
 const root = await mkdtemp(join(tmpdir(), "pf-chicagoshots-billing-"));
@@ -50,10 +50,18 @@ async function payment(invoiceId: string | null, amountMinor: number, date: stri
   return transactionId;
 }
 
+async function addExpense(amountMinor: number, date: string, category: string, description: string, testMode = false) {
+  const result = await addFinanceTransaction({
+    ...ledgerScope, transaction: { amountMinor, date, category, description, currency: "USD",
+      account: "PRIVATE_EXPENSE_ACCOUNT", sourceReference: "PRIVATE_EXPENSE_SOURCE", testMode },
+  });
+  return result.result.transaction.id;
+}
+
 try {
   const empty = await readChicagoShotsBillingActivity({ ...reading, kind: "received", page: 2 });
   assert.deepEqual(empty, {
-    ...period, today: period.to, kind: "received", sources: { invoices: true, payments: true },
+    ...period, today: period.to, kind: "received", sources: { invoices: true, payments: true, expenses: true },
     unrecordedIssuanceCount: 0, currencies: [], page: 1, pageSize: 20, total: 0, items: [],
   });
   await assert.rejects(readFile(invoicePath), { code: "ENOENT" });
@@ -87,6 +95,26 @@ try {
     date: period.to, amountMinor: 23_000, currency: "USD", category: "Transfers", description: "Unrelated cash flow",
   } });
 
+  const rental = await addExpense(-1_200, period.from, "Equipment", "Lens rental");
+  await saveFinanceReceiptReference({ ...ledgerScope, transactionId: rental, expectedReceiptId: null,
+    reference: "PRIVATE_EXPENSE_RECEIPT", url: "https://example.test/private-expense-receipt" });
+  const refund = await addExpense(-100, period.to, "Refund", "Client refund");
+  const imported = await importFinanceTransactions({
+    ...ledgerScope, idempotencyKey: randomUUID(), sourceName: "Spending fixture", transactions: [
+      { date: period.to, amountMinor: -2_100, currency: "GBP", category: "Travel", description: "Train fare" },
+      { date: period.to, amountMinor: 50, currency: "GBP", category: "Travel", description: "Credit from operator" },
+    ],
+  });
+  const travel = imported.result.transactionIds[0];
+  await addExpense(-2_000, period.to, "tRaNsFeRs", "Transfer between accounts");
+  await addExpense(-3_000, period.to, "Owner draws", "Owner withdrawal");
+  await addExpense(-4_000, period.to, "Loan Repayments", "Principal repaid");
+  await addExpense(-400, period.to, "Software", "Test expense", true);
+  const voidExpense = await addExpense(-300, period.to, "Software", "Voided expense");
+  await voidFinanceTransaction({ ...ledgerScope, transactionId: voidExpense });
+  await addExpense(-500, "2030-03-31", "Software", "Expense before window");
+  const tomorrowExpense = await addExpense(-600, "2030-04-05", "Software", "Expense after Chicago midnight");
+
   const ledger = JSON.parse(await readFile(ledgerPath, "utf8"));
   ledger.transactions.find((row: { id: string }) => row.id === lateMatch).invoiceMatch.matchedAt = afterMidnight.toISOString();
   await writeFile(ledgerPath, JSON.stringify(ledger));
@@ -94,15 +122,16 @@ try {
   const beforeLedger = await readFile(ledgerPath, "utf8");
 
   const issued = await readChicagoShotsBillingActivity({ ...reading, kind: "issued" });
-  assert.deepEqual(issued.sources, { invoices: true, payments: true });
+  assert.deepEqual(issued.sources, { invoices: true, payments: true, expenses: true });
   assert.equal(issued.unrecordedIssuanceCount, 1);
   assert.equal(issued.total, 3);
   assert.deepEqual(issued.currencies, [
-    { currency: "CAD", issuedMinor: -499, issuedCount: 1, receivedMinor: 0, receivedCount: 0 },
-    { currency: "EUR", issuedMinor: 2_001, issuedCount: 1, receivedMinor: 0, receivedCount: 0 },
-    { currency: "USD", issuedMinor: 25_001, issuedCount: 1, receivedMinor: 8_700, receivedCount: 2 },
+    { currency: "CAD", issuedMinor: -499, issuedCount: 1, receivedMinor: 0, receivedCount: 0, spentMinor: 0, spentCount: 0, netMinor: 0 },
+    { currency: "EUR", issuedMinor: 2_001, issuedCount: 1, receivedMinor: 0, receivedCount: 0, spentMinor: 0, spentCount: 0, netMinor: 0 },
+    { currency: "GBP", issuedMinor: 0, issuedCount: 0, receivedMinor: 0, receivedCount: 0, spentMinor: 2_100, spentCount: 1, netMinor: -2_100 },
+    { currency: "USD", issuedMinor: 25_001, issuedCount: 1, receivedMinor: 8_700, receivedCount: 2, spentMinor: 1_300, spentCount: 2, netMinor: 7_400 },
   ]);
-  assert.deepEqual(new Set(issued.items.map(row => row.invoiceId)), new Set([billed.id, credit.id, markedPaid.id]));
+  assert.deepEqual(new Set(issued.items.map(row => "invoiceId" in row ? row.invoiceId : null)), new Set([billed.id, credit.id, markedPaid.id]));
   assert.equal(issued.items.find(row => row.id === billed.id)?.date, period.from, "Use recorded issuance instead of the draft's invoice date.");
 
   const received = await readChicagoShotsBillingActivity({ ...reading, kind: "received" });
@@ -113,37 +142,74 @@ try {
     { id: priorPayment, invoiceId: prior.id, invoiceNumber: prior.number, clientLabel: "Fixture client",
       date: period.from, currency: "USD", amountMinor: 8_000 },
   ]);
-  assert.doesNotMatch(JSON.stringify({ issued, received }), /PRIVATE_|private@example|FOREIGN_CLIENT/);
+  const spent = await readChicagoShotsBillingActivity({ ...reading, kind: "spent" });
+  assert.equal(spent.total, 3);
+  assert.deepEqual(spent.currencies, issued.currencies);
+  assert.deepEqual(spent.items, [
+    { id: refund, date: period.to, currency: "USD", amountMinor: 100, description: "Client refund", category: "Refund" },
+    { id: travel, date: period.to, currency: "GBP", amountMinor: 2_100, description: "Train fare", category: "Travel" },
+  ].sort((left, right) => left.id.localeCompare(right.id)).concat([
+    { id: rental, date: period.from, currency: "USD", amountMinor: 1_200, description: "Lens rental", category: "Equipment" },
+  ]));
+  assert.doesNotMatch(JSON.stringify({ issued, received, spent }), /PRIVATE_|private@example|FOREIGN_CLIENT|private-expense-receipt/);
   assert.deepEqual(await Promise.all([invoicePath, ledgerPath].map(file => readFile(file, "utf8"))), [beforeInvoices, beforeLedger]);
   const next = await readChicagoShotsBillingActivity({ ...reading, to: "2030-04-05", kind: "received", asOf: afterMidnight });
   assert.equal(next.total, 4);
   assert.ok(next.items.some(row => row.id === lateMatch && row.date === period.to), "A later match attributes cash to its real received date.");
 
+  const followingDay = await readChicagoShotsBillingActivity({ ...reading, to: "2030-04-05", kind: "spent", asOf: afterMidnight });
+  assert.equal(followingDay.items[0]?.id, tomorrowExpense);
+  assert.equal(followingDay.total, 4);
+
   const badLedger = JSON.parse(beforeLedger);
   badLedger.transactions.find((row: { id: string }) => row.id === priorPayment).invoiceMatch.matchedAt = "invalid";
   await writeFile(ledgerPath, JSON.stringify(badLedger));
   const partial = await readChicagoShotsBillingActivity({ ...reading, kind: "received", page: 9 });
-  assert.deepEqual(partial.sources, { invoices: true, payments: false });
+  assert.deepEqual(partial.sources, { invoices: true, payments: false, expenses: true });
   assert.equal(partial.page, 1);
   assert.equal(partial.total, null);
   assert.deepEqual(partial.items, []);
-  assert.ok(partial.currencies.every(row => row.issuedCount === 1 && row.receivedCount === null && row.receivedMinor === null));
+  assert.ok(partial.currencies.every(row => row.receivedCount === null && row.receivedMinor === null && row.netMinor === null));
+  assert.equal((await readChicagoShotsBillingActivity({ ...reading, kind: "spent" })).total, 3,
+    "A bad invoice match must leave independently verified spending readable.");
   const duplicateMatch = JSON.parse(beforeLedger);
   const originalMatch = duplicateMatch.transactions.find((row: { id: string }) => row.id === priorPayment);
   duplicateMatch.transactions.push({ ...originalMatch, id: "duplicated-match" });
   await writeFile(ledgerPath, JSON.stringify(duplicateMatch));
   assert.equal((await readChicagoShotsBillingActivity({ ...reading, kind: "received" })).total, null,
     "A duplicate match identifier cannot count one receipt twice.");
+  const badSpending = JSON.parse(beforeLedger);
+  badSpending.transactions.find((row: { id: string }) => row.id === rental).currency = "invalid";
+  await writeFile(ledgerPath, JSON.stringify(badSpending));
+  const spendUnavailable = await readChicagoShotsBillingActivity({ ...reading, kind: "spent", page: 9 });
+  assert.deepEqual(spendUnavailable.sources, { invoices: true, payments: true, expenses: false });
+  assert.equal(spendUnavailable.page, 1);
+  assert.equal(spendUnavailable.total, null);
+  assert.deepEqual(spendUnavailable.items, []);
+  assert.ok(spendUnavailable.currencies.every(row => row.spentMinor === null && row.spentCount === null && row.netMinor === null));
+  assert.deepEqual((await readChicagoShotsBillingActivity({ ...reading, kind: "received" })).items, received.items);
+  const wronglyMatchedSpending = JSON.parse(beforeLedger);
+  wronglyMatchedSpending.transactions.find((row: { id: string }) => row.id === rental).invoiceMatch =
+    wronglyMatchedSpending.transactions.find((row: { id: string }) => row.id === priorPayment).invoiceMatch;
+  await writeFile(ledgerPath, JSON.stringify(wronglyMatchedSpending));
+  assert.equal((await readChicagoShotsBillingActivity({ ...reading, kind: "spent" })).total, null,
+    "A negative row matched as an incoming payment cannot be verified as spending.");
+  await writeFile(ledgerPath, "Unparseable ledger");
+  const ledgerUnavailable = await readChicagoShotsBillingActivity({ ...reading, kind: "spent" });
+  assert.deepEqual(ledgerUnavailable.sources, { invoices: true, payments: false, expenses: false });
   await writeFile(ledgerPath, beforeLedger);
 
   const badInvoices = JSON.parse(beforeInvoices);
   badInvoices.invoices.find((row: { id: string }) => row.id === billed.id).totalMinor = 1;
   await writeFile(invoicePath, JSON.stringify(badInvoices));
   const unavailable = await readChicagoShotsBillingActivity({ ...reading, kind: "issued" });
-  assert.deepEqual(unavailable.sources, { invoices: false, payments: false });
+  assert.deepEqual(unavailable.sources, { invoices: false, payments: false, expenses: true });
   assert.equal(unavailable.unrecordedIssuanceCount, null);
   assert.equal(unavailable.total, null);
   assert.deepEqual(unavailable.items, []);
+  assert.equal(unavailable.currencies.find(row => row.currency === "USD")?.spentMinor, 1_300);
+  assert.ok(unavailable.currencies.every(row => row.netMinor === null && row.receivedMinor === null && row.issuedMinor === null));
+  assert.deepEqual((await readChicagoShotsBillingActivity({ ...reading, kind: "spent" })).items, spent.items);
   await writeFile(invoicePath, beforeInvoices);
 
   const pageDate = "2030-03-20";
@@ -158,6 +224,20 @@ try {
   assert.equal(lastPage.currencies[0]?.issuedMinor, 2_100);
   assert.deepEqual([...firstPage.items, ...lastPage.items].map(row => row.id),
     pageIds.sort((left, right) => left.localeCompare(right)));
+
+  const expenseIds = [];
+  for (let index = 0; index < 21; index++) {
+    expenseIds.push(await addExpense(-200, pageDate, "Equipment", "Paged cost " + index));
+  }
+  const spentPage = { ...pageRequest, kind: "spent" } as const;
+  const firstSpendingPage = await readChicagoShotsBillingActivity(spentPage);
+  const lastSpendingPage = await readChicagoShotsBillingActivity({ ...spentPage, page: 9 });
+  assert.equal(firstSpendingPage.items.length, 20);
+  assert.equal(lastSpendingPage.page, 2);
+  assert.equal(lastSpendingPage.total, expenseIds.length);
+  assert.equal(lastSpendingPage.currencies[0]?.spentMinor, 4_200);
+  assert.deepEqual([...firstSpendingPage.items, ...lastSpendingPage.items].map(row => row.id),
+    expenseIds.sort((left, right) => left.localeCompare(right)));
 
   const app = Fastify({ logger: false });
   app.addHook("preHandler", async request => {
@@ -182,17 +262,21 @@ try {
       [{ "x-fixture-role": "admin", "x-fixture-org": "other" }, 403],
       [{ "x-fixture-role": "owner", "x-fixture-org": "unbound" }, 403],
     ] as const) {
-      const response = await app.inject({ method: "GET", url: endpoint, headers });
-      assert.equal(response.statusCode, expected);
-      assert.equal(response.headers["cache-control"], "private, no-store");
-      assert.doesNotMatch(response.body, /Fixture client|invoiceNumber|PRIVATE_/);
+      for (const kind of ["received", "spent"]) {
+        const response = await app.inject({ method: "GET", url: endpoint.replace("received", kind), headers });
+        assert.equal(response.statusCode, expected);
+        assert.equal(response.headers["cache-control"], "private, no-store");
+        assert.doesNotMatch(response.body, /Fixture client|invoiceNumber|Lens rental|PRIVATE_/);
+      }
     }
     for (const role of ["owner", "admin"]) {
-      const response = await app.inject({ method: "GET", url: endpoint + "&page=1&tenant_id=" + tenantId,
-        headers: { "x-fixture-role": role } });
-      assert.equal(response.statusCode, 200, response.body);
-      assert.equal(response.headers["cache-control"], "private, no-store");
-      assert.deepEqual(response.json(), { ok: true, tenant_id: tenantId, ...received });
+      for (const report of [received, spent]) {
+        const response = await app.inject({ method: "GET", url: endpoint.replace("received", report.kind) + "&page=1&tenant_id=" + tenantId,
+          headers: { "x-fixture-role": role } });
+        assert.equal(response.statusCode, 200, response.body);
+        assert.equal(response.headers["cache-control"], "private, no-store");
+        assert.deepEqual(response.json(), { ok: true, tenant_id: tenantId, ...report });
+      }
     }
     for (const badQuery of [
       "from=2030-02-30&to=2030-04-04&kind=issued", "from=2030-04-04&to=2030-04-01&kind=issued",
@@ -274,9 +358,10 @@ try {
   assert.equal(repairedIssued.unrecordedIssuanceCount, 0);
   assert.equal(repairedIssued.total, 5);
   assert.deepEqual(repairedIssued.currencies.find(row => row.currency === "USD"),
-    { currency: "USD", issuedMinor: 30_501, issuedCount: 3, receivedMinor: 11_200, receivedCount: 3 });
-  assert.equal(repairedIssued.items.find(row => row.invoiceId === legacySent.id)?.date, period.from);
-  assert.equal(repairedIssued.items.find(row => row.invoiceId === legacyPaid.id)?.date, period.to);
+    { currency: "USD", issuedMinor: 30_501, issuedCount: 3, receivedMinor: 11_200, receivedCount: 3,
+      spentMinor: 1_300, spentCount: 2, netMinor: 9_900 });
+  assert.equal(repairedIssued.items.find(row => row.id === legacySent.id)?.date, period.from);
+  assert.equal(repairedIssued.items.find(row => row.id === legacyPaid.id)?.date, period.to);
   const repairedReceived = await readChicagoShotsBillingActivity({ ...reading, kind: "received" });
   assert.equal(repairedReceived.items.find(row => row.id === legacyPayment)?.date, period.from);
 } finally {
@@ -285,3 +370,4 @@ try {
 
 console.log("PASS ChicagoShots billing activity dates, matched receipts, currency totals, pagination, private route scope, and read-only evidence.");
 console.log("PASS historical issue dates preserve sent and paid invoice snapshots, exact retries, and payment evidence.");
+console.log("PASS recorded spending and matched cash after spending, including separate source availability, receipt privacy, currency and Chicago date boundaries.");

@@ -1,4 +1,4 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261213-346";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261213-347";
 
 const authHeaders = (json = false) => {
   const token = session.token();
@@ -35,11 +35,12 @@ function privateFinanceRead(signal, timeout = 25000) {
   };
 }
 
-export async function loadFinanceLedger({ signal, verifyPayments = false } = {}) {
+export async function loadFinanceLedger({ signal, verifyPayments = false, verifyExpenses = false } = {}) {
   const query = financeTenantQuery();
-  if (!verifyPayments) return api(`/api/finance/ledger?${query}`, privateFinanceRead(signal));
+  if (!verifyPayments && !verifyExpenses) return api(`/api/finance/ledger?${query}`, privateFinanceRead(signal));
   const account = session.get() || {};
-  return api(`/api/finance/ledger?${query}&verify_payments=1`, {
+  const flag = verifyExpenses ? "verify_expenses" : "verify_payments";
+  return api(`/api/finance/ledger?${query}&${flag}=1`, {
     ...privateFinanceRead(signal),
     headers: { "x-phantomforce-business": currentTenantId(), ...(account.sessionId ? { "x-phantomforce-session": account.sessionId } : {}) },
   });

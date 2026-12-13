@@ -387,6 +387,7 @@
   border-color:var(--cs-red); background:color-mix(in srgb,var(--cs-red),transparent 90%);
 }
 .cs-billing-active-range { margin:10px 0; font-size:13px; color:var(--cs-muted); }
+.cs-billing-total-note { margin:8px 0 0; color:var(--cs-muted); font-size:12px; }
 .cs-billing-missing-date { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin:10px 0; }
 .cs-billing-missing-date .cs-job-finance-status { margin:0; }
 .cs-billing-totals,.cs-billing-records { margin:0; padding:0; list-style:none; }

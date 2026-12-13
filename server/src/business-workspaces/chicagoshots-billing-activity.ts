@@ -8,7 +8,7 @@ import { chicagoDate, recordedDate } from "../finance/recorded-business-date.js"
 import { businessCanManage, CHICAGOSHOTS_TENANT_ID } from "./business-scope.js";
 
 const PAGE_SIZE = 20;
-const activityKind = z.enum(["issued", "received"]);
+const activityKind = z.enum(["issued", "received", "spent"]);
 const billingActivityQuery = z.object({
   tenant_id: z.literal(CHICAGOSHOTS_TENANT_ID).optional(),
   from: z.string().date(),
@@ -44,6 +44,9 @@ type CurrencyActivity = {
   issuedCount: number | null;
   receivedMinor: number | null;
   receivedCount: number | null;
+  spentMinor: number | null;
+  spentCount: number | null;
+  netMinor: number | null;
 };
 
 class BillingActivityRangeError extends Error {}
@@ -62,7 +65,7 @@ export async function readChicagoShotsBillingActivity(options: BillingActivityOp
   if (!recordedDate(from) || !recordedDate(to) || from > to || to > today) {
     throw new BillingActivityRangeError(invalidDates);
   }
-  const [invoiceSource, ledgerSource] = await readFinanceBillingEvidence({
+  const [invoiceSource, ledgerSource, spendingSource] = await readFinanceBillingEvidence({
     tenantId: CHICAGOSHOTS_TENANT_ID, invoicesRoot, ledgerRoot,
   });
   const invoices = invoiceSource.status === "fulfilled" ? invoiceSource.value.invoices : null;
@@ -74,8 +77,9 @@ export async function readChicagoShotsBillingActivity(options: BillingActivityOp
   const nonvoid = verifiedInvoices?.filter(invoice => invoice.status !== "void") ?? null;
   const issuedInvoices = nonvoid?.filter(invoice => invoice.status === "sent" || invoice.status === "paid") ?? null;
   const paymentGroups = nonvoid && verifiedLedger ? invoicePayments(nonvoid, verifiedLedger, asOf, today) : null;
-  const sources = { invoices: issuedInvoices !== null, payments: paymentGroups !== null };
   const inRange = (date: string) => date >= from && date <= to;
+  const spent = spendingSource.status === "fulfilled" ? spendingSource.value.filter(row => inRange(row.date)) : null;
+  const sources = { invoices: issuedInvoices !== null, payments: paymentGroups !== null, expenses: spent !== null };
   const issued = issuedInvoices?.flatMap(invoice => invoice.issuedOn && inRange(invoice.issuedOn)
     ? [activityRow(invoice, invoice.id, invoice.issuedOn, invoice.totalMinor)] : []) ?? null;
   const received = nonvoid && paymentGroups ? nonvoid.flatMap(invoice => (paymentGroups.get(invoice.id) ?? [])
@@ -90,6 +94,8 @@ export async function readChicagoShotsBillingActivity(options: BillingActivityOp
       currency,
       issuedMinor: sources.invoices ? 0 : null, issuedCount: sources.invoices ? 0 : null,
       receivedMinor: sources.payments ? 0 : null, receivedCount: sources.payments ? 0 : null,
+      spentMinor: sources.expenses ? 0 : null, spentCount: sources.expenses ? 0 : null,
+      netMinor: null,
     };
     totals.set(currency, row);
     return row;
@@ -105,8 +111,16 @@ export async function readChicagoShotsBillingActivity(options: BillingActivityOp
     current.receivedMinor = (current.receivedMinor ?? 0) + row.amountMinor;
     current.receivedCount = (current.receivedCount ?? 0) + 1;
   }
+  for (const row of spent ?? []) {
+    const current = totalsFor(row.currency);
+    current.spentMinor = (current.spentMinor ?? 0) + row.amountMinor;
+    current.spentCount = (current.spentCount ?? 0) + 1;
+  }
   const currencies = [...totals.values()].sort((left, right) => left.currency.localeCompare(right.currency));
-  const rows = kind === "issued" ? issued : received;
+  for (const row of currencies) {
+    if (row.receivedMinor !== null && row.spentMinor !== null) row.netMinor = row.receivedMinor - row.spentMinor;
+  }
+  const rows = { issued, received, spent }[kind];
   rows?.sort((left, right) => right.date.localeCompare(left.date) || left.id.localeCompare(right.id));
   const page = Math.min(Math.max(1, requestedPage), Math.max(1, Math.ceil((rows?.length ?? 0) / PAGE_SIZE)));
   return {
