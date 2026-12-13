@@ -1,4 +1,5 @@
-import { financeReceiptLink } from "./financeledger.js?v=phantom-live-20261212-315";
+import { financeReceiptLink } from "./financeledger.js?v=phantom-live-20261212-316";
+import { invoiceStatusLabel } from "./invoice-issuance.js?v=phantom-live-20261212-316";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const CURRENCY = /^[A-Z]{3}$/u;
@@ -58,6 +59,7 @@ export function clientBusinessHistoryView(payload, { tenantId, contactId } = {})
     if (!bounded(raw?.id, 90) || invoiceIds.has(raw.id) || !bounded(raw.number, 90) ||
         !Object.hasOwn(invoiceStatuses, raw.status) || typeof raw.currency !== "string" || !CURRENCY.test(raw.currency) ||
         !minor(raw.totalMinor) || !optionalDate(raw.issueDate) || !optionalDate(raw.dueDate) ||
+        (raw.issuedOn !== undefined && !date(raw.issuedOn)) ||
         (raw.payments !== null && !Array.isArray(raw.payments))) throw invalid();
     invoiceIds.add(raw.id);
     const payments = raw.payments?.map(row => paymentView(row, paymentIds)) ?? null;
@@ -67,6 +69,7 @@ export function clientBusinessHistoryView(payload, { tenantId, contactId } = {})
     if (raw.matchedMinor !== matchedMinor || raw.balanceMinor !== balanceMinor) throw invalid();
     return {
       id: raw.id, number: raw.number, issueDate: raw.issueDate, dueDate: raw.dueDate, status: raw.status,
+      ...(raw.issuedOn ? { issuedOn: raw.issuedOn } : {}),
       currency: raw.currency, totalMinor: raw.totalMinor, balanceMinor, matchedMinor, payments,
     };
   }) ?? null;
@@ -115,13 +118,14 @@ function paymentRow(payment, currency) {
 }
 
 function invoiceRow(invoice, invoiceHref) {
-  const { id, number, totalMinor, status, currency, dueDate, issueDate, matchedMinor, balanceMinor, payments } = invoice;
+  const { id, number, totalMinor, status, currency, dueDate, issueDate, issuedOn, matchedMinor, balanceMinor, payments } = invoice;
   const label = status === "paid" ? "Unmatched amount" : "Remaining balance";
-  const dates = [issueDate && `Issued ${time(issueDate)}`, dueDate && `Due ${time(dueDate)}`].filter(Boolean).join(" · ");
+  const documentDate = issueDate && `${status === "draft" || issuedOn ? "Invoice date" : "Issued"} ${time(issueDate)}`;
+  const dates = [issuedOn && `Recorded issue date ${time(issuedOn)}`, documentDate, dueDate && `Due ${time(dueDate)}`].filter(Boolean).join(" \u00b7 ");
   return `<li class="client-history-row" data-client-history-invoice="${escape(id)}">
     <div class="client-history-invoice-heading">${recordLink("invoice", id, number, invoiceHref)}
       <strong>${amount(totalMinor, currency)}</strong></div>
-    <span class="client-history-meta">${invoiceStatuses[status]}${dates ? " · " + dates : ""}</span>
+    <span class="client-history-meta">${invoiceStatusLabel(invoice)}${dates ? " · " + dates : ""}</span>
     ${payments === null ? '<p class="client-history-meta">Matched payments are unavailable.</p>' : `
       <dl class="client-history-balance">
         <div><dt>Matched payments</dt><dd data-client-history-matched>${amount(matchedMinor, currency)}</dd></div>

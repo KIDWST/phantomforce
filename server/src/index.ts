@@ -695,6 +695,7 @@ import {
   createInvoice,
   getInvoiceDocument,
   publicInvoices,
+  recordInvoiceIssued,
   setInvoiceStatus,
   type InvoiceStatus,
 } from "./finance/invoice-store.js";
@@ -848,6 +849,12 @@ const ProposalConvertBodySchema = z.object({
   idempotency_key: z.string().trim().min(1).max(180).optional(),
 });
 const FinanceTransactionParamsSchema = z.object({ transactionId: z.string().trim().min(1).max(120) });
+const InvoiceIssuanceSchema = z.object({
+  tenant_id: z.string().min(1).max(80).regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/u),
+  issued_on: z.string().min(1).max(10),
+  expected_updated_at: z.string().min(1).max(80),
+  request_id: z.string().min(8).max(180),
+}).strict();
 const FinanceReceiptReferenceSchema = z.object({
   tenant_id: z.string().min(1).max(80).regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/u),
   expected_receipt_id: z.string().uuid().nullable(),
@@ -2085,6 +2092,33 @@ app.post("/api/invoices", { bodyLimit: 2 * 1024 * 1024 }, async (request, reply)
   } catch (error) {
     if (error instanceof InvoiceStoreError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
     return reply.status(400).send({ ok: false, error: error instanceof Error ? error.message : "Invoice could not be created." });
+  }
+});
+
+app.post("/api/invoices/:invoiceId/issue", {
+  onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+}, async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const { invoiceId } = request.params as { invoiceId: string };
+  const parsed = InvoiceIssuanceSchema.safeParse(request.body ?? {});
+  if (!parsed.success || !invoiceId || invoiceId.length > 90) {
+    return reply.code(400).send({ ok: false, error: "Check the saved invoice and issuance details." });
+  }
+  const tenantId = selectedBusinessTenant(session);
+  if (tenantId !== parsed.data.tenant_id || !businessCanManage(session, tenantId)) {
+    return reply.code(403).send({ ok: false, error: "Owner or admin access is required to record issuance in this workspace." });
+  }
+  try {
+    const result = await recordInvoiceIssued({
+      tenantId, actor: session.userId || session.id, invoiceId, issuedOn: parsed.data.issued_on,
+      expectedUpdatedAt: parsed.data.expected_updated_at, requestId: parsed.data.request_id,
+    });
+    return { ok: true, tenant_id: tenantId, invoice: result.result.invoice,
+      document: publicInvoices(result.document), replayed: result.result.replayed };
+  } catch (error) {
+    if (error instanceof InvoiceStoreError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
+    return reply.code(503).send({ ok: false, error: "Issuance could not be confirmed. Refresh the invoice before retrying." });
   }
 });
 

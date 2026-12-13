@@ -4,6 +4,35 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-record-invoices-issued",
+      "status": "active",
+      "title": "Record actual issue dates from native saved invoices",
+      "ownerDecision": "The private ChicagoShots workflow connects completed work, customer invoices and received payments. Owners need to record when drafted invoices have been issued so receivables reflect their work.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/invoice-issuance.js",
+          "pattern": "data-invoice-issued-on[\\s\\S]*data-finance-invoice-issue-form[\\s\\S]*Retry original issuance",
+          "description": "The finance view records the actual issue date, with an exact retry if acknowledgment was lost."
+        },
+        {
+          "file": "app/js/financeledger.js",
+          "pattern": "function recordInvoiceIssuedOnServer[\\s\\S]*expected_updated_at: expectedUpdatedAt, request_id: requestId",
+          "description": "The client sends the saved invoice revision and stable request ID."
+        },
+        {
+          "file": "server/src/finance/invoice-store.ts",
+          "pattern": "function recordInvoiceIssued[\\s\\S]*invoice\\.issuedOn = issuedOn[\\s\\S]*\"invoice_issued\"",
+          "description": "The dedicated atomic invoice action saves distinct issuance evidence."
+        },
+        {
+          "file": "server/src/index.ts",
+          "pattern": "/api/invoices/:invoiceId/issue[\\s\\S]*businessCanManage[\\s\\S]*recordInvoiceIssued",
+          "description": "The new route requires an authorized workspace manager and records the date on the saved invoice."
+        }
+      ],
+      "forbiddenPatterns": []
+    },
+    {
       "id": "chicagoshots-studio-work-and-billing-priorities",
       "status": "active",
       "title": "Open ChicagoShots Studio to due work and verified billing priorities",

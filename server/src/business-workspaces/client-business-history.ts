@@ -61,8 +61,10 @@ export async function readClientBusinessHistory(options: {
     invoices: invoices?.map(invoice => {
       const payments = grouped ? (grouped.get(invoice.id) ?? []).sort((left, right) => right.date.localeCompare(left.date) || left.id.localeCompare(right.id)) : null;
       const matchedMinor = payments ? matchedPaymentTotal(payments) : null;
+      const issuedOn = recordedDate(invoice.issuedOn);
       return {
         id: invoice.id, number: invoice.number, issueDate: invoice.issueDate, dueDate: invoice.dueDate, status: invoice.status,
+        ...(issuedOn && issuedOn <= today ? { issuedOn } : {}),
         totalMinor: invoice.totalMinor, currency: invoice.currency, matchedMinor,
         balanceMinor: matchedMinor === null || invoice.status === "void" ? null : Math.max(0, invoice.totalMinor - matchedMinor),
         payments,

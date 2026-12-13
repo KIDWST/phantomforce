@@ -1,4 +1,4 @@
-import { financeReceiptLink } from "./financeledger.js?v=phantom-live-20261212-315";
+import { financeReceiptLink } from "./financeledger.js?v=phantom-live-20261212-316";
 
 const PAYMENT_CATEGORIES = new Set(["Sales income", "Service income"]);
 const CURRENCY = /^[A-Z]{3}$/u;

@@ -13,6 +13,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
 import { listBusinessRecords } from "../business-workspaces/business-records.js";
+import { chicagoDate, recordedDate } from "./recorded-business-date.js";
 
 export type InvoiceStatus = "draft" | "sent" | "paid" | "void";
 export type InvoiceSource = "manual" | "phantom_ai" | "document_analysis";
@@ -36,6 +37,7 @@ export type Invoice = {
   clientContactId?: string;
   projectId?: string;
   issueDate: string;
+  issuedOn?: string;
   dueDate: string;
   currency: string;
   lineItems: InvoiceLineItem[];
@@ -56,7 +58,7 @@ export type InvoiceAuditEntry = {
   tenantId: string;
   actor: string;
   invoiceId: string | null;
-  eventType: "invoice_created" | "invoice_status_changed" | "invoice_updated";
+  eventType: "invoice_created" | "invoice_status_changed" | "invoice_updated" | "invoice_issued";
   summary: string;
   createdAt: string;
 };
@@ -68,6 +70,7 @@ export type InvoiceDocument = {
   counter: number;
   invoices: Invoice[];
   creationRequests?: InvoiceCreationRequest[];
+  issuanceRequests?: InvoiceIssuanceRequest[];
   audit: InvoiceAuditEntry[];
   updatedAt: string;
   updatedBy: string;
@@ -77,12 +80,18 @@ export type InvoiceDocument = {
 const MAX_INVOICES = 5_000;
 const InvoiceLinkId = z.string().uuid().nullish().transform(value => value ?? undefined);
 const InvoiceLinks = z.object({ clientContactId: InvoiceLinkId, projectId: InvoiceLinkId });
-const InvoiceCreationKey = z.string().trim().regex(/^[A-Za-z0-9_:-]{8,180}$/u).optional();
+const InvoiceRequestKey = z.string().trim().regex(/^[A-Za-z0-9_:-]{8,180}$/u);
+const InvoiceCreationKey = InvoiceRequestKey.optional();
 const Digest = z.string().regex(/^[a-f0-9]{64}$/u);
 const InvoiceCreationRequests = z.array(z.object({
   keyHash: Digest, intentHash: Digest, invoiceId: z.string().min(1).max(90),
 }).strict()).max(MAX_INVOICES).optional();
 type InvoiceCreationRequest = NonNullable<z.output<typeof InvoiceCreationRequests>>[number];
+const InvoiceIssuanceRequests = z.array(z.object({
+  keyHash: Digest, intentHash: Digest, invoiceId: z.string().min(1).max(90), issuedOn: z.string().date(),
+}).strict()).max(MAX_INVOICES).optional();
+type InvoiceIssuanceRequest = NonNullable<z.output<typeof InvoiceIssuanceRequests>>[number];
+const InvoiceTimestamp = z.string().datetime();
 
 export class InvoiceStoreError extends Error {
   constructor(public readonly code: string, public readonly statusCode: number, message: string) {
@@ -117,6 +126,15 @@ function cleanDate(value: unknown, fallbackDaysFromNow = 0) {
   return Number.isFinite(parsed.getTime())
     ? parsed.toISOString().slice(0, 10)
     : new Date(Date.now() + fallbackDaysFromNow * 86_400_000).toISOString().slice(0, 10);
+}
+
+function recordedTimestamp(value: unknown) {
+  const instant = typeof value === "string" ? Date.parse(value) : NaN;
+  return Number.isFinite(instant) ? new Date(instant).toISOString() : undefined;
+}
+
+function refreshedInvoiceTimestamp(previous: string, now = Date.now()) {
+  return new Date(Math.max(now, (Date.parse(previous) || 0) + 1)).toISOString();
 }
 function toMinor(value: unknown): number {
   const direct = Number(value);
@@ -155,7 +173,7 @@ function normalizeLineItem(value: unknown): InvoiceLineItem {
   return { description, quantity: Math.round(quantity * 100) / 100, unitPriceMinor, amountMinor };
 }
 
-function normalizeInvoice(value: unknown, tenantId: string, actor: string, number: string, existing?: Invoice): Invoice {
+function normalizeInvoice(value: unknown, tenantId: string, actor: string, number: string, existing?: Invoice, fallbackUpdatedAt = new Date().toISOString()): Invoice {
   const source = isRecord(value) ? value : {};
   const clientCompany = cleanText(source.clientCompany ?? existing?.clientCompany, 180);
   const links = InvoiceLinks.safeParse(source);
@@ -182,6 +200,7 @@ function normalizeInvoice(value: unknown, tenantId: string, actor: string, numbe
   const src: InvoiceSource = ["manual", "phantom_ai", "document_analysis"].includes(String(source.source ?? existing?.source))
     ? (String(source.source ?? existing?.source) as InvoiceSource)
     : "manual";
+  const issuedOn = recordedDate(existing?.issuedOn);
   return {
     id: cleanText(existing?.id ?? source.id, 90) || randomUUID(),
     number: existing?.number || number,
@@ -194,6 +213,7 @@ function normalizeInvoice(value: unknown, tenantId: string, actor: string, numbe
     ...(clientContactId ? { clientContactId } : {}),
     ...(projectId ? { projectId } : {}),
     issueDate: cleanDate(source.issueDate ?? existing?.issueDate),
+    ...(issuedOn ? { issuedOn } : {}),
     dueDate: cleanDate(source.dueDate ?? existing?.dueDate, 14),
     currency: cleanCurrency(source.currency ?? existing?.currency),
     lineItems,
@@ -206,7 +226,7 @@ function normalizeInvoice(value: unknown, tenantId: string, actor: string, numbe
     source: src,
     createdAt: cleanText(existing?.createdAt ?? source.createdAt, 80) || new Date().toISOString(),
     createdBy: cleanText(existing?.createdBy ?? actor, 120) || "system",
-    updatedAt: cleanText(existing?.updatedAt, 80) || new Date().toISOString(),
+    updatedAt: recordedTimestamp(existing?.updatedAt) ?? recordedTimestamp(existing?.createdAt) ?? fallbackUpdatedAt,
   };
 }
 
@@ -263,9 +283,13 @@ async function readDocument(tenantId: string, root?: string, strictScope = false
           || typeof row.currency !== "string" || !/^[A-Z]{3}$/u.test(row.currency)))))) {
       throw new InvoiceStoreError("INVOICE_HISTORY_SOURCE_INVALID", 503, "Saved invoice history could not be verified.");
     }
-    const invoices = Array.isArray(raw.invoices)
-      ? raw.invoices.slice(0, MAX_INVOICES).map((inv) => normalizeInvoice(inv, authoritativeTenant, inv?.createdBy || "system", inv?.number || "", inv))
-      : [];
+    const invoices = Array.isArray(raw.invoices) ? raw.invoices.slice(0, MAX_INVOICES).map(inv => {
+      if (inv?.issuedOn !== undefined && !recordedDate(inv.issuedOn)) {
+        throw new InvoiceStoreError("INVOICE_ISSUANCE_INVALID", 503, "Saved invoice issuance could not be verified.");
+      }
+      return normalizeInvoice(inv, authoritativeTenant, inv?.createdBy || "system", inv?.number || "", inv,
+        recordedTimestamp(raw.updatedAt) ?? "1970-01-01T00:00:00.000Z");
+    }) : [];
     const receipts = InvoiceCreationRequests.safeParse(raw.creationRequests);
     const invoiceIds = new Set(invoices.map(row => row.id));
     if (!receipts.success || (receipts.data && (
@@ -273,6 +297,13 @@ async function readDocument(tenantId: string, root?: string, strictScope = false
       || new Set(receipts.data.map(row => row.invoiceId)).size !== receipts.data.length
       || receipts.data.some(row => !invoiceIds.has(row.invoiceId))
     ))) throw new InvoiceStoreError("INVOICE_RECEIPTS_INVALID", 503, "Saved invoice creation history could not be verified.");
+    const issuance = InvoiceIssuanceRequests.safeParse(raw.issuanceRequests);
+    const issuedDates = new Map(invoices.map(row => [row.id, row.issuedOn]));
+    if (!issuance.success || (issuance.data && (
+      new Set(issuance.data.map(row => row.keyHash)).size !== issuance.data.length
+      || new Set(issuance.data.map(row => row.invoiceId)).size !== issuance.data.length
+      || issuance.data.some(row => issuedDates.get(row.invoiceId) !== row.issuedOn)
+    ))) throw new InvoiceStoreError("INVOICE_ISSUANCE_INVALID", 503, "Saved invoice issuance receipts could not be verified.");
     return documentWithChecksum({
       schemaVersion: 1,
       tenantId: authoritativeTenant,
@@ -280,6 +311,7 @@ async function readDocument(tenantId: string, root?: string, strictScope = false
       counter: Number.isInteger(raw.counter) && raw.counter >= 0 ? raw.counter : invoices.length,
       invoices,
       ...(receipts.data ? { creationRequests: receipts.data } : {}),
+      ...(issuance.data ? { issuanceRequests: issuance.data } : {}),
       audit: Array.isArray(raw.audit) ? raw.audit.slice(-500) : [],
       updatedAt: cleanText(raw.updatedAt, 80) || new Date().toISOString(),
       updatedBy: cleanText(raw.updatedBy, 120) || "system",
@@ -315,6 +347,7 @@ async function mutate<T>(tenantId: string, actor: string, operation: (document: 
       schemaVersion: 1, tenantId: current.tenantId, version: current.version + 1, counter: current.counter,
       invoices: current.invoices.slice(0, MAX_INVOICES), audit: current.audit.slice(-500),
       ...(current.creationRequests ? { creationRequests: current.creationRequests.slice() } : {}),
+      ...(current.issuanceRequests ? { issuanceRequests: current.issuanceRequests.slice() } : {}),
       updatedAt: new Date().toISOString(), updatedBy: actor,
     };
     const { changed, result } = await operation(working);
@@ -379,9 +412,57 @@ export async function setInvoiceStatus(options: { tenantId: string; actor: strin
     if (!invoice) throw new Error("invoice_not_found");
     if (!["draft", "sent", "paid", "void"].includes(options.status)) throw new Error("invalid_invoice_status");
     invoice.status = options.status;
-    invoice.updatedAt = new Date().toISOString();
+    invoice.updatedAt = refreshedInvoiceTimestamp(invoice.updatedAt);
     audit(document, options.actor, invoice.id, "invoice_status_changed", `${invoice.number} → ${options.status}`);
     return { changed: true, result: { invoice } };
+  }, options.root);
+}
+
+export async function recordInvoiceIssued(options: {
+  tenantId: string;
+  actor: string;
+  invoiceId: string;
+  issuedOn: string;
+  expectedUpdatedAt: string;
+  requestId: string;
+  root?: string;
+  asOf?: Date;
+}) {
+  const { tenantId, actor, invoiceId, expectedUpdatedAt } = options;
+  const issuedOn = recordedDate(options.issuedOn);
+  const requestId = InvoiceRequestKey.safeParse(options.requestId);
+  if (!issuedOn || !requestId.success || !InvoiceTimestamp.safeParse(expectedUpdatedAt).success) {
+    throw new InvoiceStoreError("INVOICE_ISSUANCE_INPUT_INVALID", 400, "Choose a real issuance date and use the current saved invoice.");
+  }
+  const keyHash = canonicalHash(["invoice-issue-key-v1", requestId.data]);
+  const intentHash = canonicalHash(["invoice-issue-v1", invoiceId, issuedOn, expectedUpdatedAt]);
+  return mutate(tenantId, actor, document => {
+    if (document.tenantId !== tenantId) {
+      throw new InvoiceStoreError("INVOICE_SCOPE_INVALID", 409, "Saved invoices belong to a different workspace.");
+    }
+    const receipt = document.issuanceRequests?.find(row => row.keyHash === keyHash);
+    if (receipt && receipt.intentHash !== intentHash) {
+      throw new InvoiceStoreError("INVOICE_ISSUANCE_RETRY_CONFLICT", 409, "This request already records a different issuance.");
+    }
+    const invoice = document.invoices.find(row => row.id === invoiceId);
+    if (!invoice) throw new InvoiceStoreError("INVOICE_NOT_FOUND", 404, "Saved invoice not found.");
+    if (receipt) return { changed: false, result: { invoice, replayed: true } };
+    if (invoice.updatedAt !== expectedUpdatedAt) {
+      throw new InvoiceStoreError("INVOICE_ISSUANCE_STALE", 409, "The invoice changed. Refresh it before recording issuance.");
+    }
+    if (invoice.status !== "draft" || invoice.issuedOn) {
+      throw new InvoiceStoreError("INVOICE_ISSUANCE_STATUS_CONFLICT", 409, "Issuance can only be recorded once for a saved draft.");
+    }
+    const asOf = options.asOf ?? new Date();
+    if (issuedOn > chicagoDate(asOf)) {
+      throw new InvoiceStoreError("INVOICE_ISSUANCE_DATE_FUTURE", 400, "Choose today or an earlier date in Chicago.");
+    }
+    invoice.issuedOn = issuedOn;
+    invoice.status = "sent";
+    invoice.updatedAt = refreshedInvoiceTimestamp(invoice.updatedAt, asOf.getTime());
+    (document.issuanceRequests ??= []).push({ keyHash, intentHash, invoiceId, issuedOn });
+    audit(document, actor, invoice.id, "invoice_issued", `Recorded ${invoice.number} as issued on ${issuedOn}.`);
+    return { changed: true, result: { invoice, replayed: false } };
   }, options.root);
 }
 

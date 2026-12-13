@@ -1,11 +1,8 @@
-import { z } from "zod";
 import { isSavedCustomerPayment, type FinanceTransaction } from "./finance-ledger-store.js";
 import type { Invoice } from "./invoice-store.js";
+import { recordedDate } from "./recorded-business-date.js";
 
-const dateOnly = z.string().date();
-const chicagoDay = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "America/Chicago", year: "numeric", month: "2-digit", day: "2-digit",
-});
+export { chicagoDate, recordedDate } from "./recorded-business-date.js";
 
 type Payment = {
   id: string;
@@ -13,15 +10,6 @@ type Payment = {
   amountMinor: number;
   receipt: { reference: string; url: string | null } | null;
 };
-
-export function recordedDate(value: unknown) {
-  const date = dateOnly.safeParse(value);
-  return date.success ? date.data : null;
-}
-
-export function chicagoDate(asOf: Date) {
-  return chicagoDay.format(asOf);
-}
 
 export function invoicePayments(invoices: Invoice[], transactions: FinanceTransaction[], asOf: Date, today: string) {
   const currencies = new Map(invoices.map(invoice => [invoice.id, invoice.currency]));

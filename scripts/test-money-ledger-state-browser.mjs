@@ -10,8 +10,10 @@ const root=fileURLToPath(new URL('../',import.meta.url)),artifacts=path.join(roo
 const chromePath=[process.env.CHROME_PATH,'C:/Program Files/Google/Chrome/Application/chrome.exe','/usr/bin/chromium'].filter(Boolean).find(existsSync);assert.ok(chromePath);
 const token=readFileSync(path.join(root,'app/js/workspaces.js'),'utf8').match(/store\.js\?v=([^"]+)/u)[1],tenant='client-chicagoshots',calls=[],blocked=[],errors=[],pause=ms=>new Promise(r=>setTimeout(r,ms));
 let loseInvoiceResponse=false,loseMatchResponse=false,holdMatch=false,releaseMatch=null;
+let loseIssueResponse=false,holdIssue=false,releaseIssue=null,invoiceVersion=1;
 const invoiceAttempts=new Map();
 const matchAttempts=new Map();
+const issueAttempts=new Map();
 let mode='error',connection='configuration_required',failWrite=false,hold=null,finish=null,rows=[],version=0,invoices=[],invoiceMode='ready',invoiceDenial=null,origin,browser,cdp,checks=0;
 const check=(v,n)=>{assert.ok(v,n);checks++;};
 const documentFor=t=>({schemaVersion:1,tenantId:t,version,transactions:rows.filter(r=>r.tenantId===t),updatedAt:new Date().toISOString(),summary:{},importBatches:[],audit:[]});
@@ -22,6 +24,8 @@ const secondPaymentId='00000000-0000-4000-8000-000000000905';
 const smallInvoiceId='00000000-0000-4000-8000-000000000906';
 const otherTenant='other-synthetic-business';
 const matchPath=id=>'/api/finance/transactions/'+id+'/invoice-match';
+const issuePath=id=>'/api/invoices/'+id+'/issue';
+const invoiceDocument=t=>({tenantId:t,version:invoiceVersion,invoices:invoices.filter(row=>row.tenantId===t)});
 const mutableCalls=since=>calls.slice(since).filter(call=>!['GET','HEAD'].includes(call.method));
 const paymentRow=(id, description, fields={})=>({
  id,tenantId:tenant,description,date:'2026-12-07',createdAt:'2026-12-07T17:00:00Z',amountMinor:4500,currency:'USD',
@@ -49,11 +53,39 @@ const server=createServer(async(req,res)=>{const u=new URL(req.url,'http://local
    saved={...invoice(42,draft.currency),...draft,lineItems,subtotalMinor,totalMinor:subtotalMinor,tenantId:t};
    invoiceAttempts.set(key,saved);
    invoices.push(saved);
+   invoiceVersion++;
    if(loseInvoiceResponse){loseInvoiceResponse=false;return json(503,{ok:false});}
   }
-  return json(200,{ok:true,tenant_id:t,created,invoice:saved,document:{tenantId:t,version:2,invoices:invoices.filter(row=>row.tenantId===t)}});
+  return json(200,{ok:true,tenant_id:t,created,invoice:saved,document:invoiceDocument(t)});
  }
- if(u.pathname==='/api/invoices'){if(invoiceDenial){const denial=invoiceDenial;invoiceDenial=null;res.writeHead(denial.status,{'content-type':'text/html'});res.flushHeaders();if(denial.held)finish=()=>{if(!res.destroyed)res.end('<html>PRIVATE</html>');};else res.end('<html>PRIVATE</html>');return;}if(invoiceMode==='error')return json(503,{ok:false,error:'private_invoice_failure'});return json(200,{ok:true,tenant_id:t,tenantId:t,version:1,updatedAt:new Date().toISOString(),invoices:invoices.filter(row=>row.tenantId===t),summary:{totalMinor:999999999,currency:'USD'}});}
+ const issueRoute=/^\/api\/invoices\/([^/]+)\/issue$/u.exec(u.pathname);
+ if(issueRoute&&req.method==='POST'){
+  if(t!==tenant||req.headers.authorization==='Bearer synthetic-token-payment-reader')return json(403,{ok:false});
+  const saved=invoices.find(row=>row.id===issueRoute[1]&&row.tenantId===t);
+  if(!saved)return json(404,{ok:false});
+  const {issued_on:issuedOn,expected_updated_at:expectedUpdatedAt,request_id:requestId}=body;
+  const validDate=typeof issuedOn==='string'&&/^\d{4}-\d{2}-\d{2}$/u.test(issuedOn)&&
+   Number.isFinite(Date.parse(issuedOn))&&new Date(issuedOn).toISOString().slice(0,10)===issuedOn;
+  if(!validDate||!requestId)return json(400,{ok:false,error:'Enter an actual date of issue.'});
+  const respond=replayed=>({ok:true,tenant_id:t,invoice:saved,document:invoiceDocument(t),replayed});
+  const prior=issueAttempts.get(requestId);
+  if(prior){
+   if(prior.id!==saved.id||prior.tenant!==t||prior.issuedOn!==issuedOn||prior.expectedUpdatedAt!==expectedUpdatedAt)return json(409,{ok:false});
+   return json(200,respond(true));
+  }
+  if(saved.status!=='draft'||saved.updatedAt!==expectedUpdatedAt)return json(409,{ok:false,error:'The invoice changed. Refresh and check the saved invoice.'});
+  Object.assign(saved,{status:'sent',issuedOn,updatedAt:new Date(Date.parse(saved.updatedAt)+1000).toISOString()});
+  issueAttempts.set(requestId,{id:saved.id,tenant:t,issuedOn,expectedUpdatedAt});
+  invoiceVersion++;
+  if(loseIssueResponse){loseIssueResponse=false;return json(503,{ok:false});}
+  if(holdIssue){
+   holdIssue=false;
+   releaseIssue=()=>{if(!res.destroyed)json(200,respond(false));};
+   return;
+  }
+  return json(200,respond(false));
+ }
+ if(u.pathname==='/api/invoices'){if(invoiceDenial){const denial=invoiceDenial;invoiceDenial=null;res.writeHead(denial.status,{'content-type':'text/html'});res.flushHeaders();if(denial.held)finish=()=>{if(!res.destroyed)res.end('<html>PRIVATE</html>');};else res.end('<html>PRIVATE</html>');return;}if(invoiceMode==='error')return json(503,{ok:false,error:'private_invoice_failure'});return json(200,{ok:true,tenant_id:t,...invoiceDocument(t),updatedAt:new Date().toISOString(),summary:{totalMinor:999999999,currency:'USD'}});}
  if(u.pathname==='/api/finance/ledger'){if(hold){hold=null;const value={ok:true,tenant_id:t,document:documentFor(t)};res.writeHead(200,{'content-type':'application/json'});res.flushHeaders();finish=()=>{if(!res.destroyed)res.end(JSON.stringify(value));};return;}return mode==='error'?json(503,{ok:false,error:'private_internal_failure'}):json(200,{ok:true,tenant_id:t,document:documentFor(t)});}
  if(u.pathname==='/api/finance/transactions'){if(failWrite){failWrite=false;return json(503,{ok:false});}const prior=rows.find(r=>r.tenantId===t&&r.sourceReference===body.transaction.sourceReference);if(!prior){rows.push({...body.transaction,id:'transaction-'+(++version),tenantId:t,testMode:false,voidedAt:null,createdAt:new Date().toISOString(),reconciliationStatus:'unreconciled'});}return json(200,{ok:true,tenant_id:t,document:documentFor(t),duplicate:!!prior});}
  if(u.pathname==='/api/finance/import'){if(failWrite){failWrite=false;return json(503,{ok:false});}return json(200,{ok:true,tenant_id:t,document:documentFor(t),batch:{created:0,duplicates:body.transactions.length}});}
@@ -116,6 +148,12 @@ async function pickInvoice(id){
  await evaluate(`const picker=${matchForm}.elements.invoiceId;picker.value=${JSON.stringify(id)};picker.dispatchEvent(new Event('change',{bubbles:true}));`);
 }
 async function submitMatch(){await evaluate(`${matchForm}.querySelector('button[type="submit"]').click()`);}
+const issueForm="document.querySelector('[data-finance-invoice-issue-form]')";
+const invoiceRow=id=>`document.querySelector('[data-saved-invoice="${id}"]')`;
+const issueOpen=id=>`document.querySelector('[data-act="invoice-issue-open"][data-id="${id}"]')`;
+const setIssuedOn=value=>evaluate(`const date=${issueForm}.elements.issuedOn;date.value=${JSON.stringify(value)};
+   date.dispatchEvent(new Event('input',{bubbles:true}));date.dispatchEvent(new Event('change',{bubbles:true}));`);
+const submitIssue=()=>evaluate(`${issueForm}.requestSubmit()`);
 async function visit(width=390){await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/qa'});await until("!!document.querySelector('.finance-shell')");}
 async function screenshot(name){check(await evaluate('document.documentElement.scrollWidth<=innerWidth+1'),name+' fits width');const shot=await cdp.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});writeFileSync(path.join(artifacts,name+'.png'),Buffer.from(shot.data,'base64'));}
 async function submit(){await evaluate("const f=document.querySelector('[data-finance-form]');for(const[k,v]of Object.entries({description:'Exact draft & equipment',amount:'123.45',account:'Production account'})){f.elements[k].value=v;f.elements[k].dispatchEvent(new Event('input',{bubbles:true}));}f.requestSubmit()");}
@@ -277,6 +315,86 @@ try{
  await until(`${matchedAmounts}[0].includes('$30.00')&&${matchedAmounts}[1].includes('$93.45')`);
  check(await evaluate("!document.querySelector('[data-act=invoice-match-edit], [data-act=invoice-match-remove], [data-finance-invoice-match-form]')")&&mutableCalls(switchStart).length===1,
    'Read-only access can see the recorded match and balance without controls or requests that change it');
+
+ const issuedId='invoice-42',secondIssueId='invoice-95',issuedOn='2026-12-11';
+ const issuedInvoice=invoices.find(row=>row.tenantId===tenant&&row.id===issuedId);
+ const secondIssueInvoice=invoice(95);
+ invoices.push(secondIssueInvoice);
+ invoiceVersion++;
+ const beforeIssue=structuredClone(issuedInvoice);
+ const beforeLedger=JSON.stringify(documentFor(tenant).transactions);
+ const beforeLedgerVersion=version, beforeIssuedVersion=invoiceVersion, beforeInvoiceCount=invoices.length;
+ await evaluate("qa.role='owner';qa.identity='issue-owner';qa.mount()");await ready();
+ await until(`!!${issueOpen(issuedId)}`);
+ const openReceivables="document.querySelector('.finance-stats .stat:last-child b').textContent";
+ check(await evaluate(`${openReceivables}==='$93.45'&&
+   ${invoiceRow(issuedId)}.querySelector('summary').textContent.includes('Draft')&&
+   !${invoiceRow(issuedId)}.querySelector('[data-invoice-issued-on]')`),
+   'A saved draft does not enter open receivables before its issue is recorded');
+ await evaluate(`${invoiceRow(issuedId)}.open=true;${issueOpen(issuedId)}.click()`);
+ await until(`!!${issueForm}`);
+ check(await evaluate(`(() => {const date=${issueForm}.elements.issuedOn;
+   return document.activeElement===date&&date.value===date.max&&/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/u.test(date.max);})()`),
+   'Record issued focuses an editable date and defaults to the current allowed day');
+ const issueStart=calls.length;
+ await setIssuedOn('9999-12-31');await submitIssue();await pause(80);
+ check(mutableCalls(issueStart).length===0&&await evaluate(`${issueForm}.elements.issuedOn.value==='9999-12-31'&&
+   !${issueForm}.elements.issuedOn.validity.valid`),
+   'Invalid future issue date stays visible and cannot send a write');
+ await setIssuedOn(issuedOn);
+ loseIssueResponse=true;
+ await submitIssue();
+ await until(`!!${issueForm}?.querySelector('[role=alert]')`);
+ check(issuedInvoice.status==='sent'&&issuedInvoice.issuedOn===issuedOn&&invoiceVersion===beforeIssuedVersion+1&&
+   await evaluate(`${issueForm}.elements.issuedOn.value==='${issuedOn}'&&${issueForm}.elements.issuedOn.matches(':disabled')`),
+   'A lost issue response leaves the exact typed date visible and locked for safe replay');
+ await evaluate("document.querySelector('[data-act=invoice-refresh]').click()");
+ await until(`${invoiceRow(issuedId)}?.querySelector('[data-invoice-issued-on]')?.getAttribute('datetime')==='${issuedOn}'`);
+ await until("!!document.querySelector('[data-act=invoice-issue-retry]')");
+ await evaluate("document.querySelector('[data-act=invoice-issue-retry]').click()");
+ await until("!document.querySelector('[data-act=invoice-issue-retry]')");
+ check(await evaluate(`${invoiceRow(issuedId)}.querySelector('summary').textContent.includes('Issued · recorded')&&
+   ${invoiceRow(issuedId)}.querySelector('[data-invoice-issued-on]').getAttribute('datetime')==='${issuedOn}'&&
+   ${openReceivables}==='$293.45'`),
+   'The verified Sent invoice shows its recorded issue date and the $200 increases open receivables');
+ const issueWrites=mutableCalls(issueStart);
+ const exactIssue=issueWrites[0]?.body;
+ check(issueWrites.length===2&&issueWrites.every(call=>call.path===issuePath(issuedId)&&call.method==='POST'&&call.tenant===tenant)&&
+   JSON.stringify(exactIssue)===JSON.stringify(issueWrites[1].body)&&issueAttempts.has(exactIssue.request_id)&&
+   exactIssue.issued_on===issuedOn&&exactIssue.expected_updated_at===beforeIssue.updatedAt&&invoiceVersion===beforeIssuedVersion+1,
+   'Issue and retry use the exact same scoped request ID, original revision, and date, committing once');
+ const {status,issuedOn:recordedIssueDate,updatedAt,...protectedInvoice}=issuedInvoice;
+ const {status:previousStatus,updatedAt:previousRevision,...expectedInvoice}=beforeIssue;
+ check(status==='sent'&&previousStatus==='draft'&&recordedIssueDate===issuedOn&&updatedAt!==previousRevision&&
+   JSON.stringify(protectedInvoice)===JSON.stringify(expectedInvoice)&&invoices.length===beforeInvoiceCount&&
+   JSON.stringify(documentFor(tenant).transactions)===beforeLedger&&version===beforeLedgerVersion,
+   'Recording issue changes only invoice status, recorded date and revision. Invoice terms, number and ledger are preserved');
+ await screenshot('invoice-issued-390');
+
+ await evaluate("qa.role='member';qa.identity='payment-reader';qa.mount()");await ready();
+ await until(`!!${invoiceRow(secondIssueId)}`);
+ check(await evaluate(`!${issueOpen(secondIssueId)}&&!${issueForm}`)&&mutableCalls(issueStart).length===2,
+   'Read-only members can view saved invoices with no Record issued action');
+ await evaluate("qa.role='owner';qa.identity='issue-owner-return';qa.mount()");await ready();
+ await until(`!!${issueOpen(secondIssueId)}`);
+ await evaluate(`${invoiceRow(secondIssueId)}.open=true;${issueOpen(secondIssueId)}.click()`);
+ await setIssuedOn(issuedOn);
+ await evaluate(`qa.discardedIssueForm=${issueForm}`);
+ const switchedIssueStart=calls.length;
+ holdIssue=true;
+ await submitIssue();
+ for(let i=0;i<100&&!releaseIssue;i++)await pause(20);
+ check(typeof releaseIssue==='function','Fixture holds the saved issue response until after switching businesses');
+ await evaluate(`qa.tenant='${otherTenant}';qa.identity='issue-other-owner';qa.mount()`);await ready();
+ await until("document.querySelector('[data-saved-invoices]').textContent.includes('Synthetic invoice client 99')");
+ releaseIssue();releaseIssue=null;
+ await evaluate("qa.discardedIssueForm.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));");
+ await pause(100);
+ check(await evaluate(`!${invoiceRow(secondIssueId)}&&!${issueForm}&&
+   !document.querySelector('[data-act=invoice-issue-retry]')&&${openReceivables}==='$0.00'`)&&
+   mutableCalls(switchedIssueStart).length===1&&mutableCalls(switchedIssueStart)[0].tenant===tenant&&
+   mutableCalls(switchedIssueStart)[0].path===issuePath(secondIssueId),
+   'The late issue response and stale form cannot populate another business or issue that invoice again');
 
  check(blocked.length===0&&errors.length===0,'No external requests or execution errors');console.log(JSON.stringify({ok:true,checks,artifacts,syntheticOnly:true,providerRequests:0,realLedgerWrites:0,payments:0}));
 }catch(error){if(cdp)try{await screenshot('failure');}catch{}throw error;}finally{cdp?.close();browser?.kill();server.close();}

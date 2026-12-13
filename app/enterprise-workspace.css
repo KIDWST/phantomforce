@@ -480,6 +480,25 @@ html[data-command-os="2040"] body .phantom.command-os-enabled .dashboard-brief-m
 @media (max-width: 440px) {
   .invoice-composer-details { grid-template-columns: minmax(0, 1fr); }
 }
+.invoice-issuance {
+  display: grid; justify-items: start; gap: 8px; max-width: 420px; min-width: 0;
+  margin: 12px 0; padding: 12px; border: 1px solid var(--pf-workspace-line, var(--line)); border-radius: 8px;
+}
+.invoice-issuance :is(label, p) { margin: 0; font-size: 13px; }
+.invoice-issuance label { display: grid; gap: 5px; width: min(100%, 180px); }
+.invoice-issuance input {
+  box-sizing: border-box; width: 100%; min-width: 0; min-height: 40px; padding: 6px 8px;
+  border: 1px solid var(--pf-workspace-line, var(--line)); border-radius: 6px;
+  color: var(--pf-workspace-text, var(--ink)); background: var(--pf-workspace-canvas, #141416); font: inherit;
+  color-scheme: dark;
+}
+.invoice-issuance input:focus-visible {
+  outline: 2px solid var(--pf-workspace-accent, #ff5a64); outline-offset: 2px;
+}
+.invoice-issuance-actions { display: flex; flex-wrap: wrap; gap: 6px 8px; }
+.invoice-issuance p { color: var(--pf-workspace-muted, var(--muted)); overflow-wrap: anywhere; }
+.invoice-issuance .invoice-issuance-error { color: #ffa2a9; }
+.invoice-issuance-stamp time { font-variant-numeric: tabular-nums; font-weight: 650; }
 .invoice-payment-evidence {
   display: grid; gap: 8px; padding: 12px; margin: 12px 0;
   border: 1px solid var(--pf-workspace-line, var(--line)); border-radius: 8px;

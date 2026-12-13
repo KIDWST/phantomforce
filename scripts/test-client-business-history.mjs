@@ -59,6 +59,10 @@ assert.match(markup, /Matched payments are unavailable/);
 assert.match(markup, /data-client-history-retry/);
 assert.doesNotMatch(render(model, { invoiceHref: () => "https://outside.invalid/" }), /outside.invalid/);
 
+const issuedModel = clientBusinessHistoryView({ ...envelope, invoices: [{ ...invoices[0], issuedOn: "2026-12-03" }] }, scope);
+assert.equal(issuedModel.invoices[0].issuedOn, "2026-12-03");
+assert.match(render(issuedModel), /Issued .* recorded[\s\S]*Recorded issue date[\s\S]*datetime="2026-12-03"/);
+assert.throws(() => clientBusinessHistoryView({ ...envelope, invoices: [{ ...invoices[0], issuedOn: "2026-02-31" }] }, scope), /could not be verified/);
 const emptyModel = clientBusinessHistoryView({ ...envelope, projects: [], invoices: [] }, scope);
 const empty = render(emptyModel);
 assert.match(empty, /No saved projects linked/);

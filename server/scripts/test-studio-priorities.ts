@@ -7,7 +7,7 @@ import { createBusinessRecord } from "../src/business-workspaces/business-record
 import { CHICAGOSHOTS_TENANT_ID as tenantId } from "../src/business-workspaces/business-scope.js";
 import { readStudioPriorities } from "../src/business-workspaces/studio-priorities.js";
 import { addFinanceTransaction, setFinanceInvoiceMatch, voidFinanceTransaction } from "../src/finance/finance-ledger-store.js";
-import { createInvoice, type InvoiceStatus } from "../src/finance/invoice-store.js";
+import { createInvoice, recordInvoiceIssued, type InvoiceStatus } from "../src/finance/invoice-store.js";
 
 const base = resolve(tmpdir());
 const root = await mkdtemp(join(base, "pf-studio-priorities-"));
@@ -51,7 +51,7 @@ try {
   ]);
 
   const [partial, cad, paid, third, fourth, linked, voided] = await Promise.all([
-    invoice("sent", "2030-03-25"), invoice("sent", "2030-03-26", "CAD", 30_001), invoice("sent", "2030-03-27", "USD", 900),
+    invoice("draft", "2030-03-25"), invoice("sent", "2030-03-26", "CAD", 30_001), invoice("sent", "2030-03-27", "USD", 900),
     invoice("sent", "2030-03-28"), invoice("sent", "2030-03-29"), invoice("draft", "2030-03-20"), invoice("void", "2030-03-21"),
     invoice("sent", "2030-04-04"), invoice("paid", "2030-03-20"),
   ]);
@@ -62,6 +62,10 @@ try {
     if (directLinks.has(row.id)) row.projectId = directLinks.get(row.id);
   }
   await writeFile(invoicePath, JSON.stringify(rawInvoices), "utf8");
+  assert.ok(!(await read()).overdueInvoices?.items.some(row => row.id === partial.result.invoice.id));
+  await recordInvoiceIssued({ ...invoiceScope, invoiceId: partial.result.invoice.id, issuedOn: "2030-03-22",
+    expectedUpdatedAt: partial.result.invoice.updatedAt, requestId: randomUUID(), asOf: new Date("2030-04-05T04:50:00Z"),
+  });
 
   async function match(invoiceId: string, description: string, amountMinor: number, date: string) {
     const record = await addFinanceTransaction({ ...ledgerScope, transaction: { description, amountMinor, date, currency: "USD", category: "Sales income" } });
