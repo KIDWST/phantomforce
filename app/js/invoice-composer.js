@@ -1,4 +1,5 @@
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-364";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-365";
+import { normalizeInvoiceOriginalNumber } from "./invoice-original-number.js?v=phantom-live-20261213-365";
 
 const MAX_ITEMS = 100;
 const MAX_MINOR = 100_000_000_000;
@@ -53,6 +54,7 @@ export function checkedDocumentInvoiceReview(value) {
   return {
     defaults: {
       clientName: bounded(value.clientName, 160),
+      originalInvoiceNumber: normalizeInvoiceOriginalNumber(value.invoiceNumber),
       issueDate: dateOnly(value.issueDate) ? value.issueDate : '',
       dueDate: dateOnly(value.dueDate) ? value.dueDate : '',
       currency,
@@ -250,6 +252,7 @@ export function mountInvoiceComposer(root, {
             <label><span>Company</span><input name="clientCompany" maxlength="180" value="${escape(defaults.clientCompany)}"></label>
             <label><span>Client email</span><input ${edit ? 'type="text" inputmode="email"' : 'type="email"'} name="clientEmail" maxlength="160" value="${escape(defaults.clientEmail)}"></label>
             <label><span>Currency</span><input name="currency" value="${escape(documentReview ? defaults.currency : defaults.currency || "USD")}" maxlength="3" spellcheck="false" required${lockedCurrency ? ' readonly aria-describedby="invoice-composer-matched-note"' : ""}></label>
+            ${originalImport ? `<label><span>Original invoice number (optional)</span><input name="originalInvoiceNumber" maxlength="90" value="${escape(defaults.originalInvoiceNumber)}"></label>` : ""}
             <label><span>${originalImport ? "Document issue date" : "Issue date"}</span><input type="date" name="issueDate" value="${escape(issueDate)}" required></label>
             <label><span>Due date</span><input type="date" name="dueDate" value="${escape(dueDate)}" required></label>
             ${originalImport ? `<label class="invoice-import-issued-choice">
@@ -469,7 +472,7 @@ export function mountInvoiceComposer(root, {
     if (event.target.name === "clientContactId") {
       pendingClient = "";
       const client = clientOptions.get(event.target.value);
-      if (client) fillClient(client, true);
+      if (client) fillClient(client, !originalImport);
     }
     if (!boundProjectId && event.target.name === "projectId") {
       pendingProject = "";
@@ -511,7 +514,10 @@ export function mountInvoiceComposer(root, {
           throw new Error("Choose the actual issue date, through today in Chicago.");
         }
         const invoice = editRules ? buildInvoiceEdit(values, editRules).invoice : buildInvoiceDraft(values, { fixedProjectId: boundProjectId }).invoice;
-        payload = { invoice, issuedOn };
+        const printedNumber = form.elements.originalInvoiceNumber?.value.trim();
+        const originalInvoiceNumber = normalizeInvoiceOriginalNumber(printedNumber) || undefined;
+        if (printedNumber && !originalInvoiceNumber) throw new Error("Enter the original invoice number on one line, up to 90 characters.");
+        payload = { invoice, issuedOn, originalInvoiceNumber };
       }
     } catch (error) {
       showError(error.message);
@@ -521,7 +527,7 @@ export function mountInvoiceComposer(root, {
     status.textContent = payload.issuedOn ? "Saving issued invoice…" : edit ? "Saving changes…" : "Saving invoice draft…";
     syncControls();
     try {
-      const result = await saveDraft(payload.invoice, { issuedOn: payload.issuedOn });
+      const result = await saveDraft(payload.invoice, { issuedOn: payload.issuedOn, originalInvoiceNumber: payload.originalInvoiceNumber });
       if (!active()) return;
       if (result?.ok !== true) throw Object.assign(new Error("The save result could not be verified."), { retryExact: true });
       retryPayload = null;

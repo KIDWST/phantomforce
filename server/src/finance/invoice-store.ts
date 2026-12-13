@@ -38,6 +38,7 @@ export type InvoiceLineItem = {
 export type Invoice = {
   id: string;
   number: string;
+  originalInvoiceNumber?: string;
   tenantId: string;
   status: InvoiceStatus;
   clientName: string;
@@ -179,10 +180,14 @@ const InvoiceDraftEditInput = z.object({
   }).strict(),
 }).strict();
 
+export const OriginalInvoiceNumber = z.string().trim().min(1).max(90)
+  .refine(value => !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value));
+
 const InvoiceImportInput = z.object({
   tenant_id: z.string().min(1).max(80),
   idempotencyKey: InvoiceRequestKey,
   issuedOn: z.string().date().refine(value => !value.startsWith("0000")).optional(),
+  originalInvoiceNumber: OriginalInvoiceNumber.optional(),
   invoice: InvoiceDraftEditInput.shape.invoice.extend({
     ...InvoiceLinks.shape,
     status: z.literal("draft").optional(),
@@ -303,6 +308,7 @@ function normalizeInvoice(value: unknown, tenantId: string, actor: string, numbe
   return {
     id: cleanText(existing?.id ?? source.id, 90) || randomUUID(),
     number: existing?.number || number,
+    ...(existing?.originalInvoiceNumber ? { originalInvoiceNumber: existing.originalInvoiceNumber } : {}),
     tenantId: safeTenantId(tenantId),
     status,
     clientName: cleanText(source.clientName ?? source.client ?? existing?.clientName, 160) || "Client",
@@ -473,6 +479,12 @@ async function readDocument(tenantId: string, root?: string, options?: InvoiceRe
         if (inv.status !== "void" || !voidedOn || (inv.issuedOn && voidedOn < inv.issuedOn)
           || !reason.success || reason.data !== inv.voidReason || !recordedTimestamp(inv.updatedAt)) {
           throw new InvoiceStoreError("INVOICE_VOID_AUTHORITY_UNAVAILABLE", 503, "Saved invoice void details could not be verified.");
+        }
+      }
+      if (inv?.originalInvoiceNumber !== undefined) {
+        const number = OriginalInvoiceNumber.safeParse(inv.originalInvoiceNumber);
+        if (!number.success || number.data !== inv.originalInvoiceNumber) {
+          throw new InvoiceStoreError("INVOICE_ORIGINAL_NUMBER_INVALID", 503, "A saved original invoice number could not be verified.");
         }
       }
       const invoice = normalizeInvoice(inv, authoritativeTenant, inv?.createdBy || "system", inv?.number || "", inv,
@@ -663,8 +675,9 @@ export async function createInvoice(options: CreateInvoiceOptions) {
 async function persistNewInvoice(options: CreateInvoiceOptions, imported?: {
   original: PreparedInvoiceOriginal;
   issuedOn?: string;
+  originalInvoiceNumber?: string;
 }) {
-  const { original, issuedOn } = imported ?? {};
+  const { original, issuedOn, originalInvoiceNumber } = imported ?? {};
   const source = isRecord(options.invoice) ? structuredClone(options.invoice) : {};
   const links = InvoiceLinks.safeParse(source);
   if (!links.success) throw new InvoiceStoreError("INVOICE_LINK_INVALID", 400, "Choose a valid project and CRM contact.");
@@ -675,7 +688,8 @@ async function persistNewInvoice(options: CreateInvoiceOptions, imported?: {
   const keyHash = key.data ? canonicalHash(["invoice-create-key-v1", key.data]) : undefined;
   const fieldsIntent = keyHash ? invoiceIntentHash(source, candidate) : undefined;
   const intentHash = original
-    ? canonicalHash(["invoice-import-v1", fieldsIntent, original.metadata, ...(issuedOn ? [issuedOn] : [])])
+    ? canonicalHash(["invoice-import-v1", fieldsIntent, original.metadata, ...(issuedOn ? [issuedOn] : []),
+      ...(originalInvoiceNumber ? [{ originalInvoiceNumber }] : [])])
     : fieldsIntent;
   const storage = invoiceStoreRoot(options.root);
 
@@ -711,6 +725,7 @@ async function persistNewInvoice(options: CreateInvoiceOptions, imported?: {
     if (hasLinks && candidate.status !== "draft") throw new InvoiceStoreError("INVOICE_DRAFT_REQUIRED", 400, "Create linked invoices as drafts.");
     const verified = hasLinks ? await linkedInvoiceFields(document.tenantId, source, links.data) : undefined;
     const invoice = { ...candidate, ...verified, number: nextNumber(document) };
+    if (originalInvoiceNumber) invoice.originalInvoiceNumber = originalInvoiceNumber;
     if (issuedOn) {
       invoice.status = "sent";
       invoice.issuedOn = issuedOn;
@@ -741,7 +756,7 @@ export async function importInvoice(options: { tenantId: string; actor: string; 
   if (!parsed.success) {
     throw new InvoiceStoreError("INVOICE_IMPORT_INVALID", 400, "Check the invoice details and choose the original file before saving.");
   }
-  const { tenant_id, invoice, idempotencyKey, originalAttachment, issuedOn } = parsed.data;
+  const { tenant_id, invoice, idempotencyKey, originalAttachment, issuedOn, originalInvoiceNumber } = parsed.data;
   if (tenant_id !== options.tenantId) {
     throw new InvoiceStoreError("INVOICE_IMPORT_SCOPE", 403, "Select ChicagoShots to import an invoice.");
   }
@@ -768,7 +783,7 @@ export async function importInvoice(options: { tenantId: string; actor: string; 
   const original = prepareInvoiceOriginal(originalAttachment);
   const result = await persistNewInvoice({
     ...options, invoice: { ...invoice, status: "draft", source: "document_analysis" }, idempotencyKey,
-  }, { original, issuedOn });
+  }, { original, issuedOn, originalInvoiceNumber });
   return { ...result, originalSha256: original.metadata.sha256 };
 }
 

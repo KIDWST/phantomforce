@@ -3,7 +3,7 @@ import { z } from "zod";
 import { invoicePayments, matchedPaymentTotal } from "../finance/invoice-payment-evidence.js";
 import { chicagoDate } from "../finance/recorded-business-date.js";
 import { isProjectExpenseCategory, type FinanceTransaction } from "../finance/finance-ledger-store.js";
-import type { Invoice } from "../finance/invoice-store.js";
+import { OriginalInvoiceNumber, type Invoice } from "../finance/invoice-store.js";
 import { listBusinessRecords } from "./business-records.js";
 import { businessError, CHICAGOSHOTS_TENANT_ID as tenantId } from "./business-scope.js";
 import { isRecordedProjectExpense, readChicagoShotsFinancialSources } from "./chicagoshots-project-finances.js";
@@ -35,12 +35,19 @@ function transactionView(row: FinanceTransaction, asOf: Date) {
 }
 
 function invoiceView(row: Invoice) {
+  const legacyNumber = row.source === "document_analysis"
+    ? /^Original invoice number: ([^\r\n]*)/u.exec(row.notes)?.[1]
+    : undefined;
+  const originalNumber = OriginalInvoiceNumber.safeParse(
+    row.originalInvoiceNumber === undefined ? legacyNumber : row.originalInvoiceNumber,
+  );
   return {
     id: row.id, tenantId: row.tenantId, number: row.number, status: row.status,
     clientName: row.clientName, clientCompany: row.clientCompany, clientContactId: row.clientContactId,
     projectId: row.projectId, issueDate: row.issueDate, issuedOn: row.issuedOn, dueDate: row.dueDate,
     currency: row.currency, totalMinor: row.totalMinor,
     ...(row.originalAttachment ? { originalAttachment: row.originalAttachment } : {}),
+    ...(originalNumber.success ? { originalInvoiceNumber: originalNumber.data } : {}),
   };
 }
 

@@ -385,12 +385,19 @@ let expectedDocumentInvoice=documentInvoice,savedDocumentInvoice=null;
 const nativeInvoiceImportPath='/api/invoices/import';
 const nativeImportedInvoiceId='00000000-0000-4000-8000-000000000851';
 const nativeScannedInvoiceId='00000000-0000-4000-8000-000000000852';
+const nativeLegacyInvoiceId='00000000-0000-4000-8000-000000000853';
+const nativeLegacyInvoiceReference='INV-HISTORIC/781';
+const nativeLegacyInvoice={...receivableInvoice({
+  id:nativeLegacyInvoiceId,number:'INV-NATIVE-LEGACY-01',dueDate:'2026-12-15',
+  currency:'USD',totalMinor:12500,status:'sent',
+},workflowTenant),source:'document_analysis',notes:'Original invoice number: '+nativeLegacyInvoiceReference};
 const nativeScannedInvoice={
   name:'synthetic-scanned-invoice.png',client:'Synthetic scanned invoice customer',issueDate:'2026-11-03',
-  dueDate:'2026-12-03',currency:'USD',
+  dueDate:'2026-12-03',currency:'USD',reference:'SCAN/2026-701',
   lineItems:[{description:'Scan review service',quantity:1,unitPriceMinor:7250,amountMinor:7250}],
 };
 const nativeRenamedInvoice='synthetic-printed-invoice-copy.pdf';
+const nativeDuplicateReference='INV-DUPLICATE-EDIT';
 const nativeActualIssueDate='2026-10-29';
 const nativeDuplicateIssueDate='2026-11-06';
 const nativeInvoiceImports=new Map();
@@ -646,6 +653,11 @@ const server=createServer((req,res)=>{
    const canImport=canManage&&scoped&&tenant===workflowTenant;
    const invoiceDocument=()=>({tenantId:tenant,version:nativeImportRev,
      invoices:tenant!==workflowTenant?[]:canManage?nativeInvoiceRecords:nativeInvoiceRecords.map(({originalAttachment,...row})=>row)});
+   if(u.pathname==='/orgs/'+workflowTenant+'/crm'&&req.method==='GET'){
+     if(!canImport)return json(403,{ok:false,error:'synthetic_native_import_access_required'});
+     return json(200,{ok:true,tenant_id:tenant,contacts:[{id:workflowClientId,ws:tenant,
+       name:'Current CRM name',organization:'Current CRM company',email:'client@example.invalid'}]});
+   }
    if(u.pathname==='/api/finance/ledger'&&req.method==='GET'){
      const verified=u.searchParams.get('verify_payments')==='1';
      return json(200,{ok:true,tenant_id:tenant,...(verified?{payment_evidence_verified:true}:{}),
@@ -662,10 +674,10 @@ const server=createServer((req,res)=>{
      req.on('data',chunk=>{raw+=chunk;});
      req.on('end',()=>{
        try{
-         const body=JSON.parse(raw), {invoice,originalAttachment,issuedOn}=body;
+         const body=JSON.parse(raw), {invoice,originalAttachment,originalInvoiceNumber,issuedOn}=body;
          const scan=originalAttachment.media_type==='image/png';
          const renamed=originalAttachment.file_name===nativeRenamedInvoice;
-         const fields=['idempotencyKey','invoice','originalAttachment','tenant_id'];
+         const fields=['idempotencyKey','invoice','originalAttachment','originalInvoiceNumber','tenant_id'];
          if(!scan)fields.push('issuedOn');
          assert.deepEqual(Object.keys(body).sort(),fields.sort());
          assert.equal(issuedOn,scan?undefined:renamed?nativeDuplicateIssueDate:nativeActualIssueDate,
@@ -675,8 +687,11 @@ const server=createServer((req,res)=>{
          assert.equal(invoice.status,'draft');
          assert.equal(invoice.source,'document_analysis');
          assert.equal(invoice.projectId,undefined);
-         assert.equal(invoice.clientContactId,undefined);
+         assert.equal(invoice.clientContactId,scan||renamed?undefined:workflowClientId);
          const selected=scan?nativeScannedInvoice:printedInvoice;
+         assert.equal(originalInvoiceNumber,renamed?nativeDuplicateReference:selected.reference,
+           'The reviewed original invoice number travels separately from the generated accounting number');
+         assert.equal(invoice.originalInvoiceNumber,undefined);
          const bytes=scan?nativeScanBytes:nativePdfBytes;
          const sha256=createHash('sha256').update(bytes).digest('hex');
          assert.equal(originalAttachment.file_name,renamed?nativeRenamedInvoice:selected.name);
@@ -687,7 +702,7 @@ const server=createServer((req,res)=>{
          assert.equal(invoice.issueDate,selected.issueDate);
          assert.equal(invoice.dueDate,selected.dueDate);
          assert.equal(invoice.currency,selected.currency);
-         if(selected.reference)assert.ok(invoice.notes.includes(selected.reference));
+         assert.ok(!invoice.notes.includes(selected.reference),'The structured original number does not need a duplicate note');
          assert.ok(!invoice.notes.includes(originalAttachment.file_name),
            'The protected original filename must not leak into viewer-visible invoice notes');
          const reviewedLines=selected.lineItems.map(({amountMinor,...line},index)=>
@@ -702,7 +717,7 @@ const server=createServer((req,res)=>{
            entry.fixture='native-invoice-import-replayed';
            return finish(replay.invoice,false);
          }
-         const duplicate=nativeInvoiceRecords.find(row=>row.originalAttachment.sha256===sha256);
+         const duplicate=nativeInvoiceRecords.find(row=>row.originalAttachment?.sha256===sha256);
          if(duplicate){
            assert.equal(renamed,true,'Only the separately renamed copy should match saved bytes');
            entry.fixture='native-invoice-import-duplicate';
@@ -711,7 +726,7 @@ const server=createServer((req,res)=>{
          const lineItems=invoice.lineItems.map(line=>({...line,amountMinor:Math.round(line.quantity*line.unitPriceMinor)}));
          const subtotalMinor=lineItems.reduce((sum,line)=>sum+line.amountMinor,0);
          const invoiceRow={...invoice,id:scan?nativeScannedInvoiceId:nativeImportedInvoiceId,
-           number:scan?'INV-NATIVE-SCAN-01':'INV-NATIVE-IMPORT-01',tenantId:tenant,
+           number:scan?'INV-NATIVE-SCAN-01':'INV-NATIVE-IMPORT-01',tenantId:tenant,originalInvoiceNumber,
            ...(issuedOn?{status:'sent',issuedOn}:{}),
            lineItems,subtotalMinor,taxMinor:0,totalMinor:subtotalMinor,updatedAt:'2026-12-12T15:00:00.000Z',
            originalAttachment:{fileName:originalAttachment.file_name,mediaType:originalAttachment.media_type,
@@ -1581,7 +1596,8 @@ const server=createServer((req,res)=>{
      ]},
      invoices:[{id:jobFinanceInvoiceId,tenantId:tenant,projectId:jobFinanceProjectId,number:'INV-JOB-105',status:'sent',
        clientName:'Synthetic camera client',issueDate:jobFinanceIssueDate,issuedOn:jobFinanceIssueDate,dueDate:jobFinanceDueDate,
-       currency:'USD',totalMinor:9700,originalAttachment:jobArchiveOriginals[jobArchiveOriginalIndex].attachment}]});
+       currency:'USD',totalMinor:9700,originalInvoiceNumber:'JOB-SOURCE-2026-01',
+       originalAttachment:jobArchiveOriginals[jobArchiveOriginalIndex].attachment}]});
  }
  if(operatingOverview&&u.pathname===jobArchiveOriginalPath){
    entry.scopedJobArchiveOriginal=scope===scopes[0]&&tenant===workflowTenant&&u.searchParams.get('tenant_id')===workflowTenant&&
@@ -1785,8 +1801,8 @@ async function auditProjectArchive(scope,width,click) {
     invoice_id:jobFinanceInvoiceId,invoice_number:'INV-JOB-105',client_name:'Synthetic camera client',client_company:'',
     status:'sent',issue_date:jobFinanceIssueDate,issued_on:jobFinanceIssueDate,due_date:jobFinanceDueDate,
     currency:'USD',total_minor:'9700',total:'97.00',workspace_id:workflowTenant,project_id:jobFinanceProjectId,client_contact_id:'',
-    original_file:jobArchiveOriginalMember,original_filename:latestOriginal.attachment.fileName,
-  }],'Invoice CSV includes only the selected job invoice, including context for a matched payment outside its issuance range');
+    original_file:jobArchiveOriginalMember,original_filename:latestOriginal.attachment.fileName,original_invoice_number:'JOB-SOURCE-2026-01',
+  }],'Invoice CSV includes the exact job invoice and original number, including context for a matched payment outside its issuance range');
  };
  await evaluate(`(() => {
    const originalClick=HTMLAnchorElement.prototype.click,originalCreate=URL.createObjectURL;
@@ -3566,6 +3582,10 @@ try{
   const rows=composer+' [data-invoice-line]';
   const saved='[data-saved-invoice="'+nativeImportedInvoiceId+'"]';
   const scanned='[data-saved-invoice="'+nativeScannedInvoiceId+'"]';
+  const legacy='[data-saved-invoice="'+nativeLegacyInvoiceId+'"]';
+  const search='[data-invoice-search]';
+  const setSearch=async value=>evaluate('(()=>{const input='+node(search)+';input.value='+JSON.stringify(value)+
+    ';input.dispatchEvent(new Event("input",{bubbles:true}));})()');
   const before=calls.length,beforeErrors=pageErrors.length;
   const writes=()=>calls.slice(before).filter(call=>call.method!=='GET'&&
     /^\/api\/(?:invoices|finance)(?:\/|$)/u.test(call.path));
@@ -3592,7 +3612,7 @@ try{
   const markIssued=()=>click(composer+' [name="alreadyIssued"]');
   const actualDate=field('issuedOn');
 
-  nativeInvoiceRecords=[];
+  nativeInvoiceRecords=[nativeLegacyInvoice];
   nativeInvoiceImports.clear();
   nativeImportRev=1;
   nativeImportLoseAck=false;
@@ -3603,8 +3623,15 @@ try{
   assert.equal(await evaluate(field('issueDate')+'.value'),printedInvoice.issueDate);
   assert.equal(await evaluate(field('dueDate')+'.value'),printedInvoice.dueDate);
   assert.equal(await evaluate(field('currency')+'.value'),printedInvoice.currency);
-  assert.ok(await evaluate(field('notes')+'.value.includes('+JSON.stringify(printedInvoice.reference)+')'));
+  assert.equal(await evaluate(field('originalInvoiceNumber')+'?.value'),printedInvoice.reference,
+    'PDF review prefills the number read from the original');
   assert.deepEqual(await reviewedItems(),printedInvoice.lineItems.map(row=>[row.description,row.quantity,row.unitPriceMinor/100]));
+  await until(field('clientContactId')+'?.querySelector(\'option[value="'+workflowClientId+'"]\')',
+    'The owner can choose a current saved CRM contact in the import review');
+  await evaluate('(()=>{const select='+field('clientContactId')+';select.value='+JSON.stringify(workflowClientId)+
+    ';select.dispatchEvent(new Event("change",{bubbles:true}));})()');
+  assert.equal(await evaluate(field('clientName')+'.value'),printedInvoice.client,
+    'Linking a current CRM contact preserves the billed name printed on the original');
   assert.equal(await evaluate(node(save)+'.textContent.trim()'),'Save draft and original');
   assert.ok(await evaluate('Boolean('+field('alreadyIssued')+')'),'Accounting offers an explicit already-issued choice');
   assert.equal(await evaluate(field('alreadyIssued')+'.checked'),false,'Import offers a draft by default');
@@ -3630,7 +3657,7 @@ try{
   await until(node(save)+'?.textContent.trim()==="Retry original import"',
     'A lost acknowledgement keeps the original issued import ready for exact retry');
   assert.deepEqual(writes().map(call=>call.fixture),['native-invoice-import-ack-lost']);
-  assert.equal(nativeInvoiceRecords.length,1,'The first write committed exactly one invoice despite the lost response');
+  assert.equal(nativeInvoiceRecords.length,2,'The first write committed exactly one invoice despite the lost response');
   await click(save);
   await until(node(saved)+'?.open&&!'+node(composer)+'&&'+node(saved+' [data-invoice-issued-on]')+
     '?.dateTime==='+JSON.stringify(nativeActualIssueDate),
@@ -3639,6 +3666,10 @@ try{
   assert.deepEqual(writes().map(call=>call.fixture),['native-invoice-import-ack-lost','native-invoice-import-replayed']);
   assert.equal(writes()[0].requestId,writes()[1].requestId);
   assert.ok(await evaluate(node(saved)+'.textContent.includes('+JSON.stringify(printedInvoice.name)+')'));
+  assert.ok(await evaluate(node(saved+' [data-invoice-original-number]')+'?.textContent.includes('+JSON.stringify(printedInvoice.reference)+')'),
+    'The saved card displays the original invoice number');
+  assert.ok(await evaluate(node(saved+' > summary')+'?.textContent.includes("INV-NATIVE-IMPORT-01")'),
+    'The saved card retains its independent canonical accounting number');
   assert.equal(nativeInvoiceRecords[0].totalMinor,15200,'Saved total uses the explicitly reviewed rate');
   assert.equal(nativeInvoiceRecords[0].status,'sent');
   assert.equal(nativeInvoiceRecords[0].issueDate,printedInvoice.issueDate);
@@ -3649,6 +3680,7 @@ try{
   await open(manager,'renamed-original');
   await stage(nativeRenamedInvoice,nativePdfBytes,'application/pdf');
   await setField('clientName','Synthetic edited duplicate client');
+  await setField('originalInvoiceNumber',nativeDuplicateReference);
   await markIssued();
   await until(actualDate+'&&!'+actualDate+'.disabled');
   assert.equal(await evaluate(actualDate+'.value'),'','Reimport never guesses an actual issue date');
@@ -3662,6 +3694,7 @@ try{
   assert.equal(nativeImportRev,2,'A new duplicate import does not update the invoice');
   assert.equal(nativeInvoiceRecords[0].clientName,printedInvoice.client,'Duplicate review changes must not update the saved invoice');
   assert.equal(nativeInvoiceRecords[0].originalAttachment.fileName,printedInvoice.name);
+  assert.equal(nativeInvoiceRecords[0].originalInvoiceNumber,printedInvoice.reference,'An identical original cannot rewrite its saved reference');
   assert.equal(nativeInvoiceRecords[0].issuedOn,nativeActualIssueDate,'A duplicate cannot rewrite confirmed issuance');
   assert.equal(await evaluate(node(saved+' [data-invoice-issued-on]')+'.dateTime'),nativeActualIssueDate);
   record('native-invoice-import-deduplicated',await capture('native-invoice-import-deduplicated-'+width));
@@ -3669,7 +3702,7 @@ try{
   await open(manager,'scan');
   await stage(nativeScannedInvoice.name,nativeScanBytes,'image/png');
   assert.ok(await evaluate(node(composer)+'?.textContent.includes("Enter the invoice details from the original file.")'));
-  for(const name of ['clientName','issueDate','dueDate','currency','description','unitPrice']){
+  for(const name of ['clientName','issueDate','dueDate','currency','description','unitPrice','originalInvoiceNumber']){
     assert.equal(await evaluate(field(name)+'.value'),'','Manual image review must leave '+name+' blank');
   }
   assert.equal(await evaluate(node(form)+'.checkValidity()'),false,'A scan cannot save without reviewed fields');
@@ -3677,6 +3710,7 @@ try{
   for(const [name,value] of Object.entries({
     clientName:nativeScannedInvoice.client,issueDate:nativeScannedInvoice.issueDate,dueDate:nativeScannedInvoice.dueDate,
     currency:nativeScannedInvoice.currency,description:nativeScannedInvoice.lineItems[0].description,quantity:'1',unitPrice:'72.50',
+    originalInvoiceNumber:nativeScannedInvoice.reference,
   }))await setField(name,value);
   await click(save);
   await until(node(scanned)+'?.open&&!'+node(composer)+'&&document.body.textContent.includes("Draft and original saved")',
@@ -3684,9 +3718,11 @@ try{
   assert.deepEqual(writes().map(call=>call.fixture),['native-invoice-import-ack-lost','native-invoice-import-replayed',
     'native-invoice-import-duplicate','native-invoice-import-saved']);
   assert.equal(nativeImportRev,3);
-  assert.equal(nativeInvoiceRecords.length,2);
+  assert.equal(nativeInvoiceRecords.length,3);
   assert.equal(nativeInvoiceRecords.find(row=>row.id===nativeScannedInvoiceId)?.status,'draft');
   assert.equal(nativeInvoiceRecords.find(row=>row.id===nativeScannedInvoiceId)?.issuedOn,undefined);
+  assert.ok(await evaluate(node(scanned+' [data-invoice-original-number]')+'?.textContent.includes('+JSON.stringify(nativeScannedInvoice.reference)+')'),
+    'The saved scan shows the manually reviewed original number');
   await click(scanned+' [data-act="invoice-issue-open"]');
   const savedDraftIssueDate=scanned+' [data-finance-invoice-issue-form] [name="issuedOn"]';
   await until(node(savedDraftIssueDate),'A saved document-derived draft has an explicit issue date form');
@@ -3694,6 +3730,15 @@ try{
     'Opening Record issued for an existing imported draft leaves actual issuance blank');
   await click(scanned+' [data-act="invoice-issue-cancel"]');
   assert.equal(writes().length,4,'Opening and canceling the saved draft issuer leaves both invoice and ledger untouched');
+
+  await setSearch(printedInvoice.reference.toLowerCase());
+  await until(node(saved)+'&&!'+node(scanned)+'&&!'+node(legacy),'Accounting can find the exact saved invoice using its printed number');
+  await setSearch(nativeScannedInvoice.reference);
+  await until(node(scanned)+'&&!'+node(saved)+'&&!'+node(legacy),'Accounting can find the saved scan using its reviewed number');
+  await setSearch(nativeLegacyInvoiceReference);
+  await until(node(legacy)+'&&!'+node(scanned)+'&&!'+node(saved),'Earlier imports remain searchable by their original-number note');
+  await setSearch('');
+  await until(node(saved)+'&&'+node(scanned)+'&&'+node(legacy),'Clearing the search returns all invoices');
 
   await open(firstProjectMember.key,'member');
   await until(accounting+'&&'+node(saved)+'&&'+node(scanned),

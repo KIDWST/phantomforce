@@ -1,4 +1,4 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261213-364";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261213-365";
 
 const authHeaders = (json = false) => {
   const token = session.token();
@@ -224,14 +224,14 @@ export async function createInvoiceOnServer(invoice, { idempotencyKey, signal } 
     body: JSON.stringify({ tenant_id: tenant, invoice, ...(idempotencyKey ? { idempotencyKey } : {}) }),
   });
 }
-export async function importCustomerInvoiceOnServer(invoice, { idempotencyKey, originalAttachment, issuedOn, signal }) {
+export async function importCustomerInvoiceOnServer(invoice, { idempotencyKey, originalAttachment, issuedOn, originalInvoiceNumber, signal }) {
   const tenant = currentTenantId(), account = session.get() || {};
   if (tenant !== "client-chicagoshots" || !session.token()) throw new Error("Open ChicagoShots Accounting to import an invoice.");
   return api("/api/invoices/import", {
     ...privateFinanceRead(signal, 35000),
     method: "POST",
     headers: { "x-phantomforce-business": tenant, ...(account.sessionId ? { "x-phantomforce-session": account.sessionId } : {}) },
-    body: JSON.stringify({ tenant_id: tenant, idempotencyKey, invoice, originalAttachment, issuedOn }),
+    body: JSON.stringify({ tenant_id: tenant, idempotencyKey, invoice, originalAttachment, issuedOn, originalInvoiceNumber }),
   });
 }
 

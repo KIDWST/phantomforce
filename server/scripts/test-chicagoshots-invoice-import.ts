@@ -46,7 +46,10 @@ Object.assign(process.env, {
 
 try {
   const project = await createBusinessRecord(tenantId, { kind: "project", title: "Synthetic media project" }, actor, projects);
-  const legacy = (await createInvoice({ ...scope, invoice: { ...fields, status: "sent" } })).result.invoice;
+  const legacy = (await createInvoice({
+    ...scope, invoice: { ...fields, status: "sent", originalInvoiceNumber: "Ignored outside import" },
+  })).result.invoice;
+  assert.equal(legacy.originalInvoiceNumber, undefined);
   const legacyDocument = JSON.parse(await readFile(invoicePath, "utf8"));
   legacyDocument.invoices[0].privateMigrationMarker = "Legacy billing snapshot";
   await writeFile(invoicePath, JSON.stringify(legacyDocument), "utf8");
@@ -88,6 +91,14 @@ try {
       { issuedOn: "2026-02-30" },
       { issuedOn: "0000-01-01" },
       { issuedOn: "9999-12-31" },
+      { originalInvoiceNumber: "" },
+      { originalInvoiceNumber: " \u00a0 " },
+      { originalInvoiceNumber: null },
+      { originalInvoiceNumber: "I".repeat(91) },
+      { originalInvoiceNumber: "Invoice\ncontinued" },
+      { originalInvoiceNumber: "Invoice\t123" },
+      { originalInvoiceNumber: "Invoice\u202e123" },
+      { originalInvoiceNumber: "Invoice\u2028123" },
       { originalAttachment: undefined },
       { originalAttachment: { ...original, file_name: "Not a JPEG.jpg", media_type: "image/jpeg" } },
       { invoice: { ...fields, issueDate: undefined } },
@@ -116,9 +127,11 @@ try {
     assert.equal(await readFile(invoicePath, "utf8"), originalDocument, "An unavailable original cannot leave any invoice or audit.");
     await rm(blobPath);
 
-    const linkedRequest = { ...request, invoice: { ...fields, projectId: project.id } };
+    const draftOriginalNumber = "CS/2026-078";
+    const linkedRequest = { ...request, originalInvoiceNumber: " " + draftOriginalNumber + " ",
+      invoice: { ...fields, projectId: project.id } };
     const simultaneousDuplicate = {
-      ...linkedRequest, idempotencyKey: randomUUID(),
+      ...linkedRequest, idempotencyKey: randomUUID(), originalInvoiceNumber: "Do not replace the reference",
       originalAttachment: { ...original, file_name: "Renamed source.pdf" },
       invoice: { ...linkedRequest.invoice, clientName: "Do not replace the saved client" },
     };
@@ -140,29 +153,40 @@ try {
     assert.equal(first.invoice.issuedOn, undefined);
     assert.equal(first.invoice.originalAttachment.fileName, original.file_name);
     assert.equal(first.invoice.originalAttachment.sha256, digest(originalBytes));
+    assert.equal(first.invoice.originalInvoiceNumber, draftOriginalNumber);
+    assert.notEqual(first.invoice.number, draftOriginalNumber, "Import keeps the native invoice number independent.");
+    assert.equal(first.document.invoices.find((row: Invoice) => row.id === first.invoice.id).originalInvoiceNumber, draftOriginalNumber);
     assert.doesNotMatch(established.body, /content_base64|originalAttachmentUpdatedAt|originalHash/u);
     assert.deepEqual(JSON.parse(await readFile(invoicePath, "utf8")).invoices.find((row: Invoice) => row.id === legacy.id),
       legacyDocument.invoices[0], "An import preserves the stored snapshot of every existing invoice.");
     assert.deepEqual((await app.inject({ method: "GET", url: fileUrl(first.invoice.id), headers })).rawPayload, originalBytes);
 
     const beforeRepeat = await readFile(invoicePath, "utf8");
-    const repeated = await submit(linkedRequest);
+    const repeated = await submit({ ...linkedRequest, originalInvoiceNumber: draftOriginalNumber });
     assert.equal(repeated.statusCode, 200, repeated.body);
     assert.equal(repeated.json().created, false);
     assert.equal(repeated.json().duplicateOriginal, false);
     assert.equal(repeated.json().originalSha256, digest(originalBytes));
     assert.equal(repeated.json().invoice.id, first.invoice.id);
+    assert.equal(repeated.json().invoice.originalInvoiceNumber, draftOriginalNumber);
     assert.equal(repeated.json().document.version, first.document.version);
     const duplicate = await submit(simultaneousDuplicate);
     assert.equal(duplicate.statusCode, 200, duplicate.body);
     assert.equal(duplicate.json().created, false);
     assert.equal(duplicate.json().duplicateOriginal, true);
     assert.equal(duplicate.json().invoice.clientName, fields.clientName);
+    assert.equal(duplicate.json().invoice.originalInvoiceNumber, draftOriginalNumber);
+    assert.equal(duplicate.json().invoice.number, first.invoice.number);
     assert.equal(duplicate.json().invoice.originalAttachment.fileName, original.file_name);
     assert.equal(duplicate.json().originalSha256, digest(originalBytes));
     const fingerprintConflict = await submit({ ...linkedRequest, originalAttachment: { ...original, file_name: "Different title.pdf" } });
     assert.equal(fingerprintConflict.statusCode, 409, fingerprintConflict.body);
     assert.equal(fingerprintConflict.json().code, "INVOICE_RETRY_CONFLICT");
+    for (const originalInvoiceNumber of ["CS/2026-079", undefined]) {
+      const change = await submit({ ...linkedRequest, originalInvoiceNumber });
+      assert.equal(change.statusCode, 409, change.body);
+      assert.equal(change.json().code, "INVOICE_RETRY_CONFLICT");
+    }
     const ordinaryAttempt = await app.inject({ method: "POST", url: "/api/invoices", headers,
       payload: { tenant_id: tenantId, idempotencyKey: linkedRequest.idempotencyKey, invoice: linkedRequest.invoice } });
     assert.equal(ordinaryAttempt.statusCode, 409, ordinaryAttempt.body);
@@ -179,9 +203,19 @@ try {
     assert.equal(duplicateDraft.json().invoice.issuedOn, undefined);
     assert.equal(await readFile(invoicePath, "utf8"), beforeRepeat, "Exact replies and duplicate imports perform no write.");
 
+    const { source: _source, status: _status, ...editable } = fields;
+    const edited = await app.inject({ method: "PATCH", url: "/api/invoices/" + first.invoice.id + "/draft", headers,
+      payload: { tenant_id: tenantId, request_id: randomUUID(), expected_updated_at: first.invoice.updatedAt,
+        invoice: { ...editable, notes: "Reviewed historical details." } } });
+    assert.equal(edited.statusCode, 200, edited.body);
+    assert.equal(edited.json().invoice.originalInvoiceNumber, draftOriginalNumber);
+    assert.equal(edited.json().invoice.number, first.invoice.number);
+    assert.equal(edited.json().invoice.originalAttachment.sha256, digest(originalBytes));
+
     const issuedBytes = Buffer.from("%PDF-1.7\nSynthetic already issued invoice evidence.\n%%EOF");
+    const issuedOriginalNumber = "CS/2026-107";
     const issuedRequest = {
-      ...linkedRequest, idempotencyKey: randomUUID(), issuedOn,
+      ...linkedRequest, idempotencyKey: randomUUID(), issuedOn, originalInvoiceNumber: issuedOriginalNumber,
       originalAttachment: { ...original, file_name: "Previously issued.pdf", content_base64: issuedBytes.toString("base64") },
     };
     const issuedResponse = await submit(issuedRequest);
@@ -194,6 +228,8 @@ try {
     assert.equal(issuedInvoice.projectId, project.id);
     assert.equal(issuedInvoice.issueDate, fields.issueDate);
     assert.equal(issuedInvoice.issuedOn, issuedOn);
+    assert.equal(issuedInvoice.originalInvoiceNumber, issuedOriginalNumber);
+    assert.notEqual(issuedInvoice.number, issuedOriginalNumber);
     assert.equal(issuedImport.originalSha256, digest(issuedBytes));
     assert.deepEqual((await app.inject({ method: "GET", url: fileUrl(issuedInvoice.id), headers })).rawPayload, issuedBytes);
 
@@ -228,7 +264,7 @@ try {
 
     const maximum = Buffer.concat([originalBytes, Buffer.alloc(5 * 1024 * 1024 - originalBytes.length)]);
     const maximumRequest = {
-      ...linkedRequest, idempotencyKey: randomUUID(),
+      ...linkedRequest, idempotencyKey: randomUUID(), originalInvoiceNumber: undefined,
       originalAttachment: { ...original, content_base64: maximum.toString("base64") },
     };
     const [concurrentFirst, concurrentOther] = await Promise.all([
@@ -238,6 +274,7 @@ try {
     assert.equal(concurrentFirst.statusCode, 200, concurrentFirst.body);
     assert.equal(concurrentOther.statusCode, 200, concurrentOther.body);
     assert.equal(concurrentFirst.json().invoice.id, concurrentOther.json().invoice.id);
+    assert.equal(concurrentFirst.json().invoice.originalInvoiceNumber, undefined);
     assert.equal(concurrentFirst.json().originalSha256, digest(maximum));
     assert.deepEqual([concurrentFirst.json().created, concurrentOther.json().created].sort(), [false, true]);
     assert.deepEqual([concurrentFirst.json().duplicateOriginal, concurrentOther.json().duplicateOriginal].sort(), [false, true]);
@@ -260,10 +297,12 @@ try {
     assert.equal(reimportAfterRemoval.json().duplicateOriginal, true);
     assert.equal(reimportAfterRemoval.json().originalSha256, digest(originalBytes));
     assert.equal(reimportAfterRemoval.json().invoice.status, "paid");
+    assert.equal(reimportAfterRemoval.json().invoice.originalInvoiceNumber, draftOriginalNumber);
     assert.equal(reimportAfterRemoval.json().invoice.originalAttachment, undefined);
     const exactAfterRemoval = await submit(linkedRequest);
     assert.equal(exactAfterRemoval.json().duplicateOriginal, false);
     assert.equal(exactAfterRemoval.json().originalSha256, digest(originalBytes));
+    assert.equal(exactAfterRemoval.json().invoice.originalInvoiceNumber, draftOriginalNumber);
     assert.equal(exactAfterRemoval.json().invoice.originalAttachment, undefined);
 
     const standalone = Buffer.from("%PDF-1.7\nOriginal of a pre-existing manual invoice.\n%%EOF");

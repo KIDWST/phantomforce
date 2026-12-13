@@ -29,11 +29,14 @@ const link = invoiceId => ({
 });
 const invoiceRows = [
   invoice("native-issued", { issuedOn: through, currency: "EUR", clientCompany: "=BAD()",
+    originalInvoiceNumber: "=SOURCE01",
     originalAttachment: { ...attachment, fileName: "=Invoice.pdf", content_base64: "PRIVATE_INVOICE_BYTES" } }),
-  invoice("outside-linked", { issuedOn: "2026-09-02", issueDate: "2026-09-01", status: "paid", projectId, clientContactId }),
+  invoice("outside-linked", { issuedOn: "2026-09-02", issueDate: "2026-09-01", status: "paid", projectId, clientContactId,
+    source: "document_analysis", notes: "Original invoice number: LEGACY-22\r\nPRIVATE_NOTE" }),
   invoice("legacy-no-issuance", { status: "sent" }),
   invoice("old-not-linked", { issuedOn: "2026-09-02" }),
-  invoice("historical-void", { issuedOn: from, status: "void", totalMinor: 0 }),
+  invoice("historical-void", { issuedOn: from, status: "void", totalMinor: 0,
+    source: "manual", notes: "Original invoice number: PRIVATE_MANUAL_NOTE" }),
   invoice("reopened", { issuedOn: "2026-12-16", status: "draft" }),
   invoice("ordinary-draft", { status: "draft" }),
   invoice("other-workspace-invoice", { issuedOn: from, tenantId: "elsewhere", originalAttachment: attachment }),
@@ -95,6 +98,9 @@ assert.deepEqual(plan.originals, [{ invoiceId: "native-issued", attachment: { ..
 const exportedOriginal = decodeRows(plan.entries[1]).find(row => row.invoice_id === "native-issued");
 assert.equal(exportedOriginal.original_file, "original-invoices/0001.pdf");
 assert.equal(exportedOriginal.original_filename, "'=Invoice.pdf");
+assert.equal(exportedOriginal.invoice_number, "INV-native-issued");
+assert.equal(exportedOriginal.original_invoice_number, "'=SOURCE01");
+assert.equal(Object.keys(exportedOriginal).at(-1), "original_invoice_number");
 assert.throws(() => planAccountingExport({ ...input, invoices: [invoice("invalid-original", {
   issuedOn: from, originalAttachment: { ...attachment, fileName: "../invoice.pdf" },
 })] }), /could not be verified/u);
@@ -134,6 +140,9 @@ assert.deepEqual(invoices.map(row => [row.invoice_id, row.status, row.issued_on]
   ["outside-linked", "paid", "2026-09-02"], ["historical-void", "void", from],
   ["reopened", "draft", "2026-12-16"], ["native-issued", "sent", through],
 ]);
+assert.equal(invoices[0].original_invoice_number, "LEGACY-22");
+assert.equal(invoices[1].original_invoice_number, "");
+assert.equal(invoices[2].original_invoice_number, "");
 assert.equal(invoices[1].total, "0.00");
 assert.equal(invoices[0].project_id, projectId);
 assert.equal(invoices[0].client_contact_id, clientContactId);
@@ -173,7 +182,7 @@ const earlier = "2026-11-30";
 const after = "2027-01-01";
 const jobInvoices = [
   invoice("job-paid-earlier", { projectId, clientContactId, issuedOn: earlier, issueDate: earlier, status: "paid" }),
-  invoice("job-sent", { projectId, clientContactId, issuedOn: from, currency: "EUR" }),
+  invoice("job-sent", { projectId, clientContactId, issuedOn: from, currency: "EUR", originalInvoiceNumber: "ORIGINAL-JOB-88" }),
   invoice("job-legacy-sent", { projectId }),
   invoice("job-draft-deposit", { projectId, clientContactId, status: "draft", currency: "CAD" }),
   invoice("job-unused-draft", { projectId, status: "draft" }),
@@ -234,6 +243,8 @@ assert.deepEqual(decodeRows(jobInvoiceCsv).map(row => [row.invoice_id, row.statu
   ["job-draft-deposit", "draft", "", "CAD", projectId],
   ["job-legacy-sent", "sent", "", "USD", projectId],
 ]);
+
+assert.equal(decodeRows(jobInvoiceCsv).find(row => row.invoice_id === "job-sent").original_invoice_number, "ORIGINAL-JOB-88");
 
 const allSavedDates = planAccountingExport({ ...jobInput, from: null });
 assert.deepEqual(decodeRows(allSavedDates.entries[0]).map(row => row.transaction_id), ["job-prior-cost", "job-cost", "job-draft-payment", "job-linked-payment"]);

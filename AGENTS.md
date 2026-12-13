@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - ChicagoShots original invoice number (build365).** Review the printed or entered reference during import, find saved records by either number, and take the original reference with Accounting exports. Links to the saved client preserve the invoice recipient.
+
 - **December 13, 2026 - ChicagoShots Sports page activity (build364).** Studio shows recorded Sports page views and booking link clicks with the manager-only count of saved requests that reported Sports as their landing page.
 - **December 13, 2026 - ChicagoShots Studio website request count (build363).** Studio counts new entries from the current project booking form and opens Requests. Earlier form records remain accessible in Studio.
 

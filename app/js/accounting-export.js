@@ -1,7 +1,8 @@
-import { financeReceiptAttachmentView } from "./financeledger.js?v=phantom-live-20261213-364";
-import { invoiceIssuanceToday } from "./invoice-issuance.js?v=phantom-live-20261213-364";
-import { canMatchInvoicePayment, invoicePaymentMatchView } from "./invoice-payments.js?v=phantom-live-20261213-364";
-import { isProjectExpenseCategory } from "./finance-expense-link.js?v=phantom-live-20261213-364";
+import { financeReceiptAttachmentView } from "./financeledger.js?v=phantom-live-20261213-365";
+import { invoiceIssuanceToday } from "./invoice-issuance.js?v=phantom-live-20261213-365";
+import { canMatchInvoicePayment, invoicePaymentMatchView } from "./invoice-payments.js?v=phantom-live-20261213-365";
+import { isProjectExpenseCategory } from "./finance-expense-link.js?v=phantom-live-20261213-365";
+import { invoiceOriginalNumber } from "./invoice-original-number.js?v=phantom-live-20261213-365";
 
 const tenantPattern = /^[a-z0-9][a-z0-9_.-]{0,79}$/iu;
 const currencyPattern = /^[A-Z]{3}$/u;
@@ -21,7 +22,7 @@ const transactionHeader = [
 const invoiceHeader = [
   "invoice_id", "invoice_number", "client_name", "client_company", "status", "issue_date", "issued_on", "due_date",
   "currency", "total_minor", "total", "workspace_id", "project_id", "client_contact_id",
-  "original_file", "original_filename",
+  "original_file", "original_filename", "original_invoice_number",
 ];
 const utf8 = new TextEncoder();
 
@@ -208,6 +209,7 @@ export function planAccountingExport({ tenantId, from, through, ledger, invoices
       csvText(invoice.id), csvText(invoice.number), csvText(invoice.clientName), csvText(invoice.clientCompany), invoice.status,
       invoice.issueDate, invoice.issuedOn ?? "", invoice.dueDate, invoice.currency, invoice.totalMinor, exactHundredths(invoice.totalMinor), tenantId,
       csvText(invoice.projectId), csvText(invoice.clientContactId), originalFile, originalName,
+      csvText(tenantId === "client-chicagoshots" ? invoiceOriginalNumber(invoice) : ""),
     ];
   });
 

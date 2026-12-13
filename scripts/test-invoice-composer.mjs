@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { invoiceOriginalNumber, normalizeInvoiceOriginalNumber } from "../app/js/invoice-original-number.js";
 import { buildInvoiceDraft, buildInvoiceEdit, checkedDocumentInvoiceReview } from "../app/js/invoice-composer.js";
 
 const clientContactId = "5f11d4f0-02c4-4670-9f17-f7b1bb9fb028";
@@ -18,9 +19,16 @@ const draft = {
 const review = checkedDocumentInvoiceReview({
   clientName: 'Example Team', issueDate: '2026-11-10', dueDate: '2026-11-24', currency: 'CAD',
   lineItems: [{ description: 'Photo coverage', quantity: 1, unitPrice: 250 }],
-  sourceTotalMinor: 26000, notes: 'Original invoice number: CS-143\nSource document: example.txt', projectId,
+  sourceTotalMinor: 26000, invoiceNumber: ' CS-143 ', notes: 'Original invoice number: CS-143\nSource document: example.txt', projectId,
 });
 assert.equal(review.sourceTotalMinor, 26000);
+assert.equal(review.defaults.originalInvoiceNumber, "CS-143");
+assert.equal(invoiceOriginalNumber({ source: "document_analysis", notes: review.defaults.notes }), "CS-143");
+assert.equal(invoiceOriginalNumber({ source: "document_analysis", notes: review.defaults.notes, originalInvoiceNumber: "OLD/045" }), "OLD/045");
+assert.equal(invoiceOriginalNumber({ source: "manual", notes: review.defaults.notes }), "");
+assert.equal(invoiceOriginalNumber({ source: "document_analysis", notes: "Separate note\nOriginal invoice number: CS-143" }), "");
+assert.equal(normalizeInvoiceOriginalNumber("INV-\u2028SHIFT"), "");
+assert.equal(normalizeInvoiceOriginalNumber("N".repeat(91)), "");
 assert.equal(buildInvoiceDraft(review.defaults).totals.totalMinor, 25000);
 assert.equal(buildInvoiceDraft(review.defaults).invoice.currency, 'CAD');
 assert.equal(buildInvoiceDraft(review.defaults).invoice.issueDate, '2026-11-10');

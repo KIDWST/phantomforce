@@ -123,6 +123,13 @@ try {
   rawLedger.transactions.find((row: { id: string }) => row.id === mismatched).currency = "EUR";
   await writeFile(ledgerPath, JSON.stringify(rawLedger), "utf8");
 
+  // Represent an older document import whose reference was carried in notes.
+  const legacyInvoices = JSON.parse(await readFile(invoicePath, "utf8"));
+  const legacy = legacyInvoices.invoices.find((row: { id: string }) => row.id === international.id);
+  legacy.source = "document_analysis";
+  legacy.notes = "Original invoice number: LEGACY-240\nPRIVATE_INVOICE_NOTE";
+  await writeFile(invoicePath, JSON.stringify(legacyInvoices), "utf8");
+
   const beforeOriginal = (await read(project.id))!;
   const original = (await setInvoiceOriginal({ ...invoiceScope, invoiceId: issued.id, input: {
     tenant_id: tenantId, expected_updated_at: issued.updatedAt,
@@ -137,6 +144,8 @@ try {
   assert.doesNotMatch(JSON.stringify(saved), /content_base64/u);
   assert.deepEqual(new Set(saved.invoices.map(row => row.id)), new Set([issued.id, international.id, withDeposit.id]));
   assert.equal(saved.invoices.some(row => row.id === unpaidDraft.id), false);
+  assert.equal(saved.invoices.find(row => row.id === international.id)?.originalInvoiceNumber, "LEGACY-240");
+  assert.equal(saved.invoices.find(row => row.id === withDeposit.id)?.originalInvoiceNumber, undefined);
   assert.deepEqual(new Set(saved.document.transactions.map(row => row.id)),
     new Set([payment, canadianPayment, deposit, cost, canadianCost]));
   assert.equal(saved.document.transactions.find(row => row.id === canadianPayment)?.currency, "CAD");
@@ -160,6 +169,15 @@ try {
   const before = await Promise.all([readFile(ledgerPath, "utf8"), readFile(invoicePath, "utf8"), readFile(projectsPath, "utf8")]);
   assert.equal((await read(project.id))!.export_revision, saved.export_revision);
   assert.deepEqual(await Promise.all([readFile(ledgerPath, "utf8"), readFile(invoicePath, "utf8"), readFile(projectsPath, "utf8")]), before);
+
+  const revisedReference = JSON.parse(before[1]);
+  revisedReference.invoices.find((row: { id: string }) => row.id === international.id).originalInvoiceNumber = "SOURCE-241";
+  await writeFile(invoicePath, JSON.stringify(revisedReference), "utf8");
+  const revised = (await read(project.id))!;
+  assert.equal(revised.invoices.find(row => row.id === international.id)?.originalInvoiceNumber, "SOURCE-241");
+  assert.notEqual(revised.export_revision, saved.export_revision);
+  assert.deepEqual(revised.document, saved.document);
+  await writeFile(invoicePath, before[1], "utf8");
 
   const malformedReceipt = JSON.parse(before[0]);
   malformedReceipt.transactions.find((row: { id: string }) => row.id === cost).receipt.savedAt = "unverifiable";
