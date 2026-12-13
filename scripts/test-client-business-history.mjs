@@ -105,4 +105,63 @@ for (const invalid of [
   assert.throws(() => clientBusinessHistoryView(invalid, scope), /could not be verified/);
 }
 
-console.log("Client history validates scope, per-currency balances, unavailable sources and safe record destinations.");
+const finance = {
+  through: "2026-12-12",
+  coverage: { invoices: true, payments: true, costs: true },
+  totals: [
+    { currency: "EUR", billedMinor: 10000, collectedMinor: 10000, outstandingMinor: 0, costMinor: 12000, netCashMinor: -2000 },
+    { currency: "USD", billedMinor: 50000, collectedMinor: 24000, outstandingMinor: 26000, costMinor: 12000, netCashMinor: 12000 },
+  ],
+};
+const financeEnvelope = {
+  ...envelope, finance,
+  invoices: [{ ...invoices[0], linkedViaProject: true, linkedProjectId: "active-one" }, ...invoices.slice(1)],
+};
+const financeModel = clientBusinessHistoryView(financeEnvelope, scope);
+assert.deepEqual(financeModel.finance, finance);
+const clientTotals = render(financeModel);
+assert.match(clientTotals, /Client finances/);
+assert.match(clientTotals, /Through <time datetime="2026-12-12"/);
+assert.match(clientTotals, /data-client-history-finance-currency="EUR"/);
+assert.match(clientTotals, /data-client-history-finance-currency="USD"/);
+assert.ok(clientTotals.includes(`data-client-history-finance-metric="netCashMinor">${expectedAmount(-20, "EUR")}`));
+assert.match(clientTotals, /Via linked project/);
+assert.equal(financeModel.invoices[0].linkedProjectId, "active-one");
+assert.doesNotMatch(markup, /Client finances/);
+
+const partial = {
+  ...finance, coverage: { invoices: true, payments: false, costs: true },
+  totals: [{ ...finance.totals[1], collectedMinor: null, outstandingMinor: null, netCashMinor: null }],
+};
+const unverified = render(clientBusinessHistoryView({ ...envelope, finance: partial }, scope));
+assert.match(unverified, /Could not verify matched payments/);
+assert.match(unverified, /data-client-history-finance-metric="outstandingMinor">Unavailable/);
+assert.ok(unverified.includes(`data-client-history-finance-metric="billedMinor">${expectedAmount(500, "USD")}`));
+assert.ok(unverified.includes(`data-client-history-finance-metric="costMinor">${expectedAmount(120, "USD")}`));
+
+const noFinance = render(clientBusinessHistoryView({ ...envelope, finance: { ...finance, totals: [] } }, scope));
+assert.match(noFinance, /No billed invoices, matched payments or linked project costs/);
+const missingFinance = render(clientBusinessHistoryView({ ...envelope, finance: {
+  ...finance, coverage: { invoices: false, payments: false, costs: false }, totals: [],
+} }, scope));
+assert.match(missingFinance, /Client finances are unavailable/);
+assert.doesNotMatch(missingFinance, /No billed invoices/);
+for (const incorrectFinance of [
+  { ...finance, through: "2026-02-31" },
+  { ...finance, totals: [finance.totals[0], finance.totals[0]] },
+  { ...finance, totals: [{ ...finance.totals[0], outstandingMinor: 10001 }] },
+  { ...finance, totals: [{ ...finance.totals[0], netCashMinor: 1 }] },
+  { ...partial, totals: [{ ...partial.totals[0], outstandingMinor: 0 }] },
+]) {
+  const tested = clientBusinessHistoryView({ ...envelope, finance: incorrectFinance }, scope);
+  assert.equal(tested.finance, null);
+  assert.deepEqual(tested.invoices, invoices);
+  assert.match(render(tested), /Client finances are unavailable/);
+}
+assert.throws(() => clientBusinessHistoryView({
+  ...financeEnvelope, invoices: [{ ...financeEnvelope.invoices[0], linkedProjectId: "unverified" }],
+}, scope), /could not be verified/);
+const otherScope = { ...scope, tenantId: "another-business" };
+assert.equal(clientBusinessHistoryView({ ...envelope, tenant_id: otherScope.tenantId, finance }, otherScope).finance, undefined);
+
+console.log("Client history verifies exact links, per-currency finances, partial source coverage, and safe record destinations.");

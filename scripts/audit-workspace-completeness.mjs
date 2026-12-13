@@ -75,6 +75,7 @@ const studioOverdue=[
 let overdueLedgerFault=false;
 const forFinanceProject=id=>id===jobDraftInvoiceId||(multipleProjectDrafts&&id===secondJobDraftInvoiceId);
 const workflowTenant='client-chicagoshots', workflowClientId='00000000-0000-4000-8000-000000000130';
+const workflowClientHistoryPath=`/orgs/${workflowTenant}/crm/contacts/${workflowClientId}/business-history`;
 const workflowProjectId='00000000-0000-4000-8000-000000000131', workflowProjectName='Synthetic client kickoff';
 const workflowProjectDue='2027-01-05';
 let workflowProject=null;
@@ -256,10 +257,21 @@ const server=createServer((req,res)=>{
      company:'Synthetic client company',organization:'Synthetic client company',status:'won',type:'client',
      crmStage:'Active Client',tags:[],value:0,updatedAt:'2026-12-12T18:00:00.000Z'}],settings:{}});
  }
- if(operatingOverview&&tenant===workflowTenant&&u.pathname==='/orgs/'+workflowTenant+'/crm/contacts/'+workflowClientId+'/business-history'){
-   const projects=workflowProject?[{id:workflowProject.id,title:workflowProject.title,status:workflowProject.status,
-     due:workflowProject.due,completedOn:null}]:[];
-   return ok({ok:true,tenant_id:tenant,contactId:workflowClientId,projects,invoices:[]});
+ if(operatingOverview&&u.pathname===workflowClientHistoryPath){
+   entry.scopedClientHistoryRead=scope===scopes[0]&&req.headers['x-phantomforce-business']===workflowTenant&&
+     req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner';
+   if(!entry.scopedClientHistoryRead)return json(403,{ok:false,error:'synthetic_client_history_scope_required'});
+   const projects=[{id:jobFinanceProjectId,title:'Synthetic tournament project',status:'complete',
+     due:jobFinanceIssueDate,completedOn:jobFinanceIssueDate}];
+   if(workflowProject)projects.push({id:workflowProject.id,title:workflowProject.title,status:workflowProject.status,
+     due:workflowProject.due,completedOn:null});
+   return ok({ok:true,tenant_id:tenant,contactId:workflowClientId,projects,
+     invoices:[{id:jobFinanceInvoiceId,number:'INV-JOB-105',status:'sent',issueDate:jobFinanceIssueDate,
+       issuedOn:jobFinanceIssueDate,dueDate:jobFinanceDueDate,currency:'USD',totalMinor:9700,matchedMinor:5000,balanceMinor:4700,
+       payments:[{id:'synthetic-job-payment',date:jobFinanceIssueDate,amountMinor:5000,receipt:null}],
+       linkedViaProject:true,linkedProjectId:jobFinanceProjectId}],
+     finance:{through:'2026-12-12',coverage:{invoices:true,payments:true,costs:true},
+       totals:[{currency:'USD',billedMinor:9700,collectedMinor:5000,outstandingMinor:4700,costMinor:3500,netCashMinor:1500}]}});
  }
  if(operatingOverview&&u.pathname==='/api/business-workspaces/chicagoshots/projects/'+workflowProjectId+'/finances'){
    return ok({ok:true,tenant_id:tenant,project_id:workflowProjectId,today:'2026-12-12',
@@ -315,7 +327,7 @@ const server=createServer((req,res)=>{
  if(channelPaths.has(u.pathname))return ok(createChannelMetadataFixtures('manager_empty',{tenantId:tenant,now:Date.now()})[channelPaths.get(u.pathname)]);
  if(operatingOverview&&u.pathname==='/api/business-workspaces/records'){
    return ok({ok:true,tenant_id:tenant,canManage:true,records:[{id:jobFinanceProjectId,tenantId:tenant,businessId:tenant,ws:tenant,
-     kind:'project',status:'complete',version:1,title:'Synthetic tournament project',completedOn:'2026-12-05',
+     kind:'project',status:'complete',version:1,title:'Synthetic tournament project',completedOn:'2026-12-05',clientContactId:workflowClientId,
      due:'2026-12-05',customer:'Synthetic team',notes:'Synthetic saved job.',
    },...[...jobFinanceReportRows.EUR,...jobFinanceReportRows.USD.slice(1)].map(({id,title,clientLabel})=>({
      id,title,customer:clientLabel||'',tenantId:tenant,businessId:tenant,ws:tenant,kind:'project',status:'complete',
@@ -672,6 +684,25 @@ try{
       await until("document.querySelector('[data-client-history-start-project]')",
         'The actual CRM Clients tab did not offer to start the selected client project');
       assert.equal(workflowProject,null,'Opening the client record does not create a project');
+      const legacyInvoiceLink=`[data-client-history-open-invoice="${jobFinanceInvoiceId}"]`;
+      assert.ok(await evaluate(`document.querySelector('[data-client-history-finances] [data-client-history-finance-currency="USD"]')
+        ?.querySelector('[data-client-history-finance-metric="outstandingMinor"]')?.textContent.includes('47.00') &&
+        document.querySelector('[data-client-history-invoice="${jobFinanceInvoiceId}"]')?.textContent.includes('Via linked project')`),
+        'The actual Clients route shows the verified remaining balance and project attribution for the legacy invoice');
+      const beforeClientInvoice=calls.length;
+      await click(legacyInvoiceLink);
+      await until(`(() => {
+        const invoice=document.querySelector('[data-saved-invoice="${jobFinanceInvoiceId}"]');
+        return location.hash==='#page/money'&&invoice?.open&&document.activeElement===invoice.querySelector('summary');
+      })()`,'Client history did not open and focus the exact saved legacy invoice in Accounting');
+      const clientInvoiceReads=calls.slice(beforeClientInvoice);
+      const historyRead=clientInvoiceReads.find(call=>call.path===workflowClientHistoryPath&&call.method==='GET'&&call.scopedClientHistoryRead);
+      const invoiceRead=clientInvoiceReads.find(call=>call.path==='/api/invoices'&&call.method==='GET'&&call.scopedInvoiceRead);
+      assert.ok(historyRead&&invoiceRead&&clientInvoiceReads.indexOf(historyRead)<clientInvoiceReads.indexOf(invoiceRead)&&noInvoiceWrite(beforeClientInvoice),
+        'Legacy invoice navigation rechecks the scoped client history before using the protected saved invoice source without writing');
+      await evaluate('history.back()');
+      await until(`location.hash==='#page/clients'&&document.querySelector('[data-client-history-start-project]')&&
+        document.querySelector(${JSON.stringify(legacyInvoiceLink)})`,'Back from the legacy invoice did not restore the original client history');
       await evaluate("document.querySelector('[data-client-history-start-project]').click()");
       await until("document.querySelector('[data-client-start-project-form]')",'The scoped project form did not open');
       await evaluate(`(() => {

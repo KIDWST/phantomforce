@@ -696,6 +696,22 @@ form.invoice-match-control { display: grid; max-width: 440px; }
 .client-completed-work-actions .btn { min-height: 36px; }
 .client-completed-work-error { color: #ffa2a9; font-size: 13px; overflow-wrap: anywhere; }
 [data-client-completed-work-notice]:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; }
+.client-history-finances { display: grid; gap: 8px; min-width: 0; }
+.client-history-finance-currencies {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr)); gap: 8px;
+}
+.client-history-finance-currency {
+  display: grid; gap: 6px; min-width: 0; padding: 10px;
+  border: 1px solid var(--history-line); border-radius: 8px;
+}
+.client-history-finance-currency h5 { margin: 0; font-size: .82rem; }
+.client-history-finance-currency dl { display: grid; gap: 3px; }
+.client-history-finance-currency dl > div {
+  display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 8px; align-items: baseline;
+}
+.client-history-finance-currency dt { color: var(--history-muted); font-size: .78rem; }
+.client-history-finance-currency dd { font-weight: 650; font-size: .84rem; overflow-wrap: anywhere; }
+[data-client-history-invoice-open-status]:empty { display: none; }
 .client-history-columns {
   display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 12px 20px;
 }

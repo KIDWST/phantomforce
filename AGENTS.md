@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - Client finances in ChicagoShots (build333).** Open a saved client to see billed amounts, matched payments, outstanding balances, linked costs and cash after linked costs by currency. Legacy invoices linked to the client's exact job appear in history and can be opened after verifying the link.
+
 - **December 12, 2026 - Full ChicagoShots overdue invoice queue (build332).** Studio opens all overdue invoices in Accounting. Owners and admins can find clients and invoices, see remaining amounts by currency, and record payments. The queue requires verified matched payments and keeps interrupted saves available for retry.
 
 - **December 12, 2026 - Link existing invoices to jobs (build331).** ChicagoShots owners and admins can link a saved invoice to a job, move its link, or remove it. Billing terms, saved client, payments and receipts are preserved. Project finances follow the current link.

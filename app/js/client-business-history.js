@@ -1,5 +1,5 @@
-import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261212-332";
-import { invoiceIssuanceToday, invoiceStatusLabel } from "./invoice-issuance.js?v=phantom-live-20261212-332";
+import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261212-333";
+import { invoiceIssuanceToday, invoiceStatusLabel } from "./invoice-issuance.js?v=phantom-live-20261212-333";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const CURRENCY = /^[A-Z]{3}$/u;
@@ -7,6 +7,15 @@ const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 const invoiceStatuses = { draft: "Draft", sent: "Sent · recorded", paid: "Paid · recorded", void: "Void" };
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
 const previewLimit = 3;
+const CHICAGOSHOTS_TENANT = "client-chicagoshots";
+const RECORD_ID = /^[a-zA-Z0-9_-]{1,120}$/u;
+const financeMetrics = [
+  ["billedMinor", "Billed", "invoices"],
+  ["collectedMinor", "Collected", "payments"],
+  ["outstandingMinor", "Outstanding", "payments"],
+  ["costMinor", "Linked costs", "costs"],
+  ["netCashMinor", "Cash after linked costs", "netCash"],
+];
 
 const escape = value => String(value ?? "").replace(/[&<>"']/gu, char => (
   { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]
@@ -41,6 +50,29 @@ function paymentView(raw, seen) {
   return { id: raw.id, date: raw.date, amountMinor: raw.amountMinor, receipt };
 }
 
+function clientFinanceView(raw) {
+  const { through, coverage, totals } = raw ?? {};
+  if (!date(through) || !coverage || !["invoices", "payments", "costs"].every(key => typeof coverage[key] === "boolean") ||
+      (coverage.payments && !coverage.invoices) || !Array.isArray(totals)) throw invalid();
+  const available = { ...coverage, netCash: coverage.payments && coverage.costs };
+  const seen = new Set();
+  const checkedTotals = totals.map(row => {
+    if (!row || typeof row.currency !== "string" || !CURRENCY.test(row.currency) || seen.has(row.currency)) throw invalid();
+    seen.add(row.currency);
+    const checked = { currency: row.currency };
+    for (const [key, , source] of financeMetrics) {
+      const value = row[key];
+      const validAmount = key === "netCashMinor" ? Number.isSafeInteger(value) : minor(value);
+      if (available[source] ? !validAmount : value !== null) throw invalid();
+      checked[key] = value;
+    }
+    if ((available.netCash && checked.netCashMinor !== checked.collectedMinor - checked.costMinor) ||
+        (coverage.payments && checked.outstandingMinor > checked.billedMinor)) throw invalid();
+    return checked;
+  });
+  return { through, coverage: { invoices: coverage.invoices, payments: coverage.payments, costs: coverage.costs }, totals: checkedTotals };
+}
+
 export function clientBusinessHistoryView(payload, { tenantId, contactId } = {}) {
   if (!bounded(tenantId, 80) || !bounded(contactId, 90) || payload?.ok !== true ||
       payload.tenant_id !== tenantId || payload.contactId !== contactId ||
@@ -55,14 +87,19 @@ export function clientBusinessHistoryView(payload, { tenantId, contactId } = {})
     return { id: raw.id, title: raw.title, status: raw.status, due: raw.due, completedOn: raw.completedOn };
   }) ?? null;
 
+  const financeEnabled = tenantId === CHICAGOSHOTS_TENANT;
   const invoiceIds = new Set();
   const paymentIds = new Set();
   const invoices = payload.invoices?.map(raw => {
     if (!bounded(raw?.id, 90) || invoiceIds.has(raw.id) || !bounded(raw.number, 90) ||
         !Object.hasOwn(invoiceStatuses, raw.status) || typeof raw.currency !== "string" || !CURRENCY.test(raw.currency) ||
-        !minor(raw.totalMinor) || !optionalDate(raw.issueDate) || !optionalDate(raw.dueDate) ||
+        !Number.isSafeInteger(raw.totalMinor) || !optionalDate(raw.issueDate) || !optionalDate(raw.dueDate) ||
         (raw.issuedOn !== undefined && !date(raw.issuedOn)) ||
         (raw.payments !== null && !Array.isArray(raw.payments))) throw invalid();
+    if (raw.linkedViaProject !== undefined || raw.linkedProjectId !== undefined) {
+      if (!financeEnabled || raw.linkedViaProject !== true || typeof raw.linkedProjectId !== "string" ||
+          !RECORD_ID.test(raw.linkedProjectId) || !projectIds.has(raw.linkedProjectId)) throw invalid();
+    }
     invoiceIds.add(raw.id);
     const payments = raw.payments?.map(row => paymentView(row, paymentIds)) ?? null;
     const matchedMinor = payments?.reduce((sum, row) => sum + row.amountMinor, 0) ?? null;
@@ -72,10 +109,14 @@ export function clientBusinessHistoryView(payload, { tenantId, contactId } = {})
     return {
       id: raw.id, number: raw.number, issueDate: raw.issueDate, dueDate: raw.dueDate, status: raw.status,
       ...(raw.issuedOn ? { issuedOn: raw.issuedOn } : {}),
+      ...(raw.linkedViaProject ? { linkedViaProject: true, linkedProjectId: raw.linkedProjectId } : {}),
       currency: raw.currency, totalMinor: raw.totalMinor, balanceMinor, matchedMinor, payments,
     };
   }) ?? null;
-  return { projects, invoices };
+  if (!financeEnabled || payload.finance === undefined) return { projects, invoices };
+  let finance = null;
+  try { finance = clientFinanceView(payload.finance); } catch { /* Keep the verified history visible. */ }
+  return { projects, invoices, finance };
 }
 
 function amount(value, currency) {
@@ -87,6 +128,28 @@ function amount(value, currency) {
 function time(value) {
   const parsed = date(value);
   return parsed ? `<time datetime="${escape(value)}">${escape(dateFormat.format(parsed))}</time>` : "";
+}
+
+function renderClientFinances(finance) {
+  if (finance === undefined) return "";
+  const { through, coverage, totals = [] } = finance ?? {};
+  const missing = coverage && [!coverage.invoices && "billed amounts", !coverage.payments && "matched payments",
+    !coverage.costs && "linked costs"].filter(Boolean);
+  return `<section class="client-history-finances" data-client-history-finances aria-labelledby="client-history-finance-title">
+    <div class="client-history-heading"><h4 id="client-history-finance-title">Client finances</h4>
+      ${through ? `<span class="client-history-meta">Through ${time(through)} · Chicago</span>` : ""}</div>
+    ${!finance || missing.length === 3
+      ? '<p class="client-history-meta">Client finances are unavailable. Refresh history to check again.</p>'
+      : `${missing.length ? `<p class="client-history-meta">Could not verify ${escape(missing.join(", "))}. Refresh history to check again.</p>` : ""}
+        ${totals.length ? `<div class="client-history-finance-currencies">${totals.map(row => `
+          <div class="client-history-finance-currency" data-client-history-finance-currency="${row.currency}">
+            <h5>${row.currency}</h5>
+            <dl>${financeMetrics.map(([key, label]) => `<div><dt>${label}</dt>
+              <dd data-client-history-finance-metric="${key}">${row[key] === null ? "Unavailable" : amount(row[key], row.currency)}</dd></div>`).join("")}</dl>
+          </div>`).join("")}</div>`
+          : `<p class="client-history-meta">${missing.length ? "No amounts could be verified from the available records."
+            : "No billed invoices, matched payments or linked project costs."}</p>`}`}
+  </section>`;
 }
 
 function recordLink(type, id, text, url) {
@@ -133,7 +196,7 @@ function invoiceRow(invoice, invoiceHref, canDownload) {
   return `<li class="client-history-row" data-client-history-invoice="${escape(id)}">
     <div class="client-history-invoice-heading">${recordLink("invoice", id, number, invoiceHref)}
       <strong>${amount(totalMinor, currency)}</strong></div>
-    <span class="client-history-meta">${invoiceStatusLabel(invoice)}${dates ? " · " + dates : ""}</span>
+    <span class="client-history-meta">${invoiceStatusLabel(invoice)}${dates ? " · " + dates : ""}${invoice.linkedViaProject ? " · Via linked project" : ""}</span>
     ${payments === null ? '<p class="client-history-meta">Matched payments are unavailable.</p>' : `
       <dl class="client-history-balance">
         <div><dt>Matched payments</dt><dd data-client-history-matched>${amount(matchedMinor, currency)}</dd></div>
@@ -231,6 +294,8 @@ export function renderClientBusinessHistory({
       ${renderClientWorkForm({ draft: workDraft, today, clientLabel })}` : ""}
     ${ready ? `${canDownload && model.invoices?.some(invoice => invoice.payments?.some(row => row.receipt?.attachment))
       ? '<p class="client-history-meta" role="status" data-client-history-download-status></p>' : ""}
+    ${renderClientFinances(model.finance)}
+    ${model.invoices?.some(row => row.linkedViaProject) ? '<p class="client-history-meta" role="status" data-client-history-invoice-open-status></p>' : ""}
     <div class="client-history-columns">
       <div><h4>Projects</h4>${projectHistory(model.projects, projectHref)}</div>
       <div><h4>Saved invoices</h4>${model.invoices === null ? '<p class="client-history-meta">Saved invoices are unavailable.</p>'

@@ -319,7 +319,12 @@ function defaultDocument(tenantId: string, actor: string): InvoiceDocument {
   return documentWithChecksum({ schemaVersion: 1, tenantId: safeTenantId(tenantId), version: 1, counter: 0, invoices: [], audit: [], updatedAt: now, updatedBy: actor });
 }
 
-type InvoiceReadOptions = { strictScope: boolean; strictProjectEvidence?: boolean; projectLinkInvoiceId?: string };
+type InvoiceReadOptions = {
+  strictScope: boolean;
+  strictProjectEvidence?: boolean;
+  strictClientEvidence?: boolean;
+  projectLinkInvoiceId?: string;
+};
 
 function hasVerifiedInvoiceEvidence(row: Record<string, unknown>, tenantId: string) {
   return row.tenantId === tenantId && typeof row.id === "string" && Boolean(row.id.trim())
@@ -361,6 +366,11 @@ async function readDocument(tenantId: string, root?: string, options?: InvoiceRe
       || raw.invoices.some(row => !hasVerifiedProjectInvoice(row, tenantId)))) {
       throw new InvoiceStoreError("INVOICE_PROJECT_EVIDENCE_INVALID", 503, "Saved project invoices could not be verified.");
     }
+    if (options?.strictClientEvidence && (!Array.isArray(raw.invoices) || raw.invoices.length > MAX_INVOICES
+      || raw.invoices.some(row => !isRecord(row) || ((row.clientContactId != null || row.projectId != null)
+        && (!hasVerifiedInvoiceEvidence(row, tenantId) || cleanText(row.id, 90) !== row.id))))) {
+      throw new InvoiceStoreError("INVOICE_HISTORY_SOURCE_INVALID", 503, "Saved client invoice evidence could not be verified.");
+    }
     if (options?.projectLinkInvoiceId) {
       const target = raw.invoices.filter(row => isRecord(row) && cleanText(row.id, 90) === options.projectLinkInvoiceId);
       if (target.length > 1 || target.some(row => row.id !== options.projectLinkInvoiceId || !hasVerifiedInvoiceEvidence(row, tenantId))) {
@@ -375,6 +385,9 @@ async function readDocument(tenantId: string, root?: string, options?: InvoiceRe
         recordedTimestamp(raw.updatedAt) ?? "1970-01-01T00:00:00.000Z");
       if (invoice.id === options?.projectLinkInvoiceId && !hasUnchangedInvoicePricing(inv, invoice)) {
         throw new InvoiceStoreError("INVOICE_PROJECT_LINK_UNAVAILABLE", 503, "The saved invoice amounts could not be verified for project linking.");
+      }
+      if (options?.strictClientEvidence && (inv.clientContactId != null || inv.projectId != null) && invoice.totalMinor !== inv.totalMinor) {
+        throw new InvoiceStoreError("INVOICE_HISTORY_SOURCE_INVALID", 503, "Saved client invoice totals could not be verified.");
       }
       if (options?.strictProjectEvidence && invoice.projectId && invoice.totalMinor !== inv.totalMinor) {
         throw new InvoiceStoreError("INVOICE_PROJECT_EVIDENCE_INVALID", 503, "Saved project invoice totals could not be verified.");

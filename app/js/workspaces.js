@@ -10,7 +10,7 @@ import {
   addMemory, toggleMemoryRemember, forgetMemory, forgetChatHistory, memoryStats, memoryRetention, chatHistoryStats, chatHistoryRetention,
   session, currentTenantId,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261212-332";
+} from "./store.js?v=phantom-live-20261212-333";
 import {
   isDatabaseSession, canManageActiveOrg, fetchServerApprovals, fetchOrgRuns, decideServerRun,
   activeOrgId,
@@ -18,19 +18,19 @@ import {
   fetchOrgCrm, fetchClientBusinessHistory, logCompletedClientWork, startClientProject, saveOrgCrmSettings, createOrgCrmContact, pullOrgCrmContacts, updateOrgCrmContact, deleteOrgCrmContact,
   captureOrgCrmScope, isOrgCrmScopeCurrent, assertOrgCrmScope,
   proposeWorkGraphAction, fetchWorkGraphActions,
-} from "./orgs.js?v=phantom-live-20261212-332";
+} from "./orgs.js?v=phantom-live-20261212-333";
 import {
   proposalServerAvailable, loadProposals,
   createProposal as createServerProposal,
   updateProposal as updateServerProposal,
   deleteProposal as deleteServerProposal,
-} from "./proposalpipeline.js?v=phantom-live-20261212-332";
+} from "./proposalpipeline.js?v=phantom-live-20261212-333";
 import {
   approvalServerAvailable, loadWorkspaceApprovals,
   createWorkspaceApproval as createServerWorkspaceApproval,
   decideWorkspaceApproval as decideServerWorkspaceApproval,
   deleteWorkspaceApproval as deleteServerWorkspaceApproval,
-} from "./approvalpipeline.js?v=phantom-live-20261212-332";
+} from "./approvalpipeline.js?v=phantom-live-20261212-333";
 import {
   financeServerAvailable, loadFinanceLedger, loadInvoices,
   createFinanceTransaction as createServerFinanceTransaction,
@@ -41,27 +41,27 @@ import {
   voidFinanceLedgerTransaction as voidServerFinanceTransaction,
   financeReceiptAttachmentView, validateFinanceReceiptFile, encodeFinanceReceiptFile, readFinanceReceiptFile,
   financeContentKey, financeReceiptLink, createInvoiceOnServer, updateInvoiceDraftOnServer, recordInvoiceIssuedOnServer,
-} from "./financeledger.js?v=phantom-live-20261212-332";
-import { financeExpenseForm, validateFinanceExpense, expenseProjectChoices, expenseProjectView } from "./finance-expense.js?v=phantom-live-20261212-332";
+} from "./financeledger.js?v=phantom-live-20261212-333";
+import { financeExpenseForm, validateFinanceExpense, expenseProjectChoices, expenseProjectView } from "./finance-expense.js?v=phantom-live-20261212-333";
 import {
   canEditExpenseProject, canLinkExpenseProject, canSaveExpenseProjectLink, expenseProjectLinkMarkup, expenseProjectLinkOptions,
   projectLinkRevision,
-} from "./finance-expense-link.js?v=phantom-live-20261212-332";
-import { planAccountingExport } from "./accounting-export.js?v=phantom-live-20261212-332";
-import { openAccountingExportDialog } from "./accounting-export-dialog.js?v=phantom-live-20261212-332";
-import { buildStoredZip } from "./zip-store.js?v=phantom-live-20261212-332";
-import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261212-332";
-import { canMatchInvoicePayment, invoicePaymentMatchView, invoicePaymentViews, overdueInvoiceBalances, renderInvoicePayments, renderInvoicePaymentControl, validateInvoicePaymentDraft } from "./invoice-payments.js?v=phantom-live-20261212-332";
-import { canRecordInvoiceIssuance, invoiceStatusLabel, invoiceIssuanceToday, validInvoiceIssuedOn, renderInvoiceIssuance } from "./invoice-issuance.js?v=phantom-live-20261212-332";
-import { mountInvoiceComposer } from "./invoice-composer.js?v=phantom-live-20261212-332";
-import { renderProjectInvoiceHandoff } from "./project-invoice-handoff.js?v=phantom-live-20261212-332";
-import { mountInvoiceProjectLink } from "./invoice-project-link.js?v=phantom-live-20261212-332";
-import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261212-332";
-import { clientBusinessHistoryView, renderClientBusinessHistory, validClientProjectTargetDate } from "./client-business-history.js?v=phantom-live-20261212-332";
-import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261212-332";
-import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261212-332";
-import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261212-332";
-import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261212-332";
+} from "./finance-expense-link.js?v=phantom-live-20261212-333";
+import { planAccountingExport } from "./accounting-export.js?v=phantom-live-20261212-333";
+import { openAccountingExportDialog } from "./accounting-export-dialog.js?v=phantom-live-20261212-333";
+import { buildStoredZip } from "./zip-store.js?v=phantom-live-20261212-333";
+import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261212-333";
+import { canMatchInvoicePayment, invoicePaymentMatchView, invoicePaymentViews, overdueInvoiceBalances, renderInvoicePayments, renderInvoicePaymentControl, validateInvoicePaymentDraft } from "./invoice-payments.js?v=phantom-live-20261212-333";
+import { canRecordInvoiceIssuance, invoiceStatusLabel, invoiceIssuanceToday, validInvoiceIssuedOn, renderInvoiceIssuance } from "./invoice-issuance.js?v=phantom-live-20261212-333";
+import { mountInvoiceComposer } from "./invoice-composer.js?v=phantom-live-20261212-333";
+import { renderProjectInvoiceHandoff } from "./project-invoice-handoff.js?v=phantom-live-20261212-333";
+import { mountInvoiceProjectLink } from "./invoice-project-link.js?v=phantom-live-20261212-333";
+import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261212-333";
+import { clientBusinessHistoryView, renderClientBusinessHistory, validClientProjectTargetDate } from "./client-business-history.js?v=phantom-live-20261212-333";
+import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261212-333";
+import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261212-333";
+import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261212-333";
+import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261212-333";
 
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const title = (s) => String(s || "").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -1623,6 +1623,7 @@ function closeClientBusinessHistory() {
   if (!active) return;
   clientBusinessHistory = null;
   active.request?.abort();
+  active.recordCheck?.abort();
   active.write?.abort();
   const draft = clientWorkDrafts.get(active.contactId);
   if (draft) draft.busy = false;
@@ -1653,7 +1654,7 @@ function mountClientBusinessHistory(slot, scope, contact) {
   const observer = new MutationObserver(() => {
     if (!root.isConnected && clientBusinessHistory === active) closeClientBusinessHistory();
   });
-  const active = { scope, contactId, clientLabel, root, observer, request: null, write: null, model: null, state: "loading", error: "", workReceipt: null };
+  const active = { scope, contactId, clientLabel, root, observer, request: null, recordCheck: null, write: null, model: null, state: "loading", error: "", workReceipt: null };
   clientBusinessHistory = active;
   slot.append(root);
   observer.observe(root.ownerDocument.body, { childList: true, subtree: true });
@@ -1689,6 +1690,8 @@ function mountClientBusinessHistory(slot, scope, contact) {
   async function load() {
     if (!current()) return;
     active.request?.abort();
+    active.recordCheck?.abort();
+    active.recordCheck = null;
     const controller = new AbortController();
     active.request = controller;
     const matchesRequest = () => current() && active.request === controller;
@@ -1813,7 +1816,7 @@ function mountClientBusinessHistory(slot, scope, contact) {
     }
   });
 
-  root.addEventListener("click", event => {
+  root.addEventListener("click", async event => {
     if (!current()) return;
     if (event.target.closest("[data-client-history-retry]")) {
       if (!active.write) void load();
@@ -1856,9 +1859,40 @@ function mountClientBusinessHistory(slot, scope, contact) {
     const kind = clientHistoryOpenProject ? "project" : "invoice";
     const recordId = clientHistoryOpenProject || clientHistoryOpenInvoice;
     const list = kind === "project" ? active.model?.projects : active.model?.invoices;
-    if (!list?.some(record => record.id === recordId)) return;
+    const record = list?.find(row => row.id === recordId);
+    if (!record) return;
+    const status = root.querySelector("[data-client-history-invoice-open-status]");
+    active.recordCheck?.abort();
+    active.recordCheck = null;
+    if (status) status.textContent = "";
+    const linkedProjectId = record.linkedProjectId;
+    if (linkedProjectId) {
+      const controller = new AbortController();
+      active.recordCheck = controller;
+      const checking = () => current() && active.recordCheck === controller && !controller.signal.aborted;
+      if (status) status.textContent = "Checking the saved project link…";
+      try {
+        const response = await fetchClientBusinessHistory(contactId, { scope: scope.native, signal: controller.signal });
+        if (!checking()) return;
+        if (!response?.ok && [401, 403].includes(response?.status)) {
+          denyWork("Owner or admin access is required to view this client’s work and invoices.");
+          paint();
+          return;
+        }
+        const latest = clientBusinessHistoryView(response, { tenantId: scope.ws, contactId });
+        if (!latest.invoices?.some(row => row.id === recordId && row.linkedProjectId === linkedProjectId)) {
+          throw new Error("Saved project link changed.");
+        }
+      } catch {
+        if (checking() && status) status.textContent = "The invoice’s project link could not be verified. Refresh history to check again.";
+        return;
+      } finally {
+        if (active.recordCheck === controller) active.recordCheck = null;
+      }
+      if (status) status.textContent = "";
+    }
     window.dispatchEvent(new CustomEvent("pf:open-client-history-record", { detail: {
-      kind, recordId, contactId, tenantId: scope.ws,
+      kind, recordId, contactId, tenantId: scope.ws, ...(linkedProjectId ? { linkedProjectId } : {}),
     } }));
   });
   void load();
@@ -3511,7 +3545,7 @@ function beginInvoiceDraft(host, rerender, { projectId = "", projectDrafts = [],
   return true;
 }
 
-export function openSavedInvoiceRecord(invoiceId, { host, rerender, isCurrent, contactId = null, projectId = null } = {}) {
+export function openSavedInvoiceRecord(invoiceId, { host, rerender, isCurrent, contactId = null, projectId = null, linkedProjectId = null } = {}) {
   if (!host?.isConnected || typeof isCurrent !== "function" || !isCurrent()
     || currentTenantId() !== "client-chicagoshots" || !financeServerAvailable() || !financeManager()) return "unavailable";
   const scope = ensureFinanceScope();
@@ -3519,7 +3553,9 @@ export function openSavedInvoiceRecord(invoiceId, { host, rerender, isCurrent, c
   if (["idle", "loading"].includes(financeUi.invoiceState)) return "pending";
   const stillCurrent = () => isCurrent() && financeScopeCurrent(scope) && !financeUi.denied;
   const invoice = financeUi.invoices?.find(row => row.id === invoiceId
-    && (contactId === null || row.clientContactId === contactId)
+    && (linkedProjectId !== null
+      ? !row.clientContactId && row.projectId === linkedProjectId
+      : contactId === null || row.clientContactId === contactId)
     && (projectId === null || row.projectId === projectId));
   if (!invoice) {
     financeUi.invoiceNotice = projectId !== null
@@ -5830,7 +5866,7 @@ function renderMemory(el, rerender) {
       if (!brainPanel.open || brainPanel.dataset.mounted) return;
       brainPanel.dataset.mounted = "1";
       const mount = brainPanel.querySelector("[data-memory-brain-mount]");
-      import("./brain.js?v=phantom-live-20261212-332")
+      import("./brain.js?v=phantom-live-20261212-333")
         .then((mod) => { if (mount && mount.isConnected) mod.renderPhantomBrain(mount); })
         .catch(() => { if (mount) mount.innerHTML = `<p class="ws-note">The brain panel could not load. Check that the backend on the admin PC is running, then reopen this section.</p>`; });
     });

@@ -15,6 +15,8 @@ const chrome = [process.env.CHROME_PATH, 'C:\\Program Files\\Google\\Chrome\\App
 assert.ok(chrome, 'An owned hidden Chrome is required.'); mkdirSync(artifacts, { recursive: true });
 const orgA = 'synthetic-org-A', orgB = 'synthetic-org-B', followId = 'follow-1', stamp = '2026-12-05T01:00:00.000Z';
 const historyTenant = 'client-chicagoshots', historyFirst = '0afcabb0-1a92-410d-b02f-d0c940771ab0', historySecond = '0afcabb0-1a92-410d-b02f-d0c940771ab1';
+const mobileHistoryCase = 'client-history-390', desktopHistoryCase = 'client-history-finance-1440';
+const financedHistoryCases = new Set([mobileHistoryCase, desktopHistoryCase]);
 const completionPath = '/api/business-workspaces/projects/completed';
 const startProjectPath = '/api/business-workspaces/projects/start';
 const historyReceiptId = '0afcabb0-1a92-410d-b02f-d0c940771ab2', historyReceiptPath = '/api/finance/transactions/payment-briar/receipt/file';
@@ -180,8 +182,19 @@ const server = createServer((request, response) => { void (async () => {
     assert.ok(data.tenants.get(tenant).some(contact => contact.id === contactId));
     const second = contactId === historySecond;
     const partial = data.historyPartial === true;
+    const costsVerified = !partial && !data.historyCostsUnavailable;
+    const finance = financedHistoryCases.has(key) ? {
+      through: '2026-12-12',
+      coverage: { invoices:true, payments:!partial, costs:costsVerified },
+      totals: second ? [
+        { currency:'EUR', billedMinor:12099, collectedMinor:partial?null:0, outstandingMinor:partial?null:12099, costMinor:costsVerified?1000:null, netCashMinor:costsVerified?-1000:null },
+        { currency:'USD', billedMinor:20000, collectedMinor:partial?null:5000, outstandingMinor:partial?null:15000, costMinor:costsVerified?11000:null, netCashMinor:costsVerified?-6000:null },
+      ] : [{ currency:'CAD', billedMinor:912345, collectedMinor:partial?null:0, outstandingMinor:partial?null:912345,
+        costMinor:costsVerified?0:null, netCashMinor:costsVerified?0:null }],
+    } : undefined;
     const history = {
       ok: true, tenant_id: data.historyForeign ? orgB : tenant, contactId,
+      ...(finance ? { finance } : {}),
       projects: [...(data.startedProjects?.values() || []), ...(data.completedWork?.values() || [])]
         .map(entry => entry.record).filter(row => row.clientContactId === contactId)
         .map(({ id, title, status, completedOn, due }) => ({ id, title, status, completedOn:completedOn ?? null, due:due || null }))
@@ -193,6 +206,15 @@ const server = createServer((request, response) => { void (async () => {
         }}],
       }] : [],
     };
+    if (finance && second && !data.historyHideLegacyInvoice) history.invoices.push({
+      id:'invoice-briar-legacy', number:'INV-BRIAR-LEGACY', issueDate:'2026-12-08', dueDate:'2026-12-18', status:'sent', currency:'EUR',
+      totalMinor:12099, matchedMinor:partial?null:0, balanceMinor:partial?null:12099, payments:partial?null:[],
+      linkedViaProject:true, linkedProjectId:'project-briar',
+    });
+    if (finance && !second) history.invoices.push({
+      id:'invoice-aurora', number:'INV-AURORA', issueDate:'2026-12-09', dueDate:'2026-12-18', status:'sent', currency:'CAD',
+      totalMinor:912345, matchedMinor:partial?null:0, balanceMinor:partial?null:912345, payments:partial?null:[],
+    });
     if (data.historyHold === contactId) { data.historyHold = null; data.held.push(() => json(200, history)); return; }
     return json(200, history);
   }
@@ -304,7 +326,17 @@ try {
   await release(uncertain); await until('qa.store.state.leads.some(row=>row.name==="Uncertain synthetic new contact")&&!document.querySelector("[data-crm-contact-form] [type=submit]").disabled', 'Successful explicit reload did not resolve uncertain creation.');
   check(await evaluate('qa.store.state.leads.filter(row=>row.name==="Uncertain synthetic new contact").length===1&&qa.activityWrites.length===0') && callsFor(uncertain).filter(row => row.method === 'POST').length === 1, 'Explicit reload finds the one saved contact without inventing a receipt, activity, or second POST.');
 
-  const historyKey = 'client-history-390';
+  const historyKey = mobileHistoryCase;
+  const financeSelector = '[data-client-history-finances]';
+  const financeMetrics = () => evaluate(`Object.fromEntries(
+    [...document.querySelectorAll('[data-client-history-finance-currency]')].map(card => [
+      card.dataset.clientHistoryFinanceCurrency, Object.fromEntries(
+        [...card.querySelectorAll('[data-client-history-finance-metric]')]
+          .map(metric => [metric.dataset.clientHistoryFinanceMetric, metric.textContent.trim()])
+      )
+    ])
+  )`);
+  const includesMoney = (display, amount) => typeof display === 'string' && display.includes(amount);
   doc(historyKey).historyHold = historyFirst;
   await visit(390, historyKey);
   await held(historyKey);
@@ -315,12 +347,43 @@ try {
   await until('document.querySelector("[data-client-business-history]")?.textContent.includes("Briar completed shoot")');
   for (const finish of doc(historyKey).held.splice(0)) finish();
   check(await evaluate("qa.signals.filter(row=>row.url.includes('business-history'))[0].signal.aborted && !document.querySelector('[data-client-business-history]').textContent.includes('Aurora private shoot')"), 'Selecting another client aborts the prior history fetch and keeps its evidence out');
+  const briarFinances = await financeMetrics();
+  check(Object.keys(briarFinances).sort().join(',') === 'EUR,USD' &&
+    includesMoney(briarFinances.USD.billedMinor, '200.00') &&
+    includesMoney(briarFinances.USD.collectedMinor, '50.00') &&
+    includesMoney(briarFinances.USD.outstandingMinor, '150.00') &&
+    includesMoney(briarFinances.USD.costMinor, '110.00') &&
+    includesMoney(briarFinances.USD.netCashMinor, '60.00') && /[-−]/u.test(briarFinances.USD.netCashMinor) &&
+    includesMoney(briarFinances.EUR.billedMinor, '120.99') &&
+    includesMoney(briarFinances.EUR.collectedMinor, '0.00') &&
+    includesMoney(briarFinances.EUR.outstandingMinor, '120.99'),
+    'Client finances show the verified billed, collected, outstanding, costs and signed cash amounts by currency, without stale finance from another contact.');
+  check(await evaluate(`document.querySelector('[data-client-history-invoice="invoice-briar-legacy"]')?.textContent.includes('Via linked project')`),
+    'Client history identifies legacy invoice evidence from the exact linked project.');
   check(await evaluate("document.querySelector('[data-client-history-balance]')?.textContent.includes('150.00')&&document.querySelector('[data-client-history-receipt]')?.href==='https://example.test/briar-proof'"), 'Client history shows persisted payment evidence and a same-currency remaining balance');
   await evaluate("window.addEventListener('pf:open-client-history-record', event=>qa.routes.push(event.detail))");
   await click('[data-client-history-open-invoice="invoice-briar"]');
   const route = await evaluate('qa.routes.at(-1)');
   check(route?.kind === 'invoice' && route.contactId === historySecond && route.tenantId === historyTenant && route.recordId === 'invoice-briar', 'Invoice navigation carries only the verified selected record context');
+  const briarHistoryPath = `/orgs/${historyTenant}/crm/contacts/${historySecond}/business-history`;
+  const briarHistoryReads = () => callsFor(historyKey).filter(row => row.method === 'GET' && row.path === briarHistoryPath).length;
+  const readsBeforeLegacyOpen = briarHistoryReads();
+  await click('[data-client-history-open-invoice="invoice-briar-legacy"]');
+  await until('qa.routes.at(-1)?.recordId === "invoice-briar-legacy"', 'The confirmed legacy link did not open.');
+  const legacyRoute = await evaluate('qa.routes.at(-1)');
+  check(legacyRoute?.kind === 'invoice' && legacyRoute.contactId === historySecond && legacyRoute.tenantId === historyTenant &&
+    legacyRoute.recordId === 'invoice-briar-legacy' && legacyRoute.linkedProjectId === 'project-briar' &&
+    briarHistoryReads() === readsBeforeLegacyOpen + 1, 'A via-project invoice opens the exact legacy invoice after a fresh read for the selected client.');
   await capture('client-history-390');
+
+  const routesBeforeStaleLink = await evaluate('qa.routes.length');
+  doc(historyKey).historyHideLegacyInvoice = true;
+  await click('[data-client-history-open-invoice="invoice-briar-legacy"]');
+  await until('document.querySelector("[data-client-history-invoice-open-status]")?.textContent.includes("Refresh history")',
+    'A changed legacy link did not require a client-history refresh.');
+  check(await evaluate('qa.routes.length') === routesBeforeStaleLink && briarHistoryReads() === readsBeforeLegacyOpen + 2,
+    'A legacy invoice absent on the fresh scoped read cannot open from stale client history.');
+  doc(historyKey).historyHideLegacyInvoice = false;
 
   const receiptDownload = '[data-client-history-receipt-download="payment-briar"]';
   await click('[data-client-history-invoice="invoice-briar"] details summary');
@@ -347,18 +410,47 @@ try {
   await click('[data-act=select-client][data-id="' + historyFirst + '"]');
   await until('document.querySelector("[data-client-business-history]")?.textContent.includes("Aurora private shoot")');
   await release(historyKey); await pause(100);
+  check(Object.keys(await financeMetrics()).join(',') === 'CAD', 'Changing clients replaces the previous contact’s verified currency cards.');
   check(await evaluate('qa.downloads.length===1&&qa.receiptBlobs.size===1&&!document.querySelector("[data-client-history-receipt-download]")'),
     'Changing clients before the receipt response arrives discards the old download');
   await click('[data-act=select-client][data-id="' + historySecond + '"]');
   await until('document.querySelector("[data-client-business-history]")?.textContent.includes("Matched payments are unavailable.")');
   check(await evaluate("document.querySelector('[data-client-history-invoice]').textContent.includes('200.00')&&!document.querySelector('[data-client-history-balance]')"), 'Ledger outage leaves the saved invoice amount visible without inventing a balance');
+  const partialFinances = await financeMetrics();
+  check(includesMoney(partialFinances.USD?.billedMinor, '200.00') &&
+    includesMoney(partialFinances.EUR?.billedMinor, '120.99') &&
+    Object.values(partialFinances).every(row => ['collectedMinor', 'outstandingMinor', 'costMinor', 'netCashMinor']
+      .every(key => row[key] === 'Unavailable')),
+    'Unavailable saved payment and cost evidence leaves each verified billed amount visible without stale values or fake zeros.');
   doc(historyKey).historyForeign = true;
   await click('[data-client-history-retry]');
   await until('!!document.querySelector("[data-client-business-history] [role=alert]")');
-  check(await evaluate("!document.querySelector('[data-client-history-project], [data-client-history-invoice]')"),'A wrong-organization envelope clears client evidence and fails verification');
+  check(await evaluate(`!document.querySelector('[data-client-history-project], [data-client-history-invoice], ${financeSelector}')`),
+    'A wrong-organization envelope clears client projects, invoices and finances.');
   await evaluate("qa.switch('org')");
   await until("!document.querySelector('[data-client-business-history]')");
   check(callsFor(historyKey).filter(row=>row.path.endsWith('/business-history')).every(row=>row.method==='GET'&&row.tenant===historyTenant), 'The history view performs only same-workspace reads');
+
+  await visit(1440, desktopHistoryCase);
+  await click('[data-act=select-client][data-id="' + historySecond + '"]');
+  await until(`!!document.querySelector('${financeSelector} [data-client-history-finance-currency="EUR"]')`,
+    'Client finances did not appear on desktop.');
+  await capture('client-finances-1440');
+  doc(desktopHistoryCase).historyCostsUnavailable = true;
+  await click('[data-client-history-retry]');
+  await until('document.querySelector(\'[data-client-history-finance-currency="USD"] [data-client-history-finance-metric="costMinor"]\')?.textContent.trim() === "Unavailable"');
+  const availablePayments = await financeMetrics();
+  check(includesMoney(availablePayments.USD?.collectedMinor, '50.00') && includesMoney(availablePayments.USD?.outstandingMinor, '150.00') &&
+    Object.values(availablePayments).every(row => row.costMinor === 'Unavailable' && row.netCashMinor === 'Unavailable'),
+    'An isolated cost outage preserves matched payments and open balances while cash after costs stays unavailable.');
+  doc(desktopHistoryCase).historyHold = historyFirst;
+  await click('[data-act=select-client][data-id="' + historyFirst + '"]');
+  await held(desktopHistoryCase);
+  await evaluate("qa.pendingHistory = qa.signals.filter(row => row.url.includes('/business-history')).at(-1).signal; qa.switch('org')");
+  await until(`!document.querySelector('[data-client-business-history]') && qa.tenant === ${JSON.stringify(orgB)}`);
+  await release(desktopHistoryCase);
+  check(await evaluate(`qa.pendingHistory.aborted && !document.querySelector('${financeSelector}')`),
+    'Changing workspaces aborts pending client finances and removes the pane before stale evidence can display.');
 
   const completionKey='client-history-completed-390',completionData=doc(completionKey);
   const completeAction='[data-client-history-log-work]',completeForm='[data-client-completed-work-form]';

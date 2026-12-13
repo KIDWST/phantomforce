@@ -440,6 +440,21 @@
       "ownerDecision": "The owner is prioritizing ChicagoShots operations in the private workspace, including company-specific client records, completed work, invoices, and receipts.",
       "requiredPatterns": [
         {
+          "file": "app/js/client-business-history.js",
+          "pattern": "function renderClientFinances[\\s\\S]*Client finances[\\s\\S]*data-client-history-finance-currency[\\s\\S]*Unavailable",
+          "description": "Client finances displays currency totals and missing evidence in the selected client history."
+        },
+        {
+          "file": "server/src/business-workspaces/client-business-history.ts",
+          "pattern": "strictClientEvidence: true[\\s\\S]*strictMatchedPayment: true[\\s\\S]*linkedViaProject: true[\\s\\S]*clientFinanceSummary",
+          "description": "Finance totals require exact evidence and label legacy invoices reached through a verified project."
+        },
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "Checking the saved project link[\\s\\S]*fetchClientBusinessHistory\\(contactId[\\s\\S]*latest\\.invoices[\\s\\S]*openSavedInvoiceRecord",
+          "description": "Recheck legacy attribution before opening its exact invoice."
+        },
+        {
           "file": "app/js/workspaces.js",
           "pattern": "function mountClientBusinessHistory[\\s\\S]*fetchClientBusinessHistory\\(contactId[\\s\\S]*pf:open-client-history-record",
           "description": "The native Clients panel reads and follows records from the verified selected contact."
