@@ -4,6 +4,30 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-direct-draft-invoices",
+      "status": "active",
+      "title": "Let ChicagoShots draft invoices from the accounting workspace and saved projects",
+      "ownerDecision": "ChicagoShots is the priority workflow in the private operating workspace. Client work and invoices should connect to records in the same business.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "function beginInvoiceDraft[\\s\\S]*idempotencyKey: draft\\.attempt\\.key[\\s\\S]*data-act=\"invoice-compose\"",
+          "description": "The native invoice list opens a direct editor and verifies an exact retry."
+        },
+        {
+          "file": "app/js/business-hub.js",
+          "pattern": "data-draft-project-invoice",
+          "description": "A saved ChicagoShots project provides an invoice starting point."
+        },
+        {
+          "file": "app/js/invoice-composer.js",
+          "pattern": "status: \"draft\"[\\s\\S]*Retry original draft",
+          "description": "The form makes a draft and retries the original values after an ambiguous save."
+        }
+      ],
+      "forbiddenPatterns": []
+    },
+    {
       "id": "phantomforce-private-operations",
       "status": "active",
       "title": "Keep PhantomForce private and operate ChicagoShots from Studio",

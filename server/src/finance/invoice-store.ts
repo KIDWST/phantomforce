@@ -11,6 +11,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { z } from "zod";
+import { listBusinessRecords } from "../business-workspaces/business-records.js";
 
 export type InvoiceStatus = "draft" | "sent" | "paid" | "void";
 export type InvoiceSource = "manual" | "phantom_ai" | "document_analysis";
@@ -28,8 +30,11 @@ export type Invoice = {
   tenantId: string;
   status: InvoiceStatus;
   clientName: string;
+  clientCompany?: string;
   clientEmail: string;
   clientAddress: string;
+  clientContactId?: string;
+  projectId?: string;
   issueDate: string;
   dueDate: string;
   currency: string;
@@ -62,11 +67,28 @@ export type InvoiceDocument = {
   version: number;
   counter: number;
   invoices: Invoice[];
+  creationRequests?: InvoiceCreationRequest[];
   audit: InvoiceAuditEntry[];
   updatedAt: string;
   updatedBy: string;
   checksum: string;
 };
+
+const MAX_INVOICES = 5_000;
+const InvoiceLinkId = z.string().uuid().nullish().transform(value => value ?? undefined);
+const InvoiceLinks = z.object({ clientContactId: InvoiceLinkId, projectId: InvoiceLinkId });
+const InvoiceCreationKey = z.string().trim().regex(/^[A-Za-z0-9_:-]{8,180}$/u).optional();
+const Digest = z.string().regex(/^[a-f0-9]{64}$/u);
+const InvoiceCreationRequests = z.array(z.object({
+  keyHash: Digest, intentHash: Digest, invoiceId: z.string().min(1).max(90),
+}).strict()).max(MAX_INVOICES).optional();
+type InvoiceCreationRequest = NonNullable<z.output<typeof InvoiceCreationRequests>>[number];
+
+export class InvoiceStoreError extends Error {
+  constructor(public readonly code: string, public readonly statusCode: number, message: string) {
+    super(message);
+  }
+}
 
 const moduleDir = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(moduleDir, "../../..");
@@ -135,6 +157,9 @@ function normalizeLineItem(value: unknown): InvoiceLineItem {
 
 function normalizeInvoice(value: unknown, tenantId: string, actor: string, number: string, existing?: Invoice): Invoice {
   const source = isRecord(value) ? value : {};
+  const clientCompany = cleanText(source.clientCompany ?? existing?.clientCompany, 180);
+  const links = InvoiceLinks.safeParse(source);
+  const { clientContactId, projectId } = links.success ? links.data : {};
   const rawItems = Array.isArray(source.lineItems) ? source.lineItems
     : Array.isArray(source.items) ? source.items
     : [];
@@ -163,8 +188,11 @@ function normalizeInvoice(value: unknown, tenantId: string, actor: string, numbe
     tenantId: safeTenantId(tenantId),
     status,
     clientName: cleanText(source.clientName ?? source.client ?? existing?.clientName, 160) || "Client",
+    ...(clientCompany ? { clientCompany } : {}),
     clientEmail: cleanText(source.clientEmail ?? source.email ?? existing?.clientEmail, 160),
     clientAddress: cleanMultiline(source.clientAddress ?? source.address ?? existing?.clientAddress, 400),
+    ...(clientContactId ? { clientContactId } : {}),
+    ...(projectId ? { projectId } : {}),
     issueDate: cleanDate(source.issueDate ?? existing?.issueDate),
     dueDate: cleanDate(source.dueDate ?? existing?.dueDate, 14),
     currency: cleanCurrency(source.currency ?? existing?.currency),
@@ -178,7 +206,42 @@ function normalizeInvoice(value: unknown, tenantId: string, actor: string, numbe
     source: src,
     createdAt: cleanText(existing?.createdAt ?? source.createdAt, 80) || new Date().toISOString(),
     createdBy: cleanText(existing?.createdBy ?? actor, 120) || "system",
-    updatedAt: new Date().toISOString(),
+    updatedAt: cleanText(existing?.updatedAt, 80) || new Date().toISOString(),
+  };
+}
+
+function invoiceIntentHash(input: Record<string, unknown>, invoice: Invoice) {
+  const { id: _id, number: _number, tenantId: _tenantId, createdAt: _createdAt, createdBy: _createdBy,
+    updatedAt: _updatedAt, issueDate: _issueDate, dueDate: _dueDate, ...intent } = invoice;
+  return canonicalHash(["invoice-create-v1", intent, cleanText(input.id, 90), cleanText(input.createdAt, 80),
+    cleanText(input.issueDate, 40), cleanText(input.dueDate, 40)]);
+}
+
+async function linkedInvoiceFields(tenantId: string, input: Record<string, unknown>, links: z.output<typeof InvoiceLinks>) {
+  const project = links.projectId ? (await listBusinessRecords(tenantId)).find(row => row.id === links.projectId && row.kind === "project") : undefined;
+  if (links.projectId && !project) throw new InvoiceStoreError("INVOICE_PROJECT_NOT_FOUND", 404, "Choose a saved project in this workspace.");
+  if (project?.clientContactId && links.clientContactId && project.clientContactId !== links.clientContactId) {
+    throw new InvoiceStoreError("INVOICE_CLIENT_PROJECT_MISMATCH", 409, "Choose the CRM contact linked to this project.");
+  }
+  const clientContactId = links.clientContactId ?? project?.clientContactId;
+  let contact;
+  if (clientContactId) {
+    const { prisma } = await import("../access/prisma-runtime.js");
+    if (!prisma) throw new InvoiceStoreError("INVOICE_CRM_UNAVAILABLE", 503, "Saved CRM contacts are unavailable.");
+    try {
+      contact = await prisma.contact.findFirst({ where: { id: clientContactId, orgId: tenantId },
+        select: { name: true, organization: true, email: true } });
+    } catch {
+      throw new InvoiceStoreError("INVOICE_CRM_UNAVAILABLE", 503, "Saved CRM contacts are unavailable.");
+    }
+    if (!contact) throw new InvoiceStoreError("INVOICE_CLIENT_NOT_FOUND", 404, "Choose a saved CRM contact in this workspace.");
+  }
+  const clientCompany = cleanText(input.clientCompany, 180) || cleanText(contact?.organization, 180);
+  return {
+    ...(clientContactId ? { clientContactId } : {}),
+    ...(clientCompany ? { clientCompany } : {}),
+    clientName: cleanText(input.clientName ?? input.client, 160) || cleanText(contact?.name || project?.customer, 160) || "Client",
+    clientEmail: cleanText(input.clientEmail ?? input.email, 160) || cleanText(contact?.email, 160),
   };
 }
 
@@ -190,16 +253,27 @@ function defaultDocument(tenantId: string, actor: string): InvoiceDocument {
 async function readDocument(tenantId: string, root?: string): Promise<InvoiceDocument | null> {
   try {
     const raw = JSON.parse(await readFile(documentPath(tenantId, root), "utf8")) as InvoiceDocument;
-    const authoritativeTenant = safeTenantId(raw.tenantId || tenantId);
+    const authoritativeTenant = safeTenantId(tenantId);
+    if (raw.tenantId && raw.tenantId !== authoritativeTenant) {
+      throw new InvoiceStoreError("INVOICE_SCOPE_INVALID", 409, "Saved invoices belong to a different workspace.");
+    }
     const invoices = Array.isArray(raw.invoices)
-      ? raw.invoices.map((inv) => normalizeInvoice(inv, authoritativeTenant, inv?.createdBy || "system", inv?.number || "", inv)).slice(0, 5_000)
+      ? raw.invoices.slice(0, MAX_INVOICES).map((inv) => normalizeInvoice(inv, authoritativeTenant, inv?.createdBy || "system", inv?.number || "", inv))
       : [];
+    const receipts = InvoiceCreationRequests.safeParse(raw.creationRequests);
+    const invoiceIds = new Set(invoices.map(row => row.id));
+    if (!receipts.success || (receipts.data && (
+      new Set(receipts.data.map(row => row.keyHash)).size !== receipts.data.length
+      || new Set(receipts.data.map(row => row.invoiceId)).size !== receipts.data.length
+      || receipts.data.some(row => !invoiceIds.has(row.invoiceId))
+    ))) throw new InvoiceStoreError("INVOICE_RECEIPTS_INVALID", 503, "Saved invoice creation history could not be verified.");
     return documentWithChecksum({
       schemaVersion: 1,
       tenantId: authoritativeTenant,
       version: Number.isInteger(raw.version) && raw.version > 0 ? raw.version : 1,
       counter: Number.isInteger(raw.counter) && raw.counter >= 0 ? raw.counter : invoices.length,
       invoices,
+      ...(receipts.data ? { creationRequests: receipts.data } : {}),
       audit: Array.isArray(raw.audit) ? raw.audit.slice(-500) : [],
       updatedAt: cleanText(raw.updatedAt, 80) || new Date().toISOString(),
       updatedBy: cleanText(raw.updatedBy, 120) || "system",
@@ -222,21 +296,25 @@ async function withTenantLock<T>(tenantId: string, operation: () => Promise<T>) 
   try { return await current; } finally { if (locks.get(key) === current) locks.delete(key); }
 }
 
-function audit(document: InvoiceDocument, actor: string, invoiceId: string | null, eventType: InvoiceAuditEntry["eventType"], summary: string) {
+function audit(document: Pick<InvoiceDocument, "tenantId" | "audit">, actor: string, invoiceId: string | null, eventType: InvoiceAuditEntry["eventType"], summary: string) {
   document.audit.push({ id: randomUUID(), tenantId: document.tenantId, actor, invoiceId, eventType, summary: summary.slice(0, 240), createdAt: new Date().toISOString() });
 }
 
-async function mutate<T>(tenantId: string, actor: string, operation: (document: InvoiceDocument) => T, root?: string) {
+type InvoiceMutation<T> = { changed: boolean; result: T };
+
+async function mutate<T>(tenantId: string, actor: string, operation: (document: Omit<InvoiceDocument, "checksum">) => InvoiceMutation<T> | Promise<InvoiceMutation<T>>, root?: string) {
   return withTenantLock(tenantId, async () => {
     const current = await getInvoiceDocument(tenantId, actor, root);
     const working: Omit<InvoiceDocument, "checksum"> = {
       schemaVersion: 1, tenantId: current.tenantId, version: current.version + 1, counter: current.counter,
-      invoices: current.invoices.slice(0, 5_000), audit: current.audit.slice(-500),
+      invoices: current.invoices.slice(0, MAX_INVOICES), audit: current.audit.slice(-500),
+      ...(current.creationRequests ? { creationRequests: current.creationRequests.slice() } : {}),
       updatedAt: new Date().toISOString(), updatedBy: actor,
     };
-    const result = operation(working as InvoiceDocument);
+    const { changed, result } = await operation(working);
+    const path = documentPath(current.tenantId, root);
+    if (!changed) return { path, document: current, result };
     const document = documentWithChecksum(working);
-    const path = documentPath(document.tenantId, root);
     await mkdir(dirname(path), { recursive: true });
     const temporary = `${path}.${process.pid}.${Date.now()}.tmp`;
     await writeFile(temporary, `${JSON.stringify(document, null, 2)}\n`, "utf8");
@@ -245,19 +323,47 @@ async function mutate<T>(tenantId: string, actor: string, operation: (document: 
   });
 }
 
-function nextNumber(document: InvoiceDocument) {
+function nextNumber(document: Pick<InvoiceDocument, "counter" | "invoices">) {
   const year = new Date().getFullYear();
-  document.counter += 1;
-  return `INV-${year}-${String(document.counter).padStart(4, "0")}`;
+  const occupied = new Set(document.invoices.flatMap(row => [row.id, row.number]));
+  let number;
+  do {
+    document.counter += 1;
+    number = `INV-${year}-${String(document.counter).padStart(4, "0")}`;
+  } while (occupied.has(number));
+  return number;
 }
 
-export async function createInvoice(options: { tenantId: string; actor: string; invoice: unknown; root?: string }) {
-  return mutate(options.tenantId, options.actor, (document) => {
-    const number = nextNumber(document);
-    const invoice = normalizeInvoice(options.invoice, document.tenantId, options.actor, number);
+export async function createInvoice(options: { tenantId: string; actor: string; invoice: unknown; idempotencyKey?: unknown; root?: string }) {
+  const source = isRecord(options.invoice) ? structuredClone(options.invoice) : {};
+  const links = InvoiceLinks.safeParse(source);
+  if (!links.success) throw new InvoiceStoreError("INVOICE_LINK_INVALID", 400, "Choose a valid project and CRM contact.");
+  const key = InvoiceCreationKey.safeParse(options.idempotencyKey);
+  if (!key.success) throw new InvoiceStoreError("INVOICE_RETRY_KEY_INVALID", 400, "Use a valid invoice creation key.");
+  const candidate = normalizeInvoice(source, options.tenantId, options.actor, "");
+  const hasLinks = Boolean(links.data.clientContactId || links.data.projectId);
+  const keyHash = key.data ? canonicalHash(["invoice-create-key-v1", key.data]) : undefined;
+  const intentHash = keyHash ? invoiceIntentHash(source, candidate) : undefined;
+
+  return mutate(options.tenantId, options.actor, async (document) => {
+    const match = keyHash && document.creationRequests?.find(row => row.keyHash === keyHash);
+    if (match) {
+      if (match.intentHash !== intentHash) throw new InvoiceStoreError("INVOICE_RETRY_CONFLICT", 409, "This key already belongs to a different invoice.");
+      const invoice = document.invoices.find(row => row.id === match.invoiceId);
+      if (!invoice) throw new InvoiceStoreError("INVOICE_RECEIPTS_INVALID", 503, "The original invoice could not be verified.");
+      return { changed: false, result: { invoice, created: false } };
+    }
+    if (document.invoices.some(row => row.id === candidate.id || row.number === candidate.id)) {
+      throw new InvoiceStoreError("INVOICE_ID_CONFLICT", 409, "An invoice already uses this identifier.");
+    }
+    if (document.invoices.length >= MAX_INVOICES) throw new InvoiceStoreError("INVOICE_CAPACITY", 409, "Saved invoice capacity has been reached.");
+    if (hasLinks && candidate.status !== "draft") throw new InvoiceStoreError("INVOICE_DRAFT_REQUIRED", 400, "Create linked invoices as drafts.");
+    const verified = hasLinks ? await linkedInvoiceFields(document.tenantId, source, links.data) : undefined;
+    const invoice = { ...candidate, ...verified, number: nextNumber(document) };
     document.invoices.unshift(invoice);
+    if (keyHash && intentHash) (document.creationRequests ??= []).push({ keyHash, intentHash, invoiceId: invoice.id });
     audit(document, options.actor, invoice.id, "invoice_created", `Created ${invoice.number} for ${invoice.clientName} — ${(invoice.totalMinor / 100).toFixed(2)} ${invoice.currency}`);
-    return { invoice, created: true };
+    return { changed: true, result: { invoice, created: true } };
   }, options.root);
 }
 
@@ -269,7 +375,7 @@ export async function setInvoiceStatus(options: { tenantId: string; actor: strin
     invoice.status = options.status;
     invoice.updatedAt = new Date().toISOString();
     audit(document, options.actor, invoice.id, "invoice_status_changed", `${invoice.number} → ${options.status}`);
-    return { invoice };
+    return { changed: true, result: { invoice } };
   }, options.root);
 }
 

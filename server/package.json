@@ -61,7 +61,7 @@
     "test:agent-run-lifecycle": "tsx scripts/test-agent-run-lifecycle.ts",
     "test:proposal-lifecycle": "tsx scripts/test-proposal-lifecycle.ts",
     "test:crm-lifecycle": "tsx scripts/test-crm-lifecycle.ts",
-    "test:finance-ledger": "tsx scripts/test-finance-ledger.ts",
+    "test:finance-ledger": "tsx scripts/test-finance-ledger.ts && tsx scripts/test-invoice-store.ts",
     "test:commerce-order-lifecycle": "tsx scripts/test-commerce-order-lifecycle.ts",
     "test:content-asset-storage": "tsx scripts/test-content-asset-storage.ts",
     "test:media-generation-lifecycle": "tsx scripts/test-media-generation-lifecycle.ts",

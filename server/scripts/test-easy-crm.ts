@@ -1,7 +1,7 @@
 /* API verification for org-scoped Easy CRM in disposable PostgreSQL:
    fixture provisioning and login -> settings -> contact CRUD -> org isolation. */
 
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, resolve } from "node:path";
@@ -236,7 +236,49 @@ async function verifyLinkedProject(recordsRoot: string) {
   const crossTenantRead = await api(endpoint, { token: secondary.token, businessId: primary.orgId });
   check("Another tenant's saved CRM contact cannot be attached to this project", crossTenantLink.status === 404
     && crossTenantRead.status === 403 && await readFile(storedFile, "utf8") === beforeRejectedLink, `HTTP ${crossTenantLink.status} and ${crossTenantRead.status}`);
+  if (process.env.PHANTOMFORCE_INVOICE_DIR) await verifyLinkedInvoice(process.env.PHANTOMFORCE_INVOICE_DIR, record.id, contactId, otherContactId);
   await api(`/orgs/${secondary.orgId}/crm/contacts/${otherContactId}`, { ...secondaryScope, method: "DELETE" });
+}
+
+async function verifyLinkedInvoice(invoicesRoot: string, projectId: string, savedContactId: string, otherContactId: string) {
+  const root = await realpath(invoicesRoot);
+  const relativeRoot = relative(await realpath(tmpdir()), root);
+  if (!relativeRoot || isAbsolute(relativeRoot) || relativeRoot.startsWith("..")) throw new Error("Invoice roundtrip requires a dedicated temporary invoice root.");
+  const endpoint = "/api/invoices";
+  const primaryScope = { token: primary.token, businessId: primary.orgId };
+  const secondaryScope = { token: secondary.token, businessId: secondary.orgId };
+  const post = (invoice: object, idempotencyKey = randomUUID()) => api(endpoint, { ...primaryScope, method: "POST", body: { invoice, idempotencyKey } });
+  const draft = { projectId, clientContactId: savedContactId, clientName: "Fixture Billing Recipient", clientCompany: "Fixture Billing Company",
+    status: "draft", issueDate: "2026-11-17", dueDate: "2026-12-17", currency: "USD",
+    lineItems: [{ description: "Studio work", quantity: 1, unitPriceMinor: 25000 }] };
+  const key = randomUUID();
+  const attempts = await Promise.all([post(draft, key), post(draft, key), post(draft, key)]);
+  const saved = attempts[0].json.invoice;
+  check("Authenticated invoice creation links the same-tenant project and CRM contact exactly once", Boolean(saved?.id)
+    && attempts.every(row => row.status === 200 && row.json.tenant_id === primary.orgId && row.json.invoice?.id === saved.id
+      && row.json.invoice?.projectId === projectId && row.json.invoice?.clientContactId === savedContactId && row.json.invoice?.status === "draft")
+    && attempts.filter(row => row.json.created === true).length === 1);
+  const storedFile = join(root, primary.orgId + ".json");
+  const beforeFailure = await readFile(storedFile, "utf8");
+  const conflict = await post({ ...draft, clientCompany: "Changed billing company" }, key);
+  const wrongContact = await post({ ...draft, projectId: undefined, clientContactId: otherContactId });
+  const mismatch = await post({ ...draft, clientContactId: otherContactId });
+  const otherProject = await api("/api/business-workspaces/records", { ...secondaryScope, method: "POST", body: { kind: "project", title: "Other studio project" } });
+  if (otherProject.status !== 200 || !otherProject.json.record?.id) throw new Error("Could not provision the unrelated invoice project fixture.");
+  const foreignProject = await post({ ...draft, projectId: otherProject.json.record.id });
+  check("Conflicting retries and out-of-tenant references preserve the original invoice file", conflict.status === 409
+    && wrongContact.status === 404 && mismatch.status === 409 && foreignProject.status === 404 && await readFile(storedFile, "utf8") === beforeFailure);
+
+  const inferred = await post({ ...draft, clientContactId: undefined, clientName: undefined, clientCompany: undefined });
+  check("A project-only draft inherits its real CRM contact and original company label", inferred.status === 200
+    && inferred.json.invoice?.clientContactId === savedContactId && inferred.json.invoice?.clientCompany === "Neon Studio");
+
+  const renamed = await api(`/orgs/${primary.orgId}/crm/contacts/${savedContactId}`, { ...primaryScope, method: "PATCH", body: { organization: "Renamed Fixture Company" } });
+  const actual = await api(endpoint, primaryScope);
+  const rows = actual.json.invoices || [];
+  check("Invoice labels and links reload independently of later changes to the CRM organization", renamed.status === 200 && actual.status === 200 && rows.length === 2
+    && rows.find((row: { id?: string }) => row.id === saved?.id)?.clientCompany === draft.clientCompany
+    && rows.find((row: { id?: string }) => row.id === inferred.json.invoice?.id)?.clientCompany === "Neon Studio");
 }
 
 if (process.env.PHANTOMFORCE_BUSINESS_RECORDS_DIR) await verifyLinkedProject(process.env.PHANTOMFORCE_BUSINESS_RECORDS_DIR);

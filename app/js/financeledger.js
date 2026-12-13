@@ -1,4 +1,4 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261212-311";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261212-312";
 
 const authHeaders = (json = false) => {
   const token = session.token();
@@ -85,10 +85,16 @@ export async function voidFinanceLedgerTransaction(transactionId) {
 export async function loadInvoices() {
   return api(`/api/invoices?${financeTenantQuery()}`);
 }
-export async function createInvoiceOnServer(invoice) {
+export async function createInvoiceOnServer(invoice, { idempotencyKey, signal } = {}) {
+  const tenant = currentTenantId();
+  const account = session.get() || {};
   return api("/api/invoices", {
     method: "POST",
-    body: JSON.stringify({ tenant_id: currentTenantId(), invoice }),
+    cache: "no-store",
+    redirect: "error",
+    signal,
+    headers: { "x-phantomforce-business": tenant, ...(account.sessionId ? { "x-phantomforce-session": account.sessionId } : {}) },
+    body: JSON.stringify({ tenant_id: tenant, invoice, ...(idempotencyKey ? { idempotencyKey } : {}) }),
   });
 }
 export async function setInvoiceStatusOnServer(invoiceId, status) {

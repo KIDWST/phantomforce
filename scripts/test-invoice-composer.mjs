@@ -1,0 +1,76 @@
+import assert from "node:assert/strict";
+import { buildInvoiceDraft } from "../app/js/invoice-composer.js";
+
+const clientContactId = "5f11d4f0-02c4-4670-9f17-f7b1bb9fb028";
+const projectId = "a3925ac1-4dae-4ca8-8eff-ad10f3fc6812";
+const draft = {
+  clientContactId, projectId,
+  clientName: "  Studio   client ", clientEmail: "billing@example.invalid", clientCompany: "Example LLC",
+  clientAddress: "  123 Example Avenue\r\nChicago, IL 60601  ",
+  issueDate: "2028-02-29", dueDate: "2028-03-14", currency: "usd",
+  lineItems: [
+    { description: "Production", quantity: "1.25", unitPrice: "299.99" },
+    { description: "Retouching", quantity: ".5", unitPrice: "48.14" },
+  ],
+  taxRatePct: "8.75", discount: "15.12", notes: "Client PO 42",
+};
+
+assert.deepEqual(buildInvoiceDraft(draft), {
+  invoice: {
+    status: "draft", source: "manual", clientName: "Studio client", clientEmail: "billing@example.invalid",
+    clientCompany: "Example LLC", clientAddress: "123 Example Avenue\nChicago, IL 60601",
+    issueDate: "2028-02-29", dueDate: "2028-03-14", currency: "USD",
+    lineItems: [
+      { description: "Production", quantity: 1.25, unitPriceMinor: 29999 },
+      { description: "Retouching", quantity: 0.5, unitPriceMinor: 4814 },
+    ],
+    taxRatePct: 8.75, discountMinor: 1512, notes: "Client PO 42", clientContactId, projectId,
+  },
+  totals: { subtotalMinor: 39906, taxMinor: 3492, discountMinor: 1512, totalMinor: 41886 },
+});
+
+const manualDraft = { ...draft, clientContactId: "", projectId: "", clientEmail: "", clientCompany: "",
+  lineItems: [{ description: "Included service", quantity: "1", unitPrice: "0" }], taxRatePct: "", discount: "" };
+const manual = buildInvoiceDraft(manualDraft);
+assert.equal(manual.totals.totalMinor, 0);
+assert.equal(manual.invoice.clientEmail, "");
+assert.equal("clientContactId" in manual.invoice, false);
+assert.equal("projectId" in manual.invoice, false);
+assert.equal("idempotencyKey" in manual.invoice, false);
+assert.equal(buildInvoiceDraft({ ...manualDraft, dueDate: manualDraft.issueDate }).invoice.dueDate, manualDraft.issueDate);
+
+const oneLine = (partial, override = {}) => ({ ...manualDraft, ...override, lineItems: [{ ...manualDraft.lineItems[0], ...partial }] });
+const rounding = oneLine({ quantity: "0.29", unitPrice: "0.50" }, { taxRatePct: "12.50" });
+const roundLikeStore = Math.round(0.29 * 50);
+assert.equal(buildInvoiceDraft(rounding).totals.subtotalMinor, roundLikeStore);
+assert.equal(buildInvoiceDraft(rounding).totals.taxMinor, Math.round(roundLikeStore * (12.5 / 100)));
+
+for (const [invalid, message] of [
+  [{ ...draft, clientName: "" }, /client name/i],
+  [{ ...draft, clientEmail: "billing@" }, /client email/i],
+  [{ ...draft, clientCompany: "a".repeat(181) }, /company/i],
+  [{ ...draft, clientAddress: "a".repeat(401) }, /billing address/i],
+  [{ ...draft, dueDate: "" }, /valid issue date and due date/i],
+  [{ ...draft, issueDate: "2027-02-29" }, /valid issue date/i],
+  [{ ...draft, dueDate: "2028-02-28" }, /on or after/i],
+  [{ ...draft, currency: "AAA" }, /currency code/i],
+  [{ ...draft, currency: "JPY" }, /two decimal places/i],
+  [{ ...draft, lineItems: [] }, /between 1 and 100 line items/i],
+  [{ ...draft, lineItems: Array(101).fill(draft.lineItems[0]) }, /between 1 and 100 line items/i],
+  [oneLine({ description: " " }), /describe line item/i],
+  [oneLine({ quantity: "0" }), /greater than zero/i],
+  [oneLine({ quantity: "100001" }), /valid quantity/i],
+  [oneLine({ quantity: "1e3" }), /valid quantity/i],
+  [oneLine({ unitPrice: "0.001" }), /valid unit price/i],
+  [oneLine({ unitPrice: "-1" }), /valid unit price/i],
+  [oneLine({ quantity: "10000", unitPrice: "1000000" }), /exceeds the supported limit/i],
+  [{ ...draft, taxRatePct: "100.01" }, /tax rate/i],
+  [{ ...draft, discount: "500" }, /discount cannot exceed/i],
+  [{ ...draft, projectId: "unverified" }, /valid saved project/i],
+  [{ ...draft, clientContactId: "unverified" }, /valid saved client/i],
+  [{ ...draft, notes: "a".repeat(801) }, /notes/i],
+]) {
+  assert.throws(() => buildInvoiceDraft(invalid), message);
+}
+
+console.log("Invoice draft payload and rounding checks passed.");

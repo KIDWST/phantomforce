@@ -688,6 +688,7 @@ import {
   voidFinanceTransaction,
 } from "./finance/finance-ledger-store.js";
 import {
+  InvoiceStoreError,
   createInvoice,
   getInvoiceDocument,
   publicInvoices,
@@ -1990,6 +1991,7 @@ app.delete("/api/finance/transactions/:transactionId", async (request, reply) =>
    approval-gated action. Read is open to the workspace; create/status are
    owner/admin only, like the accounting ledger. */
 app.get("/api/invoices", async (request, reply) => {
+  reply.header("Cache-Control", "private, no-store");
   const session = requireAccessSession(request, reply);
   if (!session) return reply;
   const parsed = CustomizationTenantQuerySchema.safeParse(request.query ?? {});
@@ -2000,17 +2002,20 @@ app.get("/api/invoices", async (request, reply) => {
 });
 
 app.post("/api/invoices", { bodyLimit: 2 * 1024 * 1024 }, async (request, reply) => {
+  reply.header("Cache-Control", "private, no-store");
   const session = requireAccessSession(request, reply);
   if (!session) return reply;
-  const body = (request.body ?? {}) as { tenant_id?: unknown; invoice?: unknown };
+  const body = (request.body ?? {}) as { tenant_id?: unknown; invoice?: unknown; idempotencyKey?: unknown };
   const tenantId = customizationTenantForSession(session, typeof body.tenant_id === "string" ? body.tenant_id : undefined);
   if (!canManageWorkspaceModules(session, tenantId)) {
     return reply.status(403).send({ ok: false, error: "Owner or admin access is required to create invoices." });
   }
   try {
-    const result = await createInvoice({ tenantId, actor: session.id, invoice: body.invoice ?? body });
-    return { ok: true, tenant_id: tenantId, invoice: result.result.invoice, document: publicInvoices(result.document), ...workspaceRecordSafety };
+    const result = await createInvoice({ tenantId, actor: session.id, invoice: body.invoice ?? body, idempotencyKey: body.idempotencyKey });
+    return { ok: true, tenant_id: tenantId, invoice: result.result.invoice, created: result.result.created,
+      document: publicInvoices(result.document), ...workspaceRecordSafety };
   } catch (error) {
+    if (error instanceof InvoiceStoreError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
     return reply.status(400).send({ ok: false, error: error instanceof Error ? error.message : "Invoice could not be created." });
   }
 });

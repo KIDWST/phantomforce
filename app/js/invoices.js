@@ -3,8 +3,8 @@
    clean printable invoice, and build the rich chat card PhantomBot shows back.
    Nothing here emails a client or charges a card; it only creates records. */
 
-import { createInvoiceOnServer } from "./financeledger.js?v=phantom-live-20261212-311";
-import { esc } from "./workspaces.js?v=phantom-live-20261212-311";
+import { createInvoiceOnServer } from "./financeledger.js?v=phantom-live-20261212-312";
+import { esc } from "./workspaces.js?v=phantom-live-20261212-312";
 
 export function fmtMoneyMinor(minor, currency = "USD") {
   const value = (Number(minor) || 0) / 100;
@@ -179,7 +179,7 @@ export function invoicePrintableHtml(inv, businessName = "PhantomForce") {
       <div style="text-align:right"><h1>INVOICE</h1><div class="muted">${esc(inv.number)}</div><div style="margin-top:8px"><span class="status">${esc(inv.status)}</span></div></div>
     </header>
     <div class="meta">
-      <div><b>Bill To</b>${esc(inv.clientName)}${inv.clientEmail ? `<br>${esc(inv.clientEmail)}` : ""}${inv.clientAddress ? `<br>${esc(inv.clientAddress).replace(/\n/g, "<br>")}` : ""}</div>
+      <div><b>Bill To</b>${esc(inv.clientName)}${inv.clientCompany ? `<br>${esc(inv.clientCompany)}` : ""}${inv.clientEmail ? `<br>${esc(inv.clientEmail)}` : ""}${inv.clientAddress ? `<br>${esc(inv.clientAddress).replace(/\n/g, "<br>")}` : ""}</div>
       <div><b>Issued</b>${esc(inv.issueDate)}</div>
       <div><b>Due</b>${esc(inv.dueDate)}</div>
     </div>

@@ -433,6 +433,53 @@ html[data-command-os="2040"] body .phantom.command-os-enabled .dashboard-brief-m
 .finance-assistant form label { display: grid; gap: 6px; font-size: 13px; }
 .finance-assistant textarea { min-height: 82px; width: 100%; resize: vertical; }
 .finance-assistant form button { justify-self: start; }
+.invoice-composer {
+  --invoice-line: var(--pf-workspace-line, #303034);
+  --invoice-text: var(--pf-workspace-text, #f5f4f5);
+  --invoice-muted: var(--pf-workspace-muted, #a7a7af);
+  --invoice-accent: var(--pf-workspace-accent, #ff5a64);
+  min-width: 0;
+}
+.invoice-composer > header { gap: 12px; }
+.invoice-composer form, .invoice-composer-inputs, .invoice-composer-lines {
+  display: grid; gap: 16px; min-width: 0;
+}
+.invoice-composer fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
+.invoice-composer legend { margin-bottom: 10px; font-weight: 700; color: var(--invoice-text); }
+.invoice-composer-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.invoice-composer-wide { grid-column: 1 / -1; }
+.invoice-composer label, .invoice-composer-line-total { min-width: 0; display: grid; gap: 5px; }
+.invoice-composer label > span, .invoice-composer-line-total > span { color: var(--invoice-muted); font-size: 13px; }
+.invoice-composer :is(input, select, textarea) {
+  width: 100%; min-width: 0; min-height: 40px; box-sizing: border-box; padding: 8px 10px;
+  border: 1px solid var(--invoice-line); border-radius: 6px;
+  color: var(--invoice-text); background: var(--pf-workspace-canvas, #0b0b0d); font: inherit;
+}
+.invoice-composer textarea { min-height: 64px; resize: vertical; }
+.invoice-composer :is(input, select, textarea, button):focus-visible { outline: 2px solid var(--invoice-accent); outline-offset: 2px; }
+.invoice-composer-line {
+  display: grid; grid-template-columns: minmax(0, 2.5fr) minmax(72px, .65fr) minmax(90px, 1fr) minmax(90px, 1fr) auto;
+  align-items: end; gap: 10px; min-width: 0; padding: 12px; border: 1px solid var(--invoice-line); border-radius: 8px;
+}
+.invoice-composer-line output { min-height: 40px; display: flex; align-items: center; color: var(--invoice-text); overflow-wrap: anywhere; }
+.invoice-composer [data-invoice-add-line] { margin-top: 10px; }
+.invoice-composer-totals {
+  width: min(100%, 320px); justify-self: end; margin: 0; display: grid; gap: 6px; color: var(--invoice-muted);
+}
+.invoice-composer-totals > div { display: flex; justify-content: space-between; gap: 12px; }
+.invoice-composer-totals > div:last-child { padding-top: 8px; border-top: 1px solid var(--invoice-line); color: var(--invoice-text); font-weight: 700; }
+.invoice-composer-totals dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
+.invoice-composer :is(output, dd) { font-variant-numeric: tabular-nums; }
+.invoice-composer [data-invoice-save] { justify-self: start; }
+.invoice-composer :is([data-invoice-error], [data-invoice-save-status], [data-invoice-directory-status]) { margin: 0; }
+.invoice-composer [data-invoice-save-status]:empty { display: none; }
+@media (max-width: 760px) {
+  .invoice-composer-line { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .invoice-composer-line > label:first-child { grid-column: 1 / -1; }
+}
+@media (max-width: 440px) {
+  .invoice-composer-details { grid-template-columns: minmax(0, 1fr); }
+}
 .finance-management > summary { cursor: pointer; font-weight: 650; }
 .finance-management[open] > summary { margin-bottom: 14px; }
 .finance-cash-legend { display: flex; gap: 14px; font-size: 12px; color: #bac8d7; }
