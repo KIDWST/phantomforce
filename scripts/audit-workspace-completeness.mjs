@@ -47,7 +47,8 @@ const documentInvoiceReview=process.argv.includes('--document-invoice-review');
 const invoiceOriginalMode=process.argv.includes('--invoice-original');
 const nativeInvoiceImport=process.argv.includes('--native-invoice-import');
 const invoiceCompletedWork=process.argv.includes('--invoice-completed-work');
-const chicagoQuotes=process.argv.includes('--chicagoshots-quotes');
+const chicagoQuoteInvoicing=process.argv.includes('--chicagoshots-quote-invoicing');
+const chicagoQuotes=process.argv.includes('--chicagoshots-quotes')||chicagoQuoteInvoicing;
 const firstProjectMember={...scopes[0],key:'chicagoshots-member',orgRole:'member'};
 const firstProjectAdmin={...scopes[0],key:'chicagoshots-admin',orgRole:'admin'};
 const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview||invoiceOriginalMode||nativeInvoiceImport||invoiceCompletedWork||verifiedPaidInvoices||chicagoQuotes?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
@@ -606,6 +607,13 @@ const quoteAuditAcceptedOn='2026-12-11';
 const quoteAuditAt='2026-12-13T05:30:00.000Z';
 const quoteAuditEditor='synthetic-chicagoshots-owner';
 let quoteAuditRecord=null,quoteAuditRevisionNumber=0,quoteAuditAcceptanceRequest=null,quoteAuditLoseAcceptance=false;
+const quoteInvoiceId='00000000-0000-4000-8000-000000000090';
+const quoteInvoiceNumber='INV-QUOTE-90';
+const quoteInvoiceProject={id:'00000000-0000-4000-8000-000000000092',title:'Synthetic Fieldhouse Final',
+  customer:quoteAuditBuyer,clientContactId:workflowClientId,updatedAt:'2026-12-12T19:00:00.000Z',hasInvoices:false};
+const quoteInvoiceProjects=[{...quoteInvoiceProject,id:'00000000-0000-4000-8000-000000000091',
+  title:'Synthetic Fieldhouse Semifinal',updatedAt:'2026-12-12T18:30:00.000Z',hasInvoices:true},quoteInvoiceProject];
+let quoteInvoice=null,quoteInvoiceRequest=null;
 
 function syntheticQuoteVersion(proposal,versionNumber) {
  const {client,contact,priceMinor,currency,scope,timeline}=proposal;
@@ -642,6 +650,15 @@ const server=createServer((req,res)=>{
      entry.fixture='chicagoshots-quote-list';
      return json(200,{ok:true,tenant_id:tenant,document:document()});
    }
+   const invoicePath=quoteAuditRecord&&u.pathname==='/api/proposals/'+quoteAuditRecord.id+'/invoice-draft';
+   const invoiceSummary=()=>quoteInvoice&&{id:quoteInvoice.id,number:quoteInvoice.number,
+     projectId:quoteInvoice.projectId,status:quoteInvoice.status};
+   if(chicagoQuoteInvoicing&&invoicePath&&req.method==='GET'){
+     if(u.searchParams.get('tenant_id')!==tenant)return json(403,{ok:false,error:'synthetic_quote_scope_denied'});
+     if(!quoteAuditRecord.acceptanceReceipt)return json(409,{ok:false,error:'synthetic_quote_acceptance_required'});
+     entry.fixture=quoteInvoice?'chicagoshots-quote-existing-invoice':'chicagoshots-quote-invoice-projects';
+     return json(200,{ok:true,tenant_id:tenant,invoice:invoiceSummary(),projects:quoteInvoice?[]:quoteInvoiceProjects});
+   }
    if(req.method==='POST'){
      let raw='';
      req.on('data',chunk=>{raw+=chunk;});
@@ -667,6 +684,32 @@ const server=createServer((req,res)=>{
          assert.ok(quoteAuditRecord,'An exact saved quote is required before an edit or acceptance');
          const version=quoteAuditRecord.versions.at(-1);
          const proposalPath='/api/proposals/'+quoteAuditRecord.id;
+         if(chicagoQuoteInvoicing&&invoicePath){
+           const receipt=quoteAuditRecord.acceptanceReceipt;
+           assert.ok(receipt,'Invoice conversion requires a recorded buyer agreement');
+           assert.deepEqual(body,{tenant_id:tenant,version_id:receipt.versionId,payload_hash:receipt.payloadHash,
+             acceptance_receipt_id:receipt.id,project_id:quoteInvoiceProject.id,
+             project_updated_at:quoteInvoiceProject.updatedAt,client_contact_id:quoteInvoiceProject.clientContactId});
+           if(quoteInvoiceRequest){
+             assert.deepEqual(body,quoteInvoiceRequest,'Conversion retry preserves the exact accepted quote and project');
+             entry.fixture='chicagoshots-quote-invoice-replay';
+             return json(200,{ok:true,tenant_id:tenant,invoice:invoiceSummary(),created:false});
+           }
+           quoteInvoiceRequest=body;
+           assert.equal(version.versionNumber,2);
+           quoteInvoice={id:quoteInvoiceId,number:quoteInvoiceNumber,projectId:quoteInvoiceProject.id,
+             clientContactId:quoteInvoiceProject.clientContactId,tenantId:tenant,status:'draft',clientName:version.client,
+             clientCompany:'',clientEmail:'',clientAddress:'',issueDate:'2026-12-12',dueDate:'2026-12-26',currency:version.currency,
+             lineItems:[{description:'Accepted quote services',quantity:1,unitPriceMinor:receipt.totalMinor,amountMinor:receipt.totalMinor}],
+             subtotalMinor:receipt.totalMinor,taxRatePct:0,taxMinor:0,discountMinor:0,totalMinor:receipt.totalMinor,
+             notes:'',source:'manual',updatedAt:quoteAuditAt};
+           if(quoteAuditLoseAcceptance){
+             entry.fixture='chicagoshots-quote-invoice-unconfirmed';
+             return json(503,{ok:false,error:'synthetic_quote_invoice_ack_lost'});
+           }
+           entry.fixture='chicagoshots-quote-invoice-created';
+           return json(200,{ok:true,tenant_id:tenant,invoice:invoiceSummary(),created:true});
+         }
          if(u.pathname===proposalPath){
            assert.equal(body.expected_version_id,version.id);
            assert.equal(body.expected_payload_hash,version.payloadHash);
@@ -713,6 +756,19 @@ const server=createServer((req,res)=>{
      return;
    }
    return json(404,{ok:false,error:'synthetic_quote_route_missing'});
+ }
+ if(chicagoQuoteInvoicing&&req.method==='GET'&&['/api/invoices','/api/finance/ledger'].includes(u.pathname)){
+   const needsScopeHeaders=u.pathname==='/api/invoices'||u.searchParams.has('verify_payments')||u.searchParams.has('verify_expenses');
+   if(authorization!=='Bearer synthetic-'+scope.key||scope.tenant!==workflowTenant||scope.orgRole==='member'||
+     u.searchParams.get('tenant_id')!==workflowTenant||(needsScopeHeaders&&
+       (req.headers['x-phantomforce-business']!==workflowTenant||req.headers['x-phantomforce-session']!=='synthetic-'+scope.key)))
+     return json(403,{ok:false,error:'synthetic_quote_invoice_scope_denied'});
+   if(u.pathname==='/api/finance/ledger'){
+     entry.fixture='chicagoshots-quote-empty-payment-ledger';
+     return json(200,{ok:true,tenant_id:tenant,document:{tenantId:tenant,version:1,transactions:[]}});
+   }
+   entry.fixture=quoteInvoice?'chicagoshots-quote-invoice-ledger':'chicagoshots-quote-invoice-ledger-empty';
+   return json(200,{ok:true,tenant_id:tenant,tenantId:tenant,version:quoteInvoice?2:1,invoices:quoteInvoice?[quoteInvoice]:[]});
  }
  if(verifiedPaidInvoices&&tenant===workflowTenant&&scope.tenant===workflowTenant){
    const scoped=req.headers['x-phantomforce-business']===tenant&&
@@ -4005,6 +4061,7 @@ try{
    ';field.dispatchEvent(new Event("input",{bubbles:true}));field.dispatchEvent(new Event("change",{bubbles:true}));return field.value;})()');
   const quoteWrites=()=>calls.slice(beforeCalls).filter(call=>call.path.startsWith('/api/proposals')&&call.method==='POST');
   quoteAuditRecord=null;quoteAuditRevisionNumber=0;quoteAuditAcceptanceRequest=null;quoteAuditLoseAcceptance=loseAcceptance;
+  quoteInvoice=null;quoteInvoiceRequest=null;
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
   await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'Asia/Tokyo'});
   await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+identity.key+'&quotesWidth='+width+'#page/money'});
@@ -4024,6 +4081,9 @@ try{
   await until(node('[data-cs-quote-id]')+'?.textContent.includes('+JSON.stringify(quoteAuditBuyer)+')','The exact saved quote is displayed');
   assert.equal(quoteWrites().length,1);
   const card='[data-cs-quote-id="'+quoteAuditRecord.id+'"]';
+  const invoiceAction=card+' [data-cs-quote-invoice]';
+  if(chicagoQuoteInvoicing)assert.ok(!await evaluate(node(invoiceAction+':enabled')),
+   'A draft quote cannot start invoice conversion');
   await click(card+' [data-cs-quote-edit]');
   await until(node(input(form,'amount')),'The saved quote can be edited');
   assert.equal(await fieldValue(input(form,'amount')),'1250.37');
@@ -4082,6 +4142,69 @@ try{
     'The recorded receipt is restored from the API after reload');
    assert.equal(quoteWrites().length,3,'Reloading a recorded quote does not save or accept it again');
   }
+  if(chicagoQuoteInvoicing){
+   const invoiceForm='[data-cs-quote-invoice-form]',projectSelect=input(invoiceForm,'projectId');
+   const submitInvoice=invoiceForm+' [type="submit"]';
+   const openInvoice='[data-cs-quote-invoice-open]:enabled';
+   const savedInvoice='[data-saved-invoice="'+quoteInvoiceId+'"]';
+   const invoiceWrites=()=>quoteWrites().filter(call=>call.path.endsWith('/invoice-draft'));
+   assert.equal(quoteInvoice,null,'Acceptance alone leaves Accounting unchanged');
+   await until(node(invoiceAction+':enabled'),'An accepted quote offers native invoice drafting');
+   await click(invoiceAction);
+   await until(node(projectSelect)+'?.options.length>=3','The draft picker reads eligible saved projects');
+   assert.equal(await fieldValue(projectSelect),'','The project picker requires an explicit selection');
+   assert.deepEqual(await evaluate('Array.from('+node(projectSelect)+'.options).map(option=>option.value).filter(Boolean)'),
+    quoteInvoiceProjects.map(project=>project.id),'The two saved projects have distinct choices');
+   assert.equal(invoiceWrites().length,0,'Opening the project picker cannot create an invoice');
+   await click(submitInvoice);
+   assert.equal(invoiceWrites().length,0,'Saving without an explicitly chosen project cannot create an invoice');
+   assert.equal(await enter(projectSelect,quoteInvoiceProject.id),quoteInvoiceProject.id);
+   await until(node(submitInvoice+':enabled'),'Selecting a project enables saving the invoice draft');
+   await click(submitInvoice);
+   if(loseAcceptance){
+    await until(node(submitInvoice+':enabled')+'?.textContent.includes("Retry exact save")',
+     'A lost invoice acknowledgement offers a retry of the same operation');
+    assert.deepEqual(invoiceWrites().map(call=>call.fixture),['chicagoshots-quote-invoice-unconfirmed']);
+    assert.equal(await fieldValue(projectSelect),quoteInvoiceProject.id,'An interrupted save retains the exact selected project');
+    assert.ok(!await evaluate(node(openInvoice)),'The interrupted save is not presented as confirmed');
+    await click(submitInvoice);
+   }
+   await until(node(openInvoice),'A verified native draft offers its own open action');
+   assert.ok(await evaluate(node(invoiceForm)+'?.textContent.includes('+JSON.stringify(quoteInvoiceNumber)+')'),
+    'The handoff displays the exact saved invoice number');
+   const expectedWrites=loseAcceptance?
+    ['chicagoshots-quote-invoice-unconfirmed','chicagoshots-quote-invoice-replay']:['chicagoshots-quote-invoice-created'];
+   assert.deepEqual(invoiceWrites().map(call=>call.fixture),expectedWrites);
+   assert.ok(!await evaluate(node(savedInvoice)+'?.open'),'Saving and opening the native draft are separate actions');
+   await click(openInvoice);
+   await until(node(savedInvoice)+'?.open','Accounting opens the exact saved native invoice');
+   const savedContent=await evaluate(node(savedInvoice)+'.textContent');
+   for(const value of [quoteInvoiceNumber,quoteAuditBuyer,'1,299.95','CAD'])assert.ok(savedContent.includes(value),value+' appears in Accounting');
+   assert.match(await evaluate(node(savedInvoice+' > summary')+'.textContent'),/\bDraft\s*$/iu);
+   assert.ok(calls.slice(beforeCalls).some(call=>call.fixture==='chicagoshots-quote-invoice-ledger'),
+    'The native record comes from the Accounting invoice API');
+   assert.equal(await evaluate('document.querySelectorAll("[data-saved-invoice]").length'),1);
+   if(!loseAcceptance){
+    await cdp.send('Page.reload',{ignoreCache:true});
+    await until(node('[data-accounting-tab="offers"]'),'Accounting Quotes is available after reopening the workspace');
+    await click('[data-accounting-tab="offers"]');
+    await until(node(invoiceAction+':enabled'),'The saved acceptance retains an invoice handoff');
+    await click(invoiceAction);
+    await until(node(openInvoice),'The existing native invoice can be reopened from the quote');
+    assert.ok(calls.slice(beforeCalls).some(call=>call.fixture==='chicagoshots-quote-existing-invoice'));
+    await click(openInvoice);
+    await until(node(savedInvoice)+'?.open','Reopening the quote opens the same native record');
+   }
+   assert.deepEqual(invoiceWrites().map(call=>call.fixture),expectedWrites,'Opening the saved invoice does not create a second draft');
+   assert.equal(calls.slice(beforeCalls).filter(call=>call.method!=='GET'&&
+    /^\/(?:api\/(?:invoices|finance)|phantom-ai\/ops.*send)/u.test(call.path)).length,0,
+   'Quote conversion does not separately create, send, charge or record payment in Accounting');
+   const invoiceState=await auditState();
+   assert.ok(invoiceState.overflow<=2,'The saved invoice remains within the viewport');
+   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0,'Invoice interaction has no browser exception');
+   results.push({scope:identity.key,width,route:'chicagoshots-quote-invoicing',health:'passed',
+    screenshot:await capture('chicagoshots-quote-invoicing-'+width),state:invoiceState});
+  }
  }
  if(chicagoQuotes){
   const beforeCalls=calls.length;
@@ -4092,8 +4215,8 @@ try{
    await until("document.querySelector('[data-accounting-tab=offers]')?.getAttribute('aria-pressed')==='true'"+
      "&&!document.querySelector('[data-cs-quotes][aria-busy=true]')",'Member Quotes route settles');
   }
-  assert.ok(!await evaluate("!!document.querySelector('[data-cs-quote-new]:enabled,[data-cs-quote-accept]:enabled')"),
-   'Workspace members cannot create or accept owner quotes');
+  assert.ok(!await evaluate("!!document.querySelector('[data-cs-quote-new]:enabled,[data-cs-quote-accept]:enabled,[data-cs-quote-invoice]:enabled')"),
+   'Workspace members cannot create, accept or invoice owner quotes');
   assert.ok(!await evaluate('document.querySelector("[data-workspace-page-body]").textContent.includes('+JSON.stringify(quoteAuditReference)+')'),
    'Buyer acceptance evidence cannot leak through the member view');
   assert.equal(calls.slice(beforeCalls).filter(call=>call.method==='POST'&&call.path.startsWith('/api/proposals')).length,0);

@@ -62,6 +62,7 @@ export type Invoice = {
   notes: string;
   source: InvoiceSource;
   originalAttachment?: FinanceReceiptAttachment;
+  quoteSource?: InvoiceQuoteSource;
   originalAttachmentUpdatedAt?: string;
   createdAt: string;
   createdBy: string;
@@ -109,6 +110,23 @@ const InvoiceLinks = z.object({ clientContactId: InvoiceLinkId, projectId: Invoi
 const InvoiceRequestKey = z.string().trim().regex(/^[A-Za-z0-9_:-]{8,180}$/u);
 const InvoiceCreationKey = InvoiceRequestKey.optional();
 const Digest = z.string().regex(/^[a-f0-9]{64}$/u);
+const InvoiceQuoteSource = z.object({
+  proposalId: z.string().min(1).max(120),
+  versionId: z.string().min(1).max(120),
+  payloadHash: Digest,
+  receiptId: z.string().uuid(),
+  projectId: z.string().uuid(),
+  clientContactId: z.string().uuid(),
+}).strict();
+type InvoiceQuoteSource = z.infer<typeof InvoiceQuoteSource>;
+type AcceptedQuoteInvoice = {
+  source: InvoiceQuoteSource;
+  projectUpdatedAt: string;
+  buyer: string;
+  scope: string[];
+  currency: string;
+  totalMinor: number;
+};
 const InvoiceCreationRequests = z.array(z.object({
   keyHash: Digest, intentHash: Digest, invoiceId: z.string().min(1).max(90), originalHash: Digest.optional(),
 }).strict()).max(MAX_INVOICES).optional();
@@ -331,6 +349,7 @@ function normalizeInvoice(value: unknown, tenantId: string, actor: string, numbe
     notes: cleanMultiline(source.notes ?? existing?.notes, 800),
     source: src,
     ...savedInvoiceOriginal(existing),
+    ...(existing?.quoteSource ? { quoteSource: existing.quoteSource } : {}),
     createdAt: cleanText(existing?.createdAt ?? source.createdAt, 80) || new Date().toISOString(),
     createdBy: cleanText(existing?.createdBy ?? actor, 120) || "system",
     updatedAt: recordedTimestamp(existing?.updatedAt) ?? recordedTimestamp(existing?.createdAt) ?? fallbackUpdatedAt,
@@ -357,9 +376,14 @@ function invoiceIntentHash(input: Record<string, unknown>, invoice: Invoice) {
     cleanText(input.issueDate, 40), cleanText(input.dueDate, 40)]);
 }
 
-async function linkedInvoiceFields(tenantId: string, input: Record<string, unknown>, links: z.output<typeof InvoiceLinks>) {
+async function linkedInvoiceFields(tenantId: string, input: Record<string, unknown>, links: z.output<typeof InvoiceLinks>,
+  expectedProjectUpdatedAt?: string) {
   const project = links.projectId ? (await listBusinessRecords(tenantId)).find(row => row.id === links.projectId && row.kind === "project") : undefined;
   if (links.projectId && !project) throw new InvoiceStoreError("INVOICE_PROJECT_NOT_FOUND", 404, "Choose a saved project in this workspace.");
+  if (expectedProjectUpdatedAt !== undefined &&
+      (!project || project.updatedAt !== expectedProjectUpdatedAt || project.clientContactId !== links.clientContactId)) {
+    throw new InvoiceStoreError("QUOTE_INVOICE_PROJECT_CHANGED", 409, "The selected job or its client changed. Reload to review it.");
+  }
   if (project?.clientContactId && links.clientContactId && project.clientContactId !== links.clientContactId) {
     throw new InvoiceStoreError("INVOICE_CLIENT_PROJECT_MISMATCH", 409, "Choose the CRM contact linked to this project.");
   }
@@ -486,6 +510,10 @@ async function readDocument(tenantId: string, root?: string, options?: InvoiceRe
         if (!number.success || number.data !== inv.originalInvoiceNumber) {
           throw new InvoiceStoreError("INVOICE_ORIGINAL_NUMBER_INVALID", 503, "A saved original invoice number could not be verified.");
         }
+      }
+      if (inv?.quoteSource !== undefined &&
+          (authoritativeTenant !== CHICAGOSHOTS_TENANT_ID || !InvoiceQuoteSource.safeParse(inv.quoteSource).success)) {
+        throw new InvoiceStoreError("QUOTE_INVOICE_SOURCE_INVALID", 503, "A saved invoice quote link could not be verified.");
       }
       const invoice = normalizeInvoice(inv, authoritativeTenant, inv?.createdBy || "system", inv?.number || "", inv,
         recordedTimestamp(raw.updatedAt) ?? "1970-01-01T00:00:00.000Z");
@@ -665,6 +693,39 @@ function nextNumber(document: Pick<InvoiceDocument, "counter" | "invoices">) {
 }
 
 type CreateInvoiceOptions = { tenantId: string; actor: string; invoice: unknown; idempotencyKey?: unknown; root?: string };
+
+export function findAcceptedQuoteInvoice(invoices: readonly Invoice[], source: Pick<InvoiceQuoteSource, "proposalId" | "receiptId" | "versionId" | "payloadHash">) {
+  const matches = invoices.filter(({ quoteSource }) =>
+    quoteSource && (quoteSource.proposalId === source.proposalId || quoteSource.receiptId === source.receiptId));
+  const invoice = matches[0];
+  if (invoice && (matches.length !== 1 || invoice.quoteSource?.proposalId !== source.proposalId ||
+      invoice.quoteSource?.receiptId !== source.receiptId || invoice.quoteSource?.versionId !== source.versionId ||
+      invoice.quoteSource?.payloadHash !== source.payloadHash)) {
+    throw new InvoiceStoreError("QUOTE_INVOICE_SOURCE_INVALID", 503, "The saved invoice could not be matched to this quote.");
+  }
+  return invoice;
+}
+
+export async function createAcceptedQuoteInvoice(tenantId: string, actor: string, quote: AcceptedQuoteInvoice) {
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID) {
+    throw new InvoiceStoreError("QUOTE_INVOICE_SCOPE", 403, "Select ChicagoShots to draft an invoice from a quote.");
+  }
+  const { currency, totalMinor, scope, source } = quote;
+  if (!supportedInvoiceCurrencies.has(currency) ||
+      new Intl.NumberFormat("en-US", { style: "currency", currency }).resolvedOptions().maximumFractionDigits !== 2) {
+    throw new InvoiceStoreError("QUOTE_INVOICE_CURRENCY", 409, "This quote's currency does not use two decimal places for invoices.");
+  }
+  const singleLine = scope.length === 1 && scope[0].length <= 180;
+  const scopeNote = scope.join("\n");
+  const issueDate = chicagoDate(new Date());
+  const dueDate = new Date(Date.parse(issueDate) + 14 * 86_400_000).toISOString().slice(0, 10);
+  return persistNewInvoice({ tenantId, actor, invoice: {
+    status: "draft", projectId: source.projectId, clientContactId: source.clientContactId,
+    clientName: quote.buyer, currency, issueDate, dueDate, amountMinor: totalMinor,
+    description: singleLine ? scope[0] : "Services per accepted quote",
+    notes: !singleLine && scopeNote.length <= 800 ? scopeNote : "",
+  } }, undefined, quote);
+}
 type PreparedInvoiceOriginal = ReturnType<typeof prepareReceiptAttachment>;
 type CreateInvoiceResult = { invoice: Invoice; created: boolean; duplicateOriginal?: true };
 
@@ -676,7 +737,7 @@ async function persistNewInvoice(options: CreateInvoiceOptions, imported?: {
   original: PreparedInvoiceOriginal;
   issuedOn?: string;
   originalInvoiceNumber?: string;
-}) {
+}, acceptedQuote?: AcceptedQuoteInvoice) {
   const { original, issuedOn, originalInvoiceNumber } = imported ?? {};
   const source = isRecord(options.invoice) ? structuredClone(options.invoice) : {};
   const links = InvoiceLinks.safeParse(source);
@@ -694,6 +755,8 @@ async function persistNewInvoice(options: CreateInvoiceOptions, imported?: {
   const storage = invoiceStoreRoot(options.root);
 
   return mutate<CreateInvoiceResult>(options.tenantId, options.actor, async (document) => {
+    const quoteInvoice = acceptedQuote && findAcceptedQuoteInvoice(document.invoices, acceptedQuote.source);
+    if (quoteInvoice) return { changed: false, result: { invoice: quoteInvoice, created: false } };
     const match = keyHash && document.creationRequests?.find(row => row.keyHash === keyHash);
     if (match) {
       if (match.intentHash !== intentHash) throw new InvoiceStoreError("INVOICE_RETRY_CONFLICT", 409, "This key already belongs to a different invoice.");
@@ -723,8 +786,11 @@ async function persistNewInvoice(options: CreateInvoiceOptions, imported?: {
       throw new InvoiceStoreError("INVOICE_VOID_ACTION_REQUIRED", 409, "Create the invoice before recording a void.");
     }
     if (hasLinks && candidate.status !== "draft") throw new InvoiceStoreError("INVOICE_DRAFT_REQUIRED", 400, "Create linked invoices as drafts.");
-    const verified = hasLinks ? await linkedInvoiceFields(document.tenantId, source, links.data) : undefined;
-    const invoice = { ...candidate, ...verified, number: nextNumber(document) };
+    const verified = hasLinks
+      ? await linkedInvoiceFields(document.tenantId, source, links.data, acceptedQuote?.projectUpdatedAt)
+      : undefined;
+    const invoice: Invoice = { ...candidate, ...verified, number: nextNumber(document) };
+    if (acceptedQuote) invoice.quoteSource = acceptedQuote.source;
     if (originalInvoiceNumber) invoice.originalInvoiceNumber = originalInvoiceNumber;
     if (issuedOn) {
       invoice.status = "sent";
@@ -745,7 +811,7 @@ async function persistNewInvoice(options: CreateInvoiceOptions, imported?: {
       audit(document, options.actor, invoice.id, "invoice_issued", `Recorded ${invoice.number} as issued on ${issuedOn}.`, { issuedOn });
     }
     return { changed: true, result: { invoice, created: true } };
-  }, options.root, original ? { strictScope: true, preserveExistingInvoices: true } : undefined);
+  }, options.root, original || acceptedQuote ? { strictScope: true, preserveExistingInvoices: true } : undefined);
 }
 
 export async function importInvoice(options: { tenantId: string; actor: string; input: unknown; root?: string }) {
@@ -1143,7 +1209,7 @@ export async function getCurrentInvoiceOriginalFile(options: { tenantId: string;
 }
 
 export function publicInvoice(invoice: Invoice, includeOriginal = false) {
-  const { originalAttachment, originalAttachmentUpdatedAt: _internalRevision, ...record } = invoice;
+  const { originalAttachment, originalAttachmentUpdatedAt: _internalRevision, quoteSource: _quoteSource, ...record } = invoice;
   return includeOriginal && originalAttachment ? { ...record, originalAttachment } : record;
 }
 

@@ -680,6 +680,7 @@ import {
   publicProposalDocument,
   updateProposalDraft,
 } from "./proposals/proposal-store.js";
+import { getQuoteInvoiceDraft, QuoteInvoiceDraftInput, QuoteInvoiceDraftQuery, saveQuoteInvoiceDraft } from "./finance/quote-invoice-drafts.js";
 import {
   buildCrmMergePreview,
   crmContactFingerprint,
@@ -2082,6 +2083,51 @@ app.post("/api/proposals/:proposalId/accept", async (request, reply) => {
     const status = message.includes("not found") ? 404 : 409;
     return reply.status(status).send({ ok: false, error: message });
   }
+});
+
+const quoteInvoicePath = "/api/proposals/:proposalId/invoice-draft";
+const quoteInvoiceSubmitted = new WeakMap<FastifyRequest, unknown>();
+const quoteInvoiceRoute = {
+  onRequest: async (_request: FastifyRequest, reply: FastifyReply) => { reply.header("Cache-Control", "private, no-store"); },
+  preValidation: async (request: FastifyRequest) => {
+    // Capture the explicit tenant before the business hook pins request fields.
+    const input = request.method === "GET" ? request.query : request.body;
+    quoteInvoiceSubmitted.set(request, input && typeof input === "object" && !Array.isArray(input) ? { ...input } : input);
+  },
+};
+
+app.route({
+  method: ["GET", "POST"],
+  url: quoteInvoicePath,
+  ...quoteInvoiceRoute,
+  handler: async (request, reply) => {
+    const session = requireAccessSession(request, reply);
+    if (!session) return reply;
+    const tenantId = session.businessTenantId;
+    if (tenantId !== CHICAGOSHOTS_TENANT_ID || !businessCanManage(session, tenantId)) {
+      return reply.code(403).send({ ok: false, code: "QUOTE_INVOICE_SCOPE", error: "ChicagoShots owner or admin access is required." });
+    }
+    const params = ProposalParamsSchema.safeParse(request.params);
+    const input = quoteInvoiceSubmitted.get(request);
+    const actor = session.userId || session.id;
+    const invalid = () => reply.code(400).send({ ok: false, code: "QUOTE_INVOICE_INPUT", error: "Choose the saved quote and project in ChicagoShots." });
+    if (!params.success) return invalid();
+    try {
+      if (request.method === "GET") {
+        if (!QuoteInvoiceDraftQuery.safeParse(input).success) return invalid();
+        return { ok: true, tenant_id: tenantId, ...await getQuoteInvoiceDraft(params.data.proposalId, actor) };
+      }
+      const parsed = QuoteInvoiceDraftInput.safeParse(input);
+      if (!parsed.success) return invalid();
+      return { ok: true, tenant_id: tenantId, ...await saveQuoteInvoiceDraft(params.data.proposalId, actor, parsed.data) };
+    } catch (error) {
+      if (error instanceof InvoiceStoreError) return reply.code(error.statusCode).send({ ok: false, code: error.code, error: error.message });
+      request.log.warn({ err: error }, "Could not confirm a quote invoice");
+      return reply.code(503).send({ ok: false, code: "QUOTE_INVOICE_UNAVAILABLE",
+        error: request.method === "GET" ? "The quote invoice could not be checked. Try again."
+          : "The invoice draft could not be confirmed. Retry the same save to check." });
+    }
+  },
 });
 
 app.post("/api/proposals/:proposalId/convert", async (request, reply) => {

@@ -1,4 +1,4 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261213-368";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261213-369";
 
 const authHeaders = (json = false) => {
   const token = session.token();
@@ -53,6 +53,38 @@ const versionHash = /^[a-f0-9]{64}$/u;
 const quoteStatuses = new Set(["draft", "sent-ready", "sent", "won", "lost", "invoice-ready"]);
 const quoteText = (value, limit) => typeof value === "string" && value.length <= limit && !/[\u0000-\u001f\u007f]/u.test(value);
 const invalidQuote = () => Object.assign(new Error("Saved quote data could not be confirmed. Refresh before continuing."), { code: "quote_response_invalid" });
+const recordUuid = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/iu;
+const invoiceStatuses = new Set(["draft", "sent", "paid", "void"]);
+const validRecordUuid = value => typeof value === "string" && recordUuid.test(value);
+const validUpdatedAt = value => quoteText(value, 80) && Number.isFinite(Date.parse(value));
+const invalidQuoteInvoice = () => new Error("The quote invoice response could not be verified.");
+
+function checkedQuoteInvoice(response) {
+  if (response?.ok !== true || response.tenant_id !== chicagoShots) throw invalidQuoteInvoice();
+  const invoice = response.invoice;
+  if (invoice === null) return null;
+  if (!invoice || !validRecordUuid(invoice.id) || !quoteText(invoice.number, 90) || !invoice.number.trim() ||
+      (invoice.projectId !== null && !validRecordUuid(invoice.projectId)) ||
+      !invoiceStatuses.has(invoice.status)) throw invalidQuoteInvoice();
+  return invoice;
+}
+
+function checkedQuoteInvoiceProjects(projects) {
+  if (!Array.isArray(projects)) throw invalidQuoteInvoice();
+  const ids = new Set();
+  for (const project of projects) {
+    if (!project || !validRecordUuid(project.id) || ids.has(project.id) || !validRecordUuid(project.clientContactId) ||
+        !quoteText(project.title, 180) || !project.title.trim() || !quoteText(project.customer, 180) ||
+        !validUpdatedAt(project.updatedAt) || typeof project.hasInvoices !== "boolean") throw invalidQuoteInvoice();
+    ids.add(project.id);
+  }
+  return projects;
+}
+
+function quoteInvoicePath(id) {
+  if (typeof id !== "string" || !quoteId.test(id)) throw invalidQuoteInvoice();
+  return "/" + encodeURIComponent(id) + "/invoice-draft";
+}
 
 function sameQuoteTerms(left, right) {
   return left?.client === right.client && left.contact === right.contact && left.priceMinor === right.priceMinor &&
@@ -156,6 +188,20 @@ export function createChicagoShotsQuoteClient({ isCurrent, signal, onAccessDenie
       if (!receipt || receipt.versionId !== versionId || receipt.payloadHash !== payloadHash ||
           receipt.acceptedOn !== acceptedOn || receipt.evidenceReference !== evidenceReference.trim()) throw invalidQuote();
       return quote;
+    },
+    async loadQuoteInvoiceDraft(id) {
+      const response = await request(quoteInvoicePath(id) + "?tenant_id=" + chicagoShots);
+      return { invoice: checkedQuoteInvoice(response), projects: checkedQuoteInvoiceProjects(response.projects) };
+    },
+    async createQuoteInvoiceDraft(id, { versionId, payloadHash, acceptanceReceiptId, projectId, projectUpdatedAt, clientContactId }) {
+      const response = await request(quoteInvoicePath(id), {
+        version_id: versionId, payload_hash: payloadHash, acceptance_receipt_id: acceptanceReceiptId,
+        project_id: projectId, project_updated_at: projectUpdatedAt, client_contact_id: clientContactId,
+      });
+      const invoice = checkedQuoteInvoice(response);
+      if (!invoice || typeof response.created !== "boolean" ||
+          (response.created && (invoice.projectId !== projectId || invoice.status !== "draft"))) throw invalidQuoteInvoice();
+      return { invoice, created: response.created };
     },
   };
 }

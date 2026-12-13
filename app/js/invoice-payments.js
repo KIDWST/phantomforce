@@ -1,5 +1,5 @@
-import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261213-368";
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-368";
+import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261213-369";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-369";
 
 const PAYMENT_CATEGORIES = new Set(["Sales income", "Service income"]);
 const MAX_MINOR = 100_000_000_000;

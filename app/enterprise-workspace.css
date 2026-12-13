@@ -690,14 +690,14 @@ html[data-command-os="2040"] body .phantom.command-os-enabled .dashboard-brief-m
 }
 .cs-quote-wide { grid-column: 1 / -1; }
 .cs-quote-form label { display: grid; gap: 5px; align-content: start; min-width: 0; font-size: 13px; }
-.cs-quote-form :is(input, textarea) {
+.cs-quote-form :is(input, textarea, select) {
   box-sizing: border-box; width: 100%; min-width: 0; min-height: 40px; padding: 7px 9px;
   border: 1px solid var(--pf-workspace-line, var(--line)); border-radius: 6px;
   color: var(--pf-workspace-text, var(--ink)); background: var(--pf-workspace-canvas, #141416); font: inherit;
 }
 .cs-quote-form textarea { resize: vertical; }
 .cs-quote-form input[type="date"] { color-scheme: dark; }
-.cs-quotes :is(input, textarea):focus-visible {
+.cs-quotes :is(input, textarea, select):focus-visible {
   outline: 2px solid var(--pf-workspace-accent, #ff5a64); outline-offset: 2px;
 }
 .cs-quotes [role="alert"] { color: #ffa2a9; font-size: 13px; }

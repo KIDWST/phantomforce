@@ -1,4 +1,4 @@
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-368";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-369";
 
 const mounts = new WeakMap();
 const MAX_MINOR = 100_000_000;
@@ -30,6 +30,14 @@ function canAccept(quote) {
   return Boolean(quote?.pkg === "custom" && !quote.acceptanceReceipt &&
     ["draft", "sent-ready", "sent", "won"].includes(quote.status) &&
     Number.isSafeInteger(version?.priceMinor) && version.priceMinor > 0 && Array.isArray(version.scope) && version.scope.length);
+}
+
+function invoiceAcceptance(quote) {
+  const version = exactVersion(quote);
+  const receipt = quote && acceptance(quote);
+  return quote?.pkg === "custom" && receipt && receipt.versionId === version?.id &&
+    receipt.payloadHash === version.payloadHash && Number.isSafeInteger(receipt.totalMinor) && receipt.totalMinor > 0 &&
+    validInvoiceIssuedOn(receipt.acceptedOn) && receipt.evidenceReference?.trim() ? receipt : null;
 }
 
 function quoteTerms(quote) {
@@ -108,7 +116,7 @@ function scopeMarkup(terms) {
   return items ? `<ul class="cs-quote-scope">${items}</ul>` : "";
 }
 
-function cardMarkup(quote, locked) {
+function cardMarkup(quote, locked, invoiceEnabled) {
   const terms = quoteTerms(quote);
   const receipt = acceptance(quote);
   const id = escape(quote.id);
@@ -121,6 +129,7 @@ function cardMarkup(quote, locked) {
     ${receiptMarkup(receipt)}
     <div class="cs-quote-actions">
       <button type="button" class="btn" data-cs-quote-copy="${id}" ${locked ? "disabled" : ""}>Copy quote</button>
+      ${invoiceEnabled && invoiceAcceptance(quote) ? `<button type="button" class="btn btn-primary" data-cs-quote-invoice="${id}" ${locked ? "disabled" : ""}>Create invoice draft</button>` : ""}
       ${canEdit(quote) ? `<button type="button" class="btn btn-quiet" data-cs-quote-edit="${id}" ${locked ? "disabled" : ""}>Edit quote</button>` : ""}
       ${canAccept(quote) ? `<button type="button" class="btn btn-quiet" data-cs-quote-accept="${id}" ${locked ? "disabled" : ""}>Record acceptance</button>` : ""}
     </div>
@@ -129,6 +138,7 @@ function cardMarkup(quote, locked) {
 
 function formMarkup(pane, busy, error) {
   if (!pane) return "";
+  if (pane.kind === "invoice") return invoiceDraftMarkup(pane, busy, error);
   const disabled = busy || pane.attempt ? "disabled" : "";
   const alert = error ? `<p role="alert">${escape(error)}</p>` : "";
   const accepting = pane.kind === "accept";
@@ -167,16 +177,59 @@ function formMarkup(pane, busy, error) {
   </form>`;
 }
 
-export function mountChicagoShotsQuotes(root, { isCurrent, loadQuotes, createQuote, editQuote, acceptQuote }) {
+function invoiceDraftMarkup(pane, busy, error) {
+  const { version, projects, invoice, receipt, attempt, currencyUnsupported } = pane;
+  const cancel = `<button type="button" class="btn btn-quiet" data-cs-quote-cancel ${busy || attempt ? "disabled" : ""}>${invoice ? "Close" : "Cancel"}</button>`;
+  const alert = error ? `<p role="alert">${escape(error)}</p>` : "";
+  const amount = amountLabel({ priceMinor: receipt.totalMinor, currency: receipt.currency });
+  const project = projects?.find(item => item.id === pane.projectId);
+  const invoiceStatus = invoice && { draft: "Draft", sent: "Sent", paid: "Paid", void: "Void" }[invoice.status];
+  let controls;
+  if (invoice) {
+    controls = `<p role="status">${escape(pane.invoiceNotice)} <strong>${escape(invoice.number)}</strong> · ${invoiceStatus}</p>
+      ${alert}<div class="cs-quote-actions">
+        <button type="button" class="btn btn-primary" data-cs-quote-invoice-open ${busy ? "disabled" : ""}>${busy ? "Opening…" : "Open invoice"}</button>${cancel}
+      </div>`;
+  } else if (!projects?.length) {
+    controls = `${busy ? '<p role="status">Loading saved jobs…</p>' :
+      projects ? '<p>No saved jobs are linked to a CRM client. Link a client to the job, then reload.</p>' : ""}
+      ${alert}<div class="cs-quote-actions">
+        <button type="button" class="btn" data-cs-quote-invoice-reload ${busy ? "disabled" : ""}>Reload saved jobs</button>${cancel}
+      </div>`;
+  } else {
+    const options = projects.map(item => `<option value="${escape(item.id)}" ${item.id === pane.projectId ? "selected" : ""}>${escape(item.title)}${item.customer ? ` · ${escape(item.customer)}` : ""}${item.hasInvoices ? " · Linked invoices" : ""}</option>`).join("");
+    controls = `<label>Saved job<select name="projectId" required ${busy || attempt || currencyUnsupported ? "disabled" : ""}>
+        <option value="">Choose a client-linked job</option>${options}
+      </select></label>
+      ${project ? `<p>Job customer · ${escape(project.customer || "Linked CRM client")}</p>` : ""}
+      ${project?.hasInvoices ? '<p>This job already has linked invoices. Review the existing invoices before saving another.</p>' : ""}
+      ${alert}<div class="cs-quote-actions">
+        <button type="submit" class="btn btn-primary" ${busy || !project || currencyUnsupported ? "disabled" : ""}>${busy ? "Saving…" : attempt ? "Retry exact save" : "Save invoice draft"}</button>${cancel}
+      </div>`;
+  }
+  return `<form class="cs-quote-form" data-cs-quote-invoice-form aria-label="Create invoice draft" aria-busy="${busy}">
+    <h4>${invoice ? "Saved invoice" : "Create invoice draft"}</h4>
+    <p>Quote buyer · ${escape(version.client)} · Version ${escape(version.versionNumber)} · <strong>${escape(amount)}</strong></p>
+    ${controls}
+  </form>`;
+}
+
+export function mountChicagoShotsQuotes(root, {
+  isCurrent, loadQuotes, createQuote, editQuote, acceptQuote,
+  loadQuoteInvoiceDraft, createQuoteInvoiceDraft, openQuoteInvoice,
+}) {
   mounts.get(root)?.destroy();
   let loading = false, busy = false, ready = false, pane = null;
   let quotes = [], notice = "", error = "";
+  const invoiceEnabled = typeof loadQuoteInvoiceDraft === "function" && typeof createQuoteInvoiceDraft === "function" &&
+    typeof openQuoteInvoice === "function";
   const active = () => mounts.get(root) === controller && root.isConnected && isCurrent();
   const controller = {
     destroy() {
       if (mounts.get(root) !== controller) return;
       mounts.delete(root);
       root.removeEventListener("click", onClick);
+      root.removeEventListener("change", onChange);
       root.removeEventListener("submit", onSubmit);
       root.replaceChildren();
     },
@@ -194,7 +247,7 @@ export function mountChicagoShotsQuotes(root, { isCurrent, loadQuotes, createQuo
       ${error && !pane ? `<p role="alert">${escape(error)}</p>` : ""}
       ${loading ? '<p role="status">Loading saved quotes…</p>' : ""}
       ${formMarkup(pane, busy, error)}
-      <div class="cs-quotes-list">${quotes.map(quote => cardMarkup(quote, locked || !ready)).join("") || (ready ? "<p>No saved quotes yet.</p>" : "")}</div>
+      <div class="cs-quotes-list">${quotes.map(quote => cardMarkup(quote, locked || !ready, invoiceEnabled)).join("") || (ready ? "<p>No saved quotes yet.</p>" : "")}</div>
     </section>`;
     if (focus) root.querySelector(focus)?.focus({ preventScroll: true });
   }
@@ -239,6 +292,51 @@ export function mountChicagoShotsQuotes(root, { isCurrent, loadQuotes, createQuo
 
   function locked() { return !active() || loading || busy || Boolean(pane); }
 
+  async function loadInvoiceDraft(entry) {
+    busy = true;
+    error = "";
+    paint();
+    let focus = "[data-cs-quote-invoice-reload]";
+    try {
+      const { invoice, projects } = await loadQuoteInvoiceDraft(entry.id);
+      if (!active()) return;
+      entry.projects = projects;
+      entry.invoice = invoice;
+      if (invoice) {
+        entry.invoiceNotice = "This quote already has an invoice.";
+        focus = "[data-cs-quote-invoice-open]";
+      } else if (projects.length) {
+        focus = '[name="projectId"]';
+      }
+    } catch (err) {
+      if (active() && !clearUnavailable(err)) error = "Saved jobs and the invoice could not be checked. Reload to try again.";
+    } finally {
+      if (active()) { busy = false; paint(focus); }
+    }
+  }
+
+  function openInvoiceDraft(quote) {
+    if (locked() || !ready || !invoiceEnabled) return;
+    const receipt = invoiceAcceptance(quote);
+    if (!receipt) return;
+    pane = { kind: "invoice", id: quote.id, version: exactVersion(quote), receipt, projectId: "", projects: null, invoice: null };
+    notice = "";
+    void loadInvoiceDraft(pane);
+  }
+
+  async function openSavedQuoteInvoice(entry) {
+    busy = true;
+    error = "";
+    paint();
+    try {
+      if (!await openQuoteInvoice(entry.invoice) && active()) error = "The saved invoice could not be opened. Try opening it again.";
+    } catch {
+      if (active()) error = "The saved invoice could not be opened. Try opening it again.";
+    } finally {
+      if (active()) { busy = false; paint("[data-cs-quote-invoice-open]"); }
+    }
+  }
+
   async function copyQuote(quote, button) {
     const terms = quoteTerms(quote);
     const shouldRefocus = () => root.ownerDocument.activeElement === button
@@ -261,18 +359,81 @@ export function mountChicagoShotsQuotes(root, { isCurrent, loadQuotes, createQuo
   function onClick(event) {
     const button = event.target.closest("button");
     if (!active() || !button || !root.contains(button) || button.disabled) return;
-    const { csQuoteEdit, csQuoteAccept, csQuoteCopy } = button.dataset;
+    const { csQuoteEdit, csQuoteAccept, csQuoteCopy, csQuoteInvoice } = button.dataset;
     if (button.hasAttribute("data-cs-quote-cancel") && pane && !pane.attempt && !busy) {
-      const selector = pane.id ? `[data-cs-quote-id="${CSS.escape(pane.id)}"] button` : "[data-cs-quote-new]";
+      const selector = pane.kind === "invoice" ? `[data-cs-quote-invoice="${CSS.escape(pane.id)}"]`
+        : pane.id ? `[data-cs-quote-id="${CSS.escape(pane.id)}"] button` : "[data-cs-quote-new]";
       pane = null; error = ""; paint(selector);
+    } else if (!busy && pane?.kind === "invoice" && !pane.attempt && !pane.invoice && button.hasAttribute("data-cs-quote-invoice-reload")) {
+      void loadInvoiceDraft(pane);
+    } else if (!busy && pane?.kind === "invoice" && pane.invoice && button.hasAttribute("data-cs-quote-invoice-open")) {
+      void openSavedQuoteInvoice(pane);
     } else if (button.hasAttribute("data-cs-quote-refresh") && !locked()) {
       notice = ""; void refresh();
     } else if (button.hasAttribute("data-cs-quote-new")) openForm("create");
     else if (csQuoteEdit) openForm("edit", quotes.find(quote => quote.id === csQuoteEdit));
     else if (csQuoteAccept) openForm("accept", quotes.find(quote => quote.id === csQuoteAccept));
+    else if (csQuoteInvoice) openInvoiceDraft(quotes.find(quote => quote.id === csQuoteInvoice));
     else if (csQuoteCopy && !locked()) {
       const quote = quotes.find(item => item.id === csQuoteCopy);
       if (quote) void copyQuote(quote, button);
+    }
+  }
+
+  function onChange(event) {
+    const select = event.target;
+    if (!active() || busy || pane?.kind !== "invoice" || pane.attempt || pane.currencyUnsupported ||
+        !select.matches('[data-cs-quote-invoice-form] [name="projectId"]')) return;
+    pane.projectId = select.value;
+    error = "";
+    paint('[name="projectId"]');
+  }
+
+  async function saveInvoiceDraft(entry, form) {
+    if (entry.invoice || entry.currencyUnsupported) return;
+    if (!entry.attempt) {
+      const project = entry.projects?.find(item => item.id === form.elements.projectId?.value);
+      if (!project) return;
+      const { receipt } = entry;
+      entry.projectId = project.id;
+      entry.attempt = {
+        versionId: receipt.versionId, payloadHash: receipt.payloadHash, acceptanceReceiptId: receipt.id,
+        projectId: project.id, projectUpdatedAt: project.updatedAt, clientContactId: project.clientContactId,
+      };
+    }
+    busy = true;
+    error = "";
+    paint();
+    let focus = '[data-cs-quote-invoice-form] button[type="submit"]';
+    try {
+      const { invoice, created } = await createQuoteInvoiceDraft(entry.id, entry.attempt);
+      if (!active()) return;
+      entry.invoice = invoice;
+      entry.invoiceNotice = created ? "Invoice draft saved."
+        : invoice.projectId && invoice.projectId !== entry.attempt.projectId ? "This quote already has an invoice linked to a different job."
+        : "This quote already has an invoice.";
+      entry.attempt = null;
+      focus = "[data-cs-quote-invoice-open]";
+    } catch (err) {
+      if (!active()) return;
+      if (clearUnavailable(err)) {
+        focus = "[data-cs-quote-refresh]";
+      } else if (err.code === "QUOTE_INVOICE_CURRENCY") {
+        entry.attempt = null;
+        entry.currencyUnsupported = true;
+        error = "This quote’s currency does not use two decimal places for invoices.";
+        focus = "[data-cs-quote-cancel]";
+      } else if ([400, 404, 409, 422].includes(err.status)) {
+        entry.attempt = null;
+        entry.projectId = "";
+        entry.projects = null;
+        error = "The selected job or accepted quote changed. Reload saved jobs and review it before saving.";
+        focus = "[data-cs-quote-invoice-reload]";
+      } else {
+        error = "The draft save could not be confirmed. Retry the exact save.";
+      }
+    } finally {
+      if (active()) { busy = false; paint(focus); }
     }
   }
 
@@ -325,10 +486,14 @@ export function mountChicagoShotsQuotes(root, { isCurrent, loadQuotes, createQuo
 
   async function onSubmit(event) {
     const form = event.target;
-    if (!form.matches("[data-cs-quote-form], [data-cs-quote-accept-form]")) return;
+    if (!form.matches("[data-cs-quote-form], [data-cs-quote-accept-form], [data-cs-quote-invoice-form]")) return;
     event.preventDefault();
     if (!active() || busy || !pane) return;
     const entry = pane;
+    if (form.hasAttribute("data-cs-quote-invoice-form")) {
+      if (entry.kind === "invoice") await saveInvoiceDraft(entry, form);
+      return;
+    }
     error = "";
     try {
       entry.attempt ??= buildAttempt(form, entry);
@@ -383,6 +548,7 @@ export function mountChicagoShotsQuotes(root, { isCurrent, loadQuotes, createQuo
 
   mounts.set(root, controller);
   root.addEventListener("click", onClick);
+  root.addEventListener("change", onChange);
   root.addEventListener("submit", onSubmit);
   void refresh();
   return controller;
