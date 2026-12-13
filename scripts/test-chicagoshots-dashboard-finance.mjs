@@ -38,6 +38,20 @@ assert.equal(dashboardMetricoolGrowth(gaps).trends.reach.comparison.current, nul
 assert.equal(dashboardMetricoolGrowth(gaps).trends.reach.coverage, 13);
 assert.equal(dashboardMetricoolGrowth({ ...reachReport, network: 'tiktok' }), null);
 
+const facebook = {
+  network: 'facebook', from: '2026-11-29', to: '2026-12-12',
+  columns: [{ id: 'date', label: 'Date' }, { id: 'FBEV49', label: 'Content views' },
+    { id: 'FBEV22', label: 'Reel video views' }],
+  rows: [['2026-12-12', null, 0], ['2026-12-03', 5, null]],
+};
+const facebookSeries = dashboardMetricoolGrowth(facebook).trends;
+assert.deepEqual(facebookSeries.views.latest, { date: '2026-12-03', value: 5 });
+assert.deepEqual(facebookSeries.reels.latest, { date: '2026-12-12', value: 0 });
+assert.equal(facebookSeries.views.points.at(-1).value, null);
+assert.equal(facebookSeries.reels.points[4].value, null);
+assert.equal(facebookSeries.reels.coverage, 1);
+assert.deepEqual(facebookSeries.reels.comparison, { current: null, previous: null, change: null, ratio: null });
+
 const access = { token: 'test-token', identity: 'test-user' };
 const calls = [];
 const controls = {};
@@ -73,7 +87,7 @@ assert.doesNotMatch(mount.innerHTML, /Studio contacts/);
 controls.reach.onclick();
 assert.match(mount.innerHTML, /Avg. daily reach[\s\S]*14 of 14 days reported · Latest Dec 8 · 0/);
 controls.audience.onclick();
-assert.match(mount.innerHTML, /13 of 14 days reported · Latest Dec 7 · 120/);
+assert.match(mount.innerHTML, /Followers<\/span><strong>120<\/strong>[\s\S]*?Comparison unavailable[\s\S]*?Latest reported · Dec 7[\s\S]*?13 of 14 days reported/);
 assert.equal(calls.length, 1, 'Metric changes only use the saved local report.');
 await controller.refresh();
 assert.equal(calls.length, 2);

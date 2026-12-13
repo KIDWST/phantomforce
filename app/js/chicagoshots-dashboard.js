@@ -1,5 +1,5 @@
-import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261213-341';
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261213-341';
+import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261213-342';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261213-342';
 
 const tenant = 'client-chicagoshots';
 const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -10,11 +10,11 @@ const number = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
 const percent = new Intl.NumberFormat('en-US', { style: 'percent', maximumFractionDigits: 1, signDisplay: 'exceptZero' });
 const channels = {
   instagram: { name: 'Instagram', views: 'IGEV05', reach: 'IGEV06', audience: 'IGEV01' },
-  facebook: { name: 'Facebook', views: 'FBEV49', audience: 'FBEV17' },
+  facebook: { name: 'Facebook', views: 'FBEV49', audience: 'FBEV17', reels: 'FBEV22' },
   youtube: { name: 'YouTube', views: 'YTEV02', audience: 'YTEV01' },
   tiktok: { name: 'TikTok' },
 };
-const metrics = { views: 'Views', reach: 'Reach', audience: 'Audience' };
+const metrics = { views: 'Views', reach: 'Reach', audience: 'Audience', reels: 'Reel views' };
 const oneDay = 24 * 60 * 60 * 1000;
 const automaticRetryDelay = 15 * 60 * 1000;
 let lastAutomaticRefresh;
@@ -51,13 +51,14 @@ export function dashboardMetricoolGrowth(report) {
   const views = trend(report, channel.views, 'views');
   const reach = trend(report, channel.reach, 'reach');
   const audience = trend(report, channel.audience, 'audience');
-  const points = (views || reach || audience)?.points;
+  const reels = trend(report, channel.reels, 'reels');
+  const points = (views || reach || audience || reels)?.points;
   if (!points) return null;
   return {
     name: channel.name, dates: [0, 6, 7, 13].map(index => points[index].date),
     trafficLabel: views?.label, audienceLabel: audience?.label, values: views?.points || [],
     traffic: views?.comparison ?? null, audience: audience?.comparison ?? null,
-    coverage: views?.coverage ?? 0, trends: { views, reach, audience },
+    coverage: views?.coverage ?? 0, trends: { views, reach, audience, reels },
   };
 }
 
@@ -70,9 +71,15 @@ function delta(result) {
 function metricMarkup(label, result, context) {
   const tone = result.change > 0 ? 'up' : result.change < 0 ? 'down' : 'flat';
   return '<div class="cs-growth-measure"><span>' + escape(label) + '</span><strong>' +
-    (result.current === null ? '—' : number.format(result.current)) + '</strong><small data-trend="' + tone + '">' +
+    number.format(result.current) + '</strong><small data-trend="' + tone + '">' +
     escape(delta(result)) + '</small><small>' + escape(context) +
     (result.previous === null ? '' : ' · Previous ' + number.format(result.previous)) + '</small></div>';
+}
+
+function observationMarkup(series) {
+  return '<div class="cs-growth-measure"><span>' + escape(series.label) + '</span><strong>' +
+    number.format(series.latest.value) + '</strong><small data-trend="flat">Comparison unavailable</small>' +
+    '<small>Latest reported · ' + dayText(series.latest.date) + '</small></div>';
 }
 
 function chartMarkup(series, row) {
@@ -118,18 +125,16 @@ function card(network, report, row, metric, { failure, flipped, freshness, abili
   const series = row?.trends[metric];
   const observed = report?.observedAt ? 'Saved ' + savedAt.format(new Date(report.observedAt)) + ' CT' +
     (report.partial ? ' · Partial report' : '') : '';
-  const detail = series?.latest ? 'Latest ' + dayText(series.latest.date) + ' · ' + number.format(series.latest.value) : 'No daily values reported';
-  const single = series?.coverage === 1;
+  const weeklyAvailable = series && series.coverage > 1 && series.comparison.current !== null;
   let summary;
-  if (single) {
-    summary = '<div class="cs-growth-measure"><span>' + escape(series.label) + '</span><strong>' +
-      number.format(series.latest.value) + '</strong><small>Reported ' + dayText(series.latest.date) + '</small></div>';
-  } else if (series?.coverage) {
-    summary = '<div class="cs-growth-measures">' +
-      metricMarkup(series.label, series.comparison, metric === 'audience' ? 'Week ending ' + dayText(row.dates[3]) : 'Latest 7 days') +
-      '</div>' + chartMarkup(series, row);
+  if (series?.coverage) {
+    const measure = weeklyAvailable
+      ? metricMarkup(series.label, series.comparison, metric === 'audience' ? 'Week ending ' + dayText(row.dates[3]) : 'Latest 7 days')
+      : observationMarkup(series);
+    summary = '<div class="cs-growth-measures">' + measure + '</div>' +
+      (series.coverage > 1 ? chartMarkup(series, row) : '');
   } else {
-    summary = '<p class="cs-growth-no-measure">' + (series ? detail + ' · 0 of 14 days' :
+    summary = '<p class="cs-growth-no-measure">' + (series ? 'No daily values reported · 0 of 14 days' :
       report ? 'No comparable ' + metrics[metric].toLowerCase() + ' in this saved report.' : 'No saved channel report yet.') + '</p>';
   }
   const backId = 'cs-growth-summary-' + network;
@@ -145,7 +150,8 @@ function card(network, report, row, metric, { failure, flipped, freshness, abili
     '" aria-expanded="' + flipped + '" aria-controls="' + backId + '" aria-label="' + label + ' for ' + name + '">' + label +
     '</button></header><div class="cs-growth-faces"><div class="cs-growth-face cs-growth-front"' + faceAttributes(flipped) + '>' +
     summary + (series?.coverage ? '<p class="cs-growth-coverage">' + series.coverage + ' of 14 days reported' +
-      (single ? ' · Weekly comparison unavailable' : ' · ' + detail) + '</p>' : '') + '</div>' +
+      (weeklyAvailable ? ' · Latest ' + dayText(series.latest.date) + ' · ' + number.format(series.latest.value) : '') +
+      '</p>' : '') + '</div>' +
     '<div class="cs-growth-face cs-growth-back" id="' + backId + '"' + faceAttributes(!flipped) +
     '><div class="cs-growth-insight"><h4 data-cs-growth-insight-heading>' + (insight.heading || 'AI summary') +
     '</h4><small>' + evidence + '</small>' +
@@ -250,12 +256,13 @@ export function mountChicagoShotsDashboard(root, options) {
     const networks = [...new Set([...(social?.connection.networks ?? []), ...reports.keys()])];
     const available = Object.keys(metrics).filter(key => [...projections.values()].some(row => row?.trends[key]?.coverage));
     if (available.length && !available.includes(metric)) metric = available[0];
+    const shownNetworks = metric === 'reels' ? networks.filter(network => channels[network].reels) : networks;
     const selector = available.length > 1
       ? '<div class="cs-growth-selector" role="group" aria-label="Chart metric">' + available.map(key =>
         '<button type="button" data-cs-growth-metric="' + key + '" aria-pressed="' + (metric === key) + '">' + metrics[key] + '</button>'
       ).join('') + '</div>' : '';
     const socialDetail = social?.connection.selectedBrand?.name || 'Metricool';
-    const canShow = social?.connection.selectedBrand && networks.length;
+    const canShow = social?.connection.selectedBrand && shownNetworks.length;
     const status = progress === 'accounts' ? 'Checking connected accounts…' :
       progress ? 'Refreshing ' + channels[progress].name + '…' : feedback;
     root.innerHTML = '<div class="cs-growth-head"><div><h2>Social performance</h2><p>' + escape(socialDetail) +
@@ -264,7 +271,7 @@ export function mountChicagoShotsDashboard(root, options) {
       (loading ? ' disabled' : '') + '>' + (canRefresh() ? 'Refresh from Metricool' : 'Check reports') + '</button>') +
       '<a class="cs-button" href="?analytics=metricool#page/analytics">Metricool analytics</a></div></div>' + selector +
       '<p class="cs-growth-feedback" role="status"' + (failedRefresh ? ' data-level="error"' : '') + '>' + escape(status) + '</p>' +
-      (canShow ? '<div class="cs-growth-grid">' + networks.map(network => {
+      (canShow ? '<div class="cs-growth-grid" data-metric="' + metric + '">' + shownNetworks.map(network => {
         const report = reports.get(network), projection = projections.get(network);
         const age = report ? now() - Date.parse(report.observedAt) : Infinity;
         const failure = failures.get(network);

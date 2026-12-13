@@ -31,9 +31,29 @@ const newStamp = '2026-12-12T19:00:00.000Z';
 const flags = new URL(location.href).searchParams;
 const sparse = flags.has('sparse');
 const chartMetrics = flags.has('chart-metrics');
+const reelsOnly = flags.get('reels-only');
+const facebookReels = Boolean(reelsOnly) || flags.has('facebook-reels');
+const reelStamp = '2026-12-13T14:00:00.000Z';
 const canManage = !flags.has('readonly');
-const networks = sparse ? ['instagram', 'facebook', 'youtube'] : ['instagram', 'facebook'];
+const networks = reelsOnly ? ['facebook'] : sparse ? ['instagram', 'facebook', 'youtube'] : ['instagram', 'facebook'];
 function buildReport(network, observedAt = oldStamp) {
+  if (facebookReels && network === 'facebook') {
+    const contentColumn = { id: 'FBEV49', label: 'Content views' };
+    const reelColumn = { id: 'FBEV22', label: 'Reel video views' };
+    return {
+      network, from: '2026-11-29', to: '2026-12-12', observedAt, timezone: 'America/Chicago', partial: true,
+      columns: [{ id: 'date', label: 'Date' }, ...(reelsOnly === 'absent' ? [] : [contentColumn]), reelColumn],
+      rows: reelsOnly === 'absent' ? [['2026-12-12', 0]]
+        : reelsOnly === 'null' ? [['2026-12-12', null, 0]]
+        : [
+          ['2026-12-12', null, 0],
+          ['2026-12-02', 0, null],
+          ['2026-12-03', 1, null],
+          ['2026-11-29', 5, null],
+          ['2026-12-04', 0, null],
+        ],
+    };
+  }
   const id = { instagram: 'IGEV05', facebook: 'FBEV49' }[network];
   const hasChartMetrics = chartMetrics && network === 'instagram';
   return {
@@ -46,7 +66,10 @@ function buildReport(network, observedAt = oldStamp) {
     ]),
   };
 }
-let reports = [buildReport('instagram'), buildReport('facebook', sparse ? '2026-12-09T17:00:00.000Z' : oldStamp)];
+let reports = reelsOnly ? [buildReport('facebook', reelStamp)] : [
+  buildReport('instagram', facebookReels ? reelStamp : oldStamp),
+  buildReport('facebook', facebookReels ? reelStamp : sparse ? '2026-12-09T17:00:00.000Z' : oldStamp),
+];
 const qa = window.qa = { calls: [], version: 12, tenant, holdInstagramRefresh: false, releaseRefresh: null, pending: [] };
 qa.republishReport = network => {
   qa.version++;
@@ -61,7 +84,8 @@ function snapshot() {
 qa.controller = mountChicagoShotsDashboard(document.querySelector('#mount'), {
   getTenant: () => qa.tenant, getToken: () => 'fixture-token',
   getSessionId: () => 'fixture-session', getIdentity: () => 'fixture-owner',
-  isActive: () => true, now: () => Date.parse('2026-12-12T20:00:00.000Z'), eventTarget: window,
+  isActive: () => true, now: () => Date.parse(facebookReels ? '2026-12-13T15:00:00.000Z' : '2026-12-12T20:00:00.000Z'),
+  eventTarget: window,
   windowObject: { location: { origin: sparse ? location.origin : 'https://app.phantomforce.online' } },
   fetcher: async (url, options) => {
     const { method, headers, signal } = options;
@@ -175,7 +199,7 @@ async function visit(width, reduced, suffix = '') {
   params.set('view', String(width));
   const query = '?' + params.toString();
   await send('Page.navigate', { url: origin + '/' + query });
-  await until('location.search === ' + JSON.stringify(query) + ' && document.querySelectorAll(".cs-growth-card").length >= 2', 'Studio cards rendered.');
+  await until(`location.search === ${JSON.stringify(query)} && document.querySelector('.cs-growth-card[data-network="facebook"]') !== null`, 'Studio cards rendered.');
   await evaluate(`window.card = (network = 'instagram') => document.querySelector('.cs-growth-card[data-network=' + network + ']');
     window.flip = (network) => card(network).querySelector('[data-cs-growth-flip]');
     window.generate = (network) => card(network).querySelector('[data-cs-growth-generate]');
@@ -338,6 +362,66 @@ try {
   await evaluate('flip("facebook").click()');
   await check('summaryCalls().length === 3 && /No saved reach measurements for this channel/i.test(summary("facebook").textContent) && generate("facebook").hidden',
     'The selected metric has no measured Reach for Facebook and never borrows its available Views evidence.');
+
+  for (const [width, reduced] of [[390, true], [1440, false]]) {
+    await visit(width, reduced, '?facebook-reels');
+    await check(`
+      ${chartMetric('views')}.getAttribute('aria-pressed') === 'true' &&
+      ${chartMetric('reels')}.textContent === 'Reel views' &&
+      card('facebook').querySelector('.cs-growth-measure strong')?.textContent === '0' &&
+      /Content views.*Dec 4/s.test(card('facebook').querySelector('.cs-growth-measure')?.textContent) &&
+      card('facebook').querySelector('.cs-growth-coverage')?.textContent.includes('4 of 14 days') &&
+      summaryCalls().length === 0
+    `, 'Partial content views lead with the latest measured zero and its date, without a summary request.');
+    await check(`card('facebook').querySelector('time[datetime="2026-12-03"]')?.nextElementSibling.textContent === '1' &&
+      card('facebook').querySelector('time[datetime="2026-12-12"]')?.nextElementSibling.textContent === 'Unavailable'`,
+    'The saved Content views chart keeps its known daily value and the Reel-only date as a gap.');
+    await capture('facebook-content-' + width);
+    await evaluate(`${chartMetric('reels')}.focus(); ${chartMetric('reels')}.click()`);
+    await check(`
+      ${chartMetric('reels')}.getAttribute('aria-pressed') === 'true' &&
+      document.activeElement === ${chartMetric('reels')} &&
+      document.querySelectorAll('.cs-growth-card').length === 1 &&
+      card('facebook').querySelector('.cs-growth-measure strong')?.textContent === '0' &&
+      /Reel video views.*Dec 12/s.test(card('facebook').querySelector('.cs-growth-measure')?.textContent) &&
+      card('facebook').querySelector('.cs-growth-coverage')?.textContent.includes('1 of 14 days') &&
+      document.documentElement.scrollWidth <= innerWidth && summaryCalls().length === 0
+    `, 'Choosing Reel views shows its separate reported day and measured zero without overflow or premature analysis.');
+    await capture('facebook-reels-' + width);
+    await evaluate('flip("facebook").focus()');
+    await press('Enter', 'Enter', 13);
+    await until(`qa.pending.length === 1 && summaryCalls()[0].body.metric === 'reels' &&
+      summaryCalls()[0].body.network === 'facebook' &&
+      summaryCalls()[0].body.observedAt === '2026-12-13T14:00:00.000Z'`,
+    'Opening the Reel views card requests its exact saved report and metric in one click.');
+    await evaluate(`qa.pending[0].finish("The latest reported Reel video views value was zero.")`);
+    await until(`summary('facebook').textContent.includes('Reel video views value was zero')`,
+      'The response appears on the Reel views card.');
+    await evaluate(`${chartMetric('views')}.click()`);
+    await until('qa.pending.length === 2 && summaryCalls()[1].body.metric === "views"',
+      'Switching an open card back to Content views requests its own independent analysis.');
+    await check(`!summary('facebook').textContent.includes('Reel video views value was zero')`,
+      'A Reel result never carries over to Content views.');
+    await evaluate(`qa.pending[1].finish("Content views from the selected saved report.")`);
+    await until(`summary('facebook').textContent.includes('Content views from the selected saved report')`,
+      'The Content views result appears only after its own request.');
+    await evaluate(`${chartMetric('reels')}.click()`);
+    await check(`summary('facebook').textContent.includes('Reel video views value was zero') && summaryCalls().length === 2`,
+      'Returning to the Reel metric preserves its own completed analysis.');
+  }
+
+  for (const column of ['null', 'absent']) {
+    await visit(390, true, '?reels-only=' + column);
+    await check(`
+      card('facebook').querySelector('.cs-growth-measure strong')?.textContent === '0' &&
+      /Reel video views.*Dec 12/s.test(card('facebook').querySelector('.cs-growth-measure')?.textContent)
+    `, 'Studio automatically selects the only measured metric when Content views is ' + column + '.');
+    await evaluate('flip("facebook").click()');
+    await until('qa.pending.length === 1 && summaryCalls()[0].body.metric === "reels"',
+      'The automatically selected Reel metric starts an exact one-click summary.');
+    await evaluate(`qa.pending[0].finish("The Reel-only fixture reported a measured zero.")`);
+    await until(`summary('facebook').textContent.includes('measured zero')`, 'The Reel-only summary renders.');
+  }
 
   await visit(1440, false, '?serial-cards');
   await evaluate('flip("instagram").click(); flip("facebook").click()');

@@ -31,9 +31,30 @@ assert.deepEqual(metricoolSummaryEvidence("instagram", { ...complete, rows: [
 assert.deepEqual(metricoolSummaryEvidence("instagram", { ...complete, rows: [
   ["2026-11-19", 444, 20], ["2026-11-19", 445, 0],
 ] }, "reach"), [], "Duplicate reported days do not produce a summary.");
-assert.deepEqual(metricoolSummaryEvidence("facebook", { ...complete, network: "facebook",
-  columns: [{ id: "date", label: "Date" }, { id: "FBEV22", label: "Reel views" }, { id: "FBEV17", label: "Followers" }],
-}, "views"), [], "Facebook Reels is not a substitute for the Views chart.");
+const facebookReelObservation = "The latest reported reel video views value was 0 on Dec 2. Metricool reported this measure on 1 of 14 days. A week-to-week comparison is unavailable.";
+const facebookReelsOnly = {
+  ...complete, network: "facebook",
+  columns: [{ id: "date", label: "Date" }, { id: "FBEV22", label: "Reel views" }],
+  rows: [["2026-12-01", null], ["2026-12-02", 0]],
+};
+assert.deepEqual(metricoolSummaryEvidence("facebook", facebookReelsOnly, "reels").map(row => row.observation),
+  [facebookReelObservation], "A measured Reel zero is valid evidence.");
+assert.deepEqual(metricoolSummaryEvidence("facebook", facebookReelsOnly, "views"), [],
+  "Facebook Reels is not a substitute for the Views chart.");
+assert.deepEqual(metricoolSummaryEvidence("instagram", complete, "reels"), [],
+  "The reviewed Reel series only applies to Facebook.");
+
+const facebookWithViews = {
+  ...facebookReelsOnly, columns: [...facebookReelsOnly.columns, { id: "FBEV49", label: "Content views" }],
+  rows: [["2026-12-01", null, null], ["2026-12-02", 0, 73]],
+};
+assert.deepEqual(metricoolSummaryEvidence("facebook", facebookWithViews, "reels").map(row => row.observation),
+  [facebookReelObservation], "Selecting Reels cannot feed Content views to the summary.");
+assert.deepEqual(metricoolSummaryEvidence("facebook", facebookWithViews, "views").map(row => row.observation), [
+  "The latest reported content views value was 73 on Dec 2. Metricool reported this measure on 1 of 14 days. A week-to-week comparison is unavailable.",
+], "Selecting Views cannot feed Reel video views to the summary.");
+assert.deepEqual(metricoolSummaryEvidence("facebook", facebookWithViews).map(row => row.label),
+  ["Content views", "Reel video views"], "Unselected reports retain separate reviewed observations.");
 
 const root = await mkdtemp(join(tmpdir(), "phantomforce-metricool-http-")), at = Date.parse("2026-12-03T18:00:00Z");
 let role: "owner" | "member" = "owner", live = true, sessionId = "synthetic-metricool-session-one", legacy = false, entitlement = true, revokeAfterData = false;
@@ -60,13 +81,15 @@ const client = {
           { fieldId: prefix + "EV01", metricLabel: "Followers", metricName: "followers", network, dataAggregation: "LAST" },
           { fieldId: prefix + "EV05", metricLabel: "Views", metricName: "views", network, dataAggregation: "SUM" },
           ...(network === "instagram" ? [{ fieldId: "IGEV06", metricLabel: "Reach", metricName: "reach", network, dataAggregation: "AVG" }] : []),
+          ...(network === "facebook" ? [{ fieldId: "FBEV22", metricLabel: "Reel video views", metricName: "reelViews", network, dataAggregation: "SUM" }] : []),
           { fieldId: prefix + "EV07", metricLabel: "Deprecated: Profile Views", metricName: "profileViews", network, dataAggregation: "SUM" },
         ] }; }
         assert.equal(request.name, "get_analytics_data"); savedArguments = request.arguments;
         if (failYoutube && (request.arguments.metrics as string[])[0]!.startsWith("YT")) throw new MetricoolMcpError("METRICOOL_UNAVAILABLE");
         if (revokeAfterData) live = false;
-        const instagram = (request.arguments.metrics as string[]).includes("IGEV06");
-        const rows = instagram ? [["0.0", "2.0", "0.0", "20261202"], [null, null, null, "20261201"]]
+        const metrics = request.arguments.metrics as string[];
+        const hasFourthColumn = metrics.includes("IGEV06") || metrics.includes("FBEV22");
+        const rows = hasFourthColumn ? [["0.0", "2.0", "0.0", "20261202"], [null, null, null, "20261201"]]
           : [["0.0", "2.0", "20261202"], [null, null, "20261201"]];
         return { content: [{ type: "text", text: JSON.stringify({ rows }) }] };
       }, close() { closes++; },
@@ -75,6 +98,7 @@ const client = {
 } as unknown as ReturnType<typeof createMetricoolMcpClient>;
 let localAvailable = true, invalidLocalAnswer = false, revokeAfterSummary = false;
 let exactChartObservation: string | null = null;
+let expectedSummaryNetwork = "instagram";
 let summaryInferences = 0, modelChecks = 0, guardStarts = 0;
 let guardState: "ready" | "missing" | "paused" = "ready";
 let waitForModel: Promise<void> | null = null, modelEntered: (() => void) | null = null;
@@ -101,7 +125,7 @@ const summaryFetcher: typeof fetch = async (url, init) => {
   assert(!Object.hasOwn(payload, "tools"));
   assert(!/fixture-access-private|fixture-refresh-private|synthetic-ig|synthetic-metricool-owner|ChicagoShots/u.test(String(init?.body)));
   const proof = JSON.parse(payload.messages[1].content);
-  assert.equal(proof.network, "instagram");
+  assert.equal(proof.network, expectedSummaryNetwork);
   if (exactChartObservation === null) {
     assert(proof.observations.includes("The latest reported views value was 2 on Dec 2. Metricool reported this measure on 1 of 14 days."));
   } else {
@@ -240,6 +264,9 @@ assert.deepEqual(selectedFallback.json().summary, {
 localAvailable = true;
 const aiBeforeRejections = { modelChecks, summaryInferences, guardStarts };
 assert.equal((await post("/summary", { ...reachRequest, metric: "IGEV06" })).statusCode, 400);
+const unsupportedReels = await post("/summary", { ...reachRequest, metric: "reels" });
+assert.equal(unsupportedReels.statusCode, 422);
+assert.equal(unsupportedReels.json().code, "METRICOOL_SUMMARY_NO_DATA");
 assert.equal((await post("/summary", { ...reachRequest, points: [{ date: "2026-12-02", value: 9000 }] })).statusCode, 400);
 assert.equal((await post("/summary", { ...reachRequest, expectedVersion: staleVersion })).statusCode, 409);
 assert.equal((await post("/summary", { ...reachRequest, observedAt: "2026-12-03T17:00:00.000Z" })).statusCode, 409);
@@ -260,6 +287,20 @@ for (const metric of ["views", "reach"]) {
 }
 assert.deepEqual({ modelChecks, summaryInferences, guardStarts }, aiBeforeNoData, "Absent or unsupported selected charts never touch local AI.");
 guardState = "ready";
+
+const beforeReelsSummary = calls;
+exactChartObservation = facebookReelObservation;
+expectedSummaryNetwork = "facebook";
+const reelsSummary = await post("/summary", {
+  expectedVersion: body.connection.version, network: "facebook", observedAt: body.report.observedAt, metric: "reels",
+});
+assert.equal(reelsSummary.statusCode, 200, reelsSummary.body);
+assert.deepEqual(reelsSummary.json().summary, {
+  network: "facebook", observedAt: body.report.observedAt, source: "channel-report", metric: "reels", method: "ai",
+  text: facebookReelObservation + " Track a few more comparable uploads and review their individual results before repeating a format.",
+});
+assert.equal(calls, beforeReelsSummary, "The Reel summary reads the current saved report without fetching a provider report.");
+
 response = await post("/refresh", { expectedVersion: body.connection.version, network: "tiktok" }); assert.equal(response.statusCode, 400);
 body = (await get()).json(); assert.equal(body.reports.length, 2, "Unconnected network cannot overwrite saved siblings");
 failYoutube = true; response = await post("/refresh", { expectedVersion: body.connection.version, network: "youtube" }); assert.equal(response.statusCode, 503); failYoutube = false;

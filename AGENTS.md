@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - Dated social measurements and Facebook Reels in ChicagoShots Studio (build342).** A sparse social report shows its latest reported value and date when the weekly headline is unavailable. Reel video views has its own chart and one-click report analysis with the exact Facebook series.
+
 - **December 13, 2026 - Recorded deliveries on ChicagoShots client records (build341).** Work & invoices displays the newest deliveries by actual date and the full verified count. Open one to view the exact item after checking that its delivery and project still belong to that client.
 
 - **December 13, 2026 - Delivery deadlines in ChicagoShots Studio (build340).** Studio previews the earliest overdue and upcoming deliverables through the same Chicago date as its project deadlines. Open an exact linked item or view the full due Deliverables worklist. Delivered work leaves the queue and reopened work with a due date can return.

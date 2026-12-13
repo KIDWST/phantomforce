@@ -1,11 +1,11 @@
 /* Native, read-only Metricool authorization and bounded reports. All private
  * state is scoped to this mount/login and stays in memory. */
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261213-341';
-import { mountMetricoolVideoLibrary, parseMetricoolVideos } from './metricool-video-library.js?v=phantom-live-20261213-341';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261213-342';
+import { mountMetricoolVideoLibrary, parseMetricoolVideos } from './metricool-video-library.js?v=phantom-live-20261213-342';
 const TENANT = 'client-chicagoshots', ENDPOINT = '/api/business-workspaces/metricool';
 export const METRICOOL_APP_ORIGIN = 'https://app.phantomforce.online';
 const NETWORKS = Object.freeze({ instagram: 'Instagram', facebook: 'Facebook', youtube: 'YouTube', tiktok: 'TikTok' });
-const SUMMARY_METRICS = new Set(['views', 'reach', 'audience']);
+const SUMMARY_METRICS = new Set(['views', 'reach', 'audience', 'reels']);
 const mounted = new WeakMap(), DAY = 86400000;
 const invalid = () => { throw new Error('Metricool returned an unverified response. Check the connection again.'); };
 const scopeChanged = () => Object.assign(new Error('The workspace or sign-in changed. Reopen Analytics.'), { name: 'AbortError' });
@@ -130,7 +130,8 @@ export function createMetricoolAnalyticsClient(options) {
     select: (expectedVersion, brandId) => request('/select', { expectedVersion: version(expectedVersion), brandId: opaque(brandId, 180) }),
     refresh: (expectedVersion, network) => { if (!Object.hasOwn(NETWORKS, network)) invalid(); return request('/refresh', { expectedVersion: version(expectedVersion), network }); },
     summary(expectedVersion, network, observedAt, metric) {
-      if (!Object.hasOwn(NETWORKS, network) || (metric !== undefined && !SUMMARY_METRICS.has(metric))) invalid();
+      if (!Object.hasOwn(NETWORKS, network) || (metric !== undefined && !SUMMARY_METRICS.has(metric)) ||
+          metric === 'reels' && network !== 'facebook') invalid();
       return request('/summary', {
         expectedVersion: version(expectedVersion), network, observedAt: stamp(observedAt),
         ...(metric === undefined ? {} : { metric }),

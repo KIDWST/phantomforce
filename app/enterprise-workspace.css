@@ -249,6 +249,7 @@ html[data-command-os="2040"] body .phantom.command-os-enabled .dashboard-brief-m
   align-items: start;
   gap: 10px;
 }
+.cs-growth-grid[data-metric="reels"] { max-inline-size: 38rem; }
 .cs-growth-card, .cs-growth-empty {
   min-width: 0;
   padding: clamp(12px, 1.4vw, 18px);

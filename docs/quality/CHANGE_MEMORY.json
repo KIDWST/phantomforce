@@ -4,6 +4,24 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-studio-dated-social-metrics",
+      "status": "active",
+      "title": "ChicagoShots Studio shows measured social values and analyzes the selected series",
+      "ownerDecision": "Studio should show real report measurements and generate the selected chart's AI summary on click.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/chicagoshots-dashboard.js",
+          "pattern": "views: 'FBEV49'[^\\n]*reels: 'FBEV22'[\\s\\S]*latest: points\\.findLast[\\s\\S]*Latest reported[\\s\\S]*observationMarkup\\(series\\)",
+          "description": "Facebook Content views and Reel video views remain independent, and sparse weeks show the latest dated measurement."
+        },
+        {
+          "file": "server/src/connectors/metricool-summary.ts",
+          "pattern": "facebook: \\{ views: \"FBEV49\", audience: \"FBEV17\", reels: \"FBEV22\" \\}[\\s\\S]*selectedId = metric === undefined \\? undefined : studioMeasures\\[network\\]\\[metric\\]",
+          "description": "A selected Reel summary reads only the exact Facebook Reel video views measure."
+        }
+      ]
+    },
+    {
       "id": "chicagoshots-client-recorded-deliveries",
       "status": "active",
       "title": "ChicagoShots client history keeps recorded deliveries with their exact projects",

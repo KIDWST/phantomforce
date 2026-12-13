@@ -24,11 +24,11 @@ const reviewedByNetwork: Record<MetricoolNetwork, readonly MeasureId[]> = {
   youtube: ["YTEV02", "YTEV01"],
   tiktok: [],
 };
-export const STUDIO_SUMMARY_METRICS = ["views", "reach", "audience"] as const;
+export const STUDIO_SUMMARY_METRICS = ["views", "reach", "audience", "reels"] as const;
 type StudioSummaryMetric = typeof STUDIO_SUMMARY_METRICS[number];
 const studioMeasures: Record<MetricoolNetwork, Partial<Record<StudioSummaryMetric, MeasureId>>> = {
   instagram: { views: "IGEV05", reach: "IGEV06", audience: "IGEV01" },
-  facebook: { views: "FBEV49", audience: "FBEV17" },
+  facebook: { views: "FBEV49", audience: "FBEV17", reels: "FBEV22" },
   youtube: { views: "YTEV02", audience: "YTEV01" },
   tiktok: {},
 };
