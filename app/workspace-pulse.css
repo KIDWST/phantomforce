@@ -77,3 +77,21 @@
 .project-finance-item-heading a { color: var(--business-ink); text-decoration: underline; text-underline-offset: .12em; }
 .project-finance-item-heading a:hover { color: var(--business-accent); }
 .project-finance :is(a, summary, button):focus-visible { outline: 2px solid var(--business-accent); outline-offset: 2px; }
+[data-business-unbilled-work] > .business-work-filters {
+  grid-template-columns: minmax(0, 1fr) minmax(0, 10rem);
+}
+[data-business-unbilled-work] .business-record-table {
+  min-width: 0;
+  table-layout: fixed;
+}
+[data-business-unbilled-work] .business-record-table :is(thead th, td:last-child) { white-space: normal; }
+[data-business-unbilled-work] .business-record-table thead th:first-child { width: 42%; }
+[data-business-unbilled-work] .business-record-table tbody th { min-width: 0; }
+[data-business-unbilled-work] .business-record-table td small {
+  display: block;
+  margin-top: 3px;
+  color: var(--business-muted);
+}
+@media (max-width: 620px) {
+  [data-business-unbilled-work] > .business-work-filters { grid-template-columns: minmax(0, 1fr); }
+}

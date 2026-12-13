@@ -1,31 +1,33 @@
-import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261213-352";
-import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261213-352";
-import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261213-352";
-import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261213-352";
-import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261213-352";
-import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261213-352";
-import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261213-352";
-import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261213-352";
-import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261213-352";
-import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261213-352";
-import { renderProjectRequestDesk } from "./project-request-desk.js?v=phantom-live-20261213-352";
-import { renderWorkspaceCalendar } from "./workspace-calendar.js?v=phantom-live-20261213-352";
-import { renderWorkspaceFiles } from "./workspace-files.js?v=phantom-live-20261213-352";
-import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=phantom-live-20261213-352";
-import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-live-20261213-352";
-import { gearEditorMetadata, gearMatches, gearPageFor, readGearImport, renderGearEditorFields, renderGearInventory } from "./gear-inventory.js?v=phantom-live-20261213-352";
+import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261213-353";
+import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261213-353";
+import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261213-353";
+import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261213-353";
+import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261213-353";
+import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261213-353";
+import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261213-353";
+import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261213-353";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261213-353";
+import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261213-353";
+import { renderProjectRequestDesk } from "./project-request-desk.js?v=phantom-live-20261213-353";
+import { renderWorkspaceCalendar } from "./workspace-calendar.js?v=phantom-live-20261213-353";
+import { renderWorkspaceFiles } from "./workspace-files.js?v=phantom-live-20261213-353";
+import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=phantom-live-20261213-353";
+import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-live-20261213-353";
+import { gearEditorMetadata, gearMatches, gearPageFor, readGearImport, renderGearEditorFields, renderGearInventory } from "./gear-inventory.js?v=phantom-live-20261213-353";
 
-import { renderProjectFinance } from "./project-finance.js?v=phantom-live-20261213-352";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-352";
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-352";
+import { renderProjectFinance } from "./project-finance.js?v=phantom-live-20261213-353";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-353";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-353";
 
 const mounted = new WeakMap();
 const openedEventProjectDrafts = new WeakSet();
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const titleCase = (value) => String(value || "draft").replace(/-/g, " ").replace(/^./, (char) => char.toUpperCase());
 const endpoint = "/api/business-workspaces/records";
+const unbilledEndpoint = "/api/business-workspaces/chicagoshots/unbilled-projects";
 const enterpriseWorkPageSize = 20;
 const deliveryQueueFilter = 'due-deliveries';
+const unbilledFilter = 'unbilled';
 const openDeliveryStages = new Set(['draft', 'preparing', 'review', 'ready']);
 
 export function chicagoShotsDeliveryWindow(today = invoiceIssuanceToday()) {
@@ -102,8 +104,8 @@ function requestHeaders(businessId) {
   };
 }
 
-async function request(businessId, path = "", method = "GET", body, signal) {
-  const response = await fetch(`${endpoint}${path}`, {
+async function request(businessId, path = "", method = "GET", body, signal, source = endpoint) {
+  const response = await fetch(`${source}${path}`, {
     method, headers: requestHeaders(businessId), cache: "no-store",
     signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(20_000)]) : AbortSignal.timeout(20_000),
     ...(body ? { body: JSON.stringify(body) } : {}),
@@ -143,12 +145,14 @@ export function renderBusinessHub(root, options = {}) {
   const usesGoogleCalendar = sectionId => remote && profile.id === 'client-chicagoshots' && sectionId === 'calendar';
   const needsWorkspaceRecords = sectionId => !requestDeskOnly && !['channels', 'assets'].includes(sectionId) && !usesGoogleCalendar(sectionId);
   const initialDeliveryWindow = chicagoShotsSavedJobs && section === 'deliverables' ? options.initialDeliveryQueue : null;
+  const initialUnbilledWork = chicagoShotsSavedJobs && section === 'projects' && options.initialUnbilledWork && canManageActiveOrg();
   let deliveryWindow = initialDeliveryWindow || chicagoShotsDeliveryWindow();
   const state = {
     businessId, disposed: false, section,
     status: remote && needsWorkspaceRecords(section) ? "loading" : "ready", records: remote ? [] : scoped(store.state.businessWorkItems, businessId),
     canManage: !remote && canManageLocalBusiness(ctx.session), search: "", focus: "all", gearCategory: "all", page: 1,
-    filter: initialDeliveryWindow ? deliveryQueueFilter : "all", type: initialDeliveryWindow ? "delivery" : "all",
+    filter: initialDeliveryWindow ? deliveryQueueFilter : initialUnbilledWork ? unbilledFilter : 'all',
+    type: initialDeliveryWindow ? 'delivery' : 'all', unbilledProjects: new Map(),
     selectedId: "", error: "", notice: "", savedReceipt: null, busy: false, editor: null,
   };
   mounted.set(root, state);
@@ -168,6 +172,7 @@ export function renderBusinessHub(root, options = {}) {
   let linkedProjectUnavailable = false;
   const disclosures = new Map();
   const recordControllers = new Set();
+  let recordsGeneration = 0;
   let projectFinanceRoot = null, projectFinanceController = null, projectActionsSuspended = false;
   let websiteSelectionFocused = false, intakeSelectionFocused = false;
   state.disposeChildren = () => { destroyProjectFinance(); globalThis.window?.removeEventListener?.('pf:business-switch-start', suspendProjectActions); for (const controller of recordControllers) controller.abort(); recordControllers.clear(); studioDeliverablesController?.destroy(); calendarController?.destroy(); incomingController?.destroy(); filesController?.destroy(); projectBookingController?.destroy(); workflowController?.destroy(); pulseController?.destroy(); channelController?.destroy(); websiteController?.destroy(); intakeController?.destroy(); customSummaryController?.destroy(); mountObserver?.disconnect(); globalThis.window?.removeEventListener?.('pf:business-switch-failed', restoreSummary); globalThis.window?.removeEventListener?.('pf:session-change', invalidate); globalThis.window?.removeEventListener?.('pagehide', invalidate); };
@@ -178,10 +183,10 @@ export function renderBusinessHub(root, options = {}) {
     return options.navigate?.(route);
   };
   function invalidate() { state.disposed = true; state.disposeChildren(); state.records = []; state.editor = null; state.gearImport = null; if (mounted.get(root) === state) { mounted.delete(root); root.replaceChildren(); } }
-  async function recordRequest(path = '', method = 'GET', body) {
+  async function recordRequest(path = '', method = 'GET', body, source) {
     if (!active()) throw new Error('The workspace or sign-in changed. Reopen this work.');
     const controller = new AbortController(); recordControllers.add(controller);
-    try { return await request(businessId, path, method, body, controller.signal); }
+    try { return await request(businessId, path, method, body, controller.signal, source); }
     finally { recordControllers.delete(controller); }
   }
   const linkedClient = record => clientDirectory.get(record?.clientContactId);
@@ -197,6 +202,39 @@ export function renderBusinessHub(root, options = {}) {
   }
   const showingDeliveryQueue = () => chicagoShotsSavedJobs && state.section === 'deliverables' &&
     state.filter === deliveryQueueFilter && deliveryWindow !== null;
+  const showingUnbilledWork = () => chicagoShotsSavedJobs && state.section === 'projects' && state.filter === unbilledFilter;
+  const canReviewUnbilledWork = () => chicagoShotsSavedJobs && state.section === 'projects' && state.canManage && canManageActiveOrg();
+
+  async function readUnbilledWork() {
+    const payload = await recordRequest('', 'GET', undefined, unbilledEndpoint);
+    if (payload.ok !== true || !Array.isArray(payload.projects) || payload.projects.length > 10_000) {
+      throw new Error('Unbilled work could not be verified. Try again.');
+    }
+    const projects = new Map();
+    for (const [position, row] of payload.projects.entries()) {
+      if (typeof row?.id !== 'string' || !savedRecordIdPattern.test(row.id) ||
+          !Number.isSafeInteger(row.version) || row.version < 1 || projects.has(row.id)) {
+        throw new Error('Unbilled work could not be verified. Try again.');
+      }
+      projects.set(row.id, { version: row.version, position });
+    }
+    return projects;
+  }
+
+  function checkUnbilledProjects(projects, records) {
+    const candidates = new Map();
+    for (const record of records) {
+      if (projects.has(record.id)) candidates.set(record.id, candidates.has(record.id) ? null : record);
+    }
+    for (const [id, { version }] of projects) {
+      const project = candidates.get(id);
+      if (!savedJobRecord(project, 'project') || project.version !== version ||
+          typeof project.status !== 'string' || project.status.trim().toLowerCase() !== 'complete') {
+        throw new Error('Projects changed while checking invoices. Refresh unbilled work.');
+      }
+    }
+    return projects;
+  }
   const deliveryRow = id => [...root.querySelectorAll('[data-job-deliverable]')].find(row => row.dataset.jobDeliverable === id);
 
   function dueDeliveryRecords() {
@@ -376,19 +414,31 @@ export function renderBusinessHub(root, options = {}) {
     if (usesGoogleCalendar(state.section)) return calendarController?.refresh();
     if (state.section === "assets") return filesController?.refresh();
     if (state.section === "channels") return Promise.all([channelController?.refresh(), websiteController?.refresh(), intakeController?.refresh()]);
+    const generation = ++recordsGeneration;
+    const current = () => active() && recordsGeneration === generation;
     state.status = "loading"; state.error = ""; paint();
     try {
       const payload = await recordRequest();
-      if (!active()) return;
+      if (!current()) return;
       if (!Array.isArray(payload?.records)) throw new Error('Saved workspace records could not be verified. Try again.');
       const records = payload.records;
       if (records.some((record) => recordScope(record) !== businessId)) throw new Error("A response did not match this business. Nothing from that response was loaded.");
       const wasManager = state.canManage;
-      state.records = records; state.canManage = payload.canManage === true; state.status = "ready";
+      state.canManage = payload.canManage === true;
       if (wasManager && !state.canManage) { projectBookingController?.destroy(); workflowController?.destroy(); pulseController?.destroy(); customSummaryController?.destroy(); }
       if (!state.canManage) { state.editor = null; state.gearImport = null; }
+      state.unbilledProjects = new Map();
+      if (showingUnbilledWork()) {
+        const projects = canReviewUnbilledWork() ? await readUnbilledWork() : null;
+        if (!current()) return;
+        if (showingUnbilledWork()) {
+          if (projects && canReviewUnbilledWork()) state.unbilledProjects = checkUnbilledProjects(projects, records);
+          else state.filter = 'all';
+        }
+      }
+      state.records = records; state.status = 'ready';
     } catch (error) {
-      if (!active()) return;
+      if (!current()) return;
       if ([401,403].includes(error.status)) { invalidate(); if (root.isConnected) { const warning=root.ownerDocument.createElement('p'); warning.className='business-alert'; warning.setAttribute('role','alert'); warning.textContent='Current workspace access is required. Reopen this workspace after checking access.'; root.replaceChildren(warning); } return; }
       state.records = []; state.status = "error"; state.error = error.message || "Workspace records could not load.";
     }
@@ -483,6 +533,7 @@ export function renderBusinessHub(root, options = {}) {
     }
     state.editor = null;
     notify(reopeningProject ? "Project reopened for review." : `${existingId ? "Updated" : "Saved"} in ${profile.name}${remote ? "." : " as a local draft."}`);
+    if (showingUnbilledWork()) void refresh({ refreshSummary: false });
   }
 
   async function loadProjectClients() {
@@ -558,14 +609,17 @@ export function renderBusinessHub(root, options = {}) {
   }
   function visibleRecords() {
     if (showingDeliveryQueue()) return dueDeliveryRecords();
+    const unbilledWork = showingUnbilledWork();
     const kinds = sectionKinds(state.section, profile);
     return state.records.filter((record) => recordScope(record) === businessId && kinds.includes(record.kind))
       .filter((record) => state.section !== "overview" || (!['complete', 'retired'].includes(record.status) && record.kind !== 'gear'))
-      .filter((record) => state.filter === "all" || (state.filter === "open" ? !["complete", "ready"].includes(record.status) : record.status === state.filter))
+      .filter((record) => unbilledWork ? state.unbilledProjects.has(record.id) && state.unbilledProjects.get(record.id).version === record.version
+        : state.filter === "all" || (state.filter === "open" ? !["complete", "ready"].includes(record.status) : record.status === state.filter))
       .filter((record) => state.type === "all" || record.kind === state.type)
       .filter((record) => state.section !== "overview" || matchesFocus(record))
       .filter((record) => `${record.title} ${record.customer || ""} ${linkedClient(record)?.name || ""} ${linkedClient(record)?.company || ""} ${deliveryProject(record)?.title || ""} ${record.notes || ""}`.toLowerCase().includes(state.search.toLowerCase()))
       .sort((a, b) => {
+        if (unbilledWork) return state.unbilledProjects.get(a.id).position - state.unbilledProjects.get(b.id).position;
         if (state.section !== "overview" && !enterprise) return 0;
         if (chicagoShots && state.filter === 'complete') return (b.completedOn || '').localeCompare(a.completedOn || '') || compareWorkPriority(a, b);
         return compareWorkPriority(a, b);
@@ -596,7 +650,11 @@ export function renderBusinessHub(root, options = {}) {
       else state.notice = contactId === null ? "This saved project is unavailable." : "This project is no longer linked to the selected client or is unavailable.";
       return '';
     }
-    Object.assign(state, { search: '', filter: 'all', type: 'all' });
+    if (showingUnbilledWork() && !state.unbilledProjects.has(recordId)) {
+      state.notice = 'This project is no longer in unbilled work.';
+      return '';
+    }
+    Object.assign(state, { search: '', filter: showingUnbilledWork() ? unbilledFilter : 'all', type: 'all' });
     const index = visibleRecords().findIndex(row => row.id === recordId);
     if (index < 0) return '';
     state.selectedId = recordId;
@@ -670,6 +728,42 @@ export function renderBusinessHub(root, options = {}) {
           ? 'Current workspace access is required to draft a calendar event.'
           : 'The saved project could not be checked. Try again.';
       }
+    } finally {
+      if (current()) button.disabled = false;
+    }
+  }
+
+  async function draftProjectInvoice(button) {
+    const record = currentRecord(button.dataset.draftProjectInvoice);
+    const current = () => active() && button.isConnected && record?.id === state.selectedId &&
+      currentRecord(record.id) === record && canDraftInvoice(record);
+    if (button.disabled || !current()) return;
+    if (!showingUnbilledWork()) {
+      options.onDraftProjectInvoice(record.id);
+      return;
+    }
+    button.disabled = true;
+    try {
+      const projects = await readUnbilledWork();
+      if (!current() || !showingUnbilledWork() || !canReviewUnbilledWork()) return;
+      const verified = projects.get(record.id);
+      if (!verified || verified.version !== record.version) {
+        state.notice = verified ? 'The saved project changed. Review the current project before drafting an invoice.'
+          : 'This project is no longer in unbilled work.';
+        await refresh({ refreshSummary: false });
+        if (active()) root.querySelector('[data-business-filter]')?.focus({ preventScroll: true });
+        return;
+      }
+      options.onDraftProjectInvoice(record.id, { unbilledWork: true });
+    } catch (error) {
+      if (!current()) return;
+      if ([401, 403].includes(error.status)) {
+        await refresh({ refreshSummary: false });
+        return;
+      }
+      state.notice = 'Unbilled work could not be verified. Try again.';
+      paint();
+      root.querySelector('[data-draft-project-invoice]')?.focus({ preventScroll: true });
     } finally {
       if (current()) button.disabled = false;
     }
@@ -755,15 +849,20 @@ export function renderBusinessHub(root, options = {}) {
     const projectList = chicagoShots && state.section === 'projects';
     const canCreate = state.canManage && state.status === 'ready';
     const deliveryQueue = showingDeliveryQueue();
-    const worklistTitle = deliveryQueue ? 'Due deliverables' : title;
+    const unbilledWork = showingUnbilledWork();
+    const worklistTitle = unbilledWork ? 'Completed work without a linked invoice' : deliveryQueue ? 'Due deliverables' : title;
+    const worklistUnit = unbilledWork ? 'project' : 'record';
+    const showCompletionDate = projectList && (state.filter === 'complete' || unbilledWork);
+    const filtered = state.search || state.type !== 'all' || (state.filter !== 'all' && !unbilledWork);
     const newWorkflow = deliveryQueue ? flows.find(flow => flow.kind === 'delivery') : flows[0];
     const filters = [['all', 'All stages'], ['open', 'In progress'], ['review', 'In review'], ['ready', 'Ready'], ['complete', 'Completed']];
     if (chicagoShotsSavedJobs && state.section === 'deliverables') filters.push([deliveryQueueFilter, 'Due deliverables']);
-    return `<section class="business-panel business-work-panel business-record-console" aria-label="${esc(worklistTitle)}"><header class="business-panel-heading"><div><${state.section === "overview" ? "h2" : "h1"}>${esc(worklistTitle)}</${state.section === "overview" ? "h2" : "h1"}><p>${state.status === 'ready'
-      ? `${records.length} ${records.length === 1 ? 'record' : 'records'} · ${deliveryQueue
+    if (canReviewUnbilledWork() || unbilledWork) filters.push([unbilledFilter, 'Unbilled work']);
+    return `<section class="business-panel business-work-panel business-record-console" aria-label="${esc(worklistTitle)}"${unbilledWork ? ' data-business-unbilled-work' : ''}><header class="business-panel-heading"><div><${state.section === "overview" ? "h2" : "h1"}>${esc(worklistTitle)}</${state.section === "overview" ? "h2" : "h1"}><p>${state.status === 'ready'
+      ? `${records.length} ${worklistUnit}${records.length === 1 ? '' : 's'}${unbilledWork ? '' : ' · ' + (deliveryQueue
         ? 'Due through ' + completedDateMarkup(deliveryWindow.through)
-        : 'overdue, deadlines and reviews first'}`
-      : 'Current saved workspace records'}</p></div><div class="business-detail-actions">${projectList ? `<button type="button" class="business-button" data-log-completed-project${canCreate ? '' : ' disabled'}>Log completed work</button>` : ''}${newWorkflow ? `<button type="button" class="business-button business-button-primary" data-new-business-work${!state.canManage || state.status !== 'ready' ? ' disabled' : ''}>+ ${esc(newWorkflow.label)}</button>` : ''}</div></header><div class="business-work-filters"><label class="business-search"><span class="business-sr-only">Search this business's work</span><input type="search" placeholder="Search work, contacts or notes" value="${esc(state.search)}" data-business-search></label><label><span class="business-sr-only">Filter workflow</span><select data-business-type><option value="all">All workflows</option>${flows.map(flow => `<option value="${esc(flow.kind)}"${state.type === flow.kind ? ' selected' : ''}>${esc(flow.plural)}</option>`).join('')}</select></label><label><span class="business-sr-only">${chicagoShotsSavedJobs && state.section === 'deliverables' ? 'Filter deliverables' : 'Filter stage'}</span><select data-business-filter>${filters.map(([id,label]) => `<option value="${id}"${state.filter === id ? ' selected' : ''}>${label}</option>`).join('')}</select></label></div>${state.status === 'loading' ? '<div class="business-empty" role="status"><h3>Loading records…</h3></div>' : state.status === 'error' ? '<div class="business-empty"><h3>Records are unavailable</h3><button type="button" class="business-button" data-business-retry>Try again</button></div>' : records.length ? `<div class="business-record-workspace"><div class="business-record-list"><div class="business-record-table-wrap" role="region" aria-label="Saved work records" tabindex="0"><table class="business-record-table"><thead><tr><th scope="col">Work item</th><th scope="col">Workflow</th><th scope="col">Stage</th><th scope="col">${deliveryQueue ? 'Project' : projectList ? 'Client / company' : 'Contact'}</th><th scope="col">${projectList && state.filter === 'complete' ? 'Completed on' : 'Due'}</th></tr></thead><tbody>${page.map(record => `<tr data-business-record="${esc(record.id)}"${record.id === state.selectedId ? ' class="is-selected"' : ''}><th scope="row"><button type="button" data-select-business-record="${esc(record.id)}" aria-pressed="${record.id === state.selectedId}">${esc(record.title)}</button>${record.localDraft ? '<small>Local draft</small>' : ''}</th><td>${esc(profile.workflows.find(flow => flow.kind === record.kind)?.label || titleCase(record.kind))}</td><td><span class="business-stage stage-${esc(record.status)}">${esc(titleCase(record.status))}</span></td><td>${deliveryQueue ? esc(deliveryProject(record)?.title) : `${esc(linkedClient(record)?.name || record.customer || '—')}${linkedClient(record)?.company ? `<small>${esc(linkedClient(record).company)}</small>` : ''}`}</td>${projectList && state.filter === 'complete' ? `<td>${completedDateMarkup(record.completedOn)}</td>` : `${enterpriseDueCell(record, deliveryQueue)}`}</tr>`).join('')}</tbody></table></div><footer class="business-record-pagination"><span>${(state.page - 1) * pageSize + 1}–${Math.min(state.page * pageSize, records.length)} of ${records.length}</span><div><button type="button" class="business-button" data-business-page="prev"${state.page === 1 ? ' disabled' : ''}>Previous</button><button type="button" class="business-button" data-business-page="next"${state.page === pages ? ' disabled' : ''}>Next</button></div></footer></div>${recordDetail(selected)}</div>` : `<div class="business-empty"><h3>${state.search || state.filter !== 'all' || state.type !== 'all' ? 'No matching work' : state.focus !== 'all' ? 'Nothing in this focus' : state.section === 'overview' ? 'No open work' : 'No ' + title.toLowerCase() + ' yet'}</h3><p>${state.search || state.filter !== 'all' || state.type !== 'all' ? 'Try another search, workflow or stage.' : state.focus !== 'all' ? 'Choose All open to return to the full queue.' : 'Create a work record to track the brief, deadlines and review.'}</p></div>`}</section>`;
+        : 'overdue, deadlines and reviews first')}`
+      : 'Current saved workspace records'}</p></div>${unbilledWork ? '' : `<div class="business-detail-actions">${projectList ? `<button type="button" class="business-button" data-log-completed-project${canCreate ? '' : ' disabled'}>Log completed work</button>` : ''}${newWorkflow ? `<button type="button" class="business-button business-button-primary" data-new-business-work${!state.canManage || state.status !== 'ready' ? ' disabled' : ''}>+ ${esc(newWorkflow.label)}</button>` : ''}</div>`}</header><div class="business-work-filters"><label class="business-search"><span class="business-sr-only">Search this business's work</span><input type="search" placeholder="Search work, contacts or notes" value="${esc(state.search)}" data-business-search></label>${unbilledWork ? '' : `<label><span class="business-sr-only">Filter workflow</span><select data-business-type><option value="all">All workflows</option>${flows.map(flow => `<option value="${esc(flow.kind)}"${state.type === flow.kind ? ' selected' : ''}>${esc(flow.plural)}</option>`).join('')}</select></label>`}<label><span class="business-sr-only">${chicagoShotsSavedJobs && state.section === 'deliverables' ? 'Filter deliverables' : 'Filter stage'}</span><select data-business-filter>${filters.map(([id,label]) => `<option value="${id}"${state.filter === id ? ' selected' : ''}>${label}</option>`).join('')}</select></label></div>${state.status === 'loading' ? '<div class="business-empty" role="status"><h3>Loading records…</h3></div>' : state.status === 'error' ? '<div class="business-empty"><h3>Records are unavailable</h3><button type="button" class="business-button" data-business-retry>Try again</button></div>' : records.length ? `<div class="business-record-workspace"><div class="business-record-list"><div class="business-record-table-wrap" role="region" aria-label="Saved work records" tabindex="0"><table class="business-record-table"><thead><tr><th scope="col">${unbilledWork ? 'Project' : 'Work item'}</th>${unbilledWork ? '' : '<th scope="col">Workflow</th><th scope="col">Stage</th>'}<th scope="col">${deliveryQueue ? 'Project' : projectList ? 'Client / company' : 'Contact'}</th><th scope="col">${showCompletionDate ? 'Completed on' : 'Due'}</th></tr></thead><tbody>${page.map(record => `<tr data-business-record="${esc(record.id)}"${record.id === state.selectedId ? ' class="is-selected"' : ''}><th scope="row"><button type="button" data-select-business-record="${esc(record.id)}" aria-pressed="${record.id === state.selectedId}">${esc(record.title)}</button>${record.localDraft ? '<small>Local draft</small>' : ''}</th>${unbilledWork ? '' : `<td>${esc(profile.workflows.find(flow => flow.kind === record.kind)?.label || titleCase(record.kind))}</td><td><span class="business-stage stage-${esc(record.status)}">${esc(titleCase(record.status))}</span></td>`}<td>${deliveryQueue ? esc(deliveryProject(record)?.title) : `${esc(linkedClient(record)?.name || record.customer || '—')}${linkedClient(record)?.company ? `<small>${esc(linkedClient(record).company)}</small>` : ''}`}</td>${showCompletionDate ? `<td>${completedDateMarkup(record.completedOn)}</td>` : `${enterpriseDueCell(record, deliveryQueue)}`}</tr>`).join('')}</tbody></table></div><footer class="business-record-pagination"><span>${(state.page - 1) * pageSize + 1}–${Math.min(state.page * pageSize, records.length)} of ${records.length}</span><div><button type="button" class="business-button" data-business-page="prev"${state.page === 1 ? ' disabled' : ''}>Previous</button><button type="button" class="business-button" data-business-page="next"${state.page === pages ? ' disabled' : ''}>Next</button></div></footer></div>${recordDetail(selected)}</div>` : `<div class="business-empty"><h3>${filtered ? 'No matching work' : unbilledWork ? 'No completed projects without a linked invoice' : state.focus !== 'all' ? 'Nothing in this focus' : state.section === 'overview' ? 'No open work' : 'No ' + title.toLowerCase() + ' yet'}</h3><p>${filtered ? 'Try another search, workflow or stage.' : unbilledWork ? '' : state.focus !== 'all' ? 'Choose All open to return to the full queue.' : 'Create a work record to track the brief, deadlines and review.'}</p></div>`}</section>`;
   }
 
   function workCard(record) {
@@ -1018,7 +1117,7 @@ export function renderBusinessHub(root, options = {}) {
       ${editorView()}
       ${projectBookingVisible ? '<div data-project-booking-mount></div>' : ''}
       ${projectStartVisible ? projectStartPanel() : ''}
-      ${remote && profile.id === 'client-chicagoshots' && state.section === 'projects' && (state.status === 'ready' ? state.canManage : canManageLocalBusiness(ctx.session)) ? '<div data-incoming-projects-mount></div>' : ''}
+      ${remote && profile.id === 'client-chicagoshots' && state.section === 'projects' && !showingUnbilledWork() && (state.status === 'ready' ? state.canManage : canManageLocalBusiness(ctx.session)) ? '<div data-incoming-projects-mount></div>' : ''}
       ${remote && ctx.session?.database === true && ['owner','admin'].includes(ctx.session?.orgRole) && profile.id === 'client-chicagoshots' && state.section === 'deliverables' && !showingDeliveryQueue() ? '<div data-studio-deliverables-mount></div>' : ''}
       ${requestDeskOnly || projectStartVisible ? '' : state.section === "overview" ? `<div class="business-page-heading"><div><p class="business-eyebrow">${esc(profile.name)} / Work overview</p><h1>${profile.id === "client-chicagoshots" ? "Studio desk" : profile.id === "hot-flash-docs" ? 'Episode desk' : profile.id === 'gridiron-queens' ? 'Coverage desk' : profile.id === "occasionally-odd" ? "Workroom" : "Project desk"}</h1><p class="business-muted">${profile.id === "client-chicagoshots" ? "Shoots, edits, and client handoffs — in priority order." : "Deadlines, reviews, and the next steps for your saved work."}</p></div></div>${enterprise ? `${metrics()}<div class="business-overview-grid"><div class="business-work-primary">${focusView()}${workList()}</div>${remote ? '<aside class="business-operating-rail" aria-label="Decisions and workspace status"><div data-workspace-pulse-mount></div></aside>' : ''}</div>${remote ? `<details class="business-secondary" data-business-disclosure="workflows"${disclosures.get('workflows') || options.initialWorkflowFocus && (options.isWorkflowFocusCurrent?.() ?? true) ? ' open' : ''}><summary>Incoming workflows, setup & receipts</summary><div data-intake-workflows-mount></div></details><details class="business-secondary" data-business-disclosure="records"${disclosures.get('records') ? ' open' : ''}><summary>Custom records overview</summary><div data-custom-records-summary></div></details>` : ''}` : `${remote ? '<div data-workspace-pulse-mount></div><div data-intake-workflows-mount></div>' : ''}${metrics()}${focusView()}${remote ? '<div data-custom-records-summary></div>' : ''}${workList()}`}` : state.section === "calendar" ? calendarView() : state.section === "templates" ? templatesView() : state.section === "assets" ? assetsView() : state.section === "channels" ? channelsView() : workList()}
     </div>`;
@@ -1218,7 +1317,7 @@ export function renderBusinessHub(root, options = {}) {
       const template = profile.templates.find(item => item.id === button.dataset.templateEmailOpen);
       if (!mount || !template) return;
       try {
-        const { mountTemplateEmail } = await import('./template-email.js?v=phantom-live-20261213-352');
+        const { mountTemplateEmail } = await import('./template-email.js?v=phantom-live-20261213-353');
         if (active() && state.canManage && mount.isConnected) mountTemplateEmail(mount, template, { isActive: () => active() && state.canManage, navigate, returnFocus: button });
       } catch { if (active() && mount.isConnected) mount.textContent = 'Could not open the email composer. Try again.'; }
     }));
@@ -1244,10 +1343,7 @@ export function renderBusinessHub(root, options = {}) {
       void draftProjectCalendar(event.currentTarget);
     });
     root.querySelector('[data-draft-project-invoice]')?.addEventListener('click', event => {
-      const button = event.currentTarget;
-      if (!active() || !button.isConnected) return;
-      const record = currentRecord(button.dataset.draftProjectInvoice);
-      if (record?.id === state.selectedId && canDraftInvoice(record)) options.onDraftProjectInvoice(record.id);
+      void draftProjectInvoice(event.currentTarget);
     });
     root.querySelectorAll("[data-business-prompt]").forEach((button) => button.addEventListener("click", () => {
       if (!active()) return;
@@ -1269,7 +1365,7 @@ export function renderBusinessHub(root, options = {}) {
       else [...root.querySelectorAll('[data-select-business-record]')].find(button => button.dataset.selectBusinessRecord === state.selectedId)?.focus();
     }); }
     root.querySelector("[data-business-retry]")?.addEventListener("click", refresh);
-    root.querySelector('[data-business-filter]')?.addEventListener('change', event => {
+    root.querySelector('[data-business-filter]')?.addEventListener('change', async event => {
       if (!active()) return;
       state.filter = event.currentTarget.value;
       if (state.filter === deliveryQueueFilter && chicagoShotsSavedJobs && state.section === 'deliverables') {
@@ -1277,8 +1373,13 @@ export function renderBusinessHub(root, options = {}) {
         deliveryWindow = chicagoShotsDeliveryWindow();
       }
       state.page = 1;
-      paint();
-      root.querySelector('[data-business-filter]')?.focus();
+      if (showingUnbilledWork()) {
+        state.type = 'all';
+        await refresh({ refreshSummary: false });
+      } else if (state.status === 'error' && !state.records.length) {
+        await refresh({ refreshSummary: false });
+      } else paint();
+      if (active()) root.querySelector('[data-business-filter]')?.focus();
     });
     root.querySelector('[data-business-type]')?.addEventListener('change', event => {
       if (!active()) return;

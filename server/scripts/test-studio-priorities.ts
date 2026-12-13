@@ -3,9 +3,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
+import Fastify from "fastify";
+import { attachDatabaseSession, mintAccessSessionToken, readBearerToken, verifyAccessSessionTokenSid, type AccessSession } from "../src/access/session.js";
 import { createBusinessRecord, updateBusinessRecord } from "../src/business-workspaces/business-records.js";
-import { CHICAGOSHOTS_TENANT_ID as tenantId } from "../src/business-workspaces/business-scope.js";
-import { readStudioPriorities } from "../src/business-workspaces/studio-priorities.js";
+import { bindBusinessRequest, CHICAGOSHOTS_TENANT_ID as tenantId } from "../src/business-workspaces/business-scope.js";
+import {
+  readChicagoShotsUnbilledProjects, readStudioPriorities, registerChicagoShotsUnbilledProjectsRoute,
+} from "../src/business-workspaces/studio-priorities.js";
 import { addFinanceTransaction, setFinanceInvoiceMatch, voidFinanceTransaction } from "../src/finance/finance-ledger-store.js";
 import { createInvoice, recordInvoiceIssued, type InvoiceStatus } from "../src/finance/invoice-store.js";
 
@@ -20,6 +24,7 @@ const invoiceScope = { tenantId, actor, root: invoicesRoot };
 const ledgerScope = { tenantId, actor, root: ledgerRoot };
 const asOf = new Date("2030-04-05T04:50:00Z");
 const read = (canManageBilling = true) => readStudioPriorities({ asOf, canManageBilling, projectsRoot, invoicesRoot, ledgerRoot });
+const readQueue = () => readChicagoShotsUnbilledProjects({ asOf, projectsRoot, invoicesRoot });
 const project = (title: string, status: string, details: object = {}) =>
   createBusinessRecord(tenantId, { kind: "project", title, status, ...details }, actor, projectsRoot, async () => true, { asOf });
 const delivery = (projectId: string, title: string, status: string, due: string, details: object = {}) =>
@@ -39,10 +44,80 @@ const draftRow = (invoice: Awaited<ReturnType<typeof createInvoice>>["result"]["
   totalMinor: invoice.totalMinor, clientLabel: invoice.clientCompany || invoice.clientName,
 });
 
+async function checkUnbilledProjectsRoute(expected: Awaited<ReturnType<typeof readQueue>>, files: string[]) {
+  const app = Fastify({ logger: false });
+  const sessions = new Map<string, AccessSession>();
+  function signedSession(role: "owner" | "admin" | "member", orgId = tenantId, bound = false) {
+    const id = "db:fixture-" + randomUUID();
+    sessions.set(id, {
+      id, label: "Fixture session", role: "client", orgId, orgRole: role, canManageAccess: false,
+      memberships: [{ orgId, orgName: "Fixture organization", role }],
+      ...(bound ? { businessTenantId: orgId } : {}),
+    });
+    return "Bearer " + mintAccessSessionToken(id).token;
+  }
+  app.addHook("preHandler", async request => {
+    const sid = verifyAccessSessionTokenSid(readBearerToken(request));
+    const session = sid ? sessions.get(sid) : undefined;
+    if (session) attachDatabaseSession(request, bindBusinessRequest(request, session));
+  });
+  registerChicagoShotsUnbilledProjectsRoute(app, { asOf, projectsRoot, invoicesRoot });
+  const url = "/api/business-workspaces/chicagoshots/unbilled-projects";
+  const owner = signedSession("owner");
+  const admin = signedSession("admin");
+  const member = signedSession("member");
+  const other = signedSession("owner", "occasionally-odd", true);
+  const [payload, signature] = owner.split(".");
+  const badSignature = payload + "." + (signature[0] === "a" ? "b" : "a") + signature.slice(1);
+  const readFiles = () => Promise.all(files.map(file => readFile(file, "utf8")));
+  const before = await readFiles();
+  try {
+    for (const [headers, status] of [
+      [{}, 401],
+      [{ authorization: badSignature, "x-phantomforce-business": tenantId }, 401],
+      [{ authorization: member, "x-phantomforce-business": tenantId }, 403],
+      [{ authorization: owner }, 403],
+      [{ authorization: other }, 403],
+      [{ authorization: other, "x-phantomforce-business": tenantId }, 403],
+    ] as const) {
+      const response = await app.inject({ method: "GET", url, headers });
+      assert.equal(response.statusCode, status);
+      assert.equal(response.headers["cache-control"], "private, no-store");
+      assert.ok(!Object.hasOwn(response.json(), "projects"), "The queue must stay private on every permission failure");
+    }
+    for (const authorization of [owner, admin]) {
+      const response = await app.inject({ method: "GET", url, headers: { authorization, "x-phantomforce-business": tenantId } });
+      assert.equal(response.statusCode, 200);
+      assert.equal(response.headers["cache-control"], "private, no-store");
+      assert.deepEqual(response.json(), { ok: true, tenant_id: tenantId, projects: expected });
+    }
+    assert.deepEqual(await readFiles(), before, "Signed reads do not write project, invoice or ledger files");
+
+    for (const index of [0, 1]) {
+      const badData = "unavailable signed route fixture";
+      await writeFile(files[index], badData, "utf8");
+      try {
+        const response = await app.inject({ method: "GET", url, headers: { authorization: owner, "x-phantomforce-business": tenantId } });
+        assert.equal(response.statusCode, 503);
+        assert.equal(response.headers["cache-control"], "private, no-store");
+        assert.deepEqual(response.json(), { ok: false, code: "UNBILLED_PROJECTS_UNAVAILABLE",
+          error: "Saved project and invoice links could not be verified." });
+        assert.deepEqual(await readFiles(), before.map((source, fileIndex) => fileIndex === index ? badData : source),
+          "A failed read does not rewrite a damaged source or any healthy file");
+      } finally {
+        await writeFile(files[index], before[index], "utf8");
+      }
+    }
+  } finally {
+    await app.close();
+  }
+}
+
 try {
   const empty = { count: 0, items: [] };
   assert.deepEqual(await read(), { today: "2030-04-04", through: "2030-04-11", canManageBilling: true,
     dueProjects: empty, dueDeliveries: empty, unbilledWork: empty, invoiceDrafts: empty, overdueInvoices: empty });
+  assert.deepEqual(await readQueue(), []);
   const [old, recent, today] = await Promise.all([
     project("Long overdue", "draft", { due: "2027-09-20" }),
     project("Recently overdue", "production", { due: "2030-04-02" }),
@@ -52,12 +127,15 @@ try {
     project("Undated", "production"),
   ]);
   const shoot = await createBusinessRecord(tenantId, { kind: "shoot", title: "Not a project", status: "complete", due: "2030-03-01" }, actor, projectsRoot);
-  const [newest, voidOnly, clientLink, noDate, hasInvoice] = await Promise.all([
+  const [newest, voidOnly, clientLink, noDate, hasInvoice, hasLegacySent, hasLegacyPaid, hasFutureIssue] = await Promise.all([
     project("Completed label only", "complete", { customer: "Same saved customer", completedOn: "2030-04-04", due: "2030-03-01" }),
     project("Void invoice only", "complete", { customer: "Saved customer", completedOn: "2030-04-02" }),
     project("Exact contact only", "complete", { clientContactId: randomUUID(), completedOn: "2030-04-01" }),
     project("Unknown completion date", "complete", { customer: "Saved customer" }),
     project("Already has invoice", "complete", { customer: "Same saved customer", completedOn: "2030-04-04" }),
+    project("Completed label only", "complete", { customer: "Same saved customer", completedOn: "2030-04-04" }),
+    project("Legacy paid invoice", "complete", { customer: "Saved customer", completedOn: "2030-04-04" }),
+    project("Future documented issue date", "complete", { customer: "Saved customer", completedOn: "2030-04-04" }),
     project("No client evidence", "complete", { completedOn: "2030-04-04" }),
   ]);
   const [overdueDelivery, todayDelivery, shipped, cutoffDelivery] = await Promise.all([
@@ -104,19 +182,27 @@ try {
     invoice("sent", "2030-03-28"), invoice("sent", "2030-03-29"), invoice("draft", "2030-03-20"), invoice("draft", "2030-03-21"),
     invoice("sent", "2030-04-04"), invoice("paid", "2030-03-20"),
   ]);
-  const [standalone, sameDay, later, issuedDraft] = await Promise.all([
+  const [standalone, sameDay, later, issuedDraft, legacySent, legacyPaid, futureIssue] = await Promise.all([
     invoice("draft", "2030-03-25", "CAD", -3_004, { issueDate: "2030-03-18", clientCompany: "Stored company name" }),
     invoice("draft", "2030-03-25", "USD", 0),
     invoice("draft", "2030-03-25", "USD", 10_000, { issueDate: "2030-03-21" }),
     invoice("draft", "2030-03-25", "USD", 4_000, { issueDate: "2030-03-16" }),
+    invoice("sent", "2030-04-09"),
+    invoice("paid", "2030-04-09"),
+    invoice("sent", "2030-04-09", "USD", 0),
   ]);
   const invoicePath = partial.path;
   const rawInvoices = JSON.parse(await readFile(invoicePath, "utf8"));
-  const directLinks = new Map([[linked.result.invoice.id, hasInvoice.id], [voided.result.invoice.id, voidOnly.id]]);
+  const directLinks = new Map([
+    [linked.result.invoice.id, hasInvoice.id], [voided.result.invoice.id, voidOnly.id],
+    [legacySent.result.invoice.id, hasLegacySent.id], [legacyPaid.result.invoice.id, hasLegacyPaid.id],
+    [futureIssue.result.invoice.id, hasFutureIssue.id],
+  ]);
   for (const row of rawInvoices.invoices) {
     if (directLinks.has(row.id)) row.projectId = directLinks.get(row.id);
     if (row.id === voided.result.invoice.id) row.status = "void";
     if (row.id === issuedDraft.result.invoice.id) row.issuedOn = "2030-03-16";
+    if (row.id === futureIssue.result.invoice.id) row.issuedOn = "2030-04-05";
   }
   await writeFile(invoicePath, JSON.stringify(rawInvoices), "utf8");
   const beforeIssue = await read();
@@ -168,18 +254,68 @@ try {
   assert.deepEqual(await read(false), { ...view, canManageBilling: false, unbilledWork: null, invoiceDrafts: null, overdueInvoices: null });
   assert.deepEqual(await Promise.all(paths.map(path => readFile(path, "utf8"))), before);
 
+  await assert.rejects(readQueue(), /project and invoice links could not be verified/iu,
+    "A duplicate project may not turn a conflicting row into a queue result");
+  const queueRecords = JSON.parse(before[0]);
+  const duplicateIndex = queueRecords.records.findLastIndex((row: typeof ambiguous) => row.id === ambiguous.id);
+  queueRecords.records.splice(duplicateIndex, 1);
+  const queueSource = JSON.stringify(queueRecords);
+  await writeFile(projectPath, queueSource, "utf8");
+  const allUnbilled = [newest, voidOnly, clientLink, noDate].map(({ id, version }) => ({ id, version }));
+  assert.deepEqual(await readQueue(), allUnbilled,
+    "The full queue keeps the fourth job without a completion date and excludes all exact non-void invoice links");
+  assert.equal(await readFile(projectPath, "utf8"), queueSource);
+  assert.equal(await readFile(invoicePath, "utf8"), before[1]);
+  await checkUnbilledProjectsRoute(allUnbilled, paths);
+  const reopenedProject = await updateBusinessRecord(tenantId, clientLink.id, {
+    status: "review", expectedVersion: clientLink.version,
+  }, actor, projectsRoot, undefined, { asOf });
+  const updatedProject = await updateBusinessRecord(tenantId, voidOnly.id, {
+    notes: "Updated queue fixture", expectedVersion: voidOnly.version,
+  }, actor, projectsRoot, undefined, { asOf });
+  assert.equal(reopenedProject.completedOn, clientLink.completedOn);
+  assert.deepEqual(await readQueue(), [newest, updatedProject, noDate].map(({ id, version }) => ({ id, version })),
+    "Reopened projects leave the queue and rows carry the current saved version");
+
+  const changeProject = (id: string, fields: Partial<typeof newest>) =>
+    queueRecords.records.map((row: typeof newest) => row.id === id ? { ...row, ...fields } : row);
+  await writeFile(projectPath, JSON.stringify({ ...queueRecords, records: changeProject(newest.id, { version: 0 }) }), "utf8");
+  await assert.rejects(readQueue(), /project and invoice links could not be verified/iu);
+  await writeFile(projectPath, JSON.stringify({ ...queueRecords, records: changeProject(newest.id, { id: "invalid-project-id" }) }), "utf8");
+  await assert.rejects(readQueue(), /project and invoice links could not be verified/iu);
+  await writeFile(projectPath, JSON.stringify({ ...queueRecords, records: [...queueRecords.records, { ...overdueDelivery, id: newest.id }] }), "utf8");
+  await assert.rejects(readQueue(), /project and invoice links could not be verified/iu,
+    "Reusing a project ID on a delivery is still ambiguous");
+  await writeFile(projectPath, queueSource, "utf8");
+  const invalidInvoiceDocument = JSON.parse(before[1]);
+  const existingLinkedInvoice = invalidInvoiceDocument.invoices.find((row: { id: string }) => row.id === linked.result.invoice.id);
+  invalidInvoiceDocument.invoices.push({ ...existingLinkedInvoice });
+  await writeFile(invoicePath, JSON.stringify(invalidInvoiceDocument), "utf8");
+  await assert.rejects(readQueue(), /project and invoice links could not be verified/iu);
+  invalidInvoiceDocument.invoices.pop();
+  existingLinkedInvoice.projectId = "unverified-link";
+  await writeFile(invoicePath, JSON.stringify(invalidInvoiceDocument), "utf8");
+  await assert.rejects(readQueue(), { code: "INVOICE_PROJECT_EVIDENCE_INVALID" });
+  await writeFile(invoicePath, before[1], "utf8");
+
   await writeFile(current.path, "unavailable ledger source", "utf8");
+  assert.deepEqual(await readQueue(), allUnbilled, "Unreadable payment evidence must not hide the unbilled-project queue");
+  await writeFile(projectPath, before[0], "utf8");
   assert.deepEqual(await read(), { ...view, overdueInvoices: null });
   await writeFile(current.path, before[2], "utf8");
   await writeFile(invoicePath, "unavailable invoice source", "utf8");
   assert.deepEqual(await read(), { ...view, unbilledWork: null, invoiceDrafts: null, overdueInvoices: null });
+  await writeFile(projectPath, queueSource, "utf8");
+  await assert.rejects(readQueue());
   await writeFile(invoicePath, before[1], "utf8");
   await writeFile(projectPath, "unavailable project source", "utf8");
   assert.deepEqual(await read(), { ...view, dueProjects: null, dueDeliveries: null, unbilledWork: null });
+  await assert.rejects(readQueue());
   partialRecords.records.push(foreign);
   await writeFile(projectPath, JSON.stringify(partialRecords), "utf8");
   assert.deepEqual(await read(), { ...view, dueProjects: null, dueDeliveries: null, unbilledWork: null });
-  console.log("PASS Studio priorities date windows, exact delivery and invoice joins, visible counts, payment evidence, source isolation and read-only behavior.");
+  await assert.rejects(readQueue(), { code: "BUSINESS_RECORD_SCOPE_INVALID" });
+  console.log("PASS Studio priorities and signed unbilled-project route: exact records, scope, private caching, unavailable sources and read-only behavior.");
 } finally {
   if (dirname(resolve(root)) === base) await rm(root, { recursive: true, force: true });
 }

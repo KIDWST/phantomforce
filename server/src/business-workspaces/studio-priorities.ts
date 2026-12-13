@@ -1,9 +1,11 @@
+import type { FastifyInstance } from "fastify";
 import { z } from "zod";
+import { requireAccessSession } from "../access/session.js";
 import { getFinanceLedger } from "../finance/finance-ledger-store.js";
 import { chicagoDate, invoicePayments, matchedPaymentTotal, recordedDate } from "../finance/invoice-payment-evidence.js";
-import { getInvoiceDocument } from "../finance/invoice-store.js";
+import { getInvoiceDocument, type Invoice } from "../finance/invoice-store.js";
 import { CHICAGOSHOTS_DELIVERY_STAGES, CHICAGOSHOTS_PROJECT_STAGES, listBusinessRecords, type BusinessRecord } from "./business-records.js";
-import { CHICAGOSHOTS_TENANT_ID } from "./business-scope.js";
+import { businessCanManage, CHICAGOSHOTS_TENANT_ID } from "./business-scope.js";
 
 const activeProjectStages = new Set<string>(CHICAGOSHOTS_PROJECT_STAGES.filter(stage => stage !== "complete"));
 const activeDeliveryStages = new Set<string>(CHICAGOSHOTS_DELIVERY_STAGES.filter(stage => stage !== "complete"));
@@ -14,6 +16,14 @@ const linkedDelivery = z.object({
   id: z.string().uuid(), projectId: z.string().uuid(), title: deliveryLabel, status: z.string(), version: recordVersion,
 });
 const contactId = z.string().uuid();
+const projectStatuses = new Set<string>(CHICAGOSHOTS_PROJECT_STAGES);
+const unbilledProjectLimit = 10_000;
+const unverifiedUnbilledProjects = "Saved project and invoice links could not be verified.";
+const queueProjectIdentity = projectIdentity.extend({
+  id: z.string().uuid(), title: z.string().trim().min(1).max(180), version: recordVersion,
+  status: z.string().refine(status => projectStatuses.has(status.trim().toLowerCase())),
+  customer: z.string().max(180).nullish(), clientContactId: contactId.nullish(),
+});
 
 function priorityLane<T>(rows: T[]) {
   return { count: rows.length, items: rows.slice(0, 3) };
@@ -36,6 +46,61 @@ function linkedDeliveryPriorities(records: BusinessRecord[], through: string) {
     return [{ id: delivery.data.id, projectId: project.id, title: delivery.data.title, projectTitle: projectTitle.data, due }];
   }).sort((left, right) => left.due.localeCompare(right.due) || left.id.localeCompare(right.id));
   return priorityLane(rows);
+}
+
+function unbilledProjects(projects: BusinessRecord[], invoices: Invoice[], today: string) {
+  const linkedProjects = new Set(invoices.filter(row => row.status !== "void").map(row => row.projectId));
+  return projects.flatMap(row => {
+    if (row.status.trim().toLowerCase() !== "complete" || linkedProjects.has(row.id)) return [];
+    const clientLabel = typeof row.customer === "string" ? row.customer.trim() || null : null;
+    if (!clientLabel && !contactId.safeParse(row.clientContactId).success) return [];
+    const completion = recordedDate(row.completedOn);
+    return [{ id: row.id, version: row.version, title: row.title, clientLabel,
+      completedOn: completion && completion <= today ? completion : null }];
+  }).sort((left, right) => (right.completedOn || "").localeCompare(left.completedOn || "") || left.id.localeCompare(right.id));
+}
+
+type UnbilledProjectSourceOptions = {
+  asOf?: Date;
+  projectsRoot?: string;
+  invoicesRoot?: string;
+};
+
+export async function readChicagoShotsUnbilledProjects(options: UnbilledProjectSourceOptions = {}) {
+  const tenantId = CHICAGOSHOTS_TENANT_ID;
+  const [records, invoiceDocument] = await Promise.all([
+    listBusinessRecords(tenantId, options.projectsRoot),
+    getInvoiceDocument(tenantId, "system", options.invoicesRoot, { strictScope: true, strictProjectEvidence: true }),
+  ]);
+  const recordCounts = new Map<string, number>();
+  for (const record of records) recordCounts.set(record.id, (recordCounts.get(record.id) ?? 0) + 1);
+  const projects = records.filter(row => row.kind === "project");
+  const { invoices } = invoiceDocument;
+  if (projects.some(project => recordCounts.get(project.id) !== 1 || !queueProjectIdentity.safeParse(project).success) ||
+      new Set(invoices.map(invoice => invoice.id)).size !== invoices.length) {
+    throw new Error(unverifiedUnbilledProjects);
+  }
+  const unbilled = unbilledProjects(projects, invoices, chicagoDate(options.asOf ?? new Date()));
+  if (unbilled.length > unbilledProjectLimit) throw new Error(unverifiedUnbilledProjects);
+  return unbilled.map(({ id, version }) => ({ id, version }));
+}
+
+export function registerChicagoShotsUnbilledProjectsRoute(app: FastifyInstance, options: UnbilledProjectSourceOptions = {}) {
+  app.get("/api/business-workspaces/chicagoshots/unbilled-projects", {
+    onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+  }, async (request, reply) => {
+    const session = requireAccessSession(request, reply);
+    if (!session) return reply;
+    const tenantId = session.businessTenantId;
+    if (tenantId !== CHICAGOSHOTS_TENANT_ID || !businessCanManage(session, tenantId)) {
+      return reply.code(403).send({ ok: false, error: "ChicagoShots owner or admin access is required to view unbilled projects." });
+    }
+    try {
+      return { ok: true, tenant_id: tenantId, projects: await readChicagoShotsUnbilledProjects(options) };
+    } catch {
+      return reply.code(503).send({ ok: false, code: "UNBILLED_PROJECTS_UNAVAILABLE", error: unverifiedUnbilledProjects });
+    }
+  });
 }
 
 export async function readStudioPriorities(options: {
@@ -70,14 +135,8 @@ export async function readStudioPriorities(options: {
       : [];
   }).sort((left, right) => left.due.localeCompare(right.due) || left.id.localeCompare(right.id));
 
-  const invoicedProjectIds = invoices ? new Set(invoices.filter(row => row.status !== "void").map(row => row.projectId)) : null;
-  const unbilledWork = projects && invoicedProjectIds ? projects.flatMap(row => {
-    if (row.status.trim().toLowerCase() !== "complete" || invoicedProjectIds.has(row.id)) return [];
-    const clientLabel = typeof row.customer === "string" ? row.customer.trim() || null : null;
-    if (!clientLabel && !contactId.safeParse(row.clientContactId).success) return [];
-    const completion = recordedDate(row.completedOn);
-    return [{ id: row.id, title: row.title, clientLabel, completedOn: completion && completion <= today ? completion : null }];
-  }).sort((left, right) => (right.completedOn || "").localeCompare(left.completedOn || "") || left.id.localeCompare(right.id)) : null;
+  const unbilledWork = projects && invoices ? unbilledProjects(projects, invoices, today)
+    .map(({ id, title, clientLabel, completedOn }) => ({ id, title, clientLabel, completedOn })) : null;
 
   const invoiceDrafts = invoices && new Set(invoices.map(row => row.id)).size === invoices.length
     ? invoices.filter(row => row.status === "draft" && !row.issuedOn).map(row => ({

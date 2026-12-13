@@ -1,14 +1,14 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261213-352";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261213-352";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261213-352";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261213-352";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-352";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261213-352";
-import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261213-352";
-import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261213-352";
-import { mountChicagoShotsProjectOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261213-352";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-352";
-import { renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261213-352";
+import { currentWs, session } from "./store.js?v=phantom-live-20261213-353";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261213-353";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261213-353";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261213-353";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-353";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261213-353";
+import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261213-353";
+import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261213-353";
+import { mountChicagoShotsProjectOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261213-353";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-353";
+import { renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261213-353";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -206,6 +206,11 @@ function mountPriorities(root, lease) {
     }
 
     const model = lease.priorities?.model;
+    if (event.target.closest("[data-cs-open-unbilled-work]")) {
+      if (lease.priorities?.state === "ready" && model?.canManageBilling &&
+          model.unbilledWork?.count > 0 && canManageActiveOrg()) studioOpts.onOpenUnbilledWork?.();
+      return;
+    }
     if (event.target.closest("[data-cs-open-invoice-drafts]")) {
       const drafts = model?.invoiceDrafts;
       if (model?.canManageBilling && drafts && drafts.count > drafts.items.length) studioOpts.onOpenInvoiceDrafts?.();

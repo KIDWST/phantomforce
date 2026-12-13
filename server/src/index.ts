@@ -18,7 +18,7 @@ import { z } from "zod";
 import { CHICAGOSHOTS_TENANT_ID, authorizedBusinessWorkspaces, databaseBusinessWorkspaces, bindBusinessRequest, businessAssistantContext, businessCanManage, businessError, businessHermesEnvironment, businessProfile, selectedBusinessTenant } from "./business-workspaces/business-scope.js";
 import { createBusinessRecord, importBusinessGear, listBusinessRecords, saveCompletedClientWork, startClientProject, updateBusinessRecord } from "./business-workspaces/business-records.js";
 import { readClientBusinessHistory } from "./business-workspaces/client-business-history.js";
-import { readStudioPriorities } from "./business-workspaces/studio-priorities.js";
+import { readStudioPriorities, registerChicagoShotsUnbilledProjectsRoute } from "./business-workspaces/studio-priorities.js";
 import { readChicagoShotsProjectFinances } from "./business-workspaces/chicagoshots-project-finances.js";
 import { readChicagoShotsProjectAccountingExport } from "./business-workspaces/chicagoshots-project-accounting-export.js";
 import { readChicagoShotsJobFinanceReport } from "./business-workspaces/chicagoshots-job-finance-report.js";
@@ -1244,6 +1244,8 @@ app.get("/api/business-workspaces/chicagoshots/studio-priorities", {
   }
   return { ok: true, tenant_id: tenantId, ...await readStudioPriorities({ canManageBilling }) };
 });
+
+registerChicagoShotsUnbilledProjectsRoute(app);
 
 const ChicagoShotsJobFinanceQuery = z.object({
   tenant_id: z.literal(CHICAGOSHOTS_TENANT_ID).optional(),

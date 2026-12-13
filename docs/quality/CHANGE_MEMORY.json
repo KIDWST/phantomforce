@@ -753,7 +753,7 @@
         },
         {
           "file": "server/src/business-workspaces/studio-priorities.ts",
-          "pattern": "canManageBilling[\\s\\S]*row\\.projectId[\\s\\S]*invoicePayments\\(sentOverdue[\\s\\S]*balanceMinor",
+          "pattern": "linkedProjects = new Set\\(invoices\\.filter\\(row => row\\.status !== \"void\"\\)\\.map\\(row => row\\.projectId\\)\\)[\\s\\S]*linkedProjects\\.has\\(row\\.id\\)[\\s\\S]*canManageBilling \\? getInvoiceDocument[\\s\\S]*canManageBilling \\? getFinanceLedger[\\s\\S]*strictMatchedPayment: true[\\s\\S]*invoicePayments\\(sentOverdue[\\s\\S]*balanceMinor",
           "description": "The server uses saved invoice links and verified matched payment balances within authenticated manager scope."
         },
         {

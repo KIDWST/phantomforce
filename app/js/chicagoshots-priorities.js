@@ -138,6 +138,8 @@ function priorityLanes({ today, through, canManageBilling, dueProjects, dueDeliv
         const completed = row.completedOn ? `Completed ${time(row.completedOn, today)}` : "Completion date unavailable";
         return link("project", row.id, row.title, [completed, escape(row.clientLabel)].filter(Boolean).join(" · "));
       },
+      footer: canManageBilling && unbilledWork?.count > 0
+        ? '<button class="cs-button cs-priority-more" type="button" data-cs-open-unbilled-work>Review unbilled work</button>' : "",
     })}
     ${canManageBilling ? priorityLane({
       id: "invoice-drafts", label: "Invoice drafts to issue", source: invoiceDrafts,

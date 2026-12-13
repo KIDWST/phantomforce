@@ -40,9 +40,10 @@ const projectCalendarHandoff=process.argv.includes('--project-calendar-handoff')
 const calendarProjectDraft=process.argv.includes('--calendar-project-draft');
 const firstProjectStarts=process.argv.includes('--first-project-starts');
 const projectAccountingRoundTrip=process.argv.includes('--project-accounting-roundtrip');
+const unbilledWorkQueue=process.argv.includes('--unbilled-work-queue');
 const firstProjectMember={...scopes[0],key:'chicagoshots-member',orgRole:'member'};
 const firstProjectAdmin={...scopes[0],key:'chicagoshots-admin',orgRole:'admin'};
-const auditScopes=firstProjectStarts?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
+const auditScopes=firstProjectStarts||unbilledWorkQueue?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
 const releaseFirstProjectRecords=new Set();
 let firstProjectSource='ready';
 
@@ -318,6 +319,21 @@ const projectAccountingLedger=()=>({
   transactions:projectAccountingExpense?[projectAccountingExpense]:[],
 });
 const studioPrioritiesPath='/api/business-workspaces/chicagoshots/studio-priorities';
+const unbilledQueuePath='/api/business-workspaces/chicagoshots/unbilled-projects';
+const unbilledJobs=Array.from({length:23},(_,index)=>{
+  const completedOn=new Date(Date.UTC(2026,11,12-index)).toISOString().slice(0,10);
+  const title=index===0||index===3?'Synthetic same-title shoot':'Synthetic unbilled job '+(index+1);
+  const id='00000000-0000-4000-8000-000000000'+String(600+index);
+  return deliveryRecord(id,'project',title,{status:'complete',version:2,due:completedOn,completedOn,
+    customer:'Synthetic client '+(index+1),clientContactId:workflowClientId});
+});
+const recentlyBilledWork={...unbilledJobs[0],id:'00000000-0000-4000-8000-000000000699',
+  title:'Synthetic job with an invoice'};
+const unbilledTarget=unbilledJobs[3];
+const unbilledDraftId='synthetic-invoice-from-queue';
+let unbilledDraft=null, unbilledQueueState='current';
+const remainingUnbilled=()=>unbilledJobs.filter(row=>row.id!==
+  (unbilledQueueState==='target-removed'?unbilledTarget.id:unbilledDraft?.projectId));
 const deliveryQueueToday='2026-12-12', deliveryQueueThrough='2026-12-19';
 const deliveryQueueJob={...deliveryJob,customer:'Synthetic private project company'};
 const deliveryQueueParent={...deliveryQueueJob,id:otherDeliveryJobId};
@@ -435,6 +451,87 @@ const server=createServer((req,res)=>{
  const authorization=String(req.headers.authorization||'');
  const scope=auditScopes.find(candidate=>authorization==='Bearer synthetic-'+candidate.key)||scopes[1];
  const tenant=String(req.headers['x-phantomforce-business']||u.searchParams.get('tenant_id')||scope.tenant),entry={path:u.pathname,method:req.method,tenant,at:Date.now(),fixture:'unavailable'};calls.push(entry);
+ if(unbilledWorkQueue&&scope.tenant===workflowTenant&&tenant===workflowTenant){
+   const scoped=req.headers['x-phantomforce-business']===workflowTenant&&
+     req.headers['x-phantomforce-session']==='synthetic-'+scope.key;
+   const canManage=scope.orgRole!=='member';
+   const unavailable=()=>json(503,{ok:false,error:'synthetic_unbilled_source_unavailable'});
+   const forbidden=()=>json(403,{ok:false,error:'synthetic_unbilled_scope_required'});
+   if(u.pathname===studioPrioritiesPath&&req.method==='GET'){
+     if(!scoped)return forbidden();
+     entry.fixture='unbilled-priorities-read';
+     const all=remainingUnbilled(),empty={count:0,items:[]};
+     const preview=all.slice(0,3).map(({id,title,completedOn,customer})=>({id,title,completedOn,clientLabel:customer}));
+     return json(200,{ok:true,tenant_id:tenant,today:'2026-12-12',through:'2026-12-19',canManageBilling:canManage,
+       dueProjects:empty,dueDeliveries:empty,unbilledWork:canManage?{count:all.length,items:preview}:null,
+       invoiceDrafts:canManage?empty:null,overdueInvoices:canManage?empty:null});
+   }
+   if(u.pathname===unbilledQueuePath&&req.method==='GET'){
+     if(!canManage||!scoped)return forbidden();
+     entry.fixture='unbilled-queue-read';
+     entry.queueState=unbilledQueueState;
+     if(unbilledQueueState==='unavailable')return unavailable();
+     const projects=remainingUnbilled().map(({id,version})=>({id,version}));
+     if(unbilledQueueState==='stale')projects[3].version++;
+     const listed=unbilledQueueState==='empty'?[]:projects;
+     return json(200,{ok:true,tenant_id:tenant,projects:listed});
+   }
+   if(u.pathname===businessRecordsPath&&req.method==='GET'){
+     if(!scoped)return forbidden();
+     entry.fixture='unbilled-work-records-read';
+     return json(200,{ok:true,tenant_id:tenant,canManage,records:[recentlyBilledWork,...unbilledJobs]});
+   }
+   if(u.pathname==='/phantom-ai/ops/chicagoshots/studio'&&req.method==='GET'){
+     return json(200,{ok:true,tenant_id:tenant,crm:{summary:{contacts_total:1}},
+       inquiries:{new:0,total:0,recent:[]},approvals:{pending_total:0}});
+   }
+   if(u.pathname.startsWith('/api/business-workspaces/chicagoshots/projects/')&&u.pathname.endsWith('/finances')&&req.method==='GET'){
+     if(!canManage||!scoped)return forbidden();
+     const id=u.pathname.split('/').at(-2);
+     return json(200,{ok:true,tenant_id:tenant,project_id:id,today:'2026-12-12',
+       currency_totals:[],invoices:{count:0,items:[]},expenses:{count:0,items:[]}});
+   }
+   if(u.pathname==='/api/finance/ledger'&&req.method==='GET'){
+     if(!canManage||u.searchParams.get('tenant_id')!==tenant)return forbidden();
+     return json(200,{ok:true,tenant_id:tenant,document:{tenantId:tenant,version:1,transactions:[]}});
+   }
+   if(u.pathname==='/api/invoices'&&req.method==='GET'){
+     if(!canManage||!scoped||u.searchParams.get('tenant_id')!==tenant)return forbidden();
+     entry.fixture='unbilled-invoices-read';
+     return json(200,{ok:true,tenant_id:tenant,tenantId:tenant,version:unbilledDraft?2:1,invoices:unbilledDraft?[unbilledDraft]:[]});
+   }
+   if(u.pathname==='/api/invoices'&&req.method==='POST'){
+     if(!canManage||!scoped)return forbidden();
+     let raw='';
+     req.on('data',chunk=>{raw+=chunk;});
+     req.on('end',()=>{
+       try{
+         const body=JSON.parse(raw),draft=body.invoice;
+         assert.equal(body.tenant_id,tenant);
+         assert.match(body.idempotencyKey,/^[0-9a-f-]{36}$/u);
+         assert.equal(unbilledDraft,null,'A single explicit save reaches the fixture');
+         assert.equal(draft.projectId,unbilledTarget.id);
+         assert.equal(draft.clientContactId,workflowClientId);
+         assert.equal(draft.status,'draft');
+         assert.equal(draft.lineItems[0].description,'Synthetic unbilled work invoice');
+         assert.equal(draft.lineItems[0].unitPriceMinor,12500);
+         const lineItems=draft.lineItems.map(line=>({...line,amountMinor:line.unitPriceMinor*line.quantity}));
+         const subtotalMinor=lineItems.reduce((sum,line)=>sum+line.amountMinor,0);
+         const taxMinor=Math.round(subtotalMinor*draft.taxRatePct/100);
+         unbilledDraft={...draft,id:unbilledDraftId,number:'INV-UNBILLED',tenantId:tenant,lineItems,
+           subtotalMinor,taxMinor,totalMinor:subtotalMinor+taxMinor-draft.discountMinor,
+           source:'manual',updatedAt:'2026-12-12T14:00:00.000Z'};
+         entry.fixture='unbilled-explicit-draft-saved';
+         json(200,{ok:true,tenant_id:tenant,invoice:unbilledDraft,created:true,
+           document:{tenantId:tenant,version:2,invoices:[unbilledDraft]}});
+       }catch(error){
+         protocolErrors.push(error.message);
+         json(400,{ok:false,error:'synthetic_unbilled_invoice_fixture_error'});
+       }
+     });
+     return;
+   }
+ }
  if(projectAccountingRoundTrip&&scope===scopes[0]&&tenant===workflowTenant){
    const scoped=req.headers['x-phantomforce-business']===workflowTenant&&
      req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner';
@@ -973,7 +1070,7 @@ const server=createServer((req,res)=>{
            matchedAt:'2026-12-10T19:00:00Z',matchedBy:'synthetic'}},
      ]}});
  }
- if((operatingOverview||calendarProjectDraft)&&tenant===workflowTenant&&u.pathname==='/orgs/'+workflowTenant+'/crm'){
+ if((operatingOverview||calendarProjectDraft||unbilledWorkQueue)&&tenant===workflowTenant&&u.pathname==='/orgs/'+workflowTenant+'/crm'){
    return ok({ok:true,tenant_id:tenant,contacts:[{id:workflowClientId,ws:tenant,name:'Synthetic client',
      company:'Synthetic client company',organization:'Synthetic client company',status:'won',type:'client',
      crmStage:'Active Client',tags:[],value:0,updatedAt:'2026-12-12T18:00:00.000Z'}],settings:{}});
@@ -1861,7 +1958,7 @@ async function auditState(){return evaluate('(()=>{'+visibleCode+"const root=doc
 try{
  const profile=path.join(artifacts,'browser-profile');mkdirSync(profile);browser=spawn(chromePath,['--headless=new','--remote-debugging-port=0','--remote-allow-origins=*','--user-data-dir='+profile,'--disable-gpu','--disable-extensions','--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check','about:blank'],{windowsHide:true,stdio:'ignore'});const portFile=path.join(profile,'DevToolsActivePort');for(let i=0;i<100&&!existsSync(portFile);i++)await pause(80);assert.ok(existsSync(portFile));const debug='http://127.0.0.1:'+readFileSync(portFile,'utf8').split('\n')[0],target=await fetch(debug+'/json/new?about:blank',{method:'PUT'}).then(r=>r.json());cdp=connect(target.webSocketDebuggerUrl);await cdp.send('Page.enable');await cdp.send('Runtime.enable');await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*'}]});await cdp.send('Emulation.setEmulatedMedia',{features:[{name:'prefers-reduced-motion',value:'reduce'}]});
  const seed="(()=>{if(location.pathname!=='/app/index.html')return;const key=new URLSearchParams(location.search).get('auditScope'),scope="+JSON.stringify(auditScopes)+".find(s=>s.key===key);if(!scope)return;localStorage.clear();sessionStorage.clear();localStorage.setItem('pf.session.v3',JSON.stringify({role:'admin',name:'Isolated audit owner',label:'Synthetic workspace audit',ws:scope.tenant,sessionId:'synthetic-'+key,database:true,orgId:scope.tenant,orgRole:scope.orgRole||'owner',workspaceProfile:'business',businessProfile:scope.profile,isSuperAdmin:scope.operator,canManageAccess:scope.operator,memberships:[{orgId:scope.tenant,orgName:scope.operator?'PhantomForce':'ChicagoShots',role:scope.orgRole||'owner'}]}));sessionStorage.setItem('pf.live.sessionToken.v1','synthetic-'+key);window.__auditPrompts=[];window.prompt=message=>{__auditPrompts.push(String(message));return null};window.confirm=()=>false;window.open=()=>null;const realFetch=window.fetch.bind(window);window.fetch=(input,init)=>{const url=new URL(typeof input==='string'?input:input.url,location.href);if(url.origin!==location.origin)return Promise.resolve(new Response('{\"ok\":false}',{status:503,headers:{'content-type':'application/json'}}));return realFetch(input,init)};})();";
- await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff||calendarProjectDraft||projectAccountingRoundTrip)?`;(()=>{
+ await cdp.send('Page.addScriptToEvaluateOnNewDocument',{source:seed+((studioSchedule||operatingOverview||projectCalendarHandoff||calendarProjectDraft||projectAccountingRoundTrip||unbilledWorkQueue)?`;(()=>{
    const RealDate=window.Date, instant=RealDate.parse(${JSON.stringify(studioSchedule?scheduleClock:(projectCalendarHandoff||calendarProjectDraft)?handoffClock:'2026-12-13T05:30:00.000Z')});
    window.Date=new Proxy(RealDate,{
      apply:()=>new RealDate(instant).toString(),
@@ -2610,6 +2707,122 @@ try{
   assert.ok(calls.slice(before).filter(call=>call.path.includes('/project-booking')||call.path.includes('/project-handoff')||call.path==='/api/business-workspaces/records')
     .every(call=>call.method==='GET'),'Opening a saved request and its linked project only reads workspace records');
  }
+ if(unbilledWorkQueue)for(const width of [390,1440]){
+  const scope=scopes[0].key,member=firstProjectMember.key;
+  const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
+  const click=selector=>evaluate(node(selector)+'.click()');
+  const open=(identity,section)=>cdp.send('Page.navigate',{
+    url:origin+'/app/index.html?auditScope='+identity+'&unbilledWidth='+width+'#page/'+section,
+  });
+  const studio="location.hash==='#page/chicagoshots'";
+  const projects="location.hash==='#page/business-projects'";
+  const account="location.hash==='#page/money'";
+  const queueButton='[data-cs-open-unbilled-work]';
+  const preview='[data-cs-priority-lane=unbilled-work]';
+  const filter='[data-business-filter]';
+  const refresh='[data-business-reload]';
+  const worklist='[data-business-unbilled-work]';
+  const rows='[data-business-record]';
+  const queueActive=projects+'&&'+node(worklist)+'&&'+node(filter)+'?.value==="unbilled"';
+  const selected='[data-business-record-detail="'+unbilledTarget.id+'"]';
+  const editor='[data-invoice-composer] [data-invoice-draft]';
+  const targetRow='[data-select-business-record="'+unbilledTarget.id+'"]';
+  const before=calls.length,beforeErrors=pageErrors.length;
+  const financeWrites=()=>calls.slice(before).filter(call=>call.method!=='GET'&&
+    (call.path.startsWith('/api/invoices')||call.path.startsWith('/api/finance/')));
+  const currentRows=()=>evaluate('[...document.querySelectorAll('+JSON.stringify(rows)+')].map(row=>row.dataset.businessRecord)');
+  unbilledDraft=null;unbilledQueueState='current';
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await open(scope,'chicagoshots');
+  await until(studio+'&&'+node(queueButton),'Studio exposes the unbilled-work entry');
+  assert.equal(await evaluate(node(preview+' [data-cs-priority-count]')+'.textContent.trim()'),String(unbilledJobs.length));
+  assert.ok(await evaluate('!'+node(preview+' [data-cs-priority-project="'+unbilledTarget.id+'"]')),
+    'The fourth job is not in Studio’s compact preview');
+  await click(queueButton);
+  await until(queueActive+'&&'+node(targetRow),'The native Projects filter opens with the fourth job');
+  assert.deepEqual(await currentRows(),unbilledJobs.slice(0,20).map(row=>row.id));
+  assert.ok(await evaluate(node(worklist+' th:last-child')+'?.textContent.trim()==="Completed on"'));
+  assert.equal((await auditState()).overflow,0);
+  assert.ok(calls.slice(before).some(call=>call.fixture==='unbilled-queue-read'));
+  assert.ok(await evaluate(`(()=>{const table=document.querySelector('[data-business-unbilled-work] .business-record-table-wrap');
+    return table.scrollWidth<=table.clientWidth+1;})()`),'The project, client and completion columns fit together');
+  results.push({scope,width,route:'unbilled-worklist',health:'passed',screenshot:await capture('unbilled-worklist-'+width)});
+  await click('[data-business-page=next]');
+  await until(queueActive+'&&'+node('[data-business-record="'+unbilledJobs[22].id+'"]'),
+    'Pagination makes every verified job reachable');
+  assert.deepEqual(await currentRows(),unbilledJobs.slice(20).map(row=>row.id));
+  await click('[data-business-page=prev]');
+  await until(queueActive+'&&'+node(targetRow));
+
+  const worklistAlert=queueActive+'&&'+node(worklist+' [data-business-retry]')+'&&!'+node(rows);
+  for(const state of ['unavailable','stale']){
+    unbilledQueueState=state;
+    const beforeRefresh=calls.length;
+    await click(refresh);
+    await until(worklistAlert,'Unavailable or stale source evidence cannot look like empty or permit an invoice action');
+    assert.ok(calls.slice(beforeRefresh).some(call=>call.fixture==='unbilled-queue-read'&&call.queueState===state));
+    assert.ok(await evaluate('!'+node('[data-draft-project-invoice]')));
+    unbilledQueueState='current';
+    await click(worklist+' [data-business-retry]');
+    await until(queueActive+'&&'+node(targetRow),'Refreshing restores the verified queue');
+  }
+  unbilledQueueState='empty';
+  await click(refresh);
+  await until(queueActive+'&&'+node(worklist+' .business-empty')+
+    '?.textContent.includes("No completed projects without a linked invoice")&&!'+node(rows),
+    'A successfully checked empty queue has an empty state');
+  unbilledQueueState='current';
+  await click(refresh);
+  await until(queueActive+'&&'+node(targetRow));
+
+  await click(targetRow);
+  await until(queueActive+'&&'+node(selected));
+  unbilledQueueState='target-removed';
+  const beforeRemovedDraft=calls.length;
+  await click(selected+' [data-draft-project-invoice]');
+  await until(queueActive+'&&!'+node(targetRow)+'&&'+node('[data-business-hub]')+
+    '?.textContent.includes("This project is no longer in unbilled work")',
+    'When the project leaves the queue, Draft invoice refreshes the list without opening Accounting');
+  assert.ok(calls.slice(beforeRemovedDraft).some(call=>call.fixture==='unbilled-queue-read'));
+  assert.deepEqual(financeWrites(),[]);
+  unbilledQueueState='current';
+  await click(refresh);
+  await until(queueActive+'&&'+node(targetRow));
+  await click(targetRow);
+  await until(queueActive+'&&'+node(selected));
+  const beforeDraft=calls.length;
+  await click(selected+' [data-draft-project-invoice]');
+  const bound=node(editor+' [name=projectId]');
+  await until(account+'&&'+bound+'?.disabled&&'+bound+'?.value==='+JSON.stringify(unbilledTarget.id)+
+    '&&'+bound+'?.options[0]?.textContent==='+JSON.stringify(unbilledTarget.title),
+    'Draft invoice opens the native composer for the selected same-title fourth job');
+  assert.ok(calls.slice(beforeDraft).some(call=>call.fixture==='unbilled-invoices-read'));
+  assert.deepEqual(financeWrites(),[],'Opening the native composer is read-only');
+  await evaluate('(()=>{const form='+node(editor)+';form.querySelector("[name=description]").value="Synthetic unbilled work invoice";'+
+    'form.querySelector("[name=unitPrice]").value="125.00";for(const input of form.querySelectorAll("input"))'+
+    'input.dispatchEvent(new Event("input",{bubbles:true}));form.requestSubmit();})()');
+  await until(account+'&&'+node('[data-saved-invoice="'+unbilledDraftId+'"]')+'?.open',
+    'The explicit save records and displays the exact draft');
+  assert.deepEqual(financeWrites().map(call=>call.fixture),['unbilled-explicit-draft-saved']);
+  const beforeBack=calls.length;
+  await evaluate('history.back()');
+  await until(queueActive+'&&'+node('[data-business-record="'+unbilledJobs[20].id+'"]')+'&&!'+node(targetRow),
+    'Back keeps the unbilled filter, drops the now-invoiced job and pulls in the next row');
+  assert.ok(calls.slice(beforeBack).some(call=>call.fixture==='unbilled-queue-read'));
+  assert.deepEqual(await currentRows(),remainingUnbilled().slice(0,20).map(row=>row.id));
+  results.push({scope,width,route:'unbilled-after-draft',health:'passed',screenshot:await capture('unbilled-after-draft-'+width)});
+
+  const beforeMember=calls.length;
+  await open(member,'chicagoshots');
+  await until(studio+'&&'+node(preview)+'?.textContent.includes("Available to workspace owners and admins")',
+    'A member can see Studio without billing actions or counts');
+  assert.ok(await evaluate('!'+node(queueButton)));
+  await open(member,'business-projects');
+  await until(projects+'&&'+node('[data-business-hub][aria-busy=false]'));
+  assert.ok(await evaluate('!'+node(filter+' option[value=unbilled]')));
+  assert.ok(!calls.slice(beforeMember).some(call=>call.path===unbilledQueuePath));
+  assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+ }
  if(projectAccountingRoundTrip)for(const width of [390,1440]){
   const scope=scopes[0].key;
   const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
@@ -3186,7 +3399,7 @@ try{
   assert.ok(await evaluate('window.__legacyRouteBody===document.querySelector("[data-workspace-page-body]")'),'Legacy route normalization must not cause repeated remounts');
   const state=await auditState();assert.ok(state.bodyLength>60&&state.overflow===0);results.push({scope:scope.key,width,route:'legacy-bookings',destination:expected,health:'rendered',...state,screenshot:await capture(scope.key+'-'+width+'-legacy-bookings')});
  }
- if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip)for(const scope of inventory)for(const width of[1440,390]){
+ if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue)for(const scope of inventory)for(const width of[1440,390]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key});await until("!document.querySelector('[data-phantom]')?.hidden&&document.querySelectorAll('[data-nav-id]').length>0",'Shell did not open: '+scope.key);await pause(850);
   const nav=await evaluate("(()=>{const seen=new Set();return [...document.querySelectorAll('.sidebar [data-nav-id]')].filter(e=>!e.disabled&&!e.hasAttribute('aria-disabled')&&!seen.has(e.dataset.navId)&&seen.add(e.dataset.navId)).map(e=>({id:e.dataset.navId,label:e.textContent.trim()}));})()");writeFileSync(path.join(artifacts,scope.key+'-'+width+'-nav.json'),JSON.stringify(nav,null,2));console.log(JSON.stringify({progress:'inventory',scope:scope.key,width,routes:nav.map(n=>n.id),fixtureOnly:true}));
   for(const [index,item]of nav.entries()){
