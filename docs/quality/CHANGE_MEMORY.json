@@ -797,8 +797,18 @@
       "requiredPatterns": [
         {
           "file": "app/js/chicagoshots-dashboard.js",
-          "pattern": "function flip\\(button\\)[\\s\\S]*if \\(open\\) \\{\\s*if \\(loading\\) queuedSummaries\\.add\\(network\\);\\s*else void generate\\(network\\);",
-          "description": "Opening an eligible card requests its summary immediately or after the current report check."
+          "pattern": "function flip\\(button\\)[\\s\\S]*if \\(open\\) generate\\(network\\);[\\s\\S]*queuedSummaries\\.set\\(network[\\s\\S]*async function runSummaries",
+          "description": "Opening a card queues its selected chart immediately and the worker waits for the current report check."
+        },
+        {
+          "file": "app/js/chicagoshots-dashboard.js",
+          "pattern": "async function requestSummary[\\s\\S]*client\\.summary\\(social\\.connection\\.version, network, report\\.observedAt, selected\\)[\\s\\S]*await load\\(\\)[\\s\\S]*const latest = reportFor\\(network\\);[\\s\\S]*client\\.summary\\(social\\.connection\\.version, network, latest\\.observedAt, selected\\)",
+          "description": "The original selection can recover once using a verified replacement report for the open card."
+        },
+        {
+          "file": "server/src/connectors/metricool-summary.ts",
+          "pattern": "studioMeasures[\\s\\S]*const selectedId = metric[\\s\\S]*const measureIds = selectedId \\? \\[selectedId\\][\\s\\S]*METRICOOL_SUMMARY_NO_DATA",
+          "description": "Selected summaries use only the measured chart series validated by the server."
         }
       ],
       "forbiddenPatterns": [

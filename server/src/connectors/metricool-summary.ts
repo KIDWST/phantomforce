@@ -24,6 +24,15 @@ const reviewedByNetwork: Record<MetricoolNetwork, readonly MeasureId[]> = {
   youtube: ["YTEV02", "YTEV01"],
   tiktok: [],
 };
+export const STUDIO_SUMMARY_METRICS = ["views", "reach", "audience"] as const;
+type StudioSummaryMetric = typeof STUDIO_SUMMARY_METRICS[number];
+const studioMeasures: Record<MetricoolNetwork, Partial<Record<StudioSummaryMetric, MeasureId>>> = {
+  instagram: { views: "IGEV05", reach: "IGEV06", audience: "IGEV01" },
+  facebook: { views: "FBEV49", audience: "FBEV17" },
+  youtube: { views: "YTEV02", audience: "YTEV01" },
+  tiktok: {},
+};
+
 const experiments = {
   hook: "Test two opening hooks on the same format, then compare views after each post has had the same time to run.",
   format: "Test a short highlight against a longer edit of the same story. Keep the topic and posting time comparable.",
@@ -44,7 +53,8 @@ function dateLabel(value: string) {
   return formatDate.format(new Date(value + "T00:00:00Z"));
 }
 
-function observationText(label: string, basis: (typeof reviewedMeasures)[MeasureId]["basis"], points: Array<{ date: string; value: number | null }>) {
+function observationText(label: string, basis: (typeof reviewedMeasures)[MeasureId]["basis"],
+  points: Array<{ date: string; value: number | null }>, selectedMetric: boolean) {
   const numeric = points.flatMap(point => point.value === null ? [] : [{ date: point.date, value: point.value }]);
   const last = numeric.at(-1);
   if (!last) return null;
@@ -59,7 +69,7 @@ function observationText(label: string, basis: (typeof reviewedMeasures)[Measure
   const earlier = aggregate(earlierWeek);
   const latest = aggregate(latestWeek);
   const coverage = numeric.length;
-  const context = coverage === 14 ? "" : ` Metricool reported this measure on ${coverage} of 14 days.`;
+  const context = coverage === 14 && !selectedMetric ? "" : ` Metricool reported this measure on ${coverage} of 14 days.`;
   if (earlier !== null && latest !== null) {
     const measure = basis === "daily-average" ? `Average daily ${label.toLowerCase()}` : label;
     const earlierText = formatNumber.format(earlier);
@@ -69,11 +79,14 @@ function observationText(label: string, basis: (typeof reviewedMeasures)[Measure
     }
     return `${measure} went from ${earlierText} to ${latestText} between the two complete weeks.${context}`;
   }
-  return `The latest reported ${label.toLowerCase()} value was ${formatNumber.format(last.value)} on ${dateLabel(last.date)}.${context}`;
+  const unavailable = selectedMetric ? " A week-to-week comparison is unavailable." : "";
+  return `The latest reported ${label.toLowerCase()} value was ${formatNumber.format(last.value)} on ${dateLabel(last.date)}.${context}${unavailable}`;
 }
 
 /** Restrict model input to reviewed measures and verified daily observations. */
-export function metricoolSummaryEvidence(network: MetricoolNetwork, report: MetricoolReport) {
+export function metricoolSummaryEvidence(network: MetricoolNetwork, report: MetricoolReport, metric?: StudioSummaryMetric) {
+  const selectedId = metric === undefined ? undefined : studioMeasures[network][metric];
+  if (metric !== undefined && !selectedId) return [];
   const from = Date.parse(report.from + "T00:00:00Z");
   const to = Date.parse(report.to + "T00:00:00Z");
   if (network !== report.network || !Number.isFinite(from) || to - from !== 13 * day) return [];
@@ -87,15 +100,20 @@ export function metricoolSummaryEvidence(network: MetricoolNetwork, report: Metr
     if (typeof date !== "string" || !window.has(date) || rows.has(date)) return [];
     rows.set(date, row);
   }
-  return reviewedByNetwork[network].flatMap(id => {
+  const measureIds = selectedId ? [selectedId] : reviewedByNetwork[network];
+  return measureIds.flatMap(id => {
     const index = report.columns.findIndex(column => column.id === id);
     if (index === -1) return [];
+    if (selectedId && [...rows.values()].some(row => {
+      const value = row[index];
+      return value !== null && (typeof value !== "number" || !Number.isFinite(value) || Math.abs(value) > 1e15);
+    })) return [];
     const { label, basis } = reviewedMeasures[id];
     const points = dates.map(date => {
       const value = rows.get(date)?.[index];
       return { date, value: typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 1e15 ? value : null };
     });
-    const observation = observationText(label, basis, points);
+    const observation = observationText(label, basis, points, selectedId !== undefined);
     return observation ? [{ label, observation, points }] : [];
   });
 }
@@ -233,8 +251,8 @@ async function chooseObservation(
 
 export function createMetricoolSummaryProvider(fetcher: typeof fetch = fetch, startGuard = ensureLocalAiGuard) {
   let running = false;
-  return async (network: MetricoolNetwork, report: MetricoolReport, assertCurrent: CurrentReport) => {
-    const evidence = metricoolSummaryEvidence(network, report);
+  return async (network: MetricoolNetwork, report: MetricoolReport, assertCurrent: CurrentReport, metric?: StudioSummaryMetric) => {
+    const evidence = metricoolSummaryEvidence(network, report, metric);
     if (!evidence.length) throw new MetricoolSummaryError("METRICOOL_SUMMARY_NO_DATA");
     if (running) throw new MetricoolSummaryError("METRICOOL_SUMMARY_BUSY");
     running = true;

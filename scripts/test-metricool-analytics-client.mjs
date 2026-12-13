@@ -34,6 +34,32 @@ function fixture(handler) {
   equal(f.calls.length, 7, 'No report refresh, brand choice or extra polling is inferred'); f.client.destroy();
 }
 {
+  const f = fixture(), observedAt = '2026-12-03T12:00:00.000Z';
+  const reply = edits => envelope({ canManage: true, connection: { version: 4 },
+    summary: { network: 'instagram', observedAt, source: 'channel-report', method: 'ai', text: 'Measured chart.', ...edits } });
+  const metricResult = f.client.summary(4, 'instagram', observedAt, 'reach');
+  const call = f.calls.at(-1);
+  equal(call.url, '/api/business-workspaces/metricool/summary');
+  equal(call.options.method, 'POST');
+  equal(JSON.parse(call.options.body), { expectedVersion: 4, network: 'instagram', observedAt, metric: 'reach' });
+  call.resolve(response(reply({ metric: 'reach' })));
+  equal(await metricResult, { method: 'ai', text: 'Measured chart.', metric: 'reach' }, 'Metric-specific summaries verify the same selected chart in both directions');
+
+  for (const edited of [{ metric: 'views' }, {}, { metric: 'reach', observedAt: '2026-12-03T11:00:00.000Z' }]) {
+    const wrong = f.client.summary(4, 'instagram', observedAt, 'reach');
+    f.calls.at(-1).resolve(response(reply(edited)));
+    await rejects(wrong, /could not be verified/u);
+  }
+  const before = f.calls.length;
+  assert.throws(() => f.client.summary(4, 'instagram', observedAt, 'engagement'));
+  equal(f.calls.length, before, 'An unknown metric cannot reach the authorized summary endpoint');
+  const legacyResult = f.client.summary(4, 'instagram', observedAt);
+  equal(JSON.parse(f.calls.at(-1).options.body), { expectedVersion: 4, network: 'instagram', observedAt });
+  f.calls.at(-1).resolve(response(reply({ method: 'report' })));
+  equal(await legacyResult, { method: 'report', text: 'Measured chart.' }, 'Existing callers can still request an aggregate report summary');
+  f.client.destroy();
+}
+{
   const parsed = parseMetricoolAnalytics(ready()); equal(parsed.report.rows[0], ['<script>PRIVATE_BODY</script>', 0, null]); check(!Object.hasOwn(parsed, 'ignoredSecret'), 'Unknown response fields are not retained');
   check(Object.isFrozen(parsed) && Object.isFrozen(parsed.report.rows[0]), 'An issued parsed snapshot cannot be retargeted by later response mutation');
   const offset = ready(); offset.report.observedAt = '2026-12-03T14:00:00+02:00'; equal(parseMetricoolAnalytics(offset).report.observedAt, '2026-12-03T12:00:00.000Z', 'Observation timestamps are normalized before brand-calendar checks');

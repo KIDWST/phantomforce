@@ -1,5 +1,5 @@
-import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261212-335';
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261212-335';
+import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261212-336';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261212-336';
 
 const tenant = 'client-chicagoshots';
 const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -93,13 +93,16 @@ function chartMarkup(series, row) {
 
 function insightView(ability, result) {
   if (ability.allowed && ability.loading && !result) return { message: 'Checking the latest report…', action: '' };
-  if (!ability.hasData) return { message: 'A report with measured values is needed for an AI summary.', action: '' };
+  if (!ability.hasData) return { message: ability.hasReport
+    ? 'No saved ' + ability.metricLabel.toLowerCase() + ' measurements for this channel.'
+    : 'No saved channel report yet.', action: '' };
   if (!ability.allowed) return { message: 'AI summaries are available to workspace owners and administrators in PhantomForce.', action: '' };
   if (result?.text && result.method === 'report') return {
     heading: 'Report analysis', message: result.text, action: 'Try AI again', busy: ability.loading,
   };
   if (result?.text) return { message: result.text, action: '' };
   if (result?.pending) return { message: 'Preparing local AI and reading the report…', action: '' };
+  if (ability.queued) return { message: 'Waiting to analyze this chart…', action: '' };
   return {
     message: result?.error || 'The latest report is ready to analyze.',
     action: result?.error ? 'Try again' : 'Analyze latest report',
@@ -135,7 +138,7 @@ function card(network, report, row, metric, { failure, flipped, freshness, abili
   const freshnessLabel = freshness === 'refreshing' ? 'Syncing' : 'Recently synced';
   const freshnessMarkup = freshness ? '<small class="cs-growth-live" data-state="' + freshness +
     '"><span class="cs-growth-live-dot" aria-hidden="true"></span>' + freshnessLabel + '</small>' : '';
-  const evidence = report ? 'Channel metrics · ' + dayText(report.from) + '–' + dayText(report.to) : 'Channel metrics';
+  const evidence = escape(ability.metricLabel) + (report ? ' · ' + dayText(report.from) + '–' + dayText(report.to) : '');
   return '<article class="cs-growth-card" data-network="' + network + '" data-flipped="' + flipped + '"><header><div>' +
     '<h3>' + name + '</h3>' + (observed ? '<small>' + observed + '</small>' : '') +
     freshnessMarkup + '</div><button type="button" class="cs-growth-flip" data-cs-growth-flip="' + network +
@@ -183,7 +186,8 @@ export function mountChicagoShotsDashboard(root, options) {
   let disposed = false, loading = false, denied = false, metric = 'views', progress = '', feedback = '', failedRefresh = false;
   let social = null;
   const failures = new Map();
-  const flipped = new Set(), queuedSummaries = new Set(), summaries = new Map();
+  const flipped = new Set(), queuedSummaries = new Map(), summaries = new Map();
+  let reportLoad = null, summaryRunning = false;
   const current = () => !disposed && root.isConnected && isActive() && getTenant() === tenant &&
     getToken() === token && getSessionId() === sessionId && getIdentity() === identity;
   root.classList.add('cs-growth');
@@ -191,15 +195,20 @@ export function mountChicagoShotsDashboard(root, options) {
   const client = createMetricoolAnalyticsClient(clientOptions);
   const canRefresh = () => canContactProvider && social?.canManage &&
     Boolean(social.connection.selectedBrand) && !social.connection.pending;
+  const reportFor = network => social?.reports.find(report => report.network === network);
   const reportKey = report => report && social?.connection.selectedBrand
-    ? social.connection.selectedBrand.id + '/' + report.observedAt + '/' + report.from + '/' + report.to : '';
-  const summaryAbility = row => ({
+    ? [social.connection.selectedBrand.id, report.observedAt, report.from, report.to, report.timezone].join('/') : '';
+  const summaryKey = (network, selected) => network + '/' + selected;
+  const summaryAbility = (network, report, row, selected = metric) => ({
     allowed: canRefresh(),
-    hasData: Object.values(row?.trends || {}).some(series => series?.coverage > 0),
+    hasReport: Boolean(report),
+    hasData: row?.trends[selected]?.coverage > 0,
+    metricLabel: row?.trends[selected]?.label || metrics[selected],
+    queued: queuedSummaries.get(network)?.metric === selected,
     loading,
   });
-  function summaryFor(network, report) {
-    const result = summaries.get(network);
+  function summaryFor(network, report, selected = metric) {
+    const result = summaries.get(summaryKey(network, selected));
     return result?.key === reportKey(report) ? result : undefined;
   }
   function setSocial(next) {
@@ -209,9 +218,8 @@ export function mountChicagoShotsDashboard(root, options) {
       summaries.clear();
     }
     social = next;
-    for (const [network, request] of summaries) {
-      const report = next?.reports.find(item => item.network === network);
-      if (!canRefresh() || request.key !== reportKey(report)) summaries.delete(network);
+    for (const [key, request] of summaries) {
+      if (!canRefresh() || request.key !== reportKey(reportFor(request.network))) summaries.delete(key);
     }
   }
   const reportNeedsRefresh = (network, snapshot) => {
@@ -261,10 +269,10 @@ export function mountChicagoShotsDashboard(root, options) {
         const age = report ? now() - Date.parse(report.observedAt) : Infinity;
         const failure = failures.get(network);
         const freshness = progress === network && !failure ? 'refreshing'
-          : age >= 0 && age < oneDay && !failure && !failedRefresh ? 'fresh' : '';
+          : age >= 0 && age < oneDay && projection?.trends[metric]?.coverage && !failure && !failedRefresh ? 'fresh' : '';
         return card(network, report, projection, metric, {
           failure, freshness, flipped: flipped.has(network),
-          ability: summaryAbility(projection), result: summaryFor(network, report),
+          ability: summaryAbility(network, report, projection), result: summaryFor(network, report),
         });
       }).join('') + '</div>'
         : '<p class="cs-growth-empty" role="status">' + escape(growthStatus(social?.connection, loading, denied)) + '</p>');
@@ -276,9 +284,11 @@ export function mountChicagoShotsDashboard(root, options) {
         root.querySelector('[data-cs-growth-refresh]')?.focus({ preventScroll: true });
     };
     root.querySelectorAll('[data-cs-growth-metric]').forEach(button => button.onclick = () => {
-      if (!current()) return;
+      if (!current() || metric === button.dataset.csGrowthMetric) return;
       metric = button.dataset.csGrowthMetric;
+      queuedSummaries.clear();
       paint();
+      for (const network of flipped) generate(network);
     });
     root.querySelectorAll('[data-cs-growth-flip]').forEach(button => button.onclick = () => flip(button));
     root.querySelectorAll('[data-cs-growth-generate]').forEach(button => {
@@ -317,10 +327,7 @@ export function mountChicagoShotsDashboard(root, options) {
       if (inactive) face.setAttribute('aria-hidden', 'true');
       else face.removeAttribute('aria-hidden');
     }
-    if (open) {
-      if (loading) queuedSummaries.add(network);
-      else void generate(network);
-    }
+    if (open) generate(network);
   }
 
   function updateInsight(network, view) {
@@ -337,47 +344,94 @@ export function mountChicagoShotsDashboard(root, options) {
     if (moveFocus) status.focus({ preventScroll: true });
   }
 
-  async function requestSummary(network, report, pending) {
+  function repaintInsight(network) {
+    if (!current() || !flipped.has(network)) return;
+    const report = reportFor(network);
+    updateInsight(network, insightView(summaryAbility(network, report, dashboardMetricoolGrowth(report)), summaryFor(network, report)));
+  }
+
+  async function requestSummary(network, report, result, key) {
+    const selected = result.metric;
+    const brandId = social.connection.selectedBrand.id;
+    const openIntent = () => current() && canRefresh() && flipped.has(network) && metric === selected &&
+      social.connection.selectedBrand.id === brandId;
     try {
-      return await client.summary(social.connection.version, network, report.observedAt);
+      return await client.summary(social.connection.version, network, report.observedAt, selected);
     } catch (error) {
-      if (error?.status !== 409 || loading || !current() || summaries.get(network) !== pending) throw error;
+      if (error?.status !== 409) throw error;
+      if (!openIntent()) return;
       await load();
-      if (!current() || !canRefresh() || summaries.get(network) !== pending) return;
-      return client.summary(social.connection.version, network, report.observedAt);
+      if (!openIntent()) return;
+      const latest = reportFor(network);
+      if (!summaryAbility(network, latest, dashboardMetricoolGrowth(latest), selected).hasData) return;
+      result.key = reportKey(latest);
+      summaries.set(key, result);
+      repaintInsight(network);
+      return client.summary(social.connection.version, network, latest.observedAt, selected);
     }
   }
 
-  async function generate(network, { retry = false } = {}) {
-    if (!current() || !flipped.has(network) || !canRefresh() || loading) return;
-    const report = social.reports.find(item => item.network === network);
-    const ability = summaryAbility(dashboardMetricoolGrowth(report));
-    const prior = summaryFor(network, report);
-    if (!ability.hasData || prior?.pending || prior?.method === 'ai' || prior && !retry) return;
-    const result = { key: reportKey(report), pending: true };
-    summaries.set(network, result);
-    updateInsight(network, insightView(ability, result));
+  function generate(network, { retry = false } = {}) {
+    if (!current() || !flipped.has(network) || !canRefresh()) return;
+    const report = reportFor(network), prior = summaryFor(network, report);
+    if (prior?.pending || prior?.method === 'ai' || (prior && !retry)) return;
+    if (!loading && !summaryAbility(network, report, dashboardMetricoolGrowth(report)).hasData) return;
+    queuedSummaries.set(network, { metric, retry });
+    repaintInsight(network);
+    void runSummaries();
+  }
+
+  async function runSummaries() {
+    if (summaryRunning || loading || !current()) return;
+    summaryRunning = true;
     try {
-      const summary = await requestSummary(network, report, result);
-      Object.assign(result, summary);
-    } catch (error) {
-      if (!current()) return;
-      if (error?.status === 401 || error?.status === 403) {
-        setSocial(null);
-        denied = true;
-        paint();
-      } else if (error?.name !== 'AbortError') {
-        result.error = summaryError(error?.status ?? error?.code);
+      for (const [network, intent] of queuedSummaries) {
+        if (loading || !current()) break;
+        queuedSummaries.delete(network);
+        if (!flipped.has(network) || !canRefresh() || intent.metric !== metric) continue;
+        const report = reportFor(network);
+        const ability = summaryAbility(network, report, dashboardMetricoolGrowth(report));
+        const prior = summaryFor(network, report);
+        if (!ability.hasData || prior?.method === 'ai' || (prior && !intent.retry)) {
+          repaintInsight(network);
+          continue;
+        }
+        const key = summaryKey(network, intent.metric);
+        const result = { network, metric: intent.metric, key: reportKey(report), pending: true };
+        summaries.set(key, result);
+        repaintInsight(network);
+        try {
+          const summary = await requestSummary(network, report, result, key);
+          if (summary) Object.assign(result, summary);
+        } catch (error) {
+          if (!current()) break;
+          if (error?.status === 401 || error?.status === 403) {
+            setSocial(null);
+            denied = true;
+            paint();
+          } else if (error?.name !== 'AbortError') result.error = summaryError(error?.status ?? error?.code);
+        } finally {
+          result.pending = false;
+          if (summaries.get(key) === result && !result.method && !result.error) summaries.delete(key);
+          repaintInsight(network);
+        }
       }
     } finally {
-      result.pending = false;
-      if (current() && summaries.get(network) === result) {
-        updateInsight(network, insightView({ ...ability, loading }, result));
-      }
+      summaryRunning = false;
     }
   }
 
-  async function load({ refresh = false, hydrate = false } = {}) {
+  function load(options) {
+    if (reportLoad) return reportLoad;
+    if (!current() || denied) return Promise.resolve();
+    reportLoad = readReports(options).finally(() => {
+      reportLoad = null;
+      void runSummaries();
+    });
+    return reportLoad;
+  }
+
+  async function readReports({ refresh = false, hydrate = false } = {}) {
     if (loading || denied || !current()) return;
     loading = true;
     feedback = '';
@@ -415,10 +469,6 @@ export function mountChicagoShotsDashboard(root, options) {
       loading = false;
       progress = '';
       paint();
-      for (const network of queuedSummaries) {
-        queuedSummaries.delete(network);
-        void generate(network);
-      }
     }
   }
 

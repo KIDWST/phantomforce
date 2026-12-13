@@ -30,20 +30,28 @@ const oldStamp = '2026-12-12T17:00:00.000Z';
 const newStamp = '2026-12-12T19:00:00.000Z';
 const flags = new URL(location.href).searchParams;
 const sparse = flags.has('sparse');
+const chartMetrics = flags.has('chart-metrics');
 const canManage = !flags.has('readonly');
 const networks = sparse ? ['instagram', 'facebook', 'youtube'] : ['instagram', 'facebook'];
 function buildReport(network, observedAt = oldStamp) {
   const id = { instagram: 'IGEV05', facebook: 'FBEV49' }[network];
+  const hasChartMetrics = chartMetrics && network === 'instagram';
   return {
     network, from: '2026-11-28', to: '2026-12-11', observedAt, partial: false,
-    columns: [{ id: 'date', label: 'Date' }, { id, label: 'Views' }],
+    columns: [{ id: 'date', label: 'Date' }, { id, label: 'Views' }, ...(hasChartMetrics
+      ? [{ id: 'IGEV06', label: 'Reach' }, { id: 'IGEV01', label: 'Followers' }] : [])],
     rows: Array.from({ length: 14 }, (_, index) => [
       new Date(Date.UTC(2026, 10, 28 + index)).toISOString().slice(0, 10), index < 7 ? 24 : 30,
+      ...(hasChartMetrics ? [index < 7 ? 200 : 100, 0] : []),
     ]),
   };
 }
 let reports = [buildReport('instagram'), buildReport('facebook', sparse ? '2026-12-09T17:00:00.000Z' : oldStamp)];
 const qa = window.qa = { calls: [], version: 12, tenant, holdInstagramRefresh: false, releaseRefresh: null, pending: [] };
+qa.republishReport = network => {
+  qa.version++;
+  reports = reports.map(report => report.network === network ? buildReport(network, newStamp) : report);
+};
 function snapshot() {
   return { ok: true, tenant_id: tenant, canManage, connection: {
     state: 'ready', version: qa.version, brands: [brand], selectedBrand: brand,
@@ -77,13 +85,14 @@ qa.controller = mountChicagoShotsDashboard(document.querySelector('#mount'), {
       return Response.json(snapshot());
     }
     if (url === prefix + '/summary') {
-      const { network, observedAt } = body;
+      const { network, observedAt, metric } = body;
       const version = qa.version;
       return new Promise(resolve => qa.pending.push({
         signal, finish(text, overrides = {}) {
           resolve(Response.json({ ok: true, tenant_id: tenant, canManage: true, connection: { version },
-            summary: { network, observedAt, text, source: 'channel-report', method: 'ai', ...overrides } }));
+            summary: { network, observedAt, text, source: 'channel-report', method: 'ai', ...(metric ? { metric } : {}), ...overrides } }));
         },
+        refuse(status) { resolve(Response.json({ ok: false }, { status })); },
       }));
     }
     return Response.json({ ok: false }, { status: 404 });
@@ -230,7 +239,7 @@ try {
     await evaluate('flip().click(); flip().click()');
     await check('summaryCalls().length === 1 && qa.pending.length === 1', 'Reopening a pending summary reuses its request.');
     await check(`JSON.stringify(summaryCalls()[0].body) === JSON.stringify({
-        expectedVersion: 12, network: 'instagram', observedAt: '2026-12-12T17:00:00.000Z'
+        expectedVersion: 12, network: 'instagram', observedAt: '2026-12-12T17:00:00.000Z', metric: 'views'
       }) && summaryCalls()[0].method === 'POST'`, 'The request sends only the saved report reference.');
     await evaluate(`qa.pending[0].finish('Instagram views rose in the fixture <img src=x onerror=window.injected=true>.')`);
     await until('summary()?.textContent.includes("Instagram views rose")', 'The summary appeared on the Instagram back.');
@@ -286,6 +295,62 @@ try {
   await evaluate("qa.pending[0].finish('AI summary recovered after a report check.')");
   await until('summary()?.textContent.includes("AI summary recovered after a report check")', 'The recovered summary appears on the same card.');
 
+  await visit(390, true, '?changed-report-retry');
+  await evaluate('qa.republishReport("instagram"); flip().click()');
+  await until('qa.pending.length === 1 && summaryCalls().length === 2', 'The original click recovers when a 409 proves a different saved report.');
+  await check(`summaryCalls()[1].body.expectedVersion === 13 &&
+    summaryCalls()[1].body.observedAt === '2026-12-12T19:00:00.000Z' &&
+    summaryCalls()[1].body.network === 'instagram' && summaryCalls()[1].body.metric === 'views' &&
+    qa.calls.filter(row=>row.method==='GET').length === 2 &&
+    !qa.calls.some(row=>row.url.endsWith('/refresh')) && card().dataset.flipped === 'true'`,
+    'Conflict recovery uses the current saved report for the same card and metric without refreshing a provider.');
+  await evaluate('qa.pending[0].finish("Views from the newly saved report.")');
+  await until('summary()?.textContent.includes("Views from the newly saved report")', 'One click produces the recovered current-report summary.');
+
+  await visit(1440, false, '?bounded-report-retry');
+  await evaluate('qa.republishReport("instagram"); flip().click()');
+  await until('qa.pending.length === 1 && summaryCalls().length === 2', 'A version conflict starts one fresh report request.');
+  await evaluate('qa.pending[0].refuse(409)');
+  await until('generate() && !generate().hidden && generate().textContent === "Try again"', 'A second conflict shows an explicit retry.');
+  await check('summaryCalls().length === 2 && qa.calls.filter(row=>row.method==="GET").length === 2',
+    'An automatic summary retry is bounded to one saved-report recheck.');
+
+  await visit(390, true, '?chart-metrics');
+  const chartMetric = key => `document.querySelector('[data-cs-growth-metric="${key}"]')`;
+  await evaluate('flip().click()');
+  await until('qa.pending.length === 1 && summaryCalls()[0].body.metric === "views"', 'Opening the Views face starts its exact metric summary.');
+  await evaluate(`${chartMetric('reach')}.click(); ${chartMetric('audience')}.click()`);
+  await check(`${chartMetric('audience')}.getAttribute('aria-pressed') === 'true' && summaryCalls().length === 1`,
+    'Changing an open chart twice waits for the running request and keeps only the current metric.');
+  await evaluate('qa.pending[0].finish("Earlier Views result must never paint on Audience.")');
+  await until('qa.pending.length === 2 && summaryCalls()[1].body.metric === "audience"', 'Zero-valued follower observations qualify for the queued Audience summary.');
+  await check('!summary().textContent.includes("Earlier Views result") && summaryCalls().length === 2',
+    'An earlier metric response does not appear on the open Audience card, and the superseded Reach request is dropped.');
+  await evaluate('qa.pending[1].finish("Measured followers stayed at zero.")');
+  await until('summary()?.textContent.includes("Measured followers stayed at zero")', 'The selected zero-valued metric keeps its own summary.');
+  await evaluate('flip().click(); flip().click()');
+  await check('summary().textContent.includes("Measured followers stayed at zero") && summaryCalls().length === 2',
+    'Reopening the same report and metric reuses its own result.');
+  await evaluate(`${chartMetric('reach')}.click()`);
+  await until('qa.pending.length === 3 && summaryCalls()[2].body.metric === "reach"', 'Selecting Reach on an open back generates its separate analysis.');
+  await evaluate('qa.pending[2].finish("Average daily reach fell from 200 to 100.")');
+  await until('summary()?.textContent.includes("Average daily reach fell")', 'Reach shows its result independently of Views and Audience.');
+  await evaluate('flip("facebook").click()');
+  await check('summaryCalls().length === 3 && /No saved reach measurements for this channel/i.test(summary("facebook").textContent) && generate("facebook").hidden',
+    'The selected metric has no measured Reach for Facebook and never borrows its available Views evidence.');
+
+  await visit(1440, false, '?serial-cards');
+  await evaluate('flip("instagram").click(); flip("facebook").click()');
+  await until('qa.pending.length === 1', 'Opening two cards starts one local inference.');
+  await check('card("facebook").dataset.flipped === "true" && summaryCalls().length === 1',
+    'The second open card waits in the serial summary queue and makes no overlapping request.');
+  await evaluate('qa.pending[0].finish("Instagram summary completed.")');
+  await until('qa.pending.length === 2 && summaryCalls()[1].body.network === "facebook"', 'The waiting card automatically starts once the provider lane is free.');
+  await evaluate('qa.pending[1].finish("Facebook summary completed.")');
+  await until('summary("facebook").textContent.includes("Facebook summary completed") && summary("instagram").textContent.includes("Instagram summary completed")',
+    'Both one-click requests appear only on their respective cards.');
+  await check('summaryCalls().length === 2', 'The serial queue generates one request per open chart.');
+
   await visit(1440, false, '?open-during-refresh');
   await evaluate(`qa.holdInstagramRefresh = true; document.querySelector('[data-cs-growth-refresh]').click()`);
   await until('typeof qa.releaseRefresh === "function"', 'Instagram refresh started from a closed card.');
@@ -301,7 +366,7 @@ try {
   await check(`card('instagram').querySelector('.cs-growth-live[data-state=fresh]') &&
     !card('facebook').querySelector('.cs-growth-live') && !card('youtube').querySelector('.cs-growth-live')`, 'Stale and missing reports have no activity badge.');
   await evaluate('flip("youtube").click()');
-  await check('(!generate("youtube") || generate("youtube").hidden) && summary("youtube").textContent.includes("measured values") && !summaryCalls().length', 'An empty report explains the data requirement.');
+  await check('(!generate("youtube") || generate("youtube").hidden) && summary("youtube").textContent.includes("No saved channel report yet") && !summaryCalls().length', 'A missing report explains the data requirement.');
   await visit(390, true, '?readonly');
   await evaluate('flip().click()');
   await check('(!generate() || generate().hidden) && summary().textContent.includes("owners and administrators") && !summaryCalls().length', 'Read-only workspace members cannot initiate generation.');

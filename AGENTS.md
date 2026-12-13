@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - Studio analysis follows the selected chart (build336).** One click starts the saved Views, Reach or Audience summary. If the same channel report refreshes during analysis, Studio checks it and retries the same selection once. Missing measurements stay explicit.
+
 - **December 12, 2026 - Audited ChicagoShots invoice voids (build335).** Owners and admins can record a reason and actual Chicago void date for draft and issued invoices. Matched payments block the action. The original invoice and job link stay in history, and a saved void can be confirmed by retrying its original request.
 
 - **December 12, 2026 - Download ChicagoShots job Accounting ZIP (build334).** Project finances exports exact job invoices, matched payments, linked costs and original receipts through today or over a selected date range. Accounting CSVs carry saved invoice, job and client associations.

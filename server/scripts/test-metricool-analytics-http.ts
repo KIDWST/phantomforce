@@ -8,6 +8,32 @@ import type { AccessSession } from "../src/access/session.js";
 import { registerMetricoolAnalyticsRoutes } from "../src/business-workspaces/metricool-routes.js";
 import { METRICOOL_MCP_CALLBACK_URI, createMetricoolMcpClient, MetricoolMcpError, type MetricoolReadTool } from "../src/connectors/metricool-mcp-client.js";
 import { parseMetricoolAnalytics } from "../../app/js/metricool-analytics.js";
+import { metricoolSummaryEvidence } from "../src/connectors/metricool-summary.js";
+
+const day = 86_400_000;
+const start = Date.parse("2026-11-19T00:00:00Z");
+const complete = {
+  network: "instagram", from: "2026-11-19", to: "2026-12-02", observedAt: "2026-12-03T18:00:00.000Z", partial: false,
+  columns: [{ id: "date", label: "Date" }, { id: "IGEV05", label: "Views" }, { id: "IGEV06", label: "Reach" }],
+  rows: Array.from({ length: 14 }, (_, index) =>
+    [new Date(start + index * day).toISOString().slice(0, 10), 444, index < 7 ? 10 : 20]),
+};
+assert.deepEqual(metricoolSummaryEvidence("instagram", complete, "reach").map(row => row.observation), [
+  "Average daily reach went from 10 to 20 between the two complete weeks. Metricool reported this measure on 14 of 14 days.",
+]);
+assert.deepEqual(metricoolSummaryEvidence("instagram", complete, "audience"), []);
+assert.deepEqual(metricoolSummaryEvidence("instagram", { ...complete, rows: [
+  ["2026-11-19", 444, -1], ["2026-11-20", 445, null],
+] }, "reach"), [], "Negative values and null do not establish a chart observation.");
+assert.deepEqual(metricoolSummaryEvidence("instagram", { ...complete, rows: [
+  ["2026-11-19", 444, "20"], ["2026-11-20", 445, 20],
+] }, "reach"), [], "An unverified numeric string invalidates the selected chart.");
+assert.deepEqual(metricoolSummaryEvidence("instagram", { ...complete, rows: [
+  ["2026-11-19", 444, 20], ["2026-11-19", 445, 0],
+] }, "reach"), [], "Duplicate reported days do not produce a summary.");
+assert.deepEqual(metricoolSummaryEvidence("facebook", { ...complete, network: "facebook",
+  columns: [{ id: "date", label: "Date" }, { id: "FBEV22", label: "Reel views" }, { id: "FBEV17", label: "Followers" }],
+}, "views"), [], "Facebook Reels is not a substitute for the Views chart.");
 
 const root = await mkdtemp(join(tmpdir(), "phantomforce-metricool-http-")), at = Date.parse("2026-12-03T18:00:00Z");
 let role: "owner" | "member" = "owner", live = true, sessionId = "synthetic-metricool-session-one", legacy = false, entitlement = true, revokeAfterData = false;
@@ -33,17 +59,22 @@ const client = {
         if (request.name === "get_available_metrics") { const network = String(request.arguments.network), prefix = ({ instagram: "IG", facebook: "FB", youtube: "YT" } as Record<string, string>)[network]; assert(prefix); return { content: [], structuredContent: [
           { fieldId: prefix + "EV01", metricLabel: "Followers", metricName: "followers", network, dataAggregation: "LAST" },
           { fieldId: prefix + "EV05", metricLabel: "Views", metricName: "views", network, dataAggregation: "SUM" },
+          ...(network === "instagram" ? [{ fieldId: "IGEV06", metricLabel: "Reach", metricName: "reach", network, dataAggregation: "AVG" }] : []),
           { fieldId: prefix + "EV07", metricLabel: "Deprecated: Profile Views", metricName: "profileViews", network, dataAggregation: "SUM" },
         ] }; }
         assert.equal(request.name, "get_analytics_data"); savedArguments = request.arguments;
         if (failYoutube && (request.arguments.metrics as string[])[0]!.startsWith("YT")) throw new MetricoolMcpError("METRICOOL_UNAVAILABLE");
         if (revokeAfterData) live = false;
-        return { content: [{ type: "text", text: '{"rows":[["0.0","2.0","20261202"],[null,null,"20261201"]]}' }] };
+        const instagram = (request.arguments.metrics as string[]).includes("IGEV06");
+        const rows = instagram ? [["0.0", "2.0", "0.0", "20261202"], [null, null, null, "20261201"]]
+          : [["0.0", "2.0", "20261202"], [null, null, "20261201"]];
+        return { content: [{ type: "text", text: JSON.stringify({ rows }) }] };
       }, close() { closes++; },
     };
   },
 } as unknown as ReturnType<typeof createMetricoolMcpClient>;
 let localAvailable = true, invalidLocalAnswer = false, revokeAfterSummary = false;
+let exactChartObservation: string | null = null;
 let summaryInferences = 0, modelChecks = 0, guardStarts = 0;
 let guardState: "ready" | "missing" | "paused" = "ready";
 let waitForModel: Promise<void> | null = null, modelEntered: (() => void) | null = null;
@@ -71,7 +102,11 @@ const summaryFetcher: typeof fetch = async (url, init) => {
   assert(!/fixture-access-private|fixture-refresh-private|synthetic-ig|synthetic-metricool-owner|ChicagoShots/u.test(String(init?.body)));
   const proof = JSON.parse(payload.messages[1].content);
   assert.equal(proof.network, "instagram");
-  assert(proof.observations.includes("The latest reported views value was 2 on Dec 2. Metricool reported this measure on 1 of 14 days."));
+  if (exactChartObservation === null) {
+    assert(proof.observations.includes("The latest reported views value was 2 on Dec 2. Metricool reported this measure on 1 of 14 days."));
+  } else {
+    assert.deepEqual(proof.observations, [exactChartObservation], "Only the selected verified chart reaches the model.");
+  }
   assert(!Object.hasOwn(proof, "evidence"), "The picker only receives the verified, compact observations");
   modelEntered?.();
   await waitForModel;
@@ -115,8 +150,8 @@ const staleVersion = body.connection.version;
 response = await post("/refresh", { expectedVersion: body.connection.version, network: "instagram" }); assert.equal(response.statusCode, 200, response.body); body = response.json();
 assert.equal(body.connection.state, "ready"); assert.equal(body.report.from, "2026-11-19"); assert.equal(body.report.to, "2026-12-02");
 assert.equal(parseMetricoolAnalytics(body).report.timezone, "America/Chicago", "Actual HTTP DTO satisfies the real browser parser");
-assert.deepEqual(body.report.rows, [["2026-12-01", null, null], ["2026-12-02", 0, 2]]); assert.equal(body.report.timezone, "America/Chicago");
-assert.equal(savedArguments.brandId, "42"); assert.deepEqual(savedArguments.metrics, ["IGEV01", "IGEV05"]);
+assert.deepEqual(body.report.rows, [["2026-12-01", null, null, null], ["2026-12-02", 0, 2, 0]]); assert.equal(body.report.timezone, "America/Chicago");
+assert.equal(savedArguments.brandId, "42"); assert.deepEqual(savedArguments.metrics, ["IGEV01", "IGEV05", "IGEV06"]);
 assert.equal(savedArguments.from, "2026-11-19T00:00:00-06:00"); assert.equal(savedArguments.to, "2026-12-02T23:59:59-06:00");
 assert(!/fixture-access-private|fixture-refresh-private|codeVerifier|synthetic-one-use-code/u.test(response.body));
 assert.equal(response.headers["cache-control"], "private, no-store");
@@ -185,16 +220,54 @@ revokeAfterSummary = false;
 assert.equal(calls, metricoolCallsBeforeSummary, "Report summaries only read saved Metricool data");
 assert.equal((await get()).json().connection.version, summaryRequest.expectedVersion, "Report summaries preserve the exact custody version");
 
+const reachRequest = { ...summaryRequest, metric: "reach" };
+const reachObservation = "The latest reported reach value was 0 on Dec 2. Metricool reported this measure on 1 of 14 days. A week-to-week comparison is unavailable.";
+exactChartObservation = reachObservation;
+const reachSummary = await post("/summary", reachRequest);
+assert.equal(reachSummary.statusCode, 200, reachSummary.body);
+assert.deepEqual(reachSummary.json().summary, {
+  network: "instagram", observedAt: body.report.observedAt, source: "channel-report", metric: "reach", method: "ai",
+  text: reachObservation + " Track a few more comparable uploads and review their individual results before repeating a format.",
+});
+exactChartObservation = null;
+localAvailable = false;
+const selectedFallback = await post("/summary", { ...summaryRequest, metric: "audience" });
+assert.equal(selectedFallback.statusCode, 200);
+assert.deepEqual(selectedFallback.json().summary, {
+  network: "instagram", observedAt: body.report.observedAt, source: "channel-report", metric: "audience", method: "report",
+  text: "The latest reported followers value was 0 on Dec 2. Metricool reported this measure on 1 of 14 days. A week-to-week comparison is unavailable.",
+});
+localAvailable = true;
+const aiBeforeRejections = { modelChecks, summaryInferences, guardStarts };
+assert.equal((await post("/summary", { ...reachRequest, metric: "IGEV06" })).statusCode, 400);
+assert.equal((await post("/summary", { ...reachRequest, points: [{ date: "2026-12-02", value: 9000 }] })).statusCode, 400);
+assert.equal((await post("/summary", { ...reachRequest, expectedVersion: staleVersion })).statusCode, 409);
+assert.equal((await post("/summary", { ...reachRequest, observedAt: "2026-12-03T17:00:00.000Z" })).statusCode, 409);
+assert.equal((await post("/summary", reachRequest, { authorization: "" })).statusCode, 401);
+assert.deepEqual({ modelChecks, summaryInferences, guardStarts }, aiBeforeRejections);
+assert.equal(calls, metricoolCallsBeforeSummary, "Selected summaries and rejects read only the saved report");
+
 const afterRefresh = calls; assert.equal((await post("/refresh", { expectedVersion: staleVersion, network: "instagram" })).statusCode, 409); assert.equal(calls, afterRefresh);
 response = await post("/refresh", { expectedVersion: body.connection.version, network: "facebook" }); assert.equal(response.statusCode, 200, response.body); body = response.json();
 assert.deepEqual(body.reports.map((report: { network: string }) => report.network), ["instagram", "facebook"]);
 assert.equal(body.report.network, "facebook"); assert.equal(parseMetricoolAnalytics(body).reports.length, 2);
+const aiBeforeNoData = { modelChecks, summaryInferences, guardStarts };
+guardState = "missing";
+for (const metric of ["views", "reach"]) {
+  const noData = await post("/summary", { expectedVersion: body.connection.version, network: "facebook", observedAt: body.report.observedAt, metric });
+  assert.equal(noData.statusCode, 422);
+  assert.equal(noData.json().code, "METRICOOL_SUMMARY_NO_DATA");
+}
+assert.deepEqual({ modelChecks, summaryInferences, guardStarts }, aiBeforeNoData, "Absent or unsupported selected charts never touch local AI.");
+guardState = "ready";
 response = await post("/refresh", { expectedVersion: body.connection.version, network: "tiktok" }); assert.equal(response.statusCode, 400);
 body = (await get()).json(); assert.equal(body.reports.length, 2, "Unconnected network cannot overwrite saved siblings");
 failYoutube = true; response = await post("/refresh", { expectedVersion: body.connection.version, network: "youtube" }); assert.equal(response.statusCode, 503); failYoutube = false;
 body = (await get()).json(); assert.deepEqual(body.reports.map((report: { network: string }) => report.network), ["instagram", "facebook"], "Failed network preserves other stored reports after an actual HTTP reload");
 revokeAfterData = true; response = await post("/refresh", { expectedVersion: body.connection.version, network: "instagram" }); assert.equal(response.statusCode, 403); assert(!response.body.includes('"rows"'));
-live = true; revokeAfterData = false; response = await get(); assert.equal(response.statusCode, 200); body = response.json(); assert.deepEqual(body.report.rows, [["2026-12-01", null, null], ["2026-12-02", 0, 2]]);
+live = true; revokeAfterData = false; response = await get(); assert.equal(response.statusCode, 200); body = response.json();
+assert.deepEqual(body.reports.find((report: { network: string }) => report.network === "instagram")?.rows,
+  [["2026-12-01", null, null, null], ["2026-12-02", 0, 2, 0]], "Failed refresh preserves the saved Instagram report.");
 response = await post("/disconnect", { expectedVersion: body.connection.version }); assert.equal(response.statusCode, 200); body = response.json(); assert.equal(body.connection.state, "disconnected"); assert.equal(body.report, null); assert.deepEqual(body.reports, []); assert.deepEqual(body.connection.brands, []);
 response = await post("/start", { expectedVersion: body.connection.version }); const retry = response.json();
 failBrandsOnce = true;

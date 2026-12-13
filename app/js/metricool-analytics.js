@@ -1,10 +1,11 @@
 /* Native, read-only Metricool authorization and bounded reports. All private
  * state is scoped to this mount/login and stays in memory. */
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261212-335';
-import { mountMetricoolVideoLibrary, parseMetricoolVideos } from './metricool-video-library.js?v=phantom-live-20261212-335';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261212-336';
+import { mountMetricoolVideoLibrary, parseMetricoolVideos } from './metricool-video-library.js?v=phantom-live-20261212-336';
 const TENANT = 'client-chicagoshots', ENDPOINT = '/api/business-workspaces/metricool';
 export const METRICOOL_APP_ORIGIN = 'https://app.phantomforce.online';
 const NETWORKS = Object.freeze({ instagram: 'Instagram', facebook: 'Facebook', youtube: 'YouTube', tiktok: 'TikTok' });
+const SUMMARY_METRICS = new Set(['views', 'reach', 'audience']);
 const mounted = new WeakMap(), DAY = 86400000;
 const invalid = () => { throw new Error('Metricool returned an unverified response. Check the connection again.'); };
 const scopeChanged = () => Object.assign(new Error('The workspace or sign-in changed. Reopen Analytics.'), { name: 'AbortError' });
@@ -68,8 +69,12 @@ function parseSummary(value, tenant, input) {
   const summary = value.summary;
   if (value.canManage !== true || integer(value.connection?.version) !== input.expectedVersion ||
       summary?.network !== input.network || summary.source !== 'channel-report' ||
-      !['ai', 'report'].includes(summary.method) || stamp(summary.observedAt) !== input.observedAt) invalid();
-  return { method: summary.method, text: text(summary.text, 640).trim() };
+      !['ai', 'report'].includes(summary.method) || stamp(summary.observedAt) !== input.observedAt ||
+      (input.metric !== undefined && summary.metric !== input.metric)) invalid();
+  return {
+    method: summary.method, text: text(summary.text, 640).trim(),
+    ...(input.metric === undefined ? {} : { metric: summary.metric }),
+  };
 }
 export function createMetricoolAnalyticsClient(options) {
   const { getTenant, getToken = () => '', getSessionId = () => '', getIdentity, isActive = () => true,
@@ -124,9 +129,12 @@ export function createMetricoolAnalyticsClient(options) {
     accounts: expectedVersion => request('/accounts', { expectedVersion: version(expectedVersion) }),
     select: (expectedVersion, brandId) => request('/select', { expectedVersion: version(expectedVersion), brandId: opaque(brandId, 180) }),
     refresh: (expectedVersion, network) => { if (!Object.hasOwn(NETWORKS, network)) invalid(); return request('/refresh', { expectedVersion: version(expectedVersion), network }); },
-    summary(expectedVersion, network, observedAt) {
-      if (!Object.hasOwn(NETWORKS, network)) invalid();
-      return request('/summary', { expectedVersion: version(expectedVersion), network, observedAt: stamp(observedAt) });
+    summary(expectedVersion, network, observedAt, metric) {
+      if (!Object.hasOwn(NETWORKS, network) || (metric !== undefined && !SUMMARY_METRICS.has(metric))) invalid();
+      return request('/summary', {
+        expectedVersion: version(expectedVersion), network, observedAt: stamp(observedAt),
+        ...(metric === undefined ? {} : { metric }),
+      });
     },
     videos: (expectedVersion, network, days = 30) => { if (!Object.hasOwn(NETWORKS, network) || ![14, 30, 90, 365].includes(days)) invalid(); return request('/videos', { expectedVersion: version(expectedVersion), network, days }); },
     disconnect: expectedVersion => request('/disconnect', { expectedVersion: version(expectedVersion) }), destroy: () => stop(null, false) };
