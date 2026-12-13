@@ -3,6 +3,8 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
+import { listBusinessRecords } from "../business-workspaces/business-records.js";
+import { validBusinessTenant } from "../business-workspaces/business-scope.js";
 import {
   FinanceReceiptAttachmentInput, prepareReceiptAttachment, readReceiptAttachmentFile, readReceiptAttachmentMetadata, sameReceiptAttachment,
   writeReceiptAttachmentFile, type FinanceReceiptAttachment, type ReceiptAttachmentInput,
@@ -41,6 +43,9 @@ export type FinanceTransaction = {
   sourceReference: string | null;
   receipt?: FinanceReceiptReference;
   invoiceMatch?: FinanceInvoiceMatch;
+  projectId?: string;
+  projectTitle?: string;
+  clientContactId?: string;
   fingerprint: string;
   testMode: boolean;
   reconciliationStatus: ReconciliationStatus;
@@ -91,6 +96,10 @@ const invoicePaymentRequestsSchema = z.array(z.object({
   keyHash: hashDigest, requestHash: hashDigest, recorded: nativePaymentReceipt,
 }).strict()).optional();
 type InvoicePaymentRequest = NonNullable<z.output<typeof invoicePaymentRequestsSchema>>[number];
+const expenseRequestsSchema = z.array(z.object({
+  keyHash: hashDigest, requestHash: hashDigest, transactionId: z.string().uuid(),
+}).strict()).optional();
+type ExpenseRequest = NonNullable<z.output<typeof expenseRequestsSchema>>[number];
 
 export type FinanceLedgerDocument = {
   schemaVersion: 1;
@@ -100,6 +109,7 @@ export type FinanceLedgerDocument = {
   importBatches: FinanceImportBatch[];
   invoiceMatchRequests?: InvoiceMatchRequest[];
   invoicePaymentRequests?: InvoicePaymentRequest[];
+  expenseRequests?: ExpenseRequest[];
   audit: FinanceAuditEntry[];
   updatedAt: string;
   updatedBy: string;
@@ -124,6 +134,44 @@ const invoicePaymentInputSchema = z.object({
   receipt_reference: z.string().max(200).refine(value => !/[\u0000-\u001f\u007f]/u.test(value)).optional(),
   attachment: FinanceReceiptAttachmentInput.nullable().optional(),
 }).strict();
+
+const expenseText = (maximum: number) => z.string().trim().max(maximum)
+  .refine(value => !/[\u0000-\u001f\u007f]/u.test(value));
+const recordExpenseInputSchema = z.object({
+  tenant_id: z.string().refine(validBusinessTenant),
+  request_id: z.string().regex(/^[A-Za-z0-9_:-]{8,180}$/u),
+  spent_on: z.string().date(),
+  description: expenseText(180).refine(Boolean),
+  amount_minor: z.number().int().min(1).max(maxAmountMinor),
+  currency: z.string().regex(/^[A-Z]{3}$/u),
+  category: expenseText(100).refine(Boolean),
+  account: expenseText(120).optional(),
+  project_id: z.string().uuid().nullable().optional(),
+  receipt_reference: expenseText(200).optional(),
+  attachment: FinanceReceiptAttachmentInput.nullable().optional(),
+}).strict();
+
+export class FinanceExpenseError extends Error {
+  constructor(readonly code: string, readonly statusCode: number, message: string) {
+    super(message);
+  }
+}
+
+const savedExpenseProject = z.object({
+  projectId: z.string().uuid(),
+  projectTitle: z.string().min(1).max(180),
+  clientContactId: z.string().uuid().optional(),
+}).strict();
+
+function readExpenseProject(source: Record<string, unknown>) {
+  if (source.projectId === undefined && source.projectTitle === undefined && source.clientContactId === undefined) return;
+  const link = savedExpenseProject.safeParse({
+    projectId: source.projectId, projectTitle: source.projectTitle,
+    ...(source.clientContactId === undefined ? {} : { clientContactId: source.clientContactId }),
+  });
+  if (!link.success) throw new Error("expense_project_link_invalid");
+  return link.data;
+}
 
 function cleanText(value: unknown, max = 240) {
   return typeof value === "string" ? value.replace(/\s+/g, " ").trim().slice(0, max) : "";
@@ -222,6 +270,7 @@ function normalizeTransaction(value: unknown, tenantId: string, actor: string, e
   const source = isRecord(value) ? value : {};
   const receipt = readReceipt(source.receipt);
   const invoiceMatch = source.invoiceMatch === undefined ? undefined : readInvoiceMatch(source.invoiceMatch);
+  const project = readExpenseProject(source);
   const amountMinor = cleanAmountMinor(source.amountMinor ?? existing?.amountMinor, source.amount ?? (existing ? existing.amountMinor / 100 : undefined));
   if (!amountMinor) return null;
   const transaction: FinanceTransaction = {
@@ -239,6 +288,7 @@ function normalizeTransaction(value: unknown, tenantId: string, actor: string, e
     sourceReference: cleanText(source.sourceReference ?? source.externalId ?? existing?.sourceReference, 200) || null,
     ...(receipt ? { receipt } : {}),
     ...(invoiceMatch ? { invoiceMatch } : {}),
+    ...project,
     fingerprint: "",
     testMode: Boolean(source.testMode ?? existing?.testMode),
     reconciliationStatus: ["unreconciled", "matched", "reconciled"].includes(String(source.reconciliationStatus ?? existing?.reconciliationStatus))
@@ -329,6 +379,12 @@ async function readDocument(tenantId: string, root?: string, options?: LedgerRea
       new Set(invoicePaymentRequests.data.map(row => row.keyHash)).size !== invoicePaymentRequests.data.length
       || new Set(invoicePaymentRequests.data.map(row => row.recorded.transactionId)).size !== invoicePaymentRequests.data.length
     ))) throw new Error("invoice_payment_history_invalid");
+    const expenseRequests = expenseRequestsSchema.safeParse(raw.expenseRequests);
+    if (!expenseRequests.success || (expenseRequests.data && (
+      expenseRequests.data.length > maxTransactions
+      || new Set(expenseRequests.data.map(row => row.keyHash)).size !== expenseRequests.data.length
+      || new Set(expenseRequests.data.map(row => row.transactionId)).size !== expenseRequests.data.length
+    ))) throw new Error("expense_request_history_invalid");
     return documentWithChecksum({
       schemaVersion: 1,
       tenantId: authoritativeTenant,
@@ -339,6 +395,7 @@ async function readDocument(tenantId: string, root?: string, options?: LedgerRea
       importBatches: Array.isArray(raw.importBatches) ? raw.importBatches.slice(-250) : [],
       ...(invoiceMatchRequests ? { invoiceMatchRequests } : {}),
       ...(invoicePaymentRequests.data ? { invoicePaymentRequests: invoicePaymentRequests.data } : {}),
+      ...(expenseRequests.data ? { expenseRequests: expenseRequests.data } : {}),
       audit: Array.isArray(raw.audit) ? raw.audit.slice(-500) : [],
       updatedAt: cleanText(raw.updatedAt, 80) || new Date().toISOString(),
       updatedBy: cleanText(raw.updatedBy, 120) || "system",
@@ -379,6 +436,10 @@ function audit(document: FinanceLedgerDocument, actor: string, transactionId: st
 }
 
 async function persistFinanceLedger(current: FinanceLedgerDocument, actor: string, root?: string) {
+  // Truncating a ledger with recorded expenses can sever a receipt or replay acknowledgement.
+  if (current.transactions.length > maxTransactions && current.expenseRequests?.length) {
+    throw new FinanceExpenseError("EXPENSE_LEDGER_CAPACITY", 409, "The saved ledger has reached its transaction capacity.");
+  }
   const document = documentWithChecksum({
     schemaVersion: 1,
     tenantId: current.tenantId,
@@ -387,6 +448,7 @@ async function persistFinanceLedger(current: FinanceLedgerDocument, actor: strin
     importBatches: current.importBatches.slice(-250),
     ...(current.invoiceMatchRequests ? { invoiceMatchRequests: current.invoiceMatchRequests.slice(-maxInvoiceMatchRequests) } : {}),
     ...(current.invoicePaymentRequests ? { invoicePaymentRequests: current.invoicePaymentRequests } : {}),
+    ...(current.expenseRequests ? { expenseRequests: current.expenseRequests } : {}),
     audit: current.audit.slice(-500),
     updatedAt: new Date().toISOString(),
     updatedBy: actor,
@@ -418,6 +480,91 @@ export async function addFinanceTransaction(options: { tenantId: string; actor: 
     audit(document, options.actor, transaction.id, "transaction_created", `Recorded ${transaction.description}`);
     return { transaction, created: true, duplicate: false };
   }, options.root);
+}
+
+/** Record an already incurred expense and its supporting receipt in one ledger write. */
+export async function recordFinanceExpense(options: {
+  tenantId: string;
+  actor: string;
+  input: unknown;
+  root?: string;
+  projectRoot?: string;
+  asOf?: Date;
+}) {
+  const { tenantId, actor, root, projectRoot } = options;
+  const parsed = recordExpenseInputSchema.safeParse(options.input);
+  if (!parsed.success) throw new FinanceExpenseError("EXPENSE_INPUT_INVALID", 400, "Check the expense amount, date, and details.");
+  const input = parsed.data;
+  if (input.tenant_id !== tenantId || safeTenantId(tenantId) !== tenantId) {
+    throw new FinanceExpenseError("EXPENSE_SCOPE", 403, "Record the expense in its own workspace.");
+  }
+  let attachment: ReturnType<typeof prepareReceiptAttachment> | undefined;
+  if (input.attachment) {
+    try {
+      attachment = prepareReceiptAttachment(input.attachment);
+    } catch (error) {
+      if (error instanceof Error && error.message === "receipt_attachment_too_large") {
+        throw new FinanceExpenseError("EXPENSE_ATTACHMENT_TOO_LARGE", 413, "Receipt files must be 5 MiB or smaller.");
+      }
+      throw new FinanceExpenseError("EXPENSE_ATTACHMENT_INVALID", 400, "Attach a valid PDF, JPEG, PNG, or WebP file with its matching filename extension.");
+    }
+  }
+  const description = cleanText(input.description, 180);
+  const category = cleanText(input.category, 100);
+  const account = cleanText(input.account, 120) || "Manual ledger";
+  const reference = cleanText(input.receipt_reference, 200) || cleanText(attachment?.metadata.fileName, 200);
+  const keyHash = canonicalHash(["record-expense-key-v1", input.request_id]);
+  const requestHash = canonicalHash(["record-expense-v1", input.spent_on, input.amount_minor, input.currency,
+    description, category, account, input.project_id ?? null, reference, attachment?.metadata ?? null]);
+
+  return withTenantLock(tenantId, async () => {
+    const current = await getFinanceLedger(tenantId, actor, root, { strictScope: true });
+    const previous = current.expenseRequests?.find(row => row.keyHash === keyHash);
+    if (previous) {
+      if (previous.requestHash !== requestHash) {
+        throw new FinanceExpenseError("EXPENSE_RETRY_CONFLICT", 409, "This request already records a different expense.");
+      }
+      const recorded = current.transactions.filter(row => row.id === previous.transactionId);
+      if (recorded.length !== 1 || recorded[0].tenantId !== tenantId || recorded[0].amountMinor >= 0 || recorded[0].testMode) {
+        throw new FinanceExpenseError("EXPENSE_RECORD_UNAVAILABLE", 503, "The original expense could not be verified.");
+      }
+      return { document: current, transactionId: previous.transactionId, replayed: true };
+    }
+    if (input.spent_on > chicagoDate(options.asOf ?? new Date())) {
+      throw new FinanceExpenseError("EXPENSE_DATE_FUTURE", 400, "Choose today or an earlier expense date in Chicago.");
+    }
+    if (current.transactions.length >= maxTransactions || (current.expenseRequests?.length ?? 0) >= maxTransactions) {
+      throw new FinanceExpenseError("EXPENSE_LEDGER_CAPACITY", 409, "The saved ledger has reached its transaction capacity.");
+    }
+    let projectLink: z.infer<typeof savedExpenseProject> | undefined;
+    if (input.project_id) {
+      const projects = (await listBusinessRecords(tenantId, projectRoot))
+        .filter(row => row.id === input.project_id && row.kind === "project" && row.tenantId === tenantId);
+      if (projects.length !== 1) {
+        throw new FinanceExpenseError("EXPENSE_PROJECT_NOT_FOUND", 404, "Choose a saved project in this workspace.");
+      }
+      const [project] = projects;
+      projectLink = savedExpenseProject.parse({
+        projectId: project.id, projectTitle: project.title,
+        ...(project.clientContactId ? { clientContactId: project.clientContactId } : {}),
+      });
+    }
+    const transaction = newRecordedTransaction({
+      date: input.spent_on, description, amountMinor: -input.amount_minor, currency: input.currency, category, account,
+      sourceReference: `expense:${randomUUID()}`,
+    }, "manual", tenantId, actor);
+    if (!transaction) throw new FinanceExpenseError("EXPENSE_INPUT_INVALID", 400, "Check the expense amount.");
+    Object.assign(transaction, projectLink);
+    if (attachment) await writeReceiptAttachmentFile(financeLedgerRoot(root), tenantId, attachment);
+    if (reference) transaction.receipt = { id: randomUUID(), reference, url: null, savedAt: new Date().toISOString(), savedBy: actor,
+      ...(attachment ? { attachment: attachment.metadata } : {}) };
+    current.transactions.unshift(transaction);
+    (current.expenseRequests ??= []).push({ keyHash, requestHash, transactionId: transaction.id });
+    audit(current, actor, transaction.id, "transaction_created", "Recorded an expense.");
+    if (transaction.receipt) audit(current, actor, transaction.id, "transaction_receipt_saved", "Saved supporting expense receipt.");
+    const { document } = await persistFinanceLedger(current, actor, root);
+    return { document, transactionId: transaction.id, replayed: false };
+  });
 }
 
 export async function importFinanceTransactions(options: {

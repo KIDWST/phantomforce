@@ -1,4 +1,4 @@
-import { currentTenantId, session } from "./store.js?v=phantom-live-20261212-322";
+import { currentTenantId, session } from "./store.js?v=phantom-live-20261212-323";
 
 function publicationError(payload, fallback) {
   const code = payload?.error;

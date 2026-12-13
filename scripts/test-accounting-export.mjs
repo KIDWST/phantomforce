@@ -39,6 +39,8 @@ const ledgerRows = [
   payment("start-expense", {
     description: '\t=HYPERLINK("x","call")\nSecond line', date: from, amountMinor: -209, currency: "CAD",
     category: "Supplies", account: "@remote", receipt: { ...receipt, reference: '"Same" reference', url: null },
+    projectId: "2c06cf29-c7a3-4240-a5d9-b3eafab30aed", projectTitle: "=Crew costs",
+    clientContactId: "fb00463c-62a9-4727-b6a9-09af4b445a14",
   }),
   payment("reference-only", {
     date: "2026-12-05", amountMinor: 7, currency: "JPY", reconciliationStatus: "matched", source: "provider_sync",
@@ -93,6 +95,11 @@ assert.deepEqual(transactions.map(row => [row.currency, row.amount_minor, row.am
 assert.equal(transactions[0].description, "'\t=HYPERLINK(\"x\",\"call\")\nSecond line");
 assert.equal(transactions[0].account, "'@remote");
 assert.equal(transactions[0].receipt_reference, '"Same" reference');
+assert.equal(transactions[0].project_id, ledgerRows[1].projectId);
+assert.equal(transactions[0].project_title, "'=Crew costs");
+assert.equal(transactions[0].client_contact_id, ledgerRows[1].clientContactId);
+assert.equal(transactions[1].project_id, "");
+assert.equal(transactions[1].client_contact_id, "");
 assert.equal(transactions[1].receipt_id, "legacy-receipt-id");
 assert.equal(transactions[1].receipt_file, "");
 assert.equal(transactions[1].receipt_original_filename, "");
@@ -135,6 +142,7 @@ for (const invalid of [
   payment("no-authority", { testMode: undefined }), payment("missing-invoice", { invoiceMatch: link("legacy-missing") }),
   payment("foreign-invoice", { invoiceMatch: link("other-workspace-invoice") }),
   payment("wrong-currency", { invoiceMatch: link("native-issued") }),
+  payment("unbound-expense-client", { amountMinor: -7500, clientContactId: ledgerRows[1].clientContactId }),
   payment("unsafe-attachment", { receipt: { ...receipt, attachment: { ...attachment, fileName: "../receipt.pdf" } } }),
 ]) {
   assert.throws(() => planAccountingExport({ ...input, ledger: { ...ledger, transactions: [invalid] } }), /could not be verified/u);

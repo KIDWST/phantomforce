@@ -15,11 +15,13 @@ let loseIssueResponse=false,holdIssue=false,releaseIssue=null,invoiceVersion=1;
 let holdReceiptFile=false,releaseReceiptFile=null;
 let loseDraftEditResponse=false,holdDraftEdit=false,releaseDraftEdit=null;
 let loseRecordedPaymentResponse=false,holdRecordedPayment=false,releaseRecordedPayment=null;
+let loseExpenseResponse=false,holdExpenseResponse=false,releaseExpense=null;
 const invoiceAttempts=new Map();
 const matchAttempts=new Map();
 const issueAttempts=new Map();
 const draftEditAttempts=new Map();
 const recordedPaymentAttempts=new Map();
+const expenseAttempts=new Map();
 const receiptFiles=new Map(),receiptFileReads=[];
 let mode='error',connection='configuration_required',failWrite=false,hold=null,finish=null,rows=[],version=0,invoices=[],invoiceMode='ready',invoiceDenial=null,origin,browser,cdp,checks=0;
 const check=(v,n)=>{assert.ok(v,n);checks++;};
@@ -30,6 +32,11 @@ const foreignInvoiceId='00000000-0000-4000-8000-000000000903',voidInvoiceId='000
 const secondPaymentId='00000000-0000-4000-8000-000000000905';
 const smallInvoiceId='00000000-0000-4000-8000-000000000906';
 const otherTenant='other-synthetic-business';
+const expenseProjectId='00000000-0000-4000-8000-000000001001';
+const expenseClientId='00000000-0000-4000-8000-000000001002';
+const expenseProjectTitle='Field coverage for QA Athletics';
+const expensesPath='/api/finance/expenses';
+const recordsPath='/api/business-workspaces/records';
 const matchPath=id=>'/api/finance/transactions/'+id+'/invoice-match';
 const receiptPath=id=>'/api/finance/transactions/'+id+'/receipt';
 const issuePath=id=>'/api/invoices/'+id+'/issue';
@@ -47,11 +54,84 @@ const eligibleFixtureInvoice=(invoice,payment)=>invoice && invoice.status!=='voi
  && invoice.totalMinor>=payment.amountMinor+rows.filter(row=>row!==payment&&row.tenantId===payment.tenantId&&row.invoiceMatch?.invoiceId===invoice.id)
    .reduce((total,row)=>total+row.amountMinor,0);
 const server=createServer(async(req,res)=>{const u=new URL(req.url,'http://localhost'),json=(status,value)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(value));};
- if(u.pathname==='/qa'){res.writeHead(200,{'content-type':'text/html'});res.end('<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app/phantom.css"><link rel="stylesheet" href="/app/enterprise-workspace.css"><style>body{margin:0;background:#0d141a}main{max-width:1180px;margin:auto;padding:16px;box-sizing:border-box}</style><main id="mount"></main><script type="module">import{WORKSPACE_DEFS}from"/app/js/workspaces.js";import{ctx,session,store}from"/app/js/store.js?v='+token+'";window.qa={tenant:"'+tenant+'",role:"owner",identity:"A",store,mount(){ctx.session={database:true,orgId:qa.tenant,orgRole:qa.role,sessionId:"synthetic-"+qa.identity,userId:"fixture-"+qa.identity};session.set({...ctx.session,token:"synthetic-token-"+qa.identity});WORKSPACE_DEFS.money.render(document.querySelector("#mount"),qa.render)},render(){WORKSPACE_DEFS.money.render(document.querySelector("#mount"),qa.render)}};qa.mount();</script>');return;}
+ if(u.pathname==='/qa'){
+  res.writeHead(200,{'content-type':'text/html'});
+  res.end(`<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+    <link rel="stylesheet" href="/app/phantom.css"><link rel="stylesheet" href="/app/business-workspaces.css">
+    <link rel="stylesheet" href="/app/enterprise-workspace.css">
+    <style>
+      body{margin:0;background:var(--pf-black,#0d141a)}
+      main{max-width:1180px;margin:auto;padding:16px;box-sizing:border-box}
+    </style>
+    <div data-workspace-page-body><main id="mount"></main></div>
+    <script type="module">
+      import {WORKSPACE_DEFS} from "/app/js/workspaces.js";
+      import {ctx,session,store} from "/app/js/store.js?v=${token}";
+      window.qa={tenant:"${tenant}",role:"owner",identity:"A",store,
+        mount(){
+          document.documentElement.dataset.business=qa.tenant;
+          ctx.session={database:true,orgId:qa.tenant,orgRole:qa.role,sessionId:"synthetic-"+qa.identity,userId:"fixture-"+qa.identity};
+          session.set({...ctx.session,token:"synthetic-token-"+qa.identity});
+          qa.render();
+        },
+        render(){WORKSPACE_DEFS.money.render(document.querySelector("#mount"),qa.render)}
+      };
+      qa.mount();
+    </script></html>`);
+  return;
+ }
  if(u.pathname.startsWith('/app/')){const file=path.resolve(root,'.'+u.pathname);if(!file.startsWith(path.resolve(root,'app')+path.sep)||!existsSync(file)){res.writeHead(404);res.end();return;}res.writeHead(200,{'content-type':file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'application/octet-stream'});res.end(readFileSync(file));return;}
  if(u.pathname==='/favicon.ico'){res.writeHead(204);res.end();return;}
  const body=['POST','DELETE','PATCH'].includes(req.method)?JSON.parse(await new Promise(resolve=>{let s='';req.on('data',c=>s+=c);req.on('end',()=>resolve(s||'{}'));})):null,t=u.searchParams.get('tenant_id')||body?.tenant_id||tenant;calls.push({path:u.pathname,method:req.method,tenant:t,body});
  if(u.pathname==='/api/connections/status')return json(200,{ok:true,tenant_id:t,connectors:['finance-bank','finance-card'].map(id=>({id,state:connection}))});
+ if(u.pathname===recordsPath&&req.method==='GET'){
+  const canManage=req.headers.authorization!=='Bearer synthetic-token-expense-reader';
+  const project={id:expenseProjectId,kind:'project',tenantId:t,businessId:t,ws:t,title:expenseProjectTitle,
+   customer:'QA Athletics',clientContactId:expenseClientId,status:'complete',version:1,
+   completedOn:'2026-12-10',createdAt:'2026-12-09T17:00:00Z'};
+  const records=t===tenant?[project,{
+   ...project,id:'00000000-0000-4000-8000-000000001003',tenantId:otherTenant,businessId:otherTenant,ws:otherTenant,
+   title:'Private project from another business',
+  }]:[];
+  return json(200,{ok:true,tenant_id:t,canManage,records});
+ }
+ if(u.pathname===expensesPath&&req.method==='POST'){
+  if(t!==tenant||req.headers['x-phantomforce-business']!==t||
+    req.headers['x-phantomforce-session']!=='synthetic-expense-owner'||
+    req.headers.authorization!=='Bearer synthetic-token-expense-owner')return json(403,{ok:false});
+  const {request_id:key,spent_on:date,description,amount_minor:amount,currency,category,account,
+   project_id:projectId,receipt_reference:reference,attachment}=body;
+  if(!key||!description||!Number.isSafeInteger(amount)||amount<=0||!category||!currency||
+    (projectId&&projectId!==expenseProjectId))return json(400,{ok:false});
+  const respond=(transaction,replayed)=>json(200,{ok:true,tenant_id:t,transaction_id:transaction.id,replayed,document:documentFor(t)});
+  const previous=expenseAttempts.get(key);
+  if(previous){
+   if(previous.signature!==JSON.stringify(body))return json(409,{ok:false,error:'The expense request changed.'});
+   return respond(previous.transaction,true);
+  }
+  const id=randomUUID(),at=new Date().toISOString();
+  const transaction=paymentRow(id,description,{date,amountMinor:-amount,currency,category,account:account||'Manual ledger',
+   source:'manual',sourceReference:null,createdAt:at,createdBy:'synthetic',
+   ...(projectId?{projectId,projectTitle:expenseProjectTitle,clientContactId:expenseClientId}:{})});
+  if(attachment||reference){
+   transaction.receipt={id:randomUUID(),reference:reference||attachment.file_name,url:null,savedAt:at,savedBy:'synthetic'};
+   if(attachment){
+    const bytes=Buffer.from(attachment.content_base64,'base64');
+    transaction.receipt.attachment={fileName:attachment.file_name,mediaType:attachment.media_type,byteLength:bytes.length,
+     sha256:createHash('sha256').update(bytes).digest('hex')};
+    receiptFiles.set(id,bytes);
+   }
+  }
+  rows.push(transaction);version++;
+  expenseAttempts.set(key,{signature:JSON.stringify(body),transaction});
+  if(loseExpenseResponse){loseExpenseResponse=false;return json(503,{ok:false});}
+  if(holdExpenseResponse){
+   holdExpenseResponse=false;
+   releaseExpense=()=>{if(!res.destroyed)respond(transaction,false);};
+   return;
+  }
+  return respond(transaction,false);
+ }
  if(u.pathname==='/api/invoices'&&req.method==='POST'){
   const key=body.idempotencyKey;
   if(!key||body.invoice.status!=='draft')return json(400,{ok:false});
@@ -299,6 +379,13 @@ const openRecordPayment=id=>evaluate(`${invoiceRow(id)}.open=true;${recordPaymen
 const setRecordPaymentFields=fields=>evaluate(`for(const [name,value] of Object.entries(${JSON.stringify(fields)})){
   const field=${recordPaymentForm}.elements[name];field.value=value;field.dispatchEvent(new Event('input',{bubbles:true}));
 }`);
+const expenseOpen="document.querySelector('[data-act=finance-expense-open]')";
+const expenseForm="document.querySelector('[data-finance-expense-form]')";
+const expenseSave=`${expenseForm}.querySelector('[data-finance-expense-save]')`;
+const setExpenseFields=fields=>evaluate(`for(const [name,value] of Object.entries(${JSON.stringify(fields)})){
+  const field=${expenseForm}.elements[name];field.value=value;
+  field.dispatchEvent(new Event('input',{bubbles:true}));field.dispatchEvent(new Event('change',{bubbles:true}));
+}`);
 const searchInvoice=value=>evaluate(`const search=document.querySelector('[data-invoice-search]');
   search.value=${JSON.stringify(value)};search.dispatchEvent(new Event('input',{bubbles:true}));`);
 const setExportRange=(from,through)=>evaluate(`
@@ -321,7 +408,15 @@ function zipMembers(content){
  return members;
 }
 async function visit(width=390){await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/qa'});await until("!!document.querySelector('.finance-shell')");}
-async function screenshot(name){check(await evaluate('document.documentElement.scrollWidth<=innerWidth+1'),name+' fits width');const shot=await cdp.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});writeFileSync(path.join(artifacts,name+'.png'),Buffer.from(shot.data,'base64'));}
+async function screenshot(name,selector){
+ check(await evaluate('document.documentElement.scrollWidth<=innerWidth+1'),name+' fits width');
+ const clip=selector?await evaluate(`(() => {
+   const {x,y,width,height}=document.querySelector(${JSON.stringify(selector)}).getBoundingClientRect();
+   return {x:x+scrollX,y:y+scrollY,width,height,scale:1};
+ })()`):undefined;
+ const shot=await cdp.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true,clip});
+ writeFileSync(path.join(artifacts,name+'.png'),Buffer.from(shot.data,'base64'));
+}
 async function submit(){await evaluate("const f=document.querySelector('[data-finance-form]');for(const[k,v]of Object.entries({description:'Exact draft & equipment',amount:'123.45',account:'Production account'})){f.elements[k].value=v;f.elements[k].dispatchEvent(new Event('input',{bubbles:true}));}f.requestSubmit()");}
 try{
  const profile=path.join(artifacts,'browser-profile');mkdirSync(profile);browser=spawn(chromePath,['--headless=new','--remote-debugging-port=0','--remote-allow-origins=*','--user-data-dir='+profile,'--disable-gpu','--disable-extensions','--disable-background-networking','--disable-component-update','--no-first-run','--no-default-browser-check','about:blank'],{windowsHide:true,stdio:'ignore'});const portFile=path.join(profile,'DevToolsActivePort');for(let i=0;i<100&&!existsSync(portFile);i++)await pause(80);assert.ok(existsSync(portFile));const debug='http://127.0.0.1:'+readFileSync(portFile,'utf8').split('\n')[0],target=await fetch(debug+'/json/new?about:blank',{method:'PUT'}).then(r=>r.json());cdp=connect(target.webSocketDebuggerUrl);await cdp.send('Page.enable');await cdp.send('Runtime.enable');await cdp.send('Fetch.enable',{patterns:[{urlPattern:'*'}]});
@@ -998,5 +1093,144 @@ try{
  check(await evaluate(`!${recordPaymentAction(bankInvoice.id)}&&!${recordPaymentForm}`)&&mutableCalls(paymentSwitchStart).length===1,
    'Read-only users can view the saved invoice with no Record payment action or write');
 
+ await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'America/Chicago'});
+ await evaluate("qa.identity='expense-owner';qa.role='owner';qa.mount()");await ready();
+ await until(`!!${expenseOpen}`);
+ check(await evaluate(`${expenseOpen}.textContent.trim()==='Record expense'&&
+   !!${expenseOpen}.closest('[data-finance-receipts]')&&
+   !${expenseOpen}.closest('[data-finance-manage]')`),'Accounting exposes Record expense directly alongside transactions and receipts');
+ await evaluate(`${expenseOpen}.click()`);
+ await until(`${expenseForm}?.elements.project_id.querySelector('option[value="${expenseProjectId}"]')`);
+ check(await evaluate(`(() => {const form=${expenseForm};
+   return form.elements.spent_on.value===form.elements.spent_on.max&&form.elements.amount.value===''&&
+     form.elements.project_id.value===''&&form.elements.project_id.textContent.includes(${JSON.stringify(expenseProjectTitle)})&&
+     !form.elements.project_id.textContent.includes('Private project from another business');
+ })()`),'Expense starts on the current Chicago date and offers a saved project without selecting it automatically');
+ const expenseStart=calls.length,initialExpenseCount=rows.length,initialExpenseVersion=version;
+ const expenseFields={description:'QA venue rental',spent_on:'2026-12-10',amount:'42.75',currency:'USD',
+   category:'Equipment',account:'Studio business card',project_id:expenseProjectId,receipt_reference:'Invoice from the venue'};
+ await setExpenseFields({...expenseFields,spent_on:'9999-12-31'});
+ await evaluate(`${expenseForm}.requestSubmit()`);
+ check(mutableCalls(expenseStart).length===0&&await evaluate(`!${expenseForm}.elements.spent_on.validity.valid`),
+   'An expense cannot be dated in the future');
+ await setExpenseFields({spent_on:expenseFields.spent_on});
+ await evaluate(`const input=${expenseForm}.elements.receipt_attachment;
+   const bytes=Uint8Array.from(atob(${JSON.stringify(receiptContent)}),value=>value.charCodeAt(0));
+   const transfer=new DataTransfer();
+   transfer.items.add(new File([bytes],${JSON.stringify(receiptName)},{type:${JSON.stringify(receiptMedia)}}));
+   input.files=transfer.files;input.dispatchEvent(new Event('change',{bubbles:true}));`);
+ await until(`${expenseForm}.textContent.includes(${JSON.stringify(receiptName)})`);
+ await screenshot('expense-form-390','[data-finance-expense-form]');
+ loseExpenseResponse=true;
+ await evaluate(`${expenseForm}.requestSubmit()`);
+ await until(`Boolean(${expenseForm}?.querySelector('[data-finance-expense-error]')?.textContent.trim())`);
+ const originalExpense=mutableCalls(expenseStart)[0]?.body;
+ const storedExpense=expenseAttempts.get(originalExpense?.request_id)?.transaction;
+ check(rows.length===initialExpenseCount+1&&version===initialExpenseVersion+1&&!!storedExpense&&
+   await evaluate(`(() => {const form=${expenseForm};return form.elements.amount.value==='42.75'&&
+     form.elements.amount.matches(':disabled')&&form.textContent.includes(${JSON.stringify(receiptName)});
+   })()`),'An ambiguous expense response retains and locks the original amount and receipt for retry');
+ await until(`!${expenseSave}.disabled`);
+ await evaluate(`${expenseSave}.click()`);
+ await until(`!${expenseForm}&&!!${receiptDownload(storedExpense.id)}`);
+ const expenseWrites=mutableCalls(expenseStart);
+ check(expenseWrites.length===2&&expenseWrites.every(call=>call.path===expensesPath&&call.method==='POST'&&call.tenant===tenant)&&
+   JSON.stringify(expenseWrites[1].body)===JSON.stringify(originalExpense)&&originalExpense.amount_minor===4275&&
+   originalExpense.spent_on===expenseFields.spent_on&&originalExpense.category===expenseFields.category&&
+   originalExpense.description===expenseFields.description&&originalExpense.currency===expenseFields.currency&&
+   originalExpense.project_id===expenseProjectId&&originalExpense.account===expenseFields.account&&
+   originalExpense.receipt_reference===expenseFields.receipt_reference&&
+   JSON.stringify(originalExpense.attachment)===JSON.stringify({file_name:receiptName,media_type:receiptMedia,content_base64:receiptContent}),
+   'Retry sends the same original positive amount, business, project, category, reference and exact receipt bytes');
+ check(expenseAttempts.size===1&&rows.length===initialExpenseCount+1&&version===initialExpenseVersion+1&&
+   storedExpense.amountMinor===-4275&&storedExpense.projectId===expenseProjectId&&storedExpense.clientContactId===expenseClientId&&
+   storedExpense.receipt.reference===expenseFields.receipt_reference&&!storedExpense.invoiceMatch&&
+   await evaluate(`(() => {
+     const link=document.querySelector('[data-expense-project-link]');
+     const row=link?.closest('[role=row]');
+     const date=row?.querySelector('time');
+     return link?.dataset.expenseProjectLink==='${expenseProjectId}'&&link.getAttribute('href')==='#page/business-projects'&&
+       link.textContent.includes(${JSON.stringify(expenseProjectTitle)})&&
+       row?.textContent.includes('42.75')&&date?.dateTime==='${expenseFields.spent_on}'&&date.textContent.trim()==='Dec 10';
+   })()`),'The expense appears once in the ledger with its saved project, negative amount and exact Chicago date');
+ check(await evaluate(`(() => {
+   let selected=null;
+   window.addEventListener('pf:open-finance-expense-project',event=>{selected=event.detail;},{once:true});
+   document.querySelector('[data-expense-project-link]').click();
+   return selected?.tenantId==='${tenant}'&&selected.kind==='project'&&selected.recordId==='${expenseProjectId}';
+ })()`),'The expense project link requests the exact saved project in its own business');
+ const expenseReceiptReadStart=receiptFileReads.length,expenseDownloadStart=await evaluate('qa.receiptDownloads.length');
+ await evaluate(`${receiptDownload(storedExpense.id)}.click()`);
+ await until(`qa.receiptDownloads.length===${expenseDownloadStart+1}`);
+ check(JSON.stringify(await evaluate('qa.receiptDownloads.at(-1)'))===JSON.stringify({name:receiptName,type:receiptMedia,content:receiptContent})&&
+   JSON.stringify(receiptFileReads.slice(expenseReceiptReadStart))===JSON.stringify([{id:storedExpense.id,tenant,receiptId:storedExpense.receipt.id,authorized:true}]),
+   'The initial expense attachment downloads from its saved transaction without a follow-up receipt mutation');
+ await evaluate(`${exportButton}.click()`);
+ await until(`!!${exportForm}`);
+ await setExportRange(expenseFields.spent_on,expenseFields.spent_on);
+ await evaluate(`${exportForm}.requestSubmit()`);
+ await until(`qa.receiptDownloads.length===${expenseDownloadStart+2}`);
+ const expenseArchive=zipMembers((await evaluate('qa.receiptDownloads.at(-1)')).content);
+ const [expenseHeader,...expenseLines]=expenseArchive.get('transactions.csv').toString('utf8').split(/\r?\n/u);
+ const savedExpenseLine=expenseLines.find(line=>line.includes(storedExpense.id));
+ const expenseArchiveFile=[...expenseArchive.keys()].find(name=>name.startsWith('receipts/')&&savedExpenseLine?.includes(name));
+ check(expenseHeader.endsWith('project_id,project_title,client_contact_id')&&savedExpenseLine?.includes(expenseProjectId)&&
+   savedExpenseLine.includes(expenseProjectTitle)&&savedExpenseLine.includes(expenseClientId)&&
+   expenseArchive.get(expenseArchiveFile)?.equals(receiptBytes),
+   'Accounting export carries the saved project and client IDs alongside the original expense attachment');
+
+ await cdp.send('Emulation.setDeviceMetricsOverride',{width:1440,height:1000,deviceScaleFactor:1,mobile:false});
+ await evaluate(`${expenseOpen}.click()`);
+ await until(`!!${expenseForm}`);
+ await screenshot('expense-form-1440','[data-finance-expense-form]');
+ const expenseLeaveStart=calls.length,expenseLeaveCount=rows.length;
+ await setExpenseFields({description:'QA parking on a previous route',spent_on:'2026-12-10',
+   amount:'6.30',currency:'USD',category:'Travel'});
+ holdExpenseResponse=true;
+ await evaluate(`${expenseForm}.requestSubmit()`);
+ for(let i=0;i<100&&!releaseExpense;i++)await pause(20);
+ check(typeof releaseExpense==='function','Expense fixture holds an acknowledged write before leaving Accounting');
+ await evaluate("document.querySelector('[data-workspace-page-body]').remove()");
+ await evaluate(`const workspace=document.createElement('div');
+   workspace.dataset.workspacePageBody='';
+   workspace.innerHTML='<main id="mount"></main>';
+   document.body.append(workspace);qa.render();`);
+ releaseExpense();releaseExpense=null;
+ await until(`${expenseSave}?.textContent==='Retry original expense'&&!${expenseSave}.disabled`);
+ await evaluate(`${expenseSave}.click()`);
+ await until(`!${expenseForm}&&document.querySelector('.finance-table').textContent.includes('QA parking on a previous route')`);
+ const expenseLeaveWrites=mutableCalls(expenseLeaveStart);
+ check(rows.length===expenseLeaveCount+1&&expenseLeaveWrites.length===2&&
+   expenseLeaveWrites.every(call=>call.path===expensesPath&&call.tenant===tenant)&&
+   JSON.stringify(expenseLeaveWrites[0].body)===JSON.stringify(expenseLeaveWrites[1].body)&&
+   !Object.hasOwn(expenseLeaveWrites[0].body,'attachment')&&!Object.hasOwn(expenseLeaveWrites[0].body,'project_id'),
+   'Returning to Accounting restores the original retriable expense without duplicating it or requiring a receipt or project');
+ await evaluate(`${expenseOpen}.click()`);
+ await until(`!!${expenseForm}`);
+ await setExpenseFields({description:'Private pending ChicagoShots expense',spent_on:'2026-12-10',
+   amount:'6.00',currency:'USD',category:'Equipment'});
+ await evaluate(`qa.oldExpenseForm=${expenseForm}`);
+ const expenseSwitchStart=calls.length;
+ holdExpenseResponse=true;
+ await evaluate(`${expenseForm}.requestSubmit()`);
+ for(let i=0;i<100&&!releaseExpense;i++)await pause(20);
+ check(typeof releaseExpense==='function','Expense fixture holds an acknowledged write while the business changes');
+ await evaluate(`window.dispatchEvent(new Event('pf:business-switch-start'));qa.tenant='${otherTenant}';qa.identity='expense-other';qa.mount()`);
+ await ready();
+ releaseExpense();releaseExpense=null;
+ await evaluate("qa.oldExpenseForm.dispatchEvent(new SubmitEvent('submit',{bubbles:true,cancelable:true}));");
+ await pause(100);
+ check(mutableCalls(expenseSwitchStart).length===1&&mutableCalls(expenseSwitchStart)[0].tenant===tenant&&
+   await evaluate(`!${expenseForm}&&!document.querySelector('.finance-table').textContent.includes('Private pending ChicagoShots expense')&&
+     !document.querySelector('[data-expense-project-link]')`),
+   'Late expense results and stale forms stay out of the newly selected business');
+ await evaluate(`qa.tenant='${tenant}';qa.identity='expense-reader';qa.role='member';qa.mount()`);await ready();
+ check(await evaluate(`!${expenseOpen}&&!${expenseForm}`)&&mutableCalls(expenseSwitchStart).length===1,
+   'Read-only access exposes no expense form or expense write');
+
  check(blocked.length===0&&errors.length===0,'No external requests or execution errors');console.log(JSON.stringify({ok:true,checks,artifacts,syntheticOnly:true,providerRequests:0,realLedgerWrites:0,payments:0}));
-}catch(error){if(cdp)try{await screenshot('failure');}catch{}throw error;}finally{releaseReceiptFile?.();releaseDraftEdit?.();releaseRecordedPayment?.();cdp?.close();browser?.kill();server.close();}
+}catch(error){
+ if(cdp)try{await screenshot('failure');}catch{}
+ if(errors.length||blocked.length)console.error(JSON.stringify({errors,blocked}));
+ throw error;
+}finally{releaseReceiptFile?.();releaseDraftEdit?.();releaseRecordedPayment?.();releaseExpense?.();cdp?.close();browser?.kill();server.close();}

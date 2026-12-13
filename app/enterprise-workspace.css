@@ -569,6 +569,39 @@ html[data-command-os="2040"] body .phantom.command-os-enabled .dashboard-brief-m
 }
 .finance-receipt-file-selection > p:empty { display: none; }
 .finance-receipt-file-selection .btn, .finance-receipt-proof .btn { min-height: 34px; }
+.finance-expense {
+  display: grid; gap: 12px; margin: 10px 0 14px; padding: 14px;
+  border: 1px solid var(--pf-workspace-line, var(--line)); border-radius: 8px;
+  min-width: 0;
+}
+.finance-expense :is(h4, p) { margin: 0; overflow-wrap: anywhere; }
+.finance-expense-fields {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 11rem), 1fr)); gap: 8px;
+}
+.finance-expense-wide { grid-column: 1 / -1; }
+.finance-expense label { display: grid; align-content: start; min-width: 0; gap: 4px; font-size: 13px; }
+.finance-expense :is(input, select) {
+  box-sizing: border-box; width: 100%; min-width: 0; min-height: 40px; padding: 6px 8px;
+  border: 1px solid var(--pf-workspace-line, var(--line)); border-radius: 6px;
+  color: var(--pf-workspace-text, var(--ink)); background: var(--pf-workspace-canvas, #141416); font: inherit;
+}
+.finance-expense input[type="date"] { color-scheme: dark; }
+.finance-expense :is(input, select):focus-visible {
+  outline: 2px solid var(--pf-workspace-accent, #ff5a64); outline-offset: 2px;
+}
+.finance-expense-file-pick { position: relative; justify-items: start; }
+.finance-expense-file-pick input[type="file"] {
+  position: absolute; width: 1px; height: 1px; min-height: 0; padding: 0; clip-path: inset(50%); overflow: hidden;
+}
+.finance-expense-file-pick input:focus-visible + .btn {
+  outline: 2px solid var(--pf-workspace-accent, #ff5a64); outline-offset: 2px;
+}
+.finance-expense-file-pick input:disabled + .btn { opacity: .55; cursor: default; }
+.finance-expense-actions { justify-content: flex-end; }
+.finance-expense [role="alert"] { color: #ffa2a9; font-size: 13px; }
+[data-finance-receipts] .finance-panel-head { flex-wrap: wrap; align-items: center; }
+[data-finance-receipts] .finance-panel-head .finance-toolbar { flex-wrap: wrap; }
+[data-finance-transaction]:focus-visible { outline: 2px solid var(--pf-workspace-accent, #ff5a64); outline-offset: 2px; }
 [data-client-history-download-status]:empty { position: absolute; width: 1px; height: 1px; overflow: hidden; }
 .invoice-payment-evidence {
   display: grid; gap: 8px; padding: 12px; margin: 12px 0;

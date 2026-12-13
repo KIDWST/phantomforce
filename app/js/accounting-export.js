@@ -1,5 +1,5 @@
-import { financeReceiptAttachmentView } from "./financeledger.js?v=phantom-live-20261212-322";
-import { canMatchInvoicePayment, invoicePaymentMatchView } from "./invoice-payments.js?v=phantom-live-20261212-322";
+import { financeReceiptAttachmentView } from "./financeledger.js?v=phantom-live-20261212-323";
+import { canMatchInvoicePayment, invoicePaymentMatchView } from "./invoice-payments.js?v=phantom-live-20261212-323";
 
 const tenantPattern = /^[a-z0-9][a-z0-9_.-]{0,79}$/iu;
 const currencyPattern = /^[A-Z]{3}$/u;
@@ -13,7 +13,7 @@ const receiptExtensions = {
 const transactionHeader = [
   "transaction_id", "date", "description", "category", "account", "currency", "amount_minor", "amount",
   "reconciliation_status", "invoice_id", "receipt_id", "receipt_reference", "receipt_file",
-  "receipt_original_filename", "source", "workspace_id",
+  "receipt_original_filename", "source", "workspace_id", "project_id", "project_title", "client_contact_id",
 ];
 const invoiceHeader = [
   "invoice_id", "invoice_number", "client_name", "client_company", "status", "issue_date", "issued_on", "due_date",
@@ -132,10 +132,13 @@ export function planAccountingExport({ tenantId, from, through, ledger, invoices
       invoiceId = invoice.id;
       includedInvoices.add(invoiceId);
     }
+    if ((row.projectId != null && !isId(row.projectId)) || (row.clientContactId != null && !isId(row.clientContactId))
+      || (!row.projectId && (row.projectTitle != null || row.clientContactId != null))) throw unavailable();
     return [
       csvText(row.id), row.date, csvText(row.description), csvText(row.category), csvText(row.account), row.currency,
       row.amountMinor, exactHundredths(row.amountMinor), row.reconciliationStatus ?? "", csvText(invoiceId),
       ...receiptDetails(row, receipts), csvText(row.source), tenantId,
+      csvText(row.projectId), csvText(row.projectTitle), csvText(row.clientContactId),
     ];
   });
 

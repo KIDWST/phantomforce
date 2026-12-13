@@ -370,8 +370,9 @@ async function proxyToApi(req, res) {
   const receiptPath = /^\/api\/finance\/transactions\/[^/]{1,360}\/receipt(?:\/file)?$/u.test(apiPath);
   const receiptUpload = req.method === "PATCH" && receiptPath && apiPath.endsWith("/receipt");
   const invoicePayment = req.method === "POST" && /^\/api\/invoices\/[^/]{1,270}\/payments$/u.test(apiPath);
-  const receiptBody = receiptUpload || invoicePayment;
-  if (receiptPath || invoicePayment) {
+  const expense = req.method === "POST" && apiPath === "/api/finance/expenses";
+  const receiptBody = receiptUpload || invoicePayment || expense;
+  if (receiptPath || invoicePayment || expense) {
     res.setHeader("cache-control", "private, no-store");
     res.setHeader("x-content-type-options", "nosniff");
   }

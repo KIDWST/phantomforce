@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - Record expenses with receipts (build323).** From Accounting, save money already spent with an optional original receipt and ChicagoShots project. Project and client evidence stays with the business ledger and Accounting ZIP. Exact retries reuse the saved expense.
+
 - **December 12, 2026 - Studio's next five days (build322).** The ChicagoShots dashboard shows the connected Google calendar and dated Tasks for the next five Chicago dates. Each source has its own coverage and authority state, with access to the full Calendar.
 
 - **December 12, 2026 - Record received payments from invoices (build321).** Record an already received amount and its optional receipt on the saved invoice. One scoped ledger write saves the payment and match after checking the balance. Exact retries acknowledge the same record.

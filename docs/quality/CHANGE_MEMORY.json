@@ -4,6 +4,29 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-record-expense",
+      "status": "active",
+      "title": "Save business expenses, project evidence, and receipts together",
+      "ownerDecision": "The private ChicagoShots workspace keeps company expenses and their original receipts with the work they support.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "data-act=\\\"finance-expense-open\\\"[\\s\\S]*financeExpenseForm",
+          "description": "Accounting offers direct expense entry in Transactions & receipts."
+        },
+        {
+          "file": "server/src/finance/finance-ledger-store.ts",
+          "pattern": "function recordFinanceExpense[\\s\\S]*withTenantLock[\\s\\S]*listBusinessRecords[\\s\\S]*writeReceiptAttachmentFile[\\s\\S]*persistFinanceLedger",
+          "description": "Expense writes verify the selected business project and persist the transaction, receipt metadata, and exact retry in one ledger write."
+        },
+        {
+          "file": "app/js/accounting-export.js",
+          "pattern": "project_id.*project_title.*client_contact_id",
+          "description": "Accounting exports preserve the work and client attached to an expense."
+        }
+      ]
+    },
+    {
       "id": "chicagoshots-studio-upcoming-schedule",
       "status": "active",
       "title": "Show the next five Chicago dates of Google events and tasks in Studio",

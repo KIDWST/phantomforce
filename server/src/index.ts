@@ -681,12 +681,14 @@ import {
   type CrmContactSnapshot,
 } from "./crm/crm-lifecycle.js";
 import {
+  FinanceExpenseError,
   addFinanceTransaction,
   editFinanceInvoiceDraft,
   getCurrentFinanceReceiptFile,
   getFinanceLedger,
   importFinanceTransactions,
   publicFinanceLedger,
+  recordFinanceExpense,
   recordReceivedInvoicePayment,
   reconcileFinanceTransaction,
   saveFinanceReceiptReference,
@@ -1968,7 +1970,36 @@ app.post("/api/finance/transactions", async (request, reply) => {
     const result = await addFinanceTransaction({ tenantId, actor: session.id, transaction: parsed.data.transaction });
     return { ok: true, tenant_id: tenantId, ...result.result, document: publicFinanceLedger(result.document), ...workspaceRecordSafety };
   } catch (error) {
+    if (error instanceof FinanceExpenseError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
     return reply.status(400).send({ ok: false, error: error instanceof Error ? error.message : "Transaction could not be recorded." });
+  }
+});
+
+const expenseSubmittedBody = new WeakMap<FastifyRequest, unknown>();
+app.post("/api/finance/expenses", {
+  bodyLimit: financeReceiptUploadBodyLimit,
+  onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+  preValidation: async request => {
+    // Record the submitted tenant before the shared business hook pins the request body.
+    const body = request.body;
+    expenseSubmittedBody.set(request, body && typeof body === "object" && !Array.isArray(body) ? { ...body } : body);
+  },
+}, async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const tenantId = session.businessTenantId;
+  if (!tenantId || !businessCanManage(session, tenantId)) {
+    return reply.code(403).send({ ok: false, code: "EXPENSE_SCOPE", error: "Owner or admin access in the selected business is required to record an expense." });
+  }
+  try {
+    const result = await recordFinanceExpense({ tenantId, actor: session.userId || session.id, input: expenseSubmittedBody.get(request) });
+    return {
+      ok: true, tenant_id: tenantId, transaction_id: result.transactionId, replayed: result.replayed,
+      document: publicFinanceLedger(result.document),
+    };
+  } catch (error) {
+    if (error instanceof FinanceExpenseError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
+    return reply.code(503).send({ ok: false, code: "EXPENSE_UNCONFIRMED", error: "The expense could not be confirmed. Retry the same request to check." });
   }
 });
 
@@ -1981,14 +2012,19 @@ app.post("/api/finance/import", async (request, reply) => {
   if (!canManageWorkspaceModules(session, tenantId)) {
     return reply.status(403).send({ ok: false, error: "Owner or admin access is required to import accounting transactions." });
   }
-  const result = await importFinanceTransactions({
-    tenantId,
-    actor: session.id,
-    idempotencyKey: parsed.data.idempotency_key,
-    sourceName: parsed.data.source_name,
-    transactions: parsed.data.transactions,
-  });
-  return { ok: true, tenant_id: tenantId, batch: result.result, document: publicFinanceLedger(result.document), ...workspaceRecordSafety };
+  try {
+    const result = await importFinanceTransactions({
+      tenantId,
+      actor: session.id,
+      idempotencyKey: parsed.data.idempotency_key,
+      sourceName: parsed.data.source_name,
+      transactions: parsed.data.transactions,
+    });
+    return { ok: true, tenant_id: tenantId, batch: result.result, document: publicFinanceLedger(result.document), ...workspaceRecordSafety };
+  } catch (error) {
+    if (error instanceof FinanceExpenseError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
+    throw error;
+  }
 });
 
 app.post("/api/finance/transactions/:transactionId/reconcile", async (request, reply) => {
