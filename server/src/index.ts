@@ -66,7 +66,6 @@ import { registerPrintRunRoutes } from "./business-workspaces/print-run-routes.j
 import { startBambuCollector } from "./business-workspaces/bambu-collector.js";
 import { registerBambuConnectionRoutes } from "./business-workspaces/bambu-connection-routes.js";
 import { startBambuRuntime } from "./business-workspaces/bambu-runtime.js";
-import { WorkspaceProfileSchema } from "./customization/schemas.js";
 import { generateLocalMediaThumbnail, localMediaFallbackSvg, type LocalThumbnailKind } from "./assets/local-media-thumbnail.js";
 
 import {
@@ -122,9 +121,6 @@ import {
   canManageOrg,
   createInvitation,
   createOrganization,
-  createSelfServeAccount,
-  getStudioPilotCohort,
-  hasCurrentPlatformAdminSession,
   confirmTwoFactorSetup,
   disableTwoFactor,
   initializeDatabaseAuthState,
@@ -133,7 +129,6 @@ import {
   recordOrgAuditEvent,
   listOrgMembers,
   listOrganizationsForSession,
-  listStudioPilotContactRequests,
   requestPasswordReset,
   requestUsernameReminder,
   regenerateTwoFactorBackupCodes,
@@ -147,7 +142,6 @@ import {
   updateMemberRole,
   verifyTwoFactorLogin,
 } from "./access/user-accounts.js";
-import { buildStudioPilotUsageReport } from "./access/studio-pilot-report.js";
 import {
   LOCAL_CUSTOMER_SESSION_PREFIX,
   assignLocalCustomerPlan,
@@ -158,7 +152,6 @@ import {
   localCustomerAuthEnabled,
   localCustomerAuthStorePath,
   loginLocalCustomer,
-  registerLocalCustomer,
   requestLocalCustomerPasswordReset,
   resolveLocalCustomerSession,
   revokeLocalCustomerSession,
@@ -691,6 +684,7 @@ import {
   importFinanceTransactions,
   publicFinanceLedger,
   reconcileFinanceTransaction,
+  saveFinanceReceiptReference,
   voidFinanceTransaction,
 } from "./finance/finance-ledger-store.js";
 import {
@@ -850,6 +844,12 @@ const ProposalConvertBodySchema = z.object({
   idempotency_key: z.string().trim().min(1).max(180).optional(),
 });
 const FinanceTransactionParamsSchema = z.object({ transactionId: z.string().trim().min(1).max(120) });
+const FinanceReceiptReferenceSchema = z.object({
+  tenant_id: z.string().min(1).max(80).regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/u),
+  expected_receipt_id: z.string().uuid().nullable(),
+  reference: z.string().trim().min(1).max(200),
+  url: z.string().trim().max(2048).nullable(),
+}).strict();
 const FinanceTransactionCreateSchema = z.object({
   tenant_id: z.string().trim().max(80).optional(),
   transaction: z.unknown(),
@@ -1937,6 +1937,33 @@ app.post("/api/finance/transactions/:transactionId/reconcile", async (request, r
   }
 });
 
+app.patch("/api/finance/transactions/:transactionId/receipt", async (request, reply) => {
+  reply.header("Cache-Control", "private, no-store");
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const params = FinanceTransactionParamsSchema.safeParse(request.params ?? {});
+  const parsed = FinanceReceiptReferenceSchema.safeParse(request.body ?? {});
+  if (!params.success || !parsed.success) return reply.status(400).send({ ok: false, error: "Check the receipt reference and link." });
+  const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
+  if (tenantId !== parsed.data.tenant_id || !canManageWorkspaceModules(session, tenantId)) {
+    return reply.status(403).send({ ok: false, error: "Owner or admin access is required to save a receipt reference." });
+  }
+  try {
+    const result = await saveFinanceReceiptReference({
+      tenantId, actor: session.userId || session.id, transactionId: params.data.transactionId,
+      expectedReceiptId: parsed.data.expected_receipt_id, reference: parsed.data.reference, url: parsed.data.url,
+    });
+    return { ok: true, tenant_id: tenantId, receipt: result.result.receipt, document: publicFinanceLedger(result.document), ...workspaceRecordSafety };
+  } catch (error) {
+    const reason = error instanceof Error ? error.message : "";
+    if (reason === "transaction_not_found") return reply.status(404).send({ ok: false, error: "Saved transaction not found." });
+    if (reason === "receipt_conflict") return reply.status(409).send({ ok: false, error: "The receipt changed. Refresh the ledger before editing again." });
+    if (reason === "invalid_receipt_reference") return reply.status(400).send({ ok: false, error: "Enter a receipt reference of up to 200 characters." });
+    if (reason === "invalid_receipt_url") return reply.status(400).send({ ok: false, error: "Use an HTTPS receipt link without a username or password." });
+    return reply.status(503).send({ ok: false, error: "The receipt reference could not be confirmed. Refresh the ledger to check before retrying." });
+  }
+});
+
 app.delete("/api/finance/transactions/:transactionId", async (request, reply) => {
   const session = requireAccessSession(request, reply);
   if (!session) return reply;
@@ -2207,11 +2234,6 @@ app.get("/sessions", async (request) => {
       customerAuthEnabled: databaseLoginUsable || localCustomerEnabled,
       localCustomerAuthEnabled: localCustomerEnabled,
       customerLoginEndpoint: scope !== "admin" && (databaseLoginUsable || localCustomerEnabled) ? "/auth/login" : undefined,
-      customerRegisterEndpoint: customerAccountActionsEnabled
-        ? databaseLoginUsable
-          ? "/auth/signup"
-          : "/auth/register"
-        : undefined,
       customerPasswordResetRequestEndpoint: customerAccountActionsEnabled
         ? databaseLoginUsable
           ? "/auth/forgot-password"
@@ -2343,32 +2365,12 @@ const DatabaseLoginSchema = z.object({
   password: z.string().min(1).max(200),
 });
 
-const CustomerWorkspaceProfileSchema = WorkspaceProfileSchema;
-
-const CustomerRegisterSchema = z.object({
-  email: z.string().email().max(200),
-  password: z.string().min(8).max(200),
-  name: z.string().trim().max(120).optional(),
-  businessName: z.string().trim().max(120).optional(),
-  workspaceProfile: CustomerWorkspaceProfileSchema.default("business"),
-});
 const CustomerPasswordResetRequestSchema = z.object({ email: z.string().email().max(200) });
 const CustomerPasswordResetCompleteSchema = z.object({
   token: z.string().trim().min(20).max(240),
   password: z.string().min(8).max(200),
 });
 const CustomerPlanPreviewSchema = z.object({ planKey: z.string().trim().min(1).max(60) });
-
-const SignupSchema = z.object({
-  email: z.string().email().max(200),
-  username: z.string().min(3).max(32).optional(),
-  password: z.string().min(8).max(200),
-  name: z.string().max(120).optional(),
-  organizationName: z.string().max(120).optional(),
-  workspaceProfile: CustomerWorkspaceProfileSchema.default("business"),
-  signupSource: z.literal("studio-pilot").optional(),
-  studioPilotContact: z.boolean().optional(),
-});
 
 const ForgotUsernameSchema = z.object({ email: z.string().email().max(200) });
 const ForgotPasswordSchema = z.object({ identifier: z.string().min(3).max(200) });
@@ -2441,21 +2443,13 @@ app.post("/auth/login", async (request, reply) => {
   return { ok: true, ...token, session };
 });
 
-app.post("/auth/register", async (request, reply) => {
-  if (!localCustomerAuthEnabled()) {
-    return reply.code(403).send({ ok: false, error: "Customer account creation is not enabled on this backend." });
-  }
-  if (customerAuthForbiddenOnHost(request)) {
-    return reply.code(403).send({ ok: false, error: "Customer accounts cannot be created on admin.phantomforce.online." });
-  }
-  const parsed = CustomerRegisterSchema.safeParse(request.body ?? {});
-  if (!parsed.success) return reply.code(400).send({ ok: false, error: parsed.error.flatten() });
-  const result = await registerLocalCustomer(parsed.data);
-  if (!result.ok) return reply.code(result.error === "account_already_exists" ? 409 : 403).send({ ok: false, error: result.error });
-  const token = localCustomerTokenResponse(result.session);
-  if (!token) return reply.code(500).send({ ok: false, error: "Token minting unavailable." });
-  return token;
-});
+async function publicSignupClosed(_request: FastifyRequest, reply: FastifyReply) {
+  return reply.header("Cache-Control", "no-store").code(403).send({
+    ok: false, error: "signup_closed", message: "PhantomForce access is managed by the owner.",
+  });
+}
+app.post("/auth/register", publicSignupClosed);
+app.post("/auth/signup", publicSignupClosed);
 
 app.post("/auth/password-reset/request", async (request, reply) => {
   if (!localCustomerAuthEnabled()) return reply.code(403).send({ ok: false, error: "Customer password reset is not enabled on this backend." });
@@ -2497,16 +2491,6 @@ app.post("/auth/2fa/verify", async (request, reply) => {
   const token = mintDatabaseSessionToken(session.id);
   if (!token) return reply.code(500).send({ ok: false, error: "Token minting unavailable." });
   return { ok: true, ...token, session };
-});
-
-app.post("/auth/signup", async (request, reply) => {
-  if (!getAccessAuthConfiguration().databaseAuthEnabled) return databaseAuthDisabled(reply);
-  if (customerAuthForbiddenOnHost(request)) return reply.code(403).send({ ok: false, error: "Customer accounts cannot be created on admin.phantomforce.online." });
-  const parsed = SignupSchema.safeParse(request.body ?? {});
-  if (!parsed.success) return reply.code(400).send({ ok: false, error: parsed.error.flatten() });
-  const result = await createSelfServeAccount(parsed.data);
-  if (!result.ok) return reply.code(409).send({ ok: false, error: result.error });
-  return { ok: true, userId: result.userId, orgId: result.orgId, workspaceProfile: result.profile.id, next: "Sign in at /auth/login." };
 });
 
 app.post("/auth/forgot-username", async (request, reply) => {
@@ -4082,35 +4066,6 @@ app.post("/billing/stripe/webhook", { config: { rawBody: true } }, async (reques
     }
     request.log.error({ code }, "Stripe webhook processing failed");
     return reply.code(code === "stripe_webhook_not_configured" ? 503 : 500).send({ ok: false, error: code });
-  }
-});
-
-app.get("/admin/studio-pilot/cohort", async (request, reply) => {
-  reply.header("Cache-Control", "private, no-store");
-  if (!requireSuperAdmin(request, reply)) return reply;
-  return { ok: true, ...(await getStudioPilotCohort()) };
-});
-
-app.get("/admin/studio-pilot/contact-requests", async (request, reply) => {
-  reply.header("Cache-Control", "private, no-store");
-  if (!requireSuperAdmin(request, reply)) return reply;
-  return { ok: true, requests: await listStudioPilotContactRequests() };
-});
-
-app.get("/admin/studio-pilot/usage", { logLevel: "silent" }, async (request, reply) => {
-  reply.header("Cache-Control", "private, no-store");
-  const actor = requireSuperAdmin(request, reply);
-  if (!actor) return reply;
-  const unavailable = () => reply.code(503).send({ ok: false, error: "Pilot activity is unavailable." });
-  try {
-    if (!(await hasCurrentPlatformAdminSession(actor))) return reply.code(403).send({ ok: false, error: "Platform super-admin access required." });
-    if (Object.keys(request.query ?? {}).length) return reply.code(400).send({ ok: false, error: "This report uses the current 30-day cohort." });
-    if (!workforceMaintenanceReady()) return unavailable();
-    const report = await buildStudioPilotUsageReport();
-    if (!(await hasCurrentPlatformAdminSession(actor))) return reply.code(403).send({ ok: false, error: "Platform super-admin access required." });
-    return workforceMaintenanceReady() ? { ok: true, ...report } : unavailable();
-  } catch {
-    return unavailable();
   }
 });
 

@@ -8,6 +8,7 @@ import {
   importFinanceTransactions,
   publicFinanceLedger,
   reconcileFinanceTransaction,
+  saveFinanceReceiptReference,
   voidFinanceTransaction,
 } from "../src/finance/finance-ledger-store.js";
 
@@ -74,6 +75,35 @@ try {
   });
   assert.equal(duplicate.result.duplicate, true);
   assert.equal(duplicate.result.transaction.id, income.result.transaction.id);
+
+  const receiptRequest = {
+    tenantId: "org-a", actor: "owner@example.test", root, transactionId: income.result.transaction.id,
+    expectedReceiptId: null, reference: "Vendor receipt 001", url: "https://files.example.test/receipt/001",
+  };
+  const beforeReceipt = publicFinanceLedger(await getFinanceLedger("org-a", "owner", root));
+  await assert.rejects(saveFinanceReceiptReference({ ...receiptRequest, tenantId: "org-b" }), /transaction_not_found/u);
+  for (const url of ["http://files.example.test/receipt", "javascript:alert(1)", "https://person@files.example.test/receipt"]) {
+    await assert.rejects(saveFinanceReceiptReference({ ...receiptRequest, url }), /invalid_receipt_url/u);
+  }
+  const firstReceipt = await saveFinanceReceiptReference(receiptRequest);
+  assert.equal(firstReceipt.result.changed, true);
+  assert.deepEqual(publicFinanceLedger(firstReceipt.document).summary, beforeReceipt.summary);
+  assert.equal(firstReceipt.document.transactions.length, beforeReceipt.transactions.length);
+  assert.equal(firstReceipt.document.audit.at(-1)?.eventType, "transaction_receipt_saved");
+  const persisted = await getFinanceLedger("org-a", "owner", root);
+  assert.deepEqual(persisted.transactions.find(row => row.id === receiptRequest.transactionId)?.receipt, firstReceipt.result.receipt);
+  const retry = await saveFinanceReceiptReference(receiptRequest);
+  assert.equal(retry.result.changed, false);
+  assert.equal(retry.document.version, firstReceipt.document.version);
+  assert.equal(retry.document.audit.length, firstReceipt.document.audit.length);
+  const simultaneousEdits = ["Receipt A", "Receipt B"].map(reference => saveFinanceReceiptReference({
+    ...receiptRequest, reference, url: null, expectedReceiptId: firstReceipt.result.receipt.id,
+  }));
+  const outcomes = await Promise.allSettled(simultaneousEdits);
+  assert.equal(outcomes.filter(outcome => outcome.status === "fulfilled").length, 1);
+  const rejectedEdit = outcomes.find(outcome => outcome.status === "rejected");
+  assert.match(String(rejectedEdit?.reason), /receipt_conflict/u);
+  await assert.rejects(saveFinanceReceiptReference({ ...receiptRequest, reference: "Stale override" }), /receipt_conflict/u);
 
   const firstImport = await importFinanceTransactions({
     tenantId: "org-a",

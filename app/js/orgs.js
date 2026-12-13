@@ -6,8 +6,8 @@
    when the backend doesn't advertise database auth, none of these
    surfaces render and the app behaves exactly as before. */
 
-import { ctx, session } from "./store.js?v=phantom-live-20261212-310";
-import { accountErrorMessage, accountSignInResult } from "./account-errors.js?v=phantom-live-20261212-310";
+import { ctx, session } from "./store.js?v=phantom-live-20261212-311";
+import { accountErrorMessage, accountSignInResult } from "./account-errors.js?v=phantom-live-20261212-311";
 
 export const isDatabaseSession = () => !!ctx.session?.database;
 export const isCustomerOrgSession = () => !!(ctx.session?.database || ctx.session?.localCustomer);
@@ -131,18 +131,6 @@ export async function databaseVerify2fa(challengeToken, code) {
   session.set(local);
   ctx.session = { ...local, token: undefined };
   return ctx.session;
-}
-
-export async function databaseSignup(payload) {
-  const config = await fetchAuthConfig();
-  const localCustomer = !config?.databaseAuthEnabled && config?.customerRegisterEndpoint;
-  const endpoint = localCustomer || "/auth/signup";
-  const body = localCustomer
-    ? { email: payload.email, password: payload.password, name: payload.name, businessName: payload.organizationName, workspaceProfile: payload.workspaceProfile }
-    : payload;
-  const { ok, status, json } = await accountApi(endpoint, { method: "POST", body }, "signup");
-  if (!ok) throw new Error(accountErrorMessage(status, json, "signup"));
-  return json;
 }
 
 export async function databaseForgotUsername(email) {

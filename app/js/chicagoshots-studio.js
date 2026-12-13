@@ -1,11 +1,17 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261212-310";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261212-310";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261212-310";
+import { currentWs, session } from "./store.js?v=phantom-live-20261212-311";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261212-311";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261212-311";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
 const OPEN_INQUIRY = new Set(["new", "reviewing", "qualified"]);
 const ACTIVE_PROJECT = new Set(["briefing", "production", "editing", "review"]);
+const STUDIO_OPERATIONS = [
+  { id: "clients", label: "Clients", detail: "Client history", route: "clients" },
+  { id: "projects", label: "Projects", detail: "Active and completed", route: "business-projects" },
+  { id: "invoices", label: "Invoices", detail: "Drafts and balances" },
+  { id: "receipts", label: "Receipts", detail: "Transaction evidence" },
+];
 const WEBSITE_SOURCES = { direct: "Direct", instagram: "Instagram", facebook: "Facebook", tiktok: "TikTok",
   youtube: "YouTube", linkedin: "LinkedIn", google: "Google", email: "Email", referral: "Referral", other: "Other" };
 const INQUIRY_LABELS = { new: "New", reviewing: "Reviewing", qualified: "Qualified", booked: "Booked", closed: "Closed" };
@@ -628,6 +634,18 @@ function siteMarkup(website) {
   </section>`;
 }
 
+function operationsMarkup() {
+  return `<nav class="cs-operations" aria-labelledby="cs-operations-title">
+    <h2 id="cs-operations-title">Operations</h2>
+    <div class="cs-operations-grid">${STUDIO_OPERATIONS.map(({ id, label, detail }) => `
+      <button type="button" class="cs-operation" data-cs-operation="${id}">
+        <span><strong>${label}</strong><small>${detail}</small></span>
+        <span class="cs-operation-arrow" aria-hidden="true">→</span>
+      </button>`).join("")}
+    </div>
+  </nav>`;
+}
+
 function renderDashboard(data = {}) {
   const ready = studioState.status === "ready";
   const partial = studioState.status === "partial";
@@ -636,6 +654,7 @@ function renderDashboard(data = {}) {
     ${studioState.error ? `<p class="cs-dashboard-note" role="status">${esc(studioState.error)}</p>` : ""}
     ${partial && data.production ? runwayMarkup(data.production, studioState.workspace) : ""}
     ${metricsMarkup(data)}
+    ${operationsMarkup()}
     <div class="cs-dashboard-performance"><section class="cs-growth" data-cs-studio-analytics aria-label="Social performance"></section>${siteMarkup(data.website)}</div>
     ${ready ? runwayMarkup(data.production, studioState.workspace) : ""}
     ${ready ? `${websiteInboxMarkup(data)}
@@ -651,6 +670,12 @@ function renderDashboard(data = {}) {
 function wire(root) {
   const lease = captureStudio();
   const on = (selector, event, action) => root.querySelectorAll(selector).forEach(node => node.addEventListener(event, (...args) => { if (studioCurrent(lease)) return action(...args); }));
+  on("[data-cs-operation]", "click", ({ currentTarget }) => {
+    const operation = STUDIO_OPERATIONS.find(({ id }) => id === currentTarget.dataset.csOperation);
+    if (!operation) return;
+    if (operation.route) studioOpts.openWorkspace?.(operation.route);
+    else studioOpts.onOpenAccounting?.(operation.id);
+  });
   on("[data-cs-inbox]", "click", (event) => {
     const add = event.target.closest("[data-cs-inquiry-add]");
     if (add?.dataset.csInquiryAdd) void addInquiryToCrm(add.dataset.csInquiryAdd);
@@ -738,6 +763,7 @@ function rerender() {
   const lease = studioLease;
   const growth = lease.growth?.root;
   const focused = studioRoot.ownerDocument?.activeElement;
+  const focusedOperation = focused?.dataset?.csOperation;
   studioRoot.innerHTML = renderDashboard(studioState.data || {});
   const slot = studioRoot.querySelector("[data-cs-studio-analytics]");
   if (slot && growth) {
@@ -751,6 +777,9 @@ function rerender() {
     });
   }
   wire(studioRoot);
+  if (focusedOperation) {
+    [...studioRoot.querySelectorAll("[data-cs-operation]")].find(button => button.dataset.csOperation === focusedOperation)?.focus({ preventScroll: true });
+  }
 }
 
 export function renderChicagoShotsStudio(root, opts = {}) {

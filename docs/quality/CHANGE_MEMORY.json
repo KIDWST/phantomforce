@@ -4,6 +4,46 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "phantomforce-private-operations",
+      "status": "active",
+      "title": "Keep PhantomForce private and operate ChicagoShots from Studio",
+      "ownerDecision": "December 12, 2026. The owner retired public self-service signup and made ChicagoShots the priority for internal client, work, invoice, and receipt management.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/index.ts",
+          "pattern": "function publicSignupClosed[\\s\\S]*\"signup_closed\"[\\s\\S]*/auth/register\", publicSignupClosed[\\s\\S]*/auth/signup\", publicSignupClosed",
+          "description": "Both former self-service routes explicitly reject registration."
+        },
+        {
+          "file": "ai-proxy/server.mjs",
+          "pattern": "if \\(path === \"/register\"\\) return send\\(\\{ error: \"signup_closed\"[^}]*\\}, 403\\)",
+          "description": "The repository AI proxy never creates public accounts."
+        },
+        {
+          "file": "app/js/business-hub.js",
+          "pattern": "loadProjectClients[\\s\\S]*data-log-completed-project[\\s\\S]*name=\"completedOn\"",
+          "description": "ChicagoShots projects have saved client links and a direct way to record completion dates."
+        },
+        {
+          "file": "server/src/business-workspaces/business-records.ts",
+          "pattern": "clientContactId[\\s\\S]*completedOn[\\s\\S]*lookup\\(tenantId, clientContactId\\)",
+          "description": "The project datastore verifies CRM links inside the existing tenant scope."
+        }
+      ],
+      "forbiddenPatterns": [
+        {
+          "file": "index.html",
+          "pattern": "/studio-pilot/|<form\\b",
+          "description": "The homepage has an existing-account entry without a pilot or lead capture form."
+        },
+        {
+          "file": "app/js/account-access-gate.js",
+          "pattern": "/auth/(?:register|signup)",
+          "description": "The account gate offers only owner-managed access, without self-service registration."
+        }
+      ]
+    },
+    {
       "id": "chicagoshots-google-calendar-first",
       "status": "active",
       "title": "Keep the ChicagoShots Calendar focused on Google dates",
@@ -3747,7 +3787,7 @@
         },
         {
           "file": "app/js/workspaces.js",
-          "pattern": "<h3>Transactions</h3>[\\s\\S]*Business transactions",
+          "pattern": "<h3(?: id=\"finance-transactions-title\")?>Transactions(?: &amp; receipts)?</h3>[\\s\\S]*Business transactions",
           "description": "Accounting surface has a transaction-reader section."
         },
         {

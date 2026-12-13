@@ -1,4 +1,4 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261212-310";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261212-311";
 
 const authHeaders = (json = false) => {
   const token = session.token();
@@ -12,9 +12,9 @@ async function api(path, options = {}) {
   });
   const payload = await response.json().catch(() => null);
   if (!response.ok) {
-    throw new Error(friendlyBackendError(response.status, payload?.error, {
+    throw Object.assign(new Error(friendlyBackendError(response.status, payload?.error, {
       authMessage: "Sign in to load the authoritative accounting ledger.",
-    }));
+    })), { status: response.status });
   }
   return payload;
 }
@@ -55,6 +55,24 @@ export async function reconcileFinanceLedgerTransaction(transactionId, status = 
     method: "POST",
     body: JSON.stringify({ tenant_id: currentTenantId(), status }),
   });
+}
+
+export async function saveFinanceReceiptReference(transactionId, { receiptId, reference, url }) {
+  return api(`/api/finance/transactions/${encodeURIComponent(transactionId)}/receipt`, {
+    method: "PATCH",
+    cache: "no-store",
+    redirect: "error",
+    body: JSON.stringify({ tenant_id: currentTenantId(), expected_receipt_id: receiptId, reference, url: url || null }),
+  });
+}
+
+export function financeReceiptLink(value) {
+  if (typeof value !== "string" || value.length > 2048 || !/^https:\/\//iu.test(value) || /[\s\u0000-\u001f\u007f]/u.test(value)) return null;
+  try {
+    const url = new URL(value);
+    if (url.protocol === "https:" && !url.username && !url.password && url.href.length <= 2048) return url.href;
+  } catch {}
+  return null;
 }
 
 export async function voidFinanceLedgerTransaction(transactionId) {

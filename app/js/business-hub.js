@@ -1,19 +1,19 @@
-import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261212-310";
-import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261212-310";
-import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261212-310";
-import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261212-310";
-import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261212-310";
-import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261212-310";
-import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261212-310";
-import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261212-310";
-import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261212-310";
-import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261212-310";
-import { renderProjectRequestDesk } from "./project-request-desk.js?v=phantom-live-20261212-310";
-import { renderWorkspaceCalendar } from "./workspace-calendar.js?v=phantom-live-20261212-310";
-import { renderWorkspaceFiles } from "./workspace-files.js?v=phantom-live-20261212-310";
-import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=phantom-live-20261212-310";
-import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-live-20261212-310";
-import { gearEditorMetadata, gearMatches, gearPageFor, readGearImport, renderGearEditorFields, renderGearInventory } from "./gear-inventory.js?v=phantom-live-20261212-310";
+import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261212-311";
+import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261212-311";
+import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261212-311";
+import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261212-311";
+import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261212-311";
+import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261212-311";
+import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261212-311";
+import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261212-311";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261212-311";
+import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261212-311";
+import { renderProjectRequestDesk } from "./project-request-desk.js?v=phantom-live-20261212-311";
+import { renderWorkspaceCalendar } from "./workspace-calendar.js?v=phantom-live-20261212-311";
+import { renderWorkspaceFiles } from "./workspace-files.js?v=phantom-live-20261212-311";
+import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=phantom-live-20261212-311";
+import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-live-20261212-311";
+import { gearEditorMetadata, gearMatches, gearPageFor, readGearImport, renderGearEditorFields, renderGearInventory } from "./gear-inventory.js?v=phantom-live-20261212-311";
 
 const mounted = new WeakMap();
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -87,6 +87,7 @@ export function renderBusinessHub(root, options = {}) {
   const identity = () => JSON.stringify([session.token?.() || '', ctx.session?.sessionId || '', ctx.session?.userId || '']);
   const capturedIdentity = identity(), enterprise = ['client-chicagoshots', 'hot-flash-docs', 'gridiron-queens'].includes(profile.id);
   const section = String(options.section || "overview").replace(/^business-/, "");
+  const chicagoShots = profile.id === "client-chicagoshots";
   const requestDeskOnly = remote && profile.id === 'client-chicagoshots' && section === 'bookings';
   const usesGoogleCalendar = sectionId => remote && profile.id === 'client-chicagoshots' && sectionId === 'calendar';
   const needsWorkspaceRecords = sectionId => !requestDeskOnly && !['channels', 'assets'].includes(sectionId) && !usesGoogleCalendar(sectionId);
@@ -106,6 +107,7 @@ export function renderBusinessHub(root, options = {}) {
   let studioDeliverablesController = null, studioDeliverablesRoot = null;
   let workflowController = null, workflowRoot = null;
   let editorRoot = null, editorState = null;
+  let clientDirectory = new Map(), clientStatus = 'idle';
   const disclosures = new Map();
   const recordControllers = new Set();
   let websiteSelectionFocused = false, intakeSelectionFocused = false;
@@ -123,6 +125,7 @@ export function renderBusinessHub(root, options = {}) {
     try { return await request(businessId, path, method, body, controller.signal); }
     finally { recordControllers.delete(controller); }
   }
+  const linkedClient = record => clientDirectory.get(record?.clientContactId);
   const currentRecord = (id) => state.records.find((record) => record.id === id && recordScope(record) === businessId);
   function acceptLinkedProductionPlan(record, open = false) {
     if (!active() || (!state.canManage && !canManageLocalBusiness(ctx.session)) || !record || recordScope(record) !== businessId || record.kind !== 'project' || !record.projectRequestSource || typeof record.id !== 'string' || !Number.isSafeInteger(record.version) || record.version < 1) return;
@@ -287,7 +290,45 @@ export function renderBusinessHub(root, options = {}) {
     notify(`${existingId ? "Updated" : "Saved"} in ${profile.name}${remote ? "." : " as a local draft."}`);
   }
 
-  function openEditor({ kind, template, record } = {}) {
+  async function loadProjectClients() {
+    if (!active() || !remote || !chicagoShots || clientStatus === 'loading') return;
+    const controller = new AbortController();
+    recordControllers.add(controller);
+    clientStatus = 'loading';
+    try {
+      const response = await fetch(`/orgs/${encodeURIComponent(businessId)}/crm`, {
+        headers: requestHeaders(businessId),
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]),
+      });
+      if (!response.ok) throw new Error('Could not load CRM clients');
+      const payload = await response.json();
+      if (!active()) return;
+      if (payload.ok !== true || !Array.isArray(payload.contacts)) throw new Error('CRM clients unavailable');
+      clientDirectory = new Map(payload.contacts
+        .filter(contact => contact?.ws === businessId && typeof contact.id === 'string' && typeof contact.name === 'string' && contact.name.trim())
+        .map(contact => [contact.id, { name: contact.name, company: contact.organization || contact.company || '' }]));
+      clientStatus = 'ready';
+    } catch {
+      if (!active()) return;
+      clientStatus = 'unavailable';
+    } finally {
+      recordControllers.delete(controller);
+    }
+    if (active()) paint();
+  }
+
+  function paintClientPicker(picker) {
+    const linkedId = picker.value || state.editor?.clientContactId || '';
+    const changed = picker.dataset.changed === 'true';
+    const selectedId = changed ? picker.value : linkedId;
+    const contacts = [...clientDirectory].sort(([, a], [, b]) => a.company.localeCompare(b.company) || a.name.localeCompare(b.name));
+    const placeholder = clientStatus === 'loading' ? 'Loading CRM clients…' : clientStatus === 'unavailable' ? 'CRM clients unavailable' : contacts.length ? 'Choose a CRM contact' : 'No saved CRM contacts';
+    picker.innerHTML = `<option value="">${esc(placeholder)}</option>${selectedId && !clientDirectory.has(selectedId) ? `<option value="${esc(selectedId)}">Previously linked contact</option>` : ''}${contacts.map(([id, contact]) => `<option value="${esc(id)}">${esc(contact.company ? `${contact.name} · ${contact.company}` : contact.name)}</option>`).join('')}`;
+    picker.value = selectedId;
+    picker.disabled = clientStatus !== 'ready';
+  }
+
+  function openEditor({ kind, template, record, status } = {}) {
     if (!active() || !state.canManage) return;
     state.notice = "";
     if (!record) state.savedReceipt = null;
@@ -295,8 +336,12 @@ export function renderBusinessHub(root, options = {}) {
       kind: kind || template?.kind || sectionKinds(state.section, profile)[0], title: template?.title || "", status: "draft", customer: "", due: "", notes: template?.notes || "",
       metadata: { templateId: template?.id || "", checklist: template?.checklist || [], channel: "", ...(state.section === "gear" && state.gearCategory !== "all" ? { gearCategory: state.gearCategory } : {}), ...(profile.id === "occasionally-odd" ? { quantity: 1 } : {}), ...(template?.id === "special-freebie" ? { isFreebie: true } : {}) },
     };
+    if (status) {
+      state.editor.status = status;
+      state.editor.recordCompletion = status === 'complete' && !state.editor.completedOn;
+    }
     state.error = ""; paint(); root.querySelector('[data-business-editor] input[name="title"]')?.focus();
-    root.querySelector("[data-business-editor] input[name=title]")?.focus();
+    if (chicagoShots && remote && clientStatus !== 'ready') void loadProjectClients();
   }
 
   function matchesFocus(record) {
@@ -313,9 +358,10 @@ export function renderBusinessHub(root, options = {}) {
       .filter((record) => state.filter === "all" || (state.filter === "open" ? !["complete", "ready"].includes(record.status) : record.status === state.filter))
       .filter((record) => state.type === "all" || record.kind === state.type)
       .filter((record) => state.section !== "overview" || matchesFocus(record))
-      .filter((record) => `${record.title} ${record.customer || ""} ${record.notes || ""}`.toLowerCase().includes(state.search.toLowerCase()))
+      .filter((record) => `${record.title} ${record.customer || ""} ${linkedClient(record)?.name || ""} ${linkedClient(record)?.company || ""} ${record.notes || ""}`.toLowerCase().includes(state.search.toLowerCase()))
       .sort((a, b) => {
         if (state.section !== "overview" && !enterprise) return 0;
+        if (chicagoShots && state.filter === 'complete') return (b.completedOn || '').localeCompare(a.completedOn || '') || compareWorkPriority(a, b);
         return compareWorkPriority(a, b);
       });
   }
@@ -344,8 +390,9 @@ export function renderBusinessHub(root, options = {}) {
   function recordDetail(record) {
     if (!record) return '<aside class="business-record-detail"><h3>Record details</h3><p>Select a work item to inspect its brief and current stage.</p></aside>';
     const flow = profile.workflows.find(item => item.kind === record.kind), next = flow?.stages[flow.stages.indexOf(record.status) + 1], blocked = next ? validateBusinessWorkItem(profile, record, next) : '';
+    const contact = linkedClient(record);
     const checklist = Array.isArray(record.metadata?.checklist) ? record.metadata.checklist.filter(step => typeof step === 'string').slice(0, 80) : [];
-    return `<aside class="business-record-detail" aria-label="Selected work details" data-business-record-detail="${esc(record.id)}"><header><p class="business-eyebrow">${esc(flow?.label || titleCase(record.kind))}</p><h2>${esc(record.title)}</h2></header><ol class="business-record-path" aria-label="Workflow stages">${(flow?.stages || []).map(stage => `<li${stage === record.status ? ' aria-current="step"' : ''}>${esc(titleCase(stage))}</li>`).join('')}</ol><dl><dt>${esc(profile.nouns.customer)}</dt><dd>${esc(record.customer || 'Not assigned')}</dd><dt>Target date</dt><dd${workPriority(record).overdue ? ' class="business-deadline-late"' : ''}>${esc(dateLabel(record.due))}${workPriority(record).overdue ? ' · Overdue' : ''}</dd><dt>Status</dt><dd>${esc(titleCase(record.status))}</dd>${record.updatedAt ? `<dt>Last updated</dt><dd>${esc(new Date(record.updatedAt).toLocaleString())}</dd>` : ''}</dl><h3>Brief & notes</h3><p class="business-record-notes">${esc(record.notes || 'No notes saved.')}</p>${checklist.length ? `<h3>Checklist</h3><ul>${checklist.map(step => `<li>${esc(step)}</li>`).join('')}</ul>` : ''}${state.canManage ? `<div class="business-detail-actions"><button class="business-button" type="button" data-edit-record="${esc(record.id)}">Edit record</button>${next ? `<button type="button" class="business-button business-button-primary" data-advance-record="${esc(record.id)}"${state.busy || blocked ? ' disabled' : ''}>Move to ${esc(titleCase(next))}</button>` : ''}</div>${blocked ? `<p class="business-card-blocker">${esc(blocked)}</p>` : ''}` : '<p class="business-record-readonly">Read-only record</p>'}${record.localDraft ? '<p class="business-record-readonly">Local draft · not synced</p>' : ''}</aside>`;
+    return `<aside class="business-record-detail" aria-label="Selected work details" data-business-record-detail="${esc(record.id)}"><header><p class="business-eyebrow">${esc(flow?.label || titleCase(record.kind))}</p><h2>${esc(record.title)}</h2></header><ol class="business-record-path" aria-label="Workflow stages">${(flow?.stages || []).map(stage => `<li${stage === record.status ? ' aria-current="step"' : ''}>${esc(titleCase(stage))}</li>`).join('')}</ol><dl><dt>${esc(profile.nouns.customer)}</dt><dd>${esc(contact?.name || record.customer || 'Not assigned')}</dd>${contact?.company ? `<dt>Company</dt><dd>${esc(contact.company)}</dd>` : ''}${record.completedOn ? `<dt>Completed on</dt><dd>${esc(dateLabel(record.completedOn))}</dd>` : ''}<dt>Target date</dt><dd${workPriority(record).overdue ? ' class="business-deadline-late"' : ''}>${esc(dateLabel(record.due))}${workPriority(record).overdue ? ' · Overdue' : ''}</dd><dt>Status</dt><dd>${esc(titleCase(record.status))}</dd>${record.updatedAt ? `<dt>Last updated</dt><dd>${esc(new Date(record.updatedAt).toLocaleString())}</dd>` : ''}</dl><h3>Brief & notes</h3><p class="business-record-notes">${esc(record.notes || 'No notes saved.')}</p>${checklist.length ? `<h3>Checklist</h3><ul>${checklist.map(step => `<li>${esc(step)}</li>`).join('')}</ul>` : ''}${state.canManage ? `<div class="business-detail-actions"><button class="business-button" type="button" data-edit-record="${esc(record.id)}">Edit record</button>${next ? `<button type="button" class="business-button business-button-primary" data-advance-record="${esc(record.id)}"${state.busy || blocked ? ' disabled' : ''}>Move to ${esc(titleCase(next))}</button>` : ''}</div>${blocked ? `<p class="business-card-blocker">${esc(blocked)}</p>` : ''}` : '<p class="business-record-readonly">Read-only record</p>'}${record.localDraft ? '<p class="business-record-readonly">Local draft · not synced</p>' : ''}</aside>`;
   }
 
   function enterpriseWorkList() {
@@ -354,7 +401,9 @@ export function renderBusinessHub(root, options = {}) {
     const selected = page.find(record => record.id === state.selectedId) || page[0]; state.selectedId = selected?.id || '';
     const kinds = sectionKinds(state.section, profile), flows = profile.workflows.filter(flow => kinds.includes(flow.kind)), section = profile.sections.find(item => item.id === state.section);
     const title = state.section === 'overview' ? 'Priority work' : section?.label || titleCase(state.section);
-    return `<section class="business-panel business-work-panel business-record-console" aria-label="${esc(title)}"><header class="business-panel-heading"><div><${state.section === "overview" ? "h2" : "h1"}>${esc(title)}</${state.section === "overview" ? "h2" : "h1"}><p>${state.status === 'ready' ? `${records.length} ${records.length === 1 ? 'record' : 'records'} · overdue, deadlines and reviews first` : 'Current saved workspace records'}</p></div>${flows.length ? `<button type="button" class="business-button business-button-primary" data-new-business-work${!state.canManage || state.status !== 'ready' ? ' disabled' : ''}>+ ${esc(flows[0].label)}</button>` : ''}</header><div class="business-work-filters"><label class="business-search"><span class="business-sr-only">Search this business's work</span><input type="search" placeholder="Search work, contacts or notes" value="${esc(state.search)}" data-business-search></label><label><span class="business-sr-only">Filter workflow</span><select data-business-type><option value="all">All workflows</option>${flows.map(flow => `<option value="${esc(flow.kind)}"${state.type === flow.kind ? ' selected' : ''}>${esc(flow.plural)}</option>`).join('')}</select></label><label><span class="business-sr-only">Filter stage</span><select data-business-filter>${[['all','All stages'],['open','In progress'],['review','In review'],['ready','Ready'],['complete','Completed']].map(([id,label]) => `<option value="${id}"${state.filter === id ? ' selected' : ''}>${label}</option>`).join('')}</select></label></div>${state.status === 'loading' ? '<div class="business-empty" role="status"><h3>Loading records…</h3></div>' : state.status === 'error' ? '<div class="business-empty"><h3>Records are unavailable</h3><button type="button" class="business-button" data-business-retry>Try again</button></div>' : records.length ? `<div class="business-record-workspace"><div class="business-record-list"><div class="business-record-table-wrap" role="region" aria-label="Saved work records" tabindex="0"><table class="business-record-table"><thead><tr><th scope="col">Work item</th><th scope="col">Workflow</th><th scope="col">Stage</th><th scope="col">Contact</th><th scope="col">Due</th></tr></thead><tbody>${page.map(record => `<tr data-business-record="${esc(record.id)}"${record.id === state.selectedId ? ' class="is-selected"' : ''}><th scope="row"><button type="button" data-select-business-record="${esc(record.id)}" aria-pressed="${record.id === state.selectedId}">${esc(record.title)}</button>${record.localDraft ? '<small>Local draft</small>' : ''}</th><td>${esc(profile.workflows.find(flow => flow.kind === record.kind)?.label || titleCase(record.kind))}</td><td><span class="business-stage stage-${esc(record.status)}">${esc(titleCase(record.status))}</span></td><td>${esc(record.customer || '—')}</td><td${workPriority(record).overdue ? ' class="business-deadline-late"' : ''}>${workPriority(record).overdue ? 'Overdue · ' : workPriority(record).today ? 'Today · ' : ''}${esc(dateLabel(record.due))}</td></tr>`).join('')}</tbody></table></div><footer class="business-record-pagination"><span>${(state.page - 1) * pageSize + 1}–${Math.min(state.page * pageSize, records.length)} of ${records.length}</span><div><button type="button" class="business-button" data-business-page="prev"${state.page === 1 ? ' disabled' : ''}>Previous</button><button type="button" class="business-button" data-business-page="next"${state.page === pages ? ' disabled' : ''}>Next</button></div></footer></div>${recordDetail(selected)}</div>` : `<div class="business-empty"><h3>${state.search || state.filter !== 'all' || state.type !== 'all' ? 'No matching work' : state.focus !== 'all' ? 'Nothing in this focus' : state.section === 'overview' ? 'No open work' : 'No ' + title.toLowerCase() + ' yet'}</h3><p>${state.search || state.filter !== 'all' || state.type !== 'all' ? 'Try another search, workflow or stage.' : state.focus !== 'all' ? 'Choose All open to return to the full queue.' : 'Create a work record to track the brief, deadlines and review.'}</p></div>`}</section>`;
+    const projectList = chicagoShots && state.section === 'projects';
+    const canCreate = state.canManage && state.status === 'ready';
+    return `<section class="business-panel business-work-panel business-record-console" aria-label="${esc(title)}"><header class="business-panel-heading"><div><${state.section === "overview" ? "h2" : "h1"}>${esc(title)}</${state.section === "overview" ? "h2" : "h1"}><p>${state.status === 'ready' ? `${records.length} ${records.length === 1 ? 'record' : 'records'} · overdue, deadlines and reviews first` : 'Current saved workspace records'}</p></div><div class="business-detail-actions">${projectList ? `<button type="button" class="business-button" data-log-completed-project${canCreate ? '' : ' disabled'}>Log completed work</button>` : ''}${flows.length ? `<button type="button" class="business-button business-button-primary" data-new-business-work${!state.canManage || state.status !== 'ready' ? ' disabled' : ''}>+ ${esc(flows[0].label)}</button>` : ''}</div></header><div class="business-work-filters"><label class="business-search"><span class="business-sr-only">Search this business's work</span><input type="search" placeholder="Search work, contacts or notes" value="${esc(state.search)}" data-business-search></label><label><span class="business-sr-only">Filter workflow</span><select data-business-type><option value="all">All workflows</option>${flows.map(flow => `<option value="${esc(flow.kind)}"${state.type === flow.kind ? ' selected' : ''}>${esc(flow.plural)}</option>`).join('')}</select></label><label><span class="business-sr-only">Filter stage</span><select data-business-filter>${[['all','All stages'],['open','In progress'],['review','In review'],['ready','Ready'],['complete','Completed']].map(([id,label]) => `<option value="${id}"${state.filter === id ? ' selected' : ''}>${label}</option>`).join('')}</select></label></div>${state.status === 'loading' ? '<div class="business-empty" role="status"><h3>Loading records…</h3></div>' : state.status === 'error' ? '<div class="business-empty"><h3>Records are unavailable</h3><button type="button" class="business-button" data-business-retry>Try again</button></div>' : records.length ? `<div class="business-record-workspace"><div class="business-record-list"><div class="business-record-table-wrap" role="region" aria-label="Saved work records" tabindex="0"><table class="business-record-table"><thead><tr><th scope="col">Work item</th><th scope="col">Workflow</th><th scope="col">Stage</th><th scope="col">${projectList ? 'Client / company' : 'Contact'}</th><th scope="col">${projectList && state.filter === 'complete' ? 'Completed on' : 'Due'}</th></tr></thead><tbody>${page.map(record => `<tr data-business-record="${esc(record.id)}"${record.id === state.selectedId ? ' class="is-selected"' : ''}><th scope="row"><button type="button" data-select-business-record="${esc(record.id)}" aria-pressed="${record.id === state.selectedId}">${esc(record.title)}</button>${record.localDraft ? '<small>Local draft</small>' : ''}</th><td>${esc(profile.workflows.find(flow => flow.kind === record.kind)?.label || titleCase(record.kind))}</td><td><span class="business-stage stage-${esc(record.status)}">${esc(titleCase(record.status))}</span></td><td>${esc(linkedClient(record)?.name || record.customer || '—')}${linkedClient(record)?.company ? `<small>${esc(linkedClient(record).company)}</small>` : ''}</td>${projectList && state.filter === 'complete' ? `<td>${record.completedOn ? esc(dateLabel(record.completedOn)) : '—'}</td>` : `<td${workPriority(record).overdue ? ' class="business-deadline-late"' : ''}>${workPriority(record).overdue ? 'Overdue · ' : workPriority(record).today ? 'Today · ' : ''}${esc(dateLabel(record.due))}</td>`}</tr>`).join('')}</tbody></table></div><footer class="business-record-pagination"><span>${(state.page - 1) * pageSize + 1}–${Math.min(state.page * pageSize, records.length)} of ${records.length}</span><div><button type="button" class="business-button" data-business-page="prev"${state.page === 1 ? ' disabled' : ''}>Previous</button><button type="button" class="business-button" data-business-page="next"${state.page === pages ? ' disabled' : ''}>Next</button></div></footer></div>${recordDetail(selected)}</div>` : `<div class="business-empty"><h3>${state.search || state.filter !== 'all' || state.type !== 'all' ? 'No matching work' : state.focus !== 'all' ? 'Nothing in this focus' : state.section === 'overview' ? 'No open work' : 'No ' + title.toLowerCase() + ' yet'}</h3><p>${state.search || state.filter !== 'all' || state.type !== 'all' ? 'Try another search, workflow or stage.' : state.focus !== 'all' ? 'Choose All open to return to the full queue.' : 'Create a work record to track the brief, deadlines and review.'}</p></div>`}</section>`;
   }
 
   function workCard(record) {
@@ -445,11 +494,15 @@ export function renderBusinessHub(root, options = {}) {
     const metadata = item.metadata || {};
     const isOdd = profile.id === "occasionally-odd";
     const flow = profile.workflows.find((workflow) => workflow.kind === item.kind);
-    const isGear = profile.id === "client-chicagoshots" && item.kind === "gear";
+    const isGear = chicagoShots && item.kind === "gear";
+    const projectFields = chicagoShots && (!item.id || item.kind === 'project')
+      ? `<label data-project-field${item.kind === 'project' ? '' : ' hidden'}>Completed on<input name="completedOn" type="date" value="${esc(item.completedOn || '')}"${item.recordCompletion ? ' required' : ''}></label>
+        ${remote ? `<label data-project-field${item.kind === 'project' ? '' : ' hidden'}>Linked CRM contact<select name="clientContactId"></select></label>` : ''}`
+      : '';
     return `<section class="business-editor business-panel" aria-labelledby="business-editor-heading"><div class="business-panel-heading"><div><p class="business-eyebrow">${item.id ? "Edit" : isGear ? "Add gear" : "New draft"} · ${esc(profile.name)}</p><h2 id="business-editor-heading">${esc(item.id ? item.title : flow?.label || "New work")}</h2></div><button type="button" class="business-button business-button-subtle" data-business-cancel>Close</button></div><form data-business-editor>
       <div class="business-form-grid">${isGear ? renderGearEditorFields(item) : `<label class="business-form-wide">Title<input name="title" required maxlength="180" value="${esc(item.title)}" placeholder="${esc(isOdd ? "Custom autumn porch sign" : profile.id === "client-chicagoshots" ? "Team media-day shoot" : "Client website launch")}"></label>
-      <label>Workflow<select name="kind" ${item.id ? "disabled" : ""}>${profile.workflows.map((workflow) => `<option value="${esc(workflow.kind)}" ${item.kind === workflow.kind ? "selected" : ""}>${esc(workflow.label)}</option>`).join("")}</select></label><label>${esc(profile.nouns.customer)}<input name="customer" maxlength="180" value="${esc(item.customer)}" placeholder="Optional"></label>
-      <label>Target date<input name="due" type="date" value="${esc(String(item.due || "").slice(0, 10))}"></label><label>Channel / delivery destination<input name="channel" maxlength="120" value="${esc(metadata.channel)}" placeholder="Optional"></label>
+      <label>Workflow<select name="kind" ${item.id || item.recordCompletion ? "disabled" : ""}>${profile.workflows.map((workflow) => `<option value="${esc(workflow.kind)}" ${item.kind === workflow.kind ? "selected" : ""}>${esc(workflow.label)}</option>`).join("")}</select></label><label>${esc(profile.nouns.customer)}<input name="customer" maxlength="180" value="${esc(item.customer)}" placeholder="Optional"></label>
+      ${projectFields}<label>Target date<input name="due" type="date" value="${esc(String(item.due || "").slice(0, 10))}"></label><label>Channel / delivery destination<input name="channel" maxlength="120" value="${esc(metadata.channel)}" placeholder="Optional"></label>
       ${isOdd ? `<label>Quantity<input name="quantity" type="number" min="1" max="100000" step="1" value="${esc(metadata.quantity || 1)}"></label><label>Design rights<select name="rightsStatus"><option value="">Choose when relevant</option><option value="original" ${metadata.rightsStatus === "original" ? "selected" : ""}>Original design / permission not required</option><option value="pending" ${metadata.rightsStatus === "pending" ? "selected" : ""}>Permission required · pending</option><option value="authorized" ${metadata.rightsStatus === "authorized" ? "selected" : ""}>Written authorization held</option></select></label><label class="business-form-wide">Authorization reference<input name="rightsReference" maxlength="500" value="${esc(metadata.rightsReference)}" placeholder="Agreement reference, approved use, and expiry — never credentials"></label>` : ""}
       <label class="business-form-wide">Brief & notes<textarea name="notes" rows="7" maxlength="6000" placeholder="Requirements, deliverables, milestones, and review notes">${esc(item.notes)}</textarea></label>
       ${metadata.checklist?.length ? `<fieldset class="business-form-wide business-checklist"><legend>Template checklist</legend>${metadata.checklist.map((step) => `<div>○ ${esc(step)}</div>`).join("")}</fieldset>` : ""}`}</div>
@@ -631,6 +684,7 @@ export function renderBusinessHub(root, options = {}) {
       state.section = button.dataset.businessSection; state.search = ""; state.filter = "all"; state.type = 'all'; state.page = 1; state.selectedId = ''; state.editor = null; state.error = ""; paint();
     }));
     root.querySelectorAll("[data-business-route]").forEach((button) => button.addEventListener("click", () => navigate(button.dataset.businessRoute)));
+    root.querySelector('[data-log-completed-project]')?.addEventListener('click', () => openEditor({ kind: 'project', status: 'complete' }));
     root.querySelectorAll("[data-new-business-work]").forEach((button) => button.addEventListener("click", () => openEditor()));
     root.querySelectorAll("[data-business-template]").forEach((button) => button.addEventListener("click", () => openEditor({ template: profile.templates.find((item) => item.id === button.dataset.businessTemplate) })));
     root.querySelectorAll('[data-template-email-open]').forEach(button => button.addEventListener('click', async () => {
@@ -639,7 +693,7 @@ export function renderBusinessHub(root, options = {}) {
       const template = profile.templates.find(item => item.id === button.dataset.templateEmailOpen);
       if (!mount || !template) return;
       try {
-        const { mountTemplateEmail } = await import('./template-email.js?v=phantom-live-20261212-310');
+        const { mountTemplateEmail } = await import('./template-email.js?v=phantom-live-20261212-311');
         if (active() && state.canManage && mount.isConnected) mountTemplateEmail(mount, template, { isActive: () => active() && state.canManage, navigate, returnFocus: button });
       } catch { if (active() && mount.isConnected) mount.textContent = 'Could not open the email composer. Try again.'; }
     }));
@@ -679,23 +733,43 @@ export function renderBusinessHub(root, options = {}) {
       const flow = profile.workflows.find((item) => item.kind === record.kind);
       const status = flow?.stages[flow.stages.indexOf(record.status) + 1];
       if (!status) return;
+      if (chicagoShots && record.kind === 'project' && status === 'complete' && !record.completedOn) {
+        openEditor({ record, status });
+        return;
+      }
       state.busy = true; state.error = ""; paint();
       try { await save({ kind: record.kind, title: record.title, status, customer: record.customer, due: record.due, notes: record.notes, metadata: record.metadata }, record.id); }
       catch (error) { if (active()) state.error = error.message; }
       finally { state.busy = false; paint(); }
     }));
     const form = root.querySelector("[data-business-editor]");
-    if (form && !form.dataset.businessBound) { form.dataset.businessBound = 'true'; form.addEventListener("submit", async (event) => {
+    const clientPicker = form?.elements.namedItem('clientContactId');
+    if (clientPicker) paintClientPicker(clientPicker);
+    if (form && !form.dataset.businessBound) {
+      clientPicker?.addEventListener('change', () => {
+        clientPicker.dataset.changed = 'true';
+        const contact = clientDirectory.get(clientPicker.value);
+        if (contact) form.elements.namedItem('customer').value = contact.name.slice(0, 180);
+      });
+      form.elements.namedItem('kind')?.addEventListener('change', event => {
+        for (const field of form.querySelectorAll('[data-project-field]')) field.hidden = event.target.value !== 'project';
+      });
+      form.dataset.businessBound = 'true'; form.addEventListener("submit", async (event) => {
       event.preventDefault(); if (!active() || state.busy || !state.editor) return;
       const data = new FormData(form); const editor = state.editor;
       const item = {
-        kind: editor.id ? editor.kind : String(data.get("kind") || ""), title: String(data.get("title") || "").trim(), status: editor.status || "draft", customer: String(data.get("customer") || "").trim(), due: String(data.get("due") || ""), notes: String(data.get("notes") || "").trim(),
+        kind: editor.id || editor.recordCompletion ? editor.kind : String(data.get("kind") || ""), title: String(data.get("title") || "").trim(), status: editor.status || "draft", customer: String(data.get("customer") || "").trim(), due: String(data.get("due") || ""), notes: String(data.get("notes") || "").trim(),
         metadata: { ...editor.metadata, channel: String(data.get("channel") || "").trim(), ...(profile.id === "occasionally-odd" ? { quantity: Number(data.get("quantity") || 1), rightsStatus: String(data.get("rightsStatus") || ""), rightsReference: String(data.get("rightsReference") || "").trim() } : {}) },
       };
       if (profile.id === "client-chicagoshots" && item.kind === "gear" && data.has("gearCategory")) {
         item.status = String(data.get("gearStatus") || editor.status || "draft");
         item.customer = editor.customer || "";
         item.metadata = gearEditorMetadata(data, editor.metadata);
+      }
+      if (item.kind === 'project' && data.has('completedOn')) {
+        const completedOn = String(data.get('completedOn') || '');
+        if (completedOn || editor.completedOn) item.completedOn = completedOn || null;
+        if (clientPicker?.dataset.changed === 'true' && data.has('clientContactId')) item.clientContactId = clientPicker.value || null;
       }
       if (!item.metadata.rightsStatus) delete item.metadata.rightsStatus;
       state.busy = true; const submit = form.querySelector('[type="submit"]'); submit.disabled = true; submit.textContent = "Saving…";
@@ -722,5 +796,6 @@ export function renderBusinessHub(root, options = {}) {
     mountObserver.observe(root.ownerDocument.body, { childList: true, subtree: true });
   }
   if (remote && needsWorkspaceRecords(state.section)) void refresh({ refreshSummary: false });
+  if (remote && chicagoShots && section === 'projects') void loadProjectClients();
   return { dispose() { state.disposed = true; state.disposeChildren(); }, refresh };
 }

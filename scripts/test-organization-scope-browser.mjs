@@ -15,10 +15,6 @@ const chromePath = [process.env.CHROME_PATH, 'C:\\Program Files\\Google\\Chrome\
 const A = 'phantomforce-internal', B = 'client-chicagoshots';
 let mode = 'normal', role = 'owner', held = [], checks = 0, browser, cdp;
 const invitationToken = 'I'.repeat(43), createdInvitations = new Map(); let invitationAccepted = false, generatedLink = '';
-const pilotAdminToken = 'synthetic-pilot-admin-token', pilotEmail = 'pilot-contact@example.test';
-const pilotUsage = { ok: true, window_days: 30, observation_days: 14, from: '2026-11-12T00:00:00.000Z', as_of: '2026-12-12T00:00:00.000Z',
-  in_window_signup_count: 4, eligible_workspace_count: 3, covered_eligible_workspace_count: 2, temporal_incomplete_workspace_count: 1,
-  activated_workspace_count: 2, repeat_workspace_count: 1 };
 const requests = [], screenshots = [], failures = [], navigationTokenChecks = [], pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const check = (value, message) => { assert.ok(value, message); checks++; };
 const styles = [...readFileSync(path.join(root, 'app/index.html'), 'utf8').matchAll(/<link[^>]+rel="stylesheet"[^>]+href="([^"]+)"/gu)].map(row => row[1]).filter(href => href.startsWith('/app/'));
@@ -40,7 +36,7 @@ const server = createServer((request, response) => {
     response.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">${styles.map(href => `<link rel="stylesheet" href="${href}">`).join('')}</head><body><main class="settings-operator"><div id="gate"><section id="card"></section></div><div id="panel" class="set-tab-panel"></div></main><script type="module">
       import{ctx,session}from'/app/js/store.js?v=${build}';import{mountAccountAccessGate}from'/app/js/account-access-gate.js?v=${build}';import{renderOrganizationPanel}from'/app/js/organization.js?v=${build}';
       session.clear();ctx.session=null;window.fixture={authUrlChecks:[],entered:0};const realFetch=window.fetch.bind(window);window.fetch=(input,options)=>{fixture.authUrlChecks.push(!location.href.includes('invite_token')&&!location.href.includes(${JSON.stringify(invitationToken)}));return realFetch(input,options)};
-      mountAccountAccessGate({card:document.querySelector('#card'),gate:document.querySelector('#gate'),customerApp:true,required:true,workspaceProfileChoices:()=>'',normalizeWorkspaceProfile:value=>value,saveWorkspaceProfile:()=>{},onEnter(){fixture.entered++;document.querySelector('#gate').hidden=true;renderOrganizationPanel(document.querySelector('#panel'))}});
+      mountAccountAccessGate({card:document.querySelector('#card'),gate:document.querySelector('#gate'),required:true,onEnter(){fixture.entered++;document.querySelector('#gate').hidden=true;renderOrganizationPanel(document.querySelector('#panel'))}});
     </script></body></html>`); return;
   }
   if (!url.pathname.startsWith('/app/')) {
@@ -49,20 +45,6 @@ const server = createServer((request, response) => {
       if (url.pathname === '/sessions') return json(200, { auth: { databaseAuthEnabled: true, databaseReachable: true, customerAuthEnabled: true } });
       if (url.pathname === '/auth/invitations/accept') { if (invitationAccepted || body?.token !== invitationToken) return json(400, { ok: false, error: 'invitation_already_accepted' }); invitationAccepted = true; return json(200, { ok: true, userId: 'synthetic-employee', orgId: B }); }
       if (url.pathname === '/auth/login') { role = 'member'; return json(200, { ok: true, token: 'synthetic-employee-token', session: { id: 'synthetic-employee-session', label: 'Synthetic teammate', email: 'synthetic@example.test', orgId: B, orgRole: 'member', memberships: [{ orgId: B, role: 'member' }] } }); }
-      if (url.pathname.startsWith('/admin/studio-pilot/')) {
-        if (request.method !== 'GET' || request.headers.authorization !== 'Bearer ' + pilotAdminToken) return json(403, { ok: false, error: 'Forbidden' });
-        if (url.pathname.endsWith('/cohort')) return json(200, { ok: true, window_days: 30, signup_count: 4, contact_request_count: 1 });
-        if (url.pathname.endsWith('/contact-requests')) return json(200, { ok: true, requests: [{ organization_name: 'Synthetic pilot studio', email: pilotEmail, requested_at: '2026-12-12T10:00:00.000Z' }] });
-        if (url.pathname.endsWith('/usage')) {
-          if (mode === 'hold-pilot-usage') { held.push(() => json(200, pilotUsage)); return; }
-          if (mode === 'deny-pilot-usage') return json(403, { ok: false, error: 'Forbidden' });
-          if (mode === 'unavailable-pilot-usage') return json(503, { ok: false, error: 'Pilot coverage temporarily unavailable' });
-          if (mode === 'invalid-pilot-usage') return json(200, { ...pilotUsage, activated_workspace_count: 3 });
-          if (mode === 'no-mature-pilot-usage') return json(200, { ...pilotUsage, eligible_workspace_count: 0, covered_eligible_workspace_count: 0,
-            temporal_incomplete_workspace_count: 0, activated_workspace_count: 0, repeat_workspace_count: 0 });
-          return json(200, pilotUsage);
-        }
-      }
       if (url.pathname === '/orgs') return json(mode === 'denied' ? 403 : 200, mode === 'denied' ? { ok: false, error: 'Forbidden' } : { ok: true, organizations: [{ id: A, name: 'Private A organization', role: 'owner' }, { id: B, name: 'Private B organization', role }] });
       if (url.pathname.endsWith('/members')) return json(200, { ok: true, members: [{ userId: 'synthetic-member', name: tenant === A ? 'Private A teammate' : 'Private B teammate', email: tenant === A ? 'a@example.test' : 'b@example.test', role: 'member', joinedAt: '2026-01-01' }] });
       if (url.pathname.endsWith('/invitations')) {
@@ -100,57 +82,13 @@ try {
   check(await evaluate(`document.documentElement.scrollWidth<=innerWidth+2`), '390px organization panel has no document overflow.'); await screenshot('organization-B-390');
   check(await evaluate(`[...document.querySelectorAll('.set-note,.org-summary,.org-member,.org-invite')].every(e=>e.getBoundingClientRect().right<=innerWidth+1)`), '390px visible people content fits; a hidden document overflow cannot conceal a wide panel.');
 
-  const pilotRequests = () => requests.filter(request => request.path.startsWith('/admin/studio-pilot/'));
-  const pilotButton = "document.querySelector('[data-studio-pilot-load]')";
-  const pilotContacts = "document.querySelector('[data-studio-pilot-contacts]')";
-  const pilotUsageStatus = "document.querySelector('[data-studio-pilot-usage-status]')";
-  const pilotUsageResults = "document.querySelector('[data-studio-pilot-usage-results]')";
-  check(await evaluate(`!${pilotButton}`) && pilotRequests().length === 0, 'Ordinary organization owners have no pilot control or pilot data fetch.');
-  await evaluate(`window.fixture.switch('${A}', 'owner', true, '${pilotAdminToken}', true)`);
-  await wait(pilotButton, 'Verified platform admin did not get the pilot report control.');
-  check(await evaluate(`${pilotContacts}.hidden && ${pilotContacts}.children.length === 0`) && pilotRequests().length === 0, 'Opening Organization settings does not fetch or prefill the pilot report.');
-  mode = 'hold-pilot-usage';
-  await evaluate(`${pilotButton}.click()`);
-  await wait(`!${pilotContacts}.hidden && ${pilotContacts}.children.length === 1`, 'The signup and setup reads did not display while usage was pending.');
-  check(await evaluate(`/Last 30 days · 4 trial signups · 1 requests? for setup help/.test(document.querySelector('[data-studio-pilot-status]').textContent)`), 'The report shows the mocked cohort period, signup count, and setup request count.');
-  check(await evaluate(`${pilotContacts}.firstElementChild.textContent.startsWith('Synthetic pilot studio · ${pilotEmail} · ')`), 'The report shows only the single mocked setup contact.');
-  check(pilotRequests().map(request => request.path).sort().join(',') === '/admin/studio-pilot/cohort,/admin/studio-pilot/contact-requests,/admin/studio-pilot/usage'
-    && pilotRequests().every(request => request.method === 'GET' && request.tenant === A && request.nativeSession === 'synthetic-org-session'), 'One explicit click performs exactly three read-only, scope-bound pilot requests.');
-  check(held.length === 1 && await evaluate(`${pilotUsageResults}.hidden`), 'Pending usage does not block the verified signups or reveal old usage.');
-  held.shift()();
-  await wait(`!${pilotUsageResults}.hidden && !${pilotButton}.disabled`, 'The report did not show coverage and the two completion measures.');
-  check(await evaluate(`/Coverage is incomplete.*2 of 3 mature trials/.test(${pilotUsageStatus}.textContent)
-    && ${pilotUsageResults}.textContent.includes('First submission completed 2 of 2 covered mature trials')
-    && ${pilotUsageResults}.textContent.includes('Second submission completed on a later day 1 of 2 covered mature trials')`), 'The report uses only covered mature trials as the denominator for both completion counts.');
-  await evaluate(`${pilotUsageStatus}.closest('.set-section').scrollIntoView({ block: 'center' })`);
-  await screenshot('studio-pilot-usage-390');
-
-  for (const unavailableMode of ['unavailable-pilot-usage', 'invalid-pilot-usage']) {
-    mode = unavailableMode;
-    await evaluate(`${pilotButton}.click()`);
-    await wait(`!${pilotButton}.disabled && ${pilotUsageStatus}.textContent.includes('unavailable')`, 'Failed usage did not show a distinct unavailable status.');
-    check(await evaluate(`${pilotUsageResults}.hidden && !${pilotContacts}.hidden
-      && ${pilotContacts}.textContent.includes('${pilotEmail}') && document.querySelector('[data-studio-pilot-status]').textContent.includes('4 trial signups')`), 'Usage failure preserves verified signups and setup contact without displaying stale usage.');
-  }
-  mode = 'no-mature-pilot-usage';
-  await evaluate(`${pilotButton}.click()`);
-  await wait(`!${pilotButton}.disabled && ${pilotUsageStatus}.textContent.includes('No trials have reached 14 days')`, 'A group with no mature trials did not receive a distinct status.');
-  check(await evaluate(`${pilotUsageResults}.hidden`), 'An empty mature cohort never shows completion as zero out of zero.');
-
-  const beforePilotSwitch = pilotRequests().length;
-  await evaluate(`window.stalePilotButton = ${pilotButton}; window.fixture.switch('${B}'); stalePilotButton.click()`);
-  await wait(`document.body.innerText.includes('Private B teammate')`, 'Pilot scope change did not restore the ordinary organization view.');
-  check(await evaluate(`!${pilotButton} && !${pilotUsageStatus} && !document.body.textContent.includes('${pilotEmail}')`) && pilotRequests().length === beforePilotSwitch, 'Changing scope clears pilot data and makes the old control inert.');
-
-  mode = 'deny-pilot-usage';
-  await evaluate(`window.fixture.switch('${A}', 'owner', true, '${pilotAdminToken}', true)`);
-  await wait(pilotButton, 'The platform admin did not get the pilot report after changing scope.');
-  await evaluate(`${pilotButton}.click()`);
-  await wait(`document.body.innerText.includes('cannot open')`, 'A rejected platform request did not clear the protected report.');
-  check(await evaluate(`!${pilotButton} && !${pilotUsageStatus} && !document.body.textContent.includes('${pilotEmail}')`), 'An authorization denial clears all scoped pilot data.');
-  mode = 'normal';
+  const retiredPilotReport = "document.querySelector('[data-studio-pilot-load], [data-studio-pilot-usage]') || document.body.textContent.includes('Studio pilot')";
+  check(await evaluate(`!(${retiredPilotReport})`), 'An existing organization owner sees only the current private settings controls.');
+  await evaluate(`window.fixture.switch('${A}', 'owner', true, 'synthetic-platform-admin-token', true)`);
+  await wait(`document.body.innerText.includes('Private A teammate')`, 'The platform admin organization panel did not load.');
+  check(await evaluate(`!(${retiredPilotReport})`) && !requests.some(request => request.path.startsWith('/admin/studio-pilot/')), 'The retired pilot report has no control or requests on the verified platform account.');
   await evaluate(`window.fixture.switch('${B}')`);
-  await wait(`document.body.innerText.includes('Private B teammate')`, 'B did not reopen after the platform authorization test.');
+  await wait(`document.body.innerText.includes('Private B teammate')`, 'B did not reopen after the platform access check.');
 
   await evaluate(`window.staleInvite=document.querySelector('[data-org-invite-form]');window.staleInvite.querySelector('[data-org-invite-email]').value='synthetic@example.test';window.fixture.switch('${A}')`);
   await wait(`document.body.innerText.includes('Private A teammate')`, 'Selected A did not replace B.'); const before = requests.length;

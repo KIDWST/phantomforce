@@ -125,8 +125,21 @@ try{
   await until("location.hash==='#page/chicagoshots'&&document.querySelector('.cs-growth-card')?.innerText.includes('+20%')&&document.querySelector('.cs-site-panel')?.innerText.includes('123')&&document.querySelector('.cs-metrics')?.innerText.includes('2 overdue')",'Studio Home did not load its scoped source summaries');
   assert.ok(await evaluate("document.querySelector('.cs-site-sources')?.innerText.includes('Google')"));
   const dash=await auditState();assert.equal(dash.overflow,0);
+  assert.ok(await evaluate("Boolean(document.querySelector('.cs-operations')?.compareDocumentPosition(document.querySelector('.cs-dashboard-performance')) & Node.DOCUMENT_POSITION_FOLLOWING)"),'Operations belongs above Social performance');
   results.push({scope,width,route:'chicagoshots',health:'passed',screenshot:await capture('growth-'+width),state:dash});
-  await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope+'#page/money'});
+  for (const operation of [
+    { id:'clients', route:'clients', ready:"document.querySelector('[data-relationship-tab=clients][aria-selected=true]')" },
+    { id:'projects', route:'business-projects', ready:"document.querySelector('[data-business-hub=client-chicagoshots]')" },
+    { id:'receipts', route:'money', ready:"document.activeElement?.hasAttribute('data-finance-receipts')" },
+    { id:'invoices', route:'money', ready:"document.activeElement?.hasAttribute('data-saved-invoices')" },
+  ]) {
+    await evaluate(`document.querySelector('[data-cs-operation=${operation.id}]').click()`);
+    await until(`location.hash === '#page/${operation.route}' && (${operation.ready})`, `Studio ${operation.id} did not reach its native destination`);
+    if (operation.id !== 'invoices') {
+      await evaluate('history.back()');
+      await until("location.hash==='#page/chicagoshots' && document.querySelector('[data-cs-operation=invoices]')",'Back did not restore the Studio shortcuts');
+    }
+  }
   await until("document.querySelector('.finance-stats')?.innerText.includes('$190.00')&&document.querySelector('[data-finance-filter]')",'Finance did not load the source ledger');
   await evaluate("(()=>{const currency=document.querySelector('[data-finance-currency]');currency.value='EUR';currency.dispatchEvent(new Event('change'));})()");
   await until("document.querySelector('.finance-stats').innerText.includes('€250.00')&&document.querySelector('.finance-table').innerText.includes('Synthetic euro entry')");

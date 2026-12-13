@@ -1,5 +1,5 @@
 import nodeAssert from "node:assert/strict";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { mkdtemp, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -71,6 +71,46 @@ await createBusinessRecord("CaseScope", { kind: "project", title: "Upper case bu
 await createBusinessRecord("casescope", { kind: "project", title: "Lower case business" }, "owner", root);
 assert.equal((await listBusinessRecords("CaseScope", root))[0].title, "Upper case business");
 assert.equal((await listBusinessRecords("casescope", root))[0].title, "Lower case business");
+
+const projectsRoot = join(root, "project-clients");
+const projectTenant = "client-chicagoshots";
+const clientContactId = randomUUID();
+const otherTenantContactId = randomUUID();
+const lookupCalls: string[][] = [];
+const lookupContact = async (tenantId: string, contactId: string) => {
+  lookupCalls.push([tenantId, contactId]);
+  if (tenantId === projectTenant) return contactId === clientContactId;
+  return tenantId === "gridiron-queens" && contactId === otherTenantContactId;
+};
+const legacyProject = await createBusinessRecord(projectTenant, { kind: "project", title: "Legacy project", customer: "Existing name" }, "owner", projectsRoot, lookupContact);
+assert.equal(Object.hasOwn(legacyProject, "clientContactId"), false);
+assert.equal(Object.hasOwn(legacyProject, "completedOn"), false);
+assert.deepEqual(lookupCalls, []);
+
+const completedProject = { kind: "project", title: "Finished portrait project", status: "complete", customer: "Chicago Studio Fixture", due: "2024-02-27", completedOn: "2024-02-29" };
+const project = await createBusinessRecord(projectTenant, { ...completedProject, clientContactId }, "owner", projectsRoot, lookupContact);
+assert.deepEqual(lookupCalls, [[projectTenant, clientContactId]]);
+assert.deepEqual((await listBusinessRecords(projectTenant, projectsRoot)).find(row => row.id === project.id), project);
+assert.deepEqual([project.status, project.customer, project.clientContactId, project.due, project.completedOn],
+  ["complete", "Chicago Studio Fixture", clientContactId, "2024-02-27", "2024-02-29"]);
+
+await assert.rejects(() => createBusinessRecord(projectTenant, { ...completedProject, clientContactId: otherTenantContactId }, "owner", projectsRoot, lookupContact), /saved CRM contact/);
+await assert.rejects(() => createBusinessRecord(projectTenant, { ...completedProject, clientContactId: randomUUID() }, "owner", projectsRoot, lookupContact), /saved CRM contact/);
+await assert.rejects(() => createBusinessRecord(projectTenant, { ...completedProject, completedOn: "2025-02-29" }, "owner", projectsRoot, lookupContact), /Check the record/);
+await assert.rejects(() => createBusinessRecord(projectTenant, { kind: "shoot", title: "Wrong kind", clientContactId }, "owner", projectsRoot, lookupContact), /project record/);
+await assert.rejects(() => updateBusinessRecord(projectTenant, project.id, { expectedVersion: 1, clientContactId: otherTenantContactId }, "owner", projectsRoot, lookupContact), /saved CRM contact/);
+const lookupsBeforeConflict = lookupCalls.length;
+await assert.rejects(() => updateBusinessRecord(projectTenant, project.id, { expectedVersion: 2, clientContactId }, "owner", projectsRoot, lookupContact), /Refresh/);
+assert.equal(lookupCalls.length, lookupsBeforeConflict, "A stale version does not query or change the client link.");
+assert.deepEqual(await listBusinessRecords(projectTenant, projectsRoot), [legacyProject, project]);
+
+const reopened = await updateBusinessRecord(projectTenant, project.id, { expectedVersion: 1, status: "production" }, "owner", projectsRoot, lookupContact);
+assert.deepEqual([reopened.version, reopened.status, reopened.clientContactId, reopened.completedOn], [2, "production", clientContactId, "2024-02-29"]);
+assert.equal(lookupCalls.length, lookupsBeforeConflict, "An unrelated update preserves a link without consulting CRM.");
+const edited = await updateBusinessRecord(projectTenant, project.id, { expectedVersion: 2, completedOn: "2024-03-01" }, "owner", projectsRoot, lookupContact);
+assert.equal(edited.completedOn, "2024-03-01");
+const cleared = await updateBusinessRecord(projectTenant, project.id, { expectedVersion: 3, clientContactId: null, completedOn: null }, "owner", projectsRoot, lookupContact);
+assert.deepEqual([cleared.clientContactId, cleared.completedOn, cleared.customer], [null, null, project.customer]);
 
 const credentials = { root: join(root, "credentials"), env: { PHANTOMFORCE_SESSION_SECRET: "isolated-test-encryption-secret-over-32-characters", OPENROUTER_API_KEY: "owner-only-test-key-123456789" } };
 assert.equal(businessProfile("phantomforce-internal")?.id, "phantomforce");
@@ -180,6 +220,8 @@ try {
   const gearImport = (payload: object[], scope = "client-chicagoshots") => app.inject({ method: "POST", url: gearImportUrl, headers: headers(scope), payload });
   const invalidBatch = await gearImport([tagged, { ...tagged, metadata: { gearCategory: "invented" } }]);
   assert.equal(invalidBatch.statusCode, 400, invalidBatch.body);
+  const forgedGearLink = await gearImport([{ ...tagged, clientContactId, completedOn: "2024-02-29" }]);
+  assert.equal(forgedGearLink.statusCode, 400, forgedGearLink.body);
   assert.equal((await listBusinessRecords("client-chicagoshots")).length, 0, "Invalid rows cannot partially import.");
   const wrongScope = await gearImport([tagged], "gridiron-queens");
   assert.equal(wrongScope.statusCode, 403, wrongScope.body);

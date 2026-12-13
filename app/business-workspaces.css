@@ -410,3 +410,6 @@ letter-spacing:-.035em;overflow-wrap:anywhere;
 .business-hub{padding-top:16px;}
 .business-hub .business-panel-heading :is(h1, h2), .business-hub .business-page-heading h1{font-size:22px;}
 }
+
+.business-form-grid [data-project-field][hidden] { display: none; }
+.business-record-console > .business-panel-heading > .business-detail-actions { margin-top: 0; justify-content: flex-end; }

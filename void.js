@@ -1,4 +1,4 @@
-/* PhantomForce — the void. Click-first operator presence you can also speak to. */
+/* PhantomForce public workspace tour. */
 
 const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 const smallScreen = window.matchMedia("(max-width: 720px)").matches;
@@ -7,7 +7,6 @@ const pulse = { v: 0 };
 const flare = () => { pulse.v = 1; };
 let createPhantomCharacter;                     // loaded from ./app/js/character.js
 const TAU_STAR = Math.PI * 2;
-/* the character's conversational mood — speak() drives it, initEntity reads it */
 const REST_EMOTION = "content";
 /* EMOTION DIRECTOR — every stance change needs a cause the viewer just saw.
    Hard beats are user-caused and land immediately; soft beats are timer-caused
@@ -15,162 +14,30 @@ const REST_EMOTION = "content";
 const MIN_HOLD_MS = 4500;   // a stance is a statement — hold it like a person would
 const LINGER_MS = 6000;     // the body settles late after a mood ends, not instantly
 const LAUGH_MS = 2300;      // a laugh is a burst, never a held grimace
-const charState = { mood: "idle", emotion: REST_EMOTION, until: 0, pose: null, poseUntil: 0, holdUntil: 0, lastBeatPose: null, typing: false };
-let beatSeq = 0;
+const charState = { mood: "idle", emotion: REST_EMOTION, until: 0, pose: null, poseUntil: 0, holdUntil: 0, typing: false };
 const setCharMood = (mood, emotion, ms, pose = null) => {          // HARD beat
   const now = performance.now();
-  beatSeq += 1;
   charState.mood = mood; charState.emotion = emotion;
   charState.until = ms ? now + ms : 0;
   charState.pose = pose;
   charState.poseUntil = pose ? (pose === "laugh" ? now + LAUGH_MS : now + Math.max(ms || 0, MIN_HOLD_MS) + LINGER_MS) : 0;
   charState.holdUntil = now + MIN_HOLD_MS;
-  if (pose) charState.lastBeatPose = pose;
-  return beatSeq;
 };
-const setCharBeat = (mood, emotion, ms, pose = null) => {          // SOFT beat
-  if (charState.typing || performance.now() < charState.holdUntil) return false;
-  if (pose && pose === charState.lastBeatPose) return false;       // never the same bit twice in a row
-  setCharMood(mood, emotion, ms, pose);
-  return true;
-};
-
-/* Live brain: the public ai-proxy (server-side key only; per-visitor daily cap
-   + burst throttle enforced there; read-only — it can only talk). Localhost
-   targets the local proxy for end-to-end testing. If the proxy is down or
-   unconfigured, askPhantom returns null and the built-in local responder
-   answers instead — the page is never broken. */
-const AI_ENDPOINT =
-  (location.hostname === "127.0.0.1" || location.hostname === "localhost")
-    ? "http://127.0.0.1:8788/chat"
-    : "https://ai.phantomforce.online/chat";
-// Email-gated demo: the visitor leaves their email and gets an automated email
-// with the PhantomForce demo download. Submits to the backend /register route.
-// On localhost it targets the local proxy so you can test end-to-end; in
-// production it targets the Pangolin-exposed proxy.
-const REGISTER_ENDPOINT =
-  (location.hostname === "127.0.0.1" || location.hostname === "localhost")
-    ? "http://127.0.0.1:8788/register"
-    : "https://ai.phantomforce.online/register";
-const INSTALL_ACCEPT_ENDPOINT = "/api/install/accept";
-async function recordInstallAcceptance(name, email, installConsent) {
-  try {
-    const r = await fetch(INSTALL_ACCEPT_ENDPOINT, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        accepted: true,
-        manifestVersion: installConsent.version,
-        name,
-        email,
-        source: "public-download-modal",
-      }),
-    });
-    return r.ok;
-  } catch { return false; }
-}
-// HTTP 200 only means the signup was recorded — /register still answers 200 when
-// the mail provider refused the send. Trust the body's `emailed` flag, never the
-// status code, or we promise an email that never left.
-async function registerForDemo(name, email, installConsent = null) {
-  const miss = { reached: false, emailed: false };
-  if (!REGISTER_ENDPOINT) return miss;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 22000);
-  try {
-    const r = await fetch(REGISTER_ENDPOINT, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name, email, installConsent }),
-      signal: ctrl.signal,
-    });
-    if (!r.ok) return miss;
-    const data = await r.json().catch(() => ({}));
-    return { reached: true, emailed: !!data.emailed };
-  } catch { return miss; }
-  finally { clearTimeout(timer); }
-}
-const VISITOR_KEY = "pf.visitor.v1";
-async function askPhantom(message) {
-  if (!AI_ENDPOINT) return null;
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(), 16000);   // reasoning models take a beat
-  try {
-    // the signed visitor token ties the free quota to the browser, not the
-    // network — a VPN hop no longer mints a fresh allowance
-    let visitor = "";
-    try { visitor = localStorage.getItem(VISITOR_KEY) || ""; } catch { }
-    const headers = { "Content-Type": "application/json" };
-    if (visitor) headers["x-pf-visitor"] = visitor;
-    const r = await fetch(AI_ENDPOINT, { method: "POST", headers, body: JSON.stringify({ message }), signal: ctrl.signal });
-    const d = await r.json();
-    if (d && d.visitor) { try { localStorage.setItem(VISITOR_KEY, d.visitor); } catch { } }
-    if (d && (d.error === "limit" || d.error === "busy")) return { limited: true, message: d.message };
-    if (d && d.reply) return { reply: String(d.reply).slice(0, 600), remaining: typeof d.remaining === "number" ? d.remaining : null };
-  } catch { /* unreachable / timeout -> fall back to local responder */ }
-  finally { clearTimeout(timer); }
-  return null;
-}
-const pick = (arr) => arr[Math.floor(Math.random() * arr.length)];
-function localReply(text) {
-  const s = (text || "").toLowerCase().trim();
-  if (/^(hi|hey|hello|yo|sup|howdy|hiya|wassup|good (morning|evening|afternoon))\b/.test(s) || /^(what'?s up|hey phantom|hello phantom)/.test(s))
-    return pick([
-      "Hey. I'm PhantomForce: an AI-assisted operations crew for leads, follow-up, content, websites, and approvals. What needs attention first?",
-      "Hello. Bring me the messy backend work: leads, messages, scheduling, content, or client follow-up.",
-      "Hey. I prepare the work, you approve the moves, and the business stops leaking time. What are we fixing?",
-    ]);
-  if (/who are you|what are you|your name|who'?s this|what is this/.test(s))
-    return pick([
-      "PhantomForce is AI-assisted operations plus real-world execution: backend workflows, media, sites, follow-up, approvals, and dashboards.",
-      "Think of me as your operator layer: software, agents, ChicagoShots media, and human approval gates working together.",
-    ]);
-  if (/what can you do|what do you do|how do you (help|work)|capabilit|feature/.test(s))
-    return pick([
-      "Leads, follow-up, booking, quotes, content, websites, client dashboards, approvals, and reporting. AI prepares it; humans approve and execute it.",
-      "Start with an Ops + Content Setup Sprint: clean the workflow, set up capture/follow-up, and build the first useful system.",
-    ]);
-  if (/thank|thanks|cheers|appreciate/.test(s)) return "Anytime. This is the public preview; the paid work is scoped, approved, and built around your actual business flow.";
-  if (/how much|price|cost|pricing|expensive|afford|free/.test(s)) return "Most businesses start with a $750 Starter or $1,500 Core Setup Sprint. Bigger workflows move to Pro setup or retainer after scope.";
-  if (/real|legit|trust|fake|believe|prove/.test(s)) return "Real positioning: AI-assisted, human-approved, operator-controlled. Public chat is a demo; client work is scoped before anything runs.";
-  if (/lead|inquir|prospect|follow.?up|chase/.test(s)) return pick(["Every inquiry captured and turned into a clean next step: reply, quote, booking, or approval.", "Leads stop falling through. PhantomForce organizes the response, follow-up, and handoff path."]);
-  if (/sched|book|calendar|remind|appoint|reschedul/.test(s)) return pick(["Booking flows, reminders, and changes get prepared without the back-and-forth.", "We can turn scattered appointment requests into one clean booking and follow-up workflow."]);
-  if (/repl|email|message|inbox|comm|\btext\b|\bdm\b|whatsapp|messenger/.test(s)) return pick(["Replies get drafted the second they're needed. You approve what leaves the business.", "The inbox becomes an approval queue: clear drafts, context, and next actions."]);
-  if (/quote|invoic|money|\bpay\b|sales|deal|proposal/.test(s)) return pick(["Quotes, proposals, status, and payment follow-up get organized into one visible workstream.", "A messy inquiry can become a scoped offer, a draft proposal, and a tracked follow-up."]);
-  if (/content|video|post|deck|\bdoc\b|social|website|\bsite\b|reel|tiktok|instagram|image|photo|ad|commercial/.test(s)) return pick(["ChicagoShots covers the real media layer; PhantomForce plans, organizes, drafts, and routes approvals around the content.", "Creative can run through ChicagoShots, websites/apps, and gated Media Lab generation. Public demos stay capped; client work is approved first."]);
-  if (/privat|secure|protect|data|risk|malware|phish|threat|hack|scam/.test(s)) return pick(["Risk watch is part of operations: scams, leaks, bad links, deadlines, and messy access get flagged before they become expensive.", "Private by design means scoped systems, approval gates, and no public client data in the demo lane."]);
-  if (/help|stuck|overwhelm|too much|\bbusy\b|stress|no time|drowning/.test(s)) return pick(["That's exactly what I'm for. Tell me the one thing stealing your hours.", "Breathe. Hand me the part you dread and it's handled."]);
-  return pick([
-    "I hear you. Tell me the part of your business that keeps slipping: leads, follow-up, content, booking, site updates, or approvals.",
-    "Got it. The useful first move is finding the workflow that leaks time or money, then turning it into a repeatable system.",
-    "Say the thing eating your day: leads, messages, money, content, websites, or approvals. That's where PhantomForce starts.",
-  ]);
-}
-
-/* ---------------- conversation ---------------- */
-function initConversation() {
+/* ---------------- workspace tour ---------------- */
+function initTour() {
   const say = document.querySelector("[data-say]");
   const powerEls = Array.from(document.querySelectorAll("[data-power]"));
-  const form = document.querySelector("[data-speak]");
-  const input = document.querySelector("[data-speak-input]");
-  const downloadCta = document.querySelector("[data-download-cta]");
-  const downloadModal = document.querySelector("[data-download-modal]");
-  const downloadForm = document.querySelector("[data-download-form]");
-  const downloadName = document.querySelector("[data-download-name]");
-  const downloadEmail = document.querySelector("[data-download-email]");
-  const downloadAccept = document.querySelector("[data-download-accept]");
-  const downloadStatus = document.querySelector("[data-download-status]");
-  const hint = document.querySelector("[data-hint]");
+  const signIn = document.querySelector("[data-workspace-sign-in]");
   if (!say) return;
 
   let typeTimer = 0;
-  const speak = (text, cls = "", pose = null) => {
+  const speak = (text, pose = null) => {
     window.clearTimeout(typeTimer);
     charState.typing = false;
     const p = document.createElement("p");
-    p.className = `say-line ${cls}`.trim();
+    p.className = "say-line";
     say.replaceChildren(p);
-    if (cls === "user" || cls === "thinking" || reduceMotion) {
+    if (reduceMotion) {
       p.textContent = text;
     } else {
       // typewriter: the entity speaks — and holds his stance until he's done
@@ -184,34 +51,12 @@ function initConversation() {
       };
       tick();
     }
-    if (cls === "user") {
-      // he warms up when YOU do
-      if (/thanks|thank you|haha|lol|love|nice|cool|awesome/i.test(text)) setCharMood("listening", "happy", 2200);
-      else setCharMood("listening", "calm", 1600);
-    }
-    else if (cls === "thinking") setCharMood("thinking", "bright", 6000, pose);
-    else {
-      const hold = Math.max(1600, text.length * 42);
-      if (/couldn'?t|limit|try again|that'?s your free|sorry/i.test(text)) {
-        setCharMood("talking", "sad", hold, pose || "sheepish");           // caught out -> sheepish
-      } else if (/\bhehe\b|vacation|take me with you/i.test(text)) {
-        // delight: a laugh BURST, then he keeps talking with the mouth visible
-        const myBeat = setCharMood("happy", "happy", Math.min(hold, LAUGH_MS), pose || "laugh");
-        if (hold > LAUGH_MS + 200) window.setTimeout(() => {
-          if (beatSeq === myBeat) setCharMood("talking", "happy", hold - LAUGH_MS);
-        }, LAUGH_MS);
-      } else if (/never sleeps|24\/7|worth every|handled|watch it (go|disappear)|stopped losing/i.test(text)) {
-        setCharMood("talking", "excited", hold, pose);                     // boast -> assert
-      } else {
-        setCharMood("talking", "calm", hold, pose || (text.length < 45 ? "point" : null));
-      }
-    }
-    if (cls !== "user") flare();
+    const hold = Math.max(1600, text.length * 42);
+    setCharMood("talking", "calm", hold, pose);
+    flare();
   };
-  const showDownload = () => { if (downloadCta) downloadCta.hidden = false; };
 
-  // ---- the power tour: the entity walks through everything it runs, unprompted ----
-  // one line per chip, same order as the [data-power] buttons in the HTML
+  // Keep the topics in the same order as the buttons.
   const powerLines = [
     "Every inquiry captured and turned into a clean next step.",
     "Follow-up drafted with context, timing, and approval built in.",
@@ -223,15 +68,15 @@ function initConversation() {
     "Risky access, scams, deadlines, and automation boundaries flagged early.",
   ];
   // after a full lap, the coda: every chip lit at once, the ask made plainly
-  const codaLine = "Start with an Ops + Content Setup Sprint.";
+  const codaLine = "Sign in to open the private PhantomForce workspace.";
   /* each chip topic gets a stance that MEANS it — same order as the chips */
   const POWER_POSES = ["point", "chin", "present", "assert", "conjure", "welcome", "coy", "cross"];
   const TOUR_STEP_MS = 9000, TOUR_CODA_MS = 12000, TOUR_BOOT_MS = 6000, TOUR_RESUME_MS = 30000;
-  let powerTimer = 0, powerIdx = -1, touring = true, beckonTimer = 0, lapN = 0;
+  let powerTimer = 0, powerIdx = -1, beckonTimer = 0, lapN = 0;
   const showPower = (i) => {
     powerIdx = i;
     powerEls.forEach((el, j) => el.classList.toggle("on", j === i));
-    speak(powerLines[i], "", POWER_POSES[i]);
+    speak(powerLines[i], POWER_POSES[i]);
     charState.poseUntil = performance.now() + TOUR_STEP_MS;   // the stance holds through the whole beat
   };
   const showCoda = () => {
@@ -239,223 +84,35 @@ function initConversation() {
     powerEls.forEach((el) => el.classList.add("on"));
     // the punchline: a real laugh the first time, charm variations after —
     // an identical reaction every lap is the #1 tell of a robot
-    speak(codaLine, "", lapN === 0 ? "laugh" : (lapN % 2 ? "coy" : "welcome"));
+    speak(codaLine, lapN === 0 ? "laugh" : (lapN % 2 ? "coy" : "welcome"));
     if (lapN > 0) charState.poseUntil = performance.now() + TOUR_CODA_MS;
     lapN += 1;
-    downloadCta?.classList.add("beckon");
+    signIn?.classList.add("beckon");
     window.clearTimeout(beckonTimer);
-    beckonTimer = window.setTimeout(() => downloadCta?.classList.remove("beckon"), 6200);
+    beckonTimer = window.setTimeout(() => signIn?.classList.remove("beckon"), 6200);
   };
   const scheduleTour = (ms) => {
     window.clearTimeout(powerTimer);
     powerTimer = window.setTimeout(() => {
-      if (!touring) return;
       // never barge in mid-sentence or mid-beat — try again shortly
       if (charState.typing || performance.now() < charState.holdUntil) { scheduleTour(1500); return; }
       if (powerIdx === powerLines.length - 1) { showCoda(); scheduleTour(TOUR_CODA_MS); }
       else { showPower(powerIdx + 1); scheduleTour(TOUR_STEP_MS); }
     }, ms);
   };
-  const stopTour = () => {
-    touring = false;
-    window.clearTimeout(powerTimer);
-    window.clearTimeout(beckonTimer);
-    powerEls.forEach((el) => el.classList.remove("on"));
-    downloadCta?.classList.remove("beckon");
-  };
   // a chip click jumps the tour straight to that power — a real answer, not a quiz step
   powerEls.forEach((el, i) => el.addEventListener("click", () => {
-    if (touring && powerIdx === i) { scheduleTour(TOUR_RESUME_MS); return; }   // already on it — just hold
-    touring = true;
-    showPower(i);
+    if (powerIdx !== i) showPower(i);
+    if (reduceMotion) return;
     scheduleTour(TOUR_RESUME_MS);   // a click means engagement: the tour yields for a good while
   }));
 
-  const openDownload = () => {
-    if (!downloadModal) return;
-    downloadModal.hidden = false;
-    document.body.classList.add("modal-open");
-    if (downloadStatus) downloadStatus.hidden = true;
-    window.setTimeout(() => downloadName?.focus(), 40);
-  };
-  const closeDownload = () => {
-    if (!downloadModal) return;
-    downloadModal.hidden = true;
-    document.body.classList.remove("modal-open");
-    downloadCta?.focus();
-  };
-
-  downloadCta?.addEventListener("click", openDownload);
-  document.querySelector("[data-download-cta-2]")?.addEventListener("click", openDownload);
-  document.querySelectorAll("[data-download-close]").forEach((btn) => btn.addEventListener("click", closeDownload));
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && downloadModal && !downloadModal.hidden) closeDownload();
-  });
-
-  // Name + email -> automated demo email. Paid access is still guarded by the
-  // proxy's owner-only /upgrade route after subscription activation.
-  downloadForm?.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const name = (downloadName?.value || "").trim();
-    const email = (downloadEmail?.value || "").trim();
-    if (name.length < 2) {
-      if (downloadStatus) {
-        downloadStatus.hidden = false;
-        downloadStatus.className = "download-status err";
-        downloadStatus.textContent = "Enter your name to start the setup/demo path.";
-      }
-      downloadName?.focus();
-      return;
-    }
-    if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(email)) {
-      if (downloadStatus) {
-        downloadStatus.hidden = false;
-        downloadStatus.className = "download-status err";
-        downloadStatus.textContent = "Enter a valid email so I can send the setup/demo link.";
-      }
-      downloadEmail?.focus();
-      return;
-    }
-    if (!downloadAccept?.checked) {
-      if (downloadStatus) {
-        downloadStatus.hidden = false;
-        downloadStatus.className = "download-status err";
-        downloadStatus.textContent = "Accept the PhantomForce install terms before downloading.";
-      }
-      downloadAccept?.focus();
-      return;
-    }
-    const btn = downloadForm.querySelector("button[type='submit']");
-    if (btn) btn.disabled = true;
-    if (downloadStatus) {
-      downloadStatus.hidden = false;
-      downloadStatus.className = "download-status";
-      downloadStatus.textContent = "Sending your PhantomForce setup/demo link...";
-    }
-    const installConsent = {
-      accepted: true,
-      acceptedAt: new Date().toISOString(),
-      version: "phantomforce-install-consent-2026-07-12",
-      appDataScope: "PhantomForce-owned local app data folders",
-      bundledCapabilities: ["local runtime", "AI operations services", "media helpers", "game/runtime support", "update components"],
-    };
-    recordInstallAcceptance(name, email, installConsent);
-    registerForDemo(name, email, installConsent).then(({ reached, emailed }) => {
-      // the highest-emotion moment on the page gets a real reaction
-      if (emailed) setCharMood("happy", "happy", 2200, "laugh");
-      else setCharMood("talking", "sad", 3000, "sheepish");
-      if (!downloadStatus) return;
-      downloadStatus.hidden = false;
-      downloadStatus.className = `download-status ${emailed ? "ok" : "err"}`;
-      // Reached but not emailed: the details ARE saved, the mail just didn't go.
-      // Say so plainly rather than sending them to an inbox with nothing in it.
-      downloadStatus.textContent = emailed
-        ? "Check your email — your PhantomForce setup/demo link is on its way."
-        : reached
-          ? "Got your details — but the email didn't go out. Jordan will follow up directly."
-          : "Couldn't reach me just now. Try again in a moment.";
-      if (emailed) downloadForm.classList.add("sent");
-    }).finally(() => {
-      if (btn) btn.disabled = false;
-    });
-  });
-
-  // He reacts to YOU: keystrokes get his ear, hovering a power gets his eye.
-  input?.addEventListener("input", () => {
-    if (input.value.trim()) setCharMood("listening", "calm", 4000);
-  });
   powerEls.forEach((el) => el.addEventListener("pointerenter", () => {
     // face perks up, body stays — a glance, not a lunge
     if (charState.mood === "idle") setCharMood("listening", "content", 1500, charState.pose);
   }));
 
-  // Typed input = general live assistant (GLM 5.2 when configured; local responder otherwise).
-  let typed = 0, askN = 0;
-  const FREE_LIMIT = 5; // feel the power, then crave the full thing
-  form?.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const v = (input?.value || "").trim();
-    if (!v) return;
-    input.value = "";
-    hint?.classList.add("gone");
-    stopTour();                       // the visitor is talking now — the tour yields
-    speak(v, "user");
-    typed += 1;
-    window.setTimeout(() => {
-      askN += 1;
-      // his beloved hand-on-chin "reading" pose alternates with the scheme stance
-      speak("· · ·", "thinking", askN % 2 ? "chin" : null);
-      flare();
-      const thinkingAt = performance.now();
-      // a pensive beat under a second never registers — let the thought land,
-      // then a flare of "got it" a breath before he answers
-      const deliver = (fn) => {
-        const minThink = reduceMotion ? 120 : 1500;
-        const wait = Math.max(0, minThink - (performance.now() - thinkingAt));
-        window.setTimeout(() => {
-          flare();
-          window.setTimeout(fn, reduceMotion ? 0 : 350);
-        }, wait);
-      };
-      askPhantom(v).then((ai) => {
-        // live brain enforces its own per-day cap
-        if (ai && ai.limited) {
-          deliver(() => {
-            speak(ai.message || "That's your free questions for now — start with PhantomForce to go deeper.");
-            showDownload();
-          });
-          return;
-        }
-        if (ai && ai.reply) {
-          deliver(() => {
-            speak(ai.reply);
-            if (ai.remaining != null && input) {
-              input.placeholder = ai.remaining > 0 ? `ask phantomforce… ${ai.remaining} left today` : "ask phantomforce…";
-            }
-          });
-          return;
-        }
-        // free local responder: reactive, then capped to pull them in
-        deliver(() => {
-          if (typed > FREE_LIMIT) {
-            speak("That's a taste. A setup sprint turns this into a real operating workflow for your business — start with PhantomForce to go deeper.");
-            showDownload();
-          } else {
-            speak(localReply(v));
-          }
-        });
-      });
-    }, reduceMotion ? 80 : 320);
-  });
-
-  // boot: the entity wakes, GREETS you (warm, not a sales face), then tours
-  say.replaceChildren();
-  window.setTimeout(() => {
-    speak("AI-assisted operations, media, and backend execution for small business.");
-    setCharMood("talking", "content", 4200, "welcome");   // a greeting is warmth — override the boast routing
-    scheduleTour(TOUR_BOOT_MS);
-  }, 650);
-
-  // long-idle life: once the tour has yielded, rare gentle in-character bits —
-  // he catches up on his reading, glances your way, plays with the flame.
-  // Never while you're typing, never twice in a row, never sooner than 40s idle.
-  let lastInteraction = performance.now();
-  const noticeYou = () => { lastInteraction = performance.now(); };
-  input?.addEventListener("input", noticeYou);
-  form?.addEventListener("submit", noticeYou);
-  window.addEventListener("pointerdown", noticeYou, { passive: true });
-  const IDLE_BITS = [
-    ["idle", "content", 5200, "chin"],
-    ["idle", "content", 4800, "coy"],
-    ["idle", "bright", 4600, "conjure"],
-  ];
-  let idleN = 0;
-  window.setInterval(() => {
-    if (touring || document.hidden || charState.typing) return;
-    if (performance.now() - lastInteraction < 40000) return;
-    const bit = IDLE_BITS[idleN++ % IDLE_BITS.length];
-    setCharBeat(bit[0], bit[1], bit[2], bit[3]);
-  }, 52000);
+  if (!reduceMotion) scheduleTour(TOUR_BOOT_MS);
 }
 
 /* ---------------- the phantom (animated character, 2D canvas) ---------------- */
@@ -522,7 +179,7 @@ async function initEntity() {
   // but buttons/inputs inside it keep their clicks to themselves
   const stage = document.querySelector(".hero-void") || canvas;
   stage.addEventListener("pointerdown", (e) => {
-    if (e.target.closest("button, input, a, form, [data-download-modal]")) return;
+    if (e.target.closest("button, a")) return;
     if (menace <= 0) { menace = 1.1; flare(); }
   });
 
@@ -701,7 +358,7 @@ function initRiskRadar() {
   const active = [];
   const overlaps = (a, b, pad) =>
     a.left - pad < b.right && a.right + pad > b.left && a.top - pad < b.bottom && a.bottom + pad > b.top;
-  const uiSel = "[data-wordmark], [data-phantom-zone], [data-say], [data-hero-sub], [data-powers], [data-speak], [data-cta-block], [data-ops], [data-download-modal]";
+  const uiSel = "[data-wordmark], [data-phantom-zone], [data-say], [data-hero-sub], [data-powers], [data-cta-block], [data-ops]";
   /* slot grid: 6 vertical slots per side band. A ping takes a FREE slot, so
      they spread evenly down both edges instead of huddling in the corners. */
   const SLOTS = 10;                                          // 0-4 left, 5-9 right — the bottom third stays clean
@@ -824,24 +481,6 @@ function initOpsFeed() {
   }
 }
 
-function initPromptExamples() {
-  const input = document.querySelector("[data-speak-input]");
-  if (!input) return;
-  const EXAMPLES = [
-    "Ask PhantomForce to follow up with every new lead…",
-    "Ask PhantomForce to prepare today's content plan…",
-    "Ask PhantomForce to draft a quote and booking reply…",
-    "Ask PhantomForce to warm up last month's quiet leads…",
-  ];
-  if (reduceMotion) { input.placeholder = EXAMPLES[0]; return; }
-  let i = 0;
-  window.setInterval(() => {
-    if (document.hidden || input.value || document.activeElement === input) return;
-    i = (i + 1) % EXAMPLES.length;
-    input.placeholder = EXAMPLES[i];
-  }, 3600);
-}
-
 /* the AI workforce — centralized seed data; swap for a backend feed later */
 const WORKFORCE = [
   { name: "Danielle Carter", role: "Client Success",         status: "Preparing reply",       tone: "on",   photo: "https://randomuser.me/api/portraits/women/44.jpg" },
@@ -898,6 +537,6 @@ function initReveal() {
   els.forEach((el) => io.observe(el));
 }
 
-function boot() { initConversation(); initEntity(); initRiskRadar(); initOpsFeed(); initPromptExamples(); initWorkforce(); initReveal(); }
+function boot() { initTour(); initEntity(); initRiskRadar(); initOpsFeed(); initWorkforce(); initReveal(); }
 if (document.readyState === "loading") document.addEventListener("DOMContentLoaded", boot);
 else boot();

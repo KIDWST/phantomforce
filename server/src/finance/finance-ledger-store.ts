@@ -5,6 +5,13 @@ import { fileURLToPath } from "node:url";
 
 export type FinanceSource = "manual" | "file_import" | "provider_sync";
 export type ReconciliationStatus = "unreconciled" | "matched" | "reconciled";
+export type FinanceReceiptReference = {
+  id: string;
+  reference: string;
+  url: string | null;
+  savedAt: string;
+  savedBy: string;
+};
 
 export type FinanceTransaction = {
   id: string;
@@ -17,6 +24,7 @@ export type FinanceTransaction = {
   account: string;
   source: FinanceSource;
   sourceReference: string | null;
+  receipt?: FinanceReceiptReference;
   fingerprint: string;
   testMode: boolean;
   reconciliationStatus: ReconciliationStatus;
@@ -46,7 +54,7 @@ export type FinanceAuditEntry = {
   tenantId: string;
   actor: string;
   transactionId: string | null;
-  eventType: "transaction_created" | "transaction_voided" | "transactions_imported" | "transaction_reconciled";
+  eventType: "transaction_created" | "transaction_voided" | "transactions_imported" | "transaction_reconciled" | "transaction_receipt_saved";
   summary: string;
   createdAt: string;
 };
@@ -78,6 +86,23 @@ function safeTenantId(value: string) {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
+}
+
+function receiptUrl(value: string | null) {
+  if (value === null) return null;
+  if (typeof value !== "string" || !/^https:\/\//iu.test(value) || /[\s\u0000-\u001f\u007f]/u.test(value) || value.length > 2048) throw new Error("invalid_receipt_url");
+  const url = URL.parse(value);
+  if (!url || url.protocol !== "https:" || url.username || url.password || url.href.length > 2048) throw new Error("invalid_receipt_url");
+  return url.href;
+}
+
+function readReceipt(value: unknown): FinanceReceiptReference | undefined {
+  if (!isRecord(value) || typeof value.id !== "string" || typeof value.reference !== "string" || typeof value.savedAt !== "string" || typeof value.savedBy !== "string") return;
+  if (typeof value.url !== "string" && value.url !== null) return;
+  const reference = cleanText(value.reference, 200);
+  if (!reference || !Number.isFinite(Date.parse(value.savedAt))) return;
+  try { return { id: value.id, reference, url: receiptUrl(value.url), savedAt: value.savedAt, savedBy: value.savedBy }; }
+  catch { return; }
 }
 
 function cleanCurrency(value: unknown) {
@@ -118,6 +143,7 @@ function transactionFingerprint(input: Pick<FinanceTransaction, "date" | "descri
 
 function normalizeTransaction(value: unknown, tenantId: string, actor: string, existing?: FinanceTransaction): FinanceTransaction | null {
   const source = isRecord(value) ? value : {};
+  const receipt = readReceipt(source.receipt);
   const amountMinor = cleanAmountMinor(source.amountMinor ?? existing?.amountMinor, source.amount ?? (existing ? existing.amountMinor / 100 : undefined));
   if (!amountMinor) return null;
   const transaction: FinanceTransaction = {
@@ -133,6 +159,7 @@ function normalizeTransaction(value: unknown, tenantId: string, actor: string, e
       ? String(source.source ?? existing?.source) as FinanceSource
       : "manual",
     sourceReference: cleanText(source.sourceReference ?? source.externalId ?? existing?.sourceReference, 200) || null,
+    ...(receipt ? { receipt } : {}),
     fingerprint: "",
     testMode: Boolean(source.testMode ?? existing?.testMode),
     reconciliationStatus: ["unreconciled", "matched", "reconciled"].includes(String(source.reconciliationStatus ?? existing?.reconciliationStatus))
@@ -245,10 +272,11 @@ function audit(document: FinanceLedgerDocument, actor: string, transactionId: st
   });
 }
 
-async function mutate<T>(tenantId: string, actor: string, operation: (document: FinanceLedgerDocument) => T, root?: string) {
+async function mutate<T>(tenantId: string, actor: string, operation: (document: FinanceLedgerDocument) => T, root?: string, unchanged?: (result: T) => boolean) {
   return withTenantLock(tenantId, async () => {
     const current = await getFinanceLedger(tenantId, actor, root);
     const result = operation(current);
+    if (unchanged?.(result)) return { path: documentPath(current.tenantId, root), document: current, result };
     const document = documentWithChecksum({
       schemaVersion: 1,
       tenantId: current.tenantId,
@@ -335,6 +363,33 @@ export async function reconcileFinanceTransaction(options: { tenantId: string; a
     audit(document, options.actor, transaction.id, "transaction_reconciled", `Set reconciliation to ${options.status} for ${transaction.description}`);
     return transaction;
   }, options.root);
+}
+
+/** A receipt reference adds supporting evidence to an existing ledger entry. */
+export async function saveFinanceReceiptReference(options: {
+  tenantId: string;
+  actor: string;
+  transactionId: string;
+  expectedReceiptId: string | null;
+  reference: string;
+  url: string | null;
+  root?: string;
+}) {
+  const reference = cleanText(options.reference, 200);
+  if (!reference || options.reference.length > 200 || /[\u0000-\u001f\u007f]/u.test(options.reference)) throw new Error("invalid_receipt_reference");
+  const url = receiptUrl(options.url);
+  return mutate(options.tenantId, options.actor, (document) => {
+    if (document.tenantId !== options.tenantId) throw new Error("ledger_tenant_mismatch");
+    const transaction = document.transactions.find(row => row.id === options.transactionId && !row.voidedAt && !row.testMode);
+    if (!transaction) throw new Error("transaction_not_found");
+    const receipt = transaction.receipt;
+    if (receipt?.reference === reference && receipt.url === url) return { receipt, changed: false };
+    if ((receipt?.id ?? null) !== options.expectedReceiptId) throw new Error("receipt_conflict");
+    const saved = { id: randomUUID(), reference, url, savedAt: new Date().toISOString(), savedBy: options.actor };
+    transaction.receipt = saved;
+    audit(document, options.actor, transaction.id, "transaction_receipt_saved", "Saved supporting receipt reference.");
+    return { receipt: saved, changed: true };
+  }, options.root, result => !result.changed);
 }
 
 export async function voidFinanceTransaction(options: { tenantId: string; actor: string; transactionId: string; root?: string }) {

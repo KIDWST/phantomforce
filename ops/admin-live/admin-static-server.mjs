@@ -318,9 +318,6 @@ function shouldProxy(urlPath) {
     || urlPath.startsWith("/phantom-ai/")
     /* multi-tenant org APIs + published-site hosting live on Hermes */
     || urlPath.startsWith("/orgs/")
-    || urlPath === "/admin/studio-pilot/cohort"
-    || urlPath === "/admin/studio-pilot/contact-requests"
-    || urlPath === "/admin/studio-pilot/usage"
     || urlPath.startsWith("/admin/plans")
     || urlPath.startsWith("/admin/orgs/")
     || urlPath.startsWith("/public/sites/");

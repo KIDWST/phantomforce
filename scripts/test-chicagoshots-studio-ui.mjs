@@ -18,7 +18,9 @@ assert.match(studio, /copyCampaignLink[\s\S]*pf_campaign[\s\S]*data-cs-copy-camp
 assert.match(studio, /Attribution shows real matched inquiries only\./u);
 assert.match(studio, /reply-drafts\/queue[\s\S]*Nothing was sent/u);
 assert.match(main, /function openMetricoolScheduling\(\)[\s\S]{0,320}workspaceStorageSetItem\('pf\.contenthub\.openTab\.v1', 'publish'\);\s+routeWorkspace\('content'\)/u);
-assert.match(main, /renderChicagoShotsStudio\(body, \{ \.\.\.mediaOpts\(\), onOpenScheduling: openMetricoolScheduling \}\)/u);
+assert.match(main, /renderChicagoShotsStudio\(body, \{ \.\.\.mediaOpts\(\), onOpenScheduling: openMetricoolScheduling, onOpenAccounting: openChicagoShotsAccounting \}\)/u);
+assert.match(main, /STUDIO_ACCOUNTING_SECTIONS = \{ invoices: '\[data-saved-invoices\]', receipts: '\[data-finance-receipts\]' \}/u);
+assert.match(main, /function openChicagoShotsAccounting\(section\)[\s\S]*?selectAccountingTab\('overview'\);\s*return routeWorkspace\('money', true, STUDIO_ACCOUNTING_SECTIONS\[section\]\)/u);
 assert.doesNotMatch(studio, /popup\.opener = null|social-oauth\/start/u, "Studio must route to the one authenticated Social account flow.");
 assert.match(studio, /content\/assets\/\$\{encodeURIComponent\(id\)\}\/thumbnail/u);
 assert.match(studio, /local-assets\/refresh[\s\S]*Rescan camera folder/u);
@@ -40,7 +42,7 @@ assert.match(storage, /video\/quicktime[\s\S]*video\/webm/u);
 assert.match(storage, /campaign_id:\s*string \| null[\s\S]*schemaVersion:\s*3/u);
 assert.doesNotMatch(studio, /external_send\s*:\s*true/u);
 assert.match(css, /\.cs-campaign-engine[\s\S]*\.cs-campaign-builder[\s\S]*\.cs-metricool-panel[\s\S]*\.cs-crm-panel[\s\S]*@media/u);
-assert.match(studio, /dashboardHeading\(\)[\s\S]*metricsMarkup\(data\)[\s\S]*data-cs-studio-analytics[\s\S]*data-cs-studio-tools/u);
+assert.match(studio, /dashboardHeading\(\)[\s\S]*metricsMarkup\(data\)[\s\S]*operationsMarkup\(\)[\s\S]*data-cs-studio-analytics[\s\S]*data-cs-studio-tools/u);
 
 let answerRequest;
 let inboxClick;
@@ -56,6 +58,9 @@ const inboxRoot = {
   querySelectorAll: (selector) => {
     if (selector === '[data-cs-inbox]') return [inboxRoot.querySelector(selector)];
     if (['[data-cs-open-social]', '[data-cs-open-publishing]'].includes(selector)) return [{ addEventListener: (_event, listener) => studioClicks.set(selector, listener) }];
+    if (selector === '[data-cs-operation]') return ['clients', 'projects', 'invoices', 'receipts'].map(id => ({
+      addEventListener: (_event, listener) => studioClicks.set(id, () => listener({ currentTarget: { dataset: { csOperation: id } } })),
+    }));
     return [];
   },
 };
@@ -82,7 +87,7 @@ run(`
   const linked = { ...unlinked, id: "2", crm_contact_id: "contact-2", status: "booked" };
   const inbox = { new: 1, recent: [unlinked, linked], can_add_to_crm: true };
   studioState = { status: "ready", workspace: currentWs(), data: { inquiries: inbox } };
-  studioOpts = { openWorkspace: (route) => opened.push(route), onOpenScheduling: () => opened.push('publish') };
+  studioOpts = { openWorkspace: (route) => opened.push(route), onOpenScheduling: () => opened.push('publish'), onOpenAccounting: section => opened.push('money:' + section) };
   wire(inboxRoot);
 `);
 
@@ -130,8 +135,11 @@ const requestsBeforeSocial = requests.length;
 studioClicks.get('[data-cs-open-publishing]')();
 studioClicks.get('[data-cs-open-social]')();
 assert.deepEqual(opened, ["leads", "publish", "business-social"], "Studio opens the shared Metricool publishing and Social accounts flows.");
+for (const operation of ['clients', 'projects', 'invoices', 'receipts']) studioClicks.get(operation)();
+assert.deepEqual(opened.slice(3), ["clients", "business-projects", "money:invoices", "money:receipts"], 'Studio operations open their distinct existing workspace destinations.');
 inboxRoot.isConnected = false;
 studioClicks.get('[data-cs-open-publishing]')();
-assert.equal(opened.length, 3, 'Detached Studio cannot launch publishing.');
+studioClicks.get('receipts')();
+assert.equal(opened.length, 7, 'Detached Studio cannot launch publishing or accounting.');
 assert.equal(requests.length, requestsBeforeSocial, "Studio entry cannot exchange or open a detached provider authorization itself.");
 console.log("ChicagoShots Studio UI checks passed.");

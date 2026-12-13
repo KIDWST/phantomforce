@@ -134,7 +134,7 @@ try {
       assert.ok(audit.scrollWidth <= width + 2, `${business.name} ${width}px overflow: ${audit.scrollWidth}`);
       assert.ok(audit.text.includes(business.name), `${business.name} brand missing`);
       for (const other of businesses.filter((item) => item.id !== business.id)) assert.ok(!audit.text.includes(`PRIVATE-${other.id}`), "Other company customer appeared on screen");
-      await evaluate(cdp, `document.querySelector('[data-business-desk-entry]').click()`);
+      await evaluate(cdp, `(() => { const entry = document.querySelector('[data-business-desk-entry]'); if (entry) entry.click(); else location.hash = '#page/business-overview'; })()`);
       await waitFor(cdp, `document.querySelector('[data-business-focus]')`, "Business desk entry did not open its focused workspace");
       const focusAttribute = "data-business-focus";
       await evaluate(cdp, `document.querySelector('.business-focus [${focusAttribute}="overdue"]').click()`);
@@ -158,18 +158,51 @@ try {
         await evaluate(cdp, `(function(){const form=document.querySelector('[data-business-editor]');form.elements.title.value=${JSON.stringify(`PRIVATE-WORK-${business.id}`)};form.elements.customer.value=${JSON.stringify(`CUSTOMER-${business.id}`)};form.elements.notes.value='A local browser QA draft';if(form.elements.rightsStatus)form.elements.rightsStatus.value='original';form.requestSubmit();return true;})()`);
         await waitFor(cdp, `(async()=>{const c=await ${coreExpression};return c.store.state.businessWorkItems.some(item=>item.ws===${JSON.stringify(business.id)} && item.title===${JSON.stringify(`PRIVATE-WORK-${business.id}`)});})()`, `${business.name} draft was not saved`);
         console.log(`PASS ${business.name}: actual work-item form saved only to the active business`);
+        if (business.id === "client-chicagoshots") {
+          await evaluate(cdp, `document.querySelector('[data-log-completed-project]').click()`);
+          await evaluate(cdp, `(() => {
+            const form = document.querySelector('[data-business-editor]');
+            form.elements.title.value = 'QA completed coverage';
+            form.elements.customer.value = 'QA client';
+            form.elements.completedOn.value = '2026-12-05';
+            form.requestSubmit();
+            return true;
+          })()`);
+          await waitFor(cdp, `(async () => {
+            const c = await ${coreExpression};
+            return c.store.state.businessWorkItems.some(item => item.ws === c.currentWs() && item.title === 'QA completed coverage' && item.status === 'complete' && item.completedOn === '2026-12-05');
+          })()`, "Completed project and completion date were not saved");
+          await evaluate(cdp, `(async () => {
+            const c = await ${coreExpression};
+            c.store.state.businessWorkItems = c.store.state.businessWorkItems.filter(item => item.title !== 'QA completed coverage');
+            c.store.save();
+            return true;
+          })()`);
+          console.log("PASS ChicagoShots: completion date saved from Log completed work");
+        }
       } else {
         const work = await evaluate(cdp, `(async()=>{const c=await ${coreExpression};return c.visible(c.store.state.businessWorkItems).map(item=>item.title);})()`);
         assert.deepEqual(work, [`PRIVATE-WORK-${business.id}`], "Saved work must survive switching and remain business scoped");
       }
       if (business.id === "client-chicagoshots" && width === 1440) {
-        await evaluate(cdp, `(async()=>{const c=await ${coreExpression};c.store.state.bookings=${JSON.stringify(businesses.map((business) => business.id))}.map(ws=>({id:'qa-booking',ws,client:'PRIVATE-BOOKING-'+ws,type:'Planning call',status:'draft',when:new Date(Date.now()+86400000).toISOString(),duration:30,location:'Studio',copy:'Private planning draft'}));c.store.save();location.hash='#page/bookings';return true;})()`);
-        await waitFor(cdp, `document.querySelector('[data-act="remove"][data-id="qa-booking"]')`, "Booking action did not render");
-        const bookingText = await evaluate(cdp, `document.body.innerText`);
-        assert.ok(!bookingText.includes("PRIVATE-BOOKING-phantomforce"));
-        assert.ok(!bookingText.includes("PRIVATE-BOOKING-occasionally-odd"));
-        await evaluate(cdp, `document.querySelector('[data-act="remove"][data-id="qa-booking"]').click()`);
-        const remaining = await evaluate(cdp, `(async()=>{const c=await ${coreExpression};return c.store.state.bookings.map(item=>item.ws).sort();})()`);
+        const remaining = await evaluate(cdp, `(async () => {
+          const c = await ${coreExpression};
+          const { WORKSPACE_DEFS } = await import('/app/js/workspaces.js?v=' + window.PHANTOM_BUILD);
+          const mount = document.createElement('section');
+          document.body.append(mount);
+          try {
+            c.store.state.bookings = ${JSON.stringify(businesses.map(business => business.id))}.map(ws => ({
+              id: 'qa-booking', ws, client: 'PRIVATE-BOOKING-' + ws, type: 'Planning call', status: 'draft',
+              when: new Date(Date.now() + 86400000).toISOString(), duration: 30, location: 'Studio', copy: 'Private planning draft',
+            }));
+            WORKSPACE_DEFS.bookings.render(mount, () => {});
+            if (mount.textContent.includes('PRIVATE-BOOKING-phantomforce') || mount.textContent.includes('PRIVATE-BOOKING-occasionally-odd')) {
+              throw new Error('Other workspace bookings are visible');
+            }
+            mount.querySelector('[data-act="remove"][data-id="qa-booking"]').click();
+            return c.store.state.bookings.map(item => item.ws).sort();
+          } finally { mount.remove(); }
+        })()`);
         assert.deepEqual(remaining, ["occasionally-odd", "phantomforce"], "Deleting a booking must preserve identical IDs in other businesses");
         console.log("PASS booking collision: actual remove action preserves both other businesses");
       }

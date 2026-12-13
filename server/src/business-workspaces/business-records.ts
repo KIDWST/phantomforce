@@ -7,7 +7,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import { z } from "zod";
 import { businessError, businessProfile, validBusinessTenant } from "./business-scope.js";
 
-export const BusinessRecordInput = z.object({
+const BusinessRecordDetails = z.object({
   kind: z.enum(["project", "automation", "shoot", "edit", "delivery", "social", "gear", "order", "product", "campaign", "licensing", "template"]),
   title: z.string().trim().min(1).max(180),
   status: z.string().trim().max(60).default("draft"),
@@ -30,6 +30,10 @@ export const BusinessRecordInput = z.object({
     gearQuantity: z.number().int().min(0).max(1_000_000).nullable().optional(),
   }).strict().optional().default({}),
 }).strict();
+export const BusinessRecordInput = BusinessRecordDetails.extend({
+  clientContactId: z.string().uuid().nullable().optional(),
+  completedOn: z.string().date().nullable().optional(),
+});
 export const BusinessRecordPatch = BusinessRecordInput.omit({ kind: true }).partial().extend({
   expectedVersion: z.number().int().positive().optional(),
 }).strict();
@@ -43,6 +47,29 @@ const ProjectPlanReceipt = z.object({ requestId: z.string().regex(/^[A-Za-z0-9_-
 type Document = { schemaVersion: 1; tenantId: string; records: BusinessRecord[]; projectHandoffs?: z.infer<typeof ProjectPlanReceipt>[] };
 const defaultRoot = resolve(dirname(fileURLToPath(import.meta.url)), "../../.local/business-workspaces");
 const locks = new Map<string, Promise<unknown>>();
+type ClientContactLookup = (tenantId: string, contactId: string) => Promise<boolean>;
+
+const savedClientContact: ClientContactLookup = async (tenantId, contactId) => {
+  const { prisma } = await import("../access/prisma-runtime.js");
+  if (!prisma) throw businessError("BUSINESS_CLIENT_SOURCE_UNAVAILABLE", "Saved CRM contacts are unavailable.", 503);
+  try {
+    return Boolean(await prisma.contact.findFirst({ where: { orgId: tenantId, id: contactId }, select: { id: true } }));
+  } catch {
+    throw businessError("BUSINESS_CLIENT_SOURCE_UNAVAILABLE", "Saved CRM contacts are unavailable.", 503);
+  }
+};
+
+async function assertProjectFields(
+  tenantId: string, kind: BusinessRecord["kind"], fields: Pick<BusinessRecord, "clientContactId" | "completedOn">, lookup: ClientContactLookup,
+) {
+  const { clientContactId, completedOn } = fields;
+  if (kind !== "project" && (clientContactId !== undefined || completedOn !== undefined)) {
+    throw businessError("BUSINESS_RECORD_INVALID", "Client links and completion dates require a project record.", 400);
+  }
+  if (clientContactId && !await lookup(tenantId, clientContactId)) {
+    throw businessError("BUSINESS_CLIENT_NOT_FOUND", "Choose a saved CRM contact in this business.", 404);
+  }
+}
 
 function documentPath(tenantId: string, root?: string) {
   if (!validBusinessTenant(tenantId)) throw businessError("INVALID_BUSINESS_SCOPE", "Invalid business scope.", 400);
@@ -62,14 +89,14 @@ async function readDocument(tenantId: string, root?: string): Promise<Document> 
     throw error; // Corrupt or ambiguous data is never silently reset.
   }
 }
-async function mutate<T>(tenantId: string, root: string | undefined, operation: (document: Document) => T, guard?: { admit(): Promise<void>; assertCurrent(): void }) {
+async function mutate<T>(tenantId: string, root: string | undefined, operation: (document: Document) => T | Promise<T>, guard?: { admit(): Promise<void>; assertCurrent(): void }) {
   const path = documentPath(tenantId, root);
   const previous = locks.get(path) ?? Promise.resolve();
   const current = previous.catch(() => undefined).then(async () => {
     await guard?.admit(); guard?.assertCurrent();
     const document = await readDocument(tenantId, root);
     await guard?.admit(); guard?.assertCurrent();
-    const result = operation(document);
+    const result = await operation(document);
     await mkdir(dirname(path), { recursive: true });
     const temporary = path + "." + randomUUID() + ".tmp";
     await writeFile(temporary, JSON.stringify(document, null, 2) + "\n", { encoding: "utf8", mode: 0o600 });
@@ -118,7 +145,7 @@ export async function listBusinessRecords(tenantId: string, root?: string) {
   return (await readDocument(tenantId, root)).records;
 }
 
-const GearImportInput = z.array(BusinessRecordInput).min(1).max(50);
+const GearImportInput = z.array(BusinessRecordDetails).min(1).max(50);
 const normalizeGearIdentity = (value: string) => value.normalize("NFKC").trim().replace(/\s+/gu, " ").toLowerCase();
 
 export async function importBusinessGear(tenantId: string, input: unknown, actor: string, root?: string) {
@@ -168,22 +195,23 @@ export async function importBusinessGear(tenantId: string, input: unknown, actor
   });
 }
 
-export async function createBusinessRecord(tenantId: string, input: unknown, actor: string, root?: string) {
-  return (await createBusinessRecordOnce(tenantId, input, actor, undefined, root)).record;
+export async function createBusinessRecord(tenantId: string, input: unknown, actor: string, root?: string, lookup: ClientContactLookup = savedClientContact) {
+  return (await createBusinessRecordOnce(tenantId, input, actor, undefined, root, lookup)).record;
 }
 // Public intake retries reuse a deterministic, tenant-scoped identifier under
 // the existing record lock. This creates a draft, never a paid commerce order.
-export async function createBusinessRecordOnce(tenantId: string, input: unknown, actor: string, intakeKey?: string, root?: string) {
+export async function createBusinessRecordOnce(tenantId: string, input: unknown, actor: string, intakeKey?: string, root?: string, lookup: ClientContactLookup = savedClientContact) {
   const validation = BusinessRecordInput.safeParse(input);
   if (!validation.success) throw businessError("BUSINESS_RECORD_INVALID", "Check the record fields and try again.", 400);
   const parsed = validation.data;
   assertWorkflowPolicy(parsed, tenantId);
-  return mutate(tenantId, root, (document) => {
+  return mutate(tenantId, root, async (document) => {
     const digest = intakeKey ? createHash("sha256").update(`${tenantId}:website-intake:${intakeKey}`).digest("hex") : null;
     const id = digest ? `${digest.slice(0,8)}-${digest.slice(8,12)}-4${digest.slice(13,16)}-a${digest.slice(17,20)}-${digest.slice(20,32)}` : randomUUID();
     const existing = intakeKey ? document.records.find((record) => record.id === id) : undefined;
     if (existing) return { record: existing, created: false };
     if (intakeKey && document.records.length >= 10_000) throw businessError("INQUIRY_QUEUE_FULL", "Please contact the shop directly.", 503);
+    await assertProjectFields(tenantId, parsed.kind, parsed, lookup);
     const now = new Date().toISOString();
     const record: BusinessRecord = { ...parsed, id, tenantId, businessId: tenantId, ws: tenantId,
       version: 1, createdAt: now, updatedAt: now, updatedBy: actor };
@@ -191,11 +219,11 @@ export async function createBusinessRecordOnce(tenantId: string, input: unknown,
     return { record, created: true };
   });
 }
-export async function updateBusinessRecord(tenantId: string, id: string, input: unknown, actor: string, root?: string) {
+export async function updateBusinessRecord(tenantId: string, id: string, input: unknown, actor: string, root?: string, lookup: ClientContactLookup = savedClientContact) {
   const validation = BusinessRecordPatch.safeParse(input);
   if (!validation.success) throw businessError("BUSINESS_RECORD_INVALID", "Check the record fields and try again.", 400);
   const patch = validation.data;
-  return mutate(tenantId, root, (document) => {
+  return mutate(tenantId, root, async (document) => {
     const index = document.records.findIndex((record) => record.id === id);
     if (index < 0) throw businessError("BUSINESS_RECORD_NOT_FOUND", "Record not found in this business.", 404);
     const previous = document.records[index];
@@ -206,6 +234,7 @@ export async function updateBusinessRecord(tenantId: string, id: string, input: 
     const record = { ...previous, ...changes, metadata: { ...previous.metadata, ...changes.metadata },
       version: previous.version + 1, updatedAt: new Date().toISOString(), updatedBy: actor };
     assertWorkflowPolicy(record, tenantId);
+    await assertProjectFields(tenantId, previous.kind, changes, lookup);
     document.records[index] = record;
     return record;
   });
@@ -226,7 +255,7 @@ export async function readProjectProductionPlan(tenantId: string, rawSource: unk
 }
 export async function createProjectProductionPlan(input: { tenantId: string; source: unknown; actorId: string; requestId: string; commandHash: string; plan: unknown; root?: string; admit(): Promise<void>; assertCurrent(): void }) {
   const tenantId = input.tenantId, source = ProjectPlanSource.parse(structuredClone(input.source)), actorId = input.actorId, requestId = input.requestId, commandHash = input.commandHash,
-    parsed = BusinessRecordInput.parse(structuredClone(input.plan)), root = input.root, guard = { admit: input.admit, assertCurrent: input.assertCurrent };
+    parsed = BusinessRecordDetails.parse(structuredClone(input.plan)), root = input.root, guard = { admit: input.admit, assertCurrent: input.assertCurrent };
   if (tenantId !== "client-chicagoshots" || parsed.kind !== "project" || parsed.status !== "draft") throw businessError("PROJECT_HANDOFF_CONFLICT", "Project handoffs create only a draft in ChicagoShots.", 409);
   const proposed = ProjectPlanReceipt.parse({ requestId, actorId, commandHash, source, planId: "00000000-0000-4000-8000-000000000000", createdAt: new Date().toISOString() });
   return mutate(tenantId, root, document => {

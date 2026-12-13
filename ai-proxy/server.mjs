@@ -579,12 +579,16 @@ async function sendAccessKeyEmail(to, accessKey) {
   }
 }
 
+function hasProxyAdminKey(req) {
+  const adminKey = Buffer.from(process.env.PF_ADMIN_KEY || "");
+  const provided = Buffer.from(String(req.headers["x-admin-key"] || ""));
+  return adminKey.length > 0 && provided.length === adminKey.length && crypto.timingSafeEqual(provided, adminKey);
+}
+
 // Owner-only: called when a subscription goes active (manually, or later by a
 // payment-provider webhook). Guarded by PF_ADMIN_KEY so the public can't self-upgrade.
 function handleUpgrade(req, res, send) {
-  const adminKey = process.env.PF_ADMIN_KEY || "";
-  const provided = String(req.headers["x-admin-key"] || "");
-  if (!adminKey || provided.length !== adminKey.length || !crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(adminKey))) {
+  if (!hasProxyAdminKey(req)) {
     return send({ error: "forbidden" }, 403);
   }
   let body = "";
@@ -628,9 +632,10 @@ function handleRequest(req, res) {
   // Media generation for the admin studio (routes to real providers, key stays server-side).
   if (path === "/generate") return handleGenerate(req, res, send);
   if (path === "/api/media/remove-background") return handleRemoveBackground(req, res, send);
-  // Demo signup lives outside the AI proxy: it works even without an AI key.
-  if (path === "/register") return handleRegister(req, res, send);
+  if (path === "/register") return send({ error: "signup_closed", message: "PhantomForce access is managed by the owner." }, 403);
   if (path === "/upgrade") return handleUpgrade(req, res, send);
+  if (path !== "/chat") return send({ error: "not_found" }, 404);
+  if (!hasProxyAdminKey(req)) return send({ error: "forbidden" }, 403);
   if (!KEY) return send({ error: "unconfigured" });
 
   const d = today();

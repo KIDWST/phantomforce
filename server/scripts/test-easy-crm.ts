@@ -1,9 +1,25 @@
-/* Live API verification for org-scoped Easy CRM:
-   signup/login -> settings -> contact CRUD with socials/avatar data -> org isolation. */
+/* API verification for org-scoped Easy CRM in disposable PostgreSQL:
+   fixture provisioning and login -> settings -> contact CRUD -> org isolation. */
+
+import { createHash } from "node:crypto";
+import { mkdtemp, readFile, realpath, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, resolve } from "node:path";
 
 const BASE = process.env.BASE ?? "http://127.0.0.1:5392";
 const DEV_ADMIN_PASSWORD = process.env.PHANTOMFORCE_EASY_CRM_DEV_PASSWORD ?? "phantom-dev-password";
 const runId = Date.now().toString(36);
+
+const loopback = new Set(["127.0.0.1", "localhost", "[::1]"]);
+const database = new URL(process.env.DATABASE_URL || "postgresql://invalid/");
+const server = new URL(BASE);
+if (!["postgresql:", "postgres:"].includes(database.protocol) || !loopback.has(database.hostname)
+  || database.pathname !== "/phantomforce_crm_test" || server.protocol !== "http:" || !loopback.has(server.hostname)) {
+  throw new Error("Easy CRM fixtures require the dedicated loopback Postgres and HTTP test server.");
+}
+
+const { createSelfServeAccount } = await import("../src/access/user-accounts.js");
+const { prisma } = await import("../src/access/prisma-runtime.js");
 
 let pass = 0;
 let fail = 0;
@@ -13,10 +29,11 @@ function check(name: string, ok: boolean, detail = "") {
   ok ? pass++ : fail++;
 }
 
-async function api(path: string, options: { method?: string; token?: string; body?: unknown } = {}) {
+async function api(path: string, options: { method?: string; token?: string; businessId?: string; body?: unknown } = {}) {
   const headers: Record<string, string> = {};
   if (options.body !== undefined) headers["Content-Type"] = "application/json";
   if (options.token) headers.Authorization = `Bearer ${options.token}`;
+  if (options.businessId) headers["x-phantomforce-business"] = options.businessId;
   const response = await fetch(`${BASE}${path}`, {
     method: options.method ?? "GET",
     headers,
@@ -34,7 +51,7 @@ async function ensureWritableTestPlan(orgId: string, prefix: string) {
       method: "POST",
       body: { email: "jordan@phantomforce.local", password: DEV_ADMIN_PASSWORD },
     });
-    check("test super-admin login returns token", adminLogin.status === 200 && adminLogin.json.token, JSON.stringify(adminLogin.json));
+    check("test super-admin login returns token", adminLogin.status === 200 && adminLogin.json.token, `HTTP ${adminLogin.status}`);
     if (!adminLogin.json.token) throw new Error("Easy CRM test could not obtain the seeded test super-admin session.");
     devAdminToken = adminLogin.json.token as string;
   }
@@ -48,24 +65,34 @@ async function ensureWritableTestPlan(orgId: string, prefix: string) {
   if (!plan.ok) throw new Error(`${prefix} test plan assignment failed.`);
 }
 
-async function signupAndLogin(prefix: string) {
+async function provisionAndLogin(prefix: string) {
   const email = `${prefix}-${runId}@phantomforce.local`;
   const username = `${prefix}_${runId}`;
   const password = `${prefix}-password-123`;
-  const signup = await api("/auth/signup", {
-    method: "POST",
-    body: { email, username, password, name: `${prefix} CRM Test`, organizationName: `${prefix} Org` },
-  });
-  check(`${prefix} signup creates isolated org`, signup.status === 200 && signup.json.orgId, JSON.stringify(signup.json));
-  if (!signup.json.orgId) throw new Error(`${prefix} signup did not return a usable organization.`);
-  await ensureWritableTestPlan(signup.json.orgId as string, prefix);
+  const fixtureBase = resolve(tmpdir());
+  const customizationRoot = await mkdtemp(join(fixtureBase, "pf-easy-crm-fixture-"));
+  const previousCustomizationRoot = process.env.PHANTOMFORCE_CUSTOMIZATION_DIR;
+  let orgId: string;
+  try {
+    process.env.PHANTOMFORCE_CUSTOMIZATION_DIR = customizationRoot;
+    const fixture = await createSelfServeAccount({ email, username, password, name: `${prefix} CRM Test`, organizationName: `${prefix} Org` });
+    check(`${prefix} direct fixture provisioning creates an isolated organization`, fixture.ok && Boolean(fixture.orgId));
+    if (!fixture.ok) throw new Error(`${prefix} fixture provisioning failed: ${fixture.error}`);
+    orgId = fixture.orgId;
+  } finally {
+    if (previousCustomizationRoot === undefined) delete process.env.PHANTOMFORCE_CUSTOMIZATION_DIR;
+    else process.env.PHANTOMFORCE_CUSTOMIZATION_DIR = previousCustomizationRoot;
+    await prisma?.$disconnect();
+    if (dirname(resolve(customizationRoot)) === fixtureBase) await rm(customizationRoot, { recursive: true, force: true });
+  }
+  await ensureWritableTestPlan(orgId, prefix);
   const login = await api("/auth/login", { method: "POST", body: { email: username, password } });
-  check(`${prefix} login returns token`, login.status === 200 && login.json.token && login.json.session?.orgId, JSON.stringify(login.json));
-  if (!login.json.token || !login.json.session?.orgId) throw new Error(`${prefix} login did not return a usable database session.`);
-  return { token: login.json.token as string, orgId: login.json.session.orgId as string };
+  check(`${prefix} login returns a token for the fixture organization`, login.status === 200 && login.json.token && login.json.session?.orgId === orgId, `HTTP ${login.status}`);
+  if (!login.json.token || login.json.session?.orgId !== orgId) throw new Error(`${prefix} login did not return a session for the isolated organization.`);
+  return { token: login.json.token as string, orgId };
 }
 
-const primary = await signupAndLogin("crmprimary");
+const primary = await provisionAndLogin("crmprimary");
 
 const settings = await api(`/orgs/${primary.orgId}/crm/settings`, {
   method: "POST",
@@ -152,7 +179,7 @@ const patch = await api(`/orgs/${primary.orgId}/crm/contacts/${contactId}`, {
 });
 check("contact patch updates pipeline fields", patch.status === 200 && patch.json.contact?.status === "follow-up" && patch.json.contact?.phone === "555-9999", JSON.stringify(patch.json));
 
-const secondary = await signupAndLogin("crmsecondary");
+const secondary = await provisionAndLogin("crmsecondary");
 const isolatedList = await api(`/orgs/${secondary.orgId}/crm`, { token: secondary.token });
 check("second org cannot see first org CRM contacts", isolatedList.status === 200 && isolatedList.json.contacts?.length === 0 && !isolatedList.json.contacts?.some((c: any) => c.id === contactId), JSON.stringify(isolatedList.json));
 
@@ -161,6 +188,59 @@ check("cross-org CRM access is rejected", wrongOrgFetch.status === 403, JSON.str
 
 const wrongBrainFetch = await api(`/orgs/${primary.orgId}/brain-package`, { token: secondary.token });
 check("cross-org brain package access is rejected", wrongBrainFetch.status === 403, JSON.stringify(wrongBrainFetch.json));
+
+async function verifyLinkedProject(recordsRoot: string) {
+  const root = await realpath(recordsRoot);
+  const relativeRoot = relative(await realpath(tmpdir()), root);
+  if (!relativeRoot || isAbsolute(relativeRoot) || relativeRoot.startsWith("..")) throw new Error("Project roundtrip requires a dedicated temporary business records root.");
+  if (!contactId) throw new Error("Project roundtrip requires the saved primary CRM contact.");
+  const endpoint = "/api/business-workspaces/records";
+  const primaryScope = { token: primary.token, businessId: primary.orgId };
+  const secondaryScope = { token: secondary.token, businessId: secondary.orgId };
+  const directory = await api(`/orgs/${primary.orgId}/crm`, primaryScope);
+  const client = directory.json.contacts?.find((row: { id?: string; ws?: string }) => row.id === contactId && row.ws === primary.orgId);
+  check("The workspace-scoped CRM directory lists its real saved contact", directory.status === 200 && Boolean(client), `HTTP ${directory.status}`);
+
+  const completedOn = "2026-11-17";
+  const created = await api(endpoint, { ...primaryScope, method: "POST", body: {
+    kind: "project", title: "Fixture completed studio work", customer: client?.organization || "Neon Studio", clientContactId: contactId,
+    status: "complete", due: "2026-11-16", completedOn,
+  } });
+  const record = created.json.record;
+  check("Native Projects saves a completed project with its CRM UUID and distinct completion date", created.status === 200
+    && created.json.tenant_id === primary.orgId && record?.tenantId === primary.orgId && record?.clientContactId === contactId
+    && record?.status === "complete" && record?.due === "2026-11-16" && record?.completedOn === completedOn && record?.version === 1, `HTTP ${created.status}`);
+  if (!record?.id || !Number.isSafeInteger(record.version)) throw new Error("Native project fixture did not return a saved record.");
+
+  const storedFile = join(root, createHash("sha256").update(primary.orgId).digest("hex") + ".json");
+  const stored = JSON.parse(await readFile(storedFile, "utf8"));
+  const initialRead = await api(endpoint, primaryScope);
+  const loaded = initialRead.json.records?.find((row: { id?: string }) => row.id === record.id);
+  check("The scoped project reload and isolated file agree on the saved CRM link", initialRead.status === 200 && loaded?.clientContactId === contactId
+    && loaded?.completedOn === completedOn && stored.tenantId === primary.orgId && stored.records.some((row: { id?: string; clientContactId?: string; completedOn?: string }) =>
+      row.id === record.id && row.clientContactId === contactId && row.completedOn === completedOn));
+
+  const projectRoute = `${endpoint}/${encodeURIComponent(record.id)}`;
+  const update = await api(projectRoute, { ...primaryScope, method: "PATCH", body: { expectedVersion: record.version, clientContactId: contactId, status: "production" } });
+  check("The native project update verifies the same CRM contact and preserves completion history", update.status === 200
+    && update.json.record?.version === record.version + 1 && update.json.record?.status === "production"
+    && update.json.record?.clientContactId === contactId && update.json.record?.completedOn === completedOn, `HTTP ${update.status}`);
+
+  const otherContact = await api(`/orgs/${secondary.orgId}/crm/contacts`, { ...secondaryScope, method: "POST", body: {
+    name: "Other tenant fixture", organization: "Other Studio",
+  } });
+  const otherContactId = otherContact.json.contact?.id;
+  if (otherContact.status !== 200 || !otherContactId || otherContact.json.contact?.ws !== secondary.orgId) throw new Error("Could not provision the unrelated real contact fixture.");
+  const beforeRejectedLink = await readFile(storedFile, "utf8");
+  const crossTenantLink = await api(projectRoute, { ...primaryScope, method: "PATCH", body: { expectedVersion: record.version + 1, clientContactId: otherContactId } });
+  const crossTenantRead = await api(endpoint, { token: secondary.token, businessId: primary.orgId });
+  check("Another tenant's saved CRM contact cannot be attached to this project", crossTenantLink.status === 404
+    && crossTenantRead.status === 403 && await readFile(storedFile, "utf8") === beforeRejectedLink, `HTTP ${crossTenantLink.status} and ${crossTenantRead.status}`);
+  await api(`/orgs/${secondary.orgId}/crm/contacts/${otherContactId}`, { ...secondaryScope, method: "DELETE" });
+}
+
+if (process.env.PHANTOMFORCE_BUSINESS_RECORDS_DIR) await verifyLinkedProject(process.env.PHANTOMFORCE_BUSINESS_RECORDS_DIR);
+else console.log("SKIP  Native Project roundtrip requires an isolated temporary PHANTOMFORCE_BUSINESS_RECORDS_DIR.");
 
 const del = await api(`/orgs/${primary.orgId}/crm/contacts/${contactId}`, { method: "DELETE", token: primary.token });
 check("contact delete succeeds", del.status === 200, JSON.stringify(del.json));
