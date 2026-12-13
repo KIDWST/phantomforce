@@ -27,7 +27,7 @@ function freeze<T>(value: T): Readonly<T> {
 }
 function content(value: PrivateView) {
   const row = value.submission;
-  return projectContentHash(row.formSnapshot, row.answers, row.attribution);
+  return projectContentHash(row.formSnapshot, row.answers, row.attribution, row.sportsCoverage);
 }
 function owned(value: unknown): SourceRecord {
   const record = value && typeof value === "object" ? issued.get(value) : undefined;

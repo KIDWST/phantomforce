@@ -14,9 +14,13 @@ let role="owner",permission=true,sessionUser=actor.userId,sessionId=actor.authSe
 const load=async()=>({id:"db:"+sessionId,userId:sessionUser,authSessionId:sessionId,orgId:actor.tenantId,memberships:[{orgId:actor.tenantId,orgName:"Synthetic",role},...(duplicates?[{orgId:actor.tenantId,orgName:"Duplicate",role:"owner"}]:[])]}) as any;
 const sourceOptions={root,now:()=>at,encryption:async()=>{decryptions++;return encryption();},authorize:async()=>permission,loadCurrentSession:load};
 const store=createProjectBookingStore({root,encryption,now:()=>at,authorize:()=>true}),projects=createProjectBookingService({store,now:()=>at}),form=(await projects.publicForm()).form;
-const request={idempotencyKey:"synthetic-source-original",formId:form.formId,formVersion:form.version,formDigest:form.digest,answers:{project_type:"Sports or athlete",project_brief:"A synthetic championship film and interviews.",name:"Synthetic private owner",email:"synthetic-private@example.test",deliverables:["Highlight film","Social clips"]},website:"",startedAt:at-10000,attribution:{campaignTag:"winter_sports"}};
+const request={idempotencyKey:"synthetic-source-original",formId:form.formId,formVersion:form.version,formDigest:form.digest,answers:{project_type:"Sports or athlete",project_brief:"A synthetic championship film and interviews.",name:"Synthetic private owner",email:"synthetic-private@example.test",deliverables:["Highlight film","Social clips"]},website:"",startedAt:at-10000,attribution:{campaignTag:"winter_sports"},sportsCoverage:"multi-date"};
 const receipt:any=await projects.submit(request),id=receipt.submission.id,path=join(root,(await readdir(root)).find(n=>n.endsWith(".json"))!),original=await readFile(path),source=createProjectIntelligenceSource(sourceOptions);
 let view=await source.read(actor,id);
+await store.transaction(actor,"read",({doc})=>{
+  const row=doc.submissions.find(candidate=>candidate.id===id);
+  check(row?.sportsCoverage==="multi-date"&&view.source.contentHash===row.contentHash,"native source retains the exact coverage-aware submission digest");
+});
 check(view.source.submissionId===id&&view.source.revision===1&&view.source.formVersion===form.version&&view.source.formDigest===form.digest,"actual source reads exact original saved project identity");
 check(view.brief.title===form.title&&view.brief.fields.find(f=>f.id==="project_brief")?.value===request.answers.project_brief,"brief comes from actual encrypted canonical answers and questions");
 check(view.brief.fields.find(f=>f.id==="date_start")?.value==="","unanswered original field remains explicitly unanswered, never an inferred date");
@@ -51,7 +55,7 @@ let release!:()=>void,entered!:()=>void;const held=new Promise<void>(r=>{release
 const heldSource=createProjectIntelligenceSource({...sourceOptions,encryption:async()=>{entered();await held;return encryption();}}),waiting=heldSource.read(actor,id);await started;sessionId="replacement-session";release();await reject(()=>waiting);sessionId=actor.authSessionId;
 check((await readFile(path)).length>0,"late native identity change preserves original encrypted source");
 // Authenticated fixture mutation proves the reader checks immutable bytes, not just row id.
-await store.transaction(null,"submit",async tx=>{const rows=structuredClone(tx.doc.submissions),row=rows.find(r=>r.id===id)!;row.answers.project_brief="A changed authenticated synthetic brief.";row.contentHash=projectContentHash(row.formSnapshot,row.answers,row.attribution);await tx.save({...tx.doc,submissions:rows});});
+await store.transaction(null,"submit",async tx=>{const rows=structuredClone(tx.doc.submissions),row=rows.find(r=>r.id===id)!;row.answers.project_brief="A changed authenticated synthetic brief.";row.contentHash=projectContentHash(row.formSnapshot,row.answers,row.attribution,row.sportsCoverage);await tx.save({...tx.doc,submissions:rows});});
 await reject(()=>source.assertCurrent(view),"PROJECT_BOOKING_SOURCE_CHANGED");throws(()=>fence.assertCurrent());throws(()=>assertPreparedProjectPricingSource(view,expected),"PROJECT_BOOKING_SOURCE_AUTHORITY");
 view=await source.read(actor,id);check(view.source.contentHash!==expected.sourceDigest&&view.brief.fields.find(f=>f.id==="project_brief")?.value==="A changed authenticated synthetic brief.","fresh source reflects exact changed hash while old proof fails closed");
 fence=await source.prepareViewFence(view);const authentic=await readFile(path),corrupt=Buffer.from(authentic);corrupt[Math.floor(corrupt.length/2)]^=1;await writeFile(path,corrupt);await reject(()=>source.read(actor,id));throws(()=>fence.assertCurrent());check((await readFile(path)).equals(corrupt),"corrupt private source is preserved, never normalized or repaired by reader");

@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { z } from "zod";
-import { ProjectFormDefinitionSchema, ProjectSubmitSchema, ProjectAttributionSchema, ProjectOpaque, ProjectStageSchema, ProjectDigest, projectLine, projectDefinition, projectPublished, projectHash, projectContentHash, validateProjectAnswers, projectFail as fail,
+import { ProjectFormDefinitionSchema, ProjectSubmitSchema, ProjectAttributionSchema, ProjectOpaque, ProjectStageSchema, ProjectDigest, projectLine, projectDefinition, projectPublished, projectHash, projectContentHash, isSportsProject, validateProjectAnswers, projectFail as fail,
   type ProjectBookingActor, type ProjectBookingDocument, type ProjectSubmission } from "./project-booking-schema.js";
 import type { ProjectBookingStore, ProjectBookingViewFence } from "./project-booking-storage.js";
 import type { ProjectBookingClientLinkWriter } from "./project-booking-client-link.js";
@@ -37,11 +37,11 @@ function sourceEvidenceFields(attribution: ProjectSubmission["attribution"]) {
 const projectDateAnswer = z.string().date();
 
 function hasSportsDateRange(submission: ProjectSubmission) {
-  const answerFor = (role: "projectType" | "dateStart" | "dateEnd") => {
+  if (!isSportsProject(submission.formSnapshot, submission.answers)) return false;
+  const answerFor = (role: "dateStart" | "dateEnd") => {
     const field = submission.formSnapshot.fields.find(field => field.visible && field.role === role);
     return field ? submission.answers[field.id] : undefined;
   };
-  if (answerFor("projectType") !== "Sports or athlete") return false;
   const start = projectDateAnswer.safeParse(answerFor("dateStart"));
   const end = projectDateAnswer.safeParse(answerFor("dateEnd"));
   return start.success && end.success && end.data > start.data;
@@ -70,7 +70,7 @@ export function createProjectBookingService(options: { store: ProjectBookingStor
     const rows = [...doc.submissions].sort((a, b) => b.createdAt.localeCompare(a.createdAt) || a.id.localeCompare(b.id));
     if (offset > rows.length) fail("PROJECT_BOOKING_INPUT", 400);
     const base = { version: doc.version, published: doc.published, draft: doc.draft ? { digest: doc.draft.digest, ...ProjectFormDefinitionSchema.parse(doc.draft.definition) } : null };
-    const view = (s: ProjectSubmission) => ({ id: s.id, status: s.status, stage: s.stage, revision: s.revision, createdAt: s.createdAt, updatedAt: s.decisions.at(-1)?.createdAt || s.createdAt, formVersion: s.formVersion, formDigest: s.formDigest, summary: projectSubmissionSummary(s), answerCount: Object.keys(s.answers).length, ...sourceEvidenceFields(s.attribution) });
+    const view = (s: ProjectSubmission) => ({ id: s.id, status: s.status, stage: s.stage, revision: s.revision, createdAt: s.createdAt, updatedAt: s.decisions.at(-1)?.createdAt || s.createdAt, formVersion: s.formVersion, formDigest: s.formDigest, summary: projectSubmissionSummary(s), answerCount: Object.keys(s.answers).length, sportsCoverage: s.sportsCoverage, ...sourceEvidenceFields(s.attribution) });
     const submissions: ReturnType<typeof view>[] = []; let bytes = Buffer.byteLength(JSON.stringify(base)) + 2048;
     for (const row of rows.slice(offset, offset + 100)) { const item = view(row), size = Buffer.byteLength(JSON.stringify(item)) + 1; if (bytes + size > 1572864) break; submissions.push(item); bytes += size; }
     return { ...base, submissions,
@@ -97,6 +97,7 @@ export function createProjectBookingService(options: { store: ProjectBookingStor
           totalSubmissions: submissions.length,
           sportsLandingSubmissions: recentSubmissions.filter(submission => sourceLandingPath(submission.attribution.landingUrl) === "/sports").length,
           sportsDateRangeSubmissions: recentSubmissions.filter(hasSportsDateRange).length,
+          sportsMultiDateSubmissions: recentSubmissions.filter(submission => submission.sportsCoverage === "multi-date").length,
         },
       });
     }),
@@ -144,13 +145,13 @@ export function createProjectBookingService(options: { store: ProjectBookingStor
     submit: (raw: unknown) => { const fields = ProjectSubmitSchema.parse(structuredClone(raw)); if (fields.website) return Promise.resolve({ received: false });
       return store.transaction(null, "submit", async tx => { const keyHash = projectHash(["project-submission-key-v1", fields.idempotencyKey]), prior = tx.doc.submissions.find(s => s.keyHash === keyHash), source = attribution(fields.attribution);
         if (prior) { if (fields.formVersion !== prior.formVersion || fields.formDigest !== prior.formDigest) fail("PROJECT_BOOKING_CONFLICT", 409);
-          const answers = validateProjectAnswers(projectDefinition(prior.formSnapshot), fields.answers);
-          if (projectContentHash(prior.formSnapshot, answers, source) !== prior.contentHash) fail("PROJECT_BOOKING_CONFLICT", 409); return receipt(tx, tx.doc, prior, true); }
+          const answers = validateProjectAnswers(projectDefinition(prior.formSnapshot), fields.answers, fields.sportsCoverage);
+          if (projectContentHash(prior.formSnapshot, answers, source, fields.sportsCoverage) !== prior.contentHash) fail("PROJECT_BOOKING_CONFLICT", 409); return receipt(tx, tx.doc, prior, true); }
         if (!tx.doc.published.enabled) fail("PROJECT_BOOKING_PAUSED", 409);
         if (fields.formVersion !== tx.doc.published.version || fields.formDigest !== tx.doc.published.digest) fail("PROJECT_BOOKING_CONFLICT", 409);
         const elapsed = now() - fields.startedAt; if (elapsed < 1500 || elapsed > 86400000) fail("PROJECT_BOOKING_INPUT", 400);
-        const answers = validateProjectAnswers(projectDefinition(tx.doc.published), fields.answers); if (tx.doc.submissions.length >= 1000) fail("PROJECT_BOOKING_CAPACITY", 409);
-        const row: ProjectSubmission = { id: randomBytes(32).toString("base64url"), keyHash, contentHash: projectContentHash(tx.doc.published, answers, source), status: "requested", stage: "new", revision: 1, decisions: [], createdAt: new Date(now()).toISOString(), formVersion: tx.doc.published.version, formDigest: tx.doc.published.digest, formSnapshot: structuredClone(tx.doc.published), answers, attribution: source }, doc = await tx.save({ ...tx.doc, submissions: [...tx.doc.submissions, row] }); return receipt(tx, doc, row, false);
+        const answers = validateProjectAnswers(projectDefinition(tx.doc.published), fields.answers, fields.sportsCoverage); if (tx.doc.submissions.length >= 1000) fail("PROJECT_BOOKING_CAPACITY", 409);
+        const row: ProjectSubmission = { id: randomBytes(32).toString("base64url"), keyHash, contentHash: projectContentHash(tx.doc.published, answers, source, fields.sportsCoverage), status: "requested", stage: "new", revision: 1, decisions: [], createdAt: new Date(now()).toISOString(), formVersion: tx.doc.published.version, formDigest: tx.doc.published.digest, formSnapshot: structuredClone(tx.doc.published), answers, attribution: source, sportsCoverage: fields.sportsCoverage }, doc = await tx.save({ ...tx.doc, submissions: [...tx.doc.submissions, row] }); return receipt(tx, doc, row, false);
       }); },
     async prepareViewFence(value: object) { const saved = views.get(value); if (!saved) fail("PROJECT_BOOKING_VIEW_CHANGED", 409); const fence = await store.prepareViewFence(saved.actor, saved.version); saved.fence.assertCurrent(); saved.calendarFence?.assertCurrent(); return { assertCurrent() { fence.assertCurrent(); saved.calendarFence?.assertCurrent(); } }; },
   };

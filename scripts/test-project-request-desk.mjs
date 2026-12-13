@@ -3,7 +3,7 @@ import { projectRequestDeskSummary } from '../app/js/project-request-desk.js';
 import { projectFixture } from './test-project-booking-client.mjs';
 let checks=0;const check=(value,label)=>{assert.ok(value,label);checks++;};
 const raw=projectFixture(),first=raw.submissions[0];
-raw.submissions=[{...first,summary:{...first.summary,name:'Original A',projectType:'Sports',dateStart:'2026-02-28'},stage:'new'},{...structuredClone(first),id:'T'.repeat(43),summary:{...first.summary,name:'Original B',projectType:'Wedding',dateStart:'2026-02-30'},stage:'reviewing'},{...structuredClone(first),id:'U'.repeat(43),summary:{...first.summary,name:'Original C',dateStart:''},stage:'booked'}];
+raw.submissions=[{...first,summary:{...first.summary,name:'Original A',projectType:'Sports or athlete',dateStart:'2026-02-28'},stage:'new',sportsCoverage:'multi-date'},{...structuredClone(first),id:'T'.repeat(43),summary:{...first.summary,name:'Original B',projectType:'Wedding',dateStart:'2026-02-30'},stage:'reviewing'},{...structuredClone(first),id:'U'.repeat(43),summary:{...first.summary,name:'Original C',dateStart:''},stage:'booked'}];
 raw.counts={totalSubmissions:103,returnedSubmissions:3,offset:100,nextOffset:null};
 const before=JSON.stringify(raw),summary=projectRequestDeskSummary(raw);
 check(summary.totalSaved===103&&summary.loaded===3,'total source coverage and loaded-page counts remain separate');
@@ -11,6 +11,8 @@ check(summary.dated===1,'invalid or flexible dates cannot count as dated request
 check(summary.stages.new===1&&summary.stages.reviewing===1&&summary.stages.booked===1,'stage counts describe only the loaded page and retain booked without reservation inference');
 check(projectRequestDeskSummary(raw,{query:'  original b  '}).rows[0].id==='T'.repeat(43),'search is case-insensitive over the loaded page');
 check(projectRequestDeskSummary(raw,{query:'wedding',stage:'new'}).rows.length===0,'stage and search combine without changing the saved source');
+check(projectRequestDeskSummary(raw,{query:'league or tournament'}).rows[0]?.id===first.id,'Search includes the readable Sports booking path.');
+check(projectRequestDeskSummary(raw,{query:'one game'}).rows.length===0,'Search does not infer a path from saved dates or legacy project types.');
 check(projectRequestDeskSummary(raw,{stage:'booked'}).rows.length===1,'booked remains a readable saved review stage');
 check(JSON.stringify(raw)===before,'filtering never mutates original source');
 check(projectRequestDeskSummary(null).totalSaved===null,'unavailable source remains unknown');

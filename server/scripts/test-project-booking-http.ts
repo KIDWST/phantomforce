@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { AccessSession } from "../src/access/session.js";
-import type { ProjectFormDefinition, ProjectPublishedForm } from "../src/business-workspaces/project-booking-schema.js";
+import { projectHash, type ProjectFormDefinition, type ProjectPublishedForm } from "../src/business-workspaces/project-booking-schema.js";
 import { registerProjectBookingRoutes, PROJECT_BOOKING_PRIVATE_PATH as privatePath, PROJECT_BOOKING_PUBLIC_PATH as publicPath } from "../src/business-workspaces/project-booking-routes.js";
 import { createProjectBookingStore } from "../src/business-workspaces/project-booking-storage.js";
 import { createProjectBookingProjections } from "../src/business-workspaces/project-booking-projections.js";
@@ -24,11 +24,12 @@ const publicHeaders = { origin: "https://chicagoshots.com", "content-type": "app
 let checks = 0; const check = (v: unknown, label: string) => { assert(v, label); checks++; };
 try {
   let r = await app.inject({ url: publicPath }); const config = r.json(); check(r.statusCode === 200 && config.form.enabled && config.form.fields.length > 10, "actual default project form is usable immediately");
-  check(!r.body.includes("call") && !r.body.includes("durationMinutes") && !r.body.includes("accessToken"), "public project form never exposes call/provider model");
+  check(!r.body.includes("call") && !r.body.includes("durationMinutes") && !r.body.includes("accessToken") && !r.body.includes("sportsCoverage"),
+    "public project form never exposes call/provider or private submission metadata");
   check(r.headers["cache-control"] === "no-store" && r.headers["referrer-policy"] === "no-referrer", "public form privacy headers");
   check(!(await readdir(root)).some(n => n.endsWith(".json")), "public GET doesn't initialize document");
   r = await app.inject({ url: summaryPath, headers: privateHeaders });
-  assert.deepEqual(r.json(), { ok: true, tenant_id: actor.tenantId, canManage: true, counts: { newSubmissions: 0, totalSubmissions: 0, sportsLandingSubmissions: 0, sportsDateRangeSubmissions: 0 } }); checks++;
+  assert.deepEqual(r.json(), { ok: true, tenant_id: actor.tenantId, canManage: true, counts: { newSubmissions: 0, totalSubmissions: 0, sportsLandingSubmissions: 0, sportsDateRangeSubmissions: 0, sportsMultiDateSubmissions: 0 } }); checks++;
   check(r.statusCode === 200 && r.headers["cache-control"] === "private, no-store" && r.headers["x-content-type-options"] === "nosniff",
     "verified empty request count stays private and uncacheable");
   check(!(await readdir(root)).some(n => n.endsWith(".json")), "empty summary read doesn't initialize the journal");
@@ -39,7 +40,7 @@ try {
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: body }); const receipt = r.json(); check(r.statusCode === 201 && receipt.submission.status === "requested", "actual public POST saves structured project request");
   check(!r.body.includes(body.answers.name) && !r.body.includes(body.answers.email) && !r.body.includes(body.answers.project_brief), "public acknowledgement contains no private answers");
   check(!r.body.includes("sourceEvidence") && !r.body.includes("winter_sports") && !r.body.includes("instagram")
-    && !r.body.includes("sportsLandingSubmissions") && !r.body.includes("sportsDateRangeSubmissions"),
+    && !r.body.includes("sportsLandingSubmissions") && !r.body.includes("sportsDateRangeSubmissions") && !r.body.includes("sportsMultiDateSubmissions"),
     "public receipt does not disclose attribution or aggregate counts");
   const filename = join(root, (await readdir(root)).find(n => /^project-booking_.*\.json$/u.test(n))!), bytes = await readFile(filename);
   check(!bytes.toString().includes(body.answers.email), "actual HTTP write encrypted");
@@ -50,7 +51,7 @@ try {
   r = await app.inject({ url: summaryPath + "?offset=1", headers: privateHeaders });
   check(r.statusCode === 400 && !Object.hasOwn(r.json(), "counts"), "summary rejects a paginated read");
   r = await app.inject({ url: summaryPath, headers: privateHeaders });
-  assert.deepEqual(r.json(), { ok: true, tenant_id: actor.tenantId, canManage: true, counts: { newSubmissions: 1, totalSubmissions: 1, sportsLandingSubmissions: 1, sportsDateRangeSubmissions: 1 } }); checks++;
+  assert.deepEqual(r.json(), { ok: true, tenant_id: actor.tenantId, canManage: true, counts: { newSubmissions: 1, totalSubmissions: 1, sportsLandingSubmissions: 1, sportsDateRangeSubmissions: 1, sportsMultiDateSubmissions: 0 } }); checks++;
   check(r.statusCode === 200 && (await readFile(filename)).equals(bytes), "new request count returns only counts and leaves the journal unchanged");
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: { ...body, startedAt: now - 172800000 } }); check(r.statusCode === 200 && r.json().submission.id === receipt.submission.id && (await readFile(filename)).equals(bytes), "exact old HTTP retry preserves original receipt and bytes");
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: { ...body, answers: { ...body.answers, project_brief: "Changed brief" } } }); check(r.statusCode === 409 && r.json().code === "PROJECT_BOOKING_CONFLICT", "meaningful edited retry conflicts");
@@ -63,7 +64,15 @@ try {
   const id = receipt.submission.id; r = await app.inject({ url: privatePath + "/submissions/" + id, headers: privateHeaders }); check(r.statusCode === 200 && r.json().submission.answers.project_brief === body.answers.project_brief && r.json().submission.formSnapshot.digest === config.form.digest, "explicit private detail returns original full questions and brief");
   assert.deepEqual(r.json().submission.sourceEvidence, evidence); checks++;
   check(r.json().submission.attribution.landingUrl === "https://www.chicagoshots.com/sports/index.html" && r.json().submission.attribution.referrerUrl === "https://instagram.com", "existing private detail attribution stays compatible");
+  check(!Object.hasOwn(owner.submissions[0], "sportsCoverage") && !Object.hasOwn(r.json().submission, "sportsCoverage"),
+    "older requests without a selection omit coverage from both owner projections");
   check((await readFile(filename)).equals(bytes), "source evidence reads do not modify the stored request");
+  await store.transaction(actor, "read", ({ doc }) => {
+    const old = doc.submissions.find(row => row.id === id);
+    assert(old);
+    check(old.contentHash === projectHash(["project-submission-v1", old.formSnapshot.formId, old.formVersion,
+      old.formDigest, old.answers, old.attribution]), "older request custody keeps its exact legacy content hash");
+  });
   const ui = createProjectBookingClient({ getTenant: () => actor.tenantId, getToken: () => "synthetic-auth", getSessionId: () => actor.authSessionId, eventTarget: new EventTarget(), fetcher: async (url: string, init: RequestInit) => { const response = await app.inject({ method: init.method as any, url, headers: { ...(init.headers as object), origin: "https://app.phantomforce.online" }, ...(init.body ? { payload: JSON.parse(String(init.body)) } : {}) }); return new Response(response.body, { status: response.statusCode, headers: { "content-type": "application/json" } }); } });
   const loaded = await ui.load(), detail = await ui.detail(id); check(loaded.submissions.length === 1 && detail.submission.answers.project_brief === body.answers.project_brief, "actual owner client bridges real GET/detail DTOs");
   const draft = { ...loaded.published, title: "Custom project request" }; for (const key of ["formId", "version", "digest", "enabled"]) delete (draft as any)[key];
@@ -76,7 +85,7 @@ try {
   const reviewed = await ui.stage(id, { expectedVersion: 1, requestId: randomBytes(32).toString("base64url"), stage: "reviewing" });
   check(reviewed.submissions.find((s: any) => s.id === id).stage === "reviewing", "original request moved into review");
   r = await app.inject({ url: summaryPath, headers: privateHeaders });
-  assert.deepEqual(r.json().counts, { newSubmissions: 0, totalSubmissions: 1, sportsLandingSubmissions: 1, sportsDateRangeSubmissions: 1 }); checks++;
+  assert.deepEqual(r.json().counts, { newSubmissions: 0, totalSubmissions: 1, sportsLandingSubmissions: 1, sportsDateRangeSubmissions: 1, sportsMultiDateSubmissions: 0 }); checks++;
   const staged = await ui.stage(id, { expectedVersion: 2, requestId: randomBytes(32).toString("base64url"), stage: "qualified" }); check(staged.submissions.find((s: any) => s.id === id).stage === "qualified", "actual owner records review stage without reserving dates");
   r = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders, payload: body }); check(r.json().submission.status === "requested" && !r.body.includes("booked"), "manual owner stage never turns original public receipt into provider confirmation");
   role = "member"; r = await app.inject({ url: privatePath, headers: privateHeaders }); check(r.statusCode === 403 && !r.body.includes(body.answers.email), "current role revocation purges private list"); role = "owner";
@@ -229,7 +238,7 @@ try {
   r = await app.inject({ url: summaryPath, headers: privateHeaders });
   assert.deepEqual(r.json(), { ok: true, tenant_id: actor.tenantId, canManage: false,
     counts: { newSubmissions: requestedCount, totalSubmissions: requestedCount + 1,
-      sportsLandingSubmissions: expectedSportsLanding, sportsDateRangeSubmissions: expectedDateRanges } }); checks++;
+      sportsLandingSubmissions: expectedSportsLanding, sportsDateRangeSubmissions: expectedDateRanges, sportsMultiDateSubmissions: 0 } }); checks++;
   check(r.statusCode === 200, "both Sports cohorts include the exact cutoff and exclude older and future requests beyond the first page");
   changeAtSend = true;
   r = await app.inject({ url: summaryPath, headers: privateHeaders });
@@ -258,6 +267,84 @@ try {
   check(renamedCounts.sportsDateRangeSubmissions === expectedDateRanges + 1 &&
     renamedCounts.sportsLandingSubmissions === expectedSportsLanding,
     "frozen published roles count old and renamed Sports date ranges while ignoring a different type value");
+
+  const sendCoverage = (payload: Record<string, unknown>) => app.inject({
+    method: "POST", url: publicPath + "/submissions", headers: publicHeaders, remoteAddress: "198.51.100.22", payload,
+  });
+  const coverageRequest = {
+    ...body, idempotencyKey: "synthetic-coverage-multi", formVersion: renamed.published.version, formDigest: renamed.published.digest,
+    answers: { ...renamedAnswers, first_day: "", last_day: "" }, attribution: {}, sportsCoverage: "multi-date",
+  };
+  const multi = await sendCoverage(coverageRequest);
+  const multiId = multi.json().submission?.id;
+  check(multi.statusCode === 201 && !multi.body.includes("sportsCoverage") && !multi.body.includes("multi-date"),
+    "a Sports multi-date selection without dates or attribution is accepted without public disclosure");
+  const partial = await sendCoverage({ ...coverageRequest, idempotencyKey: "synthetic-coverage-single", answers: renamedAnswers, sportsCoverage: "single-game" });
+  const singleId = partial.json().submission?.id;
+  check(partial.statusCode === 201 && !partial.body.includes("sportsCoverage") && !partial.body.includes("single-game"),
+    "a valid single-game selection is saved even when the brief supplies a distinct date range");
+
+  const coveredRows = await app.inject({ url: privatePath + "/submissions?offset=100", headers: privateHeaders });
+  check(coveredRows.statusCode === 200 &&
+    coveredRows.json().submissions.find((row: { id: string }) => row.id === multiId)?.sportsCoverage === "multi-date" &&
+    coveredRows.json().submissions.find((row: { id: string }) => row.id === singleId)?.sportsCoverage === "single-game",
+    "private request list projects both exact saved coverage selections");
+  const coverageDetail = privatePath + "/submissions/" + multiId;
+  r = await app.inject({ url: coverageDetail, headers: privateHeaders });
+  check(r.statusCode === 200 && r.json().submission.sportsCoverage === "multi-date",
+    "private detail projects the exact saved coverage choice");
+  r = await app.inject({ url: coverageDetail });
+  check(r.statusCode === 401 && !r.body.includes("sportsCoverage"), "anonymous detail cannot read coverage");
+  r = await app.inject({ url: coverageDetail, headers: { ...privateHeaders, "x-phantomforce-business": "other" } });
+  check(r.statusCode === 403 && !r.body.includes("sportsCoverage"), "wrong workspace cannot read coverage");
+
+  const coveredCounts = await readCounts();
+  check(coveredCounts.sportsMultiDateSubmissions === 1 && coveredCounts.sportsDateRangeSubmissions === renamedCounts.sportsDateRangeSubmissions + 1 &&
+    coveredCounts.sportsLandingSubmissions === renamedCounts.sportsLandingSubmissions,
+    "multi-date, date ranges and landing counts use separate saved evidence");
+  const coveredBytes = await readFile(filename);
+  r = await sendCoverage(coverageRequest);
+  check(r.statusCode === 200 && r.json().replayed === true && r.json().submission.id === multiId &&
+    !r.body.includes("sportsCoverage") && (await readFile(filename)).equals(coveredBytes),
+    "an exact coverage retry returns the original generic receipt without another write");
+  const { sportsCoverage: _coverage, ...omittedCoverage } = coverageRequest;
+  for (const changed of [omittedCoverage, { ...coverageRequest, sportsCoverage: "single-game" }, { ...body, sportsCoverage: "multi-date" }]) {
+    r = await sendCoverage(changed);
+    check(r.statusCode === 409 && r.json().code === "PROJECT_BOOKING_CONFLICT",
+      "changing, omitting or adding saved coverage on an existing request conflicts");
+  }
+  for (const invalid of [
+    { ...coverageRequest, sportsCoverage: "tournament" },
+    { ...coverageRequest, sportsCoverage: null },
+    { ...coverageRequest, answers: { ...coverageRequest.answers, request_kind: "Conference or event" } },
+    { ...coverageRequest, answers: { ...coverageRequest.answers, request_kind: "sports or athlete" } },
+  ]) {
+    r = await sendCoverage({ ...invalid, idempotencyKey: "synthetic-invalid-coverage" });
+    check(r.statusCode === 400 && !Object.hasOwn(r.json(), "submission"), "invalid coverage never accepts a new submission");
+  }
+  check((await readFile(filename)).equals(coveredBytes), "rejected coverage metadata cannot change the encrypted journal");
+
+  await store.transaction(actor, "submit", async tx => {
+    const source = tx.doc.submissions.find(row => row.id === multiId);
+    assert(source);
+    const cutoff = now - 30 * 86_400_000;
+    const windows = [cutoff, cutoff - 1, now + 1].map(createdAt => ({
+      ...source,
+      id: randomBytes(32).toString("base64url"),
+      keyHash: randomBytes(32).toString("hex"),
+      createdAt: new Date(createdAt).toISOString(),
+    }));
+    await tx.save({ ...tx.doc, submissions: [...tx.doc.submissions, ...windows] });
+  });
+  r = await app.inject({ method: "POST", url: coverageDetail + "/status", headers: privateHeaders,
+    payload: { expectedVersion: 1, requestId: randomBytes(32).toString("base64url"), stage: "reviewing" } });
+  check(r.statusCode === 200, "a coverage request retains its normal private review workflow");
+  r = await app.inject({ url: coverageDetail, headers: privateHeaders });
+  check(r.json().submission.stage === "reviewing" && r.json().submission.sportsCoverage === "multi-date",
+    "reviewing a request preserves its coverage choice");
+  const windowCounts = await readCounts();
+  check(windowCounts.sportsMultiDateSubmissions === 2 && windowCounts.sportsDateRangeSubmissions === coveredCounts.sportsDateRangeSubmissions,
+    "multi-date includes the exact cutoff, excludes older and future rows, and stays counted after review");
 
   const siteSource = process.env.PHANTOMFORCE_CHICAGOSHOTS_PROJECT_SOURCE;
   if (siteSource) { const site = await import("data:text/javascript;base64," + Buffer.from(await readFile(siteSource, "utf8")).toString("base64")); check(site.parseProjectBookingForm(config).digest === config.form.digest, "actual website parser accepts real published schema"); check(site.parseProjectBookingReceipt(receipt, config.form.version).status === "requested", "actual website parser accepts real private acknowledgement DTO"); }

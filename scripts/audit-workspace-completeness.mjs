@@ -1797,8 +1797,9 @@ const server=createServer((req,res)=>{
    return ok({
      ok:true,tenant_id:tenant,canManage:true,
      counts:{newSubmissions:websiteRequestSummaryMode==='reviewing'?0:1,totalSubmissions:1,
-       sportsLandingSubmissions:['non-sports','home-sports-date-range'].includes(websiteRequestSummaryMode)?0:1,
-       sportsDateRangeSubmissions:websiteRequestSummaryMode==='home-sports-date-range'?1:0},
+       sportsLandingSubmissions:['non-sports','home-sports-date-range','home-sports-multi-date'].includes(websiteRequestSummaryMode)?0:1,
+       sportsDateRangeSubmissions:websiteRequestSummaryMode==='home-sports-date-range'?1:0,
+       sportsMultiDateSubmissions:websiteRequestSummaryMode==='home-sports-multi-date'?1:0},
    });
  }
  if(operatingOverview&&u.pathname===websiteRequestListPath&&scope===scopes[0]&&tenant===workflowTenant){
@@ -3048,7 +3049,7 @@ try{
   const requestsTileNode=`document.querySelector(${JSON.stringify(requestsTile)})`;
   const requestsTileCount=`${requestsTileNode}?.querySelector('strong')?.textContent`;
   const sportsActivity="document.querySelector('[data-cs-sports-activity]')";
-  const sportsValues=(pageViews,bookingClicks,savedRequests,openingClicks='5',dateRangeRequests='0')=>`(() => {
+  const sportsValues=(pageViews,bookingClicks,savedRequests,openingClicks='5',dateRangeRequests='0',multiDateRequests='0')=>`(() => {
     const block=${sportsActivity};
     const terms=block?.querySelectorAll('dt')||[];
     const values=new Map(Array.from(terms,term=>[term.textContent.trim(),term.nextElementSibling?.textContent.trim()]));
@@ -3056,7 +3057,8 @@ try{
       values.get('Page views')===${JSON.stringify(pageViews)}&&
       values.get('Booking link clicks')===${JSON.stringify(bookingClicks)}&&
       values.get('Saved requests from Sports landing')===${JSON.stringify(savedRequests)}&&
-      values.get('Sports requests with a date range')===${JSON.stringify(dateRangeRequests)};
+      values.get('Sports requests with a date range')===${JSON.stringify(dateRangeRequests)}&&
+      values.get('League or tournament requests')===${JSON.stringify(multiDateRequests)};
   })()`;
   await until(`${requestsTileNode}?.textContent.includes('New website requests')&&${requestsTileCount}==='1'`,
     'Studio counts the one new saved request instead of the three legacy inquiries');
@@ -3076,13 +3078,16 @@ try{
   assert.ok(await evaluate(sportsValues('7','2','1')),'Reviewing an existing request preserves the count from the Sports landing');
   await refreshRequests('home-sports-date-range','1','A saved Sports request can arrive from a different landing page');
   assert.ok(await evaluate(sportsValues('7','2','0','5','1')),'A saved Sports date range does not depend on Sports landing attribution');
+  await refreshRequests('home-sports-multi-date','1','A League or tournament request with dates TBD is saved');
+  assert.ok(await evaluate(sportsValues('7','2','0','5','0','1')),
+    'Studio keeps League or tournament requests independent of supplied date ranges and landing pages');
   await refreshRequests('unavailable','—','A failed native read clears the old count without substituting legacy inquiries');
-  assert.ok(await evaluate(sportsValues('7','2','Unavailable','5','Unavailable')),
+  assert.ok(await evaluate(sportsValues('7','2','Unavailable','5','Unavailable','Unavailable')),
     'A failed native read clears the saved requests value and keeps measured Sports activity');
   assert.ok(await evaluate("!!document.querySelector('.cs-growth-card')&&document.querySelector('.cs-metrics')?.textContent.includes('2 overdue')"),
     'Request source failure preserves independent social and CRM content');
   await refreshRequests('denied','—','Restricted request access leaves a dash without closing Studio');
-  assert.ok(await evaluate(sportsValues('7','2','Unavailable','5','Unavailable')),
+  assert.ok(await evaluate(sportsValues('7','2','Unavailable','5','Unavailable','Unavailable')),
     'Restricted native access leaves browser activity visible and saved Sports requests unavailable');
   await refreshRequests('new','1','A later authorized refresh restores the new website request count');
   assert.ok(await evaluate(sportsValues('7','2','1')),'Authorized refresh restores the saved Sports request count');
@@ -3182,7 +3187,8 @@ try{
   assert.equal((await auditState()).overflow,0,'Sports activity fits the viewport at the audited widths');
   assert.ok(await evaluate(`(() => {
     const block = ${sportsActivity};
-    return [['.cs-sports-traffic', 3], ['.cs-sports-requests', 2]].every(([selector, count]) => {
+    return [['[aria-label="Sports website activity"]', 3], ['[aria-label="Saved sports requests"]', 3],
+      ['[aria-label="Elgin Steelers film activity"]', 2]].every(([selector, count]) => {
       const grid = block?.querySelector(selector);
       if (!grid || grid.querySelectorAll('dt').length !== count) return false;
       const columns = getComputedStyle(grid).gridTemplateColumns.split(' ').filter(Boolean).length;

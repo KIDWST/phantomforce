@@ -115,6 +115,11 @@ const savedDateRanges = /<dt>Sports requests with a date range<\/dt><dd(?: data-
 assert.equal(run('siteMarkup(verifiedSite, 0, 2)').match(savedDateRanges)?.[1], '2');
 assert.equal(run('siteMarkup(null, 1, 0)').match(savedDateRanges)?.[1], '0', 'Saved requests remain readable without browser analytics');
 assert.equal(run('siteMarkup(verifiedSite, 1)').match(savedDateRanges)?.[1], 'Unavailable', 'A legacy summary has no verified date-range count');
+const leagueRequests = /<dt>League or tournament requests<\/dt><dd(?: data-unavailable)?>([^<]+)<\/dd>/u;
+assert.equal(run('siteMarkup(verifiedSite, 0, 0, 2)').match(leagueRequests)?.[1], '2',
+  'The League or tournament path can produce saved requests without dates or Sports landing attribution');
+assert.equal(run('siteMarkup(null, 1, 0, 0)').match(leagueRequests)?.[1], '0');
+assert.equal(run('siteMarkup(verifiedSite, 1, 0)').match(leagueRequests)?.[1], 'Unavailable');
 assert.doesNotMatch(run('siteMarkup(verifiedSite)'), /Elgin film page views/u, 'No film row before any measurement');
 assert.match(sportsActivity(null, { elgin_film: { page_views: 4, cta_clicks: 0, at_capacity: true } }),
   /Elgin film page views<\/dt><dd>4<\/dd>[\s\S]*Elgin film booking clicks<\/dt><dd>0<\/dd>[\s\S]*Browser counts may be incomplete/u);

@@ -22,7 +22,7 @@ registerProjectBookingRoutes(app,{...common,root,calendar:provider});registerPro
 const headers={authorization:"Bearer synthetic-auth",origin:"https://app.phantomforce.online","content-type":"application/json","x-phantomforce-business":actor.tenantId,"x-phantomforce-session":actor.authSessionId};
 try{
  const form=(await app.inject({url:publicPath})).json().form;
- const sent=await app.inject({method:"POST",url:publicPath+"/submissions",headers:{origin:"https://chicagoshots.com","content-type":"application/json"},payload:{idempotencyKey:"synthetic-composed-original",formId:form.formId,formVersion:form.version,formDigest:form.digest,answers:{project_type:"Sports or athlete",project_brief:"Synthetic multi-day production.",name:"Synthetic",email:"synthetic@example.test"},website:"",startedAt:now-10000}});
+ const sent=await app.inject({method:"POST",url:publicPath+"/submissions",headers:{origin:"https://chicagoshots.com","content-type":"application/json"},payload:{idempotencyKey:"synthetic-composed-original",formId:form.formId,formVersion:form.version,formDigest:form.digest,answers:{project_type:"Sports or athlete",project_brief:"Synthetic multi-day production.",name:"Synthetic",email:"synthetic@example.test"},website:"",startedAt:now-10000,sportsCoverage:"multi-date"}});
  const id=sent.json().submission.id,command={expectedVersion:1,requestId:nonce(),stage:"booked"};
  let response=await app.inject({method:"POST",url:bookings+"/submissions/"+id+"/status",headers,payload:command});
  check(response.statusCode===409&&response.json().code==="PROJECT_BOOKING_CALENDAR_REQUIRED","actual project route refuses Booked before native calendar grant");
@@ -38,7 +38,7 @@ try{
  check(response.statusCode===409&&response.json().code==="PROJECT_BOOKING_VIEW_CHANGED","calendar head changed after durable decision cannot publish stale success");
  response=await app.inject({method:"POST",url:bookings+"/submissions/"+id+"/status",headers,payload:command});
  check(response.statusCode===200&&response.json().replayed&&inserts===1,"exact original acknowledgement retry recovers internal historical decision without another event");
- check(response.json().submissions.find((s:any)=>s.id===id).stage==="booked","canonical decision was durable before lost response");
+ check(response.json().submissions.find((s:any)=>s.id===id)?.stage==="booked"&&response.json().submissions.find((s:any)=>s.id===id)?.sportsCoverage==="multi-date","canonical booking decision and coverage choice were durable before the lost response");
  const original=(await app.inject({url:bookings+"/submissions/"+id,headers})).json().submission;
  response=await app.inject({method:"POST",url:bookings+"/submissions/"+id+"/status",headers,payload:{expectedVersion:original.revision,requestId:nonce(),stage:"booked"}});check(response.statusCode===409,"a new confirmation is blocked after disconnect despite historical Booked stage");
  check(!response.body.includes("synthetic-token")&&!response.body.includes("synthetic-secret"),"no native credential reaches failure responses");

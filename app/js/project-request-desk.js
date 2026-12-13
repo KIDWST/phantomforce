@@ -1,12 +1,12 @@
 /* Internal review of saved requests. No public form or commercial authoring UI. */
-import { createProjectBookingClient, PROJECT_BOOKING_LANDING_LABELS } from './project-booking-settings.js?v=phantom-live-20261213-376';
-import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261213-376';
-import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261213-376';
-import { createProjectHandoffClient, isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261213-376';
-import { renderProjectPricingEvidence } from './project-pricing.js?v=phantom-live-20261213-376';
-import { renderProjectCalendarEvidence } from './project-calendar.js?v=phantom-live-20261213-376';
-import { projectOwnerEscape as esc, projectOwnerNonce as nonce, projectOwnerOpaque as opaque } from './project-owner-client.js?v=phantom-live-20261213-376';
-import { captureOrgCrmScope, fetchOrgCrm } from './orgs.js?v=phantom-live-20261213-376';
+import { createProjectBookingClient, PROJECT_BOOKING_LANDING_LABELS, PROJECT_BOOKING_SPORTS_COVERAGE_LABELS } from './project-booking-settings.js?v=phantom-live-20261213-377';
+import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261213-377';
+import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261213-377';
+import { createProjectHandoffClient, isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261213-377';
+import { renderProjectPricingEvidence } from './project-pricing.js?v=phantom-live-20261213-377';
+import { renderProjectCalendarEvidence } from './project-calendar.js?v=phantom-live-20261213-377';
+import { projectOwnerEscape as esc, projectOwnerNonce as nonce, projectOwnerOpaque as opaque } from './project-owner-client.js?v=phantom-live-20261213-377';
+import { captureOrgCrmScope, fetchOrgCrm } from './orgs.js?v=phantom-live-20261213-377';
 
 const mounted = new WeakMap();
 const EVENTS = ['pf:business-switch-start', 'pf:session-change', 'pagehide'];
@@ -33,6 +33,14 @@ function sourceLine(evidence) {
   const channel = [source, medium].filter(Boolean).join(' / ');
   const parts = [campaign ? 'Campaign ' + campaign : '', channel, PROJECT_BOOKING_LANDING_LABELS[landingPath]].filter(Boolean);
   return parts.length ? '<small data-prd-source>Website source · ' + esc(parts.join(' · ')) + '</small>' : '';
+}
+function bookingPathLabel(sportsCoverage) {
+  return typeof sportsCoverage === 'string' && Object.hasOwn(PROJECT_BOOKING_SPORTS_COVERAGE_LABELS, sportsCoverage)
+    ? 'Booking path · ' + PROJECT_BOOKING_SPORTS_COVERAGE_LABELS[sportsCoverage] : '';
+}
+function bookingPathLine(sportsCoverage) {
+  const label = bookingPathLabel(sportsCoverage);
+  return label ? '<small data-prd-booking-path>' + esc(label) + '</small>' : '';
 }
 function activeClientChoice(contact) {
   const status = String(contact.status || '').trim().toLowerCase();
@@ -64,7 +72,7 @@ export function projectRequestDeskSummary(value, { query = '', stage = 'all' } =
       if (stage !== 'all' && row.stage !== stage) return false;
       if (!needle) return true;
       const fields = ['name', 'email', 'projectType', 'location', 'brief', 'deliverables'].map(key => row.summary[key]);
-      return [...fields, row.sourceEvidence?.campaign].some(field => String(field || '').toLocaleLowerCase().includes(needle));
+      return [...fields, row.sourceEvidence?.campaign, bookingPathLabel(row.sportsCoverage)].some(field => String(field || '').toLocaleLowerCase().includes(needle));
     }),
   };
 }
@@ -72,7 +80,7 @@ function loadStyles(root) {
   const document = root.ownerDocument;
   if (!document?.head) return;
   for (const name of ['project-request-desk', 'project-review', 'project-calendar']) {
-    const href = new URL(`../${name}.css?v=phantom-live-20261213-376`, import.meta.url).href;
+    const href = new URL(`../${name}.css?v=phantom-live-20261213-377`, import.meta.url).href;
     if ([...document.head.querySelectorAll('link[rel="stylesheet"]')].some(link => link.href === href)) continue;
     const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = href; link.dataset.projectRequestStyle = name; document.head.append(link);
   }
@@ -122,7 +130,7 @@ export function renderProjectRequestDesk(root, options) {
     detailRoot.hidden = !selected && (!value || value.counts.totalSubmissions === 0);
     const summary = projectRequestDeskSummary(value, { query, stage });
     stats.innerHTML = `<article><span>Saved requests</span><strong>${value ? summary.totalSaved : 'Unknown'}</strong></article><article><span>Loaded page</span><strong>${value ? summary.loaded : 'Unknown'}</strong></article><article><span>Requested dates · loaded page</span><strong>${value ? summary.dated : 'Unknown'}</strong></article>`;
-    list.innerHTML = !value ? '<p class="business-muted">Refresh to check the saved source.</p>' : summary.rows.length ? `<p class="business-muted">${summary.rows.length} shown from ${value.counts.returnedSubmissions} loaded requests.</p><div class="prd-request-list">${summary.rows.map(row => `<button type="button" class="prd-request${selected === row.id ? ' is-selected' : ''}" data-prd-open="${row.id}" aria-pressed="${selected === row.id}"><span class="prd-request-top"><strong>${esc(row.summary.name || row.summary.projectType || 'Saved request')}</strong><span>${STAGES[row.stage]}</span></span><span>${esc(row.summary.projectType || 'Project type not supplied')}</span><span>Requested: ${esc(dates(row.summary))}</span><small>Received ${esc(received(row.createdAt))}</small></button>`).join('')}</div>` : `<div class="business-empty"><h3>${value.counts.totalSubmissions ? 'No matches on this page' : 'No saved requests'}</h3><p>${value.counts.totalSubmissions ? 'Adjust the search or stage filter, or open another source page.' : 'Original requests appear here when the source has saved them. Existing production work remains in Projects.'}</p></div>`;
+    list.innerHTML = !value ? '<p class="business-muted">Refresh to check the saved source.</p>' : summary.rows.length ? `<p class="business-muted">${summary.rows.length} shown from ${value.counts.returnedSubmissions} loaded requests.</p><div class="prd-request-list">${summary.rows.map(row => `<button type="button" class="prd-request${selected === row.id ? ' is-selected' : ''}" data-prd-open="${row.id}" aria-pressed="${selected === row.id}"><span class="prd-request-top"><strong>${esc(row.summary.name || row.summary.projectType || 'Saved request')}</strong><span>${STAGES[row.stage]}</span></span><span>${esc(row.summary.projectType || 'Project type not supplied')}</span><span>Requested: ${esc(dates(row.summary))}</span>${bookingPathLine(row.sportsCoverage)}<small>Received ${esc(received(row.createdAt))}</small></button>`).join('')}</div>` : `<div class="business-empty"><h3>${value.counts.totalSubmissions ? 'No matches on this page' : 'No saved requests'}</h3><p>${value.counts.totalSubmissions ? 'Adjust the search or stage filter, or open another source page.' : 'Original requests appear here when the source has saved them. Existing production work remains in Projects.'}</p></div>`;
     list.querySelectorAll('[data-prd-open]').forEach(button => button.addEventListener('click', () => void openRequest(button.dataset.prdOpen)));
     const offset = value?.counts.offset || 0, index = offsets.indexOf(offset);
     pages.innerHTML = value ? `${offset ? '<button type="button" class="business-button" data-prd-newer>Newer requests</button>' : ''}${value.counts.nextOffset !== null ? '<button type="button" class="business-button" data-prd-older>Older requests</button>' : ''}` : '';
@@ -174,7 +182,7 @@ export function renderProjectRequestDesk(root, options) {
   function paintDetail(own) {
     if (!entryCurrent(own)) return;
     const detail = own.detail, summary = detailSummary(detail), retry = stageRetries.get(own.id);
-    detailRoot.innerHTML = `<header class="prd-detail-heading"><p class="business-eyebrow">Saved request / Internal review</p><h3>${esc(summary.name || summary.projectType || 'Saved request')}</h3><p>${esc(summary.projectType || 'Project type not supplied')} · Requested: ${esc(dates(summary))}</p><small>Received ${esc(received(detail.createdAt))} · Original version ${detail.formVersion}</small>${sourceLine(detail.sourceEvidence)}</header><section data-prd-stage><p>Internal stage: <strong>${STAGES[detail.stage]}</strong></p>${own.canManage ? `<div class="pb-actions"><label>Review stage<select data-prd-stage-select ${retry ? 'disabled' : ''}>${Object.entries(STAGES).filter(([id]) => EDITABLE_STAGES.includes(id) || id === detail.stage).map(([id,label]) => `<option value="${id}"${(retry?.fields.stage || detail.stage) === id ? ' selected' : ''}${id === 'booked' ? ' disabled' : ''}>${label}</option>`).join('')}</select></label><button type="button" class="business-button" data-prd-stage-save>${retry ? 'Retry original stage update' : 'Save review stage'}</button>${retry ? '<button type="button" class="business-button" data-prd-stage-check>Check saved stage</button>' : ''}${retry?.checked ? '<button type="button" class="business-button" data-prd-stage-current>Use current saved stage</button>' : ''}</div>` : ''}<p class="business-muted">Review stages are internal records. A requested date or saved plan does not confirm a reservation. Booking confirmation is not changed here.</p><p data-prd-stage-note role="status"></p></section><section class="prd-linked-plan" data-prd-plan></section><div data-prd-ai></div><details class="prd-original"><summary>Original questions &amp; answers · ${Object.keys(detail.answers).length} supplied</summary><p class="business-muted">Read-only original snapshot. Later question edits do not change this saved brief.</p><dl>${detail.formSnapshot.fields.filter(field => field.visible || Object.hasOwn(detail.answers, field.id)).map(field => `<dt>${esc(field.label)}</dt><dd>${esc(answer(detail.answers[field.id]))}</dd>`).join('')}</dl></details><details data-prd-evidence><summary>Saved quote &amp; calendar evidence</summary><p class="business-muted">Saved receipts retain their source and timestamps. They do not prove payment or a freshly rechecked provider event.</p><div data-prd-quote-evidence></div><div data-prd-calendar-evidence></div></details>`;
+    detailRoot.innerHTML = `<header class="prd-detail-heading"><p class="business-eyebrow">Saved request / Internal review</p><h3>${esc(summary.name || summary.projectType || 'Saved request')}</h3><p>${esc(summary.projectType || 'Project type not supplied')} · Requested: ${esc(dates(summary))}</p><small>Received ${esc(received(detail.createdAt))} · Original version ${detail.formVersion}</small>${sourceLine(detail.sourceEvidence)}${bookingPathLine(detail.sportsCoverage)}</header><section data-prd-stage><p>Internal stage: <strong>${STAGES[detail.stage]}</strong></p>${own.canManage ? `<div class="pb-actions"><label>Review stage<select data-prd-stage-select ${retry ? 'disabled' : ''}>${Object.entries(STAGES).filter(([id]) => EDITABLE_STAGES.includes(id) || id === detail.stage).map(([id,label]) => `<option value="${id}"${(retry?.fields.stage || detail.stage) === id ? ' selected' : ''}${id === 'booked' ? ' disabled' : ''}>${label}</option>`).join('')}</select></label><button type="button" class="business-button" data-prd-stage-save>${retry ? 'Retry original stage update' : 'Save review stage'}</button>${retry ? '<button type="button" class="business-button" data-prd-stage-check>Check saved stage</button>' : ''}${retry?.checked ? '<button type="button" class="business-button" data-prd-stage-current>Use current saved stage</button>' : ''}</div>` : ''}<p class="business-muted">Review stages are internal records. A requested date or saved plan does not confirm a reservation. Booking confirmation is not changed here.</p><p data-prd-stage-note role="status"></p></section><section class="prd-linked-plan" data-prd-plan></section><div data-prd-ai></div><details class="prd-original"><summary>Original questions &amp; answers · ${Object.keys(detail.answers).length} supplied</summary><p class="business-muted">Read-only original snapshot. Later question edits do not change this saved brief.</p><dl>${detail.formSnapshot.fields.filter(field => field.visible || Object.hasOwn(detail.answers, field.id)).map(field => `<dt>${esc(field.label)}</dt><dd>${esc(answer(detail.answers[field.id]))}</dd>`).join('')}</dl></details><details data-prd-evidence><summary>Saved quote &amp; calendar evidence</summary><p class="business-muted">Saved receipts retain their source and timestamps. They do not prove payment or a freshly rechecked provider event.</p><div data-prd-quote-evidence></div><div data-prd-calendar-evidence></div></details>`;
     detailRoot.querySelector('[data-prd-stage-save]')?.addEventListener('click', () => void saveStage(own));
     const stageSelect = detailRoot.querySelector('[data-prd-stage-select]'), stageSave = detailRoot.querySelector('[data-prd-stage-save]');
     if(stageSelect && stageSave) { const state=()=>{stageSave.disabled=clientSaves.has(own.id)||!EDITABLE_STAGES.includes(stageSelect.value);};state();stageSelect.addEventListener('change',state); }

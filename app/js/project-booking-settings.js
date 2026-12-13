@@ -1,13 +1,13 @@
 /* One editable project form, immutable answers, and scoped owner review tools. */
-import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261213-376';
-import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261213-376';
-import { renderProjectPricing } from './project-pricing.js?v=phantom-live-20261213-376';
-import { renderProjectCalendar } from './project-calendar.js?v=phantom-live-20261213-376';
-import { isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261213-376';
+import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261213-377';
+import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261213-377';
+import { renderProjectPricing } from './project-pricing.js?v=phantom-live-20261213-377';
+import { renderProjectCalendar } from './project-calendar.js?v=phantom-live-20261213-377';
+import { isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261213-377';
 const PATH = '/api/business-workspaces/project-booking';
 function loadProjectStyles(root) {
   const document=root.ownerDocument; if(!document?.head||!document.createElement)return;
-  for(const name of ['project-review','project-calendar']) { const href=new URL(`../${name}.css?v=phantom-live-20261213-376`,import.meta.url).href; if([...document.head.querySelectorAll('link[rel="stylesheet"]')].some(link=>link.href===href))continue; const link=document.createElement('link'); link.rel='stylesheet'; link.href=href; link.dataset.projectOwnerStyle=name; document.head.append(link); }
+  for(const name of ['project-review','project-calendar']) { const href=new URL(`../${name}.css?v=phantom-live-20261213-377`,import.meta.url).href; if([...document.head.querySelectorAll('link[rel="stylesheet"]')].some(link=>link.href===href))continue; const link=document.createElement('link'); link.rel='stylesheet'; link.href=href; link.dataset.projectOwnerStyle=name; document.head.append(link); }
 }
 const EVENTS = ['pf:business-switch-start', 'pf:session-change', 'pagehide'];
 const TYPES = Object.freeze({ text: 'Short text', textarea: 'Long answer', email: 'Email', phone: 'Phone', url: 'Website link', number: 'Number', date: 'Date', time: 'Time', select: 'Choose one', multiselect: 'Choose several', checkbox: 'Yes / no' });
@@ -30,6 +30,10 @@ export const PROJECT_BOOKING_LANDING_LABELS = Object.freeze({
   '/weddings': 'Weddings page',
   '/portfolio': 'Portfolio',
   '/reviews': 'Reviews page',
+});
+export const PROJECT_BOOKING_SPORTS_COVERAGE_LABELS = Object.freeze({
+  'single-game': 'One game',
+  'multi-date': 'League or tournament',
 });
 const mounted = new WeakMap();
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -66,6 +70,10 @@ function projectBookingSourceFields(raw) {
   const sourceEvidence = { campaign: label(raw.campaign), source: label(raw.source), medium: label(raw.medium), landingPath };
   return Object.values(sourceEvidence).some(Boolean) ? { sourceEvidence } : {};
 }
+function projectBookingSportsCoverageFields(sportsCoverage, projectType) {
+  return projectType === 'Sports or athlete' && typeof sportsCoverage === 'string' && Object.hasOwn(PROJECT_BOOKING_SPORTS_COVERAGE_LABELS, sportsCoverage)
+    ? { sportsCoverage } : {};
+}
 function submissionDetails(row) {
   if (!object(row) || !opaque(row.id) || row.status !== 'requested' || !Object.hasOwn(STAGES,row.stage) || !integer(row.revision) || row.revision < 1 || !stamp(row.createdAt) || !integer(row.formVersion) || row.formVersion < 1 || !digest(row.formDigest) || !object(row.answers)) throw invalid();
   const snapshot = publishedForm(row.formSnapshot);
@@ -75,7 +83,9 @@ function submissionDetails(row) {
     if (!keys.has(id) || !(text(value, 6000) || typeof value === 'boolean' || typeof value === 'number' && Number.isFinite(value) || Array.isArray(value) && value.length <= 60 && value.every(item => text(item, 180)))) throw invalid();
     return [id, Array.isArray(value) ? [...value] : value];
   }));
-  return { id: row.id, createdAt: row.createdAt, status: 'requested', stage: row.stage, revision: row.revision, formVersion: row.formVersion, formDigest: row.formDigest, formSnapshot: snapshot, answers, ...projectBookingSourceFields(row.sourceEvidence) };
+  const projectField = snapshot.fields.find(field => field.visible && field.role === 'projectType');
+  return { id: row.id, createdAt: row.createdAt, status: 'requested', stage: row.stage, revision: row.revision, formVersion: row.formVersion, formDigest: row.formDigest, formSnapshot: snapshot, answers,
+    ...projectBookingSourceFields(row.sourceEvidence), ...projectBookingSportsCoverageFields(row.sportsCoverage, projectField ? answers[projectField.id] : undefined) };
 }
 export function projectBookingSettingsView(raw, tenant) {
   if (!object(raw) || raw.ok !== true || tenant !== 'client-chicagoshots' || raw.tenant_id !== tenant || !integer(raw.version) || typeof raw.canManage !== 'boolean' || !Array.isArray(raw.submissions) || raw.submissions.length > 100) throw invalid();
@@ -84,7 +94,8 @@ export function projectBookingSettingsView(raw, tenant) {
   const submissions = raw.submissions.map(row => {
     if (!object(row) || !opaque(row.id) || row.status !== 'requested' || !Object.hasOwn(STAGES,row.stage) || !integer(row.revision) || row.revision < 1 || !stamp(row.createdAt) || !integer(row.formVersion) || row.formVersion < 1 || !digest(row.formDigest) || !object(row.summary) || !integer(row.answerCount, 40)) throw invalid();
     const summary = Object.fromEntries(Object.keys(ROLES).map(key => { const value = row.summary[key] ?? ''; if (!(text(value, 1000) || typeof value === 'number' && Number.isFinite(value) || typeof value === 'boolean')) throw invalid(); return [key, value]; }));
-    return { id: row.id, createdAt: row.createdAt, status: 'requested', stage: row.stage, revision: row.revision, formVersion: row.formVersion, formDigest: row.formDigest, answerCount: row.answerCount, summary, ...projectBookingSourceFields(row.sourceEvidence) };
+    return { id: row.id, createdAt: row.createdAt, status: 'requested', stage: row.stage, revision: row.revision, formVersion: row.formVersion, formDigest: row.formDigest, answerCount: row.answerCount, summary,
+      ...projectBookingSourceFields(row.sourceEvidence), ...projectBookingSportsCoverageFields(row.sportsCoverage, summary.projectType) };
   });
   const counts = raw.counts;
   if (new Set(submissions.map(row => row.id)).size !== submissions.length || !object(counts) || !integer(counts.totalSubmissions, 1000) || counts.returnedSubmissions !== submissions.length || !integer(counts.offset, counts.totalSubmissions) || counts.offset + submissions.length > counts.totalSubmissions || !(counts.nextOffset === null || integer(counts.nextOffset, counts.totalSubmissions) && counts.nextOffset === counts.offset + submissions.length && counts.nextOffset > counts.offset)) throw invalid();

@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - Preserve the ChicagoShots sports booking path (build377).** Sports requests can keep the One game or League or tournament path used on the website. Requests shows that path beside the saved brief, and Studio counts the League or tournament requests over 30 days even with dates TBD. Earlier submissions and the distinct date-range count remain readable.
+
 - **December 13, 2026 - Compare ChicagoShots views on matching days (build376).** Studio and chart analysis compare the same days in both seven-day periods when five or six matching dates have reported views. The card identifies the matched sample and daily values keep gaps visible. Matches include measured zero. Daily reach and audience use their existing measures.
 
 - **December 13, 2026 - Elgin Steelers film discovery (build375).** Accept first-party views and booking clicks on the dedicated Elgin film page and keep the Sports landing counts separate. Studio shows its counts after the first measured event. Saved request attribution labels the exact Elgin film landing.

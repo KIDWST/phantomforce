@@ -45,7 +45,13 @@ export function defaultProjectDefinition(): ProjectFormDefinition {
 const answer = z.union([z.string().max(6000), z.number().finite(), z.boolean(), z.array(projectLine(180)).max(60)]);
 export const ProjectAnswersSchema = z.record(answer).refine(v => Object.keys(v).length <= 40 && Buffer.byteLength(JSON.stringify(v)) <= 65536);
 export type ProjectAnswers = z.infer<typeof ProjectAnswersSchema>;
-export function validateProjectAnswers(form: ProjectFormDefinition, raw: unknown): ProjectAnswers {
+export const ProjectSportsCoverageSchema = z.enum(["single-game", "multi-date"]);
+type ProjectSportsCoverage = z.infer<typeof ProjectSportsCoverageSchema>;
+export function isSportsProject(form: ProjectFormDefinition, answers: ProjectAnswers) {
+  const projectType = form.fields.find(field => field.visible && field.role === "projectType");
+  return projectType !== undefined && answers[projectType.id] === "Sports or athlete";
+}
+export function validateProjectAnswers(form: ProjectFormDefinition, raw: unknown, sportsCoverage?: ProjectSportsCoverage): ProjectAnswers {
   if (!raw || typeof raw !== "object" || Array.isArray(raw) || ![Object.prototype, null].includes(Object.getPrototypeOf(raw))) projectFail("PROJECT_BOOKING_INPUT", 400);
   const values = ProjectAnswersSchema.parse(structuredClone(raw)), result: ProjectAnswers = Object.create(null), fields = new Map(form.fields.map(f => [f.id, f]));
   for (const [id, input] of Object.entries(values)) {
@@ -74,29 +80,35 @@ export function validateProjectAnswers(form: ProjectFormDefinition, raw: unknown
   for (const f of form.fields) if (f.visible && f.required && !Object.hasOwn(result, f.id)) projectFail("PROJECT_BOOKING_INPUT", 400);
   const byRole = (role: string) => { const f = form.fields.find(f => f.role === role); return f ? result[f.id] : undefined; };
   if (byRole("dateStart") && byRole("dateEnd") && String(byRole("dateEnd")) < String(byRole("dateStart"))) projectFail("PROJECT_BOOKING_INPUT", 400);
+  if (sportsCoverage !== undefined && !isSportsProject(form, result)) projectFail("PROJECT_BOOKING_INPUT", 400);
   return result;
 }
 export const ProjectAttributionSchema = z.object({ campaignTag: projectLine(180).default(""), utmSource: projectLine(120).default(""), utmMedium: projectLine(120).default(""), utmCampaign: projectLine(180).default(""), landingUrl: projectLine(800).default(""), referrerUrl: projectLine(800).default("") }).strict();
-export const ProjectSubmitSchema = z.object({ idempotencyKey: projectLine(180, 8), formId: z.literal(PROJECT_FORM_ID), formVersion: z.number().int().positive().safe(), formDigest: ProjectDigest, answers: z.unknown(), website: projectLine(300).default(""), startedAt: z.number().int().positive().safe(), attribution: ProjectAttributionSchema.optional() }).strict();
+export const ProjectSubmitSchema = z.object({ idempotencyKey: projectLine(180, 8), formId: z.literal(PROJECT_FORM_ID), formVersion: z.number().int().positive().safe(), formDigest: ProjectDigest, answers: z.unknown(), website: projectLine(300).default(""), startedAt: z.number().int().positive().safe(), attribution: ProjectAttributionSchema.optional(), sportsCoverage: ProjectSportsCoverageSchema.optional() }).strict();
 export const ProjectStageSchema = z.enum(["new", "reviewing", "qualified", "booked", "closed"]);
 export const ProjectDecisionSchema = z.object({ id: ProjectOpaque, requestId: ProjectOpaque, actorId: projectLine(180, 1), expectedVersion: z.number().int().positive().safe(), revision: z.number().int().positive().safe(), from: ProjectStageSchema, to: ProjectStageSchema, createdAt: z.string().datetime(), contentHash: ProjectDigest }).strict();
 export const ProjectSubmissionSchema = z.object({ id: ProjectOpaque, keyHash: ProjectDigest, contentHash: ProjectDigest, status: z.literal("requested"), createdAt: z.string().datetime(), formVersion: z.number().int().positive().safe(), formDigest: ProjectDigest,
-  formSnapshot: ProjectPublishedSchema, answers: ProjectAnswersSchema, attribution: ProjectAttributionSchema, stage: ProjectStageSchema, revision: z.number().int().positive().safe(), decisions: z.array(ProjectDecisionSchema).max(100) }).strict();
+  formSnapshot: ProjectPublishedSchema, answers: ProjectAnswersSchema, attribution: ProjectAttributionSchema, sportsCoverage: ProjectSportsCoverageSchema.optional(), stage: ProjectStageSchema, revision: z.number().int().positive().safe(), decisions: z.array(ProjectDecisionSchema).max(100) }).strict();
 export const ProjectBookingDocumentSchema = z.object({ schemaVersion: z.literal(1), tenantId: z.literal("client-chicagoshots"), version: z.number().int().nonnegative().safe(),
   published: ProjectPublishedSchema, draft: z.object({ digest: ProjectDigest, definition: z.unknown() }).strict().nullable(), submissions: z.array(ProjectSubmissionSchema).max(1000) }).strict();
 export type ProjectBookingDocument = z.infer<typeof ProjectBookingDocumentSchema>;
 export type ProjectSubmission = z.infer<typeof ProjectSubmissionSchema>;
 export function emptyProjectDocument(): ProjectBookingDocument { return { schemaVersion: 1, tenantId: "client-chicagoshots", version: 0, published: projectPublished(defaultProjectDefinition(), 1, true), draft: null, submissions: [] }; }
 export function projectDefinition(p: ProjectPublishedForm) { return ProjectFormDefinitionSchema.parse({ title: p.title, intro: p.intro, submitLabel: p.submitLabel, successMessage: p.successMessage, fields: p.fields }); }
-export function projectContentHash(form: ProjectPublishedForm, answers: ProjectAnswers, attribution: z.infer<typeof ProjectAttributionSchema>) { return projectHash(["project-submission-v1", form.formId, form.version, form.digest, answers, attribution]); }
+export function projectContentHash(form: ProjectPublishedForm, answers: ProjectAnswers, attribution: z.infer<typeof ProjectAttributionSchema>, sportsCoverage?: ProjectSportsCoverage) {
+  const identity = [form.formId, form.version, form.digest, answers, attribution];
+  return sportsCoverage === undefined
+    ? projectHash(["project-submission-v1", ...identity])
+    : projectHash(["project-submission-v2", ...identity, sportsCoverage]);
+}
 export function validateProjectDocument(doc: ProjectBookingDocument) {
   try {
     const validate = (p: ProjectPublishedForm) => { if (p.digest !== projectPublished(projectDefinition(p), p.version, p.enabled).digest) projectFail(); };
     validate(doc.published);
     if (doc.draft && projectHash(ProjectFormDefinitionSchema.parse(doc.draft.definition)) !== doc.draft.digest) projectFail();
     if (new Set(doc.submissions.map(s => s.id)).size !== doc.submissions.length || new Set(doc.submissions.map(s => s.keyHash)).size !== doc.submissions.length) projectFail();
-    for (const row of doc.submissions) { validate(row.formSnapshot); const answers = validateProjectAnswers(projectDefinition(row.formSnapshot), row.answers);
-      if (row.formVersion !== row.formSnapshot.version || row.formDigest !== row.formSnapshot.digest || !row.formSnapshot.enabled || row.contentHash !== projectContentHash(row.formSnapshot, answers, row.attribution) || row.revision !== row.decisions.length + 1 || new Set(row.decisions.map(d => d.requestId)).size !== row.decisions.length) projectFail();
+    for (const row of doc.submissions) { validate(row.formSnapshot); const answers = validateProjectAnswers(projectDefinition(row.formSnapshot), row.answers, row.sportsCoverage);
+      if (row.formVersion !== row.formSnapshot.version || row.formDigest !== row.formSnapshot.digest || !row.formSnapshot.enabled || row.contentHash !== projectContentHash(row.formSnapshot, answers, row.attribution, row.sportsCoverage) || row.revision !== row.decisions.length + 1 || new Set(row.decisions.map(d => d.requestId)).size !== row.decisions.length) projectFail();
       let stage = "new"; for (const [i, d] of row.decisions.entries()) { if (d.expectedVersion !== i + 1 || d.revision !== i + 2 || d.from !== stage || d.contentHash !== projectHash(["project-stage-v1", row.id, d.actorId, d.expectedVersion, d.to, d.requestId])) projectFail(); stage = d.to; } if (row.stage !== stage) projectFail(); }
   } catch { projectFail(); }
 }
