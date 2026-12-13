@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - Delivery deadlines in ChicagoShots Studio (build340).** Studio previews the earliest overdue and upcoming deliverables through the same Chicago date as its project deadlines. Open an exact linked item or view the full due Deliverables worklist. Delivered work leaves the queue and reopened work with a due date can return.
+
 - **December 13, 2026 - Track deliverables on a ChicagoShots job (build339).** Projects shows its own saved deliverables and can add or record delivery with an actual Chicago date. Delivery and target dates stay separate from whole-job completion. The native Deliverables view verifies the exact related job before opening it.
 
 - **December 13, 2026 - Link a saved client while reviewing a ChicagoShots request (build338).** Choose an active ChicagoShots client on a new production draft or save it unassigned. The original brief stays attached to the exact Projects record, and either page can open the other. Client history and later invoices can use the saved CRM ID.

@@ -1,6 +1,7 @@
 const TENANT_ID = "client-chicagoshots";
 const PREVIEW_LIMIT = 3;
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
+const SAVED_ID = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 const CURRENCY = /^[A-Z]{3}$/u;
 const dayLabel = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric", timeZone: "UTC" });
 const historicDayLabel = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
@@ -51,6 +52,12 @@ export function chicagoShotsPrioritiesView(payload, { tenantId = TENANT_ID } = {
         row.clientLabel !== null && !text(row.clientLabel, 180)) throw invalid();
     return { id: row.id, title: row.title, completedOn: row.completedOn, clientLabel: row.clientLabel };
   }, projects);
+  const dueDeliveries = Object.hasOwn(payload, "dueDeliveries") ? laneView(payload.dueDeliveries, row => {
+    if (typeof row.projectId !== "string" || !SAVED_ID.test(row.projectId) || !SAVED_ID.test(row.id) ||
+        row.id === row.projectId || !text(row.title, 180) || !text(row.projectTitle, 180) ||
+        !date(row.due) || row.due > through) throw invalid();
+    return { id: row.id, projectId: row.projectId, title: row.title, projectTitle: row.projectTitle, due: row.due };
+  }, new Set(projects)) : undefined;
   const invoices = new Set();
   const invoiceDrafts = laneView(payload.invoiceDrafts, row => {
     if (!text(row.number, 90) || !date(row.issueDate) ||
@@ -66,12 +73,20 @@ export function chicagoShotsPrioritiesView(payload, { tenantId = TENANT_ID } = {
         typeof row.currency !== "string" || !CURRENCY.test(row.currency)) throw invalid();
     return { id: row.id, number: row.number, dueDate: row.dueDate, balanceMinor: row.balanceMinor, currency: row.currency };
   }, invoices);
-  return { today, through, canManageBilling, dueProjects, unbilledWork, invoiceDrafts, overdueInvoices };
+  return {
+    today, through, canManageBilling, dueProjects, unbilledWork, invoiceDrafts, overdueInvoices,
+    ...(dueDeliveries === undefined ? {} : { dueDeliveries }),
+  };
 }
 
 function time(value, today) {
   const format = value.slice(0, 4) === today.slice(0, 4) ? dayLabel : historicDayLabel;
   return `<time datetime="${escape(value)}">${escape(format.format(date(value)))}</time>`;
+}
+
+function deadlineDetail(value, today) {
+  return value === today ? `<time datetime="${escape(value)}">Due today</time>`
+    : `${value < today ? "Overdue · " : "Due "}${time(value, today)}`;
 }
 
 function amount(value, currency) {
@@ -81,7 +96,7 @@ function amount(value, currency) {
 }
 
 function link(type, id, label, detail, urgent = false) {
-  const route = type === "project" ? "#page/business-projects" : "#page/money";
+  const route = type === "invoice" ? "#page/money" : "#page/business-projects";
   return `<li><a class="cs-priority-link" href="${route}" data-cs-priority-${type}="${escape(id)}">
     <span class="cs-priority-record"><strong>${escape(label)}</strong>
       <span class="cs-priority-detail"${urgent ? ' data-cs-priority-urgent' : ""}>${detail}</span></span>
@@ -100,17 +115,20 @@ function priorityLane({ id, label, subtitle, source, empty, unavailable, restric
   </section>`;
 }
 
-function priorityLanes({ today, through, canManageBilling, dueProjects, unbilledWork, invoiceDrafts, overdueInvoices }) {
+function priorityLanes({ today, through, canManageBilling, dueProjects, dueDeliveries, unbilledWork, invoiceDrafts, overdueInvoices }) {
   return `<div class="cs-priority-grid">
     ${priorityLane({
       id: "due-projects", label: "Project deadlines", subtitle: `Through ${time(through, today)}`, source: dueProjects,
       empty: "No projects due in this window.", unavailable: "Saved project deadlines are unavailable.",
-      render: row => {
-        const overdue = row.due < today;
-        const detail = row.due === today ? '<time datetime="' + row.due + '">Due today</time>'
-          : `${overdue ? "Overdue · " : "Due "}${time(row.due, today)}`;
-        return link("project", row.id, row.title, detail, overdue);
-      },
+      render: row => link("project", row.id, row.title, deadlineDetail(row.due, today), row.due < today),
+    })}
+    ${priorityLane({
+      id: "due-deliveries", label: "Deliverables due", subtitle: `Through ${time(through, today)}`, source: dueDeliveries,
+      empty: "No deliverables due in this window.", unavailable: "Saved delivery deadlines are unavailable.",
+      render: row => link("delivery", row.id, row.title,
+        `${deadlineDetail(row.due, today)} · ${escape(row.projectTitle)}`, row.due < today),
+      footer: dueDeliveries?.count > 0
+        ? '<button class="cs-button cs-priority-more" type="button" data-cs-open-due-deliveries>View all due deliverables</button>' : "",
     })}
     ${priorityLane({
       id: "unbilled-work", label: "Completed work without a linked invoice", source: unbilledWork,
@@ -146,7 +164,7 @@ function priorityLanes({ today, through, canManageBilling, dueProjects, unbilled
 
 export function renderChicagoShotsPriorities({ model, state = "idle", error = "" } = {}) {
   const ready = state === "ready" && Boolean(model);
-  const incomplete = ready && (model.dueProjects === null ||
+  const incomplete = ready && (model.dueProjects === null || model.dueDeliveries === null ||
     model.canManageBilling && [model.unbilledWork, model.invoiceDrafts, model.overdueInvoices].includes(null));
   const retry = state === "error" || incomplete;
   return `<section class="cs-priorities" data-cs-priorities aria-label="Studio priorities" aria-busy="${state === "loading"}">

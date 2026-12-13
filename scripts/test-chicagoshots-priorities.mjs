@@ -63,6 +63,25 @@ for (const row of invoiceDrafts.items) {
   assert.ok(html.includes('<span class="cs-priority-amount">' + amount + '</span>'));
 }
 assert.doesNotMatch(html, /data-cs-priorities-retry/);
+assert.match(html, /Saved delivery deadlines are unavailable/);
+assert.doesNotMatch(html, /data-cs-open-due-deliveries/);
+
+const linkedDelivery = {
+  id: "00000000-0000-4000-8000-000000000951", projectId: "00000000-0000-4000-8000-000000000901",
+  title: "Final <gallery>", projectTitle: "Team A & B", due: data.through,
+};
+const dueDeliveries = { count: 1, items: [linkedDelivery] };
+assert.deepEqual(chicagoShotsPrioritiesView({ ...data, dueDeliveries }).dueDeliveries, dueDeliveries);
+const deliveryHtml = render({ ...data, canManageBilling: false, dueDeliveries, unbilledWork: null, invoiceDrafts: null, overdueInvoices: null });
+assert.match(deliveryHtml, /href="#page\/business-projects" data-cs-priority-delivery="00000000-0000-4000-8000-000000000951"/);
+assert.match(deliveryHtml, /Final &lt;gallery&gt;/);
+assert.match(deliveryHtml, /Team A &amp; B/);
+assert.match(deliveryHtml, /data-cs-open-due-deliveries/);
+assert.doesNotMatch(deliveryHtml, /data-cs-priority-invoice=/);
+const unknownDeliveries = render({ ...data, dueDeliveries: null });
+assert.match(unknownDeliveries, /Saved delivery deadlines are unavailable/);
+assert.match(unknownDeliveries, /data-cs-priorities-retry/);
+assert.match(unknownDeliveries, /data-cs-priority-invoice="invoice-one"/);
 
 const empty = { count: 0, items: [] };
 assert.match(render({ ...data, dueProjects: empty }), /No projects due in this window/);
@@ -100,6 +119,9 @@ for (const invalid of [
   { ...data, through: "2027-01-10" },
   { ...data, canManageBilling: false },
   { ...data, dueProjects: { count: 2, items: dueProjects.items } },
+  { ...data, dueDeliveries: { count: 2, items: [linkedDelivery, linkedDelivery] } },
+  { ...data, dueDeliveries: { count: 1, items: [{ ...linkedDelivery, projectId: linkedDelivery.id }] } },
+  { ...data, dueDeliveries: { count: 1, items: [{ ...linkedDelivery, due: "2027-01-10" }] } },
   { ...data, dueProjects: { count: 3, items: [dueProjects.items[0], dueProjects.items[1], dueProjects.items[1]] } },
   { ...data, dueProjects: { count: 1, items: [{ ...dueProjects.items[0], due: "2027-01-10" }] } },
   { ...data, unbilledWork: { count: 1, items: [{ ...unbilledWork.items[0], completedOn: "2027-01-10" }] } },

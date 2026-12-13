@@ -2,15 +2,40 @@ import { z } from "zod";
 import { getFinanceLedger } from "../finance/finance-ledger-store.js";
 import { chicagoDate, invoicePayments, matchedPaymentTotal, recordedDate } from "../finance/invoice-payment-evidence.js";
 import { getInvoiceDocument } from "../finance/invoice-store.js";
-import { CHICAGOSHOTS_PROJECT_STAGES, listBusinessRecords } from "./business-records.js";
+import { CHICAGOSHOTS_DELIVERY_STAGES, CHICAGOSHOTS_PROJECT_STAGES, listBusinessRecords, type BusinessRecord } from "./business-records.js";
 import { CHICAGOSHOTS_TENANT_ID } from "./business-scope.js";
 
 const activeProjectStages = new Set<string>(CHICAGOSHOTS_PROJECT_STAGES.filter(stage => stage !== "complete"));
+const activeDeliveryStages = new Set<string>(CHICAGOSHOTS_DELIVERY_STAGES.filter(stage => stage !== "complete"));
 const projectIdentity = z.object({ id: z.string().min(1), title: z.string().min(1), status: z.string() });
+const deliveryLabel = z.string().trim().min(1).max(180);
+const recordVersion = z.number().int().positive().safe();
+const linkedDelivery = z.object({
+  id: z.string().uuid(), projectId: z.string().uuid(), title: deliveryLabel, status: z.string(), version: recordVersion,
+});
 const contactId = z.string().uuid();
 
 function priorityLane<T>(rows: T[]) {
   return { count: rows.length, items: rows.slice(0, 3) };
+}
+
+function linkedDeliveryPriorities(records: BusinessRecord[], through: string) {
+  const recordById = new Map<string, BusinessRecord | null>();
+  for (const record of records) {
+    recordById.set(record.id, recordById.has(record.id) ? null : record);
+  }
+  const rows = records.flatMap(record => {
+    if (record.kind !== "delivery" || recordById.get(record.id) !== record) return [];
+    const delivery = linkedDelivery.safeParse(record);
+    if (!delivery.success || !activeDeliveryStages.has(delivery.data.status.trim().toLowerCase())) return [];
+    const due = recordedDate(record.due);
+    if (!due || due > through) return [];
+    const project = recordById.get(delivery.data.projectId);
+    const projectTitle = deliveryLabel.safeParse(project?.title);
+    if (project?.kind !== "project" || typeof project.status !== "string" || !projectTitle.success || !recordVersion.safeParse(project.version).success) return [];
+    return [{ id: delivery.data.id, projectId: project.id, title: delivery.data.title, projectTitle: projectTitle.data, due }];
+  }).sort((left, right) => left.due.localeCompare(right.due) || left.id.localeCompare(right.id));
+  return priorityLane(rows);
 }
 
 export async function readStudioPriorities(options: {
@@ -32,7 +57,8 @@ export async function readStudioPriorities(options: {
     canManageBilling ? getFinanceLedger(tenantId, "system", options.ledgerRoot, { strictScope: true, strictMatchedPayment: true }) : null,
   ]);
 
-  const storedProjects = projectSource.status === "fulfilled" ? projectSource.value.filter(row => row.kind === "project") : null;
+  const records = projectSource.status === "fulfilled" ? projectSource.value : null;
+  const storedProjects = records?.filter(row => row.kind === "project") ?? null;
   const projects = storedProjects?.every(row => projectIdentity.safeParse(row).success) ? storedProjects : null;
   const invoices = invoiceSource.status === "fulfilled" ? invoiceSource.value?.invoices ?? null : null;
   const ledger = ledgerSource.status === "fulfilled" ? ledgerSource.value : null;
@@ -74,6 +100,7 @@ export async function readStudioPriorities(options: {
   return {
     today, through, canManageBilling,
     dueProjects: dueProjects ? priorityLane(dueProjects) : null,
+    dueDeliveries: records ? linkedDeliveryPriorities(records, through) : null,
     unbilledWork: unbilledWork ? priorityLane(unbilledWork) : null,
     invoiceDrafts: invoiceDrafts ? priorityLane(invoiceDrafts) : null,
     overdueInvoices: overdueInvoices ? priorityLane(overdueInvoices) : null,

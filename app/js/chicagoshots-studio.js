@@ -1,12 +1,12 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261213-339";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261213-339";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261213-339";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261213-339";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-339";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261213-339";
-import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261213-339";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-339";
-import { renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261213-339";
+import { currentWs, session } from "./store.js?v=phantom-live-20261213-340";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261213-340";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261213-340";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261213-340";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-340";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261213-340";
+import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261213-340";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-340";
+import { renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261213-340";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -211,11 +211,22 @@ function mountPriorities(root, lease) {
       if (model?.canManageBilling && model.overdueInvoices?.count > 0) studioOpts.onOpenOverdueInvoices?.();
       return;
     }
+    if (event.target.closest("[data-cs-open-due-deliveries]")) {
+      if (model?.dueDeliveries?.count > 0) studioOpts.onOpenDueDeliveries?.({ today: model.today, through: model.through });
+      return;
+    }
 
-    const link = event.target.closest("[data-cs-priority-project], [data-cs-priority-invoice]");
+    const link = event.target.closest("[data-cs-priority-project], [data-cs-priority-invoice], [data-cs-priority-delivery]");
     if (!link) return;
     event.preventDefault();
-    const { csPriorityProject: projectId, csPriorityInvoice: invoiceId } = link.dataset;
+    const { csPriorityProject: projectId, csPriorityInvoice: invoiceId, csPriorityDelivery: deliveryId } = link.dataset;
+    if (deliveryId) {
+      const delivery = model?.dueDeliveries?.items.find(row => row.id === deliveryId);
+      if (delivery) window.dispatchEvent(new CustomEvent("pf:open-studio-priority-record", {
+        detail: { kind: "project", recordId: delivery.projectId, deliveryId: delivery.id, tenantId: lease.workspace },
+      }));
+      return;
+    }
     const recordId = projectId || invoiceId;
     if (!recordId || !model) return;
     const verified = projectId

@@ -4,6 +4,29 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-studio-due-deliveries",
+      "status": "active",
+      "title": "Studio and Deliverables show the same due linked work",
+      "ownerDecision": "ChicagoShots Studio is the daily entry point for work awaiting attention.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/business-workspaces/studio-priorities.ts",
+          "pattern": "activeDeliveryStages[\\s\\S]*recordById\\.get\\(delivery\\.data\\.projectId\\)[\\s\\S]*dueDeliveries: records \\? linkedDeliveryPriorities",
+          "description": "The projection uses active saved delivery stages and exact project links from the verified source."
+        },
+        {
+          "file": "app/js/business-hub.js",
+          "pattern": "function dueDeliveryRecords[\\s\\S]*openDeliveryStages\\.has[\\s\\S]*validInvoiceIssuedOn\\(record\\.due, deliveryWindow\\.through\\)",
+          "description": "The native queue uses Chicago window dates and excludes completed or unverified work."
+        },
+        {
+          "file": "app/js/chicagoshots-priorities.js",
+          "pattern": "id: \"due-deliveries\"[\\s\\S]*data-cs-open-due-deliveries",
+          "description": "Studio gives a direct path from its verified preview to the complete queue."
+        }
+      ]
+    },
+    {
       "id": "chicagoshots-job-deliveries",
       "status": "active",
       "title": "Track actual delivery dates on exact ChicagoShots jobs",

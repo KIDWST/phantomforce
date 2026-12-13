@@ -120,6 +120,35 @@ const deliveryRecords=[
   deliveryRecord(otherDeliveryId,'delivery','Synthetic unrelated gallery',{projectId:otherDeliveryJobId}),
 ];
 let savedJobDelivery=null, originalDeliveryRequest=null, deliveryWrongProject=false;
+const studioPrioritiesPath='/api/business-workspaces/chicagoshots/studio-priorities';
+const deliveryQueueToday='2026-12-12', deliveryQueueThrough='2026-12-19';
+const deliveryQueueJob={...deliveryJob,customer:'Synthetic private project company'};
+const deliveryQueueParent={...deliveryQueueJob,id:otherDeliveryJobId};
+const deliveryQueueId=index=>'00000000-0000-4000-8000-000000000'+String(index+300);
+const deliveryQueueItems=[
+  ['Synthetic overdue team gallery','2026-12-09','review'],
+  ['Synthetic gallery due today','2026-12-12','ready'],
+  ['Synthetic upcoming delivery','2026-12-15','preparing'],
+  ['Synthetic boundary delivery','2026-12-19','draft'],
+].map(([title,due,status],index)=>deliveryRecord(deliveryQueueId(index),'delivery',title,{
+  due,status,projectId:index===0?deliveryQueueJob.id:deliveryQueueParent.id,
+}));
+const deliveryQueueExcluded=[
+  deliveryRecord(deliveryQueueId(4),'delivery','Synthetic already delivered gallery',{
+    due:'2026-12-10',status:'complete',deliveredOn,projectId:deliveryQueueJob.id,
+  }),
+  deliveryRecord(deliveryQueueId(5),'delivery','Synthetic later gallery',{
+    due:'2026-12-20',projectId:deliveryQueueJob.id,
+  }),
+  deliveryRecord(deliveryQueueId(6),'delivery','Synthetic legacy standalone gallery',{due:'2026-12-11'}),
+];
+const deliveryQueueFeed={
+  count:deliveryQueueItems.length,
+  items:deliveryQueueItems.slice(0,3).map(({id,title,due,projectId})=>({
+    id,title,due,projectId,projectTitle:deliveryQueueJob.title,
+  })),
+};
+let dueDeliveryFeed='ready', dueDeliveryWrongParent=false, deliveryQueueActive=false;
 const workflowClientHistoryPath=`/orgs/${workflowTenant}/crm/contacts/${workflowClientId}/business-history`;
 const workflowProjectId='00000000-0000-4000-8000-000000000131', workflowProjectName='Synthetic client kickoff';
 const workflowProjectDue='2027-01-05';
@@ -331,13 +360,17 @@ const server=createServer((req,res)=>{
        atCapacity:websiteMetricsMode==='capped',days},
    });
  }
- if(operatingOverview&&u.pathname==='/api/business-workspaces/chicagoshots/studio-priorities'){
-   if(priorityFault)return json(priorityFault,{ok:false,error:'synthetic_priority_source_unavailable'});
-   return ok({ok:true,tenant_id:tenant,today:'2026-12-12',through:'2026-12-19',canManageBilling:true,
+ if(operatingOverview&&u.pathname===studioPrioritiesPath){
+   entry.scopedStudioPriorityRead=scope===scopes[0]&&req.method==='GET'&&
+     req.headers['x-phantomforce-business']===workflowTenant&&req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner';
+   if(!entry.scopedStudioPriorityRead)return json(403,{ok:false,error:'synthetic_priority_role_required'});
+   if(priorityFault)return json(priorityFault,{ok:false,error:'synthetic_private_delivery_diagnostic',dueDeliveries:deliveryQueueFeed});
+   return ok({ok:true,tenant_id:tenant,today:deliveryQueueToday,through:deliveryQueueThrough,canManageBilling:true,
      dueProjects:{count:1,items:[{id:'00000000-0000-4000-8000-000000000101',title:'Youth athletics edits',due:'2026-12-11'}]},
      unbilledWork:{count:1,items:[{id:'00000000-0000-4000-8000-000000000102',title:'Tournament coverage',completedOn:'2026-12-08',clientLabel:'Synthetic athletics'}]},
      invoiceDrafts:{count:studioDrafts.length,items:studioDrafts.slice(0,3)},
      overdueInvoices:{count:studioOverdue.length,items:studioOverdue.slice(0,3).map(({id,number,dueDate,balanceMinor,currency})=>({id,number,dueDate,balanceMinor,currency}))},
+     ...(dueDeliveryFeed==='legacy'?{}:{dueDeliveries:dueDeliveryFeed==='unavailable'?null:deliveryQueueFeed}),
    });
  }
  if(operatingOverview&&u.pathname===jobFinanceReportPath){
@@ -504,14 +537,20 @@ const server=createServer((req,res)=>{
    const visibleDelivery=deliveryWrongProject?{...savedJobDelivery,projectId:otherDeliveryJobId}:savedJobDelivery;
    return ok({ok:true,tenant_id:tenant,canManage:true,records:visibleDelivery?[...deliveryRecords,visibleDelivery]:deliveryRecords});
  }
- if(operatingOverview&&u.pathname==='/api/business-workspaces/records'){
+ if(operatingOverview&&u.pathname===businessRecordsPath&&scope===scopes[0]&&tenant===workflowTenant){
+   entry.scopedDeliveryRecordRead=req.headers['x-phantomforce-business']===workflowTenant&&
+     req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner';
    return ok({ok:true,tenant_id:tenant,canManage:true,records:[{id:jobFinanceProjectId,tenantId:tenant,businessId:tenant,ws:tenant,
      kind:'project',status:'complete',version:1,title:'Synthetic tournament project',completedOn:'2026-12-05',clientContactId:workflowClientId,
      due:'2026-12-05',customer:'Synthetic team',notes:'Synthetic saved job.',
    },...[...jobFinanceReportRows.EUR,...jobFinanceReportRows.USD.slice(1)].map(({id,title,clientLabel})=>({
      id,title,customer:clientLabel||'',tenantId:tenant,businessId:tenant,ws:tenant,kind:'project',status:'complete',
      version:1,completedOn:'2026-12-08',due:'2026-12-08',
-   })),...(workflowProject?[workflowProject]:[])]});
+   })),...(workflowProject?[workflowProject]:[]),...(deliveryQueueActive?[
+     deliveryQueueJob,deliveryQueueParent,
+     ...deliveryQueueItems.map((item,index)=>dueDeliveryWrongParent&&index===0?{...item,projectId:deliveryQueueParent.id}:item),
+     ...deliveryQueueExcluded,
+   ]:[])]});
  }
  if(u.pathname==='/api/business-workspaces/records')return ok({ok:true,tenant_id:tenant,canManage:true,records:directMode?[{id:'synthetic-direct-record',businessId:tenant,version:1,title:'Synthetic direct-route production plan',kind:recordKind,status:'draft',due:'2026-12-15',customer:'Synthetic direct-route client',metadata:{notes:'Synthetic source only. No live customer or provider read.'}}]:studioPartial?[{id:'synthetic-surviving-shoot',businessId:tenant,ws:tenant,version:1,title:'Synthetic saved shoot survives source failure',kind:'shoot',status:'scheduled',due:'2099-12-15',customer:'Synthetic fixture only',metadata:{notes:'Synthetic saved source. No live customer or provider read.'}}]:[]});
  if(u.pathname==='/api/business-workspaces/custom-records/summary')return ok({ok:true,tenant_id:tenant,types:[],recent:[],updatedAt:new Date().toISOString()});
@@ -825,6 +864,8 @@ try{
   const scope='chicagoshots-owner',beforeErrors=pageErrors.length,beforeJobReport=calls.length;
   multipleProjectDrafts=width===1440;
   websiteMetricsMode='full';
+  dueDeliveryFeed='ready';
+  dueDeliveryWrongParent=false;
   const projectDraftChooser='[data-project-invoice-handoff]';
   const invoiceComposer='[data-invoice-composer]';
   const click=selector=>evaluate('document.querySelector('+JSON.stringify(selector)+').click()');
@@ -920,6 +961,92 @@ try{
   await until(draftStudioCheck,'Studio did not show three verified drafts, their total, and the saved company');
   const priorityText=await evaluate("document.querySelector('[data-cs-priorities]').textContent");
   assert.ok(priorityText.includes('Tournament coverage')&&priorityText.includes('78.45'),'Studio priorities show the source-backed work and balance');
+  deliveryQueueActive=true;
+  const beforeDeliveryQueue=calls.length;
+  const deliveryLane="document.querySelector('[data-cs-priority-lane=\"due-deliveries\"]')";
+  const firstDueDelivery=deliveryQueueItems[0];
+  const dueDeliveryLink='[data-cs-priority-delivery="'+firstDueDelivery.id+'"]';
+  const deliveryTray='[data-cs-open-due-deliveries]';
+  const exactJobRow='[data-business-record-detail="'+deliveryQueueJob.id+'"] [data-job-deliverable="'+firstDueDelivery.id+'"]';
+  const deliveryQueueReady=`location.hash==='#page/chicagoshots'&&${deliveryLane}?.getAttribute('aria-label')==='Deliverables due'&&
+    ${deliveryLane}.querySelector('[data-cs-priority-count]')?.textContent==='4'&&document.querySelector(${JSON.stringify(dueDeliveryLink)})`;
+  await until(deliveryQueueReady,'Studio did not show the saved due-delivery count and preview');
+  assert.deepEqual(await evaluate(`Array.from(${deliveryLane}.querySelectorAll('[data-cs-priority-delivery]'),node=>node.dataset.csPriorityDelivery)`),
+    deliveryQueueItems.slice(0,3).map(item=>item.id),'Studio shows only the first three saved open deliverables');
+  assert.ok(await evaluate(`(() => {
+    const link=document.querySelector(${JSON.stringify(dueDeliveryLink)});
+    return link.textContent.includes(${JSON.stringify(firstDueDelivery.title)})&&
+      link.textContent.includes(${JSON.stringify(deliveryQueueJob.title)})&&
+      link.querySelector('time')?.getAttribute('datetime')===${JSON.stringify(firstDueDelivery.due)}&&
+      !${deliveryLane}.textContent.includes(${JSON.stringify(deliveryQueueJob.customer)})&&
+      !${deliveryLane}.textContent.includes(${JSON.stringify(deliveryQueueExcluded[0].title)});
+  })()`),'The preview shows exact title, job, and date without private company or completed delivery details');
+  await evaluate(deliveryLane+".scrollIntoView({block:'start'})");
+  assert.equal((await auditState()).overflow,0,'The due-deliverables priority lane fits the viewport');
+  results.push({scope,width,route:'chicagoshots',scenario:'due-deliverables',health:'passed',
+    screenshot:await capture('studio-due-deliverables-'+width)});
+
+  const beforeDeliveryOpen=calls.length;
+  const deliveryHandoff=await evaluate(`(() => {
+    let detail;
+    window.addEventListener('pf:open-studio-priority-record',event=>{detail=event.detail;},{once:true});
+    document.querySelector(${JSON.stringify(dueDeliveryLink)}).click();
+    return detail;
+  })()`);
+  assert.deepEqual(deliveryHandoff,{kind:'project',recordId:deliveryQueueJob.id,deliveryId:firstDueDelivery.id,tenantId:workflowTenant});
+  await until(`(() => {
+    const row=document.querySelector(${JSON.stringify(exactJobRow)});
+    return location.hash==='#page/business-projects'&&row?.textContent.includes(${JSON.stringify(firstDueDelivery.title)})&&document.activeElement===row;
+  })()`,'Opening a Studio deliverable did not focus the exact saved row in its job');
+  assert.ok(calls.slice(beforeDeliveryOpen).some(call=>call.path===businessRecordsPath&&call.scopedDeliveryRecordRead),
+    'Opening a saved delivery rechecks its exact current relationship with a scoped workspace read');
+  await evaluate('history.back()');
+  await until(deliveryQueueReady,'Back from the exact delivery did not restore Studio');
+  dueDeliveryWrongParent=true;
+  await click(dueDeliveryLink);
+  await until(`location.hash==='#page/business-projects'&&document.querySelector('.business-notice')?.textContent.includes('could not be verified')&&
+    !document.querySelector('[data-business-record-detail]')`,'A saved delivery that changed parents cannot open either same-name job');
+  dueDeliveryWrongParent=false;
+  await evaluate('history.back()');
+  await until(deliveryQueueReady,'Back from an unavailable delivery did not restore Studio');
+
+  await click(deliveryTray);
+  const queueFilter="document.querySelector('[data-business-filter]')";
+  const queueKeys="Array.from(document.querySelectorAll('[data-select-business-record]'),row=>row.dataset.selectBusinessRecord)";
+  await until(`location.hash==='#page/business-deliverables'&&${queueFilter}?.value==='due-deliveries'&&
+    document.querySelector('[data-business-type]')?.value==='delivery'&&
+    JSON.stringify(${queueKeys})===${JSON.stringify(JSON.stringify(deliveryQueueItems.map(item=>item.id)))}`,
+    'View all did not show the four open linked deliveries within the Studio date window in the native Deliverables worklist');
+  assert.ok(await evaluate('document.activeElement==='+queueFilter),'The Deliverables queue focuses its active filter');
+  await evaluate('history.back()');
+  await until(deliveryQueueReady,'Back from the due Deliverables worklist did not restore Studio');
+  const unavailableDeliveryLane=`${deliveryLane}?.textContent.includes('Saved delivery deadlines are unavailable.')&&
+    !${deliveryLane}.querySelector('[data-cs-priority-delivery]')&&!document.querySelector(${JSON.stringify(deliveryTray)})`;
+  const retainedPriorityLanes=`document.querySelector('[data-cs-priority-lane="due-projects"]')?.textContent.includes('Youth athletics edits')&&
+    document.querySelector('[data-cs-priority-invoice="synthetic-invoice-103"]')?.textContent.includes('INV-SYNTHETIC')`;
+  dueDeliveryFeed='unavailable';
+  await click('[data-cs-refresh]');
+  await until(`${unavailableDeliveryLane}&&${retainedPriorityLanes}&&document.querySelector('[data-cs-priorities-retry]')`,
+    'Unavailable delivery deadlines must clear their own rows and preserve the existing project and invoice lanes');
+  dueDeliveryFeed='legacy';
+  await click('[data-cs-priorities-retry]');
+  await until(`${unavailableDeliveryLane}&&${retainedPriorityLanes}&&!document.querySelector('[data-cs-priorities-retry]')`,
+    'The older response without a delivery lane must keep existing priorities usable without asking for a retry');
+  priorityFault=403;
+  await click('[data-cs-refresh]');
+  await until(`document.querySelector('[data-cs-priorities]')?.textContent.includes('unavailable for this account')&&
+    !document.querySelector('[data-cs-priority-delivery]')&&!document.body.textContent.includes('synthetic_private_delivery_diagnostic')&&
+    document.querySelector('.cs-operations')`,
+    'A denied feed must mask both previous delivery records and private response diagnostics');
+  priorityFault=0;
+  dueDeliveryFeed='ready';
+  await click('[data-cs-refresh]');
+  await until(deliveryQueueReady,'An authorized read did not restore the delivery lane');
+  const deliveryQueueCalls=calls.slice(beforeDeliveryQueue);
+  assert.ok(deliveryQueueCalls.every(call=>['GET','HEAD'].includes(call.method))&&
+    deliveryQueueCalls.filter(call=>call.path===studioPrioritiesPath).every(call=>call.scopedStudioPriorityRead),
+    'Viewing Studio delivery priorities and opening the native worklist uses current scoped reads only');
+  deliveryQueueActive=false;
   if(width===390){
     priorityFault=503;
     await evaluate("document.querySelector('[data-cs-refresh]').click()");
