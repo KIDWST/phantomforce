@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - Compare ChicagoShots views on matching days (build376).** Studio and chart analysis compare the same days in both seven-day periods when five or six matching dates have reported views. The card identifies the matched sample and daily values keep gaps visible. Matches include measured zero. Daily reach and audience use their existing measures.
+
 - **December 13, 2026 - Elgin Steelers film discovery (build375).** Accept first-party views and booking clicks on the dedicated Elgin film page and keep the Sports landing counts separate. Studio shows its counts after the first measured event. Saved request attribution labels the exact Elgin film landing.
 
 - **December 13, 2026 - ChicagoShots sports date-range demand (build374).** Studio counts saved Sports or athlete requests with a distinct first and last date over 30 days across all website entry pages. The Sports landing count and browser activity keep their existing meaning.

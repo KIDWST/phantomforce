@@ -33,10 +33,20 @@ const sparse = flags.has('sparse');
 const chartMetrics = flags.has('chart-metrics');
 const reelsOnly = flags.get('reels-only');
 const facebookReels = Boolean(reelsOnly) || flags.has('facebook-reels');
+const instagramMatchingDays = flags.has('instagram-matching-days');
+const latestFixture = facebookReels || instagramMatchingDays;
 const reelStamp = '2026-12-13T14:00:00.000Z';
 const canManage = !flags.has('readonly');
 const networks = reelsOnly ? ['facebook'] : sparse ? ['instagram', 'facebook', 'youtube'] : ['instagram', 'facebook'];
 function buildReport(network, observedAt = oldStamp) {
+  if (instagramMatchingDays && network === 'instagram') {
+    const views = [25, 35, 148, 40, 19, 10, 4, 8, 11, 9, 12, 12, 7, null];
+    return {
+      network, from: '2026-11-29', to: '2026-12-12', observedAt, timezone: 'America/Chicago', partial: true,
+      columns: [{ id: 'date', label: 'Date' }, { id: 'IGEV05', label: 'Views' }],
+      rows: views.map((value, index) => [new Date(Date.UTC(2026, 10, 29 + index)).toISOString().slice(0, 10), value]),
+    };
+  }
   if (facebookReels && network === 'facebook') {
     const contentColumn = { id: 'FBEV49', label: 'Content views' };
     const reelColumn = { id: 'FBEV22', label: 'Reel video views' };
@@ -67,8 +77,8 @@ function buildReport(network, observedAt = oldStamp) {
   };
 }
 let reports = reelsOnly ? [buildReport('facebook', reelStamp)] : [
-  buildReport('instagram', facebookReels ? reelStamp : oldStamp),
-  buildReport('facebook', facebookReels ? reelStamp : sparse ? '2026-12-09T17:00:00.000Z' : oldStamp),
+  buildReport('instagram', latestFixture ? reelStamp : oldStamp),
+  buildReport('facebook', latestFixture ? reelStamp : sparse ? '2026-12-09T17:00:00.000Z' : oldStamp),
 ];
 const qa = window.qa = { calls: [], version: 12, tenant, holdInstagramRefresh: false, releaseRefresh: null, pending: [] };
 qa.republishReport = network => {
@@ -86,7 +96,7 @@ function snapshot() {
 qa.controller = mountChicagoShotsDashboard(document.querySelector('#mount'), {
   getTenant: () => qa.tenant, getToken: () => 'fixture-token',
   getSessionId: () => 'fixture-session', getIdentity: () => 'fixture-owner',
-  isActive: () => true, now: () => Date.parse(facebookReels ? '2026-12-13T15:00:00.000Z' : '2026-12-12T20:00:00.000Z'),
+  isActive: () => true, now: () => Date.parse(latestFixture ? '2026-12-13T15:00:00.000Z' : '2026-12-12T20:00:00.000Z'),
   eventTarget: window,
   windowObject: { location: { origin: sparse ? location.origin : 'https://app.phantomforce.online' } },
   fetcher: async (url, options) => {
@@ -376,6 +386,39 @@ try {
   await check('summaryCalls().length === 3 && /No saved reach measurements for this channel/i.test(summary("facebook").textContent) && generate("facebook").hidden',
     'The selected metric has no measured Reach for Facebook and never borrows its available Views evidence.');
 
+  for (const [width, reduced] of [[390, true], [560, true], [1440, false]]) {
+    await visit(width, reduced, '?instagram-matching-days');
+    await check(`(() => {
+      const measure = card().querySelector('.cs-growth-measure');
+      return measure?.querySelector('strong')?.textContent === '59' &&
+        /^[-−]78[.]7%$/.test(measure.querySelector('[data-trend="down"]')?.textContent) &&
+        measure.textContent.includes('Previous 277') &&
+        measure.textContent.includes('6 matching days per week (Sun–Fri)') &&
+        measure.scrollWidth <= measure.clientWidth && card().scrollWidth <= card().clientWidth &&
+        !measure.textContent.includes('Latest 7 days') &&
+        card().querySelector('.cs-growth-coverage')?.textContent.includes('13 of 14 days') &&
+        card('facebook').querySelector('.cs-growth-measure')?.textContent.includes('Latest 7 days') &&
+        qa.calls.length === 1 && qa.calls[0].method === 'GET';
+    })()`, 'Instagram shows 59 versus 277 across six matching days while complete Facebook views keep the weekly total.');
+    await check(`card().querySelector('time[datetime="2026-12-05"]')?.nextElementSibling.textContent === '4' &&
+      card().querySelector('time[datetime="2026-12-12"]')?.nextElementSibling.textContent === 'Unavailable' &&
+      card().querySelectorAll('.cs-growth-daily li').length === 14 && document.documentElement.scrollWidth <= innerWidth`,
+    'The chart preserves the measured prior Saturday and the missing current Saturday.');
+    await capture('instagram-matching-days-' + width);
+    await evaluate('flip().focus()');
+    await press('Enter', 'Enter', 13);
+    await until('qa.pending.length === 1', 'A single flip requests a summary on the matched days chart.');
+    await check(`summaryCalls().length === 1 && summaryCalls()[0].method === 'POST' &&
+      JSON.stringify(summaryCalls()[0].body) === JSON.stringify({
+        expectedVersion: 12, network: 'instagram', observedAt: '2026-12-13T14:00:00.000Z', metric: 'views'
+      })`, 'Matched coverage keeps the exact saved report and metric reference.');
+    const reportText = 'Views went from 277 to 59 across the same 6 days of the week. Metricool reported this measure on 13 of 14 days.';
+    await evaluate('qa.pending[0].finish(' + JSON.stringify(reportText) + ', { method: "report" })');
+    await until('summary()?.textContent === ' + JSON.stringify(reportText), 'Matched comparison appears on the summary face.');
+    await check('card().querySelector("h4").textContent === "Report analysis" && summaryCalls().length === 1 && summary().scrollWidth <= summary().clientWidth',
+      'The saved comparison fallback fits, stays labeled, and does not launch a second request.');
+  }
+
   for (const [width, reduced] of [[390, true], [1440, false]]) {
     await visit(width, reduced, '?facebook-reels');
     await check(`
@@ -512,7 +555,7 @@ try {
     'The removed brand cannot authorize a remaining provider report request.');
   assert.deepEqual(errors, [], 'No browser errors.');
   assert.deepEqual(external, [], 'Fixture browser only made loopback requests.');
-  console.log(JSON.stringify({ ok: true, checks, viewports: [320, 390, 1440], syntheticOnly: true, artifacts }));
+  console.log(JSON.stringify({ ok: true, checks, viewports: [320, 390, 560, 1440], syntheticOnly: true, artifacts }));
 } finally {
   socket?.close();
   browser.kill();

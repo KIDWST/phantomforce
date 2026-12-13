@@ -8,7 +8,7 @@ import type { AccessSession } from "../src/access/session.js";
 import { registerMetricoolAnalyticsRoutes } from "../src/business-workspaces/metricool-routes.js";
 import { METRICOOL_MCP_CALLBACK_URI, createMetricoolMcpClient, MetricoolMcpError, type MetricoolMcpCode, type MetricoolReadTool } from "../src/connectors/metricool-mcp-client.js";
 import { parseMetricoolAnalytics } from "../../app/js/metricool-analytics.js";
-import { metricoolSummaryEvidence } from "../src/connectors/metricool-summary.js";
+import { createMetricoolSummaryProvider, metricoolSummaryEvidence } from "../src/connectors/metricool-summary.js";
 
 const day = 86_400_000;
 const start = Date.parse("2026-11-19T00:00:00Z");
@@ -55,6 +55,33 @@ assert.deepEqual(metricoolSummaryEvidence("facebook", facebookWithViews, "views"
 ], "Selecting Views cannot feed Reel video views to the summary.");
 assert.deepEqual(metricoolSummaryEvidence("facebook", facebookWithViews).map(row => row.label),
   ["Content views", "Reel video views"], "Unselected reports retain separate reviewed observations.");
+
+const matchedViewsStart = Date.parse("2026-11-29T00:00:00Z");
+const matchedViews = {
+  ...complete, from: "2026-11-29", to: "2026-12-12", observedAt: "2026-12-13T18:00:00.000Z",
+  partial: true, columns: complete.columns.slice(0, 2),
+  rows: [25, 35, 148, 40, 19, 10, 4, 8, 11, 9, 12, 12, 7, null].map((value, index) =>
+    [new Date(matchedViewsStart + index * day).toISOString().slice(0, 10), value]),
+};
+const matchedViewsObservation = "Views went from 277 to 59 across the same 6 days of the week. Metricool reported this measure on 13 of 14 days.";
+const matchedEvidence = metricoolSummaryEvidence("instagram", matchedViews, "views");
+assert.deepEqual(matchedEvidence.map(row => row.observation), [matchedViewsObservation],
+  "A missing value excludes its matching day and preserves both paired totals.");
+assert.equal(matchedEvidence[0]?.points[13]?.value, null);
+assert.deepEqual(metricoolSummaryEvidence("instagram", { ...matchedViews, rows: matchedViews.rows.slice(0, -1) }, "views"),
+  matchedEvidence, "A missing date and an explicit null give the same matched observations.");
+const fiveMatched = { ...matchedViews, rows: matchedViews.rows.map(([date, value], index) =>
+  [date, index === 7 ? 0 : index === 8 ? null : value]) };
+assert.deepEqual(metricoolSummaryEvidence("instagram", fiveMatched, "views").map(row => row.observation), [
+  "Views went from 242 to 40 across the same 5 days of the week. Metricool reported this measure on 12 of 14 days.",
+], "Exactly five pairs qualify and a genuine zero stays paired.");
+const fourMatched = { ...fiveMatched, rows: fiveMatched.rows.map(([date, value], index) => [date, index === 9 ? null : value]) };
+assert.deepEqual(metricoolSummaryEvidence("instagram", fourMatched, "views").map(row => row.observation), [
+  "The latest reported views value was 7 on Dec 11. Metricool reported this measure on 11 of 14 days. A week-to-week comparison is unavailable.",
+], "Four pairs cannot support a comparison even with eleven observations.");
+assert.deepEqual(metricoolSummaryEvidence("facebook", {
+  ...matchedViews, network: "facebook", columns: [{ id: "date", label: "Date" }, { id: "FBEV22", label: "Reel video views" }],
+}, "reels").map(row => row.observation), [matchedViewsObservation.replace("Views", "Reel video views")]);
 
 const root = await mkdtemp(join(tmpdir(), "phantomforce-metricool-http-")), at = Date.parse("2026-12-03T18:00:00Z");
 let role: "owner" | "member" = "owner", live = true, sessionId = "synthetic-metricool-session-one", legacy = false, entitlement = true, revokeAfterData = false;
@@ -429,4 +456,17 @@ assert.deepEqual(body.connection.brands, [{ id: "43", name: "ChicagoShots" }]);
 assert.deepEqual(body.reports, []);
 assert.equal(closes, 13, "Every connected request closes its MCP session, including unavailable networks, reconnect attempts, and inventory retry");
 await app.close();
+
+const summarizeMatchedViews = createMetricoolSummaryProvider(summaryFetcher);
+exactChartObservation = matchedViewsObservation;
+expectedSummaryNetwork = "instagram";
+localAvailable = true;
+assert.deepEqual(await summarizeMatchedViews("instagram", matchedViews, async () => {}, "views"), {
+  method: "ai",
+  text: matchedViewsObservation + " Track a few more comparable uploads and review their individual results before repeating a format.",
+});
+localAvailable = false;
+assert.deepEqual(await summarizeMatchedViews("instagram", matchedViews, async () => {}, "views"), {
+  method: "report", text: matchedViewsObservation,
+});
 console.log("PASS Metricool real HTTP route composition with isolated store: native DB/owner/scope/origin/paywall fences, no credential upload, PKCE session/replay, explicit brand, exact analytics request, private report, late revocation, CAS and disconnect; zero real provider calls");

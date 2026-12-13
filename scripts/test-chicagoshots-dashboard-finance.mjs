@@ -15,8 +15,29 @@ assert.deepEqual(growth.traffic, { current: 84, previous: 70, change: 14, ratio:
 assert.deepEqual(growth.audience, { current: 120, previous: 100, change: 20, ratio: .2 });
 assert.deepEqual(growth.dates, ['2026-11-25', '2026-12-01', '2026-12-02', '2026-12-08']);
 report.rows[2][1] = null;
-assert.equal(dashboardMetricoolGrowth(report).traffic.ratio, null);
-assert.equal(dashboardMetricoolGrowth(report).coverage, 13);
+const sixMatched = dashboardMetricoolGrowth(report);
+assert.deepEqual(sixMatched.traffic, { current: 72, previous: 60, change: 12, ratio: .2 });
+assert.deepEqual(sixMatched.trends.views.matchedDates,
+  ['2026-12-02', '2026-12-03', '2026-12-05', '2026-12-06', '2026-12-07', '2026-12-08']);
+assert.equal(sixMatched.coverage, 13);
+assert.equal(sixMatched.values[2].value, null);
+const fiveMatchedReport = structuredClone(report);
+fiveMatchedReport.rows[7][1] = null;
+fiveMatchedReport.rows[1][1] = 0;
+const fiveMatched = dashboardMetricoolGrowth(fiveMatchedReport);
+assert.deepEqual(fiveMatched.traffic, { current: 60, previous: 40, change: 20, ratio: .5 });
+assert.deepEqual(fiveMatched.trends.views.matchedDates,
+  ['2026-12-03', '2026-12-05', '2026-12-06', '2026-12-07', '2026-12-08']);
+fiveMatchedReport.rows[11][1] = null;
+const fourMatched = dashboardMetricoolGrowth(fiveMatchedReport);
+assert.deepEqual(fourMatched.trends.views.matchedDates, []);
+assert.equal(fourMatched.traffic.change, null);
+for (const row of fiveMatchedReport.rows.slice(0, 7)) {
+  if (row[1] !== null) row[1] = 0;
+}
+fiveMatchedReport.rows[11][1] = 12;
+assert.deepEqual(dashboardMetricoolGrowth(fiveMatchedReport).traffic,
+  { current: 60, previous: 0, change: 60, ratio: null });
 for (const row of report.rows.slice(0, 7)) row[1] = 0;
 assert.deepEqual(dashboardMetricoolGrowth(report).traffic, { current: 84, previous: 0, change: 84, ratio: null });
 report.rows[13][2] = null;

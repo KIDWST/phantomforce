@@ -1,8 +1,9 @@
-import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, metricoolRecoveryMessage, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261213-375';
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261213-375';
+import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, metricoolRecoveryMessage, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261213-376';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261213-376';
 
 const tenant = 'client-chicagoshots';
 const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
+const weekday = new Intl.DateTimeFormat('en-US', { weekday: 'short', timeZone: 'UTC' });
 const savedAt = new Intl.DateTimeFormat('en-US', {
   month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', timeZone: 'America/Chicago',
 });
@@ -37,9 +38,26 @@ function trend(report, id, type) {
     const total = values.reduce((sum, point) => sum + point.value, 0);
     return type === 'reach' ? total / values.length : total;
   };
+  const latestWeek = points.slice(7);
+  const earlierWeek = points.slice(0, 7);
+  let comparison = compare(week(latestWeek), week(earlierWeek));
+  let matchedDates = [];
+  if ((type === 'views' || type === 'reels') && comparison.change === null) {
+    let current = 0;
+    let previous = 0;
+    for (const [index, point] of latestWeek.entries()) {
+      const earlier = earlierWeek[index].value;
+      if (point.value === null || earlier === null) continue;
+      matchedDates.push(point.date);
+      current += point.value;
+      previous += earlier;
+    }
+    if (matchedDates.length >= 5) comparison = compare(current, previous);
+    else matchedDates = [];
+  }
   return {
     label: type === 'reach' ? 'Avg. daily reach' : chart.metricLabel, points,
-    comparison: compare(week(points.slice(7)), week(points.slice(0, 7))),
+    comparison, matchedDates,
     coverage: points.filter(point => point.value !== null).length,
     latest: points.findLast(point => point.value !== null) ?? null,
   };
@@ -120,16 +138,25 @@ function insightView(ability, result) {
 function flipLabel(flipped) { return flipped ? 'Show chart' : 'AI summary'; }
 function faceAttributes(inactive) { return inactive ? ' inert aria-hidden="true"' : ''; }
 
+function matchedPeriod(dates) {
+  const weekdays = dates.map(date => weekday.format(Date.parse(date)));
+  const consecutive = Date.parse(dates.at(-1)) - Date.parse(dates[0]) === (dates.length - 1) * oneDay;
+  const days = consecutive ? weekdays[0] + '–' + weekdays.at(-1) : weekdays.join(', ');
+  return dates.length + ' matching days per week (' + days + ')';
+}
+
 function card(network, report, row, metric, { failure, flipped, freshness, ability, result }) {
   const name = channels[network].name;
   const series = row?.trends[metric];
   const observed = report?.observedAt ? 'Saved ' + savedAt.format(new Date(report.observedAt)) + ' CT' +
     (report.partial ? ' · Partial report' : '') : '';
-  const weeklyAvailable = series && series.coverage > 1 && series.comparison.current !== null;
+  const periodAvailable = series && series.coverage > 1 && series.comparison.current !== null;
   let summary;
   if (series?.coverage) {
-    const measure = weeklyAvailable
-      ? metricMarkup(series.label, series.comparison, metric === 'audience' ? 'Week ending ' + dayText(row.dates[3]) : 'Latest 7 days')
+    const period = series.matchedDates.length ? matchedPeriod(series.matchedDates)
+      : metric === 'audience' ? 'Week ending ' + dayText(row.dates[3]) : 'Latest 7 days';
+    const measure = periodAvailable
+      ? metricMarkup(series.label, series.comparison, period)
       : observationMarkup(series);
     summary = '<div class="cs-growth-measures">' + measure + '</div>' +
       (series.coverage > 1 ? chartMarkup(series, row) : '');
@@ -150,7 +177,7 @@ function card(network, report, row, metric, { failure, flipped, freshness, abili
     '" aria-expanded="' + flipped + '" aria-controls="' + backId + '" aria-label="' + label + ' for ' + name + '">' + label +
     '</button></header><div class="cs-growth-faces"><div class="cs-growth-face cs-growth-front"' + faceAttributes(flipped) + '>' +
     summary + (series?.coverage ? '<p class="cs-growth-coverage">' + series.coverage + ' of 14 days reported' +
-      (weeklyAvailable ? ' · Latest ' + dayText(series.latest.date) + ' · ' + number.format(series.latest.value) : '') +
+      (periodAvailable ? ' · Latest ' + dayText(series.latest.date) + ' · ' + number.format(series.latest.value) : '') +
       '</p>' : '') + '</div>' +
     '<div class="cs-growth-face cs-growth-back" id="' + backId + '"' + faceAttributes(!flipped) +
     '><div class="cs-growth-insight"><h4 data-cs-growth-insight-heading>' + (insight.heading || 'AI summary') +

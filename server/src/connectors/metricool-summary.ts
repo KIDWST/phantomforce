@@ -79,6 +79,19 @@ function observationText(label: string, basis: (typeof reviewedMeasures)[Measure
     }
     return `${measure} went from ${earlierText} to ${latestText} between the two complete weeks.${context}`;
   }
+  if (basis === "total") {
+    let matchedDays = 0, earlierTotal = 0, latestTotal = 0;
+    for (const [index, point] of earlierWeek.entries()) {
+      const latestValue = latestWeek[index]?.value ?? null;
+      if (point.value === null || latestValue === null) continue;
+      matchedDays++;
+      earlierTotal += point.value;
+      latestTotal += latestValue;
+    }
+    if (matchedDays >= 5) {
+      return `${label} went from ${formatNumber.format(earlierTotal)} to ${formatNumber.format(latestTotal)} across the same ${matchedDays} days of the week.${context}`;
+    }
+  }
   const unavailable = selectedMetric ? " A week-to-week comparison is unavailable." : "";
   return `The latest reported ${label.toLowerCase()} value was ${formatNumber.format(last.value)} on ${dateLabel(last.date)}.${context}${unavailable}`;
 }
