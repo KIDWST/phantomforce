@@ -25,6 +25,12 @@ import { assertGmailSyncWorkerCapability, withGmailSyncWorkerAuthority, type Gma
 
 const integer = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), opaque = z.string().min(16).max(180).regex(/^[A-Za-z0-9_-]+$/u);
 const reference = z.string().min(1).max(180).regex(/^[\x21-\x7e]+$/u), tenant = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,79}$/u).refine(value => value !== "occasionally-odd");
+const queryVersion = z.string().regex(/^(?:0|[1-9][0-9]{0,15})$/u).transform(Number).pipe(integer);
+const jobDraftQuery = z.object({
+  expectedConnectionVersion: queryVersion,
+  expectedCacheRevision: queryVersion,
+  expectedItemVersion: queryVersion.refine(value => value > 0),
+}).strict();
 const contextSchema = z.object({ tenantId: tenant, userId: reference, authSessionId: z.string().min(16).max(180).regex(/^[\x21-\x7e]+$/u) }).strict();
 export type NativeGmailRequestContext = z.infer<typeof contextSchema>;
 export type NativeGmailPublicClientIdentity = Pick<GoogleOAuthClientConfiguration, "key" | "projectId" | "clientId" | "redirectUri" | "features"> & { secretConfigured?: boolean };
@@ -172,7 +178,7 @@ export function createNativeGmailRuntime(input: NativeGmailRuntimeOptions = {}) 
     fail("NATIVE_GMAIL_CONFLICT");
   }
   async function finishResponse<T extends object>(method: string, ctx: NativeGmailRequestContext, value: T): Promise<T> {
-    const result = value as Record<string, any>, manage = ["start", "complete", "attemptStatus", "cancelAttempt", "recoverAttempt", "settings", "disconnect", "previewRevocation"].includes(method);
+    const result = value as Record<string, any>, manage = ["start", "complete", "attemptStatus", "cancelAttempt", "recoverAttempt", "settings", "disconnect", "previewRevocation", "jobDraftSource"].includes(method);
     const targets: ViewTarget[] = [], document = env.PHANTOMFORCE_OAUTH_VAULT_SECRET && env.PHANTOMFORCE_OAUTH_VAULT_KEY_ID ? await slotStore().readDocument(ctx.tenantId) : null;
     const add = (dto: { recordId?: string; id?: string; connectionId?: string; version?: number; connectionVersion?: number; cacheRevision?: number; cache?: { revision: number }; readReady?: boolean }, operation?: "read" | "sync") => {
       if (!document) fail("NATIVE_GMAIL_CONFLICT");
@@ -183,7 +189,7 @@ export function createNativeGmailRuntime(input: NativeGmailRuntimeOptions = {}) 
     };
     if (Array.isArray(result.mailboxes)) for (const mailbox of result.mailboxes) add(mailbox, mailbox.readReady ? "read" : undefined);
     else if (result.mailbox) add(result.mailbox, result.mailbox.readReady ? "read" : undefined);
-    else if (result.connectionId) add(result.disconnected ? { ...result, connectionId: undefined } : result, method === "messages" || method === "triage" ? "read" : method === "sync" ? "sync" : undefined);
+    else if (result.connectionId) add(result.disconnected ? { ...result, connectionId: undefined } : result, method === "messages" || method === "triage" || method === "jobDraftSource" ? "read" : method === "sync" ? "sync" : undefined);
     for (const pending of [...(Array.isArray(result.pendingAuthorizations) ? result.pendingAuthorizations : []), ...(result.attemptId ? [result] : [])]) {
       const record = recordOf(document!, { recordId: pending.recordId, attemptId: pending.attemptId });
       const currentAttempt = record.attempt;
@@ -762,6 +768,24 @@ export function createNativeGmailRuntime(input: NativeGmailRuntimeOptions = {}) 
       const sync = staged?.revision === cache.revision ? syncDto(active, staged, canSync) : { committedRevision: active.committedRevision, committedAt: cache.committed.cursor ? cache.committed.updatedAt : null, stage: { pending: Boolean(cache.stage), canContinue: false, paused: Boolean(cache.stage), reason: cache.stage ? canSync ? "REFRESH_SYNC_STATUS" : "SYNC_PERMISSION_REQUIRED" : null, processedItems: cache.stagedItems } };
       return { ok: true, tenant_id: owner.ctx.tenantId, recordId: slot.recordId, connectionId: active.id, connectionVersion: slot.version, cacheRevision: cache.revision, items, categories, page: { nextCursor }, sync };
     },
+    async jobDraftSource(ctxInput: NativeGmailRequestContext, connectionId: string, itemId: string, raw: unknown) {
+      if (ctxInput.tenantId !== "client-chicagoshots") fail("NATIVE_GMAIL_ACCESS", 403);
+      const owner = await human(ctxInput, true);
+      const fields = checked(jobDraftQuery, raw);
+      const connection = checked(reference, connectionId), itemKey = checked(reference, itemId);
+      const slot = await readRecord(owner.ctx.tenantId, { connectionId: connection });
+      const active = activeSlot(slot, connection, fields.expectedConnectionVersion);
+      await assertConnection(owner.actor, active, slot.version);
+      const cache = await project(active.projectId).readMailbox(owner.actor, active.binding, family(active));
+      if (cache.revision !== fields.expectedCacheRevision) fail("NATIVE_GMAIL_CONFLICT");
+      const item = cache.committed.items.find(row => row.message.id === itemKey);
+      if (!item || item.version !== fields.expectedItemVersion) fail("NATIVE_GMAIL_CONFLICT");
+      return {
+        ok: true, tenant_id: owner.ctx.tenantId, recordId: slot.recordId, connectionId: active.id,
+        connectionVersion: slot.version, cacheRevision: cache.revision, itemId: itemKey,
+        itemVersion: item.version, subject: item.message.subject, occurredAt: item.message.occurredAt,
+      };
+    },
     async sync(ctxInput: NativeGmailRequestContext, connectionId: string, raw: unknown) {
       const owner = await human(ctxInput), fields = checked(z.object({ expectedConnectionVersion: integer }).strict(), raw), slot = await readRecord(owner.ctx.tenantId, { connectionId: checked(reference, connectionId) }), active = activeSlot(slot, checked(reference, connectionId), fields.expectedConnectionVersion);
       const result = await syncActive(owner.actor, slot); await assertConnection(owner.actor, active, slot.version);
@@ -894,7 +918,7 @@ export function createNativeGmailRuntime(input: NativeGmailRuntimeOptions = {}) 
       try { return await original(...args); } finally { activeMutations.delete(token); }
     };
   }
-  for (const method of ["list", "start", "complete", "attemptStatus", "cancelAttempt", "recoverAttempt", "messages", "sync", "triage", "settings", "disconnect", "previewRevocation"]) {
+  for (const method of ["list", "start", "complete", "attemptStatus", "cancelAttempt", "recoverAttempt", "messages", "jobDraftSource", "sync", "triage", "settings", "disconnect", "previewRevocation"]) {
     const original = tracked[method]; tracked[method] = async (...args) => {
       const value = await original(...args);
       if (!value || typeof value !== "object") fail("NATIVE_GMAIL_UNAVAILABLE", 503);

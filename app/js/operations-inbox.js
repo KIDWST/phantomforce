@@ -1,7 +1,7 @@
 /* Durable workspace inbox. A selected business is captured for every request;
    a late response cannot enter another business or become browser-only data. */
-import { createGmailMailboxFeed, renderMailboxCoverage, renderMailboxDetail } from "./gmail-mailbox-inbox.js?v=phantom-live-20261213-385";
-import { createProjectBookingClient } from "./project-booking-settings.js?v=phantom-live-20261213-385";
+import { createGmailMailboxFeed, renderMailboxCoverage, renderMailboxDetail } from "./gmail-mailbox-inbox.js?v=phantom-live-20261213-386";
+import { createProjectBookingClient } from "./project-booking-settings.js?v=phantom-live-20261213-386";
 const STATUS = Object.freeze({ new: "New", open: "In review", waiting: "Waiting", resolved: "Resolved" });
 const KINDS = Object.freeze({ note: "Note", inquiry: "Website inquiry", email: "Email", comment: "Comment", reply: "Reply", review: "Review", question: "Question", concern: "Concern", mention: "Mention" });
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -126,8 +126,8 @@ export function renderOperationsInbox(root, options = {}) {
   let projectClient, requestGeneration = 0;
   const client = createOperationsInboxClient({ ...options, tenantId, isActive: () => root.isConnected && mounted.get(root) === controller, onInvalidate: () => controller.destroy() });
   const host = options.eventTarget || globalThis.window;
-  let mailFeed;
-  const controller = { refresh: refreshAll, destroy() { ++requestGeneration; client.destroy(); mailFeed?.destroy(); projectClient?.destroy(); requests.value = null; requests.items = []; state.items = []; state.categories = []; state.sources = []; state.compose = {}; state.selectedId = ""; for (const event of ['pf:business-switch-start', 'pf:session-change', 'pagehide']) host?.removeEventListener(event, controller.destroy); if (mounted.get(root) === controller) { mounted.delete(root); root.replaceChildren?.(); } } };
+  let mailFeed, mailJob = null;
+  const controller = { refresh: refreshAll, destroy() { ++requestGeneration; mailJob = null; client.destroy(); mailFeed?.destroy(); projectClient?.destroy(); requests.value = null; requests.items = []; state.items = []; state.categories = []; state.sources = []; state.compose = {}; state.selectedId = ""; for (const event of ['pf:business-switch-start', 'pf:session-change', 'pagehide']) host?.removeEventListener(event, controller.destroy); if (mounted.get(root) === controller) { mounted.delete(root); root.replaceChildren?.(); } } };
   mounted.set(root, controller);
   mailFeed = createGmailMailboxFeed({ ...options, tenantId, isActive: () => root.isConnected && mounted.get(root) === controller, eventTarget: host, onInvalidate: controller.destroy });
   for (const event of ['pf:business-switch-start', 'pf:session-change', 'pagehide']) host?.addEventListener(event, controller.destroy, { once: true });
@@ -187,7 +187,10 @@ export function renderOperationsInbox(root, options = {}) {
 
   function detailHtml(item) {
     if (!item) return '<section class="oi-detail oi-detail-empty"><h2>Choose an item</h2><p>Review its source, context, and next step here.</p></section>';
-    if (item.mailboxRef) return renderMailboxDetail(item, mailFeed.state.categories, mailFeed.state.busy, mailFeed.state.drafts.get(item.id));
+    if (item.mailboxRef) {
+      const jobDraft = canDraftMailProject(item) ? mailJob?.item === item ? mailJob : {} : null;
+      return renderMailboxDetail(item, mailFeed.state.categories, mailFeed.state.busy, mailFeed.state.drafts.get(item.id), jobDraft);
+    }
     if (item.projectRequestRef) return `<section class="oi-detail" aria-labelledby="oi-detail-title"><p class="oi-eyebrow">ChicagoShots website · Project request</p><h2 id="oi-detail-title" tabindex="-1">${esc(item.title)}</h2><p class="oi-byline">${esc(item.author || 'Contact not supplied')} · ${esc(dateLabel(item.occurredAt))}</p><p>Review stage: ${esc(item.projectRequestRef.stage)}${item.projectRequestRef.requestedStart ? ` · Requested ${esc(item.projectRequestRef.requestedStart)}${item.projectRequestRef.requestedEnd ? ' – ' + esc(item.projectRequestRef.requestedEnd) : ''}` : ''}</p><div class="oi-message">${esc(item.body)}</div><p class="oi-muted">Request summary. The original brief, internal stages and linked production work stay in Client requests. A requested date is not a calendar reservation.</p><button class="btn btn-primary" type="button" data-oi-open-request="${esc(item.projectRequestRef.submissionId)}">Review original request</button></section>`;
     const url = operationsSourceUrl(item);
     return `<section class="oi-detail" aria-labelledby="oi-detail-title"><header><div><p class="oi-eyebrow">${esc(item.sourceLabel || item.source)} · ${esc(KINDS[item.kind] || "Activity")}</p><h2 id="oi-detail-title" tabindex="-1">${esc(item.title || "Untitled activity")}</h2></div><span class="oi-status">${esc(STATUS[item.status] || item.status)}</span></header>
@@ -196,6 +199,64 @@ export function renderOperationsInbox(root, options = {}) {
       ${url ? `<a class="oi-source-link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">Open original source</a>` : '<p class="oi-muted">Original source link unavailable.</p>'}
       ${item.origin === "source" ? '<p class="oi-muted">Source text is preserved. Triage changes apply inside this workspace.</p>' : ""}
       ${state.canManage ? `<form class="oi-triage" data-oi-triage><div class="oi-fields"><label>Status<select name="status">${optionsHtml(Object.entries(STATUS), item.status)}</select></label><label>Priority<select name="priority">${optionsHtml([["normal", "Normal"], ["high", "High"]], item.priority)}</select></label><label>Category<select name="categoryId">${categoryOptions(item.categoryId)}</select></label><label>Assigned to<input name="assignee" value="${esc(item.assignee || "")}" maxlength="160" placeholder="Person or team"></label></div><label>Internal notes<textarea name="notes" rows="4" maxlength="6000">${esc(item.notes || "")}</textarea></label><button class="btn btn-primary"${state.busy ? " disabled" : ""}>${state.busy ? "Saving…" : "Save triage"}</button></form>` : `<dl class="oi-readonly"><div><dt>Category</dt><dd>${esc(categoryName(item.categoryId))}</dd></div><div><dt>Assigned to</dt><dd>${esc(item.assignee || "Unassigned")}</dd></div></dl>${item.notes ? `<h3>Internal notes</h3><p class="oi-message">${esc(item.notes)}</p>` : ""}`}</section>`;
+  }
+
+  function canDraftMailProject(item) {
+    return tenantId === 'client-chicagoshots' && state.status === 'ready' && state.canManage &&
+      Boolean(item?.mailboxRef) && typeof options.onDraftMailProject === 'function';
+  }
+
+  function selectedMailExcerpt() {
+    const body = root.querySelector('[data-gm-original-body]');
+    const selection = body?.ownerDocument.getSelection();
+    if (!selection || selection.isCollapsed || selection.rangeCount !== 1) return '';
+    const range = selection.getRangeAt(0);
+    return body.contains(range.startContainer) && body.contains(range.endContainer) ? range.toString().trim() : '';
+  }
+
+  async function draftMailProject(excerpt) {
+    const item = mailFeed.state.descriptors.find(row => row.id === state.selectedId);
+    if (!active() || !canDraftMailProject(item) || mailJob?.pending || mailFeed.state.busy) return;
+    if (excerpt.length > 4000) {
+      mailJob = { item, error: 'Select up to 4,000 characters to include in the brief.' };
+      paint();
+      root.querySelector('[data-oi-draft-mail-project]')?.focus({ preventScroll: true });
+      return;
+    }
+    const attempt = { item, pending: true };
+    mailJob = attempt;
+    const current = () => active() && mailJob === attempt && state.selectedId === item.id &&
+      canDraftMailProject(item) && !mailFeed.state.busy && mailFeed.state.descriptors.includes(item);
+    paint();
+    try {
+      const source = await mailFeed.jobDraftSource(item.mailboxRef);
+      if (!current()) return;
+      if ((source.subject || '(No subject)') !== item.title || source.occurredAt !== item.occurredAt) {
+        throw new Error('This message changed. Refresh Mail and try again.');
+      }
+      if (await options.onDraftMailProject({ title: source.subject, occurredAt: source.occurredAt, excerpt }) === false && current()) {
+        throw new Error('The job editor is unavailable. Reopen this message and try again.');
+      }
+    } catch (error) {
+      if (!current()) return;
+      if (error.status === 401) { controller.destroy(); return; }
+      if (error.status === 403 || error.status === 404) {
+        state.error = 'Current mailbox access is required. Refresh Mail and try again.';
+        void mailFeed.load();
+        return;
+      }
+      attempt.error = error.message;
+    } finally {
+      const report = current();
+      if (mailJob === attempt) {
+        attempt.pending = false;
+        if (!report || !attempt.error) mailJob = null;
+      }
+      if (report) {
+        paint();
+        if (attempt.error) root.querySelector('[data-oi-draft-mail-project]')?.focus({ preventScroll: true });
+      }
+    }
   }
 
   function composeHtml() {
@@ -210,6 +271,7 @@ export function renderOperationsInbox(root, options = {}) {
 
   function paint() {
     if (!active()) return;
+    if (mailJob && !mailFeed.state.descriptors.includes(mailJob.item)) mailJob = null;
     // These descriptors exist only for this render. Private mail never enters
     // generic Inbox storage, its mutations, global search, or outbound drafts.
     const items = state.view === "mail" ? mailFeed.state.descriptors : state.view === 'requests' ? requests.items : [...state.items, ...requests.items, ...mailFeed.state.descriptors];
@@ -247,8 +309,8 @@ export function renderOperationsInbox(root, options = {}) {
   function wire() {
     root.querySelector("[data-oi-refresh]")?.addEventListener("click", () => void refreshAll());
     root.querySelector("[data-oi-sync]")?.addEventListener("click", () => void mutate(async () => { const payload = await client.sync(); await mailFeed.syncAll(); return payload; }, "Sync checked. Review each source for completed or partial coverage.", true));
-    root.querySelectorAll("[data-gm-view]").forEach(button => button.onclick = () => { if (!active() || !['all', 'mail', 'requests'].includes(button.dataset.gmView)) return; state.view = button.dataset.gmView; state.selectedId = ""; state.adding = false; state.filters = { source: "all", status: "all", categoryId: "all", priority: "all", query: "" }; paint(); });
-    root.querySelector("[data-oi-requests]")?.addEventListener('click', () => { if (!active()) return; state.view = 'requests'; state.selectedId = ''; state.filters = { source: 'all', status: 'all', categoryId: 'all', priority: 'all', query: '' }; paint(); });
+    root.querySelectorAll("[data-gm-view]").forEach(button => button.onclick = () => { if (!active() || !['all', 'mail', 'requests'].includes(button.dataset.gmView)) return; state.view = button.dataset.gmView; state.selectedId = ""; mailJob = null; state.adding = false; state.filters = { source: "all", status: "all", categoryId: "all", priority: "all", query: "" }; paint(); });
+    root.querySelector("[data-oi-requests]")?.addEventListener('click', () => { if (!active()) return; state.view = 'requests'; state.selectedId = ''; mailJob = null; state.filters = { source: 'all', status: 'all', categoryId: 'all', priority: 'all', query: '' }; paint(); });
     root.querySelector('[data-oi-refresh-requests]')?.addEventListener('click', () => void refreshRequests(requests.offset));
     root.querySelector('[data-oi-newer-requests]')?.addEventListener('click', () => void refreshRequests(Math.max(0, requests.offset - 100)));
     root.querySelector('[data-oi-older-requests]')?.addEventListener('click', () => { if (requests.value?.counts.nextOffset !== null) void refreshRequests(requests.value.counts.nextOffset); });
@@ -259,11 +321,23 @@ export function renderOperationsInbox(root, options = {}) {
     root.querySelector("[data-gm-review-conflict]")?.addEventListener("click", () => { const item = mailFeed.state.descriptors.find(row => row.id === state.selectedId); if (item) mailFeed.reviewConflict(item.mailboxRef); root.querySelector('[data-gm-triage] [name="status"]')?.focus(); });
     root.querySelector("[data-gm-triage]")?.addEventListener("input", event => { const item = mailFeed.state.descriptors.find(row => row.id === state.selectedId); if (item) mailFeed.updateConflict(item.mailboxRef, Object.fromEntries(new FormData(event.currentTarget))); });
     root.querySelector("[data-gm-triage]")?.addEventListener("submit", async event => { event.preventDefault(); const item = mailFeed.state.descriptors.find(row => row.id === state.selectedId); if (item) { try { await mailFeed.triage(item.mailboxRef, Object.fromEntries(new FormData(event.currentTarget))); } catch (error) { if (active()) { state.error = error.message; paint(); } } if (active()) root.querySelector("#oi-detail-title")?.focus({ preventScroll: true }); } });
+    const draftJobButton = root.querySelector('[data-oi-draft-mail-project]');
+    if (draftJobButton) {
+      let pointerExcerpt;
+      // Pointer focus can collapse a selection before the click handler runs.
+      draftJobButton.addEventListener('pointerdown', () => { pointerExcerpt = selectedMailExcerpt(); });
+      draftJobButton.addEventListener('pointercancel', () => { pointerExcerpt = undefined; });
+      draftJobButton.addEventListener('click', event => {
+        const excerpt = event.detail > 0 && pointerExcerpt !== undefined ? pointerExcerpt : selectedMailExcerpt();
+        pointerExcerpt = undefined;
+        void draftMailProject(excerpt);
+      });
+    }
     root.querySelector("[data-oi-add]")?.addEventListener("click", () => { if (!active()) return; state.adding = true; state.compose = {}; state.composeKey = globalThis.crypto?.randomUUID?.() || `inbox-${Date.now()}-${Math.random().toString(36).slice(2)}`; paint(); root.querySelector('[data-oi-compose] input[name="title"]')?.focus(); });
     root.querySelector("[data-oi-cancel-add]")?.addEventListener("click", () => { state.adding = false; paint(); });
     root.querySelector("[data-oi-social]")?.addEventListener("click", () => { if (active()) options.navigate?.("business-social"); });
     root.querySelector("[data-oi-connections]")?.addEventListener("click", () => { if (active()) options.onOpenConnection ? options.onOpenConnection('gmail') : options.navigate?.('settings'); });
-    root.querySelectorAll("[data-oi-item]").forEach(button => button.onclick = () => { state.selectedId = button.dataset.oiItem; state.adding = false; paint(); root.querySelector("#oi-detail-title")?.focus(); });
+    root.querySelectorAll("[data-oi-item]").forEach(button => button.onclick = () => { state.selectedId = button.dataset.oiItem; mailJob = null; state.adding = false; paint(); root.querySelector("#oi-detail-title")?.focus(); });
     root.querySelector("[data-oi-filters]")?.addEventListener("submit", event => { event.preventDefault(); state.filters = Object.fromEntries(new FormData(event.currentTarget)); paint(); });
     root.querySelector("[data-oi-triage]")?.addEventListener("submit", event => { event.preventDefault(); const item = state.items.find(row => row.id === state.selectedId); if (item) void updateItem(item, Object.fromEntries(new FormData(event.currentTarget))); });
     root.querySelector("[data-oi-compose]")?.addEventListener("input", event => { if (active()) state.compose = Object.fromEntries(new FormData(event.currentTarget)); });

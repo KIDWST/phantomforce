@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - Draft a ChicagoShots job from a saved Gmail message (build386).** Owners and admins can recheck the exact saved message and open the Jobs editor with its subject and an optional selected excerpt. The editor retains an editable source note and waits for an explicit save.
+
 - **December 13, 2026 - Recover ChicagoShots request receipts after reload (public booking API).** The public gateway accepts a bounded read-only lookup using the original random request key. It checks recent saved receipts and returns only whether a request was received.
 
 - **December 13, 2026 - Add a ChicagoShots client while recording completed work (build385).** The job editor can save a reviewed client without dropping the current draft. Accounting can reopen an invoice's verified linked job.

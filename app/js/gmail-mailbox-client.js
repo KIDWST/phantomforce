@@ -54,8 +54,30 @@ export function createGmailMailboxClient({ tenantId, getTenant, getToken = () =>
       : !receipt.mailbox || receipt.mailbox.id !== mailbox.id || receipt.mailbox.version !== receipt.connectionVersion || receipt.mailbox.sendReady !== false || mailbox.recordId !== undefined && receipt.mailbox.recordId !== mailbox.recordId)) throw new Error("The mailbox update receipt could not be verified. Refresh mailboxes.");
     return receipt;
   }
+  async function jobDraftSource(mailbox, ref) {
+    const itemVersion = version(ref.itemVersion);
+    if (tenantId !== "client-chicagoshots" || mailbox.id !== ref.connectionId ||
+        mailbox.version !== ref.connectionVersion || !recordIdentity(mailbox.recordId) ||
+        typeof ref.itemId !== "string" || !ref.itemId || itemVersion < 1) {
+      throw new Error("Refresh this message before drafting a job.");
+    }
+    const cacheRevision = version(ref.cacheRevision);
+    const query = new URLSearchParams({
+      expectedConnectionVersion: version(mailbox.version),
+      expectedCacheRevision: cacheRevision,
+      expectedItemVersion: itemVersion,
+    });
+    const receipt = await request(`${path(mailbox)}/items/${encodeURIComponent(ref.itemId)}/job-draft?${query}`, "GET", undefined, mailbox);
+    if (receipt.recordId !== mailbox.recordId || receipt.cacheRevision !== cacheRevision ||
+        receipt.itemId !== ref.itemId || receipt.itemVersion !== itemVersion ||
+        typeof receipt.subject !== "string" || typeof receipt.occurredAt !== "string" ||
+        !Number.isFinite(Date.parse(receipt.occurredAt))) {
+      throw new Error("The source message could not be verified. Refresh Mail and try again.");
+    }
+    return { subject: receipt.subject, occurredAt: receipt.occurredAt };
+  }
   return {
-    active, load: () => request(),
+    active, load: () => request(), jobDraftSource,
     messages: (mailbox, cursor) => request(`${path(mailbox)}/messages?limit=50${cursor ? `&cursor=${encodeURIComponent(cursor)}` : ""}`, "GET", undefined, mailbox),
     start: fields => request("/start", "POST", fields), complete: fields => request("/complete", "POST", fields),
     attemptStatus: (attemptId, attemptVersion, recordId) => attemptRequest(attemptId, attemptVersion, undefined, recordId),

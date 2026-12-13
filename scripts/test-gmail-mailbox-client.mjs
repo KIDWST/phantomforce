@@ -10,9 +10,9 @@ const row = { id: 'opaque-mailbox', version: 2, address: 'fixture@example.test',
 const message = { id: 'opaque-message', version: 3, subject: '<img src=x onerror=bad()>', body: '<script>private fixture</script>', bodyState: 'snippet', headers: { from: 'Fixture sender' }, labels: [], triage: { status: 'new', priority: 'normal', categoryId: 'email', notes: '', assignee: '' } };
 const payload = extra => ({ ok: true, tenant_id: 'brand-a', ...extra });
 const response = (value, status = 200) => ({ ok: status >= 200 && status < 300, status, json: async () => value });
-function fixture() {
-  const scope = { tenant: 'brand-a', token: 'fixture-human-login', session: 'fixture-session' }, requests = [], events = new EventTarget(); let invalidations = 0;
-  const options = { tenantId: 'brand-a', getTenant: () => scope.tenant, getToken: () => scope.token, getSessionId: () => scope.session, eventTarget: events,
+function fixture(tenantId = 'brand-a') {
+  const scope = { tenant: tenantId, token: 'fixture-human-login', session: 'fixture-session' }, requests = [], events = new EventTarget(); let invalidations = 0;
+  const options = { tenantId, getTenant: () => scope.tenant, getToken: () => scope.token, getSessionId: () => scope.session, eventTarget: events,
     onInvalidate: () => invalidations++, fetcher: (url, options) => new Promise(resolve => requests.push({ url, options, resolve })) };
   return { scope, requests, events, options, client: createGmailMailboxClient(options), invalidations: () => invalidations };
 }
@@ -30,6 +30,42 @@ function fixture() {
 for (const failure of [payload({ tenant_id: 'other-brand' }), payload({ connectionId: 'other-mailbox', connectionVersion: 2 }), payload({ connectionId: row.id, connectionVersion: 1 })]) {
   const f = fixture(), read = f.client.messages(row); f.requests[0].resolve(response(failure)); await assert.rejects(read); checks++; f.client.destroy();
 }
+{
+  const mailbox = { ...row, recordId: 'a'.repeat(43) };
+  const ref = mailboxActivityDescriptor(mailbox, message, 4).mailboxRef;
+  const tenant = 'client-chicagoshots';
+  const source = {
+    ok: true, tenant_id: tenant, recordId: mailbox.recordId, connectionId: mailbox.id,
+    connectionVersion: mailbox.version, cacheRevision: 4, itemId: message.id,
+    itemVersion: message.version, subject: '', occurredAt: '2026-12-12T20:00:00.000Z',
+  };
+  const f = fixture(tenant);
+  const read = f.client.jobDraftSource(mailbox, ref);
+  equals(f.requests[0].url, '/api/business-workspaces/mailboxes/opaque-mailbox/items/opaque-message/job-draft?expectedConnectionVersion=2&expectedCacheRevision=4&expectedItemVersion=3');
+  equals(f.requests[0].options.method, 'GET');
+  equals(f.requests[0].options.cache, 'no-store');
+  check(!Object.hasOwn(f.requests[0].options, 'body'), 'Only the saved source identity is sent for verification.');
+  f.requests[0].resolve(response({ ...source, sender: 'fixture@example.test', body: 'private fixture' }));
+  equals(await read, { subject: '', occurredAt: source.occurredAt });
+  for (const changed of [
+    { tenant_id: 'other-brand' }, { recordId: undefined }, { cacheRevision: 5 },
+    { itemId: 'other-item' }, { itemVersion: 4 }, { occurredAt: '' },
+  ]) {
+    const mismatch = f.client.jobDraftSource(mailbox, ref);
+    f.requests.at(-1).resolve(response({ ...source, ...changed }));
+    await assert.rejects(mismatch); checks++;
+  }
+  const stale = f.client.jobDraftSource(mailbox, ref);
+  f.events.dispatchEvent(new Event('pf:business-switch-start'));
+  check(f.requests.at(-1).options.signal.aborted, 'Leaving the business aborts the source check.');
+  f.requests.at(-1).resolve(response(source));
+  await assert.rejects(stale, error => error.code === 'scope_changed'); checks++;
+  f.client.destroy();
+  const other = fixture();
+  await assert.rejects(other.client.jobDraftSource(mailbox, ref)); checks++;
+  equals(other.requests.length, 0);
+  other.client.destroy();
+}
 for (const change of ['tenant', 'token', 'session']) {
   const f = fixture(), read = f.client.load(); f.scope[change] = 'replacement'; f.requests[0].resolve(response(payload({ mailboxes: [row] })));
   await assert.rejects(read, error => error.code === 'scope_changed'); checks++; equals(f.invalidations(), 1); await assert.rejects(f.client.sync(row)); checks++; f.client.destroy();
@@ -46,6 +82,10 @@ for (const event of ['pf:business-switch-start', 'pf:session-change', 'pagehide'
   check(html.includes('&lt;script&gt;') && !html.includes('<script>') && !html.includes('<img src='), 'Mail is rendered as escaped plain text.');
   check(html.includes('Message preview') && html.includes('data-gm-triage') && !html.includes('data-oi-triage'), 'Preview and mailbox-specific triage stay explicit.');
   check(!renderMailboxDetail({ ...descriptor, mailboxRef: { ...descriptor.mailboxRef, canTriage: false } }, [], false).includes('<form'), 'Read-only delegates have no mutation form.');
+  check(!html.includes('data-oi-draft-mail-project'), 'Rendering a mail message alone does not offer a job draft.');
+  const jobHtml = renderMailboxDetail(descriptor, [], false, null, { error: '<b>Fixture error</b>' });
+  check(jobHtml.includes('data-oi-draft-mail-project') && jobHtml.includes('data-gm-original-body') &&
+    jobHtml.includes('&lt;b&gt;Fixture error&lt;/b&gt;'), 'An allowed job action exposes only escaped original text and feedback.');
 }
 function fakeWindow() {
   const listeners = new Map(), popup = { closed: false, location: { replace(url) { popup.url = url; } }, close() { popup.closed = true; } };

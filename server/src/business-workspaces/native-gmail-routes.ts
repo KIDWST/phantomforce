@@ -76,6 +76,8 @@ export function registerNativeGmailRoutes(app: FastifyInstance, options: NativeG
     return service.recoverAttempt(ctx, params(request).attemptId!, body.attemptVersion);
   }));
   app.get(prefix + "/:id/messages", { logLevel: "silent" }, route(false, (service, ctx, request) => service.messages(ctx, params(request).id!, request.query)));
+  app.get(prefix + "/:id/items/:itemId/job-draft", { logLevel: "silent" }, route(false, (service, ctx, request) =>
+    service.jobDraftSource(ctx, params(request).id!, params(request).itemId!, request.query)));
   app.post(prefix + "/:id/sync", { logLevel: "silent", bodyLimit: 2048 }, route(true, (service, ctx, request) => service.sync(ctx, params(request).id!, request.body)));
   app.patch(prefix + "/:id/items/:itemId/triage", { logLevel: "silent", bodyLimit: 8192 }, route(true, (service, ctx, request) => service.triage(ctx, params(request).id!, params(request).itemId!, request.body)));
   app.patch(prefix + "/:id/settings", { logLevel: "silent", bodyLimit: 2048 }, route(true, (service, ctx, request) => service.settings(ctx, params(request).id!, request.body)));

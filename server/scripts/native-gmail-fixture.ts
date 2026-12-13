@@ -22,12 +22,12 @@ const scope = "openid email https://www.googleapis.com/auth/gmail.readonly";
 export const fixtureClient = { key: "fixture-native-gmail", projectId: "fixture-native-project", clientId: "fixture-native-client.apps.googleusercontent.com", clientSecret: "fixture-client-secret-only",
   redirectUri: "https://app.example.test/app/google-mailbox-callback.html", features: ["gmail-inbox"] as ["gmail-inbox"] };
 type Account = { subject: string; email: string; nonce: string; clientId: string; accessToken: string; refreshToken: string };
-export async function nativeGmailFixture(fixtureOptions: { journalVersion?: 1 | 2 } = {}) {
+const tenantIds = ["hot-flash-docs", "gridiron-queens", "client-chicagoshots"] as const;
+export async function nativeGmailFixture(fixtureOptions: { journalVersion?: 1 | 2; tenantId?: typeof tenantIds[number] } = {}) {
   const root = await mkdtemp(join(tmpdir(), "phantomforce-native-gmail-runtime-"));
   let clock = 1_795_980_000_000, loginValid = true, ownerRole: "owner" | "admin" | "member" | "client" = "owner", stableRole: "owner" | "admin" | "member" | "client" | null = "owner", history = "100";
-  const tenantIds = ["hot-flash-docs", "gridiron-queens", "client-chicagoshots"];
   const ownerId = "fixture-owner", ownerSessionId = "fixture-native-owner-session-123456", delegateId = "fixture-delegate", delegateSessionId = "fixture-native-delegate-session-123456";
-  const ctx: NativeGmailRequestContext = { tenantId: tenantIds[0], userId: ownerId, authSessionId: ownerSessionId }, delegateCtx: NativeGmailRequestContext = { ...ctx, userId: delegateId, authSessionId: delegateSessionId };
+  const ctx: NativeGmailRequestContext = { tenantId: fixtureOptions.tenantId || tenantIds[0], userId: ownerId, authSessionId: ownerSessionId }, delegateCtx: NativeGmailRequestContext = { ...ctx, userId: delegateId, authSessionId: delegateSessionId };
   const sessions = (userId: string, authSessionId: string, role: string): AccessSession => ({ id: "db:" + authSessionId, authSessionId, userId, label: "Synthetic native fixture", role: "client", canManageAccess: false,
     businessTenantId: ctx.tenantId, orgId: ctx.tenantId, memberships: tenantIds.map(orgId => ({ orgId, orgName: orgId, role })) } as AccessSession);
   const loadCurrentSession = async (id: string) => id === ownerSessionId ? loginValid ? sessions(ownerId, id, ownerRole) : undefined : id === delegateSessionId ? sessions(delegateId, id, "member") : undefined;

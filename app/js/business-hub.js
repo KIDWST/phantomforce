@@ -1,28 +1,30 @@
-import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261213-385";
-import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261213-385";
-import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261213-385";
-import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261213-385";
-import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261213-385";
-import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261213-385";
-import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261213-385";
-import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261213-385";
-import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261213-385";
-import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261213-385";
-import { renderProjectRequestDesk } from "./project-request-desk.js?v=phantom-live-20261213-385";
-import { renderWorkspaceCalendar } from "./workspace-calendar.js?v=phantom-live-20261213-385";
-import { renderWorkspaceFiles } from "./workspace-files.js?v=phantom-live-20261213-385";
-import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=phantom-live-20261213-385";
-import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-live-20261213-385";
-import { gearEditorMetadata, gearMatches, gearPageFor, readGearImport, renderGearEditorFields, renderGearInventory } from "./gear-inventory.js?v=phantom-live-20261213-385";
+import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261213-386";
+import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261213-386";
+import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261213-386";
+import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261213-386";
+import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261213-386";
+import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261213-386";
+import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261213-386";
+import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261213-386";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261213-386";
+import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261213-386";
+import { renderProjectRequestDesk } from "./project-request-desk.js?v=phantom-live-20261213-386";
+import { renderWorkspaceCalendar } from "./workspace-calendar.js?v=phantom-live-20261213-386";
+import { renderWorkspaceFiles } from "./workspace-files.js?v=phantom-live-20261213-386";
+import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=phantom-live-20261213-386";
+import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-live-20261213-386";
+import { gearEditorMetadata, gearMatches, gearPageFor, readGearImport, renderGearEditorFields, renderGearInventory } from "./gear-inventory.js?v=phantom-live-20261213-386";
 
-import { renderProjectFinance } from "./project-finance.js?v=phantom-live-20261213-385";
-import { activeOrgRole, canManageActiveOrg, createJobClient, isDatabaseSession } from "./orgs.js?v=phantom-live-20261213-385";
-import { mountProjectClientCreate } from "./project-client-create.js?v=phantom-live-20261213-385";
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-385";
+import { renderProjectFinance } from "./project-finance.js?v=phantom-live-20261213-386";
+import { activeOrgRole, canManageActiveOrg, createJobClient, isDatabaseSession } from "./orgs.js?v=phantom-live-20261213-386";
+import { mountProjectClientCreate } from "./project-client-create.js?v=phantom-live-20261213-386";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-386";
 
 const mounted = new WeakMap();
 const openedEventProjectDrafts = new WeakSet();
 const openedInvoiceProjectDrafts = new WeakSet();
+const openedMailProjectDrafts = new WeakSet();
+const mailDateFormat = new Intl.DateTimeFormat('en-US', { timeZone: 'America/Chicago', dateStyle: 'medium' });
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const titleCase = (value) => String(value || "draft").replace(/-/g, " ").replace(/^./, (char) => char.toUpperCase());
 const endpoint = "/api/business-workspaces/records";
@@ -172,6 +174,7 @@ export function renderBusinessHub(root, options = {}) {
   let initialProjectFocus = remote && chicagoShots && section === 'projects' ? options.initialProjectFocus : null;
   let initialEventProjectDraft = chicagoShotsSavedJobs && section === 'projects' ? options.initialEventProjectDraft : null;
   let initialInvoiceProjectDraft = chicagoShotsSavedJobs && section === 'projects' ? options.initialInvoiceProjectDraft : null;
+  let initialMailProjectDraft = chicagoShotsSavedJobs && section === 'projects' ? options.initialMailProjectDraft : null;
   let linkedProjectUnavailable = false;
   const disclosures = new Map();
   const recordControllers = new Set();
@@ -198,13 +201,16 @@ export function renderBusinessHub(root, options = {}) {
     !record.localDraft && typeof record.id === 'string' && savedRecordIdPattern.test(record.id) &&
     Number.isSafeInteger(record.version) && record.version > 0 && recordScope(record) === businessId &&
     ['tenantId', 'businessId', 'ws'].every(key => record[key] === undefined || record[key] === businessId);
-  const invoiceProjectDraftCurrent = draft => active() && state.section === 'projects' &&
+  const sourceProjectDraftCurrent = draft => active() && state.section === 'projects' &&
     state.canManage && canManageActiveOrg() && !projectActionsSuspended && draft?.isCurrent?.();
+  const mailProjectDraftCurrent = draft => sourceProjectDraftCurrent(draft) &&
+    isDatabaseSession() && ['owner', 'admin'].includes(activeOrgRole());
   const canCreateProjectClient = editor => active() && chicagoShotsSavedJobs && state.section === 'projects' &&
     state.canManage && canManageActiveOrg() && isDatabaseSession() && ['owner', 'admin'].includes(activeOrgRole()) &&
     !projectActionsSuspended && editor && !editor.id && editor.kind === 'project' &&
     !editor.createAttempt && !editor.invoiceProjectDraft?.clientContactId &&
-    (!editor.invoiceProjectDraft || invoiceProjectDraftCurrent(editor.invoiceProjectDraft));
+    (!editor.invoiceProjectDraft || sourceProjectDraftCurrent(editor.invoiceProjectDraft)) &&
+    (!editor.mailProjectDraft || mailProjectDraftCurrent(editor.mailProjectDraft));
   function deliveryProject(record) {
     if (!savedJobRecord(record, 'delivery')) return null;
     const project = currentRecord(record.projectId);
@@ -463,7 +469,9 @@ export function renderBusinessHub(root, options = {}) {
     if (draft) initialEventProjectDraft = null;
     const invoiceDraft = state.status === 'ready' ? initialInvoiceProjectDraft : null;
     if (invoiceDraft) initialInvoiceProjectDraft = null;
-    if (invoiceProjectDraftCurrent(invoiceDraft) && typeof invoiceDraft.invoiceNumber === 'string' &&
+    const mailDraft = state.status === 'ready' ? initialMailProjectDraft : null;
+    if (mailDraft) initialMailProjectDraft = null;
+    if (sourceProjectDraftCurrent(invoiceDraft) && typeof invoiceDraft.invoiceNumber === 'string' &&
         invoiceDraft.invoiceNumber.trim() && typeof invoiceDraft.billedName === 'string' &&
         (invoiceDraft.clientContactId === null || savedRecordIdPattern.test(invoiceDraft.clientContactId)) &&
         typeof invoiceDraft.onSaved === 'function' && typeof invoiceDraft.onCancel === 'function' &&
@@ -477,6 +485,9 @@ export function renderBusinessHub(root, options = {}) {
         !openedEventProjectDrafts.has(draft)) {
       openedEventProjectDrafts.add(draft);
       openEditor({ kind: 'project', eventProjectDraft: draft });
+    } else if (mailProjectDraftCurrent(mailDraft) && !openedMailProjectDrafts.has(mailDraft)) {
+      openedMailProjectDrafts.add(mailDraft);
+      openEditor({ kind: 'project', mailProjectDraft: mailDraft });
     } else paint();
     if (focusedProject) {
       const detail = project.focusDelivery ? deliveryRow(project.deliveryId) : root.querySelector('[data-business-record-detail] h2');
@@ -564,7 +575,7 @@ export function renderBusinessHub(root, options = {}) {
     await refresh({ refreshSummary: false });
     const matches = state.status === 'ready' ? state.records.filter(row => row.id === saved.id) : [];
     const persisted = matches.length === 1 ? matches[0] : null;
-    if (invoiceProjectDraftCurrent(draft) && savedJobRecord(persisted, 'project') &&
+    if (sourceProjectDraftCurrent(draft) && savedJobRecord(persisted, 'project') &&
         persisted.version >= saved.version && persisted.title === expected.title &&
         persisted.status === 'complete' && persisted.completedOn === expected.completedOn &&
         (persisted.clientContactId ?? null) === (expected.clientContactId ?? null)) {
@@ -636,9 +647,9 @@ export function renderBusinessHub(root, options = {}) {
     picker.disabled = clientStatus !== 'ready';
   }
 
-  function openEditor({ kind, template, record, status, deliveryJob, recordPastDelivery, eventProjectDraft, invoiceProjectDraft } = {}) {
+  function openEditor({ kind, template, record, status, deliveryJob, recordPastDelivery, eventProjectDraft, invoiceProjectDraft, mailProjectDraft } = {}) {
     if (!active() || !state.canManage || state.busy || state.editor?.clientCreationLocked ||
-        (state.editor?.invoiceProjectDraft && state.editor.createAttempt)) return;
+        ((state.editor?.invoiceProjectDraft || state.editor?.mailProjectDraft) && state.editor.createAttempt)) return;
     state.notice = "";
     if (!record) state.savedReceipt = null;
     state.editor = record ? { ...record, metadata: { ...record.metadata } } : {
@@ -653,6 +664,13 @@ export function renderBusinessHub(root, options = {}) {
       state.editor.eventProjectDraft = eventProjectDraft;
     }
     if (invoiceProjectDraft) state.editor.invoiceProjectDraft = invoiceProjectDraft;
+    if (mailProjectDraft) {
+      state.editor.mailProjectDraft = mailProjectDraft;
+      state.editor.title = mailProjectDraft.title;
+      const receivedDate = mailDateFormat.format(new Date(mailProjectDraft.occurredAt));
+      const source = `Gmail source: “${mailProjectDraft.subject}” · received ${receivedDate}.`;
+      state.editor.notes = [source, mailProjectDraft.excerpt.trim()].filter(Boolean).join('\n\n');
+    }
     if (status) {
       state.editor.status = status;
       state.editor.recordCompletion = state.editor.kind === 'project' && status === 'complete' && record?.status !== 'complete';
@@ -1138,7 +1156,7 @@ export function renderBusinessHub(root, options = {}) {
   function readWorkEditorItem(form, editor, formError) {
     const data = new FormData(form);
     const item = {
-      kind: editor.id || editor.recordCompletion || editor.deliveryJobId || editor.eventProjectDraft ? editor.kind : String(data.get('kind') || ''),
+      kind: editor.id || editor.recordCompletion || editor.deliveryJobId || editor.eventProjectDraft || editor.mailProjectDraft ? editor.kind : String(data.get('kind') || ''),
       title: String(data.get('title') || '').trim(),
       status: editor.status || 'draft',
       customer: String(data.get('customer') || '').trim(),
@@ -1190,6 +1208,7 @@ export function renderBusinessHub(root, options = {}) {
     if (!item) return "";
     const metadata = item.metadata || {};
     const invoiceDraft = item.invoiceProjectDraft;
+    const mailDraft = item.mailProjectDraft;
     const isOdd = profile.id === "occasionally-odd";
     const flow = profile.workflows.find((workflow) => workflow.kind === item.kind);
     const isGear = chicagoShots && item.kind === "gear";
@@ -1203,17 +1222,17 @@ export function renderBusinessHub(root, options = {}) {
       ? `${showCompletion ? `<label data-project-field>${item.status === 'complete' ? "Completed on" : "Last completed"}<input name="completedOn" type="date" max="${invoiceIssuanceToday()}" value="${esc(item.recordCompletion ? "" : savedCompletion)}"${requiresCompletion ? ' required' : ''}></label>` : ''}
         ${remote ? `<label data-project-field${item.kind === 'project' ? '' : ' hidden'}>Linked CRM contact<select name="clientContactId"></select></label>` : ''}${addClient}`
       : '';
-    const heading = invoiceDraft ? "Log completed work" : item.recordPastDelivery ? "Record past delivery" : item.id ? item.title : flow?.label || "New work";
-    const saveLabel = invoiceDraft ? "Save job" : item.recordPastDelivery ? "Save delivery" : "Save";
+    const heading = invoiceDraft ? "Log completed work" : mailDraft ? "Draft job from Gmail" : item.recordPastDelivery ? "Record past delivery" : item.id ? item.title : flow?.label || "New work";
+    const saveLabel = invoiceDraft || mailDraft ? "Save job" : item.recordPastDelivery ? "Save delivery" : "Save";
     const pastDeliveryFields = item.recordPastDelivery ? `
       <input type="hidden" name="kind" value="delivery">
       <label class="business-form-wide">Deliverable title<input name="title" required maxlength="180" value="${esc(item.title)}" placeholder="Game recap and highlight clips"></label>
       ${deliveryEditorFields(item)}
       <label class="business-form-wide">Delivery notes (optional)<textarea name="notes" rows="3" maxlength="6000">${esc(item.notes)}</textarea></label>` : "";
-    return `<section class="business-editor business-panel" aria-labelledby="business-editor-heading"><div class="business-panel-heading"><div>${invoiceDraft || item.recordPastDelivery ? "" : `<p class="business-eyebrow">${item.reopenForReview ? "Reopen for review" : item.id ? "Edit" : isGear ? "Add gear" : "New draft"} · ${esc(profile.name)}</p>`}<h2 id="business-editor-heading">${esc(heading)}</h2></div><button type="button" class="business-button business-button-subtle" data-business-cancel>Close</button></div><form data-business-editor${item.eventProjectDraft ? ' data-event-project-draft' : invoiceDraft ? ' data-invoice-project-draft' : ''}>
+    return `<section class="business-editor business-panel" aria-labelledby="business-editor-heading"><div class="business-panel-heading"><div>${invoiceDraft || item.recordPastDelivery ? "" : `<p class="business-eyebrow">${item.reopenForReview ? "Reopen for review" : item.id ? "Edit" : isGear ? "Add gear" : "New draft"} · ${esc(profile.name)}</p>`}<h2 id="business-editor-heading">${esc(heading)}</h2></div><button type="button" class="business-button business-button-subtle" data-business-cancel>Close</button></div><form data-business-editor${item.eventProjectDraft ? ' data-event-project-draft' : invoiceDraft ? ' data-invoice-project-draft' : mailDraft ? ' data-mail-project-draft' : ''}>
       ${invoiceDraft ? `<p class="business-muted">Invoice ${esc(invoiceDraft.invoiceNumber)}${invoiceDraft.billedName ? ` · ${esc(invoiceDraft.billedName)}` : ""}</p>` : ""}
       <div class="business-form-grid">${isGear ? renderGearEditorFields(item) : pastDeliveryFields || `<label class="business-form-wide">Title<input name="title" required maxlength="180" value="${esc(item.title)}" placeholder="${esc(isOdd ? "Custom autumn porch sign" : profile.id === "client-chicagoshots" ? "Team media-day shoot" : "Client website launch")}"></label>
-      ${!invoiceDraft ? `<label>Workflow<select name="kind" ${item.id || item.recordCompletion || item.deliveryJobId || item.eventProjectDraft ? "disabled" : ""}>${profile.workflows.map((workflow) => `<option value="${esc(workflow.kind)}" ${item.kind === workflow.kind ? "selected" : ""}>${esc(workflow.label)}</option>`).join("")}</select></label>` : ""}${!invoiceDraft?.clientContactId ? `<label>${esc(profile.nouns.customer)}<input name="customer" maxlength="180" value="${esc(item.customer)}" placeholder="Optional"></label>` : ""}
+      ${!invoiceDraft ? `<label>Workflow<select name="kind" ${item.id || item.recordCompletion || item.deliveryJobId || item.eventProjectDraft || mailDraft ? "disabled" : ""}>${profile.workflows.map((workflow) => `<option value="${esc(workflow.kind)}" ${item.kind === workflow.kind ? "selected" : ""}>${esc(workflow.label)}</option>`).join("")}</select></label>` : ""}${!invoiceDraft?.clientContactId ? `<label>${esc(profile.nouns.customer)}<input name="customer" maxlength="180" value="${esc(item.customer)}" placeholder="Optional"></label>` : ""}
       ${projectFields}${!invoiceDraft ? `<label>Target date<input name="due" type="date" value="${esc(String(item.due || "").slice(0, 10))}"></label><label>Channel / delivery destination<input name="channel" maxlength="120" value="${esc(metadata.channel)}" placeholder="Optional"></label>` : ""}
       ${invoiceDraft ? "" : deliveryEditorFields(item)}
       ${isOdd ? `<label>Quantity<input name="quantity" type="number" min="1" max="100000" step="1" value="${esc(metadata.quantity || 1)}"></label><label>Design rights<select name="rightsStatus"><option value="">Choose when relevant</option><option value="original" ${metadata.rightsStatus === "original" ? "selected" : ""}>Original design / permission not required</option><option value="pending" ${metadata.rightsStatus === "pending" ? "selected" : ""}>Permission required · pending</option><option value="authorized" ${metadata.rightsStatus === "authorized" ? "selected" : ""}>Written authorization held</option></select></label><label class="business-form-wide">Authorization reference<input name="rightsReference" maxlength="500" value="${esc(metadata.rightsReference)}" placeholder="Agreement reference, approved use, and expiry — never credentials"></label>` : ""}
@@ -1457,7 +1476,7 @@ export function renderBusinessHub(root, options = {}) {
       const template = profile.templates.find(item => item.id === button.dataset.templateEmailOpen);
       if (!mount || !template) return;
       try {
-        const { mountTemplateEmail } = await import('./template-email.js?v=phantom-live-20261213-385');
+        const { mountTemplateEmail } = await import('./template-email.js?v=phantom-live-20261213-386');
         if (active() && state.canManage && mount.isConnected) mountTemplateEmail(mount, template, { isActive: () => active() && state.canManage, navigate, returnFocus: button });
       } catch { if (active() && mount.isConnected) mount.textContent = 'Could not open the email composer. Try again.'; }
     }));
@@ -1497,11 +1516,11 @@ export function renderBusinessHub(root, options = {}) {
     if (close && !close.dataset.businessBound) { close.dataset.businessBound = 'true'; close.addEventListener('click', () => {
       if (state.busy || state.editor?.clientCreationLocked) return;
       const invoiceDraft = state.editor?.invoiceProjectDraft;
-      if (invoiceDraft && state.editor.createAttempt) return;
+      if ((invoiceDraft || state.editor?.mailProjectDraft) && state.editor.createAttempt) return;
       const editorId = state.editor?.id;
       const deliveryJobId = state.editor?.deliveryJobId;
       const recordPastDelivery = state.editor?.recordPastDelivery;
-      if (invoiceProjectDraftCurrent(invoiceDraft) && invoiceDraft.onCancel()) return;
+      if (sourceProjectDraftCurrent(invoiceDraft) && invoiceDraft.onCancel()) return;
       state.editor = null; paint();
       if (state.section === "gear") focusGearAction(editorId);
       else if (recordPastDelivery) {
@@ -1613,7 +1632,7 @@ export function renderBusinessHub(root, options = {}) {
       let generatedClientLabel = null;
       let previousCustomerLabel = customerInput?.value || "";
       form.querySelector('[data-invoice-project-client-retry]')?.addEventListener('click', () => {
-        if (!invoiceProjectDraftCurrent(state.editor?.invoiceProjectDraft) || state.editor.createAttempt) return;
+        if (!sourceProjectDraftCurrent(state.editor?.invoiceProjectDraft) || state.editor.createAttempt) return;
         void loadProjectClients();
         if (clientPicker) paintClientPicker(clientPicker);
       });
@@ -1663,8 +1682,13 @@ export function renderBusinessHub(root, options = {}) {
         return;
       }
       const invoiceDraft = editor.invoiceProjectDraft;
+      const mailDraft = editor.mailProjectDraft;
+      if (mailDraft && !mailProjectDraftCurrent(mailDraft)) {
+        formError.textContent = 'Reopen the job draft from the current ChicagoShots Inbox.';
+        return;
+      }
       const retryingCreate = Boolean(editor.createAttempt);
-      if (invoiceDraft && !invoiceProjectDraftCurrent(invoiceDraft)) {
+      if (invoiceDraft && !sourceProjectDraftCurrent(invoiceDraft)) {
         formError.textContent = 'Reopen the completed work editor from the current ChicagoShots invoice.';
         return;
       }
@@ -1680,13 +1704,13 @@ export function renderBusinessHub(root, options = {}) {
       }
       let item = editor.createAttempt || readWorkEditorItem(form, editor, formError);
       if (!item) return;
-      if (!retryingCreate && !editor.id && (editor.eventProjectDraft || invoiceDraft || (item.kind === 'delivery' && item.projectId))) {
+      if (!retryingCreate && !editor.id && (editor.eventProjectDraft || invoiceDraft || mailDraft || (item.kind === 'delivery' && item.projectId))) {
         const validation = validateBusinessWorkItem(profile, item);
         if (validation) { formError.textContent = validation; return; }
         editor.createAttempt = item = Object.freeze({ ...item, requestId: crypto.randomUUID() });
         lockRecordCreate(form, true);
       }
-      if (invoiceDraft && close) close.disabled = true;
+      if ((invoiceDraft || mailDraft) && close) close.disabled = true;
       state.busy = true; submit.disabled = true; submit.textContent = "Saving…";
       try {
         const saved = await save(item, editor.id, editor.version);
@@ -1726,8 +1750,8 @@ export function renderBusinessHub(root, options = {}) {
         state.busy = false;
         if (submit.isConnected) {
           submit.disabled = form.dataset.needsReload === 'true';
-          submit.textContent = editor.createAttempt ? 'Retry original save' : invoiceDraft ? 'Save job' : editor.recordPastDelivery ? 'Save delivery' : 'Save';
-          if (invoiceDraft) {
+          submit.textContent = editor.createAttempt ? 'Retry original save' : invoiceDraft || mailDraft ? 'Save job' : editor.recordPastDelivery ? 'Save delivery' : 'Save';
+          if (invoiceDraft || mailDraft) {
             if (close) close.disabled = Boolean(editor.createAttempt);
             if (!editor.createAttempt && clientPicker) paintClientPicker(clientPicker);
           }
