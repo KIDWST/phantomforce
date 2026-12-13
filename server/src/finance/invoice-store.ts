@@ -39,6 +39,8 @@ export type Invoice = {
   projectId?: string;
   issueDate: string;
   issuedOn?: string;
+  voidedOn?: string;
+  voidReason?: string;
   dueDate: string;
   currency: string;
   lineItems: InvoiceLineItem[];
@@ -59,7 +61,10 @@ export type InvoiceAuditEntry = {
   tenantId: string;
   actor: string;
   invoiceId: string | null;
-  eventType: "invoice_created" | "invoice_status_changed" | "invoice_updated" | "invoice_issued" | "invoice_project_link_changed";
+  eventType: "invoice_created" | "invoice_status_changed" | "invoice_updated" | "invoice_issued" | "invoice_project_link_changed" | "invoice_voided";
+  voidedOn?: string;
+  voidReason?: string;
+  previousStatus?: InvoiceStatus;
   previousProjectId?: string | null;
   projectId?: string | null;
   summary: string;
@@ -74,6 +79,7 @@ export type InvoiceDocument = {
   invoices: Invoice[];
   creationRequests?: InvoiceCreationRequest[];
   issuanceRequests?: InvoiceIssuanceRequest[];
+  voidRequests?: InvoiceVoidRequest[];
   draftEditRequests?: InvoiceDraftEditRequest[];
   projectLinkRequests?: InvoiceProjectLinkRequest[];
   audit: InvoiceAuditEntry[];
@@ -99,6 +105,20 @@ const InvoiceIssuanceRequests = z.array(z.object({
 }).strict()).max(MAX_INVOICES).optional();
 type InvoiceIssuanceRequest = NonNullable<z.output<typeof InvoiceIssuanceRequests>>[number];
 const InvoiceTimestamp = z.string().datetime();
+const InvoiceVoidReason = z.string().trim().min(1).max(500)
+  .refine(value => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value));
+const InvoiceVoidInput = z.object({
+  tenant_id: z.string().min(1).max(80),
+  request_id: InvoiceRequestKey,
+  expected_updated_at: InvoiceTimestamp,
+  voided_on: z.string().date(),
+  reason: InvoiceVoidReason,
+}).strict();
+const InvoiceVoidRequests = z.array(z.object({
+  keyHash: Digest, intentHash: Digest, invoiceId: z.string().min(1).max(90),
+  previousUpdatedAt: InvoiceTimestamp, appliedUpdatedAt: InvoiceTimestamp,
+}).strict()).max(MAX_INVOICES).optional();
+type InvoiceVoidRequest = NonNullable<z.output<typeof InvoiceVoidRequests>>[number];
 const InvoiceDraftEditRequests = z.array(z.object({
   keyHash: Digest, intentHash: Digest, invoiceId: z.string().min(1).max(90),
   appliedUpdatedAt: InvoiceTimestamp, changed: z.boolean(),
@@ -263,6 +283,7 @@ function normalizeInvoice(value: unknown, tenantId: string, actor: string, numbe
     ...(projectId ? { projectId } : {}),
     issueDate: cleanDate(source.issueDate ?? existing?.issueDate),
     ...(issuedOn ? { issuedOn } : {}),
+    ...(existing?.voidedOn && existing.voidReason ? { voidedOn: existing.voidedOn, voidReason: existing.voidReason } : {}),
     dueDate: cleanDate(source.dueDate ?? existing?.dueDate, 14),
     currency: cleanCurrency(source.currency ?? existing?.currency),
     lineItems,
@@ -323,8 +344,14 @@ type InvoiceReadOptions = {
   strictScope: boolean;
   strictProjectEvidence?: boolean;
   strictClientEvidence?: boolean;
-  projectLinkInvoiceId?: string;
+  metadataInvoice?: { id: string; kind: "project-link" | "void" };
 };
+
+function metadataInvoiceUnverified(kind: NonNullable<InvoiceReadOptions["metadataInvoice"]>["kind"]) {
+  return kind === "void"
+    ? new InvoiceStoreError("INVOICE_VOID_AUTHORITY_UNAVAILABLE", 503, "The saved invoice could not be verified for voiding.")
+    : new InvoiceStoreError("INVOICE_PROJECT_LINK_UNAVAILABLE", 503, "The saved invoice could not be verified for project linking.");
+}
 
 function hasVerifiedInvoiceEvidence(row: Record<string, unknown>, tenantId: string) {
   return row.tenantId === tenantId && typeof row.id === "string" && Boolean(row.id.trim())
@@ -371,20 +398,30 @@ async function readDocument(tenantId: string, root?: string, options?: InvoiceRe
         && (!hasVerifiedInvoiceEvidence(row, tenantId) || cleanText(row.id, 90) !== row.id))))) {
       throw new InvoiceStoreError("INVOICE_HISTORY_SOURCE_INVALID", 503, "Saved client invoice evidence could not be verified.");
     }
-    if (options?.projectLinkInvoiceId) {
-      const target = raw.invoices.filter(row => isRecord(row) && cleanText(row.id, 90) === options.projectLinkInvoiceId);
-      if (target.length > 1 || target.some(row => row.id !== options.projectLinkInvoiceId || !hasVerifiedInvoiceEvidence(row, tenantId))) {
-        throw new InvoiceStoreError("INVOICE_PROJECT_LINK_UNAVAILABLE", 503, "The saved invoice could not be verified for project linking.");
+    const metadata = options?.metadataInvoice;
+    if (metadata) {
+      const target = raw.invoices.filter(row => isRecord(row) && cleanText(row.id, 90) === metadata.id);
+      if (raw.invoices.length > MAX_INVOICES || target.length > 1
+        || target.some(row => row.id !== metadata.id || !hasVerifiedInvoiceEvidence(row, tenantId))) {
+        throw metadataInvoiceUnverified(metadata.kind);
       }
     }
     const invoices = Array.isArray(raw.invoices) ? raw.invoices.slice(0, MAX_INVOICES).map(inv => {
       if (inv?.issuedOn !== undefined && !recordedDate(inv.issuedOn)) {
         throw new InvoiceStoreError("INVOICE_ISSUANCE_INVALID", 503, "Saved invoice issuance could not be verified.");
       }
+      if (inv?.voidedOn !== undefined || inv?.voidReason !== undefined) {
+        const voidedOn = recordedDate(inv.voidedOn);
+        const reason = InvoiceVoidReason.safeParse(inv.voidReason);
+        if (inv.status !== "void" || !voidedOn || (inv.issuedOn && voidedOn < inv.issuedOn)
+          || !reason.success || reason.data !== inv.voidReason || !recordedTimestamp(inv.updatedAt)) {
+          throw new InvoiceStoreError("INVOICE_VOID_AUTHORITY_UNAVAILABLE", 503, "Saved invoice void details could not be verified.");
+        }
+      }
       const invoice = normalizeInvoice(inv, authoritativeTenant, inv?.createdBy || "system", inv?.number || "", inv,
         recordedTimestamp(raw.updatedAt) ?? "1970-01-01T00:00:00.000Z");
-      if (invoice.id === options?.projectLinkInvoiceId && !hasUnchangedInvoicePricing(inv, invoice)) {
-        throw new InvoiceStoreError("INVOICE_PROJECT_LINK_UNAVAILABLE", 503, "The saved invoice amounts could not be verified for project linking.");
+      if (metadata && invoice.id === metadata.id && !hasUnchangedInvoicePricing(inv, invoice)) {
+        throw metadataInvoiceUnverified(metadata.kind);
       }
       if (options?.strictClientEvidence && (inv.clientContactId != null || inv.projectId != null) && invoice.totalMinor !== inv.totalMinor) {
         throw new InvoiceStoreError("INVOICE_HISTORY_SOURCE_INVALID", 503, "Saved client invoice totals could not be verified.");
@@ -408,6 +445,18 @@ async function readDocument(tenantId: string, root?: string, options?: InvoiceRe
       || new Set(issuance.data.map(row => row.invoiceId)).size !== issuance.data.length
       || issuance.data.some(row => issuedDates.get(row.invoiceId) !== row.issuedOn)
     ))) throw new InvoiceStoreError("INVOICE_ISSUANCE_INVALID", 503, "Saved invoice issuance receipts could not be verified.");
+    const voidReceipts = InvoiceVoidRequests.safeParse(raw.voidRequests);
+    const recordedVoids = new Map(invoices.filter(row => row.voidedOn).map(row => [row.id, row]));
+    if (!voidReceipts.success || (voidReceipts.data?.length ?? 0) !== recordedVoids.size || (voidReceipts.data && (
+      new Set(voidReceipts.data.map(row => row.keyHash)).size !== voidReceipts.data.length
+      || new Set(voidReceipts.data.map(row => row.invoiceId)).size !== voidReceipts.data.length
+      || voidReceipts.data.some(row => {
+        const invoice = recordedVoids.get(row.invoiceId);
+        return !invoice?.voidedOn || !invoice.voidReason || invoice.updatedAt !== row.appliedUpdatedAt
+          || Date.parse(row.previousUpdatedAt) >= Date.parse(row.appliedUpdatedAt)
+          || row.intentHash !== voidInvoiceIntent(row.invoiceId, row.previousUpdatedAt, invoice.voidedOn, invoice.voidReason);
+      })
+    ))) throw new InvoiceStoreError("INVOICE_VOID_AUTHORITY_UNAVAILABLE", 503, "Saved invoice void receipts could not be verified.");
     const draftEdits = InvoiceDraftEditRequests.safeParse(raw.draftEditRequests);
     const currentTimestamps = new Map(invoices.map(row => [row.id, Date.parse(row.updatedAt)]));
     if (!draftEdits.success || (draftEdits.data && (
@@ -433,6 +482,7 @@ async function readDocument(tenantId: string, root?: string, options?: InvoiceRe
       invoices,
       ...(receipts.data ? { creationRequests: receipts.data } : {}),
       ...(issuance.data ? { issuanceRequests: issuance.data } : {}),
+      ...(voidReceipts.data ? { voidRequests: voidReceipts.data } : {}),
       ...(draftEdits.data ? { draftEditRequests: draftEdits.data } : {}),
       ...(projectLinks.data ? { projectLinkRequests: projectLinks.data } : {}),
       audit: Array.isArray(raw.audit) ? raw.audit.slice(-500) : [],
@@ -463,9 +513,9 @@ export async function withInvoiceDocumentLock<T>(tenantId: string, actor: string
 }
 
 function audit(document: Pick<InvoiceDocument, "tenantId" | "audit">, actor: string, invoiceId: string | null, eventType: InvoiceAuditEntry["eventType"], summary: string,
-  projectChange?: Pick<InvoiceAuditEntry, "previousProjectId" | "projectId">) {
+  details?: Pick<InvoiceAuditEntry, "previousProjectId" | "projectId" | "voidedOn" | "voidReason" | "previousStatus">) {
   document.audit.push({ id: randomUUID(), tenantId: document.tenantId, actor, invoiceId, eventType,
-    summary: summary.slice(0, 240), createdAt: new Date().toISOString(), ...projectChange });
+    summary: summary.slice(0, 240), createdAt: new Date().toISOString(), ...details });
 }
 
 type InvoiceMutation<T> = { changed: boolean; result: T };
@@ -473,8 +523,8 @@ type InvoiceMutation<T> = { changed: boolean; result: T };
 async function mutate<T>(tenantId: string, actor: string, operation: (document: Omit<InvoiceDocument, "checksum">) => InvoiceMutation<T> | Promise<InvoiceMutation<T>>, root?: string, readOptions?: InvoiceReadOptions) {
   return withInvoiceStoreLock(tenantId, async () => {
     const original: { invoices?: Invoice[] } = {};
-    const projectLinkInvoiceId = readOptions?.projectLinkInvoiceId;
-    const current = projectLinkInvoiceId
+    const metadata = readOptions?.metadataInvoice;
+    const current = metadata
       ? (await readDocument(tenantId, root, readOptions, invoices => { original.invoices = invoices; })) ?? defaultDocument(tenantId, actor)
       : await getInvoiceDocument(tenantId, actor, root, readOptions);
     const working: Omit<InvoiceDocument, "checksum"> = {
@@ -482,6 +532,7 @@ async function mutate<T>(tenantId: string, actor: string, operation: (document: 
       invoices: current.invoices.slice(0, MAX_INVOICES), audit: current.audit.slice(-500),
       ...(current.creationRequests ? { creationRequests: current.creationRequests.slice() } : {}),
       ...(current.issuanceRequests ? { issuanceRequests: current.issuanceRequests.slice() } : {}),
+      ...(current.voidRequests ? { voidRequests: current.voidRequests.slice() } : {}),
       ...(current.draftEditRequests ? { draftEditRequests: current.draftEditRequests.slice() } : {}),
       ...(current.projectLinkRequests ? { projectLinkRequests: current.projectLinkRequests.slice() } : {}),
       updatedAt: new Date().toISOString(), updatedBy: actor,
@@ -490,13 +541,16 @@ async function mutate<T>(tenantId: string, actor: string, operation: (document: 
     const path = documentPath(current.tenantId, root);
     if (!changed) return { path, document: current, result };
     const document = documentWithChecksum(working);
-    const linkedInvoice = projectLinkInvoiceId && document.invoices.find(invoice => invoice.id === projectLinkInvoiceId);
-    // The metadata-only write must retain even older wire snapshots on unrelated invoices.
-    const stored = original.invoices && linkedInvoice
+    const editedInvoice = metadata && document.invoices.find(invoice => invoice.id === metadata.id);
+    // Metadata-only writes retain the original billing snapshots of all invoices.
+    const stored = original.invoices && metadata && editedInvoice
       ? documentWithChecksum({ ...working, invoices: original.invoices.map(row => {
-        if (row.id !== linkedInvoice.id || (row.projectId ?? null) === (linkedInvoice.projectId ?? null)) return row;
-        const updated = { ...row, updatedAt: linkedInvoice.updatedAt };
-        if (linkedInvoice.projectId) updated.projectId = linkedInvoice.projectId;
+        if (row.id !== editedInvoice.id) return row;
+        if (metadata.kind === "void") return { ...row, status: editedInvoice.status, updatedAt: editedInvoice.updatedAt,
+          voidedOn: editedInvoice.voidedOn, voidReason: editedInvoice.voidReason };
+        if ((row.projectId ?? null) === (editedInvoice.projectId ?? null)) return row;
+        const updated = { ...row, updatedAt: editedInvoice.updatedAt };
+        if (editedInvoice.projectId) updated.projectId = editedInvoice.projectId;
         else delete updated.projectId;
         return updated;
       }) })
@@ -543,6 +597,9 @@ export async function createInvoice(options: { tenantId: string; actor: string; 
       throw new InvoiceStoreError("INVOICE_ID_CONFLICT", 409, "An invoice already uses this identifier.");
     }
     if (document.invoices.length >= MAX_INVOICES) throw new InvoiceStoreError("INVOICE_CAPACITY", 409, "Saved invoice capacity has been reached.");
+    if (options.tenantId === CHICAGOSHOTS_TENANT_ID && candidate.status === "void") {
+      throw new InvoiceStoreError("INVOICE_VOID_ACTION_REQUIRED", 409, "Create the invoice before recording a void.");
+    }
     if (hasLinks && candidate.status !== "draft") throw new InvoiceStoreError("INVOICE_DRAFT_REQUIRED", 400, "Create linked invoices as drafts.");
     const verified = hasLinks ? await linkedInvoiceFields(document.tenantId, source, links.data) : undefined;
     const invoice = { ...candidate, ...verified, number: nextNumber(document) };
@@ -553,11 +610,21 @@ export async function createInvoice(options: { tenantId: string; actor: string; 
   }, options.root);
 }
 
-export async function setInvoiceStatus(options: { tenantId: string; actor: string; invoiceId: string; status: InvoiceStatus; root?: string }) {
+export async function setInvoiceStatus(options: {
+  tenantId: string; actor: string; invoiceId: string; status: InvoiceStatus; root?: string;
+  enforceNativeVoid?: boolean;
+}) {
   return mutate(options.tenantId, options.actor, (document) => {
     const invoice = document.invoices.find((inv) => inv.id === options.invoiceId || inv.number === options.invoiceId);
     if (!invoice) throw new Error("invoice_not_found");
     if (!["draft", "sent", "paid", "void"].includes(options.status)) throw new Error("invalid_invoice_status");
+    if (invoice.voidedOn || (options.enforceNativeVoid && options.tenantId === CHICAGOSHOTS_TENANT_ID
+      && (invoice.status === "void" || (invoice.status === "paid" && options.status !== "paid")))) {
+      throw new InvoiceStoreError("INVOICE_VOID_STATUS_CONFLICT", 409, "A paid or void invoice cannot be reopened.");
+    }
+    if (options.enforceNativeVoid && options.tenantId === CHICAGOSHOTS_TENANT_ID && options.status === "void") {
+      throw new InvoiceStoreError("INVOICE_VOID_ACTION_REQUIRED", 409, "Use Void invoice to record the date and reason.");
+    }
     invoice.status = options.status;
     invoice.updatedAt = refreshedInvoiceTimestamp(invoice.updatedAt);
     audit(document, options.actor, invoice.id, "invoice_status_changed", `${invoice.number} → ${options.status}`);
@@ -611,6 +678,65 @@ export async function recordInvoiceIssued(options: {
     audit(document, actor, invoice.id, "invoice_issued", `Recorded ${invoice.number} as issued on ${issuedOn}.`);
     return { changed: true, result: { invoice, replayed: false } };
   }, options.root);
+}
+
+function voidInvoiceIntent(invoiceId: string, previousUpdatedAt: string, voidedOn: string, reason: string) {
+  return canonicalHash(["invoice-void-v1", invoiceId, previousUpdatedAt, voidedOn, reason]);
+}
+
+/** Called with the finance lock held so payment and invoice authority agree at commit. */
+export async function recordInvoiceVoided(options: {
+  tenantId: string;
+  actor: string;
+  invoiceId: string;
+  input: unknown;
+  root?: string;
+  asOf?: Date;
+}, verifyPaymentAuthority: (invoice: Invoice) => Promise<void>) {
+  const { tenantId, actor, invoiceId, root, asOf = new Date() } = options;
+  const parsed = InvoiceVoidInput.safeParse(options.input);
+  if (!parsed.success || !invoiceId || cleanText(invoiceId, 90) !== invoiceId || /[\u0000-\u001f\u007f]/u.test(invoiceId)) {
+    throw new InvoiceStoreError("INVOICE_VOID_INPUT_INVALID", 400, "Check the saved invoice, void date, and reason.");
+  }
+  const { tenant_id, request_id, expected_updated_at, voided_on, reason } = parsed.data;
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || tenant_id !== tenantId) {
+    throw new InvoiceStoreError("INVOICE_VOID_SCOPE", 403, "Select ChicagoShots to void this invoice.");
+  }
+  const keyHash = canonicalHash(["invoice-void-key-v1", request_id]);
+  const intentHash = voidInvoiceIntent(invoiceId, expected_updated_at, voided_on, reason);
+  return mutate(tenantId, actor, async document => {
+    const receipt = document.voidRequests?.find(row => row.keyHash === keyHash);
+    if (receipt && receipt.intentHash !== intentHash) {
+      throw new InvoiceStoreError("INVOICE_VOID_RETRY_CONFLICT", 409, "This request already records a different invoice void.");
+    }
+    const invoice = document.invoices.find(row => row.id === invoiceId);
+    if (!invoice) throw new InvoiceStoreError("INVOICE_NOT_FOUND", 404, "Saved invoice not found.");
+    if (receipt) return { changed: false, result: { invoice, replayed: true, appliedUpdatedAt: receipt.appliedUpdatedAt } };
+    if (invoice.updatedAt !== expected_updated_at) {
+      throw new InvoiceStoreError("INVOICE_VOID_STALE", 409, "The invoice changed. Refresh it before voiding.");
+    }
+    if (invoice.status !== "draft" && invoice.status !== "sent") {
+      throw new InvoiceStoreError("INVOICE_VOID_STATUS_CONFLICT", 409, "Only a saved draft or sent invoice can be voided.");
+    }
+    if (voided_on > chicagoDate(asOf)) {
+      throw new InvoiceStoreError("INVOICE_VOID_DATE_FUTURE", 400, "Choose today or an earlier void date in Chicago.");
+    }
+    if (invoice.issuedOn && voided_on < invoice.issuedOn) {
+      throw new InvoiceStoreError("INVOICE_VOID_BEFORE_ISSUANCE", 400, "Choose a void date on or after the recorded issue date.");
+    }
+    await verifyPaymentAuthority(invoice);
+    const previousStatus = invoice.status;
+    invoice.status = "void";
+    invoice.voidedOn = voided_on;
+    invoice.voidReason = reason;
+    invoice.updatedAt = refreshedInvoiceTimestamp(invoice.updatedAt, asOf.getTime());
+    const appliedUpdatedAt = invoice.updatedAt;
+    (document.voidRequests ??= []).push({ keyHash, intentHash, invoiceId, previousUpdatedAt: expected_updated_at, appliedUpdatedAt });
+    audit(document, actor, invoice.id, "invoice_voided", "Recorded a void for " + invoice.number + ".", {
+      voidedOn: voided_on, voidReason: reason, previousStatus,
+    });
+    return { changed: true, result: { invoice, replayed: false, appliedUpdatedAt } };
+  }, root, { strictScope: true, metadataInvoice: { id: invoiceId, kind: "void" } });
 }
 
 function revisedInvoiceDraft(invoice: Invoice, fields: z.output<typeof InvoiceDraftEditInput>["invoice"]) {
@@ -749,7 +875,7 @@ export async function setInvoiceProjectLink(options: {
     const appliedUpdatedAt = invoice.updatedAt;
     (document.projectLinkRequests ??= []).push({ keyHash, intentHash, invoiceId, appliedProjectId, appliedUpdatedAt, changed });
     return { changed: true, result: { invoice, replayed: false, changed, appliedProjectId, appliedUpdatedAt } };
-  }, root, { strictScope: true, strictProjectEvidence: true, projectLinkInvoiceId: invoiceId });
+  }, root, { strictScope: true, strictProjectEvidence: true, metadataInvoice: { id: invoiceId, kind: "project-link" } });
 }
 
 export function publicInvoices(document: InvoiceDocument) {

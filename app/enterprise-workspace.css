@@ -553,6 +553,36 @@ html[data-command-os="2040"] body .phantom.command-os-enabled .dashboard-brief-m
 .invoice-issuance p { color: var(--pf-workspace-muted, var(--muted)); overflow-wrap: anywhere; }
 .invoice-issuance .invoice-issuance-error { color: #ffa2a9; }
 .invoice-issuance-stamp time { font-variant-numeric: tabular-nums; font-weight: 650; }
+.invoice-void {
+  display: grid; gap: 9px; width: min(100%, 440px); min-width: 0; box-sizing: border-box;
+  margin: 12px 0; padding: 12px; border: 1px solid var(--pf-workspace-line, var(--line)); border-radius: 8px;
+}
+.invoice-void :is(h4, label, p) { margin: 0; overflow-wrap: anywhere; }
+.invoice-void :is(label, p), .invoice-void-protected { font-size: 13px; }
+.invoice-void label { display: grid; gap: 4px; min-width: 0; }
+.invoice-void label.invoice-void-date { width: min(100%, 190px); }
+.invoice-void :is(input, textarea) {
+  box-sizing: border-box; width: 100%; min-width: 0; min-height: 40px; padding: 6px 8px;
+  border: 1px solid var(--pf-workspace-line, var(--line)); border-radius: 6px;
+  color: var(--pf-workspace-text, var(--ink)); background: var(--pf-workspace-canvas, #141416); font: inherit;
+  color-scheme: dark;
+}
+.invoice-void textarea { resize: vertical; }
+.invoice-void :is(input, textarea, button):focus-visible {
+  outline: 2px solid var(--pf-workspace-accent, #ff5a64); outline-offset: 2px;
+}
+.invoice-void-actions { display: flex; flex-wrap: wrap; gap: 6px 8px; }
+.invoice-void .invoice-void-confirm {
+  background: var(--pf-workspace-accent, #ff5a64); color: #14090a; border-color: transparent;
+  box-shadow: none; font-weight: 700;
+}
+.invoice-void .invoice-void-confirm:disabled { opacity: .55; }
+.invoice-void p, .invoice-void-protected, .invoice-void-history dt { color: var(--pf-workspace-muted, var(--muted)); }
+.invoice-void .invoice-void-error { color: #ffa2a9; }
+.invoice-void-history { display: grid; gap: 4px; margin: 12px 0; font-size: 13px; }
+.invoice-void-history > div { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+.invoice-void-history dd { margin: 0; overflow-wrap: anywhere; white-space: pre-wrap; }
+.invoice-void-history time { font-variant-numeric: tabular-nums; font-weight: 650; }
 .finance-entry.finance-receipt-editor > label:nth-child(2) { grid-column: auto; }
 .finance-receipt-editor > :is(p, .finance-receipt-file, .finance-toolbar) { grid-column: 1 / -1; }
 .finance-receipt-editor p { margin: 0; overflow-wrap: anywhere; }

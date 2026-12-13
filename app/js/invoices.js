@@ -3,8 +3,8 @@
    clean printable invoice, and build the rich chat card PhantomBot shows back.
    Nothing here emails a client or charges a card; it only creates records. */
 
-import { createInvoiceOnServer } from "./financeledger.js?v=phantom-live-20261212-334";
-import { esc } from "./workspaces.js?v=phantom-live-20261212-334";
+import { createInvoiceOnServer } from "./financeledger.js?v=phantom-live-20261212-335";
+import { esc } from "./workspaces.js?v=phantom-live-20261212-335";
 
 export function fmtMoneyMinor(minor, currency = "USD") {
   const value = (Number(minor) || 0) / 100;
@@ -140,6 +140,7 @@ export async function createInvoiceFromDraft(draft, source = "phantom_ai") {
 
 /* ---- printable invoice --------------------------------------------------- */
 export function invoicePrintableHtml(inv, businessName = "PhantomForce") {
+  const voided = inv.status === "void";
   const rows = inv.lineItems.map((li) => `
     <tr>
       <td>${esc(li.description)}</td>
@@ -167,6 +168,7 @@ export function invoicePrintableHtml(inv, businessName = "PhantomForce") {
     .totals{margin-left:auto;width:280px;margin-top:14px}
     .totals div{display:flex;justify-content:space-between;padding:6px 10px;font-size:14px}
     .totals .grand{border-top:2px solid #1a1f27;margin-top:6px;padding-top:12px;font-size:20px;font-weight:800}
+    .void-notice{margin:0 0 24px;padding:12px 14px;border:1px solid #ad2c25;color:#8d241e;font-weight:700}
     .notes{margin-top:30px;padding-top:18px;border-top:1px solid #f1f3f6;color:#4b5563;font-size:13px;white-space:pre-wrap}
     .actions{max-width:820px;margin:0 auto 16px;text-align:right}
     .actions button{border:0;background:#3a86ff;color:#fff;font-weight:700;padding:11px 22px;border-radius:9px;cursor:pointer;font-size:14px}
@@ -178,9 +180,10 @@ export function invoicePrintableHtml(inv, businessName = "PhantomForce") {
       <div><div class="brand">${esc(businessName)}</div><div class="muted">Powered by PhantomForce</div></div>
       <div style="text-align:right"><h1>INVOICE</h1><div class="muted">${esc(inv.number)}</div><div style="margin-top:8px"><span class="status">${esc(inv.status)}</span></div></div>
     </header>
+    ${voided ? `<p class="void-notice">Voided${inv.voidedOn ? " on " + esc(inv.voidedOn) : ""} · No payment due</p>` : ""}
     <div class="meta">
       <div><b>Bill To</b>${esc(inv.clientName)}${inv.clientCompany ? `<br>${esc(inv.clientCompany)}` : ""}${inv.clientEmail ? `<br>${esc(inv.clientEmail)}` : ""}${inv.clientAddress ? `<br>${esc(inv.clientAddress).replace(/\n/g, "<br>")}` : ""}</div>
-      <div><b>Issued</b>${esc(inv.issueDate)}</div>
+      <div><b>${voided && !inv.issuedOn ? "Invoice date" : "Issued"}</b>${esc(voided && inv.issuedOn ? inv.issuedOn : inv.issueDate)}</div>
       <div><b>Due</b>${esc(inv.dueDate)}</div>
     </div>
     <table>
@@ -191,7 +194,7 @@ export function invoicePrintableHtml(inv, businessName = "PhantomForce") {
       <div><span>Subtotal</span><span>${fmtMoneyMinor(inv.subtotalMinor, inv.currency)}</span></div>
       ${inv.taxMinor ? `<div><span>Tax (${inv.taxRatePct}%)</span><span>${fmtMoneyMinor(inv.taxMinor, inv.currency)}</span></div>` : ""}
       ${inv.discountMinor ? `<div><span>Discount</span><span>-${fmtMoneyMinor(inv.discountMinor, inv.currency)}</span></div>` : ""}
-      <div class="grand"><span>Total</span><span>${fmtMoneyMinor(inv.totalMinor, inv.currency)}</span></div>
+      <div class="grand"><span>${voided ? "Original total" : "Total"}</span><span>${fmtMoneyMinor(inv.totalMinor, inv.currency)}</span></div>
     </div>
     ${inv.notes ? `<div class="notes">${esc(inv.notes)}</div>` : ""}
   </div></body></html>`;

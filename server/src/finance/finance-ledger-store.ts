@@ -9,7 +9,7 @@ import {
   FinanceReceiptAttachmentInput, prepareReceiptAttachment, readReceiptAttachmentFile, readReceiptAttachmentMetadata, sameReceiptAttachment,
   writeReceiptAttachmentFile, type FinanceReceiptAttachment, type ReceiptAttachmentInput,
 } from "./finance-receipt-files.js";
-import { editInvoiceDraftRecord, getInvoiceDocument, InvoiceStoreError, withInvoiceDocumentLock, withInvoiceStoreLock, type Invoice } from "./invoice-store.js";
+import { editInvoiceDraftRecord, getInvoiceDocument, InvoiceStoreError, recordInvoiceVoided, withInvoiceDocumentLock, withInvoiceStoreLock, type Invoice } from "./invoice-store.js";
 import { chicagoDate, recordedDate } from "./recorded-business-date.js";
 
 export type FinanceSource = "manual" | "file_import" | "provider_sync";
@@ -888,6 +888,27 @@ export async function editFinanceInvoiceDraft(options: Parameters<typeof editInv
     }
     if (matched.count && candidate.totalMinor < matched.totalMinor) {
       throw new InvoiceStoreError("INVOICE_DRAFT_MATCHED_TOTAL_CONFLICT", 409, "The total cannot be lower than the matched payments.");
+    }
+  }));
+}
+
+/** Keep both locks held until the void is stored. An exact replay needs only the saved void receipt. */
+export async function voidFinanceInvoice(options: Parameters<typeof recordInvoiceVoided>[0] & { ledgerRoot?: string }) {
+  return withTenantLock(options.tenantId, () => recordInvoiceVoided(options, async invoice => {
+    let ledger;
+    try {
+      ledger = await getFinanceLedger(options.tenantId, options.actor, options.ledgerRoot, {
+        strictScope: true, strictMatchedPayment: true,
+      });
+    } catch {
+      throw new InvoiceStoreError("INVOICE_VOID_AUTHORITY_UNAVAILABLE", 503, "Saved matched payments could not be verified.");
+    }
+    const allocation = verifiedInvoiceAllocation(ledger, invoice);
+    if (!allocation) {
+      throw new InvoiceStoreError("INVOICE_VOID_AUTHORITY_UNAVAILABLE", 503, "Saved matched payments could not be verified.");
+    }
+    if (allocation.count > 0) {
+      throw new InvoiceStoreError("INVOICE_VOID_MATCHED_PAYMENTS", 409, "This invoice has matched payments. Review them before voiding.");
     }
   }));
 }

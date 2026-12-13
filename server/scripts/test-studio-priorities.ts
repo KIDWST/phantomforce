@@ -59,7 +59,7 @@ try {
 
   const [partial, cad, paid, third, fourth, linked, voided] = await Promise.all([
     invoice("draft", "2030-03-25"), invoice("sent", "2030-03-26", "CAD", 30_001), invoice("sent", "2030-03-27", "USD", 900),
-    invoice("sent", "2030-03-28"), invoice("sent", "2030-03-29"), invoice("draft", "2030-03-20"), invoice("void", "2030-03-21"),
+    invoice("sent", "2030-03-28"), invoice("sent", "2030-03-29"), invoice("draft", "2030-03-20"), invoice("draft", "2030-03-21"),
     invoice("sent", "2030-04-04"), invoice("paid", "2030-03-20"),
   ]);
   const [standalone, sameDay, later, issuedDraft] = await Promise.all([
@@ -73,6 +73,7 @@ try {
   const directLinks = new Map([[linked.result.invoice.id, hasInvoice.id], [voided.result.invoice.id, voidOnly.id]]);
   for (const row of rawInvoices.invoices) {
     if (directLinks.has(row.id)) row.projectId = directLinks.get(row.id);
+    if (row.id === voided.result.invoice.id) row.status = "void";
     if (row.id === issuedDraft.result.invoice.id) row.issuedOn = "2030-03-16";
   }
   await writeFile(invoicePath, JSON.stringify(rawInvoices), "utf8");

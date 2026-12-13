@@ -318,6 +318,35 @@
       "forbiddenPatterns": []
     },
     {
+      "id": "chicagoshots-audited-invoice-void",
+      "status": "active",
+      "title": "Void exact saved invoices while preserving payment evidence",
+      "ownerDecision": "ChicagoShots needs dependable invoice and receipt history in its private Accounting workflow.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "async function recordInvoiceVoid[\\s\\S]*draft\\.attempt[\\s\\S]*voidInvoiceOnServer[\\s\\S]*Retry the original void",
+          "description": "Accounting retains and verifies the exact original void request when the result is uncertain."
+        },
+        {
+          "file": "server/src/finance/finance-ledger-store.ts",
+          "pattern": "function voidFinanceInvoice[\\s\\S]*withTenantLock[\\s\\S]*strictMatchedPayment: true[\\s\\S]*INVOICE_VOID_MATCHED_PAYMENTS",
+          "description": "Matched payments are verified under the finance lock before recording a void."
+        },
+        {
+          "file": "server/src/finance/invoice-store.ts",
+          "pattern": "function recordInvoiceVoided[\\s\\S]*voidRequests[\\s\\S]*await verifyPaymentAuthority\\(invoice\\)[\\s\\S]*invoice_voided",
+          "description": "Exact retry, reason, date, and audit are committed with the saved invoice status."
+        },
+        {
+          "file": "app/js/invoices.js",
+          "pattern": "class=\\\"void-notice\\\"[\\s\\S]*No payment due",
+          "description": "The printable record makes the void status explicit."
+        }
+      ],
+      "forbiddenPatterns": []
+    },
+    {
       "id": "chicagoshots-job-accounting-archive",
       "status": "active",
       "title": "Download one saved ChicagoShots job with linked accounting records",

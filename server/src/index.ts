@@ -687,6 +687,7 @@ import {
   FinanceExpenseError,
   addFinanceTransaction,
   editFinanceInvoiceDraft,
+  voidFinanceInvoice,
   getCurrentFinanceReceiptFile,
   getFinanceLedger,
   importFinanceTransactions,
@@ -2487,6 +2488,31 @@ app.post("/api/invoices/:invoiceId/issue", {
   }
 });
 
+const invoiceVoidSubmittedBody = new WeakMap<FastifyRequest, unknown>();
+app.post("/api/invoices/:invoiceId/void", {
+  onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+  preValidation: async request => {
+    const body = request.body;
+    invoiceVoidSubmittedBody.set(request, body && typeof body === "object" && !Array.isArray(body) ? { ...body } : body);
+  },
+}, async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const tenantId = session.businessTenantId;
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || !businessCanManage(session, tenantId)) {
+    return reply.code(403).send({ ok: false, code: "INVOICE_VOID_SCOPE", error: "ChicagoShots owner or admin access is required to void invoices." });
+  }
+  try {
+    const { invoiceId } = request.params as { invoiceId: string };
+    const result = await voidFinanceInvoice({ tenantId, actor: session.userId || session.id,
+      invoiceId, input: invoiceVoidSubmittedBody.get(request) });
+    return { ok: true, tenant_id: tenantId, document: publicInvoices(result.document), ...result.result };
+  } catch (error) {
+    if (error instanceof InvoiceStoreError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
+    return reply.code(503).send({ ok: false, code: "INVOICE_VOID_UNCONFIRMED", error: "The invoice void could not be confirmed. Retry the original request to check." });
+  }
+});
+
 app.post("/api/invoices/:invoiceId/status", async (request, reply) => {
   const session = requireAccessSession(request, reply);
   if (!session) return reply;
@@ -2501,9 +2527,11 @@ app.post("/api/invoices/:invoiceId/status", async (request, reply) => {
     return reply.status(400).send({ ok: false, error: "status must be one of draft, sent, paid, void." });
   }
   try {
-    const result = await setInvoiceStatus({ tenantId, actor: session.id, invoiceId: String(params.invoiceId || ""), status: status as InvoiceStatus });
+    const result = await setInvoiceStatus({ tenantId, actor: session.id, invoiceId: String(params.invoiceId || ""),
+      status: status as InvoiceStatus, enforceNativeVoid: true });
     return { ok: true, tenant_id: tenantId, invoice: result.result.invoice, document: publicInvoices(result.document), ...workspaceRecordSafety };
   } catch (error) {
+    if (error instanceof InvoiceStoreError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
     return reply.status(404).send({ ok: false, error: error instanceof Error ? error.message : "Invoice not found." });
   }
 });

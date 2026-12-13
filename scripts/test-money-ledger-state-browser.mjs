@@ -12,6 +12,7 @@ const chromePath=[process.env.CHROME_PATH,'C:/Program Files/Google/Chrome/Applic
 const token=readFileSync(path.join(root,'app/js/workspaces.js'),'utf8').match(/store\.js\?v=([^"]+)/u)[1],tenant='client-chicagoshots',calls=[],blocked=[],errors=[],pause=ms=>new Promise(r=>setTimeout(r,ms));
 let loseInvoiceResponse=false,loseMatchResponse=false,holdMatch=false,releaseMatch=null;
 let loseIssueResponse=false,holdIssue=false,releaseIssue=null,invoiceVersion=1;
+let loseVoidResponse=false,holdVoid=false,releaseVoid=null,voidAuthorityUnavailable=false;
 let holdReceiptFile=false,releaseReceiptFile=null;
 let loseDraftEditResponse=false,holdDraftEdit=false,releaseDraftEdit=null;
 let loseRecordedPaymentResponse=false,holdRecordedPayment=false,releaseRecordedPayment=null;
@@ -21,6 +22,7 @@ let loseInvoiceLinkResponse=false,holdInvoiceLinkResponse=false,releaseInvoiceLi
 const invoiceAttempts=new Map();
 const matchAttempts=new Map();
 const issueAttempts=new Map();
+const voidAttempts=new Map();
 const draftEditAttempts=new Map();
 const recordedPaymentAttempts=new Map();
 const expenseAttempts=new Map();
@@ -56,6 +58,7 @@ const recordsPath='/api/business-workspaces/records';
 const matchPath=id=>'/api/finance/transactions/'+id+'/invoice-match';
 const receiptPath=id=>'/api/finance/transactions/'+id+'/receipt';
 const issuePath=id=>'/api/invoices/'+id+'/issue';
+const voidPath=id=>'/api/invoices/'+id+'/void';
 const draftEditPath=id=>'/api/invoices/'+id+'/draft';
 const recordPaymentPath=id=>'/api/invoices/'+id+'/payments';
 const invoiceLinkPath=id=>'/api/invoices/'+id+'/project-link';
@@ -278,6 +281,48 @@ const server=createServer(async(req,res)=>{const u=new URL(req.url,'http://local
    return;
   }
   return json(200,respond(false));
+ }
+ const voidRoute=/^\/api\/invoices\/([^/]+)\/void$/u.exec(u.pathname);
+ if(voidRoute&&req.method==='POST'){
+  const identity=/^Bearer synthetic-token-(.+)$/u.exec(req.headers.authorization||'')?.[1];
+  const scoped=Boolean(t===tenant&&req.headers['x-phantomforce-business']===tenant&&
+   identity&&identity!=='void-reader'&&req.headers['x-phantomforce-session']==='synthetic-'+identity);
+  calls.at(-1).scopedVoidWrite=scoped;
+  if(!scoped)return json(403,{ok:false,error:'Owner or admin access is required.'});
+  const saved=invoices.find(row=>row.id===decodeURIComponent(voidRoute[1])&&row.tenantId===t);
+  if(!saved)return json(404,{ok:false,error:'Saved invoice not found.'});
+  const {voided_on:voidedOn,reason,expected_updated_at:updatedAt,request_id:key}=body;
+  const today=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+  const validDate=typeof voidedOn==='string'&&/^\d{4}-\d{2}-\d{2}$/u.test(voidedOn)&&
+   Number.isFinite(Date.parse(voidedOn))&&new Date(voidedOn).toISOString().slice(0,10)===voidedOn&&voidedOn<=today;
+  if(!validDate||typeof reason!=='string'||!reason.trim()||!/^[0-9a-f-]{36}$/u.test(key||'')||!Number.isFinite(Date.parse(updatedAt))){
+   return json(400,{ok:false,error:'Enter the actual void date and a reason.'});
+  }
+  const signature=JSON.stringify(body);
+  const respond=(attempt,replayed)=>({ok:true,tenant_id:t,invoice:saved,document:invoiceDocument(t),appliedUpdatedAt:attempt.appliedUpdatedAt,replayed});
+  const prior=voidAttempts.get(key);
+  if(prior){
+   if(prior.id!==saved.id||prior.signature!==signature)return json(409,{ok:false,error:'This request belongs to another void.'});
+   return json(200,respond(prior,true));
+  }
+  if(saved.updatedAt!==updatedAt)return json(409,{ok:false,code:'INVOICE_VOID_STALE',error:'The saved invoice changed. Refresh the invoice.'});
+  if(!['draft','sent'].includes(saved.status))return json(409,{ok:false,code:'INVOICE_VOID_STATUS_CONFLICT',error:'Only a saved draft or sent invoice can be voided.'});
+  if(saved.issuedOn&&voidedOn<saved.issuedOn)return json(400,{ok:false,error:'Choose a void date on or after issuance.'});
+  if(voidAuthorityUnavailable)return json(503,{ok:false,code:'INVOICE_VOID_AUTHORITY_UNAVAILABLE',error:'Saved payment records could not be verified.'});
+  if(rows.some(row=>row.tenantId===t&&eligibleFixturePayment(row)&&row.currency===saved.currency&&row.invoiceMatch?.invoiceId===saved.id)){
+   return json(409,{ok:false,code:'INVOICE_VOID_MATCHED_PAYMENTS',error:'Remove the matched payment before voiding the invoice.'});
+  }
+  Object.assign(saved,{status:'void',voidedOn,voidReason:reason,updatedAt:new Date(Date.parse(saved.updatedAt)+1000).toISOString()});
+  const attempt={id:saved.id,signature,appliedUpdatedAt:saved.updatedAt};
+  voidAttempts.set(key,attempt);
+  invoiceVersion++;
+  if(loseVoidResponse){loseVoidResponse=false;return json(503,{ok:false});}
+  if(holdVoid){
+   holdVoid=false;
+   releaseVoid=()=>{if(!res.destroyed)json(200,respond(attempt,false));};
+   return;
+  }
+  return json(200,respond(attempt,false));
  }
  const draftEditRoute=/^\/api\/invoices\/([^/]+)\/draft$/u.exec(u.pathname);
  if(draftEditRoute&&req.method==='PATCH'){
@@ -1812,9 +1857,181 @@ try{
  await until(hasOverdueIds(pagedOverdue.slice(0,20)));
  check(mutableCalls(pagesStart).length===0,'Overdue page navigation preserves the same sorted read-only scope');
 
+ const draftToVoid=ageingInvoice(901,5,{status:'draft',issuedOn:undefined,projectId:expenseProjectId,
+   clientContactId:expenseClientId,clientCompany:'Synthetic linked studio'});
+ const sentToVoid=ageingInvoice(902,-3,{projectId:expenseProjectId,clientContactId:expenseClientId});
+ const matchedDraft=ageingInvoice(903,5,{status:'draft',issuedOn:undefined});
+ const paidVoidCandidate=ageingInvoice(904,5,{status:'paid'});
+ const legacyVoid=ageingInvoice(905,5,{status:'void'});
+ const switchVoidCandidate=ageingInvoice(906,5,{status:'draft',issuedOn:undefined});
+ const faultVoidCandidate=ageingInvoice(907,6);
+ const linkedDeposit=matchedRow(matchedDraft,3456);
+ invoices=[draftToVoid,sentToVoid,matchedDraft,paidVoidCandidate,legacyVoid,switchVoidCandidate,faultVoidCandidate];
+ rows=[linkedDeposit];
+ invoiceVersion++;
+ version++;
+
+ const voidAction=id=>`document.querySelector('[data-act="invoice-void-open"][data-id="${id}"]')`;
+ const voidForm="document.querySelector('[data-finance-invoice-void-form]')";
+ const voidDetails=id=>`${invoiceRow(id)}?.querySelector('[data-invoice-void-history]')`;
+ const retryVoid=`(document.querySelector('[data-act=invoice-void-retry]') ||
+   [...(${voidForm}?.querySelectorAll('button[type=submit]')||[])].find(button=>button.textContent.includes('Retry original void')))`;
+ const voidReason='Duplicate synthetic billing for <camera work>';
+ const canVoid=id=>`(${voidAction(id)} && !${voidAction(id)}.disabled)`;
+ const openVoid=id=>evaluate(`${invoiceRow(id)}.open=true;${voidAction(id)}.click()`);
+ const setVoidFields=fields=>evaluate(`for(const [name,value] of Object.entries(${JSON.stringify(fields)})){
+    const field=${voidForm}.elements[name];field.value=value;field.dispatchEvent(new Event('input',{bubbles:true}));
+  }`);
+ const submitVoid=()=>evaluate(`${voidForm}.requestSubmit()`);
+ const validateVoid=()=>evaluate(`${voidForm}.dispatchEvent(new SubmitEvent('submit',{bubbles:true,cancelable:true}))`);
+ const bodyFields=['expected_updated_at','reason','request_id','tenant_id','voided_on'].sort();
+
+ await visit(390);
+ await ready();
+ await until(`!!${invoiceRow(legacyVoid.id)}&&${canVoid(draftToVoid.id)}&&${canVoid(sentToVoid.id)}`);
+ for(const row of [matchedDraft,paidVoidCandidate,legacyVoid])await evaluate(`${invoiceRow(row.id)}.open=true`);
+ check(await evaluate(`!${canVoid(matchedDraft.id)}&&!${canVoid(paidVoidCandidate.id)}&&!${canVoid(legacyVoid.id)}&&
+   /Void/i.test(${invoiceRow(legacyVoid.id)}.querySelector('summary')?.textContent||'')&&
+   !${voidDetails(legacyVoid.id)}?.querySelector('time')`),
+   'Matched deposits, paid invoices, and existing voids cannot be voided. A legacy void remains readable without a fabricated date');
+ await setInvoiceStatusFilter('draft');
+ await openVoid(draftToVoid.id);
+ await until(`!!${voidForm}`);
+ const voidStart=calls.length;
+ const originalDraft=structuredClone(draftToVoid),originalLedger=structuredClone(rows);
+ check(await evaluate(`${voidForm}.elements.voidedOn.value==='${chicagoDate}'&&${voidForm}.elements.voidedOn.max==='${chicagoDate}'`),
+   'The actual void date defaults to the current Chicago business day');
+ await validateVoid();
+ await setVoidFields({reason:voidReason,voidedOn:offsetDate(1)});
+ await validateVoid();
+ check(mutableCalls(voidStart).length===0&&draftToVoid.status==='draft',
+   'An empty reason or future void date cannot post a draft void even when native date validation is bypassed');
+ await setVoidFields({reason:voidReason,voidedOn:offsetDate(-1)});
+ loseVoidResponse=true;
+ await submitVoid();
+ await until(`!!${retryVoid}`);
+ check(draftToVoid.status==='void'&&await evaluate(`${voidForm}?.elements.voidedOn.disabled&&${voidForm}?.elements.reason.disabled`),
+   'An unconfirmed response locks the exact reason and actual date for retry');
+ const voidRefreshStart=calls.length;
+ await evaluate("document.querySelector('[data-act=invoice-refresh]').click()");
+ await until(`!!${retryVoid}&&${invoiceStatusFilter}.value==='draft'`);
+ for(let i=0;!calls.slice(voidRefreshStart).some(call=>call.method==='GET'&&call.path==='/api/invoices')&&i<100;i++)await pause(30);
+ check(draftToVoid.status==='void'&&calls.slice(voidRefreshStart).some(call=>call.method==='GET'&&call.path==='/api/invoices'),
+   'The Draft filter offers exact retry after refresh even if the source already saved the void');
+ await evaluate(`${retryVoid}.click()`);
+ await until(`!${invoiceRow(draftToVoid.id)}&&!${voidForm}&&${invoiceStatusFilter}.value==='draft'`);
+ const draftWrites=mutableCalls(voidStart);
+ check(draftWrites.length===2&&draftWrites.every(call=>call.method==='POST'&&call.path===voidPath(draftToVoid.id)&&call.scopedVoidWrite)&&
+   JSON.stringify(draftWrites[0].body)===JSON.stringify(draftWrites[1].body)&&voidAttempts.size===1&&
+   JSON.stringify(Object.keys(draftWrites[0].body).sort())===JSON.stringify(bodyFields)&&
+   draftWrites[0].body.reason===voidReason&&draftWrites[0].body.voided_on===offsetDate(-1)&&
+   draftWrites[0].body.expected_updated_at===originalDraft.updatedAt&&
+   JSON.stringify({...draftToVoid,status:'draft',updatedAt:originalDraft.updatedAt,voidedOn:undefined,voidReason:undefined})===JSON.stringify(originalDraft)&&
+   JSON.stringify(rows)===JSON.stringify(originalLedger)&&await evaluate(`document.activeElement===${invoiceStatusFilter}`),
+   'Exact retry confirms one scoped audited void, preserves invoice amounts, links and ledger evidence, and returns keyboard focus to Draft');
+ await setInvoiceStatusFilter('void');
+ await until(`!!${voidDetails(draftToVoid.id)}`);
+ check(await evaluate(`${voidDetails(draftToVoid.id)}.textContent.includes(${JSON.stringify(voidReason)})&&
+   !${voidDetails(draftToVoid.id)}.querySelector('camera')&&
+   ${voidDetails(draftToVoid.id)}.querySelector('time')?.getAttribute('datetime')==='${offsetDate(-1)}'&&!${canVoid(draftToVoid.id)}`),
+   'The Void filter displays the saved date and reason as text and offers no repeat void');
+ await evaluate(`${invoiceRow(draftToVoid.id)}.open=true`);
+ await screenshot('invoice-voided-390','[data-invoice-void-history]');
+
+ await setInvoiceStatusFilter('overdue');
+ await until(`!!${invoiceRow(sentToVoid.id)}&&${canVoid(sentToVoid.id)}`);
+ await openVoid(sentToVoid.id);
+ const sentVoidStart=calls.length;
+ await setVoidFields({reason:'Synthetic reason for voiding an issued invoice',voidedOn:offsetDate(-17)});
+ await validateVoid();
+ check(mutableCalls(sentVoidStart).length===0&&sentToVoid.status==='sent',
+   'The actual void date cannot precede the recorded issuance date');
+ await setVoidFields({voidedOn:chicagoDate});
+ await submitVoid();
+ await until(`!${invoiceRow(sentToVoid.id)}&&${invoiceStatusFilter}.value==='overdue'`);
+ check(sentToVoid.status==='void'&&sentToVoid.issuedOn===offsetDate(-16)&&sentToVoid.projectId===expenseProjectId&&
+   mutableCalls(sentVoidStart).length===1&&mutableCalls(sentVoidStart)[0].scopedVoidWrite,
+   'An issued invoice exits the active Overdue filter after confirmed void while keeping its recorded issuance and exact job');
+ const printedVoids=await evaluate(`(async () => {
+   const { invoicePrintableHtml }=await import(${JSON.stringify('/app/js/invoices.js?v='+token)});
+   return ${JSON.stringify([sentToVoid,legacyVoid])}.map(invoice=>{
+     const printed=new DOMParser().parseFromString(invoicePrintableHtml(invoice,'ChicagoShots'),'text/html');
+     return {
+       notice:printed.querySelector('.void-notice')?.textContent,
+       total:[...printed.querySelectorAll('.grand span')].map(node=>node.textContent),
+       reasonVisible:Boolean(invoice.voidReason&&printed.body.textContent.includes(invoice.voidReason)),
+     };
+   });
+ })()`);
+ check(printedVoids[0].notice===`Voided on ${chicagoDate} · No payment due`&&
+   printedVoids[1].notice==='Voided · No payment due'&&
+   printedVoids.every(row=>row.total[0]==='Original total'&&row.total[1]==='$123.45'&&!row.reasonVisible),
+   'Printable issued and legacy voids show no payment due and the original amount while the saved internal reason remains private');
+
+ await visit(1440);
+ await ready();
+ await evaluate("qa.role='member';qa.identity='void-reader';qa.mount()");
+ await ready();
+ await until(`!!${invoiceRow(switchVoidCandidate.id)}`);
+ check(await evaluate(`!${canVoid(switchVoidCandidate.id)}&&!${voidForm}`),
+   'An Accounting reader can see a saved invoice without authority to void it');
+ await evaluate("qa.role='admin';qa.identity='void-admin';qa.mount()");
+ await ready();
+ await until(`!!${invoiceRow(faultVoidCandidate.id)}&&${canVoid(faultVoidCandidate.id)}`);
+ await openVoid(faultVoidCandidate.id);
+ await setVoidFields({reason:'Synthetic stale revision'});
+ const staleVoidStart=calls.length;
+ faultVoidCandidate.updatedAt=new Date(Date.parse(faultVoidCandidate.updatedAt)+1000).toISOString();
+ invoiceVersion++;
+ await submitVoid();
+ const voidFeedback=regex=>`Array.from(document.querySelectorAll('[data-saved-invoices] [role=alert], [data-saved-invoices] [role=status]'),
+   node=>node.textContent).some(text=>${regex}.test(text))`;
+ await until(voidFeedback(/changed|refresh/i));
+ check(faultVoidCandidate.status==='sent'&&mutableCalls(staleVoidStart).length===1,
+   'If the saved revision changes after opening, the original void fails without changing the invoice');
+
+ await visit(1440);
+ await ready();
+ await until(`!!${invoiceRow(faultVoidCandidate.id)}&&${canVoid(faultVoidCandidate.id)}`);
+ await openVoid(faultVoidCandidate.id);
+ await setVoidFields({reason:'Synthetic unavailable evidence'});
+ const authorityVoidStart=calls.length;
+ voidAuthorityUnavailable=true;
+ await submitVoid();
+ await until(voidFeedback(/verify|verif|unavailable|confirm/i));
+ check(faultVoidCandidate.status==='sent'&&mutableCalls(authorityVoidStart).length===1,
+   'Unverified payment authority keeps the saved invoice in its original status');
+ voidAuthorityUnavailable=false;
+
+ await visit(1440);
+ await ready();
+ await evaluate("qa.role='admin';qa.identity='void-admin';qa.mount()");
+ await ready();
+ await until(`!!${invoiceRow(switchVoidCandidate.id)}&&${canVoid(switchVoidCandidate.id)}`);
+ await openVoid(switchVoidCandidate.id);
+ const switchedVoidReason='Synthetic void reason private to the prior business';
+ await setVoidFields({reason:switchedVoidReason});
+ await screenshot('confirm-void-1440','[data-finance-invoice-void-form]');
+ const switchedVoidStart=calls.length;
+ releaseVoid=null;
+ holdVoid=true;
+ await submitVoid();
+ for(let i=0;!releaseVoid&&i<100;i++)await pause(30);
+ check(typeof releaseVoid==='function','The verified admin void response is held after the exact saved change');
+ await evaluate(`window.dispatchEvent(new Event('pf:business-switch-start'));qa.tenant='${otherTenant}';qa.identity='void-other';qa.mount()`);
+ await ready();
+ releaseVoid();
+ releaseVoid=null;
+ await pause(80);
+ check(switchVoidCandidate.status==='void'&&mutableCalls(switchedVoidStart).length===1&&
+   mutableCalls(switchedVoidStart)[0].path===voidPath(switchVoidCandidate.id)&&mutableCalls(switchedVoidStart)[0].scopedVoidWrite&&
+   await evaluate(`!${voidForm}&&!${retryVoid}&&!${invoiceRow(switchVoidCandidate.id)}&&
+     !document.body.textContent.includes(${JSON.stringify(switchedVoidReason)})`),
+   'An admin can void the exact invoice, and its delayed acknowledgement and private reason stay out of the next business');
+
  check(blocked.length===0&&errors.length===0,'No external requests or execution errors');console.log(JSON.stringify({ok:true,checks,artifacts,syntheticOnly:true,providerRequests:0,realLedgerWrites:0,payments:0}));
 }catch(error){
  if(cdp)try{await screenshot('failure');}catch{}
  if(errors.length||blocked.length)console.error(JSON.stringify({errors,blocked}));
  throw error;
-}finally{releaseReceiptFile?.();releaseDraftEdit?.();releaseRecordedPayment?.();releaseExpense?.();releaseProjectLink?.();releaseInvoiceLink?.();cdp?.close();browser?.kill();server.close();}
+}finally{releaseReceiptFile?.();releaseDraftEdit?.();releaseRecordedPayment?.();releaseExpense?.();releaseProjectLink?.();releaseInvoiceLink?.();releaseVoid?.();cdp?.close();browser?.kill();server.close();}
