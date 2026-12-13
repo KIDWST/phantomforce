@@ -77,9 +77,11 @@ qa.republishReport = network => {
 };
 function snapshot() {
   return { ok: true, tenant_id: tenant, canManage, connection: {
-    state: 'ready', version: qa.version, brands: [brand], selectedBrand: brand,
-    lastRefreshedAt: reports[0].observedAt, pending: false, networks,
-  }, report: reports[0], reports };
+    state: qa.brandRemoved ? 'authorized' : 'ready', version: qa.version, brands: [brand],
+    selectedBrand: qa.brandRemoved ? null : brand,
+    lastRefreshedAt: qa.brandRemoved ? null : reports[0].observedAt, pending: false,
+    ...(qa.brandRemoved ? {} : { networks }),
+  }, report: qa.brandRemoved ? null : reports[0], reports: qa.brandRemoved ? [] : reports };
 }
 qa.controller = mountChicagoShotsDashboard(document.querySelector('#mount'), {
   getTenant: () => qa.tenant, getToken: () => 'fixture-token',
@@ -93,8 +95,19 @@ qa.controller = mountChicagoShotsDashboard(document.querySelector('#mount'), {
     qa.calls.push({ url, method, body, headers });
     if (headers['x-phantomforce-business'] !== tenant || headers.Authorization !== 'Bearer fixture-token' ||
       headers['x-phantomforce-session'] !== 'fixture-session') return Response.json({ ok: false }, { status: 403 });
-    if (url === prefix && method === 'GET') return Response.json(snapshot());
+    if (url === prefix && method === 'GET') {
+      if (qa.denyRead) return Response.json({ ok: false }, { status: 403 });
+      return Response.json(snapshot());
+    }
     if (body?.expectedVersion !== qa.version) return Response.json({ ok: false }, { status: 409 });
+    if (qa.refreshFailure?.path === url.slice(prefix.length)) {
+      const { code, status, denyRead, brandRemoved } = qa.refreshFailure;
+      qa.refreshFailure = null;
+      qa.denyRead = denyRead;
+      qa.brandRemoved = brandRemoved;
+      qa.version++;
+      return Response.json({ ok: false, code, error: 'PRIVATE_PROVIDER_DETAIL' }, { status });
+    }
     if (url === prefix + '/accounts') {
       qa.version++;
       return Response.json(snapshot());
@@ -454,6 +467,49 @@ try {
   await visit(390, true, '?readonly');
   await evaluate('flip().click()');
   await check('(!generate() || generate().hidden) && summary().textContent.includes("owners and administrators") && !summaryCalls().length', 'Read-only workspace members cannot initiate generation.');
+  for (const [path, code, width, explanation] of [
+    ['/accounts', 'METRICOOL_AUTH_REQUIRED', 390, 'sign-in needs to be renewed'],
+    ['/refresh', 'METRICOOL_SCOPE_REQUIRED', 1440, 'needs approval to read analytics'],
+  ]) {
+    await visit(width, width === 390, '?recovery=' + width);
+    const oldValues = await evaluate(`Array.from(document.querySelectorAll('.cs-growth-measure strong'), element => element.textContent)`);
+    await evaluate(`qa.refreshFailure = ${JSON.stringify({ path, code, status: 503 })}; document.querySelector('[data-cs-growth-refresh]').click()`);
+    await until('document.querySelector("[data-cs-growth-recovery]")', 'Provider recovery handoff appears after rechecking authorization.');
+    const handoff = await evaluate(`(() => {
+      const link = document.querySelector('[data-cs-growth-recovery]');
+      const destination = new URL(link.href);
+      return { label: link.textContent, analytics: destination.searchParams.get('analytics'),
+        settings: destination.searchParams.get('metricoolSettings'), hash: destination.hash,
+        providerTextVisible: document.querySelector('#mount').textContent.includes('PRIVATE_PROVIDER_DETAIL'),
+        consentStarted: qa.calls.some(row => /\\/(?:start|complete)$/.test(row.url)) };
+    })()`);
+    assert.deepEqual(handoff, { label: 'Review Metricool connection', analytics: 'metricool', settings: '1', hash: '#page/analytics',
+      providerTextVisible: false, consentStarted: false }, 'Recovery opens the exact connection settings without starting OAuth or displaying provider text.');
+    checks++;
+    await check(`document.querySelector('.cs-growth-head + .cs-growth-feedback, .cs-growth-feedback[role="status"]').textContent.includes(${JSON.stringify(explanation)})`,
+      'The dashboard explains the exact cause of the provider authorization failure.');
+    await check(`JSON.stringify(Array.from(document.querySelectorAll('.cs-growth-measure strong'), element => element.textContent)) ===
+      JSON.stringify(${JSON.stringify(oldValues)}) && qa.calls.at(-1).method === 'GET' &&
+      qa.calls.filter(row => row.url.endsWith('/refresh')).length === ${path === '/refresh' ? 1 : 0}`,
+    'The authorized saved charts remain and the provider error stops further refreshes.');
+    await capture('metricool-recovery-' + width);
+    await evaluate('document.querySelector("[data-cs-growth-refresh]").click()');
+    await until('!document.querySelector("[data-cs-growth-recovery]") && !document.querySelector("[data-cs-growth-refresh]").disabled',
+      'A verified successful refresh clears the recovery handoff.');
+  }
+  await visit(390, true, '?recovery-denied');
+  await evaluate(`qa.refreshFailure = { path: '/accounts', code: 'METRICOOL_AUTH_REQUIRED', status: 503, denyRead: true };
+    document.querySelector('[data-cs-growth-refresh]').click()`);
+  await until('!document.querySelector(".cs-growth-card") && qa.calls.at(-1).method === "GET"', 'Native denial during the recheck purges the private charts.');
+  await check('!document.querySelector("[data-cs-growth-recovery]") && !document.querySelector("#mount").textContent.includes("ChicagoShots test brand")',
+    'An expired provider grant cannot surface a recovery action when native access is lost.');
+  await visit(390, true, '?recovery-brand');
+  await evaluate(`qa.refreshFailure = { path: '/refresh', code: 'METRICOOL_BRAND_REQUIRED', status: 409, brandRemoved: true };
+    document.querySelector('[data-cs-growth-refresh]').click()`);
+  await until('document.querySelector("[data-cs-growth-recovery]") && !document.querySelector(".cs-growth-card")',
+    'The verified removed brand gives a settings handoff without its former charts.');
+  await check('qa.calls.at(-1).method === "GET" && qa.calls.filter(row => row.url.endsWith("/refresh")).length === 1',
+    'The removed brand cannot authorize a remaining provider report request.');
   assert.deepEqual(errors, [], 'No browser errors.');
   assert.deepEqual(external, [], 'Fixture browser only made loopback requests.');
   console.log(JSON.stringify({ ok: true, checks, viewports: [320, 390, 1440], syntheticOnly: true, artifacts }));

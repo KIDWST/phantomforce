@@ -1,5 +1,5 @@
-import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261213-342';
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261213-342';
+import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, metricoolRecoveryMessage, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261213-343';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261213-343';
 
 const tenant = 'client-chicagoshots';
 const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -190,7 +190,7 @@ export function mountChicagoShotsDashboard(root, options) {
   const eventTarget = options.eventTarget ?? windowObject;
   const canContactProvider = windowObject?.location?.origin === METRICOOL_APP_ORIGIN;
   let disposed = false, loading = false, denied = false, metric = 'views', progress = '', feedback = '', failedRefresh = false;
-  let social = null;
+  let social = null, recovery = null;
   const failures = new Map();
   const flipped = new Set(), queuedSummaries = new Map(), summaries = new Map();
   let reportLoad = null, summaryRunning = false;
@@ -222,7 +222,9 @@ export function mountChicagoShotsDashboard(root, options) {
       flipped.clear();
       queuedSummaries.clear();
       summaries.clear();
+      recovery = null;
     }
+    if (!next?.canManage || next.connection.pending) recovery = null;
     social = next;
     for (const [key, request] of summaries) {
       if (!canRefresh() || request.key !== reportKey(reportFor(request.network))) summaries.delete(key);
@@ -263,20 +265,26 @@ export function mountChicagoShotsDashboard(root, options) {
       ).join('') + '</div>' : '';
     const socialDetail = social?.connection.selectedBrand?.name || 'Metricool';
     const canShow = social?.connection.selectedBrand && shownNetworks.length;
+    const needsCheck = social?.connection.state === 'attention';
+    const reviewConnection = canContactProvider && social?.canManage && !social.connection.pending && (recovery || needsCheck);
+    const analyticsLink = reviewConnection
+      ? '<a class="cs-button" data-cs-growth-recovery href="?analytics=metricool&amp;metricoolSettings=1#page/analytics">Review Metricool connection</a>'
+      : '<a class="cs-button" href="?analytics=metricool#page/analytics">Metricool analytics</a>';
     const status = progress === 'accounts' ? 'Checking connected accounts…' :
-      progress ? 'Refreshing ' + channels[progress].name + '…' : feedback;
+      progress ? 'Refreshing ' + channels[progress].name + '…' :
+        feedback || (reviewConnection ? metricoolRecoveryMessage(recovery) || 'Metricool connection needs a check.' : '');
     root.innerHTML = '<div class="cs-growth-head"><div><h2>Social performance</h2><p>' + escape(socialDetail) +
       ' · Saved reports · 7-day comparisons</p></div><div class="cs-growth-actions">' +
       (denied ? '' : '<button class="cs-button" type="button" data-cs-growth-refresh' +
       (loading ? ' disabled' : '') + '>' + (canRefresh() ? 'Refresh from Metricool' : 'Check reports') + '</button>') +
-      '<a class="cs-button" href="?analytics=metricool#page/analytics">Metricool analytics</a></div></div>' + selector +
-      '<p class="cs-growth-feedback" role="status"' + (failedRefresh ? ' data-level="error"' : '') + '>' + escape(status) + '</p>' +
+      analyticsLink + '</div></div>' + selector +
+      '<p class="cs-growth-feedback" role="status"' + (failedRefresh || reviewConnection && !progress ? ' data-level="error"' : '') + '>' + escape(status) + '</p>' +
       (canShow ? '<div class="cs-growth-grid" data-metric="' + metric + '">' + shownNetworks.map(network => {
         const report = reports.get(network), projection = projections.get(network);
         const age = report ? now() - Date.parse(report.observedAt) : Infinity;
         const failure = failures.get(network);
         const freshness = progress === network && !failure ? 'refreshing'
-          : age >= 0 && age < oneDay && projection?.trends[metric]?.coverage && !failure && !failedRefresh ? 'fresh' : '';
+          : age >= 0 && age < oneDay && projection?.trends[metric]?.coverage && !failure && !failedRefresh && !reviewConnection ? 'fresh' : '';
         return card(network, report, projection, metric, {
           failure, freshness, flipped: flipped.has(network),
           ability: summaryAbility(network, report, projection), result: summaryFor(network, report),
@@ -303,6 +311,9 @@ export function mountChicagoShotsDashboard(root, options) {
     });
     if (available.includes(focused?.csGrowthMetric)) {
       root.querySelector('[data-cs-growth-metric="' + focused.csGrowthMetric + '"]')?.focus({ preventScroll: true });
+    }
+    if (focused?.csGrowthRecovery !== undefined) {
+      root.querySelector('.cs-growth-actions a')?.focus({ preventScroll: true });
     }
     const focusedCard = focused?.csGrowthFlip ?? focused?.csGrowthGenerate;
     if (Object.hasOwn(channels, focusedCard)) {
@@ -465,6 +476,9 @@ export function mountChicagoShotsDashboard(root, options) {
         onNetworkFailure(network, message) { failures.set(network, message); },
       });
       if (!current() || !result) return;
+      if (metricoolRecoveryMessage(result.blocked)) recovery = result.blocked;
+      else if (!result.error && !result.failed) recovery = null;
+      denied = [401, 403].includes(result.blocked);
       failedRefresh = Boolean(result.error);
       feedback = [result.notice, result.error].filter(Boolean).join(' ');
     } catch (error) {

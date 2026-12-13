@@ -32,12 +32,32 @@ export function createMetricoolAnalyticsService(options: { store: MetricoolStore
   }
   async function complete(actor: MetricoolActor, input: { attemptId: string; state: string; code: string }) {
     const attempt = await store.consume(actor, { attemptId: input.attemptId, state: input.state });
-    const tokens = await client.exchange({ ...attempt.oauth, code: input.code, codeVerifier: attempt.codeVerifier, beforeRequest: () => store.assertExchange(actor, attempt.lease) });
-    const saved = await store.install(actor, attempt.lease, tokens);
-    let connection = await store.connection(actor, saved.version);
-    const session = await client.connect({ accessToken: connection.tokens.accessToken, beforeRequest: () => store.assertConnection(actor, connection.lease) });
-    try { const brands = metricoolBrands(await call(session, "brands", {})); connection = await store.setBrands(actor, connection.lease, brands); }
-    finally { session.close(); }
+    const beforeRequest = () => store.assertExchange(actor, attempt.lease);
+    const exchange = () => client.exchange({ ...attempt.oauth, code: input.code, codeVerifier: attempt.codeVerifier, beforeRequest });
+    if (attempt.reconnect) {
+      try {
+        const tokens = await exchange();
+        // Prove brand access with the new grant before replacing either the old
+        // connection or its reports. Every provider step checks the consumed attempt.
+        const session = await client.connect({ accessToken: tokens.accessToken, beforeRequest });
+        let brands: ReturnType<typeof metricoolBrands>;
+        try { brands = metricoolBrands(await call(session, "brands", {})); }
+        finally { session.close(); }
+        await store.install(actor, attempt.lease, tokens, brands);
+      } catch (error) {
+        // A failed attempt stops showing as active, while its consumed state
+        // remains on disk. A newer attempt or disconnect invalidates this lease.
+        await store.expireExchange(actor, attempt.lease);
+        throw error;
+      }
+    } else {
+      const saved = await store.install(actor, attempt.lease, await exchange());
+      const connection = await store.connection(actor, saved.version);
+      // First-time connections can retry inventory after consent has succeeded.
+      const session = await client.connect({ accessToken: connection.tokens.accessToken, beforeRequest: () => store.assertConnection(actor, connection.lease) });
+      try { await store.setBrands(actor, connection.lease, metricoolBrands(await call(session, "brands", {}))); }
+      finally { session.close(); }
+    }
     return status(actor);
   }
   async function select(actor: MetricoolActor, expectedVersion: number, brandId: string) {
@@ -63,12 +83,12 @@ export function createMetricoolAnalyticsService(options: { store: MetricoolStore
   }
   async function refresh(actor: MetricoolActor, expectedVersion: number, network: MetricoolNetwork) {
     let connection = await credentials(actor, expectedVersion);
-    if (!connection.selectedBrand) throw new MetricoolStoreError("METRICOOL_INPUT", 400);
+    if (!connection.selectedBrand) throw new MetricoolStoreError("METRICOOL_BRAND_REQUIRED", 409);
     const session = await client.connect({ accessToken: connection.tokens.accessToken, beforeRequest: () => store.assertConnection(actor, connection.lease) });
     try {
       const brands = metricoolBrands(await call(session, "brands", {}));
       connection = await store.setBrands(actor, connection.lease, brands);
-      if (!connection.selectedBrand) throw new MetricoolStoreError("METRICOOL_AUTH_REQUIRED");
+      if (!connection.selectedBrand) throw new MetricoolStoreError("METRICOOL_BRAND_REQUIRED", 409);
       if (connection.selectedBrand.networks && !connection.selectedBrand.networks.includes(network)) throw new MetricoolStoreError("METRICOOL_NETWORK_NOT_CONNECTED", 400);
       const available = await call(session, "available_metrics", { network, connector: "evolution" });
       const fields = metricoolFields(available, network), metricIds = fields.map(field => field.id), period = metricoolPeriod(now(), connection.selectedBrand.timezone || "UTC");

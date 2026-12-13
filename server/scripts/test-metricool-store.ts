@@ -121,6 +121,45 @@ async function rewriteFixture(root: string, mutate: (document: ReturnType<typeof
   const start = await f.store.start(actor, { expectedVersion: disconnected.version, oauth }), exchange = await f.store.consume(actor, { attemptId: start.attemptId, state: start.state }), newStatus = await f.store.install(actor, exchange.lease, tokens());
   check(newStatus.connection?.epoch !== status.connection?.epoch && newStatus.connection?.connectionId !== status.connection?.connectionId, "New authorization has a new disconnect epoch and connection identity");
 }
+
+{
+  let time = instant;
+  const f = await fixture({ now: () => time }), initial = await installed(f);
+  const brand = { id: "verified-brand", name: "ChicagoShots" };
+  const inventory = await f.store.setBrands(actor, initial.connection.lease, [brand]);
+  const selected = await f.store.selectBrand(actor, inventory.lease, brand.id);
+  const connection = await f.store.connection(actor, selected.version);
+  const report = {
+    brandId: brand.id, network: "instagram", from: "2026-12-01", to: "2026-12-02",
+    metricIds: ["IGEV05"], result: { value: 0 }, observedAt: "2026-12-03T12:00:00.000Z",
+  };
+  await f.store.storeArtifact(actor, connection.lease, report);
+  async function reconnect() {
+    const current = await f.store.status(actor), pending = await f.store.start(actor, { expectedVersion: current.version, oauth });
+    return f.store.consume(actor, { attemptId: pending.attemptId, state: pending.state });
+  }
+
+  const expired = await reconnect();
+  check(expired.reconnect, "The consumed attempt identifies an existing selected brand under its exchange lease.");
+  await rejects(f.store.install(actor, expired.lease, tokens()), "METRICOOL_INPUT", "An existing brand cannot be replaced before checking the new grant's inventory.");
+  time += 120001;
+  await rejects(f.store.install(actor, expired.lease, tokens(), [brand]), "METRICOOL_CONFLICT", "Expired exchange leases cannot install previously fetched inventory.");
+  await rejects(f.store.expireExchange(actor, expired.lease), "METRICOOL_CONFLICT", "Expired exchange leases cannot publish pending cleanup.");
+  check(JSON.stringify(await f.store.artifact(actor)) === JSON.stringify(report), "Rejection leaves the original report and its saved date intact.");
+
+  const retained = await reconnect();
+  const renewed = await f.store.install(actor, retained.lease, tokens(), [brand]);
+  check(renewed.connection?.selectedBrand?.id === brand.id && renewed.connection.selectedBrand.networks === undefined, "A verified exact-brand reconnection preserves the selection without inventing network inventory.");
+  check(JSON.stringify(await f.store.artifact(actor)) === JSON.stringify(report), "An exact verified brand still owns its historical report when network inventory is unknown.");
+  check(renewed.pending === null && renewed.connection?.epoch !== initial.status.connection?.epoch, "New consent rotates the custody epoch in the same write.");
+  await rejects(f.store.expireExchange(actor, retained.lease), "METRICOOL_CONFLICT", "Cleanup cannot alter an already completed authorization.");
+
+  const changed = await reconnect();
+  const otherBrand = { ...brand, id: "different-brand" };
+  const changedStatus = await f.store.install(actor, changed.lease, tokens(), [otherBrand]);
+  check(changedStatus.connection?.selectedBrand === null && changedStatus.connection.brandCount === 1, "A similarly named new brand requires an explicit selection.");
+  check((await f.store.artifacts(actor)).artifacts.length === 0 && await f.store.artifact(actor) === null, "A nonmatching new grant cannot retain old brand artifacts.");
+}
 {
   const f = await fixture(), { status } = await installed(f); const before = await readFile(file(f.root));
   let revoke = false;

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
-import { createMetricoolAnalyticsClient, createMetricoolPopupFlow, parseMetricoolAnalytics, renderMetricoolAnalytics as mountMetricoolAnalytics } from '../app/js/metricool-analytics.js';
+import { createMetricoolAnalyticsClient, createMetricoolPopupFlow, parseMetricoolAnalytics, refreshMetricoolReports, renderMetricoolAnalytics as mountMetricoolAnalytics } from '../app/js/metricool-analytics.js';
 // Manual-command regressions explicitly control hydration. Separate default-on
 // cases below exercise the production first-load behavior and its scope fence.
 const renderMetricoolAnalytics = (root, options) => mountMetricoolAnalytics(root, { initialView: 'overview', hydrateOnOpen: false, ...options });
@@ -102,6 +102,47 @@ for (const name of ['pf:business-switch-start', 'pf:session-change', 'pagehide']
 for (const status of [401, 403, 409, 500, 503]) {
   const f = fixture(async () => response({ error: 'PRIVATE_PROVIDER_SECRET' }, status)); await rejects(f.client.load(), error => !error.message.includes('PRIVATE_') && ([401, 403, 409].includes(status) ? error.status === status : true));
   equal(f.invalidated, [401, 403].includes(status) ? 1 : 0); f.client.destroy();
+}
+const recoveryCodes = ['METRICOOL_AUTH_REQUIRED', 'METRICOOL_SCOPE_REQUIRED'];
+const providerFailure = (code, status = 503) => Response.json({ ok: false, code, error: 'PRIVATE_PROVIDER_DETAIL' }, { status });
+for (const code of recoveryCodes) {
+  const f = fixture(async () => providerFailure(code));
+  for (const operation of [
+    () => f.client.accounts(4),
+    () => f.client.refresh(4, 'instagram'),
+    () => f.client.complete({ attemptId: 'A'.repeat(43), state: 'S'.repeat(43), code: 'synthetic-one-use-code' }),
+  ]) {
+    await rejects(operation(), error => error.status === 503 && error.code === code && !error.message.includes('PRIVATE_PROVIDER_DETAIL'));
+  }
+  check(f.client.active() && f.invalidated === 0, 'Provider recovery status does not revoke the native login');
+  f.client.destroy();
+}
+{
+  const code = 'METRICOOL_BRAND_REQUIRED';
+  const f = fixture(async () => providerFailure(code, 409));
+  await rejects(f.client.refresh(4, 'instagram'), error => error.status === 409 && error.code === code && !error.message.includes('PRIVATE_PROVIDER_DETAIL'));
+  f.client.destroy();
+}
+for (const failure of [
+  () => providerFailure('METRICOOL_UNAVAILABLE'),
+  () => providerFailure('METRICOOL_AUTH_REQUIRED', 500),
+  () => providerFailure('METRICOOL_AUTH_REQUIRED', 409),
+  () => providerFailure('METRICOOL_BRAND_REQUIRED', 503),
+  () => Response.json({ ok: true, code: 'METRICOOL_AUTH_REQUIRED' }, { status: 503 }),
+  () => new Response('{"ok":false,"code":"METRICOOL_AUTH_REQUIRED"}', { status: 503, headers: { 'content-type': 'text/plain' } }),
+  () => new Response('{"ok":false,"code":"METRICOOL_AUTH_REQUIRED"', { status: 503, headers: { 'content-type': 'application/json' } }),
+  () => Response.json({ ok: false, code: 'METRICOOL_AUTH_REQUIRED', error: 'x'.repeat(1024 * 1024 + 1) }, { status: 503 }),
+]) {
+  const f = fixture(async () => failure());
+  await rejects(f.client.accounts(4), error => ![...recoveryCodes, 'METRICOOL_BRAND_REQUIRED'].includes(error.code));
+  check(f.client.active(), 'Unrecognized provider failures retain no recovery code and do not revoke the session');
+  f.client.destroy();
+}
+for (const status of [401, 403]) {
+  const f = fixture(async () => providerFailure('METRICOOL_AUTH_REQUIRED', status));
+  await rejects(f.client.accounts(4), error => error.status === status && !recoveryCodes.includes(error.code));
+  check(!f.client.active() && f.invalidated === 1, 'Native authority denial remains terminal even if the response body mimics a provider failure');
+  f.client.destroy();
 }
 {
   const f = fixture(async () => response(view('authorized'))); await f.client.complete({ attemptId: 'A'.repeat(43), state: 'S'.repeat(43), code: 'C'.repeat(8192) }); equal(JSON.parse(f.calls[0].options.body).code.length, 8192, 'Native completion accepts the same bounded code size as the callback and server'); f.client.destroy();
@@ -249,6 +290,40 @@ function multi() {
   const value = ready('facebook'); value.connection.version = 10; delete value.connection.networks;
   value.reports = ['instagram', 'facebook'].map(network => ({ ...report(network), rows: [[network + ' saved private row', 0, null]] }));
   value.report = value.reports.at(-1); return value;
+}
+for (const [endpoint, code] of [['accounts', recoveryCodes[0]], ['refresh', recoveryCodes[1]]]) {
+  const previous = multi();
+  const current = structuredClone(previous);
+  current.connection.networks = ['instagram', 'facebook', 'youtube'];
+  current.connection.version++;
+  const f = fixture(async (url, options) => {
+    if (options.method === 'GET' || endpoint !== 'accounts' && url.endsWith('/accounts')) return Response.json(current);
+    return providerFailure(code);
+  });
+  const sightings = [];
+  const result = await refreshMetricoolReports(f.client, parseMetricoolAnalytics(previous), { onUpdate(value) { sightings.push(value); } });
+  const calls = f.calls.map(call => call.url.split('/').at(-1));
+  equal(calls, endpoint === 'accounts' ? ['accounts', 'metricool'] : ['accounts', 'refresh', 'metricool'],
+    'Provider authorization failure stops the batch after one current native read');
+  check(result.blocked === code && f.client.active(), 'The provider failure classification remains distinct from native authorization');
+  equal(sightings.at(-1)?.reports.map(row => row.rows[0][0]), ['instagram saved private row', 'facebook saved private row'],
+    'The native recheck keeps only the currently authorized saved charts');
+  f.client.destroy();
+}
+for (const recheck of ['read-only', 'different-brand']) {
+  const previous = multi();
+  const latest = recheck === 'read-only'
+    ? { ...previous, canManage: false }
+    : view('authorized', { selectedBrand: brands[1], version: 11, networks: [] });
+  const updates = [];
+  const f = fixture(async (_url, options) => options.method === 'GET' ? Response.json(latest) : providerFailure(recoveryCodes[0]));
+  const result = await refreshMetricoolReports(f.client, parseMetricoolAnalytics(previous), { onUpdate(value) { updates.push(value); } });
+  check(!recoveryCodes.includes(result.blocked) && f.calls.length === 2,
+    'A previously failed provider grant does not authorize recovery under a changed brand or write entitlement');
+  equal(updates.at(-1)?.connection.selectedBrand?.id, latest.connection.selectedBrand.id);
+  equal(updates.at(-1)?.reports.length, recheck === 'read-only' ? 2 : 0,
+    'A changed native scope displays only the latest authorized snapshot');
+  f.client.destroy();
 }
 for (const dated of [true, false]) {
   const root = dom(), w = new FakeWindow(), payload = ready();

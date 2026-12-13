@@ -40,7 +40,17 @@ declare const leaseBrand: unique symbol;
 export type MetricoolLease = Readonly<{ [leaseBrand]: true }>;
 export type MetricoolViewFence = Readonly<{ assertCurrent: () => void }>;
 export type MetricoolStoreOptions = { root?: string; authorize: (actor: Readonly<MetricoolActor>, operation: MetricoolOperation) => boolean | Promise<boolean>; encryption?: () => { secret: string; keyId: string } | Promise<{ secret: string; keyId: string }>; now?: () => number };
-export class MetricoolStoreError extends Error { constructor(public readonly code: string, public readonly statusCode = 503) { super(code === "METRICOOL_CONFLICT" ? "The Metricool connection changed. Refresh before continuing." : code === "METRICOOL_AUTHORITY" ? "Current ChicagoShots owner authorization is required." : "Private Metricool connection data could not be verified. Saved data was preserved."); this.name = "MetricoolStoreError"; } }
+const storeErrorMessages: Readonly<Record<string, string>> = Object.freeze({
+  METRICOOL_CONFLICT: "The Metricool connection changed. Refresh before continuing.",
+  METRICOOL_AUTHORITY: "Current ChicagoShots owner authorization is required.",
+  METRICOOL_BRAND_REQUIRED: "Choose your Metricool brand before refreshing reports.",
+});
+export class MetricoolStoreError extends Error {
+  constructor(public readonly code: string, public readonly statusCode = 503) {
+    super(Object.hasOwn(storeErrorMessages, code) ? storeErrorMessages[code] : "Private Metricool connection data could not be verified. Saved data was preserved.");
+    this.name = "MetricoolStoreError";
+  }
+}
 const fail = (code = "METRICOOL_STORAGE", status = 503): never => { throw new MetricoolStoreError(code, status); };
 const hash = (value: string | Uint8Array) => createHash("sha256").update(value).digest("hex"), random = () => randomBytes(32).toString("base64url"), maximum = 4 * 1024 * 1024;
 const samePath = (a: string, b: string) => process.platform === "win32" ? resolve(a).toLowerCase() === resolve(b).toLowerCase() : resolve(a) === resolve(b);
@@ -170,18 +180,60 @@ export function createMetricoolStore(options: MetricoolStoreOptions) {
     queues.set(path, running); try { return await running; } catch (error) { if (error instanceof MetricoolStoreError) throw error; return fail(); } finally { if (queues.get(path) === running) queues.delete(path); }
   }
   const expect = (doc: Document, version: number) => { if (!Number.isSafeInteger(version) || version !== doc.version) fail("METRICOOL_CONFLICT", 409); };
+  function checkedBrands(input: MetricoolBrand[]) {
+    const brands = checked(z.array(brandSchema).max(100), input);
+    if (new Set(brands.map(brand => brand.id)).size !== brands.length) fail("METRICOOL_INPUT", 400);
+    return brands;
+  }
   return {
     status: (actor: MetricoolActor) => transaction(actor, "read", ({ doc }) => metadata(doc)),
     prepareViewFence: (actor: MetricoolActor, expectedVersion: number) => transaction(actor, "read", ({ doc, viewFence }) => { expect(doc, expectedVersion); return viewFence(); }),
     brands: (actor: MetricoolActor) => transaction(actor, "read", ({ doc }) => ({ version: doc.version, brands: structuredClone(doc.connection?.brands || []), selectedBrand: structuredClone(doc.connection?.brands.find(brand => brand.id === doc.connection?.selectedBrandId) || null) })),
     async start(actor: MetricoolActor, input: { expectedVersion: number; oauth: MetricoolOAuthContext }) { const fields = checked(z.object({ expectedVersion: z.number().int().nonnegative().safe(), oauth: oauthSchema }).strict(), input); return transaction(actor, "start", async ({ actor, doc, save }) => { expect(doc, fields.expectedVersion); const state = random(), verifier = randomBytes(48).toString("base64url"), attemptId = random(), expiresAt = now() + 600000; const next = await save({ ...doc, pending: { attemptId, sessionId: actor.authSessionId, stateDigest: hash(state), verifier, oauth: fields.oauth, phase: "pending", expiresAt } }); return { attemptId, state, codeChallenge: createHash("sha256").update(verifier).digest("base64url"), expiresAt, version: next.version }; }); },
-    async consume(actor: MetricoolActor, input: { attemptId: string; state: string }) { const fields = checked(z.object({ attemptId: opaque, state: opaque }).strict(), input); return transaction(actor, "consume", async ({ actor, doc, save }) => { const pending = doc.pending; if (!pending || pending.attemptId !== fields.attemptId || pending.stateDigest !== hash(fields.state) || pending.sessionId !== actor.authSessionId || pending.phase !== "pending" || now() >= pending.expiresAt) return fail("METRICOOL_CONFLICT", 409); const next = await save({ ...doc, pending: { ...pending, phase: "exchanging" } }); return { lease: issue(actor, next, "exchange"), oauth: structuredClone(pending.oauth), codeVerifier: pending.verifier }; }); },
+    async consume(actor: MetricoolActor, input: { attemptId: string; state: string }) {
+      const fields = checked(z.object({ attemptId: opaque, state: opaque }).strict(), input);
+      return transaction(actor, "consume", async ({ actor, doc, save }) => {
+        const pending = doc.pending;
+        if (!pending || pending.attemptId !== fields.attemptId || pending.stateDigest !== hash(fields.state)
+          || pending.sessionId !== actor.authSessionId || pending.phase !== "pending" || now() >= pending.expiresAt) return fail("METRICOOL_CONFLICT", 409);
+        const next = await save({ ...doc, pending: { ...pending, phase: "exchanging" } });
+        return {
+          lease: issue(actor, next, "exchange"), oauth: structuredClone(pending.oauth), codeVerifier: pending.verifier,
+          reconnect: Boolean(next.connection?.selectedBrandId),
+        };
+      });
+    },
     assertExchange: (actor: MetricoolActor, lease: MetricoolLease) => transaction(actor, "consume", ({ actor, doc }) => { assertLease(lease, actor, doc, "exchange"); }),
-    async install(actor: MetricoolActor, lease: MetricoolLease, input: MetricoolTokens) { const tokens = checked(tokenSchema, input); return transaction(actor, "install", async ({ actor, doc, save }) => { assertLease(lease, actor, doc, "exchange"); if (tokens.expiresAt <= now()) fail("METRICOOL_INPUT", 400); const at = new Date(now()).toISOString(); const next = await save({ ...doc, epoch: random(), pending: null, connection: { connectionId: random(), oauth: doc.pending!.oauth, tokens, createdAt: at, updatedAt: at, brands: [], selectedBrandId: null, artifact: null } }); return metadata(next); }); },
+    expireExchange: (actor: MetricoolActor, lease: MetricoolLease) => transaction(actor, "consume", async ({ actor, doc, save }) => {
+      assertLease(lease, actor, doc, "exchange");
+      await save({ ...doc, pending: { ...doc.pending!, expiresAt: now() } });
+    }),
+    async install(actor: MetricoolActor, lease: MetricoolLease, input: MetricoolTokens, verifiedBrands?: MetricoolBrand[]) {
+      const tokens = checked(tokenSchema, input), brands = verifiedBrands === undefined ? [] : checkedBrands(verifiedBrands);
+      return transaction(actor, "install", async ({ actor, doc, save }) => {
+        assertLease(lease, actor, doc, "exchange");
+        const installedAt = now();
+        if (tokens.expiresAt <= installedAt || (doc.connection?.selectedBrandId && verifiedBrands === undefined)) fail("METRICOOL_INPUT", 400);
+        const at = new Date(installedAt).toISOString();
+        const selectedBrand = brands.find(brand => brand.id === doc.connection?.selectedBrandId);
+        const networkInventory = selectedBrand?.networks;
+        // The new grant must independently confirm the exact selected brand.
+        // Unknown network inventory does not assert that an archived network is connected.
+        const [artifact, ...artifacts] = selectedBrand
+          ? allArtifacts(doc.connection).filter(report => !networkInventory || networkInventory.some(network => network === report.network))
+          : [];
+        const next = await save({ ...doc, epoch: random(), pending: null, connection: {
+          connectionId: random(), oauth: doc.pending!.oauth, tokens, createdAt: at, updatedAt: at,
+          brands, selectedBrandId: selectedBrand?.id ?? null, artifact: artifact ?? null,
+          ...(artifacts.length ? { artifacts } : {}),
+        } });
+        return metadata(next);
+      });
+    },
     connection: (actor: MetricoolActor, expectedVersion: number) => transaction(actor, "provider", ({ actor, doc }) => { expect(doc, expectedVersion); return privateConnection(actor, doc); }),
     assertConnection: (actor: MetricoolActor, lease: MetricoolLease) => transaction(actor, "provider", ({ actor, doc }) => { assertLease(lease, actor, doc, "connection"); }),
     async refresh(actor: MetricoolActor, lease: MetricoolLease, input: MetricoolTokens) { const tokens = checked(tokenSchema, input); return transaction(actor, "refresh", async ({ actor, doc, save }) => { assertLease(lease, actor, doc, "connection"); if (tokens.expiresAt <= now()) fail("METRICOOL_INPUT", 400); const retained = { ...tokens, ...(tokens.refreshToken || !doc.connection!.tokens.refreshToken ? {} : { refreshToken: doc.connection!.tokens.refreshToken }) }; const next = await save({ ...doc, connection: { ...doc.connection!, tokens: retained, updatedAt: new Date(now()).toISOString() } }); return privateConnection(actor, next); }); },
-    async setBrands(actor: MetricoolActor, lease: MetricoolLease, input: MetricoolBrand[]) { const brands = checked(z.array(brandSchema).max(100), input); if (new Set(brands.map(brand => brand.id)).size !== brands.length) fail("METRICOOL_INPUT", 400); return transaction(actor, "brands", async ({ actor, doc, save }) => { assertLease(lease, actor, doc, "connection"); const selectedBrandId = brands.some(brand => brand.id === doc.connection!.selectedBrandId) ? doc.connection!.selectedBrandId : null; const next = await save({ ...doc, connection: { ...doc.connection!, brands, selectedBrandId, artifact: selectedBrandId ? doc.connection!.artifact : null, ...(selectedBrandId ? {} : { artifacts: [] }), updatedAt: new Date(now()).toISOString() } }); return privateConnection(actor, next); }); },
+    async setBrands(actor: MetricoolActor, lease: MetricoolLease, input: MetricoolBrand[]) { const brands = checkedBrands(input); return transaction(actor, "brands", async ({ actor, doc, save }) => { assertLease(lease, actor, doc, "connection"); const selectedBrandId = brands.some(brand => brand.id === doc.connection!.selectedBrandId) ? doc.connection!.selectedBrandId : null; const next = await save({ ...doc, connection: { ...doc.connection!, brands, selectedBrandId, artifact: selectedBrandId ? doc.connection!.artifact : null, ...(selectedBrandId ? {} : { artifacts: [] }), updatedAt: new Date(now()).toISOString() } }); return privateConnection(actor, next); }); },
     async selectBrand(actor: MetricoolActor, lease: MetricoolLease, rawId: string) { const brandId = checked(text(180), rawId); return transaction(actor, "select", async ({ actor, doc, save }) => { assertLease(lease, actor, doc, "connection"); if (!doc.connection!.brands.some(brand => brand.id === brandId)) fail("METRICOOL_INPUT", 400); if (doc.connection!.selectedBrandId === brandId) return metadata(doc); return metadata(await save({ ...doc, connection: { ...doc.connection!, selectedBrandId: brandId, artifact: null, artifacts: [], updatedAt: new Date(now()).toISOString() } })); }); },
     async storeArtifact(actor: MetricoolActor, lease: MetricoolLease, input: MetricoolArtifact) { const artifact = checked(artifactSchema, input); validateArtifact(artifact); if (!networks.includes(artifact.network as typeof networks[number])) return fail("METRICOOL_INPUT", 400); return transaction(actor, "artifact", async ({ actor, doc, save }) => { assertLease(lease, actor, doc, "connection"); if (doc.connection!.selectedBrandId !== artifact.brandId) fail("METRICOOL_CONFLICT", 409); const archived = allArtifacts(doc.connection).filter(report => report.network !== artifact.network); return metadata(await save({ ...doc, connection: { ...doc.connection!, artifact, artifacts: archived, updatedAt: new Date(now()).toISOString() } })); }); },
     artifact: (actor: MetricoolActor) => transaction(actor, "read", ({ doc }) => structuredClone(doc.connection?.artifact || null)),

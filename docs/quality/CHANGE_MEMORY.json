@@ -4,6 +4,29 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-metricool-connection-recovery",
+      "status": "active",
+      "title": "ChicagoShots Studio makes failed report refreshes actionable",
+      "ownerDecision": "ChicagoShots Studio should continue to show usable, real reports and give a direct way to restore an interrupted connection.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/metricool-analytics.js",
+          "pattern": "async function recoveryCode[\\s\\S]*readJson\\(response, 4096\\)[\\s\\S]*function showRecovery[\\s\\S]*await recheck\\(\\)[\\s\\S]*showRecovery\\(failure\\)",
+          "description": "Only fixed provider recovery codes influence the UI, and the batch rereads authorized records before retaining them."
+        },
+        {
+          "file": "app/js/chicagoshots-dashboard.js",
+          "pattern": "data-cs-growth-recovery href=\"\\?analytics=metricool&amp;metricoolSettings=1#page/analytics\"",
+          "description": "Studio opens the existing Metricool connection settings from a verified recovery state."
+        },
+        {
+          "file": "server/src/connectors/metricool-analytics-service.ts",
+          "pattern": "if \\(attempt\\.reconnect\\)[\\s\\S]*client\\.connect\\(\\{ accessToken: tokens\\.accessToken, beforeRequest \\}\\)[\\s\\S]*store\\.install\\(actor, attempt\\.lease, tokens, brands\\)",
+          "description": "Reconnect verifies current brand inventory under the exact consent attempt before updating the saved connection."
+        }
+      ]
+    },
+    {
       "id": "chicagoshots-studio-dated-social-metrics",
       "status": "active",
       "title": "ChicagoShots Studio shows measured social values and analyzes the selected series",

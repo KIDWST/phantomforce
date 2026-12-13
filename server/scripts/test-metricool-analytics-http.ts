@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import Fastify from "fastify";
 import type { AccessSession } from "../src/access/session.js";
 import { registerMetricoolAnalyticsRoutes } from "../src/business-workspaces/metricool-routes.js";
-import { METRICOOL_MCP_CALLBACK_URI, createMetricoolMcpClient, MetricoolMcpError, type MetricoolReadTool } from "../src/connectors/metricool-mcp-client.js";
+import { METRICOOL_MCP_CALLBACK_URI, createMetricoolMcpClient, MetricoolMcpError, type MetricoolMcpCode, type MetricoolReadTool } from "../src/connectors/metricool-mcp-client.js";
 import { parseMetricoolAnalytics } from "../../app/js/metricool-analytics.js";
 import { metricoolSummaryEvidence } from "../src/connectors/metricool-summary.js";
 
@@ -58,7 +58,12 @@ assert.deepEqual(metricoolSummaryEvidence("facebook", facebookWithViews).map(row
 
 const root = await mkdtemp(join(tmpdir(), "phantomforce-metricool-http-")), at = Date.parse("2026-12-03T18:00:00Z");
 let role: "owner" | "member" = "owner", live = true, sessionId = "synthetic-metricool-session-one", legacy = false, entitlement = true, revokeAfterData = false;
-let calls = 0, challenge = "", savedArguments: Record<string, unknown> = {}, closes = 0, failBrandsOnce = false, failYoutube = false;
+let calls = 0, challenge = "", savedArguments: Record<string, unknown> = {}, closes = 0, failYoutube = false;
+let brandFailure: MetricoolMcpCode | null = null, exchangeFailure: MetricoolMcpCode | null = null;
+let issuedAccess = "fixture-access-private", inventoryAccess = "";
+const defaultBrand = { id: 42, label: "ChicagoShots", timezone: "America/Chicago", networksData: { instagramData: "synthetic-ig", facebookData: "synthetic-fb", youtubeData: "synthetic-yt" } };
+let brandInventory: Array<{ id: number; label: string; timezone: string; networksData?: Record<string, string> }> = [defaultBrand];
+let inventoryEntered: (() => void) | undefined, waitForInventory: Promise<void> | undefined;
 const owner = (): AccessSession => ({ id: legacy ? "admin-jordan" : "db:" + sessionId, userId: "synthetic-metricool-owner", authSessionId: sessionId, label: "Synthetic owner", role: "client", canManageAccess: false, memberships: [{ orgId: "client-chicagoshots", orgName: "ChicagoShots", role }] });
 const tools: MetricoolReadTool[] = [
   { name: "get_brands", semantic: "brands", inputSchema: { type: "object", properties: {}, required: [] } },
@@ -68,15 +73,26 @@ const tools: MetricoolReadTool[] = [
 const client = {
   async register(input: { redirectUri: string; beforeRequest?: () => Promise<void> }) { await input.beforeRequest?.(); calls++; assert.equal(input.redirectUri, METRICOOL_MCP_CALLBACK_URI); return { clientId: "synthetic-public-client", redirectUri: input.redirectUri, clientName: "Synthetic" }; },
   authorization(input: { state: string; codeChallenge: string }) { challenge = input.codeChallenge; return { authorizationUrl: "https://app.metricool.com/oauth/authorize?state=" + input.state }; },
-  async exchange(input: { codeVerifier: string; beforeRequest?: () => Promise<void> }) { await input.beforeRequest?.(); calls++; assert.equal(createHash("sha256").update(input.codeVerifier).digest("base64url"), challenge); return { accessToken: "fixture-access-private", refreshToken: "fixture-refresh-private", expiresAt: at + 3600000, tokenType: "Bearer", scopes: ["mcp:read"] }; },
+  async exchange(input: { codeVerifier: string; beforeRequest?: () => Promise<void> }) {
+    await input.beforeRequest?.(); calls++;
+    assert.equal(createHash("sha256").update(input.codeVerifier).digest("base64url"), challenge);
+    if (exchangeFailure) throw new MetricoolMcpError(exchangeFailure);
+    return { accessToken: issuedAccess, refreshToken: "fixture-refresh-private", expiresAt: at + 3600000, tokenType: "Bearer", scopes: ["mcp:read"] };
+  },
   async refresh() { throw Error("Unused refresh must not run"); },
-  async connect(input: { beforeRequest?: () => Promise<void> }) {
+  async connect(input: { accessToken: string; beforeRequest?: () => Promise<void> }) {
     await input.beforeRequest?.(); calls++;
     return {
       async listReadTools() { await input.beforeRequest?.(); return tools; },
       async callReadTool(request: { name: string; arguments: Record<string, unknown> }) {
         await input.beforeRequest?.(); calls++;
-        if (request.name === "get_brands") { if (failBrandsOnce) { failBrandsOnce = false; throw new MetricoolMcpError("METRICOOL_UNAVAILABLE"); } return { content: [], structuredContent: { data: [{ id: 42, label: "ChicagoShots", timezone: "America/Chicago", networksData: { instagramData: "synthetic-ig", facebookData: "synthetic-fb", youtubeData: "synthetic-yt" } }] } }; }
+        if (request.name === "get_brands") {
+          inventoryAccess = input.accessToken;
+          inventoryEntered?.();
+          await waitForInventory;
+          if (brandFailure) throw new MetricoolMcpError(brandFailure);
+          return { content: [], structuredContent: { data: brandInventory } };
+        }
         if (request.name === "get_available_metrics") { const network = String(request.arguments.network), prefix = ({ instagram: "IG", facebook: "FB", youtube: "YT" } as Record<string, string>)[network]; assert(prefix); return { content: [], structuredContent: [
           { fieldId: prefix + "EV01", metricLabel: "Followers", metricName: "followers", network, dataAggregation: "LAST" },
           { fieldId: prefix + "EV05", metricLabel: "Views", metricName: "views", network, dataAggregation: "SUM" },
@@ -167,6 +183,10 @@ assert.equal(response.statusCode, 200, response.body); let body = response.json(
 assert.equal(body.connection.state, "authorized"); assert.equal(body.connection.selectedBrand, null); assert.deepEqual(body.connection.brands, [{ id: "42", name: "ChicagoShots" }]);
 const afterConnect = calls;
 assert.equal((await post("/complete", { attemptId: pending.attemptId, state: pending.state, code: "synthetic-one-use-code" })).statusCode, 409); assert.equal(calls, afterConnect);
+const chooseBrand = await post("/refresh", { expectedVersion: body.connection.version, network: "instagram" });
+assert.equal(chooseBrand.statusCode, 409);
+assert.equal(chooseBrand.json().code, "METRICOOL_BRAND_REQUIRED");
+assert.equal(calls, afterConnect);
 assert.equal((await post("/select", { expectedVersion: body.connection.version, brandId: "99" })).statusCode, 400);
 response = await post("/select", { expectedVersion: body.connection.version, brandId: "42" }); assert.equal(response.statusCode, 200); body = response.json();
 assert.deepEqual(body.connection.networks, ["instagram", "facebook", "youtube"]);
@@ -309,12 +329,104 @@ revokeAfterData = true; response = await post("/refresh", { expectedVersion: bod
 live = true; revokeAfterData = false; response = await get(); assert.equal(response.statusCode, 200); body = response.json();
 assert.deepEqual(body.reports.find((report: { network: string }) => report.network === "instagram")?.rows,
   [["2026-12-01", null, null, null], ["2026-12-02", 0, 2, 0]], "Failed refresh preserves the saved Instagram report.");
-response = await post("/disconnect", { expectedVersion: body.connection.version }); assert.equal(response.statusCode, 200); body = response.json(); assert.equal(body.connection.state, "disconnected"); assert.equal(body.report, null); assert.deepEqual(body.reports, []); assert.deepEqual(body.connection.brands, []);
+
+const savedReports = structuredClone(body.reports);
+async function beginReconnect() {
+  const current = (await get()).json();
+  const begin = await post("/start", { expectedVersion: current.connection.version });
+  assert.equal(begin.statusCode, 200, begin.body);
+  const { state, attemptId } = begin.json();
+  return { state, attemptId, code: "synthetic-reconnect-code" };
+}
+
+brandFailure = "METRICOOL_AUTH_REQUIRED";
+const needsReconnect = await post("/accounts", { expectedVersion: body.connection.version });
+assert.equal(needsReconnect.statusCode, 503);
+assert.equal(needsReconnect.json().code, "METRICOOL_AUTH_REQUIRED", "Provider denial is distinct from native access denial.");
+brandFailure = null;
+
+const missingScopeAttempt = await beginReconnect();
+body = (await get()).json();
+assert.equal(body.connection.pending, true);
+assert.deepEqual(body.reports, savedReports, "Starting consent retains the previously authorized reports.");
+exchangeFailure = "METRICOOL_SCOPE_REQUIRED";
+const missingScope = await post("/complete", missingScopeAttempt);
+exchangeFailure = null;
+assert.equal(missingScope.statusCode, 503);
+assert.equal(missingScope.json().code, "METRICOOL_SCOPE_REQUIRED");
+body = (await get()).json();
+assert.equal(body.connection.pending, false);
+assert.deepEqual(body.reports, savedReports, "A failed OAuth exchange leaves the prior reports available.");
+assert.equal((await post("/complete", missingScopeAttempt)).statusCode, 409, "A failed reconnect code cannot be replayed.");
+
+const failedInventoryAttempt = await beginReconnect();
+brandFailure = "METRICOOL_UNAVAILABLE";
+const failedInventory = await post("/complete", failedInventoryAttempt);
+brandFailure = null;
+assert.equal(failedInventory.statusCode, 503);
+body = (await get()).json();
+assert.equal(body.connection.pending, false);
+assert.equal(body.connection.selectedBrand.id, "42");
+assert.deepEqual(body.reports, savedReports, "A new grant with unverified inventory cannot replace saved reports.");
+
+const reconnect = await beginReconnect();
+brandInventory = [{ ...defaultBrand, networksData: { instagramData: "synthetic-ig" } }];
+issuedAccess = "synthetic-reconnected-access";
+response = await post("/complete", reconnect);
+assert.equal(response.statusCode, 200, response.body);
+assert.equal(inventoryAccess, issuedAccess, "Brand membership is verified with the replacement token, not the old grant.");
+assert(!response.body.includes(issuedAccess));
+body = response.json();
+assert.equal(body.connection.pending, false);
+assert.equal(body.connection.selectedBrand.id, "42");
+assert.deepEqual(body.connection.networks, ["instagram"]);
+assert.deepEqual(body.reports, [savedReports[0]], "Exact-brand reconnection retains only reports still authorized by explicit network inventory.");
+assert.deepEqual(body.report, savedReports[0], "The legacy last-report alias follows the newest retained report.");
+assert.equal(parseMetricoolAnalytics(body).reports.length, 1);
+
+const raceAttempt = await beginReconnect();
+const reachedInventory = new Promise<void>(resolve => { inventoryEntered = resolve; });
+let releaseInventory: (() => void) | undefined;
+waitForInventory = new Promise<void>(resolve => { releaseInventory = resolve; });
+const inFlight = post("/complete", raceAttempt);
+try {
+  await Promise.race([
+    reachedInventory,
+    inFlight.then(result => assert.fail("Reconnect finished before inventory could be held. Status " + result.statusCode)),
+  ]);
+  body = (await get()).json();
+  assert.deepEqual(body.reports, [savedReports[0]]);
+  response = await post("/disconnect", { expectedVersion: body.connection.version });
+  assert.equal(response.statusCode, 200, response.body);
+  body = response.json();
+  assert.equal(body.connection.state, "disconnected");
+  assert.equal(body.report, null);
+  assert.deepEqual(body.reports, []);
+  assert.deepEqual(body.connection.brands, []);
+} finally {
+  inventoryEntered = undefined;
+  releaseInventory?.();
+  waitForInventory = undefined;
+}
+assert.equal((await inFlight).statusCode, 409, "Late verified inventory cannot publish after a concurrent disconnect.");
+assert.equal((await get()).json().connection.version, body.connection.version, "Rejected completion cannot mutate the disconnected revision.");
+
+brandInventory = [defaultBrand];
 response = await post("/start", { expectedVersion: body.connection.version }); const retry = response.json();
-failBrandsOnce = true;
+brandFailure = "METRICOOL_UNAVAILABLE";
 response = await post("/complete", { attemptId: retry.attemptId, state: retry.state, code: "synthetic-second-code" }); assert.equal(response.statusCode, 503);
+brandFailure = null;
 response = await get(); body = response.json(); assert.equal(body.connection.state, "authorized"); assert.deepEqual(body.connection.brands, []);
-response = await post("/accounts", { expectedVersion: body.connection.version }); assert.equal(response.statusCode, 200, response.body); assert.deepEqual(response.json().connection.brands, [{ id: "42", name: "ChicagoShots" }]);
-assert.equal(closes, 8, "Every connected request closes its MCP session, including unavailable network and inventory retry");
+response = await post("/accounts", { expectedVersion: body.connection.version }); assert.equal(response.statusCode, 200, response.body); body = response.json(); assert.deepEqual(body.connection.brands, [{ id: "42", name: "ChicagoShots" }]);
+response = await post("/select", { expectedVersion: body.connection.version, brandId: "42" }); assert.equal(response.statusCode, 200, response.body);
+brandInventory = [{ ...defaultBrand, id: 43 }];
+const removedBrand = await post("/refresh", { expectedVersion: response.json().connection.version, network: "instagram" });
+assert.equal(removedBrand.statusCode, 409);
+assert.equal(removedBrand.json().code, "METRICOOL_BRAND_REQUIRED", "A selection removed by fresh inventory requires choosing a brand rather than OAuth.");
+body = (await get()).json();
+assert.equal(body.connection.selectedBrand, null);
+assert.deepEqual(body.connection.brands, [{ id: "43", name: "ChicagoShots" }]);
+assert.deepEqual(body.reports, []);
+assert.equal(closes, 13, "Every connected request closes its MCP session, including unavailable networks, reconnect attempts, and inventory retry");
 await app.close();
 console.log("PASS Metricool real HTTP route composition with isolated store: native DB/owner/scope/origin/paywall fences, no credential upload, PKCE session/replay, explicit brand, exact analytics request, private report, late revocation, CAS and disconnect; zero real provider calls");

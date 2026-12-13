@@ -36,7 +36,7 @@ ${full ? "import {renderUnifiedAnalytics} from '/app/js/analytics-hub.js';" : ''
 const handlers=new Map();window.qa={tenant:${JSON.stringify(tenant)},token:'synthetic-metricool-login',session:'synthetic-metricool-session',identity:'synthetic-metricool-owner',key:${JSON.stringify(key)},order:[],signals:[],headersReceived:0,bodyReads:0,popup:null,
  facade:{location:{origin:${JSON.stringify(host)}},open(){qa.order.push('popup');qa.popup={closed:false,location:{replace(url){qa.popup.url=url}},close(){qa.popup.closed=true}};return qa.popup},addEventListener(name,fn){if(!handlers.has(name))handlers.set(name,new Set());handlers.get(name).add(fn)},removeEventListener(name,fn){handlers.get(name)?.delete(fn)}},
  emit(name,value){for(const fn of [...(handlers.get(name)||[])])fn(value)},callback(patch={}){qa.emit('message',{origin:qa.facade.location.origin,source:qa.popup,data:{type:'phantomforce:metricool:callback',state:${JSON.stringify(state)},code:'synthetic-owned-code'},...patch})},
- mount(){qa.controller=${full ? 'renderUnifiedAnalytics' : 'renderMetricoolAnalytics'}(document.querySelector('#mount'),{getTenant:()=>qa.tenant,getToken:()=>qa.token,getSessionId:()=>qa.session,getIdentity:()=>qa.identity,initialDomain:${full ? 'undefined' : "'metricool'"},workspaceName:'ChicagoShots',initialView:'overview',hydrateOnOpen:${key.startsWith('auto-')},windowObject:qa.facade,fetcher:(url,options)=>{qa.order.push(url);qa.signals.push(options.signal);return fetch(url,{...options,headers:{...options.headers,'x-fixture-case':qa.key}}).then(response=>{qa.headersReceived++;const stream=response.body;if(stream){const getReader=stream.getReader.bind(stream);Object.defineProperty(stream,'getReader',{value(...args){qa.bodyReads++;return getReader(...args)}})}return response})}})}};
+ mount(){qa.controller=${full ? 'renderUnifiedAnalytics' : 'renderMetricoolAnalytics'}(document.querySelector('#mount'),{getTenant:()=>qa.tenant,getToken:()=>qa.token,getSessionId:()=>qa.session,getIdentity:()=>qa.identity,initialDomain:${full ? 'undefined' : "'metricool'"},workspaceName:'ChicagoShots',initialView:'overview',hydrateOnOpen:${key.startsWith('auto-') || key === 'full-connection-recovery'},windowObject:qa.facade,fetcher:(url,options)=>{qa.order.push(url);qa.signals.push(options.signal);return fetch(url,{...options,headers:{...options.headers,'x-fixture-case':qa.key}}).then(response=>{qa.headersReceived++;const stream=response.body;if(stream){const getReader=stream.getReader.bind(stream);Object.defineProperty(stream,'getReader',{value(...args){qa.bodyReads++;return getReader(...args)}})}return response})}})}};
 ${key === 'full-legacy-preference' ? `localStorage.setItem(${JSON.stringify(legacyDomainKey)},'social');` : ''}qa.mount();
 </script></body></html>`; }
 const server = createServer((request, response) => { void (async () => {
@@ -64,11 +64,25 @@ export const workspaceStorageGetItem=base=>localStorage.getItem(key(base));expor
   }
   if (request.method !== 'POST' || !data.canManage) return json(403, { ok: false });
   if (url.pathname === prefix + '/complete') {
-    assert.deepEqual(body, { attemptId, state, code: 'synthetic-owned-code' }); Object.assign(data, { state: 'authorized', brands: data.emptyAccounts ? [] : structuredClone(brands), pending: false }); data.version++; return json(200, payload(data));
+    assert.deepEqual(body, { attemptId, state, code: 'synthetic-owned-code' });
+    const failure = data.completeFailure; data.completeFailure = null;
+    const completedState = data.selectedBrand && data.report ? 'ready' : 'authorized';
+    Object.assign(data, { state: completedState, brands: data.emptyAccounts ? [] : structuredClone(brands), pending: false }); data.version++;
+    if (failure) {
+      if (failure === 'denied') data.status = 403;
+      return json(503, { ok: false, code: 'METRICOOL_SCOPE_REQUIRED', error: 'PRIVATE_PROVIDER_DETAIL_NEVER_RENDER' });
+    }
+    return json(200, payload(data));
   }
   if (body.expectedVersion !== data.version) return json(409, { ok: false });
   if (url.pathname === prefix + '/start') { data.version++; data.state = 'authorizing'; data.pending = true; return json(200, { ok: true, tenant_id: tenant, authorizationUrl: 'https://app.metricool.com/oauth/authorize?state=' + state, state, attemptId }); }
-  if (url.pathname === prefix + '/accounts') { data.version++; data.state = data.reports.length ? 'ready' : 'authorized'; data.brands = structuredClone(brands); if (data.selectedBrand) data.networks = ['instagram', 'facebook', 'youtube']; return json(200, payload(data)); }
+  if (url.pathname === prefix + '/accounts') {
+    data.version++;
+    if (data.accountRefreshFailure) return json(503, { ok: false, code: 'METRICOOL_AUTH_REQUIRED', error: 'PRIVATE_PROVIDER_DETAIL_NEVER_RENDER' });
+    data.state = data.reports.length ? 'ready' : 'authorized'; data.brands = structuredClone(brands);
+    if (data.selectedBrand) data.networks = ['instagram', 'facebook', 'youtube'];
+    return json(200, payload(data));
+  }
   if (url.pathname === prefix + '/select') { const selected = data.brands.find(row => row.id === body.brandId); assert.ok(selected); data.version++; data.selectedBrand = { ...selected }; data.networks = ['instagram', 'facebook', 'youtube']; data.report = null; data.reports = []; return json(200, payload(data)); }
   if (url.pathname === prefix + '/refresh') { assert.ok(['instagram', 'facebook', 'youtube', 'tiktok'].includes(body.network)); assert.ok(data.selectedBrand); data.version++;
     if (data.failNetwork === body.network) { data.failNetwork = null; return json(503, { ok: false }); }
@@ -271,6 +285,94 @@ try {
   await until(`document.querySelector('[data-an-domain]').value==='intelligence' && document.body.textContent.includes('0 shared custom sources')`, 'Another workspace lost its existing selection');
   check(await evaluate(`!document.querySelector('[data-an-domain] option[value="metricool"]')`) && callsFor(preference).filter(row => row.path === prefix).length === metricoolReads, 'The ChicagoShots source and its requests stay out of other workspaces');
   await evaluate(`[${[legacyDomainKey, chicagoShotsDomainKey, otherDomainKey].map(key => JSON.stringify(key)).join(',')}].forEach(key=>localStorage.removeItem(key))`);
+  const recovery = 'full-connection-recovery';
+  ready(recovery);
+  doc(recovery).reports.pop();
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 950, deviceScaleFactor: 1, mobile: true });
+  await cdp.send('Page.navigate', { url: origin + '/qa?case=' + recovery + '&analytics=metricool&metricoolSettings=1#page/analytics' });
+  await until('document.querySelector(".metricool-settings")?.open && document.activeElement === document.querySelector(".metricool-settings > summary")',
+    'The Studio recovery link opens and focuses Connection and brand settings.');
+  check(await evaluate(`document.querySelector('.metricool-settings [data-metricool-action=connect]').textContent === 'Reconnect Metricool' &&
+    document.querySelectorAll('.metricool-chart svg').length === 2 &&
+    document.querySelector('[data-metricool-network=youtube]').textContent.includes('No saved report yet') && qa.popup === null`),
+  'Recovery preserves verified saved charts and leaves reconnection to an explicit gesture.');
+  await cdp.settle();
+  check(callsFor(recovery).filter(row => row.path === prefix).length === 1 &&
+    callsFor(recovery).every(row => row.method === 'GET'), 'The settings handoff cannot auto-refresh missing reports or open a consent attempt.');
+  await click('connect');
+  await until('qa.popup?.url && document.querySelector("[data-metricool-action=check]")?.textContent === "Close sign-in and check status"',
+    'Explicit reconnect did not open the owned consent popup.');
+  check(await evaluate(`document.querySelectorAll('.metricool-chart svg').length === 2 &&
+    [...document.querySelectorAll('[data-metricool-action=connect],[data-metricool-action=disconnect],[data-metricool-action=accounts],[data-metricool-action^=refresh-],select[name=brandId]')].every(control => control.disabled)`),
+  'Consent leaves verified charts visible and disables competing connection and report changes.');
+  await click('check');
+  await until('qa.popup.closed && document.querySelector("[data-metricool-action=connect]")?.textContent === "Start sign-in again" && document.querySelector(".metricool-settings")?.open',
+    'Closing consent did not restore the report and visible reconnect controls.');
+  check(await evaluate('document.querySelectorAll(".metricool-chart svg").length === 2 && document.activeElement === document.querySelector(".metricool-settings > summary")') &&
+    callsFor(recovery).filter(row => row.path === prefix).length === 2 && !callsFor(recovery).some(row => row.path.endsWith('/complete')),
+  'Closing consent rechecks saved authority, preserves charts, and restores focus without completing sign-in.');
+
+  await click('connect');
+  await until('qa.popup?.url && !qa.popup.closed', 'Another consent popup did not appear after reopening.');
+  Object.assign(doc(recovery), { completeFailure: 'retain', hold: true });
+  await evaluate('qa.callback()');
+  for (let index = 0; index < 100 && !doc(recovery).held.length; index++) await pause(15);
+  check(doc(recovery).held.length === 1 &&
+    await evaluate('qa.popup.closed && !document.querySelector(".metricool-chart") && document.querySelector("[data-metricool-analytics]").getAttribute("aria-busy") === "true"'),
+  'An uncertain consent response hides saved values until a fresh native status read verifies access.');
+  for (const release of doc(recovery).held.splice(0)) release();
+  await until('document.querySelectorAll(".metricool-chart svg").length === 2 && document.querySelector("[role=alert]")?.textContent.includes("Metricool needs approval to read analytics")',
+    'A failed reconnect did not restore verified reports and fixed permission feedback.');
+  check(await evaluate('!document.body.textContent.includes("PRIVATE_PROVIDER_DETAIL_NEVER_RENDER") && document.activeElement === document.querySelector(".metricool-settings > summary")'),
+    'Reverified access restores the saved charts and settings focus without exposing upstream response text.');
+
+  await click('connect');
+  await until('qa.popup?.url && !qa.popup.closed', 'Retry did not open its consent popup.');
+  await evaluate('qa.callback()');
+  await until('document.body.textContent.includes("Metricool reconnected") && document.querySelectorAll(".metricool-chart svg").length === 2',
+    'A completed same-brand reconnect did not retain its saved reports.');
+  check(callsFor(recovery).filter(row => row.path.endsWith('/complete')).length === 2 &&
+    !callsFor(recovery).some(row => row.path.endsWith('/select') || row.path.endsWith('/refresh') || row.path.endsWith('/accounts')),
+  'A successful same-brand reconnect keeps the saved selection without implicit selection or report refresh.');
+
+  await click('connect');
+  await until('qa.popup?.url && !qa.popup.closed', 'The access-loss consent popup did not open.');
+  doc(recovery).completeFailure = 'denied';
+  await evaluate('qa.callback()');
+  await until('document.querySelector("#mount [role=alert]")?.textContent.includes("ChicagoShots owner or administrator access")',
+    'Native authority loss during the reconnect recheck did not replace the Analytics mount.');
+  check(await evaluate('qa.popup.closed && !document.querySelector(".metricool-chart") && !document.querySelector("[data-metricool-action=connect]")'),
+    'Native role denial after failed consent removes both saved charts and connection actions.');
+
+  const inventoryRecovery = 'full-settings-refresh-recovery';
+  ready(inventoryRecovery);
+  const inventory = doc(inventoryRecovery);
+  inventory.reports.find(report => report.network === 'facebook').rows.at(-1)[1] = 877;
+  await cdp.send('Page.navigate', { url: origin + '/qa?case=' + inventoryRecovery + '&analytics=metricool&metricoolSettings=1#page/analytics' });
+  await until('document.querySelector(".metricool-settings")?.open && document.querySelectorAll(".metricool-chart svg").length === 3',
+    'The inventory recovery fixture did not render the selected account and its saved charts.');
+  inventory.accountRefreshFailure = true;
+  inventory.hold = true;
+  await click('accounts');
+  for (let index = 0; index < 100 && !inventory.held.length; index++) await pause(15);
+  check(inventory.held.length === 1 &&
+    !await evaluate('[...document.querySelectorAll("[role=alert]")].some(el=>el.textContent.includes("sign-in needs to be renewed"))'),
+  'Settings waits for a fresh native access read before offering provider sign-in advice.');
+  for (const release of inventory.held.splice(0)) release();
+  await until('document.querySelector("[role=alert]")?.textContent.includes("Metricool sign-in needs to be renewed")',
+    'Settings-only inventory refresh did not show the verified provider sign-in issue.');
+  check(await evaluate(`document.querySelector('.metricool-settings').open &&
+    document.activeElement === document.querySelector('.metricool-settings > summary') &&
+    document.querySelector('[data-metricool-network=facebook] .metricool-kpi strong')?.textContent === '877' &&
+    document.querySelectorAll('.metricool-chart svg').length === 3 &&
+    !document.body.textContent.includes('PRIVATE_PROVIDER_DETAIL_NEVER_RENDER') && qa.popup === null`),
+  'Settings focuses connection recovery and retains the exact authorized chart values without an automatic sign-in.');
+  const inventoryCalls = callsFor(inventoryRecovery).filter(row => row.path.startsWith(prefix));
+  check(inventoryCalls.length === 3 &&
+    inventoryCalls[0].method === 'GET' && inventoryCalls[0].path === prefix &&
+    inventoryCalls[1].method === 'POST' && inventoryCalls[1].path === prefix + '/accounts' &&
+    inventoryCalls[2].method === 'GET' && inventoryCalls[2].path === prefix,
+  'One account inventory request and one native status recheck complete recovery without refreshing or reconnecting other reports.');
   await cdp.settle(); check(!external.length && !serverErrors.length && !cdp.errors.length, 'All requests stayed loopback; no provider, server or uncaught product errors');
   check(await evaluate('localStorage.length===0&&sessionStorage.length===0'), 'No report, native login or OAuth state entered browser storage');
   check(requests.every(row => row.path === '/api/business-workspaces/analytics/sources' || row.path === prefix || ['/start', '/complete', '/accounts', '/select', '/refresh', '/disconnect'].some(suffix => row.path === prefix + suffix)), 'The fixture exercised no posting, scheduling or unrelated endpoints');
