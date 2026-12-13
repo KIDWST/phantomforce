@@ -19,6 +19,7 @@ const requestSourceLabels = new Map([
   ["/weddings", "Weddings"],
   ["/portfolio", "Portfolio"],
   ["/reviews", "Reviews"],
+  ["/request", "Quote request"],
   ["landing-unavailable", "Website landing unavailable"],
   ["no-linked-request", "No linked website request"],
 ]);

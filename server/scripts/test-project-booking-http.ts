@@ -169,6 +169,17 @@ try {
       "https://chicagoshots.com.evil.example" + basketballPath + "/",
       "https://chicagoshots.com:4141" + basketballPath + "/",
     ].map((landingUrl, index) => ({ key: "unapproved-basketball-source-" + index, attribution: { landingUrl }, evidence: undefined })),
+    { key: "quote-direct", attribution: { utmCampaign: "direct_quote", utmSource: "instagram", utmMedium: "social",
+      landingUrl: "https://chicagoshots.com/request/?utm_campaign=direct_quote&private=quote-raw-data#form-entry" },
+      evidence: { campaign: "direct_quote", source: "instagram", medium: "social", landingPath: "/request" } },
+    { key: "quote-index-alias", attribution: { landingUrl: "https://www.chicagoshots.com/request/index.html" },
+      evidence: { campaign: "", source: "", medium: "", landingPath: "/request" } },
+    ...[
+      "https://chicagoshots.com/request-private-variant",
+      "https://chicagoshots.com/request/private-quote-child",
+      "https://chicagoshots.com.evil.example/request/",
+      "https://chicagoshots.com:4141/request/",
+    ].map((landingUrl, index) => ({ key: "unapproved-quote-source-" + index, attribution: { landingUrl }, evidence: undefined })),
   ];
   const fixtureIds = new Map<string, string>();
   for (const fixture of cases) {
@@ -177,6 +188,10 @@ try {
     check(response.statusCode === 201 && !response.body.includes("sourceEvidence") && !response.body.includes("footballCoverageLandingSubmissions")
       && !response.body.includes("basketballCoverageLandingSubmissions"),
       "public receipt shape remains unchanged for " + fixture.key);
+    if (fixture.key === "quote-direct") {
+      check(!response.body.includes("direct_quote") && !response.body.includes("quote-raw-data")
+        && !response.body.includes(body.answers.email), "the public quote receipt contains no attribution or submitted email");
+    }
     fixtureIds.set(fixture.key, response.json().submission.id);
   }
   const fixtureBytes = await readFile(filename);
@@ -186,7 +201,8 @@ try {
     && !listResponse.body.includes("outside.example") && !listResponse.body.includes("evil.example")
     && !listResponse.body.includes("private-film-child") && !listResponse.body.includes("film-inquiry")
     && !listResponse.body.includes("private-football-child") && !listResponse.body.includes("private-variant") && !listResponse.body.includes("hidden-football")
-    && !listResponse.body.includes("private-basketball-child") && !listResponse.body.includes("basketball-tracking"),
+    && !listResponse.body.includes("private-basketball-child") && !listResponse.body.includes("basketball-tracking")
+    && !listResponse.body.includes("private-quote-child") && !listResponse.body.includes("quote-raw-data"),
     "unsafe labels, URLs and unknown path text are absent from private list");
   for (const fixture of cases) {
     const fixtureId = fixtureIds.get(fixture.key);
@@ -204,6 +220,10 @@ try {
       check(detailItem.attribution.campaignTag === "lead name" && detailItem.attribution.landingUrl === "https://chicagoshots.com/private-synthetic-path", "projection does not rewrite private original attribution");
     }
   }
+  const parsedQuote = projectBookingSettingsView(listResponse.json(), actor.tenantId).submissions
+    .find((row: any) => row.id === fixtureIds.get("quote-direct"));
+  assert.deepEqual(parsedQuote?.sourceEvidence,
+    { campaign: "direct_quote", source: "instagram", medium: "social", landingPath: "/request" }); checks++;
   check((await readFile(filename)).equals(fixtureBytes), "all source evidence fixture reads leave booking custody unchanged");
 
   const rangePost = (key: string, answers: Record<string, unknown>, landingUrl: string, published: ProjectPublishedForm = form) => app.inject({

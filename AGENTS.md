@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - Accept ChicagoShots quote-page measurements (build391).** The focused quote page uses the existing first-party event and booking contracts. A direct visit can be identified as Quote request, and a booking reached from a sports offer keeps its recorded entry page.
+
 - **December 13, 2026 - Attribute paid ChicagoShots jobs to their website entry page (build390).** Studio Project outcomes uses the original saved request linked to each qualifying paid job. Owners and admins see counts by confirmed page, including a separate count for jobs without a linked website request. A source read failure leaves the existing paid totals available.
 
 - **December 13, 2026 - Review a receipt before recording a ChicagoShots payment (build389).** The payment editor requires the actual received date and can open the selected PDF or image locally for review. Preview keeps the exact invoice and draft in place. Saving still records the matched payment and original attachment together.

@@ -1,12 +1,12 @@
 import {
   store, uid, visible, moneyView, todaysPlan, currentWs, wsName, pushActivity,
   workspaceStorageGetItem, workspaceStorageSetItem, session, ctx, currentTenantId,
-} from "./store.js?v=phantom-live-20261213-390";
-import { mountWorkforceQueue } from "./workforce-queue.js?v=phantom-live-20261213-390";
+} from "./store.js?v=phantom-live-20261213-391";
+import { mountWorkforceQueue } from "./workforce-queue.js?v=phantom-live-20261213-391";
 import {
   brainContractAttentionItems, cachedBrainContract, cachedOrganizationPulse,
   loadBrainContract, loadOrganizationPulse, organizationPulseState,
-} from "./organizationpulse.js?v=phantom-live-20261213-390";
+} from "./organizationpulse.js?v=phantom-live-20261213-391";
 
 const PLANNER_ITEMS_KEY = "pf.aiPlanner.items.v1";
 const esc = (s) => String(s == null ? "" : s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
