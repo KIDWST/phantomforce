@@ -682,6 +682,7 @@ import {
 } from "./crm/crm-lifecycle.js";
 import {
   addFinanceTransaction,
+  editFinanceInvoiceDraft,
   getCurrentFinanceReceiptFile,
   getFinanceLedger,
   importFinanceTransactions,
@@ -856,6 +857,12 @@ const InvoiceIssuanceSchema = z.object({
   issued_on: z.string().min(1).max(10),
   expected_updated_at: z.string().min(1).max(80),
   request_id: z.string().min(8).max(180),
+}).strict();
+const InvoiceDraftEditBodySchema = z.object({
+  tenant_id: InvoiceIssuanceSchema.shape.tenant_id,
+  expected_updated_at: z.string(),
+  request_id: z.string(),
+  invoice: z.unknown(),
 }).strict();
 const FinanceReceiptReferenceSchema = z.object({
   tenant_id: z.string().min(1).max(80).regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/u),
@@ -2158,6 +2165,36 @@ app.post("/api/invoices", { bodyLimit: 2 * 1024 * 1024 }, async (request, reply)
   } catch (error) {
     if (error instanceof InvoiceStoreError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
     return reply.status(400).send({ ok: false, error: error instanceof Error ? error.message : "Invoice could not be created." });
+  }
+});
+
+const invoiceDraftSubmittedBody = new WeakMap<FastifyRequest, unknown>();
+app.patch("/api/invoices/:invoiceId/draft", {
+  onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+  preValidation: async request => {
+    // Check what was submitted before the shared business hook supplies a tenant selector.
+    const body = request.body;
+    invoiceDraftSubmittedBody.set(request, body && typeof body === "object" && !Array.isArray(body) ? { ...body } : body);
+  },
+}, async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const parsed = InvoiceDraftEditBodySchema.safeParse(invoiceDraftSubmittedBody.get(request));
+  const { invoiceId } = request.params as { invoiceId: string };
+  if (!parsed.success || !invoiceId || invoiceId.length > 90) {
+    return reply.code(400).send({ ok: false, error: "Check the saved draft and edit fields.", code: "INVOICE_DRAFT_INPUT_INVALID" });
+  }
+  const { tenant_id: requestedTenant, ...input } = parsed.data;
+  const tenantId = selectedBusinessTenant(session);
+  if (tenantId !== requestedTenant || !businessCanManage(session, tenantId)) {
+    return reply.code(403).send({ ok: false, error: "Owner or admin access is required to edit drafts in this workspace." });
+  }
+  try {
+    const result = await editFinanceInvoiceDraft({ tenantId, actor: session.userId || session.id, invoiceId, input });
+    return { ok: true, tenant_id: tenantId, document: publicInvoices(result.document), ...result.result };
+  } catch (error) {
+    if (error instanceof InvoiceStoreError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
+    return reply.code(503).send({ ok: false, error: "The draft edit could not be confirmed. Retry the same request to check." });
   }
 });
 

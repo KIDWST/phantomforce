@@ -1,4 +1,4 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261212-319";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261212-320";
 
 const authHeaders = (json = false) => {
   const token = session.token();
@@ -14,7 +14,7 @@ async function api(path, options = {}) {
   if (!response.ok) {
     throw Object.assign(new Error(friendlyBackendError(response.status, payload?.error, {
       authMessage: "Sign in to load the authoritative accounting ledger.",
-    })), { status: response.status });
+    })), { status: response.status, code: typeof payload?.code === "string" ? payload.code : "" });
   }
   return payload;
 }
@@ -197,6 +197,16 @@ export async function createInvoiceOnServer(invoice, { idempotencyKey, signal } 
     body: JSON.stringify({ tenant_id: tenant, invoice, ...(idempotencyKey ? { idempotencyKey } : {}) }),
   });
 }
+export async function updateInvoiceDraftOnServer(invoiceId, { expectedUpdatedAt, requestId, invoice, signal }) {
+  const tenant = currentTenantId(), account = session.get() || {};
+  return api("/api/invoices/" + encodeURIComponent(invoiceId) + "/draft", {
+    ...privateFinanceRead(signal, 20000),
+    method: "PATCH",
+    headers: { "x-phantomforce-business": tenant, ...(account.sessionId ? { "x-phantomforce-session": account.sessionId } : {}) },
+    body: JSON.stringify({ tenant_id: tenant, expected_updated_at: expectedUpdatedAt, request_id: requestId, invoice }),
+  });
+}
+
 export async function recordInvoiceIssuedOnServer(invoiceId, { issuedOn, expectedUpdatedAt, requestId }) {
   const tenant = currentTenantId(), account = session.get() || {};
   return api(`/api/invoices/${encodeURIComponent(invoiceId)}/issue`, {

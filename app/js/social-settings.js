@@ -1,15 +1,15 @@
 /* Provider-verified social accounts. Public references never imply authorization. */
-import { createGenericSocialOAuthClient, createGenericSocialPopupFlow, createGenericSocialAccountFlows, GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261212-319";
-import { currentTenantId, session as accessSession } from "./store.js?v=phantom-live-20261212-319";
-import { loadSocialAccounts, saveSocialAccounts } from "./contenthub.js?v=phantom-live-20261212-319";
-import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261212-319";
-import { renderYouTubeWorkspaceSettings } from "./youtube-workspace-settings.js?v=phantom-live-20261212-319";
-import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261212-319";
-import { renderInstagramSettings } from "./instagram-settings.js?v=phantom-live-20261212-319";
-import { renderFacebookPagesSettings } from "./facebook-pages-settings.js?v=phantom-live-20261212-319";
-import { openMetaProviderSetup } from "./meta-provider-setup.js?v=phantom-live-20261212-319";
-import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261212-319";
-import { createMetricoolAnalyticsClient } from "./metricool-analytics.js?v=phantom-live-20261212-319";
+import { createGenericSocialOAuthClient, createGenericSocialPopupFlow, createGenericSocialAccountFlows, GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261212-320";
+import { currentTenantId, session as accessSession } from "./store.js?v=phantom-live-20261212-320";
+import { loadSocialAccounts, saveSocialAccounts } from "./contenthub.js?v=phantom-live-20261212-320";
+import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261212-320";
+import { renderYouTubeWorkspaceSettings } from "./youtube-workspace-settings.js?v=phantom-live-20261212-320";
+import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261212-320";
+import { renderInstagramSettings } from "./instagram-settings.js?v=phantom-live-20261212-320";
+import { renderFacebookPagesSettings } from "./facebook-pages-settings.js?v=phantom-live-20261212-320";
+import { openMetaProviderSetup } from "./meta-provider-setup.js?v=phantom-live-20261212-320";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261212-320";
+import { createMetricoolAnalyticsClient } from "./metricool-analytics.js?v=phantom-live-20261212-320";
 
 const API = "/phantom-ai/ops/social-oauth";
 const esc = (value = "") => String(value).replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);

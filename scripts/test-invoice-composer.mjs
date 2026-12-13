@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { buildInvoiceDraft } from "../app/js/invoice-composer.js";
+import { buildInvoiceDraft, buildInvoiceEdit } from "../app/js/invoice-composer.js";
 
 const clientContactId = "5f11d4f0-02c4-4670-9f17-f7b1bb9fb028";
 const projectId = "a3925ac1-4dae-4ca8-8eff-ad10f3fc6812";
@@ -73,4 +73,61 @@ for (const [invalid, message] of [
   assert.throws(() => buildInvoiceDraft(invalid), message);
 }
 
-console.log("Invoice draft payload and rounding checks passed.");
+const editRules = { existingCurrency: "USD", matchedMinor: 41886 };
+const edit = buildInvoiceEdit(draft, editRules);
+assert.deepEqual(edit.invoice, {
+  clientName: "Studio client", clientEmail: "billing@example.invalid", clientCompany: "Example LLC",
+  clientAddress: "123 Example Avenue\nChicago, IL 60601", issueDate: "2028-02-29", dueDate: "2028-03-14", currency: "USD",
+  lineItems: [
+    { description: "Production", quantity: 1.25, unitPriceMinor: 29999 },
+    { description: "Retouching", quantity: 0.5, unitPriceMinor: 4814 },
+  ],
+  taxRatePct: 8.75, discountMinor: 1512, notes: "Client PO 42",
+});
+assert.equal(edit.totals.totalMinor, editRules.matchedMinor);
+assert.throws(() => buildInvoiceEdit(draft, { ...editRules, matchedMinor: 41887 }), /total must cover the matched payments/);
+assert.throws(() => buildInvoiceEdit({ ...draft, currency: "EUR" }, editRules), /Keep the invoice currency/);
+assert.equal(buildInvoiceEdit({ ...draft, currency: "EUR" }, { existingCurrency: "USD" }).invoice.currency, "EUR");
+assert.equal(buildInvoiceEdit({ ...draft, currency: "JPY" }, { existingCurrency: "JPY" }).invoice.currency, "JPY");
+assert.throws(() => buildInvoiceEdit({ ...draft, currency: "JPY" }, { existingCurrency: "USD" }), /currency code/);
+
+const legacy = {
+  clientEmail: "old-contact", issueDate: "2026-05-20", dueDate: "2026-05-19", currency: "USD",
+  taxRatePct: 10, discountMinor: -100, subtotalMinor: 1475, taxMinor: 148, totalMinor: 1723,
+  lineItems: [
+    { description: "Imported package", quantity: 2, unitPriceMinor: 1000, amountMinor: 1700 },
+    { description: "Credit", quantity: 1, unitPriceMinor: -200, amountMinor: -225 },
+  ],
+};
+const legacyEdit = {
+  ...manualDraft, ...legacy, clientAddress: "New billing address", notes: "Review notes",
+  taxRatePct: "10.00", discount: "-1.00",
+  lineItems: [
+    { description: "Edited description", quantity: "2.00", unitPrice: "10.00" },
+    { description: "Updated credit description", quantity: "1", unitPrice: "-2" },
+  ],
+};
+const legacyRules = { existingCurrency: legacy.currency, existingInvoice: legacy };
+const preserved = buildInvoiceEdit(legacyEdit, legacyRules);
+assert.deepEqual(preserved.totals, { subtotalMinor: 1475, taxMinor: 148, discountMinor: -100, totalMinor: 1723 });
+assert.deepEqual(preserved.invoice.lineItems, [
+  { description: "Edited description", quantity: 2, unitPriceMinor: 1000 },
+  { description: "Updated credit description", quantity: 1, unitPriceMinor: -200 },
+]);
+assert.equal(preserved.invoice.clientEmail, "old-contact");
+assert.equal(preserved.invoice.dueDate, "2026-05-19");
+assert.equal(preserved.invoice.clientAddress, "New billing address");
+assert.equal(preserved.invoice.notes, "Review notes");
+assert.throws(() => buildInvoiceEdit({ ...legacyEdit, clientEmail: "different-invalid" }, legacyRules), /client email/);
+assert.throws(() => buildInvoiceEdit({ ...legacyEdit, dueDate: "2026-05-18" }, legacyRules), /on or after/);
+assert.throws(() => buildInvoiceEdit({ ...legacyEdit, taxRatePct: "8" }, legacyRules), /valid unit price/);
+const repriced = buildInvoiceEdit({
+  ...legacyEdit, discount: "1.00", taxRatePct: "0",
+  lineItems: [
+    { ...legacyEdit.lineItems[0], quantity: "3" },
+    { ...legacyEdit.lineItems[1], unitPrice: "2.00" },
+  ],
+}, legacyRules);
+assert.deepEqual(repriced.totals, { subtotalMinor: 3200, taxMinor: 0, discountMinor: 100, totalMinor: 3100 });
+
+console.log("Invoice draft and edit payload, rounding, legacy pricing, and matched payment limits passed.");

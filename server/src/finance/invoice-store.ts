@@ -71,6 +71,7 @@ export type InvoiceDocument = {
   invoices: Invoice[];
   creationRequests?: InvoiceCreationRequest[];
   issuanceRequests?: InvoiceIssuanceRequest[];
+  draftEditRequests?: InvoiceDraftEditRequest[];
   audit: InvoiceAuditEntry[];
   updatedAt: string;
   updatedBy: string;
@@ -78,6 +79,7 @@ export type InvoiceDocument = {
 };
 
 const MAX_INVOICES = 5_000;
+const MAX_MINOR = 100_000_000_000;
 const InvoiceLinkId = z.string().uuid().nullish().transform(value => value ?? undefined);
 const InvoiceLinks = z.object({ clientContactId: InvoiceLinkId, projectId: InvoiceLinkId });
 const InvoiceRequestKey = z.string().trim().regex(/^[A-Za-z0-9_:-]{8,180}$/u);
@@ -92,6 +94,36 @@ const InvoiceIssuanceRequests = z.array(z.object({
 }).strict()).max(MAX_INVOICES).optional();
 type InvoiceIssuanceRequest = NonNullable<z.output<typeof InvoiceIssuanceRequests>>[number];
 const InvoiceTimestamp = z.string().datetime();
+const InvoiceDraftEditRequests = z.array(z.object({
+  keyHash: Digest, intentHash: Digest, invoiceId: z.string().min(1).max(90),
+  appliedUpdatedAt: InvoiceTimestamp, changed: z.boolean(),
+}).strict()).optional();
+type InvoiceDraftEditRequest = NonNullable<z.output<typeof InvoiceDraftEditRequests>>[number];
+
+const draftSingleLine = (limit: number) => z.string().transform(value => value.replace(/\s+/gu, " ").trim()).pipe(z.string().max(limit));
+const draftStoredMinor = z.number().int().min(-MAX_MINOR).max(MAX_MINOR);
+const hasAtMostTwoDecimals = (value: number) => Math.round(value * 100) / 100 === value;
+const InvoiceDraftEditInput = z.object({
+  expected_updated_at: InvoiceTimestamp,
+  request_id: InvoiceRequestKey,
+  invoice: z.object({
+    clientName: draftSingleLine(160).refine(Boolean),
+    clientCompany: draftSingleLine(180),
+    clientEmail: draftSingleLine(160),
+    clientAddress: z.string().trim().max(400).transform(value => cleanMultiline(value, 400)),
+    issueDate: z.string().date(),
+    dueDate: z.string().date(),
+    currency: z.string().trim().toUpperCase().regex(/^[A-Z]{3}$/u),
+    lineItems: z.array(z.object({
+      description: draftSingleLine(180).refine(Boolean),
+      quantity: z.number().min(0.01).max(100_000).refine(hasAtMostTwoDecimals),
+      unitPriceMinor: draftStoredMinor,
+    }).strict()).min(1).max(100),
+    taxRatePct: z.number().min(0).max(100).refine(hasAtMostTwoDecimals),
+    discountMinor: draftStoredMinor,
+    notes: z.string().trim().max(800).transform(value => cleanMultiline(value, 800)),
+  }).strict(),
+}).strict();
 
 export class InvoiceStoreError extends Error {
   constructor(public readonly code: string, public readonly statusCode: number, message: string) {
@@ -144,7 +176,7 @@ function toMinor(value: unknown): number {
   return Math.round(direct * 100);
 }
 function clampMinor(v: number) {
-  return Math.max(-100_000_000_000, Math.min(100_000_000_000, Math.round(v)));
+  return Math.max(-MAX_MINOR, Math.min(MAX_MINOR, Math.round(v)));
 }
 function canonicalHash(value: unknown) {
   return createHash("sha256").update(JSON.stringify(value)).digest("hex");
@@ -304,6 +336,12 @@ async function readDocument(tenantId: string, root?: string, strictScope = false
       || new Set(issuance.data.map(row => row.invoiceId)).size !== issuance.data.length
       || issuance.data.some(row => issuedDates.get(row.invoiceId) !== row.issuedOn)
     ))) throw new InvoiceStoreError("INVOICE_ISSUANCE_INVALID", 503, "Saved invoice issuance receipts could not be verified.");
+    const draftEdits = InvoiceDraftEditRequests.safeParse(raw.draftEditRequests);
+    const currentTimestamps = new Map(invoices.map(row => [row.id, Date.parse(row.updatedAt)]));
+    if (!draftEdits.success || (draftEdits.data && (
+      new Set(draftEdits.data.map(row => row.keyHash)).size !== draftEdits.data.length
+      || draftEdits.data.some(row => !(Date.parse(row.appliedUpdatedAt) <= (currentTimestamps.get(row.invoiceId) ?? NaN)))
+    ))) throw new InvoiceStoreError("INVOICE_DRAFT_RECEIPTS_INVALID", 503, "Saved draft edit history could not be verified.");
     return documentWithChecksum({
       schemaVersion: 1,
       tenantId: authoritativeTenant,
@@ -312,6 +350,7 @@ async function readDocument(tenantId: string, root?: string, strictScope = false
       invoices,
       ...(receipts.data ? { creationRequests: receipts.data } : {}),
       ...(issuance.data ? { issuanceRequests: issuance.data } : {}),
+      ...(draftEdits.data ? { draftEditRequests: draftEdits.data } : {}),
       audit: Array.isArray(raw.audit) ? raw.audit.slice(-500) : [],
       updatedAt: cleanText(raw.updatedAt, 80) || new Date().toISOString(),
       updatedBy: cleanText(raw.updatedBy, 120) || "system",
@@ -340,14 +379,15 @@ function audit(document: Pick<InvoiceDocument, "tenantId" | "audit">, actor: str
 
 type InvoiceMutation<T> = { changed: boolean; result: T };
 
-async function mutate<T>(tenantId: string, actor: string, operation: (document: Omit<InvoiceDocument, "checksum">) => InvoiceMutation<T> | Promise<InvoiceMutation<T>>, root?: string) {
+async function mutate<T>(tenantId: string, actor: string, operation: (document: Omit<InvoiceDocument, "checksum">) => InvoiceMutation<T> | Promise<InvoiceMutation<T>>, root?: string, readOptions?: { strictScope: boolean }) {
   return withTenantLock(tenantId, async () => {
-    const current = await getInvoiceDocument(tenantId, actor, root);
+    const current = await getInvoiceDocument(tenantId, actor, root, readOptions);
     const working: Omit<InvoiceDocument, "checksum"> = {
       schemaVersion: 1, tenantId: current.tenantId, version: current.version + 1, counter: current.counter,
       invoices: current.invoices.slice(0, MAX_INVOICES), audit: current.audit.slice(-500),
       ...(current.creationRequests ? { creationRequests: current.creationRequests.slice() } : {}),
       ...(current.issuanceRequests ? { issuanceRequests: current.issuanceRequests.slice() } : {}),
+      ...(current.draftEditRequests ? { draftEditRequests: current.draftEditRequests.slice() } : {}),
       updatedAt: new Date().toISOString(), updatedBy: actor,
     };
     const { changed, result } = await operation(working);
@@ -464,6 +504,77 @@ export async function recordInvoiceIssued(options: {
     audit(document, actor, invoice.id, "invoice_issued", `Recorded ${invoice.number} as issued on ${issuedOn}.`);
     return { changed: true, result: { invoice, replayed: false } };
   }, options.root);
+}
+
+function revisedInvoiceDraft(invoice: Invoice, fields: z.output<typeof InvoiceDraftEditInput>["invoice"]) {
+  if (fields.clientEmail !== invoice.clientEmail && fields.clientEmail && !/^[^\s@]+@[^.\s@][^\s@]*\.[^\s@]+$/u.test(fields.clientEmail)) {
+    throw new InvoiceStoreError("INVOICE_DRAFT_INPUT_INVALID", 400, "Enter a valid client email address.");
+  }
+  const changedDates = fields.issueDate !== invoice.issueDate || fields.dueDate !== invoice.dueDate;
+  if (changedDates && fields.dueDate < fields.issueDate) {
+    throw new InvoiceStoreError("INVOICE_DRAFT_INPUT_INVALID", 400, "The due date must be on or after the issue date.");
+  }
+  const preserveAmounts = fields.taxRatePct === invoice.taxRatePct && fields.discountMinor === invoice.discountMinor
+    && fields.lineItems.length === invoice.lineItems.length
+    && fields.lineItems.every((item, index) =>
+      item.quantity === invoice.lineItems[index].quantity && item.unitPriceMinor === invoice.lineItems[index].unitPriceMinor);
+  if (!preserveAmounts) {
+    if (fields.lineItems.some(item => item.unitPriceMinor < 0) || fields.discountMinor < 0) {
+      throw new InvoiceStoreError("INVOICE_DRAFT_INPUT_INVALID", 400, "Edited unit prices and discounts cannot be negative.");
+    }
+    const subtotal = fields.lineItems.reduce((sum, item) => sum + Math.round(item.quantity * item.unitPriceMinor), 0);
+    const taxed = subtotal + Math.round(subtotal * (fields.taxRatePct / 100));
+    if (subtotal > MAX_MINOR || taxed - fields.discountMinor > MAX_MINOR || fields.discountMinor > taxed) {
+      throw new InvoiceStoreError("INVOICE_DRAFT_INPUT_INVALID", 400, "Check the total and discount against the supported invoice amount.");
+    }
+  }
+  const lineItems = preserveAmounts
+    ? fields.lineItems.map((item, index) => ({ ...item, amountMinor: invoice.lineItems[index].amountMinor }))
+    : fields.lineItems;
+  const revised = normalizeInvoice({ ...invoice, ...fields, lineItems }, invoice.tenantId, invoice.createdBy, invoice.number, invoice);
+  return preserveAmounts ? { ...revised, subtotalMinor: invoice.subtotalMinor, taxMinor: invoice.taxMinor, totalMinor: invoice.totalMinor } : revised;
+}
+
+/** Draft writes are called with the authoritative ledger lock already held. */
+export async function editInvoiceDraftRecord(options: {
+  tenantId: string;
+  actor: string;
+  invoiceId: string;
+  input: unknown;
+  root?: string;
+}, verifyPaymentAuthority: (current: Invoice, candidate: Invoice) => Promise<void>) {
+  const { tenantId, actor, invoiceId, root } = options;
+  const parsed = InvoiceDraftEditInput.safeParse(options.input);
+  if (!parsed.success) throw new InvoiceStoreError("INVOICE_DRAFT_INPUT_INVALID", 400, "Check the invoice fields and amounts.");
+  const { invoice: fields, request_id: requestId, expected_updated_at: expectedUpdatedAt } = parsed.data;
+  const keyHash = canonicalHash(["invoice-draft-edit-key-v1", requestId]);
+  const intentHash = canonicalHash(["invoice-draft-edit-v1", invoiceId, expectedUpdatedAt, fields]);
+  return mutate(tenantId, actor, async document => {
+    if (document.tenantId !== tenantId) throw new InvoiceStoreError("INVOICE_SCOPE_INVALID", 409, "Saved invoices belong to a different workspace.");
+    const previous = document.draftEditRequests?.find(row => row.keyHash === keyHash);
+    if (previous && previous.intentHash !== intentHash) {
+      throw new InvoiceStoreError("INVOICE_DRAFT_RETRY_CONFLICT", 409, "This request already records a different draft edit.");
+    }
+    const index = document.invoices.findIndex(row => row.id === invoiceId);
+    const invoice = document.invoices[index];
+    if (!invoice) throw new InvoiceStoreError("INVOICE_NOT_FOUND", 404, "Saved invoice not found.");
+    if (previous) return { changed: false, result: { invoice, replayed: true, changed: previous.changed, appliedUpdatedAt: previous.appliedUpdatedAt } };
+    if (invoice.updatedAt !== expectedUpdatedAt) throw new InvoiceStoreError("INVOICE_DRAFT_STALE", 409, "The invoice changed. Refresh it before editing.");
+    if (invoice.status !== "draft" || invoice.issuedOn) {
+      throw new InvoiceStoreError("INVOICE_DRAFT_STATUS_CONFLICT", 409, "Only an unissued saved draft can be edited.");
+    }
+    const candidate = revisedInvoiceDraft(invoice, fields);
+    const changed = canonicalHash(candidate) !== canonicalHash(invoice);
+    if (changed) {
+      await verifyPaymentAuthority(invoice, candidate);
+      candidate.updatedAt = refreshedInvoiceTimestamp(invoice.updatedAt);
+      document.invoices[index] = candidate;
+      audit(document, actor, invoice.id, "invoice_updated", `Updated draft invoice ${invoice.number}.`);
+    }
+    const appliedUpdatedAt = candidate.updatedAt;
+    (document.draftEditRequests ??= []).push({ keyHash, intentHash, invoiceId, appliedUpdatedAt, changed });
+    return { changed: true, result: { invoice: changed ? candidate : invoice, replayed: false, changed, appliedUpdatedAt } };
+  }, root, { strictScope: true });
 }
 
 export function publicInvoices(document: InvoiceDocument) {

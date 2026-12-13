@@ -488,6 +488,14 @@ html[data-command-os="2040"] body .phantom.command-os-enabled .dashboard-brief-m
 .invoice-composer fieldset { min-width: 0; margin: 0; padding: 0; border: 0; }
 .invoice-composer legend { margin-bottom: 10px; font-weight: 700; color: var(--invoice-text); }
 .invoice-composer-details { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.invoice-composer-links {
+  display: flex; flex-wrap: wrap; gap: 5px 18px; min-width: 0; margin: 0; padding: 0 0 10px;
+  border-bottom: 1px solid var(--invoice-line);
+}
+.invoice-composer-links div { min-width: 0; }
+.invoice-composer-links dt { color: var(--invoice-muted); font-size: 12px; }
+.invoice-composer-links dd { margin: 2px 0 0; font-size: 13px; overflow-wrap: anywhere; }
+.invoice-composer input[readonly] { color: var(--invoice-muted); }
 .invoice-composer-wide { grid-column: 1 / -1; }
 .invoice-composer label, .invoice-composer-line-total { min-width: 0; display: grid; gap: 5px; }
 .invoice-composer label > span, .invoice-composer-line-total > span { color: var(--invoice-muted); font-size: 13px; }
@@ -511,7 +519,8 @@ html[data-command-os="2040"] body .phantom.command-os-enabled .dashboard-brief-m
 .invoice-composer-totals > div:last-child { padding-top: 8px; border-top: 1px solid var(--invoice-line); color: var(--invoice-text); font-weight: 700; }
 .invoice-composer-totals dd { margin: 0; text-align: right; overflow-wrap: anywhere; }
 .invoice-composer :is(output, dd) { font-variant-numeric: tabular-nums; }
-.invoice-composer [data-invoice-save] { justify-self: start; }
+.invoice-composer :is([data-invoice-save], [data-invoice-reload-draft]) { justify-self: start; }
+.invoice-composer :is([data-invoice-save], [data-invoice-reload-draft])[hidden] { display: none; }
 .invoice-composer :is([data-invoice-error], [data-invoice-save-status], [data-invoice-directory-status]) { margin: 0; }
 .invoice-composer [data-invoice-save-status]:empty { display: none; }
 @media (max-width: 760px) {

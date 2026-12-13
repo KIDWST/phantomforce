@@ -13,9 +13,11 @@ const token=readFileSync(path.join(root,'app/js/workspaces.js'),'utf8').match(/s
 let loseInvoiceResponse=false,loseMatchResponse=false,holdMatch=false,releaseMatch=null;
 let loseIssueResponse=false,holdIssue=false,releaseIssue=null,invoiceVersion=1;
 let holdReceiptFile=false,releaseReceiptFile=null;
+let loseDraftEditResponse=false,holdDraftEdit=false,releaseDraftEdit=null;
 const invoiceAttempts=new Map();
 const matchAttempts=new Map();
 const issueAttempts=new Map();
+const draftEditAttempts=new Map();
 const receiptFiles=new Map(),receiptFileReads=[];
 let mode='error',connection='configuration_required',failWrite=false,hold=null,finish=null,rows=[],version=0,invoices=[],invoiceMode='ready',invoiceDenial=null,origin,browser,cdp,checks=0;
 const check=(v,n)=>{assert.ok(v,n);checks++;};
@@ -29,6 +31,7 @@ const otherTenant='other-synthetic-business';
 const matchPath=id=>'/api/finance/transactions/'+id+'/invoice-match';
 const receiptPath=id=>'/api/finance/transactions/'+id+'/receipt';
 const issuePath=id=>'/api/invoices/'+id+'/issue';
+const draftEditPath=id=>'/api/invoices/'+id+'/draft';
 const invoiceDocument=t=>({tenantId:t,version:invoiceVersion,invoices:invoices.filter(row=>row.tenantId===t)});
 const mutableCalls=since=>calls.slice(since).filter(call=>!['GET','HEAD'].includes(call.method));
 const paymentRow=(id, description, fields={})=>({
@@ -88,6 +91,47 @@ const server=createServer(async(req,res)=>{const u=new URL(req.url,'http://local
    return;
   }
   return json(200,respond(false));
+ }
+ const draftEditRoute=/^\/api\/invoices\/([^/]+)\/draft$/u.exec(u.pathname);
+ if(draftEditRoute&&req.method==='PATCH'){
+  if(t!==tenant||req.headers.authorization==='Bearer synthetic-token-edit-reader')return json(403,{ok:false});
+  const id=draftEditRoute[1],saved=invoices.find(row=>row.id===id&&row.tenantId===t);
+  if(!saved)return json(404,{ok:false});
+  const {invoice:edit,expected_updated_at:expected,request_id:requestId}=body;
+  const patchKeys=['clientName','clientCompany','clientEmail','clientAddress','issueDate','dueDate','currency','lineItems','taxRatePct','discountMinor','notes'].sort();
+  if(!requestId||!edit||JSON.stringify(Object.keys(edit).sort())!==JSON.stringify(patchKeys))return json(400,{ok:false,error:'Only editable draft fields are allowed.'});
+  const response=(attempt,replayed)=>({ok:true,tenant_id:t,invoice:saved,document:invoiceDocument(t),
+   appliedUpdatedAt:attempt.appliedUpdatedAt,replayed,changed:attempt.changed});
+  const original=draftEditAttempts.get(requestId);
+  if(original){
+   if(original.id!==id||original.tenant!==t||original.signature!==JSON.stringify(body))return json(409,{ok:false,code:'INVOICE_DRAFT_RETRY_CONFLICT',error:'The edit request changed.'});
+   return json(200,response(original,true));
+  }
+  if(saved.status!=='draft'||saved.issuedOn)return json(409,{ok:false,code:'INVOICE_DRAFT_STATUS_CONFLICT',error:'Only an unissued saved draft can be edited.'});
+  if(saved.updatedAt!==expected)return json(409,{ok:false,code:'INVOICE_DRAFT_STALE',error:'The invoice changed. Refresh it before editing.'});
+  const samePrices=edit.taxRatePct===saved.taxRatePct&&edit.discountMinor===saved.discountMinor&&
+   edit.lineItems.length===saved.lineItems.length&&edit.lineItems.every((row,index)=>
+     row.quantity===saved.lineItems[index].quantity&&row.unitPriceMinor===saved.lineItems[index].unitPriceMinor);
+  const lineItems=edit.lineItems.map((row,index)=>({...row,
+   amountMinor:samePrices?saved.lineItems[index].amountMinor:Math.round(row.quantity*row.unitPriceMinor)}));
+  const subtotalMinor=samePrices?saved.subtotalMinor:lineItems.reduce((sum,row)=>sum+row.amountMinor,0);
+  const taxMinor=samePrices?saved.taxMinor:Math.round(subtotalMinor*edit.taxRatePct/100);
+  const totalMinor=samePrices?saved.totalMinor:subtotalMinor+taxMinor-edit.discountMinor;
+  const matches=rows.filter(row=>row.tenantId===t&&row.invoiceMatch?.invoiceId===id&&!row.voidedAt&&!row.testMode);
+  if(matches.length&&edit.currency!==saved.currency)return json(409,{ok:false,code:'INVOICE_DRAFT_CURRENCY_CONFLICT',error:'Keep the currency of the matched payments.'});
+  if(matches.length&&totalMinor<matches.reduce((sum,row)=>sum+row.amountMinor,0))return json(409,{ok:false,code:'INVOICE_DRAFT_MATCHED_TOTAL_CONFLICT',error:'The total cannot be lower than the matched payments.'});
+  const appliedUpdatedAt=new Date(Date.parse(saved.updatedAt)+1000).toISOString();
+  Object.assign(saved,edit,{lineItems,subtotalMinor,taxMinor,totalMinor,updatedAt:appliedUpdatedAt});
+  const attempt={id,tenant:t,signature:JSON.stringify(body),appliedUpdatedAt,changed:true};
+  draftEditAttempts.set(requestId,attempt);
+  invoiceVersion++;
+  if(loseDraftEditResponse){loseDraftEditResponse=false;return json(503,{ok:false});}
+  if(holdDraftEdit){
+   holdDraftEdit=false;
+   releaseDraftEdit=()=>{if(!res.destroyed)json(200,response(attempt,false));};
+   return;
+  }
+  return json(200,response(attempt,false));
  }
  if(u.pathname==='/api/invoices'){if(invoiceDenial){const denial=invoiceDenial;invoiceDenial=null;res.writeHead(denial.status,{'content-type':'text/html'});res.flushHeaders();if(denial.held)finish=()=>{if(!res.destroyed)res.end('<html>PRIVATE</html>');};else res.end('<html>PRIVATE</html>');return;}if(invoiceMode==='error')return json(503,{ok:false,error:'private_invoice_failure'});return json(200,{ok:true,tenant_id:t,...invoiceDocument(t),updatedAt:new Date().toISOString(),summary:{totalMinor:999999999,currency:'USD'}});}
  if(u.pathname==='/api/finance/ledger'){if(hold){hold=null;const value={ok:true,tenant_id:t,document:documentFor(t)};res.writeHead(200,{'content-type':'application/json'});res.flushHeaders();finish=()=>{if(!res.destroyed)res.end(JSON.stringify(value));};return;}return mode==='error'?json(503,{ok:false,error:'private_internal_failure'}):json(200,{ok:true,tenant_id:t,document:documentFor(t)});}
@@ -194,6 +238,15 @@ const invoiceReceiptDownload=id=>`document.querySelector('[data-invoice-payment-
 const exportDialog="document.querySelector('[data-accounting-export-dialog]')";
 const exportForm="document.querySelector('[data-accounting-export-form]')";
 const exportButton="document.querySelector('[data-act=accounting-export]')";
+const editDraftPanel="document.querySelector('[data-invoice-edit-mode]')";
+const editDraftForm="document.querySelector('[data-invoice-edit-mode] [data-invoice-draft]')";
+const invoiceEditAction=id=>`document.querySelector('[data-act="invoice-edit"][data-id="${id}"]')`;
+const openInvoiceEdit=id=>evaluate(`${invoiceRow(id)}.open=true;${invoiceEditAction(id)}.click()`);
+const setEditFields=fields=>evaluate(`const form=${editDraftForm};
+  for(const [name,value] of Object.entries(${JSON.stringify(fields)})){
+    const field=form.elements[name];field.value=value;field.dispatchEvent(new Event('input',{bubbles:true}));
+  }`);
+const saveInvoiceEdit=()=>evaluate(`${editDraftForm}.querySelector('[data-invoice-save]').click()`);
 const setExportRange=(from,through)=>evaluate(`
   for(const [name,value] of Object.entries(${JSON.stringify({from,through})})){
     const field=${exportForm}.elements[name];field.value=value;field.dispatchEvent(new Event('input',{bubbles:true}));
@@ -658,5 +711,141 @@ try{
  check(await evaluate(`!${exportButton}&&!${exportDialog}`),
    'A read-only session has no private export action');
 
+ const editableId='invoice-110',heldEditId='invoice-111';
+ const editProjectId='00000000-0000-4000-8000-000000000920',editClientId='00000000-0000-4000-8000-000000000921';
+ const originalInvoiceDraft={...invoice(110),projectId:editProjectId,clientContactId:editClientId,clientName:'Editable billing client',
+   clientCompany:'Editable client company',clientAddress:'Saved billing address',notes:'Original editable notes'};
+ const heldInvoiceDraft=invoice(111);
+ const issuedDraft={...invoice(112),issuedOn:'2026-12-09'};
+ const editPayment=paymentRow('invoice-edit-payment','Draft deposit',{amountMinor:2500,invoiceMatch:{
+   id:randomUUID(),invoiceId:editableId,matchedAt:'2026-12-07T17:00:00.000Z',matchedBy:'synthetic'}});
+ invoices.push(originalInvoiceDraft,heldInvoiceDraft,issuedDraft);
+ rows.push(editPayment);version++;invoiceVersion++;
+ const originalNumberForEdit=originalInvoiceDraft.number,originalStoredAt=originalInvoiceDraft.createdAt;
+ await evaluate("qa.identity='edit-owner';qa.role='owner';qa.mount()");await ready();
+ await until(`!!${invoiceEditAction(editableId)}`);
+ check(await evaluate(`!${invoiceEditAction(issuedId)}&&!${invoiceEditAction(targetInvoiceId)}&&!${invoiceEditAction(issuedDraft.id)}`),
+   'Neither sent invoices nor a draft with a recorded issue date have an Edit draft action');
+ await openInvoiceEdit(editableId);
+ await until(`!!${editDraftForm}`);
+ check(await evaluate(`(() => {const p=${editDraftPanel},f=${editDraftForm},e=f.elements;
+   return p.querySelector('h3').textContent.includes('${originalNumberForEdit}')&&
+     e.clientName.value==='Editable billing client'&&e.clientCompany.value==='Editable client company'&&
+     e.clientEmail.value==='invoice@example.invalid'&&e.clientAddress.value==='Saved billing address'&&
+     e.issueDate.value==='2026-12-07'&&e.dueDate.value==='2026-12-21'&&e.notes.value==='Original editable notes'&&
+     e.description.value.includes('Production scope')&&e.quantity.value==='1'&&e.unitPrice.value==='123.45'&&
+     e.currency.value==='USD'&&e.currency.readOnly&&!e.projectId&&!e.clientContactId&&
+     !!p.querySelector('[data-invoice-edit-client]')&&!!p.querySelector('[data-invoice-edit-project]');})()`),
+   'Edit opens the original saved invoice terms and line items, with fixed contact/project and matched currency');
+ await setEditFields({notes:'Owner typed notes before another editor updated the draft'});
+ const staleEditStart=calls.length,staleInvoiceRevision=originalInvoiceDraft.updatedAt;
+ originalInvoiceDraft.notes='Newer saved notes from another session';
+ originalInvoiceDraft.updatedAt=new Date(Date.parse(staleInvoiceRevision)+5000).toISOString();
+ invoiceVersion++;
+ await saveInvoiceEdit();
+ await until(`${editDraftForm}?.querySelector('[data-invoice-save]')?.disabled&&
+   Boolean(${editDraftForm}?.querySelector('[data-invoice-error]')?.textContent.trim())`);
+ const staleEdit=mutableCalls(staleEditStart)[0];
+ check(mutableCalls(staleEditStart).length===1&&staleEdit.path===draftEditPath(editableId)&&staleEdit.body.expected_updated_at===staleInvoiceRevision&&
+   originalInvoiceDraft.notes==='Newer saved notes from another session'&&await evaluate(`
+    ${editDraftForm}.elements.notes.value==='Owner typed notes before another editor updated the draft'&&
+    ${editDraftForm}.elements.notes.matches(':disabled')`),
+   'A stale draft save preserves the owner’s attempted values for review and cannot overwrite the newer server revision');
+ await evaluate(`${editDraftForm}.querySelector('[data-invoice-reload-draft]').click()`);
+ await until(`${editDraftForm}?.elements.notes.value==='Newer saved notes from another session'`);
+ check(await evaluate(`!${editDraftForm}.elements.notes.matches(':disabled')`),
+   'Reload saved draft opens an editable copy of the exact latest server revision');
+ const lowerTotalStart=calls.length;
+ await setEditFields({unitPrice:'1.00'});
+ await saveInvoiceEdit();
+ check(mutableCalls(lowerTotalStart).length===0&&await evaluate(`
+   ${editDraftForm}.querySelector('[data-invoice-error]').textContent.includes('matched payments')`),
+   'A total below the matched payment is rejected without an invoice write');
+ await setEditFields({clientCompany:'Revised billing company',description:'Edited stage coverage',quantity:'2.5',unitPrice:'80.00',
+   taxRatePct:'5',discount:'5.00',notes:'Reviewed terms for the revised coverage.'});
+ check(await evaluate(`${editDraftPanel}.querySelector('[data-invoice-total=totalMinor]').textContent.includes('205.00')`),
+   'The draft editor recalculates line, tax, discount and invoice totals before saving');
+ const saveEditStart=calls.length,applyRevision=originalInvoiceDraft.updatedAt,applyVersion=invoiceVersion;
+ const beforeEditNumber=invoices.length,beforeEditLedger=JSON.stringify(rows);
+ loseDraftEditResponse=true;
+ await saveInvoiceEdit();
+ await until(`${editDraftForm}?.querySelector('[data-invoice-save]')?.textContent.includes('Retry original changes')`);
+ check(originalInvoiceDraft.totalMinor===20500&&invoiceVersion===applyVersion+1&&
+   await evaluate(`${editDraftForm}.elements.notes.value==='Reviewed terms for the revised coverage.'&&
+   ${editDraftForm}.elements.notes.matches(':disabled')`),
+   'A committed but unacknowledged edit locks the exact draft for the original retry');
+ await saveInvoiceEdit();
+ await until(`!${editDraftPanel}&&${invoiceRow(editableId)}?.textContent.includes('Edited stage coverage')`);
+ const updates=mutableCalls(saveEditStart),update=updates[0]?.body;
+ check(updates.length===2&&updates.every(call=>call.method==='PATCH'&&call.path===draftEditPath(editableId)&&call.tenant===tenant)&&
+   JSON.stringify(updates[1].body)===JSON.stringify(update)&&draftEditAttempts.has(update.request_id)&&
+   update.expected_updated_at===applyRevision&&update.invoice.lineItems[0].unitPriceMinor===8000&&update.invoice.discountMinor===500&&
+   invoiceVersion===applyVersion+1&&invoices.length===beforeEditNumber,
+   'Retry replays the same saved-draft PATCH, exact revision, stable request ID and billable fields once');
+ check(originalInvoiceDraft.id===editableId&&originalInvoiceDraft.number===originalNumberForEdit&&
+   originalInvoiceDraft.projectId===editProjectId&&originalInvoiceDraft.clientContactId===editClientId&&
+   originalInvoiceDraft.status==='draft'&&originalInvoiceDraft.createdAt===originalStoredAt&&JSON.stringify(rows)===beforeEditLedger&&
+   await evaluate(`${invoiceRow(editableId)}?.querySelector('[data-invoice-matched-amount]')?.textContent.includes('25.00')`),
+   'Saved edit keeps the invoice number, linked records and existing matched payment without a new ledger event');
+
+ await until(`!!${invoiceEditAction(heldEditId)}`);
+ await openInvoiceEdit(heldEditId);
+ await setEditFields({notes:'Private draft changed in the original workspace'});
+ await evaluate(`qa.oldDraftEditForm=${editDraftForm}`);
+ const switchedEditStart=calls.length;
+ holdDraftEdit=true;
+ await saveInvoiceEdit();
+ for(let i=0;i<100&&!releaseDraftEdit;i++)await pause(20);
+ check(typeof releaseDraftEdit==='function','Fixture delays the confirmed draft update during an account switch');
+ await evaluate(`window.dispatchEvent(new Event('pf:business-switch-start'));qa.tenant='${otherTenant}';qa.identity='edit-other-owner';qa.mount()`);await ready();
+ await until("document.querySelector('[data-saved-invoices]').textContent.includes('Synthetic invoice client 99')");
+ releaseDraftEdit();releaseDraftEdit=null;
+ await evaluate("qa.oldDraftEditForm.dispatchEvent(new SubmitEvent('submit',{bubbles:true,cancelable:true}));");
+ await pause(100);
+ check(await evaluate(`!${editDraftPanel}&&!${invoiceRow(heldEditId)}&&
+   !document.querySelector('[data-saved-invoices]').textContent.includes('Private draft changed in the original workspace')`)&&
+   mutableCalls(switchedEditStart).length===1&&mutableCalls(switchedEditStart)[0].tenant===tenant,
+   'Late update and stale edit form cannot cross into the newly selected workspace');
+ await evaluate(`qa.tenant='${tenant}';qa.identity='edit-reader';qa.role='member';qa.mount()`);await ready();
+ await until(`!!${invoiceRow(editableId)}`);
+ check(await evaluate(`!${invoiceEditAction(editableId)}&&!${editDraftPanel}`)&&mutableCalls(switchedEditStart).length===1,
+   'Read-only access never presents or sends a draft edit');
+
+ const historicalDraft={...invoice(113),source:'document_analysis',
+   lineItems:[{description:'Historically negotiated service',quantity:2,unitPriceMinor:5000,amountMinor:8750}],
+   subtotalMinor:8750,taxRatePct:10,taxMinor:875,discountMinor:625,totalMinor:9000};
+ invoices.push(historicalDraft);invoiceVersion++;
+ await evaluate("qa.identity='historical-draft-owner';qa.role='owner';qa.mount()");await ready();
+ await until(`!!${invoiceEditAction(historicalDraft.id)}`);
+ await openInvoiceEdit(historicalDraft.id);
+ const visibleTotals=()=>evaluate(`[${editDraftPanel}.querySelector('[data-invoice-line-total]'),
+    ${editDraftPanel}.querySelector('[data-invoice-total=totalMinor]')].map(node=>node.textContent.trim())`);
+ check(JSON.stringify(await visibleTotals())===JSON.stringify(['$87.50','$90.00']),
+   'The editor previews the historical saved line amount and total');
+ await setEditFields({notes:'Billing note updated without changing prices'});
+ const billingOnlyStart=calls.length;
+ check(JSON.stringify(await visibleTotals())===JSON.stringify(['$87.50','$90.00']),
+   'Changing only notes keeps the original fiscal preview');
+ await saveInvoiceEdit();
+ await until(`!${editDraftPanel}&&${invoiceRow(historicalDraft.id)}?.textContent.includes('Billing note updated without changing prices')`);
+ const billingOnly=mutableCalls(billingOnlyStart);
+ const billedFields=billingOnly[0]?.body.invoice;
+ check(billingOnly.length===1&&billingOnly[0].path===draftEditPath(historicalDraft.id)&&
+    JSON.stringify(billedFields.lineItems)===JSON.stringify([{description:'Historically negotiated service',quantity:2,unitPriceMinor:5000}])&&
+    billedFields.taxRatePct===10&&billedFields.discountMinor===625&&billedFields.currency==='USD'&&
+    !Object.hasOwn(billedFields,'totalMinor')&&await evaluate(`${invoiceRow(historicalDraft.id)}.textContent.includes('$90.00')`),
+   'A billing-only PATCH keeps original fiscal inputs, and the native saved view shows the authoritative total');
+ await openInvoiceEdit(historicalDraft.id);
+ await setEditFields({unitPrice:'60.00'});
+ check(JSON.stringify(await visibleTotals())===JSON.stringify(['$120.00','$125.75']),
+   'Changing the unit price explicitly reprices the historical line in the editor');
+ const repricedStart=calls.length;
+ await saveInvoiceEdit();
+ await until(`!${editDraftPanel}&&${invoiceRow(historicalDraft.id)}?.textContent.includes('$125.75')`);
+ const repriced=mutableCalls(repricedStart);
+ check(repriced.length===1&&repriced[0].path===draftEditPath(historicalDraft.id)&&
+   repriced[0].body.invoice.lineItems[0].unitPriceMinor===6000,
+   'The explicit edit sends the new unit price and renders the acknowledged total');
+
  check(blocked.length===0&&errors.length===0,'No external requests or execution errors');console.log(JSON.stringify({ok:true,checks,artifacts,syntheticOnly:true,providerRequests:0,realLedgerWrites:0,payments:0}));
-}catch(error){if(cdp)try{await screenshot('failure');}catch{}throw error;}finally{releaseReceiptFile?.();cdp?.close();browser?.kill();server.close();}
+}catch(error){if(cdp)try{await screenshot('failure');}catch{}throw error;}finally{releaseReceiptFile?.();releaseDraftEdit?.();cdp?.close();browser?.kill();server.close();}

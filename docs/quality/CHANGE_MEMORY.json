@@ -4,6 +4,35 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-saved-invoice-draft-edit",
+      "status": "active",
+      "title": "Correct a saved invoice draft before recording issuance",
+      "ownerDecision": "The private billing workflow lets an owner fix an invoice draft in place while preserving the project, client, recorded payments, and existing invoice identity.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "updateInvoiceDraftOnServer\\(existing\\.id[\\s\\S]*reloadEditedInvoice[\\s\\S]*data-act=\\\"invoice-edit\\\"",
+          "description": "The existing draft opens in the native invoice editor with current revision and explicit stale recovery."
+        },
+        {
+          "file": "app/js/invoice-composer.js",
+          "pattern": "buildInvoiceEdit[\\s\\S]*data-invoice-reload-draft[\\s\\S]*Retry original changes",
+          "description": "The editor keeps typed changes through a stale or uncertain save and offers the appropriate recovery."
+        },
+        {
+          "file": "server/src/finance/finance-ledger-store.ts",
+          "pattern": "function editFinanceInvoiceDraft[\\s\\S]*withTenantLock[\\s\\S]*editInvoiceDraftRecord[\\s\\S]*INVOICE_DRAFT_MATCHED_TOTAL_CONFLICT",
+          "description": "Edits and payment matching use the same ledger lock and preserve the saved matched balance."
+        },
+        {
+          "file": "server/src/finance/invoice-store.ts",
+          "pattern": "function editInvoiceDraftRecord[\\s\\S]*INVOICE_DRAFT_STALE[\\s\\S]*INVOICE_DRAFT_STATUS_CONFLICT[\\s\\S]*invoice_updated",
+          "description": "Only a current unissued draft can be edited, with durable audit and retry evidence."
+        }
+      ],
+      "forbiddenPatterns": []
+    },
+    {
       "id": "chicagoshots-completed-work-from-client",
       "status": "active",
       "title": "Log completed ChicagoShots work directly from the saved client",

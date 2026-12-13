@@ -30,8 +30,9 @@ function hundredths(value, maximum, message) {
   return units;
 }
 
-function invoiceCurrency(value) {
+function invoiceCurrency(value, existingCurrency) {
   const code = String(value ?? "").trim().toUpperCase();
+  if (code === existingCurrency && /^[A-Z]{3}$/u.test(code)) return code;
   if (knownCurrencies.has(code)) {
     const formatter = new Intl.NumberFormat(undefined, { style: "currency", currency: code });
     if (formatter.resolvedOptions().maximumFractionDigits === 2) return code;
@@ -39,10 +40,32 @@ function invoiceCurrency(value) {
   throw new Error("Enter a currency code that uses two decimal places, such as USD.");
 }
 
-function calculateCharges(draft) {
+function sameDecimal(value, saved, optional = false) {
+  const input = String(value ?? "").trim();
+  return optional && !input ? saved === 0
+    : /^-?(?:\d+(?:\.\d{1,2})?|\.\d{1,2})$/u.test(input) && Number(input) === saved;
+}
+
+function savedCharges(draft, original) {
+  if (!original || !Array.isArray(original.lineItems) || draft.lineItems.length !== original.lineItems.length ||
+      !["subtotalMinor", "taxMinor", "discountMinor", "totalMinor"].every(key => Number.isSafeInteger(original[key])) ||
+      !sameDecimal(draft.taxRatePct, original.taxRatePct, true) ||
+      !sameDecimal(draft.discount, original.discountMinor / 100, true)) return null;
+  if (!draft.lineItems.every((item, index) => {
+    const saved = original.lineItems[index];
+    return Number.isSafeInteger(saved?.amountMinor) &&
+      sameDecimal(item.quantity, saved.quantity) && sameDecimal(item.unitPrice, saved.unitPriceMinor / 100);
+  })) return null;
+  const { subtotalMinor, taxMinor, discountMinor, totalMinor, taxRatePct } = original;
+  return { amounts: original.lineItems, subtotalMinor, taxMinor, discountMinor, totalMinor, taxRatePct };
+}
+
+function calculateCharges(draft, original) {
   if (!Array.isArray(draft.lineItems) || draft.lineItems.length < 1 || draft.lineItems.length > MAX_ITEMS) {
     throw new Error("Include between 1 and 100 line items.");
   }
+  const unchanged = savedCharges(draft, original);
+  if (unchanged) return unchanged;
   const amounts = draft.lineItems.map((item, index) => {
     const label = `Line item ${index + 1}`;
     const quantity = hundredths(item.quantity, MAX_QUANTITY_HUNDREDTHS, `${label} needs a valid quantity with up to two decimal places.`) / 100;
@@ -62,19 +85,29 @@ function calculateCharges(draft) {
   return { amounts, subtotalMinor, taxRatePct, taxMinor, discountMinor, totalMinor };
 }
 
-/** Build the canonical payload and preview using the invoice store's rounding order. */
-export function buildInvoiceDraft(draft) {
+function matchedAmount(edit) {
+  return Number.isSafeInteger(edit.matchedMinor) && edit.matchedMinor > 0 ? edit.matchedMinor : 0;
+}
+
+function currencyLocked(edit) {
+  return edit.currencyLocked === true || matchedAmount(edit) > 0;
+}
+
+function buildInvoiceFields(draft, edit) {
   const clientName = text(draft.clientName, 160, "Client name");
   if (!clientName) throw new Error("Enter the client name.");
   const clientEmail = text(draft.clientEmail, 160, "Client email");
-  if (clientEmail && !/^[^\s@]+@[^.\s@][^\s@]*\.[^\s@]+$/u.test(clientEmail)) throw new Error("Enter a valid client email.");
+  const original = edit?.existingInvoice;
+  if (clientEmail && clientEmail !== original?.clientEmail &&
+      !/^[^\s@]+@[^.\s@][^\s@]*\.[^\s@]+$/u.test(clientEmail)) throw new Error("Enter a valid client email.");
   const clientCompany = text(draft.clientCompany, 180, "Company");
   const clientAddress = String(draft.clientAddress ?? "").replace(/\r\n/gu, "\n").replace(/[ \t]+/gu, " ").trim();
   if (clientAddress.length > 400) throw new Error("Billing address must have at most 400 characters.");
   if (!dateOnly(draft.issueDate) || !dateOnly(draft.dueDate)) throw new Error("Enter a valid issue date and due date.");
-  if (draft.dueDate < draft.issueDate) throw new Error("The due date must be on or after the issue date.");
-  const currency = invoiceCurrency(draft.currency);
-  const { amounts, subtotalMinor, taxRatePct, taxMinor, discountMinor, totalMinor } = calculateCharges(draft);
+  const datesChanged = draft.issueDate !== original?.issueDate || draft.dueDate !== original?.dueDate;
+  if (datesChanged && draft.dueDate < draft.issueDate) throw new Error("The due date must be on or after the issue date.");
+  const currency = invoiceCurrency(draft.currency, edit?.existingCurrency);
+  const { amounts, subtotalMinor, taxRatePct, taxMinor, discountMinor, totalMinor } = calculateCharges(draft, original);
   const lineItems = amounts.map(({ quantity, unitPriceMinor }, index) => {
     const description = text(draft.lineItems[index].description, 180, `Line item ${index + 1} description`);
     if (!description) throw new Error(`Describe line item ${index + 1}.`);
@@ -82,14 +115,33 @@ export function buildInvoiceDraft(draft) {
   });
   const notes = String(draft.notes ?? "").trim();
   if (notes.length > 800) throw new Error("Notes must have at most 800 characters.");
-  const invoice = { status: "draft", source: "manual", clientName, clientEmail, clientCompany, clientAddress,
+  const invoice = { clientName, clientEmail, clientCompany, clientAddress,
     issueDate: draft.issueDate, dueDate: draft.dueDate, currency, lineItems, taxRatePct, discountMinor, notes };
+  return { invoice, totals: { subtotalMinor, taxMinor, discountMinor, totalMinor } };
+}
+
+/** Build the canonical payload and preview using the invoice store's rounding order. */
+export function buildInvoiceDraft(draft) {
+  const { invoice: fields, totals } = buildInvoiceFields(draft);
+  const invoice = { status: "draft", source: "manual", ...fields };
   for (const [key, label] of [["clientContactId", "client"], ["projectId", "project"]]) {
     if (!draft[key]) continue;
     if (!UUID.test(draft[key])) throw new Error(`Choose a valid saved ${label}.`);
     invoice[key] = draft[key];
   }
-  return { invoice, totals: { subtotalMinor, taxMinor, discountMinor, totalMinor } };
+  return { invoice, totals };
+}
+
+export function buildInvoiceEdit(draft, edit = {}) {
+  const result = buildInvoiceFields(draft, edit);
+  if (currencyLocked(edit) && result.invoice.currency !== edit.existingCurrency) {
+    throw new Error("Keep the invoice currency while payments are matched.");
+  }
+  const matched = matchedAmount(edit);
+  if (matched > 0 && result.totals.totalMinor < matched) {
+    throw new Error("The invoice total must cover the matched payments.");
+  }
+  return result;
 }
 
 function chicagoDay(date) {
@@ -129,24 +181,37 @@ function safeOptions(items, labelFor) {
 
 export function mountInvoiceComposer(root, {
   clients = [], projects = [], defaults = {}, saveDraft, isCurrent = () => true,
-  onClose, disabled = false, directoryStatus = "",
+  onClose, onReload, edit, disabled = false, directoryStatus = "",
 } = {}) {
   const { issueDate, dueDate } = initialDates(defaults);
+  const editRules = edit ? { ...edit, existingCurrency: defaults.currency, existingInvoice: defaults } : null;
+  const invoiceNumber = edit?.number || defaults.number;
+  const heading = edit ? (invoiceNumber ? `Edit draft · ${invoiceNumber}` : "Edit invoice draft") : "New invoice draft";
+  const saveLabel = edit ? "Save changes" : "Save invoice draft";
+  const lockedCurrency = editRules && currencyLocked(editRules);
+  const minimum = editRules ? matchedAmount(editRules) : 0;
+  const matchedDescription = minimum > 0 && /^[A-Z]{3}$/u.test(defaults.currency)
+    ? `${defaults.currency} ${(minimum / 100).toFixed(2)} in matched payments. The invoice total must cover this amount.`
+    : "";
   root.innerHTML = `
-    <section class="finance-panel invoice-composer" data-invoice-composer aria-label="New invoice draft">
-      <header class="finance-panel-head"><h3 tabindex="-1">New invoice draft</h3>
+    <section class="finance-panel invoice-composer" data-invoice-composer${edit ? " data-invoice-edit-mode" : ""} aria-label="${escape(heading)}">
+      <header class="finance-panel-head"><h3 tabindex="-1">${escape(heading)}</h3>
         ${onClose ? '<button type="button" class="btn btn-quiet" data-invoice-close>Cancel</button>' : ""}
       </header>
       <form data-invoice-draft>
         <fieldset class="invoice-composer-inputs" data-invoice-fields>
           <p class="ws-note" data-invoice-directory-status hidden></p>
+          ${edit ? `<dl class="invoice-composer-links">
+            <div><dt>Linked client</dt><dd data-invoice-edit-client>${escape(edit.clientLabel || (defaults.clientContactId ? "Saved CRM contact" : "None"))}</dd></div>
+            <div><dt>Linked project</dt><dd data-invoice-edit-project>${escape(edit.projectLabel || (defaults.projectId ? "Saved project" : "None"))}</dd></div>
+          </dl>` : ""}
           <div class="invoice-composer-details">
-            <label><span>Saved client</span><select name="clientContactId"><option value="">Enter a client manually</option></select></label>
-            <label><span>Project</span><select name="projectId"><option value="">No project</option></select></label>
+            ${edit ? "" : `<label><span>Saved client</span><select name="clientContactId"><option value="">Enter a client manually</option></select></label>
+            <label><span>Project</span><select name="projectId"><option value="">No project</option></select></label>`}
             <label><span>Client name</span><input name="clientName" maxlength="160" value="${escape(defaults.clientName)}" required></label>
             <label><span>Company</span><input name="clientCompany" maxlength="180" value="${escape(defaults.clientCompany)}"></label>
-            <label><span>Client email</span><input type="email" name="clientEmail" maxlength="160" value="${escape(defaults.clientEmail)}"></label>
-            <label><span>Currency</span><input name="currency" value="${escape(defaults.currency || "USD")}" maxlength="3" spellcheck="false" required></label>
+            <label><span>Client email</span><input ${edit ? 'type="text" inputmode="email"' : 'type="email"'} name="clientEmail" maxlength="160" value="${escape(defaults.clientEmail)}"></label>
+            <label><span>Currency</span><input name="currency" value="${escape(defaults.currency || "USD")}" maxlength="3" spellcheck="false" required${lockedCurrency ? ' readonly aria-describedby="invoice-composer-matched-note"' : ""}></label>
             <label><span>Issue date</span><input type="date" name="issueDate" value="${issueDate}" required></label>
             <label><span>Due date</span><input type="date" name="dueDate" value="${dueDate}" required></label>
             <label class="invoice-composer-wide"><span>Billing address</span><textarea name="clientAddress" maxlength="400" rows="2">${escape(defaults.clientAddress)}</textarea></label>
@@ -168,9 +233,11 @@ export function mountInvoiceComposer(root, {
           <div><dt>Discount</dt><dd data-invoice-total="discountMinor">—</dd></div>
           <div><dt>Total</dt><dd data-invoice-total="totalMinor">—</dd></div>
         </dl>
+        ${lockedCurrency ? `<p class="ws-note" id="invoice-composer-matched-note" data-invoice-edit-matched>${escape(matchedDescription)}${matchedDescription ? " " : ""}Matched payments lock the currency.</p>` : ""}
         <p class="ws-note" data-invoice-save-status role="status"></p>
         <p class="finance-notice" data-invoice-error role="alert" hidden></p>
-        <button type="submit" class="btn btn-primary" data-invoice-save>Save invoice draft</button>
+        ${edit && onReload ? '<button type="button" class="btn" data-invoice-reload-draft hidden>Reload saved draft</button>' : ""}
+        <button type="submit" class="btn btn-primary" data-invoice-save>${saveLabel}</button>
       </form>
     </section>`;
 
@@ -180,6 +247,7 @@ export function mountInvoiceComposer(root, {
   const add = form.querySelector("[data-invoice-add-line]");
   const submit = form.querySelector("[data-invoice-save]");
   const close = root.querySelector("[data-invoice-close]");
+  const reload = form.querySelector("[data-invoice-reload-draft]");
   const status = form.querySelector("[data-invoice-save-status]");
   const alert = form.querySelector("[data-invoice-error]");
   const directory = form.querySelector("[data-invoice-directory-status]");
@@ -187,15 +255,15 @@ export function mountInvoiceComposer(root, {
   const edited = new Set();
   let clientOptions = new Map(), projectOptions = new Map();
   let pendingClient = defaults.clientContactId || "", pendingProject = defaults.projectId || "";
-  let disposed = false, busy = false, saved = false, retryPayload = null;
+  let disposed = false, busy = false, saved = false, reloadRequired = false, retryPayload = null;
   const active = () => !disposed && root.isConnected && isCurrent();
-  const locked = () => disabled || busy || saved || Boolean(retryPayload);
+  const locked = () => disabled || busy || saved || reloadRequired || Boolean(retryPayload);
   const lineRows = () => [...lines.querySelectorAll("[data-invoice-line]")];
 
   function draft() {
     const formFields = ["clientContactId", "projectId", ...clientFields, "clientAddress", "issueDate", "dueDate", "currency", "taxRatePct", "discount", "notes"];
     return {
-      ...Object.fromEntries(formFields.map(name => [name, form.elements[name].value])),
+      ...Object.fromEntries(formFields.filter(name => form.elements[name]).map(name => [name, form.elements[name].value])),
       lineItems: lineRows().map(row => Object.fromEntries(["description", "quantity", "unitPrice"].map(name => (
         [name, row.querySelector(`input[name="${name}"]`).value]
       )))),
@@ -210,9 +278,16 @@ export function mountInvoiceComposer(root, {
   function syncControls() {
     fieldset.disabled = locked();
     form.setAttribute("aria-busy", String(busy));
-    submit.disabled = disabled || busy || saved;
-    submit.textContent = busy ? "Saving draft…" : retryPayload ? "Retry original draft" : "Save invoice draft";
+    submit.disabled = disabled || busy || saved || reloadRequired;
+    submit.hidden = reloadRequired && Boolean(reload);
+    submit.textContent = busy ? (edit ? "Saving changes…" : "Saving draft…")
+      : retryPayload ? (edit ? "Retry original changes" : "Retry original draft") : saveLabel;
     if (close) close.disabled = busy || Boolean(retryPayload);
+    if (reload) {
+      reload.hidden = !reloadRequired;
+      reload.disabled = busy || disabled;
+      reload.textContent = busy ? "Reloading…" : "Reload saved draft";
+    }
     const rows = lineRows();
     add.disabled = rows.length >= MAX_ITEMS;
     rows.forEach((row, index) => {
@@ -226,10 +301,12 @@ export function mountInvoiceComposer(root, {
     let currency, charges;
     try {
       const values = draft();
-      currency = invoiceCurrency(values.currency);
-      charges = calculateCharges(values);
+      currency = invoiceCurrency(values.currency, editRules?.existingCurrency);
+      charges = calculateCharges(values, editRules?.existingInvoice);
     } catch { /* An unfinished amount stays blank in the preview. */ }
-    const format = value => value === undefined ? "—" : new Intl.NumberFormat(undefined, { style: "currency", currency }).format(value / 100);
+    const format = value => value === undefined ? "—" : new Intl.NumberFormat(undefined, {
+      style: "currency", currency, ...(edit ? { minimumFractionDigits: 2, maximumFractionDigits: 2 } : {}),
+    }).format(value / 100);
     lineRows().forEach((row, index) => {
       row.querySelector("[data-invoice-line-total]").textContent = format(charges?.amounts[index]?.amountMinor);
     });
@@ -263,7 +340,7 @@ export function mountInvoiceComposer(root, {
       directory.textContent = options.directoryStatus || "";
       directory.hidden = !directory.textContent;
     }
-    if (!busy && !retryPayload && !saved) {
+    if (!edit && !busy && !retryPayload && !saved) {
       for (const [field, items, previous, labelFor] of [
         ["clientContactId", options.clients, clientOptions, item => [item.name, item.company !== item.name ? item.company : ""].filter(Boolean).join(" · ")],
         ["projectId", options.projects, projectOptions, item => item.title],
@@ -308,7 +385,7 @@ export function mountInvoiceComposer(root, {
   }
 
   function onChange(event) {
-    if (locked() || !active()) return;
+    if (edit || locked() || !active()) return;
     if (event.target.name === "clientContactId") {
       pendingClient = "";
       const client = clientOptions.get(event.target.value);
@@ -339,7 +416,7 @@ export function mountInvoiceComposer(root, {
 
   async function onSubmit(event) {
     event.preventDefault();
-    if (!active() || disabled || busy || saved) return;
+    if (!active() || disabled || busy || saved || reloadRequired) return;
     showError("");
     let invoice;
     try {
@@ -351,14 +428,14 @@ export function mountInvoiceComposer(root, {
         if (linkedClient && values.clientContactId && linkedClient !== values.clientContactId) {
           throw new Error("Choose the saved client linked to this project, or remove the project from the draft.");
         }
-        invoice = buildInvoiceDraft(values).invoice;
+        invoice = editRules ? buildInvoiceEdit(values, editRules).invoice : buildInvoiceDraft(values).invoice;
       }
     } catch (error) {
       showError(error.message);
       return;
     }
     busy = true;
-    status.textContent = "Saving invoice draft…";
+    status.textContent = edit ? "Saving changes…" : "Saving invoice draft…";
     syncControls();
     try {
       const result = await saveDraft(invoice);
@@ -366,16 +443,28 @@ export function mountInvoiceComposer(root, {
       if (result?.ok !== true) throw Object.assign(new Error("The save result could not be verified."), { retryExact: true });
       retryPayload = null;
       saved = true;
-      status.textContent = "Invoice draft saved.";
+      status.textContent = edit ? "Invoice changes saved." : "Invoice draft saved.";
     } catch (error) {
       if (!active()) return;
-      if (retryPayload || error?.retryExact === true) retryPayload = invoice;
+      if (edit && error?.reloadRequired === true) {
+        reloadRequired = true;
+        retryPayload = null;
+      } else if (edit && error?.retryResolved === true) {
+        retryPayload = null;
+      } else if (retryPayload || error?.retryExact === true) {
+        retryPayload = invoice;
+      }
       status.textContent = "";
-      showError(retryPayload ? "The save result could not be verified. Retry the original draft to check it."
-        : error?.message || "The invoice draft could not be saved.");
+      showError(retryPayload
+        ? (edit ? "The save result could not be verified. Retry the original changes to check it."
+          : "The save result could not be verified. Retry the original draft to check it.")
+        : error?.message || (reloadRequired ? "This draft changed. Reload the saved draft." : "The invoice draft could not be saved."));
     } finally {
       busy = false;
-      if (active()) syncControls();
+      if (active()) {
+        syncControls();
+        if (reloadRequired) (reload || close)?.focus();
+      }
     }
   }
 
@@ -383,11 +472,31 @@ export function mountInvoiceComposer(root, {
     if (active() && !busy && !retryPayload) onClose?.();
   }
 
+  async function onReloadClick() {
+    if (!active() || disabled || busy || !reloadRequired) return;
+    busy = true;
+    status.textContent = "Reloading saved draft…";
+    syncControls();
+    try {
+      await onReload();
+    } catch (error) {
+      if (active()) showError(error?.message || "The saved draft could not be reloaded.");
+    } finally {
+      busy = false;
+      if (active()) {
+        status.textContent = "";
+        syncControls();
+        reload?.focus();
+      }
+    }
+  }
+
   form.addEventListener("input", onInput);
   form.addEventListener("change", onChange);
   form.addEventListener("click", onClick);
   form.addEventListener("submit", onSubmit);
   close?.addEventListener("click", onCancel);
+  reload?.addEventListener("click", onReloadClick);
   update({ clients, projects, directoryStatus });
   preview();
 
@@ -405,6 +514,7 @@ export function mountInvoiceComposer(root, {
       form.removeEventListener("click", onClick);
       form.removeEventListener("submit", onSubmit);
       close?.removeEventListener("click", onCancel);
+      reload?.removeEventListener("click", onReloadClick);
       root.replaceChildren();
     },
   };
