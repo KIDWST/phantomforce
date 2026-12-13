@@ -8069,7 +8069,7 @@ kbd { font: 600 10px "Spline Sans Mono", monospace; padding: 2px 6px; border-rad
   aspect-ratio: 1;
   pointer-events: none;
   opacity: 0;
-  background: url("/app/assets/brand-phantom.png?v=phantom-live-20261212-313") center / contain no-repeat;
+  background: url("/app/assets/brand-phantom.png?v=phantom-live-20261212-314") center / contain no-repeat;
   filter: saturate(1.2) drop-shadow(0 0 28px rgba(65, 255, 161, 0.28));
   transform: translateY(10px) scale(0.96);
   transition: opacity 0.28s ease, transform 0.28s ease;
@@ -13548,6 +13548,10 @@ body .phantom .workspace-page :where(
   align-items: start;
 }
 .ops-client-list { display: grid; gap: 6px; max-height: min(66vh, 720px); overflow-y: auto; }
+.ops-client-search { display: grid; gap: 6px; margin-bottom: 4px; min-width: 0; font-size: 13px; }
+.ops-client-search input { width: 100%; min-width: 0; box-sizing: border-box; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; color: var(--text); background: var(--panel); }
+.ops-client-search input:focus-visible { outline: 2px solid var(--neon); outline-offset: 2px; }
+.ops-client-row[hidden], .ops-client-list [data-client-directory-empty][hidden] { display: none; }
 .ops-client-row {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

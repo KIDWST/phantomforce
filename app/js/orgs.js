@@ -6,8 +6,8 @@
    when the backend doesn't advertise database auth, none of these
    surfaces render and the app behaves exactly as before. */
 
-import { ctx, session } from "./store.js?v=phantom-live-20261212-313";
-import { accountErrorMessage, accountSignInResult } from "./account-errors.js?v=phantom-live-20261212-313";
+import { ctx, session } from "./store.js?v=phantom-live-20261212-314";
+import { accountErrorMessage, accountSignInResult } from "./account-errors.js?v=phantom-live-20261212-314";
 
 export const isDatabaseSession = () => !!ctx.session?.database;
 export const isCustomerOrgSession = () => !!(ctx.session?.database || ctx.session?.localCustomer);
@@ -305,12 +305,12 @@ export function isOrgCrmScopeCurrent(scope) { return Boolean(scope && scope.epoc
 export function assertOrgCrmScope(scope) {
   if (!isOrgCrmScopeCurrent(scope)) throw Object.assign(new Error("The organization or sign-in changed. Reopen CRM before saving."), { name: "AbortError", code: "CRM_SCOPE_CHANGED" });
 }
-async function crmApi(suffix, { scope = captureOrgCrmScope(), method = "GET", body, timeoutMs = 30000 } = {}) {
+async function crmApi(suffix, { scope = captureOrgCrmScope(), method = "GET", body, timeoutMs = 30000, signal } = {}) {
   assertOrgCrmScope(scope);
   const captured = body === undefined ? undefined : structuredClone(body), controller = new AbortController();
   crmRequests.add(controller); const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const { ok, status, json } = await api(`/orgs/${encodeURIComponent(scope.orgId)}/crm${suffix}`, { businessTenant: scope.orgId, legacyCrmEnvelope: true, method, body: captured, signal: controller.signal });
+    const { ok, status, json } = await api(`/orgs/${encodeURIComponent(scope.orgId)}/crm${suffix}`, { businessTenant: scope.orgId, legacyCrmEnvelope: true, method, body: captured, signal: signal ? AbortSignal.any([controller.signal, signal]) : controller.signal });
     assertOrgCrmScope(scope);
     if (!ok || json?.ok !== true) return { ok: false, status, uncertain: method !== "GET" && (status >= 500 || ok), error: status === 401 ? "Sign in again before saving CRM changes." : status === 403 ? "Your current account cannot make this CRM change." : typeof json?.error === "string" ? json.error : "The CRM response could not be verified." };
     return { ...json, ok: true, status };
@@ -329,6 +329,11 @@ export async function fetchOrgCrm(options = {}) {
   const result = await crmApi("", { ...options, scope });
   if (result.ok && (!Array.isArray(result.contacts) || result.contacts.some(contact => contact.ws !== scope.orgId))) return { ok: false, status: 502, error: "CRM returned contacts for a different organization." };
   return result;
+}
+
+export async function fetchClientBusinessHistory(contactId, options = {}) {
+  if (typeof contactId !== "string" || !contactId) throw new Error("Select a saved client.");
+  return crmApi(`/contacts/${encodeURIComponent(contactId)}/business-history`, options);
 }
 
 export async function fetchOrgBrainPackage() {

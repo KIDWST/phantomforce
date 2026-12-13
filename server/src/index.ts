@@ -17,6 +17,7 @@ import Fastify, { type FastifyReply, type FastifyRequest } from "fastify";
 import { z } from "zod";
 import { authorizedBusinessWorkspaces, databaseBusinessWorkspaces, bindBusinessRequest, businessAssistantContext, businessCanManage, businessError, businessHermesEnvironment, businessProfile, selectedBusinessTenant } from "./business-workspaces/business-scope.js";
 import { createBusinessRecord, importBusinessGear, listBusinessRecords, updateBusinessRecord } from "./business-workspaces/business-records.js";
+import { readClientBusinessHistory } from "./business-workspaces/client-business-history.js";
 import { registerOccasionallyOddInquiries } from "./business-workspaces/occasionally-odd-inquiries.js";
 import { registerCommerceRoutes } from "./business-workspaces/commerce-routes.js";
 import { registerOperationsInboxRoutes } from "./business-workspaces/operations-inbox-routes.js";
@@ -3893,6 +3894,26 @@ app.get("/orgs/:orgId/crm/contacts/:contactId/history", async (request, reply) =
       createdAt: event.createdAt.toISOString(),
     })),
   };
+});
+
+app.get("/orgs/:orgId/crm/contacts/:contactId/business-history", {
+  onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+}, async (request, reply) => {
+  const { orgId, contactId } = request.params as { orgId: string; contactId: string };
+  const session = requireOrgManager(request, reply, orgId);
+  if (!session) return reply;
+  if (session.orgId !== orgId) return reply.code(403).send({ ok: false, error: "business_scope_mismatch" });
+  if (!z.string().uuid().safeParse(contactId).success) return reply.code(404).send({ ok: false, error: "contact_not_found" });
+  const db = crmDb(reply);
+  if (!db) return reply;
+  let contact;
+  try {
+    contact = await db.contact.findFirst({ where: { id: contactId, orgId }, select: { id: true } });
+  } catch {
+    return reply.code(503).send({ ok: false, error: "crm_contacts_unavailable" });
+  }
+  if (!contact) return reply.code(404).send({ ok: false, error: "contact_not_found" });
+  return { ok: true, tenant_id: orgId, contactId: contact.id, ...await readClientBusinessHistory({ tenantId: orgId, contactId: contact.id }) };
 });
 
 app.patch("/orgs/:orgId/crm/contacts/:contactId", async (request, reply) => {

@@ -4,6 +4,35 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-client-history",
+      "status": "active",
+      "title": "Show linked ChicagoShots work and invoices from Clients",
+      "ownerDecision": "The owner is prioritizing ChicagoShots operations in the private workspace, including company-specific client records, completed work, invoices, and receipts.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "function mountClientBusinessHistory[\\s\\S]*fetchClientBusinessHistory\\(contactId[\\s\\S]*pf:open-client-history-record",
+          "description": "The native Clients panel reads and follows records from the verified selected contact."
+        },
+        {
+          "file": "app/js/client-business-history.js",
+          "pattern": "payload\\.tenant_id !== tenantId \\|\\| payload\\.contactId !== contactId[\\s\\S]*Saved projects are unavailable",
+          "description": "The view verifies client and workspace identity and differentiates unavailable history from no records."
+        },
+        {
+          "file": "server/src/index.ts",
+          "pattern": "/orgs/:orgId/crm/contacts/:contactId/business-history[\\s\\S]*requireOrgManager\\(request, reply, orgId\\)[\\s\\S]*id: contactId, orgId[\\s\\S]*readClientBusinessHistory",
+          "description": "Private Client history verifies a manager and the same-organization contact before reading."
+        },
+        {
+          "file": "server/src/business-workspaces/client-business-history.ts",
+          "pattern": "row\\.kind === \"project\" && row\\.clientContactId === contactId[\\s\\S]*row\\.clientContactId === contactId",
+          "description": "Project and invoice history use verified saved relation IDs."
+        }
+      ],
+      "forbiddenPatterns": []
+    },
+    {
       "id": "chicagoshots-recorded-invoice-payments",
       "status": "active",
       "title": "Match existing ledger payments to invoices and preserve receipts",

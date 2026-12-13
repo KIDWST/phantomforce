@@ -13,6 +13,7 @@ const artifacts = path.join(root, 'tmp', 'crm-ack-browser', new Date().toISOStri
 const chrome = [process.env.CHROME_PATH, 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', '/usr/bin/google-chrome', '/usr/bin/chromium'].filter(Boolean).find(existsSync);
 assert.ok(chrome, 'An owned hidden Chrome is required.'); mkdirSync(artifacts, { recursive: true });
 const orgA = 'synthetic-org-A', orgB = 'synthetic-org-B', followId = 'follow-1', stamp = '2026-12-05T01:00:00.000Z';
+const historyTenant = 'client-chicagoshots', historyFirst = '0afcabb0-1a92-410d-b02f-d0c940771ab0', historySecond = '0afcabb0-1a92-410d-b02f-d0c940771ab1';
 const documents = new Map(), requests = [], external = [], serverErrors = [], layouts = [];
 let origin, browser, cdp, checks = 0;
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -23,13 +24,20 @@ function savedContact(id, ws, patch = {}) {
 }
 function doc(key) {
   if (!documents.has(key)) documents.set(key, { tenants: new Map([[orgA, [savedContact(followId, orgA), savedContact('lead-new', orgA, { status: 'new', due: '', crmStage: 'Prospect' }), savedContact('client-1', orgA, { status: 'won', type: 'client', crmStage: 'Active Client' })]], [orgB, [savedContact('other-1', orgB, { name: 'Different organization person' })]]]), next: null, held: [] });
-  return documents.get(key);
+  const fixture = documents.get(key);
+  if (!fixture.tenants.has(historyTenant)) fixture.tenants.set(historyTenant, [
+    savedContact(followId, historyTenant),
+    savedContact(historyFirst, historyTenant, {name:'Aurora client',company:'Aurora Media',status:'won',type:'client'}),
+    savedContact(historySecond, historyTenant, {name:'Briar client',company:'Briar Sports',status:'won',type:'client'}),
+  ]);
+  return fixture;
 }
 const storeStub = `
 export const store=qa.store,ctx={get session(){return qa.identity}},session={token:()=>qa.token,get:()=>qa.native};
 export const currentWs=()=>qa.tenant,currentTenantId=()=>qa.tenant,visible=rows=>rows.filter(row=>row.ws===qa.tenant),isAdmin=()=>qa.identity.role==='admin',isOwnerOperator=()=>false,isLocalDevHost=()=>false;
 export const wsName=id=>id===${JSON.stringify(orgA)}?'Synthetic organization A':'Synthetic organization B';
 export const uid=prefix=>prefix+'-synthetic-'+(++qa.sequence),pushActivity=(who,text,ws=qa.tenant)=>{qa.store.state.activity.unshift({who,text,ws,at:new Date().toISOString()});qa.activityWrites.push({who,text,ws})};
+export const friendlyBackendError=(_status,error)=>typeof error==='string'?error:'Synthetic request failed';
 export const workspaceStorageGetItem=key=>qa.storage[qa.tenant+':'+key]??null,workspaceStorageSetItem=(key,value)=>{qa.storage[qa.tenant+':'+key]=value};
 export const fmtMoney=value=>'$'+Number(value||0).toLocaleString(),fmtDate=value=>new Date(value).toLocaleDateString(),fmtDateTime=value=>new Date(value).toLocaleString(),ago=()=> 'recently',daysUntil=value=>Math.ceil((Date.parse(value)-Date.now())/86400000),statusLabel=value=>String(value||'').replace(/-/g,' ');
 export const PACKAGES=[{id:'core',name:'Synthetic package',price:1500}],RETAINERS=[],FINANCE_CATEGORIES=[],FINANCE_CONNECTORS=[],MEMORY_CATEGORY_LABELS={},MEMORY_RETENTION_DAYS=30,CHAT_HISTORY_RETENTION_DAYS=10;
@@ -38,13 +46,14 @@ export const resolveApproval=()=>{},moneyView=()=>({}),addMemory=()=>{},toggleMe
 const adapters = new Map([
   ['/app/js/proposalpipeline.js', `export const proposalServerAvailable=()=>false,loadProposals=async()=>({ok:true,document:{proposals:[]}}),createProposal=async()=>{throw Error('Unexpected proposal write')},updateProposal=createProposal,deleteProposal=createProposal;`],
   ['/app/js/approvalpipeline.js', `export const approvalServerAvailable=()=>false,loadWorkspaceApprovals=async()=>({ok:true,document:{approvals:[]}}),createWorkspaceApproval=async()=>{throw Error('Unexpected approval write')},decideWorkspaceApproval=createWorkspaceApproval,deleteWorkspaceApproval=createWorkspaceApproval;`],
-  ['/app/js/financeledger.js', `export const financeServerAvailable=()=>false,loadFinanceLedger=async()=>({ok:true}),createFinanceTransaction=async()=>{throw Error('Unexpected finance write')},importFinanceLedger=createFinanceTransaction,reconcileFinanceLedgerTransaction=createFinanceTransaction,voidFinanceLedgerTransaction=createFinanceTransaction,financeContentKey=()=>'';`],
   ['/app/js/production-core.js', `export const mountProductionCorePanel=()=>{throw Error('Unexpected production panel')};`],
   ['/app/js/connection-center.js', `export const getEmailConnectionSnapshot=async()=>({state:'available',provider:'Synthetic inbox',message:'Synthetic native source only',sendReady:false,trackingReady:false,replySyncReady:false});`],
 ]);
 function html(key) {
-  return `<!doctype html><html lang="en" data-command-os="2040" data-business="${orgA}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${['phantom', 'command-os', 'business-workspaces', 'enterprise-workspace', 'workspace-mobile-integrity'].map(name => `<link rel="stylesheet" href="/app/${name}.css">`).join('')}<style>body{margin:0;background:#0b121b;display:block!important;overflow:visible!important;height:auto!important;min-height:100vh!important}main{box-sizing:border-box;min-width:0;max-width:1600px;width:100%;margin:auto;padding:14px}</style></head><body><main id="mount"></main><script>
-window.qa={key:${JSON.stringify(key)},tenant:${JSON.stringify(orgA)},token:'synthetic-crm-token-A',sequence:0,storage:{[${JSON.stringify(orgA + ':pf.relationships.view.v1')} ]:'followups'},signals:[],activityWrites:[],saves:[],routes:[]};
+  const initialTenant = key.startsWith('client-history-') ? historyTenant : orgA;
+  const initialView = initialTenant === historyTenant ? 'clients' : 'followups';
+  return `<!doctype html><html lang="en" data-command-os="2040" data-business="${initialTenant}"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">${['phantom', 'command-os', 'business-workspaces', 'enterprise-workspace', 'workspace-mobile-integrity'].map(name => `<link rel="stylesheet" href="/app/${name}.css">`).join('')}<style>body{margin:0;background:#0b121b;display:block!important;overflow:visible!important;height:auto!important;min-height:100vh!important}main{box-sizing:border-box;min-width:0;max-width:1600px;width:100%;margin:auto;padding:14px}</style></head><body><main id="mount"></main><script>
+window.qa={key:${JSON.stringify(key)},tenant:${JSON.stringify(initialTenant)},token:'synthetic-crm-token-A',sequence:0,storage:{[${JSON.stringify(initialTenant + ':pf.relationships.view.v1')} ]:${JSON.stringify(initialView)}},signals:[],activityWrites:[],saves:[],routes:[]};
 qa.identity={database:true,orgId:qa.tenant,orgRole:'owner',role:'admin',userId:'synthetic-owner',sessionId:'synthetic-crm-session-A',memberships:[{orgId:qa.tenant,orgName:'Synthetic organization A'}]};qa.native=structuredClone(qa.identity);
 qa.store={state:{leads:[],activity:[],crmSettings:{},communications:[],proposals:[],approvals:[],bookings:[],reviews:[],workspaces:[{id:qa.tenant,name:'Synthetic organization A'}]},save(){qa.saves.push({tenant:qa.tenant,leads:structuredClone(this.state.leads),activity:structuredClone(this.state.activity)})}};
 const fetchNative=window.fetch.bind(window);window.fetch=(url,options={})=>{qa.signals.push({url:String(url),signal:options.signal});return fetchNative(url,{...options,headers:{...options.headers,'x-fixture-case':qa.key}})};
@@ -72,12 +81,30 @@ const server = createServer((request, response) => { void (async () => {
   const key = request.headers['x-fixture-case'], data = doc(key), tenant = request.headers['x-phantomforce-business']; let raw = '';
   for await (const chunk of request) { raw += chunk; assert.ok(raw.length <= 65536, 'Synthetic CRM request is bounded.'); }
   const body = raw ? JSON.parse(raw) : undefined; requests.push({ key, tenant, method: request.method, path: url.pathname, body });
-  assert.ok([orgA, orgB].includes(tenant), 'All native requests carry the current fixture organization.'); assert.ok(request.headers['x-phantomforce-session']);
+  assert.ok([orgA, orgB, historyTenant].includes(tenant), 'All native requests carry the current fixture organization.'); assert.ok(request.headers['x-phantomforce-session']);
   if (url.pathname === '/api/workforce/actions' && request.method === 'GET') return json(200, { ok: true, tenant_id: tenant, actions: [] });
   if (url.pathname === `/orgs/${tenant}/crm` && request.method === 'GET') {
     const result = { ok: true, contacts: clone(data.tenants.get(tenant)), settings: { dailyPullTarget: 5, sourceMode: 'manual', brain: { crmPreferences: { followUpDays: 3 } } }, autopilot: { state: 'paused', blockers: ['Synthetic inbox not connected'], outcomes: {} } };
     if (data.holdRead) { data.holdRead = false; data.held.push(() => json(200, result)); return; }
     return json(200, result);
+  }
+  if (url.pathname.endsWith('/business-history')) {
+    const [, prefix, orgId, crm, contacts, contactId] = url.pathname.split('/');
+    assert.equal(request.method, 'GET'); assert.equal(orgId, tenant);
+    assert.deepEqual([prefix, crm, contacts], ['orgs', 'crm', 'contacts']);
+    assert.ok(data.tenants.get(tenant).some(contact => contact.id === contactId));
+    const second = contactId === historySecond;
+    const partial = data.historyPartial === true;
+    const history = {
+      ok: true, tenant_id: data.historyForeign ? orgB : tenant, contactId,
+      projects: [{id:second?'project-briar':'project-aurora',title:second?'Briar completed shoot':'Aurora private shoot',status:'complete',due:null,completedOn:'2026-12-09'}],
+      invoices: second ? [{id:'invoice-briar',number:'INV-BRIAR',issueDate:'2026-12-09',dueDate:'2026-12-18',status:'sent',currency:'USD',
+        totalMinor:20000,matchedMinor:partial?null:5000,balanceMinor:partial?null:15000,
+        payments:partial?null:[{id:'payment-briar',date:'2026-12-10',amountMinor:5000,receipt:{reference:'Synthetic Briar proof',url:'https://example.test/briar-proof'}}],
+      }] : [],
+    };
+    if (data.historyHold === contactId) { data.historyHold = null; data.held.push(() => json(200, history)); return; }
+    return json(200, history);
   }
   if (url.pathname === `/orgs/${tenant}/crm/contacts` && request.method === 'POST') {
     const next = data.next || {}; data.next = null;
@@ -120,7 +147,7 @@ async function until(expression, label) { for (let i = 0; i < 150; i++) { if (aw
 const callsFor = key => requests.filter(row => row.key === key), patches = key => callsFor(key).filter(row => row.method === 'PATCH');
 async function held(key) { for (let i = 0; i < 120; i++) { if (doc(key).held.length) return; await pause(20); } throw Error('Synthetic held PATCH did not start: ' + key); }
 async function release(key) { for (const finish of doc(key).held.splice(0)) finish(); await until('!document.querySelector("[aria-busy=true]")', 'CRM mutation remained busy.'); }
-async function visit(width, key) { await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: width < 700 }); await cdp.send('Page.navigate', { url: origin + '/qa?case=' + encodeURIComponent(key) }); await until('window.qa?.ready&&qa.store.state.leads.some(row=>row.id==="follow-1")&&document.querySelector(".crm-mail-status.is-available")', 'Actual CRM did not mount and hydrate native contacts.'); }
+async function visit(width, key) { await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: 1000, deviceScaleFactor: 1, mobile: width < 700 }); await cdp.send('Page.navigate', { url: origin + '/qa?case=' + encodeURIComponent(key) }); await until('window.qa?.ready&&qa.store.state.leads.some(row=>row.id==="follow-1")&&(document.querySelector(".crm-mail-status.is-available")||document.querySelector("[data-client-directory-search]"))', 'Actual CRM did not mount and hydrate native contacts.'); }
 async function click(selector) {
   const point = await evaluate(`(()=>{const node=document.querySelector(${JSON.stringify(selector)});if(!node||node.disabled)throw Error('Unavailable control: '+${JSON.stringify(selector)});node.scrollIntoView({block:'center'});const r=node.getBoundingClientRect(),x=r.left+r.width/2,y=r.top+r.height/2,hit=document.elementFromPoint(x,y);if(!r.width||!r.height||!(node===hit||node.contains(hit)))throw Error('Control not hit-testable: '+${JSON.stringify(selector)});return{x,y}})()`);
   await cdp.send('Input.dispatchMouseEvent', { type: 'mousePressed', ...point, button: 'left', clickCount: 1 }); await cdp.send('Input.dispatchMouseEvent', { type: 'mouseReleased', ...point, button: 'left', clickCount: 1 });
@@ -187,10 +214,45 @@ try {
   await release(uncertain); await until('qa.store.state.leads.some(row=>row.name==="Uncertain synthetic new contact")&&!document.querySelector("[data-crm-contact-form] [type=submit]").disabled', 'Successful explicit reload did not resolve uncertain creation.');
   check(await evaluate('qa.store.state.leads.filter(row=>row.name==="Uncertain synthetic new contact").length===1&&qa.activityWrites.length===0') && callsFor(uncertain).filter(row => row.method === 'POST').length === 1, 'Explicit reload finds the one saved contact without inventing a receipt, activity, or second POST.');
 
+  const historyKey = 'client-history-390';
+  doc(historyKey).historyHold = historyFirst;
+  await visit(390, historyKey);
+  await held(historyKey);
+  await until('!!document.querySelector("[data-client-directory-search]")&&!!document.querySelector("[data-client-business-history]")');
+  await change('[data-client-directory-search]', 'Briar Sports', 'input');
+  check(await evaluate("[...document.querySelectorAll('[data-act=select-client]')].filter(row=>!row.hidden).length===1"), 'Clients finds the exact company and hides unrelated rows');
+  await click('[data-act=select-client][data-id="' + historySecond + '"]');
+  await until('document.querySelector("[data-client-business-history]")?.textContent.includes("Briar completed shoot")');
+  for (const finish of doc(historyKey).held.splice(0)) finish();
+  check(await evaluate("qa.signals.filter(row=>row.url.includes('business-history'))[0].signal.aborted && !document.querySelector('[data-client-business-history]').textContent.includes('Aurora private shoot')"), 'Selecting another client aborts the prior history fetch and keeps its evidence out');
+  check(await evaluate("document.querySelector('[data-client-history-balance]')?.textContent.includes('150.00')&&document.querySelector('[data-client-history-receipt]')?.href==='https://example.test/briar-proof'"), 'Client history shows persisted payment evidence and a same-currency remaining balance');
+  await evaluate("window.addEventListener('pf:open-client-history-record', event=>qa.routes.push(event.detail))");
+  await click('[data-client-history-open-invoice="invoice-briar"]');
+  const route = await evaluate('qa.routes.at(-1)');
+  check(route?.kind === 'invoice' && route.contactId === historySecond && route.tenantId === historyTenant && route.recordId === 'invoice-briar', 'Invoice navigation carries only the verified selected record context');
+  await capture('client-history-390');
+  doc(historyKey).historyPartial = true;
+  await change('[data-client-directory-search]', '', 'input');
+  await click('[data-act=select-client][data-id="' + historyFirst + '"]');
+  await until('document.querySelector("[data-client-business-history]")?.textContent.includes("Aurora private shoot")');
+  await click('[data-act=select-client][data-id="' + historySecond + '"]');
+  await until('document.querySelector("[data-client-business-history]")?.textContent.includes("Matched payments are unavailable.")');
+  check(await evaluate("document.querySelector('[data-client-history-invoice]').textContent.includes('200.00')&&!document.querySelector('[data-client-history-balance]')"), 'Ledger outage leaves the saved invoice amount visible without inventing a balance');
+  doc(historyKey).historyForeign = true;
+  await click('[data-client-history-retry]');
+  await until('!!document.querySelector("[data-client-business-history] [role=alert]")');
+  check(await evaluate("!document.querySelector('[data-client-history-project], [data-client-history-invoice]')"),'A wrong-organization envelope clears client evidence and fails verification');
+  await evaluate("qa.switch('org')");
+  await until("!document.querySelector('[data-client-business-history]')");
+  check(callsFor(historyKey).filter(row=>row.path.endsWith('/business-history')).every(row=>row.method==='GET'&&row.tenant===historyTenant), 'The history view performs only same-workspace reads');
+
   await cdp.settle(); check(!external.length && !serverErrors.length && !cdp.errors.length, 'No external request, synthetic server error or uncaught product error occurred.');
   check(requests.every(row => row.method === 'GET' || row.method === 'PATCH' && /^\/orgs\/synthetic-org-[AB]\/crm\/contacts\//u.test(row.path) || row.method === 'POST' && row.path === `/orgs/${orgA}/crm/contacts`), 'Only native metadata reads and explicit exact-contact mutations were exercised.');
   const result = { ok: true, suite: 'crm-ack-browser', checks, viewports: [320, 390, 1440], actualCrmRender: true, actualOrgClient: true, hiddenOwnedProfile: true, loopbackOnly: true, noProviderCalls: true, layouts, artifacts };
   writeFileSync(path.join(artifacts, 'report.json'), JSON.stringify(result, null, 2)); console.log(JSON.stringify(result));
+} catch (error) {
+  if (cdp?.errors.length) console.error(cdp.errors);
+  throw error;
 } finally {
   cdp?.close(); browser?.kill(); for (const data of documents.values()) for (const finish of data.held.splice(0)) finish(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve));
 }

@@ -269,9 +269,21 @@ function defaultDocument(tenantId: string, actor: string): FinanceLedgerDocument
   });
 }
 
-async function readDocument(tenantId: string, root?: string): Promise<FinanceLedgerDocument | null> {
+function hasVerifiedHistoryScope(row: unknown, tenantId: string) {
+  if (!isRecord(row) || (row.tenantId !== undefined && row.tenantId !== tenantId)) return false;
+  if (row.invoiceMatch === undefined) return true;
+  return row.tenantId === tenantId && typeof row.id === "string" && Boolean(row.id)
+    && Number.isSafeInteger(row.amountMinor) && typeof row.currency === "string" && /^[A-Z]{3}$/u.test(row.currency)
+    && typeof row.date === "string" && /^\d{4}-\d{2}-\d{2}$/u.test(row.date) && cleanDate(row.date) === row.date;
+}
+
+async function readDocument(tenantId: string, root?: string, strictScope = false): Promise<FinanceLedgerDocument | null> {
   try {
     const raw = JSON.parse(await readFile(documentPath(tenantId, root), "utf8")) as FinanceLedgerDocument;
+    if (strictScope && (raw.schemaVersion !== 1 || raw.tenantId !== tenantId || !Array.isArray(raw.transactions)
+      || raw.transactions.some(row => !hasVerifiedHistoryScope(row, tenantId)))) {
+      throw new Error("ledger_history_source_invalid");
+    }
     const authoritativeTenant = safeTenantId(raw.tenantId || tenantId);
     const invoiceMatchRequests = readInvoiceMatchRequests(raw.invoiceMatchRequests);
     return documentWithChecksum({
@@ -293,8 +305,8 @@ async function readDocument(tenantId: string, root?: string): Promise<FinanceLed
   }
 }
 
-export async function getFinanceLedger(tenantId: string, actor = "system", root?: string) {
-  return await readDocument(tenantId, root) ?? defaultDocument(tenantId, actor);
+export async function getFinanceLedger(tenantId: string, actor = "system", root?: string, options?: { strictScope: boolean }) {
+  return await readDocument(tenantId, root, options?.strictScope) ?? defaultDocument(tenantId, actor);
 }
 
 async function withTenantLock<T>(tenantId: string, operation: () => Promise<T>) {
@@ -443,8 +455,8 @@ export async function saveFinanceReceiptReference(options: {
   }, options.root, result => !result.changed);
 }
 
-function isSavedCustomerPayment(transaction: FinanceTransaction) {
-  return !transaction.voidedAt && !transaction.testMode && transaction.amountMinor > 0
+export function isSavedCustomerPayment(transaction: FinanceTransaction) {
+  return !transaction.voidedAt && !transaction.testMode && Number.isSafeInteger(transaction.amountMinor) && transaction.amountMinor > 0
     && customerPaymentCategories.has(transaction.category);
 }
 

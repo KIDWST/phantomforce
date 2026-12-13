@@ -1,24 +1,25 @@
-import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261212-313";
-import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261212-313";
-import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261212-313";
-import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261212-313";
-import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261212-313";
-import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261212-313";
-import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261212-313";
-import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261212-313";
-import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261212-313";
-import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261212-313";
-import { renderProjectRequestDesk } from "./project-request-desk.js?v=phantom-live-20261212-313";
-import { renderWorkspaceCalendar } from "./workspace-calendar.js?v=phantom-live-20261212-313";
-import { renderWorkspaceFiles } from "./workspace-files.js?v=phantom-live-20261212-313";
-import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=phantom-live-20261212-313";
-import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-live-20261212-313";
-import { gearEditorMetadata, gearMatches, gearPageFor, readGearImport, renderGearEditorFields, renderGearInventory } from "./gear-inventory.js?v=phantom-live-20261212-313";
+import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261212-314";
+import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261212-314";
+import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261212-314";
+import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261212-314";
+import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261212-314";
+import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261212-314";
+import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261212-314";
+import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261212-314";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261212-314";
+import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261212-314";
+import { renderProjectRequestDesk } from "./project-request-desk.js?v=phantom-live-20261212-314";
+import { renderWorkspaceCalendar } from "./workspace-calendar.js?v=phantom-live-20261212-314";
+import { renderWorkspaceFiles } from "./workspace-files.js?v=phantom-live-20261212-314";
+import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=phantom-live-20261212-314";
+import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-live-20261212-314";
+import { gearEditorMetadata, gearMatches, gearPageFor, readGearImport, renderGearEditorFields, renderGearInventory } from "./gear-inventory.js?v=phantom-live-20261212-314";
 
 const mounted = new WeakMap();
 const esc = (value) => String(value ?? "").replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const titleCase = (value) => String(value || "draft").replace(/-/g, " ").replace(/^./, (char) => char.toUpperCase());
 const endpoint = "/api/business-workspaces/records";
+const enterpriseWorkPageSize = 20;
 const scoped = (list, businessId) => (Array.isArray(list) ? list : []).filter((record) => record && record.ws === businessId);
 const recordScope = (record) => record?.businessId || record?.tenantId || record?.ws;
 const dateLabel = (value) => {
@@ -108,6 +109,7 @@ export function renderBusinessHub(root, options = {}) {
   let workflowController = null, workflowRoot = null;
   let editorRoot = null, editorState = null;
   let clientDirectory = new Map(), clientStatus = 'idle';
+  let clientHistoryProject = remote && chicagoShots && section === 'projects' ? options.clientHistoryProject : null;
   const disclosures = new Map();
   const recordControllers = new Set();
   let websiteSelectionFocused = false, intakeSelectionFocused = false;
@@ -248,7 +250,14 @@ export function renderBusinessHub(root, options = {}) {
       if ([401,403].includes(error.status)) { invalidate(); if (root.isConnected) { const warning=root.ownerDocument.createElement('p'); warning.className='business-alert'; warning.setAttribute('role','alert'); warning.textContent='Current workspace access is required. Reopen this workspace after checking access.'; root.replaceChildren(warning); } return; }
       state.records = []; state.status = "error"; state.error = error.message || "Workspace records could not load.";
     }
+    const project = state.status === 'ready' ? clientHistoryProject : null;
+    if (project) clientHistoryProject = null;
+    const focusedProject = project?.isCurrent() && selectClientHistoryProject(project);
     paint();
+    if (focusedProject) {
+      const detail = root.querySelector('[data-business-record-detail] h2');
+      focusBusinessConnection(detail, { isCurrent: () => active() && project.isCurrent() && state.selectedId === focusedProject });
+    }
     if (refreshSummary) { void customSummaryController?.refresh(); void pulseController?.refresh(); void projectBookingController?.refresh(); }
   }
 
@@ -369,6 +378,22 @@ export function renderBusinessHub(root, options = {}) {
       });
   }
 
+  function selectClientHistoryProject({ recordId, contactId }) {
+    const record = currentRecord(recordId);
+    if (state.section !== 'projects' || record?.kind !== 'project' || record.localDraft ||
+        record.clientContactId !== contactId || !Number.isSafeInteger(record.version) || record.version < 1 ||
+        ['tenantId', 'businessId', 'ws'].some(key => record[key] !== undefined && record[key] !== businessId)) {
+      state.notice = "This project is no longer linked to the selected client or is unavailable.";
+      return '';
+    }
+    Object.assign(state, { search: '', filter: 'all', type: 'all' });
+    const index = visibleRecords().findIndex(row => row.id === recordId);
+    if (index < 0) return '';
+    state.selectedId = recordId;
+    state.page = Math.floor(index / enterpriseWorkPageSize) + 1;
+    return recordId;
+  }
+
   function metric(label, value, detail, focus) {
     return `<button type="button" class="business-metric" data-business-focus="${focus}" aria-pressed="${state.focus === focus}" ${state.status !== "ready" ? "disabled" : ""}><span>${esc(label)}</span><strong>${state.status === "ready" ? esc(value) : "—"}</strong><small>${esc(detail)} →</small></button>`;
   }
@@ -399,7 +424,7 @@ export function renderBusinessHub(root, options = {}) {
   }
 
   function enterpriseWorkList() {
-    const records = visibleRecords(), pageSize = 20, pages = Math.max(1, Math.ceil(records.length / pageSize)); state.page = Math.min(state.page, pages);
+    const records = visibleRecords(), pageSize = enterpriseWorkPageSize, pages = Math.max(1, Math.ceil(records.length / pageSize)); state.page = Math.min(state.page, pages);
     const page = records.slice((state.page - 1) * pageSize, state.page * pageSize);
     const selected = page.find(record => record.id === state.selectedId) || page[0]; state.selectedId = selected?.id || '';
     const kinds = sectionKinds(state.section, profile), flows = profile.workflows.filter(flow => kinds.includes(flow.kind)), section = profile.sections.find(item => item.id === state.section);
@@ -517,6 +542,9 @@ export function renderBusinessHub(root, options = {}) {
     const retainWorkflow = workflowRoot && workflowController?.active();
     const retainedEditor = editorRoot?.isConnected && state.editor && state.editor === editorState ? editorRoot : null;
     if (!active()) return;
+    const focusedHeading = root.querySelector('[data-business-record-detail] h2[tabindex="-1"]');
+    const restoreProjectFocus = focusedHeading && root.ownerDocument.activeElement === focusedHeading &&
+      focusedHeading.closest('[data-business-record-detail]').dataset.businessRecordDetail === state.selectedId;
     const projectBookingVisible = requestDeskOnly;
     retainedEditor?.remove();
     channelController?.destroy(); channelController = null;
@@ -535,6 +563,7 @@ export function renderBusinessHub(root, options = {}) {
     if (retainedEditor) root.querySelector('.business-editor')?.replaceWith(retainedEditor);
     editorRoot = root.querySelector('.business-editor'); editorState = state.editor;
     bind();
+    if (restoreProjectFocus) focusBusinessConnection(root.querySelector('[data-business-record-detail] h2'), { isCurrent: active, scroll: false });
     const studioDeliverablesSlot = root.querySelector('[data-studio-deliverables-mount]');
     if (studioDeliverablesSlot) {
       if (studioDeliverablesRoot && studioDeliverablesController?.active()) studioDeliverablesSlot.replaceWith(studioDeliverablesRoot);
@@ -696,7 +725,7 @@ export function renderBusinessHub(root, options = {}) {
       const template = profile.templates.find(item => item.id === button.dataset.templateEmailOpen);
       if (!mount || !template) return;
       try {
-        const { mountTemplateEmail } = await import('./template-email.js?v=phantom-live-20261212-313');
+        const { mountTemplateEmail } = await import('./template-email.js?v=phantom-live-20261212-314');
         if (active() && state.canManage && mount.isConnected) mountTemplateEmail(mount, template, { isActive: () => active() && state.canManage, navigate, returnFocus: button });
       } catch { if (active() && mount.isConnected) mount.textContent = 'Could not open the email composer. Try again.'; }
     }));

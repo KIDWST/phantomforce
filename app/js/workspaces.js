@@ -10,27 +10,27 @@ import {
   addMemory, toggleMemoryRemember, forgetMemory, forgetChatHistory, memoryStats, memoryRetention, chatHistoryStats, chatHistoryRetention,
   session, currentTenantId,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261212-313";
+} from "./store.js?v=phantom-live-20261212-314";
 import {
   isDatabaseSession, canManageActiveOrg, fetchServerApprovals, fetchOrgRuns, decideServerRun,
   activeOrgId,
   fetchOrgAuditEvents,
-  fetchOrgCrm, saveOrgCrmSettings, createOrgCrmContact, pullOrgCrmContacts, updateOrgCrmContact, deleteOrgCrmContact,
+  fetchOrgCrm, fetchClientBusinessHistory, saveOrgCrmSettings, createOrgCrmContact, pullOrgCrmContacts, updateOrgCrmContact, deleteOrgCrmContact,
   captureOrgCrmScope, isOrgCrmScopeCurrent, assertOrgCrmScope,
   proposeWorkGraphAction, fetchWorkGraphActions,
-} from "./orgs.js?v=phantom-live-20261212-313";
+} from "./orgs.js?v=phantom-live-20261212-314";
 import {
   proposalServerAvailable, loadProposals,
   createProposal as createServerProposal,
   updateProposal as updateServerProposal,
   deleteProposal as deleteServerProposal,
-} from "./proposalpipeline.js?v=phantom-live-20261212-313";
+} from "./proposalpipeline.js?v=phantom-live-20261212-314";
 import {
   approvalServerAvailable, loadWorkspaceApprovals,
   createWorkspaceApproval as createServerWorkspaceApproval,
   decideWorkspaceApproval as decideServerWorkspaceApproval,
   deleteWorkspaceApproval as deleteServerWorkspaceApproval,
-} from "./approvalpipeline.js?v=phantom-live-20261212-313";
+} from "./approvalpipeline.js?v=phantom-live-20261212-314";
 import {
   financeServerAvailable, loadFinanceLedger,
   createFinanceTransaction as createServerFinanceTransaction,
@@ -40,15 +40,16 @@ import {
   saveFinanceInvoiceMatch,
   voidFinanceLedgerTransaction as voidServerFinanceTransaction,
   financeContentKey, financeReceiptLink, createInvoiceOnServer,
-} from "./financeledger.js?v=phantom-live-20261212-313";
-import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261212-313";
-import { canMatchInvoicePayment, invoicePaymentMatchView, invoicePaymentViews, renderInvoicePayments, renderInvoicePaymentControl } from "./invoice-payments.js?v=phantom-live-20261212-313";
-import { mountInvoiceComposer } from "./invoice-composer.js?v=phantom-live-20261212-313";
-import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261212-313";
-import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261212-313";
-import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261212-313";
-import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261212-313";
-import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261212-313";
+} from "./financeledger.js?v=phantom-live-20261212-314";
+import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261212-314";
+import { canMatchInvoicePayment, invoicePaymentMatchView, invoicePaymentViews, renderInvoicePayments, renderInvoicePaymentControl } from "./invoice-payments.js?v=phantom-live-20261212-314";
+import { mountInvoiceComposer } from "./invoice-composer.js?v=phantom-live-20261212-314";
+import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261212-314";
+import { clientBusinessHistoryView, renderClientBusinessHistory } from "./client-business-history.js?v=phantom-live-20261212-314";
+import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261212-314";
+import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261212-314";
+import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261212-314";
+import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261212-314";
 
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const title = (s) => String(s || "").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -65,7 +66,7 @@ const proposalUi = { loadedTenant: "", loadingTenant: "", notice: "" };
 const approvalUi = { loadedTenant: "", loadingTenant: "", runLoadedTenant: "", runLoadingTenant: "", notice: "", serverAudit: [], serverRuns: [] };
 const auditUi = { orgId: "", state: "idle", events: [], error: "", refreshedAt: "", query: "" };
 const financeUi = { loadedTenant: "", loadingTenant: "", notice: "", serverSummary: null, scope: "", state: "idle", connectors: null, manualDraft: null, pendingTransaction: null, pendingImport: null, busy: false, denied:false,invoiceState:"idle",invoices:null,invoiceError:"",invoicePage:0 };
-const operatorUi = { followQuery: "", followFilter: "action", followPage: 1, clientId: "", auditQuery: "", notice: "" };
+const operatorUi = { followQuery: "", followFilter: "action", followPage: 1, clientId: "", clientQuery: "", auditQuery: "", notice: "" };
 const relationshipsUi = {
   view: "leads", scope: "", editorOpen: false, editingId: "", settingsOpen: false,
   busy: false, importBusy: false,
@@ -224,6 +225,7 @@ if (typeof window !== "undefined") for (const event of ["pf:business-switch-star
   crmUiEpoch++; crmPending.clear(); crmFailures.clear();
   relationshipsUi.editorValues = null; relationshipsUi.settingsValues = null;
   relationshipsUi.busy = false; relationshipsUi.importBusy = false;
+  closeClientBusinessHistory();
   leadsUi.loadedOrg = ""; leadsUi.loadingOrg = ""; leadsUi.researching = false; leadsUi.notice = ''; leadsUi.prompt = ''; operatorUi.notice = ''; crmLoadRequest = null;
 });
 function bindCrmActions(el, handlers, scope) {
@@ -335,6 +337,7 @@ function syncRelationshipUiScope(ws) {
   leadsUi.status = "all";
   operatorUi.followQuery = "";
   operatorUi.clientId = "";
+  operatorUi.clientQuery = "";
 }
 
 function setRelationshipView(view) {
@@ -1600,24 +1603,125 @@ function renderComms(el, rerender) {
   });
 }
 
+let clientBusinessHistory = null;
+
+function closeClientBusinessHistory() {
+  const active = clientBusinessHistory;
+  if (!active) return;
+  clientBusinessHistory = null;
+  active.request?.abort();
+  active.observer.disconnect();
+  active.root.remove();
+}
+
+function mountClientBusinessHistory(slot, scope, contactId) {
+  if (!slot || !crmUiCurrent(scope) || !canEditRelationships()) {
+    closeClientBusinessHistory();
+    return;
+  }
+
+  const previous = clientBusinessHistory;
+  if (previous?.contactId === contactId && crmUiCurrent(previous.scope)) {
+    slot.append(previous.root);
+    return;
+  }
+
+  closeClientBusinessHistory();
+  const root = slot.ownerDocument.createElement("div");
+  const observer = new MutationObserver(() => {
+    if (!root.isConnected && clientBusinessHistory === active) closeClientBusinessHistory();
+  });
+  const active = { scope, contactId, root, observer, request: null, model: null, state: "loading", error: "" };
+  clientBusinessHistory = active;
+  slot.append(root);
+  observer.observe(root.ownerDocument.body, { childList: true, subtree: true });
+
+  const current = () => clientBusinessHistory === active && root.isConnected
+    && operatorUi.clientId === contactId && crmUiCurrent(scope) && canEditRelationships();
+  const destinations = { project: "#page/business-projects", invoice: "#page/money" };
+  const paint = () => {
+    if (!current()) return;
+    root.innerHTML = renderClientBusinessHistory({
+      model: active.model, state: active.state, error: active.error,
+      projectHref: () => destinations.project, invoiceHref: () => destinations.invoice,
+    });
+  };
+
+  async function load() {
+    if (!current()) return;
+    active.request?.abort();
+    const controller = new AbortController();
+    active.request = controller;
+    const matchesRequest = () => current() && active.request === controller;
+    active.model = null;
+    active.state = "loading";
+    active.error = "";
+    paint();
+    try {
+      const payload = await fetchClientBusinessHistory(contactId, { scope: scope.native, signal: controller.signal });
+      if (!matchesRequest()) return;
+      if (!payload?.ok) {
+        const denied = [401, 403].includes(payload?.status);
+        active.state = denied ? "denied" : "error";
+        active.error = denied ? "Owner or admin access is required to view this client’s work and invoices."
+          : "This client’s saved history is unavailable.";
+      } else {
+        active.model = clientBusinessHistoryView(payload, { tenantId: scope.ws, contactId });
+        active.state = "ready";
+      }
+    } catch {
+      if (!matchesRequest()) return;
+      active.state = "error";
+      active.error = "This client’s saved history could not be verified.";
+    } finally {
+      if (matchesRequest()) {
+        active.request = null;
+        paint();
+      }
+    }
+  }
+
+  root.addEventListener("click", event => {
+    if (!current()) return;
+    if (event.target.closest("[data-client-history-retry]")) { void load(); return; }
+    const link = event.target.closest("[data-client-history-open-project], [data-client-history-open-invoice]");
+    if (!link) return;
+    event.preventDefault();
+    const { clientHistoryOpenProject, clientHistoryOpenInvoice } = link.dataset;
+    const kind = clientHistoryOpenProject ? "project" : "invoice";
+    const recordId = clientHistoryOpenProject || clientHistoryOpenInvoice;
+    const list = kind === "project" ? active.model?.projects : active.model?.invoices;
+    if (!list?.some(record => record.id === recordId)) return;
+    window.dispatchEvent(new CustomEvent("pf:open-client-history-record", { detail: {
+      kind, recordId, contactId, tenantId: scope.ws,
+    } }));
+  });
+  void load();
+}
+
 function renderClients(el, rerender) {
   const scope = crmUiScope();
   const ws = leadWorkspaceId();
   const clients = store.state.leads.filter((lead) => lead.ws === ws && isActiveClient(lead)).slice().sort((a, b) => String(a.company || a.name).localeCompare(String(b.company || b.name)));
   const selected = clients.find((lead) => lead.id === operatorUi.clientId) || clients[0] || null;
-  if (selected && !operatorUi.clientId) operatorUi.clientId = selected.id;
+  if (selected && selected.id !== operatorUi.clientId) operatorUi.clientId = selected.id;
+  const chicagoShots = ws === "client-chicagoshots";
+  const showHistory = chicagoShots && scope.database && canEditRelationships() && currentTenantId() === ws;
   const proposals = selected ? visible(store.state.proposals).filter((item) => [item.client, item.contact].some((value) => String(value || "").toLowerCase() === String(selected.company || selected.name || "").toLowerCase())) : [];
   const bookings = selected ? visible(store.state.bookings).filter((item) => String(item.client || "").toLowerCase().includes(String(selected.name || selected.company || "").toLowerCase())) : [];
   const activity = selected ? visible(store.state.activity).filter((item) => String(item.text || "").toLowerCase().includes(String(selected.name || selected.company || "").toLowerCase())).slice(0, 8) : [];
   el.innerHTML = `
-    <div class="ws-toolbar"><p class="ws-note">Active relationships only: contact, permission, value, next step, offers, bookings, and recent evidence.</p></div>
+    ${chicagoShots ? "" : '<div class="ws-toolbar"><p class="ws-note">Active relationships only: contact, permission, value, next step, offers, bookings, and recent evidence.</p></div>'}
     <div class="ops-client-layout">
       <div class="ops-client-list">
-        ${clients.map((lead) => `<button class="ops-client-row ${selected?.id === lead.id ? "is-active" : ""}" data-act="select-client" data-id="${esc(lead.id)}"><span>${esc(lead.name || lead.company)}</span><b>${esc(lead.company || statusLabel(lead.status))}</b><i>${fmtMoney(lead.value || 0)}</i></button>`).join("") || empty("No active clients yet. Mark a proposal won and the relationship will move here.")}
+        ${chicagoShots && clients.length ? `<label class="ops-client-search">Find a client<input type="search" data-client-directory-search maxlength="160" value="${esc(operatorUi.clientQuery)}" placeholder="Name or company"></label>` : ""}
+        ${clients.map((lead) => `<button class="ops-client-row ${selected?.id === lead.id ? "is-active" : ""}" data-act="select-client" data-id="${esc(lead.id)}" aria-pressed="${selected?.id === lead.id}"><span>${esc(lead.name || lead.company)}</span><b>${esc(lead.company || statusLabel(lead.status))}</b><i>${fmtMoney(lead.value || 0)}</i></button>`).join("") || empty(chicagoShots ? "No clients saved. Add a contact as a client." : "No active clients yet. Mark a proposal won and the relationship will move here.")}
+        ${chicagoShots && clients.length ? '<p class="ws-note" data-client-directory-empty hidden>No clients match this search.</p>' : ""}
       </div>
       <section class="ops-client-360">
         ${selected ? `
-          <header><div class="crm-avatar is-large">${crmAvatar(selected)}</div><div><p>CLIENT 360 · ${esc(statusLabel(selected.status))}</p><h3>${esc(selected.name || selected.company)}</h3><span>${esc(selected.company || "Independent contact")}</span></div></header>
+          <header><div class="crm-avatar is-large">${crmAvatar(selected)}</div><div><p>${esc(statusLabel(selected.status))}</p><h3>${esc(selected.name || selected.company)}</h3><span>${esc(selected.company || "Independent contact")}</span></div></header>
+          ${showHistory ? '<div data-client-history-slot></div>' : ""}
           <div class="ops-summary ops-summary-compact">
             <article><span>Relationship value</span><b>${fmtMoney(selected.value || 0)}</b><i>${proposals.length} offer${proposals.length === 1 ? "" : "s"}</i></article>
             <article><span>Bookings</span><b>${bookings.length}</b><i>${bookings.filter((item) => item.status !== "confirmed").length} open</i></article>
@@ -1631,12 +1735,32 @@ function renderClients(el, rerender) {
           ${canEditRelationships() ? `<div class="record-actions"><button class="btn btn-primary" data-act="edit-client" data-id="${esc(selected.id)}">Edit client</button><button class="btn" data-act="client-followup" data-id="${esc(selected.id)}">Schedule follow-up</button><button class="btn btn-quiet" data-act="return-to-lead" data-id="${esc(selected.id)}">Return to pipeline</button></div>` : ""}
           <h3 class="ws-subhead">Recent evidence</h3>
           <div class="ops-timeline">${activity.map((item) => `<article><span>${esc(item.who)}</span><b>${esc(item.text)}</b><i>${fmtDateTime(item.at)}</i></article>`).join("") || empty("No activity mentions this client yet.")}</div>
-        ` : productStateHtml("empty", { title: "No client selected", detail: "Add a CRM contact to create a client 360 record." })}
+        ` : productStateHtml("empty", { title: "No client selected", detail: "Add a client to see their contact details." })}
       </section>
     </div>`;
   const find = (id) => visible(store.state.leads).find((lead) => lead.ws === ws && lead.id === id);
+  const search = el.querySelector("[data-client-directory-search]");
+  if (search) {
+    const rows = [...el.querySelectorAll('[data-act="select-client"]')];
+    const status = el.querySelector("[data-client-directory-empty]");
+    const filter = () => {
+      const query = operatorUi.clientQuery.trim().toLowerCase();
+      const ids = new Set(clients.filter(client => [client.name, client.company].some(value => String(value || "").toLowerCase().includes(query))).map(client => client.id));
+      for (const row of rows) row.hidden = !ids.has(row.dataset.id);
+      status.hidden = ids.size > 0;
+    };
+    search.addEventListener("input", () => { if (crmUiCurrent(scope)) { operatorUi.clientQuery = search.value; filter(); } });
+    filter();
+  }
+  mountClientBusinessHistory(el.querySelector("[data-client-history-slot]"), scope, selected?.id);
   bindCrmActions(el, {
-    "select-client": (id) => { operatorUi.clientId = id; rerender(); },
+    "select-client": (id) => {
+      if (!clients.some(client => client.id === id)) return;
+      operatorUi.clientId = id;
+      rerender();
+      const selectedButton = [...el.ownerDocument.querySelectorAll('[data-act="select-client"]')].find(button => button.dataset.id === id && !button.hidden);
+      selectedButton?.focus({ preventScroll: true });
+    },
     "email-audit": () => { setRelationshipView("followups"); rerender(); },
     "edit-client": (id) => {
       if (!find(id) || !canEditRelationships()) return;
@@ -1742,6 +1866,7 @@ function renderRelationships(el, rerender) {
       ? "Connect Gmail or Outlook to enable approved sending, delivery events, and reply sync for this account."
       : crmEmailUi.message || "Drafting and approvals are live; a secure email broker is required for provider sending, tracking, and replies.";
   const editing = relationshipsUi.editingId ? records.find((lead) => lead.id === relationshipsUi.editingId) || null : null;
+  const clientDirectoryOpen = ws === "client-chicagoshots" && relationshipsUi.view === "clients";
   el.innerHTML = `
     <div class="crm-app" data-crm-account="${esc(ws)}">
       <section class="crm-desk-head">
@@ -1752,7 +1877,7 @@ function renderRelationships(el, rerender) {
           <button class="btn btn-quiet" type="button" data-crm-settings>Customize</button>
         </div>
       </section>
-      <section class="crm-metrics" aria-label="Relationship summary">
+      ${clientDirectoryOpen ? "" : `<section class="crm-metrics" aria-label="Relationship summary">
         <article><span>Pipeline</span><b>${leads.filter((lead) => lead.status !== "lost").length.toLocaleString()}</b><i>${fmtMoney(pipelineValue)}</i></article>
         <article><span>Clients</span><b>${activeClients.length.toLocaleString()}</b><i>active</i></article>
         <article><span>Due now</span><b>${dueNow.toLocaleString()}</b><i>${followUps.length.toLocaleString()} follow-ups</i></article>
@@ -1763,7 +1888,7 @@ function renderRelationships(el, rerender) {
         <div><b>${esc(emailTitle)}</b><span>${esc(emailDetail)}</span></div>
         <div class="crm-mail-counts"><span><b>${verifiedEmailCount}</b> email sent</span><span><b>${Number(outcomes.followUpNeeded || 0)}</b> follow-up needed</span><span><b>${verifiedReplyCount}</b> replies</span><span><b>${setupBlockerCount}</b> setup blocker${setupBlockerCount === 1 ? "" : "s"}</span></div>
         <button class="btn" type="button" ${emailConnected ? "data-crm-settings" : `data-open-ws="settings" data-settings-target="media" data-settings-focus="Email"`}>${autopilotRunning ? "Autopilot settings" : emailConnected ? "Finish once" : emailAvailable ? `Connect ${preferredEmail}` : "Connection settings"}</button>
-      </section>
+      </section>`}
       ${leadsUi.notice ? `<div class="ops-notice" role="status" aria-live="polite">${esc(leadsUi.notice)}</div>` : ""}
       ${crmMutationMarkup()}
       ${relationshipsUi.editorOpen ? contactEditorHtml(editing, prefs, canEdit) : ""}
@@ -2967,6 +3092,30 @@ function beginInvoiceDraft(host, rerender, { projectId = "", isCurrent = () => t
   return true;
 }
 
+export function openClientHistoryInvoice(invoiceId, contactId, { host, rerender, isCurrent } = {}) {
+  if (!host?.isConnected || typeof isCurrent !== "function" || !isCurrent()
+    || currentTenantId() !== "client-chicagoshots" || !financeServerAvailable() || !financeManager()) return "unavailable";
+  const scope = ensureFinanceScope();
+  if (financeUi.denied || financeUi.invoiceState === "error") return "unavailable";
+  if (["idle", "loading"].includes(financeUi.invoiceState)) return "pending";
+  const index = financeUi.invoices?.findIndex(row => row.id === invoiceId && row.clientContactId === contactId) ?? -1;
+  if (index < 0) return "unavailable";
+  const owner = host.ownerDocument;
+  const stillCurrent = () => isCurrent() && financeScopeCurrent(scope) && !financeUi.denied;
+  financeUi.invoiceSearch = "";
+  financeUi.invoicePage = Math.floor(index / 20);
+  financeUi.openInvoiceId = invoiceId;
+  queueMicrotask(async () => {
+    if (!stillCurrent()) return;
+    await rerender();
+    if (!stillCurrent()) return;
+    const row = [...owner.querySelectorAll("[data-saved-invoice]")].find(item => item.dataset.savedInvoice === invoiceId);
+    row?.scrollIntoView({ block: "nearest" });
+    row?.querySelector("summary")?.focus({ preventScroll: true });
+  });
+  return "opened";
+}
+
 export function openProjectInvoiceDraft(projectId, { host, rerender, isCurrent } = {}) {
   if (currentTenantId() !== "client-chicagoshots" || typeof projectId !== "string" || !projectId) return false;
   return beginInvoiceDraft(host, rerender, { projectId, isCurrent });
@@ -3797,6 +3946,9 @@ export function selectAccountingTab(tab = "overview") {
 }
 
 function renderAccounting(el, rerender) {
+  const focused = el.ownerDocument.activeElement;
+  const focusedInvoiceId = el.contains(focused) && focused.matches("[data-saved-invoice] > summary")
+    ? focused.parentElement.dataset.savedInvoice : "";
   el.innerHTML = `
     <section class="accounting-hub">
       <nav class="accounting-tabs" aria-label="Accounting sections">
@@ -3810,6 +3962,10 @@ function renderAccounting(el, rerender) {
   if (accountingTab === "offers") renderProposals(body, rerender);
   else if (accountingTab === "review") renderReviews(body, rerender);
   else renderMoney(body, rerender);
+  if (focusedInvoiceId) {
+    const details = [...body.querySelectorAll("[data-saved-invoice]")].find(row => row.dataset.savedInvoice === focusedInvoiceId);
+    details?.querySelector("summary")?.focus({ preventScroll: true });
+  }
   el.querySelectorAll("[data-accounting-tab]").forEach((button) => button.addEventListener("click", () => {
     accountingTab = button.dataset.accountingTab || "overview";
     rerender();
@@ -4004,7 +4160,7 @@ function renderMemory(el, rerender) {
       if (!brainPanel.open || brainPanel.dataset.mounted) return;
       brainPanel.dataset.mounted = "1";
       const mount = brainPanel.querySelector("[data-memory-brain-mount]");
-      import("./brain.js?v=phantom-live-20261212-313")
+      import("./brain.js?v=phantom-live-20261212-314")
         .then((mod) => { if (mount && mount.isConnected) mod.renderPhantomBrain(mount); })
         .catch(() => { if (mount) mount.innerHTML = `<p class="ws-note">The brain panel could not load. Check that the backend on the admin PC is running, then reopen this section.</p>`; });
     });

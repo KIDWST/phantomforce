@@ -8,7 +8,8 @@ const source = readFileSync(new URL('../app/js/workspaces.js', import.meta.url),
 const section = (start, end) => source.slice(source.indexOf(start), source.indexOf(end, source.indexOf(start)));
 const code = section('let crmUiEpoch =', 'function syncRelationshipUiScope')
   + section('function applyContactView(', 'function csvCell(')
-  + section('function crmPayload(', 'let crmLoadRequest =');
+  + section('function crmPayload(', 'let crmLoadRequest =')
+  + section('let clientBusinessHistory =', 'function mountClientBusinessHistory(');
 const defer = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; };
 let checks = 0;
 const test = async (name, run) => { try { await run(); checks++; } catch (e) { e.message = `${name}: ${e.message}`; throw e; } };

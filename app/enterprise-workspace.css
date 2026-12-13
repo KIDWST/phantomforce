@@ -514,6 +514,47 @@ form.invoice-match-control { display: grid; max-width: 440px; }
 .invoice-match-control select:focus-visible {
   outline: 2px solid var(--pf-workspace-accent, #ff5a64); outline-offset: 2px;
 }
+.client-business-history {
+  --history-line: var(--pf-workspace-line, var(--line));
+  --history-muted: var(--pf-workspace-muted, var(--muted));
+  --history-accent: var(--pf-workspace-accent, #ff5a64);
+  display: grid; gap: 12px; min-width: 0; padding: 14px;
+  border: 1px solid var(--history-line); border-radius: 10px;
+}
+.client-business-history :is(h3, h4, p, dl, dd, ul) { margin: 0; }
+.client-history-heading, .client-history-invoice-heading {
+  display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px;
+}
+.client-history-heading .btn { min-height: 36px; }
+.client-history-columns {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 17rem), 1fr)); gap: 12px 20px;
+}
+.client-history-columns > div { min-width: 0; }
+.client-history-columns h4 { margin-bottom: 7px; font-size: .9rem; }
+.client-history-list, .client-history-disclosure ul { padding: 0; list-style: none; }
+.client-history-row {
+  display: grid; justify-items: start; gap: 4px; padding: 8px 0;
+  border-top: 1px solid var(--history-line); overflow-wrap: anywhere;
+}
+.client-history-meta { color: var(--history-muted); font-size: .78rem; line-height: 1.4; }
+.client-history-disclosure { width: 100%; min-width: 0; }
+.client-history-disclosure summary { padding: 4px 0; cursor: pointer; font-size: .81rem; }
+.client-history-disclosure[open] > summary { margin-bottom: 4px; }
+.client-history-invoice-heading { width: 100%; }
+.client-history-balance { display: flex; flex-wrap: wrap; gap: 4px 14px; }
+.client-history-balance > div { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 5px; }
+.client-history-balance dt { color: var(--history-muted); font-size: .75rem; }
+.client-history-balance dd { font-weight: 650; }
+.client-history-payment-row {
+  display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 8px; padding: 6px 0;
+  border-top: 1px solid var(--history-line); font-size: .78rem;
+}
+.client-history-payment-row > :last-child { grid-column: 1 / -1; }
+.client-business-history :is(dd, strong) { font-variant-numeric: tabular-nums; }
+.client-business-history a { color: inherit; text-decoration: underline; text-underline-offset: .2em; }
+.client-business-history :is(a, summary):focus-visible {
+  outline: 2px solid var(--history-accent); outline-offset: 3px; border-radius: 2px;
+}
 .finance-management > summary { cursor: pointer; font-weight: 650; }
 .finance-management[open] > summary { margin-bottom: 14px; }
 .finance-cash-legend { display: flex; gap: 14px; font-size: 12px; color: #bac8d7; }

@@ -250,12 +250,18 @@ function defaultDocument(tenantId: string, actor: string): InvoiceDocument {
   return documentWithChecksum({ schemaVersion: 1, tenantId: safeTenantId(tenantId), version: 1, counter: 0, invoices: [], audit: [], updatedAt: now, updatedBy: actor });
 }
 
-async function readDocument(tenantId: string, root?: string): Promise<InvoiceDocument | null> {
+async function readDocument(tenantId: string, root?: string, strictScope = false): Promise<InvoiceDocument | null> {
   try {
     const raw = JSON.parse(await readFile(documentPath(tenantId, root), "utf8")) as InvoiceDocument;
     const authoritativeTenant = safeTenantId(tenantId);
     if (raw.tenantId && raw.tenantId !== authoritativeTenant) {
       throw new InvoiceStoreError("INVOICE_SCOPE_INVALID", 409, "Saved invoices belong to a different workspace.");
+    }
+    if (strictScope && (raw.schemaVersion !== 1 || raw.tenantId !== tenantId || !Array.isArray(raw.invoices)
+      || raw.invoices.some(row => !isRecord(row) || (row.tenantId !== undefined && row.tenantId !== tenantId)
+        || (row.clientContactId !== undefined && (row.tenantId !== tenantId || typeof row.id !== "string" || !row.id
+          || typeof row.currency !== "string" || !/^[A-Z]{3}$/u.test(row.currency)))))) {
+      throw new InvoiceStoreError("INVOICE_HISTORY_SOURCE_INVALID", 503, "Saved invoice history could not be verified.");
     }
     const invoices = Array.isArray(raw.invoices)
       ? raw.invoices.slice(0, MAX_INVOICES).map((inv) => normalizeInvoice(inv, authoritativeTenant, inv?.createdBy || "system", inv?.number || "", inv))
@@ -284,8 +290,8 @@ async function readDocument(tenantId: string, root?: string): Promise<InvoiceDoc
   }
 }
 
-export async function getInvoiceDocument(tenantId: string, actor = "system", root?: string) {
-  return (await readDocument(tenantId, root)) ?? defaultDocument(tenantId, actor);
+export async function getInvoiceDocument(tenantId: string, actor = "system", root?: string, options?: { strictScope: boolean }) {
+  return (await readDocument(tenantId, root, options?.strictScope)) ?? defaultDocument(tenantId, actor);
 }
 
 async function withTenantLock<T>(tenantId: string, operation: () => Promise<T>) {
