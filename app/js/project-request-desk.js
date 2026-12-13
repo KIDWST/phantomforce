@@ -1,12 +1,13 @@
 /* Internal review of saved requests. No public form or commercial authoring UI. */
-import { createProjectBookingClient, PROJECT_BOOKING_LANDING_LABELS, PROJECT_BOOKING_SPORTS_COVERAGE_LABELS } from './project-booking-settings.js?v=phantom-live-20261213-387';
-import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261213-387';
-import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261213-387';
-import { createProjectHandoffClient, isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261213-387';
-import { renderProjectPricingEvidence } from './project-pricing.js?v=phantom-live-20261213-387';
-import { renderProjectCalendarEvidence } from './project-calendar.js?v=phantom-live-20261213-387';
-import { projectOwnerEscape as esc, projectOwnerNonce as nonce, projectOwnerOpaque as opaque } from './project-owner-client.js?v=phantom-live-20261213-387';
-import { captureOrgCrmScope, fetchOrgCrm } from './orgs.js?v=phantom-live-20261213-387';
+import { createProjectBookingClient, PROJECT_BOOKING_LANDING_LABELS, PROJECT_BOOKING_SPORTS_COVERAGE_LABELS } from './project-booking-settings.js?v=phantom-live-20261213-388';
+import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261213-388';
+import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261213-388';
+import { createProjectHandoffClient, isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261213-388';
+import { renderProjectPricingEvidence } from './project-pricing.js?v=phantom-live-20261213-388';
+import { renderProjectCalendarEvidence } from './project-calendar.js?v=phantom-live-20261213-388';
+import { projectOwnerEscape as esc, projectOwnerNonce as nonce, projectOwnerOpaque as opaque } from './project-owner-client.js?v=phantom-live-20261213-388';
+import { captureOrgCrmScope, fetchOrgCrm } from './orgs.js?v=phantom-live-20261213-388';
+import { projectRequestReplyDraft, projectRequestReplyMailto } from './project-request-reply.js?v=phantom-live-20261213-388';
 
 const mounted = new WeakMap();
 const EVENTS = ['pf:business-switch-start', 'pf:session-change', 'pagehide'];
@@ -80,7 +81,7 @@ function loadStyles(root) {
   const document = root.ownerDocument;
   if (!document?.head) return;
   for (const name of ['project-request-desk', 'project-review', 'project-calendar']) {
-    const href = new URL(`../${name}.css?v=phantom-live-20261213-387`, import.meta.url).href;
+    const href = new URL(`../${name}.css?v=phantom-live-20261213-388`, import.meta.url).href;
     if ([...document.head.querySelectorAll('link[rel="stylesheet"]')].some(link => link.href === href)) continue;
     const link = document.createElement('link'); link.rel = 'stylesheet'; link.href = href; link.dataset.projectRequestStyle = name; document.head.append(link);
   }
@@ -124,6 +125,7 @@ export function renderProjectRequestDesk(root, options) {
     if (!active()) { controller.destroy(); return; }
     panel.setAttribute('aria-busy', String(busy)); refreshButton.disabled = busy; error.hidden = !failure; error.textContent = failure; notification.hidden = !notice; notification.textContent = notice;
     status.textContent = busy ? 'Checking saved requests…' : stale ? 'The current request page is unverified. Refresh before changing its stage.' : value ? `Last checked ${received(checkedAt)}. Counts and filters below describe the loaded page.` : 'Saved requests are unavailable.';
+    entry?.reply?.sync();
   }
   function paintList() {
     sync();
@@ -139,7 +141,7 @@ export function renderProjectRequestDesk(root, options) {
     pages.querySelectorAll('button').forEach(button => { button.disabled = busy; });
   }
   function disposeDetail() {
-    const previous = entry; entry = null; previous?.ai?.destroy(); previous?.handoffClient?.destroy(); previous?.quotes?.destroy(); previous?.calendar?.destroy();
+    const previous = entry; entry = null; previous?.reply?.destroy(); previous?.ai?.destroy(); previous?.handoffClient?.destroy(); previous?.quotes?.destroy(); previous?.calendar?.destroy();
   }
   function entryCurrent(own) { return active() && client.active() && entry === own && selected === own.id; }
   function childOptions(own) {
@@ -182,7 +184,8 @@ export function renderProjectRequestDesk(root, options) {
   function paintDetail(own) {
     if (!entryCurrent(own)) return;
     const detail = own.detail, summary = detailSummary(detail), retry = stageRetries.get(own.id);
-    detailRoot.innerHTML = `<header class="prd-detail-heading"><p class="business-eyebrow">Saved request / Internal review</p><h3>${esc(summary.name || summary.projectType || 'Saved request')}</h3><p>${esc(summary.projectType || 'Project type not supplied')} · Requested: ${esc(dates(summary))}</p><small>Received ${esc(received(detail.createdAt))} · Original version ${detail.formVersion}</small>${sourceLine(detail.sourceEvidence)}${bookingPathLine(detail.sportsCoverage)}</header><section data-prd-stage><p>Internal stage: <strong>${STAGES[detail.stage]}</strong></p>${own.canManage ? `<div class="pb-actions"><label>Review stage<select data-prd-stage-select ${retry ? 'disabled' : ''}>${Object.entries(STAGES).filter(([id]) => EDITABLE_STAGES.includes(id) || id === detail.stage).map(([id,label]) => `<option value="${id}"${(retry?.fields.stage || detail.stage) === id ? ' selected' : ''}${id === 'booked' ? ' disabled' : ''}>${label}</option>`).join('')}</select></label><button type="button" class="business-button" data-prd-stage-save>${retry ? 'Retry original stage update' : 'Save review stage'}</button>${retry ? '<button type="button" class="business-button" data-prd-stage-check>Check saved stage</button>' : ''}${retry?.checked ? '<button type="button" class="business-button" data-prd-stage-current>Use current saved stage</button>' : ''}</div>` : ''}<p class="business-muted">Review stages are internal records. A requested date or saved plan does not confirm a reservation. Booking confirmation is not changed here.</p><p data-prd-stage-note role="status"></p></section><section class="prd-linked-plan" data-prd-plan></section><div data-prd-ai></div><details class="prd-original"><summary>Original questions &amp; answers · ${Object.keys(detail.answers).length} supplied</summary><p class="business-muted">Read-only original snapshot. Later question edits do not change this saved brief.</p><dl>${detail.formSnapshot.fields.filter(field => field.visible || Object.hasOwn(detail.answers, field.id)).map(field => `<dt>${esc(field.label)}</dt><dd>${esc(answer(detail.answers[field.id]))}</dd>`).join('')}</dl></details><details data-prd-evidence><summary>Saved quote &amp; calendar evidence</summary><p class="business-muted">Saved receipts retain their source and timestamps. They do not prove payment or a freshly rechecked provider event.</p><div data-prd-quote-evidence></div><div data-prd-calendar-evidence></div></details>`;
+    detailRoot.innerHTML = `<header class="prd-detail-heading"><p class="business-eyebrow">Saved request / Internal review</p><h3>${esc(summary.name || summary.projectType || 'Saved request')}</h3><p>${esc(summary.projectType || 'Project type not supplied')} · Requested: ${esc(dates(summary))}</p><small>Received ${esc(received(detail.createdAt))} · Original version ${detail.formVersion}</small>${sourceLine(detail.sourceEvidence)}${bookingPathLine(detail.sportsCoverage)}</header><div data-prd-reply hidden></div><section data-prd-stage><p>Internal stage: <strong>${STAGES[detail.stage]}</strong></p>${own.canManage ? `<div class="pb-actions"><label>Review stage<select data-prd-stage-select ${retry ? 'disabled' : ''}>${Object.entries(STAGES).filter(([id]) => EDITABLE_STAGES.includes(id) || id === detail.stage).map(([id,label]) => `<option value="${id}"${(retry?.fields.stage || detail.stage) === id ? ' selected' : ''}${id === 'booked' ? ' disabled' : ''}>${label}</option>`).join('')}</select></label><button type="button" class="business-button" data-prd-stage-save>${retry ? 'Retry original stage update' : 'Save review stage'}</button>${retry ? '<button type="button" class="business-button" data-prd-stage-check>Check saved stage</button>' : ''}${retry?.checked ? '<button type="button" class="business-button" data-prd-stage-current>Use current saved stage</button>' : ''}</div>` : ''}<p class="business-muted">Review stages are internal records. A requested date or saved plan does not confirm a reservation. Booking confirmation is not changed here.</p><p data-prd-stage-note role="status"></p></section><section class="prd-linked-plan" data-prd-plan></section><div data-prd-ai></div><details class="prd-original"><summary>Original questions &amp; answers · ${Object.keys(detail.answers).length} supplied</summary><p class="business-muted">Read-only original snapshot. Later question edits do not change this saved brief.</p><dl>${detail.formSnapshot.fields.filter(field => field.visible || Object.hasOwn(detail.answers, field.id)).map(field => `<dt>${esc(field.label)}</dt><dd>${esc(answer(detail.answers[field.id]))}</dd>`).join('')}</dl></details><details data-prd-evidence><summary>Saved quote &amp; calendar evidence</summary><p class="business-muted">Saved receipts retain their source and timestamps. They do not prove payment or a freshly rechecked provider event.</p><div data-prd-quote-evidence></div><div data-prd-calendar-evidence></div></details>`;
+    own.reply = mountReply(own);
     detailRoot.querySelector('[data-prd-stage-save]')?.addEventListener('click', () => void saveStage(own));
     const stageSelect = detailRoot.querySelector('[data-prd-stage-select]'), stageSave = detailRoot.querySelector('[data-prd-stage-save]');
     if(stageSelect && stageSave) { const state=()=>{stageSave.disabled=clientSaves.has(own.id)||!EDITABLE_STAGES.includes(stageSelect.value);};state();stageSelect.addEventListener('change',state); }
@@ -202,8 +205,138 @@ export function renderProjectRequestDesk(root, options) {
     });
     void checkPlan(own);
   }
+  function mountReply(own) {
+    const original = own.detail;
+    const reviewed = own.canManage ? projectRequestReplyDraft(original) : null;
+    if (!reviewed) return null;
+
+    const slot = detailRoot.querySelector('[data-prd-reply]');
+    slot.innerHTML = '<button type="button" class="business-button business-button-primary" data-prd-reply-prepare>Prepare reply</button>' +
+      '<section class="prd-reply-panel" data-prd-reply-panel aria-label="Reply draft" hidden>' +
+      '<label>To<input type="text" readonly data-prd-reply-to></label>' +
+      '<label>Subject<input type="text" readonly data-prd-reply-subject></label>' +
+      '<label>Message<textarea rows="9" maxlength="6000" data-prd-reply-body></textarea></label>' +
+      '<div class="pb-actions">' +
+      '<a class="business-button business-button-primary" data-prd-reply-open hidden>Open in email</a>' +
+      '<button type="button" class="business-button" data-prd-reply-copy>Copy message</button>' +
+      '<button type="button" class="business-button" data-prd-reply-close>Close</button></div>' +
+      '<p class="business-muted" data-prd-reply-open-note></p></section>' +
+      '<p data-prd-reply-status role="status"></p>';
+    slot.hidden = false;
+
+    const prepare = slot.querySelector('[data-prd-reply-prepare]');
+    const panel = slot.querySelector('[data-prd-reply-panel]');
+    const recipient = slot.querySelector('[data-prd-reply-to]');
+    const subject = slot.querySelector('[data-prd-reply-subject]');
+    const body = slot.querySelector('[data-prd-reply-body]');
+    const open = slot.querySelector('[data-prd-reply-open]');
+    const copy = slot.querySelector('[data-prd-reply-copy]');
+    const close = slot.querySelector('[data-prd-reply-close]');
+    const note = slot.querySelector('[data-prd-reply-open-note]');
+    const message = slot.querySelector('[data-prd-reply-status]');
+    let draft = null, pending = false, requiresRefresh = false;
+    const sameSource = detail => detail.id === own.id && detail.formVersion === original.formVersion &&
+      detail.formDigest === original.formDigest && detail.formSnapshot.formId === original.formSnapshot.formId &&
+      detail.revision === original.revision && detail.stage === original.stage && detail.createdAt === original.createdAt;
+    const current = () => entryCurrent(own) && own.canManage && detailRoot.contains(slot) && sameSource(own.detail) &&
+      (own.detail === original || projectRequestReplyDraft(own.detail)?.to === reviewed.to);
+    const available = () => current() && !busy && !stale && !clientSaves.has(own.id);
+
+    function syncReply() {
+      const canUse = available();
+      prepare.hidden = Boolean(draft);
+      prepare.disabled = !canUse || pending || requiresRefresh;
+      panel.hidden = !draft || !current();
+      body.disabled = !canUse;
+      const content = Boolean(body.value.trim());
+      copy.disabled = !canUse || !content;
+      const href = canUse && draft && content ? projectRequestReplyMailto(draft, body.value) : '';
+      if (href) open.href = href;
+      else open.removeAttribute('href');
+      open.hidden = !href;
+      note.textContent = !draft || !canUse || href ? '' : content ?
+        'Copy the message and paste it into your email app.' : 'Enter a message to open it in email.';
+    }
+
+    function clearReply() {
+      draft = null;
+      recipient.value = subject.value = body.value = '';
+      message.textContent = '';
+      syncReply();
+    }
+
+    prepare.addEventListener('click', async () => {
+      if (!available() || pending || draft || requiresRefresh) return;
+      pending = true;
+      message.textContent = 'Checking the saved reply address…';
+      syncReply();
+      try {
+        const result = await client.detail(own.id);
+        if (!current()) return;
+        if (!available()) { message.textContent = 'Try preparing the reply again when the current check finishes.'; return; }
+        if (!result.canManage) {
+          requiresRefresh = true;
+          message.textContent = 'Manager access is required to prepare this reply.';
+          return;
+        }
+        const verified = sameSource(result.submission) ? projectRequestReplyDraft(result.submission) : null;
+        if (!verified || verified.to !== reviewed.to) {
+          requiresRefresh = true;
+          message.textContent = 'The saved request changed. Open the current request before preparing a reply.';
+          return;
+        }
+        draft = verified;
+        recipient.value = draft.to;
+        subject.value = draft.subject;
+        body.value = draft.body;
+        message.textContent = '';
+      } catch {
+        if (current()) message.textContent = 'Could not verify the saved reply address. Try again.';
+      } finally {
+        pending = false;
+        if (current()) {
+          syncReply();
+          const focus = slot.ownerDocument.activeElement;
+          if (focus === prepare || focus === slot.ownerDocument.body) {
+            if (draft && available()) body.focus({ preventScroll: true });
+            else if (!prepare.disabled) prepare.focus({ preventScroll: true });
+          }
+        }
+      }
+    });
+
+    body.addEventListener('input', () => {
+      message.textContent = '';
+      syncReply();
+    });
+    open.addEventListener('click', event => {
+      syncReply();
+      if (open.hidden) event.preventDefault();
+    });
+    copy.addEventListener('click', async () => {
+      if (!available() || !draft || !body.value.trim()) return;
+      const expected = draft, text = body.value;
+      try {
+        await slot.ownerDocument.defaultView.navigator.clipboard.writeText(text);
+        if (available() && draft === expected && body.value === text) message.textContent = 'Message copied.';
+      } catch {
+        if (available() && draft === expected && body.value === text) {
+          message.textContent = 'Select and copy the message from the text box.';
+          body.focus({ preventScroll: true });
+          body.select();
+        }
+      }
+    });
+    close.addEventListener('click', () => {
+      if (!current()) return;
+      clearReply();
+      if (!prepare.disabled) prepare.focus({ preventScroll: true });
+    });
+    syncReply();
+    return { sync: syncReply, destroy: clearReply };
+  }
   function remountDetail(own) {
-    const replacement = { ...own, ai: null, handoffClient: null, quotes: null, calendar: null };
+    const replacement = { ...own, reply: null, ai: null, handoffClient: null, quotes: null, calendar: null };
     disposeDetail(); entry = replacement; paintDetail(replacement);
   }
   async function checkStage(own) {
@@ -374,6 +507,7 @@ export function renderProjectRequestDesk(root, options) {
   }
   function paintPlan(own) {
     if (!entryCurrent(own)) return;
+    own.reply?.sync();
     const slot = detailRoot.querySelector('[data-prd-plan]');
     const focused = root.ownerDocument.activeElement;
     const preserveCompany = focused && focused === slot.querySelector('[data-prd-client-company]');

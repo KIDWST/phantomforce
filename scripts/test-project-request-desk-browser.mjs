@@ -25,9 +25,10 @@ const firstClientId='00000000-0000-4000-8000-000000000505';
 const pilotSource={campaign:'winter-league-test',source:'email',medium:'outreach',landingPath:'/sports'};
 let dto,original,plans,analysis,stageReceipts,planReceipts,mode='ready',failStage=false,failPlan=false,denial=null,browser,cdp,origin,checks=0;
 let crmMode='ready', requestClients, interruptedClientSaves=[];
+let originalReplyEmail = null;
 const calls=[],blocked=[],errors=[],pause=ms=>new Promise(resolve=>setTimeout(resolve,ms)),check=(value,label)=>{assert.ok(value,label);checks++;};
 const page=offset=>({...dto,submissions:dto.submissions.slice(offset,offset+2),counts:{totalSubmissions:dto.submissions.length,returnedSubmissions:dto.submissions.slice(offset,offset+2).length,offset,nextOffset:offset+2<dto.submissions.length?offset+2:null}});
-function reset(){dto=projectFixture();original=projectDetailFixture();original.submission.formSnapshot.fields.find(field=>field.role==='projectType').options=['Sports or athlete','Wedding'];dto.submissions=Array.from({length:3},(_,index)=>({...structuredClone(dto.submissions[0]),id:index===0?submissionId:String.fromCharCode(84+index).repeat(43),stage:index===1?'reviewing':'new',summary:{...dto.submissions[0].summary,name:'Synthetic request '+index,projectType:index===1?'Wedding':'Sports or athlete',dateStart:index===2?'2026-12-18':'',dateEnd:''},...(index===0?{sourceEvidence:pilotSource,sportsCoverage:'multi-date'}:index===2?{sportsCoverage:'single-game'}:{})}));plans=new Map();analysis=new Map();stageReceipts=new Map();planReceipts=new Map();requestClients=new Map();mode=crmMode='ready';failStage=failPlan=false;interruptedClientSaves=[];denial=null;}
+function reset(){dto=projectFixture();original=projectDetailFixture();original.submission.formSnapshot.fields.find(field=>field.role==='projectType').options=['Sports or athlete','Wedding'];dto.submissions=Array.from({length:3},(_,index)=>({...structuredClone(dto.submissions[0]),id:index===0?submissionId:String.fromCharCode(84+index).repeat(43),stage:index===1?'reviewing':'new',summary:{...dto.submissions[0].summary,name:'Synthetic request '+index,projectType:index===1?'Wedding':'Sports or athlete',dateStart:index===2?'2026-12-18':'',dateEnd:''},...(index===0?{sourceEvidence:pilotSource,sportsCoverage:'multi-date'}:index===2?{sportsCoverage:'single-game'}:{})}));plans=new Map();analysis=new Map();stageReceipts=new Map();planReceipts=new Map();requestClients=new Map();mode=crmMode='ready';failStage=failPlan=false;interruptedClientSaves=[];originalReplyEmail=null;denial=null;}
 reset();
 const handoff=id=>({ok:true,tenant_id:tenant,canManage:dto.canManage,source:{submissionId:id,revision:dto.submissions.find(row=>row.id===id)?.revision||1,formId:dto.published.formId,formVersion:1,formDigest:'a'.repeat(64),contentHash:'b'.repeat(64)},plan:plans.get(id)||null,created:false,externalActions:false});
 function planFromRequest(id,client){
@@ -101,7 +102,7 @@ const server=createServer(async(req,res)=>{
    if(prior)assert.deepEqual(prior,body);else{if(body.expectedVersion!==row.revision)return json(409,{ok:false});row.stage=body.stage;row.revision++;dto.version++;stageReceipts.set(body.requestId,body);}
    if(failStage){failStage=false;return json(503,{ok:false});}return json(200,page(0));
   }
-  if(/\/submissions\/[A-Za-z0-9_-]{43}$/u.test(url.pathname)){if(!row)return json(404,{ok:false});return json(200,{...original,canManage:dto.canManage,version:dto.version,submission:{...original.submission,id,rowUnused:undefined,stage:row.stage,revision:row.revision,sourceEvidence:row.sourceEvidence,sportsCoverage:row.sportsCoverage,attribution:{landingUrl:'https://chicagoshots.com/sports/?private=NOT_FOR_DISPLAY',referrerUrl:'https://not-for-display.example'},answers:{...original.submission.answers,project:row.summary.projectType,date:row.summary.dateStart,last_date:row.summary.dateEnd,name:row.summary.name,email:row.summary.email}}});}
+  if(/\/submissions\/[A-Za-z0-9_-]{43}$/u.test(url.pathname)){if(!row)return json(404,{ok:false});return json(200,{...original,canManage:dto.canManage,version:dto.version,submission:{...original.submission,id,rowUnused:undefined,stage:row.stage,revision:row.revision,sourceEvidence:row.sourceEvidence,sportsCoverage:row.sportsCoverage,attribution:{landingUrl:'https://chicagoshots.com/sports/?private=NOT_FOR_DISPLAY',referrerUrl:'https://not-for-display.example'},answers:{...original.submission.answers,project:row.summary.projectType,date:row.summary.dateStart,last_date:row.summary.dateEnd,name:row.summary.name,email:(id===submissionId?originalReplyEmail:null)??row.summary.email}}});}
   return json(200,page(Number(url.searchParams.get('offset')||0)));
  }return json(404,{ok:false});
 });await new Promise(resolve=>server.listen(0,'127.0.0.1',resolve));origin='http://127.0.0.1:'+server.address().port;
@@ -143,6 +144,111 @@ try{
   check(await evaluate("!document.querySelector('[data-price-form],[data-price-quote-form],[data-pc-form],[data-pc-application],[data-pc-connect]')&&document.querySelector('[data-prd-evidence]').textContent.includes('No payment')"),'Evidence-only native modules contain no commercial or reservation authorship');
   await screenshot('internal-review-'+width);
  }
+ const replyControl = name => `document.querySelector('[data-prd-reply-${name}]')`;
+ const prepareReply = replyControl('prepare'), replyPanel = replyControl('panel'), replyBody = replyControl('body');
+ const visible = selector => `Boolean(${selector}?.getClientRects().length)`;
+ const replyDetailPath = '/api/business-workspaces/project-booking/submissions/' + submissionId;
+ const recipient = 'project+reply@example.invalid', subject = 'Your ChicagoShots project request';
+ const edited = 'Revised locally: can we cover photos & video?\nPlease share the details. % + #';
+ const setReplyBody = text => evaluate(`${replyBody}.value=${JSON.stringify(text)};${replyBody}.dispatchEvent(new Event('input',{bubbles:true}))`);
+ for (const width of [390, 1440]) {
+  reset();
+  originalReplyEmail = recipient;
+  dto.submissions[0].summary.email = 'list-only@example.invalid';
+  if (width === 390) {
+   original.submission.formSnapshot.fields.push({id:'venue',type:'text',label:'Venue',role:'location',
+    placeholder:'',help:'',required:false,visible:true,options:[]});
+   original.submission.answers.venue = 'Synthetic fieldhouse';
+  } else {
+   dto.submissions[0].summary.dateStart = '2026-12-18';
+  }
+  await visit(width); await open();
+  await until(`${prepareReply}&&!${prepareReply}.disabled`);
+  check(await evaluate(`!${visible(replyPanel)}`),'The reply starts closed until explicitly prepared');
+  const replyStart = calls.length;
+  await evaluate(`${prepareReply}.click()`);
+  await until(visible(replyPanel));
+  const reads = calls.slice(replyStart).filter(call => call.path === replyDetailPath);
+  check(reads.length === 1 && reads[0].method === 'GET' && reads[0].query === '' &&
+   reads[0].tenant === tenant && reads[0].session === 'synthetic' && reads[0].authorized,
+   'Prepare reply freshly reads the exact selected request under the existing private workspace session');
+  const preview = await evaluate(`(()=>({to:${replyControl('to')}.value,subject:${replyControl('subject')}.value,
+   toReadonly:${replyControl('to')}.readOnly, subjectReadonly:${replyControl('subject')}.readOnly,
+   body:${replyBody}.value, bodyEditable:!${replyBody}.readOnly&&!${replyBody}.disabled}))()`);
+  check(preview.to === recipient && preview.subject === subject && preview.toReadonly && preview.subjectReadonly && preview.bodyEditable,
+   'The original address is readonly, even when the list shows a different address, and the message remains editable');
+  check(!preview.body.includes('Full original brief') && !preview.body.includes('NOT_FOR_DISPLAY') &&
+   !preview.body.includes('list-only@example.invalid') && !/what would you like photographed or filmed/iu.test(preview.body),
+   'The default reply uses relevant saved fields without copying the internal brief, private URLs, or list address');
+  check(width === 390 ? /share your preferred date/iu.test(preview.body) && !/what venue or city/iu.test(preview.body) :
+   /what venue or city/iu.test(preview.body) && !/share your preferred date/iu.test(preview.body) && /requested date/iu.test(preview.body),
+   'The draft asks only for the missing date or the missing venue');
+  await evaluate(`Object.defineProperty(navigator, 'clipboard', {configurable:true,value:{writeText:async value=>{qa.copiedReply=value;}}})`);
+  await setReplyBody(edited);
+  const href = await evaluate(`${replyControl('open')}.getAttribute('href')`);
+  const draftUrl = new URL(href);
+  check(draftUrl.protocol === 'mailto:' && decodeURIComponent(draftUrl.pathname) === recipient &&
+   draftUrl.searchParams.get('subject') === subject && draftUrl.searchParams.get('body')?.replace(/\r\n/gu,'\n') === edited &&
+   draftUrl.searchParams.size === 2,
+   'Edited text and special characters remain confined to the original recipient, subject and body of the compose link');
+  await evaluate(`${replyControl('copy')}.click()`);
+  await until(`qa.copiedReply===${JSON.stringify(edited)}`);
+  await screenshot('prepare-request-reply-'+width);
+  await setReplyBody('Long private draft '.repeat(170));
+  check(await evaluate(`!${visible(replyControl('open'))} && ${visible(replyControl('open-note'))} &&
+    ${visible(replyControl('copy'))}&&!${replyControl('copy')}.disabled`),
+   'A long editable message retains the copy action when the mailto link is unavailable');
+  await evaluate(`${replyControl('close')}.click()`);
+  check(await evaluate(`!${visible(replyPanel)}&&!!${prepareReply}`)&&
+   calls.slice(replyStart).every(call => call.method === 'GET'),
+   'Preparing, editing, copying, and closing the draft make only reads without changing the request or sending mail');
+ }
+ for (const email of ['', 'invalid@example.invalid?cc=other@example.invalid']) {
+  reset();originalReplyEmail=email;await visit();await open();
+  check(await evaluate(`!${visible(prepareReply)}`),'An absent or unusable saved email leaves the request readable without a reply action');
+ }
+ for (const [label, change] of [
+  ['source revision', () => {dto.submissions[0].revision++;}],
+  ['original form identity', () => {original.submission.formSnapshot.version++;original.submission.formVersion++;
+   original.submission.formSnapshot.digest='c'.repeat(64);original.submission.formDigest='c'.repeat(64);}],
+  ['original address', () => {originalReplyEmail='new-original@example.invalid';}],
+ ]) {
+  reset();await visit();await open();change();const replyStart=calls.length;
+  await evaluate(`${prepareReply}.click()`);
+  await until(`/reopen|refresh|open the current request/i.test(${replyControl('status')}?.textContent||'')`);
+  check(await evaluate(`!${visible(replyPanel)}&&!${visible(replyControl('open'))}`)&&
+   calls.slice(replyStart).filter(call=>call.path===replyDetailPath).length===1&&
+   calls.slice(replyStart).every(call=>call.method==='GET'),
+   `Changed ${label} requires reopening the verified original before a draft is offered`);
+ }
+ async function holdReplyRead() {
+  await evaluate(`qa.retainNextReply=true;qa.releaseReply=null;
+   const realFetch=window.fetch.bind(window);
+   window.fetch=async(url,init)=>{
+    if(qa.retainNextReply&&String(url)===${JSON.stringify(replyDetailPath)}&&init.method==='GET'){
+     qa.retainNextReply=false;qa.heldReplySignal=init.signal;
+     const response=await realFetch(url,init);
+     return new Promise(resolve=>{qa.releaseReply=()=>resolve(response);});
+    }
+    return realFetch(url,init);
+   };${prepareReply}.click();`);
+  await until("typeof qa.releaseReply==='function'");
+ }
+ reset();originalReplyEmail=recipient;await visit(390);await open();await holdReplyRead();
+ await open(dto.submissions[1].id);
+ await evaluate('qa.releaseReply()');await pause(60);
+ check(await evaluate(`!${visible(replyPanel)}&&document.querySelector('[data-prd-detail] h3')?.textContent==='Synthetic request 1'&&
+  !document.querySelector('[data-prd-detail]').textContent.includes(${JSON.stringify(recipient)})`),
+  'The late response from the first selected request cannot populate the replacement request');
+ for (const transition of ['pf:business-switch-start','pf:session-change']) {
+  reset();originalReplyEmail=recipient;await visit(1440);await open();await holdReplyRead();
+  await evaluate(`window.dispatchEvent(new Event(${JSON.stringify(transition)}));qa.releaseReply()`);
+  await pause(60);
+  check(await evaluate(`qa.heldReplySignal.aborted&&!document.querySelector('[data-project-request-desk]')&&
+    !document.body.textContent.includes(${JSON.stringify(recipient)})`),
+   `A reply read canceled by ${transition} cannot restore private content`);
+ }
+
  const clientPicker="document.querySelector('[data-prd-plan-client]')";
  const createLinkedPlan="document.querySelector('[data-prd-plan-create]')";
  const planClientLabel="document.querySelector('[data-prd-plan-client-name]')";
@@ -304,7 +410,7 @@ try{
  await evaluate("document.querySelector('[data-prd-plan-reset]').click()");check(calls.filter(call=>call.path.endsWith('/plan')).length===conflictStart+1,'Explicit current-source reset makes no write');
  await evaluate("document.querySelector('[data-prd-plan-create]').click()");await until("!!document.querySelector('[data-prd-plan-open]')");const recoveredBody=calls.filter(call=>call.path.endsWith('/plan')).at(-1).body;
  check(recoveredBody.expectedRevision===2&&recoveredBody.requestId!==conflictBody.requestId&&recoveredBody.formDigest===conflictBody.formDigest&&recoveredBody.contentHash===conflictBody.contentHash&&plans.size===1,'Only a new explicit Create uses the reviewed revision and new nonce, preserving the original immutable brief');
- reset();dto.canManage=false;await visit();await evaluate('qa.controller.openRequest('+JSON.stringify(submissionId)+')');await until("!!document.querySelector('[data-project-intelligence]')");check(await evaluate("!document.querySelector('[data-prd-stage-select],[data-prd-plan-create],[data-prd-client-review],[data-ai-analyze]')"),'Reader retains source review without manager actions');
+ reset();dto.canManage=false;await visit();await evaluate('qa.controller.openRequest('+JSON.stringify(submissionId)+')');await until("!!document.querySelector('[data-project-intelligence]')");check(await evaluate("!document.querySelector('[data-prd-stage-select],[data-prd-plan-create],[data-prd-client-review],[data-ai-analyze],[data-prd-reply-prepare]')"),'Reader retains source review without manager actions');
  reset();dto.submissions[0].stage='booked';await visit();await open();check(await evaluate("document.querySelector('[data-prd-stage-select] option[value=booked]').disabled&&document.querySelector('[data-prd-stage-save]').disabled"),'Booked is readable but cannot be created from saved historical evidence');
  reset();await visit();await evaluate("document.querySelector('[data-prd-history]').open=true");await until("document.querySelector('[data-prd-history-content]').textContent.includes('Synthetic client')");check(await evaluate("document.querySelector('[data-prd-history-content]').textContent.includes('not a current event check')&&!document.querySelector('[data-prd-history-content] form')&&!document.querySelector('[data-prd-history-content] img')"),'Historical consultation receipt/context stays read-only and separate');
  for(const prefix of['project-booking','project-handoff','project-intelligence','project-pricing','project-calendar','quick-booking']){

@@ -87,7 +87,8 @@
   font-weight: 600;
 }
 .prd-tools :is(input, select),
-.prd-detail :is(select, [data-prd-client-company]) {
+.prd-detail :is(select, [data-prd-client-company]),
+.prd-reply-panel :is(input, textarea) {
   box-sizing: border-box;
   min-width: 0;
   min-height: 42px;
@@ -113,7 +114,7 @@
   border-color: var(--business-accent);
   color: #fff;
 }
-.project-request-desk :is(button, input, select, summary, a):focus-visible {
+.project-request-desk :is(button, input, select, textarea, summary, a):focus-visible {
   outline: 2px solid var(--business-accent);
   outline-offset: 2px;
 }
@@ -203,6 +204,18 @@
   background: var(--business-panel);
 }
 .prd-linked-plan h4 { margin: 0 0 5px; }
+.prd-reply-panel {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 12px;
+  border: 1px solid var(--business-line);
+  border-radius: 7px;
+  background: var(--business-panel);
+}
+.prd-reply-panel textarea { resize: vertical; }
+.prd-reply-panel p { margin: 0; }
+.project-request-desk [data-prd-reply-status] { margin: 6px 0 0; }
 .prd-linked-plan > label { margin: 8px 0; }
 .prd-linked-plan > [data-prd-client-review] { margin-bottom: 10px; }
 .prd-client-review {

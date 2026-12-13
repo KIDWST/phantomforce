@@ -1,8 +1,8 @@
-import {renderWorkspaceCalendarTasks, workspaceCalendarTaskLabel} from './workspace-calendar-tasks.js?v=phantom-live-20261213-387';
-import {renderDueTaskNotifications} from './due-task-notifications.js?v=phantom-live-20261213-387';
-import {createProjectCalendarClient, renderProjectCalendarConnection, projectCalendarTimeChoices} from './project-calendar.js?v=phantom-live-20261213-387';
-import {renderWorkspaceCalendarEditor} from './workspace-calendar-editor.js?v=phantom-live-20261213-387';
-import {projectOwnerEscape as esc} from './project-owner-client.js?v=phantom-live-20261213-387';
+import {renderWorkspaceCalendarTasks, workspaceCalendarTaskLabel} from './workspace-calendar-tasks.js?v=phantom-live-20261213-388';
+import {renderDueTaskNotifications} from './due-task-notifications.js?v=phantom-live-20261213-388';
+import {createProjectCalendarClient, renderProjectCalendarConnection, projectCalendarTimeChoices} from './project-calendar.js?v=phantom-live-20261213-388';
+import {renderWorkspaceCalendarEditor} from './workspace-calendar-editor.js?v=phantom-live-20261213-388';
+import {projectOwnerEscape as esc} from './project-owner-client.js?v=phantom-live-20261213-388';
 
 const mounted = new WeakMap();
 const openedProjectDrafts = new WeakSet();
@@ -63,7 +63,7 @@ function loadStyles(root) {
   const doc = root.ownerDocument;
   if (!doc.head) return;
   for (const name of ['workspace-calendar', 'project-calendar', 'project-review', 'workspace-calendar-editor']) {
-    const href = new URL(`../${name}.css?v=phantom-live-20261213-387`, import.meta.url).href;
+    const href = new URL(`../${name}.css?v=phantom-live-20261213-388`, import.meta.url).href;
     if ([...doc.head.querySelectorAll('link[rel=stylesheet]')].some(link => link.href === href)) continue;
     const link = doc.createElement('link');
     link.rel = 'stylesheet';

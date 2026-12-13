@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - Prepare a first reply from a saved ChicagoShots request (build388).** Requests rechecks the selected original and prepares a reply addressed to its submitted email. The editable message can ask for missing quote details, and the owner can copy it or open it in their email app.
+
 - **December 13, 2026 - Measure ChicagoShots basketball coverage interest and saved requests (build387).** There is a separate Studio row for measured basketball coverage views, quote clicks and verified requests that began on the basketball landing. Requests keep the original verified landing source.
 
 - **December 13, 2026 - Draft a ChicagoShots job from a saved Gmail message (build386).** Owners and admins can recheck the exact saved message and open the Jobs editor with its subject and an optional selected excerpt. The editor retains an editable source note and waits for an explicit save.
