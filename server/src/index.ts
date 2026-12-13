@@ -867,6 +867,7 @@ const InvoiceIssuanceSchema = z.object({
   issued_on: z.string().min(1).max(10),
   expected_updated_at: z.string().min(1).max(80),
   request_id: z.string().min(8).max(180),
+  mode: z.literal("historical").optional(),
 }).strict();
 const InvoiceDraftEditBodySchema = z.object({
   tenant_id: InvoiceIssuanceSchema.shape.tenant_id,
@@ -2476,14 +2477,15 @@ app.post("/api/invoices/:invoiceId/issue", {
   if (!parsed.success || !invoiceId || invoiceId.length > 90) {
     return reply.code(400).send({ ok: false, error: "Check the saved invoice and issuance details." });
   }
-  const tenantId = selectedBusinessTenant(session);
-  if (tenantId !== parsed.data.tenant_id || !businessCanManage(session, tenantId)) {
+  const historical = parsed.data.mode === "historical";
+  const tenantId = historical ? session.businessTenantId : selectedBusinessTenant(session);
+  if (tenantId !== parsed.data.tenant_id || (historical && tenantId !== CHICAGOSHOTS_TENANT_ID) || !businessCanManage(session, tenantId)) {
     return reply.code(403).send({ ok: false, error: "Owner or admin access is required to record issuance in this workspace." });
   }
   try {
     const result = await recordInvoiceIssued({
       tenantId, actor: session.userId || session.id, invoiceId, issuedOn: parsed.data.issued_on,
-      expectedUpdatedAt: parsed.data.expected_updated_at, requestId: parsed.data.request_id,
+      expectedUpdatedAt: parsed.data.expected_updated_at, requestId: parsed.data.request_id, mode: parsed.data.mode,
     });
     return { ok: true, tenant_id: tenantId, invoice: result.result.invoice,
       document: publicInvoices(result.document), replayed: result.result.replayed };

@@ -61,7 +61,8 @@ export type InvoiceAuditEntry = {
   tenantId: string;
   actor: string;
   invoiceId: string | null;
-  eventType: "invoice_created" | "invoice_status_changed" | "invoice_updated" | "invoice_issued" | "invoice_project_link_changed" | "invoice_voided";
+  eventType: "invoice_created" | "invoice_status_changed" | "invoice_updated" | "invoice_issued" | "invoice_issue_date_recorded" | "invoice_project_link_changed" | "invoice_voided";
+  issuedOn?: string;
   voidedOn?: string;
   voidReason?: string;
   previousStatus?: InvoiceStatus;
@@ -345,10 +346,13 @@ type InvoiceReadOptions = {
   strictProjectEvidence?: boolean;
   strictClientEvidence?: boolean;
   strictBillingEvidence?: boolean;
-  metadataInvoice?: { id: string; kind: "project-link" | "void" };
+  metadataInvoice?: { id: string; kind: "project-link" | "void" | "issue-date" };
 };
 
 function metadataInvoiceUnverified(kind: NonNullable<InvoiceReadOptions["metadataInvoice"]>["kind"]) {
+  if (kind === "issue-date") {
+    return new InvoiceStoreError("INVOICE_ISSUANCE_INVALID", 503, "The saved invoice could not be verified for recording its issue date.");
+  }
   return kind === "void"
     ? new InvoiceStoreError("INVOICE_VOID_AUTHORITY_UNAVAILABLE", 503, "The saved invoice could not be verified for voiding.")
     : new InvoiceStoreError("INVOICE_PROJECT_LINK_UNAVAILABLE", 503, "The saved invoice could not be verified for project linking.");
@@ -522,7 +526,7 @@ export async function withInvoiceDocumentLock<T>(tenantId: string, actor: string
 }
 
 function audit(document: Pick<InvoiceDocument, "tenantId" | "audit">, actor: string, invoiceId: string | null, eventType: InvoiceAuditEntry["eventType"], summary: string,
-  details?: Pick<InvoiceAuditEntry, "previousProjectId" | "projectId" | "voidedOn" | "voidReason" | "previousStatus">) {
+  details?: Pick<InvoiceAuditEntry, "previousProjectId" | "projectId" | "issuedOn" | "voidedOn" | "voidReason" | "previousStatus">) {
   document.audit.push({ id: randomUUID(), tenantId: document.tenantId, actor, invoiceId, eventType,
     summary: summary.slice(0, 240), createdAt: new Date().toISOString(), ...details });
 }
@@ -557,6 +561,7 @@ async function mutate<T>(tenantId: string, actor: string, operation: (document: 
         if (row.id !== editedInvoice.id) return row;
         if (metadata.kind === "void") return { ...row, status: editedInvoice.status, updatedAt: editedInvoice.updatedAt,
           voidedOn: editedInvoice.voidedOn, voidReason: editedInvoice.voidReason };
+        if (metadata.kind === "issue-date") return { ...row, issuedOn: editedInvoice.issuedOn, updatedAt: editedInvoice.updatedAt };
         if ((row.projectId ?? null) === (editedInvoice.projectId ?? null)) return row;
         const updated = { ...row, updatedAt: editedInvoice.updatedAt };
         if (editedInvoice.projectId) updated.projectId = editedInvoice.projectId;
@@ -648,17 +653,22 @@ export async function recordInvoiceIssued(options: {
   issuedOn: string;
   expectedUpdatedAt: string;
   requestId: string;
+  mode?: "historical";
   root?: string;
   asOf?: Date;
 }) {
   const { tenantId, actor, invoiceId, expectedUpdatedAt } = options;
+  const historical = options.mode === "historical";
   const issuedOn = recordedDate(options.issuedOn);
   const requestId = InvoiceRequestKey.safeParse(options.requestId);
   if (!issuedOn || !requestId.success || !InvoiceTimestamp.safeParse(expectedUpdatedAt).success) {
     throw new InvoiceStoreError("INVOICE_ISSUANCE_INPUT_INVALID", 400, "Choose a real issuance date and use the current saved invoice.");
   }
+  if (historical && tenantId !== CHICAGOSHOTS_TENANT_ID) {
+    throw new InvoiceStoreError("INVOICE_ISSUANCE_SCOPE", 403, "Select ChicagoShots to record a historical invoice issue date.");
+  }
   const keyHash = canonicalHash(["invoice-issue-key-v1", requestId.data]);
-  const intentHash = canonicalHash(["invoice-issue-v1", invoiceId, issuedOn, expectedUpdatedAt]);
+  const intentHash = canonicalHash([historical ? "invoice-historical-issue-date-v1" : "invoice-issue-v1", invoiceId, issuedOn, expectedUpdatedAt]);
   return mutate(tenantId, actor, document => {
     if (document.tenantId !== tenantId) {
       throw new InvoiceStoreError("INVOICE_SCOPE_INVALID", 409, "Saved invoices belong to a different workspace.");
@@ -673,20 +683,27 @@ export async function recordInvoiceIssued(options: {
     if (invoice.updatedAt !== expectedUpdatedAt) {
       throw new InvoiceStoreError("INVOICE_ISSUANCE_STALE", 409, "The invoice changed. Refresh it before recording issuance.");
     }
-    if (invoice.status !== "draft" || invoice.issuedOn) {
-      throw new InvoiceStoreError("INVOICE_ISSUANCE_STATUS_CONFLICT", 409, "Issuance can only be recorded once for a saved draft.");
+    const eligibleStatus = historical ? invoice.status === "sent" || invoice.status === "paid" : invoice.status === "draft";
+    if (!eligibleStatus || invoice.issuedOn) {
+      throw new InvoiceStoreError("INVOICE_ISSUANCE_STATUS_CONFLICT", 409, historical
+        ? "An issue date can only be added to a saved sent or paid invoice that is missing its issue date."
+        : "Issuance can only be recorded once for a saved draft.");
     }
     const asOf = options.asOf ?? new Date();
     if (issuedOn > chicagoDate(asOf)) {
       throw new InvoiceStoreError("INVOICE_ISSUANCE_DATE_FUTURE", 400, "Choose today or an earlier date in Chicago.");
     }
     invoice.issuedOn = issuedOn;
-    invoice.status = "sent";
     invoice.updatedAt = refreshedInvoiceTimestamp(invoice.updatedAt, asOf.getTime());
     (document.issuanceRequests ??= []).push({ keyHash, intentHash, invoiceId, issuedOn });
-    audit(document, actor, invoice.id, "invoice_issued", `Recorded ${invoice.number} as issued on ${issuedOn}.`);
+    if (historical) {
+      audit(document, actor, invoice.id, "invoice_issue_date_recorded", `Recorded the historical issue date for ${invoice.number}.`, { issuedOn });
+    } else {
+      invoice.status = "sent";
+      audit(document, actor, invoice.id, "invoice_issued", `Recorded ${invoice.number} as issued on ${issuedOn}.`);
+    }
     return { changed: true, result: { invoice, replayed: false } };
-  }, options.root);
+  }, options.root, historical ? { strictScope: true, metadataInvoice: { id: invoiceId, kind: "issue-date" } } : undefined);
 }
 
 function voidInvoiceIntent(invoiceId: string, previousUpdatedAt: string, voidedOn: string, reason: string) {

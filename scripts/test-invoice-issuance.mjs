@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import {
+  canRecordHistoricalInvoiceIssuance,
   canRecordInvoiceIssuance,
   invoiceIssuanceToday,
   invoiceStatusLabel,
@@ -59,4 +60,28 @@ const refreshDuringPending = renderInvoiceIssuance({ ...options, invoice: sent, 
 assert.match(refreshDuringPending, /data-act="invoice-issue-retry" data-id="invoice-one"\s*>Retry original issuance/);
 assert.doesNotMatch(refreshDuringPending, /data-finance-invoice-issue-form/);
 assert.match(renderInvoiceIssuance({ ...options, invoice: sent, error: "Changed" }), /role="alert">Changed/);
+
+for (const status of ["sent", "paid"]) {
+  const legacy = { ...draft, status };
+  const historical = { ...options, invoice: legacy, mode: "historical" };
+  assert.equal(canRecordHistoricalInvoiceIssuance(legacy), true);
+  assert.equal(canRecordInvoiceIssuance(legacy), false);
+  assert.equal(renderInvoiceIssuance({ ...historical, canManage: false }), "");
+  assert.equal(renderInvoiceIssuance({ ...options, invoice: legacy }), "");
+  assert.match(renderInvoiceIssuance(historical), /data-act="invoice-issue-open" data-id="invoice-one"\s*>Record issue date/);
+  const historicalEditor = renderInvoiceIssuance({ ...historical, editing: true });
+  assert.match(historicalEditor, /data-issuance-mode="historical"/);
+  assert.match(historicalEditor, /name="issuedOn" type="date" required value="" max="2026-12-12"/);
+  assert.match(historicalEditor, /Enter the date you actually sent or handed off this invoice/);
+  assert.match(historicalEditor, /Save issue date/);
+  assert.doesNotMatch(historicalEditor, /2026-12-01|min="/);
+  assert.match(renderInvoiceIssuance({ ...historical, pending: true, issuedOn: "2026-12-05" }), /type="submit" class="btn btn-primary"\s*>Retry original issue date/);
+  const confirmed = { ...historical, invoice: { ...legacy, issuedOn: sent.issuedOn } };
+  assert.match(renderInvoiceIssuance(confirmed), /data-invoice-issued-on datetime="2026-12-09"/);
+  assert.doesNotMatch(renderInvoiceIssuance(confirmed), /invoice-issue-open/);
+  assert.match(renderInvoiceIssuance({ ...confirmed, pending: true }), /data-act="invoice-issue-retry" data-id="invoice-one"\s*>Retry original issue date/);
+}
+for (const invoice of [draft, sent, { ...draft, status: "void" }, { ...draft, status: "paid", id: "" }]) {
+  assert.equal(canRecordHistoricalInvoiceIssuance(invoice), false);
+}
 console.log("Invoice issuance distinguishes actual and document dates, Chicago day boundaries, legacy statuses, and exact retry state.");

@@ -1,4 +1,4 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261213-345";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261213-346";
 
 const authHeaders = (json = false) => {
   const token = session.token();
@@ -253,7 +253,7 @@ export async function saveInvoiceProjectLink(invoiceId, { projectId, expectedUpd
   });
 }
 
-export async function recordInvoiceIssuedOnServer(invoiceId, { issuedOn, expectedUpdatedAt, requestId }) {
+export async function recordInvoiceIssuedOnServer(invoiceId, { issuedOn, expectedUpdatedAt, requestId, mode }) {
   const tenant = currentTenantId(), account = session.get() || {};
   return api(`/api/invoices/${encodeURIComponent(invoiceId)}/issue`, {
     method: "POST",
@@ -261,7 +261,10 @@ export async function recordInvoiceIssuedOnServer(invoiceId, { issuedOn, expecte
     redirect: "error",
     signal: AbortSignal.timeout(20000),
     headers: { "x-phantomforce-business": tenant, ...(account.sessionId ? { "x-phantomforce-session": account.sessionId } : {}) },
-    body: JSON.stringify({ tenant_id: tenant, issued_on: issuedOn, expected_updated_at: expectedUpdatedAt, request_id: requestId }),
+    body: JSON.stringify({
+      tenant_id: tenant, issued_on: issuedOn, expected_updated_at: expectedUpdatedAt, request_id: requestId,
+      ...(mode === "historical" ? { mode } : {}),
+    }),
   });
 }
 

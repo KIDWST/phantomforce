@@ -64,8 +64,8 @@ try {
   const markedPaid = await issue(2_001, period.to, "EUR");
   await setInvoiceStatus({ ...invoiceScope, invoiceId: markedPaid.id, status: "paid" });
   const credit = await issue(-499, period.to, "CAD");
-  const legacySent = await draft(3_000);
-  await setInvoiceStatus({ ...invoiceScope, invoiceId: legacySent.id, status: "sent" });
+  const legacy = await draft(3_000);
+  const legacySent = (await setInvoiceStatus({ ...invoiceScope, invoiceId: legacy.id, status: "sent" })).result.invoice;
   const deposit = await draft(5_000);
   const voided = await issue(4_000, period.to);
   await payment(voided.id, 500, period.to);
@@ -206,8 +206,82 @@ try {
   } finally {
     await app.close();
   }
+
+  const secondLegacy = await draft(2_500);
+  const legacyPaid = (await setInvoiceStatus({ ...invoiceScope, invoiceId: secondLegacy.id, status: "paid" })).result.invoice;
+  const legacyPayment = await payment(legacyPaid.id, 2_500, period.from);
+  const legacyLedger = await readFile(ledgerPath, "utf8");
+  const legacyDocument = JSON.parse(await readFile(invoicePath, "utf8"));
+  const paidSnapshot = legacyDocument.invoices.find((row: { id: string }) => row.id === legacyPaid.id);
+  paidSnapshot.clientContactId = randomUUID();
+  paidSnapshot.projectId = randomUUID();
+  paidSnapshot.notes = "Original   billing notes";
+  paidSnapshot.legacyProviderRef = "saved-provider-reference";
+  const unaffectedSnapshot = legacyDocument.invoices.find((row: { id: string }) => row.id === billed.id);
+  unaffectedSnapshot.legacyProviderRef = "unrelated-provider-reference";
+  await writeFile(invoicePath, JSON.stringify(legacyDocument));
+  const legacyBytes = await readFile(invoicePath, "utf8");
+  const beforeRepair = await readChicagoShotsBillingActivity({ ...reading, kind: "issued" });
+  assert.equal(beforeRepair.unrecordedIssuanceCount, 2);
+  assert.equal(beforeRepair.total, 3);
+
+  const recordHistorical = {
+    ...invoiceScope, mode: "historical" as const, asOf, invoiceId: legacySent.id,
+    issuedOn: period.from, expectedUpdatedAt: legacySent.updatedAt, requestId: randomUUID(),
+  };
+  await assert.rejects(recordInvoiceIssued({ ...recordHistorical, mode: undefined }), { code: "INVOICE_ISSUANCE_STATUS_CONFLICT" });
+  await assert.rejects(recordInvoiceIssued({ ...recordHistorical, issuedOn: "2030-02-30" }), { code: "INVOICE_ISSUANCE_INPUT_INVALID" });
+  await assert.rejects(recordInvoiceIssued({ ...recordHistorical, issuedOn: "2030-04-05" }), { code: "INVOICE_ISSUANCE_DATE_FUTURE" });
+  await assert.rejects(recordInvoiceIssued({ ...recordHistorical, tenantId: "fixture-other-org" }), { code: "INVOICE_ISSUANCE_SCOPE" });
+  await assert.rejects(recordInvoiceIssued({ ...recordHistorical, expectedUpdatedAt: "2030-03-01T00:00:00.000Z" }), { code: "INVOICE_ISSUANCE_STALE" });
+  await assert.rejects(recordInvoiceIssued({ ...recordHistorical, invoiceId: deposit.id, expectedUpdatedAt: deposit.updatedAt }),
+    { code: "INVOICE_ISSUANCE_STATUS_CONFLICT" });
+  const voidSnapshot = legacyDocument.invoices.find((row: { id: string }) => row.id === voided.id);
+  await assert.rejects(recordInvoiceIssued({ ...recordHistorical, invoiceId: voided.id, expectedUpdatedAt: voidSnapshot.updatedAt }),
+    { code: "INVOICE_ISSUANCE_STATUS_CONFLICT" });
+  assert.equal(await readFile(invoicePath, "utf8"), legacyBytes);
+
+  const sentAttempts = await Promise.all(Array.from({ length: 3 }, () => recordInvoiceIssued(recordHistorical)));
+  const [savedSent] = sentAttempts.filter(attempt => !attempt.result.replayed);
+  assert.ok(savedSent);
+  assert.equal(sentAttempts.filter(attempt => attempt.result.replayed).length, 2);
+  assert.deepEqual(savedSent.result.invoice, { ...legacySent, issuedOn: period.from, updatedAt: savedSent.result.invoice.updatedAt });
+  await assert.rejects(recordInvoiceIssued({ ...recordHistorical, mode: undefined }), { code: "INVOICE_ISSUANCE_RETRY_CONFLICT" });
+  await assert.rejects(recordInvoiceIssued({ ...recordHistorical, issuedOn: period.to }), { code: "INVOICE_ISSUANCE_RETRY_CONFLICT" });
+  await assert.rejects(recordInvoiceIssued({ ...recordHistorical, expectedUpdatedAt: savedSent.result.invoice.updatedAt, requestId: randomUUID() }),
+    { code: "INVOICE_ISSUANCE_STATUS_CONFLICT" });
+
+  const paidRequest = { ...recordHistorical, invoiceId: legacyPaid.id, expectedUpdatedAt: legacyPaid.updatedAt,
+    issuedOn: period.to, requestId: randomUUID() };
+  const savedPaid = await recordInvoiceIssued(paidRequest);
+  assert.equal(savedPaid.result.invoice.status, "paid");
+  assert.equal(savedPaid.result.invoice.issueDate, paidSnapshot.issueDate);
+  assert.ok(savedPaid.result.invoice.updatedAt > paidSnapshot.updatedAt);
+  const repairedBytes = await readFile(invoicePath, "utf8");
+  const repairedDocument = JSON.parse(repairedBytes);
+  assert.deepEqual(repairedDocument.invoices.find((row: { id: string }) => row.id === legacyPaid.id), {
+    ...paidSnapshot, issuedOn: period.to, updatedAt: savedPaid.result.invoice.updatedAt,
+  });
+  assert.deepEqual(repairedDocument.invoices.find((row: { id: string }) => row.id === billed.id), unaffectedSnapshot);
+  const issueDateAudits = savedPaid.document.audit.filter(row => row.eventType === "invoice_issue_date_recorded");
+  assert.deepEqual(issueDateAudits.map(row => [row.invoiceId, row.issuedOn, row.actor]),
+    [[legacySent.id, period.from, actor], [legacyPaid.id, period.to, actor]]);
+  assert.equal((await recordInvoiceIssued(paidRequest)).result.replayed, true);
+  assert.equal(await readFile(invoicePath, "utf8"), repairedBytes);
+  assert.equal(await readFile(ledgerPath, "utf8"), legacyLedger);
+
+  const repairedIssued = await readChicagoShotsBillingActivity({ ...reading, kind: "issued" });
+  assert.equal(repairedIssued.unrecordedIssuanceCount, 0);
+  assert.equal(repairedIssued.total, 5);
+  assert.deepEqual(repairedIssued.currencies.find(row => row.currency === "USD"),
+    { currency: "USD", issuedMinor: 30_501, issuedCount: 3, receivedMinor: 11_200, receivedCount: 3 });
+  assert.equal(repairedIssued.items.find(row => row.invoiceId === legacySent.id)?.date, period.from);
+  assert.equal(repairedIssued.items.find(row => row.invoiceId === legacyPaid.id)?.date, period.to);
+  const repairedReceived = await readChicagoShotsBillingActivity({ ...reading, kind: "received" });
+  assert.equal(repairedReceived.items.find(row => row.id === legacyPayment)?.date, period.from);
 } finally {
   await rm(root, { recursive: true, force: true });
 }
 
 console.log("PASS ChicagoShots billing activity dates, matched receipts, currency totals, pagination, private route scope, and read-only evidence.");
+console.log("PASS historical issue dates preserve sent and paid invoice snapshots, exact retries, and payment evidence.");

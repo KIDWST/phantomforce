@@ -90,10 +90,16 @@ const billingRows={
   ],
 };
 let billingActivityFixture=false,billingPaymentsUnavailable=false,billingActivityDenied=false;
+let interruptHistoricalBillingSave=false;
+const historicalBillingWrites=new Map();
 
 function billingActivityResponse(tenant,{from,to,kind,page}) {
   const periodRows=rows=>rows.filter(row=>row.date>=from&&row.date<=to);
-  const issued=periodRows(billingRows.issued);
+  const historicalRows=[...historicalBillingWrites.values()].map(({invoice})=>({
+    id:invoice.id,invoiceId:invoice.id,invoiceNumber:invoice.number,clientLabel:invoice.clientName,
+    date:invoice.issuedOn,currency:invoice.currency,amountMinor:invoice.totalMinor,
+  }));
+  const issued=periodRows([...billingRows.issued,...historicalRows]);
   const received=billingPaymentsUnavailable?null:periodRows(billingRows.received);
   const rollup=(rows,currency)=>{
     const matching=rows?.filter(row=>row.currency===currency);
@@ -110,7 +116,8 @@ function billingActivityResponse(tenant,{from,to,kind,page}) {
   const entries=(kind==='issued'?issued:received)?.slice().sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id));
   const pageSize=20, actualPage=Math.min(page,Math.max(1,Math.ceil((entries?.length??0)/pageSize)));
   return {ok:true,tenant_id:tenant,today:billingToday,from,to,kind,sources:{invoices:true,payments:received!==null},
-    unrecordedIssuanceCount:1,currencies,page:actualPage,pageSize,total:entries?.length??null,
+    unrecordedIssuanceCount:historicalBillingDates.size-historicalBillingWrites.size,
+    currencies,page:actualPage,pageSize,total:entries?.length??null,
     items:entries?.slice((actualPage-1)*pageSize,actualPage*pageSize)??[]};
 }
 
@@ -160,6 +167,42 @@ const studioOverdue=[
  id,number,dueDate,totalMinor,matchedMinor,balanceMinor:totalMinor-matchedMinor,currency,
 }));
 let overdueLedgerFault=false;
+const historicalSentId=studioOverdue[0].id;
+const historicalPaidId='synthetic-billing-paid';
+const historicalVoidId='synthetic-billing-void';
+const historicalBillingDates=new Map([[historicalSentId,'2026-11-18'],[historicalPaidId,'2026-11-16']]);
+
+function operatingInvoiceDocument(tenant) {
+ const extraBillingRecords=billingActivityFixture?[
+   {id:historicalPaidId,number:'INV-LEGACY-PAID',dueDate:'2026-12-09',totalMinor:4560,currency:'USD',status:'paid'},
+   {id:historicalVoidId,number:'INV-LEGACY-VOID',dueDate:'2026-12-09',totalMinor:1230,currency:'USD',status:'void'},
+ ]:[];
+ return {tenantId:tenant,version:1+historicalBillingWrites.size,invoices:[...billingInvoiceRecords(tenant),{
+   id:jobFinanceInvoiceId,number:'INV-JOB-105',projectId:jobFinanceProjectId,tenantId:tenant,status:'sent',
+   clientName:'Synthetic camera client',clientEmail:'job@example.invalid',clientAddress:'Synthetic location',
+   issueDate:jobFinanceIssueDate,issuedOn:jobFinanceIssueDate,dueDate:jobFinanceDueDate,currency:'USD',
+   lineItems:[{description:'Synthetic job work',quantity:1,unitPriceMinor:9700,amountMinor:9700}],
+   subtotalMinor:9700,taxRatePct:0,taxMinor:0,discountMinor:0,totalMinor:9700,notes:'',source:'manual',
+   updatedAt:'2026-12-05T17:00:00Z',
+ },...studioDrafts.map(({id,number,clientLabel,issueDate,totalMinor,currency})=>({
+   id,number,projectId:forFinanceProject(id)?jobFinanceProjectId:undefined,tenantId:tenant,status:'draft',
+   clientName:'Synthetic invoice contact',clientCompany:clientLabel,clientEmail:'job@example.invalid',clientAddress:'Synthetic location',
+   issueDate,dueDate:jobDraftDueDate,currency,
+   lineItems:[{description:'Synthetic camera package',quantity:1,unitPriceMinor:totalMinor,amountMinor:totalMinor}],
+   subtotalMinor:totalMinor,taxRatePct:0,taxMinor:0,discountMinor:0,totalMinor,notes:'',source:'manual',
+   updatedAt:issueDate+'T17:00:00Z',
+ })),...[...studioOverdue.slice().reverse(),...extraBillingRecords].map(({id,number,dueDate,totalMinor,currency,status='sent'})=>(
+   historicalBillingWrites.get(id)?.invoice??{
+     id,number,dueDate,currency,tenantId:tenant,status,issueDate:'2026-12-01',
+     issuedOn:id===historicalSentId||status!=='sent'?undefined:'2026-12-01',
+     clientName:'Synthetic collections client',clientEmail:'job@example.invalid',clientAddress:'Synthetic location',
+     lineItems:[{description:'Synthetic photo coverage',quantity:1,unitPriceMinor:totalMinor,amountMinor:totalMinor}],
+     subtotalMinor:totalMinor,taxRatePct:0,taxMinor:0,discountMinor:0,totalMinor,notes:'',
+     source:'manual',updatedAt:'2026-12-01T17:00:00Z',
+   }
+ ))]};
+}
+
 const receivablesRows=[
   {id:'receivable-legacy',number:'AR-LEGACY',dueDate:'2026-09-12',currency:'USD',totalMinor:10000,clientCompany:'Synthetic Legacy Sports Club',age:'late-91',balanceMinor:5500},
   {id:'receivable-90',number:'AR-90',dueDate:'2026-09-13',currency:'USD',totalMinor:2200,age:'late-61-90',balanceMinor:2200},
@@ -422,6 +465,47 @@ const server=createServer((req,res)=>{
    });
    return;
  }
+ const historicalIssueRoute=billingActivityFixture&&u.pathname.match(/^\/api\/invoices\/([^/]+)\/issue$/u);
+ if(historicalIssueRoute){
+   let raw='';
+   req.on('data',chunk=>{raw+=chunk;});
+   req.on('end',()=>{
+     try{
+       assert.equal(req.method,'POST');
+       assert.equal(scope,scopes[0]);
+       assert.equal(req.headers['x-phantomforce-business'],workflowTenant);
+       assert.equal(req.headers['x-phantomforce-session'],'synthetic-chicagoshots-owner');
+       const id=historicalIssueRoute[1],body=JSON.parse(raw);
+       entry.historicalIssueBody=body;
+       const issuedOn=historicalBillingDates.get(id);
+       assert.ok(issuedOn,'Only eligible historical fixtures may have an issue date recorded');
+       const prior=historicalBillingWrites.get(id);
+       if(prior){
+         assert.deepEqual(body,prior.body,'Retry repeats the exact original issue date and request ID');
+         entry.fixture='synthetic-historical-date-replay';
+         return json(200,{ok:true,tenant_id:tenant,invoice:prior.invoice,document:operatingInvoiceDocument(tenant),replayed:true});
+       }
+       const before=operatingInvoiceDocument(tenant).invoices.find(invoice=>invoice.id===id);
+       assert.ok(before&&!before.issuedOn&&['sent','paid'].includes(before.status));
+       assert.match(body.request_id,/^[0-9a-f-]{36}$/u);
+       assert.deepEqual(body,{tenant_id:workflowTenant,issued_on:issuedOn,expected_updated_at:before.updatedAt,
+         request_id:body.request_id,mode:'historical'});
+       const invoice={...before,issuedOn,updatedAt:'2026-12-13T05:30:00.000Z'};
+       historicalBillingWrites.set(id,{body,invoice});
+       if(interruptHistoricalBillingSave){
+         interruptHistoricalBillingSave=false;
+         entry.fixture='synthetic-historical-date-unconfirmed';
+         return json(503,{ok:false,error:'Synthetic interrupted issue date acknowledgement'});
+       }
+       entry.fixture='synthetic-historical-date-saved';
+       return json(200,{ok:true,tenant_id:tenant,invoice,document:operatingInvoiceDocument(tenant),replayed:false});
+     }catch(error){
+       protocolErrors.push(error.message);
+       return json(400,{ok:false,error:'synthetic_historical_issue_invalid'});
+     }
+   });
+   return;
+ }
  if(!['GET','HEAD'].includes(req.method))return json(503,{ok:false,error:'isolated_audit_mutation_disabled'});
  const ok=value=>{entry.fixture='synthetic-empty';json(200,value);};
  if(u.pathname==='/session')return ok({ok:true,session:identity(scope)});
@@ -632,28 +716,7 @@ const server=createServer((req,res)=>{
        .map(row=>receivableInvoice(row,tenant));
      return ok({ok:true,tenant_id:tenant,tenantId:tenant,version,invoices});
    }
-   return ok({ok:true,tenant_id:tenant,tenantId:tenant,version:1,invoices:[...billingInvoiceRecords(tenant),{
-   id:jobFinanceInvoiceId,number:'INV-JOB-105',projectId:jobFinanceProjectId,tenantId:tenant,status:'sent',
-   clientName:'Synthetic camera client',clientEmail:'job@example.invalid',clientAddress:'Synthetic location',
-   issueDate:jobFinanceIssueDate,issuedOn:jobFinanceIssueDate,dueDate:jobFinanceDueDate,currency:'USD',
-   lineItems:[{description:'Synthetic job work',quantity:1,unitPriceMinor:9700,amountMinor:9700}],
-   subtotalMinor:9700,taxRatePct:0,taxMinor:0,discountMinor:0,totalMinor:9700,notes:'',source:'manual',
-   updatedAt:'2026-12-05T17:00:00Z',
- },...studioDrafts.map(({id,number,clientLabel,issueDate,totalMinor,currency})=>({
-   id,number,projectId:forFinanceProject(id)?jobFinanceProjectId:undefined,tenantId:tenant,status:'draft',
-   clientName:'Synthetic invoice contact',clientCompany:clientLabel,clientEmail:'job@example.invalid',clientAddress:'Synthetic location',
-   issueDate,dueDate:jobDraftDueDate,currency,
-   lineItems:[{description:'Synthetic camera package',quantity:1,unitPriceMinor:totalMinor,amountMinor:totalMinor}],
-   subtotalMinor:totalMinor,taxRatePct:0,taxMinor:0,discountMinor:0,totalMinor,notes:'',source:'manual',
-   updatedAt:issueDate+'T17:00:00Z',
- })),...studioOverdue.slice().reverse().map(({id,number,dueDate,totalMinor,currency})=>({
-   id,number,dueDate,currency,tenantId:tenant,status:'sent',issueDate:'2026-12-01',
-   issuedOn:id===studioOverdue[0].id?undefined:'2026-12-01',clientName:'Synthetic collections client',
-   clientEmail:'job@example.invalid',clientAddress:'Synthetic location',
-   lineItems:[{description:'Synthetic photo coverage',quantity:1,unitPriceMinor:totalMinor,amountMinor:totalMinor}],
-   subtotalMinor:totalMinor,taxRatePct:0,taxMinor:0,discountMinor:0,totalMinor,notes:'',
-   source:'manual',updatedAt:'2026-12-01T17:00:00Z',
- }))]});
+   return ok({ok:true,tenant_id:tenant,...operatingInvoiceDocument(tenant)});
  }
  if(requestProjectLink&&scope===scopes[0]&&tenant===workflowTenant){
    if(u.pathname==='/api/business-workspaces/project-booking/submissions')return ok(projectFixture());
@@ -906,6 +969,11 @@ async function auditBillingActivity(scope,width){
  const latestQuery=(expected,label)=>assert.deepEqual(activityCalls().at(-1)?.billingQuery,expected,label);
  const before=calls.length,beforeErrors=pageErrors.length;
  const billingRowsSelector='[data-cs-billing-row]';
+ const reviewSelector='[data-cs-billing-missing-issue-review]';
+ const nativeStatus=node('[data-invoice-status]');
+ const nativeInvoice=id=>'[data-saved-invoice="'+id+'"]';
+ const nativeRows="Array.from(document.querySelectorAll('[data-saved-invoice]'),row=>row.dataset.savedInvoice).sort()";
+ const exactNativeRows=ids=>`JSON.stringify(${nativeRows})===${JSON.stringify(JSON.stringify(ids.slice().sort()))}`;
  billingActivityFixture=true;
  try{
    await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'America/New_York'});
@@ -983,6 +1051,99 @@ async function auditBillingActivity(scope,width){
    await evaluate('history.back()');
    await until(`location.hash==='#page/chicagoshots'&&${panel}`,'Back restores the Studio report entry');
 
+   if(!await evaluate(`${panel}.open`))await click('[data-cs-billing-activity] > summary');
+   await until(`${node(reviewSelector)}?.textContent.trim()==='Review invoices missing a date'`,
+     'Billing activity offers a review for previously issued invoices with no known date');
+   const beforeReview=calls.length;
+   await click(reviewSelector);
+   await until(`location.hash==='#page/money'&&${nativeStatus}?.value==='missing-issue-date'&&
+     ${exactNativeRows([historicalSentId,historicalPaidId])}&&document.activeElement===${nativeStatus}`,
+     'Review opens and focuses the native filter with only the two eligible Sent and Paid invoices');
+   assert.ok(calls.slice(beforeReview).some(call=>call.path==='/api/invoices'&&call.scopedInvoiceRead&&call.method==='GET'),
+     'Opening the review reads the saved invoices under the current workspace authority');
+   await change('[data-invoice-search]','INV-LEGACY-PAID',['input']);
+   await until(exactNativeRows([historicalPaidId]),'Search combines with the missing issue date filter');
+   await change('[data-invoice-search]','',['input']);
+   await until(exactNativeRows([historicalSentId,historicalPaidId]),'Clearing search keeps the filter selected');
+
+   const beforeDates=calls.length;
+   const expectedRequests=[];
+   for(const [id,number,originalStatus] of [
+     [historicalSentId,'INV-SYNTHETIC','Sent'],
+     [historicalPaidId,'INV-LEGACY-PAID','Paid'],
+   ]){
+     const invoiceSelector=nativeInvoice(id);
+     const openSelector=invoiceSelector+' [data-act=invoice-issue-open]';
+     const editorSelector=invoiceSelector+' [data-finance-invoice-issue-form][data-issuance-mode=historical]';
+     const dateSelector=editorSelector+' [name=issuedOn]';
+     const submitSelector=editorSelector+' button[type=submit]';
+     await click(invoiceSelector+' > summary');
+     await until(`${node(invoiceSelector)}.open&&${node(openSelector)}?.textContent.trim()==='Record issue date'&&
+       ${node(invoiceSelector+' > summary')}.textContent.includes(${JSON.stringify(originalStatus)})`,
+       'Only the exact saved invoice opens with its original status and a historical action');
+     await click(openSelector);
+     await until(node(dateSelector),'The historical issue date action opens a native date field');
+     assert.deepEqual(await evaluate(`(() => {
+       const field=${node(dateSelector)};
+       return {value:field.value,required:field.required,max:field.max,focused:document.activeElement===field};
+     })()`),{value:'',required:true,max:billingToday,focused:true},
+       'The historical issue date starts blank and focused, and permits dates through today in Chicago');
+     const countWrites=()=>calls.slice(beforeDates).filter(call=>call.method==='POST'&&call.path.endsWith('/issue')).length;
+     assert.equal(countWrites(),expectedRequests.length,'Inspecting the invoice and opening the date field do not submit a write');
+     await change(dateSelector,'2026-12-13',['input','change']);
+     assert.ok(await evaluate(`${node(dateSelector)}.validity.rangeOverflow`),'The next Chicago business date is rejected');
+     await click(submitSelector);
+     assert.equal(countWrites(),expectedRequests.length,'Submitting a future date does not issue a request');
+     const issuedOn=historicalBillingDates.get(id);
+     await change(dateSelector,issuedOn,['input','change']);
+     if(id===historicalSentId){
+       await evaluate(`${node(editorSelector)}.scrollIntoView({block:'center',behavior:'instant'})`);
+       assert.equal(await evaluate('document.documentElement.scrollWidth-innerWidth'),0,'Historical issue date form fits the viewport');
+       results.push({scope,width,route:'money',scenario:'record-historical-issue-date',health:'passed',
+         screenshot:await capture('record-historical-issue-date-'+width)});
+     }
+     const interrupted=id===historicalSentId&&width===390;
+     interruptHistoricalBillingSave=interrupted;
+     await click(submitSelector);
+     if(interrupted){
+       await until(`${node(dateSelector)}?.disabled&&${node(dateSelector)}.value===${JSON.stringify(issuedOn)}&&
+         !${node(submitSelector)}?.disabled&&${node(editorSelector+' [role=alert]')}`,
+         'An interrupted save keeps the original date and offers a deliberate retry');
+       assert.equal(countWrites(),expectedRequests.length+1,'An interrupted acknowledgement does not automatically resend');
+       await click(submitSelector);
+       expectedRequests.push([id,'synthetic-historical-date-unconfirmed'],[id,'synthetic-historical-date-replay']);
+     }else{
+       expectedRequests.push([id,'synthetic-historical-date-saved']);
+     }
+     const expectedNotice='Issue date recorded for '+number+' · '+issuedOn;
+     await until(`!${node(invoiceSelector)}&&document.activeElement===${nativeStatus}&&
+       ${node('[data-saved-invoices] [role=status]')}?.textContent.includes(${JSON.stringify(expectedNotice)})`,
+       'Verified historical saves remove the invoice from the missing-date filter and announce the saved date');
+   }
+   await until(exactNativeRows([]),'The missing date worklist empties after both dates are verified');
+   assert.deepEqual(calls.slice(beforeDates).filter(call=>call.path.startsWith('/api/invoices')&&call.method!=='GET')
+     .map(call=>[call.path.split('/')[3],call.fixture]),expectedRequests,
+     'Only the two explicit historical issues and the exact interrupted retry write to the synthetic invoice API');
+   await evaluate('history.back()');
+   await until(`location.hash==='#page/chicagoshots'&&${panel}`,'Back returns to Studio after recording both dates');
+   if(!await evaluate(`${panel}.open`))await click('[data-cs-billing-activity] > summary');
+   await until(`${node('[data-cs-billing-refresh]')}&&!${node('[data-cs-billing-refresh]')}.disabled&&${node('[data-cs-billing-currency]')}`,
+     'Studio reads the updated billing activity');
+   await selectPeriod('last-month');
+   const historicalDate=id=>`${row(id)}?.querySelector('.cs-billing-record-date time')?.dateTime===${JSON.stringify(historicalBillingDates.get(id))}`;
+   await until(`${historicalDate(historicalSentId)}&&${historicalDate(historicalPaidId)}&&
+     ${issuedUsd}?.includes('241.05')&&${receivedUsd}?.includes('0.00')&&!${node(reviewSelector)}`,
+     'November now includes both actual issue dates, original amounts, and unchanged collections, with no missing-date shortcut');
+   latestQuery(query('2026-11-01','2026-11-30','issued'),'Historical dates appear in the Chicago month of issuance');
+   await click('[data-cs-billing-row="'+historicalPaidId+'"] [data-cs-billing-invoice]');
+   await until(`location.hash==='#page/money'&&${node(nativeInvoice(historicalPaidId))}?.open&&
+     ${node(nativeInvoice(historicalPaidId)+' > summary')}?.textContent.includes('Paid')&&
+     ${node(nativeInvoice(historicalPaidId)+' [data-invoice-issued-on]')}?.dateTime==='2026-11-16'&&
+     ${node(nativeInvoice(historicalPaidId))}.textContent.includes('Invoice date 2026-12-01 · Due 2026-12-09')`,
+     'Opening the reported invoice verifies that it is still Paid with its original document and due dates');
+   await evaluate('history.back()');
+   await until(`location.hash==='#page/chicagoshots'&&${panel}`,'Back restores the Studio report after checking the saved invoice');
+
    if(width===1440){
      if(!await evaluate(`${panel}.open`))await click('[data-cs-billing-activity] > summary');
      await until(node('[data-cs-billing-currency]'),'Saved totals appear before testing access loss');
@@ -1000,6 +1161,8 @@ async function auditBillingActivity(scope,width){
    billingActivityFixture=false;
    billingPaymentsUnavailable=false;
    billingActivityDenied=false;
+   interruptHistoricalBillingSave=false;
+   historicalBillingWrites.clear();
  }
 }
 

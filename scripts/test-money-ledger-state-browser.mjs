@@ -260,19 +260,21 @@ const server=createServer(async(req,res)=>{const u=new URL(req.url,'http://local
   if(t!==tenant||req.headers.authorization==='Bearer synthetic-token-payment-reader')return json(403,{ok:false});
   const saved=invoices.find(row=>row.id===issueRoute[1]&&row.tenantId===t);
   if(!saved)return json(404,{ok:false});
-  const {issued_on:issuedOn,expected_updated_at:expectedUpdatedAt,request_id:requestId}=body;
+  const {issued_on:issuedOn,expected_updated_at:expectedUpdatedAt,request_id:requestId,mode}=body;
+  const historical=mode==='historical';
   const validDate=typeof issuedOn==='string'&&/^\d{4}-\d{2}-\d{2}$/u.test(issuedOn)&&
    Number.isFinite(Date.parse(issuedOn))&&new Date(issuedOn).toISOString().slice(0,10)===issuedOn;
-  if(!validDate||!requestId)return json(400,{ok:false,error:'Enter an actual date of issue.'});
+  if(!validDate||!requestId||mode!==undefined&&!historical)return json(400,{ok:false,error:'Enter an actual date of issue.'});
   const respond=replayed=>({ok:true,tenant_id:t,invoice:saved,document:invoiceDocument(t),replayed});
   const prior=issueAttempts.get(requestId);
   if(prior){
-   if(prior.id!==saved.id||prior.tenant!==t||prior.issuedOn!==issuedOn||prior.expectedUpdatedAt!==expectedUpdatedAt)return json(409,{ok:false});
+   if(prior.id!==saved.id||prior.tenant!==t||prior.issuedOn!==issuedOn||prior.expectedUpdatedAt!==expectedUpdatedAt||prior.mode!==mode)return json(409,{ok:false});
    return json(200,respond(true));
   }
-  if(saved.status!=='draft'||saved.updatedAt!==expectedUpdatedAt)return json(409,{ok:false,error:'The invoice changed. Refresh and check the saved invoice.'});
-  Object.assign(saved,{status:'sent',issuedOn,updatedAt:new Date(Date.parse(saved.updatedAt)+1000).toISOString()});
-  issueAttempts.set(requestId,{id:saved.id,tenant:t,issuedOn,expectedUpdatedAt});
+  const eligible=historical?['sent','paid'].includes(saved.status):saved.status==='draft';
+  if(!eligible||saved.issuedOn||saved.updatedAt!==expectedUpdatedAt)return json(409,{ok:false,error:'The invoice changed. Refresh and check the saved invoice.'});
+  Object.assign(saved,{status:historical?saved.status:'sent',issuedOn,updatedAt:new Date(Date.parse(saved.updatedAt)+1000).toISOString()});
+  issueAttempts.set(requestId,{id:saved.id,tenant:t,issuedOn,expectedUpdatedAt,mode});
   invoiceVersion++;
   if(loseIssueResponse){loseIssueResponse=false;return json(503,{ok:false});}
   if(holdIssue){
@@ -2028,6 +2030,37 @@ try{
    await evaluate(`!${voidForm}&&!${retryVoid}&&!${invoiceRow(switchVoidCandidate.id)}&&
      !document.body.textContent.includes(${JSON.stringify(switchedVoidReason)})`),
    'An admin can void the exact invoice, and its delayed acknowledgement and private reason stay out of the next business');
+
+ const historicalInvoice={...invoice(),id:'synthetic-paid-missing-issue',number:'QA-STALE-HISTORICAL'};
+ invoices.push(historicalInvoice);
+ invoiceVersion++;
+ await evaluate(`qa.tenant='${tenant}';qa.identity='historical-admin';qa.role='admin';qa.mount()`);
+ await ready();
+ await until(`!!${invoiceStatusFilter}`);
+ await setInvoiceStatusFilter('missing-issue-date');
+ await setInvoiceSearchFilter(historicalInvoice.number);
+ await until(`!!${issueOpen(historicalInvoice.id)}`);
+ await evaluate(`${invoiceRow(historicalInvoice.id)}.open=true;${issueOpen(historicalInvoice.id)}.click()`);
+ const actualDate='2026-12-05', staleRevision=historicalInvoice.updatedAt;
+ await setIssuedOn(actualDate);
+ Object.assign(historicalInvoice,{notes:'Terms updated while the issue date was open.',updatedAt:new Date(Date.parse(staleRevision)+1000).toISOString()});
+ const refreshedRevision=historicalInvoice.updatedAt, historicalStart=calls.length;
+ invoiceVersion++;
+ await submitIssue();
+ await until(`${issueForm}?.querySelector('[role=alert]')?.textContent.includes('The saved invoice changed')&&
+   ${invoiceRow(historicalInvoice.id)}?.textContent.includes('Terms updated while the issue date was open.')&&
+   !${issueForm}.elements.issuedOn.disabled&&document.activeElement===${issueForm}.elements.issuedOn`);
+ check(!historicalInvoice.issuedOn&&mutableCalls(historicalStart).length===1&&
+   await evaluate(`${issueForm}.elements.issuedOn.value==='${actualDate}'&&${invoiceStatusFilter}.value==='missing-issue-date'`),
+   'A stale historical write refreshes the paid invoice and preserves the explicit date for review without resubmitting');
+ await submitIssue();
+ await until(`document.querySelector('[data-saved-invoices] [role=status]')?.textContent.includes('Issue date recorded for ${historicalInvoice.number}')`);
+ const historicalWrites=mutableCalls(historicalStart).map(call=>call.body);
+ check(historicalWrites.length===2&&historicalWrites.every(body=>body.mode==='historical'&&body.issued_on===actualDate)&&
+   historicalWrites[0].expected_updated_at===staleRevision&&historicalWrites[1].expected_updated_at===refreshedRevision&&
+   historicalWrites[0].request_id!==historicalWrites[1].request_id&&historicalInvoice.status==='paid'&&
+   historicalInvoice.issuedOn===actualDate&&historicalInvoice.notes==='Terms updated while the issue date was open.',
+   'Deliberate resubmission uses a fresh revision and request ID, preserves paid status and terms, and records the known date');
 
  check(blocked.length===0&&errors.length===0,'No external requests or execution errors');console.log(JSON.stringify({ok:true,checks,artifacts,syntheticOnly:true,providerRequests:0,realLedgerWrites:0,payments:0}));
 }catch(error){

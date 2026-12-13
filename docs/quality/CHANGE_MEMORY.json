@@ -4,6 +4,29 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-historical-invoice-issue-date",
+      "status": "active",
+      "title": "ChicagoShots can record known issue dates for older invoices",
+      "ownerDecision": "The private ChicagoShots workspace should keep accurate invoices and billing periods.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/chicagoshots-billing-activity.js",
+          "pattern": "unrecordedIssuanceCount > 0[\\s\\S]*data-cs-billing-missing-issue-review",
+          "description": "A verified count opens the worklist for missing issue dates."
+        },
+        {
+          "file": "app/js/main.js",
+          "pattern": "function reviewChicagoShotsMissingIssueDates[\\s\\S]*selectSavedInvoiceStatus\\('missing-issue-date'[\\s\\S]*routeWorkspace\\('money', true, ACCOUNTING_INVOICE_STATUS\\)",
+          "description": "Studio opens the native scoped Accounting filter."
+        },
+        {
+          "file": "server/src/finance/invoice-store.ts",
+          "pattern": "invoice-historical-issue-date-v1[\\s\\S]*invoice\\.status === \"sent\" \\|\\| invoice\\.status === \"paid\"[\\s\\S]*invoice_issue_date_recorded[\\s\\S]*kind: \"issue-date\"",
+          "description": "Historical issue dates have separate request intent and audit evidence, and preserve the invoice status and terms."
+        }
+      ]
+    },
+    {
       "id": "chicagoshots-dated-billing-activity",
       "status": "active",
       "title": "ChicagoShots Billing activity distinguishes issuance days and payment days",
@@ -604,7 +627,7 @@
       "requiredPatterns": [
         {
           "file": "app/js/invoice-issuance.js",
-          "pattern": "data-invoice-issued-on[\\s\\S]*data-finance-invoice-issue-form[\\s\\S]*Retry original issuance",
+          "pattern": "data-invoice-issued-on[\\s\\S]*Retry original issuance[\\s\\S]*data-act=\"invoice-issue-retry\"[\\s\\S]*data-finance-invoice-issue-form",
           "description": "The finance view records the actual issue date, with an exact retry if acknowledgment was lost."
         },
         {

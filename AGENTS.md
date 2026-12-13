@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - ChicagoShots historical invoice issue dates (build346).** Review saved sent or paid invoices with a missing issue date from Billing activity in Studio. Recording the known Chicago date keeps the invoice status and billing evidence intact. The report counts it in the corresponding period.
+
 - **December 13, 2026 - ChicagoShots Billing activity in Studio (build345).** Choose a Chicago business-date period to compare recorded issuance and matched payments by currency. The private report opens exact invoices, including older invoices with payments received during the selected period.
 
 - **December 13, 2026 - ChicagoShots open invoice balances (build344).** Studio and Accounting open the saved sent-invoice worklist after verifying matched payments. The oldest due dates appear first, with aging filters, separate currency totals, and existing payment actions on exact invoices.

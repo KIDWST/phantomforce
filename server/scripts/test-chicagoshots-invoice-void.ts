@@ -218,11 +218,53 @@ try {
     const otherHeaders = { authorization, "x-phantomforce-business": anotherBusiness };
     assert.equal((await call("/api/invoices/" + other.id + "/status", { status: "void" }, otherHeaders)).statusCode, 200);
     assert.equal((await call("/api/invoices/" + other.id + "/status", { status: "draft" }, otherHeaders)).statusCode, 200);
+
+    const issueEndpoint = (invoice: Invoice) => "/api/invoices/" + invoice.id + "/issue";
+    const historicalBody = {
+      tenant_id: tenantId, mode: "historical", issued_on: chicagoDate(new Date()),
+      expected_updated_at: legacyPaid.updatedAt, request_id: randomUUID(),
+    };
+    const foreignLegacy = await draft({ status: "sent" }, anotherBusiness);
+    const deniedHistory = [
+      await call(issueEndpoint(legacyPaid), historicalBody, {}),
+      await call(issueEndpoint(legacyPaid), historicalBody, { authorization }),
+      await call(issueEndpoint(legacyPaid), historicalBody, { ...headers, authorization: member }),
+      await call(issueEndpoint(legacyPaid), { ...historicalBody, tenant_id: anotherBusiness }),
+      await call(issueEndpoint(foreignLegacy), {
+        ...historicalBody, tenant_id: anotherBusiness, expected_updated_at: foreignLegacy.updatedAt,
+      }, otherHeaders),
+    ];
+    assert.deepEqual(deniedHistory.map(response => response.statusCode), [401, 403, 403, 403, 403]);
+    assert.ok(deniedHistory.every(response => response.headers["cache-control"] === "private, no-store"));
+    assert.equal((await call(issueEndpoint(legacyPaid), { ...historicalBody, mode: "draft" })).statusCode, 400);
+    const restored = await call(issueEndpoint(legacyPaid), historicalBody);
+    assert.equal(restored.statusCode, 200, restored.body);
+    assert.equal(restored.headers["cache-control"], "private, no-store");
+    assert.equal(restored.json().replayed, false);
+    assert.deepEqual(restored.json().invoice, {
+      ...legacyPaid, issuedOn: historicalBody.issued_on, updatedAt: restored.json().invoice.updatedAt,
+    });
+    assert.equal(Object.hasOwn(restored.json().document, "issuanceRequests"), false);
+    const confirmed = await call(issueEndpoint(legacyPaid), historicalBody);
+    assert.equal(confirmed.statusCode, 200, confirmed.body);
+    assert.equal(confirmed.json().replayed, true);
+    const datedReport = await app.inject({ method: "GET", headers, url:
+      "/api/business-workspaces/chicagoshots/billing-activity?kind=issued&from=" + historicalBody.issued_on + "&to=" + historicalBody.issued_on });
+    assert.equal(datedReport.statusCode, 200, datedReport.body);
+    assert.ok(datedReport.json().items.some((row: { invoiceId: string; date: string }) =>
+      row.invoiceId === legacyPaid.id && row.date === historicalBody.issued_on));
+    const normalDraft = await draft();
+    const regularIssue = await call(issueEndpoint(normalDraft), {
+      tenant_id: tenantId, issued_on: historicalBody.issued_on, expected_updated_at: normalDraft.updatedAt, request_id: randomUUID(),
+    });
+    assert.equal(regularIssue.statusCode, 200, regularIssue.body);
+    assert.equal(regularIssue.json().invoice.status, "sent");
   } finally {
     await app.close();
   }
   assert.equal((await getInvoiceDocument(tenantId, actor, invoicesRoot)).invoices.find(row => row.id === issued.id)?.status, "void");
   console.log("PASS audited ChicagoShots invoice void, exact retries, payment lock races, preserved evidence, and signed route scope.");
+  console.log("PASS signed historical issue date route, ChicagoShots manager scope, correct dated report and existing draft issuance.");
 } finally {
   if (dirname(resolve(root)) === base) await rm(root, { recursive: true, force: true });
 }

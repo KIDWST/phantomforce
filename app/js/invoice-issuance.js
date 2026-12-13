@@ -23,9 +23,17 @@ export function validInvoiceIssuedOn(value, today = invoiceIssuanceToday()) {
   return Boolean(calendarDate(value) && calendarDate(today) && value <= today);
 }
 
+function hasUnrecordedIssueDate(invoice) {
+  return invoice?.issuedOn === undefined && typeof invoice?.id === "string" &&
+    invoice.id.length <= 90 && Boolean(invoice.id.trim());
+}
+
 export function canRecordInvoiceIssuance(invoice) {
-  return invoice?.status === "draft" && invoice.issuedOn === undefined &&
-    typeof invoice.id === "string" && invoice.id.length <= 90 && Boolean(invoice.id.trim());
+  return invoice?.status === "draft" && hasUnrecordedIssueDate(invoice);
+}
+
+export function canRecordHistoricalInvoiceIssuance(invoice) {
+  return (invoice?.status === "sent" || invoice?.status === "paid") && hasUnrecordedIssueDate(invoice);
 }
 
 export function invoiceStatusLabel(invoice) {
@@ -40,7 +48,7 @@ export function invoiceStatusLabel(invoice) {
 
 export function renderInvoiceIssuance({
   invoice, canManage = false, editing = false, issuedOn, today = invoiceIssuanceToday(),
-  busy = false, pending = false, error = "",
+  busy = false, pending = false, error = "", mode,
 } = {}) {
   const date = calendarDate(invoice?.issuedOn);
   const stamp = date
@@ -48,31 +56,34 @@ export function renderInvoiceIssuance({
     : "";
   if (!invoice || !canManage) return stamp;
   const id = escape(invoice.id);
-  const canRecord = canRecordInvoiceIssuance(invoice);
+  const historical = mode === "historical";
+  const canRecord = historical ? canRecordHistoricalInvoiceIssuance(invoice) : canRecordInvoiceIssuance(invoice);
+  const retryLabel = historical ? "Retry original issue date" : "Retry original issuance";
   const alert = error ? `<p class="invoice-issuance-error" role="alert">${escape(error)}</p>` : "";
   if (!canRecord) {
     if (!pending) return stamp + alert;
     return `<div class="invoice-issuance" aria-busy="${busy}" data-preserve-workspace>
       ${stamp}
       ${alert}
-      <button type="button" class="btn" data-act="invoice-issue-retry" data-id="${id}" ${busy ? "disabled" : ""}>${busy ? "Checking…" : "Retry original issuance"}</button>
+      <button type="button" class="btn" data-act="invoice-issue-retry" data-id="${id}" ${busy ? "disabled" : ""}>${busy ? "Checking…" : retryLabel}</button>
     </div>`;
   }
   if (!editing && !pending) {
-    return `<button type="button" class="btn btn-quiet" data-act="invoice-issue-open" data-id="${id}" ${busy ? "disabled" : ""}>Record issued</button>`;
+    return `<button type="button" class="btn btn-quiet" data-act="invoice-issue-open" data-id="${id}" ${busy ? "disabled" : ""}>${historical ? "Record issue date" : "Record issued"}</button>`;
   }
   const locked = busy || pending;
-  const formDate = issuedOn ?? today;
-  return `<form class="invoice-issuance" data-finance-invoice-issue-form data-id="${id}" data-preserve-workspace
-    aria-label="Record invoice issuance" aria-busy="${busy}">
+  const formDate = issuedOn ?? (historical ? "" : today);
+  const saveLabel = historical ? "Save issue date" : "Save issued date";
+  return `<form class="invoice-issuance" data-finance-invoice-issue-form data-id="${id}" data-preserve-workspace${historical ? ' data-issuance-mode="historical"' : ""}
+    aria-label="${historical ? "Record invoice issue date" : "Record invoice issuance"}" aria-busy="${busy}">
     <label>Actual issue date (Chicago)
       <input name="issuedOn" type="date" required value="${escape(formDate)}" max="${escape(today)}"
         aria-describedby="finance-invoice-issue-help" ${locked ? "disabled" : ""}>
     </label>
-    <p id="finance-invoice-issue-help">Use after sending or handing off the invoice.</p>
+    <p id="finance-invoice-issue-help">${historical ? "Enter the date you actually sent or handed off this invoice." : "Use after sending or handing off the invoice."}</p>
     ${alert}
     <div class="invoice-issuance-actions">
-      <button type="submit" class="btn btn-primary" ${busy ? "disabled" : ""}>${busy ? "Saving…" : pending ? "Retry original issuance" : "Save issued date"}</button>
+      <button type="submit" class="btn btn-primary" ${busy ? "disabled" : ""}>${busy ? "Saving…" : pending ? retryLabel : saveLabel}</button>
       <button type="button" class="btn btn-quiet" data-act="invoice-issue-cancel" data-id="${id}" ${locked ? "disabled" : ""}>Cancel</button>
     </div>
   </form>`;

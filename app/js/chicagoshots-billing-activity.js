@@ -1,4 +1,4 @@
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-345";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261213-346";
 
 const TENANT_ID = "client-chicagoshots";
 const PAGE_SIZE = 20;
@@ -111,7 +111,9 @@ function monthPeriod(preset, today) {
   return { from: `${to.slice(0, 7)}-01`, to };
 }
 
-export function mountChicagoShotsBillingActivity(root, { isCurrent, loadReport, openInvoice, now = () => new Date() }) {
+export function mountChicagoShotsBillingActivity(root, {
+  isCurrent, loadReport, openInvoice, reviewMissingIssueDates, now = () => new Date(),
+}) {
   root.innerHTML = `<details class="cs-job-finance cs-billing-activity" data-cs-billing-activity>
     <summary>Billing activity</summary>
     <div class="cs-job-finance-body cs-billing-body" data-cs-billing-body>
@@ -188,9 +190,11 @@ export function mountChicagoShotsBillingActivity(root, { isCurrent, loadReport, 
     else if (!payments) showStatus("Matched payment records are unavailable.");
     else showStatus(report.kind === "issued" ? "Showing active invoices by actual issue date." : "Showing matched payments by actual received date.");
 
-    const missingDate = report.unrecordedIssuanceCount > 0 ? `<p class="cs-job-finance-status">
-      Across ChicagoShots, ${report.unrecordedIssuanceCount} active ${report.unrecordedIssuanceCount === 1
-        ? "invoice has" : "invoices have"} no recorded issue date.</p>` : "";
+    const missingDate = report.unrecordedIssuanceCount > 0 ? `<div class="cs-billing-missing-date">
+      <p class="cs-job-finance-status">Across ChicagoShots, ${report.unrecordedIssuanceCount} active ${report.unrecordedIssuanceCount === 1
+        ? "invoice has" : "invoices have"} no recorded issue date.</p>
+      <button class="cs-button" type="button" data-cs-billing-missing-issue-review>Review invoices missing a date</button>
+    </div>` : "";
     results.innerHTML = `<p class="cs-billing-active-range">${dated(report.from)} – ${dated(report.to)} · Chicago</p>
       ${totalsMarkup(report)}${missingDate}${rowsMarkup(report)}`;
   }
@@ -278,7 +282,9 @@ export function mountChicagoShotsBillingActivity(root, { isCurrent, loadReport, 
     if (!target || target.disabled) return;
     const { csBillingInvoice: id, csBillingKind: kind } = target.dataset;
     if (id && model?.items.some(row => row.invoiceId === id)) openInvoice(id);
-    else if (kind && kind !== query.kind) void load({ ...visibleQuery(), kind, page: 1 });
+    else if (model?.unrecordedIssuanceCount > 0 && target.matches("[data-cs-billing-missing-issue-review]")) {
+      reviewMissingIssueDates();
+    } else if (kind && kind !== query.kind) void load({ ...visibleQuery(), kind, page: 1 });
     else if (target === refreshButton) {
       void load(visibleQuery(), "[data-cs-billing-refresh]");
     } else if (model && target.matches("[data-cs-billing-next]")) {
