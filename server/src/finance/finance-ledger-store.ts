@@ -410,6 +410,7 @@ function hasVerifiedProjectExpense(row: unknown, tenantId: string) {
 type LedgerReadOptions = {
   strictScope: boolean;
   strictMatchedPayment?: boolean;
+  strictBillingMatches?: boolean;
   strictProjectEvidence?: boolean;
   projectLinkTransactionId?: string;
   strictExportReceipts?: boolean;
@@ -422,6 +423,11 @@ async function readDocument(tenantId: string, root?: string, options?: LedgerRea
       || (options.strictMatchedPayment && raw.transactions.length > maxTransactions)
       || raw.transactions.some(row => !hasVerifiedHistoryScope(row, tenantId, options.strictMatchedPayment === true)))) {
       throw new Error("ledger_history_source_invalid");
+    }
+    if (options?.strictBillingMatches && raw.transactions.some(row => row.invoiceMatch !== undefined &&
+      (cleanText(row.id, 90) !== row.id || /[\u0000-\u001f\u007f]/u.test(row.id) ||
+        typeof row.category !== "string" || cleanText(row.category, 100) !== row.category))) {
+      throw new Error("billing_match_evidence_invalid");
     }
     if (options?.strictProjectEvidence && (!Array.isArray(raw.transactions) || raw.transactions.length > maxTransactions
       || raw.transactions.some(row => !hasVerifiedProjectExpense(row, tenantId)))) {
@@ -497,6 +503,15 @@ async function withTenantLock<T>(tenantId: string, operation: () => Promise<T>) 
   } finally {
     if (locks.get(key) === current) locks.delete(key);
   }
+}
+
+/** Capture both billing documents under the same lock order as invoice payment writes. */
+export function readFinanceBillingEvidence(options: { tenantId: string; invoicesRoot?: string; ledgerRoot?: string }) {
+  const { tenantId, invoicesRoot, ledgerRoot } = options;
+  return withTenantLock(tenantId, () => withInvoiceStoreLock(tenantId, () => Promise.allSettled([
+    getInvoiceDocument(tenantId, "system", invoicesRoot, { strictScope: true, strictBillingEvidence: true }),
+    getFinanceLedger(tenantId, "system", ledgerRoot, { strictScope: true, strictMatchedPayment: true, strictBillingMatches: true }),
+  ])));
 }
 
 /** Hold the same finance locks as new evidence while saving a changed project client. */

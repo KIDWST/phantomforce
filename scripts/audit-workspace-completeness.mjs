@@ -32,7 +32,8 @@ const directMode=process.argv.includes('--direct-records');let recordKind='proje
 const legacyBookingsMode=process.argv.includes('--legacy-bookings');
 const studioPartial=process.argv.includes('--studio-partial');
 const openReceivables=process.argv.includes('--open-receivables');
-const operatingOverview=process.argv.includes('--operating-overview')||openReceivables;
+const billingActivity=process.argv.includes('--billing-activity');
+const operatingOverview=process.argv.includes('--operating-overview')||openReceivables||billingActivity;
 const jobDeliveryMode=process.argv.includes('--job-deliveries');
 const websiteMetricsPath='/phantom-ai/ops/chicagoshots/website-metrics';
 const websiteActivityFrom='2026-11-29',websiteActivityThrough='2026-12-12';
@@ -64,6 +65,66 @@ const jobFinanceReportRows={
 };
 let jobFinanceLedgerMissing=false,jobFinanceReportStatus=0;
 const jobFinanceIssueDate='2026-12-05', jobFinanceDueDate='2026-12-19';
+const billingActivityPath='/api/business-workspaces/chicagoshots/billing-activity';
+const billingToday='2026-12-12', billingPriorInvoiceId='synthetic-billing-invoice-prior';
+const billingEuroInvoiceId='synthetic-billing-invoice-eur';
+const billingRows={
+  issued:[
+    {id:billingPriorInvoiceId,invoiceId:billingPriorInvoiceId,invoiceNumber:'INV-PRIOR',clientLabel:'Synthetic prior period client',
+      date:'2026-11-22',currency:'USD',amountMinor:7200},
+    {id:jobFinanceInvoiceId,invoiceId:jobFinanceInvoiceId,invoiceNumber:'INV-JOB-105',clientLabel:'Synthetic camera client',
+      date:jobFinanceIssueDate,currency:'USD',amountMinor:9700},
+    {id:billingEuroInvoiceId,invoiceId:billingEuroInvoiceId,invoiceNumber:'INV-BILLING-EUR',clientLabel:'Synthetic European client',
+      date:'2026-12-06',currency:'EUR',amountMinor:2355},
+    ...Array.from({length:19},(_,index)=>{
+      const id='synthetic-billing-invoice-'+String(index+1).padStart(2,'0');
+      return {id,invoiceId:id,invoiceNumber:'INV-EXTRA-'+(index+1),clientLabel:null,
+        date:'2026-12-02',currency:'USD',amountMinor:1000};
+    }),
+  ],
+  received:[
+    {id:'synthetic-billing-prior-payment',invoiceId:billingPriorInvoiceId,invoiceNumber:'INV-PRIOR',clientLabel:'Synthetic prior period client',
+      date:'2026-12-07',currency:'USD',amountMinor:5000},
+    {id:'synthetic-billing-eur-payment',invoiceId:billingEuroInvoiceId,invoiceNumber:'INV-BILLING-EUR',clientLabel:'Synthetic European client',
+      date:'2026-12-08',currency:'EUR',amountMinor:1250},
+  ],
+};
+let billingActivityFixture=false,billingPaymentsUnavailable=false,billingActivityDenied=false;
+
+function billingActivityResponse(tenant,{from,to,kind,page}) {
+  const periodRows=rows=>rows.filter(row=>row.date>=from&&row.date<=to);
+  const issued=periodRows(billingRows.issued);
+  const received=billingPaymentsUnavailable?null:periodRows(billingRows.received);
+  const rollup=(rows,currency)=>{
+    const matching=rows?.filter(row=>row.currency===currency);
+    return {
+      amount:matching?.reduce((total,row)=>total+row.amountMinor,0)??null,
+      count:matching?.length??null,
+    };
+  };
+  const currencies=[...new Set([...issued,...(received||[])].map(row=>row.currency))].sort().map(currency=>{
+    const invoice=rollup(issued,currency),payment=rollup(received,currency);
+    return {currency,issuedMinor:invoice.amount,issuedCount:invoice.count,
+      receivedMinor:payment.amount,receivedCount:payment.count};
+  });
+  const entries=(kind==='issued'?issued:received)?.slice().sort((a,b)=>b.date.localeCompare(a.date)||a.id.localeCompare(b.id));
+  const pageSize=20, actualPage=Math.min(page,Math.max(1,Math.ceil((entries?.length??0)/pageSize)));
+  return {ok:true,tenant_id:tenant,today:billingToday,from,to,kind,sources:{invoices:true,payments:received!==null},
+    unrecordedIssuanceCount:1,currencies,page:actualPage,pageSize,total:entries?.length??null,
+    items:entries?.slice((actualPage-1)*pageSize,actualPage*pageSize)??[]};
+}
+
+function billingInvoiceRecords(tenant) {
+  if(!billingActivityFixture)return [];
+  return billingRows.issued.filter(row=>row.invoiceId!==jobFinanceInvoiceId).map(row=>({
+    id:row.invoiceId,number:row.invoiceNumber,tenantId:tenant,status:'sent',
+    clientName:row.clientLabel||'Synthetic billed client',clientEmail:'billing@example.invalid',clientAddress:'Synthetic location',
+    issueDate:row.date,issuedOn:row.date,dueDate:'2026-12-22',currency:row.currency,
+    lineItems:[{description:'Synthetic billing activity work',quantity:1,unitPriceMinor:row.amountMinor,amountMinor:row.amountMinor}],
+    subtotalMinor:row.amountMinor,taxRatePct:0,taxMinor:0,discountMinor:0,totalMinor:row.amountMinor,
+    notes:'',source:'manual',updatedAt:row.date+'T17:00:00Z',
+  }));
+}
 const jobArchivePath='/api/business-workspaces/chicagoshots/projects/'+jobFinanceProjectId+'/accounting-export';
 const jobArchiveProjectTitle='Synthetic tournament project';
 const jobArchiveToday='2026-12-12',jobArchiveAsOf='2026-12-13T05:30:00.000Z',jobArchivePaymentDate='2026-12-07';
@@ -426,6 +487,24 @@ const server=createServer((req,res)=>{
    return ok({ok:true,tenant_id:tenant,today:'2026-12-12',sources:{invoices:true,ledger:!jobFinanceLedgerMissing},
      currencies,currency,page,page_size,total:rows.length,items});
  }
+ if(operatingOverview&&u.pathname===billingActivityPath){
+   const keys=[...u.searchParams.keys()].sort();
+   const from=u.searchParams.get('from'),to=u.searchParams.get('to'),kind=u.searchParams.get('kind');
+   const page=Number(u.searchParams.get('page'));
+   entry.billingQuery={from,to,kind,page};
+   entry.scopedBillingRead=scope===scopes[0]&&req.method==='GET'&&
+     req.headers['x-phantomforce-business']===workflowTenant&&
+     req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner';
+   if(!entry.scopedBillingRead||billingActivityDenied)return json(403,{ok:false,error:'synthetic_private_billing_diagnostic'});
+   const date=/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/u;
+   if(!billingActivityFixture||JSON.stringify(keys)!==JSON.stringify(['from','kind','page','to'])||
+      !date.test(from||'')||!date.test(to||'')||
+      from>to||to>billingToday||!['issued','received'].includes(kind)||!Number.isSafeInteger(page)||page<1){
+     protocolErrors.push('Invalid synthetic billing report query');
+     return json(400,{ok:false});
+   }
+   return ok(billingActivityResponse(tenant,{from,to,kind,page}));
+ }
  if(operatingOverview&&u.pathname==='/api/finance/ledger'){
    const verified=u.searchParams.get('verify_payments')==='1';
    entry.scopedOverdueRead=verified&&u.searchParams.get('tenant_id')===workflowTenant&&
@@ -553,7 +632,7 @@ const server=createServer((req,res)=>{
        .map(row=>receivableInvoice(row,tenant));
      return ok({ok:true,tenant_id:tenant,tenantId:tenant,version,invoices});
    }
-   return ok({ok:true,tenant_id:tenant,tenantId:tenant,version:1,invoices:[{
+   return ok({ok:true,tenant_id:tenant,tenantId:tenant,version:1,invoices:[...billingInvoiceRecords(tenant),{
    id:jobFinanceInvoiceId,number:'INV-JOB-105',projectId:jobFinanceProjectId,tenantId:tenant,status:'sent',
    clientName:'Synthetic camera client',clientEmail:'job@example.invalid',clientAddress:'Synthetic location',
    issueDate:jobFinanceIssueDate,issuedOn:jobFinanceIssueDate,dueDate:jobFinanceDueDate,currency:'USD',
@@ -809,6 +888,121 @@ async function auditProjectArchive(scope,width,click) {
  results.push({scope,width,route:'business-projects',scenario:'job-accounting-export',health:'passed',screenshot});
 }
 
+async function auditBillingActivity(scope,width){
+ const node=selector=>`document.querySelector(${JSON.stringify(selector)})`;
+ const panel=node('[data-cs-billing-activity]');
+ const currency=(code,key)=>`${node('[data-cs-billing-currency="'+code+'"] [data-cs-billing-'+key+']')}?.textContent`;
+ const row=id=>node('[data-cs-billing-row="'+id+'"]');
+ const click=selector=>evaluate(node(selector)+'.click()');
+ const change=(selector,value,events)=>evaluate(`(() => {
+   const field=${node(selector)};
+   field.value=${JSON.stringify(value)};
+   for(const type of ${JSON.stringify(events)})field.dispatchEvent(new Event(type,{bubbles:true}));
+ })()`);
+ const selectPeriod=value=>change('[data-cs-billing-period]',value,['change']);
+ const enterDate=(name,date)=>change('[data-cs-billing-dates] [name="'+name+'"]',date,['input','change']);
+ const query=(from,to,kind,page=1)=>({from,to,kind,page});
+ const activityCalls=()=>calls.slice(before).filter(call=>call.path===billingActivityPath);
+ const latestQuery=(expected,label)=>assert.deepEqual(activityCalls().at(-1)?.billingQuery,expected,label);
+ const before=calls.length,beforeErrors=pageErrors.length;
+ const billingRowsSelector='[data-cs-billing-row]';
+ billingActivityFixture=true;
+ try{
+   await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'America/New_York'});
+   await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope});
+   await until(`location.hash==='#page/chicagoshots'&&${panel}`,'Studio did not render Billing activity');
+   assert.ok(await evaluate(`new Date().getDate()===13&&!${panel}.open`),
+     'The simulated browser is on Dec 13 and Billing activity begins collapsed');
+   assert.equal(activityCalls().length,0,'Collapsed Billing activity does not preload a private financial report');
+
+   await click('[data-cs-billing-activity] > summary');
+   const issuedUsd=currency('USD','issued'),receivedUsd=currency('USD','received');
+   const issuedEur=currency('EUR','issued'),receivedEur=currency('EUR','received');
+   await until(`${panel}.open&&${row(jobFinanceInvoiceId)}&&${issuedUsd}?.includes('287.00')&&
+     ${issuedEur}?.includes('23.55')&&${receivedUsd}?.includes('50.00')&&${receivedEur}?.includes('12.50')`,
+     'ChicagoShots must display issued and received values independently for each currency');
+   latestQuery(query('2026-12-01','2026-12-12','issued'),'This month ends on the current Chicago date');
+   if(width===1440){
+     await click('[data-cs-billing-next]');
+     await until(`${row('synthetic-billing-invoice-19')}&&!${row(jobFinanceInvoiceId)}`,
+       'Page 2 must contain the remaining saved issuance row only');
+     latestQuery(query('2026-12-01','2026-12-12','issued',2),'Pagination retains the selected date range and entry type');
+     await click('[data-cs-billing-previous]');
+     await until(row(jobFinanceInvoiceId),'Previous must restore page 1');
+   }
+
+   await selectPeriod('last-month');
+   await until(`${row(billingPriorInvoiceId)}&&${issuedUsd}?.includes('72.00')&&${receivedUsd}?.includes('0.00')&&
+     !${node('[data-cs-billing-currency=EUR]')}`,'Last month must report verified zero payments and the saved November invoice');
+   latestQuery(query('2026-11-01','2026-11-30','issued'),'Last month covers the full preceding Chicago month');
+   await selectPeriod('this-month');
+   await until(row(jobFinanceInvoiceId),'This month restores the December issued invoices');
+   await click('[data-cs-billing-kind=received]');
+   await until(`${row('synthetic-billing-prior-payment')}&&${row('synthetic-billing-eur-payment')}&&!${row(billingPriorInvoiceId)}`,
+     'Payments received must include a December receipt for a November invoice without treating it as December issuance');
+   latestQuery(query('2026-12-01','2026-12-12','received'),'The received view keeps the same verified period');
+
+   billingPaymentsUnavailable=true;
+   const requestsBeforeCustom=activityCalls().length;
+   await selectPeriod('custom');
+   await until(node('[data-cs-billing-dates] [name=from]'),'Selecting Custom exposes the native date inputs');
+   await enterDate('from','2026-12-06');
+   await enterDate('to','2026-12-09');
+   assert.equal(activityCalls().length,requestsBeforeCustom,'Changing custom date fields does not request unsettled bounds');
+   await click('[data-cs-billing-apply]');
+   await until(`${issuedEur}?.includes('23.55')&&${receivedEur}?.includes('Unavailable')&&!${node(billingRowsSelector)}`,
+     'When payment evidence cannot be verified, the report preserves the issued amount and does not display a zero or stale payment rows');
+   latestQuery(query('2026-12-06','2026-12-09','received'),'Applying a custom range reads its exact inclusive dates');
+   await evaluate(`new Promise(resolve=>requestAnimationFrame(()=>{
+     ${panel}.scrollIntoView({block:'start',behavior:'instant'});
+     requestAnimationFrame(()=>requestAnimationFrame(resolve));
+   }))`);
+   await until(`(() => {
+     const bounds=${panel}?.getBoundingClientRect();
+     return bounds&&bounds.top>=0&&bounds.top<innerHeight/3&&bounds.bottom>bounds.top+200;
+   })()`,'Billing activity must be visible in the viewport for its audit capture');
+   assert.equal(await evaluate('document.documentElement.scrollWidth-innerWidth'),0,'Billing activity fits the viewport');
+   results.push({scope,width,route:'chicagoshots',scenario:'billing-activity-partial',health:'passed',
+     screenshot:await capture('billing-activity-partial-'+width)});
+
+   billingPaymentsUnavailable=false;
+   await click('[data-cs-billing-refresh]');
+   await until(`${row('synthetic-billing-prior-payment')}&&${issuedUsd}?.includes('0.00')&&${receivedUsd}?.includes('50.00')`,
+     'Refreshing the same dates replaces unavailable evidence and preserves verified zero issuance in USD');
+   latestQuery(query('2026-12-06','2026-12-09','received'),'Refresh preserves the custom report period and view');
+   const invoiceLink='[data-cs-billing-row=synthetic-billing-prior-payment] [data-cs-billing-invoice="'+billingPriorInvoiceId+'"]';
+   const savedInvoice=node('[data-saved-invoice="'+billingPriorInvoiceId+'"]');
+   const beforeInvoice=calls.length;
+   await click(invoiceLink);
+   await until(`location.hash==='#page/money'&&${savedInvoice}?.open&&${savedInvoice}.textContent.includes('INV-PRIOR')`,
+     'The December payment opens the exact saved November invoice in Accounting');
+   const scopedInvoiceReads=calls.slice(beforeInvoice).filter(call=>call.path==='/api/invoices');
+   assert.ok(scopedInvoiceReads.some(call=>call.scopedInvoiceRead&&call.method==='GET'),
+     'Opening a report invoice checks current workspace authority by reading the saved invoice');
+   assert.ok(scopedInvoiceReads.every(call=>call.method==='GET'),'Inspecting a saved invoice does not modify it');
+   await evaluate('history.back()');
+   await until(`location.hash==='#page/chicagoshots'&&${panel}`,'Back restores the Studio report entry');
+
+   if(width===1440){
+     if(!await evaluate(`${panel}.open`))await click('[data-cs-billing-activity] > summary');
+     await until(node('[data-cs-billing-currency]'),'Saved totals appear before testing access loss');
+     billingActivityDenied=true;
+     await click('[data-cs-billing-refresh]');
+     await until(`!${panel}&&!${node('[data-cs-billing-currency]')}&&!${node(billingRowsSelector)}`,
+       'A denied read must remove the report and every previous row and subtotal');
+     assert.ok(await evaluate(`!document.body.textContent.includes('synthetic_private_billing_diagnostic')`),
+       'The private failed-read diagnostic stays out of Studio');
+   }
+   assert.ok(activityCalls().length>0&&activityCalls().every(call=>call.scopedBillingRead&&call.method==='GET'),
+     'The report only makes signed workspace-scoped reads');
+   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+ }finally{
+   billingActivityFixture=false;
+   billingPaymentsUnavailable=false;
+   billingActivityDenied=false;
+ }
+}
+
 async function auditOpenReceivables(scope,width){
  const node=selector=>`document.querySelector(${JSON.stringify(selector)})`;
  const aging=node('[data-invoice-aging]');
@@ -1049,7 +1243,7 @@ try{
   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
   results.push({scope:'chicagoshots-owner',width,route:'studio-schedule',health:'passed',screenshot});
  }
- if(operatingOverview&&!openReceivables)for(const width of[390,1440]){
+ if(operatingOverview&&!openReceivables&&!billingActivity)for(const width of[390,1440]){
   const scope='chicagoshots-owner',beforeErrors=pageErrors.length,beforeJobReport=calls.length;
   multipleProjectDrafts=width===1440;
   websiteMetricsMode='full';
@@ -1650,11 +1844,16 @@ try{
   await evaluate("(()=>{const form=document.querySelector('[data-finance-question]');form.elements.question.value='Review the recorded cash flow';form.requestSubmit();})()");
   await until("document.querySelector('[data-phantomai-chat-input]')?.value.includes('€250.00 net flow')",'Finance did not prefill scoped source context in PhantomBot');
   await auditOpenReceivables(scope,width);
+  await auditBillingActivity(scope,width);
   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
  }
  if(openReceivables)for(const width of[390,1440]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
   await auditOpenReceivables('chicagoshots-owner',width);
+ }
+ if(billingActivity)for(const width of[390,1440]){
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await auditBillingActivity('chicagoshots-owner',width);
  }
  if(requestProjectLink)for(const width of [390,1440]){
   const scope='chicagoshots-owner', before=calls.length;

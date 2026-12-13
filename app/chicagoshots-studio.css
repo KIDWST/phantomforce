@@ -368,6 +368,55 @@
 .cs-job-finance-row [data-cs-job-finance-negative] { color:color-mix(in srgb,var(--cs-red) 78%,var(--cs-cream)); }
 .cs-job-finance-row [data-cs-job-finance-unavailable] { color:var(--cs-muted); }
 .cs-job-finance-footer { justify-content:space-between; border-top:1px solid var(--cs-line); padding-top:10px; }
+
+.cs-billing-toolbar,.cs-billing-period-form,.cs-billing-kinds { display:flex; flex-wrap:wrap; align-items:end; gap:8px 12px; }
+.cs-billing-toolbar { justify-content:space-between; }
+.cs-billing-period-form,.cs-billing-kinds { margin-top:12px; }
+.cs-billing-period-form[hidden] { display:none; }
+.cs-billing-toolbar label,.cs-billing-period-form label {
+  display:grid; gap:4px; max-width:100%; color:var(--cs-muted); font-size:13px;
+}
+.cs-billing-toolbar select,.cs-billing-period-form input {
+  min-height:40px; min-width:0; max-width:100%; padding:0 10px; border:1px solid var(--cs-line);
+  border-radius:6px; background:var(--cs-panel); color:var(--cs-cream); font:inherit;
+}
+.cs-billing-period-form input:focus-visible { outline:2px solid var(--cs-red); outline-offset:2px; }
+.cs-billing-date-message { flex-basis:100%; margin:0; color:var(--cs-red); font-size:13px; }
+.cs-billing-date-message:empty { display:none; }
+.cs-billing-kinds .cs-button[aria-pressed="true"] {
+  border-color:var(--cs-red); background:color-mix(in srgb,var(--cs-red),transparent 90%);
+}
+.cs-billing-active-range { margin:10px 0; font-size:13px; color:var(--cs-muted); }
+.cs-billing-totals,.cs-billing-records { margin:0; padding:0; list-style:none; }
+.cs-billing-totals { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,230px),1fr)); gap:8px; }
+.cs-billing-totals li { min-width:0; padding:12px; border:1px solid var(--cs-line); border-radius:6px; }
+.cs-billing-code { font-size:13px; font-weight:750; }
+.cs-billing-totals dl { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin:9px 0 0; }
+.cs-billing-totals dt,.cs-billing-invoice span { color:var(--cs-muted); font-size:12px; }
+.cs-billing-totals dd { margin:3px 0 0; overflow-wrap:anywhere; font-size:14px; font-weight:730; font-variant-numeric:tabular-nums; }
+.cs-billing-record-labels,.cs-billing-records li {
+  display:grid; grid-template-columns:minmax(0,1.5fr) minmax(0,1fr) minmax(0,1fr); gap:10px; align-items:center;
+}
+.cs-billing-record-labels { padding:12px 0 8px; color:var(--cs-muted); font-size:12px; }
+.cs-billing-record-labels > :last-child { text-align:right; }
+.cs-billing-records li {
+  min-width:0; padding:8px 0; border-top:1px solid var(--cs-line); font-size:13px; overflow-wrap:anywhere;
+}
+.cs-billing-invoice { display:grid; justify-items:start; gap:1px; min-width:0; }
+.cs-billing-invoice button {
+  min-height:40px; max-width:100%; padding:0; border:0; background:none; color:var(--cs-cream);
+  font:inherit; font-weight:700; text-align:left; overflow-wrap:anywhere; cursor:pointer;
+  text-decoration:underline; text-decoration-color:var(--cs-red); text-underline-offset:3px;
+}
+.cs-billing-record-amount { text-align:right; font-variant-numeric:tabular-nums; }
+.cs-billing-mobile-label { display:none; }
+@container (max-width:420px) {
+  .cs-billing-record-labels { display:none; }
+  .cs-billing-records { margin-top:10px; }
+  .cs-billing-records li { grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:8px; }
+  .cs-billing-invoice { grid-column:1/-1; }
+  .cs-billing-mobile-label { display:block; color:var(--cs-muted); font-size:12px; }
+}
 @container (max-width:720px) {
   .cs-job-finance-columns { display:none; }
   .cs-job-finance-row { grid-template-columns:minmax(0,1fr); gap:10px; }

@@ -344,6 +344,7 @@ type InvoiceReadOptions = {
   strictScope: boolean;
   strictProjectEvidence?: boolean;
   strictClientEvidence?: boolean;
+  strictBillingEvidence?: boolean;
   metadataInvoice?: { id: string; kind: "project-link" | "void" };
 };
 
@@ -398,6 +399,11 @@ async function readDocument(tenantId: string, root?: string, options?: InvoiceRe
         && (!hasVerifiedInvoiceEvidence(row, tenantId) || cleanText(row.id, 90) !== row.id))))) {
       throw new InvoiceStoreError("INVOICE_HISTORY_SOURCE_INVALID", 503, "Saved client invoice evidence could not be verified.");
     }
+    if (options?.strictBillingEvidence && (!Array.isArray(raw.invoices) || raw.invoices.length > MAX_INVOICES
+      || raw.invoices.some(row => !isRecord(row) || !hasVerifiedInvoiceEvidence(row, tenantId)
+        || !/^[A-Za-z0-9_-]{1,90}$/u.test(String(row.id)) || cleanText(row.number, 90) !== row.number))) {
+      throw new InvoiceStoreError("INVOICE_BILLING_EVIDENCE_INVALID", 503, "Saved billing invoices could not be verified.");
+    }
     const metadata = options?.metadataInvoice;
     if (metadata) {
       const target = raw.invoices.filter(row => isRecord(row) && cleanText(row.id, 90) === metadata.id);
@@ -428,6 +434,9 @@ async function readDocument(tenantId: string, root?: string, options?: InvoiceRe
       }
       if (options?.strictProjectEvidence && invoice.projectId && invoice.totalMinor !== inv.totalMinor) {
         throw new InvoiceStoreError("INVOICE_PROJECT_EVIDENCE_INVALID", 503, "Saved project invoice totals could not be verified.");
+      }
+      if (options?.strictBillingEvidence && invoice.status !== "void" && invoice.totalMinor !== inv.totalMinor) {
+        throw new InvoiceStoreError("INVOICE_BILLING_EVIDENCE_INVALID", 503, "Saved billing totals could not be verified.");
       }
       return invoice;
     }) : [];

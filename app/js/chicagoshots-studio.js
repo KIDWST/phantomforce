@@ -1,12 +1,13 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261213-344";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261213-344";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261213-344";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261213-344";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-344";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261213-344";
-import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261213-344";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-344";
-import { renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261213-344";
+import { currentWs, session } from "./store.js?v=phantom-live-20261213-345";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261213-345";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261213-345";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261213-345";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-345";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261213-345";
+import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261213-345";
+import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261213-345";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-345";
+import { renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261213-345";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -51,6 +52,7 @@ export function disposeChicagoShotsStudio(root) {
   previous?.growth?.dispose();
   previous?.schedule?.destroy();
   previous?.jobFinance?.destroy();
+  previous?.billingActivity?.destroy();
   for (const controller of previous?.controllers || []) controller.abort();
   for (const url of thumbUrls.values()) URL.revokeObjectURL(url);
   thumbUrls.clear(); inquiryCrmStates.clear(); studioState = { status: 'idle', data: null, error: '', upload: null, uploadCampaignId: '' };
@@ -260,6 +262,26 @@ function mountJobFinance(root, lease) {
       if (!studioCurrent(lease) || !canManageActiveOrg()) return;
       window.dispatchEvent(new CustomEvent("pf:open-studio-priority-record", {
         detail: { kind: "project", recordId, tenantId: lease.workspace },
+      }));
+    },
+  });
+}
+
+function mountBillingActivity(root, lease) {
+  lease.billingActivityRoot = root;
+  const isCurrent = () => studioCurrent(lease) && root.isConnected && canManageActiveOrg();
+  lease.billingActivity = mountChicagoShotsBillingActivity(root, {
+    isCurrent,
+    loadReport({ from, to, kind, page }, { signal }) {
+      const query = new URLSearchParams({ from, to, kind, page: String(page) });
+      return api("/api/business-workspaces/chicagoshots/billing-activity?" + query, {
+        redirect: "error", preserveOnForbidden: true, signal,
+      }, lease);
+    },
+    openInvoice(recordId) {
+      if (!isCurrent() || typeof recordId !== "string" || !/^[A-Za-z0-9_-]{1,90}$/u.test(recordId)) return;
+      window.dispatchEvent(new CustomEvent("pf:open-studio-priority-record", {
+        detail: { kind: "invoice", recordId, tenantId: lease.workspace },
       }));
     },
   });
@@ -834,6 +856,7 @@ function renderDashboard(data = {}) {
     ${partial && data.production ? runwayMarkup(data.production, studioState.workspace) : ""}
     ${metricsMarkup(data)}
     ${operationsMarkup()}
+    <div data-cs-billing-activity-slot></div>
     <div data-cs-job-finance-slot></div>
     <div class="cs-dashboard-performance"><section class="cs-growth" data-cs-studio-analytics aria-label="Social performance"></section>${siteMarkup(data.website)}</div>
     ${ready ? runwayMarkup(data.production, studioState.workspace) : ""}
@@ -897,7 +920,10 @@ function wire(root) {
   on("[data-cs-refresh]", "click", async ({ currentTarget }) => {
     const restoreFocus = currentTarget === root.ownerDocument?.activeElement;
     void lease.growth?.refresh();
-    await Promise.all([loadStudio(true), loadPriorities(true, lease), lease.schedule?.refresh({ force: true }), lease.jobFinance?.refresh()]);
+    await Promise.all([
+      loadStudio(true), loadPriorities(true, lease), lease.schedule?.refresh({ force: true }),
+      lease.jobFinance?.refresh(), lease.billingActivity?.refresh(),
+    ]);
     if (restoreFocus && studioCurrent(lease) && root.ownerDocument.activeElement === root.ownerDocument.body) {
       root.querySelector("[data-cs-refresh]")?.focus({ preventScroll: true });
     }
@@ -992,8 +1018,22 @@ function rerender() {
     scheduleSlot?.remove();
   }
 
+  const mayViewBilling = lease.workspace === TENANT_ID && lease.token && canManageActiveOrg();
+  const billingSlot = studioRoot.querySelector("[data-cs-billing-activity-slot]");
+  if (billingSlot && mayViewBilling) {
+    if (lease.billingActivityRoot) {
+      billingSlot.replaceWith(lease.billingActivityRoot);
+      if (focused && lease.billingActivityRoot.contains(focused)) focused.focus({ preventScroll: true });
+    } else mountBillingActivity(billingSlot, lease);
+  } else {
+    lease.billingActivity?.destroy();
+    lease.billingActivity = null;
+    lease.billingActivityRoot = null;
+    billingSlot?.remove();
+  }
+
   const jobFinanceSlot = studioRoot.querySelector("[data-cs-job-finance-slot]");
-  if (jobFinanceSlot && lease.workspace === TENANT_ID && lease.token && canManageActiveOrg()) {
+  if (jobFinanceSlot && mayViewBilling) {
     if (lease.jobFinanceRoot) {
       jobFinanceSlot.replaceWith(lease.jobFinanceRoot);
       if (focused && lease.jobFinanceRoot.contains(focused)) focused.focus({ preventScroll: true });

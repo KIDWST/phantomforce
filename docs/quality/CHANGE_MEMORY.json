@@ -4,6 +4,29 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-dated-billing-activity",
+      "status": "active",
+      "title": "ChicagoShots Billing activity distinguishes issuance days and payment days",
+      "ownerDecision": "The private ChicagoShots workspace should show saved billing and verified collections together without mixing currencies.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/chicagoshots-studio.js",
+          "pattern": "function mountBillingActivity[\\s\\S]*canManageActiveOrg\\(\\)[\\s\\S]*/api/business-workspaces/chicagoshots/billing-activity",
+          "description": "The private Studio report uses the scoped billing route and manager permission."
+        },
+        {
+          "file": "app/js/chicagoshots-billing-activity.js",
+          "pattern": "Invoices issued[\\s\\S]*data-cs-billing-issued[\\s\\S]*Payments received[\\s\\S]*data-cs-billing-received[\\s\\S]*by actual received date",
+          "description": "Separate report fields show recorded issuance and matched collections by received date."
+        },
+        {
+          "file": "server/src/finance/finance-ledger-store.ts",
+          "pattern": "function readFinanceBillingEvidence[\\s\\S]*withTenantLock\\(tenantId,[\\s\\S]*withInvoiceStoreLock\\(tenantId,[\\s\\S]*strictBillingEvidence: true[\\s\\S]*strictMatchedPayment: true",
+          "description": "Billing reads both scoped sources under the existing invoice and ledger locks and checks payment evidence."
+        }
+      ]
+    },
+    {
       "id": "chicagoshots-open-invoice-balances",
       "status": "active",
       "title": "ChicagoShots can review verified open invoice balances by due-date age",

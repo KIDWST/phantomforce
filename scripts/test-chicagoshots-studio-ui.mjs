@@ -8,7 +8,7 @@ const css = readFileSync(new URL("../app/chicagoshots-studio.css", import.meta.u
 const server = readFileSync(new URL("../server/src/index.ts", import.meta.url), "utf8");
 const storage = readFileSync(new URL("../server/src/phantom-ai/content-asset-storage.ts", import.meta.url), "utf8");
 
-assert.match(main, /renderChicagoShotsStudio[\s\S]*chicagoshots: \{ title: "ChicagoShots Studio"/u);
+assert.match(main, /chicagoshots:\s*\{\s*title: "ChicagoShots Studio"[\s\S]{0,160}render:\s*\(body\)\s*=>\s*renderChicagoShotsStudio/u);
 assert.match(main, /chicagoshots-studio\.css\?v=phantom-live-[0-9-]+/u);
 assert.doesNotMatch(main, /\{ id: "chicagoshots",\s+label: "ChicagoShots"/u, "ChicagoShots remains an organization workspace, not public platform navigation.");
 assert.match(studio, /Upload a batch[\s\S]*data-cs-upload-input[\s\S]*multiple/u);
@@ -18,9 +18,9 @@ assert.match(studio, /copyCampaignLink[\s\S]*pf_campaign[\s\S]*data-cs-copy-camp
 assert.match(studio, /Attribution shows real matched inquiries only\./u);
 assert.match(studio, /reply-drafts\/queue[\s\S]*Nothing was sent/u);
 assert.match(main, /function openMetricoolScheduling\(\)[\s\S]{0,320}workspaceStorageSetItem\('pf\.contenthub\.openTab\.v1', 'publish'\);\s+routeWorkspace\('content'\)/u);
-assert.match(main, /renderChicagoShotsStudio\(body, \{ \.\.\.mediaOpts\(\), onOpenScheduling: openMetricoolScheduling, onOpenAccounting: openChicagoShotsAccounting \}\)/u);
+assert.match(main, /renderChicagoShotsStudio\(body,\s*\{\s*\.\.\.mediaOpts\(\),\s*onOpenScheduling: openMetricoolScheduling,\s*onOpenAccounting: openChicagoShotsAccounting\b/u);
 assert.match(main, /STUDIO_ACCOUNTING_SECTIONS = \{ invoices: '\[data-saved-invoices\]', receipts: '\[data-finance-receipts\]' \}/u);
-assert.match(main, /function openChicagoShotsAccounting\(section\)[\s\S]*?selectAccountingTab\('overview'\);\s*return routeWorkspace\('money', true, STUDIO_ACCOUNTING_SECTIONS\[section\]\)/u);
+assert.match(main, /function openChicagoShotsAccounting\(section\)[\s\S]*?selectAccountingTab\('overview'\);\s*if \(section === 'invoices'\) selectSavedInvoiceStatus\('all'\);\s*return routeWorkspace\('money', true, STUDIO_ACCOUNTING_SECTIONS\[section\]\)/u);
 assert.doesNotMatch(studio, /popup\.opener = null|social-oauth\/start/u, "Studio must route to the one authenticated Social account flow.");
 assert.match(studio, /content\/assets\/\$\{encodeURIComponent\(id\)\}\/thumbnail/u);
 assert.match(studio, /local-assets\/refresh[\s\S]*Rescan camera folder/u);
@@ -43,6 +43,7 @@ assert.match(storage, /campaign_id:\s*string \| null[\s\S]*schemaVersion:\s*3/u)
 assert.doesNotMatch(studio, /external_send\s*:\s*true/u);
 assert.match(css, /\.cs-campaign-engine[\s\S]*\.cs-campaign-builder[\s\S]*\.cs-metricool-panel[\s\S]*\.cs-crm-panel[\s\S]*@media/u);
 assert.match(studio, /dashboardHeading\(\)[\s\S]*metricsMarkup\(data\)[\s\S]*operationsMarkup\(\)[\s\S]*data-cs-studio-analytics[\s\S]*data-cs-studio-tools/u);
+assert.match(studio, /data-cs-billing-activity-slot[\s\S]*if \(billingSlot && mayViewBilling\)/u);
 
 let answerRequest;
 let inboxClick;
@@ -93,8 +94,11 @@ run(`
 
 assert.match(run("websiteInboxMarkup({ inquiries: { new: 0, recent: [] } })"), /No website inquiries yet/u);
 assert.match(run("websiteInboxMarkup({})"), /website inbox is unavailable/u);
-assert.match(run('siteMarkup({ ok: true, page_views: 0, inquiry_starts: 4, sources: { google: 9, facebook: 6, unrecognized: 7 } })'), /Page views<\/dt><dd>0[\s\S]*Forms started<\/dt><dd>4[\s\S]*Google[\s\S]*Facebook/u);
-assert.doesNotMatch(run('siteMarkup({ ok: true, sources: { unrecognized: 7 } })'), /unrecognized/u);
+run('const verifiedSite = { ok: true, tenant_id: TENANT_ID, visit_sessions: 0, page_views: 0, cta_clicks: 0, inquiry_starts: 0, inquiry_submissions: 0 }');
+assert.match(run('siteMarkup(verifiedSite)'), /Page views<\/dt><dd>0/u);
+const traffic = run('siteMarkup({ ...verifiedSite, page_views: 15, inquiry_starts: 4, sources: { google: 9, facebook: 6, unrecognized: 7 } })');
+assert.match(traffic, /Page views<\/dt><dd>15[\s\S]*Forms started<\/dt><dd>4[\s\S]*Google[\s\S]*Facebook/u);
+assert.doesNotMatch(traffic, /unrecognized/u);
 assert.match(run('metricsMarkup({ inquiries: { new: 0 } })'), /New website inquiries<\/span><strong>0[\s\S]*Active projects<\/span><strong>—/u);
 const metricool = run("socialMarkup({ socials: { available: true, connected: 0, total: 7, providers: [{ name: 'Unlinked native account' }] } })");
 assert.match(metricool, /Publish with Metricool[\s\S]*data-cs-open-publishing[\s\S]*data-cs-open-social/u);
