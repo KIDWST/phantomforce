@@ -320,6 +320,7 @@ function shouldProxy(urlPath) {
     || urlPath.startsWith("/orgs/")
     || urlPath === "/admin/studio-pilot/cohort"
     || urlPath === "/admin/studio-pilot/contact-requests"
+    || urlPath === "/admin/studio-pilot/usage"
     || urlPath.startsWith("/admin/plans")
     || urlPath.startsWith("/admin/orgs/")
     || urlPath.startsWith("/public/sites/");

@@ -9,8 +9,8 @@
  * to a local mock.
  */
 
-import { currentTenantId, ctx, session, isAdmin, isOwnerOperator } from "./store.js?v=phantom-live-20261212-309";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261212-309";
+import { currentTenantId, ctx, session, isAdmin, isOwnerOperator } from "./store.js?v=phantom-live-20261212-310";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261212-310";
 
 /* Owner/admin only — legacy local-admin sessions (isAdmin/isOwnerOperator)
    and real database org sessions (canManageActiveOrg) both count. */
@@ -365,9 +365,20 @@ export function renderOrganizationPanel(el, opts = {}) {
     ${canViewStudioPilot() ? `
     <div class="set-section">
       <h4>Studio pilot</h4>
-      <button class="btn btn-quiet" type="button" data-studio-pilot-load>Check pilot signups</button>
+      <button class="btn btn-quiet" type="button" data-studio-pilot-load>Check pilot results</button>
       <p class="set-note" data-studio-pilot-status role="status"></p>
       <ul data-studio-pilot-contacts hidden></ul>
+      <div data-studio-pilot-usage hidden>
+        <h5>Intake completion in the first 14 days</h5>
+        <p class="set-note" data-studio-pilot-usage-status role="status"></p>
+        <div data-studio-pilot-usage-results hidden>
+          <ul>
+            <li>First submission completed <b data-studio-pilot-first-submission></b></li>
+            <li>Second submission completed on a later day <b data-studio-pilot-second-submission></b></li>
+          </ul>
+          <p class="set-note">Completion requires an approved review and a handled follow-up. Days use UTC. Confirm real client work with the studio.</p>
+        </div>
+      </div>
     </div>` : ""}`;
 
   const viewCurrent = () => current(scope) && panels.get(el) === view && el.isConnected && dataEpoch === view.epoch && (orgState.org?.id || "") === view.orgId;
@@ -375,18 +386,24 @@ export function renderOrganizationPanel(el, opts = {}) {
   const pilotButton = el.querySelector("[data-studio-pilot-load]");
   pilotButton?.addEventListener("click", async () => {
     const allowed = () => viewCurrent() && canViewStudioPilot();
-    if (!allowed()) return;
+    if (pilotButton.disabled || !allowed()) return;
+    const readReport = part => api(scope, `/admin/studio-pilot/${part}`, {}, () => { if (!allowed()) throw scopeChanged(); });
     const status = el.querySelector("[data-studio-pilot-status]");
     const contacts = el.querySelector("[data-studio-pilot-contacts]");
+    const usage = el.querySelector("[data-studio-pilot-usage]");
+    const usageStatus = el.querySelector("[data-studio-pilot-usage-status]");
+    const usageResults = el.querySelector("[data-studio-pilot-usage-results]");
+    const firstSubmission = el.querySelector("[data-studio-pilot-first-submission]");
+    const secondSubmission = el.querySelector("[data-studio-pilot-second-submission]");
     pilotButton.disabled = true;
     contacts.replaceChildren();
     contacts.hidden = true;
     status.textContent = "Checking pilot signups…";
-    try {
-      const [cohort, { requests }] = await Promise.all([
-        api(scope, "/admin/studio-pilot/cohort"),
-        api(scope, "/admin/studio-pilot/contact-requests"),
-      ]);
+    usage.hidden = false;
+    usageResults.hidden = true;
+    firstSubmission.textContent = secondSubmission.textContent = "";
+    usageStatus.textContent = "Checking intake completion…";
+    const acquisitionRead = Promise.all([readReport("cohort"), readReport("contact-requests")]).then(([cohort, { requests }]) => {
       if (!allowed()) return;
       const trials = `${cohort.signup_count} trial ${cohort.signup_count === 1 ? "signup" : "signups"}`;
       const optIns = `${cohort.contact_request_count} ${cohort.contact_request_count === 1 ? "request" : "requests"} for setup help`;
@@ -397,11 +414,31 @@ export function renderOrganizationPanel(el, opts = {}) {
         contacts.append(item);
       }
       contacts.hidden = requests.length === 0;
-    } catch {
+    }).catch(() => {
       if (allowed()) status.textContent = "Pilot signups are unavailable. Try again.";
-    } finally {
-      if (allowed()) pilotButton.disabled = false;
-    }
+    });
+    const usageRead = readReport("usage").then(result => {
+      if (!allowed()) return;
+      const { observation_days: days, eligible_workspace_count: eligible, covered_eligible_workspace_count: covered,
+        activated_workspace_count: first, repeat_workspace_count: second } = result;
+      if (days !== 14 || ![eligible, covered, first, second].every(count => Number.isSafeInteger(count) && count >= 0)
+        || second > first || first > covered || covered > eligible) throw new Error("Invalid pilot usage counts.");
+      if (eligible === 0) {
+        usageStatus.textContent = "No trials have reached 14 days yet.";
+        return;
+      }
+      const coverage = `${covered} of ${eligible} mature ${eligible === 1 ? "trial" : "trials"} with complete 14-day data.`;
+      usageStatus.textContent = covered === eligible ? coverage : `Coverage is incomplete. ${coverage}`;
+      if (covered === 0) return;
+      const coveredTrials = `${covered} covered mature ${covered === 1 ? "trial" : "trials"}`;
+      firstSubmission.textContent = `${first} of ${coveredTrials}`;
+      secondSubmission.textContent = `${second} of ${coveredTrials}`;
+      usageResults.hidden = false;
+    }).catch(() => {
+      if (allowed()) usageStatus.textContent = "Intake completion data is unavailable. Try again.";
+    });
+    await Promise.all([acquisitionRead, usageRead]);
+    if (allowed()) pilotButton.disabled = false;
   });
   el.querySelector("[data-org-retry]")?.addEventListener("click", () => {
     if (!current(scope) || panels.get(el) !== view) return;

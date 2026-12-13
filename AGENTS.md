@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - Studio pilot trial usage (build310).** The private pilot report counts original intake submissions with approved reviews and handled follow-ups in fully observed trials. It reports coverage, deduplicates retries, and uses a distinct original and later UTC date for repeat use.
+
 - **December 12, 2026 - Studio pilot brief setup (build309).** A newly verified pilot owner opens the existing intake settings after sign-in. The project brief preset starts paused. Form settings offer the share controls after verifying that intake and internal review are both enabled.
 
 - **December 12, 2026 - Studio pilot signup (build308).** The public studio pilot leads to a Basic trial. Organization settings shows pilot signup counts and explicit setup requests to verified platform admins.

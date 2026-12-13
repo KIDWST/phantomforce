@@ -124,6 +124,7 @@ import {
   createOrganization,
   createSelfServeAccount,
   getStudioPilotCohort,
+  hasCurrentPlatformAdminSession,
   confirmTwoFactorSetup,
   disableTwoFactor,
   initializeDatabaseAuthState,
@@ -146,6 +147,7 @@ import {
   updateMemberRole,
   verifyTwoFactorLogin,
 } from "./access/user-accounts.js";
+import { buildStudioPilotUsageReport } from "./access/studio-pilot-report.js";
 import {
   LOCAL_CUSTOMER_SESSION_PREFIX,
   assignLocalCustomerPlan,
@@ -4093,6 +4095,23 @@ app.get("/admin/studio-pilot/contact-requests", async (request, reply) => {
   reply.header("Cache-Control", "private, no-store");
   if (!requireSuperAdmin(request, reply)) return reply;
   return { ok: true, requests: await listStudioPilotContactRequests() };
+});
+
+app.get("/admin/studio-pilot/usage", { logLevel: "silent" }, async (request, reply) => {
+  reply.header("Cache-Control", "private, no-store");
+  const actor = requireSuperAdmin(request, reply);
+  if (!actor) return reply;
+  const unavailable = () => reply.code(503).send({ ok: false, error: "Pilot activity is unavailable." });
+  try {
+    if (!(await hasCurrentPlatformAdminSession(actor))) return reply.code(403).send({ ok: false, error: "Platform super-admin access required." });
+    if (Object.keys(request.query ?? {}).length) return reply.code(400).send({ ok: false, error: "This report uses the current 30-day cohort." });
+    if (!workforceMaintenanceReady()) return unavailable();
+    const report = await buildStudioPilotUsageReport();
+    if (!(await hasCurrentPlatformAdminSession(actor))) return reply.code(403).send({ ok: false, error: "Platform super-admin access required." });
+    return workforceMaintenanceReady() ? { ok: true, ...report } : unavailable();
+  } catch {
+    return unavailable();
+  }
 });
 
 app.get("/admin/plans", async (request, reply) => {

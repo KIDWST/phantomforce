@@ -631,6 +631,24 @@ export async function listStudioPilotContactRequests(asOf = new Date()) {
   }));
 }
 
+export async function listStudioPilotTrialStarts(asOf: Date) {
+  const { windowDays, from, where } = studioPilotWindow(asOf);
+  const trials = await requirePrisma().auditEvent.groupBy({
+    by: ["orgId"],
+    where,
+    _min: { createdAt: true },
+    orderBy: [{ _min: { createdAt: "asc" } }, { orgId: "asc" }],
+  });
+  return { windowDays, from, trials: trials.map(row => ({ orgId: row.orgId, signedUpAt: row._min.createdAt! })) };
+}
+
+export async function hasCurrentPlatformAdminSession(actor: Pick<DatabaseSessionDetails, "authSessionId" | "userId">) {
+  return Boolean(await requirePrisma().authSession.findFirst({
+    where: { id: actor.authSessionId, userId: actor.userId, revokedAt: null, expiresAt: { gt: new Date() }, user: { isSuperAdmin: true } },
+    select: { id: true },
+  }));
+}
+
 export async function requestUsernameReminder(emailRaw: string) {
   const db = requirePrisma();
   const email = normalizeEmail(emailRaw);
