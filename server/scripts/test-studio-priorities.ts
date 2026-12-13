@@ -21,16 +21,24 @@ const asOf = new Date("2030-04-05T04:50:00Z");
 const read = (canManageBilling = true) => readStudioPriorities({ asOf, canManageBilling, projectsRoot, invoicesRoot, ledgerRoot });
 const project = (title: string, status: string, details: object = {}) =>
   createBusinessRecord(tenantId, { kind: "project", title, status, ...details }, actor, projectsRoot, async () => true, { asOf });
-const invoice = (status: InvoiceStatus, dueDate: string, currency = "USD", amount = 25_001) =>
+const invoice = (status: InvoiceStatus, dueDate: string, currency = "USD", amount = 25_001,
+  draft: { issueDate?: string; clientCompany?: string } = {}) =>
   createInvoice({ ...invoiceScope, invoice: {
-    clientName: "PRIVATE_INVOICE_CLIENT", status, issueDate: "2030-03-20", dueDate, currency,
+    clientName: "Saved invoice client", clientEmail: "PRIVATE_EMAIL@example.test", clientAddress: "PRIVATE_INVOICE_ADDRESS",
+    status, issueDate: "2030-03-20", dueDate, currency,
     lineItems: [{ description: "PRIVATE_INVOICE_ITEM", quantity: 1, unitPriceMinor: amount }],
+    ...draft,
   } });
+
+const draftRow = (invoice: Awaited<ReturnType<typeof createInvoice>>["result"]["invoice"]) => ({
+  id: invoice.id, number: invoice.number, issueDate: invoice.issueDate, currency: invoice.currency,
+  totalMinor: invoice.totalMinor, clientLabel: invoice.clientCompany || invoice.clientName,
+});
 
 try {
   const empty = { count: 0, items: [] };
   assert.deepEqual(await read(), { today: "2030-04-04", through: "2030-04-11", canManageBilling: true,
-    dueProjects: empty, unbilledWork: empty, overdueInvoices: empty });
+    dueProjects: empty, unbilledWork: empty, invoiceDrafts: empty, overdueInvoices: empty });
   const [old, recent, today] = await Promise.all([
     project("Long overdue", "draft", { due: "2027-09-20" }),
     project("Recently overdue", "production", { due: "2030-04-02" }),
@@ -54,14 +62,23 @@ try {
     invoice("sent", "2030-03-28"), invoice("sent", "2030-03-29"), invoice("draft", "2030-03-20"), invoice("void", "2030-03-21"),
     invoice("sent", "2030-04-04"), invoice("paid", "2030-03-20"),
   ]);
+  const [standalone, sameDay, later, issuedDraft] = await Promise.all([
+    invoice("draft", "2030-03-25", "CAD", -3_004, { issueDate: "2030-03-18", clientCompany: "Stored company name" }),
+    invoice("draft", "2030-03-25", "USD", 0),
+    invoice("draft", "2030-03-25", "USD", 10_000, { issueDate: "2030-03-21" }),
+    invoice("draft", "2030-03-25", "USD", 4_000, { issueDate: "2030-03-16" }),
+  ]);
   const invoicePath = partial.path;
   const rawInvoices = JSON.parse(await readFile(invoicePath, "utf8"));
   const directLinks = new Map([[linked.result.invoice.id, hasInvoice.id], [voided.result.invoice.id, voidOnly.id]]);
   for (const row of rawInvoices.invoices) {
     if (directLinks.has(row.id)) row.projectId = directLinks.get(row.id);
+    if (row.id === issuedDraft.result.invoice.id) row.issuedOn = "2030-03-16";
   }
   await writeFile(invoicePath, JSON.stringify(rawInvoices), "utf8");
-  assert.ok(!(await read()).overdueInvoices?.items.some(row => row.id === partial.result.invoice.id));
+  const beforeIssue = await read();
+  assert.equal(beforeIssue.invoiceDrafts?.count, 5);
+  assert.ok(!beforeIssue.overdueInvoices?.items.some(row => row.id === partial.result.invoice.id));
   await recordInvoiceIssued({ ...invoiceScope, invoiceId: partial.result.invoice.id, issuedOn: "2030-03-22",
     expectedUpdatedAt: partial.result.invoice.updatedAt, requestId: randomUUID(), asOf: new Date("2030-04-05T04:50:00Z"),
   });
@@ -88,24 +105,28 @@ try {
     id: row.id, title: row.title, completedOn: row.completedOn, clientLabel: row.customer || null,
   })) });
   assert.equal(noDate.completedOn, undefined);
+  const sameDateRows = [linked, sameDay].map(row => draftRow(row.result.invoice))
+    .sort((left, right) => left.id.localeCompare(right.id));
+  assert.deepEqual(view.invoiceDrafts, { count: 4, items: [draftRow(standalone.result.invoice), ...sameDateRows] });
+  assert.ok(!view.invoiceDrafts?.items.some(row => row.id === later.result.invoice.id));
   assert.deepEqual(view.overdueInvoices, { count: 4, items: [partial, cad, third].map(({ result }, index) => ({
     id: result.invoice.id, number: result.invoice.number, dueDate: result.invoice.dueDate, currency: result.invoice.currency,
     balanceMinor: result.invoice.totalMinor - (index === 0 ? 10_000 : 0),
   })) });
   assert.ok(!view.overdueInvoices?.items.some(row => row.id === fourth.result.invoice.id));
   assert.doesNotMatch(JSON.stringify(view), /PRIVATE_|Already has invoice|No client evidence/);
-  assert.deepEqual(await read(false), { ...view, canManageBilling: false, unbilledWork: null, overdueInvoices: null });
+  assert.deepEqual(await read(false), { ...view, canManageBilling: false, unbilledWork: null, invoiceDrafts: null, overdueInvoices: null });
   assert.deepEqual(await Promise.all(paths.map(path => readFile(path, "utf8"))), before);
 
   await writeFile(current.path, "unavailable ledger source", "utf8");
   assert.deepEqual(await read(), { ...view, overdueInvoices: null });
   await writeFile(current.path, before[2], "utf8");
   await writeFile(invoicePath, "unavailable invoice source", "utf8");
-  assert.deepEqual(await read(), { ...view, unbilledWork: null, overdueInvoices: null });
+  assert.deepEqual(await read(), { ...view, unbilledWork: null, invoiceDrafts: null, overdueInvoices: null });
   await writeFile(invoicePath, before[1], "utf8");
   await writeFile(projectPath, "unavailable project source", "utf8");
   assert.deepEqual(await read(), { ...view, dueProjects: null, unbilledWork: null });
-  console.log("PASS Studio priorities date windows, exact invoice joins, visible counts, payment evidence, source isolation and read-only behavior.");
+  console.log("PASS Studio priorities date windows, exact invoice joins, visible counts, payment evidence, drafts waiting to be issued, source isolation and read-only behavior.");
 } finally {
   if (dirname(resolve(root)) === base) await rm(root, { recursive: true, force: true });
 }

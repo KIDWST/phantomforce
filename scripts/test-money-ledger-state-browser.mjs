@@ -409,6 +409,12 @@ const issueOpen=id=>`document.querySelector('[data-act="invoice-issue-open"][dat
 const setIssuedOn=value=>evaluate(`const date=${issueForm}.elements.issuedOn;date.value=${JSON.stringify(value)};
    date.dispatchEvent(new Event('input',{bubbles:true}));date.dispatchEvent(new Event('change',{bubbles:true}));`);
 const submitIssue=()=>evaluate(`${issueForm}.requestSubmit()`);
+const invoiceStatusFilter="document.querySelector('[data-invoice-status]')";
+const setInvoiceStatusFilter=value=>evaluate(`const status=${invoiceStatusFilter};status.value=${JSON.stringify(value)};
+  status.dispatchEvent(new Event('change',{bubbles:true}));`);
+const invoiceSearchFilter="document.querySelector('[data-invoice-search]')";
+const setInvoiceSearchFilter=value=>evaluate(`const search=${invoiceSearchFilter};search.value=${JSON.stringify(value)};
+  search.dispatchEvent(new Event('input',{bubbles:true}));`);
 const receiptForm="document.querySelector('[data-finance-receipt-form]')";
 const transactionReceiptButton=(action,id)=>`document.querySelector('[data-act="${action}"][data-id="${id}"]')`;
 const receiptDownload=id=>`document.querySelector('[data-finance-receipt-download="${id}"]')`;
@@ -651,6 +657,15 @@ try{
  const beforeLedgerVersion=version, beforeIssuedVersion=invoiceVersion, beforeInvoiceCount=invoices.length;
  await evaluate("qa.role='owner';qa.identity='issue-owner';qa.mount()");await ready();
  await until(`!!${issueOpen(issuedId)}`);
+ const beforeIssueFilters=calls.length;
+ await setInvoiceStatusFilter('draft');
+ check(await evaluate(`${invoiceStatusFilter}.value==='draft'&&!!${invoiceRow(issuedId)}&&
+   !!${invoiceRow(secondIssueId)}&&!${invoiceRow(targetInvoiceId)}&&document.activeElement===${invoiceStatusFilter}`),
+   'Draft status filters saved invoices and keeps the status control focused');
+ await setInvoiceSearchFilter('QA Athletics');
+ check(await evaluate(`${invoiceStatusFilter}.value==='draft'&&${invoiceSearchFilter}.value==='QA Athletics'&&
+   !!${invoiceRow(issuedId)}&&document.querySelectorAll('[data-saved-invoice]').length===1`)&&calls.length===beforeIssueFilters,
+   'Searching by company combines with Draft status without another request');
  const openReceivables="document.querySelector('.finance-stats .stat:last-child b').textContent";
  check(await evaluate(`${openReceivables}==='$93.45'&&
    ${invoiceRow(issuedId)}.querySelector('summary').textContent.includes('Draft')&&
@@ -676,9 +691,20 @@ try{
  await evaluate("document.querySelector('[data-act=invoice-refresh]').click()");
  await until(`${invoiceRow(issuedId)}?.querySelector('[data-invoice-issued-on]')?.getAttribute('datetime')==='${issuedOn}'`);
  await until("!!document.querySelector('[data-act=invoice-issue-retry]')");
+ check(await evaluate(`${invoiceStatusFilter}.value==='draft'&&
+   !!${invoiceRow(issuedId)}.querySelector('[data-act=invoice-issue-retry]')`),
+   'The refreshed Draft view keeps the unresolved issue attempt reachable after the server records it');
  await evaluate("document.querySelector('[data-act=invoice-issue-retry]').click()");
- await until("!document.querySelector('[data-act=invoice-issue-retry]')");
- check(await evaluate(`${invoiceRow(issuedId)}.querySelector('summary').textContent.includes('Issued · recorded')&&
+ await until(`document.querySelector('[data-saved-invoices] [role=status]')?.textContent.includes('Issue date recorded')`);
+ check(await evaluate(`!${invoiceRow(issuedId)}&&${invoiceStatusFilter}.value==='draft'&&
+   document.activeElement===${invoiceStatusFilter}&&${invoiceSearchFilter}.value==='QA Athletics'&&
+   document.querySelector('[data-saved-invoices] [role=status]').textContent.includes(${JSON.stringify(issuedInvoice.number)})&&
+   document.querySelector('[data-saved-invoices]').textContent.includes('No invoices match this search.')`),
+   'A verified issue confirmation remains visible while the invoice leaves Draft and focus returns to the filter');
+ await setInvoiceStatusFilter('sent');
+ await until(`!!${invoiceRow(issuedId)}`);
+ check(await evaluate(`${invoiceStatusFilter}.value==='sent'&&!${invoiceRow(secondIssueId)}&&
+   ${invoiceRow(issuedId)}.querySelector('summary').textContent.includes('Issued · recorded')&&
    ${invoiceRow(issuedId)}.querySelector('[data-invoice-issued-on]').getAttribute('datetime')==='${issuedOn}'&&
    ${openReceivables}==='$293.45'`),
    'The verified Sent invoice shows its recorded issue date and the $200 increases open receivables');
@@ -695,6 +721,10 @@ try{
    JSON.stringify(documentFor(tenant).transactions)===beforeLedger&&version===beforeLedgerVersion,
    'Recording issue changes only invoice status, recorded date and revision. Invoice terms, number and ledger are preserved');
  await screenshot('invoice-issued-390');
+ await setInvoiceSearchFilter('');
+ await setInvoiceStatusFilter('all');
+ check(await evaluate(`${invoiceStatusFilter}.value==='all'&&!!${invoiceRow(issuedId)}&&!!${invoiceRow(secondIssueId)}`),
+   'All statuses restores both the original issued invoice and the other saved draft');
 
  await evaluate("qa.role='member';qa.identity='payment-reader';qa.mount()");await ready();
  await until(`!!${invoiceRow(secondIssueId)}`);

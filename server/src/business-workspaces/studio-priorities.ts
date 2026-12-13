@@ -53,6 +53,13 @@ export async function readStudioPriorities(options: {
     return [{ id: row.id, title: row.title, clientLabel, completedOn: completion && completion <= today ? completion : null }];
   }).sort((left, right) => (right.completedOn || "").localeCompare(left.completedOn || "") || left.id.localeCompare(right.id)) : null;
 
+  const invoiceDrafts = invoices && new Set(invoices.map(row => row.id)).size === invoices.length
+    ? invoices.filter(row => row.status === "draft" && !row.issuedOn).map(row => ({
+      id: row.id, number: row.number, issueDate: row.issueDate, currency: row.currency,
+      totalMinor: row.totalMinor, clientLabel: row.clientCompany || row.clientName || null,
+    })).sort((left, right) => left.issueDate.localeCompare(right.issueDate) || left.id.localeCompare(right.id))
+    : null;
+
   const sentOverdue = invoices?.filter(invoice => invoice.status === "sent" && invoice.dueDate < today && invoice.totalMinor > 0);
   const payments = sentOverdue && ledger ? invoicePayments(sentOverdue, ledger.transactions, asOf, today) : null;
   const overdueInvoices = sentOverdue && payments
@@ -68,6 +75,7 @@ export async function readStudioPriorities(options: {
     today, through, canManageBilling,
     dueProjects: dueProjects ? priorityLane(dueProjects) : null,
     unbilledWork: unbilledWork ? priorityLane(unbilledWork) : null,
+    invoiceDrafts: invoiceDrafts ? priorityLane(invoiceDrafts) : null,
     overdueInvoices: overdueInvoices ? priorityLane(overdueInvoices) : null,
   };
 }

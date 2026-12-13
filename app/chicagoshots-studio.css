@@ -136,6 +136,7 @@
   padding:6px 4px; border-bottom:1px solid var(--cs-line); color:var(--cs-cream); text-decoration:none;
 }
 .cs-priority-lane li:last-child .cs-priority-link { border-bottom:0; }
+.cs-priority-lane .cs-priority-more { justify-self:start; min-height:40px; padding:0 10px; font-size:12px; }
 .cs-priority-link:hover { background:color-mix(in srgb,var(--cs-red) 7%,var(--cs-panel)); }
 .cs-priorities :is(a,button):focus-visible { outline:2px solid var(--cs-red); outline-offset:2px; border-radius:5px; }
 .cs-priority-record { display:grid; gap:2px; min-width:0; overflow-wrap:anywhere; }

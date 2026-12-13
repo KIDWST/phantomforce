@@ -35,6 +35,15 @@ const operatingOverview=process.argv.includes('--operating-overview');
 const jobFinanceProjectId='00000000-0000-4000-8000-000000000105';
 const jobFinanceInvoiceId='synthetic-invoice-105';
 const jobFinanceIssueDate='2026-12-05', jobFinanceDueDate='2026-12-19';
+const jobDraftInvoiceId='synthetic-draft-106', jobDraftInvoiceNumber='INV-DRAFT-106';
+const jobDraftIssueDate='2026-12-06', jobDraftDueDate='2026-12-20', jobDraftTotalMinor=23500;
+const jobDraftClient='Synthetic camera company';
+const studioDrafts=[
+  [jobDraftInvoiceId,jobDraftInvoiceNumber,jobDraftClient,jobDraftIssueDate,jobDraftTotalMinor],
+  ['synthetic-draft-107','INV-DRAFT-107','Synthetic event company','2026-12-07',7200],
+  ['synthetic-draft-108','INV-DRAFT-108','Synthetic team company','2026-12-08',8750],
+  ['synthetic-draft-109','INV-DRAFT-109','Synthetic school company','2026-12-09',32000],
+].map(([id,number,clientLabel,issueDate,totalMinor])=>({id,number,clientLabel,issueDate,totalMinor,currency:'USD'}));
 const workflowTenant='client-chicagoshots', workflowClientId='00000000-0000-4000-8000-000000000130';
 const workflowProjectId='00000000-0000-4000-8000-000000000131', workflowProjectName='Synthetic client kickoff';
 const workflowProjectDue='2027-01-05';
@@ -175,6 +184,7 @@ const server=createServer((req,res)=>{
    return ok({ok:true,tenant_id:tenant,today:'2026-12-12',through:'2026-12-19',canManageBilling:true,
      dueProjects:{count:1,items:[{id:'00000000-0000-4000-8000-000000000101',title:'Youth athletics edits',due:'2026-12-11'}]},
      unbilledWork:{count:1,items:[{id:'00000000-0000-4000-8000-000000000102',title:'Tournament coverage',completedOn:'2026-12-08',clientLabel:'Synthetic athletics'}]},
+     invoiceDrafts:{count:studioDrafts.length,items:studioDrafts.slice(0,3)},
      overdueInvoices:{count:1,items:[{id:'synthetic-invoice-103',number:'INV-SYNTHETIC',dueDate:'2026-12-08',balanceMinor:7845,currency:'USD'}]},
    });
  }
@@ -199,8 +209,12 @@ const server=createServer((req,res)=>{
  if(operatingOverview&&u.pathname==='/api/business-workspaces/chicagoshots/projects/'+jobFinanceProjectId+'/finances'){
    return ok({ok:true,tenant_id:tenant,project_id:jobFinanceProjectId,today:'2026-12-12',
      currency_totals:[{currency:'USD',invoiced_minor:9700,received_minor:5000,outstanding_minor:4700,expenses_minor:3500}],
-     invoices:{count:1,items:[{id:jobFinanceInvoiceId,number:'INV-JOB-105',status:'sent',issueDate:jobFinanceIssueDate,
-       issuedOn:jobFinanceIssueDate,dueDate:jobFinanceDueDate,currency:'USD',totalMinor:9700,matchedMinor:5000,balanceMinor:4700}]},
+     invoices:{count:2,items:[
+       {id:jobDraftInvoiceId,number:jobDraftInvoiceNumber,status:'draft',issueDate:jobDraftIssueDate,
+         dueDate:jobDraftDueDate,currency:'USD',totalMinor:jobDraftTotalMinor,matchedMinor:0,balanceMinor:null},
+       {id:jobFinanceInvoiceId,number:'INV-JOB-105',status:'sent',issueDate:jobFinanceIssueDate,
+         issuedOn:jobFinanceIssueDate,dueDate:jobFinanceDueDate,currency:'USD',totalMinor:9700,matchedMinor:5000,balanceMinor:4700},
+     ]},
      expenses:{count:1,items:[{id:'synthetic-job-expense',date:'2026-12-05',description:'Field rental',category:'Equipment',
        currency:'USD',amountMinor:3500}]},
    });
@@ -212,7 +226,14 @@ const server=createServer((req,res)=>{
    lineItems:[{description:'Synthetic job work',quantity:1,unitPriceMinor:9700,amountMinor:9700}],
    subtotalMinor:9700,taxRatePct:0,taxMinor:0,discountMinor:0,totalMinor:9700,notes:'',source:'manual',
    updatedAt:'2026-12-05T17:00:00Z',
- }]});
+ },...studioDrafts.map(({id,number,clientLabel,issueDate,totalMinor,currency})=>({
+   id,number,projectId:id===jobDraftInvoiceId?jobFinanceProjectId:undefined,tenantId:tenant,status:'draft',
+   clientName:'Synthetic invoice contact',clientCompany:clientLabel,clientEmail:'job@example.invalid',clientAddress:'Synthetic location',
+   issueDate,dueDate:jobDraftDueDate,currency,
+   lineItems:[{description:'Synthetic camera package',quantity:1,unitPriceMinor:totalMinor,amountMinor:totalMinor}],
+   subtotalMinor:totalMinor,taxRatePct:0,taxMinor:0,discountMinor:0,totalMinor,notes:'',source:'manual',
+   updatedAt:issueDate+'T17:00:00Z',
+ }))]});
  if(channelPaths.has(u.pathname))return ok(createChannelMetadataFixtures('manager_empty',{tenantId:tenant,now:Date.now()})[channelPaths.get(u.pathname)]);
  if(operatingOverview&&u.pathname==='/api/business-workspaces/records'){
    return ok({ok:true,tenant_id:tenant,canManage:true,records:[{id:jobFinanceProjectId,tenantId:tenant,businessId:tenant,ws:tenant,
@@ -370,6 +391,18 @@ try{
   await until("location.hash==='#page/chicagoshots'&&document.querySelector('.cs-growth-card')?.innerText.includes('+20%')&&document.querySelector('.cs-site-panel')?.innerText.includes('123')&&document.querySelector('.cs-metrics')?.innerText.includes('2 overdue')",'Studio Home did not load its scoped source summaries');
   assert.ok(await evaluate("document.querySelector('.cs-site-sources')?.innerText.includes('Google')"));
   await until("document.querySelector('[data-cs-priorities]')?.textContent.includes('Youth athletics edits') && document.querySelector('[data-cs-priorities]')?.textContent.includes('INV-SYNTHETIC')",'Studio priorities did not render source-backed records');
+  const draftLink='[data-cs-priority-lane="invoice-drafts"] [data-cs-priority-invoice="'+jobDraftInvoiceId+'"]';
+  const savedDraft='[data-saved-invoice="'+jobDraftInvoiceId+'"]';
+  const draftStudioCheck=`(() => {
+    const link = document.querySelector(${JSON.stringify(draftLink)});
+    const lane = link?.closest('[data-cs-priority-lane]');
+    return location.hash==='#page/chicagoshots' && lane?.getAttribute('aria-label')==='Invoice drafts to issue' &&
+      lane.querySelectorAll('[data-cs-priority-invoice]').length===3 &&
+      lane.querySelector('[data-cs-priority-count]')?.textContent==='4' &&
+      link.textContent.includes(${JSON.stringify(jobDraftInvoiceNumber)}) &&
+      link.textContent.includes(${JSON.stringify(jobDraftClient)});
+  })()`;
+  await until(draftStudioCheck,'Studio did not show three verified drafts, their total, and the saved company');
   const priorityText=await evaluate("document.querySelector('[data-cs-priorities]').textContent");
   assert.ok(priorityText.includes('Tournament coverage')&&priorityText.includes('78.45'),'Studio priorities show the source-backed work and balance');
   if(width===390){
@@ -379,14 +412,49 @@ try{
     assert.ok(await evaluate("Boolean(document.querySelector('.cs-operations')) && Boolean(document.querySelector('.cs-dashboard-performance'))"),'A priority outage leaves the Studio dashboard usable');
     priorityFault=0;
     await evaluate("document.querySelector('[data-cs-priorities-retry]').click()");
-    await until("document.querySelector('[data-cs-priority-invoice]')?.textContent.includes('INV-SYNTHETIC')",'Priority retry did not recover verified data');
+    await until("document.querySelector('[data-cs-priority-invoice=synthetic-invoice-103]')?.textContent.includes('INV-SYNTHETIC')",'Priority retry did not recover verified data');
     priorityFault=403;
     await evaluate("document.querySelector('[data-cs-refresh]').click()");
     await until("document.querySelector('[data-cs-priorities]')?.textContent.includes('unavailable for this account') && document.querySelector('.cs-operations')",'A permissions denial on the priority feed must preserve the rest of Studio');
     priorityFault=0;
     await evaluate("document.querySelector('[data-cs-refresh]').click()");
-    await until("document.querySelector('[data-cs-priority-invoice]')?.textContent.includes('INV-SYNTHETIC')",'An authorized refresh did not restore priorities');
+    await until("document.querySelector('[data-cs-priority-invoice=synthetic-invoice-103]')?.textContent.includes('INV-SYNTHETIC')",'An authorized refresh did not restore priorities');
   }
+  const beforeDraftOpen=calls.length;
+  await evaluate("document.querySelector('[data-cs-open-invoice-drafts]').click()");
+  const allDraftIds=studioDrafts.map(row=>row.id);
+  await until(`(() => {
+    const ids = Array.from(document.querySelectorAll('[data-saved-invoice]'), row => row.dataset.savedInvoice);
+    return location.hash==='#page/money' && document.querySelector('[data-invoice-status]')?.value==='draft' &&
+      ids.length===${allDraftIds.length} && ${JSON.stringify(allDraftIds)}.every(id => ids.includes(id));
+  })()`, 'View all drafts did not include the fourth draft or filter out other invoices');
+  await evaluate(`(() => {
+    const status = document.querySelector('[data-invoice-status]');
+    status.value = 'sent';
+    status.dispatchEvent(new Event('change', { bubbles:true }));
+  })()`);
+  await until(`location.hash==='#page/money' && document.querySelector('[data-invoice-status]')?.value==='sent' &&
+    document.querySelector('[data-saved-invoice="${jobFinanceInvoiceId}"]') && !document.querySelector(${JSON.stringify(savedDraft)})`,
+    'Changing the invoice status filter did not show the saved sent invoice');
+  await evaluate('history.back()');
+  await until(draftStudioCheck,'Back from all drafts did not restore Studio');
+  const draftHandoff=await evaluate(`(() => {
+    let detail;
+    window.addEventListener('pf:open-studio-priority-record', event => { detail = event.detail; }, { once: true });
+    document.querySelector(${JSON.stringify(draftLink)}).click();
+    return detail;
+  })()`);
+  assert.deepEqual(draftHandoff, {kind:'invoice',recordId:jobDraftInvoiceId,tenantId:workflowTenant});
+  await until(`(() => {
+    const draft = document.querySelector(${JSON.stringify(savedDraft)});
+    return location.hash==='#page/money' && draft?.open && document.activeElement===draft.querySelector('summary') &&
+      draft.querySelector('[data-act=invoice-issue-open]')?.textContent.includes('Record issued') &&
+      !document.querySelector('[data-invoice-composer]');
+  })()`, 'The Studio draft opened neither the existing invoice nor its issuance control');
+  await evaluate('history.back()');
+  await until(draftStudioCheck,'Back from the exact saved invoice did not restore Studio');
+  assert.ok(calls.slice(beforeDraftOpen).every(call => !/^\/api\/(?:invoices|finance)(?:\/|$)/u.test(call.path) ||
+    ['GET','HEAD'].includes(call.method)), 'Opening the saved Studio draft must not submit any Accounting write');
   const dash=await auditState();assert.equal(dash.overflow,0);
   assert.ok(await evaluate("Boolean(document.querySelector('.cs-operations')?.compareDocumentPosition(document.querySelector('.cs-dashboard-performance')) & Node.DOCUMENT_POSITION_FOLLOWING)"),'Operations belongs above Social performance');
   results.push({scope,width,route:'chicagoshots',health:'passed',screenshot:await capture('growth-'+width),state:dash});
@@ -440,7 +508,7 @@ try{
       await evaluate("document.querySelector('[data-project-finance]').scrollIntoView({block:'start'})");
       const projectLayout=await auditState();assert.equal(projectLayout.overflow,0);
       results.push({scope,width,route:'business-projects',health:'passed',screenshot:await capture('project-finances-'+width),state:projectLayout});
-      await evaluate("document.querySelector('[data-project-finance-open-invoice]').click()");
+      await evaluate(`document.querySelector('[data-project-finance-open-invoice="${jobFinanceInvoiceId}"]').click()`);
       await until("location.hash==='#page/money'&&document.querySelector('[data-saved-invoice=synthetic-invoice-105]')?.open&&document.activeElement?.closest('[data-saved-invoice=synthetic-invoice-105]')",
         'The job invoice link did not open and focus the matching saved Accounting invoice');
       await evaluate('history.back()');

@@ -335,13 +335,23 @@
         },
         {
           "file": "app/js/chicagoshots-priorities.js",
-          "pattern": "Completed work without a linked invoice[\\s\\S]*Saved invoice balances are unavailable",
+          "pattern": "Completed work without a linked invoice[\\s\\S]*Invoice drafts to issue[\\s\\S]*Saved invoice balances are unavailable",
           "description": "The dashboard distinguishes linked-invoice evidence and unavailable financial balances."
         },
         {
           "file": "server/src/business-workspaces/studio-priorities.ts",
           "pattern": "canManageBilling[\\s\\S]*row\\.projectId[\\s\\S]*invoicePayments\\(sentOverdue[\\s\\S]*balanceMinor",
           "description": "The server uses saved invoice links and verified matched payment balances within authenticated manager scope."
+        },
+        {
+          "file": "server/src/business-workspaces/studio-priorities.ts",
+          "pattern": "const invoiceDrafts = invoices[\\s\\S]*row\\.status === \"draft\"[\\s\\S]*!row\\.issuedOn[\\s\\S]*invoiceDrafts:",
+          "description": "Studio tracks saved drafts through the recording of actual issuance."
+        },
+        {
+          "file": "app/js/main.js",
+          "pattern": "function openChicagoShotsInvoiceDrafts[\\s\\S]*selectSavedInvoiceStatus\\('draft'[\\s\\S]*routeWorkspace\\('money'",
+          "description": "The full Studio draft queue opens the private Accounting status filter."
         }
       ],
       "forbiddenPatterns": []

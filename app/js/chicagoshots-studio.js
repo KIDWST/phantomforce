@@ -1,9 +1,9 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261212-327";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261212-327";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261212-327";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261212-327";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261212-327";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261212-327";
+import { currentWs, session } from "./store.js?v=phantom-live-20261212-328";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261212-328";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261212-328";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261212-328";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261212-328";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261212-328";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -192,15 +192,22 @@ function mountPriorities(root, lease) {
       return;
     }
 
+    const model = lease.priorities?.model;
+    if (event.target.closest("[data-cs-open-invoice-drafts]")) {
+      const drafts = model?.invoiceDrafts;
+      if (model?.canManageBilling && drafts && drafts.count > drafts.items.length) studioOpts.onOpenInvoiceDrafts?.();
+      return;
+    }
+
     const link = event.target.closest("[data-cs-priority-project], [data-cs-priority-invoice]");
     if (!link) return;
     event.preventDefault();
-    const model = lease.priorities?.model, projectId = link.dataset.csPriorityProject, invoiceId = link.dataset.csPriorityInvoice;
+    const { csPriorityProject: projectId, csPriorityInvoice: invoiceId } = link.dataset;
     const recordId = projectId || invoiceId;
     if (!recordId || !model) return;
     const verified = projectId
       ? [model.dueProjects, model.unbilledWork].some(lane => lane?.items.some(row => row.id === projectId))
-      : model.canManageBilling && model.overdueInvoices?.items.some(row => row.id === invoiceId);
+      : model.canManageBilling && [model.invoiceDrafts, model.overdueInvoices].some(lane => lane?.items.some(row => row.id === invoiceId));
     if (!verified) return;
     window.dispatchEvent(new CustomEvent("pf:open-studio-priority-record", {
       detail: { kind: projectId ? "project" : "invoice", recordId, tenantId: lease.workspace },

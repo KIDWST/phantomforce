@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - Invoice drafts in Studio (build328).** ChicagoShots surfaces saved unissued drafts in Studio. The exact Accounting record opens for review, and View all drafts filters the complete invoice list. Drafts exit the queue after recorded issuance.
+
 - **December 12, 2026 - Start a project from a client (build327).** The ChicagoShots client record starts work in Briefing with a title, optional target date and notes. The exact saved client and company are attached, the result links to Projects, and an exact retry reuses its original record.
 
 - **December 12, 2026 - Project corrections (build326).** ChicagoShots asks for the actual completion date when closing a job. A client correction checks saved invoices and expenses before changing the project. Previously completed jobs retain their last completion date on reopening.
