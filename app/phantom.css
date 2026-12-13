@@ -351,6 +351,23 @@ code { font: 500 0.92em "Spline Sans Mono", monospace; color: var(--neon); }
   color: var(--text); font: 600 1.05rem/1.2 var(--font); outline: none; padding: 18px 20px;
 }
 .owner-login input:focus { border-color: rgba(65, 255, 161, 0.8); box-shadow: 0 0 0 4px rgba(65, 255, 161, 0.08), 0 0 42px rgba(65, 255, 161, 0.15); }
+.owner-login .signup-contact {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--text);
+  font: 500 0.875rem/1.35 var(--font);
+  letter-spacing: normal;
+  text-transform: none;
+}
+.owner-login .signup-contact input {
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  margin: 0;
+  flex: 0 0 18px;
+}
+.owner-login .signup-contact input:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
 .gate-submit { width: 100%; text-align: left; }
 .owner-login.is-loading { opacity: 0.72; pointer-events: none; }
 .auth-tabs {
@@ -8074,7 +8091,7 @@ kbd { font: 600 10px "Spline Sans Mono", monospace; padding: 2px 6px; border-rad
   aspect-ratio: 1;
   pointer-events: none;
   opacity: 0;
-  background: url("/app/assets/brand-phantom.png?v=phantom-live-20261212-307") center / contain no-repeat;
+  background: url("/app/assets/brand-phantom.png?v=phantom-live-20261212-308") center / contain no-repeat;
   filter: saturate(1.2) drop-shadow(0 0 28px rgba(65, 255, 161, 0.28));
   transform: translateY(10px) scale(0.96);
   transition: opacity 0.28s ease, transform 0.28s ease;

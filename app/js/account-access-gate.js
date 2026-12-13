@@ -1,15 +1,21 @@
 /* Shared account access on the canonical app. Choosing Admin changes the
    sign-in destination, never the account's server-verified authority. */
-import { ctx, session, ownerLogin } from "./store.js?v=phantom-live-20261212-307";
+import { ctx, session, ownerLogin } from "./store.js?v=phantom-live-20261212-308";
 import {
   fetchAuthConfig, databaseLogin, databaseLogout, databaseSignup,
   databaseForgotUsername, databaseForgotPassword, databaseResetPassword,
   databaseAcceptInvitation, databaseVerify2fa,
-} from "./orgs.js?v=phantom-live-20261212-307";
+} from "./orgs.js?v=phantom-live-20261212-308";
 
 const esc = value => String(value ?? "").replace(/[&<>"']/g, character => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
 export const hasPlatformAdminAccess = account => account?.role === "admin"
   && (account.canManageAccess === true || (account.database === true && account.isSuperAdmin === true));
+
+const STUDIO_PILOT = "studio-pilot";
+export function requestsStudioPilotSignup(query) {
+  const start = query.getAll("start");
+  return start.length === 1 && start[0] === STUDIO_PILOT;
+}
 
 // Keep once-only link tokens with this gate across configuration retries, never
 // in browser storage. New invite links use fragments, which are not sent in the
@@ -72,10 +78,14 @@ export function mountAccountAccessGate({ card, gate, onEnter, workspaceProfileCh
       }
       return;
     }
-    const initialMode = linkTokens.invite ? "invite" : linkTokens.reset ? "reset-pass" : "signin";
+    const query = new URLSearchParams(location.search);
+    const adminRequested = query.get("access") === "admin";
+    const studioPilot = customerApp && databaseUsable && !internalAdmin && !adminRequested
+      && !linkTokens.invite && !linkTokens.reset && requestsStudioPilotSignup(query);
+    const initialMode = linkTokens.invite ? "invite" : linkTokens.reset ? "reset-pass" : studioPilot ? "signup" : "signin";
     const state = {
       mode: initialMode,
-      access: internalAdmin || !customerEnabled ? "admin" : initialMode === "signin" && new URLSearchParams(location.search).get("access") === "admin" ? "admin" : "",
+      access: internalAdmin || !customerEnabled || (initialMode === "signin" && adminRequested) ? "admin" : studioPilot ? "customer" : "",
       challenge: null,
       busy: false,
       message: linkTokens.invite
@@ -136,6 +146,7 @@ export function mountAccountAccessGate({ card, gate, onEnter, workspaceProfileCh
           <label><span>Name</span><input name="name" autocomplete="name" placeholder="Your name" /></label>
           <label><span>Workspace name</span><input name="organizationName" placeholder="Optional" /></label>
           <label><span>Password</span><input type="password" name="password" autocomplete="new-password" minlength="8" required /></label>
+          ${studioPilot ? '<label class="signup-contact"><input type="checkbox" name="studioPilotContact" value="yes" /><span>Ask PhantomForce to contact me about studio pilot setup</span></label>' : ""}
           <button class="gate-opt gate-submit" type="submit"><span class="gate-opt-icon">＋</span><b>Create account</b><i>Starts your workspace on Basic.</i></button>
         </form>` : state.mode === "forgot-user" && !internalAdmin ? `
         <form class="owner-login" data-auth-form="forgot-user">
@@ -232,6 +243,8 @@ export function mountAccountAccessGate({ card, gate, onEnter, workspaceProfileCh
             organizationName: String(data.get("organizationName") || "").trim() || undefined,
             password: String(data.get("password") || ""),
             workspaceProfile,
+            ...(studioPilot ? { signupSource: STUDIO_PILOT } : {}),
+            ...(studioPilot && data.get("studioPilotContact") === "yes" ? { studioPilotContact: true } : {}),
           });
           saveWorkspaceProfile(signup?.workspaceProfile || workspaceProfile);
           state.mode = "signin"; state.message = "Account created. Sign in with your new credentials."; render();

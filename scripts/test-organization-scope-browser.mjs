@@ -15,6 +15,7 @@ const chromePath = [process.env.CHROME_PATH, 'C:\\Program Files\\Google\\Chrome\
 const A = 'phantomforce-internal', B = 'client-chicagoshots';
 let mode = 'normal', role = 'owner', held = [], checks = 0, browser, cdp;
 const invitationToken = 'I'.repeat(43), createdInvitations = new Map(); let invitationAccepted = false, generatedLink = '';
+const pilotAdminToken = 'synthetic-pilot-admin-token', pilotEmail = 'pilot-contact@example.test';
 const requests = [], screenshots = [], failures = [], navigationTokenChecks = [], pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const check = (value, message) => { assert.ok(value, message); checks++; };
 const styles = [...readFileSync(path.join(root, 'app/index.html'), 'utf8').matchAll(/<link[^>]+rel="stylesheet"[^>]+href="([^"]+)"/gu)].map(row => row[1]).filter(href => href.startsWith('/app/'));
@@ -27,7 +28,7 @@ const server = createServer((request, response) => {
     response.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">${styles.map(href => `<link rel="stylesheet" href="${href}">`).join('')}<style>body{display:block!important;margin:0!important;background:#0b1119!important;color:#e8edf5!important}main{max-width:1120px;margin:20px auto;padding:12px}.settings-operator{min-width:0}</style></head><body><main class="settings-operator"><div id="panel" class="set-tab-panel"></div></main><script type="module">
       import{ctx,session}from'/app/js/store.js?v=${build}';import{renderOrganizationPanel}from'/app/js/organization.js?v=${build}';
       const panel=document.querySelector('#panel');window.confirm=()=>true;
-      window.fixture={switch(tenant,role='owner',database=true,token='synthetic-token-a'){window.dispatchEvent(new Event('pf:business-switch-start'));ctx.session={database,role:role==='owner'?'admin':'employee',orgRole:role,orgId:tenant,ws:tenant,sessionId:'synthetic-org-session',userId:'synthetic-org-user',canManageAccess:!database};session.set({...ctx.session,token});renderOrganizationPanel(panel)},refresh(){window.dispatchEvent(new Event('pf:session-change'));renderOrganizationPanel(panel)}};
+      window.fixture={switch(tenant,role='owner',database=true,token='synthetic-token-a',isSuperAdmin=false){window.dispatchEvent(new Event('pf:business-switch-start'));ctx.session={database,role:role==='owner'?'admin':'employee',orgRole:role,orgId:tenant,ws:tenant,sessionId:'synthetic-org-session',userId:'synthetic-org-user',canManageAccess:!database,isSuperAdmin};session.set({...ctx.session,token});renderOrganizationPanel(panel)},refresh(){window.dispatchEvent(new Event('pf:session-change'));renderOrganizationPanel(panel)}};
       window.fixture.switch('${B}');
     </script></body></html>`); return;
   }
@@ -45,6 +46,11 @@ const server = createServer((request, response) => {
       if (url.pathname === '/sessions') return json(200, { auth: { databaseAuthEnabled: true, databaseReachable: true, customerAuthEnabled: true } });
       if (url.pathname === '/auth/invitations/accept') { if (invitationAccepted || body?.token !== invitationToken) return json(400, { ok: false, error: 'invitation_already_accepted' }); invitationAccepted = true; return json(200, { ok: true, userId: 'synthetic-employee', orgId: B }); }
       if (url.pathname === '/auth/login') { role = 'member'; return json(200, { ok: true, token: 'synthetic-employee-token', session: { id: 'synthetic-employee-session', label: 'Synthetic teammate', email: 'synthetic@example.test', orgId: B, orgRole: 'member', memberships: [{ orgId: B, role: 'member' }] } }); }
+      if (url.pathname.startsWith('/admin/studio-pilot/')) {
+        if (request.method !== 'GET' || request.headers.authorization !== 'Bearer ' + pilotAdminToken) return json(403, { ok: false, error: 'Forbidden' });
+        if (url.pathname.endsWith('/cohort')) return json(200, { ok: true, window_days: 30, signup_count: 4, contact_request_count: 1 });
+        if (url.pathname.endsWith('/contact-requests')) return json(200, { ok: true, requests: [{ organization_name: 'Synthetic pilot studio', email: pilotEmail, requested_at: '2026-12-12T10:00:00.000Z' }] });
+      }
       if (url.pathname === '/orgs') return json(mode === 'denied' ? 403 : 200, mode === 'denied' ? { ok: false, error: 'Forbidden' } : { ok: true, organizations: [{ id: A, name: 'Private A organization', role: 'owner' }, { id: B, name: 'Private B organization', role }] });
       if (url.pathname.endsWith('/members')) return json(200, { ok: true, members: [{ userId: 'synthetic-member', name: tenant === A ? 'Private A teammate' : 'Private B teammate', email: tenant === A ? 'a@example.test' : 'b@example.test', role: 'member', joinedAt: '2026-01-01' }] });
       if (url.pathname.endsWith('/invitations')) {
@@ -81,6 +87,24 @@ try {
   await screenshot('organization-B-1440'); await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 900, deviceScaleFactor: 1, mobile: true });
   check(await evaluate(`document.documentElement.scrollWidth<=innerWidth+2`), '390px organization panel has no document overflow.'); await screenshot('organization-B-390');
   check(await evaluate(`[...document.querySelectorAll('.set-note,.org-summary,.org-member,.org-invite')].every(e=>e.getBoundingClientRect().right<=innerWidth+1)`), '390px visible people content fits; a hidden document overflow cannot conceal a wide panel.');
+
+  const pilotRequests = () => requests.filter(request => request.path.startsWith('/admin/studio-pilot/'));
+  const pilotButton = "document.querySelector('[data-studio-pilot-load]')";
+  const pilotContacts = "document.querySelector('[data-studio-pilot-contacts]')";
+  check(await evaluate(`!${pilotButton}`) && pilotRequests().length === 0, 'Ordinary organization owners have no pilot control or pilot data fetch.');
+  await evaluate(`window.fixture.switch('${A}', 'owner', true, '${pilotAdminToken}', true)`);
+  await wait(pilotButton, 'Verified platform admin did not get the pilot report control.');
+  check(await evaluate(`${pilotContacts}.hidden && ${pilotContacts}.children.length === 0`) && pilotRequests().length === 0, 'Opening Organization settings does not fetch or prefill the pilot report.');
+  await evaluate(`${pilotButton}.click()`);
+  await wait(`!${pilotContacts}.hidden && ${pilotContacts}.children.length === 1`, 'An explicit report request did not show the mocked contact.');
+  check(await evaluate(`/Last 30 days · 4 trial signups · 1 requests? for setup help/.test(document.querySelector('[data-studio-pilot-status]').textContent)`), 'The report shows the mocked cohort period, signup count, and setup request count.');
+  check(await evaluate(`${pilotContacts}.firstElementChild.textContent.startsWith('Synthetic pilot studio · ${pilotEmail} · ')`), 'The report shows only the single mocked setup contact.');
+  check(pilotRequests().map(request => request.path).sort().join(',') === '/admin/studio-pilot/cohort,/admin/studio-pilot/contact-requests'
+    && pilotRequests().every(request => request.method === 'GET' && request.tenant === A && request.nativeSession === 'synthetic-org-session'), 'One explicit click performs exactly two read-only, scope-bound pilot requests.');
+  await evaluate(`window.stalePilotButton = ${pilotButton}; window.fixture.switch('${B}'); stalePilotButton.click()`);
+  await wait(`document.body.innerText.includes('Private B teammate')`, 'Pilot scope change did not restore the ordinary organization view.');
+  check(await evaluate(`!${pilotButton} && !document.body.textContent.includes('${pilotEmail}')`) && pilotRequests().length === 2, 'Changing scope clears the pilot contact and makes the old control inert.');
+
   await evaluate(`window.staleInvite=document.querySelector('[data-org-invite-form]');window.staleInvite.querySelector('[data-org-invite-email]').value='synthetic@example.test';window.fixture.switch('${A}')`);
   await wait(`document.body.innerText.includes('Private A teammate')`, 'Selected A did not replace B.'); const before = requests.length;
   await evaluate(`window.staleInvite.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))`); await pause(100);

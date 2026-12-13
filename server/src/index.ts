@@ -123,6 +123,7 @@ import {
   createInvitation,
   createOrganization,
   createSelfServeAccount,
+  getStudioPilotCohort,
   confirmTwoFactorSetup,
   disableTwoFactor,
   initializeDatabaseAuthState,
@@ -131,6 +132,7 @@ import {
   recordOrgAuditEvent,
   listOrgMembers,
   listOrganizationsForSession,
+  listStudioPilotContactRequests,
   requestPasswordReset,
   requestUsernameReminder,
   regenerateTwoFactorBackupCodes,
@@ -2362,6 +2364,8 @@ const SignupSchema = z.object({
   name: z.string().max(120).optional(),
   organizationName: z.string().max(120).optional(),
   workspaceProfile: CustomerWorkspaceProfileSchema.default("business"),
+  signupSource: z.literal("studio-pilot").optional(),
+  studioPilotContact: z.boolean().optional(),
 });
 
 const ForgotUsernameSchema = z.object({ email: z.string().email().max(200) });
@@ -4077,6 +4081,18 @@ app.post("/billing/stripe/webhook", { config: { rawBody: true } }, async (reques
     request.log.error({ code }, "Stripe webhook processing failed");
     return reply.code(code === "stripe_webhook_not_configured" ? 503 : 500).send({ ok: false, error: code });
   }
+});
+
+app.get("/admin/studio-pilot/cohort", async (request, reply) => {
+  reply.header("Cache-Control", "private, no-store");
+  if (!requireSuperAdmin(request, reply)) return reply;
+  return { ok: true, ...(await getStudioPilotCohort()) };
+});
+
+app.get("/admin/studio-pilot/contact-requests", async (request, reply) => {
+  reply.header("Cache-Control", "private, no-store");
+  if (!requireSuperAdmin(request, reply)) return reply;
+  return { ok: true, requests: await listStudioPilotContactRequests() };
 });
 
 app.get("/admin/plans", async (request, reply) => {

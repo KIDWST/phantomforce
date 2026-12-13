@@ -26,6 +26,7 @@ import type { AccessSession } from "./session.js";
 import { CHICAGOSHOTS_TENANT_ID, RETIRED_OCCASIONALLY_ODD_TENANT_ID, databaseOrganizationSwitchError } from "../business-workspaces/business-scope.js";
 import { defaultOrganizationConfiguration } from "../customization/customization-service.js";
 import { persistConfiguration } from "../customization/customization-store.js";
+import { OrganizationBrandSchema } from "../customization/schemas.js";
 import {
   workspaceProfileFor,
   type WorkspaceProfileId,
@@ -516,6 +517,8 @@ export async function createSelfServeAccount(input: {
   name?: string;
   organizationName?: string;
   workspaceProfile?: WorkspaceProfileId;
+  signupSource?: "studio-pilot";
+  studioPilotContact?: boolean;
 }) {
   const db = requirePrisma();
   await syncPlanCatalog();
@@ -529,7 +532,7 @@ export async function createSelfServeAccount(input: {
   });
   if (existing?.email === email) return { ok: false as const, error: "email_already_registered" };
   if (username && existing?.username === username) return { ok: false as const, error: "username_already_registered" };
-  const orgName = (input.organizationName || input.name || username || email.split("@")[0] || profile.workspaceName).trim().slice(0, 120);
+  const orgName = (input.organizationName?.trim() || input.name?.trim() || username || email.split("@")[0] || profile.workspaceName).slice(0, 120);
   const passwordHash = await hashPassword(input.password);
   const result = await db.$transaction(async (tx) => {
     const org = await tx.org.create({ data: { name: orgName } });
@@ -552,12 +555,13 @@ export async function createSelfServeAccount(input: {
     note: `Self-serve ${profile.id} workspace on Basic`,
   });
   const profileConfiguration = defaultOrganizationConfiguration(result.org.id, email, profile.id);
+  const brandName = OrganizationBrandSchema.shape.organizationName.safeParse(orgName.replace(/[<>]/g, "").trim().slice(0, 40));
   await persistConfiguration({
     configuration: {
       ...profileConfiguration,
       brand: {
         ...profileConfiguration.brand,
-        organizationName: result.org.name,
+        organizationName: brandName.success ? brandName.data : profileConfiguration.brand.organizationName,
         workspaceName: profile.workspaceName,
       },
     },
@@ -571,9 +575,60 @@ export async function createSelfServeAccount(input: {
     eventType: "account.created",
     targetType: "user",
     targetId: result.user.id,
-    payload: { email: result.user.email, username: result.user.username, orgId: result.org.id },
+    payload: {
+      email: result.user.email,
+      username: result.user.username,
+      orgId: result.org.id,
+      ...(input.signupSource === "studio-pilot" ? {
+        signupSource: input.signupSource,
+        ...(input.studioPilotContact === true ? { studioPilotContact: true } : {}),
+      } : {}),
+    },
   });
   return { ok: true as const, userId: result.user.id, orgId: result.org.id, profile };
+}
+
+function studioPilotWindow(asOf: Date) {
+  const windowDays = 30;
+  const from = new Date(asOf.getTime() - windowDays * 86400000);
+  const where: Prisma.AuditEventWhereInput = {
+    eventType: "account.created",
+    createdAt: { gte: from, lte: asOf },
+    payload: { path: ["signupSource"], equals: "studio-pilot" },
+  };
+  const consented: Prisma.AuditEventWhereInput = {
+    AND: [where, { payload: { path: ["studioPilotContact"], equals: true } }],
+  };
+  return { windowDays, from, where, consented };
+}
+
+/** Counts recorded trial signups and explicit setup opt-ins. */
+export async function getStudioPilotCohort(asOf = new Date()) {
+  const { windowDays, from, where, consented } = studioPilotWindow(asOf);
+  const db = requirePrisma();
+  const [signupCount, contactRequestCount] = await db.$transaction([
+    db.auditEvent.count({ where }),
+    db.auditEvent.count({ where: consented }),
+  ], { isolationLevel: "RepeatableRead" });
+  return {
+    window_days: windowDays, from: from.toISOString(), as_of: asOf.toISOString(),
+    signup_count: signupCount, contact_request_count: contactRequestCount,
+  };
+}
+
+export async function listStudioPilotContactRequests(asOf = new Date()) {
+  const { consented } = studioPilotWindow(asOf);
+  const events = await requirePrisma().auditEvent.findMany({
+    where: consented,
+    select: { actor: true, createdAt: true, org: { select: { name: true } } },
+    orderBy: [{ createdAt: "desc" }, { id: "desc" }],
+    take: 50,
+  });
+  return events.map(({ actor, org, createdAt }) => ({
+    email: actor,
+    organization_name: org.name,
+    requested_at: createdAt.toISOString(),
+  }));
 }
 
 export async function requestUsernameReminder(emailRaw: string) {

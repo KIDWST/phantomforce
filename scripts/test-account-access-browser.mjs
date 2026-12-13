@@ -54,8 +54,12 @@ const server = createServer(async (request, response) => {
   if (pathname === '/health') return json(200, { ok: true });
   if (!pathname.startsWith('/app/')) {
     let body = {}; if (!['GET', 'HEAD'].includes(request.method)) { let raw = ''; for await (const chunk of request) raw += chunk; body = JSON.parse(raw || '{}'); }
-    // Only record body keys and result classes, never credentials or tokens.
-    requests.push({ path: pathname, method: request.method, keys: Object.keys(body).sort(), ...(pathname === '/auth/invitations/accept' ? { exactToken: body.token === invitationToken } : {}) });
+    // Record only body keys and fixture checks, never credentials or tokens.
+    requests.push({
+      path: pathname, method: request.method, keys: Object.keys(body).sort(),
+      ...(pathname === '/auth/invitations/accept' ? { exactToken: body.token === invitationToken } : {}),
+      ...(pathname === '/auth/signup' ? { studioPilot: body.signupSource === 'studio-pilot', contactRequested: body.studioPilotContact === true } : {}),
+    });
     const token = String(request.headers.authorization || '').replace(/^Bearer /, ''), current = tokens.get(token);
     if (request.method === 'GET' && pathname === '/sessions') { if (authUnavailableOnce) { authUnavailableOnce = false; return json(200, { auth: { databaseAuthEnabled: false, databaseReachable: false, customerAuthEnabled: false, ownerProductionAuthEnabled: false }, sessions: [] }); } return json(200, { auth: { databaseAuthEnabled: !legacyOnly, customerAuthEnabled: !legacyOnly, ownerProductionAuthEnabled: legacyOnly, productionReady: true, ownerLoginKeyConfigured: true }, sessions: [] }); }
     if (request.method === 'GET' && pathname === '/session') return current ? json(200, { ok: true, session: current }) : json(401, { ok: false });
@@ -98,9 +102,26 @@ const server = createServer(async (request, response) => {
 await new Promise(resolve => server.listen(staticPort, '127.0.0.1', resolve));
 let chrome, cdp;
 const gateReady = `!document.querySelector('[data-gate]').hidden && document.querySelector('[data-auth-access="admin"]') && document.querySelector('[data-auth-form="signin"]')`;
-async function navigate(suffix = '') { const result = await cdp.send('Page.navigate', { url: `${base}/app/index.html${suffix}` }); assert.ok(!result.errorText, `Loopback public-host fixture navigation failed: ${result.errorText}`); await waitFor(cdp, gateReady, 'The public app must render real customer and admin sign-in'); }
+async function navigate(suffix = '', formMode = 'signin') {
+  const result = await cdp.send('Page.navigate', { url: `${base}/app/index.html${suffix}` });
+  assert.ok(!result.errorText, `Loopback public-host fixture navigation failed: ${result.errorText}`);
+  await waitFor(cdp, `!document.querySelector('[data-gate]')?.hidden && document.querySelector('[data-auth-access="admin"]') && document.querySelector('[data-auth-form="${formMode}"]')`, `The public app must render the ${formMode} form`);
+}
 async function selectAccess(kind) { await evaluate(cdp, `document.querySelector('[data-auth-access="${kind}"]').click()`); await waitFor(cdp, `document.querySelector('[data-auth-form="signin"]')`, 'Sign-in form missing after access choice'); }
 async function credentials(identifier, password = 'fixture-password') { await evaluate(cdp, `(function(){const f=document.querySelector('[data-auth-form="signin"]');f.elements.identifier.value=${JSON.stringify(identifier)};f.elements.password.value=${JSON.stringify(password)};f.requestSubmit()})()`); }
+async function submitSignup(username) {
+  await evaluate(cdp, `(() => {
+    const form = document.querySelector('[data-auth-form="signup"]');
+    const username = ${JSON.stringify(username)};
+    form.elements.email.value = username + '@example.invalid';
+    form.elements.username.value = username;
+    form.elements.name.value = 'Fixture customer';
+    form.elements.organizationName.value = 'Fixture customer workspace';
+    form.elements.password.value = 'fixture-password';
+    form.requestSubmit();
+  })()`);
+  await waitFor(cdp, `document.querySelector('[data-auth-form="signin"]') && document.querySelector('.gate-card').textContent.includes('Account created')`, 'Customer signup must finish at sign-in');
+}
 async function code(value) { await evaluate(cdp, `(function(){const f=document.querySelector('[data-auth-form="2fa"]');f.elements.code.value=${JSON.stringify(value)};f.requestSubmit()})()`); }
 async function signedOut() { const before = await evaluate(cdp, 'performance.timeOrigin'); await evaluate(cdp, `document.querySelector('[data-os-menu-btn]').click();document.querySelector('[data-user-menu-action="signout"]').click()`); await waitFor(cdp, `performance.timeOrigin!==${before} && (${gateReady})`, 'Sign out must clear the old document and return to the same app sign-in'); }
 async function identity() { return evaluate(cdp, `(async()=>{const c=await ${coreExpression};return {owner:c.isOwnerOperator(),tokenPresent:Boolean(c.session.token()),sessionPresent:Boolean(c.ctx.session),tenant:c.currentTenantId()}})()`); }
@@ -228,6 +249,11 @@ try {
   await credentials('customer-fixture');
   await waitFor(cdp, `!document.querySelector('[data-phantom]').hidden && document.querySelector('[data-console]')?.dataset.consoleView==='business-dashboard'`, 'Customer entry must retain the scoped business experience');
   assert.equal((await identity()).owner, false); assert.equal((await identity()).tenant, 'occasionally-odd');
+  const activeCustomerSignupCount = signupCount;
+  await cdp.send('Page.navigate', { url: `${base}/app/index.html?start=studio-pilot` });
+  await waitFor(cdp, `location.search.includes('start=studio-pilot') && !document.querySelector('[data-phantom]').hidden && document.querySelector('[data-console]')?.dataset.consoleView==='business-dashboard'`, 'Pilot link must resume an existing customer session');
+  assert.equal((await identity()).tenant, 'occasionally-odd');
+  assert.equal(signupCount, activeCustomerSignupCount);
   await evaluate(cdp, `document.querySelector('[data-os-menu-btn]').click()`);
   assert.equal(await evaluate(cdp, `Boolean(document.querySelector('[data-os-menu-nav="adminos"]') || document.querySelector('[data-os-menu-nav="developer"]'))`), false);
   await evaluate(cdp, `document.querySelector('[data-os-menu-btn]').click()`);
@@ -250,11 +276,48 @@ try {
   await selectAccess('customer');
   await evaluate(cdp, `document.querySelector('[data-auth-mode="signup"]').click()`);
   await waitFor(cdp, `document.querySelector('[data-auth-form="signup"]')`, 'Customer account creation must remain available');
-  await evaluate(cdp, `(function(){const f=document.querySelector('[data-auth-form="signup"]');f.elements.email.value='new-customer@example.invalid';f.elements.username.value='newcustomer';f.elements.name.value='Fixture customer';f.elements.organizationName.value='Fixture customer workspace';f.elements.password.value='fixture-password';f.requestSubmit()})()`);
-  await waitFor(cdp, `document.querySelector('[data-auth-form="signin"]') && document.querySelector('.gate-card').textContent.includes('Account created')`, 'Customer signup must finish as a normal sign-in rather than an admin session');
+  assert.equal(await evaluate(cdp, `Boolean(document.querySelector('[name="studioPilotContact"]'))`), false);
+  await submitSignup('newcustomer');
   assert.equal(signupCount, 1); assert.equal((await identity()).tokenPresent, false);
-  assert.ok(!requests.find(r => r.path === '/auth/signup').keys.some(k => ['role', 'isSuperAdmin', 'canManageAccess'].includes(k)), 'Signup must not request administrator authority');
-  outcomes.push('customer signup stays available and never requests or creates admin authority');
+  const ordinarySignup = requests.find(r => r.path === '/auth/signup');
+  assert.deepEqual(ordinarySignup.keys, ['email', 'name', 'organizationName', 'password', 'username', 'workspaceProfile']);
+  outcomes.push('ordinary signup keeps its existing payload and never creates admin authority');
+
+  const pilotLink = '?start=studio-pilot';
+  await navigate(pilotLink, 'signup');
+  const contactInput = 'document.querySelector(\'[name="studioPilotContact"]\')';
+  assert.deepEqual(await evaluate(cdp, `({checked: ${contactInput}.checked, required: ${contactInput}.required})`), { checked: false, required: false });
+  assert.equal(signupCount, 1, 'The pilot link must never submit an account automatically');
+  await submitSignup('pilot-source-only');
+  const sourceOnlySignup = requests.filter(r => r.path === '/auth/signup').at(-1);
+  assert.equal(sourceOnlySignup.studioPilot, true);
+  assert.equal(sourceOnlySignup.keys.includes('studioPilotContact'), false);
+
+  // Return to the same pilot link with a new document after its successful signup.
+  await navigate();
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+  await navigate(pilotLink, 'signup');
+  assert.ok(await evaluate(cdp, `document.documentElement.scrollWidth <= innerWidth + 2 && ${contactInput}.getBoundingClientRect().width === 18`), 'Pilot signup and native checkbox must fit a phone');
+  await evaluate(cdp, `${contactInput}.closest('label').click()`);
+  assert.equal(await evaluate(cdp, `${contactInput}.checked`), true);
+  await submitSignup('pilot-contact-requested');
+  const optedInSignup = requests.filter(r => r.path === '/auth/signup').at(-1);
+  assert.equal(optedInSignup.studioPilot, true);
+  assert.equal(optedInSignup.contactRequested, true);
+  assert.equal(signupCount, 3);
+  assert.equal((await identity()).tokenPresent, false);
+  await cdp.send('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
+  outcomes.push('pilot source is attributed only after signup and setup contact requires explicit opt-in');
+
+  await navigate('?start=Studio-pilot');
+  await navigate('?start=studio-pilot&start=studio-pilot');
+  await navigate(`${pilotLink}&access=admin`);
+  assert.match(await evaluate(cdp, `document.querySelector('.gate-card h1').textContent`), /Admin sign-in/i);
+  await navigate(`${pilotLink}#invite_token=${invitationToken}`, 'invite');
+  await navigate();
+  await navigate(`${pilotLink}#reset_token=${'R'.repeat(43)}`, 'reset-pass');
+  assert.equal(signupCount, 3);
+  outcomes.push('pilot entry respects exact query, explicit admin intent, invitation and password recovery');
 
   await navigate('?access=admin&session=admin');
   assert.match(await evaluate(cdp, `document.querySelector('.gate-card h1').textContent`), /Admin sign-in/i);
@@ -271,6 +334,8 @@ try {
   outcomes.push('temporarily unavailable account configuration refreshes and recovers without granting a session');
 
   legacyOnly = true;
+  await navigate(pilotLink);
+  assert.equal(await evaluate(cdp, `Boolean(document.querySelector('[data-auth-mode="signup"]'))`), false);
   await navigate('?access=admin');
   await credentials('owner@example.invalid');
   await waitFor(cdp, `!document.querySelector('[data-phantom]').hidden && document.querySelector('[data-console]')?.dataset.consoleView==='dashboard'`, 'An explicitly advertised owner-production lane must remain usable when database sign-in is unavailable');

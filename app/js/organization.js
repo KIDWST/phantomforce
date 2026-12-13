@@ -9,8 +9,8 @@
  * to a local mock.
  */
 
-import { currentTenantId, ctx, session, isAdmin, isOwnerOperator } from "./store.js?v=phantom-live-20261212-307";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261212-307";
+import { currentTenantId, ctx, session, isAdmin, isOwnerOperator } from "./store.js?v=phantom-live-20261212-308";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261212-308";
 
 /* Owner/admin only — legacy local-admin sessions (isAdmin/isOwnerOperator)
    and real database org sessions (canManageActiveOrg) both count. */
@@ -301,6 +301,7 @@ export function renderOrganizationPanel(el, opts = {}) {
   const view = { scope, epoch: dataEpoch, orgId: orgState.org?.id || "" }; panels.set(el, view);
   const esc = opts.esc || ((value) => String(value ?? "").replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c])));
   const canManage = knownManager() && !orgState.busy;
+  const canViewStudioPilot = () => ctx.session?.database === true && ctx.session?.isSuperAdmin === true;
   if (!knownManager() || orgState.invitationReceipt && Date.parse(orgState.invitationReceipt.expiresAt) <= Date.now()) clearInvitationReceipt();
   const canManageConfiguration = knownConfigManager() && !orgState.busy;
   if (!orgState.loaded && !orgState.loading) {
@@ -360,10 +361,48 @@ export function renderOrganizationPanel(el, opts = {}) {
       <h4>Role access</h4>
       <p class="set-note">Control which PhantomForce modules each organization role can open.</p>
       ${matrixMarkup(esc, canManageConfiguration)}
-    </div>`;
+    </div>
+    ${canViewStudioPilot() ? `
+    <div class="set-section">
+      <h4>Studio pilot</h4>
+      <button class="btn btn-quiet" type="button" data-studio-pilot-load>Check pilot signups</button>
+      <p class="set-note" data-studio-pilot-status role="status"></p>
+      <ul data-studio-pilot-contacts hidden></ul>
+    </div>` : ""}`;
 
   const viewCurrent = () => current(scope) && panels.get(el) === view && el.isConnected && dataEpoch === view.epoch && (orgState.org?.id || "") === view.orgId;
   const rerender = () => { if (current(scope) && panels.get(el)?.scope === scope && el.isConnected) renderOrganizationPanel(el, opts); };
+  const pilotButton = el.querySelector("[data-studio-pilot-load]");
+  pilotButton?.addEventListener("click", async () => {
+    const allowed = () => viewCurrent() && canViewStudioPilot();
+    if (!allowed()) return;
+    const status = el.querySelector("[data-studio-pilot-status]");
+    const contacts = el.querySelector("[data-studio-pilot-contacts]");
+    pilotButton.disabled = true;
+    contacts.replaceChildren();
+    contacts.hidden = true;
+    status.textContent = "Checking pilot signups…";
+    try {
+      const [cohort, { requests }] = await Promise.all([
+        api(scope, "/admin/studio-pilot/cohort"),
+        api(scope, "/admin/studio-pilot/contact-requests"),
+      ]);
+      if (!allowed()) return;
+      const trials = `${cohort.signup_count} trial ${cohort.signup_count === 1 ? "signup" : "signups"}`;
+      const optIns = `${cohort.contact_request_count} ${cohort.contact_request_count === 1 ? "request" : "requests"} for setup help`;
+      status.textContent = `Last ${cohort.window_days} days · ${trials} · ${optIns}`;
+      for (const contact of requests) {
+        const item = document.createElement("li");
+        item.textContent = `${contact.organization_name} · ${contact.email} · ${new Date(contact.requested_at).toLocaleDateString()}`;
+        contacts.append(item);
+      }
+      contacts.hidden = requests.length === 0;
+    } catch {
+      if (allowed()) status.textContent = "Pilot signups are unavailable. Try again.";
+    } finally {
+      if (allowed()) pilotButton.disabled = false;
+    }
+  });
   el.querySelector("[data-org-retry]")?.addEventListener("click", () => {
     if (!current(scope) || panels.get(el) !== view) return;
     orgState.loaded = false; orgState.error = "";

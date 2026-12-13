@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - Studio pilot signup (build308).** The public studio pilot leads to a Basic trial. Organization settings shows pilot signup counts and explicit setup requests to verified platform admins.
+
 - **December 12, 2026 - Stripe webhook delivery.** The canonical app gateway forwards only the dedicated Stripe webhook POST to native signature verification, preserving its raw request body. The app registers raw capture before the webhook. Workspace owners and administrators can open Checkout or billing recovery after trial expiry. Verified payment events remain the authority for paid access.
 
 - **December 12, 2026 - One-click Studio summary (build307).** AI summary flips the card and starts analysis. Reopening the same report reuses its result. If a report is refreshing when the card opens, analysis starts once the current report is ready.
