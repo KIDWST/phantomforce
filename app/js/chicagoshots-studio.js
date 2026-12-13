@@ -1,7 +1,7 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261212-317";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261212-317";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261212-317";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261212-317";
+import { currentWs, session } from "./store.js?v=phantom-live-20261212-318";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261212-318";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261212-318";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261212-318";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;

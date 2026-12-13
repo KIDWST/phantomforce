@@ -6,6 +6,7 @@ import { existsSync,mkdirSync,readFileSync,writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { inflateRawSync } from 'node:zlib';
 const root=fileURLToPath(new URL('../',import.meta.url)),artifacts=path.join(root,'tmp/money-ledger-state',new Date().toISOString().replace(/[:.]/g,'-'));mkdirSync(artifacts,{recursive:true});
 const chromePath=[process.env.CHROME_PATH,'C:/Program Files/Google/Chrome/Application/chrome.exe','/usr/bin/chromium'].filter(Boolean).find(existsSync);assert.ok(chromePath);
 const token=readFileSync(path.join(root,'app/js/workspaces.js'),'utf8').match(/store\.js\?v=([^"]+)/u)[1],tenant='client-chicagoshots',calls=[],blocked=[],errors=[],pause=ms=>new Promise(r=>setTimeout(r,ms));
@@ -190,6 +191,28 @@ const receiptForm="document.querySelector('[data-finance-receipt-form]')";
 const transactionReceiptButton=(action,id)=>`document.querySelector('[data-act="${action}"][data-id="${id}"]')`;
 const receiptDownload=id=>`document.querySelector('[data-finance-receipt-download="${id}"]')`;
 const invoiceReceiptDownload=id=>`document.querySelector('[data-invoice-payment-receipt-download="${id}"]')`;
+const exportDialog="document.querySelector('[data-accounting-export-dialog]')";
+const exportForm="document.querySelector('[data-accounting-export-form]')";
+const exportButton="document.querySelector('[data-act=accounting-export]')";
+const setExportRange=(from,through)=>evaluate(`
+  for(const [name,value] of Object.entries(${JSON.stringify({from,through})})){
+    const field=${exportForm}.elements[name];field.value=value;field.dispatchEvent(new Event('input',{bubbles:true}));
+  }`);
+function zipMembers(content){
+ const bytes=Buffer.from(content,'base64'),members=new Map();
+ let offset=0;
+ while(bytes.readUInt32LE(offset)===0x04034b50){
+  const method=bytes.readUInt16LE(offset+8),size=bytes.readUInt32LE(offset+18);
+  const start=offset+30,nameLength=bytes.readUInt16LE(offset+26),extraLength=bytes.readUInt16LE(offset+28);
+  const name=bytes.toString('utf8',start,start+nameLength),fileStart=start+nameLength+extraLength;
+  const entry=bytes.subarray(fileStart,fileStart+size);
+  assert.ok(!members.has(name)&&[0,8].includes(method),'Expected unique stored or deflated ZIP entries');
+  members.set(name,method===8?inflateRawSync(entry):entry);
+  offset=fileStart+size;
+ }
+ assert.equal(bytes.readUInt32LE(offset),0x02014b50,'ZIP includes a central directory after the member data');
+ return members;
+}
 async function visit(width=390){await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/qa'});await until("!!document.querySelector('.finance-shell')");}
 async function screenshot(name){check(await evaluate('document.documentElement.scrollWidth<=innerWidth+1'),name+' fits width');const shot=await cdp.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:true});writeFileSync(path.join(artifacts,name+'.png'),Buffer.from(shot.data,'base64'));}
 async function submit(){await evaluate("const f=document.querySelector('[data-finance-form]');for(const[k,v]of Object.entries({description:'Exact draft & equipment',amount:'123.45',account:'Production account'})){f.elements[k].value=v;f.elements[k].dispatchEvent(new Event('input',{bubbles:true}));}f.requestSubmit()");}
@@ -526,6 +549,114 @@ try{
  check(detach.length===1&&detach[0].body.attachment===null&&!secondPayment.receipt.attachment&&
    secondPayment.receipt.reference===revisedReference&&secondPayment.amountMinor===originalCash&&secondPayment.invoiceMatch.id===originalMatch,
    'Explicit attachment removal keeps the receipt reference and match while removing the stored file');
+
+ const exportFrom='2026-11-05',exportThrough='2026-11-10',exportPaymentId='00000000-0000-4000-8000-000000000910';
+ const exportReceiptId='00000000-0000-4000-8000-000000000911',expenseReceiptId='00000000-0000-4000-8000-000000000912';
+ const linkedInvoice={...invoice(101),status:'sent',issueDate:'2026-10-28',issuedOn:'2026-10-29'};
+ const inRangeInvoice={...invoice(102,'EUR'),status:'sent',issueDate:'2026-10-30',issuedOn:exportFrom};
+ const voidInvoice={...invoice(104),status:'void',issueDate:exportFrom,issuedOn:exportThrough};
+ const excludedInvoices=[
+   {...invoice(103),status:'sent',issueDate:exportFrom},
+   {...invoice(105),status:'sent',issueDate:exportFrom,issuedOn:'2026-11-11'},
+   {...invoice(106),tenantId:otherTenant,status:'sent',issueDate:exportFrom,issuedOn:exportThrough},
+ ];
+ await until(`!!${exportButton}`);
+ check(await evaluate("!document.querySelector('.finance-table').textContent.includes('Export payment at period end')"),
+   'Export fixture starts with an Accounting view that predates the saved export rows');
+ rows.push(
+   paymentRow(exportPaymentId,'Export payment at period end',{date:exportThrough,
+     invoiceMatch:{id:randomUUID(),invoiceId:linkedInvoice.id,matchedAt:'2026-11-10T18:00:00.000Z',matchedBy:'synthetic'},
+     receipt:{id:exportReceiptId,reference:'Export payment proof',url:null,attachment:receiptMetadata,savedAt:'2026-11-10T18:30:00.000Z',savedBy:'synthetic'}}),
+   paymentRow('export-eur-start','Export rental at period start',{date:exportFrom,amountMinor:-2050,currency:'EUR',category:'Equipment',
+     receipt:{id:expenseReceiptId,reference:'Export rental proof',url:null,attachment:receiptMetadata,savedAt:'2026-11-05T18:30:00.000Z',savedBy:'synthetic'}}),
+   paymentRow('export-excluded-before','Export excluded earlier row',{date:'2026-11-04'}),
+   paymentRow('export-excluded-after','Export excluded later row',{date:'2026-11-11'}),
+   paymentRow('export-excluded-test','Export excluded test row',{date:exportFrom,testMode:true}),
+   paymentRow('export-excluded-void','Export excluded void row',{date:exportThrough,voidedAt:'2026-11-10T19:00:00.000Z'}),
+   paymentRow('export-excluded-foreign','Export excluded cross-business row',{date:exportThrough,tenantId:otherTenant}),
+ );
+ const rowsBeforeExport=structuredClone(rows);
+ receiptFiles.set(exportPaymentId,receiptBytes);
+ receiptFiles.set('export-eur-start',receiptBytes);
+ invoices.push(linkedInvoice,inRangeInvoice,voidInvoice,...excludedInvoices);
+ version++;invoiceVersion++;
+ await evaluate(`${exportButton}.click()`);
+ await until(`!!${exportDialog}`);
+ check(await evaluate(`(() => {
+   const date=Object.fromEntries(new Intl.DateTimeFormat('en-CA',{timeZone:'America/Chicago',year:'numeric',month:'2-digit',day:'2-digit'})
+     .formatToParts().map(part=>[part.type,part.value]));
+   const form=${exportForm};
+   return form.elements.from.value===date.year+'-'+date.month+'-01'&&
+     form.elements.through.value===date.year+'-'+date.month+'-'+date.day;
+ })()`),'Date-range dialog defaults to the current Chicago month through today');
+ const invalidRangeStart=calls.length;
+ await setExportRange(exportThrough,exportFrom);
+ await evaluate(`${exportForm}.requestSubmit()`);
+ check(await evaluate(`${exportForm}.elements.through.getAttribute('aria-invalid')==='true'`)&&calls.length===invalidRangeStart,
+   'A reversed date range is rejected in the dialog before a saved-record read');
+ await setExportRange(exportFrom,exportThrough);
+ const exportStart=calls.length,exportReadStart=receiptFileReads.length,exportDownloadStart=await evaluate("qa.receiptDownloads.length");
+ invoiceMode='error';
+ await evaluate(`${exportForm}.requestSubmit()`);
+ await until("Boolean(document.querySelector('[data-accounting-export-error]')?.textContent.trim())");
+ check(await evaluate(`qa.receiptDownloads.length===${exportDownloadStart}&&
+   ${exportForm}.elements.from.value==='${exportFrom}'&&${exportForm}.elements.through.value==='${exportThrough}'`),
+   'A failed authoritative invoice read preserves the chosen dates and does not start a partial ZIP');
+ invoiceMode='ready';
+ await evaluate(`${exportForm}.requestSubmit()`);
+ await until(`qa.receiptDownloads.length===${exportDownloadStart+1}`);
+ const zip=await evaluate("qa.receiptDownloads.at(-1)"),members=zipMembers(zip.content);
+ check(zip.type==='application/zip'&&zip.name.endsWith('.zip')&&zip.name.includes(exportFrom)&&zip.name.includes(exportThrough)&&
+   members.size===4&&members.has('transactions.csv')&&members.has('invoices.csv'),
+   'A successful retry produces one ZIP with both CSV files and both saved receipts');
+ const transactionCsv=members.get('transactions.csv').toString('utf8');
+ const invoiceCsv=members.get('invoices.csv').toString('utf8');
+ const transactionLines=transactionCsv.split(/\r?\n/u),invoiceLines=invoiceCsv.split(/\r?\n/u).filter(Boolean);
+ const paymentLine=transactionLines.find(line=>line.includes(exportPaymentId));
+ const expenseLine=transactionLines.find(line=>line.includes('export-eur-start'));
+ const receiptNames=[...members.keys()].filter(name=>name.startsWith('receipts/'));
+ const paymentFile=receiptNames.find(name=>paymentLine?.includes(name));
+ const expenseFile=receiptNames.find(name=>expenseLine?.includes(name));
+ check(paymentLine?.includes(linkedInvoice.id)&&paymentLine.includes('USD')&&paymentLine.includes(exportThrough)&&
+   expenseLine?.includes('EUR')&&expenseLine.includes(exportFrom)&&
+   paymentFile!==expenseFile&&members.get(paymentFile)?.equals(receiptBytes)&&members.get(expenseFile)?.equals(receiptBytes)&&
+   !transactionCsv.includes('export-excluded-'),
+   'Transactions covers both dates and currencies, carries the linked invoice and separate receipt files, and excludes void, test, foreign and out-of-range rows');
+ check(invoiceCsv.includes(linkedInvoice.id)&&invoiceCsv.includes(inRangeInvoice.id)&&
+   invoiceLines.find(line=>line.includes(voidInvoice.id))?.includes(',"void",')&&
+   excludedInvoices.every(row=>!invoiceCsv.includes(row.id))&&invoiceLines.length===4,
+   'Invoices includes the linked out-of-range invoice and actual in-range issues with their saved status, and excludes foreign and document-date-only invoices');
+ const exportReads=calls.slice(exportStart);
+ check(exportReads.filter(call=>call.path==='/api/finance/ledger'&&call.tenant===tenant).length>=2&&
+   exportReads.filter(call=>call.path==='/api/invoices'&&call.tenant===tenant).length>=2&&
+   JSON.stringify(receiptFileReads.slice(exportReadStart))===JSON.stringify([
+     {id:'export-eur-start',tenant,receiptId:expenseReceiptId,authorized:true},
+     {id:exportPaymentId,tenant,receiptId:exportReceiptId,authorized:true},
+   ])&&mutableCalls(exportStart).length===0&&JSON.stringify(rows)===JSON.stringify(rowsBeforeExport),
+   'Export reads authoritative invoice and ledger data again, fetches only the current receipts, and makes no writes');
+
+ if(await evaluate(`Boolean(${exportDialog})`)){
+  await evaluate("document.querySelector('[data-accounting-export-cancel]')?.click()");
+ }
+ await evaluate(`${exportButton}.click()`);
+ await until(`!!${exportForm}`);
+ await setExportRange(exportFrom,exportThrough);
+ await evaluate(`qa.staleExportForm=${exportForm}`);
+ holdReceiptFile=true;
+ await evaluate(`${exportForm}.requestSubmit()`);
+ for(let i=0;i<100&&!releaseReceiptFile;i++)await pause(20);
+ check(typeof releaseReceiptFile==='function','Fixture holds export receipt data across a business switch');
+ const switchReadCount=receiptFileReads.length;
+ await evaluate(`window.dispatchEvent(new Event('pf:business-switch-start'));qa.tenant='${otherTenant}';qa.identity='export-other-owner';qa.mount()`);await ready();
+ releaseReceiptFile();releaseReceiptFile=null;
+ await evaluate("qa.staleExportForm.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}));");
+ await pause(100);
+ check(await evaluate(`qa.receiptDownloads.length===${exportDownloadStart+1}&&!${exportDialog}`)&&
+   receiptFileReads.length===switchReadCount&&mutableCalls(exportStart).length===0,
+   'Switching businesses discards an in-progress ZIP and the stale form cannot restart it');
+ await evaluate(`qa.tenant='${tenant}';qa.identity='export-reader';qa.role='member';qa.mount()`);await ready();
+ check(await evaluate(`!${exportButton}&&!${exportDialog}`),
+   'A read-only session has no private export action');
 
  check(blocked.length===0&&errors.length===0,'No external requests or execution errors');console.log(JSON.stringify({ok:true,checks,artifacts,syntheticOnly:true,providerRequests:0,realLedgerWrites:0,payments:0}));
 }catch(error){if(cdp)try{await screenshot('failure');}catch{}throw error;}finally{releaseReceiptFile?.();cdp?.close();browser?.kill();server.close();}

@@ -1,4 +1,4 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261212-317";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261212-318";
 
 const authHeaders = (json = false) => {
   const token = session.token();
@@ -27,8 +27,16 @@ export function financeTenantQuery() {
   return `tenant_id=${encodeURIComponent(currentTenantId())}`;
 }
 
-export async function loadFinanceLedger() {
-  return api(`/api/finance/ledger?${financeTenantQuery()}`);
+function privateFinanceRead(signal, timeout = 25000) {
+  const deadline = AbortSignal.timeout(timeout);
+  return {
+    cache: "no-store", redirect: "error", referrerPolicy: "no-referrer",
+    signal: signal ? AbortSignal.any([signal, deadline]) : deadline,
+  };
+}
+
+export async function loadFinanceLedger({ signal } = {}) {
+  return api(`/api/finance/ledger?${financeTenantQuery()}`, privateFinanceRead(signal));
 }
 
 export async function createFinanceTransaction(transaction) {
@@ -109,13 +117,13 @@ export async function encodeFinanceReceiptFile(file) {
   };
 }
 
-export async function readFinanceReceiptFile(transactionId, receipt, tenant) {
+export async function readFinanceReceiptFile(transactionId, receipt, tenant, { signal } = {}) {
   const metadata = financeReceiptAttachmentView(receipt?.attachment);
   if (!metadata || tenant !== currentTenantId()) throw new Error("This receipt is unavailable in the current workspace.");
   const query = new URLSearchParams({ tenant_id: tenant, receipt_id: receipt.id });
   const response = await fetch(
     "/api/finance/transactions/" + encodeURIComponent(transactionId) + "/receipt/file?" + query,
-    { cache: "no-store", redirect: "error", signal: AbortSignal.timeout(25000), headers: authHeaders() },
+    { ...privateFinanceRead(signal), headers: authHeaders() },
   );
   if (!response.ok) {
     const payload = await response.json().catch(() => null);
@@ -174,8 +182,8 @@ export async function voidFinanceLedgerTransaction(transactionId) {
 }
 
 /* ---- Invoices ---- */
-export async function loadInvoices() {
-  return api(`/api/invoices?${financeTenantQuery()}`);
+export async function loadInvoices({ signal } = {}) {
+  return api(`/api/invoices?${financeTenantQuery()}`, privateFinanceRead(signal, 15000));
 }
 export async function createInvoiceOnServer(invoice, { idempotencyKey, signal } = {}) {
   const tenant = currentTenantId();

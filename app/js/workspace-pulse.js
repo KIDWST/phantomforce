@@ -1,9 +1,9 @@
 /* Daily orientation from existing scoped metadata. This surface never starts
  * consent, syncs a provider, changes setup, or fetches message content. */
-import { createChannelReadinessClient } from './channel-readiness.js?v=phantom-live-20261212-317';
-import { createWebsiteSourceClient } from './website-source-client.js?v=phantom-live-20261212-317';
-import { createIntakeWorkflowClient } from './intake-workflow-client.js?v=phantom-live-20261212-317';
-import { summarizeWorkspacePulse } from './workspace-pulse-state.js?v=phantom-live-20261212-317';
+import { createChannelReadinessClient } from './channel-readiness.js?v=phantom-live-20261212-318';
+import { createWebsiteSourceClient } from './website-source-client.js?v=phantom-live-20261212-318';
+import { createIntakeWorkflowClient } from './intake-workflow-client.js?v=phantom-live-20261212-318';
+import { summarizeWorkspacePulse } from './workspace-pulse-state.js?v=phantom-live-20261212-318';
 
 const mounted = new WeakMap();
 const esc = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);

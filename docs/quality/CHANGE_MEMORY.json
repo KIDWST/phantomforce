@@ -4,6 +4,30 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "private-accounting-date-range-archive",
+      "status": "active",
+      "title": "Export date-range accounting records and their private receipt files",
+      "ownerDecision": "Keep a business's transactions, invoice evidence, and uploaded receipt files together so the owner can preserve or review the books for a period.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "function startAccountingExport[\\s\\S]*loadFinanceLedger\\(\\{ signal \\}\\)[\\s\\S]*loadInvoices\\(\\{ signal \\}\\)[\\s\\S]*planAccountingExport[\\s\\S]*readFinanceReceiptFile[\\s\\S]*buildStoredZip",
+          "description": "Accounting exports fresh scoped records and reads every matching receipt through the protected current-file API."
+        },
+        {
+          "file": "app/js/accounting-export.js",
+          "pattern": "within\\(row\\.date, from, through\\)[\\s\\S]*csvEntry\\(\\\"transactions\\.csv\\\"[\\s\\S]*csvEntry\\(\\\"invoices\\.csv\\\"",
+          "description": "The archive includes the requested dates and both CSV reports."
+        },
+        {
+          "file": "app/js/accounting-export-dialog.js",
+          "pattern": "onProgress\\(message\\)[\\s\\S]*if \\(!current\\(\\)\\) return;[\\s\\S]*ZIP download started",
+          "description": "The export only reports a download after its current workspace remains verified."
+        }
+      ],
+      "forbiddenPatterns": []
+    },
+    {
       "id": "chicagoshots-private-receipt-files",
       "status": "active",
       "title": "Attach and retrieve private receipt files from saved financial records",

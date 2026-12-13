@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 12, 2026 - Date-range Accounting ZIP (build318).** Workspace owners and admins can download scoped transactions, issued and linked invoices, and original saved receipt files in one ZIP. The default period runs from the first of the month through today in Chicago.
+
 - **December 12, 2026 - Private receipt files (build317).** Accounting attaches PDF, JPEG, PNG, and WebP files to saved transactions. Workspace owners and administrators can retrieve the current receipt directly from the transaction, its matched invoice, or the linked ChicagoShots client history.
 
 - **December 12, 2026 - Studio pilot trial usage (build310).** The private pilot report counts original intake submissions with approved reviews and handled follow-ups in fully observed trials. It reports coverage, deduplicates retries, and uses a distinct original and later UTC date for repeat use.

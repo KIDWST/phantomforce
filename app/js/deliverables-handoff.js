@@ -1,3 +1,5 @@
+import { buildStoredZip } from "./zip-store.js?v=phantom-live-20261212-318";
+
 /* Actual-file handoff only. Metricool's existing mcp:read grant is never used
  * for upload/scheduling. No public media link or publishing job is created. */
 export const DELIVERABLE_HANDOFF_LIMITS = Object.freeze({ files: 50, fileBytes: 64 * 1024 * 1024, packageBytes: 200 * 1024 * 1024 });
@@ -37,24 +39,17 @@ export function parseDeliverableDataUrl(value) {
   if (declared !== mimeType) throw problem('File contents do not match the saved media type. Re-export the original.');
   return { bytes, mimeType, extension: MIME[mimeType] };
 }
-const crcTable = Uint32Array.from({ length: 256 }, (_, n) => { for (let bit = 0; bit < 8; bit++) n = n & 1 ? 0xedb88320 ^ n >>> 1 : n >>> 1; return n >>> 0; });
-function crc32(bytes) { let crc = 0xffffffff; for (const byte of bytes) crc = crcTable[(crc ^ byte) & 255] ^ crc >>> 8; return (crc ^ 0xffffffff) >>> 0; }
-/** ZIP STORE preserves the exact file bytes and MIME-derived extensions. No
- * third-party library, recompression, transcoding or upload is involved. */
+/** ZIP STORE preserves the exact file bytes and MIME-derived extensions. */
 export function buildDeliverablesZip(entries) {
-  if (!Array.isArray(entries) || !entries.length || entries.length > 52) throw problem('The download package is invalid.');
-  const parts = [], central = [], names = new Set(); let offset = 0, total = 0;
+  if (!Array.isArray(entries) || !entries.length || entries.length > 52) throw problem("The download package is invalid.");
+  let total = 0;
   for (const entry of entries) {
-    if (!(entry.bytes instanceof Uint8Array) || typeof entry.name !== 'string' || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/u.test(entry.name) || names.has(entry.name)) throw problem('A package filename or file is invalid.');
-    names.add(entry.name); total += entry.bytes.length; if (total > DELIVERABLE_HANDOFF_LIMITS.packageBytes + 1024 * 1024) throw problem('The package exceeds 200 MB. Select a smaller batch.');
-    const name = new TextEncoder().encode(entry.name), crc = crc32(entry.bytes), local = new Uint8Array(30), l = new DataView(local.buffer);
-    l.setUint32(0, 0x04034b50, true); l.setUint16(4, 20, true); l.setUint16(6, 0x0800, true); l.setUint16(12, 33, true); l.setUint32(14, crc, true); l.setUint32(18, entry.bytes.length, true); l.setUint32(22, entry.bytes.length, true); l.setUint16(26, name.length, true);
-    const header = new Uint8Array(46), c = new DataView(header.buffer); c.setUint32(0, 0x02014b50, true); c.setUint16(4, 20, true); c.setUint16(6, 20, true); c.setUint16(8, 0x0800, true); c.setUint16(14, 33, true); c.setUint32(16, crc, true); c.setUint32(20, entry.bytes.length, true); c.setUint32(24, entry.bytes.length, true); c.setUint16(28, name.length, true); c.setUint32(42, offset, true);
-    parts.push(local, name, entry.bytes); central.push(header, name); offset += local.length + name.length + entry.bytes.length;
+    if (!(entry?.bytes instanceof Uint8Array) || typeof entry.name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/u.test(entry.name)) throw problem("A package filename or file is invalid.");
+    total += entry.bytes.length;
+    if (total > DELIVERABLE_HANDOFF_LIMITS.packageBytes + 1024 * 1024) throw problem("The package exceeds 200 MB. Select a smaller batch.");
   }
-  const size = central.reduce((sum, part) => sum + part.length, 0), end = new Uint8Array(22), e = new DataView(end.buffer);
-  e.setUint32(0, 0x06054b50, true); e.setUint16(8, entries.length, true); e.setUint16(10, entries.length, true); e.setUint32(12, size, true); e.setUint32(16, offset, true);
-  return new Blob([...parts, ...central, end], { type: 'application/zip' });
+  try { return buildStoredZip(entries); }
+  catch { throw problem("A package filename or file is invalid."); }
 }
 export function createDeliverablesHandoff({ tenantId, getTenant, getToken, getSessionId = () => '', getIdentity = () => null, isActive = () => true, getAssets, getDisplayUrl = asset => asset.url || '', fetcher = globalThis.fetch, eventTarget = globalThis.window, onChange = () => {}, now = Date.now }) {
   const captured = { tenantId, token: getToken(), sessionId: getSessionId(), identity: getIdentity() }; let disposed = false, working = false, rows = [], epoch = 0;
