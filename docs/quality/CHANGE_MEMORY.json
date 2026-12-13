@@ -301,7 +301,7 @@
       "requiredPatterns": [
         {
           "file": "app/js/workspaces.js",
-          "pattern": "function startAccountingExport[\\s\\S]*loadFinanceLedger\\(\\{ signal \\}\\)[\\s\\S]*loadInvoices\\(\\{ signal \\}\\)[\\s\\S]*planAccountingExport[\\s\\S]*readFinanceReceiptFile[\\s\\S]*buildStoredZip",
+          "pattern": "function mountAccountingArchive[\\s\\S]*await loadRecords[\\s\\S]*planAccountingExport[\\s\\S]*readFinanceReceiptFile[\\s\\S]*buildStoredZip[\\s\\S]*function startAccountingExport[\\s\\S]*mountAccountingArchive\\([\\s\\S]*loadFinanceLedger\\(\\{ signal \\}\\)[\\s\\S]*loadInvoices\\(\\{ signal \\}\\)",
           "description": "Accounting exports fresh scoped records and reads every matching receipt through the protected current-file API."
         },
         {
@@ -313,6 +313,30 @@
           "file": "app/js/accounting-export-dialog.js",
           "pattern": "onProgress\\(message\\)[\\s\\S]*if \\(!current\\(\\)\\) return;[\\s\\S]*ZIP download started",
           "description": "The export only reports a download after its current workspace remains verified."
+        }
+      ],
+      "forbiddenPatterns": []
+    },
+    {
+      "id": "chicagoshots-job-accounting-archive",
+      "status": "active",
+      "title": "Download one saved ChicagoShots job with linked accounting records",
+      "ownerDecision": "Keep invoices, costs and original receipts together with the ChicagoShots job they support.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/project-finance.js",
+          "pattern": "data-project-finance-export[\\s\\S]*onExport[\\s\\S]*isCurrent",
+          "description": "The saved project opens its private Accounting ZIP dialog."
+        },
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "function openProjectAccountingExport[\\s\\S]*evidence\\.project\\?\\.id !== project\\.id[\\s\\S]*current\\.export_revision !== evidence\\.export_revision",
+          "description": "The job download verifies exact scope and rechecks revision before writing the ZIP."
+        },
+        {
+          "file": "server/src/index.ts",
+          "pattern": "/api/business-workspaces/chicagoshots/projects/:projectId/accounting-export[\\s\\S]*private, no-store[\\s\\S]*businessCanManage\\(session, tenantId\\)[\\s\\S]*readChicagoShotsProjectAccountingExport",
+          "description": "The source is private and scoped to current authorized ChicagoShots managers."
         }
       ],
       "forbiddenPatterns": []

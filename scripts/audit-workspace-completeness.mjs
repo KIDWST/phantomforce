@@ -54,6 +54,22 @@ const jobFinanceReportRows={
 };
 let jobFinanceLedgerMissing=false,jobFinanceReportStatus=0;
 const jobFinanceIssueDate='2026-12-05', jobFinanceDueDate='2026-12-19';
+const jobArchivePath='/api/business-workspaces/chicagoshots/projects/'+jobFinanceProjectId+'/accounting-export';
+const jobArchiveProjectTitle='Synthetic tournament project';
+const jobArchiveToday='2026-12-12',jobArchiveAsOf='2026-12-13T05:30:00.000Z',jobArchivePaymentDate='2026-12-07';
+const jobArchiveExpense='synthetic-job-expense',jobArchivePayment='synthetic-job-payment';
+const jobArchiveReceiptId='00000000-0000-4000-8000-000000000180';
+const jobArchiveReceiptPath='/api/finance/transactions/'+jobArchiveExpense+'/receipt/file';
+const jobArchiveReceiptBytes=Buffer.from('%PDF-1.7\nExact synthetic job receipt.\n%%EOF\n','utf8');
+const jobArchiveReceipt={
+  id:jobArchiveReceiptId,reference:'Synthetic rental receipt',
+  attachment:{fileName:'Field rental receipt.pdf',mediaType:'application/pdf',byteLength:jobArchiveReceiptBytes.length,
+    sha256:createHash('sha256').update(jobArchiveReceiptBytes).digest('hex')},
+};
+const jobArchiveReceiptMember='receipts/0001-'+jobArchiveReceiptId+'.pdf';
+let jobArchiveFault=0,jobArchiveCorruptReceipt=false,jobArchiveChangeOnReceipt=false,jobArchiveRevision=1;
+const jobArchiveAmount=()=>jobArchiveRevision===1?3500:3600;
+
 const jobDraftInvoiceId='synthetic-draft-106', jobDraftInvoiceNumber='INV-DRAFT-106';
 const jobDraftIssueDate='2026-12-06', jobDraftDueDate='2026-12-20', jobDraftTotalMinor=23500;
 const jobDraftClient='Synthetic camera company';
@@ -291,6 +307,39 @@ const server=createServer((req,res)=>{
        currency:'USD',amountMinor:3500}]},
    });
  }
+
+ if(operatingOverview&&u.pathname===jobArchivePath){
+   entry.scopedJobArchiveRead=scope===scopes[0]&&tenant===workflowTenant&&
+     req.headers['x-phantomforce-business']===workflowTenant&&req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner';
+   entry.jobArchiveRevision=jobArchiveRevision;
+   if(!entry.scopedJobArchiveRead||jobArchiveFault)return json(jobArchiveFault||403,{ok:false,error:'synthetic_job_archive_unavailable'});
+   const row={tenantId:tenant,account:'Production account',currency:'USD',source:'manual',
+     reconciliationStatus:'unreconciled',testMode:false,voidedAt:null};
+   return ok({ok:true,tenant_id:tenant,project:{id:jobFinanceProjectId,title:jobArchiveProjectTitle},
+     export_revision:createHash('sha256').update(String(jobArchiveRevision)).digest('hex'),as_of:jobArchiveAsOf,today:jobArchiveToday,
+     document:{schemaVersion:1,tenantId:tenant,transactions:[
+       {...row,id:jobArchiveExpense,date:jobFinanceIssueDate,description:'Field rental',category:'Equipment',
+         amountMinor:-jobArchiveAmount(),projectId:jobFinanceProjectId,projectTitle:jobArchiveProjectTitle,
+         clientContactId:workflowClientId,receipt:jobArchiveReceipt},
+       {...row,id:jobArchivePayment,date:jobArchivePaymentDate,description:'Client payment',category:'Service income',
+         amountMinor:5000,invoiceMatch:{id:'synthetic-job-match',invoiceId:jobFinanceInvoiceId,
+           matchedAt:'2026-12-07T17:00:00.000Z',matchedBy:'synthetic'}},
+     ]},
+     invoices:[{id:jobFinanceInvoiceId,tenantId:tenant,projectId:jobFinanceProjectId,number:'INV-JOB-105',status:'sent',
+       clientName:'Synthetic camera client',issueDate:jobFinanceIssueDate,issuedOn:jobFinanceIssueDate,dueDate:jobFinanceDueDate,
+       currency:'USD',totalMinor:9700}]});
+ }
+ if(operatingOverview&&u.pathname===jobArchiveReceiptPath){
+   entry.scopedJobArchiveReceipt=scope===scopes[0]&&u.searchParams.get('tenant_id')===workflowTenant&&
+     u.searchParams.get('receipt_id')===jobArchiveReceiptId;
+   if(!entry.scopedJobArchiveReceipt)return json(403,{ok:false,error:'synthetic_receipt_scope_required'});
+   entry.fixture='synthetic-job-archive-receipt';
+   const bytes=Buffer.from(jobArchiveReceiptBytes);
+   if(jobArchiveCorruptReceipt)bytes[bytes.length-1]^=1;
+   if(jobArchiveChangeOnReceipt){jobArchiveChangeOnReceipt=false;jobArchiveRevision++;}
+   res.writeHead(200,{'content-type':'application/pdf','content-length':bytes.length,'cache-control':'private, no-store'});
+   return res.end(bytes);
+ }
  if(operatingOverview&&u.pathname==='/api/business-workspaces/chicagoshots/projects/'+jobFinanceEurProjectId+'/finances'){
    return ok({ok:true,tenant_id:tenant,project_id:jobFinanceEurProjectId,today:'2026-12-12',
      currency_totals:[{currency:'EUR',invoiced_minor:0,received_minor:0,outstanding_minor:0,expenses_minor:2375}],
@@ -357,6 +406,171 @@ async function evaluate(expression){const r=await cdp.send('Runtime.evaluate',{e
 async function until(expression,label){for(let i=0;i<100;i++){if(await evaluate(expression).catch(()=>false))return true;await pause(60);}throw Error(label||expression);}
 const visibleCode="const visible=e=>{if(!e)return false;const closed=e.closest('details:not([open])');if(closed&&!closed.querySelector(':scope>summary')?.contains(e))return false;const r=e.getBoundingClientRect(),s=getComputedStyle(e);return !e.closest('[hidden],[inert]')&&r.width>1&&r.height>1&&s.display!=='none'&&s.visibility!=='hidden'};";
 async function capture(name){const shot=await cdp.send('Page.captureScreenshot',{format:'png',captureBeyondViewport:false});const file=path.join(artifacts,name+'.png');writeFileSync(file,Buffer.from(shot.data,'base64'));return file;}
+
+function jobArchiveMembers(archive) {
+ const bytes=Buffer.from(archive.content,'base64'),members=new Map();
+ let offset=0;
+ while(bytes.readUInt32LE(offset)===0x04034b50){
+  const size=bytes.readUInt32LE(offset+18),nameLength=bytes.readUInt16LE(offset+26);
+  const nameOffset=offset+30,start=nameOffset+nameLength+bytes.readUInt16LE(offset+28);
+  const name=bytes.toString('utf8',nameOffset,nameOffset+nameLength);
+  assert.equal(bytes.readUInt16LE(offset+8),0,'Job archive members use the stored ZIP format');
+  assert.ok(!members.has(name)&&start+size<=bytes.length,'The archive has unique, complete members');
+  members.set(name,bytes.subarray(start,start+size));
+  offset=start+size;
+ }
+ assert.equal(bytes.readUInt32LE(offset),0x02014b50,'Job archive includes the ZIP directory');
+ return members;
+}
+
+function auditCsvRecords(member) {
+ const [header,...lines]=member.toString('utf8').replace(/^\uFEFF/u,'').trimEnd().split('\r\n');
+ const columns=header.split(',');
+ return lines.map(line=>{
+  assert.ok(line.startsWith('"')&&line.endsWith('"'),'Fixture row is quoted');
+  const values=line.slice(1,-1).split('","');
+  assert.equal(values.length,columns.length,'Fixture fields match the CSV header');
+  return Object.fromEntries(columns.map((column,index)=>[column,values[index]]));
+ });
+}
+
+async function auditProjectArchive(scope,width,click) {
+ const exportButton='[data-project-finance-export]',dialog='[data-accounting-export-dialog]';
+ const submit=()=>evaluate("document.querySelector('[data-accounting-export-form]').requestSubmit()");
+ const close=()=>click('[data-accounting-export-cancel]');
+ const noArchiveCreated=()=>evaluate("auditJobArchive.downloads.length===0&&auditJobArchive.created===0");
+ const assertReads=(start,sequence)=>{
+  const requests=calls.slice(start);
+  assert.ok(requests.every(call=>call.path!=='/api/invoices'&&call.path!=='/api/finance/ledger'),
+    'Job export does not read whole-workspace accounting sources');
+  assert.ok(requests.every(call=>!/^\/api\/(?:business-workspaces|invoices|finance)(?:\/|$)/u.test(call.path)||
+    call.method==='GET'||call.method==='HEAD'),'Job export does not mutate saved records');
+  const exact=requests.filter(call=>call.path===jobArchivePath||/\/receipt\/file$/u.test(call.path));
+  assert.deepEqual(exact.map(call=>call.path),sequence,'Job export reads only the exact evidence and receipt paths in order');
+  assert.ok(exact.every(call=>call.method==='GET'&&(call.scopedJobArchiveRead||call.scopedJobArchiveReceipt)),
+    'Every evidence or receipt read uses the scoped manager identity and exact receipt reference');
+  return exact;
+ };
+ const checkArchive=(archive,expectedFrom,expectedThrough,hasReceipt)=>{
+  const suffix=expectedFrom===null?'through-'+expectedThrough:expectedFrom+'-to-'+expectedThrough;
+  assert.equal(archive.type,'application/zip');
+  assert.equal(archive.name,workflowTenant+'-job-'+jobFinanceProjectId+'-accounting-'+suffix+'.zip');
+  const files=jobArchiveMembers(archive);
+  assert.deepEqual([...files.keys()],['transactions.csv','invoices.csv','export-manifest.json',
+    ...(hasReceipt?[jobArchiveReceiptMember]:[])]);
+  if(hasReceipt)assert.deepEqual(files.get(jobArchiveReceiptMember),jobArchiveReceiptBytes,'ZIP contains byte-exact saved receipt');
+  const {selection,...manifest}=JSON.parse(files.get('export-manifest.json').toString('utf8'));
+  assert.deepEqual(manifest,{version:1,workspace_id:workflowTenant,project:{id:jobFinanceProjectId,title:jobArchiveProjectTitle},
+    from:expectedFrom,through:expectedThrough,checked_at:jobArchiveAsOf},'ZIP manifest identifies the exact job and selected dates');
+  assert.match(selection.date_range,/Chicago time/u);
+  const ledger=auditCsvRecords(files.get('transactions.csv'));
+  assert.deepEqual(ledger.map(row=>[
+    row.transaction_id,row.date,row.currency,row.amount_minor,row.amount,row.workspace_id,
+    row.project_id,row.invoice_id,row.invoice_project_id,row.receipt_id,row.receipt_file,
+  ]),[
+    ...(hasReceipt?[[jobArchiveExpense,jobFinanceIssueDate,'USD',String(-jobArchiveAmount()),(-jobArchiveAmount()/100).toFixed(2),
+      workflowTenant,jobFinanceProjectId,'','',jobArchiveReceiptId,jobArchiveReceiptMember]]:[]),
+    [jobArchivePayment,jobArchivePaymentDate,'USD','5000','50.00',workflowTenant,'',jobFinanceInvoiceId,jobFinanceProjectId,'',''],
+  ],'Ledger CSV is limited to exact job costs and matched payment evidence in range');
+  assert.deepEqual(auditCsvRecords(files.get('invoices.csv')),[{
+    invoice_id:jobFinanceInvoiceId,invoice_number:'INV-JOB-105',client_name:'Synthetic camera client',client_company:'',
+    status:'sent',issue_date:jobFinanceIssueDate,issued_on:jobFinanceIssueDate,due_date:jobFinanceDueDate,
+    currency:'USD',total_minor:'9700',total:'97.00',workspace_id:workflowTenant,project_id:jobFinanceProjectId,client_contact_id:'',
+  }],'Invoice CSV includes only the selected job invoice, including context for a matched payment outside its issuance range');
+ };
+ await evaluate(`(() => {
+   const originalClick=HTMLAnchorElement.prototype.click,originalCreate=URL.createObjectURL;
+   const blobs=new Map();
+   const audit=window.auditJobArchive={created:0,downloads:[],restore(){
+     HTMLAnchorElement.prototype.click=originalClick;
+     URL.createObjectURL=originalCreate;
+   }};
+   URL.createObjectURL=function(blob){
+     const url=originalCreate.call(this,blob);
+     if(blob.type==='application/zip'){audit.created++;blobs.set(url,blob);}
+     return url;
+   };
+   HTMLAnchorElement.prototype.click=function(){
+     const blob=blobs.get(this.href);
+     if(!blob)return originalClick.call(this);
+     const name=this.download;
+     blobs.delete(this.href);
+     void blob.arrayBuffer().then(bytes=>audit.downloads.push({
+       name,type:blob.type,content:btoa(String.fromCharCode(...new Uint8Array(bytes))),
+     }));
+   };
+ })()`);
+ jobArchiveRevision=1;
+ await click(exportButton);
+ await until(`document.querySelector('${dialog}')?.open`,'Job finances did not open its native export dialog');
+ assert.ok(await evaluate(`(() => {
+   const dialog=document.querySelector('${dialog}'),select=dialog.querySelector('[name="date-mode"]');
+   const bounds=dialog.getBoundingClientRect();
+   return location.hash==='#page/business-projects'&&dialog.querySelector('[data-accounting-export-job]').textContent===${JSON.stringify(jobArchiveProjectTitle)}&&
+     select.value==='all'&&document.activeElement===select&&dialog.querySelector('.accounting-export-dates').hidden&&
+     dialog.querySelector('[name=from]').disabled&&bounds.left>=0&&bounds.right<=innerWidth;
+ })()`),'Exact job opens with the accessible all-dates default and fits the current viewport');
+ const screenshot=await capture('job-accounting-export-'+width);
+ if(width===390){
+  for(const fault of [403,503]){
+   jobArchiveFault=fault;
+   const start=calls.length;
+   await submit();
+   await until("document.querySelector('[data-accounting-export-error]')?.textContent.includes('could not be verified')",
+     'Permission denial or outage must leave a retryable export error');
+   assert.ok(await noArchiveCreated(),'Unavailable evidence never creates a Blob or download');
+   assertReads(start,[jobArchivePath]);
+  }
+  jobArchiveFault=0;
+  jobArchiveCorruptReceipt=true;
+  const start=calls.length;
+  await submit();
+  await until("document.querySelector('[data-accounting-export-error]')?.textContent.includes('receipt file could not be verified')",
+    'Same-length altered receipt bytes must fail the original receipt hash check');
+  assert.ok(await noArchiveCreated(),'A receipt with an incorrect hash never creates an archive');
+  assertReads(start,[jobArchivePath,jobArchiveReceiptPath]);
+  jobArchiveCorruptReceipt=false;
+ }else{
+  jobArchiveChangeOnReceipt=true;
+  const start=calls.length;
+  await submit();
+  await until("document.querySelector('[data-accounting-export-error]')?.textContent.includes('changed during export')",
+    'A changed revision must stop the download and keep the modal open for a retry');
+  assert.ok(await noArchiveCreated(),'Stale accounting evidence does not create a Blob or download');
+  assert.deepEqual(assertReads(start,[jobArchivePath,jobArchiveReceiptPath,jobArchivePath])
+    .filter(call=>call.path===jobArchivePath).map(call=>call.jobArchiveRevision),[1,2]);
+ }
+ const begin=calls.length;
+ await submit();
+ await until('auditJobArchive.downloads.length===1','Job export did not begin the exact project ZIP download');
+ const reads=assertReads(begin,[jobArchivePath,jobArchiveReceiptPath,jobArchivePath]);
+ assert.ok(reads.filter(call=>call.path===jobArchivePath).every(call=>call.jobArchiveRevision===jobArchiveRevision),
+   'The successful retry re-reads current evidence and verifies the same revision after fetching the receipt');
+ checkArchive(await evaluate('auditJobArchive.downloads[0]'),null,jobArchiveToday,true);
+ await close();
+ assert.ok(await evaluate(`!document.querySelector('${dialog}')&&document.activeElement===document.querySelector('${exportButton}')`),
+   'Closing the archive restores focus to the original native job action');
+ if(width===1440){
+  await click(exportButton);
+  await evaluate(`(() => {
+    const form=document.querySelector('[data-accounting-export-form]');
+    const mode=form.elements.namedItem('date-mode');
+    mode.value='range';
+    mode.dispatchEvent(new Event('change',{bubbles:true}));
+    form.elements.from.value=${JSON.stringify(jobArchivePaymentDate)};
+    form.elements.through.value=${JSON.stringify(jobArchivePaymentDate)};
+  })()`);
+  const start=calls.length;
+  await submit();
+  await until('auditJobArchive.downloads.length===2','Narrowed date range did not start the scoped ZIP download');
+  assertReads(start,[jobArchivePath,jobArchivePath]);
+  checkArchive(await evaluate('auditJobArchive.downloads[1]'),jobArchivePaymentDate,jobArchivePaymentDate,false);
+  await close();
+ }
+ await evaluate('auditJobArchive.restore()');
+ results.push({scope,width,route:'business-projects',scenario:'job-accounting-export',health:'passed',screenshot});
+}
+
 async function exercise(route,name) {
  const output=[];
  for(const [index,selector]of(actionSelectors[route]||[]).entries()){
@@ -753,6 +967,7 @@ try{
       await evaluate("document.querySelector('[data-project-finance]').scrollIntoView({block:'start'})");
       const projectLayout=await auditState();assert.equal(projectLayout.overflow,0);
       results.push({scope,width,route:'business-projects',health:'passed',screenshot:await capture('project-finances-'+width),state:projectLayout});
+      await auditProjectArchive(scope,width,click);
       await evaluate(`document.querySelector('[data-project-finance-open-invoice="${jobFinanceInvoiceId}"]').click()`);
       await until("location.hash==='#page/money'&&document.querySelector('[data-saved-invoice=synthetic-invoice-105]')?.open&&document.activeElement?.closest('[data-saved-invoice=synthetic-invoice-105]')",
         'The job invoice link did not open and focus the matching saved Accounting invoice');

@@ -1,4 +1,4 @@
-import { financeReceiptAttachmentView, readFinanceReceiptFile } from "./financeledger.js?v=phantom-live-20261212-333";
+import { financeReceiptAttachmentView, readFinanceReceiptFile } from "./financeledger.js?v=phantom-live-20261212-334";
 
 const currencyPattern = /^[A-Z]{3}$/u;
 const datePattern = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/u;
@@ -120,10 +120,10 @@ const labelForState = {
   error: "Saved project finances could not be verified. Try again.",
 };
 
-export function renderProjectFinance(root, { tenant, projectId, headers, isActive, onOpenInvoice, onOpenAccounting }) {
+export function renderProjectFinance(root, { tenant, projectId, headers, isActive, onOpenInvoice, onOpenAccounting, onExport }) {
   let state = "loading";
   let model = null, pendingRead = null, pendingDownload = null;
-  let disposed = false;
+  let disposed = false, closeExport = null;
   const expanded = new Map();
   const current = () => !disposed && root.isConnected && isActive();
   root.dataset.projectFinance = projectId;
@@ -150,8 +150,12 @@ export function renderProjectFinance(root, { tenant, projectId, headers, isActiv
     </section>`).join("")}
     ${listMarkup(model.invoices, "Invoices", "invoices", row => invoiceMarkup(row, typeof onOpenInvoice === "function"))}
     ${listMarkup(model.expenses, "Expenses", "expenses", expenseMarkup)}
-    ${typeof onOpenAccounting === "function" && ((model.invoices?.count ?? 0) || (model.expenses?.count ?? 0))
-      ? '<button type="button" class="business-button" data-project-finance-accounting>Open Accounting</button>' : ""}
+    <div class="project-finance-actions">
+      ${typeof onExport === "function"
+        ? '<button type="button" class="business-button" data-project-finance-export>Export job ZIP</button>' : ""}
+      ${typeof onOpenAccounting === "function" && ((model.invoices?.count ?? 0) || (model.expenses?.count ?? 0))
+        ? '<button type="button" class="business-button" data-project-finance-accounting>Open Accounting</button>' : ""}
+    </div>
     <p class="project-finance-item-meta" data-project-finance-download-status role="status"></p>` : ""}`;
     for (const detail of root.querySelectorAll("[data-project-finance-group]")) {
       const open = expanded.get(detail.dataset.projectFinanceGroup);
@@ -239,6 +243,14 @@ export function renderProjectFinance(root, { tenant, projectId, headers, isActiv
     }
     const receipt = event.target.closest("[data-project-finance-download]");
     if (receipt) { void download(receipt); return; }
+    if (event.target.closest("[data-project-finance-export]") && model) {
+      closeExport = onExport?.({
+        document: root.ownerDocument, today: model.today,
+        isCurrent: () => current() && state === "ready",
+        restoreFocus: () => root.querySelector("[data-project-finance-export]")?.focus({ preventScroll: true }),
+      }) ?? null;
+      return;
+    }
     if (event.target.closest("[data-project-finance-accounting]")) onOpenAccounting?.();
   }
 
@@ -249,6 +261,7 @@ export function renderProjectFinance(root, { tenant, projectId, headers, isActiv
       disposed = true;
       pendingRead?.abort();
       pendingDownload?.abort();
+      closeExport?.({ restoreFocus: false });
       model = null;
       root.removeEventListener("click", act);
       root.replaceChildren();

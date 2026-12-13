@@ -20,6 +20,7 @@ import { createBusinessRecord, importBusinessGear, listBusinessRecords, saveComp
 import { readClientBusinessHistory } from "./business-workspaces/client-business-history.js";
 import { readStudioPriorities } from "./business-workspaces/studio-priorities.js";
 import { readChicagoShotsProjectFinances } from "./business-workspaces/chicagoshots-project-finances.js";
+import { readChicagoShotsProjectAccountingExport } from "./business-workspaces/chicagoshots-project-accounting-export.js";
 import { readChicagoShotsJobFinanceReport } from "./business-workspaces/chicagoshots-job-finance-report.js";
 import { registerOccasionallyOddInquiries } from "./business-workspaces/occasionally-odd-inquiries.js";
 import { registerCommerceRoutes } from "./business-workspaces/commerce-routes.js";
@@ -1284,6 +1285,26 @@ app.get("/api/business-workspaces/chicagoshots/projects/:projectId/finances", {
   }
   if (!finances) return reply.code(404).send({ ok: false, error: "Saved project not found." });
   return { ok: true, tenant_id: tenantId, project_id: projectId, ...finances };
+});
+
+app.get("/api/business-workspaces/chicagoshots/projects/:projectId/accounting-export", {
+  onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+}, async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const tenantId = session.businessTenantId;
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || !businessCanManage(session, tenantId)) {
+    return reply.code(403).send({ ok: false, error: "ChicagoShots owner or admin access is required to export project accounting." });
+  }
+  const parsed = ChicagoShotsProjectFinanceParams.safeParse(request.params);
+  if (!parsed.success) return reply.code(400).send({ ok: false, error: "Choose a saved ChicagoShots project." });
+  try {
+    const records = await readChicagoShotsProjectAccountingExport({ projectId: parsed.data.projectId });
+    if (!records) return reply.code(404).send({ ok: false, error: "Saved project not found." });
+    return { ok: true, tenant_id: tenantId, ...records };
+  } catch {
+    return reply.code(503).send({ ok: false, error: "Saved project accounting records could not be verified." });
+  }
 });
 
 app.post("/api/business-workspaces/records/gear-import", async (request, reply) => {

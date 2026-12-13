@@ -1,5 +1,7 @@
-import { financeReceiptAttachmentView } from "./financeledger.js?v=phantom-live-20261212-333";
-import { canMatchInvoicePayment, invoicePaymentMatchView } from "./invoice-payments.js?v=phantom-live-20261212-333";
+import { financeReceiptAttachmentView } from "./financeledger.js?v=phantom-live-20261212-334";
+import { invoiceIssuanceToday } from "./invoice-issuance.js?v=phantom-live-20261212-334";
+import { canMatchInvoicePayment, invoicePaymentMatchView } from "./invoice-payments.js?v=phantom-live-20261212-334";
+import { isProjectExpenseCategory } from "./finance-expense-link.js?v=phantom-live-20261212-334";
 
 const tenantPattern = /^[a-z0-9][a-z0-9_.-]{0,79}$/iu;
 const currencyPattern = /^[A-Z]{3}$/u;
@@ -14,10 +16,11 @@ const transactionHeader = [
   "transaction_id", "date", "description", "category", "account", "currency", "amount_minor", "amount",
   "reconciliation_status", "invoice_id", "receipt_id", "receipt_reference", "receipt_file",
   "receipt_original_filename", "source", "workspace_id", "project_id", "project_title", "client_contact_id",
+  "invoice_project_id", "invoice_client_contact_id",
 ];
 const invoiceHeader = [
   "invoice_id", "invoice_number", "client_name", "client_company", "status", "issue_date", "issued_on", "due_date",
-  "currency", "total_minor", "total", "workspace_id",
+  "currency", "total_minor", "total", "workspace_id", "project_id", "client_contact_id",
 ];
 const utf8 = new TextEncoder();
 
@@ -57,7 +60,7 @@ function recordsInTenant(rows, tenantId) {
 }
 
 function within(date, from, through) {
-  return date >= from && date <= through;
+  return (from === null || date >= from) && date <= through;
 }
 
 function csvText(value) {
@@ -91,22 +94,51 @@ function receiptDetails(row, receipts) {
   return [csvText(receipt.id), csvText(receipt.reference), name, csvText(attachment.fileName)];
 }
 
-/** Plan a date-only export from saved records. File bytes must be fetched separately. */
-export function planAccountingExport({ tenantId, from, through, ledger, invoices } = {}) {
-  if (!isDate(from) || !isDate(through) || from > through) throw new Error("Choose a valid start and end date for the export.");
+function projectManifest(project, tenantId, from, through, asOf) {
+  const manifest = {
+    version: 1,
+    workspace_id: tenantId,
+    project: { id: project.id, title: project.title },
+    from,
+    through,
+    checked_at: asOf.toISOString(),
+    selection: {
+      date_range: from === null ? "All saved dates through the end date, in Chicago time." : "Both dates included, in Chicago time.",
+      transactions: "Saved costs directly linked to this job and payments currently matched to its non-void invoices. Date filtering uses the transaction date.",
+      invoices: "Sent and paid invoices use their recorded issuance date or the document date for legacy records. In-range payments also include their invoice for context, including payments matched to drafts.",
+      receipts: "Original attached files for included transactions.",
+    },
+  };
+  return { name: "export-manifest.json", bytes: utf8.encode(JSON.stringify(manifest, null, 2) + "\n") };
+}
+
+/** Plan an export from saved records. File bytes must be fetched separately. */
+export function planAccountingExport({ tenantId, from, through, ledger, invoices, project, asOf = new Date() } = {}) {
+  const job = project !== undefined;
+  if ((!isDate(from) && !(job && from === null)) || !isDate(through) || (from !== null && from > through)) {
+    throw new Error("Choose a valid start and end date for the export.");
+  }
   if (!isTenant(tenantId) || !isRecord(ledger) || ledger.schemaVersion !== 1 || ledger.tenantId !== tenantId
     || !Array.isArray(ledger.transactions) || !Array.isArray(invoices)) {
     throw new Error("Refresh the saved Accounting and Invoices records for this workspace before exporting.");
   }
+  if (job && (tenantId !== "client-chicagoshots" || !isRecord(project) || !isId(project.id) ||
+      typeof project.title !== "string" || !project.title.trim() || project.title.length > 180 ||
+      !(asOf instanceof Date) || !Number.isFinite(asOf.getTime()))) {
+    throw new Error("Refresh the saved ChicagoShots job before exporting.");
+  }
+  if (job && through > invoiceIssuanceToday(asOf)) throw new Error("Choose an end date through today in Chicago.");
 
   const invoicesById = new Map();
   const includedInvoices = new Set();
   for (const invoice of recordsInTenant(invoices, tenantId)) {
     if (!isId(invoice.id) || invoicesById.has(invoice.id)) throw unavailable();
     invoicesById.set(invoice.id, invoice);
-    if (invoice.issuedOn === null || invoice.issuedOn === undefined) continue;
-    if (!isDate(invoice.issuedOn)) throw unavailable();
-    if (within(invoice.issuedOn, from, through)) includedInvoices.add(invoice.id);
+    if (job && (invoice.projectId !== project.id || (invoice.status !== "sent" && invoice.status !== "paid"))) continue;
+    const issuanceDate = invoice.issuedOn ?? (job ? invoice.issueDate : null);
+    if (issuanceDate === null) continue;
+    if (!isDate(issuanceDate)) throw unavailable();
+    if (within(issuanceDate, from, through)) includedInvoices.add(invoice.id);
   }
 
   const ledgerRows = recordsInTenant(ledger.transactions, tenantId).filter(row => {
@@ -123,41 +155,52 @@ export function planAccountingExport({ tenantId, from, through, ledger, invoices
   ledgerRows.sort((left, right) => left.date.localeCompare(right.date) || left.id.localeCompare(right.id));
 
   const receipts = [];
-  const transactions = ledgerRows.map(row => {
-    let invoiceId = "";
-    if (row.invoiceMatch !== null && row.invoiceMatch !== undefined) {
+  const transactions = [];
+  for (const row of ledgerRows) {
+    const assignedCost = job && row.projectId === project.id && row.amountMinor < 0 && isProjectExpenseCategory(row.category);
+    let invoice = null;
+    if (row.invoiceMatch != null) {
+      invoice = invoicesById.get(row.invoiceMatch.invoiceId);
+      if (job && !assignedCost && invoice?.projectId !== project.id) continue;
       const match = invoicePaymentMatchView(row.invoiceMatch);
-      const invoice = match && invoicesById.get(match.invoiceId);
-      if (!invoice || !canMatchInvoicePayment(row) || invoice.currency !== row.currency) throw unavailable();
-      invoiceId = invoice.id;
-      includedInvoices.add(invoiceId);
-    }
+      if (!match || !invoice || !canMatchInvoicePayment(row) || invoice.currency !== row.currency) throw unavailable();
+      if (job && (invoice.status === "void" || Date.parse(match.matchedAt) > asOf.getTime())) continue;
+      if (job && (!Number.isSafeInteger(invoice.totalMinor) || invoice.totalMinor <= 0)) throw unavailable();
+      includedInvoices.add(invoice.id);
+    } else if (job && !assignedCost) continue;
+
     if ((row.projectId != null && !isId(row.projectId)) || (row.clientContactId != null && !isId(row.clientContactId))
       || (!row.projectId && (row.projectTitle != null || row.clientContactId != null))) throw unavailable();
-    return [
+    transactions.push([
       csvText(row.id), row.date, csvText(row.description), csvText(row.category), csvText(row.account), row.currency,
-      row.amountMinor, exactHundredths(row.amountMinor), row.reconciliationStatus ?? "", csvText(invoiceId),
+      row.amountMinor, exactHundredths(row.amountMinor), row.reconciliationStatus ?? "", csvText(invoice?.id),
       ...receiptDetails(row, receipts), csvText(row.source), tenantId,
       csvText(row.projectId), csvText(row.projectTitle), csvText(row.clientContactId),
-    ];
-  });
+      csvText(invoice?.projectId), csvText(invoice?.clientContactId),
+    ]);
+  }
 
   const exportInvoices = [...includedInvoices].map(id => invoicesById.get(id));
   for (const invoice of exportInvoices) {
     if (!invoiceStatuses.has(invoice.status) || !isDate(invoice.issueDate) || !isDate(invoice.dueDate)
-      || !isCurrency(invoice.currency) || !Number.isSafeInteger(invoice.totalMinor) || !isId(invoice.number)) throw unavailable();
+      || !isCurrency(invoice.currency) || !Number.isSafeInteger(invoice.totalMinor) || !isId(invoice.number)
+      || (invoice.issuedOn != null && !isDate(invoice.issuedOn))
+      || (invoice.projectId != null && !isId(invoice.projectId))
+      || (invoice.clientContactId != null && !isId(invoice.clientContactId))) throw unavailable();
   }
   exportInvoices.sort((left, right) => (left.issuedOn || left.issueDate).localeCompare(right.issuedOn || right.issueDate)
     || left.id.localeCompare(right.id));
   const invoiceRows = exportInvoices.map(invoice => [
     csvText(invoice.id), csvText(invoice.number), csvText(invoice.clientName), csvText(invoice.clientCompany), invoice.status,
     invoice.issueDate, invoice.issuedOn ?? "", invoice.dueDate, invoice.currency, invoice.totalMinor, exactHundredths(invoice.totalMinor), tenantId,
+    csvText(invoice.projectId), csvText(invoice.clientContactId),
   ]);
 
   return {
     entries: [
       csvEntry("transactions.csv", transactionHeader, transactions),
       csvEntry("invoices.csv", invoiceHeader, invoiceRows),
+      ...(job ? [projectManifest(project, tenantId, from, through, asOf)] : []),
     ],
     receipts,
   };

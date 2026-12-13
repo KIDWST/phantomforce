@@ -1340,7 +1340,7 @@ try{
  const [expenseHeader,...expenseLines]=expenseArchive.get('transactions.csv').toString('utf8').split(/\r?\n/u);
  const savedExpenseLine=expenseLines.find(line=>line.includes(storedExpense.id));
  const expenseArchiveFile=[...expenseArchive.keys()].find(name=>name.startsWith('receipts/')&&savedExpenseLine?.includes(name));
- check(expenseHeader.endsWith('project_id,project_title,client_contact_id')&&savedExpenseLine?.includes(expenseProjectId)&&
+ check(expenseHeader.endsWith('project_id,project_title,client_contact_id,invoice_project_id,invoice_client_contact_id')&&savedExpenseLine?.includes(expenseProjectId)&&
    savedExpenseLine.includes(expenseProjectTitle)&&savedExpenseLine.includes(expenseClientId)&&
    expenseArchive.get(expenseArchiveFile)?.equals(receiptBytes),
    'Accounting export carries the saved project and client IDs alongside the original expense attachment');

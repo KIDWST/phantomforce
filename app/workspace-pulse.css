@@ -35,6 +35,8 @@
 }
 .business-record-detail .project-finance-header h3 { margin: 0 !important; font-size: 13px !important; }
 .project-finance .business-button { padding: 5px 8px; min-height: 30px; font-size: 11px; justify-self: start; }
+.project-finance-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.project-finance-actions:empty { display: none; }
 .project-finance .business-button[aria-disabled="true"] { opacity: .6; cursor: wait; }
 .project-finance-item-meta {
   font-size: 11px;

@@ -36,11 +36,18 @@ type CurrencyTotals = {
   expenses_minor: number | null;
 };
 
-export async function readChicagoShotsFinancialSources(options: { invoicesRoot?: string; ledgerRoot?: string }) {
+export async function readChicagoShotsFinancialSources(options: {
+  invoicesRoot?: string;
+  ledgerRoot?: string;
+  strictExportReceipts?: boolean;
+}) {
   const tenantId = CHICAGOSHOTS_TENANT_ID;
   const [invoiceSource, ledgerSource] = await Promise.allSettled([
     getInvoiceDocument(tenantId, "system", options.invoicesRoot, { strictScope: true, strictProjectEvidence: true }),
-    getFinanceLedger(tenantId, "system", options.ledgerRoot, { strictScope: true, strictMatchedPayment: true, strictProjectEvidence: true }),
+    getFinanceLedger(tenantId, "system", options.ledgerRoot, {
+      strictScope: true, strictMatchedPayment: true, strictProjectEvidence: true,
+      strictExportReceipts: options.strictExportReceipts,
+    }),
   ]);
   const invoices = invoiceSource.status === "fulfilled" ? invoiceSource.value.invoices : null;
   const ledger = ledgerSource.status === "fulfilled" ? ledgerSource.value.transactions : null;

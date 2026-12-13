@@ -5,6 +5,9 @@ const tenantId = "client-chicagoshots";
 const from = "2026-12-01";
 const through = "2026-12-31";
 const receiptId = "149acbc8-35ce-49e6-89b8-f9e40e2345e1";
+const projectId = "2c06cf29-c7a3-4240-a5d9-b3eafab30aed";
+const anotherProjectId = "cccb25ae-25d2-4672-ad78-637adc849be1";
+const clientContactId = "fb00463c-62a9-4727-b6a9-09af4b445a14";
 const attachment = {
   fileName: "Café, final.pdf", mediaType: "application/pdf", byteLength: 1_234, sha256: "a".repeat(64),
 };
@@ -26,7 +29,7 @@ const link = invoiceId => ({
 });
 const invoiceRows = [
   invoice("native-issued", { issuedOn: through, currency: "EUR", clientCompany: "=BAD()" }),
-  invoice("outside-linked", { issuedOn: "2026-09-02", issueDate: "2026-09-01", status: "paid" }),
+  invoice("outside-linked", { issuedOn: "2026-09-02", issueDate: "2026-09-01", status: "paid", projectId, clientContactId }),
   invoice("legacy-no-issuance", { status: "sent" }),
   invoice("old-not-linked", { issuedOn: "2026-09-02" }),
   invoice("historical-void", { issuedOn: from, status: "void", totalMinor: 0 }),
@@ -39,8 +42,7 @@ const ledgerRows = [
   payment("start-expense", {
     description: '\t=HYPERLINK("x","call")\nSecond line', date: from, amountMinor: -209, currency: "CAD",
     category: "Supplies", account: "@remote", receipt: { ...receipt, reference: '"Same" reference', url: null },
-    projectId: "2c06cf29-c7a3-4240-a5d9-b3eafab30aed", projectTitle: "=Crew costs",
-    clientContactId: "fb00463c-62a9-4727-b6a9-09af4b445a14",
+    projectId, projectTitle: "=Crew costs", clientContactId,
   }),
   payment("reference-only", {
     date: "2026-12-05", amountMinor: 7, currency: "JPY", reconciliationStatus: "matched", source: "provider_sync",
@@ -107,6 +109,9 @@ assert.equal(transactions[1].source, "provider_sync");
 assert.equal(transactions[2].receipt_reference, "'  ＋external()");
 assert.equal(transactions[2].receipt_original_filename, attachment.fileName);
 assert.equal(transactions[2].invoice_id, "outside-linked");
+assert.equal(transactions[2].project_id, "");
+assert.equal(transactions[2].invoice_project_id, projectId);
+assert.equal(transactions[2].invoice_client_contact_id, clientContactId);
 assert.ok(transactions.every(row => row.workspace_id === tenantId));
 assert.deepEqual(plan.receipts.map(file => file.transactionId), ["start-expense", "end-payment"]);
 const names = plan.receipts.map(file => file.name);
@@ -120,6 +125,8 @@ assert.deepEqual(invoices.map(row => [row.invoice_id, row.status, row.issued_on]
   ["reopened", "draft", "2026-12-16"], ["native-issued", "sent", through],
 ]);
 assert.equal(invoices[1].total, "0.00");
+assert.equal(invoices[0].project_id, projectId);
+assert.equal(invoices[0].client_contact_id, clientContactId);
 assert.equal(invoices[3].currency, "EUR");
 assert.equal(invoices[3].client_name, "Chicago Café");
 assert.equal(invoices[3].client_company, "'=BAD()");
@@ -150,4 +157,92 @@ for (const invalid of [
 assert.throws(() => planAccountingExport({ ...input, ledger: { ...ledger, transactions: [ledgerRows[0], ledgerRows[0]] } }), /could not be verified/u);
 assert.throws(() => planAccountingExport({ ...input, invoices: [...invoiceRows, invoiceRows[0]] }), /could not be verified/u);
 
-console.log("PASS Accounting export date scope, exact amounts and links, attachment paths, and formula-neutral CSVs.");
+const project = { id: projectId, title: "Chicago Café shoot" };
+const asOf = new Date("2027-01-02T18:00:00Z");
+const earlier = "2026-11-30";
+const after = "2027-01-01";
+const jobInvoices = [
+  invoice("job-paid-earlier", { projectId, clientContactId, issuedOn: earlier, issueDate: earlier, status: "paid" }),
+  invoice("job-sent", { projectId, clientContactId, issuedOn: from, currency: "EUR" }),
+  invoice("job-legacy-sent", { projectId }),
+  invoice("job-draft-deposit", { projectId, clientContactId, status: "draft", currency: "CAD" }),
+  invoice("job-unused-draft", { projectId, status: "draft" }),
+  invoice("job-void", { projectId, status: "void", issuedOn: from }),
+  invoice("job-future-issuance", { projectId, issuedOn: after }),
+  invoice("same-label-different-job", { projectId: anotherProjectId, clientContactId, issuedOn: from }),
+  invoice("same-client-standalone", { clientContactId, issuedOn: from }),
+  invoice("foreign-job-invoice", { projectId, tenantId: "elsewhere", issuedOn: from }),
+];
+const expense = (id, overrides = {}) => payment(id, {
+  projectId, projectTitle: "=Saved title", clientContactId, amountMinor: -2190, category: "Supplies", receipt, ...overrides,
+});
+const jobTransactions = [
+  expense("job-cost"),
+  expense("job-prior-cost", { date: earlier }),
+  expense("job-future-cost", { date: after }),
+  expense("job-transfer", { category: "Transfer" }),
+  expense("test-job-cost", { testMode: true }),
+  expense("void-job-cost", { voidedAt: "2026-12-11T16:00:00Z" }),
+  expense("different-job-cost", { projectId: anotherProjectId }),
+  expense("foreign-job-cost", { tenantId: "elsewhere" }),
+  payment("job-linked-payment", { receipt, date: through,
+    invoiceMatch: { ...link("job-paid-earlier"), matchedAt: "2027-01-02T17:00:00Z" } }),
+  payment("job-draft-payment", { currency: "CAD", invoiceMatch: link("job-draft-deposit"),
+    projectId: anotherProjectId, projectTitle: "Original saved assignment" }),
+  payment("job-void-payment", { invoiceMatch: link("job-void") }),
+  payment("future-match", { invoiceMatch: { ...link("job-legacy-sent"), matchedAt: "2027-01-03T15:59:00Z" } }),
+  payment("different-job-payment", { invoiceMatch: link("same-label-different-job") }),
+  payment("standalone-client-payment", { invoiceMatch: link("same-client-standalone") }),
+  payment("job-unmatched-income", { projectId, projectTitle: "Same saved job" }),
+];
+const jobInput = { ...input, project, asOf, ledger: { ...ledger, transactions: jobTransactions }, invoices: jobInvoices };
+const jobPlan = planAccountingExport(jobInput);
+const [jobTransactionCsv, jobInvoiceCsv, manifestEntry] = jobPlan.entries;
+assert.deepEqual(jobPlan.entries.map(entry => entry.name), ["transactions.csv", "invoices.csv", "export-manifest.json"]);
+const manifest = JSON.parse(new TextDecoder().decode(manifestEntry.bytes));
+assert.equal(manifest.workspace_id, tenantId);
+assert.deepEqual(manifest.project, project);
+assert.equal(manifest.from, from);
+assert.equal(manifest.through, through);
+assert.equal(manifest.checked_at, asOf.toISOString());
+assert.match(manifest.selection.invoices, /including payments matched to drafts/u);
+
+const jobCash = decodeRows(jobTransactionCsv);
+assert.deepEqual(jobCash.map(row => row.transaction_id), ["job-cost", "job-draft-payment", "job-linked-payment"]);
+assert.deepEqual(jobCash.map(row => [row.project_id, row.invoice_id, row.invoice_project_id, row.invoice_client_contact_id]), [
+  [projectId, "", "", ""],
+  [anotherProjectId, "job-draft-deposit", projectId, clientContactId],
+  ["", "job-paid-earlier", projectId, clientContactId],
+]);
+assert.equal(jobCash[0].project_title, "'=Saved title");
+assert.equal(jobCash[1].project_title, "Original saved assignment");
+assert.deepEqual(jobPlan.receipts.map(row => row.transactionId), ["job-cost", "job-linked-payment"]);
+assert.ok(jobPlan.entries.every(entry => !/PRIVATE|https?:\/\//u.test(new TextDecoder().decode(entry.bytes))));
+assert.deepEqual(decodeRows(jobInvoiceCsv).map(row => [row.invoice_id, row.status, row.issued_on, row.currency, row.project_id]), [
+  ["job-paid-earlier", "paid", earlier, "USD", projectId],
+  ["job-sent", "sent", from, "EUR", projectId],
+  ["job-draft-deposit", "draft", "", "CAD", projectId],
+  ["job-legacy-sent", "sent", "", "USD", projectId],
+]);
+
+const allSavedDates = planAccountingExport({ ...jobInput, from: null });
+assert.deepEqual(decodeRows(allSavedDates.entries[0]).map(row => row.transaction_id), ["job-prior-cost", "job-cost", "job-draft-payment", "job-linked-payment"]);
+assert.equal(JSON.parse(new TextDecoder().decode(allSavedDates.entries[2].bytes)).from, null);
+assert.throws(() => planAccountingExport({ ...input, from: null }), /valid start and end date/u);
+for (const overrides of [{ project: null }, { project: { id: projectId, title: "" } }, { asOf: new Date(NaN) },
+  { tenantId: "elsewhere", ledger: { ...ledger, tenantId: "elsewhere" } }]) {
+  assert.throws(() => planAccountingExport({ ...jobInput, ...overrides }), /saved ChicagoShots job/u);
+}
+const beforeChicagoMidnight = new Date("2026-12-31T05:59:59Z");
+assert.throws(() => planAccountingExport({ ...jobInput, asOf: beforeChicagoMidnight }), /through today in Chicago/u);
+assert.doesNotThrow(() => planAccountingExport({ ...jobInput, through: "2026-12-30", asOf: beforeChicagoMidnight }));
+const movedInvoice = jobInvoices.map(row => row.id === "job-paid-earlier" ? { ...row, projectId: anotherProjectId } : row);
+assert.deepEqual(decodeRows(planAccountingExport({ ...jobInput, invoices: movedInvoice }).entries[0]).map(row => row.transaction_id),
+  ["job-cost", "job-draft-payment"]);
+assert.throws(() => planAccountingExport({ ...jobInput, ledger: {
+  ...ledger, transactions: [payment("wrong-job-payment-currency", { currency: "EUR", invoiceMatch: link("job-paid-earlier") })],
+} }), /could not be verified/u);
+assert.deepEqual(planAccountingExport({ ...jobInput, ledger: { ...ledger, transactions: [...jobTransactions].reverse() },
+  invoices: [...jobInvoices].reverse() }), jobPlan);
+
+console.log("PASS Accounting export date scope, exact job and invoice links, original receipt paths, and formula-neutral CSVs.");

@@ -138,6 +138,9 @@ const maxTransactions = 10_000;
 const maxAmountMinor = 100_000_000_000;
 const financeSources = ["manual", "file_import", "provider_sync"] as const;
 const nonProjectExpenseCategories = new Set(["transfer", "owner draw", "refund", "sales income", "service income"]);
+export function isProjectExpenseCategory(category: string) {
+  return !nonProjectExpenseCategories.has(category.trim().toLowerCase());
+}
 const customerPaymentCategories = new Set(["Sales income", "Service income"]);
 const invoicePaymentInputSchema = z.object({
   tenant_id: z.string().min(1).max(80).regex(/^[A-Za-z0-9][A-Za-z0-9_.-]*$/u),
@@ -409,6 +412,7 @@ type LedgerReadOptions = {
   strictMatchedPayment?: boolean;
   strictProjectEvidence?: boolean;
   projectLinkTransactionId?: string;
+  strictExportReceipts?: boolean;
 };
 
 async function readDocument(tenantId: string, root?: string, options?: LedgerReadOptions): Promise<FinanceLedgerDocument | null> {
@@ -422,6 +426,15 @@ async function readDocument(tenantId: string, root?: string, options?: LedgerRea
     if (options?.strictProjectEvidence && (!Array.isArray(raw.transactions) || raw.transactions.length > maxTransactions
       || raw.transactions.some(row => !hasVerifiedProjectExpense(row, tenantId)))) {
       throw new Error("expense_project_evidence_invalid");
+    }
+    if (options?.strictExportReceipts && raw.transactions.some(row => {
+      if (!isRecord(row) || row.testMode || row.voidedAt || row.receipt == null
+        || (row.projectId === undefined && row.invoiceMatch === undefined)) return false;
+      const receipt = readReceipt(row.receipt);
+      return !receipt || (isRecord(row.receipt) && row.receipt.attachment != null && !receipt.attachment)
+        || (receipt.attachment !== undefined && !z.string().uuid().safeParse(receipt.id).success);
+    })) {
+      throw new Error("receipt_attachment_unavailable");
     }
     if (options?.projectLinkTransactionId) {
       const selected = raw.transactions.filter(row => isRecord(row) && cleanText(row.id, 90) === options.projectLinkTransactionId);
@@ -632,7 +645,7 @@ export async function setFinanceExpenseProject(options: {
       throw new FinanceExpenseError("EXPENSE_PROJECT_LINK_CONFLICT", 409, "The project link changed. Refresh Accounting before editing again.");
     }
     if (transaction.amountMinor >= 0 || transaction.testMode || transaction.voidedAt || transaction.invoiceMatch
-      || (input.project_id !== null && nonProjectExpenseCategories.has(transaction.category.toLowerCase()))) {
+      || (input.project_id !== null && !isProjectExpenseCategory(transaction.category))) {
       throw new FinanceExpenseError("EXPENSE_PROJECT_LINK_INELIGIBLE", 409, "Choose a saved expense that belongs to a project.");
     }
     if (input.project_id !== null && transaction.date > chicagoDate(options.asOf ?? new Date())) {
@@ -714,7 +727,7 @@ export async function recordFinanceExpense(options: {
     if (current.transactions.length >= maxTransactions || (current.expenseRequests?.length ?? 0) >= maxTransactions) {
       throw new FinanceExpenseError("EXPENSE_LEDGER_CAPACITY", 409, "The saved ledger has reached its transaction capacity.");
     }
-    if (input.project_id && nonProjectExpenseCategories.has(category.toLowerCase())) {
+    if (input.project_id && !isProjectExpenseCategory(category)) {
       throw new FinanceExpenseError("EXPENSE_PROJECT_LINK_INELIGIBLE", 409, "Choose an expense category to link this record to a project.");
     }
     const projectLink = input.project_id ? await resolveExpenseProject(tenantId, input.project_id, projectRoot) : undefined;
