@@ -34,7 +34,8 @@ const studioPartial=process.argv.includes('--studio-partial');
 const openReceivables=process.argv.includes('--open-receivables');
 const billingActivity=process.argv.includes('--billing-activity');
 const projectOutcomes=process.argv.includes('--project-outcomes');
-const operatingOverview=process.argv.includes('--operating-overview')||openReceivables||billingActivity||projectOutcomes;
+const jobAccountingExport=process.argv.includes('--job-accounting-export');
+const operatingOverview=process.argv.includes('--operating-overview')||openReceivables||billingActivity||projectOutcomes||jobAccountingExport;
 const jobDeliveryMode=process.argv.includes('--job-deliveries');
 const projectCalendarHandoff=process.argv.includes('--project-calendar-handoff');
 const calendarProjectDraft=process.argv.includes('--calendar-project-draft');
@@ -42,9 +43,10 @@ const firstProjectStarts=process.argv.includes('--first-project-starts');
 const projectAccountingRoundTrip=process.argv.includes('--project-accounting-roundtrip');
 const unbilledWorkQueue=process.argv.includes('--unbilled-work-queue');
 const documentInvoiceReview=process.argv.includes('--document-invoice-review');
+const invoiceOriginalMode=process.argv.includes('--invoice-original');
 const firstProjectMember={...scopes[0],key:'chicagoshots-member',orgRole:'member'};
 const firstProjectAdmin={...scopes[0],key:'chicagoshots-admin',orgRole:'admin'};
-const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
+const auditScopes=firstProjectStarts||unbilledWorkQueue||documentInvoiceReview||invoiceOriginalMode?[...scopes,firstProjectMember,firstProjectAdmin]:scopes;
 const releaseFirstProjectRecords=new Set();
 let firstProjectSource='ready';
 
@@ -190,7 +192,15 @@ const jobArchiveReceipt={
     sha256:createHash('sha256').update(jobArchiveReceiptBytes).digest('hex')},
 };
 const jobArchiveReceiptMember='receipts/0001-'+jobArchiveReceiptId+'.pdf';
+const jobArchiveOriginalPath='/api/invoices/'+jobFinanceInvoiceId+'/original';
+const jobArchiveOriginalMember='original-invoices/0001.pdf';
+const jobArchiveOriginals=['Signed invoice.pdf','Corrected original.pdf'].map(fileName=>{
+  const bytes=Buffer.from('%PDF-1.7\nSynthetic evidence: '+fileName+'\n%%EOF\n','utf8');
+  return {bytes,attachment:{fileName,mediaType:'application/pdf',byteLength:bytes.length,
+    sha256:createHash('sha256').update(bytes).digest('hex')}};
+});
 let jobArchiveFault=0,jobArchiveCorruptReceipt=false,jobArchiveChangeOnReceipt=false,jobArchiveRevision=1;
+let jobArchiveOriginalIndex=0,jobArchiveChangeOnOriginal=false;
 const jobArchiveAmount=()=>jobArchiveRevision===1?3500:3600;
 
 const jobDraftInvoiceId='synthetic-draft-106', jobDraftInvoiceNumber='INV-DRAFT-106';
@@ -341,6 +351,17 @@ td:first-child, th:first-child { text-align: left; padding-left: 0 }
   <p><b>Total: ${printedInvoiceMoney(printedInvoiceTotal)}</b></p></section>`;
 const documentInvoiceSavedId='synthetic-saved-document-invoice';
 let expectedDocumentInvoice=documentInvoice,savedDocumentInvoice=null;
+const invoiceOriginalTargetId='00000000-0000-4000-8000-000000000845';
+const invoiceOriginalOtherId='00000000-0000-4000-8000-000000000846';
+const invoiceOriginalTarget={...receivableInvoice({
+  id:invoiceOriginalTargetId,number:'INV-NATIVE-ORIGINAL-A',dueDate:'2026-12-22',
+  currency:'USD',totalMinor:11000,status:'sent',
+},workflowTenant),clientName:'Synthetic same-name client',notes:'Original reference INV-113'};
+const invoiceOriginalOther={...invoiceOriginalTarget,id:invoiceOriginalOtherId,number:'INV-NATIVE-ORIGINAL-B'};
+const invoiceOriginalPath='/api/invoices/'+invoiceOriginalTargetId+'/original';
+const invoiceOriginalNames=['synthetic-invoice-original.pdf','synthetic-invoice-replacement.pdf'];
+let invoiceOriginalRecord=invoiceOriginalTarget,invoiceOriginalVersion=1,invoiceOriginalPayloads=[];
+let invoiceOriginalLostAck=false,invoiceOriginalConflict=false;
 const deliveryJobId='00000000-0000-4000-8000-000000000190';
 const otherDeliveryJobId='00000000-0000-4000-8000-000000000191';
 const newDeliveryId='00000000-0000-4000-8000-000000000192';
@@ -508,7 +529,7 @@ function fixtureContent(target,pathname){
 const server=createServer((req,res)=>{
  const u=new URL(req.url,'http://localhost'),json=(status,value)=>{res.writeHead(status,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(value));};
  if(u.pathname==='/favicon.ico'){res.writeHead(204);res.end();return;}
- if(documentInvoiceReview&&u.pathname==='/audit/printed-invoice.html'){
+ if((documentInvoiceReview||invoiceOriginalMode)&&u.pathname==='/audit/printed-invoice.html'){
    res.writeHead(200,{'content-type':'text/html; charset=utf-8','cache-control':'no-store'});
    res.end(printedInvoiceMarkup);
    return;
@@ -518,6 +539,91 @@ const server=createServer((req,res)=>{
  const authorization=String(req.headers.authorization||'');
  const scope=auditScopes.find(candidate=>authorization==='Bearer synthetic-'+candidate.key)||scopes[1];
  const tenant=String(req.headers['x-phantomforce-business']||u.searchParams.get('tenant_id')||scope.tenant),entry={path:u.pathname,method:req.method,tenant,at:Date.now(),fixture:'unavailable'};calls.push(entry);
+ if(invoiceOriginalMode&&scope.tenant===workflowTenant&&tenant===workflowTenant){
+   const canManage=scope.orgRole!=='member';
+   const forbidden=()=>json(403,{ok:false,error:'synthetic_invoice_original_role_required'});
+   if(u.pathname==='/api/finance/ledger'&&req.method==='GET'){
+     if(!canManage||u.searchParams.get('tenant_id')!==tenant)return forbidden();
+     entry.fixture='invoice-original-ledger-read';
+     return json(200,{ok:true,tenant_id:tenant,document:{tenantId:tenant,version:1,transactions:[]}});
+   }
+   if(u.pathname==='/api/invoices'&&req.method==='GET'){
+     if(!canManage||u.searchParams.get('tenant_id')!==tenant)return forbidden();
+     entry.fixture='invoice-original-list-read';
+     return json(200,{ok:true,tenant_id:tenant,tenantId:tenant,version:invoiceOriginalVersion,
+       invoices:[invoiceOriginalOther,invoiceOriginalRecord]});
+   }
+   if(/^\/api\/invoices\/[^/]+\/original$/u.test(u.pathname)){
+     if(!canManage)return forbidden();
+     if(u.pathname!==invoiceOriginalPath){
+       protocolErrors.push('Original request targeted a competing invoice');
+       return json(404,{ok:false,error:'synthetic_invoice_not_found'});
+     }
+     if(req.method==='GET'){
+       if(u.searchParams.get('tenant_id')!==tenant)return forbidden();
+       const metadata=invoiceOriginalRecord.originalAttachment;
+       if(!metadata)return json(404,{ok:false,error:'synthetic_original_not_found'});
+       const original=invoiceOriginalPayloads.find(file=>file.metadata.sha256===metadata.sha256);
+       entry.fixture='invoice-original-download';
+       res.writeHead(200,{'content-type':metadata.mediaType,'cache-control':'private, no-store',
+         'content-disposition':'attachment; filename="'+metadata.fileName+'"','x-content-type-options':'nosniff'});
+       return res.end(original.bytes);
+     }
+     if(req.method==='PUT'){
+       if(req.headers['x-phantomforce-business']!==tenant||
+          req.headers['x-phantomforce-session']!=='synthetic-'+scope.key){
+         protocolErrors.push('Original attachment write lost its active business or session scope');
+         return forbidden();
+       }
+       let raw='';
+       req.on('data',chunk=>{raw+=chunk;});
+       req.on('end',()=>{
+         try{
+           const body=JSON.parse(raw);
+           assert.deepEqual(Object.keys(body).sort(),['attachment','expected_updated_at','tenant_id']);
+           assert.equal(body.tenant_id,tenant);
+           assert.equal(typeof body.expected_updated_at,'string');
+           const desired=body.attachment===null?null:invoiceOriginalPayloads.find(file=>file.metadata.fileName===body.attachment?.file_name);
+           assert.notEqual(desired,undefined,'Only an explicitly selected fixture file may be written');
+           if(desired){
+             assert.deepEqual(body.attachment,{file_name:desired.metadata.fileName,media_type:'application/pdf',
+               content_base64:desired.bytes.toString('base64')},'The native form must send exact original bytes');
+           }
+           const current=invoiceOriginalRecord.originalAttachment;
+           const metadata=desired?.metadata;
+           const changed=current?.fileName!==metadata?.fileName||current?.sha256!==metadata?.sha256;
+           if(invoiceOriginalConflict){
+             invoiceOriginalConflict=false;
+             invoiceOriginalVersion++;
+             invoiceOriginalRecord={...invoiceOriginalRecord,updatedAt:new Date(Date.UTC(2026,11,13,8,0,invoiceOriginalVersion)).toISOString()};
+           }
+           if(changed&&body.expected_updated_at!==invoiceOriginalRecord.updatedAt){
+             entry.fixture='invoice-original-stale';
+             return json(409,{ok:false,code:'INVOICE_ORIGINAL_STALE',error:'The saved invoice changed.'});
+           }
+           if(changed){
+             invoiceOriginalVersion++;
+             invoiceOriginalRecord={...invoiceOriginalRecord,updatedAt:new Date(Date.UTC(2026,11,13,8,0,invoiceOriginalVersion)).toISOString()};
+             if(metadata)invoiceOriginalRecord.originalAttachment=metadata;
+             else delete invoiceOriginalRecord.originalAttachment;
+           }
+           entry.expectedUpdatedAt=body.expected_updated_at;
+           if(invoiceOriginalLostAck){
+             invoiceOriginalLostAck=false;
+             entry.fixture='invoice-original-ack-lost';
+             return json(503,{ok:false,error:'The document service did not confirm the save.'});
+           }
+           entry.fixture=changed?'invoice-original-changed':'invoice-original-replayed';
+           json(200,{ok:true,invoice:invoiceOriginalRecord,changed,version:invoiceOriginalVersion});
+         }catch(error){
+           protocolErrors.push(error.message);
+           json(400,{ok:false,error:'synthetic_original_fixture_error'});
+         }
+       });
+       return;
+     }
+   }
+ }
  if(documentInvoiceReview&&scope.tenant===workflowTenant&&tenant===workflowTenant){
    const scoped=req.headers['x-phantomforce-business']===tenant&&
      req.headers['x-phantomforce-session']==='synthetic-'+scope.key;
@@ -1258,7 +1364,21 @@ const server=createServer((req,res)=>{
      ]},
      invoices:[{id:jobFinanceInvoiceId,tenantId:tenant,projectId:jobFinanceProjectId,number:'INV-JOB-105',status:'sent',
        clientName:'Synthetic camera client',issueDate:jobFinanceIssueDate,issuedOn:jobFinanceIssueDate,dueDate:jobFinanceDueDate,
-       currency:'USD',totalMinor:9700}]});
+       currency:'USD',totalMinor:9700,originalAttachment:jobArchiveOriginals[jobArchiveOriginalIndex].attachment}]});
+ }
+ if(operatingOverview&&u.pathname===jobArchiveOriginalPath){
+   entry.scopedJobArchiveOriginal=scope===scopes[0]&&tenant===workflowTenant&&u.searchParams.get('tenant_id')===workflowTenant&&
+     req.headers['x-phantomforce-business']===workflowTenant&&req.headers['x-phantomforce-session']==='synthetic-chicagoshots-owner';
+   if(!entry.scopedJobArchiveOriginal)return json(403,{ok:false,error:'synthetic_original_scope_required'});
+   entry.fixture='synthetic-job-archive-original';
+   const {bytes}=jobArchiveOriginals[jobArchiveOriginalIndex];
+   if(jobArchiveChangeOnOriginal){
+     jobArchiveChangeOnOriginal=false;
+     jobArchiveOriginalIndex=1;
+     jobArchiveRevision++;
+   }
+   res.writeHead(200,{'content-type':'application/pdf','content-length':bytes.length,'cache-control':'private, no-store'});
+   return res.end(bytes);
  }
  if(operatingOverview&&u.pathname===jobArchiveReceiptPath){
    entry.scopedJobArchiveReceipt=scope===scopes[0]&&u.searchParams.get('tenant_id')===workflowTenant&&
@@ -1413,10 +1533,11 @@ async function auditProjectArchive(scope,width,click) {
     'Job export does not read whole-workspace accounting sources');
   assert.ok(requests.every(call=>!/^\/api\/(?:business-workspaces|invoices|finance)(?:\/|$)/u.test(call.path)||
     call.method==='GET'||call.method==='HEAD'),'Job export does not mutate saved records');
-  const exact=requests.filter(call=>call.path===jobArchivePath||/\/receipt\/file$/u.test(call.path));
-  assert.deepEqual(exact.map(call=>call.path),sequence,'Job export reads only the exact evidence and receipt paths in order');
-  assert.ok(exact.every(call=>call.method==='GET'&&(call.scopedJobArchiveRead||call.scopedJobArchiveReceipt)),
-    'Every evidence or receipt read uses the scoped manager identity and exact receipt reference');
+  const exact=requests.filter(call=>call.path===jobArchivePath||/^\/api\/invoices\/[^/]+\/original$/u.test(call.path)||/\/receipt\/file$/u.test(call.path));
+  assert.deepEqual(exact.map(call=>call.path),sequence,'Job export reads only the exact job snapshot, receipt and original invoice paths');
+  assert.ok(exact.every(call=>call.method==='GET'&&
+    (call.scopedJobArchiveRead||call.scopedJobArchiveReceipt||call.scopedJobArchiveOriginal)),
+    'Every evidence, receipt or original read uses the scoped manager identity and exact record');
   return exact;
  };
  const checkArchive=(archive,expectedFrom,expectedThrough,hasReceipt)=>{
@@ -1425,12 +1546,15 @@ async function auditProjectArchive(scope,width,click) {
   assert.equal(archive.name,workflowTenant+'-job-'+jobFinanceProjectId+'-accounting-'+suffix+'.zip');
   const files=jobArchiveMembers(archive);
   assert.deepEqual([...files.keys()],['transactions.csv','invoices.csv','export-manifest.json',
-    ...(hasReceipt?[jobArchiveReceiptMember]:[])]);
+    ...(hasReceipt?[jobArchiveReceiptMember]:[]),jobArchiveOriginalMember]);
   if(hasReceipt)assert.deepEqual(files.get(jobArchiveReceiptMember),jobArchiveReceiptBytes,'ZIP contains byte-exact saved receipt');
+  const latestOriginal=jobArchiveOriginals[jobArchiveOriginalIndex];
+  assert.deepEqual(files.get(jobArchiveOriginalMember),latestOriginal.bytes,'ZIP contains the exact current original invoice bytes');
   const {selection,...manifest}=JSON.parse(files.get('export-manifest.json').toString('utf8'));
   assert.deepEqual(manifest,{version:1,workspace_id:workflowTenant,project:{id:jobFinanceProjectId,title:jobArchiveProjectTitle},
     from:expectedFrom,through:expectedThrough,checked_at:jobArchiveAsOf},'ZIP manifest identifies the exact job and selected dates');
   assert.match(selection.date_range,/Chicago time/u);
+  assert.match(selection.invoice_originals,/Original attached files for included invoices/u);
   const ledger=auditCsvRecords(files.get('transactions.csv'));
   assert.deepEqual(ledger.map(row=>[
     row.transaction_id,row.date,row.currency,row.amount_minor,row.amount,row.workspace_id,
@@ -1444,6 +1568,7 @@ async function auditProjectArchive(scope,width,click) {
     invoice_id:jobFinanceInvoiceId,invoice_number:'INV-JOB-105',client_name:'Synthetic camera client',client_company:'',
     status:'sent',issue_date:jobFinanceIssueDate,issued_on:jobFinanceIssueDate,due_date:jobFinanceDueDate,
     currency:'USD',total_minor:'9700',total:'97.00',workspace_id:workflowTenant,project_id:jobFinanceProjectId,client_contact_id:'',
+    original_file:jobArchiveOriginalMember,original_filename:latestOriginal.attachment.fileName,
   }],'Invoice CSV includes only the selected job invoice, including context for a matched payment outside its issuance range');
  };
  await evaluate(`(() => {
@@ -1469,6 +1594,7 @@ async function auditProjectArchive(scope,width,click) {
    };
  })()`);
  jobArchiveRevision=1;
+ jobArchiveOriginalIndex=0;
  await click(exportButton);
  await until(`document.querySelector('${dialog}')?.open`,'Job finances did not open its native export dialog');
  assert.ok(await evaluate(`(() => {
@@ -1505,15 +1631,24 @@ async function auditProjectArchive(scope,width,click) {
   await until("document.querySelector('[data-accounting-export-error]')?.textContent.includes('changed during export')",
     'A changed revision must stop the download and keep the modal open for a retry');
   assert.ok(await noArchiveCreated(),'Stale accounting evidence does not create a Blob or download');
-  assert.deepEqual(assertReads(start,[jobArchivePath,jobArchiveReceiptPath,jobArchivePath])
+  assert.deepEqual(assertReads(start,[jobArchivePath,jobArchiveReceiptPath,jobArchiveOriginalPath,jobArchivePath])
     .filter(call=>call.path===jobArchivePath).map(call=>call.jobArchiveRevision),[1,2]);
+
+  jobArchiveChangeOnOriginal=true;
+  const beforeOriginalReplacement=calls.length;
+  await submit();
+  await until("document.querySelector('[data-accounting-export-error]')?.textContent.includes('changed during export')",
+    'Replacing an original while the archive builds must require a fresh snapshot');
+  assert.ok(await noArchiveCreated(),'A replaced invoice original cannot be published in a stale ZIP');
+  assert.deepEqual(assertReads(beforeOriginalReplacement,[jobArchivePath,jobArchiveReceiptPath,jobArchiveOriginalPath,jobArchivePath])
+    .filter(call=>call.path===jobArchivePath).map(call=>call.jobArchiveRevision),[2,3]);
  }
  const begin=calls.length;
  await submit();
  await until('auditJobArchive.downloads.length===1','Job export did not begin the exact project ZIP download');
- const reads=assertReads(begin,[jobArchivePath,jobArchiveReceiptPath,jobArchivePath]);
+ const reads=assertReads(begin,[jobArchivePath,jobArchiveReceiptPath,jobArchiveOriginalPath,jobArchivePath]);
  assert.ok(reads.filter(call=>call.path===jobArchivePath).every(call=>call.jobArchiveRevision===jobArchiveRevision),
-   'The successful retry re-reads current evidence and verifies the same revision after fetching the receipt');
+   'The successful retry verifies the current project snapshot after fetching its receipt and original invoice');
  checkArchive(await evaluate('auditJobArchive.downloads[0]'),null,jobArchiveToday,true);
  await close();
  assert.ok(await evaluate(`!document.querySelector('${dialog}')&&document.activeElement===document.querySelector('${exportButton}')`),
@@ -1531,7 +1666,7 @@ async function auditProjectArchive(scope,width,click) {
   const start=calls.length;
   await submit();
   await until('auditJobArchive.downloads.length===2','Narrowed date range did not start the scoped ZIP download');
-  assertReads(start,[jobArchivePath,jobArchivePath]);
+  assertReads(start,[jobArchivePath,jobArchiveOriginalPath,jobArchivePath]);
   checkArchive(await evaluate('auditJobArchive.downloads[1]'),jobArchivePaymentDate,jobArchivePaymentDate,false);
   await close();
  }
@@ -2183,7 +2318,23 @@ try{
   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
   results.push({scope:'chicagoshots-owner',width,route:'studio-schedule',health:'passed',screenshot});
  }
- if(operatingOverview&&!openReceivables&&!billingActivity&&!projectOutcomes)for(const width of[390,1440]){
+ if(jobAccountingExport)for(const width of [390,1440]){
+  const scope='chicagoshots-owner',beforeErrors=pageErrors.length;
+  const click=selector=>evaluate('document.querySelector('+JSON.stringify(selector)+').click()');
+  const projectButton='[data-select-business-record="'+jobFinanceProjectId+'"]';
+  await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'America/Los_Angeles'});
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope+'#page/business-projects'});
+  await until("location.hash==='#page/business-projects'&&document.querySelector("+JSON.stringify(projectButton)+")",
+    'Projects must show the exact saved job before testing its Accounting archive');
+  await click(projectButton);
+  await until("document.querySelector('[data-project-finance]')?.textContent.includes('INV-JOB-105')&&" +
+    "document.querySelector('[data-project-finance-export]:not(:disabled)')",
+    'The exact job must load native financial evidence and its private export action');
+  await auditProjectArchive(scope,width,click);
+  assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+ }
+ if(operatingOverview&&!openReceivables&&!billingActivity&&!projectOutcomes&&!jobAccountingExport)for(const width of[390,1440]){
   const scope='chicagoshots-owner',beforeErrors=pageErrors.length,beforeJobReport=calls.length;
   multipleProjectDrafts=width===1440;
   websiteMetricsMode='full';
@@ -2829,7 +2980,7 @@ try{
     .every(call=>call.method==='GET'),'Opening a saved request and its linked project only reads workspace records');
  }
  let printedInvoiceData;
- if(documentInvoiceReview){
+ if(documentInvoiceReview||invoiceOriginalMode){
   await cdp.send('Page.navigate',{url:origin+'/audit/printed-invoice.html'});
   await until("document.readyState==='complete'&&document.querySelector('tbody')?.rows.length===2",
     'The browser invoice print fixture must be laid out before print');
@@ -2839,6 +2990,14 @@ try{
   assert.match(printedBytes.subarray(0,8).toString(),/^%PDF-/u);
   assert.match(printedBytes.toString('latin1'),/\/FlateDecode/u,'The printed file uses compressed PDF streams');
   writeFileSync(path.join(artifacts,printedInvoice.name),printedBytes);
+  if(invoiceOriginalMode){
+   // The alternate fixture differs in its final PDF comment, preserving a valid but independently identifiable file.
+   invoiceOriginalPayloads=invoiceOriginalNames.map((fileName,index)=>{
+     const bytes=index?Buffer.concat([printedBytes,Buffer.from('\n% Synthetic replacement invoice\n')]):printedBytes;
+     return {bytes,metadata:{fileName,mediaType:'application/pdf',byteLength:bytes.length,
+       sha256:createHash('sha256').update(bytes).digest('hex')}};
+   });
+  }
  }
  if(documentInvoiceReview)for(const width of [390,1440]){
   const owner=scopes[0].key,member=firstProjectMember.key;
@@ -2982,6 +3141,128 @@ try{
   ]);
   assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
  }
+
+ if(invoiceOriginalMode)for(const width of [390,1440]){
+  const manager=width===390?scopes[0].key:firstProjectAdmin.key,member=firstProjectMember.key;
+  const downloadDirectory=path.join(artifacts,'original-download-'+width);
+  mkdirSync(downloadDirectory,{recursive:true});
+  await cdp.send('Browser.setDownloadBehavior',{behavior:'allow',downloadPath:downloadDirectory});
+  const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
+  const click=selector=>evaluate(node(selector)+'.click()');
+  const open=(identity,scenario)=>cdp.send('Page.navigate',{
+    url:origin+'/app/index.html?auditScope='+identity+'&originalInvoice='+scenario+'-'+width+'#page/money',
+  });
+  const accounting="location.hash==='#page/money'";
+  const target='[data-saved-invoice="'+invoiceOriginalTargetId+'"]';
+  const competing='[data-saved-invoice="'+invoiceOriginalOtherId+'"]';
+  const originalAction=(row,action)=>row+' [data-act="invoice-original-'+action+'"]';
+  const action=actionName=>originalAction(target,actionName);
+  const editor='[data-invoice-original-editor]';
+  const picker=editor+' [data-invoice-original-file]';
+  const save=editor+' [data-act="invoice-original-save"]:not(:disabled)';
+  const beforeCalls=calls.length,beforeErrors=pageErrors.length;
+  const writes=()=>calls.slice(beforeCalls).filter(call=>call.method!=='GET'&&
+    (call.path.startsWith('/api/invoices')||call.path.startsWith('/api/finance/')));
+  const history=()=>writes().map(call=>call.fixture);
+  const chooseInvoice=async()=>{
+    await until(accounting+'&&'+node(target+' > summary')+'&&'+node(competing+' > summary'),
+      'Accounting must display both exact invoice rows for the same saved client');
+    if(!await evaluate(node(target)+'?.open'))await click(target+' > summary');
+  };
+  const prepareFile=async fixture=>{
+    await until(node(action('select')+':not(:disabled)'),'An authorized invoice must offer Attach original or Replace original');
+    await click(action('select'));
+    await until(node(picker),'The invoice original editor must have its private local file picker');
+    const base64=fixture.bytes.toString('base64');
+    await evaluate('(()=>{const file=new Uint8Array(Array.from(atob('+JSON.stringify(base64)+'),c=>c.charCodeAt(0)));'+
+      'const data=new DataTransfer();data.items.add(new File([file],'+JSON.stringify(fixture.metadata.fileName)+
+      ',{type:"application/pdf"}));const input='+node(picker)+
+      ';input.files=data.files;input.dispatchEvent(new Event("change",{bubbles:true}));})()');
+    await until(node(save),'Choosing a valid local invoice original must enable explicit Save');
+  };
+
+  invoiceOriginalRecord=invoiceOriginalTarget;
+  invoiceOriginalVersion=1;
+  invoiceOriginalLostAck=false;
+  invoiceOriginalConflict=false;
+  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
+  const [first,replacement]=invoiceOriginalPayloads;
+  await open(manager,'select');
+  await chooseInvoice();
+  await prepareFile(first);
+  assert.deepEqual(writes(),[],'Opening the editor and staging the original may not write any business data');
+  assert.ok(await evaluate('!'+node(originalAction(competing,'download'))),'The invoice with the same client stays independent');
+  assert.equal((await auditState()).overflow,0);
+  await evaluate(node(editor)+'.scrollIntoView({block:"center"})');
+  results.push({scope:manager,width,route:'invoice-original-ready',health:'passed',
+    screenshot:await capture('invoice-original-ready-'+width)});
+
+  invoiceOriginalLostAck=true;
+  await click(save);
+  await until(node(save)+'?.textContent.includes("Retry original change")',
+    'An unconfirmed write keeps the exact original choice available for retry');
+  assert.deepEqual(history(),['invoice-original-ack-lost']);
+  await click(save);
+  await until(node(target)+'?.open&&'+node(action('download'))+'&&!'+node(editor),
+    'Retry must confirm the already-saved original and reopen the exact invoice');
+  assert.deepEqual(history(),['invoice-original-ack-lost','invoice-original-replayed']);
+  assert.equal(writes()[0].expectedUpdatedAt,writes()[1].expectedUpdatedAt,'Retry must preserve the original invoice revision');
+  assert.equal(invoiceOriginalVersion,2,'Retry must not commit a second invoice revision');
+  assert.deepEqual(invoiceOriginalRecord.originalAttachment,first.metadata);
+  assert.ok(await evaluate(node(target)+'.textContent.includes('+JSON.stringify(first.metadata.fileName)+')'));
+
+  await open(manager,'after-reload');
+  await chooseInvoice();
+  await until(node(action('download')),'A fresh Accounting page restores the verified original metadata from the server');
+  await click(action('download'));
+  const downloaded=path.join(downloadDirectory,first.metadata.fileName);
+  for(let wait=0;wait<80&&!existsSync(downloaded);wait++)await pause(100);
+  assert.ok(existsSync(downloaded),'The browser must finish downloading the exact saved original');
+  assert.deepEqual(readFileSync(downloaded),first.bytes);
+  const downloadReads=calls.slice(beforeCalls).filter(call=>call.fixture==='invoice-original-download');
+  assert.equal(downloadReads.length,1);
+  assert.equal(downloadReads[0].path,invoiceOriginalPath);
+  assert.deepEqual(history(),['invoice-original-ack-lost','invoice-original-replayed'],'Download must not write financial records');
+  results.push({scope:manager,width,route:'invoice-original-reloaded',health:'passed',
+    screenshot:await capture('invoice-original-reloaded-'+width)});
+
+  await prepareFile(replacement);
+  invoiceOriginalConflict=true;
+  await click(save);
+  await until(node(action('download'))+'&&!'+node(editor)+'&&document.body.textContent.includes("Review its current original")',
+    'A stale revision must reopen the current invoice for explicit review');
+  assert.equal(history().at(-1),'invoice-original-stale');
+  assert.deepEqual(invoiceOriginalRecord.originalAttachment,first.metadata,'Stale replacement must keep the current file');
+  await prepareFile(replacement);
+  await click(save);
+  await until(node(target)+'?.open&&!'+node(editor)+'&&'+node(target)+'.textContent.includes('+JSON.stringify(replacement.metadata.fileName)+')',
+    'A fresh explicit replacement must appear only on the exact saved invoice');
+  assert.deepEqual(invoiceOriginalRecord.originalAttachment,replacement.metadata);
+
+  await click(action('remove'));
+  await until(node(save),'Removing an original must present an explicit confirmation');
+  assert.equal(history().length,4,'Opening removal must not affect the saved invoice');
+  await click(save);
+  await until(node(target)+'?.open&&'+node(action('select'))+'&&!'+node(action('download'))+'&&!'+node(editor),
+    'Explicit removal must restore the Attach original action without changing the invoice amount');
+  const {updatedAt:revision,...unchanged}=invoiceOriginalRecord;
+  const {updatedAt:fixtureRevision,...expected}=invoiceOriginalTarget;
+  assert.notEqual(revision,fixtureRevision);
+  assert.deepEqual(unchanged,expected,'Attachment changes cannot update the amount, client, issue date, or status');
+  assert.deepEqual(history(),['invoice-original-ack-lost','invoice-original-replayed','invoice-original-stale',
+    'invoice-original-changed','invoice-original-changed']);
+  assert.ok(writes().every(call=>call.method==='PUT'&&call.path===invoiceOriginalPath),'Only the original attachment endpoint may receive writes');
+
+  const beforeMember=calls.length;
+  await open(member,'member');
+  await until(accounting+'&&'+node('[data-saved-invoices]')+'?.textContent.includes("Current workspace access is required")',
+    'Accounting must show the native denial for the member scope');
+  assert.ok(await evaluate('!document.querySelector(\'[data-act^="invoice-original-"], [data-invoice-original-editor]\')'),
+    'Members cannot stage, change or download private invoice originals');
+  assert.ok(calls.slice(beforeMember).every(call=>!call.path.endsWith('/original')));
+  assert.equal(pageErrors.slice(beforeErrors).filter(error=>!error.console).length,0);
+ }
+
  if(unbilledWorkQueue)for(const width of [390,1440]){
   const scope=scopes[0].key,member=firstProjectMember.key;
   const node=selector=>'document.querySelector('+JSON.stringify(selector)+')';
@@ -3674,7 +3955,7 @@ try{
   assert.ok(await evaluate('window.__legacyRouteBody===document.querySelector("[data-workspace-page-body]")'),'Legacy route normalization must not cause repeated remounts');
   const state=await auditState();assert.ok(state.bodyLength>60&&state.overflow===0);results.push({scope:scope.key,width,route:'legacy-bookings',destination:expected,health:'rendered',...state,screenshot:await capture(scope.key+'-'+width+'-legacy-bookings')});
  }
- if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview)for(const scope of inventory)for(const width of[1440,390]){
+ if(!faultMode&&!directMode&&!legacyBookingsMode&&!operatingOverview&&!studioSchedule&&!requestProjectLink&&!jobDeliveryMode&&!projectCalendarHandoff&&!calendarProjectDraft&&!firstProjectStarts&&!projectAccountingRoundTrip&&!unbilledWorkQueue&&!documentInvoiceReview&&!invoiceOriginalMode)for(const scope of inventory)for(const width of[1440,390]){
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope.key});await until("!document.querySelector('[data-phantom]')?.hidden&&document.querySelectorAll('[data-nav-id]').length>0",'Shell did not open: '+scope.key);await pause(850);
   const nav=await evaluate("(()=>{const seen=new Set();return [...document.querySelectorAll('.sidebar [data-nav-id]')].filter(e=>!e.disabled&&!e.hasAttribute('aria-disabled')&&!seen.has(e.dataset.navId)&&seen.add(e.dataset.navId)).map(e=>({id:e.dataset.navId,label:e.textContent.trim()}));})()");writeFileSync(path.join(artifacts,scope.key+'-'+width+'-nav.json'),JSON.stringify(nav,null,2));console.log(JSON.stringify({progress:'inventory',scope:scope.key,width,routes:nav.map(n=>n.id),fixtureOnly:true}));
   for(const [index,item]of nav.entries()){

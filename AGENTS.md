@@ -105,6 +105,8 @@
 
 ## Recent, merged & live (newest first)
 
+- **December 13, 2026 - ChicagoShots original invoice files (build356).** ChicagoShots managers can preserve and download an original on the exact saved invoice. Accounting ZIPs include available originals for the invoices they contain. Invoice values, statuses, and payment evidence stay on their existing workflows.
+
 - **December 13, 2026 - ChicagoShots printed PDF invoice review (build355).** PhantomBot reads selectable text in common PDF exports with the same-origin PDF.js worker. The draft carries clearly identified fields into native Accounting for review and requires explicit Save.
 
 - **December 13, 2026 - ChicagoShots document invoice review (build354).** PhantomBot prepares supported invoice text for private Accounting review. Explicitly supported dates, currency, line items and original references carry through, and Accounting saves only on explicit submission.

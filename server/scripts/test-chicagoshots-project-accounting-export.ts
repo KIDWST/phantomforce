@@ -7,7 +7,7 @@ import { createBusinessRecord } from "../src/business-workspaces/business-record
 import { CHICAGOSHOTS_TENANT_ID as tenantId } from "../src/business-workspaces/business-scope.js";
 import { readChicagoShotsProjectAccountingExport } from "../src/business-workspaces/chicagoshots-project-accounting-export.js";
 import { addFinanceTransaction, recordFinanceExpense, setFinanceInvoiceMatch, voidFinanceTransaction } from "../src/finance/finance-ledger-store.js";
-import { createInvoice, recordInvoiceIssued, setInvoiceProjectLink, setInvoiceStatus } from "../src/finance/invoice-store.js";
+import { createInvoice, recordInvoiceIssued, setInvoiceOriginal, setInvoiceProjectLink, setInvoiceStatus } from "../src/finance/invoice-store.js";
 
 const base = resolve(tmpdir());
 const root = await mkdtemp(join(base, "pf-chicagoshots-project-export-"));
@@ -123,8 +123,18 @@ try {
   rawLedger.transactions.find((row: { id: string }) => row.id === mismatched).currency = "EUR";
   await writeFile(ledgerPath, JSON.stringify(rawLedger), "utf8");
 
+  const beforeOriginal = (await read(project.id))!;
+  const original = (await setInvoiceOriginal({ ...invoiceScope, invoiceId: issued.id, input: {
+    tenant_id: tenantId, expected_updated_at: issued.updatedAt,
+    attachment: { file_name: "Original invoice.pdf", media_type: "application/pdf", content_base64: receiptBytes.toString("base64") },
+  } })).result.invoice;
   const saved = (await read(project.id))!;
   assert.notEqual(saved.export_revision, empty.export_revision);
+  assert.notEqual(saved.export_revision, beforeOriginal.export_revision);
+  assert.deepEqual(saved.document, beforeOriginal.document, "Adding an original changes the invoice evidence without changing ledger rows.");
+  assert.deepEqual(saved.invoices.find(row => row.id === issued.id)?.originalAttachment, original.originalAttachment);
+  assert.equal(original.originalAttachment?.sha256, createHash("sha256").update(receiptBytes).digest("hex"));
+  assert.doesNotMatch(JSON.stringify(saved), /content_base64/u);
   assert.deepEqual(new Set(saved.invoices.map(row => row.id)), new Set([issued.id, international.id, withDeposit.id]));
   assert.equal(saved.invoices.some(row => row.id === unpaidDraft.id), false);
   assert.deepEqual(new Set(saved.document.transactions.map(row => row.id)),
@@ -176,7 +186,7 @@ try {
   await writeFile(projectsPath, before[2], "utf8");
 
   await setInvoiceProjectLink({ ...invoiceScope, invoiceId: issued.id, projectsRoot, input: {
-    tenant_id: tenantId, project_id: other.id, expected_updated_at: issued.updatedAt, request_id: randomUUID(),
+    tenant_id: tenantId, project_id: other.id, expected_updated_at: original.updatedAt, request_id: randomUUID(),
   } });
   const relinked = (await read(project.id))!;
   assert.notEqual(relinked.export_revision, saved.export_revision);

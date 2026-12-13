@@ -127,7 +127,7 @@ export async function writeReceiptAttachmentFile(ledgerRoot: string, tenantId: s
   }
 }
 
-export function receiptAttachmentDisposition(attachment: FinanceReceiptAttachment) {
+export function receiptAttachmentDisposition(attachment: FinanceReceiptAttachment, fallback: "receipt" | "original-invoice" = "receipt") {
   const name = encodeURIComponent(attachment.fileName).replace(/['()*]/gu, char => `%${char.charCodeAt(0).toString(16).toUpperCase()}`);
-  return `attachment; filename="receipt.${extensions[attachment.mediaType][0]}"; filename*=UTF-8''${name}`;
+  return `attachment; filename="${fallback}.${extensions[attachment.mediaType][0]}"; filename*=UTF-8''${name}`;
 }

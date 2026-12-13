@@ -1,4 +1,4 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261213-355";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261213-356";
 
 const authHeaders = (json = false) => {
   const token = session.token();
@@ -224,6 +224,61 @@ export async function createInvoiceOnServer(invoice, { idempotencyKey, signal } 
     body: JSON.stringify({ tenant_id: tenant, invoice, ...(idempotencyKey ? { idempotencyKey } : {}) }),
   });
 }
+export async function saveInvoiceOriginalOnServer(invoiceId, { expectedUpdatedAt, attachment, signal }) {
+  const tenant = currentTenantId(), account = session.get() || {};
+  return api(`/api/invoices/${encodeURIComponent(invoiceId)}/original`, {
+    ...privateFinanceRead(signal, 35000),
+    method: "PUT",
+    headers: { "x-phantomforce-business": tenant, ...(account.sessionId ? { "x-phantomforce-session": account.sessionId } : {}) },
+    body: JSON.stringify({ tenant_id: tenant, expected_updated_at: expectedUpdatedAt, attachment }),
+  });
+}
+
+export async function readInvoiceOriginalFile(invoiceId, attachment, tenant, { signal } = {}) {
+  const metadata = financeReceiptAttachmentView(attachment), account = session.get() || {};
+  if (!metadata || tenant !== "client-chicagoshots" || tenant !== currentTenantId() || !session.token()) {
+    throw new Error("This original is unavailable in the current workspace.");
+  }
+  const query = new URLSearchParams({ tenant_id: tenant });
+  const response = await fetch(`/api/invoices/${encodeURIComponent(invoiceId)}/original?${query}`, {
+    ...privateFinanceRead(signal),
+    headers: { ...authHeaders(), "x-phantomforce-business": tenant,
+      ...(account.sessionId ? { "x-phantomforce-session": account.sessionId } : {}) },
+  });
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null);
+    throw Object.assign(new Error(friendlyBackendError(response.status, payload?.error, {
+      authMessage: "Sign in to download this original.", fallbackPrefix: "Original download failed",
+    })), { status: response.status });
+  }
+  if (response.headers.get("Content-Type") !== metadata.mediaType) {
+    void response.body?.cancel().catch(() => {});
+    throw new Error("The saved original could not be verified.");
+  }
+  const reader = response.body?.getReader();
+  if (!reader) throw new Error("The saved original could not be verified.");
+  const bytes = new Uint8Array(metadata.byteLength);
+  let offset = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (offset + value.byteLength > bytes.length) {
+        void reader.cancel().catch(() => {});
+        throw new Error("The saved original could not be verified.");
+      }
+      bytes.set(value, offset);
+      offset += value.byteLength;
+    }
+  } finally {
+    reader.releaseLock();
+  }
+  if (offset !== bytes.length || await receiptFileHash(bytes) !== metadata.sha256) {
+    throw new Error("The saved original could not be verified.");
+  }
+  return new Blob([bytes], { type: metadata.mediaType });
+}
+
 export async function recordInvoicePaymentOnServer(invoiceId, payment, { signal } = {}) {
   const tenant = currentTenantId(), account = session.get() || {};
   return api("/api/invoices/" + encodeURIComponent(invoiceId) + "/payments", {

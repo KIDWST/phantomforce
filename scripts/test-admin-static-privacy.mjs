@@ -46,6 +46,9 @@ await new Promise(resolve => reserve.close(resolve));
 const genericRelayHtml = await readFile("app/social-callback.html", "utf8"), callbackCsp = "default-src 'none'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 let genericCallbackMode = "relay", websiteMode = 404, publisherMode = 404, healthProbes = 0; const genericProxyPaths = [], websiteProxyRequests = [], publisherProxyRequests = [];
 const websiteBase = "/api/public/workspace-websites/Fixture_brand-1/" + "W".repeat(43);
+const invoiceOriginalPath = "/api/invoices/771538d4-5df2-4f48-bd5f-bc6ec71ea356/original";
+const invoiceOriginalRequests = [];
+const originalInvoiceFixture = "%PDF-1.7\n%%EOF\n";
 const publisherApiBase = "/api/business-workspaces/metricool-publisher", publisherCap = "C".repeat(43), publisherToken = "T".repeat(43);
 const publisherMediaTail = "/" + publisherCap + "/" + publisherToken + "/original.mp4";
 const publisherApiPaths = [publisherApiBase + "/media" + publisherMediaTail,
@@ -58,6 +61,21 @@ const publisherApiPaths = [publisherApiBase + "/media" + publisherMediaTail,
 const publisherUpstreamPaths = new Set([...publisherApiPaths, publisherApiBase, publisherApiBase + "/schedule"]);
 const api = createServer((req, response) => {
   if (req.url === "/health") { healthProbes++; response.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }); response.end(JSON.stringify({ ok: true, syntheticHealthOnly: true })); return; }
+  if (req.url.split("?")[0] === invoiceOriginalPath) {
+    let bytes = 0;
+    req.on("data", chunk => { bytes += chunk.length; });
+    req.on("end", () => {
+      invoiceOriginalRequests.push({ method: req.method, path: req.url, bytes });
+      if (req.headers.authorization !== "Bearer invoice-fixture") {
+        response.writeHead(401, { "content-type": "application/json" }); response.end("{}"); return;
+      }
+      const download = req.method === "GET";
+      response.writeHead(200, download ? { "content-type": "application/pdf", "content-disposition": 'attachment; filename="invoice.pdf"' }
+        : { "content-type": "application/json" });
+      response.end(download ? originalInvoiceFixture : "{}");
+    });
+    return;
+  }
   if (publisherUpstreamPaths.has(req.url.split("?")[0])) {
     publisherProxyRequests.push({ method: req.method, path: req.url, authorization: req.headers.authorization });
     // The owned API health above stays healthy even for transport-error cases;
@@ -163,6 +181,28 @@ try {
   const oversized = await get(publisherApiBase + "/schedule", { method: "POST", headers: { "content-type": "application/json" }, body: Buffer.alloc(6_000_001, 32) });
   assert.equal(oversized.status, 413); publisherApiPrivacy(oversized, "Publisher body-limit413", "POST");
   assert.equal(publisherProxyRequests.length, beforeOversized, "Rejected oversized publishing bodies do not reach the API");
+  const invoiceDownload = invoiceOriginalPath + "?tenant_id=client-chicagoshots";
+  const invoiceHeaders = { authorization: "Bearer invoice-fixture" };
+  const originalSignedOut = await get(invoiceDownload);
+  assert.equal(originalSignedOut.status, 401);
+  assert.equal(originalSignedOut.headers["cache-control"], "private, no-store");
+  const originalDownloaded = await get(invoiceDownload, { headers: invoiceHeaders });
+  assert.equal(originalDownloaded.status, 200);
+  assert.equal(originalDownloaded.body, originalInvoiceFixture);
+  assert.equal(originalDownloaded.headers["content-type"], "application/pdf");
+  assert.equal(originalDownloaded.headers["content-disposition"], 'attachment; filename="invoice.pdf"');
+  assert.equal(originalDownloaded.headers["cache-control"], "private, no-store");
+  assert.equal(originalDownloaded.headers["x-content-type-options"], "nosniff");
+  const fiveMib = JSON.stringify({ attachment: { content_base64: Buffer.alloc(5 * 1024 * 1024).toString("base64") } });
+  const fullOriginal = await get(invoiceOriginalPath, { method: "PUT", headers: { ...invoiceHeaders, "content-type": "application/json" }, body: fiveMib });
+  assert.equal(fullOriginal.status, 200, "The gateway accepts the existing 5 MiB Accounting file limit plus base64 overhead.");
+  assert.deepEqual(invoiceOriginalRequests.at(-1), { method: "PUT", path: invoiceOriginalPath, bytes: Buffer.byteLength(fiveMib) });
+  const originalBeforeLimit = invoiceOriginalRequests.length;
+  const tooLargeOriginal = await get(invoiceOriginalPath, { method: "PUT", headers: { ...invoiceHeaders, "content-type": "application/json" }, body: Buffer.alloc(7 * 1024 * 1024 + 1, 32) });
+  assert.equal(tooLargeOriginal.status, 413);
+  assert.equal(tooLargeOriginal.headers["cache-control"], "private, no-store");
+  assert.equal(invoiceOriginalRequests.length, originalBeforeLimit, "A rejected original does not reach the upstream.");
+
   const unrelated = "/api/business-workspaces/metricool-publisher-other";
   const ordinary = await get(unrelated);
   assert.equal(ordinary.status, 200); assert.equal(JSON.parse(ordinary.body).fixtureProxyPath, unrelated);

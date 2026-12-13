@@ -706,9 +706,12 @@ import { FinanceReceiptAttachmentInput, financeReceiptUploadBodyLimit, receiptAt
 import {
   InvoiceStoreError,
   createInvoice,
+  getCurrentInvoiceOriginalFile,
   getInvoiceDocument,
+  publicInvoice,
   publicInvoices,
   recordInvoiceIssued,
+  setInvoiceOriginal,
   setInvoiceProjectLink,
   setInvoiceStatus,
   type InvoiceStatus,
@@ -2368,6 +2371,10 @@ app.delete("/api/finance/transactions/:transactionId", async (request, reply) =>
    it never emails a client or charges a card; sending stays a separate,
    approval-gated action. Read is open to the workspace; create/status are
    owner/admin only, like the accounting ledger. */
+function canAccessInvoiceOriginals(session: AccessSession, tenantId: string) {
+  return tenantId === CHICAGOSHOTS_TENANT_ID && session.businessTenantId === tenantId && businessCanManage(session, tenantId);
+}
+
 app.get("/api/invoices", async (request, reply) => {
   reply.header("Cache-Control", "private, no-store");
   const session = requireAccessSession(request, reply);
@@ -2376,7 +2383,7 @@ app.get("/api/invoices", async (request, reply) => {
   if (!parsed.success) return reply.status(400).send({ ok: false, error: parsed.error.flatten() });
   const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
   const document = await getInvoiceDocument(tenantId, session.id);
-  return { ok: true, tenant_id: tenantId, ...publicInvoices(document), ...workspaceRecordSafety };
+  return { ok: true, tenant_id: tenantId, ...publicInvoices(document, canAccessInvoiceOriginals(session, tenantId)), ...workspaceRecordSafety };
 });
 
 app.post("/api/invoices", { bodyLimit: 2 * 1024 * 1024 }, async (request, reply) => {
@@ -2390,8 +2397,9 @@ app.post("/api/invoices", { bodyLimit: 2 * 1024 * 1024 }, async (request, reply)
   }
   try {
     const result = await createInvoice({ tenantId, actor: session.id, invoice: body.invoice ?? body, idempotencyKey: body.idempotencyKey });
-    return { ok: true, tenant_id: tenantId, invoice: result.result.invoice, created: result.result.created,
-      document: publicInvoices(result.document), ...workspaceRecordSafety };
+    const originals = canAccessInvoiceOriginals(session, tenantId);
+    return { ok: true, tenant_id: tenantId, invoice: publicInvoice(result.result.invoice, originals), created: result.result.created,
+      document: publicInvoices(result.document, originals), ...workspaceRecordSafety };
   } catch (error) {
     if (error instanceof InvoiceStoreError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
     return reply.status(400).send({ ok: false, error: error instanceof Error ? error.message : "Invoice could not be created." });
@@ -2421,7 +2429,9 @@ app.patch("/api/invoices/:invoiceId/draft", {
   }
   try {
     const result = await editFinanceInvoiceDraft({ tenantId, actor: session.userId || session.id, invoiceId, input });
-    return { ok: true, tenant_id: tenantId, document: publicInvoices(result.document), ...result.result };
+    const originals = canAccessInvoiceOriginals(session, tenantId);
+    return { ok: true, tenant_id: tenantId, document: publicInvoices(result.document, originals), ...result.result,
+      invoice: publicInvoice(result.result.invoice, originals) };
   } catch (error) {
     if (error instanceof InvoiceStoreError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
     return reply.code(503).send({ ok: false, error: "The draft edit could not be confirmed. Retry the same request to check." });
@@ -2451,10 +2461,82 @@ app.patch("/api/invoices/:invoiceId/project-link", {
   try {
     const result = await setInvoiceProjectLink({ tenantId, actor: session.userId || session.id, invoiceId,
       input: invoiceProjectLinkSubmittedBody.get(request) });
-    return { ok: true, tenant_id: tenantId, document: publicInvoices(result.document), ...result.result };
+    const originals = canAccessInvoiceOriginals(session, tenantId);
+    return { ok: true, tenant_id: tenantId, document: publicInvoices(result.document, originals), ...result.result,
+      invoice: publicInvoice(result.result.invoice, originals) };
   } catch (error) {
     if (error instanceof InvoiceStoreError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
     return reply.code(503).send({ ok: false, error: "The project link could not be confirmed. Retry the original change." });
+  }
+});
+
+const invoiceOriginalRoute = "/api/invoices/:invoiceId/original";
+const invoiceOriginalSubmitted = new WeakMap<FastifyRequest, unknown>();
+const invoiceOriginalPrivateHeader = {
+  onRequest: async (_request: FastifyRequest, reply: FastifyReply) => {
+    reply.header("Cache-Control", "private, no-store").header("X-Content-Type-Options", "nosniff");
+  },
+};
+app.put(invoiceOriginalRoute, {
+  ...invoiceOriginalPrivateHeader,
+  bodyLimit: financeReceiptUploadBodyLimit,
+  preValidation: async request => {
+    // Retain the explicit input before the business hook pins the tenant.
+    const body = request.body;
+    invoiceOriginalSubmitted.set(request, body && typeof body === "object" && !Array.isArray(body) ? { ...body } : body);
+  },
+}, async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const tenantId = session.businessTenantId;
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || !businessCanManage(session, tenantId)) {
+    return reply.code(403).send({
+      ok: false, code: "INVOICE_ORIGINAL_SCOPE", error: "ChicagoShots owner or admin access is required to save an invoice original.",
+    });
+  }
+  const { invoiceId } = request.params as { invoiceId: string };
+  try {
+    const result = await setInvoiceOriginal({ tenantId, actor: session.userId || session.id, invoiceId,
+      input: invoiceOriginalSubmitted.get(request) });
+    return { ok: true, invoice: publicInvoice(result.result.invoice, true), changed: result.result.changed, version: result.document.version };
+  } catch (error) {
+    if (error instanceof InvoiceStoreError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
+    return reply.code(503).send({ ok: false, code: "INVOICE_ORIGINAL_UNAVAILABLE",
+      error: "The invoice original could not be confirmed. Retry the same change to check." });
+  }
+});
+app.get(invoiceOriginalRoute, {
+  ...invoiceOriginalPrivateHeader,
+  preValidation: async request => {
+    const query = request.query;
+    invoiceOriginalSubmitted.set(request, query && typeof query === "object" && !Array.isArray(query) ? { ...query } : query);
+  },
+}, async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const tenantId = session.businessTenantId;
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || !businessCanManage(session, tenantId)) {
+    return reply.code(403).send({
+      ok: false, code: "INVOICE_ORIGINAL_SCOPE", error: "ChicagoShots owner or admin access is required to download an invoice original.",
+    });
+  }
+  const query = CustomizationTenantQuerySchema.safeParse(invoiceOriginalSubmitted.get(request));
+  if (!query.success || !query.data.tenant_id) {
+    return reply.code(400).send({ ok: false, code: "INVOICE_ORIGINAL_INVALID", error: "Choose a current invoice original." });
+  }
+  if (query.data.tenant_id !== tenantId) {
+    return reply.code(403).send({ ok: false, code: "INVOICE_ORIGINAL_SCOPE", error: "Select ChicagoShots to access invoice originals." });
+  }
+  const { invoiceId } = request.params as { invoiceId: string };
+  try {
+    const { attachment, bytes } = await getCurrentInvoiceOriginalFile({ tenantId, invoiceId });
+    return reply.type(attachment.mediaType)
+      .header("Content-Disposition", receiptAttachmentDisposition(attachment, "original-invoice"))
+      .header("Content-Length", attachment.byteLength)
+      .send(bytes);
+  } catch (error) {
+    if (error instanceof InvoiceStoreError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
+    return reply.code(503).send({ ok: false, code: "INVOICE_ORIGINAL_UNAVAILABLE", error: "The saved invoice original could not be verified." });
   }
 });
 
@@ -2509,8 +2591,9 @@ app.post("/api/invoices/:invoiceId/issue", {
       tenantId, actor: session.userId || session.id, invoiceId, issuedOn: parsed.data.issued_on,
       expectedUpdatedAt: parsed.data.expected_updated_at, requestId: parsed.data.request_id, mode: parsed.data.mode,
     });
-    return { ok: true, tenant_id: tenantId, invoice: result.result.invoice,
-      document: publicInvoices(result.document), replayed: result.result.replayed };
+    const originals = canAccessInvoiceOriginals(session, tenantId);
+    return { ok: true, tenant_id: tenantId, invoice: publicInvoice(result.result.invoice, originals),
+      document: publicInvoices(result.document, originals), replayed: result.result.replayed };
   } catch (error) {
     if (error instanceof InvoiceStoreError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
     return reply.code(503).send({ ok: false, error: "Issuance could not be confirmed. Refresh the invoice before retrying." });
@@ -2535,7 +2618,9 @@ app.post("/api/invoices/:invoiceId/void", {
     const { invoiceId } = request.params as { invoiceId: string };
     const result = await voidFinanceInvoice({ tenantId, actor: session.userId || session.id,
       invoiceId, input: invoiceVoidSubmittedBody.get(request) });
-    return { ok: true, tenant_id: tenantId, document: publicInvoices(result.document), ...result.result };
+    const originals = canAccessInvoiceOriginals(session, tenantId);
+    return { ok: true, tenant_id: tenantId, document: publicInvoices(result.document, originals), ...result.result,
+      invoice: publicInvoice(result.result.invoice, originals) };
   } catch (error) {
     if (error instanceof InvoiceStoreError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
     return reply.code(503).send({ ok: false, code: "INVOICE_VOID_UNCONFIRMED", error: "The invoice void could not be confirmed. Retry the original request to check." });
@@ -2558,7 +2643,9 @@ app.post("/api/invoices/:invoiceId/status", async (request, reply) => {
   try {
     const result = await setInvoiceStatus({ tenantId, actor: session.id, invoiceId: String(params.invoiceId || ""),
       status: status as InvoiceStatus, enforceNativeVoid: true });
-    return { ok: true, tenant_id: tenantId, invoice: result.result.invoice, document: publicInvoices(result.document), ...workspaceRecordSafety };
+    const originals = canAccessInvoiceOriginals(session, tenantId);
+    return { ok: true, tenant_id: tenantId, invoice: publicInvoice(result.result.invoice, originals),
+      document: publicInvoices(result.document, originals), ...workspaceRecordSafety };
   } catch (error) {
     if (error instanceof InvoiceStoreError) return reply.code(error.statusCode).send({ ok: false, error: error.message, code: error.code });
     return reply.status(404).send({ ok: false, error: error instanceof Error ? error.message : "Invoice not found." });

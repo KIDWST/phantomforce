@@ -15,6 +15,15 @@ import { z } from "zod";
 import { listBusinessRecords } from "../business-workspaces/business-records.js";
 import { CHICAGOSHOTS_TENANT_ID } from "../business-workspaces/business-scope.js";
 import { chicagoDate, recordedDate } from "./recorded-business-date.js";
+import {
+  FinanceReceiptAttachmentInput,
+  prepareReceiptAttachment,
+  readReceiptAttachmentFile,
+  readReceiptAttachmentMetadata,
+  sameReceiptAttachment,
+  writeReceiptAttachmentFile,
+  type FinanceReceiptAttachment,
+} from "./finance-receipt-files.js";
 
 export type InvoiceStatus = "draft" | "sent" | "paid" | "void";
 export type InvoiceSource = "manual" | "phantom_ai" | "document_analysis";
@@ -51,6 +60,8 @@ export type Invoice = {
   totalMinor: number;
   notes: string;
   source: InvoiceSource;
+  originalAttachment?: FinanceReceiptAttachment;
+  originalAttachmentUpdatedAt?: string;
   createdAt: string;
   createdBy: string;
   updatedAt: string;
@@ -61,7 +72,7 @@ export type InvoiceAuditEntry = {
   tenantId: string;
   actor: string;
   invoiceId: string | null;
-  eventType: "invoice_created" | "invoice_status_changed" | "invoice_updated" | "invoice_issued" | "invoice_issue_date_recorded" | "invoice_project_link_changed" | "invoice_voided";
+  eventType: "invoice_created" | "invoice_status_changed" | "invoice_updated" | "invoice_issued" | "invoice_issue_date_recorded" | "invoice_project_link_changed" | "invoice_voided" | "invoice_original_changed";
   issuedOn?: string;
   voidedOn?: string;
   voidReason?: string;
@@ -106,6 +117,11 @@ const InvoiceIssuanceRequests = z.array(z.object({
 }).strict()).max(MAX_INVOICES).optional();
 type InvoiceIssuanceRequest = NonNullable<z.output<typeof InvoiceIssuanceRequests>>[number];
 const InvoiceTimestamp = z.string().datetime();
+const InvoiceOriginalInput = z.object({
+  tenant_id: z.string().min(1).max(80),
+  expected_updated_at: InvoiceTimestamp,
+  attachment: FinanceReceiptAttachmentInput.nullable(),
+}).strict();
 const InvoiceVoidReason = z.string().trim().min(1).max(500)
   .refine(value => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value));
 const InvoiceVoidInput = z.object({
@@ -295,10 +311,24 @@ function normalizeInvoice(value: unknown, tenantId: string, actor: string, numbe
     totalMinor,
     notes: cleanMultiline(source.notes ?? existing?.notes, 800),
     source: src,
+    ...savedInvoiceOriginal(existing),
     createdAt: cleanText(existing?.createdAt ?? source.createdAt, 80) || new Date().toISOString(),
     createdBy: cleanText(existing?.createdBy ?? actor, 120) || "system",
     updatedAt: recordedTimestamp(existing?.updatedAt) ?? recordedTimestamp(existing?.createdAt) ?? fallbackUpdatedAt,
   };
+}
+
+function savedInvoiceOriginal(invoice?: Invoice): Pick<Invoice, "originalAttachment" | "originalAttachmentUpdatedAt"> {
+  if (invoice?.originalAttachment === undefined && invoice?.originalAttachmentUpdatedAt === undefined) return {};
+  const unavailable = () => new InvoiceStoreError("INVOICE_ORIGINAL_UNAVAILABLE", 503, "The saved invoice original could not be verified.");
+  let attachment;
+  try { attachment = readReceiptAttachmentMetadata(invoice.originalAttachment); }
+  catch { throw unavailable(); }
+  const updatedAt = invoice.originalAttachmentUpdatedAt;
+  const invoiceUpdatedAt = recordedTimestamp(invoice.updatedAt);
+  if (!updatedAt || recordedTimestamp(updatedAt) !== updatedAt || !invoiceUpdatedAt
+    || Date.parse(updatedAt) > Date.parse(invoiceUpdatedAt)) throw unavailable();
+  return { ...(attachment ? { originalAttachment: attachment } : {}), originalAttachmentUpdatedAt: updatedAt };
 }
 
 function invoiceIntentHash(input: Record<string, unknown>, invoice: Invoice) {
@@ -346,12 +376,15 @@ type InvoiceReadOptions = {
   strictProjectEvidence?: boolean;
   strictClientEvidence?: boolean;
   strictBillingEvidence?: boolean;
-  metadataInvoice?: { id: string; kind: "project-link" | "void" | "issue-date" };
+  metadataInvoice?: { id: string; kind: "project-link" | "void" | "issue-date" | "original" };
 };
 
 function metadataInvoiceUnverified(kind: NonNullable<InvoiceReadOptions["metadataInvoice"]>["kind"]) {
   if (kind === "issue-date") {
     return new InvoiceStoreError("INVOICE_ISSUANCE_INVALID", 503, "The saved invoice could not be verified for recording its issue date.");
+  }
+  if (kind === "original") {
+    return new InvoiceStoreError("INVOICE_ORIGINAL_UNAVAILABLE", 503, "The saved invoice original could not be verified.");
   }
   return kind === "void"
     ? new InvoiceStoreError("INVOICE_VOID_AUTHORITY_UNAVAILABLE", 503, "The saved invoice could not be verified for voiding.")
@@ -430,7 +463,7 @@ async function readDocument(tenantId: string, root?: string, options?: InvoiceRe
       }
       const invoice = normalizeInvoice(inv, authoritativeTenant, inv?.createdBy || "system", inv?.number || "", inv,
         recordedTimestamp(raw.updatedAt) ?? "1970-01-01T00:00:00.000Z");
-      if (metadata && invoice.id === metadata.id && !hasUnchangedInvoicePricing(inv, invoice)) {
+      if (metadata && metadata.kind !== "original" && invoice.id === metadata.id && !hasUnchangedInvoicePricing(inv, invoice)) {
         throw metadataInvoiceUnverified(metadata.kind);
       }
       if (options?.strictClientEvidence && (inv.clientContactId != null || inv.projectId != null) && invoice.totalMinor !== inv.totalMinor) {
@@ -465,7 +498,10 @@ async function readDocument(tenantId: string, root?: string, options?: InvoiceRe
       || new Set(voidReceipts.data.map(row => row.invoiceId)).size !== voidReceipts.data.length
       || voidReceipts.data.some(row => {
         const invoice = recordedVoids.get(row.invoiceId);
-        return !invoice?.voidedOn || !invoice.voidReason || invoice.updatedAt !== row.appliedUpdatedAt
+        if (!invoice?.voidedOn || !invoice.voidReason) return true;
+        const newerOriginal = invoice.updatedAt === invoice.originalAttachmentUpdatedAt
+          && Date.parse(invoice.updatedAt) > Date.parse(row.appliedUpdatedAt);
+        return (invoice.updatedAt !== row.appliedUpdatedAt && !newerOriginal)
           || Date.parse(row.previousUpdatedAt) >= Date.parse(row.appliedUpdatedAt)
           || row.intentHash !== voidInvoiceIntent(row.invoiceId, row.previousUpdatedAt, invoice.voidedOn, invoice.voidReason);
       })
@@ -562,6 +598,13 @@ async function mutate<T>(tenantId: string, actor: string, operation: (document: 
         if (metadata.kind === "void") return { ...row, status: editedInvoice.status, updatedAt: editedInvoice.updatedAt,
           voidedOn: editedInvoice.voidedOn, voidReason: editedInvoice.voidReason };
         if (metadata.kind === "issue-date") return { ...row, issuedOn: editedInvoice.issuedOn, updatedAt: editedInvoice.updatedAt };
+        if (metadata.kind === "original") {
+          const updated = { ...row, updatedAt: editedInvoice.updatedAt,
+            originalAttachmentUpdatedAt: editedInvoice.originalAttachmentUpdatedAt };
+          if (editedInvoice.originalAttachment) updated.originalAttachment = editedInvoice.originalAttachment;
+          else delete updated.originalAttachment;
+          return updated;
+        }
         if ((row.projectId ?? null) === (editedInvoice.projectId ?? null)) return row;
         const updated = { ...row, updatedAt: editedInvoice.updatedAt };
         if (editedInvoice.projectId) updated.projectId = editedInvoice.projectId;
@@ -904,12 +947,89 @@ export async function setInvoiceProjectLink(options: {
   }, root, { strictScope: true, strictProjectEvidence: true, metadataInvoice: { id: invoiceId, kind: "project-link" } });
 }
 
-export function publicInvoices(document: InvoiceDocument) {
+function verifyOriginalScope(tenantId: string, invoiceId: string) {
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID) {
+    throw new InvoiceStoreError("INVOICE_ORIGINAL_SCOPE", 403, "Select ChicagoShots to access invoice originals.");
+  }
+  if (!invoiceId || cleanText(invoiceId, 90) !== invoiceId || /[\u0000-\u001f\u007f]/u.test(invoiceId)) {
+    throw new InvoiceStoreError("INVOICE_ORIGINAL_INVALID", 400, "Choose a saved invoice.");
+  }
+}
+
+export async function setInvoiceOriginal(options: {
+  tenantId: string;
+  actor: string;
+  invoiceId: string;
+  input: unknown;
+  root?: string;
+}) {
+  const { tenantId, actor, invoiceId, root } = options;
+  verifyOriginalScope(tenantId, invoiceId);
+  const parsed = InvoiceOriginalInput.safeParse(options.input);
+  if (!parsed.success) {
+    throw new InvoiceStoreError("INVOICE_ORIGINAL_INVALID", 400, "Check the saved invoice and original file details.");
+  }
+  const { tenant_id, expected_updated_at, attachment } = parsed.data;
+  if (tenant_id !== tenantId) {
+    throw new InvoiceStoreError("INVOICE_ORIGINAL_SCOPE", 403, "Select ChicagoShots to access invoice originals.");
+  }
+  let prepared;
+  try { prepared = attachment ? prepareReceiptAttachment(attachment) : undefined; }
+  catch (error) {
+    if (error instanceof Error && error.message === "receipt_attachment_too_large") {
+      throw new InvoiceStoreError("INVOICE_ORIGINAL_TOO_LARGE", 413, "Original invoice files must be 5 MiB or smaller.");
+    }
+    throw new InvoiceStoreError("INVOICE_ORIGINAL_INVALID", 400, "Attach a valid PDF, JPEG, PNG, or WebP with its matching file extension.");
+  }
+  const storage = invoiceStoreRoot(root);
+  return mutate(tenantId, actor, async document => {
+    const invoice = document.invoices.find(row => row.id === invoiceId);
+    if (!invoice) throw new InvoiceStoreError("INVOICE_NOT_FOUND", 404, "Saved invoice not found.");
+    if (sameReceiptAttachment(invoice.originalAttachment, prepared?.metadata)) {
+      if (invoice.originalAttachment) {
+        await readReceiptAttachmentFile(storage, tenantId, invoice.originalAttachment);
+      }
+      return { changed: false, result: { invoice, changed: false } };
+    }
+    if (invoice.updatedAt !== expected_updated_at) {
+      throw new InvoiceStoreError("INVOICE_ORIGINAL_STALE", 409, "The invoice changed. Refresh it before saving the original file.");
+    }
+    if (prepared) {
+      await writeReceiptAttachmentFile(storage, tenantId, prepared);
+      invoice.originalAttachment = prepared.metadata;
+    } else delete invoice.originalAttachment;
+    invoice.updatedAt = refreshedInvoiceTimestamp(invoice.updatedAt);
+    invoice.originalAttachmentUpdatedAt = invoice.updatedAt;
+    audit(document, actor, invoice.id, "invoice_original_changed", prepared ? "Saved the invoice original." : "Removed the invoice original.");
+    return { changed: true, result: { invoice, changed: true } };
+  }, root, { strictScope: true, metadataInvoice: { id: invoiceId, kind: "original" } });
+}
+
+export async function getCurrentInvoiceOriginalFile(options: { tenantId: string; invoiceId: string; root?: string }) {
+  const { tenantId, invoiceId, root } = options;
+  verifyOriginalScope(tenantId, invoiceId);
+  return withInvoiceStoreLock(tenantId, async () => {
+    const document = await getInvoiceDocument(tenantId, "system", root, {
+      strictScope: true, metadataInvoice: { id: invoiceId, kind: "original" },
+    });
+    const attachment = document.invoices.find(row => row.id === invoiceId)?.originalAttachment;
+    if (!attachment) throw new InvoiceStoreError("INVOICE_ORIGINAL_NOT_FOUND", 404, "Current invoice original not found.");
+    const bytes = await readReceiptAttachmentFile(invoiceStoreRoot(root), tenantId, attachment);
+    return { attachment, bytes };
+  });
+}
+
+export function publicInvoice(invoice: Invoice, includeOriginal = false) {
+  const { originalAttachment, originalAttachmentUpdatedAt: _internalRevision, ...record } = invoice;
+  return includeOriginal && originalAttachment ? { ...record, originalAttachment } : record;
+}
+
+export function publicInvoices(document: InvoiceDocument, includeOriginals = false) {
   return {
     tenantId: document.tenantId,
     version: document.version,
     updatedAt: document.updatedAt,
-    invoices: document.invoices,
+    invoices: document.invoices.map(invoice => publicInvoice(invoice, includeOriginals)),
     summary: invoiceSummary(document),
   };
 }

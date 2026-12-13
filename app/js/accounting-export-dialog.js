@@ -56,8 +56,8 @@ export function openAccountingExportDialog({
   business.hidden = !business.textContent;
   dialog.querySelector("#accounting-export-title").textContent = projectId ? "Export job records" : "Export Accounting";
   dialog.querySelector("#accounting-export-description").textContent = projectId
-    ? "Download accounting CSVs and saved receipt files for this job in one ZIP."
-    : "Download Accounting CSVs and saved receipt files in one ZIP.";
+    ? "Download accounting CSVs, receipts, and original invoices for this job in one ZIP."
+    : "Download Accounting CSVs and attached files in one ZIP.";
   const job = dialog.querySelector("[data-accounting-export-job]");
   job.textContent = projectTitle;
   job.hidden = !projectId;

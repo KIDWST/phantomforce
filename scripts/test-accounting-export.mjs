@@ -28,14 +28,15 @@ const link = invoiceId => ({
   matchedAt: "2026-12-31T15:59:00Z", matchedBy: "fixture-owner",
 });
 const invoiceRows = [
-  invoice("native-issued", { issuedOn: through, currency: "EUR", clientCompany: "=BAD()" }),
+  invoice("native-issued", { issuedOn: through, currency: "EUR", clientCompany: "=BAD()",
+    originalAttachment: { ...attachment, fileName: "=Invoice.pdf", content_base64: "PRIVATE_INVOICE_BYTES" } }),
   invoice("outside-linked", { issuedOn: "2026-09-02", issueDate: "2026-09-01", status: "paid", projectId, clientContactId }),
   invoice("legacy-no-issuance", { status: "sent" }),
   invoice("old-not-linked", { issuedOn: "2026-09-02" }),
   invoice("historical-void", { issuedOn: from, status: "void", totalMinor: 0 }),
   invoice("reopened", { issuedOn: "2026-12-16", status: "draft" }),
   invoice("ordinary-draft", { status: "draft" }),
-  invoice("other-workspace-invoice", { issuedOn: from, tenantId: "elsewhere" }),
+  invoice("other-workspace-invoice", { issuedOn: from, tenantId: "elsewhere", originalAttachment: attachment }),
 ];
 const ledgerRows = [
   payment("end-payment", { date: through, invoiceMatch: link("outside-linked"), receipt }),
@@ -88,6 +89,15 @@ for (const entry of plan.entries) {
   assert.deepEqual([...entry.bytes.slice(0, 3)], [0xef, 0xbb, 0xbf]);
   assert.doesNotMatch(new TextDecoder().decode(entry.bytes), /PRIVATE|https?:\/\//u);
 }
+
+assert.deepEqual(plan.originals, [{ invoiceId: "native-issued", attachment: { ...attachment, fileName: "=Invoice.pdf" },
+  name: "original-invoices/0001.pdf" }]);
+const exportedOriginal = decodeRows(plan.entries[1]).find(row => row.invoice_id === "native-issued");
+assert.equal(exportedOriginal.original_file, "original-invoices/0001.pdf");
+assert.equal(exportedOriginal.original_filename, "'=Invoice.pdf");
+assert.throws(() => planAccountingExport({ ...input, invoices: [invoice("invalid-original", {
+  issuedOn: from, originalAttachment: { ...attachment, fileName: "../invoice.pdf" },
+})] }), /could not be verified/u);
 
 const transactions = decodeRows(plan.entries[0]);
 assert.deepEqual(transactions.map(row => row.transaction_id), ["start-expense", "reference-only", "end-payment"]);
@@ -245,4 +255,4 @@ assert.throws(() => planAccountingExport({ ...jobInput, ledger: {
 assert.deepEqual(planAccountingExport({ ...jobInput, ledger: { ...ledger, transactions: [...jobTransactions].reverse() },
   invoices: [...jobInvoices].reverse() }), jobPlan);
 
-console.log("PASS Accounting export date scope, exact job and invoice links, original receipt paths, and formula-neutral CSVs.");
+console.log("PASS Accounting export date scope, exact job and invoice links, original invoice and receipt paths, and formula-neutral CSVs.");

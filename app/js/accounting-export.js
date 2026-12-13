@@ -1,7 +1,7 @@
-import { financeReceiptAttachmentView } from "./financeledger.js?v=phantom-live-20261213-355";
-import { invoiceIssuanceToday } from "./invoice-issuance.js?v=phantom-live-20261213-355";
-import { canMatchInvoicePayment, invoicePaymentMatchView } from "./invoice-payments.js?v=phantom-live-20261213-355";
-import { isProjectExpenseCategory } from "./finance-expense-link.js?v=phantom-live-20261213-355";
+import { financeReceiptAttachmentView } from "./financeledger.js?v=phantom-live-20261213-356";
+import { invoiceIssuanceToday } from "./invoice-issuance.js?v=phantom-live-20261213-356";
+import { canMatchInvoicePayment, invoicePaymentMatchView } from "./invoice-payments.js?v=phantom-live-20261213-356";
+import { isProjectExpenseCategory } from "./finance-expense-link.js?v=phantom-live-20261213-356";
 
 const tenantPattern = /^[a-z0-9][a-z0-9_.-]{0,79}$/iu;
 const currencyPattern = /^[A-Z]{3}$/u;
@@ -21,6 +21,7 @@ const transactionHeader = [
 const invoiceHeader = [
   "invoice_id", "invoice_number", "client_name", "client_company", "status", "issue_date", "issued_on", "due_date",
   "currency", "total_minor", "total", "workspace_id", "project_id", "client_contact_id",
+  "original_file", "original_filename",
 ];
 const utf8 = new TextEncoder();
 
@@ -107,6 +108,7 @@ function projectManifest(project, tenantId, from, through, asOf) {
       transactions: "Saved costs directly linked to this job and payments currently matched to its non-void invoices. Date filtering uses the transaction date.",
       invoices: "Sent and paid invoices use their recorded issuance date or the document date for legacy records. In-range payments also include their invoice for context, including payments matched to drafts.",
       receipts: "Original attached files for included transactions.",
+      invoice_originals: "Original attached files for included invoices.",
     },
   };
   return { name: "export-manifest.json", bytes: utf8.encode(JSON.stringify(manifest, null, 2) + "\n") };
@@ -190,11 +192,24 @@ export function planAccountingExport({ tenantId, from, through, ledger, invoices
   }
   exportInvoices.sort((left, right) => (left.issuedOn || left.issueDate).localeCompare(right.issuedOn || right.issueDate)
     || left.id.localeCompare(right.id));
-  const invoiceRows = exportInvoices.map(invoice => [
-    csvText(invoice.id), csvText(invoice.number), csvText(invoice.clientName), csvText(invoice.clientCompany), invoice.status,
-    invoice.issueDate, invoice.issuedOn ?? "", invoice.dueDate, invoice.currency, invoice.totalMinor, exactHundredths(invoice.totalMinor), tenantId,
-    csvText(invoice.projectId), csvText(invoice.clientContactId),
-  ]);
+  const originals = [];
+  const invoiceRows = exportInvoices.map(invoice => {
+    let originalFile = "";
+    let originalName = "";
+    if (invoice.originalAttachment !== undefined) {
+      const attachment = financeReceiptAttachmentView(invoice.originalAttachment);
+      if (tenantId !== "client-chicagoshots" || !attachment) throw unavailable();
+      const serial = String(originals.length + 1).padStart(4, "0");
+      originalFile = "original-invoices/" + serial + "." + receiptExtensions[attachment.mediaType];
+      originalName = csvText(attachment.fileName);
+      originals.push({ invoiceId: invoice.id, attachment, name: originalFile });
+    }
+    return [
+      csvText(invoice.id), csvText(invoice.number), csvText(invoice.clientName), csvText(invoice.clientCompany), invoice.status,
+      invoice.issueDate, invoice.issuedOn ?? "", invoice.dueDate, invoice.currency, invoice.totalMinor, exactHundredths(invoice.totalMinor), tenantId,
+      csvText(invoice.projectId), csvText(invoice.clientContactId), originalFile, originalName,
+    ];
+  });
 
   return {
     entries: [
@@ -203,5 +218,6 @@ export function planAccountingExport({ tenantId, from, through, ledger, invoices
       ...(job ? [projectManifest(project, tenantId, from, through, asOf)] : []),
     ],
     receipts,
+    originals,
   };
 }

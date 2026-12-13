@@ -40,6 +40,7 @@ function invoiceView(row: Invoice) {
     clientName: row.clientName, clientCompany: row.clientCompany, clientContactId: row.clientContactId,
     projectId: row.projectId, issueDate: row.issueDate, issuedOn: row.issuedOn, dueDate: row.dueDate,
     currency: row.currency, totalMinor: row.totalMinor,
+    ...(row.originalAttachment ? { originalAttachment: row.originalAttachment } : {}),
   };
 }
 
