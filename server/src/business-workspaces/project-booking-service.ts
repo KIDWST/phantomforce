@@ -28,11 +28,23 @@ export function sourceLandingPath(value: string) {
   return "";
 }
 
+function sourceReferrerLabel(value: string) {
+  if (!value) return "";
+  try {
+    const referrer = new URL(value);
+    if (!["https:", "http:"].includes(referrer.protocol) || referrer.username || referrer.password) return "";
+    if (referrer.hostname === "bing.com" || referrer.hostname.endsWith(".bing.com")) return "bing";
+  } catch {
+    // A malformed legacy referrer supplies no source label.
+  }
+  return "";
+}
+
 function sourceEvidenceFields(attribution: ProjectSubmission["attribution"]) {
   const token = (value: string) => sourceEvidenceToken.test(value) ? value : "";
   const evidence = {
     campaign: token(attribution.campaignTag) || token(attribution.utmCampaign),
-    source: token(attribution.utmSource),
+    source: attribution.utmSource ? token(attribution.utmSource) : sourceReferrerLabel(attribution.referrerUrl),
     medium: token(attribution.utmMedium),
     landingPath: sourceLandingPath(attribution.landingUrl),
   };

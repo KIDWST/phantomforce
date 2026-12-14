@@ -430,3 +430,24 @@ letter-spacing:-.035em;overflow-wrap:anywhere;
 
 .business-form-grid [data-project-field][hidden] { display: none; }
 .business-record-console > .business-panel-heading > .business-detail-actions { margin-top: 0; justify-content: flex-end; }
+.cs-traffic-breakdown {
+  margin-block-start: 12px;
+  padding-block-start: 10px;
+  border-top: 1px solid var(--cs-line, var(--line));
+  font-size: .8125rem;
+}
+.cs-traffic-breakdown summary { cursor: pointer; font-weight: 700; }
+.cs-traffic-breakdown table {
+  width: 100%;
+  table-layout: fixed;
+  border-collapse: collapse;
+  margin-block-start: 8px;
+}
+.cs-traffic-breakdown th, .cs-traffic-breakdown td {
+  padding: 7px 4px;
+  border-bottom: 1px solid var(--cs-line, var(--line));
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  text-align: end;
+}
+.cs-traffic-breakdown th:first-child { width: 26%; text-align: start; }

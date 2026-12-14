@@ -104,6 +104,7 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **December 14, 2026 - ChicagoShots Bing attribution (build393).** Studio and Website show measured page views and quote activity by traffic source. Bing has its own source label. Saved requests use the original explicit campaign source or verified saved Bing referrer, and private traffic reports stay scoped to ChicagoShots.
 - **December 13, 2026 - ChicagoShots CSV import review (build392).** CRM previews new, existing, and repeated CSV rows against current ChicagoShots contacts. A confirmed import adds only the reviewed new contacts in a single transaction. Changed matches require a fresh preview. A repeated save returns the original result.
 
 - **December 13, 2026 - Accept ChicagoShots quote-page measurements (build391).** The focused quote page uses the existing first-party event and booking contracts. A direct visit can be identified as Quote request, and a booking reached from a sports offer keeps its recorded entry page.

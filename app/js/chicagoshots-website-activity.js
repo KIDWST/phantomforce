@@ -15,6 +15,40 @@ const fullDate = new Intl.DateTimeFormat("en-US", { month: "short", day: "numeri
 const dateText = value => new Date(value + "T00:00:00.000Z");
 const isRecord = value => Boolean(value && typeof value === "object" && !Array.isArray(value));
 
+export const CHICAGOSHOTS_WEBSITE_SOURCES = Object.freeze({
+  direct: "Direct", instagram: "Instagram", facebook: "Facebook", tiktok: "TikTok",
+  youtube: "YouTube", linkedin: "LinkedIn", google: "Google", bing: "Bing",
+  email: "Email", referral: "Referral", other: "Other",
+});
+
+const sourceMetrics = [
+  ["page_views", "Views"], ["cta_clicks", "Quote clicks"],
+  ["inquiry_starts", "Forms started"], ["inquiry_submissions", "Forms submitted"],
+];
+
+export function renderChicagoShotsTrafficSources(website) {
+  if (website?.measurement_state !== "ready" || !isRecord(website.source_activity)) return "";
+  const rows = Object.entries(website.source_activity);
+  if (!rows.length || rows.some(([source, counts]) =>
+    !Object.hasOwn(CHICAGOSHOTS_WEBSITE_SOURCES, source) || !isRecord(counts) ||
+    sourceMetrics.some(([key]) => !Number.isSafeInteger(counts[key]) || counts[key] < 0 || counts[key] > 50_000) ||
+    !sourceMetrics.some(([key]) => counts[key] > 0))) return "";
+  if (sourceMetrics.some(([key]) =>
+    rows.reduce((sum, [, counts]) => sum + counts[key], 0) !== website[key])) return "";
+
+  rows.sort(([sourceA, a], [sourceB, b]) => b.page_views - a.page_views || b.inquiry_submissions - a.inquiry_submissions ||
+    CHICAGOSHOTS_WEBSITE_SOURCES[sourceA].localeCompare(CHICAGOSHOTS_WEBSITE_SOURCES[sourceB]));
+  return `<details class="cs-traffic-breakdown" data-cs-traffic-sources>
+    <summary>Quote activity by source</summary>
+    <table>
+      <caption class="sr-only">Measured website events by traffic source</caption>
+      <thead><tr><th scope="col">Source</th>${sourceMetrics.map(([, label]) => `<th scope="col">${label}</th>`).join("")}</tr></thead>
+      <tbody>${rows.map(([source, counts]) => `<tr><th scope="row">${CHICAGOSHOTS_WEBSITE_SOURCES[source]}</th>${
+        sourceMetrics.map(([key]) => `<td>${number.format(counts[key])}</td>`).join("")}</tr>`).join("")}</tbody>
+    </table>
+  </details>`;
+}
+
 export function parseChicagoShotsWebsiteActivity(activity) {
   if (!isRecord(activity) || activity.timeZone !== "UTC" || typeof activity.atCapacity !== "boolean" ||
       typeof activity.observedAt !== "string" || !timestamp.test(activity.observedAt) ||

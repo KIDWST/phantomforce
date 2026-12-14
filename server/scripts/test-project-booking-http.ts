@@ -135,6 +135,15 @@ try {
   const basketballPath = "/sports/basketball-coverage";
   const cases = [
     { key: "legacy-no-source", attribution: undefined, evidence: undefined },
+    { key: "bing-organic", attribution: { referrerUrl: "https://www.bing.com/search?q=private-synthetic-search" },
+      evidence: { campaign: "", source: "bing", medium: "", landingPath: "" } },
+    { key: "bing-apex", attribution: { referrerUrl: "https://bing.com" },
+      evidence: { campaign: "", source: "bing", medium: "", landingPath: "" } },
+    { key: "bing-lookalike", attribution: { referrerUrl: "https://bing.com.evil.example/search" }, evidence: undefined },
+    { key: "bing-explicit-source", attribution: { utmSource: "facebook", referrerUrl: "https://www.bing.com/search" },
+      evidence: { campaign: "", source: "facebook", medium: "", landingPath: "" } },
+    { key: "bing-explicit-unreportable-source", attribution: { utmSource: "private label", referrerUrl: "https://www.bing.com" },
+      evidence: undefined },
     { key: "unknown-first-party-path", attribution: { campaignTag: "lead name", utmSource: "answer@example.test",
       utmMedium: "https://outside.example/media", utmCampaign: "z".repeat(81), landingUrl: "https://chicagoshots.com/private-synthetic-path" }, evidence: undefined },
     { key: "lookalike-host", attribution: { campaignTag: "unsafe label", utmCampaign: "fallback-valid",
@@ -183,14 +192,21 @@ try {
   ];
   const fixtureIds = new Map<string, string>();
   for (const fixture of cases) {
+    const bingFixture = fixture.key.startsWith("bing-");
     const response = await app.inject({ method: "POST", url: publicPath + "/submissions", headers: publicHeaders,
-      remoteAddress: "198.51.100.21", payload: { ...body, attribution: fixture.attribution, idempotencyKey: fixture.key, formVersion: form.version, formDigest: form.digest } });
+      remoteAddress: bingFixture ? "198.51.100.20" : "198.51.100.21",
+      payload: { ...body, attribution: fixture.attribution, idempotencyKey: fixture.key, formVersion: form.version, formDigest: form.digest } });
     check(response.statusCode === 201 && !response.body.includes("sourceEvidence") && !response.body.includes("footballCoverageLandingSubmissions")
       && !response.body.includes("basketballCoverageLandingSubmissions"),
       "public receipt shape remains unchanged for " + fixture.key);
     if (fixture.key === "quote-direct") {
       check(!response.body.includes("direct_quote") && !response.body.includes("quote-raw-data")
         && !response.body.includes(body.answers.email), "the public quote receipt contains no attribution or submitted email");
+    }
+    if (bingFixture) {
+      check(!response.body.includes('"source":"bing"') && !response.body.includes("https://www.bing.com")
+        && !response.body.includes("private-synthetic-search"),
+        "the public receipt contains no Bing sources or referrer data");
     }
     fixtureIds.set(fixture.key, response.json().submission.id);
   }
@@ -202,7 +218,8 @@ try {
     && !listResponse.body.includes("private-film-child") && !listResponse.body.includes("film-inquiry")
     && !listResponse.body.includes("private-football-child") && !listResponse.body.includes("private-variant") && !listResponse.body.includes("hidden-football")
     && !listResponse.body.includes("private-basketball-child") && !listResponse.body.includes("basketball-tracking")
-    && !listResponse.body.includes("private-quote-child") && !listResponse.body.includes("quote-raw-data"),
+    && !listResponse.body.includes("private-quote-child") && !listResponse.body.includes("quote-raw-data")
+    && !listResponse.body.includes("https://www.bing.com") && !listResponse.body.includes("private-synthetic-search"),
     "unsafe labels, URLs and unknown path text are absent from private list");
   for (const fixture of cases) {
     const fixtureId = fixtureIds.get(fixture.key);
@@ -218,6 +235,10 @@ try {
     }
     if (fixture.key === "unknown-first-party-path") {
       check(detailItem.attribution.campaignTag === "lead name" && detailItem.attribution.landingUrl === "https://chicagoshots.com/private-synthetic-path", "projection does not rewrite private original attribution");
+    }
+    if (fixture.key === "bing-organic") {
+      check(detailItem.attribution.utmSource === "" && detailItem.attribution.referrerUrl === "https://www.bing.com",
+        "owner detail retains the sanitized original attribution alongside the derived source label");
     }
   }
   const parsedQuote = projectBookingSettingsView(listResponse.json(), actor.tenantId).submissions

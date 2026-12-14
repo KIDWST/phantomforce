@@ -1,9 +1,11 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
+import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources } from "../app/js/chicagoshots-website-activity.js";
 
 const main = readFileSync(new URL("../app/js/main.js", import.meta.url), "utf8");
 const studio = readFileSync(new URL("../app/js/chicagoshots-studio.js", import.meta.url), "utf8");
+const websiteDesk = readFileSync(new URL("../app/js/chicagoshots-website-desk.js", import.meta.url), "utf8");
 const css = readFileSync(new URL("../app/chicagoshots-studio.css", import.meta.url), "utf8");
 const server = readFileSync(new URL("../server/src/index.ts", import.meta.url), "utf8");
 const storage = readFileSync(new URL("../server/src/phantom-ai/content-asset-storage.ts", import.meta.url), "utf8");
@@ -68,6 +70,8 @@ const inboxRoot = {
 const environment = createContext({
   AbortController,
   AbortSignal,
+  CHICAGOSHOTS_WEBSITE_SOURCES,
+  renderChicagoShotsTrafficSources,
   inboxRoot,
   opened,
   currentWs: () => "chicagoshots-org-test",
@@ -99,6 +103,62 @@ assert.match(run('siteMarkup(verifiedSite)'), /Page views<\/dt><dd>0/u);
 const traffic = run('siteMarkup({ ...verifiedSite, page_views: 15, inquiry_starts: 4, sources: { google: 9, facebook: 6, unrecognized: 7 } })');
 assert.match(traffic, /Page views<\/dt><dd>15[\s\S]*Forms started<\/dt><dd>4[\s\S]*Google[\s\S]*Facebook/u);
 assert.doesNotMatch(traffic, /unrecognized/u);
+assert.doesNotMatch(traffic, /data-cs-traffic-sources/u, 'Older reports still display their page-view sources without inventing quote counts.');
+const sourceReport = {
+  ok: true, tenant_id: 'client-chicagoshots', measurement_state: 'ready',
+  visit_sessions: 4, page_views: 5, cta_clicks: 3, inquiry_starts: 1, inquiry_submissions: 1,
+  sources: { google: 4, bing: 1 },
+  source_activity: {
+    google: { page_views: 4, cta_clicks: 1, inquiry_starts: 0, inquiry_submissions: 0 },
+    bing: { page_views: 1, cta_clicks: 2, inquiry_starts: 1, inquiry_submissions: 1 },
+  },
+};
+const trafficDetails = renderChicagoShotsTrafficSources(sourceReport);
+assert.match(trafficDetails, /<details\b[^>]*\bdata-cs-traffic-sources\b[\s\S]*Quote activity by source/u);
+const bingRow = trafficDetails.match(/<tr>\s*<th\b[^>]*>Bing<\/th>[\s\S]*?<\/tr>/u)?.[0];
+assert.ok(bingRow, 'Bing is shown as its own source.');
+const bingCounts = Array.from(bingRow.matchAll(/<td\b[^>]*>\s*(\d+)\s*<\/td>/gu), ([, count]) => Number(count));
+assert.deepEqual(bingCounts, [1, 2, 1, 1], 'The row displays measured views, quote clicks, form starts, and form submissions independently.');
+assert.ok(run('siteMarkup(' + JSON.stringify(sourceReport) + ')').includes(trafficDetails),
+  'Studio renders the shared traffic breakdown for a verified ChicagoShots report.');
+assert.doesNotMatch(run('siteMarkup(' + JSON.stringify({ ...sourceReport, tenant_id: 'other-workspace' }) + ')'),
+  /data-cs-traffic-sources/u, 'Studio does not render traffic breakdowns for another workspace.');
+assert.equal(renderChicagoShotsTrafficSources({ ...sourceReport, measurement_state: 'uninitialized' }), '');
+assert.equal(renderChicagoShotsTrafficSources({ ...sourceReport, page_views: 6 }), '', 'Inconsistent totals cannot be shown as source-level counts.');
+assert.equal(renderChicagoShotsTrafficSources({
+  ...sourceReport, source_activity: {
+    ...sourceReport.source_activity,
+    bing: { ...sourceReport.source_activity.bing, inquiry_submissions: '1' },
+  },
+}), '', 'String counts cannot be shown as measurements.');
+const siteDeskNodes = new Map();
+const siteDeskRoot = {
+  isConnected: true,
+  querySelector(selector) {
+    if (!siteDeskNodes.has(selector)) {
+      siteDeskNodes.set(selector, { isConnected: true, innerHTML: '', replaceChildren() { this.innerHTML = ''; } });
+    }
+    return siteDeskNodes.get(selector);
+  },
+  querySelectorAll: () => [],
+};
+let siteDeskReport = sourceReport;
+const deskEnvironment = createContext({
+  AbortController, AbortSignal, CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources,
+  ctx: { session: { sessionId: 'test-session' } },
+  currentTenantId: () => sourceReport.tenant_id, session: { token: () => 'test-token' },
+  siteDeskRoot,
+  fetchSiteDesk: async () => ({ ok: true, json: async () => siteDeskReport }),
+});
+runInContext(websiteDesk.replace(/^import [^\r\n]+\r?\n/gm, "").replace(/^export function /gm, "function "), deskEnvironment);
+runInContext("renderChicagoShotsWebsite(siteDeskRoot, { fetcher: fetchSiteDesk, followDraftHandoff: false });", deskEnvironment);
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(siteDeskRoot.querySelector('[data-cs-web-traffic-sources]').innerHTML, trafficDetails);
+assert.match(siteDeskRoot.querySelector('[data-cs-web-sources]').innerHTML, /Bing/u);
+siteDeskReport = { ...sourceReport, tenant_id: 'other-workspace' };
+siteDeskRoot.querySelector('[data-cs-web-refresh]').onclick();
+await new Promise(resolve => setImmediate(resolve));
+assert.equal(siteDeskRoot.querySelector('[data-cs-web-traffic-sources]').innerHTML, '', 'Refresh clears the earlier source breakdown when the response belongs to another workspace.');
 const openingCount = /<dt>Homepage Sports link clicks<\/dt><dd(?: data-unavailable)?>([^<]+)<\/dd>/u;
 const sportsActivity = (opening, siteFields = {}) => run(`siteMarkup({ ...verifiedSite, page_views: 15, cta_clicks: 3,
   sports_page: { page_views: 8, cta_clicks: 2, at_capacity: false },

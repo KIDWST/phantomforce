@@ -1,5 +1,6 @@
-import { ctx, currentTenantId, session } from './store.js?v=phantom-live-20261213-392';
-import { disposeSiteStudio, renderSiteStudio } from './sitestudio.js?v=phantom-live-20261213-392';
+import { ctx, currentTenantId, session } from './store.js?v=phantom-live-20261214-393';
+import { disposeSiteStudio, renderSiteStudio } from './sitestudio.js?v=phantom-live-20261214-393';
+import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources } from './chicagoshots-website-activity.js?v=phantom-live-20261214-393';
 
 const tenant = 'client-chicagoshots';
 const siteUrl = 'https://chicagoshots.com/';
@@ -12,7 +13,6 @@ const stats = [
 const format = new Intl.NumberFormat();
 const dateFormat = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeZone: 'America/Chicago' });
 const controllers = new WeakMap();
-const sources = { direct: 'Direct', instagram: 'Instagram', facebook: 'Facebook', tiktok: 'TikTok', youtube: 'YouTube', linkedin: 'LinkedIn', google: 'Google', email: 'Email', referral: 'Referral', other: 'Other' };
 
 export function renderChicagoShotsWebsite(root, { openWorkspace, openSignals, fetcher = fetch, followDraftHandoff = true } = {}) {
   controllers.get(root)?.abort();
@@ -36,6 +36,7 @@ export function renderChicagoShotsWebsite(root, { openWorkspace, openSignals, fe
         <button class="btn" type="button" data-cs-web-open="analytics">Studio analytics</button></header>
       <div class="cs-web-stats">${stats.map(([key, label]) => `<article><span>${label}</span><strong data-cs-web-stat="${key}">—</strong></article>`).join('')}</div>
       <section class="cs-web-source-chart" data-cs-web-sources aria-label="Page views by source" hidden></section>
+      <div data-cs-web-traffic-sources></div>
       <div class="cs-web-report"><p role="status" data-cs-web-status></p><button class="btn btn-quiet" type="button" data-cs-web-refresh>Refresh</button></div>
     </section>
     <footer class="cs-web-actions">
@@ -47,6 +48,7 @@ export function renderChicagoShotsWebsite(root, { openWorkspace, openSignals, fe
   const status = root.querySelector('[data-cs-web-status]');
   const refresh = root.querySelector('[data-cs-web-refresh]');
   const sourceChart = root.querySelector('[data-cs-web-sources]');
+  const trafficSources = root.querySelector('[data-cs-web-traffic-sources]');
   const slots = new Map(stats.map(([key]) => [key, root.querySelector(`[data-cs-web-stat="${key}"]`)]));
   async function update() {
     if (!current()) return;
@@ -74,6 +76,7 @@ export function renderChicagoShotsWebsite(root, { openWorkspace, openSignals, fe
         for (const slot of slots.values()) slot.textContent = '—';
         sourceChart.hidden = true;
         sourceChart.replaceChildren();
+        trafficSources.replaceChildren();
         status.textContent = 'No saved website measurements yet.';
         return;
       }
@@ -82,7 +85,7 @@ export function renderChicagoShotsWebsite(root, { openWorkspace, openSignals, fe
         throw new Error('Invalid website report');
       }
       for (const [key, slot] of slots) slot.textContent = format.format(report[key]);
-      const breakdown = Object.entries(sources).map(([key, label]) => [label, report.sources?.[key]])
+      const breakdown = Object.entries(CHICAGOSHOTS_WEBSITE_SOURCES).map(([key, label]) => [label, report.sources?.[key]])
         .filter(([, value]) => Number.isSafeInteger(value) && value > 0 && value <= report.page_views)
         .sort((a, b) => b[1] - a[1]);
       sourceChart.hidden = !breakdown.length;
@@ -90,12 +93,14 @@ export function renderChicagoShotsWebsite(root, { openWorkspace, openSignals, fe
         const max = breakdown[0][1];
         sourceChart.innerHTML = `<h3>Page views by source</h3><ul>${breakdown.map(([label, value]) => `<li><span>${label}</span><span aria-hidden="true" class="cs-web-bar"><i style="width:${value / max * 100}%"></i></span><strong>${format.format(value)}</strong></li>`).join('')}</ul>`;
       }
+      trafficSources.innerHTML = renderChicagoShotsTrafficSources(report);
       const last = Date.parse(report.last_event_at);
       status.textContent = Number.isFinite(last) ? `Latest event ${dateFormat.format(last)}` : 'No events recorded in this window.';
     } catch {
       if (ownsView()) {
         for (const slot of slots.values()) slot.textContent = '—';
         sourceChart.hidden = true;
+        trafficSources.replaceChildren();
         status.textContent = 'Website traffic is unavailable. Refresh to try again.';
       }
     } finally {

@@ -1,14 +1,14 @@
-import { currentWs, session } from "./store.js?v=phantom-live-20261213-392";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261213-392";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261213-392";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261213-392";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261213-392";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261213-392";
-import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261213-392";
-import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261213-392";
-import { mountChicagoShotsProjectOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261213-392";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261213-392";
-import { renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261213-392";
+import { currentWs, session } from "./store.js?v=phantom-live-20261214-393";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261214-393";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261214-393";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261214-393";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261214-393";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261214-393";
+import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261214-393";
+import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261214-393";
+import { mountChicagoShotsProjectOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261214-393";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261214-393";
+import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources, renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261214-393";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -20,8 +20,6 @@ const STUDIO_OPERATIONS = [
   { id: "invoices", label: "Invoices", detail: "Drafts and balances" },
   { id: "receipts", label: "Receipts", detail: "Transaction evidence" },
 ];
-const WEBSITE_SOURCES = { direct: "Direct", instagram: "Instagram", facebook: "Facebook", tiktok: "TikTok",
-  youtube: "YouTube", linkedin: "LinkedIn", google: "Google", email: "Email", referral: "Referral", other: "Other" };
 const WEBSITE_ACTIVITY_METRICS = new Set(["page_view", "cta_click", "inquiry_start", "inquiry_submit"]);
 const WEBSITE_ACTIVITY_ATTRIBUTE = "data-cs-website-activity-metric";
 const WEBSITE_ACTIVITY_CONTROL = `[${WEBSITE_ACTIVITY_ATTRIBUTE}]`;
@@ -914,7 +912,7 @@ function siteMarkup(website, sportsLandingRequests, sportsDateRangeRequests, spo
     `<div><dt>${label}</dt>${measuredCount(value) ? `<dd>${displayCount(value)}</dd>`
       : `<dd data-unavailable>${studioState.status === "loading" ? "Checking…" : status || "Unavailable"}</dd>`}</div>`).join("");
   const sources = available ? Object.entries(website.sources || {})
-    .filter(([source, count]) => Object.hasOwn(WEBSITE_SOURCES, source) && measuredCount(count) && count > 0 && count <= website.page_views)
+    .filter(([source, count]) => Object.hasOwn(CHICAGOSHOTS_WEBSITE_SOURCES, source) && measuredCount(count) && count > 0 && count <= website.page_views)
     .sort((left, right) => right[1] - left[1] || left[0].localeCompare(right[0])).slice(0, 4) : [];
   return `<section class="cs-site-panel" aria-labelledby="cs-site-performance">
     <header><div><h2 id="cs-site-performance">Website performance</h2><p>ChicagoShots.com · Last 30 days</p></div><button class="cs-button" type="button" data-open-ws="sites">Website</button></header>
@@ -934,8 +932,9 @@ function siteMarkup(website, sportsLandingRequests, sportsDateRangeRequests, spo
         ? '<p class="cs-site-note">Saved website event limit reached. Browser counts may be incomplete.</p>' : ""}
     </section>
     ${available ? `${sources.length ? `<div class="cs-site-sources"><h3>Top sources by page views</h3><ul>
-        ${sources.map(([source, count]) => `<li><span>${WEBSITE_SOURCES[source]}</span><i aria-hidden="true" style="--cs-source-width:${count / sources[0][1] * 100}%"></i><strong>${displayCount(count)}</strong></li>`).join("")}
+        ${sources.map(([source, count]) => `<li><span>${CHICAGOSHOTS_WEBSITE_SOURCES[source]}</span><i aria-hidden="true" style="--cs-source-width:${count / sources[0][1] * 100}%"></i><strong>${displayCount(count)}</strong></li>`).join("")}
       </ul></div>` : '<p class="cs-site-note">No traffic sources recorded in this period.</p>'}
+      ${renderChicagoShotsTrafficSources(website)}
       <p class="cs-site-note">First-party browser activity${Number.isFinite(Date.parse(website.last_event_at)) ? " · Last recorded " + esc(shortDate(website.last_event_at)) : ""}</p>
       <div data-cs-website-activity-slot></div>` :
       `<p class="cs-site-note" role="status">${uninitialized ? "No saved website measurements yet."

@@ -14,6 +14,7 @@ import {
 const base = resolve(tmpdir());
 const dir = await mkdtemp(join(base, 'cs-metrics-'));
 const file = join(dir, 'events.json'), trendsFile = join(dir, 'trends.json'), openingFile = join(dir, 'opening.json');
+const sourceFile = join(dir, 'source-activity.json');
 const elginFile = join(dir, 'elgin.json'), elginPage = '/sports/elgin-steelers-playoffs';
 const footballPage = '/sports/football-coverage';
 const basketballPage = '/sports/basketball-coverage';
@@ -35,6 +36,7 @@ try {
   const missing = await websiteMetrics(file, now);
   assert.equal(missing.measurement_state, 'uninitialized');
   assert.equal(missing.activity, null);
+  assert.equal(missing.source_activity, null);
   assert.equal(missing.sports_page, null, 'No file means Sports page totals were not measured.');
   assert.equal(missing.sports_opening, null, 'Missing storage does not establish zero opening clicks.');
   assert.equal(missing.elgin_film, null, 'Missing storage does not establish zero Elgin activity.');
@@ -61,6 +63,7 @@ try {
   await writeFile(trendsFile, document([]));
   const empty = await websiteMetrics(trendsFile, at);
   assert.equal(empty.measurement_state, 'ready');
+  assert.deepEqual(empty.source_activity, {});
   assert.deepEqual(empty.sports_page, { page_views: 0, cta_clicks: 0, at_capacity: false });
   assert.equal(empty.sports_opening, null, 'An empty journal does not establish opening measurement.');
   assert.equal(empty.elgin_film, null, 'An empty journal does not establish Elgin film activity.');
@@ -123,6 +126,30 @@ try {
   assert.equal(series.days.at(-1)?.date, '2027-01-02', 'Existing generic analytics still includes the partial current day.');
   const payload = JSON.stringify(measured);
   assert.ok(!payload.includes(firstView.campaign) && events.every(row => !payload.includes(row.id) && !payload.includes(row.session)));
+  assert.deepEqual(measured.source_activity, {
+    direct: { page_views: 3, cta_clicks: 2, inquiry_starts: 1, inquiry_submissions: 1 },
+    google: { page_views: 1, cta_clicks: 0, inquiry_starts: 0, inquiry_submissions: 0 },
+  }, 'Existing records contribute to source activity without changing the source view totals.');
+
+  const bingSession = randomUUID();
+  const bingEvents = [
+    { ...saved('2026-12-03T00:00:00.000Z'), page: '/sports' },
+    { ...saved('2026-12-18T00:00:00.000Z', 'cta_click'), page: '/sports' },
+    { ...saved('2026-12-18T00:00:01.000Z', 'inquiry_start'), page: requestPage },
+    { ...saved('2026-12-18T00:00:02.000Z', 'inquiry_submit'), page: requestPage },
+    saved('2026-12-18T00:00:03.000Z', 'sports_opening_click'),
+    saved('2026-12-02T23:59:59.999Z', 'inquiry_start'),
+    saved('2027-01-02T00:00:00.001Z', 'inquiry_submit'),
+  ].map(row => ({ ...row, source: 'bing', session: bingSession, campaign: 'private_bing_fixture' }));
+  const referralClick = { ...saved('2026-12-18T00:00:00.000Z', 'cta_click'), source: 'referral' };
+  await writeFile(sourceFile, document([...events, ...bingEvents, referralClick]));
+  const withBing = await websiteMetrics(sourceFile, at);
+  assert.deepEqual(withBing.source_activity, {
+    ...measured.source_activity,
+    bing: { page_views: 1, cta_clicks: 1, inquiry_starts: 1, inquiry_submissions: 1 },
+    referral: { page_views: 0, cta_clicks: 1, inquiry_starts: 0, inquiry_submissions: 0 },
+  }, 'The same reporting window and signal types determine source counts, including sources without a retained view.');
+  assert.deepEqual(withBing.sources, { ...measured.sources, bing: 1 });
 
   const openingView: StoredTestEvent = { ...saved('2026-12-03T00:00:00.000Z'), sports_opening_available: true };
   const openingClick = { ...saved('2026-12-20T12:00:00.000Z', 'sports_opening_click'), campaign: 'private_opening_campaign' };
@@ -298,6 +325,7 @@ try {
     assert.equal(denied.statusCode, 403);
     assert.equal(denied.headers['cache-control'], 'no-store');
     assert.equal(denied.json().activity, undefined);
+    assert.equal(denied.json().source_activity, undefined);
     assert.equal(denied.json().sports_page, undefined);
     assert.equal(denied.json().sports_opening, undefined);
     assert.equal(denied.json().elgin_film, undefined);
@@ -386,6 +414,19 @@ try {
     assert.equal(accepted.json().recorded, recorded);
     assert.equal(accepted.json().basketball_coverage, undefined);
   }
+  const httpBingEvents = (['page_view', 'cta_click', 'inquiry_start', 'inquiry_submit'] as const).map(signal => ({
+    ...event(signal), page: requestPage, source: 'bing', campaign: 'private_bing_http',
+  }));
+  const rejectedReferrer = await app.inject({
+    method: 'POST', url: publicRoute, headers, payload: { ...httpBingEvents[0], referrer_url: 'https://www.bing.com/search?q=private' },
+  });
+  assert.equal(rejectedReferrer.statusCode, 400, 'The analytics endpoint accepts only a source label, not a referrer URL.');
+  for (const payload of httpBingEvents) {
+    const accepted = await app.inject({ method: 'POST', url: publicRoute, headers, payload });
+    assert.equal(accepted.statusCode, 202);
+    assert.equal(accepted.headers['cache-control'], 'no-store');
+    assert.deepEqual(accepted.json(), { ok: true, recorded: true, duplicate: false });
+  }
   const beforeRequestHttp = await websiteMetrics(file);
   for (const page of ['/request/', '/request/index.html', '/request/child', '/request-more',
     '/Request', '/request?private=hidden', 'https://chicagoshots.com/request']) {
@@ -403,17 +444,19 @@ try {
   }
   const duplicate = { ...event(), page: '/sports' };
   for (let count = 0; count < 300; count++) {
-    const accepted = await app.inject({ method: 'POST', url: publicRoute, headers, payload: duplicate });
+    const accepted = await app.inject({ method: 'POST', url: publicRoute, headers, remoteAddress: '192.0.2.11', payload: duplicate });
     assert.equal(accepted.statusCode, 202);
     assert.equal(accepted.json().recorded, count === 0);
   }
-  const limitedPost = await app.inject({ method: 'POST', url: publicRoute, headers, payload: duplicate });
+  const limitedPost = await app.inject({ method: 'POST', url: publicRoute, headers, remoteAddress: '192.0.2.11', payload: duplicate });
   assert.equal(limitedPost.statusCode, 429);
   for (const authorization of ['fixture-owner', 'fixture-member']) {
     const readable = await app.inject({ method: 'GET', url: privateRoute, headers: { authorization } });
     assert.equal(readable.statusCode, 200);
     assert.equal(readable.headers['cache-control'], 'no-store');
     assert.equal(readable.json().measurement_state, 'ready');
+    assert.deepEqual(readable.json().source_activity.bing,
+      { page_views: 1, cta_clicks: 1, inquiry_starts: 1, inquiry_submissions: 1 });
     assert.equal(readable.json().activity?.timeZone, 'UTC');
     assert.deepEqual(readable.json().sports_page, { page_views: 1, cta_clicks: 0, at_capacity: false });
     assert.deepEqual(readable.json().sports_opening, { home_views: 1, clicks: 1, at_capacity: false });
@@ -423,18 +466,20 @@ try {
     assert.deepEqual([readable.json().page_views, readable.json().inquiry_starts, readable.json().inquiry_submissions],
       [beforeRequestHttp.page_views + 2, beforeRequestHttp.inquiry_starts + 1, beforeRequestHttp.inquiry_submissions + 1]);
     for (const rawEvent of [duplicate, httpOpeningView, httpOpeningClick, httpElginView, httpElginClick,
-      httpFootballView, httpFootballClick, httpBasketballView, httpBasketballClick, ...requestEvents]) {
+      httpFootballView, httpFootballClick, httpBasketballView, httpBasketballClick, ...requestEvents, ...httpBingEvents]) {
       assert.ok(!readable.body.includes(rawEvent.id) && !readable.body.includes(rawEvent.session));
     }
     assert.ok(!readable.body.includes(httpOpeningView.campaign) && !readable.body.includes(httpElginView.campaign)
       && !readable.body.includes(httpFootballView.campaign) && !readable.body.includes(httpBasketballView.campaign)
-      && !readable.body.includes(requestEvents[0].campaign) && !readable.body.includes('not-recorded@example.invalid'));
+      && !readable.body.includes(requestEvents[0].campaign) && !readable.body.includes(httpBingEvents[0].campaign)
+      && !readable.body.includes('not-recorded@example.invalid') && !readable.body.includes('https://www.bing.com'));
     assert.equal('events' in readable.json(), false);
   }
   await writeFile(file, 'corrupt fixture');
   const unavailable = await app.inject({ method: 'GET', url: privateRoute, headers: { authorization: 'fixture-owner' } });
   assert.equal(unavailable.statusCode, 503);
   assert.equal(unavailable.json().activity, undefined);
+  assert.equal(unavailable.json().source_activity, undefined);
   assert.equal(unavailable.json().sports_page, undefined);
   assert.equal(unavailable.json().sports_opening, undefined);
   assert.equal(unavailable.json().elgin_film, undefined);

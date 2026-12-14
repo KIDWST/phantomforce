@@ -21,7 +21,7 @@ const websiteEventShape=z.object({
   id:z.string().uuid(),session:z.string().uuid(),
   event:z.enum([...CHICAGOSHOTS_WEBSITE_SIGNALS, sportsOpeningClick]),
   page:z.enum(['/','/sports',elginFilmPage,footballCoveragePage,basketballCoveragePage,'/events','/podcasts','/weddings','/request']),
-  source:z.enum(['direct','instagram','facebook','tiktok','youtube','linkedin','google','email','referral','other']),
+  source:z.enum(['direct','instagram','facebook','tiktok','youtube','linkedin','google','bing','email','referral','other']),
   campaign:z.string().max(80).regex(/^[a-zA-Z0-9_-]*$/).default(''),
   sports_opening_available: z.literal(true).optional(),
 }).strict();
@@ -162,6 +162,7 @@ export async function websiteMetrics(file?: string, now = new Date()) {
   let sportsOpeningClicks = 0;
   const visits = new Set<string>();
   const sources = new Map<WebsiteEvent['source'], number>();
+  const activityBySource = new Map<WebsiteEvent['source'], WebsiteCounts>();
   let lastEventAt: string | null = null;
   for (const { event, at } of source.observed) {
     if (at < cutoff) continue;
@@ -172,6 +173,9 @@ export async function websiteMetrics(file?: string, now = new Date()) {
     }
     if (event.sports_opening_available) homeViewsWithSportsLink++;
     counts[event.event]++;
+    const sourceCounts = activityBySource.get(event.source) ?? websiteCounts();
+    sourceCounts[event.event]++;
+    activityBySource.set(event.source, sourceCounts);
     const page = pageTotals[event.page];
     if (page) {
       if (event.event === 'page_view') page.page_views++;
@@ -190,10 +194,17 @@ export async function websiteMetrics(file?: string, now = new Date()) {
     observedAt: source.observedAt, from, through, timeZone: 'UTC' as const, atCapacity: source.atCapacity,
     days: dailyWebsiteBuckets(source.observed, from, through).map(({ date, counts }) => ({ date, counts })),
   } : null;
+  const sourceActivity = source.present ? Object.fromEntries([...activityBySource].map(([label, counts]) => [label, {
+    page_views: counts.page_view,
+    cta_clicks: counts.cta_click,
+    inquiry_starts: counts.inquiry_start,
+    inquiry_submissions: counts.inquiry_submit,
+  }])) : null;
   return {
     tenant_id: 'client-chicagoshots', period: 'Last 30 days', page_views: counts.page_view, visit_sessions: visits.size,
     cta_clicks: counts.cta_click, inquiry_starts: counts.inquiry_start, inquiry_submissions: counts.inquiry_submit,
     last_event_at: lastEventAt, sources: Object.fromEntries(sources),
+    source_activity: sourceActivity,
     source: 'First-party browser events',
     limitations: 'Up to 50,000 events; browser-reported, not verified buyers, revenue, or cross-device unique people.',
     measurement_state: source.present ? 'ready' as const : 'uninitialized' as const,
