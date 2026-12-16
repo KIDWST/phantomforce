@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastUpdated": "2026-12-13",
+  "lastUpdated": "2026-12-16",
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
@@ -7143,12 +7143,36 @@
       "title": "ChicagoShots opens on real inventory, performance and media",
       "ownerDecision": "Gear separates the workstation, film equipment and props. Analytics opens on account metrics and graphs. Media Lab and Deliverables open on saved media. Source files leads into their libraries, channel status lives in Connections, and Website opens on ChicagoShots.com and its recorded traffic. Personalized template mail stays editable and queues through the existing approval flow.",
       "requiredPatterns": [
-        { "file": "app/js/gear-inventory.js", "pattern": "PC & workstation[\\s\\S]*Camera & lenses[\\s\\S]*Props & sets[\\s\\S]*Inventory by category", "description": "The inventory keeps distinct gear categories and counts." },
-        { "file": "app/js/metricool-analytics.js", "pattern": "surface = options.initialView \\|\\| 'overview'", "description": "Account charts open before individual video reports." },
-        { "file": "app/js/contenthub.js", "pattern": "contentHomeTab = \\(\\) => currentTenantId\\(\\) === \\\"client-chicagoshots\\\" \\? \\\"library\\\"", "description": "ChicagoShots Deliverables opens in its media library." },
-        { "file": "app/js/chicagoshots-website-desk.js", "pattern": "https://chicagoshots.com/[\\s\\S]*/phantom-ai/ops/chicagoshots/website-metrics", "description": "The website desk links to the public site and reads its private traffic report." },
-        { "file": "app/js/connection-center.js", "pattern": "data-workspace-channel-settings", "description": "Channel settings stay reachable through Connections." },
-        { "file": "server/src/workforce/work-graph.ts", "pattern": "action.idempotencyKey.startsWith\\(\\\"template-email:\\\"\\)[\\s\\S]*currentTemplateEmailRecipient\\(action\\)", "description": "Template delivery verifies the current CRM recipient and consent before provider submission." }
+        {
+          "file": "app/js/gear-inventory.js",
+          "pattern": "PC & workstation[\\s\\S]*Camera & lenses[\\s\\S]*Props & sets[\\s\\S]*Inventory by category",
+          "description": "The inventory keeps distinct gear categories and counts."
+        },
+        {
+          "file": "app/js/metricool-analytics.js",
+          "pattern": "surface = options.initialView \\|\\| 'overview'",
+          "description": "Account charts open before individual video reports."
+        },
+        {
+          "file": "app/js/contenthub.js",
+          "pattern": "contentHomeTab = \\(\\) => currentTenantId\\(\\) === \\\"client-chicagoshots\\\" \\? \\\"library\\\"",
+          "description": "ChicagoShots Deliverables opens in its media library."
+        },
+        {
+          "file": "app/js/chicagoshots-website-desk.js",
+          "pattern": "https://chicagoshots.com/[\\s\\S]*/phantom-ai/ops/chicagoshots/website-metrics",
+          "description": "The website desk links to the public site and reads its private traffic report."
+        },
+        {
+          "file": "app/js/connection-center.js",
+          "pattern": "data-workspace-channel-settings",
+          "description": "Channel settings stay reachable through Connections."
+        },
+        {
+          "file": "server/src/workforce/work-graph.ts",
+          "pattern": "action.idempotencyKey.startsWith\\(\\\"template-email:\\\"\\)[\\s\\S]*currentTemplateEmailRecipient\\(action\\)",
+          "description": "Template delivery verifies the current CRM recipient and consent before provider submission."
+        }
       ]
     },
     {
@@ -7157,10 +7181,49 @@
       "title": "ChicagoShots uses its existing Metricool accounts first",
       "ownerDecision": "Show the verified Metricool brand inventory before optional native connections. A separate native app count must never stand in for the accounts linked in Metricool. The main Publish action uses the existing separate Metricool publishing grant and review flow.",
       "requiredPatterns": [
-        { "file": "app/js/social-settings.js", "pattern": "const networks = brand \\? metricoolData.connection.networks[\\s\\S]*data-social-metricool-network-count[\\s\\S]*Optional direct connections", "description": "Metricool linked accounts are visible before optional direct setup even without any saved reports." },
-        { "file": "app/js/social-settings.js", "pattern": "metricoolClient.accounts\\(saved.version\\)[\\s\\S]*checkMetricool\\(\\{ refresh: true \\}\\)", "description": "Refresh rechecks existing Metricool accounts with the verified grant." },
-        { "file": "app/js/contenthub.js", "pattern": "Publish with Metricool[\\s\\S]*metricoolFirst && t === 'publish'\\) renderDraftQueue", "description": "Normal ChicagoShots Publish opens the existing Metricool scheduling composer." },
-        { "file": "app/js/chicagoshots-studio.js", "pattern": "Publish with Metricool[\\s\\S]*data-cs-open-publishing[\\s\\S]*data-cs-open-social", "description": "Studio links to Metricool publishing and the authoritative Social Accounts view." }
+        {
+          "file": "app/js/social-settings.js",
+          "pattern": "const networks = brand \\? metricoolData.connection.networks[\\s\\S]*data-social-metricool-network-count[\\s\\S]*Optional direct connections",
+          "description": "Metricool linked accounts are visible before optional direct setup even without any saved reports."
+        },
+        {
+          "file": "app/js/social-settings.js",
+          "pattern": "metricoolClient.accounts\\(saved.version\\)[\\s\\S]*checkMetricool\\(\\{ refresh: true \\}\\)",
+          "description": "Refresh rechecks existing Metricool accounts with the verified grant."
+        },
+        {
+          "file": "app/js/contenthub.js",
+          "pattern": "Publish with Metricool[\\s\\S]*metricoolFirst && t === 'publish'\\) renderDraftQueue",
+          "description": "Normal ChicagoShots Publish opens the existing Metricool scheduling composer."
+        },
+        {
+          "file": "app/js/chicagoshots-studio.js",
+          "pattern": "Publish with Metricool[\\s\\S]*data-cs-open-publishing[\\s\\S]*data-cs-open-social",
+          "description": "Studio links to Metricool publishing and the authoritative Social Accounts view."
+        }
+      ]
+    },
+    {
+      "id": "chicagoshots-new-website-request-attention",
+      "status": "active",
+      "title": "ChicagoShots website inquiries stay visible in the private workspace",
+      "ownerDecision": "Surface newly saved ChicagoShots website inquiries in the Requests navigation and notifications for the current authorized owner or admin, using the existing scoped project-booking summary without exposing request details or polling while hidden.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/chicagoshots-request-attention.js",
+          "pattern": "const SUMMARY_PATH = \"/api/business-workspaces/project-booking/summary\";[\\s\\S]*payload\\.tenant_id === TENANT_ID[\\s\\S]*Number\\.isSafeInteger\\(newSubmissions\\)[\\s\\S]*\"x-phantomforce-session\"",
+          "description": "The notice reads only the checked ChicagoShots request count within the current session scope."
+        },
+        {
+          "file": "app/js/main.js",
+          "pattern": "function chicagoShotsRequestScope\\(\\)[\\s\\S]*tenantId !== \"client-chicagoshots\"[\\s\\S]*\\[\"owner\", \"admin\"\\]\\.includes\\(account\\.orgRole\\)[\\s\\S]*function requestAttentionBadge[\\s\\S]*data-cs-request-badge[\\s\\S]*function refreshChicagoShotsRequests[\\s\\S]*isRequestPageVisible",
+          "description": "Only ChicagoShots owners and admins see the accessible nav badge, with refresh bounded to a visible app."
+        },
+        {
+          "file": "scripts/test-chicagoshots-request-attention.mjs",
+          "pattern": "another-workspace[\\s\\S]*A-B-A[\\s\\S]*timeout",
+          "description": "Focused regressions preserve workspace isolation, scope replacement and bounded reads."
+        }
       ]
     }
   ]

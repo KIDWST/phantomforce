@@ -3332,6 +3332,26 @@ try{
     'Sports activity separates homepage link clicks, Sports page views, booking clicks and saved requests');
   assert.ok(await evaluate(`${sportsActivity}?.closest('.cs-site-panel')?.querySelector('header')?.textContent.includes('Last 30 days')`),
     'Sports activity is shown in the 30-day Website performance panel');
+  const requestsButton=(width<500?'[data-mobile-nav="business-bookings"]':'[data-nav-id="business-bookings"]');
+  const navBadge='document.querySelector('+JSON.stringify(requestsButton+' [data-cs-request-badge]')+')';
+  const noticeButton='[data-notif-menu] [data-open-ws="business-bookings"]';
+  await until(navBadge+"?.textContent==='1'&&!"+navBadge+"?.hidden",
+    'The saved request appears on the actual desktop or mobile Requests navigation');
+  assert.match(await evaluate(navBadge+"?.parentElement.getAttribute('aria-label')"), /1 new website request/u);
+  if(width>=500){
+    await click('[data-notif-btn]');
+    await until("document.querySelector("+JSON.stringify(noticeButton)+")?.textContent.includes('1 new website request')",
+      'The desktop bell opens the saved Requests route');
+    await click('[data-notif-btn]');
+  }
+  await evaluate('document.querySelector('+JSON.stringify(requestsButton)+').focus()');
+  websiteRequestSummaryMode='reviewing';
+  await evaluate("document.dispatchEvent(new CustomEvent('pf:chicagoshots-request-stage-saved'))");
+  await until(navBadge+"?.hidden&&"+navBadge+"?.parentElement===document.activeElement",
+    'Refreshing a saved stage clears the old count without replacing the focused navigation button');
+  websiteRequestSummaryMode='new';
+  await evaluate("document.dispatchEvent(new CustomEvent('pf:chicagoshots-request-stage-saved'))");
+  await until(navBadge+"?.textContent==='1'&&!"+navBadge+"?.hidden",'The current new request restores the badge');
   const requestReads=()=>calls.slice(beforeJobReport).filter(call=>call.path===websiteRequestSummaryPath);
   const refreshRequests=async (state,count,label)=>{
     const before=requestReads().length;
