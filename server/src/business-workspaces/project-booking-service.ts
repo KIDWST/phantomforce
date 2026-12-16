@@ -11,7 +11,7 @@ const footballCoverageLanding = "/sports/football-coverage";
 const basketballCoverageLanding = "/sports/basketball-coverage";
 const sourceLandingPaths = new Set([
   "/", "/sports", "/sports/elgin-steelers-playoffs", footballCoverageLanding, basketballCoverageLanding,
-  "/events", "/podcasts", "/weddings", "/portfolio", "/reviews", "/request",
+  "/events", "/podcasts", "/weddings", "/brands", "/portfolio", "/reviews", "/request",
 ]);
 
 export function sourceLandingPath(value: string) {

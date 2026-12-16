@@ -178,6 +178,11 @@ try {
       "https://chicagoshots.com.evil.example" + basketballPath + "/",
       "https://chicagoshots.com:4141" + basketballPath + "/",
     ].map((landingUrl, index) => ({ key: "unapproved-basketball-source-" + index, attribution: { landingUrl }, evidence: undefined })),
+    { key: "brands-campaign", attribution: { utmCampaign: "brand_intro", utmSource: "email", utmMedium: "outreach",
+      landingUrl: "https://chicagoshots.com/brands/?private=brand-source-query#contact" },
+      evidence: { campaign: "brand_intro", source: "email", medium: "outreach", landingPath: "/brands" } },
+    { key: "unapproved-brands-source", attribution: { landingUrl: "https://chicagoshots.com/brands/private-brand-path" },
+      evidence: undefined },
     { key: "quote-direct", attribution: { utmCampaign: "direct_quote", utmSource: "instagram", utmMedium: "social",
       landingUrl: "https://chicagoshots.com/request/?utm_campaign=direct_quote&private=quote-raw-data#form-entry" },
       evidence: { campaign: "direct_quote", source: "instagram", medium: "social", landingPath: "/request" } },
@@ -218,6 +223,7 @@ try {
     && !listResponse.body.includes("private-film-child") && !listResponse.body.includes("film-inquiry")
     && !listResponse.body.includes("private-football-child") && !listResponse.body.includes("private-variant") && !listResponse.body.includes("hidden-football")
     && !listResponse.body.includes("private-basketball-child") && !listResponse.body.includes("basketball-tracking")
+    && !listResponse.body.includes("brand-source-query") && !listResponse.body.includes("private-brand-path")
     && !listResponse.body.includes("private-quote-child") && !listResponse.body.includes("quote-raw-data")
     && !listResponse.body.includes("https://www.bing.com") && !listResponse.body.includes("private-synthetic-search"),
     "unsafe labels, URLs and unknown path text are absent from private list");

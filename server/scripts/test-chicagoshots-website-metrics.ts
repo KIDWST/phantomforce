@@ -291,6 +291,17 @@ try {
   assert.deepEqual(measuredRequest.football_coverage, measuredBasketball.football_coverage);
   assert.deepEqual(measuredRequest.basketball_coverage, measuredBasketball.basketball_coverage);
 
+  const brandsSession = randomUUID();
+  for (const signal of ['page_view', 'cta_click'] as const) {
+    const payload = { ...event(signal), page: '/brands', session: brandsSession, source: 'email', campaign: 'brand_intro' };
+    assert.equal((await recordWebsiteEvent(payload, elginFile, requestEventTime)).recorded, true);
+  }
+  const measuredBrands = await websiteMetrics(elginFile, at);
+  assert.deepEqual(measuredBrands.source_activity?.email,
+    { page_views: 1, cta_clicks: 1, inquiry_starts: 0, inquiry_submissions: 0 });
+  assert.equal(measuredBrands.visit_sessions, measuredRequest.visit_sessions + 1);
+  assert.deepEqual(measuredBrands.sports_page, measuredRequest.sports_page);
+
   const limited = Array.from({ length: CHICAGOSHOTS_WEBSITE_LIMITS.events }, (_, index) => ({
     ...sportsClick, id: '00000000-0000-4000-8000-' + index.toString(16).padStart(12, '0'),
   }));

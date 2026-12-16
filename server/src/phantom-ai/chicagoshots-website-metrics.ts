@@ -20,7 +20,7 @@ const basketballCoveragePage = '/sports/basketball-coverage';
 const websiteEventShape=z.object({
   id:z.string().uuid(),session:z.string().uuid(),
   event:z.enum([...CHICAGOSHOTS_WEBSITE_SIGNALS, sportsOpeningClick]),
-  page:z.enum(['/','/sports',elginFilmPage,footballCoveragePage,basketballCoveragePage,'/events','/podcasts','/weddings','/request']),
+  page:z.enum(['/','/sports',elginFilmPage,footballCoveragePage,basketballCoveragePage,'/events','/podcasts','/weddings','/brands','/request']),
   source:z.enum(['direct','instagram','facebook','tiktok','youtube','linkedin','google','bing','email','referral','other']),
   campaign:z.string().max(80).regex(/^[a-zA-Z0-9_-]*$/).default(''),
   sports_opening_available: z.literal(true).optional(),

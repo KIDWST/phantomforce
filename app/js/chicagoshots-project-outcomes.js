@@ -17,6 +17,7 @@ const requestSourceLabels = new Map([
   ["/events", "Events"],
   ["/podcasts", "Podcasts"],
   ["/weddings", "Weddings"],
+  ["/brands", "Brands"],
   ["/portfolio", "Portfolio"],
   ["/reviews", "Reviews"],
   ["/request", "Quote request"],
