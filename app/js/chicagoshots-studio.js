@@ -775,9 +775,8 @@ function campaignMarkup(data) {
             : data.paidCampaignOutcomesLoaded
               ? '<span title="Paid outcomes could not be verified.">Paid outcomes unavailable</span>'
               : '<span aria-label="Checking paid outcomes">Checking paid outcomes…</span>';
-          const savedLinkChannels = (campaign.channels.length ? campaign.channels : ["Email", "Instagram", "Facebook", "Website"])
-            .filter(channel => channelOptions.includes(channel));
-          const linkChannels = savedLinkChannels.length ? savedLinkChannels : ["Email"];
+          const plannedLinkChannels = campaign.channels.filter(channel => channelOptions.includes(channel));
+          const linkChannels = [...plannedLinkChannels, ...channelOptions.filter(channel => !plannedLinkChannels.includes(channel))];
           const progress = deliverables.length ? Math.round((reviewReady / deliverables.length) * 100) : 0;
           return `<article class="cs-campaign-card">
             <header><div><span>${campaign.provenance === 'saved_plan' ? 'Saved plan' : 'Starter template · work not verified'} · ${esc(campaign.dateLabel)}</span><h4>${esc(campaign.name)}</h4><i>${esc(campaign.serviceLine)}</i></div><strong>${progress}%</strong></header>

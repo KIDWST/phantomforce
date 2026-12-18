@@ -218,6 +218,8 @@ run("studioState.data.metricool.submissions[0].targets[0].publication.publicUrl 
 linkedCampaignMarkup = run('campaignMarkup(studioState.data)');
 assert.match(linkedCampaignMarkup, /1 Metricool verified live/u);
 assert.match(linkedCampaignMarkup, /Checking paid outcomes/u, "Campaign paid-job counts load separately without delaying the Studio dashboard.");
+assert.match(linkedCampaignMarkup, /data-cs-link-source[\s\S]*value="Instagram"[\s\S]*value="Email"/u,
+  "A campaign keeps its planned channel first while still allowing an email tracking link.");
 assert.match(linkedCampaignMarkup, /href="https:\/\/www\.instagram\.com\/p\/verified-post\//u);
 assert.match(linkedCampaignMarkup, /rel="noopener noreferrer"/u);
 run(`studioState.data.nativePostSnapshots = { instagram: [{ sourceUrl: 'https://www.instagram.com/p/verified-post/', observedAt: '2026-12-18T08:00:00.000Z', expiresAt: '2099-12-20T18:00:00.000Z', likeCount: { state: 'ready', value: 24, observedAt: '2026-12-18T08:00:00.000Z', expiresAt: '2099-12-20T18:00:00.000Z' } }] };`);
