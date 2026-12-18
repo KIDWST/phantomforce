@@ -296,8 +296,9 @@ try{
  await visit(640,490);
  await until(hasText(cell(eventDay),'Synthetic crowded item'));
  await click(cell(eventDay));
- check(await evaluate("(()=>{const a=document.querySelector('.wcal-days + .wcal-agenda');const main=document.querySelector('.console');return a.tabIndex===0&&a.scrollHeight>a.clientHeight&&a.getBoundingClientRect().bottom<=main.getBoundingClientRect().bottom})()"),
-   'A busy day uses its own keyboard-accessible detail area inside the fixed Calendar');
+ const busyDetail=await evaluate("(()=>{const a=document.querySelector('.wcal-days + .wcal-agenda');const main=document.querySelector('.console');return {tabIndex:a?.tabIndex,scrollHeight:a?.scrollHeight,clientHeight:a?.clientHeight,agendaBottom:a?.getBoundingClientRect().bottom,mainBottom:main?.getBoundingClientRect().bottom,overflow:getComputedStyle(a).overflowY}})()");
+ check(busyDetail.tabIndex===0&&busyDetail.scrollHeight>busyDetail.clientHeight&&busyDetail.agendaBottom<=busyDetail.mainBottom,
+   'A busy day uses its own keyboard-accessible detail area inside the fixed Calendar '+JSON.stringify(busyDetail));
  await selectAgenda();
  check(await evaluate("(()=>{const agenda=document.querySelector('.wcal-agenda-list');agenda.scrollTop=agenda.scrollHeight;return agenda.tabIndex===0&&agenda.scrollTop>0&&document.querySelector('.console').scrollTop===0})()"),
    'A long month agenda can reach its last entries without moving the page');
