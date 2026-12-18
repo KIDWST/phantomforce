@@ -728,6 +728,35 @@ function runwayMarkup(production, workspace) {
 function campaignMarkup(data) {
   const campaigns = Array.isArray(data.campaigns) ? data.campaigns : [];
   const metricoolByCampaign = new Map();
+  const websiteByCampaign = new Map();
+  const website = data.website;
+  const websiteTotals = {
+    page_views: website?.page_views,
+    cta_clicks: website?.cta_clicks,
+    inquiry_starts: website?.inquiry_starts,
+    inquiry_submissions: website?.inquiry_submissions,
+  };
+  const savedCampaignIds = new Set(campaigns.filter(row => row?.provenance === 'saved_plan').map(row => row.id));
+  const websiteActivityReady = website?.ok === true && website.tenant_id === TENANT_ID
+    && website.measurement_state === 'ready' && Array.isArray(website.campaign_activity)
+    && Object.values(websiteTotals).every(value => measuredCount(value) && value <= 50_000);
+  if (websiteActivityReady) {
+    const rowsByCampaign = new Map();
+    for (const row of website.campaign_activity) {
+      if (!row || typeof row.campaignId !== 'string' || !savedCampaignIds.has(row.campaignId)) continue;
+      const rows = rowsByCampaign.get(row.campaignId) || [];
+      rows.push(row);
+      rowsByCampaign.set(row.campaignId, rows);
+    }
+    for (const [campaignId, rows] of rowsByCampaign) {
+      if (rows.length !== 1) continue;
+      const row = rows[0];
+      const values = ['page_views', 'cta_clicks', 'inquiry_starts', 'inquiry_submissions'];
+      if (!values.every(key => measuredCount(row[key]) && row[key] <= websiteTotals[key])) continue;
+      if (!values.some(key => row[key] > 0)) continue;
+      websiteByCampaign.set(campaignId, row);
+    }
+  }
   for (const submission of data.metricool?.submissions || []) {
     if (!submission.campaignId) continue;
     const tally = metricoolByCampaign.get(submission.campaignId) || { scheduled: 0, verified: 0, attention: 0, pending: 0, posts: [] };
@@ -772,6 +801,18 @@ function campaignMarkup(data) {
           const inquiryCount = Number(campaign.outcomes?.inquiries_total || 0);
           const social = campaign.outcomes?.social_publications || {};
           const metricool = metricoolByCampaign.get(campaign.id) || { scheduled: 0, verified: 0, attention: 0, pending: 0, posts: [] };
+          const websiteActivity = websiteByCampaign.get(campaign.id);
+          const websiteTagTrackable = typeof campaign.attributionTag === 'string'
+            && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u.test(campaign.attributionTag);
+          const websiteOutcome = campaign.provenance !== 'saved_plan' ? '' : !websiteTagTrackable
+            ? '<span title="Website tracking accepts campaign tags of up to 80 letters, numbers, underscores, or hyphens.">Tracking tag unsupported by website analytics</span>'
+            : websiteActivityReady
+              ? websiteActivity
+                ? `<span title="Last 30 days. First-party browser events matched this saved campaign's exact tracking tag; counts are aggregate and do not identify visitors.">${displayCount(websiteActivity.page_views)} site views · ${displayCount(websiteActivity.cta_clicks)} CTA clicks · ${displayCount(websiteActivity.inquiry_starts)} forms started · ${displayCount(websiteActivity.inquiry_submissions)} submitted</span>`
+                : '<span title="No first-party website events matched this campaign’s exact tracking tag in the last 30 days.">No tagged site activity · 30d</span>'
+              : website?.ok === true && website.tenant_id === TENANT_ID && website.measurement_state === 'uninitialized'
+                ? '<span title="First-party website events have not been recorded yet.">Website tracking not initialized</span>'
+                : '<span title="Website events or saved campaign tags could not be verified.">Website attribution unavailable</span>';
           const paidJobs = data.paidCampaignOutcomes?.jobsByCampaign?.[campaign.id] ?? 0;
           const paidInvoiceTotals = data.paidCampaignOutcomes?.amountsByCampaign?.[campaign.id];
           const paidValue = paidJobs > 0 && Array.isArray(paidInvoiceTotals) ? paidInvoiceTotals.map(({ currency, totalMinor }) => {
@@ -790,7 +831,7 @@ function campaignMarkup(data) {
             <header><div><span>${campaign.provenance === 'saved_plan' ? 'Saved plan' : 'Starter template · work not verified'} · ${esc(campaign.dateLabel)}</span><h4>${esc(campaign.name)}</h4><i>${esc(campaign.serviceLine)}</i></div><strong>${progress}%</strong></header>
             <p>${esc(campaign.targetOutcome)}</p>
             <div class="cs-campaign-progress" aria-label="${progress}% review-ready"><i style="--progress:${progress}%"></i></div>
-            <div class="cs-campaign-counts"><span>${assetCount} assets</span><span>${inquiryCount} attributed inquiries</span><span>${reviewReady} review-ready</span><span>${inProgress} in progress</span><span>${deliverables.length} tasks</span>${campaign.provenance === 'saved_plan' ? `<span>${displayCount(social.verified_posts)} verified posts</span><span>${displayCount(social.scheduled_posts)} direct scheduled</span><span>${displayCount(social.manual_records)} manual records</span><span>${displayCount(social.attention_posts)} direct needs attention</span>${data.metricool ? `<span>${metricool.verified} Metricool verified live</span><span>${metricool.scheduled} Metricool scheduled</span><span>${metricool.attention} Metricool needs attention</span><span>${metricool.pending} Metricool in progress</span>` : ''}${paidOutcome}` : ''}</div>
+            <div class="cs-campaign-counts"><span>${assetCount} assets</span><span>${inquiryCount} attributed inquiries</span><span>${reviewReady} review-ready</span><span>${inProgress} in progress</span><span>${deliverables.length} tasks</span>${campaign.provenance === 'saved_plan' ? `<span>${displayCount(social.verified_posts)} verified posts</span><span>${displayCount(social.scheduled_posts)} direct scheduled</span><span>${displayCount(social.manual_records)} manual records</span><span>${displayCount(social.attention_posts)} direct needs attention</span>${data.metricool ? `<span>${metricool.verified} Metricool verified live</span><span>${metricool.scheduled} Metricool scheduled</span><span>${metricool.attention} Metricool needs attention</span><span>${metricool.pending} Metricool in progress</span>` : ''}${websiteOutcome}${paidOutcome}` : ''}</div>
             ${campaign.provenance === 'saved_plan' && metricool.posts.length ? `<nav class="cs-campaign-social-links" aria-label="Verified Metricool posts">${metricool.posts.map((post) => `<div><a href="${esc(post.publicUrl)}" target="_blank" rel="noopener noreferrer">Open ${esc(post.network)} post ↗</a>${post.metrics.length ? `<small>${post.metrics.map(metric => `${esc(metric.label)}: ${displayCount(metric.value)} · observed ${esc(shortDate(metric.observedAt))}`).join(' · ')}</small>` : ''}</div>`).join('')}</nav>` : ''}
             <div class="cs-campaign-deliverables">
               ${deliverables.map((deliverable) => {

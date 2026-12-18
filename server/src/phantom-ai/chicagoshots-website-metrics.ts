@@ -5,6 +5,7 @@ import {randomUUID} from 'node:crypto';
 import {fileURLToPath} from 'node:url';
 import {z} from 'zod';
 import type {FastifyInstance,FastifyRequest,FastifyReply} from 'fastify';
+import {createChicagoShotsSources} from '../business-workspaces/chicagoshots-sources.js';
 
 const root=resolve(dirname(fileURLToPath(import.meta.url)),'../../..');
 const defaultFile=resolve(root,'server/.local/chicagoshots-website/events.json');
@@ -146,7 +147,7 @@ export async function recordWebsiteEvent(value:unknown,file?:string,now=new Date
     return {recorded:true,duplicate:false};
   }finally{release();}
 }
-export async function websiteMetrics(file?: string, now = new Date()) {
+export async function websiteMetrics(file?: string, now = new Date(), savedCampaigns?: readonly { campaignId: string; attributionTag: string }[]) {
   const source = await observeWebsiteSnapshot(file, now);
   const cutoff = source.checkedAt - CHICAGOSHOTS_WEBSITE_LIMITS.calendarDays * dayMs;
   const counts = websiteCounts();
@@ -163,6 +164,15 @@ export async function websiteMetrics(file?: string, now = new Date()) {
   const visits = new Set<string>();
   const sources = new Map<WebsiteEvent['source'], number>();
   const activityBySource = new Map<WebsiteEvent['source'], WebsiteCounts>();
+  const idsByCampaignTag = new Map<string, string[]>();
+  for (const campaign of savedCampaigns ?? []) {
+    if (!/^[A-Za-z0-9_-]{1,180}$/u.test(campaign.campaignId) ||
+        !/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u.test(campaign.attributionTag)) continue;
+    const ids = idsByCampaignTag.get(campaign.attributionTag) ?? [];
+    ids.push(campaign.campaignId);
+    idsByCampaignTag.set(campaign.attributionTag, ids);
+  }
+  const campaignCounts = new Map<string, WebsiteCounts>();
   let lastEventAt: string | null = null;
   for (const { event, at } of source.observed) {
     if (at < cutoff) continue;
@@ -173,6 +183,12 @@ export async function websiteMetrics(file?: string, now = new Date()) {
     }
     if (event.sports_opening_available) homeViewsWithSportsLink++;
     counts[event.event]++;
+    const campaignIds = event.campaign ? idsByCampaignTag.get(event.campaign) : undefined;
+    if (campaignIds?.length === 1) {
+      const campaignCountsForTag = campaignCounts.get(campaignIds[0]!) ?? websiteCounts();
+      campaignCountsForTag[event.event]++;
+      campaignCounts.set(campaignIds[0]!, campaignCountsForTag);
+    }
     const sourceCounts = activityBySource.get(event.source) ?? websiteCounts();
     sourceCounts[event.event]++;
     activityBySource.set(event.source, sourceCounts);
@@ -200,11 +216,18 @@ export async function websiteMetrics(file?: string, now = new Date()) {
     inquiry_starts: counts.inquiry_start,
     inquiry_submissions: counts.inquiry_submit,
   }])) : null;
+  const campaignActivity = source.present && savedCampaigns !== undefined
+    ? [...campaignCounts].map(([campaignId, totals]) => ({
+      campaignId, page_views: totals.page_view, cta_clicks: totals.cta_click,
+      inquiry_starts: totals.inquiry_start, inquiry_submissions: totals.inquiry_submit,
+    })).sort((left, right) => left.campaignId.localeCompare(right.campaignId))
+    : null;
   return {
     tenant_id: 'client-chicagoshots', period: 'Last 30 days', page_views: counts.page_view, visit_sessions: visits.size,
     cta_clicks: counts.cta_click, inquiry_starts: counts.inquiry_start, inquiry_submissions: counts.inquiry_submit,
     last_event_at: lastEventAt, sources: Object.fromEntries(sources),
     source_activity: sourceActivity,
+    campaign_activity: campaignActivity,
     source: 'First-party browser events',
     limitations: 'Up to 50,000 events; browser-reported, not verified buyers, revenue, or cross-device unique people.',
     measurement_state: source.present ? 'ready' as const : 'uninitialized' as const,
@@ -216,7 +239,7 @@ export async function websiteMetrics(file?: string, now = new Date()) {
     activity,
   };
 }
-export function registerChicagoShotsWebsiteRoutes(app:FastifyInstance,authorize:(request:FastifyRequest,reply:FastifyReply)=>unknown){
+export function registerChicagoShotsWebsiteRoutes(app:FastifyInstance,authorize:(request:FastifyRequest,reply:FastifyReply)=>unknown, options: { campaignFile?: string } = {}){
   const rates=new Map<string,{at:number,n:number}>();
   app.post('/api/public/chicagoshots/website-events',async(request,reply)=>{
     reply.header('cache-control','no-store');
@@ -232,6 +255,13 @@ export function registerChicagoShotsWebsiteRoutes(app:FastifyInstance,authorize:
   });
   app.get('/phantom-ai/ops/chicagoshots/website-metrics',async(request,reply)=>{
     reply.header('cache-control','no-store');if(!authorize(request,reply))return reply;
-    try{return {ok:true,...await websiteMetrics()};}catch{return reply.code(503).send({ok:false,error:'website_metrics_unavailable'});}
+    try{
+      const campaignSource=await createChicagoShotsSources({campaignFile:options.campaignFile}).deliverables().catch(()=>null);
+      const savedCampaigns=campaignSource?.value.campaigns.filter(row=>row.provenance==='saved_plan')
+        .map(row=>({campaignId:row.id,attributionTag:row.attributionTag}));
+      const metrics=await websiteMetrics(undefined,new Date(),savedCampaigns);
+      campaignSource?.assertCurrent();
+      return {ok:true,...metrics};
+    }catch{return reply.code(503).send({ok:false,error:'website_metrics_unavailable'});}
   });
 }
