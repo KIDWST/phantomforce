@@ -5,7 +5,7 @@ import { ProjectFormDefinitionSchema, ProjectSubmitSchema, ProjectAttributionSch
 import type { ProjectBookingStore, ProjectBookingViewFence } from "./project-booking-storage.js";
 import type { ProjectBookingClientLinkWriter } from "./project-booking-client-link.js";
 
-const sourceEvidenceToken = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u;
+const sourceEvidenceToken = /^[^\u0000-\u001f\u007f]{1,180}$/u;
 const sourceLandingOrigins = new Set(["https://chicagoshots.com", "https://www.chicagoshots.com"]);
 const footballCoverageLanding = "/sports/football-coverage";
 const basketballCoverageLanding = "/sports/basketball-coverage";
@@ -102,7 +102,7 @@ export function createProjectBookingService(options: { store: ProjectBookingStor
       counts: { totalSubmissions: rows.length, returnedSubmissions: submissions.length, offset, nextOffset: offset + submissions.length < rows.length ? offset + submissions.length : null }, limits: { submissions: 1000, storageBytes: 8388608, fields: 40, page: 100, responseBytes: 1572864 } };
   }
   function attribution(raw: unknown) { const result = ProjectAttributionSchema.parse(raw || {});
-    for (const key of ["campaignTag", "utmSource", "utmMedium", "utmCampaign"] as const) if (!/^[A-Za-z0-9][A-Za-z0-9_.~ -]{0,179}$/u.test(result[key])) result[key] = "";
+    for (const key of ["campaignTag", "utmSource", "utmMedium", "utmCampaign"] as const) if (!sourceEvidenceToken.test(result[key])) result[key] = "";
     const url = (value: string, landing: boolean) => { if (!value) return ""; try { const u = new URL(value); if (!["https:", "http:"].includes(u.protocol) || u.username || u.password || landing && !["chicagoshots.com", "www.chicagoshots.com"].includes(u.hostname)) return ""; return landing ? u.origin + u.pathname : u.origin; } catch { return ""; } };
     result.landingUrl = url(result.landingUrl, true); result.referrerUrl = url(result.referrerUrl, false); return result;
   }

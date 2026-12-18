@@ -164,7 +164,7 @@ try {
   const bookingRoot = join(root, "website-requests");
   const campaignFile = join(root, "campaigns.json");
   const campaign = await createChicagoShotsCampaign({ name: "Paid sports fixture", template: "sports",
-    targetOutcome: "Verify tracked paid work in fixture tests.", actor, root: campaignFile });
+    targetOutcome: "Verify tracked paid work in fixture tests.", attributionTag: "FVPD.Winter 2026/Media#1", actor, root: campaignFile });
   const bookingSecret = randomBytes(64).toString("base64url");
   let bookingReady = true;
   let managerCurrent = true;
