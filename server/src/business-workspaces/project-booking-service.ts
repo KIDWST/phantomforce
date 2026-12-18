@@ -5,7 +5,18 @@ import { ProjectFormDefinitionSchema, ProjectSubmitSchema, ProjectAttributionSch
 import type { ProjectBookingStore, ProjectBookingViewFence } from "./project-booking-storage.js";
 import type { ProjectBookingClientLinkWriter } from "./project-booking-client-link.js";
 
-const sourceEvidenceToken = /^[^\u0000-\u001f\u007f]{1,180}$/u;
+// Owner-visible labels use the established conservative token format. The bounded
+// original UTM strings remain stored for exact campaign matching, but arbitrary
+// caller text must not be echoed in the request list.
+const sourceEvidenceToken = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u;
+const sourceAttributionPattern = /^[A-Za-z0-9][A-Za-z0-9_.~ -]{0,179}$/u;
+const campaignAttributionPattern = /^[A-Za-z0-9][A-Za-z0-9._/#~ -]{0,179}$/u;
+function campaignAttributionToken(value: string) {
+  return campaignAttributionPattern.test(value);
+}
+function reportableCampaignToken(value: string) {
+  return campaignAttributionToken(value) && (sourceEvidenceToken.test(value) || /[._/#~-]/u.test(value)) ? value : "";
+}
 const sourceLandingOrigins = new Set(["https://chicagoshots.com", "https://www.chicagoshots.com"]);
 const footballCoverageLanding = "/sports/football-coverage";
 const basketballCoverageLanding = "/sports/basketball-coverage";
@@ -43,7 +54,7 @@ function sourceReferrerLabel(value: string) {
 function sourceEvidenceFields(attribution: ProjectSubmission["attribution"]) {
   const token = (value: string) => sourceEvidenceToken.test(value) ? value : "";
   const evidence = {
-    campaign: token(attribution.campaignTag) || token(attribution.utmCampaign),
+    campaign: reportableCampaignToken(attribution.campaignTag) || reportableCampaignToken(attribution.utmCampaign),
     source: attribution.utmSource ? token(attribution.utmSource) : sourceReferrerLabel(attribution.referrerUrl),
     medium: token(attribution.utmMedium),
     landingPath: sourceLandingPath(attribution.landingUrl),
@@ -102,7 +113,10 @@ export function createProjectBookingService(options: { store: ProjectBookingStor
       counts: { totalSubmissions: rows.length, returnedSubmissions: submissions.length, offset, nextOffset: offset + submissions.length < rows.length ? offset + submissions.length : null }, limits: { submissions: 1000, storageBytes: 8388608, fields: 40, page: 100, responseBytes: 1572864 } };
   }
   function attribution(raw: unknown) { const result = ProjectAttributionSchema.parse(raw || {});
-    for (const key of ["campaignTag", "utmSource", "utmMedium", "utmCampaign"] as const) if (!sourceEvidenceToken.test(result[key])) result[key] = "";
+    if (!campaignAttributionToken(result.campaignTag)) result.campaignTag = "";
+    if (!sourceAttributionPattern.test(result.utmSource)) result.utmSource = "";
+    if (!sourceAttributionPattern.test(result.utmMedium)) result.utmMedium = "";
+    if (!campaignAttributionToken(result.utmCampaign)) result.utmCampaign = "";
     const url = (value: string, landing: boolean) => { if (!value) return ""; try { const u = new URL(value); if (!["https:", "http:"].includes(u.protocol) || u.username || u.password || landing && !["chicagoshots.com", "www.chicagoshots.com"].includes(u.hostname)) return ""; return landing ? u.origin + u.pathname : u.origin; } catch { return ""; } };
     result.landingUrl = url(result.landingUrl, true); result.referrerUrl = url(result.referrerUrl, false); return result;
   }
