@@ -106,8 +106,10 @@
 .cs-campaign-foot code { overflow:hidden; color:#606b65; font:500 8px "Spline Sans Mono",monospace; text-overflow:ellipsis; white-space:nowrap; }
 .cs-attribution-row { display:flex!important; align-items:center; justify-content:space-between; gap:10px!important; }
 .cs-attribution-row code { min-width:0; }
+.cs-attribution-row select { min-height:28px; max-width:130px; border:1px solid rgba(255,255,255,.14); border-radius:6px; background:#171b19; color:#dce3df; padding:0 8px; font:600 9px "Spline Sans",sans-serif; }
 .cs-attribution-row button { flex:0 0 auto; border:0; background:transparent; color:#ff776d; padding:0; cursor:pointer; font:700 8px "Spline Sans Mono",monospace; letter-spacing:.05em; text-transform:uppercase; }
 .cs-attribution-row button:hover { color:#fff; }
+.cs-attribution-row .cs-campaign-untracked { padding:4px 0; border:0; color:#9aa49e; font-size:9px; }
 .cs-campaign-engine>footer { display:flex; justify-content:space-between; gap:20px; margin-top:18px; color:#747f79; font-size:10px; }
 .cs-campaign-engine>footer b { color:#9aa49e; font-weight:600; text-align:right; }
 .cs-metrics { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:clamp(8px,1.25vw,14px); }

@@ -4,6 +4,7 @@ import { createContext, runInContext } from "node:vm";
 import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources } from "../app/js/chicagoshots-website-activity.js";
 import { chicagoShotsPostSnapshot } from "../app/js/chicagoshots-social-attribution.js";
 import { checkedPaidCampaigns, checkedStudioPaidCampaignOutcomes, paidCampaignsMarkup } from "../app/js/chicagoshots-project-outcomes.js";
+import { buildChicagoShotsCampaignLink } from "../app/js/chicagoshots-campaign-link.js";
 
 const main = readFileSync(new URL("../app/js/main.js", import.meta.url), "utf8");
 const studio = readFileSync(new URL("../app/js/chicagoshots-studio.js", import.meta.url), "utf8");
@@ -42,6 +43,16 @@ assert.equal(checkedPaidCampaigns([{ campaignId: "saved-campaign", name: "Sports
   "Campaign attribution cannot exceed verified paid jobs.");
 assert.equal(checkedPaidCampaigns([{ campaignId: "x", name: "<img src=x>", jobs: 1 }, { campaignId: "x", name: "Duplicate", jobs: 1 }], 2), null,
   "Duplicate campaign rows are rejected before rendering.");
+const instagramCampaignLink = new URL(buildChicagoShotsCampaignLink("FVPD.Winter 2026/Media#1", "Instagram"));
+assert.equal(instagramCampaignLink.searchParams.get("pf_campaign"), "FVPD.Winter 2026/Media#1");
+assert.equal(instagramCampaignLink.searchParams.get("utm_campaign"), "FVPD.Winter 2026/Media#1");
+assert.equal(instagramCampaignLink.searchParams.get("utm_source"), "instagram");
+assert.equal(instagramCampaignLink.searchParams.get("utm_medium"), "organic-social");
+assert.equal(instagramCampaignLink.hash, "#contact");
+const emailCampaignLink = new URL(buildChicagoShotsCampaignLink("fvpd-winter-basketball", "Email"));
+assert.equal(emailCampaignLink.searchParams.get("utm_source"), "email");
+assert.equal(emailCampaignLink.searchParams.get("utm_medium"), "outreach");
+assert.throws(() => buildChicagoShotsCampaignLink("bad\nvalue", "Email"), TypeError);
 const escapedCampaignMarkup = paidCampaignsMarkup([{ name: "<img src=x onerror=alert(1)>", jobs: 1 }]);
 assert.match(escapedCampaignMarkup, /&lt;img src=x onerror=alert\(1\)&gt;/u);
 assert.doesNotMatch(escapedCampaignMarkup, /<img/u, "Campaign labels are escaped before rendering.");
@@ -87,7 +98,10 @@ assert.equal(chicagoShotsPostSnapshot({ network: "instagram", publication: { sta
   "Untrusted post links cannot attach a social snapshot.");
 assert.match(css, /\.cs-metricool-live[\s\S]*#ee3348/u);
 assert.match(studio, /openTab\.v1", "publish"/u);
-assert.match(studio, /copyCampaignLink[\s\S]*pf_campaign[\s\S]*data-cs-copy-campaign/u);
+assert.match(studio, /copyCampaignLink[\s\S]*buildChicagoShotsCampaignLink[\s\S]*data-cs-copy-campaign/u);
+assert.match(studio, /data-cs-link-source[\s\S]*Copy tracked link/u);
+assert.match(studio, /Save campaign to create a tracked link/u);
+assert.match(css, /\.cs-attribution-row select/u);
 assert.match(studio, /Attribution shows real matched inquiries only\./u);
 assert.match(studio, /reply-drafts\/queue[\s\S]*Nothing was sent/u);
 assert.match(main, /function openMetricoolScheduling\(\)[\s\S]{0,320}workspaceStorageSetItem\('pf\.contenthub\.openTab\.v1', 'publish'\);\s+routeWorkspace\('content'\)/u);
@@ -165,6 +179,7 @@ const environment = createContext({
   AbortController,
   AbortSignal,
   URL,
+  CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS: ["Email", "Instagram", "TikTok", "YouTube", "Facebook", "LinkedIn", "Podcast", "Website"],
   CHICAGOSHOTS_WEBSITE_SOURCES,
   renderChicagoShotsTrafficSources,
   chicagoShotsPostSnapshot,

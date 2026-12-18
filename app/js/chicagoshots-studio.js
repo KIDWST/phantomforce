@@ -12,6 +12,7 @@ import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources, renderC
 import { createFacebookPagesClient } from "./facebook-pages-client.js?v=phantom-live-20261216-395";
 import { createInstagramClient } from "./instagram-client.js?v=phantom-live-20261216-395";
 import { chicagoShotsPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261218-399";
+import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS } from "./chicagoshots-campaign-link.js?v=phantom-live-20261218-403";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -209,12 +210,13 @@ function notify(message, lease = studioLease) {
   if (studioCurrent(lease)) studioOpts.notify?.("ChicagoShots Studio", message);
 }
 
-async function copyCampaignLink(tag, name) {
+async function copyCampaignLink(tag, name, channel) {
   const lease = captureStudio();
-  const link = `https://chicagoshots.com/?pf_campaign=${encodeURIComponent(tag)}&utm_campaign=${encodeURIComponent(tag)}#contact`;
+  const selectedChannel = CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS.includes(channel) ? channel : "Email";
+  const link = buildChicagoShotsCampaignLink(tag, selectedChannel);
   try {
     await navigator.clipboard.writeText(link);
-    notify(`${name} tracked inquiry link copied. Add the channel source when you publish.`, lease);
+    notify(`${name} ${selectedChannel.toLowerCase()} tracking link copied.`, lease);
   } catch {
     notify(`Copy this tracked link: ${link}`, lease);
   }
@@ -734,7 +736,7 @@ function campaignMarkup(data) {
     }
     metricoolByCampaign.set(submission.campaignId, tally);
   }
-  const channelOptions = ["Instagram", "TikTok", "YouTube", "Facebook", "LinkedIn", "Podcast", "Website"];
+  const channelOptions = CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS;
   return `
     <section class="cs-campaign-engine" aria-labelledby="cs-campaign-title">
       <header class="cs-campaign-head">
@@ -773,6 +775,9 @@ function campaignMarkup(data) {
             : data.paidCampaignOutcomesLoaded
               ? '<span title="Paid outcomes could not be verified.">Paid outcomes unavailable</span>'
               : '<span aria-label="Checking paid outcomes">Checking paid outcomes…</span>';
+          const savedLinkChannels = (campaign.channels.length ? campaign.channels : ["Email", "Instagram", "Facebook", "Website"])
+            .filter(channel => channelOptions.includes(channel));
+          const linkChannels = savedLinkChannels.length ? savedLinkChannels : ["Email"];
           const progress = deliverables.length ? Math.round((reviewReady / deliverables.length) * 100) : 0;
           return `<article class="cs-campaign-card">
             <header><div><span>${campaign.provenance === 'saved_plan' ? 'Saved plan' : 'Starter template · work not verified'} · ${esc(campaign.dateLabel)}</span><h4>${esc(campaign.name)}</h4><i>${esc(campaign.serviceLine)}</i></div><strong>${progress}%</strong></header>
@@ -791,7 +796,7 @@ function campaignMarkup(data) {
                 return `<div class="cs-campaign-task is-${statusClass(deliverable.status)}"><i></i><div><b>${esc(deliverable.name)}</b><span>${campaignStatusLabel(deliverable.status)}</span></div><button type="button" ${attrs} ${(action.disabled || updating) ? "disabled" : ""}>${updating ? "Saving…" : esc(action.label)}</button></div>`;
               }).join("")}
             </div>
-            <div class="cs-campaign-foot"><div>${campaign.channels.map((channel) => `<span>${esc(channel)}</span>`).join("")}</div><div class="cs-attribution-row">${campaign.provenance === 'saved_plan' ? `<button type="button" data-cs-publish-campaign="${esc(campaign.id)}">Create linked post</button>` : ''}<code>${esc(campaign.attributionTag)}</code><button type="button" data-cs-copy-campaign="${esc(campaign.attributionTag)}" data-cs-campaign-name="${esc(campaign.name)}">Copy tracked link</button></div></div>
+            <div class="cs-campaign-foot"><div>${campaign.channels.map((channel) => `<span>${esc(channel)}</span>`).join("")}</div><div class="cs-attribution-row">${campaign.provenance === 'saved_plan' ? `<button type="button" data-cs-publish-campaign="${esc(campaign.id)}">Create linked post</button><select data-cs-link-source aria-label="Tracking source for ${esc(campaign.name)}">${linkChannels.map(channel => `<option value="${esc(channel)}">${esc(channel)}</option>`).join("")}</select><code>${esc(campaign.attributionTag)}</code><button type="button" data-cs-copy-campaign="${esc(campaign.attributionTag)}" data-cs-campaign-name="${esc(campaign.name)}">Copy tracked link</button>` : '<span class="cs-campaign-untracked">Save campaign to create a tracked link</span>'}</div></div>
           </article>`;
         }).join("") || `<p class="cs-empty">Campaign engines are not available yet.</p>`}
       </div>
@@ -1222,7 +1227,8 @@ function wire(root) {
   });
   on("[data-cs-copy-campaign]", "click", (event) => { const button = event.currentTarget;
     if (!button.dataset.csCopyCampaign) return;
-    void copyCampaignLink(button.dataset.csCopyCampaign, button.dataset.csCampaignName || "Campaign");
+    const channel = button.closest(".cs-campaign-foot")?.querySelector("[data-cs-link-source]")?.value || "Email";
+    void copyCampaignLink(button.dataset.csCopyCampaign, button.dataset.csCampaignName || "Campaign", channel);
   });
   on("[data-cs-publish-campaign]", "click", (event) => {
     const button = event.currentTarget;

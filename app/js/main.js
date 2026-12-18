@@ -40,7 +40,7 @@ import { getRembgStatus, getMediaEngineHealth } from "./mediabackend.js?v=phanto
 import { mountAmbient } from "./ambient.js?v=phantom-live-20261216-395";
 import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261216-395";
 import { registerContentAsset, renderContentHub } from "./contenthub.js?v=phantom-live-20261218-397";
-import { renderChicagoShotsStudio, disposeChicagoShotsStudio } from "./chicagoshots-studio.js?v=phantom-live-20261218-402";
+import { renderChicagoShotsStudio, disposeChicagoShotsStudio } from "./chicagoshots-studio.js?v=phantom-live-20261218-403";
 import { createChicagoShotsRequestAttention } from "./chicagoshots-request-attention.js?v=phantom-live-20261216-395";
 import { renderOperationsInbox } from "./operations-inbox.js?v=phantom-live-20261216-395";
 import { renderCustomRecordsWorkspace } from "./custom-records-workspace.js?v=phantom-live-20261216-395";
@@ -140,7 +140,7 @@ const WORKSPACE_STYLE_BUNDLES = Object.freeze({
   ],
   media: ["/app/creator-studio.css?v=phantom-live-20261216-395", "/app/content-drafts.css?v=phantom-live-20261218-397"],
   content: ["/app/creator-studio.css?v=phantom-live-20261216-395", "/app/content-drafts.css?v=phantom-live-20261218-397"],
-  chicagoshots: ["/app/chicagoshots-studio.css?v=phantom-live-20261218-402"],
+  chicagoshots: ["/app/chicagoshots-studio.css?v=phantom-live-20261218-403"],
   comms: ["/app/operations-inbox.css?v=phantom-live-20261216-395", "/app/gmail-mailboxes.css?v=phantom-live-20261216-395"],
   settings: ["/app/gmail-mailboxes.css?v=phantom-live-20261216-395", "/app/facebook-pages.css?v=phantom-live-20261216-395", "/app/instagram.css?v=phantom-live-20261216-395"],
   "business-overview": ["/app/workspace-pulse.css?v=phantom-live-20261216-395", "/app/intake-workflows.css?v=phantom-live-20261216-395"],
