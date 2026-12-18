@@ -126,6 +126,7 @@ async function visit(width,height=1000){
  await cdp.send('Page.navigate',{url:origin+'/qa?case='+ ++visitId});
  await until("new URL(location.href).searchParams.get('case')==="+JSON.stringify(String(visitId)));
  await ready();
+ await until("['workspace-calendar.css','project-calendar.css','project-review.css','workspace-calendar-editor.css'].every(name=>[...document.querySelectorAll('link[rel=stylesheet]')].some(link=>link.href.includes('/'+name+'?')&&link.sheet))");
 }
 const cell=day=>"[data-wcal-day='"+day+"']";
 const node=selector=>"document.querySelector("+JSON.stringify(selector)+")";
