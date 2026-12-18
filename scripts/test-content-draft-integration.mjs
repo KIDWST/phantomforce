@@ -133,7 +133,7 @@ for (const [tenant, identity, enabled] of [
   ['client-gridironqueens', { database: true, orgRole: 'admin' }, false],
 ]) {
   let mounted;
-  const noop = () => [], context = vm.createContext({ currentTenantId: () => tenant, usesMetricoolPublishing: () => tenant === 'client-chicagoshots', ctx: { session: identity }, session: { token: () => 'synthetic' }, chState: {},
+  const noop = () => [], context = vm.createContext({ currentTenantId: () => tenant, usesMetricoolPublishing: () => tenant === 'client-chicagoshots', ctx: { session: identity }, session: { token: () => 'synthetic' }, chState: {}, campaignOptionsUi: { scope: '', state: 'idle', campaigns: [], loading: false, lastAt: 0, reason: '' },
     creatorScope: () => 'synthetic-scope', mountContentDraftWorkspace: (_body, options) => { mounted = options; return {}; },
     loadCompositionDrafts: noop, loadPublishDrafts: noop, saveCompositionDraft() {}, deleteCompositionDraft() {}, loadWorkingComposition() {}, saveWorkingComposition() {}, compositionCatalog: noop, canonicalizeCompositionDraft: value => value, prepareCompositionDraft: async value => value, loadCompositionAssets: async () => [],
   });
