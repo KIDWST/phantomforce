@@ -797,14 +797,14 @@ function chicagoShotsPitchText(lead) {
     ? contact
     : safeGreetingName(company) ? `${company} team` : "there";
   const sports = (lead.tags || []).some((tag) => String(tag).toLowerCase() === "lane:sports-fitness");
-  const introduction = sports
-    ? "I'm with ChicagoShots. We cover games and events for teams and leagues, with photography, short recaps, and vertical clips you can share."
-    : "I'm with ChicagoShots. We provide photography and video for events, brands, and teams in the Chicago area.";
   const portfolio = sports ? "https://chicagoshots.com/sports/" : "https://chicagoshots.com/portfolio/";
   const question = sports
-    ? "Do you have an upcoming game or event where extra media coverage would help?"
-    : "Do you have an upcoming event or project you'd like to capture?";
-  return [`Hi ${recipient},`, introduction, `You can see our work here\n${portfolio}`, question, "ChicagoShots"].join("\n\n");
+    ? "What does your program need from an outside media partner this season, if anything?"
+    : "What are you looking for from a media partner, if anything?";
+  const workIntro = sports
+    ? "Here are examples of ChicagoShots sports media work:"
+    : "Here are examples of ChicagoShots work:";
+  return [`Hi ${recipient},`, `${workIntro}\n${portfolio}`, question, "ChicagoShots"].join("\n\n");
 }
 
 function leadConsentStatus(lead) {

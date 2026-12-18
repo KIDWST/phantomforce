@@ -20,6 +20,10 @@ const drafts = buildChicagoShotsReplyDrafts(crm.follow_up_candidates, 3);
 assert.equal(drafts.length, 3, "The studio should prepare a bounded reply draft queue.");
 assert.ok(drafts.every((draft) => draft.status === "approval_required" && draft.external_send === false));
 assert.ok(drafts.every((draft) => draft.body.includes("ChicagoShots") && draft.body.includes("Jordan West")));
+assert.ok(drafts.every((draft) => draft.body.includes("https://chicagoshots.com/sports/") && draft.body.includes("What does your program need")),
+  "Outreach drafts should show the existing sports portfolio, then ask the buyer about their needs.");
+assert.ok(drafts.every((draft) => !/\b(?:we|I) (?:can|will|handle|provide)\b|deliverables|coverage option|map out the right coverage/iu.test(draft.body)),
+  "Outreach drafts must not prescribe deliverables or promise work.");
 
 const root = await mkdtemp(join(tmpdir(), "phantomforce-chicagoshots-inquiry-"));
 const file = join(root, "inquiries.json");

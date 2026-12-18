@@ -135,6 +135,16 @@ function businessNameFor(settings: GrowthSettings) {
   return clean(profile.split(/[—–-]/u)[0], "Your team") || "Your team";
 }
 
+function isChicagoShots(settings: GrowthSettings) {
+  return businessNameFor(settings).toLowerCase() === "chicagoshots";
+}
+
+function chicagoShotsPortfolio(lane: string) {
+  return ["sports-fitness", "coaches-programs"].includes(lane)
+    ? "https://chicagoshots.com/sports/"
+    : "https://chicagoshots.com/portfolio/";
+}
+
 function offerForLane(lane: string) {
   const offers: Record<string, string> = {
     healthcare: "conference recaps, physician and expert interviews, patient education, and social-ready video",
@@ -167,6 +177,30 @@ export function buildOutreachDraft(contact: GrowthContact, settings: GrowthSetti
   const organization = clean(contact.organization || contact.name, "Chicago business");
   const sender = businessNameFor(settings);
   const lane = laneFor(contact);
+  if (isChicagoShots(settings)) {
+    const portfolio = chicagoShotsPortfolio(lane);
+    const sports = portfolio.includes("/sports/");
+    return {
+      contactId: contact.id,
+      organization,
+      lane,
+      to: String(contact.email),
+      subject: `ChicagoShots work — ${organization}`,
+      body: [
+        `Hi ${organization} team,`,
+        "",
+        `${sports ? "Here are examples of ChicagoShots sports media work:" : "Here are examples of ChicagoShots work:"}`,
+        portfolio,
+        "",
+        sports
+          ? "I came across your program through a public Chicago-area business listing. What does your program need from an outside media partner this season, if anything?"
+          : "I came across your organization through a public Chicago-area business listing. What are you looking for from a media partner, if anything?",
+        "",
+        "Best,",
+        sender,
+      ].join("\n"),
+    };
+  }
   const offer = offerForLane(lane);
   return {
     contactId: contact.id,
@@ -239,6 +273,28 @@ export function isCrmFollowUpContact(contact: Pick<GrowthContact, "status" | "ta
 function buildFollowUpDraft(contact: GrowthContact, settings: GrowthSettings, policy: CrmAutopilotPolicy) {
   const organization = clean(contact.organization || contact.name, "your team");
   const sender = policy.senderName || businessNameFor(settings);
+  if (isChicagoShots(settings)) {
+    const lane = laneFor(contact);
+    const portfolio = chicagoShotsPortfolio(lane);
+    const sports = portfolio.includes("/sports/");
+    return {
+      subject: `Following up — ChicagoShots and ${organization}`,
+      body: [
+        `Hi ${organization} team,`,
+        "",
+        "Following up on my earlier note. Here are examples of ChicagoShots work:",
+        portfolio,
+        "",
+        sports
+          ? "What does your program need from an outside media partner this season, if anything?"
+          : "What are you looking for from a media partner, if anything?",
+        "",
+        "Best,",
+        sender,
+        complianceFooter(policy),
+      ].join("\n"),
+    };
+  }
   return {
     subject: `Following up — video support for ${organization}`,
     body: [

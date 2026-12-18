@@ -377,6 +377,9 @@ try {
     const sports = await evaluate('qa.clipboardWrites[0]');
     assert.match(sports,/ChicagoShots/u);
     assert.match(sports,/https:\/\/chicagoshots\.com\/sports\//u);
+    assert.match(sports,/Here are examples of ChicagoShots sports media work/u);
+    assert.match(sports,/What does your program need from an outside media partner/u);
+    assert.doesNotMatch(sports,/We cover games|short recaps|vertical clips|recruiting reels|we provide photography/u);
     assert.match(sports,/Synthetic Sports League/u);
     assert.doesNotMatch(sports,/PRIVATE|Lead capture|PhantomForce|\$[0-9]|@example\.test/u);
     check(await evaluate('qa.store.state.proposals.length===0&&qa.activityWrites.length===0&&qa.store.state.leads.find(row=>row.id==="pitch-team").status==="new"')&&
@@ -390,6 +393,9 @@ try {
     const general = await evaluate('qa.clipboardWrites[1]');
     assert.match(general,/ChicagoShots/u);
     assert.match(general,/https:\/\/chicagoshots\.com\/portfolio\//u);
+    assert.match(general,/Here are examples of ChicagoShots work/u);
+    assert.match(general,/What are you looking for from a media partner/u);
+    assert.doesNotMatch(general,/We cover games|short recaps|vertical clips|recruiting reels|we provide photography/u);
     assert.match(general,/Alex/u);
     assert.doesNotMatch(general,/PRIVATE|PhantomForce|\$[0-9]|@example\.test/u);
     check(await evaluate('qa.store.state.leads.find(row=>row.id==="pitch-company").status==="follow-up"')&&
