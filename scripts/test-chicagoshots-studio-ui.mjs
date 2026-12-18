@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources } from "../app/js/chicagoshots-website-activity.js";
 import { chicagoShotsPostSnapshot } from "../app/js/chicagoshots-social-attribution.js";
-import { checkedPaidCampaigns, paidCampaignsMarkup } from "../app/js/chicagoshots-project-outcomes.js";
+import { checkedPaidCampaigns, checkedStudioPaidCampaignOutcomes, paidCampaignsMarkup } from "../app/js/chicagoshots-project-outcomes.js";
 
 const main = readFileSync(new URL("../app/js/main.js", import.meta.url), "utf8");
 const studio = readFileSync(new URL("../app/js/chicagoshots-studio.js", import.meta.url), "utf8");
@@ -33,7 +33,7 @@ assert.match(studio, /createFacebookPagesClient[\s\S]*createInstagramClient[\s\S
 assert.match(studio, /chicagoShotsPostSnapshot\(target, data\.nativePostSnapshots/u,
   'Campaign metrics attach only to the confirmed published post target.');
 assert.deepEqual(checkedPaidCampaigns([{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 2 }], 3),
-  [{ name: "Sports campaign", jobs: 2 }], "Paid campaign summaries accept an exact bounded subset of paid jobs.");
+  [{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 2 }], "Paid campaign summaries retain the exact saved campaign ID and accept only a bounded subset of paid jobs.");
 assert.equal(checkedPaidCampaigns([{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 4 }], 3), null,
   "Campaign attribution cannot exceed verified paid jobs.");
 assert.equal(checkedPaidCampaigns([{ campaignId: "x", name: "<img src=x>", jobs: 1 }, { campaignId: "x", name: "Duplicate", jobs: 1 }], 2), null,
@@ -41,6 +41,26 @@ assert.equal(checkedPaidCampaigns([{ campaignId: "x", name: "<img src=x>", jobs:
 const escapedCampaignMarkup = paidCampaignsMarkup([{ name: "<img src=x onerror=alert(1)>", jobs: 1 }]);
 assert.match(escapedCampaignMarkup, /&lt;img src=x onerror=alert\(1\)&gt;/u);
 assert.doesNotMatch(escapedCampaignMarkup, /<img/u, "Campaign labels are escaped before rendering.");
+const paidTo = "2026-12-18";
+const paidFrom = new Date(Date.parse(`${paidTo}T00:00:00Z`) - 89 * 86_400_000).toISOString().slice(0, 10);
+const verifiedPaidReport = {
+  ok: true, tenant_id: "client-chicagoshots", days: 90, from: paidFrom, to: paidTo,
+  projectsStarted: 3, projectCreationDays: 3, projectsCompleted: 3, projectsDelivered: 3,
+  projectsInvoiced: 3, projectsCollected: 3, projectsMissingIssueDate: 0,
+  paidWork: { jobs: 3, repeatClients: 1 }, paidRequestSources: [{ source: "/sports", jobs: 3 }],
+  paidCampaigns: [{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 2 }],
+};
+const checkedPaidOutcomes = checkedStudioPaidCampaignOutcomes(verifiedPaidReport, [
+  { id: "saved-campaign", provenance: "saved_plan" },
+]);
+assert.deepEqual({ ...checkedPaidOutcomes, jobsByCampaign: { ...checkedPaidOutcomes.jobsByCampaign } },
+  { jobsByCampaign: { "saved-campaign": 2 } }, "Only verified paid jobs matched to current saved campaign IDs enter Studio.");
+assert.equal(checkedStudioPaidCampaignOutcomes({ ...verifiedPaidReport, paidCampaigns: null }, [
+  { id: "saved-campaign", provenance: "saved_plan" },
+]), null, "Missing attribution evidence stays unavailable instead of becoming zero.");
+assert.equal(checkedStudioPaidCampaignOutcomes(verifiedPaidReport, [
+  { id: "different-campaign", provenance: "saved_plan" },
+]), null, "A campaign report cannot attach to a plan whose saved identity changed.");
 const observedAt = "2026-12-18T18:00:00.000Z";
 const snapshotTarget = { network: "instagram", publication: { status: "PUBLISHED", publicUrl: "https://www.instagram.com/p/AbC_123/?utm_source=planner" } };
 const savedInstagramPost = { sourceUrl: "https://www.instagram.com/p/AbC_123/", observedAt, expiresAt: "2026-12-20T18:00:00.000Z", likeCount: { state: "ready", value: 24, observedAt, expiresAt: "2026-12-20T18:00:00.000Z" } };
@@ -176,11 +196,16 @@ assert.doesNotMatch(linkedCampaignMarkup, /Open instagram post/u);
 run("studioState.data.metricool.submissions[0].targets[0].publication.publicUrl = 'https://www.instagram.com/p/verified-post/';");
 linkedCampaignMarkup = run('campaignMarkup(studioState.data)');
 assert.match(linkedCampaignMarkup, /1 Metricool verified live/u);
+assert.match(linkedCampaignMarkup, /Checking paid outcomes/u, "Campaign paid-job counts load separately without delaying the Studio dashboard.");
 assert.match(linkedCampaignMarkup, /href="https:\/\/www\.instagram\.com\/p\/verified-post\//u);
 assert.match(linkedCampaignMarkup, /rel="noopener noreferrer"/u);
 run(`studioState.data.nativePostSnapshots = { instagram: [{ sourceUrl: 'https://www.instagram.com/p/verified-post/', observedAt: '2026-12-18T08:00:00.000Z', expiresAt: '2099-12-20T18:00:00.000Z', likeCount: { state: 'ready', value: 24, observedAt: '2026-12-18T08:00:00.000Z', expiresAt: '2099-12-20T18:00:00.000Z' } }] };`);
 linkedCampaignMarkup = run('campaignMarkup(studioState.data)');
 assert.match(linkedCampaignMarkup, /Likes: 24[\s\S]*observed/u, 'An exact fresh native snapshot is visible beside its published post link.');
+run("studioState.data.paidCampaignOutcomes = { jobsByCampaign: { 'campaign-linked': 2 } }; studioState.data.paidCampaignOutcomesLoaded = true;");
+assert.match(run('campaignMarkup(studioState.data)'), /2 attributed paid jobs · 90d/u, "The campaign card joins its verified paid jobs by saved campaign ID.");
+run("studioState.data.paidCampaignOutcomes = null;");
+assert.match(run('campaignMarkup(studioState.data)'), /Paid outcomes unavailable/u, "An unavailable paid report never renders a false zero.");
 run("studioState.data.nativePostSnapshots.instagram[0].likeCount.expiresAt = '2026-12-18T08:00:00.000Z';");
 assert.doesNotMatch(run('campaignMarkup(studioState.data)'), /Likes: 24/u, 'Expired snapshots are not rendered in Studio.');
 run('studioState.data = { inquiries: inbox };');

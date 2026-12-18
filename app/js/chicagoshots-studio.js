@@ -6,7 +6,7 @@ import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phanto
 import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261216-395";
 import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261216-395";
 import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261216-395";
-import { mountChicagoShotsProjectOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261218-400";
+import { mountChicagoShotsProjectOutcomes, checkedStudioPaidCampaignOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261218-401";
 import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261216-395";
 import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources, renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261216-395";
 import { createFacebookPagesClient } from "./facebook-pages-client.js?v=phantom-live-20261216-395";
@@ -385,6 +385,19 @@ function mountProjectOutcomes(root, lease) {
   });
 }
 
+async function loadCampaignPaidOutcomes(data, lease, sequence) {
+  let report = null;
+  try {
+    report = await api("/api/business-workspaces/chicagoshots/project-outcomes?days=90", {
+      redirect: "error", preserveOnForbidden: true,
+    }, lease);
+  } catch { /* The campaign cards show unavailable rather than assuming zero. */ }
+  if (!studioCurrent(lease) || sequence !== lease.sequence || studioState.data?.campaigns !== data.campaigns) return;
+  const paidCampaignOutcomes = report ? checkedStudioPaidCampaignOutcomes(report, data.campaigns) : null;
+  studioState = { ...studioState, data: { ...studioState.data, paidCampaignOutcomes, paidCampaignOutcomesLoaded: true } };
+  rerender();
+}
+
 function mountStudioSchedule(root, lease) {
   lease.scheduleRoot = root;
   const doc = root.ownerDocument;
@@ -494,6 +507,7 @@ async function loadStudio(force = false) {
       throw new Error('Studio sources unavailable');
     }
     const data = { ...desk.value, ...sources };
+    data.paidCampaignOutcomesLoaded = false;
     for (const [id, state] of crmStatesAtLoad) {
       if (!state.pending && inquiryCrmStates.get(id) === state) inquiryCrmStates.delete(id);
     }
@@ -505,6 +519,8 @@ async function loadStudio(force = false) {
         rerender();
       }).catch(() => {});
     }
+    if (workspace === TENANT_ID && canManageActiveOrg()) void loadCampaignPaidOutcomes(data, lease, sequence);
+    else if (workspace === TENANT_ID) data.paidCampaignOutcomesHidden = true;
   } catch (error) {
     if (!studioCurrent(lease) || sequence !== lease.sequence) return;
     studioState = { ...studioState, status: "error", data: null, error: "Studio sources are unavailable. Refresh to try again." };
@@ -744,12 +760,18 @@ function campaignMarkup(data) {
           const inquiryCount = Number(campaign.outcomes?.inquiries_total || 0);
           const social = campaign.outcomes?.social_publications || {};
           const metricool = metricoolByCampaign.get(campaign.id) || { scheduled: 0, verified: 0, attention: 0, pending: 0, posts: [] };
+          const paidJobs = data.paidCampaignOutcomes?.jobsByCampaign?.[campaign.id] ?? 0;
+          const paidOutcome = data.paidCampaignOutcomesHidden ? "" : data.paidCampaignOutcomes
+            ? `<span title="Last 90 days. Exact saved campaign tag matched to completed, delivered work with all issued invoices paid.">${displayCount(paidJobs)} attributed paid jobs · 90d</span>`
+            : data.paidCampaignOutcomesLoaded
+              ? '<span title="Paid outcomes could not be verified.">Paid outcomes unavailable</span>'
+              : '<span aria-label="Checking paid outcomes">Checking paid outcomes…</span>';
           const progress = deliverables.length ? Math.round((reviewReady / deliverables.length) * 100) : 0;
           return `<article class="cs-campaign-card">
             <header><div><span>${campaign.provenance === 'saved_plan' ? 'Saved plan' : 'Starter template · work not verified'} · ${esc(campaign.dateLabel)}</span><h4>${esc(campaign.name)}</h4><i>${esc(campaign.serviceLine)}</i></div><strong>${progress}%</strong></header>
             <p>${esc(campaign.targetOutcome)}</p>
             <div class="cs-campaign-progress" aria-label="${progress}% review-ready"><i style="--progress:${progress}%"></i></div>
-            <div class="cs-campaign-counts"><span>${assetCount} assets</span><span>${inquiryCount} attributed inquiries</span><span>${reviewReady} review-ready</span><span>${inProgress} in progress</span><span>${deliverables.length} tasks</span>${campaign.provenance === 'saved_plan' ? `<span>${displayCount(social.verified_posts)} verified posts</span><span>${displayCount(social.scheduled_posts)} direct scheduled</span><span>${displayCount(social.manual_records)} manual records</span><span>${displayCount(social.attention_posts)} direct needs attention</span>${data.metricool ? `<span>${metricool.verified} Metricool verified live</span><span>${metricool.scheduled} Metricool scheduled</span><span>${metricool.attention} Metricool needs attention</span><span>${metricool.pending} Metricool in progress</span>` : ''}` : ''}</div>
+            <div class="cs-campaign-counts"><span>${assetCount} assets</span><span>${inquiryCount} attributed inquiries</span><span>${reviewReady} review-ready</span><span>${inProgress} in progress</span><span>${deliverables.length} tasks</span>${campaign.provenance === 'saved_plan' ? `<span>${displayCount(social.verified_posts)} verified posts</span><span>${displayCount(social.scheduled_posts)} direct scheduled</span><span>${displayCount(social.manual_records)} manual records</span><span>${displayCount(social.attention_posts)} direct needs attention</span>${data.metricool ? `<span>${metricool.verified} Metricool verified live</span><span>${metricool.scheduled} Metricool scheduled</span><span>${metricool.attention} Metricool needs attention</span><span>${metricool.pending} Metricool in progress</span>` : ''}${paidOutcome}` : ''}</div>
             ${campaign.provenance === 'saved_plan' && metricool.posts.length ? `<nav class="cs-campaign-social-links" aria-label="Verified Metricool posts">${metricool.posts.map((post) => `<div><a href="${esc(post.publicUrl)}" target="_blank" rel="noopener noreferrer">Open ${esc(post.network)} post ↗</a>${post.metrics.length ? `<small>${post.metrics.map(metric => `${esc(metric.label)}: ${displayCount(metric.value)} · observed ${esc(shortDate(metric.observedAt))}`).join(' · ')}</small>` : ''}</div>`).join('')}</nav>` : ''}
             <div class="cs-campaign-deliverables">
               ${deliverables.map((deliverable) => {

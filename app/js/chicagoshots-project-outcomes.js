@@ -60,7 +60,7 @@ export function checkedPaidCampaigns(raw, jobs) {
         item.name.length > 200 || !Number.isSafeInteger(item.jobs) || item.jobs <= 0 || item.jobs > remaining ||
         seen.has(item.campaignId)) return null;
     seen.add(item.campaignId);
-    rows.push({ name: item.name.trim(), jobs: item.jobs });
+    rows.push({ campaignId: item.campaignId, name: item.name.trim(), jobs: item.jobs });
     remaining -= item.jobs;
   }
   return rows;
@@ -92,6 +92,28 @@ function checkedReport(raw, days) {
   const paidRequestSources = checkedPaidRequestSources(raw.paidRequestSources, paidWork?.jobs);
   const paidCampaigns = checkedPaidCampaigns(raw.paidCampaigns, paidWork?.jobs);
   return { from, to, counts, paidWork, paidRequestSources, paidCampaigns };
+}
+
+/** Return campaign paid-job counts only from the same verified 90-day report
+ * used by Project outcomes, and only for currently saved campaign identities. */
+export function checkedStudioPaidCampaignOutcomes(raw, campaigns) {
+  if (!Array.isArray(campaigns)) return null;
+  const savedIds = new Set(campaigns
+    .filter(campaign => campaign?.provenance === "saved_plan" && typeof campaign.id === "string")
+    .map(campaign => campaign.id));
+  if (savedIds.size > 100 || savedIds.size !== campaigns.filter(campaign => campaign?.provenance === "saved_plan").length) return null;
+  let report;
+  try { report = checkedReport(raw, 90); } catch { return null; }
+  if (!report.paidWork || report.paidCampaigns === null) return null;
+  const jobsByCampaign = Object.create(null);
+  let matchedJobs = 0;
+  for (const row of report.paidCampaigns) {
+    if (!savedIds.has(row.campaignId)) return null;
+    jobsByCampaign[row.campaignId] = row.jobs;
+    matchedJobs += row.jobs;
+  }
+  if (matchedJobs > report.paidWork.jobs) return null;
+  return { jobsByCampaign };
 }
 
 function escapeHtml(value) {

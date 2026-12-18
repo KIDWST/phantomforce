@@ -19,9 +19,9 @@ import { handleCommand, handleSmartCommand } from "./command.js?v=phantom-live-2
 import { WORKSPACE_DEFS, missionWidgets, esc, selectAccountingTab, selectSavedInvoiceStatus, openProjectInvoiceDraft, openDocumentInvoiceReview, openSavedInvoiceRecord, openSavedExpenseRecord, openProjectAccountingExport } from "./workspaces.js?v=phantom-live-20261216-395";
 import { renderOrganizationPanel } from "./organization.js?v=phantom-live-20261216-395";
 import { captureGateLinkTokens } from "./account-access-gate.js?v=phantom-live-20261216-395";
-import { createPhantomCharacter } from "./character.js?v=phantom-live-20261216-395";
+import { createPhantomCharacter } from "./character.js?v=phantom-live-20261218-401";
 import { renderUnifiedAnalytics } from "./analytics-hub.js?v=phantom-live-20261216-395";
-import { renderMediaStudio, disposeMediaStudio } from "./medialab.js?v=phantom-live-20261216-395";
+import { renderMediaStudio, disposeMediaStudio } from "./medialab.js?v=phantom-live-20261218-401";
 import { createPhantomStage3D } from "./phantom-3d.js?v=phantom-live-20261216-395";
 import { renderFlowMap, flowSummary } from "./flowmap.js?v=phantom-live-20261216-395";
 import { mountPhantomWire, mountAgentConsole } from "./agentops.js?v=phantom-live-20261216-395";
@@ -40,7 +40,7 @@ import { getRembgStatus, getMediaEngineHealth } from "./mediabackend.js?v=phanto
 import { mountAmbient } from "./ambient.js?v=phantom-live-20261216-395";
 import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261216-395";
 import { registerContentAsset, renderContentHub } from "./contenthub.js?v=phantom-live-20261218-397";
-import { renderChicagoShotsStudio, disposeChicagoShotsStudio } from "./chicagoshots-studio.js?v=phantom-live-20261218-400";
+import { renderChicagoShotsStudio, disposeChicagoShotsStudio } from "./chicagoshots-studio.js?v=phantom-live-20261218-401";
 import { createChicagoShotsRequestAttention } from "./chicagoshots-request-attention.js?v=phantom-live-20261216-395";
 import { renderOperationsInbox } from "./operations-inbox.js?v=phantom-live-20261216-395";
 import { renderCustomRecordsWorkspace } from "./custom-records-workspace.js?v=phantom-live-20261216-395";
@@ -140,7 +140,7 @@ const WORKSPACE_STYLE_BUNDLES = Object.freeze({
   ],
   media: ["/app/creator-studio.css?v=phantom-live-20261216-395", "/app/content-drafts.css?v=phantom-live-20261218-397"],
   content: ["/app/creator-studio.css?v=phantom-live-20261216-395", "/app/content-drafts.css?v=phantom-live-20261218-397"],
-  chicagoshots: ["/app/chicagoshots-studio.css?v=phantom-live-20261218-400"],
+  chicagoshots: ["/app/chicagoshots-studio.css?v=phantom-live-20261218-401"],
   comms: ["/app/operations-inbox.css?v=phantom-live-20261216-395", "/app/gmail-mailboxes.css?v=phantom-live-20261216-395"],
   settings: ["/app/gmail-mailboxes.css?v=phantom-live-20261216-395", "/app/facebook-pages.css?v=phantom-live-20261216-395", "/app/instagram.css?v=phantom-live-20261216-395"],
   "business-overview": ["/app/workspace-pulse.css?v=phantom-live-20261216-395", "/app/intake-workflows.css?v=phantom-live-20261216-395"],
@@ -4659,7 +4659,7 @@ function renderActiveBusinessWorkspace(body, section, initialWorkFocus) {
   }
   options.onOpenFileLibrary = async (source, assetId) => {
     if (source === 'cloud') {
-      const { requestMediaStudioView } = await import('./medialab.js?v=phantom-live-20261216-395');
+      const { requestMediaStudioView } = await import('./medialab.js?v=phantom-live-20261218-401');
       if (!body.isConnected || currentTenantId() !== options.businessId) return;
       requestMediaStudioView('assets', { assetId });
       return routeWorkspace('media');
