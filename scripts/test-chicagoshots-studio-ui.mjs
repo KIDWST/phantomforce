@@ -99,7 +99,8 @@ assert.match(studio, /content\/assets\/\$\{encodeURIComponent\(id\)\}\/thumbnail
 assert.match(studio, /local-assets\/refresh[\s\S]*Rescan camera folder/u);
 assert.match(studio, /PRODUCTION CAMPAIGNS[\s\S]*Production plans & deliverables/u);
 assert.match(studio, /data-cs-new-campaign[\s\S]*Campaign blueprint[\s\S]*Sports \+ athletes/u);
-assert.match(studio, /data-cs-campaign-form[\s\S]*Create campaign engine/u);
+assert.match(studio, /data-cs-campaign-form[\s\S]*name="attribution_tag"[\s\S]*exact utm_campaign value[\s\S]*Create campaign engine/u);
+assert.match(studio, /attribution_tag:\s*values\.get\("attribution_tag"\)/u);
 assert.match(studio, /api\("\/phantom-ai\/ops\/chicagoshots\/campaigns"[\s\S]*method: "POST"/u);
 assert.match(studio, /Creates an internal plan only\. No post, email, or CRM message is sent\./u);
 assert.match(studio, /campaigns\/\$\{encodeURIComponent\(campaignId\)\}\/deliverables[\s\S]*ready_for_review/u);

@@ -10327,6 +10327,7 @@ app.post("/phantom-ai/ops/chicagoshots/campaigns", async (request, reply) => {
     template?: unknown;
     date_label?: unknown;
     target_outcome?: unknown;
+    attribution_tag?: unknown;
     channels?: unknown;
   };
   try {
@@ -10335,6 +10336,7 @@ app.post("/phantom-ai/ops/chicagoshots/campaigns", async (request, reply) => {
       template: typeof body.template === "string" ? body.template : "custom",
       dateLabel: typeof body.date_label === "string" ? body.date_label : "",
       targetOutcome: typeof body.target_outcome === "string" ? body.target_outcome : "",
+      attributionTag: typeof body.attribution_tag === "string" ? body.attribution_tag : "",
       channels: Array.isArray(body.channels) ? body.channels.filter((channel): channel is string => typeof channel === "string") : [],
       actor: session.id,
     });

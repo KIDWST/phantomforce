@@ -160,21 +160,29 @@ export async function createChicagoShotsCampaign(input: {
   template: string;
   dateLabel?: string;
   targetOutcome: string;
+  attributionTag?: string;
   channels?: string[];
   actor: string;
   root?: string;
 }) {
   const name = cleanText(input.name, 120);
   const targetOutcome = cleanText(input.targetOutcome, 320);
+  const requestedAttributionTag = String(input.attributionTag ?? "").trim();
   const template = CAMPAIGN_TEMPLATES.has(input.template) ? input.template : "custom";
   if (name.length < 3) throw Object.assign(new Error("Campaign name must be at least 3 characters."), { statusCode: 400 });
   if (targetOutcome.length < 10) throw Object.assign(new Error("Target outcome must be at least 10 characters."), { statusCode: 400 });
+  if (requestedAttributionTag && !/^[A-Za-z0-9][A-Za-z0-9_-]{2,79}$/u.test(requestedAttributionTag)) {
+    throw Object.assign(new Error("Paste the exact UTM campaign value using only letters, numbers, hyphens, or underscores."), { statusCode: 400 });
+  }
   const current = lock;
   let release = () => {};
   lock = new Promise<void>((resolveLock) => { release = resolveLock; });
   await current.catch(() => undefined);
   try {
     const document = await readDocument(input.root);
+    if (requestedAttributionTag && document.campaigns.some((campaign) => campaign.attributionTag === requestedAttributionTag)) {
+      throw Object.assign(new Error("That attribution tag is already linked to another campaign."), { statusCode: 409 });
+    }
     const definition = templateDefinition(template);
     const now = new Date().toISOString();
     const unique = randomUUID().slice(0, 8);
@@ -187,7 +195,7 @@ export async function createChicagoShotsCampaign(input: {
       serviceLine: definition.serviceLine,
       dateLabel: cleanText(input.dateLabel, 80) || "Timing open",
       targetOutcome,
-      attributionTag: `cs-${slug(name)}-${unique}`,
+      attributionTag: requestedAttributionTag || `cs-${slug(name)}-${unique}`,
       channels: channels.length ? channels : definition.channels,
       deliverables: definition.deliverables.map((deliverable, index) => ({
         id: `${slug(deliverable)}-${index + 1}`,

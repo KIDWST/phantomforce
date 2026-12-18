@@ -78,6 +78,49 @@ try {
   assert.ok(sportsCampaign.attributionTag.startsWith("cs-fall-athlete-recruitment-engine-"));
   assert.ok(sportsCampaign.channels.includes("TikTok"));
   assert.equal((await listChicagoShotsCampaigns(campaignFile)).length, 4, "A reusable campaign should persist beside the seeded engines.");
+  const linkedCampaign = await createChicagoShotsCampaign({
+    name: "Fox Valley winter basketball introduction",
+    template: "sports",
+    targetOutcome: "Connect the existing outreach link to future inquiries and completed work.",
+    attributionTag: "fvpd-winter-basketball",
+    actor: "test-operator",
+    root: campaignFile,
+  });
+  assert.equal(linkedCampaign.attributionTag, "fvpd-winter-basketball", "An existing UTM campaign value is preserved exactly for attribution joins.");
+  await assert.rejects(
+    () => createChicagoShotsCampaign({
+      name: "Duplicate attribution campaign",
+      template: "sports",
+      targetOutcome: "This must not reuse an existing campaign attribution tag.",
+      attributionTag: "fvpd-winter-basketball",
+      actor: "test-operator",
+      root: campaignFile,
+    }),
+    /already linked to another campaign/u,
+  );
+  await assert.rejects(
+    () => createChicagoShotsCampaign({
+      name: "Invalid attribution campaign",
+      template: "sports",
+      targetOutcome: "This campaign tag contains unsafe punctuation.",
+      attributionTag: "FVPD winter/basketball",
+      actor: "test-operator",
+      root: campaignFile,
+    }),
+    /exact UTM campaign value/u,
+  );
+  await assert.rejects(
+    () => createChicagoShotsCampaign({
+      name: "Overlong attribution campaign",
+      template: "sports",
+      targetOutcome: "An overlong source tag must not be silently truncated.",
+      attributionTag: "a".repeat(81),
+      actor: "test-operator",
+      root: campaignFile,
+    }),
+    /exact UTM campaign value/u,
+  );
+  assert.equal((await listChicagoShotsCampaigns(campaignFile)).length, 5, "An exact-link campaign is persisted once beside existing engines.");
   await assert.rejects(
     () => updateChicagoShotsCampaignDeliverable({
       campaignId: "wedding-2026-09-26",
@@ -201,17 +244,50 @@ try {
         template: "brand",
         date_label: "Q4 2026",
         target_outcome: "Generate qualified founder interviews and measurable business inquiries.",
+        attribution_tag: "founder-authority-q4-2026",
         channels: ["LinkedIn", "YouTube"],
       }),
     });
     assert.equal(campaignCreate.statusCode, 201);
-    const campaignCreateBody = JSON.parse(campaignCreate.payload) as { campaign: { serviceLine: string; channels: string[]; deliverables: unknown[] }; external_send: boolean; external_publish: boolean; approval_bypassed: boolean };
+    const campaignCreateBody = JSON.parse(campaignCreate.payload) as { campaign: { id: string; serviceLine: string; channels: string[]; deliverables: unknown[]; attributionTag: string }; external_send: boolean; external_publish: boolean; approval_bypassed: boolean };
     assert.equal(campaignCreateBody.campaign.serviceLine, "Brand + business content");
     assert.deepEqual(campaignCreateBody.campaign.channels, ["LinkedIn", "YouTube"]);
     assert.equal(campaignCreateBody.campaign.deliverables.length, 6);
+    assert.equal(campaignCreateBody.campaign.attributionTag, "founder-authority-q4-2026");
     assert.equal(campaignCreateBody.external_send, false);
     assert.equal(campaignCreateBody.external_publish, false);
     assert.equal(campaignCreateBody.approval_bypassed, false);
+
+    const linkedPublicInquiry = await app.inject({
+      method: "POST",
+      url: "/api/public/chicagoshots/inquiries",
+      headers: { "Content-Type": "application/json", Origin: "https://chicagoshots.com" },
+      payload: JSON.stringify({
+        idempotency_key: "linked-campaign-inquiry-123",
+        name: "Alex Example",
+        email: "alex@example.com",
+        project_type: "Sports or athlete media",
+        location: "Fox Valley",
+        message: "Please tell us what coverage you are looking for.",
+        campaign_tag: "founder-authority-q4-2026",
+        utm_source: "linkedin",
+        utm_medium: "organic-social",
+        utm_campaign: "founder-authority-q4-2026",
+        landing_url: "https://chicagoshots.com/?pf_campaign=founder-authority-q4-2026&utm_campaign=founder-authority-q4-2026#contact",
+        started_at: Date.now() - 2_000,
+      }),
+    });
+    assert.equal(linkedPublicInquiry.statusCode, 201, "The exact tracked campaign link can save a public inquiry.");
+    const linkedStudio = await app.inject({
+      method: "GET",
+      url: "/phantom-ai/ops/chicagoshots/studio?limit=5",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(linkedStudio.statusCode, 200);
+    const linkedStudioBody = JSON.parse(linkedStudio.payload) as { inquiries: { total: number }; campaigns: Array<{ id: string; outcomes: { inquiries_total: number } }> };
+    assert.equal(linkedStudioBody.inquiries.total, 2);
+    assert.equal(linkedStudioBody.campaigns.find((campaign) => campaign.id === campaignCreateBody.campaign.id)?.outcomes.inquiries_total, 1,
+      "Studio joins a tracked inquiry back to the saved campaign using the exact existing UTM value.");
 
     const campaignAsset = await app.inject({
       method: "POST",
