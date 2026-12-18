@@ -102,23 +102,23 @@ try {
     () => createChicagoShotsCampaign({
       name: "Invalid attribution campaign",
       template: "sports",
-      targetOutcome: "This campaign tag contains unsafe punctuation.",
-      attributionTag: "FVPD winter/basketball",
+      targetOutcome: "This campaign tag contains a forbidden control character.",
+      attributionTag: "invalid\u0000tag",
       actor: "test-operator",
       root: campaignFile,
     }),
-    /exact UTM campaign value/u,
+    /180 characters or less/u,
   );
   await assert.rejects(
     () => createChicagoShotsCampaign({
       name: "Overlong attribution campaign",
       template: "sports",
       targetOutcome: "An overlong source tag must not be silently truncated.",
-      attributionTag: "a".repeat(81),
+      attributionTag: "a".repeat(181),
       actor: "test-operator",
       root: campaignFile,
     }),
-    /exact UTM campaign value/u,
+    /180 characters or less/u,
   );
   assert.equal((await listChicagoShotsCampaigns(campaignFile)).length, 5, "An exact-link campaign is persisted once beside existing engines.");
   await assert.rejects(
@@ -235,6 +235,7 @@ try {
     assert.equal(studioBody.safety.campaign_updates_are_internal, true);
     assert.ok(studioBody.crm.summary.contacts_total >= 600);
 
+    const campaignTag = "Founder.authority Q4/2026#1";
     const campaignCreate = await app.inject({
       method: "POST",
       url: "/phantom-ai/ops/chicagoshots/campaigns",
@@ -244,7 +245,7 @@ try {
         template: "brand",
         date_label: "Q4 2026",
         target_outcome: "Generate qualified founder interviews and measurable business inquiries.",
-        attribution_tag: "founder-authority-q4-2026",
+        attribution_tag: campaignTag,
         channels: ["LinkedIn", "YouTube"],
       }),
     });
@@ -253,7 +254,7 @@ try {
     assert.equal(campaignCreateBody.campaign.serviceLine, "Brand + business content");
     assert.deepEqual(campaignCreateBody.campaign.channels, ["LinkedIn", "YouTube"]);
     assert.equal(campaignCreateBody.campaign.deliverables.length, 6);
-    assert.equal(campaignCreateBody.campaign.attributionTag, "founder-authority-q4-2026");
+    assert.equal(campaignCreateBody.campaign.attributionTag, campaignTag);
     assert.equal(campaignCreateBody.external_send, false);
     assert.equal(campaignCreateBody.external_publish, false);
     assert.equal(campaignCreateBody.approval_bypassed, false);
@@ -269,11 +270,11 @@ try {
         project_type: "Sports or athlete media",
         location: "Fox Valley",
         message: "Please tell us what coverage you are looking for.",
-        campaign_tag: "founder-authority-q4-2026",
+        campaign_tag: campaignTag,
         utm_source: "linkedin",
         utm_medium: "organic-social",
-        utm_campaign: "founder-authority-q4-2026",
-        landing_url: "https://chicagoshots.com/?pf_campaign=founder-authority-q4-2026&utm_campaign=founder-authority-q4-2026#contact",
+        utm_campaign: campaignTag,
+        landing_url: `https://chicagoshots.com/?pf_campaign=${encodeURIComponent(campaignTag)}&utm_campaign=${encodeURIComponent(campaignTag)}#contact`,
         started_at: Date.now() - 2_000,
       }),
     });

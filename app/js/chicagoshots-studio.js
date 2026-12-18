@@ -746,7 +746,7 @@ function campaignMarkup(data) {
         <div class="cs-campaign-form-grid">
           <label><span>Campaign name *</span><input name="name" required minlength="3" maxlength="120" placeholder="Example: Fall Sports Recruitment Push"></label>
           <label><span>Campaign blueprint *</span><select name="template" required><option value="wedding">Wedding + milestone</option><option value="conference">Conference + expert media</option><option value="podcast">Podcast + expert series</option><option value="sports">Sports + athletes</option><option value="brand">Brand + business content</option><option value="custom">Custom campaign</option></select></label>
-          <label><span>Existing UTM campaign value</span><input name="attribution_tag" maxlength="80" pattern="[A-Za-z0-9][A-Za-z0-9_-]{2,79}" placeholder="Optional · e.g. fvpd-winter-basketball"><small>Paste the exact utm_campaign value from an existing link to connect its inquiries and outcomes.</small></label>
+          <label><span>Existing UTM campaign value</span><input name="attribution_tag" maxlength="180" placeholder="Optional · e.g. fvpd-winter-basketball"><small>Paste the exact utm_campaign value from an existing link to connect its inquiries and outcomes.</small></label>
           <label><span>Date or timing</span><input name="date_label" maxlength="80" placeholder="November 2026 or Ongoing"></label>
           <label class="is-wide"><span>Business outcome *</span><textarea name="target_outcome" required minlength="10" maxlength="320" rows="3" placeholder="What should this media make happen for the client?"></textarea></label>
         </div>

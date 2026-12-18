@@ -171,8 +171,8 @@ export async function createChicagoShotsCampaign(input: {
   const template = CAMPAIGN_TEMPLATES.has(input.template) ? input.template : "custom";
   if (name.length < 3) throw Object.assign(new Error("Campaign name must be at least 3 characters."), { statusCode: 400 });
   if (targetOutcome.length < 10) throw Object.assign(new Error("Target outcome must be at least 10 characters."), { statusCode: 400 });
-  if (requestedAttributionTag && !/^[A-Za-z0-9][A-Za-z0-9_-]{2,79}$/u.test(requestedAttributionTag)) {
-    throw Object.assign(new Error("Paste the exact UTM campaign value using only letters, numbers, hyphens, or underscores."), { statusCode: 400 });
+  if (requestedAttributionTag.length > 180 || /[\u0000-\u001f\u007f]/u.test(requestedAttributionTag)) {
+    throw Object.assign(new Error("The UTM campaign value must be 180 characters or less and contain no control characters."), { statusCode: 400 });
   }
   const current = lock;
   let release = () => {};
