@@ -55,15 +55,24 @@ function negativeInputs(packageDirectory, manifestSha256, manifest) {
     assert.throws(() => inputRelease(['--package', invalidDirectory, '--sha256', hash(bytes)]), error); checks++;
   }
 }
-function dependencies(where) {
+function dependencies(where, baseCommit) {
   // Third-party dependencies may be reused, but the workspace contracts MUST
   // resolve inside this exact checkout, as the real preparation guard requires.
   const modules = path.join(where, 'node_modules'); mkdirSync(modules);
   for (const entry of readdirSync(path.join(root, 'node_modules'), { withFileTypes: true })) {
-    if (entry.name === '@phantomforce' || !entry.isDirectory()) continue;
+    if (entry.name === '@phantomforce' || entry.name === 'zod' || !entry.isDirectory()) continue;
     if (entry.name === 'typescript') cpSync(path.join(root, 'node_modules', entry.name), path.join(modules, entry.name), { recursive: true });
     else symlinkSync(path.join(root, 'node_modules', entry.name), path.join(modules, entry.name), 'junction');
   }
+  const lock = spawnSync('git', ['-C', root, 'show', `${baseCommit}:package-lock.json`], { encoding: 'utf8', windowsHide: true, maxBuffer: 8 * 1024 * 1024 });
+  if (lock.status !== 0) throw Error('Checkpoint fixture must read the exact base dependency lock: ' + lock.stderr);
+  const zodVersions = [...new Set(Object.entries(JSON.parse(lock.stdout).packages || {})
+    .filter(([name]) => /(^|\/)node_modules\/zod$/u.test(name)).map(([, value]) => value.version))];
+  if (zodVersions.length !== 1) throw Error('Checkpoint fixture requires one exact locked Zod version for its server and contracts');
+  const zodSource = [path.join(root, 'server/node_modules/zod'), path.join(root, 'packages/contracts/node_modules/zod'), path.join(root, 'node_modules/zod')]
+    .find(candidate => existsSync(path.join(candidate, 'package.json')) && JSON.parse(readFileSync(path.join(candidate, 'package.json'), 'utf8')).version === zodVersions[0]);
+  if (!zodSource) throw Error('Checkpoint fixture lacks the base-locked Zod ' + zodVersions[0] + ' package');
+  symlinkSync(zodSource, path.join(modules, 'zod'), 'junction');
   mkdirSync(path.join(modules, '@phantomforce'));
   symlinkSync(path.join(where, 'packages/contracts'), path.join(modules, '@phantomforce/contracts'), 'junction');
   cpSync(path.join(root, 'packages/contracts/dist'), path.join(where, 'packages/contracts/dist'), { recursive: true });
@@ -100,7 +109,7 @@ try {
     command(repo, ['add', '--', 'ops/admin-live/release-checkpoint.mjs', 'ops/admin-live/Sync-AdminMain.ps1']); command(repo, ['commit', '--quiet', '-m', 'Synthetic ops-only candidate for persistent store rehearsal']);
     // The existing package preparer checks the real contract build. These are
     // ignored generated dependencies, never part of a candidate product tree.
-    dependencies(repo);
+    dependencies(repo, baseCommit);
     const contracts = spawnSync(process.execPath, [path.join(repo, 'scripts/ensure-workspace-contracts.mjs'), '--repo-root', repo, '--check'], { env, windowsHide: true, encoding: 'utf8' });
     equal(contracts.status, 0, 'Isolated contracts must be prepared: ' + contracts.stderr + contracts.stdout);
     for (const [key, value] of Object.entries(env)) if (key.startsWith('GIT_')) process.env[key] = value;
@@ -114,7 +123,7 @@ try {
   for (const phase of ['base', 'candidate', 'rollback', 'return']) {
     equal(api.protectedTreeHash(repo, manifest[phase].commit), manifest.protectedTreeHash, 'Every actual phase preserves all app/server/package/dependency/startup bytes outside the explicit ops-only allowlist');
   }
-  if (packageMode) { command(repo, ['checkout', '--quiet', '--detach', manifest.base.commit]); dependencies(repo); }
+  if (packageMode) { command(repo, ['checkout', '--quiet', '--detach', manifest.base.commit]); dependencies(repo, baseCommit); }
   function advance(phase) {
     // One isolated checkout, sequential exact commits, fresh processes: no
     // imported module or authority lease can accidentally survive a phase.
