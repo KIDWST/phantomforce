@@ -9,17 +9,21 @@ import type { Invoice } from "../finance/invoice-store.js";
 import { listBusinessRecords, projectOutcomePlansViewFence, type BusinessRecord } from "./business-records.js";
 import type { ProjectBookingActor } from "./project-booking-schema.js";
 import { sourceLandingPath } from "./project-booking-service.js";
-import { createProjectBookingStore, type ProjectBookingStoreOptions, type ProjectBookingViewFence } from "./project-booking-storage.js";
+import { createProjectBookingStore, type ProjectBookingStoreOptions } from "./project-booking-storage.js";
 import { createChicagoShotsSources } from "./chicagoshots-sources.js";
 import { businessCanManage, CHICAGOSHOTS_TENANT_ID } from "./business-scope.js";
 
 const tenantId = CHICAGOSHOTS_TENANT_ID;
 const recordId = /^[A-Za-z0-9_-]{1,120}$/u;
 const clientId = z.string().uuid();
+const sourceCampaignToken = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u;
+const campaignToken = /^[A-Za-z0-9][A-Za-z0-9._/#~ -]{0,179}$/u;
+const reportableCampaignToken = (value: string) => campaignToken.test(value) && (sourceCampaignToken.test(value) || /[._/#~-]/u.test(value));
 type PaidWork = { jobs: number; repeatClients: number };
 type PaidRequestSource = { source: string; jobs: number };
 type PaidInvoiceTotal = { currency: string; totalMinor: number };
 type PaidCampaign = { campaignId: string; name: string; jobs: number; amountsByCurrency: PaidInvoiceTotal[] | null };
+type UnlinkedCampaignTag = { tag: string; requests: number; matchingPlans: number };
 type InvoicePayments = ReturnType<typeof invoicePayments>;
 const createdAt = z.string().datetime({ offset: true });
 const outcomesQuery = z.object({
@@ -262,7 +266,8 @@ export async function readChicagoShotsProjectOutcomes(options: OutcomesOptions =
 }
 
 async function preparePaidRequestSources(actor: ProjectBookingActor, projects: readonly BusinessRecord[],
-  paidInvoiceTotalsByProject: ReadonlyMap<string, readonly PaidInvoiceTotal[]>, options: AttributionOptions) {
+  paidInvoiceTotalsByProject: ReadonlyMap<string, readonly PaidInvoiceTotal[]>, options: AttributionOptions,
+  from: string, to: string, asOf: Date) {
   const load = options.loadCurrentSession || loadCurrentGmailMailboxSession;
   async function assertCurrentManager() {
     const current = await load(actor.authSessionId);
@@ -286,8 +291,7 @@ async function preparePaidRequestSources(actor: ProjectBookingActor, projects: r
     addCount("no-linked-request");
     return [];
   });
-  let campaignEvidence: Awaited<ReturnType<ReturnType<typeof createChicagoShotsSources>["deliverables"]>> | null = null;
-  if (linked.length) campaignEvidence = await createChicagoShotsSources({ campaignFile: options.campaignFile }).deliverables().catch(() => null);
+  const campaignEvidence = await createChicagoShotsSources({ campaignFile: options.campaignFile }).deliverables().catch(() => null);
   const campaignsByTag = new Map<string, { id: string; name: string }[]>();
   for (const campaign of campaignEvidence?.value.campaigns ?? []) {
     if (campaign.provenance !== "saved_plan" || !campaign.attributionTag) continue;
@@ -295,19 +299,29 @@ async function preparePaidRequestSources(actor: ProjectBookingActor, projects: r
     matches.push({ id: campaign.id, name: campaign.name });
     campaignsByTag.set(campaign.attributionTag, matches);
   }
-  let bookingFence: ProjectBookingViewFence | undefined;
-  if (linked.length) {
-    const store = createProjectBookingStore({
-      root: options.bookingRoot,
-      encryption: options.bookingEncryption,
-      authorize: async reader => {
-        if (!reader || reader.tenantId !== actor.tenantId || reader.authSessionId !== actor.authSessionId || reader.userId !== actor.userId) return false;
-        await assertCurrentManager();
-        return true;
-      },
-    });
-    bookingFence = await store.transaction(actor, "read", ({ doc, viewFence }) => {
+  const store = createProjectBookingStore({
+    root: options.bookingRoot,
+    encryption: options.bookingEncryption,
+    authorize: async reader => {
+      if (!reader || reader.tenantId !== actor.tenantId || reader.authSessionId !== actor.authSessionId || reader.userId !== actor.userId) return false;
+      await assertCurrentManager();
+      return true;
+    },
+  });
+  const tagCounts = new Map<string, number>();
+  const bookingFence = await store.transaction(actor, "read", ({ doc, viewFence }) => {
       const submissions = new Map(doc.submissions.map(row => [row.id, row]));
+      for (const row of doc.submissions) {
+        const created = new Date(row.createdAt);
+        if (created > asOf) continue;
+        const day = chicagoDate(created);
+        if (day < from || day > to) continue;
+        const campaignTag = row.attribution.campaignTag.trim();
+        const utmCampaign = row.attribution.utmCampaign.trim();
+        if (campaignTag && utmCampaign && campaignTag !== utmCampaign) continue;
+        const exactTag = campaignTag || utmCampaign;
+        if (exactTag && reportableCampaignToken(exactTag)) tagCounts.set(exactTag, (tagCounts.get(exactTag) ?? 0) + 1);
+      }
       for (const { project, binding } of linked) {
         const row = submissions.get(binding.submissionId);
         // Custody already checked the content hash against the saved answers, form, and attribution.
@@ -344,7 +358,6 @@ async function preparePaidRequestSources(actor: ProjectBookingActor, projects: r
       }
       return viewFence();
     });
-  }
   const sources: PaidRequestSource[] = [...counts].map(([source, jobs]) => ({ source, jobs }))
     .sort((left, right) => left.source.localeCompare(right.source));
   const paidCampaigns = campaignEvidence
@@ -356,8 +369,14 @@ async function preparePaidRequestSources(actor: ProjectBookingActor, projects: r
         : null,
     })).sort((left, right) => left.name.localeCompare(right.name) || left.campaignId.localeCompare(right.campaignId))
     : linked.length ? null : [];
+  const unlinkedCampaignTags: UnlinkedCampaignTag[] | null = campaignEvidence
+    ? [...tagCounts].map(([tag, requests]) => ({ tag, requests, matchingPlans: campaignsByTag.get(tag)?.length ?? 0 }))
+      .filter(row => row.matchingPlans !== 1)
+      .sort((left, right) => right.requests - left.requests || left.tag.localeCompare(right.tag))
+      .slice(0, 100)
+    : null;
   return {
-    sources, paidCampaigns,
+    sources, paidCampaigns, unlinkedCampaignTags,
     async assertCurrent() {
       await assertCurrentManager();
       bookingFence?.assertCurrent();
@@ -383,7 +402,8 @@ export function registerChicagoShotsProjectOutcomesRoutes(app: FastifyInstance, 
       try {
         await pending.attribution.assertCurrent();
         reply.removeHeader("content-length");
-        return JSON.stringify({ ...pending.body, paidRequestSources: pending.attribution.sources, paidCampaigns: pending.attribution.paidCampaigns });
+        return JSON.stringify({ ...pending.body, paidRequestSources: pending.attribution.sources, paidCampaigns: pending.attribution.paidCampaigns,
+          unlinkedCampaignTags: pending.attribution.unlinkedCampaignTags });
       } catch {
         return payload;
       }
@@ -399,13 +419,14 @@ export function registerChicagoShotsProjectOutcomesRoutes(app: FastifyInstance, 
       return reply.code(400).send({ ok: false, error: "Choose a 30-day or 90-day window." });
     }
     try {
-      const { report, paidProjects, paidInvoiceTotalsByProject } = await readChicagoShotsProjectOutcomeEvidence({ ...options, days: query.data.days, asOf: options.now?.() });
+      const asOf = options.now?.() ?? new Date();
+      const { report, paidProjects, paidInvoiceTotalsByProject } = await readChicagoShotsProjectOutcomeEvidence({ ...options, days: query.data.days, asOf });
       const body = { ok: true, tenant_id: tenantId, ...report, paidRequestSources: report.paidWork?.jobs === 0 ? [] : null,
-        paidCampaigns: report.paidWork?.jobs === 0 ? [] : null };
-      if (paidProjects.length && request.headers["x-phantomforce-business"] === tenantId &&
+        paidCampaigns: report.paidWork?.jobs === 0 ? [] : null, unlinkedCampaignTags: null };
+      if (report.paidWork && request.headers["x-phantomforce-business"] === tenantId &&
           session.userId && session.authSessionId && session.id === "db:" + session.authSessionId) {
         const actor: ProjectBookingActor = { tenantId, userId: session.userId, authSessionId: session.authSessionId };
-        const attribution = await preparePaidRequestSources(actor, paidProjects, paidInvoiceTotalsByProject, options).catch(() => null);
+        const attribution = await preparePaidRequestSources(actor, paidProjects, paidInvoiceTotalsByProject, options, report.from, report.to, asOf).catch(() => null);
         if (attribution) prepared.set(request, { body, attribution });
       }
       return body;

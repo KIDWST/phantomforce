@@ -3,11 +3,12 @@ import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources } from "../app/js/chicagoshots-website-activity.js";
 import { chicagoShotsPostSnapshot } from "../app/js/chicagoshots-social-attribution.js";
-import { checkedPaidCampaigns, checkedStudioPaidCampaignOutcomes, paidCampaignsMarkup } from "../app/js/chicagoshots-project-outcomes.js";
+import { checkedPaidCampaigns, checkedStudioPaidCampaignOutcomes, paidCampaignsMarkup, unlinkedCampaignTagsMarkup } from "../app/js/chicagoshots-project-outcomes.js";
 import { buildChicagoShotsCampaignLink } from "../app/js/chicagoshots-campaign-link.js";
 
 const main = readFileSync(new URL("../app/js/main.js", import.meta.url), "utf8");
 const studio = readFileSync(new URL("../app/js/chicagoshots-studio.js", import.meta.url), "utf8");
+const outcomes = readFileSync(new URL("../app/js/chicagoshots-project-outcomes.js", import.meta.url), "utf8");
 const websiteDesk = readFileSync(new URL("../app/js/chicagoshots-website-desk.js", import.meta.url), "utf8");
 const css = readFileSync(new URL("../app/chicagoshots-studio.css", import.meta.url), "utf8");
 const server = readFileSync(new URL("../server/src/index.ts", import.meta.url), "utf8");
@@ -56,6 +57,9 @@ assert.throws(() => buildChicagoShotsCampaignLink("bad\nvalue", "Email"), TypeEr
 const escapedCampaignMarkup = paidCampaignsMarkup([{ name: "<img src=x onerror=alert(1)>", jobs: 1 }]);
 assert.match(escapedCampaignMarkup, /&lt;img src=x onerror=alert\(1\)&gt;/u);
 assert.doesNotMatch(escapedCampaignMarkup, /<img/u, "Campaign labels are escaped before rendering.");
+const escapedUnlinkedCampaignMarkup = unlinkedCampaignTagsMarkup([{ tag: "<img src=x>", requests: 1, matchingPlans: 0 }]);
+assert.match(escapedUnlinkedCampaignMarkup, /data-cs-use-campaign-tag="&lt;img src=x&gt;"/u);
+assert.doesNotMatch(escapedUnlinkedCampaignMarkup, /<img/u, "Unlinked campaign tags are escaped before rendering.");
 const paidTo = "2026-12-18";
 const paidFrom = new Date(Date.parse(`${paidTo}T00:00:00Z`) - 89 * 86_400_000).toISOString().slice(0, 10);
 const verifiedPaidReport = {
@@ -64,6 +68,7 @@ const verifiedPaidReport = {
   projectsInvoiced: 3, projectsCollected: 3, projectsMissingIssueDate: 0,
   paidWork: { jobs: 3, repeatClients: 1 }, paidRequestSources: [{ source: "/sports", jobs: 3 }],
   paidCampaigns: [{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 2, amountsByCurrency: [{ currency: "USD", totalMinor: 12500 }] }],
+  unlinkedCampaignTags: [],
 };
 const checkedPaidOutcomes = checkedStudioPaidCampaignOutcomes(verifiedPaidReport, [
   { id: "saved-campaign", provenance: "saved_plan" },
@@ -115,6 +120,8 @@ assert.match(studio, /PRODUCTION CAMPAIGNS[\s\S]*Production plans & deliverables
 assert.match(studio, /data-cs-new-campaign[\s\S]*Campaign blueprint[\s\S]*Sports \+ athletes/u);
 assert.match(studio, /data-cs-campaign-form[\s\S]*name="attribution_tag"[\s\S]*exact utm_campaign value[\s\S]*Create campaign engine/u);
 assert.match(studio, /name="attribution_tag" maxlength="180"/u);
+assert.match(outcomes, /data-cs-use-campaign-tag[\s\S]*Create a campaign with this tag/u);
+assert.match(studio, /useCampaignTag\(tag\)[\s\S]*campaignAttributionTag = tag[\s\S]*focus\(\{\s*preventScroll:\s*true\s*\}\)/u);
 assert.match(studio, /attribution_tag:\s*values\.get\("attribution_tag"\)/u);
 assert.match(studio, /api\("\/phantom-ai\/ops\/chicagoshots\/campaigns"[\s\S]*method: "POST"/u);
 assert.match(studio, /Creates an internal plan only\. No post, email, or CRM message is sent\./u);

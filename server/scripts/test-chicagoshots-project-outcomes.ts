@@ -197,6 +197,7 @@ try {
       assert.equal(response.headers["cache-control"], "private, no-store");
       assert.deepEqual(response.json(), {
         ok: true, tenant_id: tenantId, ...report, paidRequestSources: [{ source: "no-linked-request", jobs: 1 }], paidCampaigns: [],
+        unlinkedCampaignTags: [],
       });
       assert.doesNotMatch(response.body, /PRIVATE_|private@example|fixture-actor/);
       assert.ok(!response.body.includes(collected.id) && !response.body.includes(usd.id) && !response.body.includes(matched));
@@ -206,9 +207,9 @@ try {
       assert.equal(response.statusCode, 400);
       assert.equal(response.headers["cache-control"], "private, no-store");
     }
-    assert.equal(bookingReads, 0, "Unlinked jobs need no website custody read.");
+    assert.equal(bookingReads, 2, "The owner-only report reads the encrypted website request journal to check campaign tags.");
 
-    const requestTime = Date.parse("2030-01-07T19:00:00Z");
+    const requestTime = asOf.getTime() - 8 * 60 * 60 * 1000;
     const now = () => requestTime;
     const store = createProjectBookingStore({ root: bookingRoot, encryption, now, authorize: () => true });
     const requests = createProjectBookingService({ store, now });
@@ -245,6 +246,13 @@ try {
       { campaignTag: campaign.attributionTag, utmCampaign: "conflicting-campaign" });
     await paidRequest("https://www.chicagoshots.com/sports/basketball-coverage/", { utmCampaign: campaign.attributionTag }, "CAD");
     await paidRequest("https://www.chicagoshots.com/sports/basketball-coverage/", { utmCampaign: "cs-wedding-2026-09-26" });
+    await requests.submit({
+      idempotencyKey: "sample-" + randomUUID(), formId: form.formId, formVersion: form.version, formDigest: form.digest,
+      answers: { project_type: "Sports or athlete", project_brief: "PRIVATE_NEW_REQUEST_BRIEF", name: "PRIVATE_NEW_REQUEST_NAME",
+        email: "private-new@fixture.test" }, startedAt: requestTime - 10000, website: "",
+      attribution: { landingUrl: "https://www.chicagoshots.com/sports/basketball-coverage/", utmSource: "email",
+        utmMedium: "outreach", utmCampaign: "fvpd-winter-basketball", campaignTag: "" },
+    });
     const scopedReport = () => app.inject({ method: "GET", url: route,
       headers: { "x-fixture-role": "owner", "x-phantomforce-business": tenantId } });
     const tagged = await scopedReport();
@@ -257,6 +265,10 @@ try {
       { source: "/sports/basketball-coverage", jobs: 3 }, { source: "landing-unavailable", jobs: 1 },
       { source: "no-linked-request", jobs: 1 },
     ]);
+    assert.deepEqual(tagged.json().unlinkedCampaignTags, [
+      { tag: "cs-wedding-2026-09-26", requests: 1, matchingPlans: 0 },
+      { tag: "fvpd-winter-basketball", requests: 1, matchingPlans: 0 },
+    ], "Recent request tags without one exact saved campaign stay visible for the owner to connect.");
     assert.doesNotMatch(tagged.body, /PRIVATE_|fixture-actor|private@fixture|private-unknown-landing|https:\/\//u);
     assert.ok(!tagged.body.includes(linked.id) && !tagged.body.includes(linked.projectRequestSource!.submissionId));
 
@@ -267,6 +279,7 @@ try {
     const changedCampaign = (await scopedReport()).json();
     assert.deepEqual(changedCampaign.paidWork, { jobs: 5, repeatClients: 0 });
     assert.equal(changedCampaign.paidCampaigns, null, "A campaign journal change during response sending invalidates its attribution summary.");
+    assert.equal(changedCampaign.unlinkedCampaignTags, null, "A campaign change during response sending invalidates the unlinked-tag summary.");
     await writeFile(campaignFile, savedCampaignFile);
 
     const beforeUnavailable = await Promise.all(files.map(file => readFile(file, "utf8")));
@@ -277,6 +290,7 @@ try {
     assert.deepEqual(lateChange.paidWork, { jobs: 5, repeatClients: 0 });
     assert.equal(lateChange.paidRequestSources, null);
     assert.equal(lateChange.paidCampaigns, null);
+    assert.equal(lateChange.unlinkedCampaignTags, null);
     await writeFile(projectsPath, beforeUnavailable[0]);
 
     bookingReady = false;
@@ -284,6 +298,7 @@ try {
     assert.deepEqual(offline.paidWork, { jobs: 5, repeatClients: 0 });
     assert.equal(offline.paidRequestSources, null);
     assert.equal(offline.paidCampaigns, null);
+    assert.equal(offline.unlinkedCampaignTags, null);
     bookingReady = true;
     managerCurrent = false;
     const revoked = await scopedReport();

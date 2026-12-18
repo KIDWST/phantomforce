@@ -103,7 +103,24 @@ function checkedReport(raw, days) {
     ? paid : null;
   const paidRequestSources = checkedPaidRequestSources(raw.paidRequestSources, paidWork?.jobs);
   const paidCampaigns = checkedPaidCampaigns(raw.paidCampaigns, paidWork?.jobs);
-  return { from, to, counts, paidWork, paidRequestSources, paidCampaigns };
+  let unlinkedCampaignTags = null;
+  if (Array.isArray(raw.unlinkedCampaignTags) && raw.unlinkedCampaignTags.length <= 100) {
+    const seenTags = new Set();
+    const rows = [];
+    let totalRequests = 0;
+    for (const item of raw.unlinkedCampaignTags) {
+      if (typeof item?.tag !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._/#~ -]{0,179}$/u.test(item.tag) ||
+          (!/[._/#~-]/u.test(item.tag) && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u.test(item.tag)) ||
+          seenTags.has(item.tag) || !validCount(item.requests) || item.requests === 0 ||
+          !validCount(item.matchingPlans) || item.matchingPlans === 1) throw invalid();
+      seenTags.add(item.tag);
+      totalRequests += item.requests;
+      if (totalRequests > 1000) throw invalid();
+      rows.push({ tag: item.tag, requests: item.requests, matchingPlans: item.matchingPlans });
+    }
+    unlinkedCampaignTags = rows;
+  } else if (raw.unlinkedCampaignTags !== null) throw invalid();
+  return { from, to, counts, paidWork, paidRequestSources, paidCampaigns, unlinkedCampaignTags };
 }
 
 /** Return campaign paid-job counts only from the same verified 90-day report
@@ -141,6 +158,19 @@ function paidInvoiceValue(amountsByCurrency) {
       return new Intl.NumberFormat(undefined, { style: "currency", currency, currencyDisplay: "code", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(totalMinor / 100);
     } catch { return `${currency} ${(totalMinor / 100).toFixed(2)}`; }
   }).join(" + ");
+}
+
+export function unlinkedCampaignTagsMarkup(rows) {
+  if (rows === null) return '<section class="cs-project-outcomes-cohort" data-cs-unlinked-campaign-tags><p class="cs-job-finance-status">Recent request tags could not be checked against saved campaigns.</p></section>';
+  if (!rows.length) return "";
+  return `<section class="cs-project-outcomes-cohort" data-cs-unlinked-campaign-tags aria-labelledby="cs-unlinked-campaign-tags-title">
+    <h3 id="cs-unlinked-campaign-tags-title">Recent requests with a campaign tag to connect</h3>
+    <dl class="cs-project-outcomes-counts">${rows.map(({ tag, requests, matchingPlans }) => `<div data-cs-unlinked-campaign-tag>
+      <dt><code>${escapeHtml(tag)}</code> · ${formatCount.format(requests)} ${requests === 1 ? "request" : "requests"}</dt>
+      <dd>${matchingPlans === 0 ? `<button class="cs-button" type="button" data-cs-use-campaign-tag="${escapeHtml(tag)}">Create a campaign with this tag</button>` : `${formatCount.format(matchingPlans)} plans use this tag; review the duplicates.`}</dd>
+    </div>`).join("")}</dl>
+    <p class="cs-job-finance-status">Only campaign tags and request counts are shown. Connect a tag to a saved plan to follow it through social posts and paid work.</p>
+  </section>`;
 }
 
 function metricMarkup(key, label, count) {
@@ -184,7 +214,7 @@ export function paidCampaignsMarkup(rows) {
   </section>`;
 }
 
-function reportMarkup({ from, to, counts, paidWork, paidRequestSources, paidCampaigns }) {
+function reportMarkup({ from, to, counts, paidWork, paidRequestSources, paidCampaigns, unlinkedCampaignTags }) {
   return `<p class="cs-job-finance-status" data-cs-outcomes-range>
     <time datetime="${from.toISOString().slice(0, 10)}">${dateLabel.format(from)}</time>
     to <time datetime="${to.toISOString().slice(0, 10)}">${dateLabel.format(to)}</time> · Chicago
@@ -195,13 +225,14 @@ function reportMarkup({ from, to, counts, paidWork, paidRequestSources, paidCamp
   </dl>
   <p class="cs-job-finance-status">Jobs count once they’re completed, delivered, and all issued invoices are paid. Repeat clients also have a qualifying job on an earlier date.</p>
   ${paidWork?.jobs > 0 ? paidRequestSourcesMarkup(paidRequestSources) + paidCampaignsMarkup(paidCampaigns) : ""}
+  ${unlinkedCampaignTagsMarkup(unlinkedCampaignTags)}
   <div class="cs-project-outcomes-cohort">
     <h3>Projects recorded in PhantomForce</h3>
     ${recordedProjectMarkup(counts)}
   </div>`;
 }
 
-export function mountChicagoShotsProjectOutcomes(root, { isCurrent, loadReport }) {
+export function mountChicagoShotsProjectOutcomes(root, { isCurrent, loadReport, useCampaignTag = () => {} }) {
   let pending = null;
   let disposed = false;
   root.hidden = false;
@@ -301,5 +332,10 @@ export function mountChicagoShotsProjectOutcomes(root, { isCurrent, loadReport }
   details.addEventListener("toggle", toggle);
   period.addEventListener("change", refresh);
   refreshButton.addEventListener("click", refresh);
+  results.addEventListener("click", event => {
+    const button = event.target.closest("[data-cs-use-campaign-tag]");
+    const tag = button?.dataset.csUseCampaignTag;
+    if (tag && /^[A-Za-z0-9][A-Za-z0-9._/#~ -]{0,179}$/u.test(tag) && isCurrent()) useCampaignTag(tag);
+  });
   return { refresh, destroy };
 }
