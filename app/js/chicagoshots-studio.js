@@ -6,7 +6,7 @@ import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phanto
 import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261216-395";
 import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261216-395";
 import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261216-395";
-import { mountChicagoShotsProjectOutcomes, checkedStudioPaidCampaignOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261218-401";
+import { mountChicagoShotsProjectOutcomes, checkedStudioPaidCampaignOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261218-402";
 import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261216-395";
 import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources, renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261216-395";
 import { createFacebookPagesClient } from "./facebook-pages-client.js?v=phantom-live-20261216-395";
@@ -761,8 +761,13 @@ function campaignMarkup(data) {
           const social = campaign.outcomes?.social_publications || {};
           const metricool = metricoolByCampaign.get(campaign.id) || { scheduled: 0, verified: 0, attention: 0, pending: 0, posts: [] };
           const paidJobs = data.paidCampaignOutcomes?.jobsByCampaign?.[campaign.id] ?? 0;
+          const paidInvoiceTotals = data.paidCampaignOutcomes?.amountsByCampaign?.[campaign.id];
+          const paidValue = paidJobs > 0 && Array.isArray(paidInvoiceTotals) ? paidInvoiceTotals.map(({ currency, totalMinor }) => {
+            try { return new Intl.NumberFormat(undefined, { style: "currency", currency, currencyDisplay: "code", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(totalMinor / 100); }
+            catch { return `${currency} ${(totalMinor / 100).toFixed(2)}`; }
+          }).join(" + ") : paidJobs > 0 ? "Invoice value unavailable" : "";
           const paidOutcome = data.paidCampaignOutcomesHidden ? "" : data.paidCampaignOutcomes
-            ? `<span title="Last 90 days. Exact saved campaign tag matched to completed, delivered work with all issued invoices paid.">${displayCount(paidJobs)} attributed paid jobs · 90d</span>`
+            ? `<span title="Last 90 days. Exact saved campaign tag matched to completed, delivered work with all issued invoices paid. Invoice totals are tracked against the campaign; this does not prove the campaign caused the work.">${displayCount(paidJobs)} attributed paid jobs · 90d${paidValue ? ` · ${esc(paidValue)} paid invoice value` : ""}</span>`
             : data.paidCampaignOutcomesLoaded
               ? '<span title="Paid outcomes could not be verified.">Paid outcomes unavailable</span>'
               : '<span aria-label="Checking paid outcomes">Checking paid outcomes…</span>';

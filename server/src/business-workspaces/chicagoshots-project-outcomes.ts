@@ -18,7 +18,8 @@ const recordId = /^[A-Za-z0-9_-]{1,120}$/u;
 const clientId = z.string().uuid();
 type PaidWork = { jobs: number; repeatClients: number };
 type PaidRequestSource = { source: string; jobs: number };
-type PaidCampaign = { campaignId: string; name: string; jobs: number };
+type PaidInvoiceTotal = { currency: string; totalMinor: number };
+type PaidCampaign = { campaignId: string; name: string; jobs: number; amountsByCurrency: PaidInvoiceTotal[] | null };
 type InvoicePayments = ReturnType<typeof invoicePayments>;
 const createdAt = z.string().datetime({ offset: true });
 const outcomesQuery = z.object({
@@ -180,7 +181,7 @@ async function readChicagoShotsProjectOutcomeEvidence(options: OutcomesOptions) 
     projectsMissingIssueDate: null as number | null,
     paidWork: null as PaidWork | null,
   };
-  const evidence = { report: result, paidProjects: [] as BusinessRecord[] };
+  const evidence = { report: result, paidProjects: [] as BusinessRecord[], paidInvoiceTotalsByProject: new Map<string, PaidInvoiceTotal[]>() };
 
   if (!cohort || !projectSource) return evidence;
   const { projects, allProjects } = cohort;
@@ -234,6 +235,22 @@ async function readChicagoShotsProjectOutcomeEvidence(options: OutcomesOptions) 
       if (qualified) {
         result.paidWork = qualified.paidWork;
         evidence.paidProjects = qualified.projects;
+        for (const project of qualified.projects) {
+          const projectInvoices = invoicesByProject.get(project.id);
+          if (!projectInvoices?.length) continue;
+          const totals = new Map<string, number>();
+          let valid = true;
+          for (const invoice of projectInvoices) {
+            const currency = typeof invoice.currency === "string" ? invoice.currency.toUpperCase() : "";
+            const totalMinor = invoice.totalMinor;
+            if (!/^[A-Z]{3}$/u.test(currency) || !Number.isSafeInteger(totalMinor) || totalMinor <= 0) { valid = false; break; }
+            const sum = (totals.get(currency) ?? 0) + totalMinor;
+            if (!Number.isSafeInteger(sum)) { valid = false; break; }
+            totals.set(currency, sum);
+          }
+          if (valid && totals.size) evidence.paidInvoiceTotalsByProject.set(project.id,
+            [...totals].map(([currency, totalMinor]) => ({ currency, totalMinor })));
+        }
       }
     }
   }
@@ -244,7 +261,8 @@ export async function readChicagoShotsProjectOutcomes(options: OutcomesOptions =
   return (await readChicagoShotsProjectOutcomeEvidence(options)).report;
 }
 
-async function preparePaidRequestSources(actor: ProjectBookingActor, projects: readonly BusinessRecord[], options: AttributionOptions) {
+async function preparePaidRequestSources(actor: ProjectBookingActor, projects: readonly BusinessRecord[],
+  paidInvoiceTotalsByProject: ReadonlyMap<string, readonly PaidInvoiceTotal[]>, options: AttributionOptions) {
   const load = options.loadCurrentSession || loadCurrentGmailMailboxSession;
   async function assertCurrentManager() {
     const current = await load(actor.authSessionId);
@@ -260,9 +278,11 @@ async function preparePaidRequestSources(actor: ProjectBookingActor, projects: r
   planFence.assertCurrent();
   const counts = new Map<string, number>();
   const campaignCounts = new Map<string, PaidCampaign>();
+  const campaignAmounts = new Map<string, Map<string, number>>();
+  const campaignAmountsAvailable = new Map<string, boolean>();
   const addCount = (source: string) => counts.set(source, (counts.get(source) ?? 0) + 1);
   const linked = projects.flatMap(project => {
-    if (project.projectRequestSource) return [project.projectRequestSource];
+    if (project.projectRequestSource) return [{ project, binding: project.projectRequestSource }];
     addCount("no-linked-request");
     return [];
   });
@@ -288,7 +308,7 @@ async function preparePaidRequestSources(actor: ProjectBookingActor, projects: r
     });
     bookingFence = await store.transaction(actor, "read", ({ doc, viewFence }) => {
       const submissions = new Map(doc.submissions.map(row => [row.id, row]));
-      for (const binding of linked) {
+      for (const { project, binding } of linked) {
         const row = submissions.get(binding.submissionId);
         // Custody already checked the content hash against the saved answers, form, and attribution.
         if (!row || row.formSnapshot.formId !== binding.formId || row.formVersion !== binding.formVersion ||
@@ -304,9 +324,23 @@ async function preparePaidRequestSources(actor: ProjectBookingActor, projects: r
         const matches = campaignsByTag.get(exactTag);
         if (matches?.length !== 1) continue;
         const campaign = matches[0]!;
-        const count = campaignCounts.get(campaign.id) ?? { campaignId: campaign.id, name: campaign.name, jobs: 0 };
+        const count = campaignCounts.get(campaign.id) ?? { campaignId: campaign.id, name: campaign.name, jobs: 0, amountsByCurrency: null };
         count.jobs += 1;
         campaignCounts.set(campaign.id, count);
+        if (!campaignAmountsAvailable.has(campaign.id)) campaignAmountsAvailable.set(campaign.id, true);
+        const projectTotals = paidInvoiceTotalsByProject.get(project.id);
+        const totals = campaignAmounts.get(campaign.id) ?? new Map<string, number>();
+        if (!projectTotals?.length) campaignAmountsAvailable.set(campaign.id, false);
+        else for (const total of projectTotals) {
+          if (!/^[A-Z]{3}$/u.test(total.currency) || !Number.isSafeInteger(total.totalMinor) || total.totalMinor <= 0) {
+            campaignAmountsAvailable.set(campaign.id, false);
+            break;
+          }
+          const sum = (totals.get(total.currency) ?? 0) + total.totalMinor;
+          if (!Number.isSafeInteger(sum)) { campaignAmountsAvailable.set(campaign.id, false); break; }
+          totals.set(total.currency, sum);
+        }
+        campaignAmounts.set(campaign.id, totals);
       }
       return viewFence();
     });
@@ -314,7 +348,13 @@ async function preparePaidRequestSources(actor: ProjectBookingActor, projects: r
   const sources: PaidRequestSource[] = [...counts].map(([source, jobs]) => ({ source, jobs }))
     .sort((left, right) => left.source.localeCompare(right.source));
   const paidCampaigns = campaignEvidence
-    ? [...campaignCounts.values()].sort((left, right) => left.name.localeCompare(right.name) || left.campaignId.localeCompare(right.campaignId))
+    ? [...campaignCounts.values()].map(row => ({
+      ...row,
+      amountsByCurrency: campaignAmountsAvailable.get(row.campaignId) && campaignAmounts.get(row.campaignId)?.size
+        ? [...campaignAmounts.get(row.campaignId)!.entries()].map(([currency, totalMinor]) => ({ currency, totalMinor }))
+          .sort((left, right) => left.currency.localeCompare(right.currency))
+        : null,
+    })).sort((left, right) => left.name.localeCompare(right.name) || left.campaignId.localeCompare(right.campaignId))
     : linked.length ? null : [];
   return {
     sources, paidCampaigns,
@@ -359,13 +399,13 @@ export function registerChicagoShotsProjectOutcomesRoutes(app: FastifyInstance, 
       return reply.code(400).send({ ok: false, error: "Choose a 30-day or 90-day window." });
     }
     try {
-      const { report, paidProjects } = await readChicagoShotsProjectOutcomeEvidence({ ...options, days: query.data.days, asOf: options.now?.() });
+      const { report, paidProjects, paidInvoiceTotalsByProject } = await readChicagoShotsProjectOutcomeEvidence({ ...options, days: query.data.days, asOf: options.now?.() });
       const body = { ok: true, tenant_id: tenantId, ...report, paidRequestSources: report.paidWork?.jobs === 0 ? [] : null,
         paidCampaigns: report.paidWork?.jobs === 0 ? [] : null };
       if (paidProjects.length && request.headers["x-phantomforce-business"] === tenantId &&
           session.userId && session.authSessionId && session.id === "db:" + session.authSessionId) {
         const actor: ProjectBookingActor = { tenantId, userId: session.userId, authSessionId: session.authSessionId };
-        const attribution = await preparePaidRequestSources(actor, paidProjects, options).catch(() => null);
+        const attribution = await preparePaidRequestSources(actor, paidProjects, paidInvoiceTotalsByProject, options).catch(() => null);
         if (attribution) prepared.set(request, { body, attribution });
       }
       return body;

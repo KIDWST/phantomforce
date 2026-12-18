@@ -59,8 +59,20 @@ export function checkedPaidCampaigns(raw, jobs) {
         /[\x00-\x1f\x7f]/u.test(item.campaignId) || typeof item.name !== "string" || !item.name.trim() ||
         item.name.length > 200 || !Number.isSafeInteger(item.jobs) || item.jobs <= 0 || item.jobs > remaining ||
         seen.has(item.campaignId)) return null;
+    let amountsByCurrency = null;
+    if (item.amountsByCurrency !== undefined && item.amountsByCurrency !== null) {
+      if (!Array.isArray(item.amountsByCurrency) || item.amountsByCurrency.length < 1 || item.amountsByCurrency.length > 10) return null;
+      const currencies = new Set();
+      amountsByCurrency = [];
+      for (const total of item.amountsByCurrency) {
+        if (typeof total?.currency !== "string" || !/^[A-Z]{3}$/u.test(total.currency) || currencies.has(total.currency) ||
+            !Number.isSafeInteger(total.totalMinor) || total.totalMinor <= 0) return null;
+        currencies.add(total.currency);
+        amountsByCurrency.push({ currency: total.currency, totalMinor: total.totalMinor });
+      }
+    }
     seen.add(item.campaignId);
-    rows.push({ campaignId: item.campaignId, name: item.name.trim(), jobs: item.jobs });
+    rows.push({ campaignId: item.campaignId, name: item.name.trim(), jobs: item.jobs, amountsByCurrency });
     remaining -= item.jobs;
   }
   return rows;
@@ -106,18 +118,29 @@ export function checkedStudioPaidCampaignOutcomes(raw, campaigns) {
   try { report = checkedReport(raw, 90); } catch { return null; }
   if (!report.paidWork || report.paidCampaigns === null) return null;
   const jobsByCampaign = Object.create(null);
+  const amountsByCampaign = Object.create(null);
   let matchedJobs = 0;
   for (const row of report.paidCampaigns) {
     if (!savedIds.has(row.campaignId)) return null;
     jobsByCampaign[row.campaignId] = row.jobs;
+    if (row.amountsByCurrency) amountsByCampaign[row.campaignId] = row.amountsByCurrency;
     matchedJobs += row.jobs;
   }
   if (matchedJobs > report.paidWork.jobs) return null;
-  return { jobsByCampaign };
+  return { jobsByCampaign, amountsByCampaign };
 }
 
 function escapeHtml(value) {
   return String(value).replace(/[&<>"']/gu, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
+}
+
+function paidInvoiceValue(amountsByCurrency) {
+  if (!Array.isArray(amountsByCurrency) || !amountsByCurrency.length) return "Invoice value unavailable";
+  return amountsByCurrency.map(({ currency, totalMinor }) => {
+    try {
+      return new Intl.NumberFormat(undefined, { style: "currency", currency, currencyDisplay: "code", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(totalMinor / 100);
+    } catch { return `${currency} ${(totalMinor / 100).toFixed(2)}`; }
+  }).join(" + ");
 }
 
 function metricMarkup(key, label, count) {
@@ -154,10 +177,10 @@ export function paidCampaignsMarkup(rows) {
   return `<section class="cs-project-outcomes-cohort" data-cs-paid-campaigns aria-labelledby="cs-paid-campaigns-title">
     <h3 id="cs-paid-campaigns-title">Paid jobs with a tracked campaign</h3>
     ${rows === null ? '<p class="cs-job-finance-status">Saved campaign attribution is unavailable.</p>'
-      : rows.length ? `<dl class="cs-project-outcomes-counts">${rows.map(({ name, jobs }) =>
-        `<div data-cs-paid-campaign><dt>${escapeHtml(name)}</dt><dd>${formatCount.format(jobs)}</dd></div>`).join("")}</dl>`
+      : rows.length ? `<dl class="cs-project-outcomes-counts">${rows.map(({ name, jobs, amountsByCurrency }) =>
+        `<div data-cs-paid-campaign><dt>${escapeHtml(name)}</dt><dd>${formatCount.format(jobs)} jobs · ${escapeHtml(paidInvoiceValue(amountsByCurrency))}</dd></div>`).join("")}</dl>`
         : '<p class="cs-job-finance-status">No paid jobs matched a current saved campaign tag.</p>'}
-    <p class="cs-job-finance-status">Counts require an exact campaign tag on the original linked website request; this is tracked attribution, not proof of causation.</p>
+    <p class="cs-job-finance-status">Jobs require an exact campaign tag on the original linked request and all issued invoices paid. Values are those paid invoice totals, grouped by currency. This is tracked attribution, not proof of causation.</p>
   </section>`;
 }
 

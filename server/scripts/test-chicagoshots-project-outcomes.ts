@@ -219,7 +219,7 @@ try {
       loadCurrentSession: async () => sessionFor("owner", tenantId),
       authorize: async () => true, admitWrite: async () => {},
     });
-    async function paidRequest(landingUrl: string, campaignTags: { campaignTag?: string; utmCampaign?: string } = {}) {
+    async function paidRequest(landingUrl: string, campaignTags: { campaignTag?: string; utmCampaign?: string } = {}, paymentCurrency = "USD") {
       const submitted = await requests.submit({
         idempotencyKey: "sample-" + randomUUID(), formId: form.formId, formVersion: form.version, formDigest: form.digest,
         answers: { project_type: "Sports or athlete", project_brief: "PRIVATE_REQUEST_BRIEF", name: "PRIVATE_REQUEST_NAME",
@@ -236,14 +236,14 @@ try {
       await updateBusinessRecord(tenantId, plan.id, { expectedVersion: plan.version, status: "complete",
         completedOn: "2030-03-01" }, actor, projectsRoot, undefined, { asOf });
       await createDelivery(plan.id, "2030-03-03");
-      await pay((await issue(plan.id, 500)).id, 500, "USD", "2030-03-18");
+      await pay((await issue(plan.id, 500, paymentCurrency)).id, 500, paymentCurrency, "2030-03-18");
       return plan;
     }
     const linked = await paidRequest("https://www.chicagoshots.com/sports/basketball-coverage/index.html?details=PRIVATE_QUERY",
       { campaignTag: campaign.attributionTag, utmCampaign: campaign.attributionTag });
     await paidRequest("https://chicagoshots.com/private-unknown-landing",
       { campaignTag: campaign.attributionTag, utmCampaign: "conflicting-campaign" });
-    await paidRequest("https://www.chicagoshots.com/sports/basketball-coverage/", { utmCampaign: campaign.attributionTag });
+    await paidRequest("https://www.chicagoshots.com/sports/basketball-coverage/", { utmCampaign: campaign.attributionTag }, "CAD");
     await paidRequest("https://www.chicagoshots.com/sports/basketball-coverage/", { utmCampaign: "cs-wedding-2026-09-26" });
     const scopedReport = () => app.inject({ method: "GET", url: route,
       headers: { "x-fixture-role": "owner", "x-phantomforce-business": tenantId } });
@@ -251,7 +251,8 @@ try {
     assert.equal(tagged.statusCode, 200);
     assert.equal(tagged.headers["cache-control"], "private, no-store");
     assert.deepEqual(tagged.json().paidWork, { jobs: 5, repeatClients: 0 });
-    assert.deepEqual(tagged.json().paidCampaigns, [{ campaignId: campaign.id, name: campaign.name, jobs: 2 }]);
+    assert.deepEqual(tagged.json().paidCampaigns, [{ campaignId: campaign.id, name: campaign.name, jobs: 2,
+      amountsByCurrency: [{ currency: "CAD", totalMinor: 500 }, { currency: "USD", totalMinor: 500 }] }]);
     assert.deepEqual(tagged.json().paidRequestSources.toSorted((a: { source: string }, b: { source: string }) => a.source.localeCompare(b.source)), [
       { source: "/sports/basketball-coverage", jobs: 3 }, { source: "landing-unavailable", jobs: 1 },
       { source: "no-linked-request", jobs: 1 },
