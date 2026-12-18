@@ -10,6 +10,7 @@ import {
   CHICAGOSHOTS_WEBSITE_LIMITS, readChicagoShotsWebsiteSeries, recordWebsiteEvent, websiteMetrics,
   registerChicagoShotsWebsiteRoutes, type ChicagoShotsWebsiteSignal,
 } from '../src/phantom-ai/chicagoshots-website-metrics.js';
+import { createChicagoShotsCampaign } from '../src/phantom-ai/chicagoshots-campaign-store.js';
 
 const base = resolve(tmpdir());
 const dir = await mkdtemp(join(base, 'cs-metrics-'));
@@ -150,6 +151,27 @@ try {
     referral: { page_views: 0, cta_clicks: 1, inquiry_starts: 0, inquiry_submissions: 0 },
   }, 'The same reporting window and signal types determine source counts, including sources without a retained view.');
   assert.deepEqual(withBing.sources, { ...measured.sources, bing: 1 });
+
+  const campaignEvents = (['page_view', 'cta_click', 'inquiry_start', 'inquiry_submit'] as const).map((signal, index) => ({
+    ...saved(`2026-12-${String(20 + index).padStart(2, '0')}T10:00:00.000Z`, signal),
+    page: signal === 'inquiry_start' || signal === 'inquiry_submit' ? requestPage : '/',
+    source: 'instagram', campaign: 'exact-campaign-tag',
+  }));
+  const ambiguousCampaignEvent = { ...saved('2026-12-25T10:00:00.000Z'), campaign: 'ambiguous-campaign-tag' };
+  await writeFile(sourceFile, document([...campaignEvents, ambiguousCampaignEvent]));
+  const campaignMeasured = await websiteMetrics(sourceFile, at, [
+    { campaignId: 'saved-campaign-1', attributionTag: 'exact-campaign-tag' },
+    { campaignId: 'saved-campaign-2', attributionTag: 'ambiguous-campaign-tag' },
+    { campaignId: 'saved-campaign-3', attributionTag: 'ambiguous-campaign-tag' },
+  ]);
+  assert.deepEqual(campaignMeasured.campaign_activity, [{
+    campaignId: 'saved-campaign-1', page_views: 1, cta_clicks: 1, inquiry_starts: 1, inquiry_submissions: 1,
+  }], 'Only exact tags with one saved campaign match produce aggregate campaign counts.');
+  assert.deepEqual((await websiteMetrics(sourceFile, at)).campaign_activity, null,
+    'Campaign counts remain unavailable when no saved campaign registry is provided.');
+  const campaignPayload = JSON.stringify(campaignMeasured.campaign_activity);
+  assert.ok(!campaignPayload.includes('exact-campaign-tag') && !campaignPayload.includes('ambiguous-campaign-tag'));
+  assert.ok(campaignEvents.every(row => !campaignPayload.includes(row.id) && !campaignPayload.includes(row.session)));
 
   const openingView: StoredTestEvent = { ...saved('2026-12-03T00:00:00.000Z'), sports_opening_available: true };
   const openingClick = { ...saved('2026-12-20T12:00:00.000Z', 'sports_opening_click'), campaign: 'private_opening_campaign' };
@@ -322,11 +344,16 @@ try {
   await writeFile(trendsFile, document([firstView, firstView]));
   await assert.rejects(websiteMetrics(trendsFile, at), { code: 'CHICAGOSHOTS_WEBSITE_UNAVAILABLE' });
 
+  const campaignFile = join(dir, 'campaigns.json');
+  const routeCampaign = await createChicagoShotsCampaign({
+    name: 'Website Attribution Fixture', template: 'sports', targetOutcome: 'Verify exact campaign activity.',
+    attributionTag: 'fixture-campaign-tag', actor: 'fixture-owner', root: campaignFile,
+  });
   registerChicagoShotsWebsiteRoutes(app, (req, reply) => {
     if (req.headers.authorization === 'fixture-owner' || req.headers.authorization === 'fixture-member') return true;
     reply.code(403).send({ ok: false });
     return false;
-  });
+  }, { campaignFile });
   const publicRoute = '/api/public/chicagoshots/website-events';
   const privateRoute = '/phantom-ai/ops/chicagoshots/website-metrics';
   const headers = { origin: 'https://chicagoshots.com', 'user-agent': 'Chrome' };
@@ -438,6 +465,15 @@ try {
     assert.equal(accepted.headers['cache-control'], 'no-store');
     assert.deepEqual(accepted.json(), { ok: true, recorded: true, duplicate: false });
   }
+  const httpCampaignEvents = (['page_view', 'cta_click', 'inquiry_start', 'inquiry_submit'] as const).map(signal => ({
+    ...event(signal), page: signal === 'inquiry_start' || signal === 'inquiry_submit' ? requestPage : '/',
+    source: 'instagram', campaign: routeCampaign.attributionTag,
+  }));
+  for (const payload of httpCampaignEvents) {
+    const accepted = await app.inject({ method: 'POST', url: publicRoute, headers, payload });
+    assert.equal(accepted.statusCode, 202);
+    assert.deepEqual(accepted.json(), { ok: true, recorded: true, duplicate: false });
+  }
   const beforeRequestHttp = await websiteMetrics(file);
   for (const page of ['/request/', '/request/index.html', '/request/child', '/request-more',
     '/Request', '/request?private=hidden', 'https://chicagoshots.com/request']) {
@@ -476,8 +512,12 @@ try {
     assert.deepEqual(readable.json().basketball_coverage, { page_views: 1, cta_clicks: 1, at_capacity: false });
     assert.deepEqual([readable.json().page_views, readable.json().inquiry_starts, readable.json().inquiry_submissions],
       [beforeRequestHttp.page_views + 2, beforeRequestHttp.inquiry_starts + 1, beforeRequestHttp.inquiry_submissions + 1]);
+    assert.deepEqual(readable.json().campaign_activity, [{
+      campaignId: routeCampaign.id, page_views: 1, cta_clicks: 1, inquiry_starts: 1, inquiry_submissions: 1,
+    }], 'The owner metrics route joins events to the exact current saved campaign tag.');
+    assert.ok(!readable.body.includes(routeCampaign.attributionTag), 'The private metrics response never echoes the raw tag.');
     for (const rawEvent of [duplicate, httpOpeningView, httpOpeningClick, httpElginView, httpElginClick,
-      httpFootballView, httpFootballClick, httpBasketballView, httpBasketballClick, ...requestEvents, ...httpBingEvents]) {
+      httpFootballView, httpFootballClick, httpBasketballView, httpBasketballClick, ...requestEvents, ...httpBingEvents, ...httpCampaignEvents]) {
       assert.ok(!readable.body.includes(rawEvent.id) && !readable.body.includes(rawEvent.session));
     }
     assert.ok(!readable.body.includes(httpOpeningView.campaign) && !readable.body.includes(httpElginView.campaign)

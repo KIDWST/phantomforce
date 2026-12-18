@@ -737,6 +737,17 @@ function campaignMarkup(data) {
     inquiry_submissions: website?.inquiry_submissions,
   };
   const savedCampaignIds = new Set(campaigns.filter(row => row?.provenance === 'saved_plan').map(row => row.id));
+  const websiteAmbiguousCampaigns = new Set();
+  const savedCampaignsByTag = new Map();
+  for (const campaign of campaigns) {
+    if (campaign?.provenance !== 'saved_plan' || typeof campaign.attributionTag !== 'string') continue;
+    const campaignIds = savedCampaignsByTag.get(campaign.attributionTag) || [];
+    campaignIds.push(campaign.id);
+    savedCampaignsByTag.set(campaign.attributionTag, campaignIds);
+  }
+  for (const campaignIds of savedCampaignsByTag.values()) {
+    if (campaignIds.length > 1) campaignIds.forEach(id => websiteAmbiguousCampaigns.add(id));
+  }
   const websiteActivityReady = website?.ok === true && website.tenant_id === TENANT_ID
     && website.measurement_state === 'ready' && Array.isArray(website.campaign_activity)
     && Object.values(websiteTotals).every(value => measuredCount(value) && value <= 50_000);
@@ -749,7 +760,10 @@ function campaignMarkup(data) {
       rowsByCampaign.set(row.campaignId, rows);
     }
     for (const [campaignId, rows] of rowsByCampaign) {
-      if (rows.length !== 1) continue;
+      if (rows.length !== 1) {
+        websiteAmbiguousCampaigns.add(campaignId);
+        continue;
+      }
       const row = rows[0];
       const values = ['page_views', 'cta_clicks', 'inquiry_starts', 'inquiry_submissions'];
       if (!values.every(key => measuredCount(row[key]) && row[key] <= websiteTotals[key])) continue;
@@ -785,7 +799,7 @@ function campaignMarkup(data) {
         <div class="cs-campaign-form-grid">
           <label><span>Campaign name *</span><input name="name" required minlength="3" maxlength="120" placeholder="Example: Fall Sports Recruitment Push"></label>
           <label><span>Campaign blueprint *</span><select name="template" required><option value="wedding">Wedding + milestone</option><option value="conference">Conference + expert media</option><option value="podcast">Podcast + expert series</option><option value="sports">Sports + athletes</option><option value="brand">Brand + business content</option><option value="custom">Custom campaign</option></select></label>
-          <label><span>Existing UTM campaign value</span><input name="attribution_tag" maxlength="180" value="${esc(studioState.campaignAttributionTag || "")}" placeholder="Optional · e.g. fvpd-winter-basketball"><small>Paste the exact utm_campaign value from an existing link to connect its inquiries and outcomes.</small></label>
+          <label><span>Existing UTM campaign value</span><input name="attribution_tag" maxlength="80" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,79}" value="${esc(studioState.campaignAttributionTag || "")}" placeholder="Optional · e.g. fvpd-winter-basketball"><small>Paste the exact utm_campaign value. Website tracking accepts up to 80 letters, numbers, underscores, or hyphens.</small></label>
           <label><span>Date or timing</span><input name="date_label" maxlength="80" placeholder="November 2026 or Ongoing"></label>
           <label class="is-wide"><span>Business outcome *</span><textarea name="target_outcome" required minlength="10" maxlength="320" rows="3" placeholder="What should this media make happen for the client?"></textarea></label>
         </div>
@@ -806,9 +820,11 @@ function campaignMarkup(data) {
             && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u.test(campaign.attributionTag);
           const websiteOutcome = campaign.provenance !== 'saved_plan' ? '' : !websiteTagTrackable
             ? '<span title="Website tracking accepts campaign tags of up to 80 letters, numbers, underscores, or hyphens.">Tracking tag unsupported by website analytics</span>'
+            : websiteAmbiguousCampaigns.has(campaign.id)
+              ? '<span title="More than one saved campaign or metrics row uses this tracking tag. Counts are hidden until the match is unique.">Website attribution ambiguous</span>'
             : websiteActivityReady
               ? websiteActivity
-                ? `<span title="Last 30 days. First-party browser events matched this saved campaign's exact tracking tag; counts are aggregate and do not identify visitors.">${displayCount(websiteActivity.page_views)} site views · ${displayCount(websiteActivity.cta_clicks)} CTA clicks · ${displayCount(websiteActivity.inquiry_starts)} forms started · ${displayCount(websiteActivity.inquiry_submissions)} submitted</span>`
+                ? `<span title="Last 30 days. First-party browser events matched this saved campaign's exact tracking tag; counts are aggregate and do not identify visitors.">${displayCount(websiteActivity.page_views)} site ${websiteActivity.page_views === 1 ? 'view' : 'views'} · ${displayCount(websiteActivity.cta_clicks)} CTA ${websiteActivity.cta_clicks === 1 ? 'click' : 'clicks'} · ${displayCount(websiteActivity.inquiry_starts)} form${websiteActivity.inquiry_starts === 1 ? '' : 's'} started · ${displayCount(websiteActivity.inquiry_submissions)} form${websiteActivity.inquiry_submissions === 1 ? '' : 's'} submitted</span>`
                 : '<span title="No first-party website events matched this campaign’s exact tracking tag in the last 30 days.">No tagged site activity · 30d</span>'
               : website?.ok === true && website.tenant_id === TENANT_ID && website.measurement_state === 'uninitialized'
                 ? '<span title="First-party website events have not been recorded yet.">Website tracking not initialized</span>'

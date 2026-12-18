@@ -80,8 +80,16 @@ try {
   assert.equal(sportsCampaign.serviceLine, "Sports + athletes");
   assert.equal(sportsCampaign.deliverables.length, 6);
   assert.ok(sportsCampaign.attributionTag.startsWith("cs-fall-athlete-recruitment-engine-"));
+  assert.match(sportsCampaign.attributionTag, /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u,
+    "Generated campaign tags fit the live ChicagoShots website analytics token format.");
+  const longNameCampaign = await createChicagoShotsCampaign({
+    name: "A".repeat(120), template: "custom", targetOutcome: "Keep generated tracking links within the site limit.",
+    actor: "test-operator", root: campaignFile,
+  });
+  assert.match(longNameCampaign.attributionTag, /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u,
+    "Long names generate a website-trackable campaign tag without truncating a user-provided tag.");
   assert.ok(sportsCampaign.channels.includes("TikTok"));
-  assert.equal((await listChicagoShotsCampaigns(campaignFile)).length, 4, "A reusable campaign should persist beside the seeded engines.");
+  assert.equal((await listChicagoShotsCampaigns(campaignFile)).length, 5, "Reusable campaigns persist beside the seeded engines.");
   const linkedCampaign = await createChicagoShotsCampaign({
     name: "Fox Valley winter basketball introduction",
     template: "sports",
@@ -124,7 +132,7 @@ try {
     }),
     /180 characters or less/u,
   );
-  assert.equal((await listChicagoShotsCampaigns(campaignFile)).length, 5, "An exact-link campaign is persisted once beside existing engines.");
+  assert.equal((await listChicagoShotsCampaigns(campaignFile)).length, 6, "An exact-link campaign is persisted once beside existing engines.");
   await assert.rejects(
     () => updateChicagoShotsCampaignDeliverable({
       campaignId: "wedding-2026-09-26",

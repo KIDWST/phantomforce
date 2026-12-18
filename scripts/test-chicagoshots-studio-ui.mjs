@@ -119,7 +119,7 @@ assert.match(studio, /local-assets\/refresh[\s\S]*Rescan camera folder/u);
 assert.match(studio, /PRODUCTION CAMPAIGNS[\s\S]*Production plans & deliverables/u);
 assert.match(studio, /data-cs-new-campaign[\s\S]*Campaign blueprint[\s\S]*Sports \+ athletes/u);
 assert.match(studio, /data-cs-campaign-form[\s\S]*name="attribution_tag"[\s\S]*exact utm_campaign value[\s\S]*Create campaign engine/u);
-assert.match(studio, /name="attribution_tag" maxlength="180"/u);
+assert.match(studio, /name="attribution_tag" maxlength="80" pattern="\[A-Za-z0-9\]\[A-Za-z0-9_-\]\{0,79\}"/u);
 assert.match(outcomes, /data-cs-use-campaign-tag[\s\S]*Create a campaign with this tag/u);
 assert.match(studio, /useCampaignTag\(tag\)[\s\S]*campaignAttributionTag = tag[\s\S]*focus\(\{\s*preventScroll:\s*true\s*\}\)/u);
 assert.match(studio, /attribution_tag:\s*values\.get\("attribution_tag"\)/u);
@@ -229,6 +229,13 @@ assert.match(linkedCampaignMarkup, /data-cs-link-source[\s\S]*value="Instagram"[
   "A campaign keeps its planned channel first while still allowing an email tracking link.");
 assert.match(linkedCampaignMarkup, /href="https:\/\/www\.instagram\.com\/p\/verified-post\//u);
 assert.match(linkedCampaignMarkup, /rel="noopener noreferrer"/u);
+run(`studioState.data.website = { ok: true, tenant_id: 'client-chicagoshots', measurement_state: 'ready', page_views: 5, cta_clicks: 3, inquiry_starts: 2, inquiry_submissions: 1, campaign_activity: [{ campaignId: 'campaign-linked', page_views: 1, cta_clicks: 1, inquiry_starts: 1, inquiry_submissions: 1 }] };`);
+assert.match(run('campaignMarkup(studioState.data)'), /1 site view · 1 CTA click · 1 form started · 1 form submitted/u,
+  'The saved campaign card shows exact-tag website engagement counts.');
+run("studioState.data.website.campaign_activity.push({ ...studioState.data.website.campaign_activity[0], page_views: 5 });");
+assert.match(run('campaignMarkup(studioState.data)'), /Website attribution ambiguous/u,
+  'Duplicate campaign rows fail closed and are labeled ambiguous, not as zero activity.');
+run("studioState.data.website.campaign_activity = [{ ...studioState.data.website.campaign_activity[0], page_views: 1 }];");
 run(`studioState.data.nativePostSnapshots = { instagram: [{ sourceUrl: 'https://www.instagram.com/p/verified-post/', observedAt: '2026-12-18T08:00:00.000Z', expiresAt: '2099-12-20T18:00:00.000Z', likeCount: { state: 'ready', value: 24, observedAt: '2026-12-18T08:00:00.000Z', expiresAt: '2099-12-20T18:00:00.000Z' } }] };`);
 linkedCampaignMarkup = run('campaignMarkup(studioState.data)');
 assert.match(linkedCampaignMarkup, /Likes: 24[\s\S]*observed/u, 'An exact fresh native snapshot is visible beside its published post link.');

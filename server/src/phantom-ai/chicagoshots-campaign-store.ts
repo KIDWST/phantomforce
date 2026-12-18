@@ -195,7 +195,7 @@ export async function createChicagoShotsCampaign(input: {
       serviceLine: definition.serviceLine,
       dateLabel: cleanText(input.dateLabel, 80) || "Timing open",
       targetOutcome,
-      attributionTag: requestedAttributionTag || `cs-${slug(name)}-${unique}`,
+      attributionTag: requestedAttributionTag || `cs-${slug(name).slice(0, 68)}-${unique}`,
       channels: channels.length ? channels : definition.channels,
       deliverables: definition.deliverables.map((deliverable, index) => ({
         id: `${slug(deliverable)}-${index + 1}`,
