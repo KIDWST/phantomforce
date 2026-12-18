@@ -2176,8 +2176,7 @@ function renderRelationships(el, rerender) {
   const emailChecking = crmEmailUi.state === "checking" && crmEmailUi.loading;
   const emailStatusUnavailable = crmEmailUi.state === "error";
   const preferredEmail = settings.brain?.autopilot?.preferredEmailProvider === "outlook" ? "Outlook" : "Gmail";
-  const inboxSetupNeeded = emailAvailable || crmEmailUi.state === "configuration_required";
-  const setupBlockerCount = autopilotRunning ? 0 : Math.max(autopilotBlockers.length, Number(inboxSetupNeeded));
+  const setupBlockerCount = autopilotRunning ? 0 : Math.max(autopilotBlockers.length, emailConnected ? 0 : 1);
   const emailTitle = autopilotRunning
     ? "Autopilot running — only exceptions need you"
     : emailConnected

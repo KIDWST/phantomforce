@@ -1311,11 +1311,11 @@ function consumePromptIntent(opts = {}) {
 }
 
 const NAV_TABS = [
-  ["assets", "Assets"],
+  ["generate", "Create"],
+  ["pending", "Pending"],
   ["library", "Media Pool"],
   ["edit", "Edit"],
-  ["generate", "Create"],
-  ["pending", "Render queue"],
+  ["assets", "Assets"],
 ];
 const NAV_DRAWERS = [
   ["templates", "Templates", "layout"],

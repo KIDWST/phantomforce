@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, isAbsolute, join, relative, sep } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -120,17 +120,53 @@ if (process.argv[2] === "--worker") {
   let checks = 0;
   const env = { ...Object.fromEntries(["PATH", "Path", "SystemRoot", "WINDIR", "TEMP", "TMP", "COMSPEC", "USERPROFILE"].filter(key => process.env[key] !== undefined).map(key => [key, process.env[key]])), NODE_ENV: "test", DATABASE_URL: "" };
   const equal = (actual: unknown, expected: unknown, message: string) => { assert.deepEqual(actual, expected, message); checks++; };
+  function dependencyLock(commit?: string) {
+    const result = commit
+      ? spawnSync("git", ["-C", sourceRoot, "show", commit + ":package-lock.json"], { encoding: "utf8", windowsHide: true, maxBuffer: 8 * 1024 * 1024 })
+      : { status: 0, stdout: readFileSync(join(sourceRoot, "package-lock.json"), "utf8"), stderr: "" };
+    equal(result.status, 0, "The exact " + (commit ? "committed" : "working") + " package lock is available for isolated compilation");
+    const lock = JSON.parse(result.stdout), zod = Object.entries(lock.packages || {}).filter(([name]) => /(^|\/)node_modules\/zod$/u.test(name)).map(([, value]: any) => value);
+    assert.ok(zod.length, "The package lock must identify Zod for each actual source phase");
+    const versions = [...new Set(zod.map((entry: any) => entry.version))];
+    assert.equal(versions.length, 1, "The isolated historical worker must resolve one unambiguous Zod version");
+    const integrity = zod.find((entry: any) => entry.integrity)?.integrity || (versions[0] === "3.25.76" ? "sha512-gzUt/qt81nXsFGKIFcC3YnfEAx5NkunCfnDlvuBSSFS02bcXu4Lmea0AFIUwbLWxWPx3d9p8S5QoaujKcNQxcQ==" : null);
+    assert.ok(integrity, "Every historical Zod package must have a verified integrity pin");
+    return { zodVersion: versions[0], zodIntegrity: integrity, typescriptVersion: lock.packages["node_modules/typescript"]?.version };
+  }
+  function lockedZodTarget(version: string, integrity: string) {
+    const installed = [join(sourceRoot, "node_modules/zod"), join(sourceRoot, "server/node_modules/zod"), join(sourceRoot, "packages/contracts/node_modules/zod")]
+      .find(path => existsSync(join(path, "package.json")) && JSON.parse(readFileSync(join(path, "package.json"), "utf8")).version === version);
+    if (installed) return installed;
+    const packageRoot = join(temporary, "locked-zod-" + version);
+    mkdirSync(packageRoot);
+    const runPack = (offline: boolean) => spawnSync("npm", ["pack", "zod@" + version, "--json", "--pack-destination", packageRoot, ...(offline ? ["--offline"] : [])], { cwd: sourceRoot, encoding: "utf8", windowsHide: true, timeout: 60000, maxBuffer: 2 * 1024 * 1024, shell: process.platform === "win32" });
+    let packed = runPack(true);
+    if (packed.status !== 0) packed = runPack(false);
+    equal(packed.status, 0, "The exact locked Zod " + version + " archive is available for isolated source compilation: " + (packed.error?.message || packed.stderr || packed.stdout));
+    const info = JSON.parse(packed.stdout)[0], archive = join(packageRoot, info.filename), bytes = readFileSync(archive);
+    equal(info.version, version, "The isolated package archive matches its historical lock version");
+    equal(info.integrity, integrity, "The isolated package archive matches its verified integrity pin");
+    equal("sha512-" + createHash("sha512").update(bytes).digest("base64"), integrity, "The package archive bytes match the verified lock integrity");
+    const extract = spawnSync("tar", ["-xf", archive, "-C", packageRoot], { encoding: "utf8", windowsHide: true, timeout: 60000, maxBuffer: 1024 * 1024 });
+    equal(extract.status, 0, "The exact historical Zod package extracts into the test's isolated temporary directory");
+    return join(packageRoot, "package");
+  }
   function materialize(commit: string, target: string, label: string) {
     mkdirSync(target);
     const archive = spawnSync("git", ["-c", "core.autocrlf=false", "-c", "core.eol=lf", "-C", sourceRoot, "archive", "--format=tar", commit, "server/src", "server/package.json", "packages/contracts", "package.json", "tsconfig.base.json"], { encoding: "buffer", windowsHide: true, timeout: 30000, maxBuffer: 32 * 1024 * 1024 });
     equal(archive.status, 0, "Only committed " + label + " public source is materialized");
     const extract = spawnSync("tar", ["-xf", "-", "-C", target], { input: archive.stdout, encoding: "buffer", windowsHide: true, timeout: 30000, maxBuffer: 1024 * 1024 }); equal(extract.status, 0, "The exact " + label + " tree subset is extracted into the isolated test root");
-    // Third-party packages are unchanged; workspace contracts resolve inside
-    // this exact extracted checkout and never borrow a newer source writer.
+    // Reuse only toolchain packages whose exact versions match this phase's
+    // committed lock. The historical schema package is reconstructed from its
+    // verified npm tarball and contracts are compiled from that phase's source.
     const modules = join(target, "node_modules"); mkdirSync(modules);
     for (const entry of readdirSync(join(sourceRoot, "node_modules"), { withFileTypes: true })) if (entry.isDirectory() && entry.name !== "@phantomforce") symlinkSync(join(sourceRoot, "node_modules", entry.name), join(modules, entry.name), "junction");
     mkdirSync(join(modules, "@phantomforce")); symlinkSync(join(target, "packages/contracts"), join(modules, "@phantomforce/contracts"), "junction");
-    cpSync(join(sourceRoot, "packages/contracts/dist"), join(target, "packages/contracts/dist"), { recursive: true });
+    const locked = dependencyLock(commit), installedTypeScript = JSON.parse(readFileSync(join(sourceRoot, "node_modules/typescript/package.json"), "utf8")).version;
+    equal(locked.typescriptVersion, installedTypeScript, label + " contracts compile using the exact locked TypeScript version");
+    symlinkSync(lockedZodTarget(locked.zodVersion, locked.zodIntegrity), join(modules, "zod"), "junction");
+    const compiler = join(modules, "typescript/bin/tsc"), build = spawnSync(process.execPath, [compiler, "-p", join(target, "packages/contracts/tsconfig.json")], { cwd: target, encoding: "utf8", windowsHide: true, timeout: 60000, maxBuffer: 2 * 1024 * 1024 });
+    equal(build.status, 0, label + " contracts compile from their own source against locked Zod " + locked.zodVersion + ": " + (build.stderr || build.stdout));
   }
   function sourceHashes(commit: string, target: string, files: string[], label: string) {
     return Object.fromEntries(files.map(file => {
@@ -140,15 +176,14 @@ if (process.argv[2] === "--worker") {
   }
   try {
     mkdirSync(dataRoot);
-    const contracts = spawnSync("git", ["-C", sourceRoot, "diff", "--exit-code", baseCommit, "--", "packages/contracts", "tsconfig.base.json", "package-lock.json"], { encoding: "utf8", windowsHide: true, maxBuffer: 1024 * 1024 });
-    equal(contracts.status, 0, "The prior worker may reuse compiled contracts only while their source and locked dependencies remain unchanged");
+    const baseDependencies = dependencyLock(baseCommit), candidateDependencies = dependencyLock(candidateRef || undefined);
+    equal(baseDependencies.typescriptVersion, candidateDependencies.typescriptVersion, "The isolated continuity compiler is compatible with both locked source phases");
     materialize(baseCommit, prior, "prior");
     const oldFiles = ["business-workspaces/analytics-source-store.ts", "business-workspaces/analytics-source-projections.ts", "business-workspaces/custom-records-store.ts", "customization/customization-service.ts"];
     const expectedHashes = sourceHashes(baseCommit, prior, oldFiles, "Prior");
     let candidateHashes: Record<string, string> | null = null;
     if (candidateRef) {
       const type = spawnSync("git", ["-C", sourceRoot, "cat-file", "-t", candidateRef], { encoding: "utf8", windowsHide: true }); equal(type.status === 0 && type.stdout.trim(), "commit", "The exact candidate OID must identify a commit, never a tree or a mutable ref");
-      const unchanged = spawnSync("git", ["-C", sourceRoot, "diff", "--exit-code", baseCommit, candidateRef, "--", "packages/contracts", "tsconfig.base.json", "package-lock.json"], { encoding: "utf8", windowsHide: true, maxBuffer: 1024 * 1024 }); equal(unchanged.status, 0, "Committed candidate contracts and locked dependencies match the prior compatible kernel");
       materialize(candidateRef, candidateRoot, "candidate");
       candidateHashes = sourceHashes(candidateRef, candidateRoot, ["business-workspaces/custom-records-analytics.ts", "business-workspaces/custom-records-store.ts", "business-workspaces/custom-records-access.ts", "business-workspaces/custom-records-routes.ts", "business-workspaces/analytics-source-store.ts", "business-workspaces/analytics-source-projections.ts", "business-workspaces/analytics-source-routes.ts"], "Candidate");
     }

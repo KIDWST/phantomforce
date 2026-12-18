@@ -81,7 +81,12 @@ async function stop(child) {
   child.kill();
   await Promise.race([new Promise((resolve) => child.once("exit", resolve)), sleep(1500)]);
 }
-const coreExpression = `import('/app/js/store.js?v='+window.PHANTOM_BUILD)`;
+const entrySource = readFileSync(path.join(root, 'app', 'js', 'main.js'), 'utf8');
+const storeVersion = entrySource.match(/from ["']\.\/store\.js\?v=([^"']+)["']/)?.[1];
+const customizationVersion = entrySource.match(/from ["']\.\/customization\.js\?v=([^"']+)["']/)?.[1];
+assert.ok(storeVersion && customizationVersion, 'The app entry module must identify its shared store and customization modules');
+const coreExpression = `import('/app/js/store.js?v=${storeVersion}')`;
+const customizationExpression = `import('/app/js/customization.js?v=${customizationVersion}')`;
 const configurations = new Map();
 const baselineCommit = "41152a41";
 const baselineRoot = path.join(runDir, "baseline-source");
@@ -251,12 +256,12 @@ try {
   // Actual published configuration, loaded through the real customization API
   // client, must be reflected consistently by sidebar, breadcrumb and launcher.
   await viewport(1440); await switchBusiness('client-chicagoshots');
-  const config=await evaluate(cdp, `(async()=>{const m=await import('/app/js/customization.js?v='+window.PHANTOM_BUILD);return structuredClone(m.currentCustomization())})()`);
+  const config=await evaluate(cdp, `(async()=>{const m=await ${customizationExpression};return structuredClone(m.currentCustomization())})()`);
   check(Boolean(config), 'Published customization fixture has actual configuration');
   delete config.localFallback;
   for(const item of config.modules){if(item.id==='crm'){item.label='Our relationships';item.order=0;}if(item.id==='analytics'){item.label='Team insights';item.order=1;}}
   configurations.set('client-chicagoshots',config);
-  await evaluate(cdp, `(async()=>{const m=await import('/app/js/customization.js?v='+window.PHANTOM_BUILD);const c=await ${coreExpression};await m.loadOrganizationCustomization({onApplied:()=>c.store.save()});return true})()`);
+  await evaluate(cdp, `(async()=>{const m=await ${customizationExpression};const c=await ${coreExpression};await m.loadOrganizationCustomization({onApplied:()=>c.store.save()});return true})()`);
   await navigate('leads');
   let custom=await shellAudit();
   equal(custom.nav.find(n=>n.id==='leads')?.label,'Our relationships','Published CRM label reaches sidebar');

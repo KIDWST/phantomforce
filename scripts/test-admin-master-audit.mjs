@@ -33,7 +33,7 @@ const primaryJobs = [
   ["content", "Content Hub"],
   ["analytics", "Social Analytics"],
   ["leads", "CRM"],
-  ["bookings", "Bookings"],
+  ["comms", "Inbox"],
   ["money", "Quotes & Money"],
   ["sites", "Sites & Stores"],
 ];

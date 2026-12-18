@@ -32,7 +32,9 @@ function connect(url) {
 async function evaluate(cdp, expression) { const result = await cdp.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text); return result.result?.value; }
 async function waitFor(cdp, expression, message) { let last; for (let i = 0; i < 150; i++) { try { if (await evaluate(cdp, expression)) return; } catch (error) { last = error; } await sleep(100); } throw new Error(`${message}${last ? ': ' + last.message : ''}`); }
 async function stop(child) { if (!child || child.exitCode !== null) return; child.kill(); await Promise.race([new Promise(resolve => child.once('exit', resolve)), sleep(1500)]); }
-const coreExpression = `import('/app/js/store.js?v='+window.PHANTOM_BUILD)`;
+const storeVersion = readFileSync(path.join(root, 'app', 'js', 'main.js'), 'utf8').match(/from ["']\.\/store\.js\?v=([^"']+)["']/)?.[1];
+assert.ok(storeVersion, 'The app entry module must identify its shared store module version');
+const coreExpression = `import('/app/js/store.js?v=${storeVersion}')`;
 const staticPort = await freePort(), debugPort = await freePort();
 const loopback = `http://127.0.0.1:${staticPort}`, base = `http://app.localhost:${staticPort}`;
 const requests = [], outcomes = [], tokens = new Map(), challenges = new Map();

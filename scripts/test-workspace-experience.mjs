@@ -28,7 +28,8 @@ for (const tenantId of ['client-chicagoshots', 'hot-flash-docs', 'gridiron-queen
   check(customized.find(item => item.id === 'leads').label === 'Our relationships', 'CRM configuration applies to the actual leads route');
   check(workspaceNavigationLabel(customized.find(item => item.id === 'leads'), { leads: 'CRM' }) === 'Our relationships', 'Mobile short-label defaults cannot overwrite an approved custom label');
   check(customized.findIndex(item => item.id === 'analytics') < customized.findIndex(item => item.id === 'money'), 'Published custom order beats the business default order');
-  check(customized.find(item => item.id === 'dashboard').label === 'Command center' && customized.find(item => item.id === 'settings').label === navigation.find(item => item.id === 'settings').label, 'Protected labels remain fixed');
+  const home = customized.find(item => item.id === (profile.homeRoute ? 'command-center' : 'dashboard'));
+  check(home?.label === 'Command center' && customized.find(item => item.id === 'settings').label === navigation.find(item => item.id === 'settings').label, 'Protected home and settings labels remain fixed');
   for (const id of ['settings', 'developer', 'adminos']) assert.deepEqual(customized.find(item => item.id === id), navigation.find(item => item.id === id)); checks++;
   check(workspaceDisplayName(profile, configuration, tenantId) === profile.name + ' team', 'Published workspace display name survives profile rendering');
   assert.deepEqual(composeWorkspaceNavigation(navigation, configuration, defs, { tenantId: 'another-workspace' }), navigation); checks++;

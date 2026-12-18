@@ -11,7 +11,8 @@ const commandOsLink = index.indexOf("/app/command-os.css");
 const siteResponsiveLink = index.indexOf("/app/site-studio-responsive.css");
 
 assert.ok(integrityLink > commandOsLink, "Mobile integrity CSS must load after command-os.css.");
-assert.ok(integrityLink > siteResponsiveLink, "Mobile integrity CSS must be the final workspace layout authority.");
+assert.ok(siteResponsiveLink > integrityLink, "The Sites-specific responsive refinement must be preloaded after global mobile integrity CSS.");
+assert.match(read("../app/js/main.js"), /sites:\s*\[[^\]]*site-studio-responsive\.css/u, "The Sites route must apply its layout refinement before showing the workspace.");
 
 assert.match(css, /@media \(max-width: 980px\)/u, "Phone and tablet layouts need a shared integrity boundary.");
 assert.match(css, /data-workspace-page="leads"[\s\S]*?\.crm-layout[\s\S]*?grid-template-columns:\s*minmax\(0,\s*1fr\)\s*!important/u, "Clients must collapse to one intrinsic-width column.");

@@ -3652,7 +3652,7 @@
           "description": "Saved prompts have a real tools-menu destination without the retired chat row."
         },
         {
-          "file": "app/js/main.js",
+          "file": "app/js/developer-workspace.js",
           "pattern": "data-production-core-panel",
           "description": "The actual Developer implementation mounts the accepted diagnostics instead of relying on an overridden dead admin renderer."
         },

@@ -36,10 +36,10 @@ for (const status of [401, 403]) {
   check(calls.every(call => call.init.method === 'GET'), 'Initial load reads canonical sources without sync, save, submission or provider mutations');
   scope = 'other'; events.dispatchEvent(new Event('pf:business-switch-start')); release(Response.json(fixture())); await new Promise(r => setImmediate(r)); check(root.innerHTML === '', 'Held source cannot restore old workspace identities after switch'); controller.destroy();
 }
-const main = readFileSync(new URL('../app/js/main.js', import.meta.url), 'utf8'), open = main.match(/function openInboxProjectRequest\(ref\) \{[\s\S]*?\n\}/u)[0];
+const main = readFileSync(new URL('../app/js/main.js', import.meta.url), 'utf8'), open = main.match(/function openSavedProjectRequest\(ref\) \{[\s\S]*?\n\}/u)[0];
 {
-  let tenant = 'other', current = true; const destinations = [], api = runInNewContext('let pendingProjectRequestFocus = null; ' + open + '\n({openInboxProjectRequest,take:()=>pendingProjectRequestFocus})', { ctx: { session: {} }, businessSwitchPending: false, currentTenantId: () => tenant, captureCommandScope: () => () => current, routeWorkspace: route => destinations.push(route) });
-  check(api.openInboxProjectRequest({ submissionId: id }) === false, 'Foreign business cannot mint ChicagoShots request focus'); tenant = 'client-chicagoshots'; check(api.openInboxProjectRequest({ submissionId: '../bad' }) === false, 'Malformed request target is refused');
-  check(api.openInboxProjectRequest({ submissionId: id }) && destinations[0] === 'business-bookings' && api.take().submissionId === id, 'Main opens exact saved source in the existing request desk'); current = false; check(!api.take().isCurrent(), 'One-shot receipt retains original actor scope through navigation');
+  let tenant = 'other', current = true; const destinations = [], api = runInNewContext('let pendingProjectRequestFocus = null; ' + open + '\n({openSavedProjectRequest,take:()=>pendingProjectRequestFocus})', { ctx: { session: {} }, businessSwitchPending: false, currentTenantId: () => tenant, captureCommandScope: () => () => current, routeWorkspace: route => destinations.push(route) });
+  check(api.openSavedProjectRequest({ submissionId: id }) === false, 'Foreign business cannot mint ChicagoShots request focus'); tenant = 'client-chicagoshots'; check(api.openSavedProjectRequest({ submissionId: '../bad' }) === false, 'Malformed request target is refused');
+  check(api.openSavedProjectRequest({ submissionId: id }) && destinations[0] === 'business-bookings' && api.take().submissionId === id, 'Main opens exact saved source in the existing request desk'); current = false; check(!api.take().isCurrent(), 'One-shot receipt retains original actor scope through navigation');
 }
 console.log(JSON.stringify({ ok: true, suite: 'inbox-incoming-sources', checks, syntheticOnly: true, noProviderActions: true }));

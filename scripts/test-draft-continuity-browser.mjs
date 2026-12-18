@@ -107,7 +107,9 @@ function zip(members, deflate = false) {
   return Buffer.concat([...local, c, end]);
 }
 
-const coreExpression = `import('/app/js/store.js?v='+window.PHANTOM_BUILD)`;
+const storeVersion = readFileSync(path.join(root, 'app', 'js', 'main.js'), 'utf8').match(/from ["']\.\/store\.js\?v=([^"']+)["']/)?.[1];
+assert.ok(storeVersion, 'The app entry module must identify its shared store module version');
+const coreExpression = `import('/app/js/store.js?v=${storeVersion}')`;
 const staticPort = await freePort();
 const debugPort = await freePort();
 const base = `http://127.0.0.1:${staticPort}`;

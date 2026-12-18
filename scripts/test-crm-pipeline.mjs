@@ -85,7 +85,7 @@ must(files.workspaces, /data-act="draft-reply"/u, "Verified provider replies mus
 must(files.workspaces, /Server record · immutable history/u, "Hydrated email history must not pretend it can be deleted from one browser.");
 must(files.workspaces, /providerReceipts/u, "CRM status must count real provider receipts instead of a placeholder.");
 must(files.connectionCenter, /emailExecution\?\.sendReady === true[\s\S]*trackingReady === true[\s\S]*replySyncReady === true/u, "Inbox status cannot claim connected until execution, tracking, and reply sync are ready.");
-must(files.connectionCenter, /error\?\.status\) === 401 \|\| Number\(error\?\.status\) === 403[\s\S]*Sign in with an account-backed workspace/u, "CRM inbox setup must translate authorization failures into customer-facing language.");
+must(files.connectionCenter, /Number\(error\?\.status\) === 401[\s\S]*Sign in to check connections for this workspace[\s\S]*Number\(error\?\.status\) === 403[\s\S]*does not have permission/u, "CRM inbox setup must translate authorization failures into customer-facing language.");
 must(files.connectionCenter, /available && executionReady[\s\S]*"configuration_required"/u, "A completed inbox check must resolve to an actionable state instead of remaining stuck on checking.");
 must(files.connectionCenter, /TimeoutError[\s\S]*AbortError[\s\S]*AbortSignal\.timeout\(4_000\)/u, "Inbox status checks must time out into a recoverable state instead of waiting forever.");
 assert.doesNotMatch(files.connectionCenter, /connectionState\.emailExecution\?\.reason \|\| connectionState\.error/u, "CRM status must not expose deployment configuration details as customer copy.");

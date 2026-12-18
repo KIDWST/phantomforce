@@ -18,10 +18,8 @@ const escapedBuildId = buildId.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 const requiredStyles = [
   "phantom.css",
   "business-workspaces.css",
-  "orggraph.css",
   "phantom-skin.css",
   "command-os.css",
-  "site-studio-responsive.css",
   "workspace-mobile-integrity.css",
   "admin-next.css",
 ];
@@ -32,6 +30,12 @@ for (const file of requiredStyles) {
     new RegExp(`<link rel="stylesheet"[^>]*data-admin-page-style[^>]*href="/app/${file.replaceAll(".", "\\.")}`),
     `${file} must be fetched and applied from the initial admin document.`,
   );
+}
+
+for (const file of ["site-studio-responsive.css", "commerce-workspace.css", "deliverables-handoff.css", "orggraph.css"]) {
+  assert.doesNotMatch(index, new RegExp(`<link rel="stylesheet"[^>]*href="/app/${file.replaceAll(".", "\\.")}`), `${file} must not block the initial shell.`);
+  assert.match(index, new RegExp(`<link rel="preload" as="style"[^>]*data-workspace-style-preload[^>]*href="/app/${file.replaceAll(".", "\\.")}`), `${file} must be fetched before its workspace opens.`);
+  assert.match(main, new RegExp(`/${file.replaceAll(".", "\\.")}\\?v=[^"\\s]+`), `${file} must be applied through its workspace style bundle.`);
 }
 
 for (const file of ["phantombot-next.css", "competitor-intelligence.css", "phantomplay.css", "phantomplay-v2.css", "phantomstore.css", "creator-studio.css", "phantomhunter.css", "phantomhunter-connect.css"]) {

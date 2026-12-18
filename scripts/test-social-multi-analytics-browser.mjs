@@ -9,7 +9,8 @@ const root = fileURLToPath(new URL('../', import.meta.url)), runDir = path.join(
 mkdirSync(runDir, { recursive: true });
 const chromePath = [process.env.CHROME_PATH, 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', 'C:\\Program Files (x86)\\Google\\Chrome\\Application\\chrome.exe', '/usr/bin/google-chrome', '/usr/bin/chromium'].filter(Boolean).find(existsSync);
 assert.ok(chromePath, 'An isolated Chrome executable is required');
-const build = /phantom-live-[\w-]+/.exec(readFileSync(path.join(root, 'app/index.html'), 'utf8'))[0], ids = ['A'.repeat(43), 'B'.repeat(43)], tenant = 'qa-multi-analytics';
+const build = /phantom-live-[\w-]+/.exec(readFileSync(path.join(root, 'app/index.html'), 'utf8'))[0], storeVersion = readFileSync(path.join(root, 'app/js/contenthub.js'), 'utf8').match(/from "\.\/store\.js\?v=([^"]+)"/u)?.[1], ids = ['A'.repeat(43), 'B'.repeat(43)], tenant = 'qa-multi-analytics';
+assert.ok(storeVersion, 'The Creator Hub session store version must be available');
 const requests = [], blocked = [], checks = []; let mode = 'ok', origin, chrome, cdp;
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 function status() { return { ok: true, tenant_id: tenant, can_manage_accounts: true, social_connections: { schemaVersion: 3, providers: ['tiktok', 'x', 'linkedin', 'pinterest'].map(provider => {
@@ -19,7 +20,7 @@ function status() { return { ok: true, tenant_id: tenant, can_manage_accounts: t
 function html() {
   const styles = [...readFileSync(path.join(root, 'app/index.html'), 'utf8').matchAll(/<link[^>]+href="(\/app\/[^\"]+\.css[^\"]*)"[^>]*>/g)].map(match => `<link rel="stylesheet" href="${match[1]}">`).join('');
   return `<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1">${styles}<style>body{margin:0}#mount{padding:16px;min-width:0}</style><main id="mount"></main><script type="module">
-    window.PHANTOM_BUILD=${JSON.stringify(build)}; const core=await import('/app/js/store.js?v='+window.PHANTOM_BUILD); const hub=await import('/app/js/contenthub.js?v='+window.PHANTOM_BUILD);
+    window.PHANTOM_BUILD=${JSON.stringify(build)}; const core=await import('/app/js/store.js?v=${storeVersion}'); const hub=await import('/app/js/contenthub.js?v='+window.PHANTOM_BUILD);
     const active=core.databaseSessionFromLogin({session:{id:'qa-multi-session',label:'Synthetic isolated fixture',orgId:${JSON.stringify(tenant)},orgRole:'owner',memberships:[{orgId:${JSON.stringify(tenant)},role:'owner'}]},token:'qa-not-a-real-session'});core.ctx.session=active;core.session.set(active);
     hub.saveSocialAccounts([{id:'x',name:'X',color:'#6688aa',handle:'public-reference',connectMode:'manual',publishTargetId:'user-selected-public-target',enabled:false}]);
     const escape=value=>String(value??'').replace(/[&<>"']/g,char=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[char]));

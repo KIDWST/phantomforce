@@ -45,7 +45,7 @@ assert.match(center, /connector\.resolution/u, "Configuration blockers must expl
 assert.match(center, /Ask platform owner[\s\S]*connectionOpts\.isOwnerOperator/u,
   "Configuration blockers must preserve the platform-owner boundary.");
 assert.match(social, /Connect \$\{account\.name\}/u);
-assert.match(accounting, /data-act="connector"[\s\S]{0,180}>\$\{connector\.status === "connected" \? "Manage" : "Connect"\}/u);
+assert.match(accounting, /data-act="connector"[\s\S]{0,180}>\$\{saved\?\.state === "connected" \? "Manage" : "Connect"\}/u);
 assert.match(accounting, /const currentFinance = financeNow\(\)[\s\S]*currentConnector\.status = payload\.state[\s\S]*store\.save\(\)/u,
   "Accounting must persist the request on the post-render finance document.");
 assert.match(customerView, /one-time provider setup/u);

@@ -29,7 +29,7 @@ for (const outcome of ['permission', 'claimed', 'cancelled']) {
   const state = { generation: 1, loading: false, publications: [{ id: 'server-1', status: 'scheduled' }] };
   const button = { dataset: { chPubCancel: 'server-1' }, addEventListener: (_event, handler) => { listener = handler; } };
   runInNewContext(reconciliation + cancelHandler, {
-    body: { querySelectorAll: () => [button] }, currentTenantId: () => 'fixture-business', session: { token: () => 'fixture-token' },
+    body: { querySelectorAll: () => [button] }, currentTenantId: () => 'fixture-business', session: { token: () => 'fixture-token' }, creatorScope: () => 'fixture-business|fixture-token',
     cancelContentPublication: async () => {
       if (outcome === 'permission') throw new Error('An owner or administrator of this business must manage this publication.');
       if (outcome === 'claimed') throw new Error('Already submitted; PhantomForce cannot cancel it here. Check the destination.');

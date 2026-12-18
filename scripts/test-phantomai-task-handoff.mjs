@@ -19,8 +19,8 @@ function fixture() {
   let smart = async () => ({ say: 'Task saved.', nextTask: { taskId, expectedRevision: 2 }, isTaskFocusCurrent: () => true }), localCalls = 0, sequence = 0, integrity = async () => ({});
   const context = vm.createContext({ structuredClone, AbortController, console, Date, Event,
     currentTenantId: () => state.tenant, currentWs: () => state.tenant, ctx: { get session() { return state.identity; } }, session: { token: () => state.token },
-    window: { addEventListener: (...args) => events.addEventListener(...args) }, runningRequest: null, taskState,
-    MAX_MESSAGES: 80, MAX_TASKS: 30, NEW_TASK_TITLE: 'New session', promptSizeError: () => '', setComposerStatus() {}, activeTask: () => conversation,
+    window: { addEventListener: (...args) => events.addEventListener(...args) }, documentInvoiceReviews: new Map(), chatBindings: { clearAttachments() {} }, runningRequest: null, taskState,
+    MAX_MESSAGES: 80, MAX_TASKS: 30, NEW_TASK_TITLE: 'New session', CHICAGOSHOTS_TENANT: 'client-chicagoshots', promptSizeError: () => '', setComposerStatus() {}, activeTask: () => conversation,
     uid: prefix => `${prefix}-${++sequence}`, normalizedMessage: value => ({ ...value }), titleFromPrompt: value => value,
     persistTaskState: () => saves.push({ tenant: state.tenant, data: structuredClone(taskState) }), input: { value: '' }, resize() {}, stickToBottom: false,
     paint: () => paints.push(state.tenant), setBusy: value => busy.push(value), composeMessage: value => value, buildPromptIntegrityEnvelope: (...args) => integrity(...args),

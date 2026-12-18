@@ -16,6 +16,8 @@ const chromePath = [process.env.CHROME_PATH, 'C:\\Program Files\\Google\\Chrome\
 assert.ok(chromePath, 'Chrome is required for isolated social operations browser QA');
 const build = /phantom-live-[\w-]+/.exec(readFileSync(path.join(root, 'app', 'index.html'), 'utf8'))?.[0];
 assert.ok(build, 'The production app must declare its build identity');
+const storeVersion = readFileSync(path.join(root, 'app', 'js', 'contenthub.js'), 'utf8').match(/from "\.\/store\.js\?v=([^"]+)"/u)?.[1];
+assert.ok(storeVersion, 'The Creator Hub session store version must be available');
 const requests = [], blockedExternal = [], failedResponses = [], checks = [], publications = new Map(), fixtureModes = new Map(), pendingHistory = new Map();
 const platforms = ['youtube', 'instagram', 'facebook', 'tiktok', 'x', 'linkedin', 'pinterest'];
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -39,7 +41,7 @@ function fixtureHtml(tenant, mode) {
     <style>body{margin:0}#qa-mount{padding:16px;min-width:0}#qa-notice{margin:16px;padding:12px;border:1px solid #68778b;border-radius:8px;white-space:pre-wrap;overflow-wrap:anywhere}#qa-notice:empty{display:none}</style></head>
     <body><main id="qa-mount"></main><p id="qa-notice" role="status" aria-live="polite"></p><script type="module">
     window.PHANTOM_BUILD=${JSON.stringify(build)};
-    const core=await import('/app/js/store.js?v='+window.PHANTOM_BUILD);
+    const core=await import('/app/js/store.js?v=${storeVersion}');
     const hub=await import('/app/js/contenthub.js?v='+window.PHANTOM_BUILD);
     const fixtureRole=${JSON.stringify(mode === 'uncertain' ? 'owner' : 'member')};
     const createSession=tenant=>core.databaseSessionFromLogin({session:{id:'qa-social-fixture',label:'Isolated social fixture',orgId:tenant,orgRole:fixtureRole,memberships:[{orgId:tenant,role:fixtureRole}]},token:'qa-fixture-token-not-a-real-session'});
@@ -182,7 +184,7 @@ try {
     await layout(`creator-empty-${width}`);
     await evaluate(`qa.mount('analytics')`);
     await waitFor(`/No (individual content evidence|current post comparisons) yet/.test(document.body.textContent)`, 'Empty analytics evidence did not resolve');
-    assert.ok(await evaluate(`document.body.textContent.includes('No social analytics connected yet')`));
+    assert.ok(await evaluate(`document.body.textContent.includes('No current post comparisons yet')`));
     await layout(`analytics-empty-${width}`);
 
     const tenant = await navigate(width, 'evidence');

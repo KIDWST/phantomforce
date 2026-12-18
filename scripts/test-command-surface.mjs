@@ -47,7 +47,7 @@ assert.match(main, /id: "planner",\s+label: "Planner"[\s\S]*navZone: "bottom"/u,
 assert.match(mediaLab, /\["generate", "Create"\][\s\S]*\["pending", "Pending"\][\s\S]*\["library", "Media Pool"\][\s\S]*\["edit", "Edit"\]/u, "Media Lab must retain Create, Pending, Media Pool, and Edit.");
 assert.match(mediaLab, /mountVideoEditor/u, "Media Lab Edit must retain the PhantomCut video editor.");
 assert.match(mediaLab, /\["image", "video"\]\.includes\(intent\.type\)/u, "PhantomCut handoff must accept generated images and videos.");
-assert.match(contentHub, /\["ideas", "Ideas"\][\s\S]*\["drafts", "Drafts"\][\s\S]*\["publish", "Publish"\][\s\S]*\["calendar", "Planner"\]/u, "Content Hub must retain Ideas, Drafts, Publish, and Planner.");
+assert.match(contentHub, /\["ideas", "Ideas"(?:, [^\]]+)?\][\s\S]*\["drafts", "Drafts"(?:, [^\]]+)?\][\s\S]*\["publish", "Publish"(?:, [^\]]+)?\][\s\S]*\["calendar", "Planner"(?:, [^\]]+)?\]/u, "Content Hub must retain Ideas, Drafts, Publish, and Planner.");
 assert.match(phantomAi, /data-phantombot-edit-media/u, "Generated PhantomBot media must expose Edit in PhantomCut.");
 assert.match(phantomAi, /pf\.contenthub\.openAsset\.v1/u, "PhantomBot media must retain the handoff into Content Hub publishing.");
 assert.match(creatorStudioCss, /\.ml-choose-card/u, "Restored PhantomCut controls must retain their creator-studio presentation.");
@@ -173,7 +173,7 @@ assert.match(staticServer, /urlPath\.startsWith\("\/api\/production-core"\)/u, "
 
 // Run the actual opportunity renderer with isolated, network-free fixtures.
 // Legacy organization pulse totals cannot hide current scoped CRM prospects.
-const opportunitySource = main.slice(main.indexOf("function opportunityCard()"), main.indexOf("function appointmentsCard()"));
+const opportunitySource = main.slice(main.indexOf("function opportunityCard()"), main.indexOf("function followUpsCard()"));
 const opportunityContext = {
   pulse: null,
   store: { state: { leads: [{ status: "new", tenant: "A" }, { status: "new", tenant: "A" }, { status: "won", tenant: "A" }, { status: "new", tenant: "B" }] } },

@@ -25,17 +25,17 @@ const workflowMetadata = tenant => {
     workflows: [{ workflowId: 'hosted_intake_followup', name: 'Review new intake submissions', recipe: 'hosted_intake_followup_v1', definitionVersion: activated ? 1 : 0, definitionDigest: 'a'.repeat(64), supported: true, state, revision: state === 'paused' ? 2 : activated ? 1 : 0, activationId: activated ? 'A'.repeat(43) : null, canEnable: Boolean(form?.enabled && state !== 'enabled'), counters: { received: 0, tasksCreated: 0, pendingReviews: 0, outcomes: 0 }, lastRunAt: null }],
     runs: [], counters: { received: 0, tasksCreated: 0, pendingReviews: 0, outcomes: 0 }, externalSend: false };
 };
-const store = `export const currentWs=()=>qa.tenant;export const ctx={session:{database:true,sessionId:'fixture-session'}};export const session={token:()=>qa.token};export const store={state:{businessWorkItems:[]}};export const uid=()=> 'fixture-id';export const pushActivity=()=>{};`;
 const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app/phantom.css"><link rel="stylesheet" href="/app/business-workspaces.css"><style>body{margin:0;background:#090f15}main{padding:14px;max-width:900px;margin:auto;box-sizing:border-box}.business-form-footer{flex-wrap:wrap}</style></head><body><main id="mount"></main><script type="module">
 import{renderBusinessHub}from'/app/js/business-hub.js';
-window.qa={tenant:'hot-flash-docs',token:'fixture-only-login',intakeSignals:[],routes:[],focusCurrent:true,mount(section,extra={}){this.controller=renderBusinessHub(document.querySelector('#mount'),{section,onOpenIntake:()=>{this.routes.push('intake');this.mount('channels',{initialChannelFocus:'intake',isConnectionFocusCurrent:()=>this.focusCurrent})},...extra})}};
+const core=await import('/app/js/store.js?v=phantom-live-20261216-395');
+window.qa={tenant:'hot-flash-docs',token:'fixture-only-login',intakeSignals:[],routes:[],focusCurrent:true,core,switchTenant(id){this.tenant=id;this.core.ctx.session.orgId=id;this.core.session.set(this.core.ctx.session)},mount(section,extra={}){this.controller=renderBusinessHub(document.querySelector('#mount'),{section,onOpenIntake:()=>{this.routes.push('intake');this.mount('channels',{initialChannelFocus:'intake',isConnectionFocusCurrent:()=>this.focusCurrent})},...extra})}};
+const identity=core.databaseSessionFromLogin({session:{id:'fixture-session',label:'Synthetic workspace owner',orgId:qa.tenant,orgRole:'owner',memberships:['hot-flash-docs','gridiron-queens',${JSON.stringify(studioTenant)}].map(orgId=>({orgId,role:'owner'}))},token:qa.token});core.ctx.session=identity;core.session.set(identity);
 const original=window.fetch;window.fetch=(url,options)=>{if(String(url).includes('/intake'))qa.intakeSignals.push(options.signal);return original(url,options)};
 qa.mount('overview');
 </script></body></html>`;
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, origin), json = (status, value) => { if (!res.headersSent) res.writeHead(status, { 'content-type': 'application/json', 'cache-control': 'no-store' }); res.end(JSON.stringify(value)); };
   if (url.pathname === '/qa') { res.writeHead(200, { 'content-type': 'text/html' }); res.end(html); return; }
-  if (url.pathname === '/app/js/store.js') { res.writeHead(200, { 'content-type': 'text/javascript' }); res.end(store); return; }
   if (url.pathname.startsWith('/app/')) {
     const target = path.resolve(root, '.' + decodeURIComponent(url.pathname)); if (!target.startsWith(path.join(root, 'app') + path.sep)) return json(403, {});
     try { if (!statSync(target).isFile()) throw Error(); res.writeHead(200, { 'content-type': target.endsWith('.js') ? 'text/javascript' : 'text/css', 'cache-control': 'no-store' }); res.end(readFileSync(target)); } catch { json(404, {}); } return;
@@ -75,7 +75,7 @@ function connect(url) { const socket = new WebSocket(url), calls = new Map(), li
 }
 async function evaluate(expression) { const result = await cdp.send('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true }); if (result.exceptionDetails) throw Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text); return result.result?.value; }
 async function until(expression) { for (let i = 0; i < 100; i++) { if (await evaluate(`Boolean(${expression})`).catch(() => false)) return; await pause(50); } throw Error('Fixture did not settle: ' + expression); }
-async function untilServer(predicate) { for (let i = 0; i < 100; i++) { if (predicate()) return; await pause(30); } throw Error('Fixture server did not settle'); }
+async function untilServer(predicate) { for (let i = 0; i < 100; i++) { if (predicate()) return; await pause(30); } const page = await evaluate(`({ ready:document.readyState, text:document.body?.innerText?.slice(0,1200), imports:performance.getEntriesByType('resource').filter(row=>row.name.includes('/app/js/')).map(row=>row.name) })`).catch(error => ({ error: error.message })); throw Error(`Fixture server did not settle; runtime=${JSON.stringify(cdp?.errors)}; requests=${JSON.stringify(requests)}; page=${JSON.stringify(page)}`); }
 try {
   const profile = path.join(artifacts, 'browser-profile'); mkdirSync(profile);
   browser = spawn(chrome, ['--headless=new', '--remote-debugging-port=0', '--remote-allow-origins=*', `--user-data-dir=${profile}`, '--disable-gpu', '--disable-extensions', '--disable-background-networking', '--disable-component-update', '--no-first-run', '--no-default-browser-check', 'about:blank'], { windowsHide: true, stdio: 'ignore' });
@@ -104,7 +104,7 @@ try {
   pendingSaves.shift()(); await until(`document.body.textContent.includes('settings saved')`);
   check(forms.get('hot-flash-docs').title === 'UNSAVED TEAM TITLE', 'The original captured settings payload saves to its own workspace');
   await evaluate(`qa.oldDetachedForm=document.querySelector('[data-intake-settings]');qa.oldDetachedForm.elements.title.value='LATE OLD TITLE';qa.oldDetachedForm.requestSubmit()`); await untilServer(() => pendingSaves.length === 1);
-  await evaluate(`qa.oldSignal=qa.intakeSignals.at(-1);window.dispatchEvent(new Event('pf:business-switch-start'));qa.tenant='gridiron-queens';qa.mount('channels',{initialChannelFocus:'intake',isConnectionFocusCurrent:()=>false})`); await until(`document.querySelector('[name=title]')?.value==='Contact gridiron-queens'`);
+  await evaluate(`qa.oldSignal=qa.intakeSignals.at(-1);window.dispatchEvent(new Event('pf:business-switch-start'));qa.switchTenant('gridiron-queens');qa.mount('channels',{initialChannelFocus:'intake',isConnectionFocusCurrent:()=>false})`); await until(`document.querySelector('[name=title]')?.value==='Contact gridiron-queens'`);
   check(await evaluate(`document.activeElement!==document.querySelector('[data-workspace-intake-settings]')`), 'An expired prior-workspace focus ticket cannot focus the new tenant intake region');
   check(await evaluate(`qa.oldSignal.aborted`), 'Switch disposes and aborts the old intake controller');
   pendingSaves.shift()(); await pause(120);
@@ -113,7 +113,7 @@ try {
   const beforeDetached = requests.length; await evaluate(`qa.oldDetachedForm.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))`); await pause(60); check(requests.length === beforeDetached, 'Detached old form handlers cannot submit again');
   const beforeDispose = requests.length; await evaluate(`qa.controller.dispose();document.querySelector('[data-intake-settings]').dispatchEvent(new Event('submit',{bubbles:true,cancelable:true}))`); await pause(60); check(requests.length === beforeDispose, 'Hub dispose closes current intake handlers');
 
-  await evaluate(`qa.tenant=${JSON.stringify(studioTenant)};qa.mount('channels')`);
+  await evaluate(`qa.switchTenant(${JSON.stringify(studioTenant)});qa.mount('channels')`);
   await until(`document.querySelector('[data-intake-create="studio-brief"]')`);
   check(await evaluate(`document.querySelector('[data-intake-create="contact"]') !== null`), 'The ordinary contact form remains an available choice');
   await evaluate(`document.querySelector('[data-intake-create="studio-brief"]').click()`);

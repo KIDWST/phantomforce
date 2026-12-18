@@ -81,7 +81,13 @@ async function stop(child) {
   child.kill();
   await Promise.race([new Promise((resolve) => child.once("exit", resolve)), sleep(1500)]);
 }
-const coreExpression = `import('/app/js/store.js?v='+window.PHANTOM_BUILD)`;
+const entrySource = readFileSync(path.join(root, 'app', 'js', 'main.js'), 'utf8');
+const moduleVersion = name => entrySource.match(new RegExp(`from ["']\\./${name}\\.js\\?v=([^"']+)["']`))?.[1];
+const storeVersion = moduleVersion('store'), workspacesVersion = moduleVersion('workspaces'), businessHubVersion = moduleVersion('business-hub');
+assert.ok(storeVersion && workspacesVersion && businessHubVersion, 'The app entry module must identify its shared workspace modules');
+const coreExpression = `import('/app/js/store.js?v=${storeVersion}')`;
+const workspacesExpression = `import('/app/js/workspaces.js?v=${workspacesVersion}')`;
+const businessHubExpression = `import('/app/js/business-hub.js?v=${businessHubVersion}')`;
 const staticPort = await freePort();
 const debugPort = await freePort();
 const base = `http://127.0.0.1:${staticPort}`;
@@ -187,7 +193,7 @@ try {
       if (business.id === "client-chicagoshots" && width === 1440) {
         const remaining = await evaluate(cdp, `(async () => {
           const c = await ${coreExpression};
-          const { WORKSPACE_DEFS } = await import('/app/js/workspaces.js?v=' + window.PHANTOM_BUILD);
+          const { WORKSPACE_DEFS } = await ${workspacesExpression};
           const mount = document.createElement('section');
           document.body.append(mount);
           try {
@@ -214,7 +220,7 @@ try {
       assert.deepEqual(savedWork, [`PRIVATE-WORK-${business.id}`], `${business.name} work was lost or mixed after reload`);
       {
         const focused = await evaluate(cdp, `(async()=>{
-          const c=await ${coreExpression}; const {renderBusinessHub}=await import('/app/js/business-hub.js?v='+window.PHANTOM_BUILD);
+          const c=await ${coreExpression}; const {renderBusinessHub}=await ${businessHubExpression};
           const previous=c.store.state.businessWorkItems; const ws=c.currentWs();
           const qa=document.createElement('section');document.body.append(qa); let mount;
           try {

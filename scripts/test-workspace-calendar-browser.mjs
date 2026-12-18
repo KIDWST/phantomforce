@@ -8,6 +8,7 @@ import {fileURLToPath} from 'node:url';
 import {calendarFixture,calendarAuthorization,tenant} from './test-project-calendar-client.mjs';
 const root=fileURLToPath(new URL('../',import.meta.url)),artifacts=path.join(root,'tmp/workspace-calendar',new Date().toISOString().replace(/[:.]/g,'-'));mkdirSync(artifacts,{recursive:true});
 const build=readFileSync(path.join(root,'app/index.html'),'utf8').match(/window\.PHANTOM_BUILD = "([^"]+)"/u)?.[1];assert(build);
+const storeVersion=readFileSync(path.join(root,'app/js/business-hub.js'),'utf8').match(/from "\.\/store\.js\?v=([^"]+)"/u)?.[1];assert(storeVersion);
 const chrome=[process.env.CHROME_PATH,'C:/Program Files/Google/Chrome/Application/chrome.exe','/usr/bin/chromium'].filter(Boolean).find(existsSync);assert(chrome);
 let dto,taskState,feedError=false,statusError=false,deny=false,denseEvents=false,browser,cdp,origin,checks=0;
 let createUnconfirmed=false,editConflict=false;
@@ -60,7 +61,7 @@ const server=createServer(async(req,res)=>{
    </section>
   </main></div>
   <footer class="os-system-line"></footer><nav class="mobile-bottom-nav"><button type="button">More</button></nav>
- </div><script type="module">import{renderBusinessHub}from'/app/js/business-hub.js';import{ctx,session}from'/app/js/store.js?v=${build}';ctx.session={database:true,orgId:'${tenant}',orgRole:'owner',role:'admin',userId:'synthetic',sessionId:'synthetic'};session.set({...ctx.session,token:'synthetic'});window.qa={ctx,session,opened:0,mount(){qa.hub=renderBusinessHub(document.querySelector('#mount'),{businessId:'${tenant}',section:'calendar',navigate:route=>qa.opened=route});}};qa.mount();</script>`);return;}
+ </div><script type="module">import{renderBusinessHub}from'/app/js/business-hub.js';import{ctx,session}from'/app/js/store.js?v=${storeVersion}';ctx.session={database:true,orgId:'${tenant}',orgRole:'owner',role:'admin',userId:'synthetic',sessionId:'synthetic'};session.set({...ctx.session,token:'synthetic'});window.qa={ctx,session,opened:0,mount(){qa.hub=renderBusinessHub(document.querySelector('#mount'),{businessId:'${tenant}',section:'calendar',navigate:route=>qa.opened=route});}};qa.mount();</script>`);return;}
  if(url.pathname.startsWith('/app/')){const file=path.resolve(root,'.'+url.pathname);if(!file.startsWith(path.resolve(root,'app')+path.sep)||!existsSync(file)){res.writeHead(404);res.end();return;}res.writeHead(200,{'content-type':file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'application/octet-stream'});res.end(readFileSync(file));return;}
  if(url.pathname==='/favicon.ico'){res.writeHead(204);res.end();return;}
  const body=req.method==='POST'?JSON.parse(await new Promise(resolve=>{let text='';req.on('data',part=>text+=part);req.on('end',()=>resolve(text||'{}'));})):null;calls.push({url:url.pathname,query:url.search,method:req.method,body});
@@ -216,8 +217,9 @@ try{
  const newEvent='[data-wcal-new-event]', modal='[data-wcal-event-editor][open]', save='[data-wcal-event-save]';
  const editorInput=name=>modal+' [name="'+name+'"]';
  const enter=(name,value)=>evaluate("(()=>{const input="+node(editorInput(name))+";input.value="+JSON.stringify(value)+";input.dispatchEvent(new Event('input',{bubbles:true}));})()");
- check(await evaluate("(()=>{const b="+node(newEvent)+";const r=b.getBoundingClientRect(),t=b.querySelector('.wcal-event-button-label');return r.width>=42&&r.height>=42&&getComputedStyle(t).display==='none'&&document.documentElement.scrollWidth<=innerWidth})()"),
-  'Narrow toolbar uses an accessible 42px icon button without horizontal overflow');
+ const narrowToolbar=await evaluate("(()=>{const b="+node(newEvent)+";const r=b.getBoundingClientRect(),t=b.querySelector('.wcal-event-button-label');return {width:r.width,height:r.height,labelDisplay:getComputedStyle(t).display,scrollWidth:document.documentElement.scrollWidth,innerWidth}})()");
+ check(narrowToolbar.width>=42&&narrowToolbar.height>=42&&narrowToolbar.labelDisplay==='none'&&narrowToolbar.scrollWidth<=narrowToolbar.innerWidth,
+  'Narrow toolbar uses an accessible 42px icon button without horizontal overflow '+JSON.stringify(narrowToolbar));
  await click(newEvent);
  await until(visible(modal));
  check(await evaluate("document.activeElement==="+node(editorInput('title'))+"&&"+hasText('[data-wcal-event-destination]',dto.calendars[0].name)),

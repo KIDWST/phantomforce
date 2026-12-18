@@ -52,7 +52,9 @@ function connect(url) {
 async function evaluate(cdp, expression) { const result = await cdp.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true }); if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text); return result.result?.value; }
 async function waitFor(cdp, expression, message) { let last; for (let i = 0; i < 120; i++) { try { if (await evaluate(cdp, expression)) return; } catch (error) { last = error; } await sleep(100); } throw new Error(`${message}${last ? ': ' + last.message : ''}`); }
 async function stop(child) { if (!child || child.exitCode !== null) return; child.kill(); await Promise.race([new Promise(resolve => child.once('exit', resolve)), sleep(1500)]); }
-const coreExpression = `import('/app/js/store.js?v='+window.PHANTOM_BUILD)`;
+const storeVersion = readFileSync(path.join(root, 'app', 'js', 'main.js'), 'utf8').match(/from ["']\.\/store\.js\?v=([^"']+)["']/)?.[1];
+assert.ok(storeVersion, 'The app entry module must identify its shared store module version');
+const coreExpression = `import('/app/js/store.js?v=${storeVersion}')`;
 const staticPort = await freePort(), debugPort = await freePort(), base = `http://127.0.0.1:${staticPort}`;
 const server = createServer(async (request, response) => {
   const pathname = new URL(request.url, base).pathname;
@@ -179,7 +181,9 @@ try {
         assert.ok(await evaluate(cdp, `(function(){const r=document.querySelector('[data-os-menu-nav="${item.menu}"]').getBoundingClientRect();const m=document.querySelector('[data-os-menu]').getBoundingClientRect();return r.width>0 && r.height>0 && r.top>=Math.max(0,m.top) && r.bottom<=Math.min(innerHeight,m.bottom)})()`), `${business.name}: restored ${item.menu} is not reachable by scrolling the menu`);
         await evaluate(cdp, `document.querySelector('[data-os-menu-nav="${item.menu}"]').click()`);
         await waitFor(cdp, `document.querySelector('[data-workspace-page="${item.route}"]') && !document.querySelector('[data-workspace-transition]')`, `${business.name}: ${item.menu} menu item did not open real workspace`);
-        assert.ok(await evaluate(cdp, `document.querySelector('[data-workspace-page-body]').textContent.trim().length>20`), `${business.name}: ${item.menu} rendered an empty workspace`);
+        await waitFor(cdp, `document.querySelector('[data-workspace-page-body]')?.textContent.trim().length>20`, `${business.name}: ${item.menu} page shell loaded without its lazy content`);
+        const workspaceProbe = await evaluate(cdp, `(()=>{const body=document.querySelector('[data-workspace-page-body]');return {text:body?.textContent||'',html:body?.innerHTML?.slice(0,300)||''}})()`);
+        assert.ok(workspaceProbe.text.trim().length > 20, `${business.name}: ${item.menu} rendered an empty workspace; text=${workspaceProbe.text.slice(0,160)} html=${workspaceProbe.html} runtime=${cdp.errors.slice(-3).join(' | ')}`);
         if (item.route === 'developer') {
           await waitFor(cdp, `document.querySelector('[data-production-core-panel]')?.textContent.includes('Production Core') && document.querySelector('[data-production-core-panel]')?.textContent.includes('unavailable')`, `${business.name}: Production Core diagnostics are orphaned or do not finish their unavailable state`);
           assert.ok(await evaluate(cdp, `document.querySelector('[data-production-core-panel]').textContent.includes('unavailable')`), 'An unavailable fixture API must not be presented as live Production Core');

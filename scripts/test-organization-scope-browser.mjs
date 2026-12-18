@@ -9,7 +9,11 @@ import { fileURLToPath } from 'node:url';
 
 // Actual organization/store/org client, fresh hidden Chrome, owned synthetic
 // loopback only. There is no proxy, native recovery, invitation sender or DB.
-const root = fileURLToPath(new URL('../', import.meta.url)), build = /PHANTOM_BUILD\s*=\s*["']([^"']+)/u.exec(readFileSync(path.join(root, 'app/index.html'), 'utf8'))?.[1] || 'phantom-live-20261204-282';
+const root = fileURLToPath(new URL('../', import.meta.url));
+const appEntry = readFileSync(path.join(root, 'app/js/main.js'), 'utf8');
+const moduleVersion = name => appEntry.match(new RegExp(`from ["']\\./${name}\\.js\\?v=([^"']+)["']`))?.[1];
+const storeVersion = moduleVersion('store'), organizationVersion = moduleVersion('organization'), accessGateVersion = moduleVersion('account-access-gate');
+assert.ok(storeVersion && organizationVersion && accessGateVersion, 'The app entry module must identify the shared organization store modules.');
 const stamp = new Date().toISOString().replace(/[:.]/gu, '-'), artifacts = path.join(root, 'tmp', 'organization-scope-browser', stamp); mkdirSync(artifacts, { recursive: true });
 const chromePath = [process.env.CHROME_PATH, 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe', '/usr/bin/google-chrome', '/usr/bin/chromium'].filter(Boolean).find(existsSync); assert.ok(chromePath, 'Chrome is required.');
 const A = 'phantomforce-internal', B = 'client-chicagoshots';
@@ -25,7 +29,7 @@ const server = createServer((request, response) => {
   if (url.pathname === '/fixture') {
     response.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store' });
     response.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">${styles.map(href => `<link rel="stylesheet" href="${href}">`).join('')}<style>body{display:block!important;margin:0!important;background:#0b1119!important;color:#e8edf5!important}main{max-width:1120px;margin:20px auto;padding:12px}.settings-operator{min-width:0}</style></head><body><main class="settings-operator"><div id="panel" class="set-tab-panel"></div></main><script type="module">
-      import{ctx,session}from'/app/js/store.js?v=${build}';import{renderOrganizationPanel}from'/app/js/organization.js?v=${build}';
+      import{ctx,session}from'/app/js/store.js?v=${storeVersion}';import{renderOrganizationPanel}from'/app/js/organization.js?v=${organizationVersion}';
       const panel=document.querySelector('#panel');window.confirm=()=>true;
       window.fixture={switch(tenant,role='owner',database=true,token='synthetic-token-a',isSuperAdmin=false){window.dispatchEvent(new Event('pf:business-switch-start'));ctx.session={database,role:role==='owner'?'admin':'employee',orgRole:role,orgId:tenant,ws:tenant,sessionId:'synthetic-org-session',userId:'synthetic-org-user',canManageAccess:!database,isSuperAdmin};session.set({...ctx.session,token});renderOrganizationPanel(panel)},refresh(){window.dispatchEvent(new Event('pf:session-change'));renderOrganizationPanel(panel)}};
       window.fixture.switch('${B}');
@@ -34,7 +38,7 @@ const server = createServer((request, response) => {
   if (url.pathname === '/app/') {
     response.writeHead(200, { 'content-type': 'text/html', 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' });
     response.end(`<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1">${styles.map(href => `<link rel="stylesheet" href="${href}">`).join('')}</head><body><main class="settings-operator"><div id="gate"><section id="card"></section></div><div id="panel" class="set-tab-panel"></div></main><script type="module">
-      import{ctx,session}from'/app/js/store.js?v=${build}';import{mountAccountAccessGate}from'/app/js/account-access-gate.js?v=${build}';import{renderOrganizationPanel}from'/app/js/organization.js?v=${build}';
+      import{ctx,session}from'/app/js/store.js?v=${storeVersion}';import{mountAccountAccessGate}from'/app/js/account-access-gate.js?v=${accessGateVersion}';import{renderOrganizationPanel}from'/app/js/organization.js?v=${organizationVersion}';
       session.clear();ctx.session=null;window.fixture={authUrlChecks:[],entered:0};const realFetch=window.fetch.bind(window);window.fetch=(input,options)=>{fixture.authUrlChecks.push(!location.href.includes('invite_token')&&!location.href.includes(${JSON.stringify(invitationToken)}));return realFetch(input,options)};
       mountAccountAccessGate({card:document.querySelector('#card'),gate:document.querySelector('#gate'),required:true,onEnter(){fixture.entered++;document.querySelector('#gate').hidden=true;renderOrganizationPanel(document.querySelector('#panel'))}});
     </script></body></html>`); return;
