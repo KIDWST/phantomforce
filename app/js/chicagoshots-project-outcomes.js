@@ -71,8 +71,36 @@ export function checkedPaidCampaigns(raw, jobs) {
         amountsByCurrency.push({ currency: total.currency, totalMinor: total.totalMinor });
       }
     }
+    let paidChannels = null;
+    if (item.paidChannels !== undefined && item.paidChannels !== null) {
+      if (!Array.isArray(item.paidChannels) || item.paidChannels.length < 1 || item.paidChannels.length > 10) return null;
+      const allowedSources = new Set(["email", "instagram", "tiktok", "youtube", "facebook", "linkedin", "podcast", "website", "other", "unattributed"]);
+      const channelIds = new Set();
+      let channelJobs = 0;
+      paidChannels = [];
+      for (const channel of item.paidChannels) {
+        if (!allowedSources.has(channel?.source) || channelIds.has(channel.source) || !Number.isSafeInteger(channel.jobs) ||
+            channel.jobs <= 0 || channel.jobs > item.jobs - channelJobs) return null;
+        let channelAmounts = null;
+        if (channel.amountsByCurrency !== undefined && channel.amountsByCurrency !== null) {
+          if (!Array.isArray(channel.amountsByCurrency) || channel.amountsByCurrency.length < 1 || channel.amountsByCurrency.length > 10) return null;
+          const channelCurrencies = new Set();
+          channelAmounts = [];
+          for (const total of channel.amountsByCurrency) {
+            if (typeof total?.currency !== "string" || !/^[A-Z]{3}$/u.test(total.currency) || channelCurrencies.has(total.currency) ||
+                !Number.isSafeInteger(total.totalMinor) || total.totalMinor <= 0) return null;
+            channelCurrencies.add(total.currency);
+            channelAmounts.push({ currency: total.currency, totalMinor: total.totalMinor });
+          }
+        }
+        channelIds.add(channel.source);
+        channelJobs += channel.jobs;
+        paidChannels.push({ source: channel.source, jobs: channel.jobs, amountsByCurrency: channelAmounts });
+      }
+      if (channelJobs !== item.jobs) return null;
+    }
     seen.add(item.campaignId);
-    rows.push({ campaignId: item.campaignId, name: item.name.trim(), jobs: item.jobs, amountsByCurrency });
+    rows.push({ campaignId: item.campaignId, name: item.name.trim(), jobs: item.jobs, amountsByCurrency, paidChannels });
     remaining -= item.jobs;
   }
   return rows;
@@ -136,15 +164,17 @@ export function checkedStudioPaidCampaignOutcomes(raw, campaigns) {
   if (!report.paidWork || report.paidCampaigns === null) return null;
   const jobsByCampaign = Object.create(null);
   const amountsByCampaign = Object.create(null);
+  const channelsByCampaign = Object.create(null);
   let matchedJobs = 0;
   for (const row of report.paidCampaigns) {
     if (!savedIds.has(row.campaignId)) return null;
     jobsByCampaign[row.campaignId] = row.jobs;
     if (row.amountsByCurrency) amountsByCampaign[row.campaignId] = row.amountsByCurrency;
+    if (row.paidChannels) channelsByCampaign[row.campaignId] = row.paidChannels;
     matchedJobs += row.jobs;
   }
   if (matchedJobs > report.paidWork.jobs) return null;
-  return { jobsByCampaign, amountsByCampaign };
+  return { jobsByCampaign, amountsByCampaign, channelsByCampaign };
 }
 
 function escapeHtml(value) {

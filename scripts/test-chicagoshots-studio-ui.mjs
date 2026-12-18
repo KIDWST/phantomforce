@@ -35,9 +35,22 @@ assert.match(studio, /createFacebookPagesClient[\s\S]*createInstagramClient[\s\S
 assert.match(studio, /chicagoShotsPostSnapshot\(target, data\.nativePostSnapshots/u,
   'Campaign metrics attach only to the confirmed published post target.');
 assert.deepEqual(checkedPaidCampaigns([{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 2 }], 3),
-  [{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 2, amountsByCurrency: null }], "Paid campaign summaries retain the exact saved campaign ID and accept only a bounded subset of paid jobs.");
+  [{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 2, amountsByCurrency: null, paidChannels: null }], "Paid campaign summaries retain the exact saved campaign ID and accept only a bounded subset of paid jobs.");
 assert.deepEqual(checkedPaidCampaigns([{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 2, amountsByCurrency: [{ currency: "USD", totalMinor: 12500 }] }], 3),
-  [{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 2, amountsByCurrency: [{ currency: "USD", totalMinor: 12500 }] }], "Paid campaign invoice totals are retained by currency.");
+  [{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 2, amountsByCurrency: [{ currency: "USD", totalMinor: 12500 }], paidChannels: null }], "Paid campaign invoice totals are retained by currency.");
+assert.deepEqual(checkedPaidCampaigns([{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 2, paidChannels: [
+  { source: "email", jobs: 1, amountsByCurrency: [{ currency: "USD", totalMinor: 2500 }] },
+  { source: "instagram", jobs: 1, amountsByCurrency: [{ currency: "USD", totalMinor: 10000 }] },
+] }], 3)?.[0]?.paidChannels, [
+  { source: "email", jobs: 1, amountsByCurrency: [{ currency: "USD", totalMinor: 2500 }] },
+  { source: "instagram", jobs: 1, amountsByCurrency: [{ currency: "USD", totalMinor: 10000 }] },
+], "Paid outcomes preserve only bounded tracked source categories with their own invoice totals.");
+assert.equal(checkedPaidCampaigns([{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 2, paidChannels: [
+  { source: "instagram", jobs: 1, amountsByCurrency: null },
+] }], 3), null, "Paid source groups must account for every paid job in the campaign.");
+assert.equal(checkedPaidCampaigns([{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 1, paidChannels: [
+  { source: "<img>", jobs: 1, amountsByCurrency: null },
+] }], 3), null, "Untrusted source labels cannot enter the owner-facing report.");
 assert.equal(checkedPaidCampaigns([{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 2, amountsByCurrency: [{ currency: "usd", totalMinor: 12500 }] }], 3), null,
   "Malformed or unverified currency totals are rejected.");
 assert.equal(checkedPaidCampaigns([{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 4 }], 3), null,
@@ -67,14 +80,17 @@ const verifiedPaidReport = {
   projectsStarted: 3, projectCreationDays: 3, projectsCompleted: 3, projectsDelivered: 3,
   projectsInvoiced: 3, projectsCollected: 3, projectsMissingIssueDate: 0,
   paidWork: { jobs: 3, repeatClients: 1 }, paidRequestSources: [{ source: "/sports", jobs: 3 }],
-  paidCampaigns: [{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 2, amountsByCurrency: [{ currency: "USD", totalMinor: 12500 }] }],
+  paidCampaigns: [{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 2, amountsByCurrency: [{ currency: "USD", totalMinor: 12500 }], paidChannels: [
+    { source: "email", jobs: 1, amountsByCurrency: [{ currency: "USD", totalMinor: 2500 }] },
+    { source: "instagram", jobs: 1, amountsByCurrency: [{ currency: "USD", totalMinor: 10000 }] },
+  ] }],
   unlinkedCampaignTags: [],
 };
 const checkedPaidOutcomes = checkedStudioPaidCampaignOutcomes(verifiedPaidReport, [
   { id: "saved-campaign", provenance: "saved_plan" },
 ]);
-assert.deepEqual({ jobsByCampaign: { ...checkedPaidOutcomes.jobsByCampaign }, amountsByCampaign: { ...checkedPaidOutcomes.amountsByCampaign } },
-  { jobsByCampaign: { "saved-campaign": 2 }, amountsByCampaign: { "saved-campaign": [{ currency: "USD", totalMinor: 12500 }] } }, "Only verified paid jobs and invoice values matched to current saved campaign IDs enter Studio.");
+assert.deepEqual({ jobsByCampaign: { ...checkedPaidOutcomes.jobsByCampaign }, amountsByCampaign: { ...checkedPaidOutcomes.amountsByCampaign }, channelsByCampaign: { ...checkedPaidOutcomes.channelsByCampaign } },
+  { jobsByCampaign: { "saved-campaign": 2 }, amountsByCampaign: { "saved-campaign": [{ currency: "USD", totalMinor: 12500 }] }, channelsByCampaign: { "saved-campaign": verifiedPaidReport.paidCampaigns[0].paidChannels } }, "Only verified paid jobs, invoice values, and safe tracked-source groups matched to current saved campaign IDs enter Studio.");
 assert.equal(checkedStudioPaidCampaignOutcomes({ ...verifiedPaidReport, paidCampaigns: null }, [
   { id: "saved-campaign", provenance: "saved_plan" },
 ]), null, "Missing attribution evidence stays unavailable instead of becoming zero.");
@@ -239,8 +255,8 @@ run("studioState.data.website.campaign_activity = [{ ...studioState.data.website
 run(`studioState.data.nativePostSnapshots = { instagram: [{ sourceUrl: 'https://www.instagram.com/p/verified-post/', observedAt: '2026-12-18T08:00:00.000Z', expiresAt: '2099-12-20T18:00:00.000Z', likeCount: { state: 'ready', value: 24, observedAt: '2026-12-18T08:00:00.000Z', expiresAt: '2099-12-20T18:00:00.000Z' } }] };`);
 linkedCampaignMarkup = run('campaignMarkup(studioState.data)');
 assert.match(linkedCampaignMarkup, /Likes: 24[\s\S]*observed/u, 'An exact fresh native snapshot is visible beside its published post link.');
-run("studioState.data.paidCampaignOutcomes = { jobsByCampaign: { 'campaign-linked': 2 }, amountsByCampaign: { 'campaign-linked': [{ currency: 'USD', totalMinor: 12500 }] } }; studioState.data.paidCampaignOutcomesLoaded = true;");
-assert.match(run('campaignMarkup(studioState.data)'), /2 attributed paid jobs · 90d[\s\S]*USD[\s\S]*125\.00[\s\S]*paid invoice value/u, "The campaign card joins verified paid jobs and invoice value by saved campaign ID.");
+run("studioState.data.paidCampaignOutcomes = { jobsByCampaign: { 'campaign-linked': 2 }, amountsByCampaign: { 'campaign-linked': [{ currency: 'USD', totalMinor: 12500 }] }, channelsByCampaign: { 'campaign-linked': [{ source: 'instagram', jobs: 1, amountsByCurrency: [{ currency: 'USD', totalMinor: 10000 }] }, { source: 'email', jobs: 1, amountsByCurrency: [{ currency: 'USD', totalMinor: 2500 }] }] } }; studioState.data.paidCampaignOutcomesLoaded = true;");
+assert.match(run('campaignMarkup(studioState.data)'), /2 attributed paid jobs · 90d[\s\S]*USD[\s\S]*125\.00[\s\S]*paid invoice value[\s\S]*Paid from Instagram: 1 job · USD\s+100\.00[\s\S]*Paid from Email: 1 job · USD\s+25\.00/u, "The campaign card joins paid jobs and invoice value to the tracked social/email source.");
 run("studioState.data.paidCampaignOutcomes = null;");
 assert.match(run('campaignMarkup(studioState.data)'), /Paid outcomes unavailable/u, "An unavailable paid report never renders a false zero.");
 run("studioState.data.nativePostSnapshots.instagram[0].likeCount.expiresAt = '2026-12-18T08:00:00.000Z';");

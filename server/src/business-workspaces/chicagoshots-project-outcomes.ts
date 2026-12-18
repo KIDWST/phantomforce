@@ -22,9 +22,11 @@ const reportableCampaignToken = (value: string) => campaignToken.test(value) && 
 type PaidWork = { jobs: number; repeatClients: number };
 type PaidRequestSource = { source: string; jobs: number };
 type PaidInvoiceTotal = { currency: string; totalMinor: number };
-type PaidCampaign = { campaignId: string; name: string; jobs: number; amountsByCurrency: PaidInvoiceTotal[] | null };
+type PaidCampaignChannel = { source: string; jobs: number; amountsByCurrency: PaidInvoiceTotal[] | null };
+type PaidCampaign = { campaignId: string; name: string; jobs: number; amountsByCurrency: PaidInvoiceTotal[] | null; paidChannels: PaidCampaignChannel[] };
 type UnlinkedCampaignTag = { tag: string; requests: number; matchingPlans: number };
 type InvoicePayments = ReturnType<typeof invoicePayments>;
+const trackedCampaignSources = new Set(["email", "instagram", "tiktok", "youtube", "facebook", "linkedin", "podcast", "website"]);
 const createdAt = z.string().datetime({ offset: true });
 const outcomesQuery = z.object({
   tenant_id: z.literal(tenantId).optional(),
@@ -285,6 +287,7 @@ async function preparePaidRequestSources(actor: ProjectBookingActor, projects: r
   const campaignCounts = new Map<string, PaidCampaign>();
   const campaignAmounts = new Map<string, Map<string, number>>();
   const campaignAmountsAvailable = new Map<string, boolean>();
+  const campaignChannels = new Map<string, Map<string, { jobs: number; amounts: Map<string, number>; amountsAvailable: boolean }>>();
   const addCount = (source: string) => counts.set(source, (counts.get(source) ?? 0) + 1);
   const linked = projects.flatMap(project => {
     if (project.projectRequestSource) return [{ project, binding: project.projectRequestSource }];
@@ -338,21 +341,38 @@ async function preparePaidRequestSources(actor: ProjectBookingActor, projects: r
         const matches = campaignsByTag.get(exactTag);
         if (matches?.length !== 1) continue;
         const campaign = matches[0]!;
-        const count = campaignCounts.get(campaign.id) ?? { campaignId: campaign.id, name: campaign.name, jobs: 0, amountsByCurrency: null };
+        const count = campaignCounts.get(campaign.id) ?? { campaignId: campaign.id, name: campaign.name, jobs: 0, amountsByCurrency: null, paidChannels: [] };
         count.jobs += 1;
         campaignCounts.set(campaign.id, count);
+        const rawSource = row.attribution.utmSource.trim().toLowerCase();
+        const source = trackedCampaignSources.has(rawSource) ? rawSource : rawSource ? "other" : "unattributed";
+        const sourceRows = campaignChannels.get(campaign.id) ?? new Map();
+        const sourceRow = sourceRows.get(source) ?? { jobs: 0, amounts: new Map<string, number>(), amountsAvailable: true };
+        sourceRow.jobs += 1;
+        sourceRows.set(source, sourceRow);
+        campaignChannels.set(campaign.id, sourceRows);
         if (!campaignAmountsAvailable.has(campaign.id)) campaignAmountsAvailable.set(campaign.id, true);
         const projectTotals = paidInvoiceTotalsByProject.get(project.id);
         const totals = campaignAmounts.get(campaign.id) ?? new Map<string, number>();
-        if (!projectTotals?.length) campaignAmountsAvailable.set(campaign.id, false);
+        if (!projectTotals?.length) {
+          campaignAmountsAvailable.set(campaign.id, false);
+          sourceRow.amountsAvailable = false;
+        }
         else for (const total of projectTotals) {
           if (!/^[A-Z]{3}$/u.test(total.currency) || !Number.isSafeInteger(total.totalMinor) || total.totalMinor <= 0) {
             campaignAmountsAvailable.set(campaign.id, false);
+            sourceRow.amountsAvailable = false;
             break;
           }
           const sum = (totals.get(total.currency) ?? 0) + total.totalMinor;
-          if (!Number.isSafeInteger(sum)) { campaignAmountsAvailable.set(campaign.id, false); break; }
+          const sourceSum = (sourceRow.amounts.get(total.currency) ?? 0) + total.totalMinor;
+          if (!Number.isSafeInteger(sum) || !Number.isSafeInteger(sourceSum)) {
+            campaignAmountsAvailable.set(campaign.id, false);
+            sourceRow.amountsAvailable = false;
+            break;
+          }
           totals.set(total.currency, sum);
+          sourceRow.amounts.set(total.currency, sourceSum);
         }
         campaignAmounts.set(campaign.id, totals);
       }
@@ -367,6 +387,14 @@ async function preparePaidRequestSources(actor: ProjectBookingActor, projects: r
         ? [...campaignAmounts.get(row.campaignId)!.entries()].map(([currency, totalMinor]) => ({ currency, totalMinor }))
           .sort((left, right) => left.currency.localeCompare(right.currency))
         : null,
+      paidChannels: [...(campaignChannels.get(row.campaignId)?.entries() ?? [])].map(([source, group]) => ({
+        source,
+        jobs: group.jobs,
+        amountsByCurrency: group.amountsAvailable && group.amounts.size
+          ? [...group.amounts.entries()].map(([currency, totalMinor]) => ({ currency, totalMinor }))
+            .sort((left, right) => left.currency.localeCompare(right.currency))
+          : null,
+      })).sort((left, right) => left.source.localeCompare(right.source)),
     })).sort((left, right) => left.name.localeCompare(right.name) || left.campaignId.localeCompare(right.campaignId))
     : linked.length ? null : [];
   const unlinkedCampaignTags: UnlinkedCampaignTag[] | null = campaignEvidence

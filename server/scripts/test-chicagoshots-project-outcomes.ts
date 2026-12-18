@@ -220,12 +220,12 @@ try {
       loadCurrentSession: async () => sessionFor("owner", tenantId),
       authorize: async () => true, admitWrite: async () => {},
     });
-    async function paidRequest(landingUrl: string, campaignTags: { campaignTag?: string; utmCampaign?: string } = {}, paymentCurrency = "USD") {
+    async function paidRequest(landingUrl: string, campaignTags: { campaignTag?: string; utmCampaign?: string; utmSource?: string } = {}, paymentCurrency = "USD") {
       const submitted = await requests.submit({
         idempotencyKey: "sample-" + randomUUID(), formId: form.formId, formVersion: form.version, formDigest: form.digest,
         answers: { project_type: "Sports or athlete", project_brief: "PRIVATE_REQUEST_BRIEF", name: "PRIVATE_REQUEST_NAME",
           email: "private@fixture.test" }, startedAt: requestTime - 10000, website: "",
-        attribution: { landingUrl, utmSource: "PRIVATE_SOURCE", utmCampaign: campaignTags.utmCampaign ?? "PRIVATE_CAMPAIGN",
+        attribution: { landingUrl, utmSource: campaignTags.utmSource ?? "PRIVATE_SOURCE", utmCampaign: campaignTags.utmCampaign ?? "PRIVATE_CAMPAIGN",
           campaignTag: campaignTags.campaignTag ?? "" },
       });
       const source = (await handoff.get(requestActor, submitted.submission.id)).source;
@@ -241,10 +241,10 @@ try {
       return plan;
     }
     const linked = await paidRequest("https://www.chicagoshots.com/sports/basketball-coverage/index.html?details=PRIVATE_QUERY",
-      { campaignTag: campaign.attributionTag, utmCampaign: campaign.attributionTag });
+      { campaignTag: campaign.attributionTag, utmCampaign: campaign.attributionTag, utmSource: "instagram" });
     await paidRequest("https://chicagoshots.com/private-unknown-landing",
       { campaignTag: campaign.attributionTag, utmCampaign: "conflicting-campaign" });
-    await paidRequest("https://www.chicagoshots.com/sports/basketball-coverage/", { utmCampaign: campaign.attributionTag }, "CAD");
+    await paidRequest("https://www.chicagoshots.com/sports/basketball-coverage/", { utmCampaign: campaign.attributionTag, utmSource: "facebook" }, "CAD");
     await paidRequest("https://www.chicagoshots.com/sports/basketball-coverage/", { utmCampaign: "cs-wedding-2026-09-26" });
     await requests.submit({
       idempotencyKey: "sample-" + randomUUID(), formId: form.formId, formVersion: form.version, formDigest: form.digest,
@@ -260,7 +260,11 @@ try {
     assert.equal(tagged.headers["cache-control"], "private, no-store");
     assert.deepEqual(tagged.json().paidWork, { jobs: 5, repeatClients: 0 });
     assert.deepEqual(tagged.json().paidCampaigns, [{ campaignId: campaign.id, name: campaign.name, jobs: 2,
-      amountsByCurrency: [{ currency: "CAD", totalMinor: 500 }, { currency: "USD", totalMinor: 500 }] }]);
+      amountsByCurrency: [{ currency: "CAD", totalMinor: 500 }, { currency: "USD", totalMinor: 500 }],
+      paidChannels: [
+        { source: "facebook", jobs: 1, amountsByCurrency: [{ currency: "CAD", totalMinor: 500 }] },
+        { source: "instagram", jobs: 1, amountsByCurrency: [{ currency: "USD", totalMinor: 500 }] },
+      ] }]);
     assert.deepEqual(tagged.json().paidRequestSources.toSorted((a: { source: string }, b: { source: string }) => a.source.localeCompare(b.source)), [
       { source: "/sports/basketball-coverage", jobs: 3 }, { source: "landing-unavailable", jobs: 1 },
       { source: "no-linked-request", jobs: 1 },
