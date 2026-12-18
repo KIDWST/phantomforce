@@ -81,12 +81,14 @@ await assert.rejects(history, /business changed/, 'Changing identity inside one 
 tenant = 'client-chicagoshots'; identity = 'campaign-token'; calls.length = 0;
 customFetch = async (url) => url === '/api/content-publications'
   ? ({ ok: true, status: 201, json: async () => ({ ok: true, tenant_id: tenant, publication: { id: 'campaign-post-1', status: 'draft', campaignId: 'campaign-saved-1' } }) })
-  : ({ ok: true, status: 200, json: async () => ({ ok: true, tenant_id: tenant, campaigns: [{ id: 'campaign-saved-1', name: 'Fall Sports', attributionTag: 'cs-fall-sports' }] }) });
+  : ({ ok: true, status: 200, json: async () => ({ ok: true, tenant_id: tenant, campaigns: [{ id: 'campaign-saved-1', name: 'Fall Sports', attributionTag: 'cs-fall-sports' }, { id: 'campaign-unsafe', name: 'Unsafe tag', attributionTag: 'javascript:alert(1)' }] }) });
 await api.persistContentPublication({ id: 'campaign-post-draft-1', status: 'draft', platforms: ['instagram'], caption: 'Game day', campaignId: 'campaign-saved-1' });
 assert.equal(calls[0].body.campaign_id, 'campaign-saved-1', 'A saved native post sends its campaign link to the server.');
 calls.length = 0;
 const campaignOptions = await api.listChicagoShotsCampaignOptions();
-assert.deepEqual(campaignOptions.map(row => row.id), ['campaign-saved-1']);
+assert.deepEqual(campaignOptions.map(row => row.id), ['campaign-saved-1', 'campaign-unsafe']);
+assert.equal(campaignOptions[0].attributionTag, 'cs-fall-sports', 'Campaign choices preserve only a safe exact website attribution tag.');
+assert.equal(campaignOptions[1].attributionTag, '', 'Unsafe attribution tags never reach the tracked-link builder.');
 assert.equal(calls[0].url, '/phantom-ai/ops/chicagoshots/campaign-options');
 assert.equal(calls[0].headers['x-phantomforce-business'], 'client-chicagoshots');
 assert.equal(calls[0].headers['x-phantomforce-session'], 'fixture-session');

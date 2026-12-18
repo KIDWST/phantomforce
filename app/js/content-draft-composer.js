@@ -1,5 +1,6 @@
 import { createContentDraft, normalizeContentDraft, updateContentDraft, resolveContentDraft, draftQuotaPreview } from './content-draft-variants.js?v=phantom-live-20261218-397';
 import { createMetricoolPublisherClient, parseMetricoolPublisherStatus } from './metricool-publisher-client.js?v=phantom-live-20261218-397';
+import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS } from './chicagoshots-campaign-link.js?v=phantom-live-20261218-408';
 
 const NETWORKS = ['instagram', 'facebook', 'youtube', 'tiktok'];
 const names = { instagram: 'Instagram', facebook: 'Facebook', youtube: 'YouTube', tiktok: 'TikTok' };
@@ -38,6 +39,7 @@ export function mountContentDraftWorkspace(container, options) {
   const { getScope, getTenant, getToken, getSessionId, getIdentity, loadDrafts, saveDraft, loadWorking, saveWorking, getAssets, importFiles, prepareMedia, openDraftId = '', windowObject = globalThis.window, fetcher = globalThis.fetch } = options;
   const originalScope = getScope();
   const publisherEnabled = options.publisherEnabled !== false;
+  let trackingSource = CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS.includes(options.campaignSource) ? options.campaignSource : 'Email';
   let dead = false, busy = false, metadata = null, review = null, message = '', error = '', search = '', tab = 'shared', popup = null, authorization = null, queuedCallback = null, attempted = false;
   const active = () => !dead && container.isConnected && getScope() === originalScope;
   let draft = normalizeContentDraft((openDraftId && loadDrafts().find(row => row.id === openDraftId)) || loadWorking() || createContentDraft());
@@ -125,12 +127,13 @@ export function mountContentDraftWorkspace(container, options) {
     const rows = Array.isArray(options.campaignOptions) ? options.campaignOptions : [];
     const state = options.campaignOptionsState || 'idle';
     const selected = rows.find(row => row.id === draft.campaignId);
+    const trackedLink = selected?.attributionTag ? buildChicagoShotsCampaignLink(selected.attributionTag, trackingSource) : '';
     const pending = draft.campaignId && !selected && state !== 'ready' ? `<option value="${esc(draft.campaignId)}" selected disabled>Checking selected saved plan…</option>` : '';
     const unavailable = draft.campaignId && state === 'ready' && !selected ? `<option value="${esc(draft.campaignId)}" selected disabled>Saved plan unavailable — choose another</option>` : '';
     const message = state === 'ready' ? (selected ? `Linked to ${selected.name}. This stays inside PhantomForce and is never added to your post text.` : 'Optional. Link this draft to a saved ChicagoShots plan.')
       : state === 'error' ? (options.campaignOptionsReason || 'Saved ChicagoShots plans could not be checked.')
       : 'Checking saved ChicagoShots plans…';
-    return `<section class="draft-campaign-link"><label>ChicagoShots campaign<select data-draft-campaign ${state === 'ready' ? '' : 'disabled'}><option value="">No campaign linked</option>${pending}${unavailable}${rows.map(row => `<option value="${esc(row.id)}" ${row.id === draft.campaignId ? 'selected' : ''}>${esc(row.name)}</option>`).join('')}</select></label><p class="draft-note">${esc(message)}</p>${state === 'error' ? '<button class="btn" type="button" data-draft-campaign-retry>Retry saved plans</button>' : ''}</section>`;
+    return `<section class="draft-campaign-link"><label>ChicagoShots campaign<select data-draft-campaign ${state === 'ready' ? '' : 'disabled'}><option value="">No campaign linked</option>${pending}${unavailable}${rows.map(row => `<option value="${esc(row.id)}" ${row.id === draft.campaignId ? 'selected' : ''}>${esc(row.name)}</option>`).join('')}</select></label><p class="draft-note">${esc(message)}</p>${trackedLink ? `<div class="draft-tracked-link"><label>Tracked website link · source<select data-draft-source>${CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS.map(channel => `<option value="${esc(channel)}" ${channel === trackingSource ? 'selected' : ''}>${esc(channel)}</option>`).join('')}</select></label><div class="draft-tracked-link-row"><input aria-label="Tracked ChicagoShots website link" data-draft-tracked-link type="url" readonly value="${esc(trackedLink)}"><button class="btn" type="button" data-draft-copy-tracked-link>Copy link</button></div><p class="draft-note">Copy this into a profile or website link placement when useful. It stays out of your caption unless you add it.</p></div>` : selected ? '<p class="draft-note">This plan has no valid website tracking tag yet.</p>' : ''}${state === 'error' ? '<button class="btn" type="button" data-draft-campaign-retry>Retry saved plans</button>' : ''}</section>`;
   }
   function render() {
     if (!active()) return;
@@ -199,6 +202,18 @@ export function mountContentDraftWorkspace(container, options) {
     each('[data-draft-resume]', 'click', el => { const found = loadDrafts().find(row => row.id === el.dataset.draftResume); if (!found) return; draft = normalizeContentDraft(found); if (options.canonicalizeDraft) draft = options.canonicalizeDraft(draft); if (draft.status && !['draft', 'blocked'].includes(draft.status)) draft = copyDraft(draft); tab = 'shared'; review = null; attempted = false; persistWorking(); render(); });
     each('[data-draft-network]', 'click', el => { const network = el.dataset.draftNetwork; if (tab === network && draft.networks[network].enabled) tab = 'shared'; change({ networks: { [network]: { enabled: !draft.networks[network].enabled, ...(draft.networks[network].format === 'auto' ? { format: metadata?.connection.capabilities?.formats?.[network]?.[0] || formats[network][0] } : {}) } } }); });
     on('[data-draft-campaign]', 'change', event => change({ campaignId: event.target.value || '' }));
+    on('[data-draft-source]', 'change', event => { trackingSource = CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS.includes(event.target.value) ? event.target.value : 'Email'; options.onCampaignSourceChange?.(trackingSource); render(); });
+    on('[data-draft-copy-tracked-link]', 'click', async () => {
+      const link = container.querySelector('[data-draft-tracked-link]')?.value || '';
+      try {
+        const clipboard = windowObject.navigator?.clipboard;
+        if (typeof clipboard?.writeText !== 'function') throw new Error('clipboard_unavailable');
+        await clipboard.writeText(link);
+        message = 'Tracked link copied. It was not added to your caption.'; error = '';
+      }
+      catch { error = 'Clipboard access is unavailable. Select the tracked link above and copy it.'; message = ''; }
+      render();
+    });
     on('[data-draft-campaign-retry]', 'click', () => options.onRetryCampaignOptions?.());
     each('[data-draft-tab]', 'click', el => { tab = el.dataset.draftTab; render(); });
     container.querySelector('[role="tablist"]')?.addEventListener('keydown', event => { if (!active()) return; const tabs = [...container.querySelectorAll('[data-draft-tab]')], index = tabs.indexOf(event.target); if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return; event.preventDefault(); const next = event.key === 'Home' ? 0 : event.key === 'End' ? tabs.length - 1 : (index + (event.key === 'ArrowRight' ? 1 : -1) + tabs.length) % tabs.length; tab = tabs[next].dataset.draftTab; render(); container.querySelector(`[data-draft-tab="${tab}"]`)?.focus(); });

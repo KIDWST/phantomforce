@@ -1314,10 +1314,13 @@ function wire(root) {
     const campaign = studioState.data?.campaigns?.find((row) => row.id === campaignId && row.provenance === "saved_plan");
     if (!campaign) return notify("Refresh Studio before opening a post for that campaign.");
     try {
+      const requestedSource = button.closest(".cs-campaign-foot")?.querySelector("[data-cs-link-source]")?.value || "Email";
+      const source = CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS.includes(requestedSource) ? requestedSource : "Email";
       workspaceStorageSetItem("pf.contenthub.openCampaign.v1", campaign.id);
+      workspaceStorageSetItem("pf.contenthub.openCampaignSource.v1", source);
       workspaceStorageSetItem("pf.contenthub.openTab.v1", "publish");
       studioOpts.openWorkspace?.("content");
-      notify(`${campaign.name}: opening the publisher with its campaign link selected.`);
+      notify(`${campaign.name}: opening the publisher with its ${source} tracking link selected.`);
     } catch (error) {
       notify(error?.message || "The linked publisher could not be opened.");
     }

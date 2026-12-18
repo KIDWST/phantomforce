@@ -78,7 +78,13 @@ export async function listChicagoShotsCampaignOptions() {
   if (tenant !== currentTenantId() || identity !== session.token()) throw new Error("The business changed. Reopen the publisher.");
   if (payload?.tenant_id && payload.tenant_id !== tenant) throw new Error("Campaigns belong to another business.");
   if (!response.ok || !payload?.ok || !Array.isArray(payload.campaigns)) throw new Error(payload?.error || `campaign_options_http_${response.status}`);
-  return payload.campaigns.filter((campaign) => typeof campaign?.id === "string" && typeof campaign?.name === "string");
+  return payload.campaigns
+    .filter((campaign) => typeof campaign?.id === "string" && typeof campaign?.name === "string")
+    .map(({ id, name, attributionTag }) => ({
+      id,
+      name,
+      attributionTag: typeof attributionTag === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u.test(attributionTag) ? attributionTag : "",
+    }));
 }
 
 export async function fetchContentPublishingStatus() {
