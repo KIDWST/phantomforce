@@ -1,4 +1,4 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261216-395";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261218-408";
 
 const authHeaders = (json = false) => {
   const token = session.token();

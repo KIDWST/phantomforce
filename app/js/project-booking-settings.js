@@ -1,13 +1,13 @@
 /* One editable project form, immutable answers, and scoped owner review tools. */
-import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261216-395';
-import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261216-395';
-import { renderProjectPricing } from './project-pricing.js?v=phantom-live-20261216-395';
-import { renderProjectCalendar } from './project-calendar.js?v=phantom-live-20261216-395';
-import { isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261216-395';
+import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261218-408';
+import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261218-408';
+import { renderProjectPricing } from './project-pricing.js?v=phantom-live-20261218-408';
+import { renderProjectCalendar } from './project-calendar.js?v=phantom-live-20261218-408';
+import { isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261218-408';
 const PATH = '/api/business-workspaces/project-booking';
 function loadProjectStyles(root) {
   const document=root.ownerDocument; if(!document?.head||!document.createElement)return;
-  for(const name of ['project-review','project-calendar']) { const href=new URL(`../${name}.css?v=phantom-live-20261216-395`,import.meta.url).href; if([...document.head.querySelectorAll('link[rel="stylesheet"]')].some(link=>link.href===href))continue; const link=document.createElement('link'); link.rel='stylesheet'; link.href=href; link.dataset.projectOwnerStyle=name; document.head.append(link); }
+  for(const name of ['project-review','project-calendar']) { const href=new URL(`../${name}.css?v=phantom-live-20261218-408`,import.meta.url).href; if([...document.head.querySelectorAll('link[rel="stylesheet"]')].some(link=>link.href===href))continue; const link=document.createElement('link'); link.rel='stylesheet'; link.href=href; link.dataset.projectOwnerStyle=name; document.head.append(link); }
 }
 const EVENTS = ['pf:business-switch-start', 'pf:session-change', 'pagehide'];
 const TYPES = Object.freeze({ text: 'Short text', textarea: 'Long answer', email: 'Email', phone: 'Phone', url: 'Website link', number: 'Number', date: 'Date', time: 'Time', select: 'Choose one', multiselect: 'Choose several', checkbox: 'Yes / no' });

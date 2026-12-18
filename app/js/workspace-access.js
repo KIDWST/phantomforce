@@ -1,5 +1,5 @@
-import { renderPrintOpportunities } from "./print-opportunity.js?v=phantom-live-20261216-395";
-import { workspaceDirectory, filterWorkspaceDirectory } from "./workspace-directory.js?v=phantom-live-20261216-395";
+import { renderPrintOpportunities } from "./print-opportunity.js?v=phantom-live-20261218-408";
+import { workspaceDirectory, filterWorkspaceDirectory } from "./workspace-directory.js?v=phantom-live-20261218-408";
 
 const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 
@@ -71,7 +71,7 @@ export function createWorkspaceAccessOpener(options) {
     const button = document.querySelector("[data-workspace-access]");
     button?.setAttribute("aria-busy", "true");
     try {
-      await options.loadStyle("workspace-access", "/app/workspace-access.css?v=phantom-live-20261216-395");
+      await options.loadStyle("workspace-access", "/app/workspace-access.css?v=phantom-live-20261218-408");
     } catch {
       options.onError("Workspaces could not load. Check your connection and try the workspace button again.");
       return false;
@@ -79,7 +79,7 @@ export function createWorkspaceAccessOpener(options) {
     const current = options.getSnapshot();
     if (request !== version || snapshot.account !== current.account || snapshot.current !== current.current) return false;
     openWorkspaceAccess({ ...options, initialTool, notice,
-      preparePrintStyles: () => options.loadStyle("print-analysis", "/app/commerce-workspace.css?v=phantom-live-20261216-395"),
+      preparePrintStyles: () => options.loadStyle("print-analysis", "/app/commerce-workspace.css?v=phantom-live-20261218-408"),
     });
   };
   show.invalidate = () => { version++; };

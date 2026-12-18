@@ -1,5 +1,5 @@
-import { createContentDraft, normalizeContentDraft, updateContentDraft, resolveContentDraft, draftQuotaPreview } from './content-draft-variants.js?v=phantom-live-20261218-397';
-import { createMetricoolPublisherClient, parseMetricoolPublisherStatus } from './metricool-publisher-client.js?v=phantom-live-20261218-397';
+import { createContentDraft, normalizeContentDraft, updateContentDraft, resolveContentDraft, draftQuotaPreview } from './content-draft-variants.js?v=phantom-live-20261218-408';
+import { createMetricoolPublisherClient, parseMetricoolPublisherStatus } from './metricool-publisher-client.js?v=phantom-live-20261218-408';
 import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS } from './chicagoshots-campaign-link.js?v=phantom-live-20261218-408';
 
 const NETWORKS = ['instagram', 'facebook', 'youtube', 'tiktok'];
