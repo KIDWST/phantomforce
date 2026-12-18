@@ -13,7 +13,7 @@ import {
 } from "./imagefilters.js?v=phantom-live-20261216-395";
 import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261216-395";
 import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261216-395";
-import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261216-395";
+import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, listChicagoShotsCampaignOptions, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261218-396";
 import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261216-395";
 import { renderAudienceContentEvidence } from "./social-audience-insights.js?v=phantom-live-20261216-395";
 import { createPublishAttemptController } from "./social-publish-attempt.js?v=phantom-live-20261216-395";
@@ -29,8 +29,8 @@ import {
 } from "./store.js?v=phantom-live-20261216-395";
 import { socialConnectorsFromResponse, socialAccountConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261216-395";
 import { mountDeliverablesHandoff } from "./deliverables-handoff.js?v=phantom-live-20261216-395";
-import { mountContentDraftWorkspace, remapDraftMedia } from "./content-draft-composer.js?v=phantom-live-20261216-395";
-import { createContentDraft, normalizeContentDraft } from "./content-draft-variants.js?v=phantom-live-20261216-395";
+import { mountContentDraftWorkspace, remapDraftMedia } from "./content-draft-composer.js?v=phantom-live-20261218-397";
+import { createContentDraft, normalizeContentDraft } from "./content-draft-variants.js?v=phantom-live-20261218-397";
 
 const CH_KEY = "pf.contenthub.v2";
 const CH_LEGACY_SEED_QUARANTINE_KEY = "pf.contenthub.legacySeedQuarantine.v1";
@@ -52,6 +52,7 @@ const CH_ASSET_RECYCLE_KEY = "pf.contenthub.assets.recycle.v1";
 const CH_MEDIA_EDIT_INTENT_KEY = "pf.medialab.editIntent.v1";
 const CH_OPEN_TAB_KEY = "pf.contenthub.openTab.v1";
 const CH_OPEN_ASSET_KEY = "pf.contenthub.openAsset.v1";
+const CH_OPEN_CAMPAIGN_KEY = "pf.contenthub.openCampaign.v1";
 const CH_PUBLISH_STATE_KEY = "pf.contenthub.publish.state.v1";
 const CH_PUBLISH_DRAFTS_KEY = "pf.contenthub.publish.drafts.v1";
 const CH_COMPOSITION_KEY = "pf.contenthub.composition.v1";
@@ -1046,6 +1047,29 @@ function svgIc(k) {
 const chState = { tab: "publish", platform: "all", ctype: "all", eng: "likes" };
 const livePublishingUi = { scope: "", state: "idle", reason: "", loading: false, supportedChannels: [], lastAt: 0 };
 const serverPublicationUi = { scope: "", identity: "", generation: 0, state: "idle", publications: [], loading: false, lastAt: 0, reason: "" };
+const campaignOptionsUi = { scope: "", state: "idle", campaigns: [], loading: false, lastAt: 0, reason: "" };
+
+function syncCampaignOptions(root, opts) {
+  const scope = creatorScope();
+  if (campaignOptionsUi.scope !== scope) Object.assign(campaignOptionsUi, { scope, state: "idle", campaigns: [], loading: false, lastAt: 0, reason: "" });
+  if (currentTenantId() !== "client-chicagoshots" || campaignOptionsUi.loading || (campaignOptionsUi.state !== "idle" && Date.now() - campaignOptionsUi.lastAt < 30_000)) return;
+  campaignOptionsUi.loading = true;
+  listChicagoShotsCampaignOptions().then((campaigns) => {
+    if (scope !== creatorScope() || campaignOptionsUi.scope !== scope) return;
+    campaignOptionsUi.campaigns = campaigns;
+    campaignOptionsUi.state = "ready";
+    campaignOptionsUi.reason = "";
+  }).catch((error) => {
+    if (scope !== creatorScope() || campaignOptionsUi.scope !== scope) return;
+    campaignOptionsUi.state = "error";
+    campaignOptionsUi.reason = error?.message || "Saved campaigns could not be checked.";
+  }).finally(() => {
+    if (scope !== creatorScope() || campaignOptionsUi.scope !== scope) return;
+    campaignOptionsUi.loading = false;
+    campaignOptionsUi.lastAt = Date.now();
+    if (root?.isConnected && (chState.tab === nativePublishTab() || usesMetricoolPublishing() && chState.tab === 'publish')) renderContentHub(root, opts);
+  });
+}
 
 function syncLivePublishingStatus(root, opts) {
   const scope = creatorScope();
@@ -1093,6 +1117,7 @@ function applyServerPublicationHistory(publications) {
     content = addPublishPosts(content, {
       id: publication.id, serverPublicationId: publication.id, platforms: channels,
       caption: publication.caption, sourceType: publication.postType, postType: publication.postType,
+      campaignId: publication.campaignId || "",
       scheduledFor: publication.scheduledFor, localOnly: false, channelResults: publication.channelResults || [],
     }, status);
   }
@@ -1149,18 +1174,34 @@ export function renderContentHub(el, opts = {}) {
     el.querySelector('[data-ch-sync-assets]').addEventListener('click', event => { event.currentTarget.disabled = true; void pullSyncedAssetsOnce(el, opts, true); });
     return;
   }
-  let requestedTab = "", requestedAssetId = "";
+  let requestedTab = "", requestedAssetId = "", requestedCampaignId = "";
   try {
     requestedTab = workspaceStorageGetItem(CH_OPEN_TAB_KEY, { migrateGlobal: false });
     if (requestedTab === "production") chState.tab = "drafts";
-    else if (requestedTab && ["ideas", "drafts", "library", "publish", "calendar"].includes(requestedTab)) {
+    else if (requestedTab && ["ideas", "drafts", "library", "publish", "calendar", "direct"].includes(requestedTab)) {
       chState.tab = requestedTab;
       if (requestedTab === "library") chState.ctype = "all";
     }
     if (requestedTab) workspaceStorageRemoveItem(CH_OPEN_TAB_KEY);
     requestedAssetId = workspaceStorageGetItem(CH_OPEN_ASSET_KEY, { migrateGlobal: false }) || "";
     if (requestedAssetId) workspaceStorageRemoveItem(CH_OPEN_ASSET_KEY);
+    requestedCampaignId = workspaceStorageGetItem(CH_OPEN_CAMPAIGN_KEY, { migrateGlobal: false }) || "";
+    if (requestedCampaignId) workspaceStorageRemoveItem(CH_OPEN_CAMPAIGN_KEY);
   } catch {}
+  if (currentTenantId() === "client-chicagoshots" && /^[A-Za-z0-9_.:-]{1,180}$/.test(requestedCampaignId)) {
+    if (metricoolFirst) {
+      const working = loadWorkingComposition();
+      if (working?.publisherAttempt) {
+        if (working.id) saveCompositionDraft(working);
+        saveWorkingComposition(createContentDraft({ campaignId: requestedCampaignId }));
+        chState.openDraftId = '';
+      } else saveWorkingComposition(normalizeContentDraft(working ? { ...working, campaignId: requestedCampaignId } : { campaignId: requestedCampaignId }));
+      chState.tab = 'publish';
+    } else {
+      savePublishState({ ...loadPublishState(), campaignId: requestedCampaignId });
+      chState.tab = nativePublishTab();
+    }
+  }
   const esc = opts.esc || ((s) => String(s));
   const data = loadContent();
   const mediaAssets = loadContentAssets();
@@ -1216,8 +1257,8 @@ export function renderContentHub(el, opts = {}) {
   const t = chState.tab;
   if (t === "ideas") renderCreatorIdeas(body, data, esc, el, opts);
   else if (t === "library") renderContentLibrary(body, data, esc, el, opts);
-  else if (t === nativePublishTab()) renderPostPublish(body, data, esc, el, opts);
-  else if (t === "drafts" || metricoolFirst && t === 'publish') renderDraftQueue(body, data, esc, el, opts);
+  else if (t === nativePublishTab()) { syncCampaignOptions(el, opts); renderPostPublish(body, data, esc, el, opts); }
+  else if (t === "drafts" || metricoolFirst && t === 'publish') { if (metricoolFirst && currentTenantId() === 'client-chicagoshots') syncCampaignOptions(el, opts); renderDraftQueue(body, data, esc, el, opts); }
   else if (t === "calendar") renderContentPlanner(body, data, esc, el, opts);
   if (chLightbox) wireLightbox(el, opts);
   hydrateTrimmedMedia(el, esc);
@@ -1335,6 +1376,8 @@ function renderDraftQueue(body, data, esc, root, opts) {
     publisherEnabled: currentTenantId() === 'client-chicagoshots' && ctx.session?.database === true && (['owner', 'admin'].includes(ctx.session.orgRole) || ctx.session.isSuperAdmin === true),
     metricoolFirst: usesMetricoolPublishing(),
     loadDrafts: loadCompositionDrafts, legacyDrafts: loadPublishDrafts, saveDraft: saveCompositionDraft, deleteDraft: deleteCompositionDraft, loadWorking: loadWorkingComposition, saveWorking: saveWorkingComposition, getAssets: compositionCatalog, canonicalizeDraft: canonicalizeCompositionDraft, prepareDraft: prepareCompositionDraft, loadAssets: loadCompositionAssets, openDraftId: chState.openDraftId || '',
+    showCampaignPicker: usesMetricoolPublishing() && currentTenantId() === 'client-chicagoshots', campaignOptions: campaignOptionsUi.campaigns, campaignOptionsState: campaignOptionsUi.state, campaignOptionsReason: campaignOptionsUi.reason,
+    onRetryCampaignOptions() { Object.assign(campaignOptionsUi, { state: 'idle', lastAt: 0, reason: '' }); syncCampaignOptions(root, opts); renderContentHub(root, opts); },
     onNative(id) { const native = loadPublishDrafts().find(row => row.id === id); if (native) savePublishState({ ...native }); chState.tab = nativePublishTab(); renderContentHub(root, opts); },
     mergeRemoteDrafts(rows) { for (const saved of rows) { const local = loadCompositionDrafts().find(row => row.id === saved.draftId); if (!local || (local.serverDraftRevision || 0) < saved.revision) saveCompositionDraft({ ...saved.draft, id: saved.draftId, serverDraftRevision: saved.revision }); } },
     async importFiles(files, admit) {
@@ -1644,6 +1687,8 @@ function buildPublishDraft(state, source, status, thumbnailSource = null) {
     sourceKind: source?.kind || "text",
     postType: state.postType || "auto",
     sourceType: state.postType && state.postType !== "auto" ? state.postType : (source?.type || "text"),
+    campaignId: state.campaignId || "",
+    campaignName: state.campaignName || "",
     sourceHue: source?.hue || 155,
     thumbnailKey: thumbnailSource?.key || state.thumbnailKey || "",
     thumbnailRevision: thumbnailSource?.asset?.updatedAt || thumbnailSource?.asset?.createdAt || "",
@@ -1689,6 +1734,7 @@ function addPublishPosts(data, draft, status) {
       analyticsVisible: status === "published",
       sourceDraftId: draft.id,
       serverPublicationId: draft.serverPublicationId || "",
+      campaignId: draft.campaignId || "",
     });
   });
   return saveContent({ ...data, posts: rows });
@@ -1699,6 +1745,7 @@ function publishQueueMarkup(drafts, esc) {
     <span class="ch-pub-status ch-pub-status-${esc(draft.status)}">${esc(draftStatusLabel(draft.status))}</span>
     <b>${esc(draft.sourceTitle || "Manual post")}</b>
     <p>${esc((draft.caption || "").slice(0, 150))}${(draft.caption || "").length > 150 ? "..." : ""}</p>
+    ${draft.campaignId ? `<small class="ch-pub-campaign-link">Campaign · ${esc(draft.campaignName || campaignOptionsUi.campaigns.find((row) => row.id === draft.campaignId)?.name || "linked saved plan")}</small>` : ""}
     <i>${draft.platforms.map((id) => esc(plat(id).name)).join(" · ")} · ${draft.status === "scheduled" ? "scheduled" : draft.status === "posted" || draft.status === "manual-posted" ? "manual record · no platform metrics" : draft.status === "publishing" ? "waiting for platform receipts" : draft.status === "blocked" ? "publishing requirements need attention" : ["published", "partial", "failed"].includes(draft.status) ? "verified server result" : "draft"}</i>
     <button type="button" class="ch-tool" data-ch-pub-resume="${esc(draft.id)}">${draft.status === 'draft' ? 'Resume draft' : 'Duplicate as draft'}</button>
     ${(draft.channelResults || []).length ? `<div class="ch-pub-result-row">${draft.channelResults.map((row) => `<span title="${esc(row.publicUrl || row.errorMessage || row.submissionReceiptId || "Awaiting provider")}">${esc(plat(row.channel).name)} · ${esc(row.status)}</span>`).join("")}</div>` : ""}
@@ -1706,6 +1753,19 @@ function publishQueueMarkup(drafts, esc) {
     ${draft.serverPublicationId && (draft.status === "scheduled" || draft.serverStatus === "scheduled") ? `<button type="button" class="ch-tool" data-ch-pub-cancel="${esc(draft.serverPublicationId)}">Cancel scheduled post</button>` : ""}
     ${draft.remediation || draft.blockedReason ? `<small>${esc(draft.remediation || "This publication needs review before another attempt.")}</small>` : ""}
   </article>`).join("");
+}
+function publishCampaignControl(state, esc) {
+  if (currentTenantId() !== "client-chicagoshots") return "";
+  const selectedExists = campaignOptionsUi.campaigns.some((campaign) => campaign.id === state.campaignId);
+  const campaigns = campaignOptionsUi.campaigns.map((campaign) => `<option value="${esc(campaign.id)}" ${campaign.id === state.campaignId ? "selected" : ""}>${esc(campaign.name)}</option>`).join("");
+  const pendingSelection = state.campaignId && !selectedExists && campaignOptionsUi.state !== "ready"
+    ? `<option value="${esc(state.campaignId)}" selected disabled>${campaignOptionsUi.state === "error" ? "Saved campaign could not be confirmed" : "Checking selected campaign…"}</option>` : "";
+  const unavailable = state.campaignId && campaignOptionsUi.state === "ready" && !selectedExists
+    ? `<option value="${esc(state.campaignId)}" selected disabled>Previously selected campaign unavailable</option>` : "";
+  const message = campaignOptionsUi.state === "loading" || campaignOptionsUi.state === "idle" ? "Checking saved ChicagoShots campaigns…"
+    : campaignOptionsUi.state === "error" ? (campaignOptionsUi.reason || "Campaigns could not be loaded.")
+    : "Link this post to a saved Studio plan. Results return to that campaign.";
+  return `<div class="ch-pub-section ch-pub-campaign-section"><label><span class="ch-pub-label">ChicagoShots campaign</span><select data-ch-pub-campaign ${campaignOptionsUi.state === "ready" ? "" : "disabled"}><option value="">No campaign linked</option>${pendingSelection}${unavailable}${campaigns}</select></label><small>${esc(message)}</small>${campaignOptionsUi.state === "error" ? '<button type="button" class="ch-tool" data-ch-pub-campaign-retry>Retry campaigns</button>' : ""}</div>`;
 }
 function renderPostPublish(body, data, esc, root, opts) {
   syncLivePublishingStatus(root, opts);
@@ -1729,6 +1789,8 @@ function renderPostPublish(body, data, esc, root, opts) {
       ...draft,
       status: publication.status === "scheduled" && !publication.approvalId ? "approval" : publication.status,
       serverStatus: publication.status,
+      campaignId: publication.campaignId || draft.campaignId || "",
+      campaignName: campaignOptionsUi.campaigns.find((campaign) => campaign.id === (publication.campaignId || draft.campaignId))?.name || draft.campaignName || "",
       externalSent: Boolean(publication.externalSent),
       channelResults: publication.channelResults || [],
       blockedReason: publication.blockedReason || "",
@@ -1744,6 +1806,8 @@ function renderPostPublish(body, data, esc, root, opts) {
       serverStatus: publication.status,
       platforms: publication.channels,
       caption: publication.caption,
+      campaignId: publication.campaignId || "",
+      campaignName: campaignOptionsUi.campaigns.find((campaign) => campaign.id === publication.campaignId)?.name || "",
       sourceKey: publication.sourceAssetId ? `asset:${assets.find(asset => asset.syncedId === publication.sourceAssetId || asset.id === publication.sourceAssetId)?.id || publication.sourceAssetId}` : '',
       thumbnailKey: publication.thumbnailAssetId ? `asset:${assets.find(asset => asset.syncedId === publication.thumbnailAssetId || asset.id === publication.thumbnailAssetId)?.id || publication.thumbnailAssetId}` : '',
       postType: publication.postType || 'auto',
@@ -1806,6 +1870,7 @@ function renderPostPublish(body, data, esc, root, opts) {
             }).join("")}
           </div>
         </div>
+        ${publishCampaignControl(state, esc)}
         <div class="ch-pub-section ch-pub-source-section">
           <div class="ch-pub-source-head">
             <b class="ch-pub-label">Source</b>
@@ -1865,11 +1930,16 @@ function readPublishForm(body, fallback = loadPublishState()) {
   const postType = body.querySelector("[data-ch-pub-format].is-on")?.dataset.chPubFormat || fallback.postType || "auto";
   const tone = body.querySelector("[data-ch-pub-tone].is-on")?.dataset.chPubTone || fallback.tone || "clean";
   const thumbKey = body.querySelector("[data-ch-pub-thumb].is-on")?.dataset.chPubThumb || fallback.thumbnailKey || "";
+  const campaignSelect = body.querySelector("[data-ch-pub-campaign]");
+  const campaignId = campaignSelect ? (campaignSelect.disabled ? fallback.campaignId || "" : campaignSelect.value) : fallback.campaignId || "";
+  const campaignName = campaignSelect?.selectedOptions?.[0]?.textContent?.trim() || fallback.campaignName || "";
   return savePublishState({
     ...fallback,
     platforms: normalizePlatformIds(selected, fallback.platforms || ["instagram"]),
     sourceKey: source,
     postType,
+    campaignId,
+    campaignName: campaignId ? campaignName : "",
     thumbnailKey: thumbKey === "source" ? "" : thumbKey,
     brief: body.querySelector("[data-ch-pub-brief]")?.value || "",
     tone,
@@ -1894,6 +1964,20 @@ function refreshPublishPreview(body, data, assets, esc) {
 function wirePostPublish(body, data, assets, esc, root, opts, drafts = []) {
   const notify = (msg) => opts.notify?.("Creator Hub", msg);
   body.querySelector('[data-ch-pub-history-retry]')?.addEventListener('click', event => { event.currentTarget.disabled = true; serverPublicationUi.state = 'idle'; syncServerPublications(root, opts); });
+  body.querySelector('[data-ch-pub-campaign]')?.addEventListener('change', (event) => {
+    const state = readPublishForm(body);
+    if (state.campaignId && !campaignOptionsUi.campaigns.some((campaign) => campaign.id === state.campaignId)) {
+      event.currentTarget.value = "";
+      savePublishState({ ...state, campaignId: "", campaignName: "" });
+      notify("That campaign is no longer available. Refresh the saved campaign list.");
+    }
+  });
+  body.querySelector('[data-ch-pub-campaign-retry]')?.addEventListener('click', (event) => {
+    event.currentTarget.disabled = true;
+    campaignOptionsUi.state = "idle";
+    syncCampaignOptions(root, opts);
+    renderContentHub(root, opts);
+  });
   body.querySelectorAll('[data-ch-pub-resume]').forEach(button => button.addEventListener('click', () => { const native = drafts.find(row => row.id === button.dataset.chPubResume) || loadPublishDrafts().find(row => row.id === button.dataset.chPubResume); if (!native) return; savePublishState({ ...native }); chState.tab = nativePublishTab(); notify('Native draft restored. Its saved platforms and shared caption are unchanged.'); renderContentHub(root, opts); }));
   const safelyImportPublishFiles = files => { const scope = creatorScope(); return importPublishFiles(files).catch(error => { if (scope === creatorScope() && error.name !== "AbortError") notify(error.message || "Files could not be added."); }); };
   const importPublishFiles = async (files = []) => {

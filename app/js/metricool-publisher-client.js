@@ -6,7 +6,9 @@ const freeze = value => { if (value && typeof value === 'object') { for (const c
 const invalid = () => { throw new Error('The publishing response could not be verified. Check the connection again.'); };
 const text = (value, max = 300) => typeof value === 'string' && value.length <= max;
 export function canonicalPublisherDraft(draft) {
-  return structuredClone({ schemaVersion: draft.schemaVersion, id: draft.id, revision: draft.revision, createdAt: draft.createdAt, updatedAt: draft.updatedAt, shared: draft.shared, networks: draft.networks });
+  const campaignId = draft.campaignId || '';
+  if (campaignId && (typeof campaignId !== 'string' || campaignId.length > 180 || !/^[A-Za-z0-9_.:-]+$/.test(campaignId))) invalid();
+  return structuredClone({ schemaVersion: draft.schemaVersion, id: draft.id, revision: draft.revision, createdAt: draft.createdAt, updatedAt: draft.updatedAt, campaignId, shared: draft.shared, networks: draft.networks });
 }
 export function parseMetricoolPublisherStatus(raw, tenant) {
   const c = raw?.connection;
@@ -68,7 +70,7 @@ export function createMetricoolPublisherClient({ getTenant, getToken, getSession
     disconnect: expectedVersion => request('/disconnect', { expectedVersion }),
     saveDraft: (draftId, expectedRevision, draft) => request('/drafts', { draftId, expectedRevision, draft: canonicalPublisherDraft(draft) }),
     deleteDraft: (draftId, expectedRevision) => request('/drafts/delete', { draftId, expectedRevision }),
-    review: (expectedVersion, draft) => request('/review', { expectedVersion, draft }),
+    review: (expectedVersion, draft, campaignId = '') => request('/review', { expectedVersion, draft, campaign_id: campaignId || '' }),
     schedule: (expectedVersion, reviewId, digest, requestId) => request('/schedule', { expectedVersion, reviewId, digest, requestId }),
     assertAuthorization(result) {
       const url = new URL(result.authorizationUrl);

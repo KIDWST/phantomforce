@@ -13,6 +13,7 @@ import { CHICAGOSHOTS_TENANT_ID as tenantId } from "../src/business-workspaces/b
 import { createProjectBookingService } from "../src/business-workspaces/project-booking-service.js";
 import { createProjectBookingStore } from "../src/business-workspaces/project-booking-storage.js";
 import { createProjectHandoffService } from "../src/business-workspaces/project-handoff-service.js";
+import { createChicagoShotsCampaign } from "../src/phantom-ai/chicagoshots-campaign-store.js";
 import { addFinanceTransaction, setFinanceInvoiceMatch } from "../src/finance/finance-ledger-store.js";
 import { createInvoice, importInvoice, recordInvoiceIssued, setInvoiceStatus } from "../src/finance/invoice-store.js";
 
@@ -161,13 +162,16 @@ try {
     attachDatabaseSession(request, sessionFor(role, orgId, request.headers["x-fixture-org"] !== "unbound"));
   });
   const bookingRoot = join(root, "website-requests");
+  const campaignFile = join(root, "campaigns.json");
+  const campaign = await createChicagoShotsCampaign({ name: "Paid sports fixture", template: "sports",
+    targetOutcome: "Verify tracked paid work in fixture tests.", actor, root: campaignFile });
   const bookingSecret = randomBytes(64).toString("base64url");
   let bookingReady = true;
   let managerCurrent = true;
   let bookingReads = 0;
   const encryption = async () => ({ secret: bookingSecret, keyId: "synthetic-outcomes" });
   registerChicagoShotsProjectOutcomesRoutes(app, {
-    ...roots, now: () => asOf, bookingRoot,
+    ...roots, now: () => asOf, bookingRoot, campaignFile,
     bookingEncryption: async () => {
       bookingReads++;
       if (!bookingReady) throw new Error("PRIVATE_CUSTODY_FAILURE");
@@ -192,7 +196,7 @@ try {
       assert.equal(response.statusCode, 200);
       assert.equal(response.headers["cache-control"], "private, no-store");
       assert.deepEqual(response.json(), {
-        ok: true, tenant_id: tenantId, ...report, paidRequestSources: [{ source: "no-linked-request", jobs: 1 }],
+        ok: true, tenant_id: tenantId, ...report, paidRequestSources: [{ source: "no-linked-request", jobs: 1 }], paidCampaigns: [],
       });
       assert.doesNotMatch(response.body, /PRIVATE_|private@example|fixture-actor/);
       assert.ok(!response.body.includes(collected.id) && !response.body.includes(usd.id) && !response.body.includes(matched));
@@ -215,12 +219,13 @@ try {
       loadCurrentSession: async () => sessionFor("owner", tenantId),
       authorize: async () => true, admitWrite: async () => {},
     });
-    async function paidRequest(landingUrl: string) {
+    async function paidRequest(landingUrl: string, campaignTags: { campaignTag?: string; utmCampaign?: string } = {}) {
       const submitted = await requests.submit({
         idempotencyKey: "sample-" + randomUUID(), formId: form.formId, formVersion: form.version, formDigest: form.digest,
         answers: { project_type: "Sports or athlete", project_brief: "PRIVATE_REQUEST_BRIEF", name: "PRIVATE_REQUEST_NAME",
           email: "private@fixture.test" }, startedAt: requestTime - 10000, website: "",
-        attribution: { landingUrl, utmSource: "PRIVATE_SOURCE", utmCampaign: "PRIVATE_CAMPAIGN" },
+        attribution: { landingUrl, utmSource: "PRIVATE_SOURCE", utmCampaign: campaignTags.utmCampaign ?? "PRIVATE_CAMPAIGN",
+          campaignTag: campaignTags.campaignTag ?? "" },
       });
       const source = (await handoff.get(requestActor, submitted.submission.id)).source;
       const { plan } = await handoff.create(requestActor, submitted.submission.id, {
@@ -234,34 +239,50 @@ try {
       await pay((await issue(plan.id, 500)).id, 500, "USD", "2030-03-18");
       return plan;
     }
-    const linked = await paidRequest("https://www.chicagoshots.com/sports/basketball-coverage/index.html?details=PRIVATE_QUERY");
-    await paidRequest("https://chicagoshots.com/private-unknown-landing");
+    const linked = await paidRequest("https://www.chicagoshots.com/sports/basketball-coverage/index.html?details=PRIVATE_QUERY",
+      { campaignTag: campaign.attributionTag, utmCampaign: campaign.attributionTag });
+    await paidRequest("https://chicagoshots.com/private-unknown-landing",
+      { campaignTag: campaign.attributionTag, utmCampaign: "conflicting-campaign" });
+    await paidRequest("https://www.chicagoshots.com/sports/basketball-coverage/", { utmCampaign: campaign.attributionTag });
+    await paidRequest("https://www.chicagoshots.com/sports/basketball-coverage/", { utmCampaign: "cs-wedding-2026-09-26" });
     const scopedReport = () => app.inject({ method: "GET", url: route,
       headers: { "x-fixture-role": "owner", "x-phantomforce-business": tenantId } });
     const tagged = await scopedReport();
     assert.equal(tagged.statusCode, 200);
     assert.equal(tagged.headers["cache-control"], "private, no-store");
-    assert.deepEqual(tagged.json().paidWork, { jobs: 3, repeatClients: 0 });
+    assert.deepEqual(tagged.json().paidWork, { jobs: 5, repeatClients: 0 });
+    assert.deepEqual(tagged.json().paidCampaigns, [{ campaignId: campaign.id, name: campaign.name, jobs: 2 }]);
     assert.deepEqual(tagged.json().paidRequestSources.toSorted((a: { source: string }, b: { source: string }) => a.source.localeCompare(b.source)), [
-      { source: "/sports/basketball-coverage", jobs: 1 }, { source: "landing-unavailable", jobs: 1 },
+      { source: "/sports/basketball-coverage", jobs: 3 }, { source: "landing-unavailable", jobs: 1 },
       { source: "no-linked-request", jobs: 1 },
     ]);
     assert.doesNotMatch(tagged.body, /PRIVATE_|fixture-actor|private@fixture|private-unknown-landing|https:\/\//u);
     assert.ok(!tagged.body.includes(linked.id) && !tagged.body.includes(linked.projectRequestSource!.submissionId));
+
+    const savedCampaignFile = await readFile(campaignFile, "utf8");
+    const changedCampaignFile = JSON.parse(savedCampaignFile);
+    changedCampaignFile.campaigns[0].name = "PRIVATE_CHANGED_CAMPAIGN";
+    beforeSourceSend = () => writeFile(campaignFile, JSON.stringify(changedCampaignFile));
+    const changedCampaign = (await scopedReport()).json();
+    assert.deepEqual(changedCampaign.paidWork, { jobs: 5, repeatClients: 0 });
+    assert.equal(changedCampaign.paidCampaigns, null, "A campaign journal change during response sending invalidates its attribution summary.");
+    await writeFile(campaignFile, savedCampaignFile);
 
     const beforeUnavailable = await Promise.all(files.map(file => readFile(file, "utf8")));
     const changedPlan = JSON.parse(beforeUnavailable[0]);
     changedPlan.records.find((record: { id: string }) => record.id === linked.id).title = "PRIVATE_CHANGED_PLAN";
     beforeSourceSend = () => writeFile(projectsPath, JSON.stringify(changedPlan));
     const lateChange = (await scopedReport()).json();
-    assert.deepEqual(lateChange.paidWork, { jobs: 3, repeatClients: 0 });
+    assert.deepEqual(lateChange.paidWork, { jobs: 5, repeatClients: 0 });
     assert.equal(lateChange.paidRequestSources, null);
+    assert.equal(lateChange.paidCampaigns, null);
     await writeFile(projectsPath, beforeUnavailable[0]);
 
     bookingReady = false;
     const offline = (await scopedReport()).json();
-    assert.deepEqual(offline.paidWork, { jobs: 3, repeatClients: 0 });
+    assert.deepEqual(offline.paidWork, { jobs: 5, repeatClients: 0 });
     assert.equal(offline.paidRequestSources, null);
+    assert.equal(offline.paidCampaigns, null);
     bookingReady = true;
     managerCurrent = false;
     const revoked = await scopedReport();
@@ -273,8 +294,9 @@ try {
     conflicted.records.find((record: { id: string }) => record.id === linked.id).projectRequestSource.contentHash = "0".repeat(64);
     await writeFile(projectsPath, JSON.stringify(conflicted));
     const mismatch = (await scopedReport()).json();
-    assert.deepEqual(mismatch.paidWork, { jobs: 3, repeatClients: 0 });
+    assert.deepEqual(mismatch.paidWork, { jobs: 5, repeatClients: 0 });
     assert.equal(mismatch.paidRequestSources, null);
+    assert.equal(mismatch.paidCampaigns, null);
     await Promise.all(files.map((file, i) => writeFile(file, before[i])));
   } finally {
     await app.close();

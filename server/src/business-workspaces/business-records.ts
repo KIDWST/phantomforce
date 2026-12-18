@@ -11,6 +11,22 @@ import { CHICAGOSHOTS_TENANT_ID, businessError, businessProfile, validBusinessTe
 export const CHICAGOSHOTS_PROJECT_STAGES = ["draft", "briefing", "production", "editing", "review", "complete"] as const;
 export const CHICAGOSHOTS_DELIVERY_STAGES = ["draft", "preparing", "review", "ready", "complete"] as const;
 
+const BusinessRecordMetadata = z.object({
+  quantity: z.number().int().min(0).max(1_000_000).optional(),
+  channel: z.string().max(120).optional(),
+  rightsStatus: z.enum(["original", "pending", "authorized", "not-required", "unconfirmed"]).optional(),
+  rightsReference: z.string().max(500).optional(),
+  templateId: z.string().max(120).optional(),
+  checklist: z.array(z.string().max(400)).max(40).optional(),
+  approvalReference: z.string().max(180).optional(),
+  isFreebie: z.boolean().optional(),
+  assetTag: z.string().max(120).optional(),
+  location: z.string().max(180).optional(),
+  checkoutTo: z.string().max(180).optional(),
+  gearCategory: z.enum(["pc", "film", "lighting", "audio", "rigging", "power-media", "props", "other", "uncategorized"]).optional(),
+  gearQuantity: z.number().int().min(0).max(1_000_000).nullable().optional(),
+}).strict();
+
 const BusinessRecordDetails = z.object({
   kind: z.enum(["project", "automation", "shoot", "edit", "delivery", "social", "gear", "order", "product", "campaign", "licensing", "template"]),
   title: z.string().trim().min(1).max(180),
@@ -18,21 +34,7 @@ const BusinessRecordDetails = z.object({
   customer: z.string().trim().max(180).optional().default(""),
   due: z.string().trim().max(40).optional().default(""),
   notes: z.string().trim().max(6000).optional().default(""),
-  metadata: z.object({
-    quantity: z.number().int().min(0).max(1_000_000).optional(),
-    channel: z.string().max(120).optional(),
-    rightsStatus: z.enum(["original", "pending", "authorized", "not-required", "unconfirmed"]).optional(),
-    rightsReference: z.string().max(500).optional(),
-    templateId: z.string().max(120).optional(),
-    checklist: z.array(z.string().max(400)).max(40).optional(),
-    approvalReference: z.string().max(180).optional(),
-    isFreebie: z.boolean().optional(),
-    assetTag: z.string().max(120).optional(),
-    location: z.string().max(180).optional(),
-    checkoutTo: z.string().max(180).optional(),
-    gearCategory: z.enum(["pc", "film", "lighting", "audio", "rigging", "power-media", "props", "other", "uncategorized"]).optional(),
-    gearQuantity: z.number().int().min(0).max(1_000_000).nullable().optional(),
-  }).strict().optional().default({}),
+  metadata: BusinessRecordMetadata.optional().default({}),
 }).strict();
 export const BusinessRecordInput = BusinessRecordDetails.extend({
   clientContactId: z.string().uuid().nullable().optional(),
@@ -43,7 +45,17 @@ export const BusinessRecordInput = BusinessRecordDetails.extend({
 const BusinessRecordCreate = BusinessRecordInput.extend({
   requestId: z.string().uuid().transform(value => value.toLowerCase()).optional(),
 });
-export const BusinessRecordPatch = BusinessRecordInput.omit({ kind: true }).partial().extend({
+export const BusinessRecordPatch = z.object({
+  title: z.string().trim().min(1).max(180).optional(),
+  status: z.string().trim().max(60).optional(),
+  customer: z.string().trim().max(180).optional(),
+  due: z.string().trim().max(40).optional(),
+  notes: z.string().trim().max(6000).optional(),
+  metadata: BusinessRecordMetadata.optional(),
+  clientContactId: z.string().uuid().nullable().optional(),
+  completedOn: z.string().date().nullable().optional(),
+  projectId: z.string().uuid().optional(),
+  deliveredOn: z.string().date().optional(),
   expectedVersion: z.number().int().positive().optional(),
 }).strict();
 export type BusinessRecord = z.infer<typeof BusinessRecordInput> & {

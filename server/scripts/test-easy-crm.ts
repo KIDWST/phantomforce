@@ -177,7 +177,10 @@ const patch = await api(`/orgs/${primary.orgId}/crm/contacts/${contactId}`, {
   token: primary.token,
   body: { status: "follow-up", phone: "555-9999", lastTouchAt: new Date().toISOString() },
 });
-check("contact patch updates pipeline fields", patch.status === 200 && patch.json.contact?.status === "follow-up" && patch.json.contact?.phone === "555-9999", JSON.stringify(patch.json));
+check("contact patch updates pipeline fields without resetting omitted profile data", patch.status === 200
+  && patch.json.contact?.status === "follow-up" && patch.json.contact?.phone === "555-9999"
+  && patch.json.contact?.organization === "Neon Studio" && patch.json.contact?.email === "tak@example.test"
+  && patch.json.contact?.value === 1500 && patch.json.contact?.socials?.instagram === "tak", JSON.stringify(patch.json));
 
 const secondary = await provisionAndLogin("crmsecondary");
 const isolatedList = await api(`/orgs/${secondary.orgId}/crm`, { token: secondary.token });

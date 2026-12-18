@@ -49,6 +49,23 @@ function checkedPaidRequestSources(raw, jobs) {
   return remaining === 0 ? rows : null;
 }
 
+export function checkedPaidCampaigns(raw, jobs) {
+  if (!Number.isSafeInteger(jobs) || jobs < 0 || !Array.isArray(raw) || raw.length > 100) return null;
+  const seen = new Set();
+  const rows = [];
+  let remaining = jobs;
+  for (const item of raw) {
+    if (typeof item?.campaignId !== "string" || !item.campaignId || item.campaignId.length > 180 ||
+        /[\x00-\x1f\x7f]/u.test(item.campaignId) || typeof item.name !== "string" || !item.name.trim() ||
+        item.name.length > 200 || !Number.isSafeInteger(item.jobs) || item.jobs <= 0 || item.jobs > remaining ||
+        seen.has(item.campaignId)) return null;
+    seen.add(item.campaignId);
+    rows.push({ name: item.name.trim(), jobs: item.jobs });
+    remaining -= item.jobs;
+  }
+  return rows;
+}
+
 function checkedReport(raw, days) {
   const invalid = () => new Error("Saved project outcomes are unavailable.");
   if (raw?.ok !== true || raw.tenant_id !== chicagoShots || raw.days !== days) throw invalid();
@@ -73,7 +90,12 @@ function checkedReport(raw, days) {
   const paidWork = paid && validCount(paid.jobs) && validCount(paid.repeatClients) && paid.repeatClients <= paid.jobs
     ? paid : null;
   const paidRequestSources = checkedPaidRequestSources(raw.paidRequestSources, paidWork?.jobs);
-  return { from, to, counts, paidWork, paidRequestSources };
+  const paidCampaigns = checkedPaidCampaigns(raw.paidCampaigns, paidWork?.jobs);
+  return { from, to, counts, paidWork, paidRequestSources, paidCampaigns };
+}
+
+function escapeHtml(value) {
+  return String(value).replace(/[&<>"']/gu, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 }
 
 function metricMarkup(key, label, count) {
@@ -106,7 +128,18 @@ function paidRequestSourcesMarkup(rows) {
   </section>`;
 }
 
-function reportMarkup({ from, to, counts, paidWork, paidRequestSources }) {
+export function paidCampaignsMarkup(rows) {
+  return `<section class="cs-project-outcomes-cohort" data-cs-paid-campaigns aria-labelledby="cs-paid-campaigns-title">
+    <h3 id="cs-paid-campaigns-title">Paid jobs with a tracked campaign</h3>
+    ${rows === null ? '<p class="cs-job-finance-status">Saved campaign attribution is unavailable.</p>'
+      : rows.length ? `<dl class="cs-project-outcomes-counts">${rows.map(({ name, jobs }) =>
+        `<div data-cs-paid-campaign><dt>${escapeHtml(name)}</dt><dd>${formatCount.format(jobs)}</dd></div>`).join("")}</dl>`
+        : '<p class="cs-job-finance-status">No paid jobs matched a current saved campaign tag.</p>'}
+    <p class="cs-job-finance-status">Counts require an exact campaign tag on the original linked website request; this is tracked attribution, not proof of causation.</p>
+  </section>`;
+}
+
+function reportMarkup({ from, to, counts, paidWork, paidRequestSources, paidCampaigns }) {
   return `<p class="cs-job-finance-status" data-cs-outcomes-range>
     <time datetime="${from.toISOString().slice(0, 10)}">${dateLabel.format(from)}</time>
     to <time datetime="${to.toISOString().slice(0, 10)}">${dateLabel.format(to)}</time> · Chicago
@@ -116,7 +149,7 @@ function reportMarkup({ from, to, counts, paidWork, paidRequestSources }) {
     ${metricMarkup("repeatPaidClients", "Repeat paying clients", paidWork?.repeatClients ?? null)}
   </dl>
   <p class="cs-job-finance-status">Jobs count once they’re completed, delivered, and all issued invoices are paid. Repeat clients also have a qualifying job on an earlier date.</p>
-  ${paidWork?.jobs > 0 ? paidRequestSourcesMarkup(paidRequestSources) : ""}
+  ${paidWork?.jobs > 0 ? paidRequestSourcesMarkup(paidRequestSources) + paidCampaignsMarkup(paidCampaigns) : ""}
   <div class="cs-project-outcomes-cohort">
     <h3>Projects recorded in PhantomForce</h3>
     ${recordedProjectMarkup(counts)}

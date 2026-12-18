@@ -43,7 +43,7 @@ export function defaultProjectDefinition(): ProjectFormDefinition {
   ] });
 }
 const answer = z.union([z.string().max(6000), z.number().finite(), z.boolean(), z.array(projectLine(180)).max(60)]);
-export const ProjectAnswersSchema = z.record(answer).refine(v => Object.keys(v).length <= 40 && Buffer.byteLength(JSON.stringify(v)) <= 65536);
+export const ProjectAnswersSchema = z.record(z.string(), answer).refine(v => Object.keys(v).length <= 40 && Buffer.byteLength(JSON.stringify(v)) <= 65536);
 export type ProjectAnswers = z.infer<typeof ProjectAnswersSchema>;
 export const ProjectSportsCoverageSchema = z.enum(["single-game", "multi-date"]);
 type ProjectSportsCoverage = z.infer<typeof ProjectSportsCoverageSchema>;

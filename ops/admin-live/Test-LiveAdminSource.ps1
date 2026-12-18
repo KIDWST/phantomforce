@@ -272,16 +272,18 @@ foreach ($wt in $worktrees) {
   $path = [string]$wt.Path
   if (-not (Test-Path -LiteralPath (Join-Path $path ".git"))) { continue }
   $resolvedWorktree = (Resolve-Path -LiteralPath $path).Path
-  Push-Location $path
   try {
-    $wtAhead = (& git.exe rev-list --count origin/main..HEAD 2>$null)
-    $wtBehind = (& git.exe rev-list --count HEAD..origin/main 2>$null)
-    $wtDirty = (& git.exe status --porcelain)
+    $wtAhead = (& git.exe -C $resolvedWorktree rev-list --count origin/main..HEAD 2>$null)
+    if ($LASTEXITCODE -ne 0) { throw "Worktree Git metadata is unavailable." }
+    $wtBehind = (& git.exe -C $resolvedWorktree rev-list --count HEAD..origin/main 2>$null)
+    if ($LASTEXITCODE -ne 0) { throw "Worktree Git metadata is unavailable." }
+    $wtDirty = (& git.exe -C $resolvedWorktree status --porcelain)
+    if ($LASTEXITCODE -ne 0) { throw "Worktree Git metadata is unavailable." }
     if ($resolvedWorktree -ne $RepoRoot -and (($wtAhead -and [int]$wtAhead -gt 0) -or ($wtBehind -and [int]$wtBehind -gt 20) -or $wtDirty)) {
       $states.Add((Result "WARN" "$path [$($wt.Branch)] ahead $wtAhead / behind $wtBehind / dirty $(if ($wtDirty) { "yes" } else { "no" })"))
     }
-  } finally {
-    Pop-Location
+  } catch {
+    $states.Add((Result "WARN" "$path [$($wt.Branch)] could not be inspected; stale Git metadata."))
   }
 }
 

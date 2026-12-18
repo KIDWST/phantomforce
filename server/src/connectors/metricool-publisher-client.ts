@@ -122,7 +122,7 @@ function semantic(name: string): MetricoolPublisherSemantic | undefined {
   const key = name.replace(/^metricool\./u, "").replace(/[ _-]/gu, "").toLowerCase();
   if (["getbrands", "getbrandsettings"].includes(key)) return "brands";
   if (key === "createscheduledpost") return "schedule";
-  if (key === "getscheduledposts") return "scheduled";
+  if (["getscheduledposts", "getscheduleposts"].includes(key)) return "scheduled";
   return undefined;
 }
 
@@ -282,7 +282,7 @@ export function createMetricoolPublisherMcpClient(options: MetricoolPublisherMcp
             // unsafe or malformed hints still fail closed.
             if (item.annotations !== undefined) {
               const hints = item.annotations;
-              if (!object(hints) || kind !== "schedule" && hints.readOnlyHint === false || kind === "schedule" && hints.readOnlyHint === true || hints.destructiveHint === true || ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"].some(key => hints[key] !== undefined && typeof hints[key] !== "boolean")) continue;
+              if (!object(hints) || ["brands", "scheduled"].includes(kind) && hints.readOnlyHint === false || kind === "schedule" && hints.readOnlyHint === true || hints.destructiveHint === true || ["readOnlyHint", "destructiveHint", "idempotentHint", "openWorldHint"].some(key => hints[key] !== undefined && typeof hints[key] !== "boolean")) continue;
             }
             const schema = jsonCopy(item.inputSchema, 32768); if (!validSchema(schema) || schema.type !== "object") continue;
             const output = item.outputSchema === undefined ? undefined : jsonCopy(item.outputSchema, 32768); if (output !== undefined && !validSchema(output)) continue;

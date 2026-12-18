@@ -47,7 +47,12 @@ try {
   const changed = await a.update("guests", id, { expectedDefinitionDigest: digest, expectedVersion: 1, values: { guest_name: "Updated guest", manual_check: false, notes: "Edited private note" } }); equal(changed.record.version, 2);
   await assert.rejects(a.update("guests", id, { expectedDefinitionDigest: digest, expectedVersion: 1, title: "Stale replacement" }), (error: { status: number }) => error.status === 409); checks++;
   equal((await a.get("guests", id)).record.values.notes, "Edited private note", "A stale edit cannot overwrite actual saved values");
-  const themed = await publishConfigurationChange({ tenantId: A, actor: userId, root, expectedVersion: publication.configuration.version, entitlements, summary: "Theme only", patch: { theme: { primary: "#713ce1" } } });
+  const customTheme = await publishConfigurationChange({ tenantId: A, actor: userId, root, expectedVersion: publication.configuration.version, entitlements,
+    summary: "Preserve unrelated theme fields", patch: { theme: { secondary: "#123456", font: "Inter" } } });
+  const themed = await publishConfigurationChange({ tenantId: A, actor: userId, root, expectedVersion: customTheme.configuration.version, entitlements,
+    summary: "Theme only", patch: { theme: { primary: "#713ce1" } } });
+  equal(themed.configuration.theme.secondary, "#123456", "A primary-color edit preserves the current secondary color");
+  equal(themed.configuration.theme.font, "Inter", "A primary-color edit preserves the current font");
   equal((await a.types()).types.find((row: { objectId: string }) => row.objectId === "guests").definitionDigest, digest, "Unrelated theme publication preserves the definition digest");
   const objects = themed.configuration.customObjects.map(object => object.id === "guests" ? { ...object, pluralLabel: "Guest records", fields: [...object.fields, { id: "topic", label: "Topic", type: "short_text" as const, required: false, options: [], readOnly: false }] } : object);
   await publishConfigurationChange({ tenantId: A, actor: userId, root, expectedVersion: themed.configuration.version, entitlements, summary: "Compatible field", patch: { customObjects: objects } });

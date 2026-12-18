@@ -11,7 +11,7 @@ const digest = z.string().regex(/^[a-f0-9]{64}$/u), text = z.string().max(16384)
 export const LegacyConnectionInputSchema = z.object({
   provider: z.string().min(1).max(256), accountId: text.optional(), accountName: text.optional(), accountHandle: text.optional(),
   accessToken: text.optional(), refreshToken: text.optional(), expiresAt: timestamp.optional(), refreshExpiresAt: timestamp.optional(), pageId: text.optional(), pageName: text.optional(), businessAccountId: text.optional(),
-  scopes: z.array(z.string().max(2048)).max(100).optional(), metadata: z.record(z.union([z.string().max(16384), z.number().finite(), z.boolean(), z.null()])).refine(value => Object.keys(value).length <= 100).optional(),
+  scopes: z.array(z.string().max(2048)).max(100).optional(), metadata: z.record(z.string(), z.union([z.string().max(16384), z.number().finite(), z.boolean(), z.null()])).refine(value => Object.keys(value).length <= 100).optional(),
 }).strict();
 export const StoredSocialConnectionSchema = LegacyConnectionInputSchema.extend({
   platform: SocialPlatformSchema, connectedAt: timestamp, updatedAt: timestamp, incarnation: SocialOpaqueIdSchema, revision: z.number().int().positive().safe(),
@@ -23,7 +23,7 @@ export type StoredConnection = z.infer<typeof StoredSocialConnectionSchema>;
 export const SocialAppSnapshotSchema = z.object({
   platform: SocialPlatformSchema, protocol: z.string().min(1).max(128), clientId: z.string().min(1).max(4096), clientSecret: text.optional(),
   redirectUri: z.string().url().max(4096), scopes: z.array(z.string().min(1).max(2048)).max(100), configurationDigest: digest,
-  extra: z.record(z.string().max(16384)).refine(value => Object.keys(value).length <= 30).optional(),
+  extra: z.record(z.string(), z.string().max(16384)).refine(value => Object.keys(value).length <= 30).optional(),
 }).strict();
 export type SocialAppSnapshot = z.infer<typeof SocialAppSnapshotSchema>;
 export const canonicalSocialJson = (value: unknown): string => Array.isArray(value) ? "[" + value.map(item => item === undefined ? "null" : canonicalSocialJson(item)).join(",") + "]" : value && typeof value === "object" ? "{" + Object.entries(value).filter(([, item]) => item !== undefined).sort(([a], [b]) => a.localeCompare(b)).map(([key, item]) => JSON.stringify(key) + ":" + canonicalSocialJson(item)).join(",") + "}" : JSON.stringify(value);

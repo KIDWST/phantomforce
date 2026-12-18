@@ -44,6 +44,7 @@ export async function persistContentPublication(draft) {
       status,
       channels: draft.platforms,
       caption: draft.caption,
+      campaign_id: draft.campaignId || "",
       source_asset_id: draft.serverSourceAssetId || (String(draft.sourceKey || "").startsWith("asset:") ? String(draft.sourceKey).slice(6) : ""),
       thumbnail_asset_id: draft.serverThumbnailAssetId || (String(draft.thumbnailKey || "").startsWith("asset:") ? String(draft.thumbnailKey).slice(6) : ""),
       post_type: draft.postType || "auto",
@@ -56,6 +57,28 @@ export async function persistContentPublication(draft) {
   if (payload?.tenant_id && payload.tenant_id !== tenant) throw new Error("The publication belongs to another business.");
   if (!response.ok || !payload?.ok) throw publicationError(payload, `publication_http_${response.status}`);
   return payload.publication;
+}
+
+export async function listChicagoShotsCampaignOptions() {
+  const tenant = currentTenantId(), identity = session.token();
+  if (tenant !== "client-chicagoshots") return [];
+  const current = session.get?.() || {};
+  const sessionId = current.sessionId || current.id || "";
+  const response = await fetch("/phantom-ai/ops/chicagoshots/campaign-options", {
+    headers: {
+      ...authHeaders(),
+      "x-phantomforce-business": tenant,
+      ...(sessionId ? { "x-phantomforce-session": sessionId } : {}),
+    },
+    cache: "no-store",
+    referrerPolicy: "no-referrer",
+    signal: AbortSignal.timeout(12_000),
+  });
+  const payload = await response.json().catch(() => null);
+  if (tenant !== currentTenantId() || identity !== session.token()) throw new Error("The business changed. Reopen the publisher.");
+  if (payload?.tenant_id && payload.tenant_id !== tenant) throw new Error("Campaigns belong to another business.");
+  if (!response.ok || !payload?.ok || !Array.isArray(payload.campaigns)) throw new Error(payload?.error || `campaign_options_http_${response.status}`);
+  return payload.campaigns.filter((campaign) => typeof campaign?.id === "string" && typeof campaign?.name === "string");
 }
 
 export async function fetchContentPublishingStatus() {

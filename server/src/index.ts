@@ -1213,7 +1213,7 @@ const workspaceWebsiteAnalytics = createWorkspaceWebsiteAnalytics();
 registerAnalyticsSourceRoutes(app, { additionalAdaptersFactory: actor => [...nativeYouTubeProjections.analyticsAdaptersFactory(actor), ...workspaceIntakeProjections.analyticsAdaptersFactory(actor), ...chicagoShotsWebsiteAnalytics.analyticsAdaptersFactory(actor), ...workspaceWebsiteAnalytics.analyticsAdaptersFactory(actor), ...nativeFacebookProjections.analyticsAdaptersFactory(actor), ...nativeInstagramProjections.analyticsAdaptersFactory(actor), createCustomRecordAnalyticsAdapter(actor, { authorize: createCustomRecordAuthority(actor) })] });
 registerNativeGmailRoutes(app, { runtime: nativeGmailService.runtime });
 registerMetricoolAnalyticsRoutes(app);
-registerMetricoolPublisherRoutes(app);
+registerMetricoolPublisherRoutes(app, { validateSavedCampaign: async campaignId => (await listChicagoShotsCampaigns()).some(campaign => campaign.id === campaignId && campaign.provenance === "saved_plan") });
 registerNativeYouTubeRoutes(app, { runtime: () => nativeGmailService.youtubeRuntime() });
 registerQuickBookingRoutes(app);
 registerProjectBookingRoutes(app);
@@ -1508,7 +1508,7 @@ const BrainEventSchema = z.object({
   importance: z.enum(["low", "medium", "high"]).optional(),
   safeForMemory: z.boolean().optional(),
   source: z.string().trim().max(80).optional(),
-  metadata: z.record(z.unknown()).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
 });
 
 type PhantomCutBridgeResult =
@@ -4028,7 +4028,7 @@ const CrmSettingsSchema = z.object({
   dailyPullTarget: z.number().int().min(1).max(2000).default(5),
   sourceMode: z.string().trim().min(1).max(60).default("manual"),
   notes: z.string().trim().max(1000).optional().default(""),
-  brain: z.record(z.unknown()).optional(),
+  brain: z.record(z.string(), z.unknown()).optional(),
 });
 
 const CrmContactSchema = z.object({
@@ -4044,7 +4044,7 @@ const CrmContactSchema = z.object({
   source: z.string().trim().max(160).optional().default("Manual CRM"),
   website: z.string().trim().max(400).optional().default(""),
   avatarUrl: z.string().trim().max(800).optional().default(""),
-  socials: z.record(z.string().trim().max(300)).optional().default({}),
+  socials: z.record(z.string(), z.string().trim().max(300)).optional().default({}),
   tags: z.array(z.string().trim().min(1).max(60)).max(30).optional().default([]),
   fitScore: z.number().int().min(0).max(100).nullable().optional(),
   qualification: z.array(z.string().trim().min(1).max(240)).max(20).optional().default([]),
@@ -4054,7 +4054,28 @@ const CrmContactSchema = z.object({
   lastTouchAt: z.string().datetime().nullable().optional(),
 });
 
-const CrmContactPatchSchema = CrmContactSchema.partial();
+const CrmContactPatchSchema = z.object({
+  name: z.string().trim().min(1).max(160).optional(),
+  organization: z.string().trim().max(180).optional(),
+  email: z.string().trim().email().max(200).or(z.literal("")).optional(),
+  phone: z.string().trim().max(80).optional(),
+  status: z.enum(["new", "follow-up", "proposal", "won", "lost"]).optional(),
+  type: z.string().trim().max(60).optional(),
+  value: z.number().int().min(0).max(100000000).optional(),
+  nextStep: z.string().trim().max(600).optional(),
+  notes: z.string().trim().max(4000).optional(),
+  source: z.string().trim().max(160).optional(),
+  website: z.string().trim().max(400).optional(),
+  avatarUrl: z.string().trim().max(800).optional(),
+  socials: z.record(z.string(), z.string().trim().max(300)).optional(),
+  tags: z.array(z.string().trim().min(1).max(60)).max(30).optional(),
+  fitScore: z.number().int().min(0).max(100).nullable().optional(),
+  qualification: z.array(z.string().trim().min(1).max(240)).max(20).optional(),
+  outreach: z.string().trim().max(1200).optional(),
+  crmStage: z.string().trim().max(80).optional(),
+  dueAt: z.string().datetime().nullable().optional(),
+  lastTouchAt: z.string().datetime().nullable().optional(),
+});
 const CrmMergeSchema = z.object({
   sourceContactId: z.string().trim().min(1).max(120),
   targetContactId: z.string().trim().min(1).max(120),
@@ -10165,6 +10186,13 @@ app.get("/phantom-ai/ops/chicagoshots/studio", {onSend:async(request,reply,paylo
       counts[publication.status] = (counts[publication.status] || 0) + 1;
       return counts;
     }, {});
+    const publicationsByCampaign = new Map<string, typeof publications>();
+    for (const publication of publications) {
+      if (!publication.campaignId) continue;
+      const rows = publicationsByCampaign.get(publication.campaignId) || [];
+      rows.push(publication);
+      publicationsByCampaign.set(publication.campaignId, rows);
+    }
     let providers:ReturnType<typeof getCustomerSocialConnectionStatus>["providers"]=[],socialFence:LegacySocialResponseFence|undefined;
     let socialAvailable=true;
     try {const social=await legacySocialService.status(studioActor);providers=social.social_connections.providers.flatMap(provider=>provider.accounts);socialFence=legacySocialService.prepareViewFence(studioActor,social);}
@@ -10232,6 +10260,7 @@ app.get("/phantom-ai/ops/chicagoshots/studio", {onSend:async(request,reply,paylo
       },
       campaigns: campaigns.map((campaign) => {
         const attributedInquiries = inquiries.filter((inquiry) => inquiry.attribution?.campaignId === campaign.id);
+        const attributedPublications = publicationsByCampaign.get(campaign.id) || [];
         return {
           ...campaign,
           outcomes: {
@@ -10239,6 +10268,13 @@ app.get("/phantom-ai/ops/chicagoshots/studio", {onSend:async(request,reply,paylo
             inquiries_total: attributedInquiries.length,
             new_inquiries: attributedInquiries.filter((inquiry) => inquiry.status === "new").length,
             booked_inquiries: attributedInquiries.filter((inquiry) => inquiry.status === "booked").length,
+            social_publications: {
+              verified_posts: attributedPublications.filter((publication) => publication.channelResults.some((result) => result.status === "published")).length,
+              scheduled_posts: attributedPublications.filter((publication) => publication.status === "scheduled").length,
+              manual_records: attributedPublications.filter((publication) => publication.status === "manual_record").length,
+              attention_posts: attributedPublications.filter((publication) => ["partial", "failed", "blocked"].includes(publication.status)).length,
+              drafts: attributedPublications.filter((publication) => ["draft", "approval_required", "publishing"].includes(publication.status)).length,
+            },
           },
         };
       }),
@@ -10259,6 +10295,24 @@ app.get("/phantom-ai/ops/chicagoshots/studio", {onSend:async(request,reply,paylo
       external_publish: false,
       source_crm_mutated: false,
     });
+  }
+});
+
+app.get("/phantom-ai/ops/chicagoshots/campaign-options", async (request, reply) => {
+  const session = requireClientWorkspaceView(request, reply, CHICAGOSHOTS_WORKSPACE_ID);
+  if (!session) return reply;
+  reply.header("cache-control", "private, no-store");
+  try {
+    const campaigns = await listChicagoShotsCampaigns();
+    return {
+      ok: true,
+      tenant_id: CHICAGOSHOTS_WORKSPACE_ID,
+      campaigns: campaigns
+        .filter((campaign) => campaign.provenance === "saved_plan")
+        .map(({ id, name, attributionTag }) => ({ id, name, attributionTag })),
+    };
+  } catch {
+    return reply.code(503).send({ ok: false, error: "ChicagoShots campaigns could not be loaded." });
   }
 });
 
@@ -11710,7 +11764,7 @@ const ScheduledTaskActionSchema = z.union([
     url: z.string().min(1).max(500),
     method: z.enum(["GET", "POST", "PUT", "PATCH", "DELETE"]).optional(),
     body: z.unknown().optional(),
-    headers: z.record(z.string()).optional(),
+    headers: z.record(z.string(), z.string()).optional(),
   }),
   z.object({ type: z.literal("noop"), note: z.string().max(300).optional() }),
 ]);
@@ -12534,7 +12588,7 @@ const MediaGenerationCreateSchema = z.object({
   prompt: z.string().trim().min(1).max(2_000),
   provider: z.string().trim().max(100).optional().default("unassigned"),
   model: z.string().trim().max(160).optional().default(""),
-  parameters: z.record(z.unknown()).optional().default({}),
+  parameters: z.record(z.string(), z.unknown()).optional().default({}),
   reference_asset_ids: z.array(z.string().trim().min(1).max(120)).max(12).optional().default([]),
 });
 const MediaGenerationTransitionSchema = z.object({
@@ -12556,7 +12610,7 @@ const ProductionCoreCommandSchema = z.object({
   correlation_id: z.string().trim().min(1).max(180),
   expected_revision: z.number().int().positive().optional(),
   invocation_source: z.enum(["human", "phantom", "system"]).optional().default("human"),
-  payload: z.record(z.unknown()).optional().default({}),
+  payload: z.record(z.string(), z.unknown()).optional().default({}),
 });
 const ProductionCoreQuerySchema = z.object({
   tenant_id: z.string().trim().max(80).optional(),
@@ -12570,7 +12624,7 @@ const ProductionCoreWebhookSchema = z.object({
   sequence: z.number().int().nonnegative(),
   event_type: z.enum(["publication.succeeded", "publication.failed"]),
   correlation_id: z.string().trim().min(1).max(180),
-  payload: z.record(z.unknown()).optional().default({}),
+  payload: z.record(z.string(), z.unknown()).optional().default({}),
 });
 
 function productionCoreEnvelope(session: AccessSession, tenantId: string, input: z.infer<typeof ProductionCoreCommandSchema>): ProductionCommandEnvelope {
@@ -12721,6 +12775,7 @@ const ContentPublicationCreateSchema = z.object({
   status: z.enum(["draft", "scheduled", "approval_required", "manual_record"]).default("draft"),
   channels: z.array(z.string().trim().min(1).max(80)).min(1).max(12),
   caption: z.string().max(8_000).optional().default(""),
+  campaign_id: z.string().trim().max(180).optional().default(""),
   source_asset_id: z.string().trim().max(140).optional().default(""),
   thumbnail_asset_id: z.string().trim().max(140).optional().default(""),
   post_type: z.string().trim().max(80).optional().default("auto"),
@@ -12755,6 +12810,14 @@ app.post("/api/content-publications", async (request, reply) => {
   const parsed = ContentPublicationCreateSchema.safeParse(request.body ?? {});
   if (!parsed.success) return reply.code(400).send({ ok: false, error: parsed.error.flatten() });
   const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
+  const campaignId = parsed.data.campaign_id || "";
+  if (campaignId) {
+    if (tenantId !== CHICAGOSHOTS_WORKSPACE_ID) return reply.code(400).send({ ok: false, error: "Campaign links are only available in the ChicagoShots workspace." });
+    const campaigns = await listChicagoShotsCampaigns();
+    if (!campaigns.some((campaign) => campaign.id === campaignId && campaign.provenance === "saved_plan")) {
+      return reply.code(400).send({ ok: false, error: "Choose a current saved ChicagoShots campaign." });
+    }
+  }
   try {
     const result = await createContentPublication({
       tenantId,
@@ -12764,6 +12827,7 @@ app.post("/api/content-publications", async (request, reply) => {
         status: parsed.data.status,
         channels: parsed.data.channels,
         caption: parsed.data.caption,
+        campaignId,
         sourceAssetId: parsed.data.source_asset_id,
         thumbnailAssetId: parsed.data.thumbnail_asset_id,
         postType: parsed.data.post_type,

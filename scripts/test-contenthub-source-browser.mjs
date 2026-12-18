@@ -10,11 +10,13 @@ const build = readFileSync(path.join(root, 'app/js/contenthub.js'), 'utf8').matc
 const html=`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app/phantom.css"><link rel="stylesheet" href="/app/creator-studio.css"><link rel="stylesheet" href="/app/content-drafts.css"><main id="content"></main><script type="module">
 import{renderContentHub}from'/app/js/contenthub.js?v=${build}';import{ctx,session,workspaceStorageGetItem,workspaceStorageSetItem}from'/app/js/store.js?v=${build}';import{createContentDraft}from'/app/js/content-draft-variants.js?v=${build}';
 const originalFetch=window.fetch.bind(window),tenant='client-chicagoshots',image='data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
-window.qa={checks:[],requests:[],mode:'offline',deniedRead:false};const check=(value,label)=>{if(!value)throw Error(label);qa.checks.push(label);},q=s=>document.querySelector(s),wait=ms=>new Promise(resolve=>setTimeout(resolve,ms)),until=async(fn,label)=>{for(let i=0;i<150;i++){if(fn())return;await wait(20);}throw Error(label);};
+window.qa={checks:[],requests:[],publicationWrites:[],mode:'offline',deniedRead:false};const check=(value,label)=>{if(!value)throw Error(label);qa.checks.push(label);},q=s=>document.querySelector(s),wait=ms=>new Promise(resolve=>setTimeout(resolve,ms)),until=async(fn,label)=>{for(let i=0;i<150;i++){if(fn())return;await wait(20);}throw Error(label);};
 const row={id:'synthetic-original',owner_scope:tenant,original_name:'Actual saved source.png',mime_type:'image/png',version:1,created_at:'2026-12-07T10:00:00Z'};
 window.fetch=async(url,init={})=>{const target=String(url);if(!target.startsWith('/'))return originalFetch(url,init);qa.requests.push({url:target,method:init.method||'GET'});
  if(target.startsWith('/phantom-ai/content/assets')){if(qa.mode==='offline')return new Response('source offline',{status:503});if(qa.mode==='denied')return{ok:false,status:403,body:{cancel(){return Promise.resolve();}},json(){qa.deniedRead=true;return new Promise(()=>{});}};return Response.json({ok:true,tenant_id:tenant,...(target.includes('/file?')?{asset:row,image}:{assets:[row]})});}
  if(target==='/api/business-workspaces/metricool-publisher')return Response.json({ok:true,tenant_id:tenant,canManage:true,connection:{version:0,state:'disconnected',brands:[],accounts:[]},submissions:[]});
+ if(target==='/phantom-ai/ops/chicagoshots/campaign-options')return Response.json({ok:true,tenant_id:tenant,campaigns:[{id:'campaign-synthetic',name:'Synthetic campaign',attributionTag:'Synthetic attribution'}]});
+ if(target==='/api/content-publications'&&(init.method||'GET')==='POST'){const body=JSON.parse(init.body||'{}');qa.publicationWrites.push(body);return Response.json({ok:true,tenant_id:tenant,publication:{id:'publication-synthetic',status:body.status||'draft',campaignId:body.campaign_id||''}},{status:201});}
  if(target.startsWith('/phantom-ai/ops/social-publishing'))return Response.json({ok:true,tenant_id:tenant,publications:[],connectors:[]});
  return new Response('synthetic unavailable',{status:503});};
 try{
@@ -30,14 +32,23 @@ try{
  q('[data-ch-tab="calendar"]').click();check(!!q('[data-ch-plan-metricool]'),'Planner exposes the Metricool scheduling path');q('[data-ch-plan-metricool]').click();
  await until(()=>q('.draft-publisher-setup'),'Planner did not open Metricool Publish');
  q('[data-ch-publish-method="direct"]').click();
- await until(()=>q('[data-ch-pub-caption]'),'Direct publishing did not mount');await wait(50);
+ await until(()=>q('[data-ch-pub-caption]'),'Direct publishing did not mount');await until(()=>q('[data-ch-pub-campaign] option[value="campaign-synthetic"]'),'Saved campaign choices did not load');
  check(q('[data-ch-pub-caption]').value===''&&q('[data-ch-pub-cta]').value==='','new post has no invented caption or call invitation');
  check(q('.ch-pub-preview-caption').textContent.includes('Your caption preview appears here')&&!q('.ch-pub-preview-card').textContent.includes('Human-approved')&&!q('.ch-pub-preview-card').textContent.includes('#PhantomForce'),'blank preview has an honest placeholder without invented approval or branding');
  q('[data-ch-pub-ai]').click();check(q('[data-ch-pub-caption]').value==='','Write caption without brief/source does not invent content');
  q('[data-ch-pub-brief]').value='A real ChicagoShots athlete film.';q('[data-ch-pub-brief]').dispatchEvent(new Event('input',{bubbles:true}));q('[data-ch-pub-cta]').value='Request your project date';q('[data-ch-pub-cta]').dispatchEvent(new Event('input',{bubbles:true}));q('[data-ch-pub-ai]').click();
  check(q('[data-ch-pub-caption]').value.split(String.fromCharCode(10)).join('|')==='A real ChicagoShots athlete film.||Request your project date','explicit caption drafting uses only actual brief and optional authored CTA');
+ q('[data-ch-pub-campaign]').value='campaign-synthetic';q('[data-ch-pub-campaign]').dispatchEvent(new Event('change',{bubbles:true}));
+ check(JSON.parse(workspaceStorageGetItem('pf.contenthub.publish.state.v1')).campaignId==='campaign-synthetic','campaign selection persists in the native publisher state');
+ q('[data-ch-pub-save]').click();await until(()=>qa.publicationWrites.length===1,'Campaign-linked draft did not save');
+ check(qa.publicationWrites[0].campaign_id==='campaign-synthetic'&&qa.publicationWrites[0].status==='draft','saved native post carries its chosen ChicagoShots campaign link');
+ await until(()=>q('[data-ch-pub-caption]'),'Composer did not remain available after saving the linked draft');
  await wait(100);check(qa.requests.filter(row=>row.url.startsWith('/api/content-publications?')).length===1,'unavailable post history does not create an immediate rerender/read loop');
  q('[data-ch-pub-history-retry]').click();await wait(100);check(qa.requests.filter(row=>row.url.startsWith('/api/content-publications?')).length===2&&q('[data-ch-pub-caption]').value.includes('A real ChicagoShots athlete film.'),'explicit post-history retry makes one read and preserves authored copy');
+ workspaceStorageSetItem('pf.contenthub.openTab.v1','publish');workspaceStorageSetItem('pf.contenthub.openCampaign.v1','campaign-synthetic');mount();
+ await until(()=>q('[data-draft-campaign] option[value="campaign-synthetic"]'),'Studio campaign handoff did not open Metricool draft attribution');
+ check(q('[data-draft-campaign]').value==='campaign-synthetic'&&JSON.parse(workspaceStorageGetItem('pf.contenthub.composition.v1:synthetic-owner')).campaignId==='campaign-synthetic','Studio campaign handoff preselects and saves the campaign on the Metricool draft');
+ check(q('.draft-campaign-link').textContent.includes('never added to your post text'),'Campaign metadata is visibly internal and stays out of authored post text');
  q('[data-ch-tab="library"]').click();await until(()=>q('[data-ch-sync-assets]')&&!q('[data-ch-sync-assets]').disabled,'Deliverables did not settle');
  check(q('[data-ch-sync-assets]').textContent.includes('Retry')&&q('#content').textContent.includes('Saved originals could not be verified')&&!q('#content').textContent.includes('No deliverables yet'),'unavailable source displays Retry instead of false empty library');
  const reads=qa.requests.filter(row=>row.url.startsWith('/phantom-ai/content/assets')).length;await wait(100);check(qa.requests.filter(row=>row.url.startsWith('/phantom-ai/content/assets')).length===reads,'failed source does not automatically retry on repaint');
@@ -60,7 +71,7 @@ try{
  check(q('[data-ch-tab="library"]').getAttribute('aria-pressed')==='true'&&!!q('[data-ch-lb-canvas]')&&!q('[data-draft-review]'),'Quick editor handoff opens the selected image in Deliverables');
  q('button[data-ch-lb-close]').click();
  qa.mode='denied';q('[data-ch-sync-assets]').click();await until(()=>!q('[data-ch-asset-id]')&&q('[data-ch-sync-assets]'),'current denial did not purge private output');check(!qa.deniedRead&&q('#content').textContent.includes('Current workspace access is required'),'current held403 clears private DOM without reading denied body');
- check(qa.requests.every(row=>row.method==='GET'),'fixture makes no publication/upload/provider write');qa.ok=true;
+ check(qa.requests.filter(row=>row.method==='POST').length===1&&qa.requests.some(row=>row.url==='/api/content-publications'&&row.method==='POST')&&!qa.requests.some(row=>/metricool|provider|instagram|facebook|youtube/iu.test(row.url)&&row.method!=='GET'),'fixture writes only one internal campaign-linked draft and makes no provider call');qa.ok=true;
 }catch(error){qa.error=error.stack;qa.ok=false;}window.fixtureDone=true;
 </script>`;
 writeFileSync(path.join(artifacts,'fixture.html'),html);

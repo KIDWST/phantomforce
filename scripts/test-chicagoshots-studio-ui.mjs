@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources } from "../app/js/chicagoshots-website-activity.js";
+import { chicagoShotsPostSnapshot } from "../app/js/chicagoshots-social-attribution.js";
+import { checkedPaidCampaigns, paidCampaignsMarkup } from "../app/js/chicagoshots-project-outcomes.js";
 
 const main = readFileSync(new URL("../app/js/main.js", import.meta.url), "utf8");
 const studio = readFileSync(new URL("../app/js/chicagoshots-studio.js", import.meta.url), "utf8");
@@ -16,6 +18,51 @@ assert.doesNotMatch(main, /\{ id: "chicagoshots",\s+label: "ChicagoShots"/u, "Ch
 assert.match(studio, /Upload a batch[\s\S]*data-cs-upload-input[\s\S]*multiple/u);
 assert.match(studio, /Route this batch to[\s\S]*data-cs-upload-campaign[\s\S]*campaign_id/u);
 assert.match(studio, /outcomes\?\.assets_total[\s\S]*attributed inquiries/u);
+assert.match(studio, /outcomes\?\.social_publications[\s\S]*verified posts[\s\S]*direct scheduled[\s\S]*manual records[\s\S]*direct needs attention/u);
+assert.match(studio, /data-cs-publish-campaign[\s\S]*Create linked post/u);
+assert.match(studio, /metricool-publisher[\s\S]*preserveOnForbidden/u);
+assert.match(studio, /Metricool scheduled[\s\S]*Metricool needs attention[\s\S]*Metricool in progress/u);
+assert.match(studio, /data-cs-refresh-metricool/u);
+assert.match(studio, /metricool-publisher\/readback/u);
+assert.match(studio, /Metricool verified live/u);
+assert.match(studio, /safeMetricoolPostUrl[\s\S]*Open \$\{esc\(post\.network\)\} post/u);
+assert.match(studio, /safeMetricoolPostUrl\(target\.publication\?\.publicUrl[\s\S]*target\.publication\?\.status === 'PUBLISHED' && publicUrl/u,
+  'Campaigns count a Metricool post as live only when its exact result includes a public link.');
+assert.match(studio, /createFacebookPagesClient[\s\S]*createInstagramClient[\s\S]*readNativePostSnapshots/u,
+  'Studio reads only its tenant-scoped saved social post observations for attribution.');
+assert.match(studio, /chicagoShotsPostSnapshot\(target, data\.nativePostSnapshots/u,
+  'Campaign metrics attach only to the confirmed published post target.');
+assert.deepEqual(checkedPaidCampaigns([{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 2 }], 3),
+  [{ name: "Sports campaign", jobs: 2 }], "Paid campaign summaries accept an exact bounded subset of paid jobs.");
+assert.equal(checkedPaidCampaigns([{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 4 }], 3), null,
+  "Campaign attribution cannot exceed verified paid jobs.");
+assert.equal(checkedPaidCampaigns([{ campaignId: "x", name: "<img src=x>", jobs: 1 }, { campaignId: "x", name: "Duplicate", jobs: 1 }], 2), null,
+  "Duplicate campaign rows are rejected before rendering.");
+const escapedCampaignMarkup = paidCampaignsMarkup([{ name: "<img src=x onerror=alert(1)>", jobs: 1 }]);
+assert.match(escapedCampaignMarkup, /&lt;img src=x onerror=alert\(1\)&gt;/u);
+assert.doesNotMatch(escapedCampaignMarkup, /<img/u, "Campaign labels are escaped before rendering.");
+const observedAt = "2026-12-18T18:00:00.000Z";
+const snapshotTarget = { network: "instagram", publication: { status: "PUBLISHED", publicUrl: "https://www.instagram.com/p/AbC_123/?utm_source=planner" } };
+const savedInstagramPost = { sourceUrl: "https://www.instagram.com/p/AbC_123/", observedAt, expiresAt: "2026-12-20T18:00:00.000Z", likeCount: { state: "ready", value: 24, observedAt, expiresAt: "2026-12-20T18:00:00.000Z" } };
+assert.deepEqual(chicagoShotsPostSnapshot(snapshotTarget, [savedInstagramPost], Date.parse("2026-12-18T20:00:00.000Z"))?.metrics,
+  [{ label: "Likes", value: 24, observedAt }], "A fresh Instagram post snapshot links by exact canonical permalink.");
+assert.equal(chicagoShotsPostSnapshot(snapshotTarget, [{ ...savedInstagramPost, sourceUrl: "https://www.instagram.com/p/Other/" }], Date.parse("2026-12-18T20:00:00.000Z")), null,
+  "A different post never inherits the observed likes.");
+assert.equal(chicagoShotsPostSnapshot({ ...snapshotTarget, publication: { ...snapshotTarget.publication, status: "SCHEDULED" } }, [savedInstagramPost]), null,
+  "Scheduled posts do not present cached engagement as live performance.");
+assert.equal(chicagoShotsPostSnapshot(snapshotTarget, [{ ...savedInstagramPost, likeCount: { ...savedInstagramPost.likeCount, expiresAt: observedAt } }], Date.parse("2026-12-18T20:00:00.000Z")), null,
+  "Expired observations are excluded.");
+assert.equal(chicagoShotsPostSnapshot(snapshotTarget, [savedInstagramPost, savedInstagramPost], Date.parse("2026-12-18T20:00:00.000Z")), null,
+  "Ambiguous duplicate source rows fail closed.");
+assert.deepEqual(chicagoShotsPostSnapshot({ network: "facebook", publication: { status: "PUBLISHED", publicUrl: "https://www.facebook.com/permalink.php?story_fbid=42&id=81" } }, [
+  { sourceUrl: "https://www.facebook.com/permalink.php?id=81&story_fbid=42", observedAt, expiresAt: "2026-12-20T18:00:00.000Z", totalReactions: { state: "ready", value: 31, observedAt, expiresAt: "2026-12-20T18:00:00.000Z" }, likesIncludingCare: { state: "ready", value: 28, observedAt, expiresAt: "2026-12-20T18:00:00.000Z" } },
+], Date.parse("2026-12-18T20:00:00.000Z"))?.metrics, [
+  { label: "Reactions", value: 31, observedAt }, { label: "Likes incl. Care", value: 28, observedAt },
+], "Facebook metrics match the exact page and story identifiers, regardless of query ordering.");
+assert.equal(chicagoShotsPostSnapshot({ network: "instagram", publication: { status: "PUBLISHED", publicUrl: "https://evil.example/p/AbC_123/" } }, [savedInstagramPost]), null,
+  "Untrusted post links cannot attach a social snapshot.");
+assert.match(css, /\.cs-metricool-live[\s\S]*#ee3348/u);
+assert.match(studio, /openTab\.v1", "publish"/u);
 assert.match(studio, /copyCampaignLink[\s\S]*pf_campaign[\s\S]*data-cs-copy-campaign/u);
 assert.match(studio, /Attribution shows real matched inquiries only\./u);
 assert.match(studio, /reply-drafts\/queue[\s\S]*Nothing was sent/u);
@@ -34,6 +81,9 @@ assert.match(studio, /Creates an internal plan only\. No post, email, or CRM mes
 assert.match(studio, /campaigns\/\$\{encodeURIComponent\(campaignId\)\}\/deliverables[\s\S]*ready_for_review/u);
 assert.match(server, /api\/public\/chicagoshots\/inquiries[\s\S]*createWorkspaceApproval/u);
 assert.match(server, /post\("\/phantom-ai\/ops\/chicagoshots\/campaigns"[\s\S]*createChicagoShotsCampaign/u);
+assert.match(server, /get\("\/phantom-ai\/ops\/chicagoshots\/campaign-options"[\s\S]*provenance === "saved_plan"/u);
+assert.match(server, /campaign_id[\s\S]*campaignId[\s\S]*Choose a current saved ChicagoShots campaign/u);
+assert.match(server, /social_publications:[\s\S]*verified_posts:[\s\S]*scheduled_posts:[\s\S]*manual_records:[\s\S]*attention_posts/u);
 assert.match(server, /campaign_id[\s\S]*ChicagoShots campaign not found\.[\s\S]*campaignId/u);
 assert.match(server, /campaign_tag[\s\S]*attributedCampaign[\s\S]*inquiries_total/u);
 assert.match(server, /campaigns\/:campaignId\/deliverables\/:deliverableId[\s\S]*campaign-deliverable-review/u);
@@ -53,6 +103,24 @@ const requests = [];
 const opened = [];
 const invalidated = [];
 const studioClicks = new Map();
+let activeWorkspace = "chicagoshots-org-test";
+const nativeReadCalls = [];
+const nativeTestRows = [
+  { recordId: "shared-record", state: "connected", access: { read: true }, shareWithWorkspace: true, features: { media: true } },
+  { recordId: "private-record", state: "connected", access: { read: true }, shareWithWorkspace: false, features: { media: true } },
+];
+const nativeClient = kind => ({
+  async load() { nativeReadCalls.push(`${kind}:load`); return { records: nativeTestRows }; },
+  async postReactions(record) {
+    nativeReadCalls.push(`${kind}:read:${record.recordId}`);
+    return { posts: [{ sourceUrl: "https://www.facebook.com/permalink.php?id=81&story_fbid=42", observedAt: "2026-12-18T08:00:00.000Z", expiresAt: "2099-12-20T18:00:00.000Z", totalReactions: { state: "ready", value: 31, observedAt: "2026-12-18T08:00:00.000Z", expiresAt: "2099-12-20T18:00:00.000Z" }, likesIncludingCare: { state: "ready", value: 28, observedAt: "2026-12-18T08:00:00.000Z", expiresAt: "2099-12-20T18:00:00.000Z" } }], media: [], page: { nextCursor: null } };
+  },
+  async media(record) {
+    nativeReadCalls.push(`${kind}:read:${record.recordId}`);
+    return { media: [{ sourceUrl: "https://www.instagram.com/p/AbC_123/", observedAt: "2026-12-18T08:00:00.000Z", expiresAt: "2099-12-20T18:00:00.000Z", likeCount: { state: "ready", value: 24, observedAt: "2026-12-18T08:00:00.000Z", expiresAt: "2099-12-20T18:00:00.000Z" } }], posts: [], page: { nextCursor: null } };
+  },
+  destroy() { nativeReadCalls.push(`${kind}:destroy`); },
+});
 const inboxRoot = {
   isConnected: true,
   querySelector: (selector) => selector === "[data-cs-inbox]"
@@ -70,11 +138,15 @@ const inboxRoot = {
 const environment = createContext({
   AbortController,
   AbortSignal,
+  URL,
   CHICAGOSHOTS_WEBSITE_SOURCES,
   renderChicagoShotsTrafficSources,
+  chicagoShotsPostSnapshot,
   inboxRoot,
   opened,
-  currentWs: () => "chicagoshots-org-test",
+  currentWs: () => activeWorkspace,
+  createFacebookPagesClient: () => nativeClient("facebook"),
+  createInstagramClient: () => nativeClient("instagram"),
   invalidateOrgCrmCache: (scope) => invalidated.push(scope),
   session: { token: () => "test-token", get: () => ({ sessionId: "test-session" }) },
   fetch: (url, options) => {
@@ -95,6 +167,23 @@ run(`
   studioOpts = { openWorkspace: (route) => opened.push(route), onOpenScheduling: () => opened.push('publish'), onOpenAccounting: section => opened.push('money:' + section) };
   wire(inboxRoot);
 `);
+
+const campaignForSocial = { id: 'campaign-linked', provenance: 'saved_plan', dateLabel: 'Ongoing', name: 'Linked sports campaign', serviceLine: 'Sports', targetOutcome: 'Track a verified social handoff.', channels: ['Instagram'], attributionTag: 'linked-sports', deliverables: [], outcomes: {} };
+run(`studioState = { status: 'ready', workspace: currentWs(), data: { campaigns: [${JSON.stringify(campaignForSocial)}], metricool: { submissions: [{ campaignId: 'campaign-linked', targets: [{ network: 'instagram', state: 'scheduled', publication: { status: 'PUBLISHED', publicUrl: 'https://evil.invalid/not-a-post' } }] }] } } };`);
+let linkedCampaignMarkup = run('campaignMarkup(studioState.data)');
+assert.match(linkedCampaignMarkup, /0 Metricool verified live/u, 'A status without a valid social URL is not counted as a verified post.');
+assert.doesNotMatch(linkedCampaignMarkup, /Open instagram post/u);
+run("studioState.data.metricool.submissions[0].targets[0].publication.publicUrl = 'https://www.instagram.com/p/verified-post/';");
+linkedCampaignMarkup = run('campaignMarkup(studioState.data)');
+assert.match(linkedCampaignMarkup, /1 Metricool verified live/u);
+assert.match(linkedCampaignMarkup, /href="https:\/\/www\.instagram\.com\/p\/verified-post\//u);
+assert.match(linkedCampaignMarkup, /rel="noopener noreferrer"/u);
+run(`studioState.data.nativePostSnapshots = { instagram: [{ sourceUrl: 'https://www.instagram.com/p/verified-post/', observedAt: '2026-12-18T08:00:00.000Z', expiresAt: '2099-12-20T18:00:00.000Z', likeCount: { state: 'ready', value: 24, observedAt: '2026-12-18T08:00:00.000Z', expiresAt: '2099-12-20T18:00:00.000Z' } }] };`);
+linkedCampaignMarkup = run('campaignMarkup(studioState.data)');
+assert.match(linkedCampaignMarkup, /Likes: 24[\s\S]*observed/u, 'An exact fresh native snapshot is visible beside its published post link.');
+run("studioState.data.nativePostSnapshots.instagram[0].likeCount.expiresAt = '2026-12-18T08:00:00.000Z';");
+assert.doesNotMatch(run('campaignMarkup(studioState.data)'), /Likes: 24/u, 'Expired snapshots are not rendered in Studio.');
+run('studioState.data = { inquiries: inbox };');
 
 assert.equal(run("websiteInboxMarkup({ inquiries: { new: 0, recent: [] } })"), "");
 assert.match(run("websiteInboxMarkup({})"), /Earlier website inquiries are unavailable/u);
@@ -275,4 +364,17 @@ studioClicks.get('[data-cs-open-publishing]')();
 studioClicks.get('receipts')();
 assert.equal(opened.length, 7, 'Detached Studio cannot launch publishing or accounting.');
 assert.equal(requests.length, requestsBeforeSocial, "Studio entry cannot exchange or open a detached provider authorization itself.");
+activeWorkspace = "client-chicagoshots";
+inboxRoot.isConnected = true;
+run("beginStudioLease(inboxRoot, {});");
+const nativeFixture = { submissions: [{ targets: [
+  { network: "instagram", publication: { status: "PUBLISHED", publicUrl: "https://www.instagram.com/p/AbC_123/" } },
+  { network: "facebook", publication: { status: "PUBLISHED", publicUrl: "https://www.facebook.com/permalink.php?story_fbid=42&id=81" } },
+] }] };
+const linkedSnapshots = await run(`readNativePostSnapshots(studioLease, ${JSON.stringify(nativeFixture)})`);
+assert.deepEqual(nativeReadCalls.filter(value => value.includes(":read:")), ["facebook:read:shared-record", "instagram:read:shared-record"],
+  "Studio reads only the connected social records explicitly shared with the ChicagoShots workspace.");
+assert.equal(chicagoShotsPostSnapshot(nativeFixture.submissions[0].targets[0], linkedSnapshots.instagram)?.metrics[0]?.value, 24);
+assert.equal(chicagoShotsPostSnapshot(nativeFixture.submissions[0].targets[1], linkedSnapshots.facebook)?.metrics[0]?.value, 31);
+run("disposeChicagoShotsStudio();");
 console.log("ChicagoShots Studio UI checks passed.");

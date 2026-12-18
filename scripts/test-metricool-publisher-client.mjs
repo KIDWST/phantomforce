@@ -28,10 +28,17 @@ function fixture() {
   f.client.destroy();
 }
 {
-  const f = fixture(), draft = createContentDraft({ thumbnailUrl: 'data:image/png;base64,PRIVATE_FIXTURE', authorization: 'NEVER_FORWARD', shared: { caption: 'Actual draft' } });
-  const wire = canonicalPublisherDraft(draft); equal(Object.keys(wire).sort(), ['createdAt', 'id', 'networks', 'revision', 'schemaVersion', 'shared', 'updatedAt']);
+  const f = fixture(), draft = createContentDraft({ campaignId: 'saved-plan:synthetic-1', thumbnailUrl: 'data:image/png;base64,PRIVATE_FIXTURE', authorization: 'NEVER_FORWARD', shared: { caption: 'Actual draft' } });
+  const wire = canonicalPublisherDraft(draft); equal(Object.keys(wire).sort(), ['campaignId', 'createdAt', 'id', 'networks', 'revision', 'schemaVersion', 'shared', 'updatedAt']); equal(wire.campaignId, 'saved-plan:synthetic-1');
   await f.client.saveDraft(draft.id, 3, draft); equal(f.calls[0].body.expectedRevision, 3); equal(JSON.stringify(f.calls[0].body).includes('PRIVATE_FIXTURE'), false); equal(JSON.stringify(f.calls[0].body).includes('NEVER_FORWARD'), false);
   equal(f.calls.some(c => c.url.endsWith('/schedule')), false, 'Saving never schedules.'); f.client.destroy();
+}
+{
+  const f = fixture(), draft = createContentDraft({ campaignId: 'saved-plan:synthetic-2', shared: { caption: 'Reviewed post' } });
+  await f.client.review(5, { draftId: draft.id, targets: [] }, draft.campaignId);
+  equal(f.calls[0].body.campaign_id, 'saved-plan:synthetic-2');
+  equal(JSON.stringify(f.calls[0].body.draft).includes(draft.campaignId), false, 'Campaign attribution stays out of the post payload.');
+  equal(f.calls.some(c => c.url.endsWith('/schedule')), false, 'Review does not schedule.'); f.client.destroy();
 }
 {
   const f = fixture(); await f.client.deleteDraft('synthetic-saved-draft', 4);

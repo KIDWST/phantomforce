@@ -36,6 +36,7 @@ export type ContentPublication = {
   channels: string[];
   channelResults: PublicationChannelResult[];
   caption: string;
+  campaignId: string | null;
   sourceAssetId: string | null;
   thumbnailAssetId: string | null;
   postType: string;
@@ -133,6 +134,7 @@ function normalize(raw: Partial<ContentPublication>, tenantId: string): ContentP
       ? raw.channelResults.map((result) => normalizeChannelResult(result, now)).filter((result) => channels.includes(result.channel))
       : channels.map((channel) => normalizeChannelResult({ channel }, now)),
     caption: typeof raw.caption === "string" ? raw.caption.replace(/\r\n?/gu, "\n").trim().slice(0, 8_000) : "",
+    campaignId: clean(raw.campaignId, 180) || null,
     sourceAssetId: clean(raw.sourceAssetId, 140) || null,
     thumbnailAssetId: clean(raw.thumbnailAssetId, 140) || null,
     postType: clean(raw.postType, 80) || "auto",

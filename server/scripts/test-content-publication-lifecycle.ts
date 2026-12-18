@@ -56,6 +56,7 @@ try {
       status: "scheduled",
       channels: ["instagram", "linkedin"],
       caption: "A reviewed launch post",
+      campaignId: "campaign-saved-plan-1",
       sourceAssetId: "asset-source",
       thumbnailAssetId: "asset-thumbnail",
       postType: "image",
@@ -68,6 +69,7 @@ try {
   assert.equal(created.publication.externalSent, false);
   assert.equal(created.publication.thumbnailAssetId, "asset-thumbnail");
   assert.equal(created.publication.timezone, "America/Chicago");
+  assert.equal(created.publication.campaignId, "campaign-saved-plan-1", "campaign attribution survives durable publication storage");
 
   const duplicate = await createContentPublication({
     tenantId: "tenant-a",
@@ -79,6 +81,7 @@ try {
   assert.equal(duplicate.created, false);
   assert.equal(duplicate.publication.id, created.publication.id);
   assert.deepEqual(duplicate.publication.channels, ["instagram", "linkedin"]);
+  assert.equal(duplicate.publication.campaignId, "campaign-saved-plan-1", "idempotent reads preserve the original campaign link");
 
   await assert.rejects(
     recordPublicationChannelResult({

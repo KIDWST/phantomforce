@@ -24,6 +24,7 @@ export type MetricoolPublisherRouteOptions = {
   loadWriteAccess?: (actor: Readonly<MetricoolPublisherActor>) => Promise<{ isSuperAdmin: boolean; orgCanWrite: boolean }>;
   allowedOrigins?: string[];
   media?: PublisherMedia; mediaRoot?: string; loadCurrentStanding?: typeof loadCurrentGmailMailboxApprover;
+  validateSavedCampaign?: (campaignId: string) => boolean | Promise<boolean>;
 };
 const prefix = "/api/business-workspaces/metricool-publisher", empty = z.object({}).strict(), version = z.number().int().nonnegative().safe();
 const opaque = z.string().regex(/^[A-Za-z0-9_-]{43}$/u), code = z.string().min(1).max(8192).regex(/^[\x21-\x7e]+$/u);
@@ -62,9 +63,9 @@ export function registerMetricoolPublisherRoutes(app: FastifyInstance, options: 
   } });
   if ("delivery" in media && "prepareViewFence" in media) registerMetricoolPublisherMediaRoutes(app, { media: media as ReturnType<typeof createMetricoolPublisherMedia> });
   const responses = new WeakMap<FastifyRequest, { actor: MetricoolPublisherActor; expectedVersion: number; json: string; mutation: boolean; current: NonNullable<Awaited<ReturnType<typeof context>>> }>();
-  async function context(request: FastifyRequest, reply: FastifyReply, mutation: boolean) {
+  async function context(request: FastifyRequest, reply: FastifyReply, mutation: boolean, csrfRequired = mutation) {
     reply.header("cache-control", "private, no-store").header("pragma", "no-cache").header("x-content-type-options", "nosniff");
-    if (mutation && (typeof request.headers.origin !== "string" || !origins.includes(request.headers.origin) || request.headers["sec-fetch-site"] === "cross-site" || !/^application\/json(?:\s*;|$)/u.test(String(request.headers["content-type"] || "").toLowerCase()))) throw new MetricoolPublisherStoreError("METRICOOL_AUTHORITY", 403);
+    if (csrfRequired && (typeof request.headers.origin !== "string" || !origins.includes(request.headers.origin) || request.headers["sec-fetch-site"] === "cross-site" || !/^application\/json(?:\s*;|$)/u.test(String(request.headers["content-type"] || "").toLowerCase()))) throw new MetricoolPublisherStoreError("METRICOOL_AUTHORITY", 403);
     const original = authorize(request, reply); if (!original) return null;
     if (!validBusinessTenant(request.headers["x-phantomforce-business"])) throw new MetricoolPublisherStoreError("METRICOOL_INPUT", 400);
     const trusted = structuredClone(original), scoped = bindBusinessRequest(request, trusted), tenantId = selectedBusinessTenant(scoped);
@@ -81,7 +82,7 @@ export function registerMetricoolPublisherRoutes(app: FastifyInstance, options: 
     const admit: MetricoolPublisherStoreOptions["authorize"] = async (current, operation) => {
       if (current.tenantId !== actor.tenantId || current.userId !== actor.userId || current.authSessionId !== actor.authSessionId) throw new MetricoolPublisherStoreError("METRICOOL_AUTHORITY", 403);
       const fresh = await freshSession();
-      if (operation !== "read") { if (!await writable(fresh, actor)) throw new MetricoolPublisherStoreError("METRICOOL_AUTHORITY", 403); await freshSession(); }
+      if (operation !== "read" && operation !== "providerRead") { if (!await writable(fresh, actor)) throw new MetricoolPublisherStoreError("METRICOOL_AUTHORITY", 403); await freshSession(); }
       return true;
     };
     await admit(actor, mutation ? "provider" : "read");
@@ -120,8 +121,8 @@ export function registerMetricoolPublisherRoutes(app: FastifyInstance, options: 
         error: denied ? "Current ChicagoShots owner authorization is required." : conflict ? "The Metricool connection changed. Refresh before continuing." : "Current Metricool access could not be verified." });
     }
   };
-  const route = (mutation: boolean, handler: (current: NonNullable<Awaited<ReturnType<typeof context>>>, request: FastifyRequest) => Promise<unknown>, start = false) => async (request: FastifyRequest, reply: FastifyReply) => {
-    try { const current = await context(request, reply, mutation); if (!current) return reply; empty.parse(request.query);
+  const route = (mutation: boolean, handler: (current: NonNullable<Awaited<ReturnType<typeof context>>>, request: FastifyRequest) => Promise<unknown>, start = false, csrfRequired = mutation) => async (request: FastifyRequest, reply: FastifyReply) => {
+    try { const current = await context(request, reply, mutation, csrfRequired); if (!current) return reply; empty.parse(request.query);
       const startVersion = start ? version.parse((request.body as { expectedVersion?: unknown })?.expectedVersion) + 1 : undefined;
       const data = await handler(current, request);
       const expectedVersion = startVersion ?? (data as { connection?: { version?: unknown } })?.connection?.version;
@@ -136,8 +137,9 @@ export function registerMetricoolPublisherRoutes(app: FastifyInstance, options: 
   app.post(prefix + "/complete", { logLevel: "silent", bodyLimit: 16384, onSend: finalResponse }, route(true, ({ service, actor }, request) => service.complete(actor, z.object({ attemptId: opaque, state: opaque, code }).strict().parse(request.body))));
   for (const action of ["cancel", "disconnect", "accounts"] as const) app.post(prefix + "/" + action, { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(true, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version }).strict().parse(request.body); return service[action](actor, body.expectedVersion); }));
   app.post(prefix + "/select", { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(true, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version, brandId: z.string().min(1).max(180) }).strict().parse(request.body); return service.select(actor, body.expectedVersion, body.brandId); }));
-  app.post(prefix + "/review", { logLevel: "silent", bodyLimit: 131072, onSend: finalResponse }, route(true, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version, draft: publisherDraftSchema }).strict().parse(request.body); return service.review(actor, body.expectedVersion, body.draft); }));
+  app.post(prefix + "/review", { logLevel: "silent", bodyLimit: 131072, onSend: finalResponse }, route(true, async ({ service, actor }, request) => { const body = z.object({ expectedVersion: version, draft: publisherDraftSchema, campaign_id: z.string().max(180).refine(value => !value || /^[A-Za-z0-9_.:-]+$/u.test(value)).default("") }).strict().parse(request.body); if (body.campaign_id && (!options.validateSavedCampaign || !await options.validateSavedCampaign(body.campaign_id))) throw new PublisherDataError("Choose a current saved ChicagoShots campaign."); return service.review(actor, body.expectedVersion, body.draft, body.campaign_id); }));
   app.post(prefix + "/schedule", { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(true, ({ service, actor }, request) => service.schedule(actor, z.object({ expectedVersion: version, reviewId: opaque, digest: z.string().regex(/^[a-f0-9]{64}$/u), requestId: opaque }).strict().parse(request.body))));
+  app.post(prefix + "/readback", { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(false, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version }).strict().parse(request.body); return service.refreshPublications(actor, body.expectedVersion); }, false, true));
   app.post(prefix + "/drafts/delete", { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(true, ({ service, actor }, request) => service.deleteDraft(actor, z.object({ draftId: z.string().min(1).max(180), expectedRevision: z.number().int().positive().safe() }).strict().parse(request.body))));
   app.post(prefix + "/drafts", { logLevel: "silent", bodyLimit: 131072, onSend: finalResponse }, route(true, ({ service, actor }, request) => service.saveDraft(actor, z.object({ draftId: z.string().min(1).max(180), expectedRevision: version, draft: z.unknown() }).strict().parse(request.body) as { draftId: string; expectedRevision: number; draft: unknown })));
 }

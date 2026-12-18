@@ -64,7 +64,7 @@
     "test:ordinary-tasks": "node --import tsx server/scripts/test-ordinary-task-status.ts && node --import tsx server/scripts/test-ordinary-task-http.ts && node --import tsx server/scripts/test-ordinary-task-compatibility.ts && node scripts/test-workforce-tasks-client.mjs && node scripts/test-ordinary-task-navigation.mjs && node scripts/test-phantomai-task-handoff.mjs",
     "test:ordinary-tasks:browser": "node scripts/test-workforce-tasks-browser.mjs",
     "test:crm-growth-automation": "npm run test:crm-growth-automation --workspace @phantomforce/server",
-    "test:chicagoshots-studio": "node scripts/test-chicagoshots-studio-ui.mjs && npm run test:chicagoshots-studio --workspace @phantomforce/server",
+    "test:chicagoshots-studio": "node scripts/test-chicagoshots-studio-ui.mjs && node scripts/test-chicagoshots-studio-postgres.mjs",
     "test:crm-lifecycle": "npm run test:crm-lifecycle --workspace @phantomforce/server",
     "test:proposal-pipeline": "node scripts/test-proposal-pipeline.mjs",
     "test:proposal-lifecycle": "npm run test:proposal-lifecycle --workspace @phantomforce/server",
@@ -228,8 +228,8 @@
   "overrides": {
     "deepmerge-ts": "8.0.1",
     "@prisma/config": { "effect": "3.22.1" },
-    "fast-uri@^3": "3.1.7",
-    "fast-uri@^4": "4.1.4",
+    "fast-uri@^3": "3.1.9",
+    "fast-uri@^4": "4.2.3",
     "ws@^8": "8.23.0"
   }
 }

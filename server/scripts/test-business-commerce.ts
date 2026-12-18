@@ -20,12 +20,28 @@ check((await state()).revision === 0, "Empty tenant is a real empty workspace");
 await rejects(() => getCommerceState("client-chicagoshots", root), "COMMERCE_WORKSPACE_REQUIRED");
 await rejects(() => getCommerceState("../occasionally-odd", root), "INVALID_BUSINESS_SCOPE");
 await command("create-material", { name: "Black PLA", unit: "g", onHand: 1000, unitCost: 0.02 });
-const material = (await state()).materials[0];
+let current = await state();
+const material = current.materials[0];
+await command("update-material", { materialId: material.id, name: "Black PLA verified" });
+current = await state();
+check(current.materials[0].name === "Black PLA verified" && current.materials[0].onHand === 1000 && current.materials[0].unitCost === 0.02,
+  "Updating a material label preserves omitted stock and unit cost");
 await command("create-product", { sku: "vase", name: "Original sculpted vase", price: 50, finishedStock: 2, printHours: 3,
   bom: [{ materialId: material.id, quantity: 100 }], laborCost: 5, overheadCost: 3, feePercent: 10, rightsStatus: "original" });
+current = await state();
+const initialVase = current.products[0];
+await command("update-product", { productId: initialVase.id, name: "Updated sculpted vase" });
+current = await state();
+check(current.products[0].name === "Updated sculpted vase" && current.products[0].price === 50 && current.products[0].laborCost === 5
+  && current.products[0].overheadCost === 3 && current.products[0].feePercent === 10 && current.products[0].rightsStatus === "original",
+  "Updating a product label preserves omitted prices, costs and rights");
 await command("create-printer", { name: "P2S", hoursPerDay: 8 });
-let current = await state();
+current = await state();
 const product = current.products[0]; const printer = current.printers[0];
+await command("update-printer", { printerId: printer.id, name: "P2S verified" });
+current = await state();
+check(current.printers[0].name === "P2S verified" && current.printers[0].hoursPerDay === 8 && current.printers[0].status === "idle",
+  "Updating a printer label preserves omitted capacity and status");
 check(product.sku === "VASE", "SKUs normalize consistently");
 check(commerceSummary(current).products[0].unitContribution === 35, "Contribution accounts for materials, fees, labor and overhead");
 check(commerceSummary(current).products[0].profitPerPrinterHour === 11.67, "Contribution per printer-hour is rounded in currency");

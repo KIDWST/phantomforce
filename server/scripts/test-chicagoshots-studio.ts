@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
@@ -23,6 +24,34 @@ assert.ok(drafts.every((draft) => draft.body.includes("ChicagoShots") && draft.b
 const root = await mkdtemp(join(tmpdir(), "phantomforce-chicagoshots-inquiry-"));
 const file = join(root, "inquiries.json");
 try {
+  const testDatabase = process.env.PHANTOMFORCE_CHICAGOSHOTS_TEST_DATABASE_URL;
+  assert(testDatabase, "Run through the disposable PostgreSQL Studio test runner.");
+  const database = new URL(testDatabase);
+  assert.equal(database.protocol, "postgresql:");
+  assert.ok(["127.0.0.1", "localhost"].includes(database.hostname));
+  assert.equal(database.pathname, "/phantomforce_chicagoshots_crm_test");
+  Object.assign(process.env, {
+    NODE_ENV: "test",
+    DATABASE_URL: testDatabase,
+    PHANTOMFORCE_ACCESS_REPOSITORY: "",
+    PHANTOMFORCE_AUTH_PROVIDER: "database",
+    PHANTOMFORCE_ENABLE_DEMO_AUTH: "false",
+    PHANTOMFORCE_SKIP_SERVER_DOTENV: "true",
+    PHANTOMFORCE_ALLOW_UNSIGNED_SESSION_HEADER: "false",
+    PHANTOMFORCE_SEED_DEV_IDENTITIES: "false",
+    PHANTOMFORCE_SESSION_SECRET: randomUUID(),
+    PHANTOMFORCE_LEGACY_SOCIAL_DATA_DIR: join(root, "social"),
+    PHANTOMFORCE_LEGACY_SOCIAL_VAULT_SECRET: randomUUID() + randomUUID(),
+    PHANTOMFORCE_LOCAL_ASSET_ROOT: join(root, "local-assets"),
+    PHANTOMFORCE_CHICAGOSHOTS_INQUIRY_FILE: join(root, "route-inquiries.json"),
+    PHANTOMFORCE_CHICAGOSHOTS_CAMPAIGN_FILE: join(root, "route-campaigns.json"),
+    PHANTOMFORCE_WORKSPACE_APPROVAL_DIR: join(root, "approvals"),
+    PHANTOMFORCE_CONTENT_ASSET_DIR: join(root, "assets"),
+    PHANTOMFORCE_CONTENT_PUBLICATION_DIR: join(root, "publications"),
+    PHANTOMFORCE_SERVER_LISTEN: "false",
+    PHANTOMFORCE_SERVER_LOGGER: "false",
+  });
+
   const campaignFile = join(root, "campaigns.json");
   const seededCampaigns = await listChicagoShotsCampaigns(campaignFile);
   assert.equal(seededCampaigns.length, 3, "The Studio should seed the user-provided wedding, conference, and podcast growth campaigns.");
@@ -95,19 +124,33 @@ try {
   assert.equal(repeated.created, false);
   assert.equal((await listChicagoShotsInquiries(10, file)).length, 1);
 
-  process.env.NODE_ENV = "development";
-  process.env.PHANTOMFORCE_SERVER_LISTEN = "false";
-  process.env.PHANTOMFORCE_SERVER_LOGGER = "false";
-  process.env.PHANTOMFORCE_AUTH_PROVIDER = "demo";
-  process.env.PHANTOMFORCE_ENABLE_DEMO_AUTH = "true";
-  process.env.PHANTOMFORCE_SKIP_SERVER_DOTENV = "true";
-  process.env.PHANTOMFORCE_ALLOW_UNSIGNED_SESSION_HEADER = "false";
-  process.env.PHANTOMFORCE_CHICAGOSHOTS_INQUIRY_FILE = join(root, "route-inquiries.json");
-  process.env.PHANTOMFORCE_CHICAGOSHOTS_CAMPAIGN_FILE = join(root, "route-campaigns.json");
-  process.env.PHANTOMFORCE_WORKSPACE_APPROVAL_DIR = join(root, "approvals");
-  process.env.PHANTOMFORCE_CONTENT_ASSET_DIR = join(root, "assets");
-  process.env.PHANTOMFORCE_CONTENT_PUBLICATION_DIR = join(root, "publications");
   const { app } = await import("../src/index.js");
+  const { prisma } = await import("../src/access/prisma-runtime.js");
+  const { syncPlanCatalog, assignOrgPlan } = await import("../src/access/entitlements.js");
+  const { mintDatabaseSessionToken } = await import("../src/access/session.js");
+  const { DB_SESSION_PREFIX } = await import("../src/access/user-accounts.js");
+  assert(prisma, "The isolated Studio test database must be configured.");
+  assert.equal(await prisma.user.count(), 0, "The disposable Studio test database must be empty before fixtures are created.");
+  assert.equal(await prisma.authSession.count(), 0, "The disposable Studio test database must contain no existing sessions.");
+  const tenantId = "client-chicagoshots";
+  await prisma.org.upsert({ where: { id: tenantId }, create: { id: tenantId, name: "ChicagoShots Studio fixture" }, update: { name: "ChicagoShots Studio fixture" } });
+  await syncPlanCatalog();
+  const plan = await assignOrgPlan({ orgId: tenantId, planKey: "professional", status: "active" });
+  assert(plan.ok, "The isolated ChicagoShots workspace needs an active test plan.");
+  const owner = await prisma.user.create({
+    data: {
+      email: `chicagoshots-studio-${randomUUID()}@example.test`,
+      name: "Studio Test Owner",
+      activeOrgId: tenantId,
+      memberships: { create: { orgId: tenantId, role: "owner" } },
+    },
+  });
+  const authSession = await prisma.authSession.create({
+    data: { userId: owner.id, activeOrgId: tenantId, expiresAt: new Date(Date.now() + 60_000) },
+  });
+  const bearer = mintDatabaseSessionToken(`${DB_SESSION_PREFIX}${authSession.id}`);
+  assert(bearer, "The test owner needs a database-backed session token.");
+  const token = bearer.token;
   try {
     const publicInquiry = await app.inject({
       method: "POST",
@@ -133,13 +176,8 @@ try {
     assert.equal(publicInquiry.statusCode, 201);
     assert.equal(publicInquiry.headers["access-control-allow-origin"], "https://chicagoshots.com");
 
-    const login = await app.inject({
-      method: "POST",
-      url: "/auth/demo-login",
-      headers: { "Content-Type": "application/json" },
-      payload: JSON.stringify({ sessionId: "admin-jordan" }),
-    });
-    const token = (JSON.parse(login.payload) as { token: string }).token;
+    const sessionCheck = await app.inject({ method: "GET", url: "/session", headers: { Authorization: `Bearer ${token}` } });
+    assert.equal(sessionCheck.statusCode, 200, "The owner must authenticate through the database-backed session resolver.");
     const studio = await app.inject({
       method: "GET",
       url: "/phantom-ai/ops/chicagoshots/studio?limit=5",
@@ -250,6 +288,7 @@ try {
     assert.equal(queueBody.source_crm_mutated, false);
   } finally {
     await app.close();
+    await prisma.$disconnect();
   }
 } finally {
   await rm(root, { recursive: true, force: true });

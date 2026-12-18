@@ -84,7 +84,7 @@ export const CustomObjectSchema = z.object({
   pluralLabel: SafeLabelSchema,
   icon: z.string().trim().max(30).default("db"),
   fields: z.array(CustomFieldSchema).max(80).default([]),
-  rolePermissions: z.record(z.array(z.enum(["view", "create", "edit", "delete", "export"]))).default({}),
+  rolePermissions: z.record(z.string(), z.array(z.enum(["view", "create", "edit", "delete", "export"]))).default({}),
 });
 
 export const FormSchema = z.object({
@@ -145,6 +145,51 @@ export const OrganizationPolicySchema = z.object({
   historyPolicy: z.enum(["workspace_scoped", "provider_managed_when_connected"]).default("workspace_scoped"),
 }).strict();
 
+const OrganizationBrandPatchSchema = z.object({
+  mode: BrandModeSchema.optional(),
+  organizationName: SafeLabelSchema.optional(),
+  workspaceName: SafeLabelSchema.optional(),
+  logoUrl: SafeAssetUrlSchema.optional(),
+  faviconUrl: SafeAssetUrlSchema.optional(),
+  loginBackgroundUrl: SafeAssetUrlSchema.optional(),
+  poweredByPhantomForce: z.literal(true).optional(),
+}).strict();
+
+const OrganizationThemePatchSchema = z.object({
+  colorMode: z.enum(["dark", "light", "system"]).optional(),
+  primary: HexColorSchema.optional(),
+  secondary: HexColorSchema.optional(),
+  accent: HexColorSchema.optional(),
+  surfaceStyle: SurfaceStyleSchema.optional(),
+  font: ApprovedFontSchema.optional(),
+  radius: z.number().int().min(4).max(20).optional(),
+  density: DensitySchema.optional(),
+}).strict();
+
+const NavigationConfigurationPatchSchema = z.object({
+  homeModuleId: z.string().trim().min(1).max(60).optional(),
+  compact: z.boolean().optional(),
+}).strict();
+
+const AssistantConfigurationPatchSchema = z.object({
+  displayName: SafeLabelSchema.optional(),
+  tone: z.enum(["direct", "professional", "friendly", "energetic", "concise"]).optional(),
+  detail: z.enum(["brief", "balanced", "detailed"]).optional(),
+  instructions: SafeTextSchema.optional(),
+}).strict();
+
+const OrganizationPolicyPatchSchema = z.object({
+  requireApprovalForOutbound: z.literal(true).optional(),
+  requireApprovalForDestructive: z.literal(true).optional(),
+  approvalThreshold: z.enum(["all_external", "medium_and_up", "high_and_up"]).optional(),
+  workspaceProfile: WorkspaceProfileSchema.optional(),
+  brainStorageMode: BrainStorageModeSchema.optional(),
+  localBrainInstall: z.enum(["never_silent", "optional_prompt"]).optional(),
+  apiCredentialPolicy: z.literal("tenant_owned_only").optional(),
+  subscriptionPolicy: z.literal("tenant_owned_only").optional(),
+  historyPolicy: z.enum(["workspace_scoped", "provider_managed_when_connected"]).optional(),
+}).strict();
+
 export const OrganizationConfigurationSchema = z.object({
   schemaVersion: z.literal(1),
   tenantId: z.string().trim().min(1).max(80),
@@ -152,7 +197,7 @@ export const OrganizationConfigurationSchema = z.object({
   orgType: z.enum(["business", "dev_only", "full_force"]).default("business"),
   brand: OrganizationBrandSchema,
   theme: OrganizationThemeSchema,
-  terminology: z.record(SafeLabelSchema).default({}),
+  terminology: z.record(z.string(), SafeLabelSchema).default({}),
   modules: z.array(ModuleConfigurationSchema).max(PLATFORM_MODULES.length),
   navigation: NavigationConfigurationSchema,
   assistant: AssistantConfigurationSchema,
@@ -168,18 +213,18 @@ export const OrganizationConfigurationSchema = z.object({
 
 export const ConfigurationPatchSchema = z.object({
   orgType: z.enum(["business", "dev_only", "full_force"]).optional(),
-  brand: OrganizationBrandSchema.partial().optional(),
-  theme: OrganizationThemeSchema.partial().optional(),
-  terminology: z.record(SafeLabelSchema).optional(),
+  brand: OrganizationBrandPatchSchema.optional(),
+  theme: OrganizationThemePatchSchema.optional(),
+  terminology: z.record(z.string(), SafeLabelSchema).optional(),
   modules: z.array(ModuleConfigurationSchema).optional(),
-  navigation: NavigationConfigurationSchema.partial().optional(),
-  assistant: AssistantConfigurationSchema.partial().optional(),
+  navigation: NavigationConfigurationPatchSchema.optional(),
+  assistant: AssistantConfigurationPatchSchema.optional(),
   dashboards: z.array(DashboardSchema).max(20).optional(),
   customObjects: z.array(CustomObjectSchema).max(50).optional(),
   forms: z.array(FormSchema).max(100).optional(),
   workflows: z.array(WorkflowSchema).max(100).optional(),
   extensions: z.array(ApprovedExtensionSchema).max(30).optional(),
-  policies: OrganizationPolicySchema.partial().optional(),
+  policies: OrganizationPolicyPatchSchema.optional(),
 }).strict();
 
 export type OrganizationConfiguration = z.infer<typeof OrganizationConfigurationSchema>;

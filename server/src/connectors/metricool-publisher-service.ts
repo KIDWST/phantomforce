@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { createMetricoolPublisherMcpClient, METRICOOL_PUBLISHER_CALLBACK_URI, type MetricoolPublisherMcpSession, type MetricoolPublisherTool } from "./metricool-publisher-client.js";
 import { MetricoolPublisherStoreError, type MetricoolPublisherActor, type MetricoolPublisherStore } from "./metricool-publisher-store.js";
 import { metricoolData } from "./metricool-analytics-data.js";
-import { publisherDraftSchema, publisherResolvedDraftSchema, publisherBrands, publisherCapabilities, publisherArguments, publisherReceipt, assertPublisherReceiptPrivacy, validatePublisherDraft, PublisherDataError, type PublisherAsset, type PublisherNetwork } from "./metricool-publisher-data.js";
+import { publisherDraftSchema, publisherResolvedDraftSchema, publisherBrands, publisherCapabilities, publisherArguments, publisherScheduledArguments, publisherPublicationReadbacks, publisherReceipt, assertPublisherReceiptPrivacy, validatePublisherDraft, PublisherDataError, type PublisherAsset, type PublisherNetwork } from "./metricool-publisher-data.js";
 type Client = ReturnType<typeof createMetricoolPublisherMcpClient>;
 export type PublisherMedia = { describe(actor: MetricoolPublisherActor, selection: { assetId: string; assetVersion: number }, authorize: () => Promise<boolean | void>): Promise<{ assetId: string; assetVersion: number; sha256: string; mimeType: string; sizeBytes: number; originalName: string; assertCurrent(): void }>; issue(input: { actor: MetricoolPublisherActor; authorizationId: string; authorizationDigest: string; network: PublisherNetwork; selection: { assetId: string; assetVersion: number; sha256: string }; expiresAt: number }): Promise<{ url: string; expiresAt: number }> };
 const conflict = (): never => { throw new MetricoolPublisherStoreError("METRICOOL_CONFLICT", 409); };
@@ -19,22 +19,23 @@ export function createMetricoolPublisherService(options: { store: MetricoolPubli
     const pending = await store.start(actor, { expectedVersion, oauth: { clientId: registered.clientId, redirectUri: METRICOOL_PUBLISHER_CALLBACK_URI } });
     return { connection: { version: pending.version }, ...client.authorization({ clientId: registered.clientId, redirectUri: registered.redirectUri, state: pending.state, codeChallenge: pending.codeChallenge }), state: pending.state, attemptId: pending.attemptId };
   }
-  const unique = async (session: MetricoolPublisherMcpSession, semantic: "brands" | "schedule") => { const matches = (await session.listTools()).filter(tool => tool.semantic === semantic); if (matches.length !== 1) throw new MetricoolPublisherStoreError("METRICOOL_TOOL_UNAVAILABLE"); return matches[0]!; };
+  const unique = async (session: MetricoolPublisherMcpSession, semantic: "brands" | "schedule" | "scheduled") => { const matches = (await session.listTools()).filter(tool => tool.semantic === semantic); if (matches.length !== 1) throw new MetricoolPublisherStoreError("METRICOOL_TOOL_UNAVAILABLE"); return matches[0]!; };
   async function inventory(session: MetricoolPublisherMcpSession) {
     const brandsTool = await unique(session, "brands"), tools = (await session.listTools()).filter(tool => tool.semantic === "schedule"), schedule = tools.length === 1 ? tools[0] : undefined;
     const brands = publisherBrands(metricoolData(await session.callTool({ name: brandsTool.name, arguments: {} })));
     return { brands, capabilities: publisherCapabilities(schedule), schedule };
   }
-  async function credentials(actor: MetricoolPublisherActor, expectedVersion: number) {
-    let connection = await store.connection(actor, expectedVersion);
-    if (connection.tokens.expiresAt <= now() + 60000) { if (!connection.tokens.refreshToken) throw new MetricoolPublisherStoreError("METRICOOL_AUTH_REQUIRED"); const tokens = await client.refresh({ clientId: connection.oauth.clientId, refreshToken: connection.tokens.refreshToken, beforeRequest: () => store.assertConnection(actor, connection.lease) }); connection = await store.refresh(actor, connection.lease, tokens); }
+  async function credentials(actor: MetricoolPublisherActor, expectedVersion: number, providerRead = false) {
+    const operation = providerRead ? "providerRead" : "provider";
+    let connection = await store.connection(actor, expectedVersion, operation);
+    if (connection.tokens.expiresAt <= now() + 60000) { if (!connection.tokens.refreshToken) throw new MetricoolPublisherStoreError("METRICOOL_AUTH_REQUIRED"); const tokens = await client.refresh({ clientId: connection.oauth.clientId, refreshToken: connection.tokens.refreshToken, beforeRequest: () => store.assertConnection(actor, connection.lease, operation) }); connection = await store.refresh(actor, connection.lease, tokens, providerRead ? "providerRead" : "refresh"); }
     return connection;
   }
   async function accounts(actor: MetricoolPublisherActor, expectedVersion: number) { let connection = await credentials(actor, expectedVersion); const session = await client.connect({ accessToken: connection.tokens.accessToken, beforeRequest: () => store.assertConnection(actor, connection.lease) });
     try { const current = await inventory(session); connection = await store.setBrands(actor, connection.lease, current.brands, current.capabilities); } finally { session.close(); } return status(actor); }
   async function complete(actor: MetricoolPublisherActor, input: { attemptId: string; state: string; code: string }) { const attempt = await store.consume(actor, { attemptId: input.attemptId, state: input.state }); const tokens = await client.exchange({ ...attempt.oauth, code: input.code, codeVerifier: attempt.codeVerifier, beforeRequest: () => store.assertExchange(actor, attempt.lease) }); const installed = await store.install(actor, attempt.lease, tokens); return accounts(actor, installed.version); }
   async function select(actor: MetricoolPublisherActor, expectedVersion: number, brandId: string) { const connection = await credentials(actor, expectedVersion); await store.selectBrand(actor, connection.lease, brandId); return status(actor); }
-  async function review(actor: MetricoolPublisherActor, expectedVersion: number, rawDraft: unknown) {
+  async function review(actor: MetricoolPublisherActor, expectedVersion: number, rawDraft: unknown, campaignId = "") {
     const input = publisherDraftSchema.parse(structuredClone(rawDraft)); let connection = await credentials(actor, expectedVersion);
     const session = await client.connect({ accessToken: connection.tokens.accessToken, beforeRequest: () => store.assertConnection(actor, connection.lease) });
     try {
@@ -48,7 +49,7 @@ export function createMetricoolPublisherService(options: { store: MetricoolPubli
         if (!connection.selectedBrand.accounts.some(account => account.network === target.network && account.accountId === target.accountId)) conflict();
         publisherArguments(current.schedule, draft, target, target.mediaIds.map(() => "https://app.phantomforce.online/review-only-not-a-media-capability"));
       }
-      const saved = await store.review(actor, connection.lease, draft, () => descriptions.forEach(row => row.assertCurrent()));
+      const saved = await store.review(actor, connection.lease, draft, campaignId, () => descriptions.forEach(row => row.assertCurrent()));
       const { sessionId: _session, epoch: _epoch, ...publicReview } = saved.review;
       return { connection: { version: saved.version }, review: { ...publicReview, assets: draft.assets } };
     } finally { session.close(); }
@@ -81,5 +82,20 @@ export function createMetricoolPublisherService(options: { store: MetricoolPubli
     } catch { /* Unattempted/claimed targets remain explicit Attention, without inferred provider success. */ }
     const value = await status(actor); return { ...value, submission: value.submissions.find(row => row.id === claimed.submission.id), replayed: false };
   }
-  return { status, start, complete, accounts, select, review, schedule, async cancel(actor: MetricoolPublisherActor, expectedVersion: number) { await store.cancel(actor, expectedVersion); return status(actor); }, async disconnect(actor: MetricoolPublisherActor, expectedVersion: number) { await store.disconnect(actor, { expectedVersion }); return status(actor); }, async deleteDraft(actor: MetricoolPublisherActor, input: { draftId: string; expectedRevision: number }) { const result = await store.deleteDraft(actor, input); return { connection: { version: result.version }, draftId: result.draftId, deleted: result.deleted }; }, async saveDraft(actor: MetricoolPublisherActor, input: { draftId: string; expectedRevision: number; draft: unknown }) { const saved = await store.saveDraft(actor, input); return { connection: { version: saved.version }, savedDraft: saved.savedDraft }; } };
+  async function refreshPublications(actor: MetricoolPublisherActor, expectedVersion: number) {
+    const connection = await credentials(actor, expectedVersion, true);
+    if (!connection.selectedBrand) throw new MetricoolPublisherStoreError("METRICOOL_CONFLICT", 409);
+    const before = await status(actor), observedAt = new Date(now()).toISOString();
+    const session = await client.connect({ accessToken: connection.tokens.accessToken, beforeRequest: () => store.assertConnection(actor, connection.lease, "providerRead") });
+    let updates: ReturnType<typeof publisherPublicationReadbacks>;
+    try {
+      const tool = await unique(session, "scheduled");
+      const args = publisherScheduledArguments(tool, connection.selectedBrand.id, before.submissions, connection.selectedBrand.timezone || "UTC", now());
+      const result = await session.callTool({ name: tool.name, arguments: args });
+      updates = publisherPublicationReadbacks(metricoolData(result), before.submissions, observedAt);
+    } finally { session.close(); }
+    await store.applyPublicationReadbacks(actor, connection.lease, updates);
+    return { ...await status(actor), readback: { observedAt, matchedTargets: updates.length } };
+  }
+  return { status, start, complete, accounts, select, review, schedule, refreshPublications, async cancel(actor: MetricoolPublisherActor, expectedVersion: number) { await store.cancel(actor, expectedVersion); return status(actor); }, async disconnect(actor: MetricoolPublisherActor, expectedVersion: number) { await store.disconnect(actor, { expectedVersion }); return status(actor); }, async deleteDraft(actor: MetricoolPublisherActor, input: { draftId: string; expectedRevision: number }) { const result = await store.deleteDraft(actor, input); return { connection: { version: result.version }, draftId: result.draftId, deleted: result.deleted }; }, async saveDraft(actor: MetricoolPublisherActor, input: { draftId: string; expectedRevision: number; draft: unknown }) { const saved = await store.saveDraft(actor, input); return { connection: { version: saved.version }, savedDraft: saved.savedDraft }; } };
 }

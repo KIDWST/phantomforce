@@ -19,8 +19,15 @@ const productInput = z.object({
   rightsStatus: z.enum(["unconfirmed", "original", "authorized"]).default("unconfirmed"),
   rightsReference: z.string().trim().max(500).default(""),
 }).strict();
+const productUpdateInput = z.object({
+  name: label, price: number, materialCost: number, laborCost: number, overheadCost: number,
+  feePercent: z.number().finite().min(0).max(100), rightsStatus: z.enum(["unconfirmed", "original", "authorized"]),
+  rightsReference: z.string().trim().max(500),
+}).strict();
 const materialInput = z.object({ name: label, unit: z.enum(["g", "kg", "each", "ml", "m"]), onHand: number.default(0), unitCost: number.default(0) }).strict();
+const materialUpdateInput = z.object({ name: label, unitCost: number }).strict();
 const printerInput = z.object({ name: label, hoursPerDay: z.number().finite().min(0).max(24), status: z.enum(["idle", "printing", "offline", "maintenance"]).default("idle") }).strict();
+const printerUpdateInput = z.object({ name: label, hoursPerDay: z.number().finite().min(0).max(24), status: z.enum(["idle", "printing", "offline", "maintenance"]) }).strict();
 const customerInput = z.object({ name: label, email: z.union([z.literal(""), z.string().trim().email().max(254)]).default(""), externalCustomerId: z.string().trim().max(180).default("") }).strict();
 const orderInput = z.object({ externalId: label, channel: CommerceChannel, customer: customerInput,
   due: z.string().trim().max(40).refine((s) => /^\d{4}-\d{2}-\d{2}$/.test(s)
@@ -61,11 +68,11 @@ type Job = CommerceState["jobs"][number];
 type Channel = z.infer<typeof CommerceChannel>;
 const commandSchema = z.discriminatedUnion("type", [
   z.object({ type: z.literal("create-product"), payload: productInput }),
-  z.object({ type: z.literal("update-product"), payload: productInput.omit({ sku: true, bom: true, printHours: true, finishedStock: true }).partial().extend({ productId: id }).strict() }),
+  z.object({ type: z.literal("update-product"), payload: productUpdateInput.partial().extend({ productId: id }).strict() }),
   z.object({ type: z.literal("create-material"), payload: materialInput }),
-  z.object({ type: z.literal("update-material"), payload: materialInput.pick({ name: true, unitCost: true }).partial().extend({ materialId: id }).strict() }),
+  z.object({ type: z.literal("update-material"), payload: materialUpdateInput.partial().extend({ materialId: id }).strict() }),
   z.object({ type: z.literal("create-printer"), payload: printerInput }),
-  z.object({ type: z.literal("update-printer"), payload: printerInput.partial().extend({ printerId: id }).strict() }),
+  z.object({ type: z.literal("update-printer"), payload: printerUpdateInput.partial().extend({ printerId: id }).strict() }),
   z.object({ type: z.literal("create-order"), payload: orderInput }),
   z.object({ type: z.literal("advance-job"), payload: z.object({ jobId: id, to: z.enum(["printing", "quality-check", "packing", "ready"]), printerId: id.optional() }).strict() }),
   z.object({ type: z.literal("fail-job"), payload: z.object({ jobId: id, reason: label }).strict() }),

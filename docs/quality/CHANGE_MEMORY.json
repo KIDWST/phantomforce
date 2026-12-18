@@ -7193,7 +7193,7 @@
         },
         {
           "file": "app/js/contenthub.js",
-          "pattern": "Publish with Metricool[\\s\\S]*metricoolFirst && t === 'publish'\\) renderDraftQueue",
+          "pattern": "Publish with Metricool[\\s\\S]*metricoolFirst && t === 'publish'\\)[\\s\\S]*renderDraftQueue\\(body, data, esc, el, opts\\)[\\s\\S]*publisherEnabled: currentTenantId\\(\\) === 'client-chicagoshots'[\\s\\S]*metricoolFirst: usesMetricoolPublishing\\(\\)",
           "description": "Normal ChicagoShots Publish opens the existing Metricool scheduling composer."
         },
         {

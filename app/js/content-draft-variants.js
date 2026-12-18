@@ -27,6 +27,11 @@ function identifier(value, field, empty = false) {
   if (!value || !/^[\x21-\x7e]+$/u.test(value) || /[\/\\<>"'?#]/u.test(value) || /^(?:https?|data|blob|file|javascript|vbscript):/iu.test(value)) invalid(field, 'Select exact saved media identifiers, rather than URLs.');
   return value;
 }
+function campaignReference(value) {
+  if (value === undefined || value === '') return '';
+  if (typeof value !== 'string' || value.length > 180 || !/^[A-Za-z0-9_.:-]+$/u.test(value)) invalid('campaignId', 'Choose a current saved ChicagoShots campaign.');
+  return value;
+}
 function mediaIds(value, field) {
   if (!Array.isArray(value) || value.length > 10) invalid(field, 'A draft can select at most ten saved media items.');
   const result = value.map(id => identifier(id, field));
@@ -93,7 +98,7 @@ export function normalizeContentDraft(input = {}) {
   const savedCreated = timestamp(input.createdAt, undefined, 'createdAt'), savedUpdated = timestamp(input.updatedAt, undefined, 'updatedAt');
   const createdAt = savedCreated ?? savedUpdated ?? now, updatedAt = savedUpdated ?? createdAt;
   if (updatedAt < createdAt) invalid('updatedAt');
-  return freeze({ ...copy(input), schemaVersion: 1, id: input.id === undefined ? randomId() : identifier(input.id, 'id'), revision, createdAt, updatedAt, shared, networks });
+  return freeze({ ...copy(input), schemaVersion: 1, id: input.id === undefined ? randomId() : identifier(input.id, 'id'), revision, createdAt, updatedAt, campaignId: campaignReference(input.campaignId), shared, networks });
 }
 export function createContentDraft(input = {}) { return normalizeContentDraft(input); }
 

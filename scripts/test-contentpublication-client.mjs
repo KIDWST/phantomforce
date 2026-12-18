@@ -5,10 +5,10 @@ import { runInNewContext } from 'node:vm';
 const source = readFileSync(new URL('../app/js/contentpublication.js', import.meta.url), 'utf8').replace(/^import .*;\r?$/gm, '').replace(/^export /gm, '');
 const calls = [];
 let failCreate = false, failApproval = false, customFetch = null, tenant = 'fixture-business', identity = 'fixture-token';
-const api = runInNewContext(source + '\n({ approveAndSubmitContentPublication, persistContentPublication, reconcileContentPublication, listContentPublications });', {
-  currentTenantId: () => tenant, session: { token: () => identity },
+const api = runInNewContext(source + '\n({ approveAndSubmitContentPublication, persistContentPublication, reconcileContentPublication, listContentPublications, listChicagoShotsCampaignOptions });', {
+  currentTenantId: () => tenant, session: { token: () => identity, get: () => ({ sessionId: 'fixture-session' }) }, AbortSignal,
   fetch: async (url, options) => {
-    calls.push({ url, method: options.method, body: options.body ? JSON.parse(options.body) : null });
+    calls.push({ url, method: options.method, headers: options.headers, body: options.body ? JSON.parse(options.body) : null });
     if (customFetch) return customFetch(url, options);
     const create = url === '/api/content-publications';
     const ok = !(create ? failCreate : failApproval);
@@ -78,4 +78,16 @@ const history = api.listContentPublications();
 identity = 'different-login';
 finishHistory({ ok: true, json: async () => ({ ok: true, tenant_id: 'fixture-business', publications: [{ caption: 'private original identity' }] }) });
 await assert.rejects(history, /business changed/, 'Changing identity inside one business must reject a late history response.');
-console.log(JSON.stringify({ ok: true, suite: 'contentpublication-client', schedulePreserved: true, explicitApproval: true, invalidTimeGate: true, rejectedApprovalRecovery: true }));
+tenant = 'client-chicagoshots'; identity = 'campaign-token'; calls.length = 0;
+customFetch = async (url) => url === '/api/content-publications'
+  ? ({ ok: true, status: 201, json: async () => ({ ok: true, tenant_id: tenant, publication: { id: 'campaign-post-1', status: 'draft', campaignId: 'campaign-saved-1' } }) })
+  : ({ ok: true, status: 200, json: async () => ({ ok: true, tenant_id: tenant, campaigns: [{ id: 'campaign-saved-1', name: 'Fall Sports', attributionTag: 'cs-fall-sports' }] }) });
+await api.persistContentPublication({ id: 'campaign-post-draft-1', status: 'draft', platforms: ['instagram'], caption: 'Game day', campaignId: 'campaign-saved-1' });
+assert.equal(calls[0].body.campaign_id, 'campaign-saved-1', 'A saved native post sends its campaign link to the server.');
+calls.length = 0;
+const campaignOptions = await api.listChicagoShotsCampaignOptions();
+assert.deepEqual(campaignOptions.map(row => row.id), ['campaign-saved-1']);
+assert.equal(calls[0].url, '/phantom-ai/ops/chicagoshots/campaign-options');
+assert.equal(calls[0].headers['x-phantomforce-business'], 'client-chicagoshots');
+assert.equal(calls[0].headers['x-phantomforce-session'], 'fixture-session');
+console.log(JSON.stringify({ ok: true, suite: 'contentpublication-client', schedulePreserved: true, explicitApproval: true, invalidTimeGate: true, rejectedApprovalRecovery: true, campaignAttribution: true }));

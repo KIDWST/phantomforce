@@ -11,7 +11,7 @@ export const CustomRecordCategory = z.string().regex(/^[a-z][a-z0-9_-]{0,59}$/u)
 const line = (max: number, min = 0) => z.string().min(min).max(max).refine(value => !/[\u0000-\u001f\u007f]/u.test(value));
 const prose = z.string().max(6000).refine(value => !/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/u.test(value));
 const scalar = z.union([prose, z.number().finite().min(-1e15).max(1e15), z.boolean(), z.null(), z.array(line(6000, 1)).max(50).refine(value => new Set(value).size === value.length)]);
-export const CustomRecordValues = z.record(scalar).superRefine((value, ctx) => {
+export const CustomRecordValues = z.record(z.string(), scalar).superRefine((value, ctx) => {
   if (Object.keys(value).length > 80 || Object.keys(value).some(key => !CustomObjectId.safeParse(key).success) || Buffer.byteLength(JSON.stringify(value)) > CUSTOM_RECORD_LIMITS.valuesBytes) ctx.addIssue({ code: "custom", message: "Invalid record values." });
 });
 export function safeRecordValues(raw: unknown) {

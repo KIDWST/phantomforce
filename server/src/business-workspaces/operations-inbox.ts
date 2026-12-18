@@ -25,7 +25,7 @@ const itemSchema = z.object({
 const documentSchema = z.object({
   schemaVersion: z.literal(1), tenantId: z.string(), updatedAt: timestamp,
   items: z.array(itemSchema).max(10000), categories: z.array(categorySchema).min(1).max(100),
-  sourceSync: z.record(timestamp),
+  sourceSync: z.record(z.string(), timestamp),
 }).strict();
 export type OperationsInboxItem = z.infer<typeof itemSchema>;
 export type OperationsInboxCategory = z.infer<typeof categorySchema>;

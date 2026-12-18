@@ -14,7 +14,7 @@ export const NativeMetaVersionSchema = z.string().regex(/^v[2-9][0-9]\.0$/u);
 export const NativeMetaOpaqueSchema = z.string().regex(/^[A-Za-z0-9_-]{43}$/u);
 export type NativeMetaTransportOptions = { fetcher?: typeof fetch; now?: () => number; signal?: AbortSignal; totalTimeoutMs?: number; requestTimeoutMs?: number; maximumBytes?: number; maximumRequests?: number; longLivedFacebookTokens?: boolean };
 const secret = z.string().min(1).max(262144).regex(/^[\x21-\x7e]+$/u), cursor = z.string().min(1).max(8192).regex(/^[\x21-\x7e]+$/u);
-export function metaChecked<T extends z.ZodTypeAny>(schema: T, input: unknown): z.output<T> { const checked = schema.safeParse(input); if (!checked.success) metaFail("META_INPUT"); return checked.data; }
+export function metaChecked<T extends z.ZodTypeAny>(schema: T, input: unknown): z.output<T> { const checked = schema.safeParse(input); if (!checked.success) return metaFail("META_INPUT"); return checked.data; }
 function bound(value: unknown, fallback: number, maximum: number) { if (value === undefined) return fallback; if (!Number.isInteger(value) || Number(value) < 1 || Number(value) > maximum) metaFail("META_INPUT"); return Number(value); }
 export function metaTime(clock: () => number) { const value = clock(); if (!Number.isSafeInteger(value) || value <= 0 || value > 8640000000000000) metaFail("META_INPUT"); return value; }
 export function freezeMeta<T>(value: T): Readonly<T> { if (value && typeof value === "object") { for (const item of Object.values(value)) freezeMeta(item); Object.freeze(value); } return value; }
