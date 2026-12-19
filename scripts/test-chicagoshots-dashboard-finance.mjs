@@ -180,6 +180,103 @@ await new Promise(resolve => setImmediate(resolve));
 assert.deepEqual(providerCalls.map(({ method }) => method), ['GET']);
 revisit.dispose();
 
+function createInteractiveMount() {
+  const document = { activeElement: null, body: {} }, cards = new Map();
+  let markup = '', refreshButton = null;
+  const makeCard = (network, flipped) => {
+    const face = () => {
+      const attributes = new Set();
+      return { toggleAttribute(name, enabled) { if (enabled) attributes.add(name); else attributes.delete(name); },
+        setAttribute(name) { attributes.add(name); }, removeAttribute(name) { attributes.delete(name); } };
+    };
+    const front = face(), back = face(), heading = { textContent: '' }, status = {
+      textContent: '', focus() { document.activeElement = this; },
+    };
+    const generate = { dataset: { csGrowthGenerate: network }, hidden: false, textContent: '', attributes: {},
+      setAttribute(name, value) { this.attributes[name] = String(value); }, focus() { document.activeElement = this; } };
+    const card = { dataset: { network, flipped }, front, back, heading, status, generate,
+      querySelector(selector) {
+        return selector === '.cs-growth-front' ? front : selector === '.cs-growth-back' ? back
+          : selector === '[data-cs-growth-insight-heading]' ? heading
+            : selector === '[data-cs-growth-summary]' ? status
+              : selector === '[data-cs-growth-generate]' ? generate : null;
+      } };
+    const flip = { dataset: { csGrowthFlip: network }, attributes: {}, textContent: '',
+      closest(selector) { return selector === '.cs-growth-card' ? card : null; },
+      setAttribute(name, value) { this.attributes[name] = String(value); }, focus() { document.activeElement = this; } };
+    card.flip = flip;
+    return card;
+  };
+  const root = {
+    isConnected: true, ownerDocument: document, classList: { add() {} },
+    get innerHTML() { return markup; },
+    set innerHTML(value) {
+      markup = String(value); cards.clear(); refreshButton = null;
+      for (const match of markup.matchAll(/<article class="cs-growth-card" data-network="([^"]+)" data-flipped="(true|false)">([\s\S]*?)<\/article>/gu)) {
+        cards.set(match[1], makeCard(match[1], match[2] === 'true'));
+      }
+      if (markup.includes('data-cs-growth-refresh')) refreshButton = { dataset: {}, attributes: {}, textContent: '',
+        setAttribute(name, value) { this.attributes[name] = String(value); } };
+    },
+    querySelector(selector) {
+      if (selector === '[data-cs-growth-refresh]') return refreshButton;
+      const network = selector.match(/data-network="([^"]+)"/u)?.[1];
+      if (selector.startsWith('.cs-growth-card') && network) return cards.get(network) ?? null;
+      const metric = selector.match(/data-cs-growth-metric="([^"]+)"/u)?.[1];
+      if (metric) return null;
+      return null;
+    },
+    querySelectorAll(selector) {
+      if (selector === '[data-cs-growth-flip]') return [...cards.values()].map(card => card.flip);
+      if (selector === '[data-cs-growth-generate]') return [...cards.values()].map(card => card.generate);
+      return [];
+    },
+    replaceChildren() { this.innerHTML = ''; },
+  };
+  return root;
+}
+
+const emptyReport = { ...freshReport('instagram'), partial: true, rows: [] };
+const summarySnapshot = (report, currentVersion) => ({ ok: true, tenant_id: 'client-chicagoshots', canManage: true,
+  connection: { state: 'ready', version: currentVersion, brands: [brand], selectedBrand: brand,
+    pending: false, lastRefreshedAt: report.observedAt, networks: ['instagram'] }, report, reports: [report] });
+const summaryCalls = [], summaryRoot = createInteractiveMount();
+const summaryController = mountChicagoShotsDashboard(summaryRoot, {
+  getTenant: () => 'client-chicagoshots', getToken: () => access.token,
+  getSessionId: () => 'summary-test-session', getIdentity: () => access.identity,
+  isActive: () => true, eventTarget, now: () => Date.parse(freshAt),
+  windowObject: { location: { origin: 'https://app.phantomforce.online' } },
+  fetcher: async (url, options) => {
+    const body = options.body ? JSON.parse(options.body) : null;
+    summaryCalls.push({ url, method: options.method, body });
+    if (url === endpoint) return Response.json(summarySnapshot(emptyReport, 1));
+    if (url === endpoint + '/refresh') {
+      assert.equal(body.network, 'instagram');
+      assert.equal(body.expectedVersion, 1);
+      return Response.json(summarySnapshot(freshReport('instagram'), 2));
+    }
+    if (url === endpoint + '/summary') {
+      assert.equal(body.expectedVersion, 2);
+      return Response.json({ ok: true, tenant_id: 'client-chicagoshots', canManage: true,
+        connection: { version: 2 }, summary: { network: 'instagram', source: 'channel-report',
+          method: 'ai', observedAt: freshAt, metric: 'views',
+          text: 'AI summary generated from the refreshed report.' } });
+    }
+    throw new Error('Unexpected Metricool request: ' + url);
+  },
+});
+await new Promise(resolve => setImmediate(resolve));
+assert.deepEqual(summaryCalls.map(({ url }) => url), [endpoint], 'An empty but fresh report does not refresh before the user opens its card.');
+const summaryFlip = summaryRoot.querySelectorAll('[data-cs-growth-flip]')[0];
+assert.ok(summaryFlip, 'The saved Instagram report exposes a card to open.');
+summaryFlip.onclick();
+for (let attempt = 0; attempt < 20 && summaryCalls.length < 3; attempt++) await new Promise(resolve => setImmediate(resolve));
+assert.deepEqual(summaryCalls.map(({ url }) => url), [endpoint, endpoint + '/refresh', endpoint + '/summary'],
+  'Flipping an empty report refreshes Metricool and then requests its AI summary automatically.');
+assert.match(summaryRoot.querySelector('.cs-growth-card[data-network="instagram"]').status.textContent,
+  /AI summary generated from the refreshed report/u, 'The generated summary appears on the card without a second click.');
+summaryController.dispose();
+
 const tx = (date, amount, currency = 'USD', reconciliationStatus = 'reconciled') => ({ date, amount, currency, reconciliationStatus });
 const t = new Date('2026-12-10T02:00:00Z');
 const transactions = [
