@@ -3,20 +3,29 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { getChicagoShotsNexProspexCrm } from "../src/phantom-ai/chicagoshots-nexprospex-crm.js";
 import { buildChicagoShotsReplyDrafts } from "../src/phantom-ai/chicagoshots-studio.js";
 import { createChicagoShotsInquiry, listChicagoShotsInquiries } from "../src/phantom-ai/chicagoshots-inquiry-store.js";
 import { createChicagoShotsCampaign, listChicagoShotsCampaigns, updateChicagoShotsCampaignDeliverable } from "../src/phantom-ai/chicagoshots-campaign-store.js";
 
-const crm = await getChicagoShotsNexProspexCrm(5);
-assert.equal(crm.safety.database_opened_read_only, true, "The live NexProspex SQLite file should be opened read-only.");
-assert.ok(crm.summary.contacts_total >= 600, "The current NexProspex source should expose the full contact base.");
-assert.ok(crm.summary.organizations_total >= 600, "The current NexProspex source should expose the full organization base.");
-assert.ok(crm.summary.follow_ups_due_or_ready > 0, "Follow-up tracking should come from the live task table.");
-assert.equal(crm.safety.external_send, false);
-assert.equal(crm.safety.source_data_mutated, false);
-
-const drafts = buildChicagoShotsReplyDrafts(crm.follow_up_candidates, 3);
+const sampleFollowUps = Array.from({ length: 4 }, (_, index) => ({
+  task_id: `synthetic-task-${index + 1}`,
+  contact_id: `synthetic-contact-${index + 1}`,
+  name: `Sample Contact ${index + 1}`,
+  organization: `Sample Organization ${index + 1}`,
+  role: "Athletics director",
+  sport: "basketball",
+  email: `contact-${index + 1}@example.test`,
+  instagram: null,
+  follow_up_number: 1,
+  due_at: "2026-12-19T12:00:00.000Z",
+  task_status: "open",
+  sequence_status: "active",
+  last_subject: "Basketball media coverage",
+  priority_score: 50,
+  priority_tier: "warm",
+  pipeline_value: 0,
+}));
+const drafts = buildChicagoShotsReplyDrafts(sampleFollowUps, 3);
 assert.equal(drafts.length, 3, "The studio should prepare a bounded reply draft queue.");
 assert.ok(drafts.every((draft) => draft.status === "approval_required" && draft.external_send === false));
 assert.ok(drafts.every((draft) => draft.body.includes("ChicagoShots") && draft.body.includes("Jordan West")));
@@ -239,13 +248,14 @@ try {
       headers: { Authorization: `Bearer ${token}` },
     });
     assert.equal(studio.statusCode, 200);
-    const studioBody = JSON.parse(studio.payload) as { inquiries: { total: number }; campaigns: Array<{ id: string; outcomes: { inquiries_total: number; assets_total: number } }>; safety: { external_send: boolean; campaign_updates_are_internal: boolean }; crm: { summary: { contacts_total: number } } };
+    const studioBody = JSON.parse(studio.payload) as { inquiries: { total: number }; campaigns: Array<{ id: string; outcomes: { inquiries_total: number; assets_total: number } }>; safety: { external_send: boolean; campaign_updates_are_internal: boolean } };
     assert.equal(studioBody.inquiries.total, 1);
     assert.equal(studioBody.campaigns.length, 3);
     assert.equal(studioBody.campaigns.find((campaign) => campaign.id === "wedding-2026-09-26")?.outcomes.inquiries_total, 1);
     assert.equal(studioBody.safety.external_send, false);
     assert.equal(studioBody.safety.campaign_updates_are_internal, true);
-    assert.ok(studioBody.crm.summary.contacts_total >= 600);
+    assert.equal(Object.hasOwn(studioBody, "crm"), false, "Studio does not return prospect CRM records from another workflow.");
+    assert.equal(Object.hasOwn(studioBody, "response_drafts"), false, "Studio does not surface generated outreach drafts.");
 
     const campaignTag = "Founder.authority Q4/2026#1";
     const campaignCreate = await app.inject({
@@ -383,4 +393,4 @@ try {
   await rm(root, { recursive: true, force: true });
 }
 
-console.log("ChicagoShots Studio campaign, CRM, reply-draft, and inquiry checks passed.");
+console.log("ChicagoShots Studio campaign, reply-draft template, and inquiry checks passed.");

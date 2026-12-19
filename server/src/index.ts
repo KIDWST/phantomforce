@@ -10244,8 +10244,7 @@ app.get("/phantom-ai/ops/chicagoshots/studio", {onSend:async(request,reply,paylo
     const studioActor=legacySocialActorFromSession(session,CHICAGOSHOTS_WORKSPACE_ID),studioLease=await legacySocialAuthority.requireCurrent(studioActor,"read");
     const provider = getContentAssetStorageProvider();
     const ownerScope = contentAssetOwnerScope(session, CHICAGOSHOTS_WORKSPACE_ID);
-    const [crm, assets, publications, approvalDocument, inquiries, localAssetIndex, campaigns] = await Promise.all([
-      getChicagoShotsNexProspexCrm(Math.max(limit, 25)),
+    const [assets, publications, approvalDocument, inquiries, localAssetIndex, campaigns] = await Promise.all([
       provider.listAssets(ownerScope),
       listContentPublications(CHICAGOSHOTS_WORKSPACE_ID),
       getWorkspaceApprovalDocument(CHICAGOSHOTS_WORKSPACE_ID, session.id),
@@ -10254,8 +10253,6 @@ app.get("/phantom-ai/ops/chicagoshots/studio", {onSend:async(request,reply,paylo
       listChicagoShotsCampaigns(),
     ]);
     const localAssets = visibleLocalAssets(localAssetIndex);
-    const responseDrafts = buildChicagoShotsReplyDrafts(crm.follow_up_candidates, limit);
-    const existingApprovalRefs = new Set(approvalDocument.approvals.map((approval) => approval.ref));
     const publicationCounts = publications.reduce<Record<string, number>>((counts, publication) => {
       counts[publication.status] = (counts[publication.status] || 0) + 1;
       return counts;
@@ -10287,7 +10284,6 @@ app.get("/phantom-ai/ops/chicagoshots/studio", {onSend:async(request,reply,paylo
       ok: true,
       tenant_id: CHICAGOSHOTS_WORKSPACE_ID,
       business: "ChicagoShots",
-      crm,
       media: {
         assets_total: assets.length,
         bytes_total: assets.reduce((sum, asset) => sum + asset.size_bytes, 0),
@@ -10315,13 +10311,8 @@ app.get("/phantom-ai/ops/chicagoshots/studio", {onSend:async(request,reply,paylo
         connected: socialAvailable ? providers.filter((provider) => ["CONNECTED", "LIMITED_PERMISSIONS"].includes(String(provider.connectionStatus))).length : null,
         total: socialAvailable ? providers.length : null,
       },
-      response_drafts: responseDrafts.map((draft) => ({
-        ...draft,
-        already_queued: existingApprovalRefs.has(draft.ref),
-      })),
       approvals: {
         pending_total: approvalDocument.approvals.filter((approval) => approval.status === "pending").length,
-        crm_reply_drafts: approvalDocument.approvals.filter((approval) => approval.type === "crm-response-draft").slice(0, limit),
       },
       inquiries: {
         total: inquiries.length,

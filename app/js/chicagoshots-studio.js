@@ -613,26 +613,6 @@ async function uploadBatch(files, campaignId = "") {
   await loadStudio(true);
 }
 
-async function queueReplyDrafts() {
-  const lease = captureStudio();
-  const button = studioRoot?.querySelector("[data-cs-queue-replies]");
-  if (button) button.disabled = true;
-  try {
-    const payload = await api("/phantom-ai/ops/chicagoshots/reply-drafts/queue", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ limit: 8 }),
-    }, lease);
-    if (!studioCurrent(lease)) return;
-    notify(`${payload.queued?.length || 0} reply draft${payload.queued?.length === 1 ? "" : "s"} added to Approvals. Nothing was sent.`);
-    await loadStudio(true);
-  } catch (error) {
-    if (!studioCurrent(lease)) return;
-    notify(error?.message || "Reply drafts could not be queued.");
-    if (button) button.disabled = false;
-  }
-}
-
 async function refreshLocalLibrary() {
   const lease = captureStudio();
   const button = studioRoot?.querySelector("[data-cs-scan-folder]");
@@ -957,13 +937,14 @@ function safeMetricoolPostUrl(value, network) {
 }
 
 function metricsMarkup(data) {
-  const crm = data.crm?.summary;
   const records = productionRecords(data.production, studioState.workspace);
-  const active = records?.filter(record => record.kind === "project" && ACTIVE_PROJECT.has(record.status)).length;
+  const projects = records?.filter(record => record.kind === "project") || null;
+  const active = projects?.filter(record => ACTIVE_PROJECT.has(record.status)).length;
+  const completed = projects?.filter(record => String(record.status || "").toLowerCase() === "complete").length;
   const metrics = [
     { label: "New website requests", value: data.newWebsiteRequests, detail: "Awaiting review", route: "business-bookings" },
     { label: "Active projects", value: active, detail: "Briefing through review", route: "business-projects" },
-    { label: "Follow-ups due", value: crm?.follow_ups_due_or_ready, detail: measuredCount(crm?.follow_ups_overdue) ? displayCount(crm.follow_ups_overdue) + " overdue · NexProspex" : "NexProspex", route: "leads" },
+    { label: "Completed work", value: completed, detail: "Projects marked complete", route: "business-projects" },
     { label: "Pending approvals", value: data.approvals?.pending_total, detail: "Awaiting a decision", route: "automation" },
   ];
   return `<section class="cs-metrics" aria-label="Studio workload">
@@ -1165,26 +1146,33 @@ async function addInquiryToCrm(id) {
   if (currentInquiry) updateInquiryCrmRow(currentInquiry, currentInbox.can_add_to_crm === true);
 }
 
-function crmMarkup(data) {
-  const drafts = data.response_drafts || [];
-  const contacts = data.crm?.contacts || [];
-  const summary = data.crm?.summary;
+function clientWorkMarkup(data) {
+  const records = productionRecords(data.production, studioState.workspace);
+  const projects = records?.filter((record) => record?.kind === "project" &&
+    typeof record.id === "string" && typeof record.title === "string" && record.title.trim()) || null;
+  const active = projects?.filter((project) => ACTIVE_PROJECT.has(project.status)).length;
+  const completed = projects?.filter((project) => String(project.status || "").toLowerCase() === "complete").length;
+  const linkedClientIds = new Set(projects?.map((project) => project.clientContactId).filter((id) => typeof id === "string" && id.trim()) || []);
+  const unlinkedProjects = projects?.filter((project) => typeof project.clientContactId !== "string" || !project.clientContactId.trim()).length;
+  const recent = projects ? [...projects].sort((a, b) => {
+    const aTime = Date.parse(a.updatedAt || a.completedOn || a.createdAt || "") || 0;
+    const bTime = Date.parse(b.updatedAt || b.completedOn || b.createdAt || "") || 0;
+    return bTime - aTime || a.title.localeCompare(b.title);
+  }).slice(0, 5) : [];
+  const stageLabel = (project) => String(project.status || "saved").replace(/[-_]+/g, " ").replace(/^\w/, letter => letter.toUpperCase());
+  const linkedClientLabel = linkedClientIds.size === 1 ? "client with linked work" : "clients with linked work";
+  const activeLabel = active === 1 ? "active project" : "active projects";
+  const completedLabel = completed === 1 ? "completed project" : "completed projects";
+  const unlinkedLabel = unlinkedProjects === 1 ? "project without a client link" : "projects without a client link";
   return `
-    <section class="cs-panel cs-crm-panel">
-      <header><div><p class="cs-eyebrow">03 · RELATIONSHIPS</p><h3>NexProspex source contacts</h3></div><button class="cs-link" type="button" data-open-ws="leads">Review in CRM →</button></header>
-      <div class="cs-crm-proof"><span><b>${displayCount(summary?.contacts_total)}</b> contacts</span><span><b>${displayCount(summary?.organizations_total)}</b> organizations</span><span><b>${Number.isFinite(summary?.open_pipeline_value) ? money(summary.open_pipeline_value) : "—"}</b> estimated pipeline</span></div>
-      <div class="cs-crm-proof"><span><b>${Number(data.crm?.summary?.active_sequences || 0)}</b> active sequences</span><span><b>${Number(data.crm?.summary?.responses_received || 0)}</b> responses detected</span><span><b>${Number(data.crm?.summary?.suppressed_contacts || 0)}</b> suppressed safely</span></div>
-      <div class="cs-reply-head"><div><b>Automatic response drafts</b><span>PhantomForce writes them; you approve them; nothing auto-sends.</span></div><button class="cs-button cs-button-primary" type="button" data-cs-queue-replies ${drafts.every((draft) => draft.already_queued) ? "disabled" : ""}>Queue next 8 for review</button></div>
-      <div class="cs-replies">
-        ${drafts.slice(0, 5).map((draft) => `<article>
-          <div><b>${esc(draft.contact_name)} · ${esc(draft.organization)}</b><span>${esc(draft.subject)}</span><i>${esc(draft.channel)} · due ${shortDate(draft.due_at)}</i></div>
-          <em class="is-${draft.already_queued ? "queued" : "ready"}">${draft.already_queued ? "IN APPROVALS" : "DRAFT READY"}</em>
-        </article>`).join("") || `<p class="cs-empty">No follow-up candidates are available from the current NexProspex source.</p>`}
-      </div>
-      <div class="cs-top-leads">
-        <h4>Source priorities · estimated values</h4>
-        ${contacts.slice(0, 5).map((contact) => `<article><div><b>${esc(contact.organization)}</b><span>${esc(contact.name)} · ${esc(contact.role)}</span></div><i>${esc(contact.priority_tier)}</i><strong>${contact.pipeline_value ? money(contact.pipeline_value) : `Score ${contact.priority_score}`}</strong></article>`).join("")}
-      </div>
+    <section class="cs-panel cs-client-work-panel" aria-label="ChicagoShots clients and work">
+      <header><div><p class="cs-eyebrow">03 · CLIENTS &amp; WORK</p><h3>Client relationships</h3></div><div class="cs-client-work-actions"><button class="cs-link" type="button" data-open-ws="clients">Open clients →</button><button class="cs-link" type="button" data-open-ws="business-projects">Open projects →</button></div></header>
+      <div class="cs-client-work-stats"><span><b>${displayCount(projects ? linkedClientIds.size : undefined)}</b> ${linkedClientLabel}</span><span><b>${displayCount(active)}</b> ${activeLabel}</span><span><b>${displayCount(completed)}</b> ${completedLabel}</span><span><b>${displayCount(unlinkedProjects)}</b> ${unlinkedLabel}</span></div>
+      ${projects === null
+        ? `<p class="cs-empty">ChicagoShots project records are unavailable. Refresh to check them again.</p>`
+        : projects.length
+          ? `<div class="cs-client-work-list" aria-label="Recent ChicagoShots projects">${recent.map((project) => `<article><div><button class="cs-link" type="button" data-cs-open-client-work-project="${esc(project.id)}">${esc(project.title)} →</button><span>${esc(project.customer || (project.clientContactId ? "Saved client link" : "No client linked"))}</span></div><em>${esc(stageLabel(project))}</em></article>`).join("")}</div>`
+          : `<p class="cs-empty">No ChicagoShots project records are saved yet. Add clients and log work in Projects.</p>`}
     </section>`;
 }
 
@@ -1293,10 +1281,11 @@ function renderDashboard(data = {}) {
       data.footballCoverageLandingRequests, data.basketballCoverageLandingRequests,
     )}</div>
     ${ready ? runwayMarkup(data.production, studioState.workspace) : ""}
+    ${ready ? clientWorkMarkup(data) : ""}
     ${ready ? `${websiteInboxMarkup(data)}
       <details class="cs-studio-tools" data-cs-studio-tools ${studioState.toolsOpen ? "open" : ""}>
         <summary>Production &amp; publishing tools</summary>
-        <div class="cs-studio-tool-body">${campaignMarkup(data)}<div class="cs-grid">${mediaMarkup(data)}${socialMarkup()}${crmMarkup(data)}</div></div>
+        <div class="cs-studio-tool-body">${campaignMarkup(data)}<div class="cs-grid">${mediaMarkup(data)}${socialMarkup()}</div></div>
       </details>` : partial ? `<section class="cs-panel"><header><h3>Continue working</h3></header>
         <button class="cs-button" type="button" data-open-ws="business-deliverables">Open deliverables library</button>
         <button class="cs-button" type="button" data-open-ws="leads">Open CRM</button></section>` : ""}
@@ -1348,7 +1337,6 @@ function wire(root) {
     input.value = "";
     void uploadBatch(files || [], studioState.uploadCampaignId);
   });
-  on("[data-cs-queue-replies]", "click", () => void queueReplyDrafts());
   on("[data-cs-scan-folder]", "click", () => void refreshLocalLibrary());
   on("[data-cs-refresh]", "click", async ({ currentTarget }) => {
     const restoreFocus = currentTarget === root.ownerDocument?.activeElement;
@@ -1382,6 +1370,15 @@ function wire(root) {
   });
   on("[data-cs-open-campaign-project]", "click", ({ currentTarget }) => {
     const projectId = currentTarget.dataset.csOpenCampaignProject || "";
+    const project = productionRecords(studioState.data?.production, lease.workspace)
+      ?.find((record) => record.kind === "project" && record.id === projectId);
+    if (!project) return notify("Refresh Studio before opening that project link.", lease);
+    window.dispatchEvent(new CustomEvent("pf:open-studio-priority-record", {
+      detail: { kind: "project", recordId: project.id, tenantId: lease.workspace },
+    }));
+  });
+  on("[data-cs-open-client-work-project]", "click", ({ currentTarget }) => {
+    const projectId = currentTarget.dataset.csOpenClientWorkProject || "";
     const project = productionRecords(studioState.data?.production, lease.workspace)
       ?.find((record) => record.kind === "project" && record.id === projectId);
     if (!project) return notify("Refresh Studio before opening that project link.", lease);

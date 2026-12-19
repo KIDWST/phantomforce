@@ -256,10 +256,17 @@
 .cs-assets b { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-size:12px; }
 .cs-assets i { color:#748079; font-size:10px; font-style:normal; }
 .cs-metricool-panel > p { color:#abb3af; line-height:1.5; }
-.cs-crm-panel { grid-column:1 / -1; }
-.cs-crm-proof { display:grid; grid-template-columns:repeat(3,minmax(0,1fr)); gap:8px; margin-bottom:20px; }
-.cs-crm-proof span { padding:12px; background:#090b0a; color:#818c86; font-size:12px; }
-.cs-crm-proof b { margin-right:5px; color:#f4efe6; font-size:19px; }
+.cs-client-work-panel { grid-column:1 / -1; }
+.cs-client-work-actions { display:flex; align-items:center; gap:14px; }
+.cs-client-work-stats { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:8px; margin-bottom:20px; }
+.cs-client-work-stats span { padding:12px; background:#090b0a; color:#818c86; font-size:12px; }
+.cs-client-work-stats b { margin-right:5px; color:#f4efe6; font-size:19px; }
+.cs-client-work-list { display:grid; }
+.cs-client-work-list article { display:flex; align-items:center; justify-content:space-between; gap:18px; padding:15px 4px; border-bottom:1px solid rgba(255,255,255,.075); }
+.cs-client-work-list article div { min-width:0; display:grid; gap:4px; }
+.cs-client-work-list b,.cs-client-work-list span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.cs-client-work-list span { color:#a0aaa4; font-size:12px; }
+.cs-client-work-list em { flex:none; color:#aab4ae; font:700 10px "Spline Sans Mono",monospace; font-style:normal; text-transform:uppercase; }
 .cs-inbox {
   min-width:0;
   padding:clamp(18px,3vw,34px);
@@ -329,24 +336,6 @@
   .cs-inquiry-action { grid-column:1/-1; justify-items:start; text-align:left; }
   .cs-inquiry-action:has([data-cs-inquiry-controls]:empty):has([data-cs-inquiry-feedback]:empty) { display:none; }
 }
-.cs-reply-head { display:flex; align-items:center; justify-content:space-between; gap:18px; padding:18px; background:linear-gradient(90deg,rgba(255,61,46,.12),transparent); border:1px solid rgba(255,61,46,.25); }
-.cs-reply-head div { display:grid; gap:4px; }
-.cs-reply-head span { color:#8e9993; font-size:12px; }
-.cs-replies { display:grid; }
-.cs-replies article { display:flex; align-items:center; justify-content:space-between; gap:18px; padding:15px 4px; border-bottom:1px solid rgba(255,255,255,.075); }
-.cs-replies article div { min-width:0; display:grid; gap:4px; }
-.cs-replies b,.cs-replies span { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.cs-replies span { color:#a0aaa4; font-size:12px; }
-.cs-replies i { color:#69746e; font-size:10px; font-style:normal; }
-.cs-replies em { flex:none; padding:5px 7px; border:1px solid rgba(255,255,255,.13); color:#aab4ae; font:700 9px "Spline Sans Mono",monospace; font-style:normal; }
-.cs-replies em.is-ready { border-color:rgba(255,61,46,.35); color:#ff776d; }
-.cs-replies em.is-queued { border-color:rgba(83,245,164,.3); color:#65dda8; }
-.cs-top-leads { margin-top:24px; }
-.cs-top-leads h4 { margin:0 0 8px; font-size:13px; }
-.cs-top-leads article { display:grid; grid-template-columns:1fr minmax(120px,.3fr) minmax(80px,.2fr); gap:16px; align-items:center; padding:11px 0; border-bottom:1px solid rgba(255,255,255,.06); }
-.cs-top-leads article div { display:grid; }
-.cs-top-leads span,.cs-top-leads i { color:#77827c; font-size:11px; font-style:normal; }
-.cs-top-leads strong { text-align:right; font-size:12px; }
 .cs-empty { grid-column:1/-1; margin:12px 0; color:#758079; }
 .cs-state { padding:24px; border:1px solid var(--pf-workspace-line, #303034); border-radius:9px; background:var(--pf-workspace-surface, #141416); }
 .cs-state h2 { margin:0; font:700 26px/1.2 "Bricolage Grotesque",sans-serif; }
@@ -517,6 +506,6 @@
 .cs-studio-tools > summary { padding:15px 18px; cursor:pointer; font-weight:650; }
 .cs-studio-tool-body { display:grid; gap:14px; padding:0 12px 12px; }
 @media (max-width:1050px) { .cs-dashboard-performance { grid-template-columns:1fr; } }
-@media (max-width:1100px) { .cs-grid{grid-template-columns:1fr}.cs-crm-panel{grid-column:auto} }
-@media (max-width:720px) { .cs-campaign-engine{padding:22px}.cs-campaign-head{grid-template-columns:1fr}.cs-campaign-head>div:last-child{justify-items:start}.cs-campaign-builder{padding:17px}.cs-campaign-builder>header{gap:14px}.cs-campaign-form-grid{grid-template-columns:1fr}.cs-campaign-form-grid label.is-wide{grid-column:auto}.cs-campaign-builder>footer{align-items:stretch;flex-direction:column}.cs-campaign-builder>footer button{width:100%}.cs-campaign-card{padding:16px}.cs-campaign-project-link form{grid-template-columns:minmax(0,1fr)}.cs-campaign-task{grid-template-columns:8px minmax(0,1fr)}.cs-campaign-task button{grid-column:2;justify-self:start}.cs-attribution-row{align-items:flex-start!important;flex-direction:column}.cs-campaign-engine>footer{align-items:flex-start;flex-direction:column}.cs-campaign-engine>footer b{text-align:left}.cs-metrics{grid-template-columns:repeat(2,1fr)}.cs-panel{padding:20px}.cs-assets{grid-template-columns:1fr}.cs-reply-head{align-items:stretch;flex-direction:column}.cs-crm-proof{grid-template-columns:1fr}.cs-top-leads article{grid-template-columns:1fr auto}.cs-top-leads strong{grid-column:2;grid-row:1;text-align:right}.cs-top-leads i{grid-column:1/-1} }
+@media (max-width:1100px) { .cs-grid{grid-template-columns:1fr}.cs-client-work-panel{grid-column:auto} }
+@media (max-width:720px) { .cs-campaign-engine{padding:22px}.cs-campaign-head{grid-template-columns:1fr}.cs-campaign-head>div:last-child{justify-items:start}.cs-campaign-builder{padding:17px}.cs-campaign-builder>header{gap:14px}.cs-campaign-form-grid{grid-template-columns:1fr}.cs-campaign-form-grid label.is-wide{grid-column:auto}.cs-campaign-builder>footer{align-items:stretch;flex-direction:column}.cs-campaign-builder>footer button{width:100%}.cs-campaign-card{padding:16px}.cs-campaign-project-link form{grid-template-columns:minmax(0,1fr)}.cs-campaign-task{grid-template-columns:8px minmax(0,1fr)}.cs-campaign-task button{grid-column:2;justify-self:start}.cs-attribution-row{align-items:flex-start!important;flex-direction:column}.cs-campaign-engine>footer{align-items:flex-start;flex-direction:column}.cs-campaign-engine>footer b{text-align:left}.cs-metrics{grid-template-columns:repeat(2,1fr)}.cs-panel{padding:20px}.cs-assets{grid-template-columns:1fr}.cs-client-work-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.cs-client-work-actions{align-items:flex-start;flex-direction:column;gap:6px}.cs-client-work-list article{align-items:flex-start;flex-direction:column;gap:8px} }
 @media (max-width:720px) { .cs-upload-route{align-items:stretch;flex-direction:column}.cs-upload-route b{padding:0}.cs-local-library{align-items:stretch;flex-direction:column}.cs-local-library button{text-align:left} }

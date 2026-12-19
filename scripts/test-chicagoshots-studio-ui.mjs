@@ -155,7 +155,9 @@ assert.match(studio, /data-cs-link-source[\s\S]*Copy tracked link/u);
 assert.match(studio, /Save campaign to create a tracked link/u);
 assert.match(css, /\.cs-attribution-row select/u);
 assert.match(studio, /Attribution shows real matched inquiries only\./u);
-assert.match(studio, /reply-drafts\/queue[\s\S]*Nothing was sent/u);
+const replyDraftQueueRoute = server.slice(server.indexOf('app.post("/phantom-ai/ops/chicagoshots/reply-drafts/queue"'), server.indexOf('app.patch("/phantom-ai/ops/chicagoshots/proposal-history/:id/status"'));
+assert.match(replyDraftQueueRoute, /createWorkspaceApproval[\s\S]*external_send:\s*false[\s\S]*Approval records a decision; it does not send a message/u,
+  "The retained reply-draft endpoint only creates an approval and never sends an external message.");
 assert.match(main, /function openMetricoolScheduling\(\)[\s\S]{0,320}workspaceStorageSetItem\('pf\.contenthub\.openTab\.v1', 'publish'\);\s+routeWorkspace\('content'\)/u);
 assert.match(main, /renderChicagoShotsStudio\(body,\s*\{\s*\.\.\.mediaOpts\(\),\s*onOpenScheduling: openMetricoolScheduling,\s*onOpenAccounting: openChicagoShotsAccounting\b/u);
 assert.match(main, /STUDIO_ACCOUNTING_SECTIONS = \{ invoices: '\[data-saved-invoices\]', receipts: '\[data-finance-receipts\]' \}/u);
@@ -187,8 +189,16 @@ assert.match(server, /content\/assets\/:id\/thumbnail[\s\S]*x-phantom-thumbnail-
 assert.match(storage, /video\/quicktime[\s\S]*video\/webm/u);
 assert.match(storage, /campaign_id:\s*string \| null[\s\S]*schemaVersion:\s*3/u);
 assert.doesNotMatch(studio, /external_send\s*:\s*true/u);
-assert.match(css, /\.cs-campaign-engine[\s\S]*\.cs-campaign-builder[\s\S]*\.cs-metricool-panel[\s\S]*\.cs-crm-panel[\s\S]*@media/u);
+assert.match(css, /\.cs-campaign-engine[\s\S]*\.cs-campaign-builder[\s\S]*\.cs-metricool-panel[\s\S]*\.cs-client-work-panel[\s\S]*@media/u);
 assert.match(studio, /dashboardHeading\(\)[\s\S]*metricsMarkup\(data\)[\s\S]*operationsMarkup\(\)[\s\S]*data-cs-studio-analytics[\s\S]*data-cs-studio-tools/u);
+const studioDashboardMarkup = studio.slice(studio.indexOf("function renderDashboard"), studio.indexOf("function paintWebsiteActivity"));
+assert.match(studioDashboardMarkup, /runwayMarkup\(data\.production,[\s\S]*\$\{ready \? clientWorkMarkup\(data\) : ""\}[\s\S]*websiteInboxMarkup\(data\)/u,
+  "The ChicagoShots client and work summary appears on the visible dashboard, outside the collapsed tools panel.");
+assert.doesNotMatch(studio, /NexProspex|data\.crm|response_drafts|queue-replies|Automatic response drafts/u,
+  "ChicagoShots Studio does not surface another business's prospect pipeline or generated follow-ups.");
+const chicagoShotsStudioRoute = server.slice(server.indexOf('app.get("/phantom-ai/ops/chicagoshots/studio"'), server.indexOf('app.get("/phantom-ai/ops/chicagoshots/campaign-options"'));
+assert.doesNotMatch(chicagoShotsStudioRoute, /getChicagoShotsNexProspexCrm|buildChicagoShotsReplyDrafts|response_drafts|crm_reply_drafts/u,
+  "The ChicagoShots Studio API does not load or return the NexProspex prospect and reply-draft data.");
 assert.match(studio, /data-cs-billing-activity-slot[\s\S]*if \(billingSlot && mayViewBilling\)/u);
 
 let answerRequest;
@@ -437,6 +447,25 @@ assert.equal(sportsActivity(measuredOpening).match(openingCount)?.[1], 'Checking
 run('studioState.status = "ready"');
 assert.match(run('metricsMarkup({ inquiries: { new: 8 }, newWebsiteRequests: 0 })'), /data-open-ws="business-bookings">\s*<span>New website requests<\/span><strong>0[\s\S]*Active projects<\/span><strong>—/u);
 assert.match(run('metricsMarkup({ inquiries: { new: 8 } })'), /New website requests<\/span><strong>—<\/strong>\s*<small>Unavailable<\/small>/u);
+run('studioState.workspace = currentWs()');
+const scopedWork = { tenant_id: activeWorkspace, records: [
+  { id: 'p-complete', businessId: activeWorkspace, kind: 'project', title: 'Winter basketball', customer: 'Fox Valley Park District', clientContactId: 'contact-fvpd', status: 'complete', completedOn: '2026-12-12' },
+  { id: 'p-active', businessId: activeWorkspace, kind: 'project', title: 'Team portraits', customer: 'Fox Valley Park District', clientContactId: 'contact-fvpd', status: 'editing', updatedAt: '2026-12-18T18:00:00.000Z' },
+  { id: 'p-unlinked', businessId: activeWorkspace, kind: 'project', title: 'Portfolio test shoot', customer: '', clientContactId: null, status: 'briefing' },
+] };
+const clientWork = run(`clientWorkMarkup({ production: ${JSON.stringify(scopedWork)} })`);
+assert.match(clientWork, /1<\/b> client with linked work[\s\S]*2<\/b> active projects[\s\S]*1<\/b> completed project[\s\S]*1<\/b> project without a client link/u,
+  'Studio relationship counts come from saved ChicagoShots project and client-link records.');
+assert.match(clientWork, /data-cs-open-client-work-project="p-active">Team portraits[\s\S]*Fox Valley Park District[\s\S]*data-cs-open-client-work-project="p-complete">Winter basketball[\s\S]*data-cs-open-client-work-project="p-unlinked">Portfolio test shoot[\s\S]*No client linked/u,
+  'Studio links real recent work into its saved project and client records, and exposes unlinked work for cleanup.');
+assert.doesNotMatch(clientWork, /contact-fvpd|email|NexProspex/u, 'Studio never renders CRM identifiers or another business’s outreach data.');
+const foreignProduction = { tenant_id: activeWorkspace, records: [{ businessId: 'occasionally-odd', kind: 'project', id: 'foreign', title: 'Private other business project' }] };
+const foreignWork = run(`clientWorkMarkup({ production: ${JSON.stringify(foreignProduction)} })`);
+assert.match(foreignWork, /project records are unavailable/u);
+assert.doesNotMatch(foreignWork, /Private other business project/u, 'A cross-tenant project response fails closed.');
+const completedMetric = run(`metricsMarkup({ production: ${JSON.stringify(scopedWork)}, crm: { summary: { follow_ups_due_or_ready: 999 } } })`);
+assert.match(completedMetric, /Completed work<\/span><strong>1<\/strong>/u);
+assert.doesNotMatch(completedMetric, /999|NexProspex|Follow-ups due/u, 'Dashboard work totals do not reuse the unrelated CRM pipeline.');
 const metricool = run("socialMarkup({ socials: { available: true, connected: 0, total: 7, providers: [{ name: 'Unlinked native account' }] } })");
 assert.match(metricool, /Publish with Metricool[\s\S]*data-cs-open-publishing[\s\S]*data-cs-open-social/u);
 assert.doesNotMatch(metricool, /0 \/ 7|Unlinked native account|data-cs-connect/u, 'Native inventory cannot appear as the Metricool account list.');
