@@ -3309,7 +3309,7 @@ try{
   await cdp.send('Emulation.setTimezoneOverride',{timezoneId:'America/Los_Angeles'});
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
   await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope});
-  await until("location.hash==='#page/chicagoshots'&&document.querySelector('.cs-growth-card')?.innerText.includes('+20%')&&document.querySelector('.cs-site-panel')?.innerText.includes('123')&&document.querySelector('.cs-metrics')?.innerText.includes('2 overdue')",'Studio Home did not load its scoped source summaries');
+  await until("location.hash==='#page/chicagoshots'&&document.querySelector('.cs-growth-card')?.innerText.includes('+20%')&&document.querySelector('.cs-site-panel')?.innerText.includes('123')&&document.querySelector('.cs-metrics')?.innerText.includes('Completed work')&&document.querySelector('.cs-metrics')?.innerText.includes('22')",'Studio Home did not load its scoped source summaries');
   assert.ok(await evaluate("document.querySelector('.cs-site-sources')?.innerText.includes('Google')"));
   const requestsTile='.cs-metrics [data-open-ws="business-bookings"]';
   const requestsTileNode=`document.querySelector(${JSON.stringify(requestsTile)})`;
@@ -3370,8 +3370,8 @@ try{
   await refreshRequests('unavailable','—','A failed native read clears the old count without substituting legacy inquiries');
   assert.ok(await evaluate(sportsValues('7','2','Unavailable','5','Unavailable','Unavailable')),
     'A failed native read clears the saved requests value and keeps measured Sports activity');
-  assert.ok(await evaluate("!!document.querySelector('.cs-growth-card')&&document.querySelector('.cs-metrics')?.textContent.includes('2 overdue')"),
-    'Request source failure preserves independent social and CRM content');
+  assert.ok(await evaluate("!!document.querySelector('.cs-growth-card')&&document.querySelector('.cs-metrics')?.textContent.includes('Completed work')&&document.querySelector('.cs-metrics')?.textContent.includes('22')"),
+    'Request source failure preserves independent social and client work content');
   await refreshRequests('denied','—','Restricted request access leaves a dash without closing Studio');
   assert.ok(await evaluate(sportsValues('7','2','Unavailable','5','Unavailable','Unavailable')),
     'Restricted native access leaves browser activity visible and saved Sports requests unavailable');
