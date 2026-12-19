@@ -4,7 +4,7 @@ import { createContext, runInContext } from "node:vm";
 import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources } from "../app/js/chicagoshots-website-activity.js";
 import { chicagoShotsPostSnapshot } from "../app/js/chicagoshots-social-attribution.js";
 import { checkedPaidCampaigns, checkedStudioPaidCampaignOutcomes, paidCampaignsMarkup, unlinkedCampaignTagsMarkup } from "../app/js/chicagoshots-project-outcomes.js";
-import { buildChicagoShotsCampaignLink } from "../app/js/chicagoshots-campaign-link.js";
+import { buildChicagoShotsCampaignLink, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from "../app/js/chicagoshots-campaign-link.js";
 
 const main = readFileSync(new URL("../app/js/main.js", import.meta.url), "utf8");
 const studio = readFileSync(new URL("../app/js/chicagoshots-studio.js", import.meta.url), "utf8");
@@ -203,6 +203,8 @@ const environment = createContext({
   AbortSignal,
   URL,
   CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS: ["Email", "Instagram", "TikTok", "YouTube", "Facebook", "LinkedIn", "Podcast", "Website"],
+  isTrackableChicagoShotsCampaignTag,
+  isUniqueChicagoShotsCampaignTag,
   CHICAGOSHOTS_WEBSITE_SOURCES,
   renderChicagoShotsTrafficSources,
   chicagoShotsPostSnapshot,
