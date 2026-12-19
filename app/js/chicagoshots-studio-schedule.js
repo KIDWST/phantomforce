@@ -128,6 +128,7 @@ function coverage(kind, source, feed, count) {
   const state = source?.state ?? "loading";
   const notices = {
     loading: `Checking ${name}…`,
+    sign_in_required: `Sign in again to see your ${events ? "Google Calendar" : "Google Tasks"}.`,
     connection_required: `Connect ${name} in Calendar.`,
     calendar_required: "Choose a Google calendar in Calendar.",
     tasks_permission_required: "Google Tasks access is required. Open Calendar to approve access.",

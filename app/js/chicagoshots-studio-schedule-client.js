@@ -213,6 +213,12 @@ export function createStudioScheduleClient({
   function refresh({ force = false } = {}) {
     if (!checkScope() || !visible() || (denied && !force)) return Promise.resolve(state);
     denied = false;
+    if (!getToken()) {
+      stopTimer();
+      stopFlight();
+      publish({ events: lane("sign_in_required"), tasks: lane("sign_in_required"), busy: false });
+      return Promise.resolve(state);
+    }
     const at = now();
     if (!inWindow(at)) {
       stopFlight();

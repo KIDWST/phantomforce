@@ -1395,7 +1395,7 @@ function rerender() {
   if (scheduleSlot && lease.scheduleRoot) {
     scheduleSlot.replaceWith(lease.scheduleRoot);
     if (focused && lease.scheduleRoot.contains(focused)) focused.focus({ preventScroll: true });
-  } else if (scheduleSlot && lease.workspace === TENANT_ID && lease.token) {
+  } else if (scheduleSlot && lease.workspace === TENANT_ID && canManageActiveOrg()) {
     mountStudioSchedule(scheduleSlot, lease);
   } else {
     scheduleSlot?.remove();
