@@ -4023,6 +4023,7 @@ function renderActiveBusinessWorkspace(body, section, initialWorkFocus) {
     }, 'business-bookings');
   }
   if (options.businessId === 'client-chicagoshots' && section === 'projects') {
+    options.onOpenChicagoShotsCampaigns = () => routeWorkspace('chicagoshots');
     options.onOpenProjectRequest = openSavedProjectRequest;
     options.onDraftProjectCalendar = draftChicagoShotsProjectCalendarEvent;
     options.onDraftProjectInvoice = navigateChicagoShotsProjectInvoice;

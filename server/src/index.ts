@@ -1286,6 +1286,42 @@ app.get("/api/business-workspaces/chicagoshots/job-finances", {
 });
 
 const ChicagoShotsProjectFinanceParams = z.object({ projectId: z.string().uuid() });
+app.get("/api/business-workspaces/chicagoshots/projects/:projectId/campaigns", {
+  onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
+}, async (request, reply) => {
+  const session = requireAccessSession(request, reply);
+  if (!session) return reply;
+  const tenantId = session.businessTenantId;
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || !businessCanManage(session, tenantId)) {
+    return reply.code(403).send({ ok: false, error: "ChicagoShots owner or admin access is required to view project campaigns." });
+  }
+  const parsed = ChicagoShotsProjectFinanceParams.safeParse(request.params);
+  if (!parsed.success) return reply.code(400).send({ ok: false, error: "Choose a saved ChicagoShots project." });
+  const { projectId } = parsed.data;
+  try {
+    const records = await listBusinessRecords(tenantId);
+    const matching = records.filter(record => record.id === projectId);
+    if (matching.length !== 1 || matching[0].kind !== "project") {
+      return reply.code(matching.length ? 503 : 404).send({ ok: false, error: "The saved project could not be verified." });
+    }
+    const campaigns = (await listChicagoShotsCampaigns())
+      .filter(campaign => campaign.provenance === "saved_plan" && campaign.projectId === projectId)
+      .map(campaign => ({
+        id: campaign.id, name: campaign.name, dateLabel: campaign.dateLabel, channels: campaign.channels,
+        deliverables: {
+          total: campaign.deliverables.length,
+          inProgress: campaign.deliverables.filter(row => row.status === "in_progress").length,
+          readyForReview: campaign.deliverables.filter(row => row.status === "ready_for_review").length,
+          finished: campaign.deliverables.filter(row => row.status === "approved" || row.status === "published").length,
+        },
+        updatedAt: campaign.updatedAt,
+      }));
+    return { ok: true, tenant_id: tenantId, project_id: projectId, campaigns };
+  } catch {
+    return reply.code(503).send({ ok: false, error: "Linked project campaigns could not be verified." });
+  }
+});
+
 app.get("/api/business-workspaces/chicagoshots/projects/:projectId/finances", {
   onRequest: async (_request, reply) => { reply.header("Cache-Control", "private, no-store"); },
 }, async (request, reply) => {
