@@ -111,9 +111,30 @@ try {
   assert.equal(firstView.expenses!.items[0].id, importId);
   assert.equal(firstView.expenses!.items[0].receipt!.id, linkedExpense.receipt!.id);
 
+  const mismatchedClientId = randomUUID();
+  const conflictedLedger = JSON.parse(await readFile(created.path, "utf8"));
+  sawRow(conflictedLedger.transactions, importId).clientContactId = mismatchedClientId;
+  await writeFile(created.path, JSON.stringify(conflictedLedger), "utf8");
+  const conflictedView = await readProject(firstProject.id);
+  assert.equal(conflictedView?.expenses, null, "A wrong expense client link is withheld until repaired.");
+  assert.deepEqual(conflictedView?.client_link_conflicts, { invoices: false, expenses: true });
+  const repaired = await setFinanceExpenseProject(request(importId, firstProject.id, firstRevision));
+  const repairedExpense = sawRow(repaired.document.transactions, importId);
+  assert.equal(repaired.projectId, firstProject.id);
+  assert.notEqual(repaired.revision, firstRevision, "Reaffirming the current project repairs the client link with a new revision.");
+  assert.equal(repairedExpense.clientContactId, clientId);
+  assert.equal(repairedExpense.projectLinkRevision, repaired.revision);
+  assert.deepEqual(originalFacts(repairedExpense), originalFacts(originalExpense));
+  assert.equal((await readProject(firstProject.id))!.expenses!.items[0].id, importId,
+    "The repaired expense returns to the exact project's verified expense list.");
+  const repairAudit = repaired.document.audit.filter(row => row.eventType === "transaction_project_link_changed").at(-1)!;
+  assert.equal(repairAudit.summary, "Reconciled recorded expense to its saved project and client.");
+  assert.equal(repairAudit.previousClientContactId, mismatchedClientId);
+  assert.equal(repairAudit.clientContactId, clientId);
+
   await assert.rejects(setFinanceExpenseProject({ ...first, input: { ...first.input, project_id: secondProject.id } }),
     failure(409, "EXPENSE_PROJECT_LINK_RETRY_CONFLICT"));
-  const reassign = request(importId, secondProject.id, firstRevision);
+  const reassign = request(importId, secondProject.id, repaired.revision);
   const raced = await Promise.allSettled([setFinanceExpenseProject(reassign), setFinanceExpenseProject(request(importId, null, firstRevision))]);
   assert.equal(raced[0].status, "fulfilled");
   assert.equal(raced[1].status, "rejected");

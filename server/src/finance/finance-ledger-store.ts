@@ -81,6 +81,8 @@ export type FinanceAuditEntry = {
   invoiceId?: string;
   previousProjectId?: string | null;
   projectId?: string | null;
+  previousClientContactId?: string | null;
+  clientContactId?: string | null;
   summary: string;
   createdAt: string;
 };
@@ -599,7 +601,7 @@ export async function withProjectClientFinanceLock<T>(options: {
 
 function audit(document: FinanceLedgerDocument, actor: string, transactionId: string | null,
   eventType: FinanceAuditEntry["eventType"], summary: string, invoiceMatch?: FinanceInvoiceMatch,
-  projectChange?: Pick<FinanceAuditEntry, "previousProjectId" | "projectId">) {
+  projectChange?: Pick<FinanceAuditEntry, "previousProjectId" | "projectId" | "previousClientContactId" | "clientContactId">) {
   document.audit.push({
     id: randomUUID(),
     tenantId: document.tenantId,
@@ -727,17 +729,32 @@ export async function setFinanceExpenseProject(options: {
       throw new FinanceExpenseError("EXPENSE_PROJECT_LINK_CAPACITY", 409, "The saved ledger has reached its project link capacity.");
     }
     const project = input.project_id ? await resolveExpenseProject(tenantId, input.project_id, projectRoot) : null;
-    const changed = previousProjectId !== input.project_id;
+    const projectChanged = previousProjectId !== input.project_id;
+    const repairNeeded = Boolean(project && (
+      transaction.projectTitle !== project.projectTitle ||
+      (project.clientContactId && transaction.clientContactId !== project.clientContactId)
+    ));
+    const changed = projectChanged || repairNeeded;
     const revision = changed ? randomUUID() : previousRevision;
+    const previousClientContactId = transaction.clientContactId ?? null;
     if (changed && revision) {
-      delete transaction.projectId;
-      delete transaction.projectTitle;
-      delete transaction.clientContactId;
-      if (project) Object.assign(transaction, project);
+      if (projectChanged) {
+        delete transaction.projectId;
+        delete transaction.projectTitle;
+        delete transaction.clientContactId;
+        if (project) Object.assign(transaction, project);
+      } else if (project) {
+        transaction.projectTitle = project.projectTitle;
+        if (project.clientContactId) transaction.clientContactId = project.clientContactId;
+      }
       transaction.projectLinkRevision = revision;
-      const summary = input.project_id === null ? "Removed project from recorded expense." : "Linked recorded expense to project.";
+      const summary = input.project_id === null ? "Removed project from recorded expense."
+        : projectChanged ? "Linked recorded expense to project."
+          : "Reconciled recorded expense to its saved project and client.";
       audit(current, actor, transactionId, "transaction_project_link_changed", summary, undefined,
-        { previousProjectId, projectId: input.project_id });
+        { previousProjectId, projectId: input.project_id,
+          previousClientContactId,
+          clientContactId: project?.clientContactId ?? transaction.clientContactId ?? null });
     }
     (current.projectLinkRequests ??= []).push({ keyHash, requestHash, transactionId, projectId: input.project_id, revision });
     const { document } = await persistFinanceLedger(current, actor, root);

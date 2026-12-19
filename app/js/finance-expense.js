@@ -26,13 +26,15 @@ export function expenseProjectChoices(data, tenant, projectId) {
   }
   const byId = new Map();
   for (const record of records) {
-    if (record?.kind !== "project" || !uuid.test(record.id ?? "") || record.ws !== tenant ||
+    if (record?.kind !== "project" || !uuid.test(record.id ?? "") ||
+        (record.clientContactId != null && !uuid.test(record.clientContactId)) || record.ws !== tenant ||
         ["tenantId", "businessId"].some(key => record[key] !== undefined && record[key] !== tenant) ||
         typeof record.title !== "string" || !record.title.trim() || record.title.length > 180 ||
         !Number.isSafeInteger(record.version) || record.version < 1) continue;
     byId.set(record.id, {
       id: record.id, title: record.title,
       customer: typeof record.customer === "string" ? record.customer.slice(0, 180).trim() : "",
+      ...(record.clientContactId ? { clientContactId: record.clientContactId } : {}),
     });
   }
   return [...byId.values()].sort((first, second) => first.title.localeCompare(second.title) || first.id.localeCompare(second.id));

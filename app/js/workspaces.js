@@ -5281,6 +5281,9 @@ function renderMoney(el, rerender, { expenseReview = false, projectExpenseDraft,
       const data = await invoiceDirectoryRead("/api/business-workspaces/records?tenant_id=" + encodeURIComponent(tenant), tenant, controller.signal);
       if (!current()) return;
       draft.choices = expenseProjectChoices(data, tenant);
+      const currentProject = draft.choices.find(project => project.id === draft.currentProject?.id);
+      draft.clientLinkRepair = Boolean(currentProject?.clientContactId && draft.clientContactId &&
+        currentProject.clientContactId !== draft.clientContactId);
       draft.projectsState = "ready";
     } catch {
       if (!current()) return;
@@ -5306,6 +5309,8 @@ function renderMoney(el, rerender, { expenseReview = false, projectExpenseDraft,
     }
     draft.currentProject = project;
     draft.canAssign = canAssign;
+    draft.clientContactId = row.clientContactId || null;
+    draft.clientLinkRepair = false;
     draft.expectedRevision = projectLinkRevision(row);
     draft.projectId = project?.id || "";
     draft.amountMinor = row.amountMinor;
@@ -5364,10 +5369,12 @@ function renderMoney(el, rerender, { expenseReview = false, projectExpenseDraft,
       const revision = response.project_link_revision;
       const savedId = row?.projectId ?? null;
       const sameLink = savedId === projectId && projectLinkRevision(row) === revision;
+      const selectedProject = draft.choices.find(item => item.id === projectId);
       if (!row || duplicates.length || row.amountMinor !== draft.amountMinor || row.currency !== draft.currency || row.date !== draft.date ||
           response.transaction_id !== draft.transactionId || response.project_id !== projectId ||
           revision === undefined || projectLinkRevision({ projectLinkRevision: revision }) === undefined || typeof response.replayed !== "boolean" ||
-          (!response.replayed && (!sameLink || (projectId !== null && !expenseProjectView(row, tenant))))) {
+          (!response.replayed && (!sameLink || (projectId !== null && !expenseProjectView(row, tenant)))) ||
+          (projectId !== null && selectedProject?.clientContactId && row.clientContactId !== selectedProject.clientContactId)) {
         throw new Error("The saved project link could not be verified.");
       }
       applyServerFinanceDocument(document, ws);

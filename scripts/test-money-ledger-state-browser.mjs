@@ -1591,6 +1591,22 @@ try{
  check(reassign.length===1&&reassign[0].body.expected_link_revision===linkedRevision&&reassign[0].body.project_id===expenseSecondProjectId&&
    importedExpense.clientContactId===expenseSecondClientId&&reassignedRevision!==linkedRevision&&projectLinkEvidence(importedExpense)===importedBeforeLink,
    'Reassignment uses the confirmed prior revision and only replaces saved job and client evidence');
+ importedExpense.clientContactId=expenseClientId;version++;
+ await evaluate("document.querySelector('[data-act=finance-refresh]').click()");
+ await ready();
+ await evaluate(`${projectLinkOpen(importedExpenseId)}.click()`);
+ await until(`${projectLinkSelect}?.value==='${expenseSecondProjectId}'&&${projectLinkSave}?.textContent.includes('Repair client link')`);
+ check(await evaluate(`${projectLinkEditor}.querySelector('[role=alert]')?.textContent.includes('different CRM client')&&
+   !${projectLinkSave}.disabled`),
+   'An expense with a client conflict can reaffirm its existing project and exposes a clear repair action');
+ const clientRepairStart=calls.length;
+ await evaluate(`${projectLinkSave}.click()`);
+ await until(`!${projectLinkEditor}`);
+ const clientRepair=mutableCalls(clientRepairStart),clientRepairRevision=importedExpense.projectLinkRevision;
+ check(clientRepair.length===1&&clientRepair[0].body.project_id===expenseSecondProjectId&&
+   clientRepair[0].body.expected_link_revision===reassignedRevision&&importedExpense.clientContactId===expenseSecondClientId&&
+   clientRepairRevision!==reassignedRevision&&projectLinkEvidence(importedExpense)===importedBeforeLink,
+   'Reapplying the same project repairs only the client association and advances its revision');
  await evaluate(`${projectLinkOpen(importedExpenseId)}.click()`);
  await until(`!!${projectLinkRemove}&&!${projectLinkRemove}.disabled`);
  const latestLinkRevision=randomUUID();
@@ -1601,7 +1617,7 @@ try{
  const refreshAssignment=`${projectLinkEditor}.querySelector('[data-act="finance-expense-link-reload"]')`;
  await until(`${refreshAssignment}&&!${refreshAssignment}.disabled`);
  const staleProjectUnlink=mutableCalls(staleProjectUnlinkStart);
- check(staleProjectUnlink.length===1&&staleProjectUnlink[0].body.expected_link_revision===reassignedRevision&&
+ check(staleProjectUnlink.length===1&&staleProjectUnlink[0].body.expected_link_revision===clientRepairRevision&&
    importedExpense.projectLinkRevision===latestLinkRevision&&importedExpense.projectId===expenseProjectId&&
    await evaluate(`${projectLinkRemove}.disabled&&${projectLinkSave}.disabled`),
    'A stale removal cannot overwrite another assignment and offers an explicit ledger refresh');
