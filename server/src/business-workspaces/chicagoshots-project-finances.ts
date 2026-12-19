@@ -143,6 +143,7 @@ export async function readChicagoShotsProjectFinances(options: {
 
   return {
     today, invoices: preview(invoices), expenses: preview(expenses),
+    client_link_conflicts: { invoices: conflictingInvoiceClient, expenses: conflictingExpenseClient },
     currency_totals: [...currencies.values()].map(row => ({
       ...row,
       net_cash_minor: row.received_minor !== null && row.expenses_minor !== null

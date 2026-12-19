@@ -60,6 +60,13 @@ function checkedExpense(row, today) {
 function checkedFinances(payload, tenant, projectId) {
   if (payload?.ok !== true || payload.tenant_id !== tenant || payload.project_id !== projectId ||
       !date(payload.today) || !Array.isArray(payload.currency_totals)) throw unavailable();
+  const rawConflicts = payload.client_link_conflicts;
+  const clientLinkConflicts = rawConflicts === undefined
+    ? { invoices: false, expenses: false }
+    : rawConflicts && typeof rawConflicts.invoices === "boolean" && typeof rawConflicts.expenses === "boolean"
+      ? { invoices: rawConflicts.invoices, expenses: rawConflicts.expenses }
+      : null;
+  if (!clientLinkConflicts) throw unavailable();
   const invoices = checkedList(payload.invoices, checkedInvoice);
   const expenses = checkedList(payload.expenses, item => checkedExpense(item, payload.today));
   const currencies = new Set();
@@ -72,7 +79,7 @@ function checkedFinances(payload, tenant, projectId) {
         })) throw unavailable();
     currencies.add(row.currency);
   }
-  return { today: payload.today, invoices, expenses, currencyTotals: payload.currency_totals.map(row => ({
+  return { today: payload.today, invoices, expenses, clientLinkConflicts, currencyTotals: payload.currency_totals.map(row => ({
     ...row,
     // A newly deployed UI can safely read an older API during a rolling release.
     net_cash_minor: row.net_cash_minor === undefined ? null : row.net_cash_minor,
@@ -147,12 +154,15 @@ export function renderProjectFinance(root, { tenant, projectId, headers, isActiv
       expanded.set(detail.dataset.projectFinanceGroup, detail.open);
     }
     root.setAttribute("aria-busy", String(state === "loading"));
+    const clientLinkConflict = Boolean(model && (model.clientLinkConflicts.invoices || model.clientLinkConflicts.expenses));
     root.innerHTML = `<header class="project-finance-header">
       <h3 id="project-finance-title">Project finances</h3>
       <button type="button" class="business-button" data-project-finance-refresh aria-disabled="${state === "loading"}">${state === "error" || state === "denied" ? "Try again" : "Refresh"}</button>
     </header>
-    <p class="project-finance-item-meta" data-project-finance-status role="${state === "error" || state === "denied" ? "alert" : "status"}">${model
-      ? "Saved records through " + dateMarkup(model.today) + " (Chicago)."
+    <p class="project-finance-item-meta" data-project-finance-status role="${state === "error" || state === "denied" || clientLinkConflict ? "alert" : "status"}">${model
+      ? clientLinkConflict
+        ? "A saved invoice or expense points to a different client than this project. Review the client link in Accounting before relying on these totals."
+        : "Saved records through " + dateMarkup(model.today) + " (Chicago)."
       : esc(labelForState[state] || "")}</p>
     ${model ? `${model.currencyTotals.map(row => `<section class="project-finance-currency" data-project-finance-currency="${esc(row.currency)}" aria-label="${esc(row.currency)} project totals">
       <h4>${esc(row.currency)}</h4>
@@ -164,7 +174,7 @@ export function renderProjectFinance(root, { tenant, projectId, headers, isActiv
       ${canRecordExpense ? '<button type="button" class="business-button" data-project-finance-record-expense>Record job expense</button>' : ""}
       ${typeof onExport === "function"
         ? '<button type="button" class="business-button" data-project-finance-export>Export job ZIP</button>' : ""}
-      ${typeof onOpenAccounting === "function" && ((model.invoices?.count ?? 0) || (model.expenses?.count ?? 0))
+      ${typeof onOpenAccounting === "function" && ((model.invoices?.count ?? 0) || (model.expenses?.count ?? 0) || clientLinkConflict)
         ? '<button type="button" class="business-button" data-project-finance-accounting>Open Accounting</button>' : ""}
     </div>
     <p class="project-finance-item-meta" data-project-finance-download-status role="status"></p>` : ""}`;

@@ -35,7 +35,8 @@ try {
   const foreign = await createBusinessRecord("fixture-other-workspace", { kind: "project", title: "Foreign record" }, actor, projectsRoot);
   const shoot = await createBusinessRecord(tenantId, { kind: "shoot", title: "Shoot record" }, actor, projectsRoot);
   const empty = { count: 0, items: [] };
-  assert.deepEqual(await read(project.id), { today: date, invoices: empty, expenses: empty, currency_totals: [] });
+  assert.deepEqual(await read(project.id), { today: date, invoices: empty, expenses: empty,
+    client_link_conflicts: { invoices: false, expenses: false }, currency_totals: [] });
   assert.equal(await read(randomUUID()), null);
   assert.equal(await read(foreign.id), null);
   assert.equal(await read(shoot.id), null);
@@ -197,6 +198,8 @@ try {
   const linkMismatch = await read(mismatchedProject.id);
   assert.equal(linkMismatch?.invoices, null, "An invoice attached to a different client is hidden from project finance.");
   assert.equal(linkMismatch?.expenses, null, "An expense attached to a different client is hidden from project finance.");
+  assert.deepEqual(linkMismatch?.client_link_conflicts, { invoices: true, expenses: true },
+    "A client-link conflict is reported so the owner can repair the relationship.");
   assert.deepEqual(linkMismatch?.currency_totals, [], "A client-link conflict cannot create misleading project totals.");
 
   console.log("PASS project finances from exact issued invoice, live matched-payment evidence, and recorded expense relationships.");
