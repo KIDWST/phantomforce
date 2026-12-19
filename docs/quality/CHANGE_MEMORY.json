@@ -34,7 +34,7 @@
         },
         {
           "file": "app/js/main.js",
-          "pattern": "function draftChicagoShotsProjectFromCalendar[\\s\\S]*activePageId !== 'business-calendar'[\\s\\S]*kind: 'event-project-draft'[\\s\\S]*eventProjectDraft: \\{ title, day, isCurrent \\}",
+          "pattern": "function draftChicagoShotsProjectFromCalendar[\\s\\S]*!canManageActiveOrg\\(\\)[\\s\\S]*currentTenantId\\(\\) !== 'client-chicagoshots'[\\s\\S]*activePageId !== 'business-calendar'[\\s\\S]*validGoogleCalendarEventReference\\(googleCalendarEvent\\)[\\s\\S]*kind: 'event-project-draft', title, day, googleCalendarEvent",
           "description": "Only a checked title and calendar date enter the scoped native Projects draft."
         },
         {
@@ -62,7 +62,7 @@
         },
         {
           "file": "app/js/main.js",
-          "pattern": "function draftChicagoShotsProjectCalendarEvent[\\s\\S]*canManageActiveOrg\\(\\)[\\s\\S]*kind: 'calendar-draft'[\\s\\S]*calendarDraft: \\{ title, day, isCurrent \\}",
+          "pattern": "function draftChicagoShotsProjectCalendarEvent[\\s\\S]*!canManageActiveOrg\\(\\)[\\s\\S]*currentTenantId\\(\\) !== 'client-chicagoshots'[\\s\\S]*activePageId !== 'business-projects'[\\s\\S]*kind: 'calendar-draft', projectId, title, day, expectedVersion, isCurrent",
           "description": "The native Calendar editor receives scoped project details without an automatic event write."
         }
       ]
