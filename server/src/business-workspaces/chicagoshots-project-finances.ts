@@ -93,10 +93,21 @@ export async function readChicagoShotsProjectFinances(options: {
     throw businessError("PROJECT_FINANCE_IDENTITY_UNAVAILABLE", "The saved project could not be verified.", 503);
   }
 
+  const project = matching[0];
   const { invoices: allInvoices, ledger } = await readChicagoShotsFinancialSources(options);
-  const linkedInvoices = allInvoices?.filter(invoice => invoice.projectId === projectId) ?? null;
+  const projectInvoices = allInvoices?.filter(invoice => invoice.projectId === projectId) ?? null;
+  const conflictingInvoiceClient = Boolean(project.clientContactId && projectInvoices?.some(invoice =>
+    invoice.clientContactId && invoice.clientContactId !== project.clientContactId));
+  const linkedInvoices = projectInvoices && !conflictingInvoiceClient ? projectInvoices : null;
   const paymentGroups = linkedInvoices && ledger
     ? invoicePayments(linkedInvoices.filter(invoice => invoice.status !== "void"), ledger, asOf, today) : null;
+  const projectExpenses = ledger?.filter(row => row.projectId === projectId && isRecordedProjectExpense(row, today)) ?? null;
+  const conflictingExpenseClient = Boolean(project.clientContactId && projectExpenses?.some(row =>
+    row.clientContactId && row.clientContactId !== project.clientContactId));
+  const expenses = projectExpenses && !conflictingExpenseClient
+    ? projectExpenses.map(row => expenseRow(row, asOf))
+      .sort((left, right) => byRecentDate(left.date, right.date, left.id, right.id))
+    : null;
 
   const currencies = new Map<string, CurrencyTotals>();
   function totalsFor(currency: string) {
@@ -105,7 +116,7 @@ export async function readChicagoShotsProjectFinances(options: {
     const totals = {
       currency, invoiced_minor: linkedInvoices ? 0 : null,
       received_minor: paymentGroups ? 0 : null, outstanding_minor: paymentGroups ? 0 : null,
-      expenses_minor: ledger ? 0 : null, net_cash_minor: null,
+      expenses_minor: expenses ? 0 : null, net_cash_minor: null,
     };
     currencies.set(currency, totals);
     return totals;
@@ -125,13 +136,10 @@ export async function readChicagoShotsProjectFinances(options: {
     };
   }).sort((left, right) => byRecentDate(left.issueDate, right.issueDate, left.id, right.id)) ?? null;
 
-  const expenses = ledger?.filter(row => row.projectId === projectId && isRecordedProjectExpense(row, today))
-    .map(row => {
-      const expense = expenseRow(row, asOf);
-      const totals = totalsFor(expense.currency);
-      if (totals.expenses_minor !== null) totals.expenses_minor += expense.amountMinor;
-      return expense;
-    }).sort((left, right) => byRecentDate(left.date, right.date, left.id, right.id)) ?? null;
+  for (const expense of expenses ?? []) {
+    const totals = totalsFor(expense.currency);
+    if (totals.expenses_minor !== null) totals.expenses_minor += expense.amountMinor;
+  }
 
   return {
     today, invoices: preview(invoices), expenses: preview(expenses),

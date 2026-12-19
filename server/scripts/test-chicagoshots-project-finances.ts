@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { createBusinessRecord } from "../src/business-workspaces/business-records.js";
+import { createBusinessRecord, updateBusinessRecord } from "../src/business-workspaces/business-records.js";
 import { CHICAGOSHOTS_TENANT_ID as tenantId } from "../src/business-workspaces/business-scope.js";
 import { readChicagoShotsProjectFinances } from "../src/business-workspaces/chicagoshots-project-finances.js";
 import { addFinanceTransaction, recordFinanceExpense, setFinanceInvoiceMatch, voidFinanceTransaction } from "../src/finance/finance-ledger-store.js";
@@ -173,6 +173,32 @@ try {
   assert.equal(overPreview.expenses?.count, 22);
   assert.equal(overPreview.expenses?.items.length, 20);
   assert.equal(overPreview.currency_totals.find(row => row.currency === "USD")?.expenses_minor, 1_045);
+
+  const clientA = randomUUID(), clientB = randomUUID();
+  const mismatchedProject = await createBusinessRecord(tenantId, {
+    kind: "project", status: "briefing", title: "Client-link consistency fixture", customer: "Fixture client",
+  }, actor, projectsRoot);
+  const mismatchedInvoice = await createInvoice({ ...invoiceScope, invoice: {
+    projectId: mismatchedProject.id, status: "draft", currency: "USD", issueDate: date, dueDate: nextDate,
+    clientName: "Fixture client", lineItems: [{ description: "Link check", quantity: 1, unitPriceMinor: 5_000 }],
+  } });
+  const mismatchedExpense = await expense(750, "Client-link consistency expense", { projectId: mismatchedProject.id });
+  await updateBusinessRecord(tenantId, mismatchedProject.id, {
+    clientContactId: clientA, expectedVersion: mismatchedProject.version,
+  }, actor, projectsRoot, async (scope, contactId) => scope === tenantId && contactId === clientA, {
+    ledgerRoot, invoicesRoot,
+  });
+  const conflictedInvoices = JSON.parse(await readFile(invoicePath, "utf8"));
+  conflictedInvoices.invoices.find((row: { id: string }) => row.id === mismatchedInvoice.result.invoice.id).clientContactId = clientB;
+  await writeFile(invoicePath, JSON.stringify(conflictedInvoices), "utf8");
+  const conflictedLedger = JSON.parse(await readFile(ledgerPath, "utf8"));
+  conflictedLedger.transactions.find((row: { id: string }) => row.id === mismatchedExpense.transactionId).clientContactId = clientB;
+  await writeFile(ledgerPath, JSON.stringify(conflictedLedger), "utf8");
+  const linkMismatch = await read(mismatchedProject.id);
+  assert.equal(linkMismatch?.invoices, null, "An invoice attached to a different client is hidden from project finance.");
+  assert.equal(linkMismatch?.expenses, null, "An expense attached to a different client is hidden from project finance.");
+  assert.deepEqual(linkMismatch?.currency_totals, [], "A client-link conflict cannot create misleading project totals.");
+
   console.log("PASS project finances from exact issued invoice, live matched-payment evidence, and recorded expense relationships.");
 } finally {
   if (priorProjectRoot === undefined) delete process.env.PHANTOMFORCE_BUSINESS_RECORDS_DIR;
