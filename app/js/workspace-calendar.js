@@ -312,7 +312,11 @@ export function renderWorkspaceCalendar(root, options) {
     find('[data-wcal-tooltip]').textContent = details;
     syncNowButton.hidden = !native?.canManage || (!native.connection && !connectionFailed);
     syncNowButton.disabled = syncing || writingEvent;
-    newEvent.hidden = !range || !canReadEvents();
+    const eventsReady = canReadEvents();
+    newEvent.hidden = !range || !native?.canManage;
+    newEvent.setAttribute('aria-label', eventsReady ? 'New event' : 'Open Google Calendar setup');
+    find('.wcal-event-plus').hidden = !eventsReady;
+    find('.wcal-event-button-label').textContent = eventsReady ? 'New event' : 'Google setup';
     find('[data-wcal-month]').textContent = range?.label ?? monthLabel.format(utcDay(month + '-01'));
     if (!range) {
       body.replaceChildren();
@@ -567,7 +571,13 @@ export function renderWorkspaceCalendar(root, options) {
     view = button.dataset.wcalView;
     paint();
   }));
-  newEvent.addEventListener('click', () => openEditor(newEvent));
+  newEvent.addEventListener('click', () => {
+    if (!canReadEvents()) {
+      showSettings(true);
+      return;
+    }
+    openEditor(newEvent);
+  });
   body.addEventListener('click', event => {
     const add = event.target.closest('[data-wcal-add-event]');
     const edit = event.target.closest('[data-wcal-edit-event], [data-wcal-view-event]');
