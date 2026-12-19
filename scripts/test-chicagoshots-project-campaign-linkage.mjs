@@ -18,8 +18,10 @@ const publication = (id, campaignId, linkedProjectId, status = "published") => (
 
 const rows = buildChicagoShotsProjectCampaignView({
   projectId,
+  projectIds: [projectId, anotherProjectId],
   campaigns: [
     campaign("round-lake-media"),
+    campaign("ambiguous-campaign"),
     campaign("direct-campaign", projectId),
     campaign("other-project-campaign", anotherProjectId),
     campaign("starter-template", null, "starter_template"),
@@ -27,28 +29,42 @@ const rows = buildChicagoShotsProjectCampaignView({
   assets: [
     asset("project-asset", "round-lake-media", projectId),
     asset("legacy-asset", "round-lake-media", null),
-    asset("other-project-asset", "round-lake-media", anotherProjectId),
+    asset("ambiguous-current-asset", "ambiguous-campaign", projectId),
+    asset("ambiguous-other-asset", "ambiguous-campaign", anotherProjectId),
     asset("unrelated-asset", "other-project-campaign", anotherProjectId),
   ],
   publications: [
     publication("legacy-published-post", "round-lake-media", null),
-    publication("foreign-project-post", "round-lake-media", anotherProjectId),
+    publication("ambiguous-other-post", "ambiguous-campaign", anotherProjectId),
     publication("other-project-post", "other-project-campaign", anotherProjectId),
     publication("direct-post", "direct-campaign", projectId),
   ],
   inquiries: [{ attribution: { campaignId: "round-lake-media" } }],
 });
 
-assert.equal(rows.length, 2, "Only saved campaigns linked to this project are included.");
-const inferred = rows.find(row => row.id === "round-lake-media");
+assert.equal(rows.campaigns.length, 2, "Only direct or uniquely inferred saved campaigns are included.");
+const inferred = rows.campaigns.find(row => row.id === "round-lake-media");
 assert.equal(inferred.projectId, projectId, "A campaign resolved through its media carries the resolved project link.");
 assert.equal(inferred.evidence.mediaAssets, 2, "The project's assets and legacy unlinked assets remain attached.");
 assert.equal(inferred.evidence.publicationRecords, 1, "Legacy posts inherit the project through their linked campaign.");
 assert.equal(inferred.evidence.verifiedPublications, 1, "Only verified publication records count as completed posts.");
 assert.equal(inferred.evidence.recentAttributedInquiries, 1, "Saved campaign attribution remains connected.");
-assert.equal(rows.find(row => row.id === "direct-campaign").evidence.publicationRecords, 1,
+assert.equal(rows.campaigns.find(row => row.id === "direct-campaign").evidence.publicationRecords, 1,
   "Directly linked campaigns still include their project publications.");
-assert.ok(!rows.some(row => ["other-project-campaign", "starter-template"].includes(row.id)),
+assert.ok(!rows.campaigns.some(row => ["other-project-campaign", "starter-template", "ambiguous-campaign"].includes(row.id)),
   "Other-project campaigns and starter templates are excluded.");
+assert.equal(rows.linkConflicts.length, 1, "A campaign with evidence in multiple projects is flagged instead of copied into results.");
+assert.equal(rows.linkConflicts[0].id, "ambiguous-campaign");
+assert.equal(rows.linkConflicts[0].candidateProjectCount, 2);
+const otherProject = buildChicagoShotsProjectCampaignView({
+  projectId: anotherProjectId, projectIds: [projectId, anotherProjectId],
+  campaigns: [campaign("ambiguous-campaign"), campaign("other-project-campaign", anotherProjectId)],
+  assets: [asset("ambiguous-current-asset", "ambiguous-campaign", projectId), asset("ambiguous-other-asset", "ambiguous-campaign", anotherProjectId), asset("unrelated-asset", "other-project-campaign", anotherProjectId)],
+  publications: [publication("ambiguous-other-post", "ambiguous-campaign", anotherProjectId), publication("other-project-post", "other-project-campaign", anotherProjectId)],
+  inquiries: [],
+});
+assert.ok(!otherProject.campaigns.some(row => row.id === "ambiguous-campaign"),
+  "Ambiguous campaign evidence is not attributed to a second project either.");
+assert.equal(otherProject.linkConflicts[0]?.id, "ambiguous-campaign");
 
-console.log(JSON.stringify({ ok: true, suite: "chicagoshots-project-campaign-linkage", checks: 7 }));
+console.log(JSON.stringify({ ok: true, suite: "chicagoshots-project-campaign-linkage", checks: 13 }));

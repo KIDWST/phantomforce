@@ -8,22 +8,36 @@ type InquiryAttribution = { attribution?: { campaignId?: string | null } | null 
 /** Resolve the project link through saved campaign, media, or publication evidence. */
 export function buildChicagoShotsProjectCampaignView(options: {
   projectId: string;
+  projectIds: readonly string[];
   campaigns: readonly SavedCampaign[];
   assets: readonly ContentAssetRecord[];
   publications: readonly ContentPublication[];
   inquiries: readonly InquiryAttribution[];
 }) {
-  const { projectId, campaigns, assets, publications, inquiries } = options;
-  const campaignIdsWithProjectEvidence = new Set<string>([
-    ...assets.filter(asset => asset.project_id === projectId && asset.campaign_id).map(asset => asset.campaign_id!),
-    ...publications.filter(publication => publication.projectId === projectId && publication.campaignId)
-      .map(publication => publication.campaignId!),
-  ]);
+  const { projectId, projectIds, campaigns, assets, publications, inquiries } = options;
+  const knownProjects = new Set(projectIds);
+  const evidenceProjectsByCampaign = new Map<string, Set<string>>();
+  function addEvidence(campaignId: string | null | undefined, evidenceProjectId: string | null | undefined) {
+    if (!campaignId || !evidenceProjectId || !knownProjects.has(evidenceProjectId)) return;
+    const linked = evidenceProjectsByCampaign.get(campaignId) ?? new Set<string>();
+    linked.add(evidenceProjectId);
+    evidenceProjectsByCampaign.set(campaignId, linked);
+  }
+  for (const asset of assets) addEvidence(asset.campaign_id, asset.project_id);
+  for (const publication of publications) addEvidence(publication.campaignId, publication.projectId);
   const savedCampaigns = campaigns.filter(campaign => campaign.provenance === "saved_plan"
-    && (campaign.projectId === projectId
-      || (campaign.projectId == null && campaignIdsWithProjectEvidence.has(campaign.id))));
+    && (campaign.projectId === projectId || (campaign.projectId == null
+      && evidenceProjectsByCampaign.get(campaign.id)?.size === 1
+      && evidenceProjectsByCampaign.get(campaign.id)?.has(projectId))));
+  const linkConflicts = campaigns.flatMap(campaign => {
+    if (campaign.provenance !== "saved_plan" || campaign.projectId != null) return [];
+    const candidateProjects = evidenceProjectsByCampaign.get(campaign.id);
+    return candidateProjects && candidateProjects.size > 1 && candidateProjects.has(projectId)
+      ? [{ id: campaign.id, name: campaign.name, candidateProjectCount: candidateProjects.size }]
+      : [];
+  });
   const rows = savedCampaigns.map(campaign => {
-    const inferredProjectLink = campaign.projectId == null && campaignIdsWithProjectEvidence.has(campaign.id);
+    const inferredProjectLink = campaign.projectId == null;
     const campaignPublications = publications.filter(publication => publication.campaignId === campaign.id
       && (publication.projectId === projectId
         || publication.projectId === null && (campaign.projectId === projectId || inferredProjectLink)));
@@ -54,5 +68,5 @@ export function buildChicagoShotsProjectCampaignView(options: {
       updatedAt: campaign.updatedAt,
     };
   });
-  return rows;
+  return { campaigns: rows, linkConflicts };
 }

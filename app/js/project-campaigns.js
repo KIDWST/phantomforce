@@ -28,6 +28,7 @@ function safePostUrl(value, network) {
 function checkedCampaigns(payload, tenant, projectId) {
   if (!payload || payload.ok !== true || payload.tenant_id !== tenant || payload.project_id !== projectId ||
       !Array.isArray(payload.campaigns) || payload.campaigns.length > 100 ||
+      !Array.isArray(payload.linkConflicts) || payload.linkConflicts.length > 100 ||
       !payload.inquiryEvidence || !count(payload.inquiryEvidence.scanned) || payload.inquiryEvidence.scanned > 200 ||
       payload.inquiryEvidence.limit !== 200 || payload.inquiryEvidence.mayBePartial !== (payload.inquiryEvidence.scanned === 200)) {
     throw new Error("Campaign links could not be verified.");
@@ -51,7 +52,17 @@ function checkedCampaigns(payload, tenant, projectId) {
     ids.add(row.id);
     return row;
   });
-  return { campaigns, inquiryEvidence: payload.inquiryEvidence };
+  const conflictIds = new Set();
+  const linkConflicts = payload.linkConflicts.map(row => {
+    if (!row || typeof row.id !== "string" || !campaignIdPattern.test(row.id) || ids.has(row.id) || conflictIds.has(row.id) ||
+        typeof row.name !== "string" || !row.name.trim() || row.name.length > 120 ||
+        !Number.isSafeInteger(row.candidateProjectCount) || row.candidateProjectCount < 2 || row.candidateProjectCount > 100) {
+      throw new Error("Campaign links could not be verified.");
+    }
+    conflictIds.add(row.id);
+    return row;
+  });
+  return { campaigns, linkConflicts, inquiryEvidence: payload.inquiryEvidence };
 }
 
 function checkedMetricool(payload, tenant) {
@@ -94,7 +105,7 @@ function checkedMetricool(payload, tenant) {
 
 export function renderProjectCampaigns(root, { tenant, projectId, headers, isActive, onOpenStudio,
   getTenant = () => tenant, getToken, getSessionId, getIdentity }) {
-  let state = "loading", campaigns = null, inquiryEvidence = null;
+  let state = "loading", campaigns = null, linkConflicts = [], inquiryEvidence = null;
   let metricoolState = "loading", metricool = null, metricoolPerformance = null, metricoolPerformanceState = "loading", disposed = false;
   let campaignRequest = null, metricoolRequest = null;
   const metricoolClients = new Set();
@@ -110,7 +121,8 @@ export function renderProjectCampaigns(root, { tenant, projectId, headers, isAct
     const focusedCampaignId = focusedElement?.dataset?.projectCampaignsOpenStudio || "";
     root.setAttribute("aria-busy", String(state === "loading" || metricoolState === "loading" || metricoolPerformanceState === "loading"));
     root.innerHTML = `<header class="project-finance-header"><h3 id="project-campaigns-title">Campaigns & channels</h3><button type="button" class="business-button" data-project-campaigns-refresh aria-disabled="${state === "loading" || metricoolState === "loading"}">${state === "error" || state === "denied" || metricoolState === "error" ? "Try again" : "Refresh"}</button></header>
-      <p class="project-finance-item-meta" data-project-campaigns-status role="${state === "error" || state === "denied" ? "alert" : "status"}">${state === "loading" ? "Checking linked campaigns…" : state === "error" ? "Campaign links could not be verified. Try again." : state === "denied" ? "Current workspace access is required to view campaign links." : campaigns.length ? `${campaigns.length} saved campaign${campaigns.length === 1 ? "" : "s"} linked to this project.` : "No saved campaigns are linked to this project yet."}</p>
+      <p class="project-finance-item-meta" data-project-campaigns-status role="${state === "error" || state === "denied" ? "alert" : "status"}">${state === "loading" ? "Checking linked campaigns…" : state === "error" ? "Campaign links could not be verified. Try again." : state === "denied" ? "Current workspace access is required to view campaign links." : campaigns.length ? `${campaigns.length} saved campaign${campaigns.length === 1 ? "" : "s"} linked to this project.` : linkConflicts.length ? "No campaign links could be verified for this project yet." : "No saved campaigns are linked to this project yet."}</p>
+      ${state === "ready" && linkConflicts.length ? `<section class="project-finance-evidence project-campaign-link-warning" aria-label="Campaign link review"><strong>Campaigns needing a project link</strong><p class="project-finance-item-meta">Evidence for these campaigns spans multiple projects. They are left out of this project’s results to prevent double attribution.</p>${linkConflicts.map(campaign => `<article class="project-campaign-link-conflict"><strong>${esc(campaign.name)}</strong><p class="project-finance-item-meta">Evidence appears in ${esc(campaign.candidateProjectCount)} projects. Choose the right project in Studio.</p>${typeof onOpenStudio === "function" ? `<button type="button" class="business-button" data-project-campaigns-open-studio="${esc(campaign.id)}" aria-label="Review ${esc(campaign.name)} in Studio">Review project link</button>` : ""}</article>`).join("")}</section>` : ""}
       ${state === "ready" && campaigns.length ? `<div class="project-campaign-list">${campaigns.map(campaign => {
         const { total, inProgress, readyForReview, finished } = campaign.deliverables;
         const progress = [total ? `${total} tasks` : "No tasks", inProgress ? `${inProgress} in progress` : "", readyForReview ? `${readyForReview} ready for review` : "", finished ? `${finished} approved or published` : ""].filter(Boolean).join(" · ");
@@ -178,7 +190,7 @@ export function renderProjectCampaigns(root, { tenant, projectId, headers, isAct
       if (!response.ok) throw new Error("Campaign links could not be verified.");
       const data = checkedCampaigns(await response.json(), tenant, projectId);
       if (!owns()) return;
-      campaigns = data.campaigns; inquiryEvidence = data.inquiryEvidence; state = "ready";
+      campaigns = data.campaigns; linkConflicts = data.linkConflicts; inquiryEvidence = data.inquiryEvidence; state = "ready";
     } catch { if (owns()) state = "error"; }
     finally { if (owns()) { campaignRequest = null; paint(); } }
   }
