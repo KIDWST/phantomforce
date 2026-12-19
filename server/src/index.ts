@@ -20,6 +20,7 @@ import { createBusinessRecord, importBusinessGear, listBusinessRecords, saveComp
 import { readClientBusinessHistory } from "./business-workspaces/client-business-history.js";
 import { registerChicagoShotsStudioPrioritiesRoute, registerChicagoShotsUnbilledProjectsRoute } from "./business-workspaces/studio-priorities.js";
 import { readChicagoShotsProjectFinances } from "./business-workspaces/chicagoshots-project-finances.js";
+import { buildChicagoShotsProjectCampaignView } from "./business-workspaces/chicagoshots-project-campaign-view.js";
 import { readChicagoShotsProjectAccountingExport } from "./business-workspaces/chicagoshots-project-accounting-export.js";
 import { readChicagoShotsJobFinanceReport } from "./business-workspaces/chicagoshots-job-finance-report.js";
 import { registerChicagoShotsBillingActivityRoutes } from "./business-workspaces/chicagoshots-billing-activity.js";
@@ -1323,38 +1324,11 @@ app.get("/api/business-workspaces/chicagoshots/projects/:projectId/campaigns", {
       listContentPublications(tenantId),
       listChicagoShotsInquiries(200),
     ]);
-    const campaignIdsWithProjectEvidence = new Set<string>([
-      ...assets.filter(asset => asset.project_id === projectId && asset.campaign_id).map(asset => asset.campaign_id!),
-      ...publications.filter(publication => publication.projectId === projectId && publication.campaignId).map(publication => publication.campaignId!),
-    ]);
-    const savedCampaigns = allCampaigns.filter(campaign => campaign.provenance === "saved_plan"
-      && (campaign.projectId === projectId || campaignIdsWithProjectEvidence.has(campaign.id)));
-    const campaigns = savedCampaigns.map(campaign => {
-      const campaignPublications = publications.filter(publication => publication.campaignId === campaign.id
-        && (publication.projectId === projectId || publication.projectId === null && campaign.projectId === projectId));
-      const campaignAssets = assets.filter(asset => asset.campaign_id === campaign.id
-        && (asset.project_id === projectId || asset.project_id === null && campaign.projectId === projectId));
-      return {
-        id: campaign.id, projectId: campaign.projectId ?? null, name: campaign.name, dateLabel: campaign.dateLabel, channels: campaign.channels,
-        deliverables: {
-          total: campaign.deliverables.length,
-          inProgress: campaign.deliverables.filter(row => row.status === "in_progress").length,
-          readyForReview: campaign.deliverables.filter(row => row.status === "ready_for_review").length,
-          finished: campaign.deliverables.filter(row => row.status === "approved" || row.status === "published").length,
-        },
-        evidence: {
-          mediaAssets: campaignAssets.length,
-          recentAttributedInquiries: inquiries.filter(inquiry => inquiry.attribution?.campaignId === campaign.id).length,
-          publicationRecords: campaignPublications.length,
-          verifiedPublications: campaignPublications.filter(publication => publication.channelResults.some(result => result.status === "published")).length,
-          scheduledPublications: campaignPublications.filter(publication => publication.status === "scheduled").length,
-          attentionPublications: campaignPublications.filter(publication => ["partial", "failed", "blocked"].includes(publication.status)).length,
-          inProgressPublications: campaignPublications.filter(publication => ["draft", "approval_required", "publishing"].includes(publication.status)).length,
-        },
-        updatedAt: campaign.updatedAt,
-      };
+    const campaigns = buildChicagoShotsProjectCampaignView({
+      projectId, campaigns: allCampaigns, assets, publications, inquiries,
     });
-    return { ok: true, tenant_id: tenantId, project_id: projectId, campaigns, inquiryEvidence: { scanned: inquiries.length, limit: 200, mayBePartial: inquiries.length === 200 } };
+    return { ok: true, tenant_id: tenantId, project_id: projectId, campaigns,
+      inquiryEvidence: { scanned: inquiries.length, limit: 200, mayBePartial: inquiries.length === 200 } };
   } catch {
     return reply.code(503).send({ ok: false, error: "Linked project campaigns could not be verified." });
   }

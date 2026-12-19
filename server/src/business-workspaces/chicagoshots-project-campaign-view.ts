@@ -1,0 +1,58 @@
+import type { ContentPublication } from "../content/content-publication-store.js";
+import type { ContentAssetRecord } from "../phantom-ai/content-asset-storage.js";
+import type { ChicagoShotsCampaign } from "../phantom-ai/chicagoshots-campaign-store.js";
+
+type SavedCampaign = ChicagoShotsCampaign & { provenance: "starter_template" | "saved_plan" };
+type InquiryAttribution = { attribution?: { campaignId?: string | null } | null };
+
+/** Resolve the project link through saved campaign, media, or publication evidence. */
+export function buildChicagoShotsProjectCampaignView(options: {
+  projectId: string;
+  campaigns: readonly SavedCampaign[];
+  assets: readonly ContentAssetRecord[];
+  publications: readonly ContentPublication[];
+  inquiries: readonly InquiryAttribution[];
+}) {
+  const { projectId, campaigns, assets, publications, inquiries } = options;
+  const campaignIdsWithProjectEvidence = new Set<string>([
+    ...assets.filter(asset => asset.project_id === projectId && asset.campaign_id).map(asset => asset.campaign_id!),
+    ...publications.filter(publication => publication.projectId === projectId && publication.campaignId)
+      .map(publication => publication.campaignId!),
+  ]);
+  const savedCampaigns = campaigns.filter(campaign => campaign.provenance === "saved_plan"
+    && (campaign.projectId === projectId
+      || (campaign.projectId == null && campaignIdsWithProjectEvidence.has(campaign.id))));
+  const rows = savedCampaigns.map(campaign => {
+    const inferredProjectLink = campaign.projectId == null && campaignIdsWithProjectEvidence.has(campaign.id);
+    const campaignPublications = publications.filter(publication => publication.campaignId === campaign.id
+      && (publication.projectId === projectId
+        || publication.projectId === null && (campaign.projectId === projectId || inferredProjectLink)));
+    const campaignAssets = assets.filter(asset => asset.campaign_id === campaign.id
+      && (asset.project_id === projectId
+        || asset.project_id === null && (campaign.projectId === projectId || inferredProjectLink)));
+    return {
+      id: campaign.id, projectId, name: campaign.name,
+      dateLabel: campaign.dateLabel, channels: campaign.channels,
+      deliverables: {
+        total: campaign.deliverables.length,
+        inProgress: campaign.deliverables.filter(row => row.status === "in_progress").length,
+        readyForReview: campaign.deliverables.filter(row => row.status === "ready_for_review").length,
+        finished: campaign.deliverables.filter(row => row.status === "approved" || row.status === "published").length,
+      },
+      evidence: {
+        mediaAssets: campaignAssets.length,
+        recentAttributedInquiries: inquiries.filter(inquiry => inquiry.attribution?.campaignId === campaign.id).length,
+        publicationRecords: campaignPublications.length,
+        verifiedPublications: campaignPublications.filter(publication =>
+          publication.channelResults.some(result => result.status === "published")).length,
+        scheduledPublications: campaignPublications.filter(publication => publication.status === "scheduled").length,
+        attentionPublications: campaignPublications.filter(publication =>
+          ["partial", "failed", "blocked"].includes(publication.status)).length,
+        inProgressPublications: campaignPublications.filter(publication =>
+          ["draft", "approval_required", "publishing"].includes(publication.status)).length,
+      },
+      updatedAt: campaign.updatedAt,
+    };
+  });
+  return rows;
+}
