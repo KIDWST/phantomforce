@@ -1329,7 +1329,8 @@ app.get("/api/business-workspaces/chicagoshots/projects/:projectId/campaigns", {
     const campaignView = buildChicagoShotsProjectCampaignView({
       projectId, projectIds: projects, campaigns: allCampaigns, assets, publications, inquiries,
     });
-    return { ok: true, tenant_id: tenantId, project_id: projectId, ...campaignView,
+    return { ok: true, tenant_id: tenantId, project_id: projectId,
+      client_contact_id: matching[0].clientContactId || null, ...campaignView,
       inquiryEvidence: { scanned: inquiries.length, limit: 200, mayBePartial: inquiries.length === 200 } };
   } catch {
     return reply.code(503).send({ ok: false, error: "Linked project campaigns could not be verified." });

@@ -27,6 +27,7 @@ function safePostUrl(value, network) {
 
 function checkedCampaigns(payload, tenant, projectId) {
   if (!payload || payload.ok !== true || payload.tenant_id !== tenant || payload.project_id !== projectId ||
+      payload.client_contact_id !== null && (typeof payload.client_contact_id !== "string" || !uuidPattern.test(payload.client_contact_id)) ||
       !Array.isArray(payload.campaigns) || payload.campaigns.length > 100 ||
       !Array.isArray(payload.linkConflicts) || payload.linkConflicts.length > 100 ||
       !payload.inquiryEvidence || !count(payload.inquiryEvidence.scanned) || payload.inquiryEvidence.scanned > 200 ||
@@ -62,7 +63,7 @@ function checkedCampaigns(payload, tenant, projectId) {
     conflictIds.add(row.id);
     return row;
   });
-  return { campaigns, linkConflicts, inquiryEvidence: payload.inquiryEvidence };
+  return { campaigns, linkConflicts, clientContactId: payload.client_contact_id, inquiryEvidence: payload.inquiryEvidence };
 }
 
 function checkedMetricool(payload, tenant) {
@@ -105,8 +106,9 @@ function checkedMetricool(payload, tenant) {
 
 export function renderProjectCampaigns(root, { tenant, projectId, headers, isActive, onOpenStudio,
   getTenant = () => tenant, getToken, getSessionId, getIdentity }) {
-  let state = "loading", campaigns = null, linkConflicts = [], inquiryEvidence = null;
+  let state = "loading", campaigns = null, linkConflicts = [], linkedClientContactId = null, inquiryEvidence = null;
   let metricoolState = "loading", metricool = null, metricoolPerformance = null, metricoolPerformanceState = "loading", disposed = false;
+  let projectMetricoolSubmissions = [];
   let campaignRequest = null, metricoolRequest = null;
   const metricoolClients = new Set();
   const current = () => !disposed && root.isConnected && isActive();
@@ -129,6 +131,8 @@ export function renderProjectCampaigns(root, { tenant, projectId, headers, isAct
         const evidence = campaign.evidence;
         const inquiryLabel = inquiryEvidence.mayBePartial ? `${evidence.recentAttributedInquiries} tagged in newest ${inquiryEvidence.limit} inquiry records` : `${evidence.recentAttributedInquiries} tagged inquiries`;
         const publication = [`${evidence.publicationRecords} saved publication record${evidence.publicationRecords === 1 ? "" : "s"}`, `${evidence.verifiedPublications} reported published`, `${evidence.scheduledPublications} scheduled`, `${evidence.attentionPublications} needing attention`].join(" · ");
+        const clientLinkMismatch = projectMetricoolSubmissions.some(submission => submission.campaignId === campaign.id
+          && (submission.clientContactId || null) !== linkedClientContactId);
         const directMetricool = metricoolState === "ready" ? metricool.byProjectCampaign.get(`${projectId}\u0000${campaign.id}`) : null;
         const legacyMetricool = metricoolState === "ready" && (campaign.projectId === projectId || campaign.projectId === undefined)
           ? metricool.byCampaign.get(campaign.id) : null;
@@ -165,7 +169,7 @@ export function renderProjectCampaigns(root, { tenant, projectId, headers, isAct
         const openCampaign = typeof onOpenStudio === "function"
           ? `<button type="button" class="business-button" data-project-campaigns-open-studio="${esc(campaign.id)}" aria-label="Open ${esc(campaign.name)} in Studio">Open this campaign in Studio</button>`
           : "";
-        return `<article class="project-finance-evidence project-campaign-row"><div class="project-finance-item-heading"><strong>${esc(campaign.name)}</strong><span>${esc(campaign.dateLabel || "Timing open")}</span></div><p class="project-finance-item-meta">${esc(progress)}</p><p class="project-finance-item-meta">${esc(evidence.mediaAssets)} saved media assets · ${esc(inquiryLabel)} · ${esc(publication)}</p>${campaign.channels.length ? `<p class="project-finance-item-meta">Planned channels: ${campaign.channels.map(esc).join(" · ")}</p>` : ""}<p class="project-finance-item-meta">Metricool: ${esc(metricoolMarkup)}</p>${postLinks}${openCampaign}</article>`;
+        return `<article class="project-finance-evidence project-campaign-row"><div class="project-finance-item-heading"><strong>${esc(campaign.name)}</strong><span>${esc(campaign.dateLabel || "Timing open")}</span></div><p class="project-finance-item-meta">${esc(progress)}</p><p class="project-finance-item-meta">${esc(evidence.mediaAssets)} saved media assets · ${esc(inquiryLabel)} · ${esc(publication)}</p>${campaign.channels.length ? `<p class="project-finance-item-meta">Planned channels: ${campaign.channels.map(esc).join(" · ")}</p>` : ""}${clientLinkMismatch ? '<p class="project-finance-item-meta" data-project-campaign-client-link-conflict>Metricool history has a different or missing CRM client link from this project’s current client. Keep the saved history in mind before counting it for the current client.</p>' : ""}<p class="project-finance-item-meta">Metricool: ${esc(metricoolMarkup)}</p>${postLinks}${openCampaign}</article>`;
       }).join("")}</div>` : ""}
       <div class="project-finance-actions">${typeof onOpenStudio === "function" ? '<button type="button" class="business-button" data-project-campaigns-open-studio>Open Studio campaigns</button>' : ""}</div>`;
     if (restoreFocus) {
@@ -190,7 +194,8 @@ export function renderProjectCampaigns(root, { tenant, projectId, headers, isAct
       if (!response.ok) throw new Error("Campaign links could not be verified.");
       const data = checkedCampaigns(await response.json(), tenant, projectId);
       if (!owns()) return;
-      campaigns = data.campaigns; linkConflicts = data.linkConflicts; inquiryEvidence = data.inquiryEvidence; state = "ready";
+      campaigns = data.campaigns; linkConflicts = data.linkConflicts; linkedClientContactId = data.clientContactId;
+      inquiryEvidence = data.inquiryEvidence; state = "ready";
     } catch { if (owns()) state = "error"; }
     finally { if (owns()) { campaignRequest = null; paint(); } }
   }
@@ -217,6 +222,7 @@ export function renderProjectCampaigns(root, { tenant, projectId, headers, isAct
         if (submission.projectId) return submission.projectId === projectId;
         return campaign.projectId === undefined || campaign.projectId === projectId;
       });
+      projectMetricoolSubmissions = projectSubmissions;
       metricoolPerformanceState = "loading";
       paint();
       metricoolPerformance = await readChicagoShotsMetricoolPerformance({
@@ -239,6 +245,7 @@ export function renderProjectCampaigns(root, { tenant, projectId, headers, isAct
     const campaignsController = new AbortController(), metricoolController = new AbortController();
     campaignRequest = campaignsController; metricoolRequest = metricoolController;
     state = "loading"; campaigns = null; inquiryEvidence = null;
+    linkConflicts = []; linkedClientContactId = null; projectMetricoolSubmissions = [];
     metricoolState = "loading"; metricool = null; metricoolPerformance = null; metricoolPerformanceState = "loading"; paint();
     const campaignLoad = loadCampaigns(campaignsController);
     void loadMetricool(metricoolController, campaignLoad);

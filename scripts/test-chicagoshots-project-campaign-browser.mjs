@@ -40,6 +40,7 @@ const videoReport = { ok: true, tenant_id: tenant, canManage: true, connection: 
       completeness: "bounded_provider_response", missingValues: "unavailable_not_zero", detail: "Bounded synthetic report." },
   } };
 const campaigns = { ok: true, tenant_id: tenant, project_id: projectId,
+  client_contact_id: "00000000-0000-4000-8000-000000000003",
   inquiryEvidence: { scanned: 1, limit: 200, mayBePartial: false },
   linkConflicts: [{ id: "ambiguous-campaign", name: "Shared media campaign", candidateProjectCount: 2 }],
   campaigns: [{ id: "camp-1", projectId, name: "Round Lake football media", dateLabel: "Dec 2026", channels: ["instagram"],
@@ -48,7 +49,7 @@ const campaigns = { ok: true, tenant_id: tenant, project_id: projectId,
       scheduledPublications: 0, attentionPublications: 0, inProgressPublications: 0 }, updatedAt: at }],
 };
 const publisher = { ok: true, tenant_id: tenant, connection: { state: "ready" }, submissions: [
-  { campaignId: "camp-1", projectId, clientContactId: null, targets: [
+  { campaignId: "camp-1", projectId, clientContactId: "00000000-0000-4000-8000-000000000004", targets: [
     { network: "instagram", state: "claimed", publication: { status: "PUBLISHED", observedAt: at, publicUrl: "https://instagram.com/p/post-123/" } },
     { network: "instagram", state: "claimed", publication: { status: "PUBLISHED", observedAt: at, publicUrl: "https://instagram.com/p/not-measured/" } },
   ] },
@@ -138,6 +139,7 @@ try {
     check(await evaluate('document.querySelector("[data-project-campaigns]").textContent.includes("fresh post metrics 1/2")'), "Project record shows the count of fresh, exact post measurements at " + width + " px.");
     check(await evaluate('document.querySelectorAll(".project-campaign-social-links a").length===2'), "Both verified published post links remain attached at " + width + " px.");
     check(await evaluate('document.querySelector(".project-campaign-link-warning")?.textContent.includes("spans multiple projects")&&document.querySelector(".project-campaign-link-warning")?.textContent.includes("Shared media campaign")'), "Ambiguous campaign attribution is explained for review at " + width + " px.");
+    check(await evaluate('document.querySelector("[data-project-campaign-client-link-conflict]")?.textContent.includes("different or missing CRM client link")'), "Social history with a changed client link is flagged at " + width + " px.");
     check(await evaluate('document.querySelector(".project-campaign-social-links").textContent.includes("Metricool Views: 513")&&document.querySelector(".project-campaign-social-links").textContent.includes("Metricool Likes: 42")'), "Exact permalink views and likes appear beside the correct project post at " + width + " px.");
     check(await evaluate('document.querySelectorAll(".project-campaign-social-links small").length===1'), "The different permalink receives no borrowed metrics at " + width + " px.");
     check(await evaluate('!document.body.textContent.includes("9999")&&!document.body.textContent.includes("other-project-post")'), "A separate project post does not leak into this project record at " + width + " px.");
