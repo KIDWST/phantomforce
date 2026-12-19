@@ -16,7 +16,7 @@ import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-l
 import { gearEditorMetadata, gearMatches, gearPageFor, readGearImport, renderGearEditorFields, renderGearInventory } from "./gear-inventory.js?v=phantom-live-20261218-410";
 
 import { renderProjectFinance } from "./project-finance.js?v=phantom-live-20261218-410";
-import { renderProjectCampaigns } from "./project-campaigns.js?v=phantom-live-20261219-411";
+import { renderProjectCampaigns } from "./project-campaigns.js?v=phantom-live-20261219-412";
 import { activeOrgRole, canManageActiveOrg, createJobClient, isDatabaseSession } from "./orgs.js?v=phantom-live-20261218-410";
 import { mountProjectClientCreate } from "./project-client-create.js?v=phantom-live-20261218-410";
 import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261218-410";

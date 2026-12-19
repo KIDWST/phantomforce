@@ -1304,9 +1304,17 @@ app.get("/api/business-workspaces/chicagoshots/projects/:projectId/campaigns", {
     if (matching.length !== 1 || matching[0].kind !== "project") {
       return reply.code(matching.length ? 503 : 404).send({ ok: false, error: "The saved project could not be verified." });
     }
-    const campaigns = (await listChicagoShotsCampaigns())
-      .filter(campaign => campaign.provenance === "saved_plan" && campaign.projectId === projectId)
-      .map(campaign => ({
+    const ownerScope = contentAssetOwnerScope(session, tenantId);
+    const [allCampaigns, assets, publications, inquiries] = await Promise.all([
+      listChicagoShotsCampaigns(),
+      getContentAssetStorageProvider().listAssets(ownerScope),
+      listContentPublications(tenantId),
+      listChicagoShotsInquiries(200),
+    ]);
+    const savedCampaigns = allCampaigns.filter(campaign => campaign.provenance === "saved_plan" && campaign.projectId === projectId);
+    const campaigns = savedCampaigns.map(campaign => {
+      const campaignPublications = publications.filter(publication => publication.campaignId === campaign.id);
+      return {
         id: campaign.id, name: campaign.name, dateLabel: campaign.dateLabel, channels: campaign.channels,
         deliverables: {
           total: campaign.deliverables.length,
@@ -1314,9 +1322,19 @@ app.get("/api/business-workspaces/chicagoshots/projects/:projectId/campaigns", {
           readyForReview: campaign.deliverables.filter(row => row.status === "ready_for_review").length,
           finished: campaign.deliverables.filter(row => row.status === "approved" || row.status === "published").length,
         },
+        evidence: {
+          mediaAssets: assets.filter(asset => asset.campaign_id === campaign.id).length,
+          recentAttributedInquiries: inquiries.filter(inquiry => inquiry.attribution?.campaignId === campaign.id).length,
+          publicationRecords: campaignPublications.length,
+          verifiedPublications: campaignPublications.filter(publication => publication.channelResults.some(result => result.status === "published")).length,
+          scheduledPublications: campaignPublications.filter(publication => publication.status === "scheduled").length,
+          attentionPublications: campaignPublications.filter(publication => ["partial", "failed", "blocked"].includes(publication.status)).length,
+          inProgressPublications: campaignPublications.filter(publication => ["draft", "approval_required", "publishing"].includes(publication.status)).length,
+        },
         updatedAt: campaign.updatedAt,
-      }));
-    return { ok: true, tenant_id: tenantId, project_id: projectId, campaigns };
+      };
+    });
+    return { ok: true, tenant_id: tenantId, project_id: projectId, campaigns, inquiryEvidence: { scanned: inquiries.length, limit: 200, mayBePartial: inquiries.length === 200 } };
   } catch {
     return reply.code(503).send({ ok: false, error: "Linked project campaigns could not be verified." });
   }
