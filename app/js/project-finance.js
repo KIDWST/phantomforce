@@ -174,8 +174,11 @@ export function renderProjectFinance(root, { tenant, projectId, headers, isActiv
       ${canRecordExpense ? '<button type="button" class="business-button" data-project-finance-record-expense>Record job expense</button>' : ""}
       ${typeof onExport === "function"
         ? '<button type="button" class="business-button" data-project-finance-export>Export job ZIP</button>' : ""}
-      ${typeof onOpenAccounting === "function" && ((model.invoices?.count ?? 0) || (model.expenses?.count ?? 0) || clientLinkConflict)
-        ? '<button type="button" class="business-button" data-project-finance-accounting>Open Accounting</button>' : ""}
+      ${typeof onOpenAccounting === "function" && clientLinkConflict
+        ? `${model.clientLinkConflicts.invoices ? '<button type="button" class="business-button" data-project-finance-accounting="invoices">Review invoice link</button>' : ""}
+          ${model.clientLinkConflicts.expenses ? '<button type="button" class="business-button" data-project-finance-accounting="receipts">Review expense link</button>' : ""}`
+        : typeof onOpenAccounting === "function" && ((model.invoices?.count ?? 0) || (model.expenses?.count ?? 0))
+          ? '<button type="button" class="business-button" data-project-finance-accounting>Open Accounting</button>' : ""}
     </div>
     <p class="project-finance-item-meta" data-project-finance-download-status role="status"></p>` : ""}`;
     for (const detail of root.querySelectorAll("[data-project-finance-group]")) {
@@ -276,7 +279,8 @@ export function renderProjectFinance(root, { tenant, projectId, headers, isActiv
       }) ?? null;
       return;
     }
-    if (event.target.closest("[data-project-finance-accounting]")) onOpenAccounting?.();
+    const accounting = event.target.closest("[data-project-finance-accounting]");
+    if (accounting) onOpenAccounting?.(accounting.dataset.projectFinanceAccounting || undefined);
   }
 
   void refresh();

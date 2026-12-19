@@ -58,8 +58,8 @@ function projectFinances(projectId, state = 'ready') {
 }
 
 const server=createServer(async(req,res)=>{try{const u=new URL(req.url,origin),json=(status,value)=>{if(!res.destroyed){res.writeHead(status,{'content-type':'application/json','cache-control':'private, no-store'});res.end(JSON.stringify(value));}};
- if(u.pathname==='/qa'){res.writeHead(200,{'content-type':'text/html'});res.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app/phantom.css"><link rel="stylesheet" href="/app/business-workspaces.css"><link rel="stylesheet" href="/app/workspace-pulse.css"><link rel="stylesheet" href="/app/incoming-project-requests.css"><style>body{display:block!important;background:#101722;height:auto!important;overflow:auto!important}main{max-width:1400px;margin:auto;padding:12px;box-sizing:border-box;min-width:0}</style><main id="mount"></main><script type="module">import{renderBusinessHub}from'/app/js/business-hub.js';window.qa={tenant:'${tenant}',token:'synthetic',role:${JSON.stringify(canManageRecords?'owner':'member')},section:${JSON.stringify(u.searchParams.get('section')||'templates')},routes:[],notices:[],openedInvoices:[],openedClients:[],openedAccounting:0,downloads:[],mount(){qa.controller=renderBusinessHub(document.querySelector('#mount'),{section:qa.section,
- navigate:r=>qa.routes.push(r),notify:(_t,m)=>qa.notices.push(m),onOpenProjectInvoice:(id,projectId)=>qa.openedInvoices.push({id,projectId}),onOpenProjectClient:(id,record)=>qa.openedClients.push({id,projectId:record.id}),onOpenProjectAccounting:()=>qa.openedAccounting++})}};
+ if(u.pathname==='/qa'){res.writeHead(200,{'content-type':'text/html'});res.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app/phantom.css"><link rel="stylesheet" href="/app/business-workspaces.css"><link rel="stylesheet" href="/app/workspace-pulse.css"><link rel="stylesheet" href="/app/incoming-project-requests.css"><style>body{display:block!important;background:#101722;height:auto!important;overflow:auto!important}main{max-width:1400px;margin:auto;padding:12px;box-sizing:border-box;min-width:0}</style><main id="mount"></main><script type="module">import{renderBusinessHub}from'/app/js/business-hub.js';window.qa={tenant:'${tenant}',token:'synthetic',role:${JSON.stringify(canManageRecords?'owner':'member')},section:${JSON.stringify(u.searchParams.get('section')||'templates')},routes:[],notices:[],openedInvoices:[],openedClients:[],openedAccounting:[],downloads:[],mount(){qa.controller=renderBusinessHub(document.querySelector('#mount'),{section:qa.section,
+ navigate:r=>qa.routes.push(r),notify:(_t,m)=>qa.notices.push(m),onOpenProjectInvoice:(id,projectId)=>qa.openedInvoices.push({id,projectId}),onOpenProjectClient:(id,record)=>qa.openedClients.push({id,projectId:record.id}),onOpenProjectAccounting:section=>qa.openedAccounting.push(section)})}};
 const blobs=new Map(),createObjectURL=URL.createObjectURL,click=HTMLAnchorElement.prototype.click;
 URL.createObjectURL=blob=>{const url=createObjectURL.call(URL,blob);blobs.set(url,blob);return url;};
 HTMLAnchorElement.prototype.click=function(){const blob=blobs.get(this.href);if(!this.download||!blob)return click.call(this);blobs.delete(this.href);
@@ -212,10 +212,15 @@ mode='deny';await evaluate('document.querySelector("[data-incoming-refresh]").cl
  financeMode = 'client-link-conflict';
  await evaluate(refreshFinances);
  await until(`${status}?.textContent.includes('different client')`);
- check(await evaluate(`${status}.getAttribute('role')==='alert'&&document.querySelector('[data-project-finance-accounting]')?.textContent==='Open Accounting'`),
-   'A cross-client finance link raises an actionable warning even when conflicted sources are withheld');
- await evaluate("document.querySelector('[data-project-finance-accounting]').click()");
- check(await evaluate('qa.openedAccounting===1'),'The client-link warning opens Accounting for repair');
+ check(await evaluate(`${status}.getAttribute('role')==='alert'&&
+   document.querySelector('[data-project-finance-accounting="invoices"]')?.textContent==='Review invoice link'&&
+   document.querySelector('[data-project-finance-accounting="receipts"]')?.textContent==='Review expense link'`),
+   'A cross-client finance link raises an actionable warning with source-specific repair actions');
+ await evaluate(`document.querySelector('[data-project-finance-accounting="invoices"]').click()`);
+ await evaluate(`document.querySelector('[data-project-finance-accounting="receipts"]').click()`);
+ const accountingSections = await evaluate('qa.openedAccounting');
+ check(JSON.stringify(accountingSections)===JSON.stringify(['invoices','receipts']),
+   'The client-link warning opens the matching invoice or expense list in Accounting: '+JSON.stringify(accountingSections));
 
  financeMode = 'held';
  await evaluate(refreshFinances);

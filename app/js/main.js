@@ -4039,7 +4039,7 @@ function renderActiveBusinessWorkspace(body, section, initialWorkFocus) {
     options.onOpenProjectInvoice = (invoiceId, projectId) => navigateChicagoShotsRecord({
       tenantId: options.businessId, kind: 'invoice', recordId: invoiceId, projectId,
     }, 'business-projects');
-    options.onOpenProjectAccounting = () => openChicagoShotsAccounting('receipts');
+    options.onOpenProjectAccounting = section => openChicagoShotsAccounting(section === 'invoices' ? 'invoices' : 'receipts');
     options.onRecordProjectExpense = recordChicagoShotsProjectExpense;
     options.onExportProjectAccounting = openProjectAccountingExport;
     options.initialEventProjectDraft = initialWorkFocus?.eventProjectDraft;
