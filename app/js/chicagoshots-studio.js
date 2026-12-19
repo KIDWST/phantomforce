@@ -685,6 +685,7 @@ async function createCampaign(form) {
         date_label: values.get("date_label"),
         target_outcome: values.get("target_outcome"),
         attribution_tag: values.get("attribution_tag"),
+        project_id: values.get("project_id") || null,
         channels: values.getAll("channels"),
       }),
     }, lease);
@@ -698,6 +699,41 @@ async function createCampaign(form) {
     if (!studioCurrent(lease)) return;
     studioState.campaignCreating = false;
     notify(error?.message || "The campaign could not be created.");
+    rerender();
+  }
+}
+
+async function updateCampaignProjectLink(form) {
+  const lease = captureStudio();
+  const campaignId = form.dataset.csCampaignProjectForm || "";
+  const campaign = studioState.data?.campaigns?.find((row) => row.id === campaignId && row.provenance === "saved_plan");
+  if (!campaign) return notify("Refresh Studio before changing that campaign link.", lease);
+  const values = new FormData(form);
+  const expectedProjectId = String(values.get("expected_project_id") || "") || null;
+  const currentProjectId = campaign.projectId || null;
+  if (expectedProjectId !== currentProjectId) {
+    notify("This campaign link changed. Refresh Studio and review it before saving again.", lease);
+    await loadStudio(true);
+    return;
+  }
+  const projectId = String(values.get("project_id") || "") || null;
+  if (projectId === currentProjectId) return;
+  studioState.campaignLinkUpdating = campaignId;
+  rerender();
+  try {
+    const payload = await api(`/phantom-ai/ops/chicagoshots/campaigns/${encodeURIComponent(campaignId)}/project`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ project_id: projectId, expected_project_id: expectedProjectId }),
+    }, lease);
+    if (!studioCurrent(lease)) return;
+    studioState.campaignLinkUpdating = "";
+    notify(payload.changed ? "Campaign now links to the selected project. Its media and publishing records remain attached to this campaign." : "Campaign project link is up to date.", lease);
+    await loadStudio(true);
+  } catch (error) {
+    if (!studioCurrent(lease)) return;
+    studioState.campaignLinkUpdating = "";
+    notify(error?.message || "The campaign project link could not be saved.", lease);
     rerender();
   }
 }
@@ -738,6 +774,11 @@ function runwayMarkup(production, workspace) {
 
 function campaignMarkup(data) {
   const campaigns = Array.isArray(data.campaigns) ? data.campaigns : [];
+  const projectRecords = productionRecords(data.production, studioState.workspace);
+  const projects = (projectRecords ?? []).filter((record) => record?.kind === "project" &&
+    typeof record.id === "string" && typeof record.title === "string" && record.title.trim());
+  const projectsById = new Map(projects.map((project) => [project.id, project]));
+  const projectLabel = (project) => `${project.title}${project.customer ? ` · ${project.customer}` : project.clientContactId ? " · CRM client linked" : " · no CRM client link"}`;
   const metricoolByCampaign = new Map();
   const websiteByCampaign = new Map();
   const website = data.website;
@@ -813,6 +854,7 @@ function campaignMarkup(data) {
           <label><span>Campaign blueprint *</span><select name="template" required><option value="wedding">Wedding + milestone</option><option value="conference">Conference + expert media</option><option value="podcast">Podcast + expert series</option><option value="sports">Sports + athletes</option><option value="brand">Brand + business content</option><option value="custom">Custom campaign</option></select></label>
           <label><span>Existing UTM campaign value</span><input name="attribution_tag" maxlength="80" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,79}" value="${esc(studioState.campaignAttributionTag || "")}" placeholder="Optional · e.g. fvpd-winter-basketball"><small>Paste the exact utm_campaign value. Website tracking accepts up to 80 letters, numbers, underscores, or hyphens.</small></label>
           <label><span>Date or timing</span><input name="date_label" maxlength="80" placeholder="November 2026 or Ongoing"></label>
+          <label class="is-wide"><span>Link to existing project</span><select name="project_id" ${projectRecords === null ? "disabled" : ""}><option value="">${projectRecords === null ? "Project list unavailable" : projects.length ? "No project link" : "No saved projects yet"}</option>${projects.map((project) => `<option value="${esc(project.id)}">${esc(projectLabel(project))}</option>`).join("")}</select><small>Links this campaign to the client project. Media, publishing receipts, and tagged inquiries can then be traced back to that work.</small></label>
           <label class="is-wide"><span>Business outcome *</span><textarea name="target_outcome" required minlength="10" maxlength="320" rows="3" placeholder="What should this media make happen for the client?"></textarea></label>
         </div>
         <fieldset><legend>Channel override <i>Optional—leave blank for blueprint recommendations</i></legend><div>${channelOptions.map((channel) => `<label><input type="checkbox" name="channels" value="${channel}"><span>${channel}</span></label>`).join("")}</div></fieldset>
@@ -863,10 +905,15 @@ function campaignMarkup(data) {
               : '<span aria-label="Checking paid outcomes">Checking paid outcomes…</span>';
           const plannedLinkChannels = campaign.channels.filter(channel => channelOptions.includes(channel));
           const linkChannels = [...plannedLinkChannels, ...channelOptions.filter(channel => !plannedLinkChannels.includes(channel))];
+          const linkedProject = projectsById.get(campaign.projectId);
+          const projectLinkUpdating = studioState.campaignLinkUpdating === campaign.id;
           const progress = deliverables.length ? Math.round((reviewReady / deliverables.length) * 100) : 0;
           return `<article class="cs-campaign-card">
             <header><div><span>${campaign.provenance === 'saved_plan' ? 'Saved plan' : 'Starter template · work not verified'} · ${esc(campaign.dateLabel)}</span><h4>${esc(campaign.name)}</h4><i>${esc(campaign.serviceLine)}</i></div><strong>${progress}%</strong></header>
             <p>${esc(campaign.targetOutcome)}</p>
+            ${campaign.provenance === 'saved_plan' ? `<section class="cs-campaign-project-link" aria-label="Campaign project link"><div><b>Project connection</b>${linkedProject ? `<button type="button" class="cs-link" data-cs-open-campaign-project="${esc(linkedProject.id)}">${esc(linkedProject.title)} →</button><small>${esc(linkedProject.clientContactId ? linkedProject.customer || "CRM client linked" : "No CRM client is linked to this project yet.")}</small>` : campaign.projectId ? `<small>Linked project is missing from the current project list.</small>` : `<small>No project linked. Campaign media, posts, and attributed inquiries are not yet connected to paid project records.</small>`}</div>
+              <form data-cs-campaign-project-form="${esc(campaign.id)}"><input type="hidden" name="expected_project_id" value="${esc(campaign.projectId || "")}"><label><span>Project</span><select name="project_id" aria-label="Project linked to ${esc(campaign.name)}" ${projectRecords === null || projectLinkUpdating ? "disabled" : ""}><option value=""${campaign.projectId ? "" : " selected"}>No project link</option>${campaign.projectId && !linkedProject ? `<option value="${esc(campaign.projectId)}" selected>Current link unavailable</option>` : ""}${projects.map((project) => `<option value="${esc(project.id)}"${project.id === campaign.projectId ? " selected" : ""}>${esc(projectLabel(project))}</option>`).join("")}</select></label><button type="submit" class="cs-button" ${projectRecords === null || projectLinkUpdating ? "disabled" : ""}>${projectLinkUpdating ? "Saving…" : "Save link"}</button></form>
+            </section>` : ""}
             <div class="cs-campaign-progress" aria-label="${progress}% review-ready"><i style="--progress:${progress}%"></i></div>
             <div class="cs-campaign-counts"><span>${assetCount} assets</span><span>${inquiryCount} attributed inquiries</span><span>${reviewReady} review-ready</span><span>${inProgress} in progress</span><span>${deliverables.length} tasks</span>${campaign.provenance === 'saved_plan' ? `<span>${displayCount(social.verified_posts)} verified posts</span><span>${displayCount(social.scheduled_posts)} direct scheduled</span><span>${displayCount(social.manual_records)} manual records</span><span>${displayCount(social.attention_posts)} direct needs attention</span>${data.metricool ? `<span>${metricool.verified} Metricool verified live</span><span>${metricool.scheduled} Metricool scheduled</span><span>${metricool.attention} Metricool needs attention</span><span>${metricool.pending} Metricool in progress</span>` : ''}${websiteOutcome}${paidOutcome}${paidChannelOutcome}` : ''}</div>
             ${campaign.provenance === 'saved_plan' && metricool.posts.length ? `<nav class="cs-campaign-social-links" aria-label="Verified Metricool posts">${metricool.posts.map((post) => `<div><a href="${esc(post.publicUrl)}" target="_blank" rel="noopener noreferrer">Open ${esc(post.network)} post ↗</a>${post.metrics.length ? `<small>${post.metrics.map(metric => `${esc(metric.label)}: ${displayCount(metric.value)} · observed ${esc(shortDate(metric.observedAt))}`).join(' · ')}</small>` : ''}</div>`).join('')}</nav>` : ''}
@@ -1305,6 +1352,20 @@ function wire(root) {
     event.preventDefault();
     if (!event.currentTarget.reportValidity()) return;
     void createCampaign(event.currentTarget);
+  });
+  on("[data-cs-campaign-project-form]", "submit", (event) => {
+    event.preventDefault();
+    if (!event.currentTarget.reportValidity()) return;
+    void updateCampaignProjectLink(event.currentTarget);
+  });
+  on("[data-cs-open-campaign-project]", "click", ({ currentTarget }) => {
+    const projectId = currentTarget.dataset.csOpenCampaignProject || "";
+    const project = productionRecords(studioState.data?.production, lease.workspace)
+      ?.find((record) => record.kind === "project" && record.id === projectId);
+    if (!project) return notify("Refresh Studio before opening that project link.", lease);
+    window.dispatchEvent(new CustomEvent("pf:open-studio-priority-record", {
+      detail: { kind: "project", recordId: project.id, tenantId: lease.workspace },
+    }));
   });
   on("[data-cs-campaign]", "click", (event) => { const button = event.currentTarget;
     if (!button.dataset.csCampaign || !button.dataset.csDeliverable || !button.dataset.csNextStatus) return;

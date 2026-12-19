@@ -324,7 +324,7 @@ import { getChicagoShotsNexProspexCrm } from "./phantom-ai/chicagoshots-nexprosp
 import { buildChicagoShotsReplyDrafts } from "./phantom-ai/chicagoshots-studio.js";
 import { createChicagoShotsInquiry, getChicagoShotsInquiry, listChicagoShotsInquiries } from "./phantom-ai/chicagoshots-inquiry-store.js";
 import { CHICAGOSHOTS_WORKSPACE_ID, addChicagoShotsInquiryToCrm, findChicagoShotsInquiryContacts } from "./phantom-ai/chicagoshots-inquiry-crm.js";
-import { createChicagoShotsCampaign, listChicagoShotsCampaigns, updateChicagoShotsCampaignDeliverable } from "./phantom-ai/chicagoshots-campaign-store.js";
+import { createChicagoShotsCampaign, listChicagoShotsCampaigns, updateChicagoShotsCampaignDeliverable, updateChicagoShotsCampaignProject } from "./phantom-ai/chicagoshots-campaign-store.js";
 import { buildLiveSmokePreflightReport } from "./phantom-ai/live-smoke-preflight.js";
 import {
   getSecurityScannerStatus,
@@ -10329,14 +10329,26 @@ app.post("/phantom-ai/ops/chicagoshots/campaigns", async (request, reply) => {
     target_outcome?: unknown;
     attribution_tag?: unknown;
     channels?: unknown;
+    project_id?: unknown;
   };
   try {
+    if (body.project_id !== undefined && body.project_id !== null && typeof body.project_id !== "string") {
+      return reply.code(400).send({ ok: false, error: "Choose a saved ChicagoShots project or leave the project unlinked." });
+    }
+    const projectId = typeof body.project_id === "string" ? body.project_id.trim() : "";
+    const project = projectId
+      ? (await listBusinessRecords(CHICAGOSHOTS_WORKSPACE_ID)).find((record) => record.kind === "project" && record.id === projectId)
+      : undefined;
+    if (projectId && !project) {
+      return reply.code(400).send({ ok: false, error: "That project is no longer available. Refresh Studio and choose a saved ChicagoShots project." });
+    }
     const campaign = await createChicagoShotsCampaign({
       name: typeof body.name === "string" ? body.name : "",
       template: typeof body.template === "string" ? body.template : "custom",
       dateLabel: typeof body.date_label === "string" ? body.date_label : "",
       targetOutcome: typeof body.target_outcome === "string" ? body.target_outcome : "",
       attributionTag: typeof body.attribution_tag === "string" ? body.attribution_tag : "",
+      projectId: project?.id ?? null,
       channels: Array.isArray(body.channels) ? body.channels.filter((channel): channel is string => typeof channel === "string") : [],
       actor: session.id,
     });
@@ -10355,6 +10367,40 @@ app.post("/phantom-ai/ops/chicagoshots/campaigns", async (request, reply) => {
       error: error instanceof Error ? error.message : "Campaign could not be created.",
       external_send: false,
       external_publish: false,
+    });
+  }
+});
+
+app.patch("/phantom-ai/ops/chicagoshots/campaigns/:campaignId/project", async (request, reply) => {
+  const session = requireClientWorkspaceView(request, reply, CHICAGOSHOTS_WORKSPACE_ID);
+  if (!session) return reply;
+  if (!canManageWorkspaceModules(session, CHICAGOSHOTS_WORKSPACE_ID)) {
+    return reply.code(403).send({ ok: false, error: "ChicagoShots campaign-management access is required." });
+  }
+  const params = request.params as { campaignId?: string };
+  const body = (request.body ?? {}) as { project_id?: unknown; expected_project_id?: unknown };
+  const projectId = body.project_id === null ? null
+    : typeof body.project_id === "string" ? body.project_id.trim() || null : undefined;
+  const expectedProjectId = body.expected_project_id === null ? null
+    : typeof body.expected_project_id === "string" ? body.expected_project_id.trim() || null : undefined;
+  if (projectId === undefined || expectedProjectId === undefined) {
+    return reply.code(400).send({ ok: false, error: "Refresh Studio and choose a saved ChicagoShots project." });
+  }
+  try {
+    if (projectId) {
+      const project = (await listBusinessRecords(CHICAGOSHOTS_WORKSPACE_ID))
+        .find((record) => record.kind === "project" && record.id === projectId);
+      if (!project) return reply.code(400).send({ ok: false, error: "That project is no longer available. Refresh Studio and choose a saved ChicagoShots project." });
+    }
+    const result = await updateChicagoShotsCampaignProject({
+      campaignId: String(params.campaignId || ""), expectedProjectId, projectId, actor: session.id,
+    });
+    return reply.send({ ok: true, tenant_id: CHICAGOSHOTS_WORKSPACE_ID, campaign: result.campaign, changed: result.changed });
+  } catch (error) {
+    const statusCode = Number((error as { statusCode?: unknown })?.statusCode || 503);
+    return reply.code(Number.isInteger(statusCode) && statusCode >= 400 && statusCode < 600 ? statusCode : 503).send({
+      ok: false,
+      error: error instanceof Error ? error.message : "Campaign project link could not be saved.",
     });
   }
 });

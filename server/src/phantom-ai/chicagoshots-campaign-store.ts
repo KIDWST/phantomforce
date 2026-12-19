@@ -12,6 +12,8 @@ export type ChicagoShotsCampaign = {
   dateLabel: string;
   targetOutcome: string;
   attributionTag: string;
+  projectId?: string | null;
+  projectLinkHistory?: Array<{ fromProjectId: string | null; toProjectId: string | null; actor: string; at: string }>;
   channels: string[];
   deliverables: Array<{
     id: string;
@@ -161,6 +163,7 @@ export async function createChicagoShotsCampaign(input: {
   dateLabel?: string;
   targetOutcome: string;
   attributionTag?: string;
+  projectId?: string | null;
   channels?: string[];
   actor: string;
   root?: string;
@@ -196,6 +199,8 @@ export async function createChicagoShotsCampaign(input: {
       dateLabel: cleanText(input.dateLabel, 80) || "Timing open",
       targetOutcome,
       attributionTag: requestedAttributionTag || `cs-${slug(name).slice(0, 68)}-${unique}`,
+      projectId: input.projectId ?? null,
+      projectLinkHistory: input.projectId ? [{ fromProjectId: null, toProjectId: input.projectId, actor: String(input.actor || "unknown").slice(0, 180), at: now }] : [],
       channels: channels.length ? channels : definition.channels,
       deliverables: definition.deliverables.map((deliverable, index) => ({
         id: `${slug(deliverable)}-${index + 1}`,
@@ -210,6 +215,45 @@ export async function createChicagoShotsCampaign(input: {
     document.campaigns = document.campaigns.slice(0, 100);
     await writeDocument(document, input.root);
     return campaign;
+  } finally {
+    release();
+  }
+}
+
+export async function updateChicagoShotsCampaignProject(input: {
+  campaignId: string;
+  expectedProjectId: string | null;
+  projectId: string | null;
+  actor: string;
+  root?: string;
+}) {
+  const current = lock;
+  let release = () => {};
+  lock = new Promise<void>((resolveLock) => { release = resolveLock; });
+  await current.catch(() => undefined);
+  try {
+    const document = await readDocument(input.root);
+    const campaign = document.campaigns.find((item) => item.id === input.campaignId);
+    if (!campaign) throw Object.assign(new Error("Campaign not found."), { statusCode: 404 });
+    if (seedCampaigns().some((starter) => starter.id === campaign.id)) {
+      throw Object.assign(new Error("Starter templates cannot be linked to real project records. Create a saved campaign first."), { statusCode: 409 });
+    }
+    const previous = campaign.projectId ?? null;
+    if (previous !== input.expectedProjectId) {
+      throw Object.assign(new Error("This campaign’s project link changed. Refresh Studio before saving again."), { statusCode: 409 });
+    }
+    if (previous === input.projectId) return { campaign, changed: false };
+    const now = new Date().toISOString();
+    campaign.projectId = input.projectId;
+    campaign.projectLinkHistory = [...(campaign.projectLinkHistory ?? []), {
+      fromProjectId: previous,
+      toProjectId: input.projectId,
+      actor: String(input.actor || "unknown").slice(0, 180),
+      at: now,
+    }].slice(-100);
+    campaign.updatedAt = now;
+    await writeDocument(document, input.root);
+    return { campaign, changed: true };
   } finally {
     release();
   }
