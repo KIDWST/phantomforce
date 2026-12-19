@@ -90,6 +90,8 @@ export function renderWorkspaceCalendar(root, options) {
   const initialDraft = options.initialDraft;
   let projectDraft = options.getTenant() === 'client-chicagoshots' && typeof initialDraft?.title === 'string' &&
     initialDraft.title.trim() && initialDraft.title.length <= 300 && !/[\u0000-\u001f\u007f]/u.test(initialDraft.title) &&
+    typeof initialDraft.projectId === 'string' && /^[A-Za-z0-9_-]{1,120}$/u.test(initialDraft.projectId) &&
+    Number.isSafeInteger(initialDraft.expectedVersion) && initialDraft.expectedVersion > 0 &&
     typeof initialDraft.isCurrent === 'function' ? initialDraft : null;
   let promptedForDraft = false;
   const active = () => !disposed && mounted.get(root) === controller && (options.isActive?.() ?? true) && scope() === captured;
@@ -493,7 +495,13 @@ export function renderWorkspaceCalendar(root, options) {
 
     const day = verified.allDay ? verified.start : zonedDay(verified.start, chicago);
     const title = verified.title.slice(0, 180).replace(/[\uD800-\uDBFF]$/u, '').trimEnd();
-    if (options.onDraftProject({ title, day }) === false) {
+    const googleCalendarEvent = {
+      calendarId: result.eventFeed.calendarId,
+      eventId: verified.id,
+      title: verified.title,
+      ...(verified.htmlLink ? { htmlLink: verified.htmlLink } : {}),
+    };
+    if (options.onDraftProject({ title, day, googleCalendarEvent }) === false) {
       throw new Error('The project editor could not open. Try again.');
     }
   }
@@ -515,7 +523,26 @@ export function renderWorkspaceCalendar(root, options) {
         : await client.createEvent({ expectedVersion, event, requestId });
       if (!sameCalendar() || connectionKey(result) !== details.binding) throw new Error(unavailable);
       native = result;
+      refreshMonth = true;
       const saved = result.event;
+      if (!details.event && details.projectDraft?.projectId && typeof options.onProjectEventSaved === 'function') {
+        const googleCalendarEvent = {
+          calendarId: result.settings.calendarId,
+          eventId: saved.id,
+          title: saved.title,
+          ...(saved.htmlLink ? { htmlLink: saved.htmlLink } : {}),
+        };
+        try {
+          const linked = await options.onProjectEventSaved({
+            projectId: details.projectDraft.projectId,
+            googleCalendarEvent,
+            isCurrent: details.projectDraft.isCurrent,
+          });
+          if (linked === false) throw new Error('The project link was not confirmed.');
+        } catch {
+          throw new Error('Google saved the event, but its PhantomForce project link could not be confirmed. Retry Save to finish linking.');
+        }
+      }
       const savedDay = saved.allDay ? saved.start : zonedDay(saved.start, details.zone);
       const originalDay = details.event && (details.event.allDay ? details.event.start : zonedDay(details.event.start, details.zone));
       if (!originalDay || savedDay !== originalDay) {

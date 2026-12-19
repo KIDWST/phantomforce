@@ -15,6 +15,10 @@ await assert.rejects(()=>createBusinessRecord('occasionally-odd',{kind:'gear',ti
 await assert.rejects(()=>updateBusinessRecord(tenant,gear.id,{expectedVersion:1,status:'retired'},'test',root),/Refresh/);
 const project = await createBusinessRecord(tenant,{kind:'project',title:'Test media day',status:'production',due:'2026-10-12',customer:'Test team'},'test',root);
 assert.equal(project.customer,'Test team');
+const googleEvent = {calendarId:'owner@example.com',eventId:'abc_123',title:'Test media day',htmlLink:'https://calendar.google.com/calendar/event?eid=abc'};
+const linkedProject = await updateBusinessRecord(tenant,project.id,{expectedVersion:project.version,metadata:{googleCalendarEvents:[googleEvent]}},'test',root);
+assert.deepEqual(linkedProject.metadata.googleCalendarEvents,[googleEvent]);
+await assert.rejects(()=>updateBusinessRecord(tenant,project.id,{expectedVersion:linkedProject.version,metadata:{googleCalendarEvents:[{...googleEvent,htmlLink:'https://example.com/event'}]}},'test',root),error=>error?.code==='BUSINESS_RECORD_INVALID');
 assert.equal((await listBusinessRecords(tenant,root)).length,2);
 assert.equal((await listBusinessRecords('phantomforce',root)).length,0);
-console.log('Studio records: 9 lifecycle, metadata, scope and stale-edit checks passed.');
+console.log('Studio records: 11 lifecycle, Google event link, metadata, scope and stale-edit checks passed.');

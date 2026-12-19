@@ -66,7 +66,7 @@ import { mountMissionControl } from "./missioncontrol.js?v=phantom-live-20261219
 import { initCommandOS, applyCommandExecutionMode } from "./command-os.js?v=phantom-live-20261219-416";
 import { createRouteRegistry } from "./product-grammar.js?v=phantom-live-20261219-416";
 import { BUSINESS_PROFILES, getBusinessProfile, businessNavigation, businessCanOpenRoute, internalWorkspaceRoute } from "./business-profiles.js?v=phantom-live-20261219-416";
-import { chicagoShotsDeliveryWindow, renderBusinessHub } from "./business-hub.js?v=phantom-live-20261219-416";
+import { chicagoShotsDeliveryWindow, renderBusinessHub, saveChicagoShotsProjectCalendarEvent } from "./business-hub.js?v=phantom-live-20261219-416";
 import { renderCommerceWorkspace } from "./commerce-workspace.js?v=phantom-live-20261219-416";
 import { installBusinessRequestBoundary } from "./business-boundary.js?v=phantom-live-20261219-416";
 import { workspaceChoices, createWorkspaceCatalog, workspaceOptionMarkup, createWorkspaceAccessOpener, closeWorkspaceAccess, setDatabaseOrganizationSwitching } from "./workspace-access.js?v=phantom-live-20261219-416";
@@ -3824,27 +3824,43 @@ function rememberChicagoShotsProject(projectId, isCurrent, unbilledWork = false)
   }
 }
 
-function draftChicagoShotsProjectCalendarEvent({ projectId, title, day } = {}) {
+function validGoogleCalendarEventReference(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      typeof value.calendarId !== 'string' || !value.calendarId || value.calendarId.length > 1024 || /[\u0000-\u001f\u007f]/u.test(value.calendarId) ||
+      typeof value.eventId !== 'string' || !/^[A-Za-z0-9_-]{1,1024}$/u.test(value.eventId) ||
+      typeof value.title !== 'string' || !value.title.trim() || value.title.length > 300) return false;
+  if (value.htmlLink === undefined) return true;
+  try {
+    const link = new URL(value.htmlLink);
+    return link.protocol === 'https:' && !link.username && !link.password &&
+      ['calendar.google.com', 'www.google.com'].includes(link.hostname) &&
+      /^\/calendar(?:\/u\/\d+)?\/event/u.test(link.pathname);
+  } catch { return false; }
+}
+
+function draftChicagoShotsProjectCalendarEvent({ projectId, title, day, expectedVersion } = {}) {
   if (!ctx.session || !canManageActiveOrg() || businessSwitchPending || activeWorkspaceTransition ||
       currentTenantId() !== 'client-chicagoshots' || activePageId !== 'business-projects') return false;
   if (typeof projectId !== 'string' || !/^[A-Za-z0-9_-]{1,120}$/u.test(projectId) ||
       typeof title !== 'string' || !title.trim() || title.length > 180 ||
-      typeof day !== 'string' || (day && !/^\d{4}-\d{2}-\d{2}$/u.test(day))) return false;
+      typeof day !== 'string' || (day && !/^\d{4}-\d{2}-\d{2}$/u.test(day)) ||
+      !Number.isSafeInteger(expectedVersion) || expectedVersion < 1) return false;
 
   const isCurrent = captureCommandScope();
   rememberChicagoShotsProject(projectId, isCurrent);
-  routeWorkspace('business-calendar', true, '', { kind: 'calendar-draft', title, day, isCurrent });
+  routeWorkspace('business-calendar', true, '', { kind: 'calendar-draft', projectId, title, day, expectedVersion, isCurrent });
   return true;
 }
 
-function draftChicagoShotsProjectFromCalendar({ title, day } = {}) {
+function draftChicagoShotsProjectFromCalendar({ title, day, googleCalendarEvent } = {}) {
   if (!ctx.session || !canManageActiveOrg() || businessSwitchPending || activeWorkspaceTransition ||
       currentTenantId() !== 'client-chicagoshots' || activePageId !== 'business-calendar') return false;
   if (typeof title !== 'string' || !title.trim() || title.length > 180 ||
-      typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(day)) return false;
+      typeof day !== 'string' || !/^\d{4}-\d{2}-\d{2}$/u.test(day) ||
+      !validGoogleCalendarEventReference(googleCalendarEvent)) return false;
 
   routeWorkspace('business-projects', true, '', {
-    kind: 'event-project-draft', title, day, isCurrent: captureCommandScope(),
+    kind: 'event-project-draft', title, day, googleCalendarEvent, isCurrent: captureCommandScope(),
   });
   return true;
 }
@@ -4051,6 +4067,7 @@ function renderActiveBusinessWorkspace(body, section, initialWorkFocus) {
   if (options.businessId === 'client-chicagoshots' && section === 'calendar') {
     options.initialCalendarDraft = initialWorkFocus?.calendarDraft;
     options.onDraftCalendarProject = draftChicagoShotsProjectFromCalendar;
+    options.onProjectCalendarEventSaved = saveChicagoShotsProjectCalendarEvent;
   }
   if (options.businessId === 'client-chicagoshots' && section === 'deliverables') {
     options.initialDeliveryQueue = initialWorkFocus?.window;
@@ -4586,11 +4603,11 @@ async function renderWorkspacePage(id, pushHash = true, focusTarget = "", record
             } else if (key === 'business-deliverables' && recordIntent.kind === 'delivery-queue') {
               workFocus = { window: recordIntent.window };
             } else if (key === 'business-calendar' && recordIntent.kind === 'calendar-draft') {
-              const { title, day } = recordIntent;
-              workFocus = { calendarDraft: { title, day, isCurrent } };
+              const { projectId, title, day, expectedVersion } = recordIntent;
+              workFocus = { calendarDraft: { projectId, title, day, expectedVersion, isCurrent } };
             } else if (key === 'business-projects' && recordIntent.kind === 'event-project-draft') {
-              const { title, day } = recordIntent;
-              workFocus = { eventProjectDraft: { title, day, isCurrent } };
+              const { title, day, googleCalendarEvent } = recordIntent;
+              workFocus = { eventProjectDraft: { title, day, googleCalendarEvent, isCurrent } };
             } else if (key === 'business-projects' && recordIntent.kind === 'invoice-project-draft') {
               workFocus = { invoiceProjectDraft: { ...recordIntent.draft, isCurrent } };
             } else if (key === 'business-projects' && recordIntent.kind === 'mail-project-draft') {

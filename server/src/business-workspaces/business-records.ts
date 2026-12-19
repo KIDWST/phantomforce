@@ -11,6 +11,20 @@ import { CHICAGOSHOTS_TENANT_ID, businessError, businessProfile, validBusinessTe
 export const CHICAGOSHOTS_PROJECT_STAGES = ["draft", "briefing", "production", "editing", "review", "complete"] as const;
 export const CHICAGOSHOTS_DELIVERY_STAGES = ["draft", "preparing", "review", "ready", "complete"] as const;
 
+const GoogleCalendarEventReference = z.object({
+  calendarId: z.string().min(1).max(1024).regex(/^[^\u0000-\u001f\u007f]+$/u),
+  eventId: z.string().regex(/^[A-Za-z0-9_-]{1,1024}$/u),
+  title: z.string().trim().min(1).max(300),
+  htmlLink: z.string().url().max(2048).refine(value => {
+    try {
+      const link = new URL(value);
+      return link.protocol === "https:" && !link.username && !link.password &&
+        ["calendar.google.com", "www.google.com"].includes(link.hostname) &&
+        /^\/calendar(?:\/u\/\d+)?\/event/u.test(link.pathname);
+    } catch { return false; }
+  }).optional(),
+}).strict();
+
 const BusinessRecordMetadata = z.object({
   quantity: z.number().int().min(0).max(1_000_000).optional(),
   channel: z.string().max(120).optional(),
@@ -25,6 +39,7 @@ const BusinessRecordMetadata = z.object({
   checkoutTo: z.string().max(180).optional(),
   gearCategory: z.enum(["pc", "film", "lighting", "audio", "rigging", "power-media", "props", "other", "uncategorized"]).optional(),
   gearQuantity: z.number().int().min(0).max(1_000_000).nullable().optional(),
+  googleCalendarEvents: z.array(GoogleCalendarEventReference).max(50).optional(),
 }).strict();
 
 const BusinessRecordDetails = z.object({

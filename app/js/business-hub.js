@@ -129,6 +129,51 @@ async function request(businessId, path = "", method = "GET", body, signal, sour
   return payload;
 }
 
+function validCalendarEventReference(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value) ||
+      typeof value.calendarId !== 'string' || !value.calendarId || value.calendarId.length > 1024 || /[\u0000-\u001f\u007f]/u.test(value.calendarId) ||
+      typeof value.eventId !== 'string' || !/^[A-Za-z0-9_-]{1,1024}$/u.test(value.eventId) ||
+      typeof value.title !== 'string' || !value.title.trim() || value.title.length > 300) return false;
+  if (value.htmlLink === undefined) return true;
+  try {
+    const link = new URL(value.htmlLink);
+    return link.protocol === 'https:' && !link.username && !link.password &&
+      ['calendar.google.com', 'www.google.com'].includes(link.hostname) &&
+      /^\/calendar(?:\/u\/\d+)?\/event/u.test(link.pathname);
+  } catch { return false; }
+}
+
+export async function saveChicagoShotsProjectCalendarEvent({ projectId, googleCalendarEvent, isCurrent } = {}) {
+  if (typeof isCurrent !== 'function' || !isCurrent() ||
+      typeof projectId !== 'string' || !savedRecordIdPattern.test(projectId) ||
+      !validCalendarEventReference(googleCalendarEvent)) return false;
+  const list = await request('client-chicagoshots');
+  if (!isCurrent()) return false;
+  const project = Array.isArray(list.records) ? list.records.find(record => record?.id === projectId &&
+    record.kind === 'project' && (record.businessId || record.tenantId || record.ws) === 'client-chicagoshots') : null;
+  if (!project || !Number.isSafeInteger(project.version) || project.version < 1) {
+    throw new Error('The saved project could not be confirmed. Refresh Projects before linking this calendar event.');
+  }
+  const links = Array.isArray(project.metadata?.googleCalendarEvents)
+    ? project.metadata.googleCalendarEvents.filter(validCalendarEventReference) : [];
+  if (links.some(link => link?.calendarId === googleCalendarEvent.calendarId && link?.eventId === googleCalendarEvent.eventId)) return true;
+  if (links.length >= 50) throw new Error('This project has reached its saved Google event limit.');
+  if (!isCurrent()) return false;
+  const updated = await request('client-chicagoshots', `/${encodeURIComponent(projectId)}`, 'PATCH', {
+    metadata: { googleCalendarEvents: [...links, googleCalendarEvent] },
+    expectedVersion: project.version,
+  });
+  if (!isCurrent()) return false;
+  const saved = updated.record;
+  if (!saved || saved.id !== projectId || saved.kind !== 'project' ||
+      (saved.businessId || saved.tenantId || saved.ws) !== 'client-chicagoshots' ||
+      !Array.isArray(saved.metadata?.googleCalendarEvents) ||
+      !saved.metadata.googleCalendarEvents.some(link => link?.calendarId === googleCalendarEvent.calendarId && link?.eventId === googleCalendarEvent.eventId)) {
+    throw new Error('Google saved the event, but the project link could not be confirmed.');
+  }
+  return true;
+}
+
 function sectionKinds(section, profile) {
   return ({ projects: ["project", "automation"], bookings: ["shoot"], calendar: ["shoot", "edit", "delivery", "project"], gear: ["gear"], deliverables: ["edit", "delivery", "social"], orders: ["order"], production: ["order", "product"], campaigns: ["campaign"], licensing: ["licensing"] })[section] || profile.workflows.map((flow) => flow.kind);
 }
@@ -690,6 +735,9 @@ export function renderBusinessHub(root, options = {}) {
     if (eventProjectDraft) {
       state.editor.title = eventProjectDraft.title;
       state.editor.due = eventProjectDraft.day;
+      if (validCalendarEventReference(eventProjectDraft.googleCalendarEvent)) {
+        state.editor.metadata.googleCalendarEvents = [eventProjectDraft.googleCalendarEvent];
+      }
       state.editor.eventProjectDraft = eventProjectDraft;
     }
     if (invoiceProjectDraft) state.editor.invoiceProjectDraft = invoiceProjectDraft;
@@ -829,7 +877,7 @@ export function renderBusinessHub(root, options = {}) {
         return;
       }
       const day = validInvoiceIssuedOn(fresh.due, '9999-12-31') && fresh.due >= invoiceIssuanceToday() ? fresh.due : '';
-      if (options.onDraftProjectCalendar({ projectId: fresh.id, title: fresh.title, day }) === false) {
+      if (options.onDraftProjectCalendar({ projectId: fresh.id, expectedVersion: fresh.version, title: fresh.title, day }) === false) {
         status.textContent = 'Calendar could not open. Try again from this project.';
       } else {
         status.hidden = true;
@@ -974,7 +1022,11 @@ export function renderBusinessHub(root, options = {}) {
       ? `<button class="business-button" type="button" data-open-delivery-project="${esc(record.id)}">Open project</button>` : '';
     const openClient = contact && savedJobRecord(record, 'project') && typeof options.onOpenProjectClient === 'function'
       ? `<button class="business-button" type="button" data-open-project-client="${esc(record.clientContactId)}">Open client history</button>` : '';
-    return `<aside class="business-record-detail" aria-label="Selected work details" data-business-record-detail="${esc(record.id)}"><header><p class="business-eyebrow">${esc(flow?.label || titleCase(record.kind))}</p><h2>${esc(record.title)}</h2></header><ol class="business-record-path" aria-label="Workflow stages">${(flow?.stages || []).map(stage => `<li${stage === record.status ? ' aria-current="step"' : ''}>${esc(linkedDelivery ? deliveryStatusLabel(stage) : titleCase(stage))}</li>`).join('')}</ol><dl><dt>${esc(profile.nouns.customer)}</dt><dd>${esc(contact?.name || record.customer || 'Not assigned')}</dd>${contact?.company ? `<dt>Company</dt><dd>${esc(contact.company)}</dd>` : ''}${completed}<dt>Target date</dt><dd${workPriority(record).overdue ? ' class="business-deadline-late"' : ''}>${linkedDelivery ? deliveryTargetMarkup(record.due) : esc(dateLabel(record.due))}${workPriority(record).overdue ? ' · Overdue' : ''}</dd>${related}<dt>Status</dt><dd>${esc(linkedDelivery ? deliveryStatusLabel(record.status) : titleCase(record.status))}</dd>${record.updatedAt ? `<dt>Last updated</dt><dd>${esc(new Date(record.updatedAt).toLocaleString())}</dd>` : ''}</dl>${openProject}${openClient}${jobDeliverables(record)}${canReadProjectFinance(record) ? '<section class="project-finance project-campaigns" aria-labelledby="project-campaigns-title" data-project-campaigns-slot></section><section class="project-finance" aria-labelledby="project-finance-title" data-project-finance-slot></section>' : ''}<h3>Brief & notes</h3><p class="business-record-notes">${esc(record.notes || 'No notes saved.')}</p>${checklist.length ? `<h3>Checklist</h3><ul>${checklist.map(step => `<li>${esc(step)}</li>`).join('')}</ul>` : ''}${state.canManage ? `<div class="business-detail-actions"><button class="business-button" type="button" data-edit-record="${esc(record.id)}">Edit record</button>${canDraftInvoice(record) ? `<button class="business-button" type="button" data-draft-project-invoice="${esc(record.id)}">Draft invoice</button>` : ""}${quoteDraft}${calendarDraft}${originalRequest}${reopen}${next ? `<button type="button" class="business-button business-button-primary" data-advance-record="${esc(record.id)}"${state.busy || blocked ? ' disabled' : ''}>${linkedDelivery && next === 'complete' ? 'Record delivery' : 'Move to ' + esc(titleCase(next))}</button>` : ''}</div>${blocked ? `<p class="business-card-blocker">${esc(blocked)}</p>` : ''}` : '<p class="business-record-readonly">Read-only record</p>'}${record.localDraft ? '<p class="business-record-readonly">Local draft · not synced</p>' : ''}</aside>`;
+    const googleCalendarEvents = record.kind === 'project' && Array.isArray(record.metadata?.googleCalendarEvents)
+      ? record.metadata.googleCalendarEvents.filter(validCalendarEventReference) : [];
+    const googleCalendarLinks = googleCalendarEvents.length
+      ? `<section class="business-linked-calendar" aria-label="Linked Google Calendar events"><h3>Google Calendar</h3>${googleCalendarEvents.map(event => `<p>${esc(event.title)}${event.htmlLink ? ` · <a href="${esc(event.htmlLink)}" target="_blank" rel="noopener noreferrer">Open event</a>` : ''}</p>`).join('')}</section>` : '';
+    return `<aside class="business-record-detail" aria-label="Selected work details" data-business-record-detail="${esc(record.id)}"><header><p class="business-eyebrow">${esc(flow?.label || titleCase(record.kind))}</p><h2>${esc(record.title)}</h2></header><ol class="business-record-path" aria-label="Workflow stages">${(flow?.stages || []).map(stage => `<li${stage === record.status ? ' aria-current="step"' : ''}>${esc(linkedDelivery ? deliveryStatusLabel(stage) : titleCase(stage))}</li>`).join('')}</ol><dl><dt>${esc(profile.nouns.customer)}</dt><dd>${esc(contact?.name || record.customer || 'Not assigned')}</dd>${contact?.company ? `<dt>Company</dt><dd>${esc(contact.company)}</dd>` : ''}${completed}<dt>Target date</dt><dd${workPriority(record).overdue ? ' class="business-deadline-late"' : ''}>${linkedDelivery ? deliveryTargetMarkup(record.due) : esc(dateLabel(record.due))}${workPriority(record).overdue ? ' · Overdue' : ''}</dd>${related}<dt>Status</dt><dd>${esc(linkedDelivery ? deliveryStatusLabel(record.status) : titleCase(record.status))}</dd>${record.updatedAt ? `<dt>Last updated</dt><dd>${esc(new Date(record.updatedAt).toLocaleString())}</dd>` : ''}</dl>${googleCalendarLinks}${openProject}${openClient}${jobDeliverables(record)}${canReadProjectFinance(record) ? '<section class="project-finance project-campaigns" aria-labelledby="project-campaigns-title" data-project-campaigns-slot></section><section class="project-finance" aria-labelledby="project-finance-title" data-project-finance-slot></section>' : ''}<h3>Brief & notes</h3><p class="business-record-notes">${esc(record.notes || 'No notes saved.')}</p>${checklist.length ? `<h3>Checklist</h3><ul>${checklist.map(step => `<li>${esc(step)}</li>`).join('')}</ul>` : ''}${state.canManage ? `<div class="business-detail-actions"><button class="business-button" type="button" data-edit-record="${esc(record.id)}">Edit record</button>${canDraftInvoice(record) ? `<button class="business-button" type="button" data-draft-project-invoice="${esc(record.id)}">Draft invoice</button>` : ""}${quoteDraft}${calendarDraft}${originalRequest}${reopen}${next ? `<button type="button" class="business-button business-button-primary" data-advance-record="${esc(record.id)}"${state.busy || blocked ? ' disabled' : ''}>${linkedDelivery && next === 'complete' ? 'Record delivery' : 'Move to ' + esc(titleCase(next))}</button>` : ''}</div>${blocked ? `<p class="business-card-blocker">${esc(blocked)}</p>` : ''}` : '<p class="business-record-readonly">Read-only record</p>'}${record.localDraft ? '<p class="business-record-readonly">Local draft · not synced</p>' : ''}</aside>`;
   }
 
   function enterpriseDueCell(record, deliveryQueue) {
@@ -1340,6 +1392,7 @@ export function renderBusinessHub(root, options = {}) {
           getSessionId: () => ctx.session?.sessionId || '',
           getIdentity: () => JSON.stringify([ctx.session?.userId || '', ctx.session?.orgRole || '', ctx.session?.role || '']),
           initialDraft: options.initialCalendarDraft, onDraftProject: options.onDraftCalendarProject, isActive: active,
+          onProjectEventSaved: options.onProjectCalendarEventSaved,
           onDenied: () => { if (active()) invalidate(); },
         });
       }

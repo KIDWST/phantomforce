@@ -61,7 +61,7 @@ const server=createServer(async(req,res)=>{
    </section>
   </main></div>
   <footer class="os-system-line"></footer><nav class="mobile-bottom-nav"><button type="button">More</button></nav>
- </div><script type="module">import{renderBusinessHub}from'/app/js/business-hub.js';import{ctx,session}from'/app/js/store.js?v=${storeVersion}';ctx.session={database:true,orgId:'${tenant}',orgRole:'owner',role:'admin',userId:'synthetic',sessionId:'synthetic'};session.set({...ctx.session,token:'synthetic'});window.qa={ctx,session,opened:0,mount(){qa.hub=renderBusinessHub(document.querySelector('#mount'),{businessId:'${tenant}',section:'calendar',navigate:route=>qa.opened=route});}};qa.mount();</script>`);return;}
+ </div><script type="module">import{renderBusinessHub}from'/app/js/business-hub.js';import{ctx,session}from'/app/js/store.js?v=${storeVersion}';ctx.session={database:true,orgId:'${tenant}',orgRole:'owner',role:'admin',userId:'synthetic',sessionId:'synthetic'};session.set({...ctx.session,token:'synthetic'});window.qa={ctx,session,opened:0,projectDrafts:[],projectLinks:[],mount(){const projectDraft=new URL(location.href).searchParams.has('projectDraft')?{projectId:'00000000-0000-4000-8000-000000000123',expectedVersion:3,title:'Linked project event',day:'${today}',isCurrent:()=>true}:null;qa.hub=renderBusinessHub(document.querySelector('#mount'),{businessId:'${tenant}',section:'calendar',initialCalendarDraft:projectDraft,navigate:route=>qa.opened=route,onDraftCalendarProject:detail=>{qa.projectDrafts.push(detail);return true},onProjectCalendarEventSaved:async detail=>{qa.projectLinks.push(detail);return true}});}};qa.mount();</script>`);return;}
  if(url.pathname.startsWith('/app/')){const file=path.resolve(root,'.'+url.pathname);if(!file.startsWith(path.resolve(root,'app')+path.sep)||!existsSync(file)){res.writeHead(404);res.end();return;}res.writeHead(200,{'content-type':file.endsWith('.js')?'text/javascript':file.endsWith('.css')?'text/css':'application/octet-stream'});res.end(readFileSync(file));return;}
  if(url.pathname==='/favicon.ico'){res.writeHead(204);res.end();return;}
  const body=req.method==='POST'?JSON.parse(await new Promise(resolve=>{let text='';req.on('data',part=>text+=part);req.on('end',()=>resolve(text||'{}'));})):null;calls.push({url:url.pathname,query:url.search,method:req.method,body});
@@ -121,9 +121,9 @@ async function evaluate(expression){const result=await cdp.send('Runtime.evaluat
 async function until(expression){for(let i=0;i<160;i++){if(await evaluate(expression))return;await pause(25);}throw Error('Calendar did not settle: '+expression);}
 const ready=()=>until("!!document.querySelector('[data-wcal-status]')&&!!document.querySelector('[data-wcal-day]')");
 let visitId=0;
-async function visit(width,height=1000){
+async function visit(width,height=1000,query=''){
  await cdp.send('Emulation.setDeviceMetricsOverride',{width,height,deviceScaleFactor:1,mobile:false});
- await cdp.send('Page.navigate',{url:origin+'/qa?case='+ ++visitId});
+ await cdp.send('Page.navigate',{url:origin+'/qa?case='+ ++visitId+query});
  await until("new URL(location.href).searchParams.get('case')==="+JSON.stringify(String(visitId)));
  await ready();
  await until("['workspace-calendar.css','project-calendar.css','project-review.css','workspace-calendar-editor.css'].every(name=>[...document.querySelectorAll('link[rel=stylesheet]')].some(link=>link.href.includes('/'+name+'?')&&link.sheet))");
@@ -292,6 +292,31 @@ try{
  await click('[data-wcal-editor-cancel]');
  await until(hasText('.wcal-agenda-list','Google’s newer title'));
  check(await evaluate('document.activeElement==='+node(edit)),'Closing after a refresh restores focus to the replacement edit control');
+
+ reset();
+ await visit(390);
+ await initialEvents();
+ await click(cell(eventDay));
+ const sourceEvent='[data-wcal-view-event="synthetic-google-timed-'+month+'"]';
+ await click(sourceEvent);
+ await until(visible(modal));
+ await until(visible('[data-wcal-draft-project]'));
+ await click('[data-wcal-draft-project]');
+ await until('qa.projectDrafts.length===1');
+ check(await evaluate("qa.projectDrafts[0].title==='Synthetic Google shoot'&&qa.projectDrafts[0].googleCalendarEvent.calendarId==="+JSON.stringify(dto.settings.calendarId)+"&&qa.projectDrafts[0].googleCalendarEvent.eventId==="+JSON.stringify('synthetic-google-timed-'+month)+"&&qa.projectDrafts[0].googleCalendarEvent.htmlLink==='https://calendar.google.com/calendar/event?eid=synthetic'"),
+   'Drafting a project from a verified Google event preserves its calendar ID, event ID, title and safe link');
+
+ reset();
+ await visit(390,700,'&projectDraft=1');
+ await initialEvents();
+ await until(visible(modal));
+ check(await evaluate(node(editorInput('title'))+'.value==="Linked project event"'),'A project opens its linked Google event draft in Calendar');
+ await click(editorInput('allDay'));
+ await click(save);
+ await until('!document.querySelector("'+modal+'")');
+ const linkedCreate=calls.filter(call=>call.url.endsWith('/events/create')).at(-1).body;
+ check(await evaluate("qa.projectLinks.length===1&&qa.projectLinks[0].projectId==='00000000-0000-4000-8000-000000000123'&&qa.projectLinks[0].googleCalendarEvent.calendarId==="+JSON.stringify(dto.settings.calendarId)+"&&qa.projectLinks[0].googleCalendarEvent.eventId==="+JSON.stringify('synthetic-created-'+linkedCreate.requestId)+"&&qa.projectLinks[0].googleCalendarEvent.title==='Linked project event'&&typeof qa.projectLinks[0].isCurrent==='function'"),
+   'Only after Google confirms a new event does Calendar hand its exact event reference back to the originating project');
 
  reset();denseEvents=true;
  await visit(640,490);
