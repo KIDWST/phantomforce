@@ -9,7 +9,7 @@ import { readChicagoShotsProjectFinances } from "../src/business-workspaces/chic
 import { addFinanceTransaction, saveFinanceReceiptReference, setFinanceInvoiceMatch } from "../src/finance/finance-ledger-store.js";
 import {
   createInvoice, getInvoiceDocument, InvoiceStoreError, publicInvoices, recordInvoiceIssued,
-  setInvoiceProjectLink, setInvoiceStatus, type Invoice, type InvoiceDocument,
+  setInvoiceProjectLink, repairInvoiceProjectClientLink, setInvoiceStatus, type Invoice, type InvoiceDocument,
 } from "../src/finance/invoice-store.js";
 
 const base = resolve(tmpdir());
@@ -150,6 +150,59 @@ try {
   assert.equal(legacyResult.result.invoice.clientContactId, undefined);
   assert.equal(legacyResult.result.invoice.status, "paid");
   assert.deepEqual(originFacts(legacyResult.result.invoice), originFacts(legacyPaid.result.invoice));
+
+  const conflicted = await fixtureInvoice(otherClient);
+  const conflictedRaw = await openInvoiceFile(conflicted.path);
+  const conflictedInvoice = conflictedRaw.invoices.find(row => row.id === conflicted.result.invoice.id)!;
+  conflictedInvoice.projectId = projectA.id;
+  await writeFile(conflicted.path, JSON.stringify(conflictedRaw), "utf8");
+  const conflictedBefore = await readFile(conflicted.path);
+  const repairInput = { tenant_id: tenantId, project_id: projectA.id, client_contact_id: originalClient,
+    expected_updated_at: conflictedInvoice.updatedAt, request_id: randomUUID() };
+  await assert.rejects(repairInvoiceProjectClientLink({ ...invoices, invoiceId: conflictedInvoice.id, projectsRoot,
+    input: { ...repairInput, tenant_id: otherTenant }, verifyClient: async () => undefined }), failed(403, "SCOPE"));
+  await assert.rejects(repairInvoiceProjectClientLink({ ...invoices, invoiceId: conflictedInvoice.id, projectsRoot,
+    input: { ...repairInput, client_contact_id: otherClient }, verifyClient: async () => undefined }), failed(409, "CLIENT_CONFLICT"));
+  assert.deepEqual(await readFile(conflicted.path), conflictedBefore);
+  await assert.rejects(setInvoiceProjectLink({ ...invoices, projectsRoot, invoiceId: conflictedInvoice.id,
+    input: { tenant_id: tenantId, project_id: projectA.id, expected_updated_at: conflictedInvoice.updatedAt, request_id: randomUUID() } }), failed(409, "CLIENT_CONFLICT"));
+  const verifyActiveClient = async (scope: string, id: string) => {
+    assert.equal(scope, tenantId);
+    if (id !== originalClient) throw new InvoiceStoreError("INVOICE_PROJECT_LINK_CLIENT_INACTIVE", 409, "Synthetic inactive client.");
+  };
+  const repairCommand = { ...invoices, projectsRoot, invoiceId: conflictedInvoice.id, input: repairInput, verifyClient: verifyActiveClient };
+  const repaired = await repairInvoiceProjectClientLink(repairCommand);
+  assert.equal(repaired.result.changed, true);
+  assert.equal(repaired.result.replayed, false);
+  assert.equal(repaired.result.invoice.projectId, projectA.id);
+  assert.equal(repaired.result.invoice.clientContactId, originalClient);
+  assert.ok(Date.parse(repaired.result.invoice.updatedAt) > Date.parse(conflictedInvoice.updatedAt));
+  const repairedFacts = (({ projectId: _projectId, clientContactId: _clientContactId, updatedAt: _updatedAt, ...facts }) => facts)(repaired.result.invoice);
+  const originalFacts = (({ projectId: _projectId, clientContactId: _clientContactId, updatedAt: _updatedAt, ...facts }) => facts)(conflictedInvoice);
+  assert.deepEqual(repairedFacts, originalFacts, "Repair changes only the CRM/project association and update timestamp, not billing facts.");
+  const repairAudit = repaired.document.audit.filter(row => row.eventType === "invoice_client_link_repaired");
+  assert.deepEqual(repairAudit.map(row => [row.invoiceId, row.projectId, row.previousClientContactId, row.clientContactId]),
+    [[conflictedInvoice.id, projectA.id, otherClient, originalClient]]);
+  const replayRepair = await repairInvoiceProjectClientLink(repairCommand);
+  assert.equal(replayRepair.result.replayed, true);
+  assert.equal(replayRepair.result.appliedClientContactId, originalClient);
+  assert.deepEqual(replayRepair.document.audit, repaired.document.audit);
+  await assert.rejects(repairInvoiceProjectClientLink({ ...repairCommand, input: { ...repairInput, request_id: randomUUID() } }), failed(409, "STALE"));
+  const inactiveRepair = { ...repairCommand, input: { ...repairInput, expected_updated_at: repaired.result.invoice.updatedAt, request_id: randomUUID() },
+    verifyClient: async () => { throw new InvoiceStoreError("INVOICE_PROJECT_LINK_CLIENT_INACTIVE", 409, "Synthetic inactive client."); } };
+  await assert.rejects(repairInvoiceProjectClientLink(inactiveRepair), error =>
+    error instanceof InvoiceStoreError && error.statusCode === 409 && error.code === "INVOICE_PROJECT_LINK_CLIENT_INACTIVE");
+  assert.equal((await read()).invoices.find(row => row.id === conflictedInvoice.id)?.clientContactId, originalClient);
+
+  const conflictedVoid = await fixtureInvoice(otherClient);
+  const conflictedVoidRaw = await openInvoiceFile(conflictedVoid.path);
+  const conflictedVoidInvoice = conflictedVoidRaw.invoices.find(row => row.id === conflictedVoid.result.invoice.id)!;
+  conflictedVoidInvoice.projectId = projectA.id;
+  await writeFile(conflictedVoid.path, JSON.stringify(conflictedVoidRaw), "utf8");
+  const voidedMismatch = await setInvoiceStatus({ ...invoices, invoiceId: conflictedVoidInvoice.id, status: "void" });
+  await assert.rejects(repairInvoiceProjectClientLink({ ...invoices, projectsRoot, invoiceId: conflictedVoidInvoice.id,
+    input: { tenant_id: tenantId, project_id: projectA.id, client_contact_id: originalClient,
+      expected_updated_at: voidedMismatch.result.invoice.updatedAt, request_id: randomUUID() }, verifyClient: verifyActiveClient }), failed(409, "STATUS_CONFLICT"));
 
   for (const correctionFirst of [true, false]) {
     const invoice = await fixtureInvoice(originalClient);

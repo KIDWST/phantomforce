@@ -1,8 +1,9 @@
-import { expenseProjectLinkOptions as projectOptions } from "./finance-expense-link.js?v=phantom-live-20261219-415";
+import { expenseProjectLinkOptions as projectOptions } from "./finance-expense-link.js?v=phantom-live-20261219-416";
 
 const escape = value => String(value ?? "").replace(/[&<>"']/gu, char => (
   { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[char]
 ));
+const contactId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/iu;
 const canEdit = invoice => invoice?.tenantId === "client-chicagoshots" &&
   ["draft", "sent", "paid"].includes(invoice.status) && Number.isFinite(Date.parse(invoice.updatedAt));
 
@@ -14,11 +15,19 @@ export function mountInvoiceProjectLink(root, { invoice, isCurrent, loadProjects
   const selection = { search: "", projectId: invoice.projectId || "", choices: [] };
 
   const hasSameClient = project => !invoice.clientContactId || project.clientContactId === invoice.clientContactId;
+  const currentProject = () => invoice.projectId ? projects.find(row => row.id === invoice.projectId) : null;
+  const clientRepairProject = () => {
+    const project = currentProject();
+    return project && contactId.test(project.clientContactId || "") && project.clientContactId !== (invoice.clientContactId || "")
+      ? project : null;
+  };
   const fieldsLocked = () => Boolean(request || attempt || mustRefresh || !canEdit(invoice));
   const canLogCompletedWork = () => !invoice.projectId && !fieldsLocked() && projectsState === "ready" && typeof onLogCompletedWork === "function";
-  const canSave = () => !request && canEdit(invoice) && !mustRefresh && Boolean(attempt ||
+  const canSave = () => !request && canEdit(invoice) && !mustRefresh && !attempt?.repairClientLink && Boolean(attempt ||
     (projectsState === "ready" && selection.projectId !== invoice.projectId &&
       selection.choices.some(row => row.id === selection.projectId)));
+  const canRepairClientLink = () => !request && canEdit(invoice) && !mustRefresh && Boolean(attempt?.repairClientLink ||
+    (projectsState === "ready" && clientRepairProject()));
 
   function paint() {
     if (!current()) return;
@@ -27,9 +36,11 @@ export function mountInvoiceProjectLink(root, { invoice, isCurrent, loadProjects
     const currentLabel = invoice.projectId ? "Current project · " + (project?.title || "Saved project") : "No project linked";
     const clientLabel = [...new Set([invoice.clientName, invoice.clientCompany].filter(Boolean))].join(" · ");
     const empty = invoice.clientContactId ? "No projects match this invoice’s saved client." : "No saved projects.";
+    const repairProject = clientRepairProject();
+    const repairingClient = Boolean(attempt?.repairClientLink);
     const status = projectsState === "loading" ? "Checking saved projects…"
       : projectsState === "unavailable" ? "Saved projects could not be loaded." : selection.choices.length ? "" : empty;
-    const submitLabel = request && attempt ? "Saving…" : attempt ? "Retry original change" : "Save project link";
+    const submitLabel = request && attempt && !attempt.repairClientLink ? "Saving…" : attempt && !attempt.repairClientLink ? "Retry original change" : "Save project link";
     const fields = fieldsLocked() || projectsState !== "ready";
     root.innerHTML = `<form class="finance-expense" data-finance-invoice-project-editor data-preserve-workspace
       aria-labelledby="finance-invoice-project-title" aria-busy="${Boolean(request) || projectsState === "loading"}">
@@ -41,6 +52,8 @@ export function mountInvoiceProjectLink(root, { invoice, isCurrent, loadProjects
         <label>Project<select name="projectId" ${fields ? "disabled" : ""}>${projectOptions(selection)}</select></label>
       </div>
       ${status ? `<p class="ws-note" role="status">${escape(status)}</p>` : ""}
+      ${repairProject || repairingClient ? `<p class="ws-note" role="alert">This invoice’s CRM client does not match the CRM client on its linked project. Repairing the link keeps the billed name, amount, dates, and payment history unchanged.</p>
+        <button type="button" class="btn" data-act="invoice-client-link-repair" ${canRepairClientLink() ? "" : "disabled"}>${request && repairingClient ? "Saving client link…" : repairingClient ? "Retry original repair" : "Repair client link"}</button>` : ""}
       ${error ? `<p data-finance-invoice-project-error role="alert">${escape(error)}</p>` : ""}
       <div class="finance-toolbar finance-expense-actions">
         <button type="button" class="btn btn-quiet" data-act="invoice-project-link-cancel" ${request || attempt ? "disabled" : ""}>Cancel</button>
@@ -55,7 +68,7 @@ export function mountInvoiceProjectLink(root, { invoice, isCurrent, loadProjects
 
   function focus() {
     if (!current()) return;
-    const selector = attempt ? 'button[type="submit"]' : mustRefresh ? '[data-act="invoice-project-link-reload"]'
+    const selector = attempt?.repairClientLink ? '[data-act="invoice-client-link-repair"]' : attempt ? 'button[type="submit"]' : mustRefresh ? '[data-act="invoice-project-link-reload"]'
       : projectsState === "unavailable" ? '[data-act="invoice-project-link-retry-projects"]' : 'input[name="search"]';
     const next = root.querySelector(selector + ":not(:disabled)") || root.querySelector("button:not(:disabled)");
     next?.focus({ preventScroll: true });
@@ -126,11 +139,16 @@ export function mountInvoiceProjectLink(root, { invoice, isCurrent, loadProjects
     }
   }
 
-  async function write(projectId) {
+  async function write(projectId, repairClientLink = false) {
     if (!current() || request || !canEdit(invoice) || mustRefresh ||
-        (attempt ? attempt.projectId !== projectId : projectId === null ? !invoice.projectId : !canSave())) return;
+        (attempt ? attempt.projectId !== projectId || Boolean(attempt.repairClientLink) !== repairClientLink
+          : repairClientLink ? !canRepairClientLink() || projectId !== invoice.projectId
+            : projectId === null ? !invoice.projectId : !canSave())) return;
     const wasRetry = Boolean(attempt);
-    attempt ||= Object.freeze({ projectId, expectedUpdatedAt: invoice.updatedAt, requestId: crypto.randomUUID() });
+    const targetProject = repairClientLink ? clientRepairProject() : null;
+    if (repairClientLink && !targetProject && !wasRetry) return;
+    attempt ||= Object.freeze({ projectId, ...(repairClientLink ? { clientContactId: targetProject.clientContactId, repairClientLink: true } : {}),
+      expectedUpdatedAt: invoice.updatedAt, requestId: crypto.randomUUID() });
     const controller = new AbortController();
     request = controller;
     projectClientChanged = false;
@@ -146,6 +164,11 @@ export function mountInvoiceProjectLink(root, { invoice, isCurrent, loadProjects
         projectClientChanged = true;
         projectsState = "unavailable";
         error = "The project’s client changed. Refresh saved projects before choosing another link.";
+      } else if (cause.code === "INVOICE_PROJECT_LINK_REPAIR_NOT_APPLICABLE" || cause.code === "INVOICE_PROJECT_LINK_CLIENT_INACTIVE" ||
+          cause.code === "INVOICE_PROJECT_LINK_CLIENT_NOT_FOUND") {
+        attempt = null;
+        mustRefresh = true;
+        error = "The saved project or CRM client changed. Refresh the invoice before trying again.";
       } else if (cause.code === "INVOICE_PROJECT_LINK_UNAVAILABLE" && !wasRetry) {
         attempt = null;
         mustRefresh = true;
@@ -199,6 +222,11 @@ export function mountInvoiceProjectLink(root, { invoice, isCurrent, loadProjects
         }
         break;
       case "invoice-project-link-remove": void write(null); break;
+      case "invoice-client-link-repair": {
+        const project = clientRepairProject();
+        if (project && canRepairClientLink()) void write(invoice.projectId, true);
+        break;
+      }
       case "invoice-project-link-reload": void refreshInvoice(); break;
       case "invoice-project-link-retry-projects": void readProjects(); break;
     }

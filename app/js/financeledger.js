@@ -1,4 +1,4 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261219-415";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261219-416";
 
 const authHeaders = (json = false) => {
   const token = session.token();
@@ -310,13 +310,14 @@ export async function updateInvoiceDraftOnServer(invoiceId, { expectedUpdatedAt,
   });
 }
 
-export async function saveInvoiceProjectLink(invoiceId, { projectId, expectedUpdatedAt, requestId, signal }) {
+export async function saveInvoiceProjectLink(invoiceId, { projectId, clientContactId, repairClientLink, expectedUpdatedAt, requestId, signal }) {
   const tenant = currentTenantId(), account = session.get() || {};
   return api("/api/invoices/" + encodeURIComponent(invoiceId) + "/project-link", {
     ...privateFinanceRead(signal, 20000),
     method: "PATCH",
     headers: { "x-phantomforce-business": tenant, ...(account.sessionId ? { "x-phantomforce-session": account.sessionId } : {}) },
-    body: JSON.stringify({ tenant_id: tenant, project_id: projectId, expected_updated_at: expectedUpdatedAt, request_id: requestId }),
+    body: JSON.stringify({ tenant_id: tenant, project_id: projectId, expected_updated_at: expectedUpdatedAt, request_id: requestId,
+      ...(repairClientLink ? { repair_client_link: true, client_contact_id: clientContactId } : {}) }),
   });
 }
 

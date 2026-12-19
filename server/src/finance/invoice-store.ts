@@ -12,7 +12,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { z } from "zod";
-import { listBusinessRecords } from "../business-workspaces/business-records.js";
+import { isActiveProjectClient, listBusinessRecords } from "../business-workspaces/business-records.js";
 import { CHICAGOSHOTS_TENANT_ID } from "../business-workspaces/business-scope.js";
 import { chicagoDate, recordedDate } from "./recorded-business-date.js";
 import {
@@ -74,13 +74,15 @@ export type InvoiceAuditEntry = {
   tenantId: string;
   actor: string;
   invoiceId: string | null;
-  eventType: "invoice_created" | "invoice_status_changed" | "invoice_updated" | "invoice_issued" | "invoice_issue_date_recorded" | "invoice_project_link_changed" | "invoice_voided" | "invoice_original_changed";
+  eventType: "invoice_created" | "invoice_status_changed" | "invoice_updated" | "invoice_issued" | "invoice_issue_date_recorded" | "invoice_project_link_changed" | "invoice_client_link_repaired" | "invoice_voided" | "invoice_original_changed";
   issuedOn?: string;
   voidedOn?: string;
   voidReason?: string;
   previousStatus?: InvoiceStatus;
   previousProjectId?: string | null;
   projectId?: string | null;
+  previousClientContactId?: string | null;
+  clientContactId?: string | null;
   summary: string;
   createdAt: string;
 };
@@ -162,13 +164,21 @@ const InvoiceDraftEditRequests = z.array(z.object({
 type InvoiceDraftEditRequest = NonNullable<z.output<typeof InvoiceDraftEditRequests>>[number];
 const InvoiceProjectLinkRequests = z.array(z.object({
   keyHash: Digest, intentHash: Digest, invoiceId: z.string().min(1).max(90),
-  appliedProjectId: z.string().uuid().nullable(), appliedUpdatedAt: InvoiceTimestamp, changed: z.boolean(),
+  appliedProjectId: z.string().uuid().nullable(), appliedClientContactId: z.string().uuid().nullable().optional(),
+  operation: z.enum(["project-link", "client-link-repair"]).optional(), appliedUpdatedAt: InvoiceTimestamp, changed: z.boolean(),
 }).strict()).max(MAX_PROJECT_LINK_REQUESTS).optional();
 type InvoiceProjectLinkRequest = NonNullable<z.output<typeof InvoiceProjectLinkRequests>>[number];
 
 const InvoiceProjectLinkInput = z.object({
   tenant_id: z.string().min(1).max(80),
   project_id: z.string().uuid().nullable(),
+  expected_updated_at: InvoiceTimestamp,
+  request_id: InvoiceRequestKey,
+}).strict();
+const InvoiceProjectClientLinkRepairInput = z.object({
+  tenant_id: z.string().min(1).max(80),
+  project_id: z.string().uuid(),
+  client_contact_id: z.string().uuid(),
   expected_updated_at: InvoiceTimestamp,
   request_id: InvoiceRequestKey,
 }).strict();
@@ -420,7 +430,7 @@ type InvoiceReadOptions = {
   strictClientEvidence?: boolean;
   strictBillingEvidence?: boolean;
   preserveExistingInvoices?: boolean;
-  metadataInvoice?: { id: string; kind: "project-link" | "void" | "issue-date" | "original" };
+  metadataInvoice?: { id: string; kind: "project-link" | "client-project-link" | "void" | "issue-date" | "original" };
 };
 
 function metadataInvoiceUnverified(kind: NonNullable<InvoiceReadOptions["metadataInvoice"]>["kind"]) {
@@ -568,12 +578,14 @@ async function readDocument(tenantId: string, root?: string, options?: InvoiceRe
     ))) throw new InvoiceStoreError("INVOICE_DRAFT_RECEIPTS_INVALID", 503, "Saved draft edit history could not be verified.");
     const projectLinks = InvoiceProjectLinkRequests.safeParse(raw.projectLinkRequests);
     const currentLinks = new Map(invoices.map(invoice => [invoice.id, invoice.projectId ?? null]));
+    const currentClientLinks = new Map(invoices.map(invoice => [invoice.id, invoice.clientContactId ?? null]));
     if (!projectLinks.success || (projectLinks.data && (
       new Set(projectLinks.data.map(row => row.keyHash)).size !== projectLinks.data.length
       || projectLinks.data.some(row => {
         const currentTime = currentTimestamps.get(row.invoiceId) ?? NaN;
         const appliedTime = Date.parse(row.appliedUpdatedAt);
-        return !(appliedTime <= currentTime) || (appliedTime === currentTime && row.appliedProjectId !== currentLinks.get(row.invoiceId));
+        return !(appliedTime <= currentTime) || (appliedTime === currentTime && (row.appliedProjectId !== currentLinks.get(row.invoiceId)
+          || (row.appliedClientContactId !== undefined && row.appliedClientContactId !== currentClientLinks.get(row.invoiceId))));
       })
     ))) throw new InvoiceStoreError("INVOICE_PROJECT_LINK_UNAVAILABLE", 503, "Saved invoice project link history could not be verified.");
     retainInvoices?.(raw.invoices);
@@ -616,7 +628,7 @@ export async function withInvoiceDocumentLock<T>(tenantId: string, actor: string
 }
 
 function audit(document: Pick<InvoiceDocument, "tenantId" | "audit">, actor: string, invoiceId: string | null, eventType: InvoiceAuditEntry["eventType"], summary: string,
-  details?: Pick<InvoiceAuditEntry, "previousProjectId" | "projectId" | "issuedOn" | "voidedOn" | "voidReason" | "previousStatus">) {
+  details?: Pick<InvoiceAuditEntry, "previousProjectId" | "projectId" | "previousClientContactId" | "clientContactId" | "issuedOn" | "voidedOn" | "voidReason" | "previousStatus">) {
   document.audit.push({ id: randomUUID(), tenantId: document.tenantId, actor, invoiceId, eventType,
     summary: summary.slice(0, 240), createdAt: new Date().toISOString(), ...details });
 }
@@ -658,6 +670,14 @@ async function mutate<T>(tenantId: string, actor: string, operation: (document: 
             originalAttachmentUpdatedAt: editedInvoice.originalAttachmentUpdatedAt };
           if (editedInvoice.originalAttachment) updated.originalAttachment = editedInvoice.originalAttachment;
           else delete updated.originalAttachment;
+          return updated;
+        }
+        if (metadata.kind === "client-project-link") {
+          const updated = { ...row, updatedAt: editedInvoice.updatedAt };
+          if (editedInvoice.projectId) updated.projectId = editedInvoice.projectId;
+          else delete updated.projectId;
+          if (editedInvoice.clientContactId) updated.clientContactId = editedInvoice.clientContactId;
+          else delete updated.clientContactId;
           return updated;
         }
         if ((row.projectId ?? null) === (editedInvoice.projectId ?? null)) return row;
@@ -1131,6 +1151,96 @@ export async function setInvoiceProjectLink(options: {
     (document.projectLinkRequests ??= []).push({ keyHash, intentHash, invoiceId, appliedProjectId, appliedUpdatedAt, changed });
     return { changed: true, result: { invoice, replayed: false, changed, appliedProjectId, appliedUpdatedAt } };
   }, root, { strictScope: true, strictProjectEvidence: true, metadataInvoice: { id: invoiceId, kind: "project-link" } });
+}
+
+async function invoiceProjectClientIsActive(tenantId: string, clientContactId: string) {
+  const { prisma } = await import("../access/prisma-runtime.js");
+  if (!prisma) throw new InvoiceStoreError("INVOICE_PROJECT_LINK_UNAVAILABLE", 503, "Saved CRM contacts are unavailable.");
+  let contact;
+  try {
+    contact = await prisma.contact.findFirst({ where: { orgId: tenantId, id: clientContactId },
+      select: { id: true, orgId: true, name: true, organization: true, status: true, type: true, crmStage: true } });
+  } catch {
+    throw new InvoiceStoreError("INVOICE_PROJECT_LINK_UNAVAILABLE", 503, "Saved CRM contacts are unavailable.");
+  }
+  if (!contact || contact.id !== clientContactId || contact.orgId !== tenantId) {
+    throw new InvoiceStoreError("INVOICE_PROJECT_LINK_CLIENT_NOT_FOUND", 404, "The project's saved CRM client could not be verified.");
+  }
+  if (!isActiveProjectClient(contact)) {
+    throw new InvoiceStoreError("INVOICE_PROJECT_LINK_CLIENT_INACTIVE", 409, "The project's saved CRM record is no longer an active client.");
+  }
+}
+
+/** Repair only the invoice's CRM association to agree with its already-linked, current project. */
+export async function repairInvoiceProjectClientLink(options: {
+  tenantId: string;
+  actor: string;
+  invoiceId: string;
+  input: unknown;
+  root?: string;
+  projectsRoot?: string;
+  verifyClient?: (tenantId: string, clientContactId: string) => Promise<void>;
+}) {
+  const { tenantId, actor, invoiceId, root, projectsRoot } = options;
+  const parsed = InvoiceProjectClientLinkRepairInput.safeParse(options.input);
+  if (!parsed.success || !invoiceId || cleanText(invoiceId, 90) !== invoiceId || /[\u0000-\u001f\u007f]/u.test(invoiceId)) {
+    throw new InvoiceStoreError("INVOICE_PROJECT_LINK_INVALID", 400, "Refresh the invoice and project before repairing their client link.");
+  }
+  const { tenant_id: requestedTenant, project_id: projectId, client_contact_id: clientContactId,
+    expected_updated_at: expectedUpdatedAt, request_id: requestId } = parsed.data;
+  if (tenantId !== CHICAGOSHOTS_TENANT_ID || requestedTenant !== tenantId) {
+    throw new InvoiceStoreError("INVOICE_PROJECT_LINK_SCOPE", 403, "Select ChicagoShots to repair invoice client links.");
+  }
+  const keyHash = canonicalHash(["invoice-project-client-link-repair-key-v1", requestId]);
+  const intentHash = canonicalHash(["invoice-project-client-link-repair-v1", invoiceId, projectId, clientContactId, expectedUpdatedAt]);
+  return mutate(tenantId, actor, async document => {
+    const prior = document.projectLinkRequests?.find(row => row.keyHash === keyHash);
+    if (prior && (prior.invoiceId !== invoiceId || prior.intentHash !== intentHash || prior.operation !== "client-link-repair")) {
+      throw new InvoiceStoreError("INVOICE_PROJECT_LINK_RETRY_CONFLICT", 409, "This request already saved a different invoice link change.");
+    }
+    const invoice = document.invoices.find(row => row.id === invoiceId);
+    if (!invoice) throw new InvoiceStoreError("INVOICE_PROJECT_LINK_NOT_FOUND", 404, "Saved invoice not found.");
+    if (prior) return { changed: false, result: {
+      invoice, replayed: true, changed: prior.changed, appliedProjectId: prior.appliedProjectId,
+      appliedClientContactId: prior.appliedClientContactId ?? null, appliedUpdatedAt: prior.appliedUpdatedAt,
+    } };
+    if (invoice.updatedAt !== expectedUpdatedAt) {
+      throw new InvoiceStoreError("INVOICE_PROJECT_LINK_STALE", 409, "The invoice changed. Refresh it before repairing its client link.");
+    }
+    if (invoice.status === "void") {
+      throw new InvoiceStoreError("INVOICE_PROJECT_LINK_STATUS_CONFLICT", 409, "A void invoice cannot change its client link.");
+    }
+    if ((document.projectLinkRequests?.length ?? 0) >= MAX_PROJECT_LINK_REQUESTS) {
+      throw new InvoiceStoreError("INVOICE_PROJECT_LINK_CAPACITY", 409, "The invoice project link history has reached its capacity.");
+    }
+    if (invoice.projectId !== projectId) {
+      throw new InvoiceStoreError("INVOICE_PROJECT_LINK_REPAIR_NOT_APPLICABLE", 409, "Refresh the invoice; its linked project has changed.");
+    }
+    const matches = (await listBusinessRecords(tenantId, projectsRoot)).filter(row => row.id === projectId);
+    if (!matches.length || (matches.length === 1 && matches[0].kind !== "project")) {
+      throw new InvoiceStoreError("INVOICE_PROJECT_LINK_NOT_FOUND", 404, "Choose the invoice's saved ChicagoShots project.");
+    }
+    const [project] = matches;
+    if (matches.length !== 1 || !Number.isSafeInteger(project.version) || project.version < 1 ||
+        project.clientContactId !== clientContactId || !InvoiceLinkId.safeParse(project.clientContactId).success) {
+      throw new InvoiceStoreError("INVOICE_PROJECT_LINK_CLIENT_CONFLICT", 409, "The project's current CRM client changed. Refresh saved projects before retrying.");
+    }
+    await (options.verifyClient ?? invoiceProjectClientIsActive)(tenantId, clientContactId);
+    const previousClientContactId = invoice.clientContactId ?? null;
+    const changed = previousClientContactId !== clientContactId;
+    if (changed) {
+      invoice.clientContactId = clientContactId;
+      invoice.updatedAt = refreshedInvoiceTimestamp(invoice.updatedAt);
+      audit(document, actor, invoice.id, "invoice_client_link_repaired", "Repaired the invoice CRM client link to match its saved project.", {
+        previousProjectId: projectId, projectId, previousClientContactId, clientContactId,
+      });
+    }
+    const appliedUpdatedAt = invoice.updatedAt;
+    (document.projectLinkRequests ??= []).push({ keyHash, intentHash, invoiceId, operation: "client-link-repair",
+      appliedProjectId: projectId, appliedClientContactId: clientContactId, appliedUpdatedAt, changed });
+    return { changed: true, result: { invoice, replayed: false, changed, appliedProjectId: projectId,
+      appliedClientContactId: clientContactId, appliedUpdatedAt } };
+  }, root, { strictScope: true, strictProjectEvidence: true, metadataInvoice: { id: invoiceId, kind: "client-project-link" } });
 }
 
 function verifyOriginalScope(tenantId: string, invoiceId: string) {

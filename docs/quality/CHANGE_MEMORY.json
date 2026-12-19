@@ -392,8 +392,8 @@
         },
         {
           "file": "app/js/invoice-project-link.js",
-          "pattern": "project\\.clientContactId === invoice\\.clientContactId[\\s\\S]*Object\\.freeze\\(\\{ projectId, expectedUpdatedAt: invoice\\.updatedAt",
-          "description": "The picker filters exact clients and keeps the original edit for retry."
+          "pattern": "const hasSameClient = project => !invoice\\.clientContactId \\|\\| project\\.clientContactId === invoice\\.clientContactId;[\\s\\S]*Boolean\\(attempt\\.repairClientLink\\) !== repairClientLink[\\s\\S]*attempt \\|\\|= Object\\.freeze\\(\\{ projectId,",
+          "description": "The picker filters project edits by client and retries either the original project change or client-link repair."
         },
         {
           "file": "server/src/index.ts",
@@ -7223,6 +7223,34 @@
           "file": "scripts/test-chicagoshots-request-attention.mjs",
           "pattern": "another-workspace[\\s\\S]*A-B-A[\\s\\S]*timeout",
           "description": "Focused regressions preserve workspace isolation, scope replacement and bounded reads."
+        }
+      ]
+    },
+    {
+      "id": "chicagoshots-invoice-client-project-link-repair",
+      "status": "active",
+      "title": "ChicagoShots can repair an invoice client link against its saved project",
+      "ownerDecision": "Keep client, completed work, invoices, payments and receipts connected. When an invoice already references the correct project but its CRM client link disagrees, allow an auditable repair of only that association; preserve invoice billing facts and payment history.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/finance/invoice-store.ts",
+          "pattern": "repairInvoiceProjectClientLink[\\s\\S]*invoice\\.projectId !== projectId[\\s\\S]*invoice_client_link_repaired[\\s\\S]*metadataInvoice: \\{ id: invoiceId, kind: \"client-project-link\" \\}",
+          "description": "The repair verifies the already-linked project and active CRM client, audits the association change, and preserves other invoice fields."
+        },
+        {
+          "file": "app/js/invoice-project-link.js",
+          "pattern": "data-act=\"invoice-client-link-repair\"[\\s\\S]*write\\(invoice\\.projectId, true\\)",
+          "description": "Accounting exposes an explicit retryable action to repair the CRM link on the existing project."
+        },
+        {
+          "file": "server/scripts/test-invoice-project-link.ts",
+          "pattern": "Repair changes only the CRM/project association[\\s\\S]*replayRepair[\\s\\S]*voidedMismatch",
+          "description": "Regression checks preserve billing facts, confirm idempotent replay, and reject void invoices."
+        },
+        {
+          "file": "scripts/test-invoice-client-link-repair-ui.mjs",
+          "pattern": "never writes automatically[\\s\\S]*Retry original repair[\\s\\S]*exact request and idempotency key",
+          "description": "The owner must click the repair, and uncertain writes retry the original request."
         }
       ]
     }

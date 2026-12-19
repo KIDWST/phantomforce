@@ -723,6 +723,7 @@ import {
   recordInvoiceIssued,
   setInvoiceOriginal,
   setInvoiceProjectLink,
+  repairInvoiceProjectClientLink,
   setInvoiceStatus,
   type InvoiceStatus,
 } from "./finance/invoice-store.js";
@@ -2662,7 +2663,7 @@ app.patch("/api/invoices/:invoiceId/project-link", {
   const tenantId = session.businessTenantId;
   if (tenantId !== CHICAGOSHOTS_TENANT_ID || !businessCanManage(session, tenantId)) {
     return reply.code(403).send({
-      ok: false, code: "INVOICE_PROJECT_LINK_SCOPE", error: "ChicagoShots owner or admin access is required to change an invoice's project.",
+      ok: false, code: "INVOICE_PROJECT_LINK_SCOPE", error: "ChicagoShots owner or admin access is required to change an invoice's project or client link.",
     });
   }
   const { invoiceId } = request.params as { invoiceId: string };
@@ -2670,8 +2671,16 @@ app.patch("/api/invoices/:invoiceId/project-link", {
     return reply.code(400).send({ ok: false, code: "INVOICE_PROJECT_LINK_INVALID", error: "Choose a saved invoice." });
   }
   try {
-    const result = await setInvoiceProjectLink({ tenantId, actor: session.userId || session.id, invoiceId,
-      input: invoiceProjectLinkSubmittedBody.get(request) });
+    const submitted = invoiceProjectLinkSubmittedBody.get(request);
+    const repairClientLink = submitted && typeof submitted === "object" && !Array.isArray(submitted)
+      && (submitted as Record<string, unknown>).repair_client_link === true;
+    const input = repairClientLink
+      ? Object.fromEntries(["tenant_id", "project_id", "client_contact_id", "expected_updated_at", "request_id"]
+        .map(key => [key, (submitted as Record<string, unknown>)[key]]))
+      : submitted;
+    const result = repairClientLink
+      ? await repairInvoiceProjectClientLink({ tenantId, actor: session.userId || session.id, invoiceId, input })
+      : await setInvoiceProjectLink({ tenantId, actor: session.userId || session.id, invoiceId, input });
     const originals = canAccessInvoiceOriginals(session, tenantId);
     return { ok: true, tenant_id: tenantId, document: publicInvoices(result.document, originals), ...result.result,
       invoice: publicInvoice(result.result.invoice, originals) };
