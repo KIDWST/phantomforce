@@ -35,7 +35,7 @@ export function createMetricoolPublisherService(options: { store: MetricoolPubli
     try { const current = await inventory(session); connection = await store.setBrands(actor, connection.lease, current.brands, current.capabilities); } finally { session.close(); } return status(actor); }
   async function complete(actor: MetricoolPublisherActor, input: { attemptId: string; state: string; code: string }) { const attempt = await store.consume(actor, { attemptId: input.attemptId, state: input.state }); const tokens = await client.exchange({ ...attempt.oauth, code: input.code, codeVerifier: attempt.codeVerifier, beforeRequest: () => store.assertExchange(actor, attempt.lease) }); const installed = await store.install(actor, attempt.lease, tokens); return accounts(actor, installed.version); }
   async function select(actor: MetricoolPublisherActor, expectedVersion: number, brandId: string) { const connection = await credentials(actor, expectedVersion); await store.selectBrand(actor, connection.lease, brandId); return status(actor); }
-  async function review(actor: MetricoolPublisherActor, expectedVersion: number, rawDraft: unknown, campaignId = "") {
+  async function review(actor: MetricoolPublisherActor, expectedVersion: number, rawDraft: unknown, campaignId = "", projectLink: { projectId: string | null; clientContactId: string | null } = { projectId: null, clientContactId: null }) {
     const input = publisherDraftSchema.parse(structuredClone(rawDraft)); let connection = await credentials(actor, expectedVersion);
     const session = await client.connect({ accessToken: connection.tokens.accessToken, beforeRequest: () => store.assertConnection(actor, connection.lease) });
     try {
@@ -49,7 +49,7 @@ export function createMetricoolPublisherService(options: { store: MetricoolPubli
         if (!connection.selectedBrand.accounts.some(account => account.network === target.network && account.accountId === target.accountId)) conflict();
         publisherArguments(current.schedule, draft, target, target.mediaIds.map(() => "https://app.phantomforce.online/review-only-not-a-media-capability"));
       }
-      const saved = await store.review(actor, connection.lease, draft, campaignId, () => descriptions.forEach(row => row.assertCurrent()));
+      const saved = await store.review(actor, connection.lease, draft, campaignId, () => descriptions.forEach(row => row.assertCurrent()), projectLink.projectId, projectLink.clientContactId);
       const { sessionId: _session, epoch: _epoch, ...publicReview } = saved.review;
       return { connection: { version: saved.version }, review: { ...publicReview, assets: draft.assets } };
     } finally { session.close(); }

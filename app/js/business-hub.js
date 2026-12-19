@@ -1,4 +1,4 @@
-import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261218-410";
+import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261219-414";
 import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261218-410";
 import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261218-410";
 import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261218-410";
@@ -15,8 +15,8 @@ import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=
 import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-live-20261218-410";
 import { gearEditorMetadata, gearMatches, gearPageFor, readGearImport, renderGearEditorFields, renderGearInventory } from "./gear-inventory.js?v=phantom-live-20261218-410";
 
-import { renderProjectFinance } from "./project-finance.js?v=phantom-live-20261218-410";
-import { renderProjectCampaigns } from "./project-campaigns.js?v=phantom-live-20261219-412";
+import { renderProjectFinance } from "./project-finance.js?v=phantom-live-20261219-414";
+import { renderProjectCampaigns } from "./project-campaigns.js?v=phantom-live-20261219-414";
 import { activeOrgRole, canManageActiveOrg, createJobClient, isDatabaseSession } from "./orgs.js?v=phantom-live-20261218-410";
 import { mountProjectClientCreate } from "./project-client-create.js?v=phantom-live-20261218-410";
 import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261218-410";
@@ -293,7 +293,7 @@ export function renderBusinessHub(root, options = {}) {
     record.status === 'complete' && !record.localDraft && Number.isSafeInteger(record.version) && record.version > 0;
   const canReadProjectFinance = record => !projectActionsSuspended && chicagoShots && businessId === 'client-chicagoshots' &&
     state.section === 'projects' && remote && state.status === 'ready' && state.canManage && record?.kind === 'project' &&
-    !record.localDraft && Number.isSafeInteger(record.version) && record.version > 0;
+    savedRecordIdPattern.test(record.id) && !record.localDraft && Number.isSafeInteger(record.version) && record.version > 0;
   function destroyProjectFinance() {
     projectFinanceController?.destroy();
     projectFinanceController = null;
@@ -339,6 +339,7 @@ export function renderBusinessHub(root, options = {}) {
   function syncProjectCampaigns() {
     const record = currentRecord(state.selectedId);
     const slot = root.querySelector('[data-project-campaigns-slot]');
+    if (!chicagoShots) { destroyProjectCampaigns(); slot?.remove(); return; }
     if (!slot || !canReadProjectFinance(record)) { destroyProjectCampaigns(); return; }
     if (projectCampaignsRoot?.dataset.projectCampaigns === record.id) {
       if (projectCampaignsRoot !== slot) slot.replaceWith(projectCampaignsRoot);
@@ -349,8 +350,10 @@ export function renderBusinessHub(root, options = {}) {
     const projectId = record.id;
     projectCampaignsController = renderProjectCampaigns(slot, {
       tenant: businessId, projectId, headers: () => requestHeaders(businessId),
+      getTenant: currentWs, getToken: () => session.token?.() || "", getSessionId: () => ctx.session?.sessionId || "",
+      getIdentity: () => JSON.stringify([currentWs(), session.token?.() || "", ctx.session?.sessionId || "", ctx.session?.userId || "", ctx.session?.orgRole || "", ctx.session?.role || ""]),
       isActive: () => active() && root.contains(slot) && state.selectedId === projectId && canReadProjectFinance(currentRecord(projectId)),
-      onOpenStudio: () => { if (!active() || state.selectedId !== projectId) return; if (typeof options.onOpenChicagoShotsCampaigns === 'function') options.onOpenChicagoShotsCampaigns(); else navigate('chicagoshots'); },
+      onOpenStudio: campaignId => { if (!active() || state.selectedId !== projectId) return; if (typeof options.onOpenChicagoShotsCampaigns === 'function') options.onOpenChicagoShotsCampaigns(campaignId); else navigate('chicagoshots'); },
     });
   }
   function acceptLinkedProductionPlan(record, open = false) {
@@ -969,7 +972,9 @@ export function renderBusinessHub(root, options = {}) {
       <dt>${record.status !== 'complete' && record.deliveredOn ? 'Last delivery recorded' : 'Delivery recorded'}</dt><dd>${completedDateMarkup(record.deliveredOn)}</dd>` : '';
     const openProject = project && state.section === 'deliverables' && typeof options.onOpenDeliveryProject === 'function'
       ? `<button class="business-button" type="button" data-open-delivery-project="${esc(record.id)}">Open project</button>` : '';
-    return `<aside class="business-record-detail" aria-label="Selected work details" data-business-record-detail="${esc(record.id)}"><header><p class="business-eyebrow">${esc(flow?.label || titleCase(record.kind))}</p><h2>${esc(record.title)}</h2></header><ol class="business-record-path" aria-label="Workflow stages">${(flow?.stages || []).map(stage => `<li${stage === record.status ? ' aria-current="step"' : ''}>${esc(linkedDelivery ? deliveryStatusLabel(stage) : titleCase(stage))}</li>`).join('')}</ol><dl><dt>${esc(profile.nouns.customer)}</dt><dd>${esc(contact?.name || record.customer || 'Not assigned')}</dd>${contact?.company ? `<dt>Company</dt><dd>${esc(contact.company)}</dd>` : ''}${completed}<dt>Target date</dt><dd${workPriority(record).overdue ? ' class="business-deadline-late"' : ''}>${linkedDelivery ? deliveryTargetMarkup(record.due) : esc(dateLabel(record.due))}${workPriority(record).overdue ? ' · Overdue' : ''}</dd>${related}<dt>Status</dt><dd>${esc(linkedDelivery ? deliveryStatusLabel(record.status) : titleCase(record.status))}</dd>${record.updatedAt ? `<dt>Last updated</dt><dd>${esc(new Date(record.updatedAt).toLocaleString())}</dd>` : ''}</dl>${openProject}${jobDeliverables(record)}${canReadProjectFinance(record) ? '<section class="project-finance project-campaigns" aria-labelledby="project-campaigns-title" data-project-campaigns-slot></section><section class="project-finance" aria-labelledby="project-finance-title" data-project-finance-slot></section>' : ''}<h3>Brief & notes</h3><p class="business-record-notes">${esc(record.notes || 'No notes saved.')}</p>${checklist.length ? `<h3>Checklist</h3><ul>${checklist.map(step => `<li>${esc(step)}</li>`).join('')}</ul>` : ''}${state.canManage ? `<div class="business-detail-actions"><button class="business-button" type="button" data-edit-record="${esc(record.id)}">Edit record</button>${canDraftInvoice(record) ? `<button class="business-button" type="button" data-draft-project-invoice="${esc(record.id)}">Draft invoice</button>` : ""}${quoteDraft}${calendarDraft}${originalRequest}${reopen}${next ? `<button type="button" class="business-button business-button-primary" data-advance-record="${esc(record.id)}"${state.busy || blocked ? ' disabled' : ''}>${linkedDelivery && next === 'complete' ? 'Record delivery' : 'Move to ' + esc(titleCase(next))}</button>` : ''}</div>${blocked ? `<p class="business-card-blocker">${esc(blocked)}</p>` : ''}` : '<p class="business-record-readonly">Read-only record</p>'}${record.localDraft ? '<p class="business-record-readonly">Local draft · not synced</p>' : ''}</aside>`;
+    const openClient = contact && savedJobRecord(record, 'project') && typeof options.onOpenProjectClient === 'function'
+      ? `<button class="business-button" type="button" data-open-project-client="${esc(record.clientContactId)}">Open client history</button>` : '';
+    return `<aside class="business-record-detail" aria-label="Selected work details" data-business-record-detail="${esc(record.id)}"><header><p class="business-eyebrow">${esc(flow?.label || titleCase(record.kind))}</p><h2>${esc(record.title)}</h2></header><ol class="business-record-path" aria-label="Workflow stages">${(flow?.stages || []).map(stage => `<li${stage === record.status ? ' aria-current="step"' : ''}>${esc(linkedDelivery ? deliveryStatusLabel(stage) : titleCase(stage))}</li>`).join('')}</ol><dl><dt>${esc(profile.nouns.customer)}</dt><dd>${esc(contact?.name || record.customer || 'Not assigned')}</dd>${contact?.company ? `<dt>Company</dt><dd>${esc(contact.company)}</dd>` : ''}${completed}<dt>Target date</dt><dd${workPriority(record).overdue ? ' class="business-deadline-late"' : ''}>${linkedDelivery ? deliveryTargetMarkup(record.due) : esc(dateLabel(record.due))}${workPriority(record).overdue ? ' · Overdue' : ''}</dd>${related}<dt>Status</dt><dd>${esc(linkedDelivery ? deliveryStatusLabel(record.status) : titleCase(record.status))}</dd>${record.updatedAt ? `<dt>Last updated</dt><dd>${esc(new Date(record.updatedAt).toLocaleString())}</dd>` : ''}</dl>${openProject}${openClient}${jobDeliverables(record)}${canReadProjectFinance(record) ? '<section class="project-finance project-campaigns" aria-labelledby="project-campaigns-title" data-project-campaigns-slot></section><section class="project-finance" aria-labelledby="project-finance-title" data-project-finance-slot></section>' : ''}<h3>Brief & notes</h3><p class="business-record-notes">${esc(record.notes || 'No notes saved.')}</p>${checklist.length ? `<h3>Checklist</h3><ul>${checklist.map(step => `<li>${esc(step)}</li>`).join('')}</ul>` : ''}${state.canManage ? `<div class="business-detail-actions"><button class="business-button" type="button" data-edit-record="${esc(record.id)}">Edit record</button>${canDraftInvoice(record) ? `<button class="business-button" type="button" data-draft-project-invoice="${esc(record.id)}">Draft invoice</button>` : ""}${quoteDraft}${calendarDraft}${originalRequest}${reopen}${next ? `<button type="button" class="business-button business-button-primary" data-advance-record="${esc(record.id)}"${state.busy || blocked ? ' disabled' : ''}>${linkedDelivery && next === 'complete' ? 'Record delivery' : 'Move to ' + esc(titleCase(next))}</button>` : ''}</div>${blocked ? `<p class="business-card-blocker">${esc(blocked)}</p>` : ''}` : '<p class="business-record-readonly">Read-only record</p>'}${record.localDraft ? '<p class="business-record-readonly">Local draft · not synced</p>' : ''}</aside>`;
   }
 
   function enterpriseDueCell(record, deliveryQueue) {
@@ -1486,6 +1491,14 @@ export function renderBusinessHub(root, options = {}) {
       if (active() && state.status === 'ready' && state.section === 'deliverables' && record?.id === state.selectedId && deliveryProject(record)) {
         options.onOpenDeliveryProject?.(record);
       }
+    });
+    root.querySelector('[data-open-project-client]')?.addEventListener('click', event => {
+      const contactId = event.currentTarget.dataset.openProjectClient;
+      const record = currentRecord(state.selectedId);
+      if (!active() || !event.currentTarget.isConnected || state.status !== 'ready' || state.section !== 'projects' ||
+          !savedJobRecord(record, 'project') || record.clientContactId !== contactId || !linkedClient(record) ||
+          !savedRecordIdPattern.test(contactId || '')) return;
+      options.onOpenProjectClient?.(contactId, record);
     });
     root.querySelectorAll("[data-business-section]").forEach((button) => button.addEventListener("click", () => {
       if (!active()) return;

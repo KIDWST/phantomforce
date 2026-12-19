@@ -2,19 +2,24 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createContext, runInContext } from "node:vm";
 import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources } from "../app/js/chicagoshots-website-activity.js";
-import { chicagoShotsPostSnapshot } from "../app/js/chicagoshots-social-attribution.js";
+import { chicagoShotsMetricoolPostSnapshot, chicagoShotsPostSnapshot } from "../app/js/chicagoshots-social-attribution.js";
 import { checkedPaidCampaigns, checkedStudioPaidCampaignOutcomes, paidCampaignsMarkup, unlinkedCampaignTagsMarkup } from "../app/js/chicagoshots-project-outcomes.js";
 import { buildChicagoShotsCampaignLink, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from "../app/js/chicagoshots-campaign-link.js";
 
 const main = readFileSync(new URL("../app/js/main.js", import.meta.url), "utf8");
 const studio = readFileSync(new URL("../app/js/chicagoshots-studio.js", import.meta.url), "utf8");
+const metricoolPerformance = readFileSync(new URL("../app/js/chicagoshots-metricool-performance.js", import.meta.url), "utf8");
+const projectCampaigns = readFileSync(new URL("../app/js/project-campaigns.js", import.meta.url), "utf8");
 const outcomes = readFileSync(new URL("../app/js/chicagoshots-project-outcomes.js", import.meta.url), "utf8");
 const websiteDesk = readFileSync(new URL("../app/js/chicagoshots-website-desk.js", import.meta.url), "utf8");
 const css = readFileSync(new URL("../app/chicagoshots-studio.css", import.meta.url), "utf8");
 const server = readFileSync(new URL("../server/src/index.ts", import.meta.url), "utf8");
 const storage = readFileSync(new URL("../server/src/phantom-ai/content-asset-storage.ts", import.meta.url), "utf8");
 
-assert.match(main, /chicagoshots:\s*\{\s*title: "ChicagoShots Studio"[\s\S]{0,160}render:\s*\(body\)\s*=>\s*renderChicagoShotsStudio/u);
+assert.match(main, /chicagoshots:\s*\{\s*title: "ChicagoShots Studio"[\s\S]{0,160}render:\s*\(body\)\s*=>\s*\{\s*const focusCampaignId = pendingChicagoShotsCampaignFocus;\s*pendingChicagoShotsCampaignFocus = "";\s*return renderChicagoShotsStudio\(body,/u,
+  "Studio consumes a selected campaign focus before rendering its linked project view.");
+assert.match(main, /return renderChicagoShotsStudio\(body,\s*\{[\s\S]{0,2000}focusCampaignId,/u,
+  "The selected campaign focus is passed into the ChicagoShots Studio renderer.");
 assert.match(main, /chicagoshots-studio\.css\?v=phantom-live-[0-9-]+/u);
 assert.doesNotMatch(main, /\{ id: "chicagoshots",\s+label: "ChicagoShots"/u, "ChicagoShots remains an organization workspace, not public platform navigation.");
 assert.match(studio, /Upload a batch[\s\S]*data-cs-upload-input[\s\S]*multiple/u);
@@ -34,6 +39,16 @@ assert.match(studio, /createFacebookPagesClient[\s\S]*createInstagramClient[\s\S
   'Studio reads only its tenant-scoped saved social post observations for attribution.');
 assert.match(studio, /chicagoShotsPostSnapshot\(target, data\.nativePostSnapshots/u,
   'Campaign metrics attach only to the confirmed published post target.');
+assert.match(studio, /readChicagoShotsMetricoolPerformance\([\s\S]*submissions: result\.submissions/u,
+  "Studio and project records share the same exact-post performance reader.");
+assert.match(metricoolPerformance, /client\.videos\(expectedVersion, network, 365\)/u,
+  "The explicit post refresh requests bounded Metricool content analytics for a one-year window.");
+assert.match(studio, /chicagoShotsMetricoolPostSnapshot\(target, data\.metricoolPerformance\?\.reports/u,
+  "Metricool performance attaches only to a matching published post row.");
+assert.match(projectCampaigns, /chicagoShotsMetricoolPostSnapshot\(post\.target, metricoolPerformance\.reports/u,
+  "Project campaign records attach exact Metricool post evidence to saved published links.");
+assert.match(projectCampaigns, /fresh post metrics \$\{matchedPostCount\}\/\$\{postEvidence\.length\}/u,
+  "Project campaign records show how many published posts have fresh matching measurements.");
 assert.deepEqual(checkedPaidCampaigns([{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 2 }], 3),
   [{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 2, amountsByCurrency: null, paidChannels: null }], "Paid campaign summaries retain the exact saved campaign ID and accept only a bounded subset of paid jobs.");
 assert.deepEqual(checkedPaidCampaigns([{ campaignId: "saved-campaign", name: "Sports campaign", jobs: 2, amountsByCurrency: [{ currency: "USD", totalMinor: 12500 }] }], 3),
@@ -117,6 +132,22 @@ assert.deepEqual(chicagoShotsPostSnapshot({ network: "facebook", publication: { 
 ], "Facebook metrics match the exact page and story identifiers, regardless of query ordering.");
 assert.equal(chicagoShotsPostSnapshot({ network: "instagram", publication: { status: "PUBLISHED", publicUrl: "https://evil.example/p/AbC_123/" } }, [savedInstagramPost]), null,
   "Untrusted post links cannot attach a social snapshot.");
+const metricoolObservedAt = "2026-12-18T18:00:00.000Z";
+const youtubePost = { network: "youtube", publication: { status: "PUBLISHED", publicUrl: "https://youtu.be/AbC123_XY" } };
+const youtubeReport = { network: "youtube", observedAt: metricoolObservedAt, rows: [{ network: "youtube", contentId: "AbC123_XY", url: "https://www.youtube.com/watch?v=AbC123_XY", metrics: [
+  { id: "YTVV06", label: "Views", name: "Views", unit: "count", value: 513, aggregation: "SUM" },
+  { id: "YTVV07", label: "Watch time", name: "Watch time", unit: "minutes", value: 18, aggregation: "SUM" },
+] }] };
+assert.deepEqual(chicagoShotsMetricoolPostSnapshot(youtubePost, [youtubeReport], Date.parse("2026-12-18T20:00:00.000Z"))?.metrics.map(({ label, value, unit, observedAt: stamp }) => ({ label, value, unit, observedAt: stamp })), [
+  { label: "Views", value: 513, unit: "count", observedAt: metricoolObservedAt },
+  { label: "Watch time", value: 18, unit: "minutes", observedAt: metricoolObservedAt },
+], "Metricool performance joins a confirmed post by exact canonical video identity and keeps its units and observation time.");
+assert.equal(chicagoShotsMetricoolPostSnapshot(youtubePost, [{ ...youtubeReport, rows: [{ ...youtubeReport.rows[0], url: "https://youtu.be/a-different-video" }] }], Date.parse("2026-12-18T20:00:00.000Z")), null,
+  "Metricool metrics from a different video never attach to this post.");
+assert.equal(chicagoShotsMetricoolPostSnapshot(youtubePost, [youtubeReport], Date.parse("2026-12-19T18:00:00.000Z")), null,
+  "Metricool performance observations expire after 24 hours.");
+assert.equal(chicagoShotsMetricoolPostSnapshot({ ...youtubePost, publication: { ...youtubePost.publication, status: "SCHEDULED" } }, [youtubeReport]), null,
+  "Scheduled posts cannot inherit Metricool content metrics.");
 assert.match(css, /\.cs-metricool-live[\s\S]*#ee3348/u);
 assert.match(studio, /openTab\.v1", "publish"/u);
 assert.match(studio, /copyCampaignLink[\s\S]*buildChicagoShotsCampaignLink[\s\S]*data-cs-copy-campaign/u);
@@ -208,6 +239,8 @@ const environment = createContext({
   CHICAGOSHOTS_WEBSITE_SOURCES,
   renderChicagoShotsTrafficSources,
   chicagoShotsPostSnapshot,
+  chicagoShotsMetricoolPostSnapshot,
+  metricoolVideoValue: metric => metric?.value === null ? "Unavailable" : String(metric?.value ?? ""),
   inboxRoot,
   opened,
   currentWs: () => activeWorkspace,
@@ -257,6 +290,12 @@ run("studioState.data.website.campaign_activity = [{ ...studioState.data.website
 run(`studioState.data.nativePostSnapshots = { instagram: [{ sourceUrl: 'https://www.instagram.com/p/verified-post/', observedAt: '2026-12-18T08:00:00.000Z', expiresAt: '2099-12-20T18:00:00.000Z', likeCount: { state: 'ready', value: 24, observedAt: '2026-12-18T08:00:00.000Z', expiresAt: '2099-12-20T18:00:00.000Z' } }] };`);
 linkedCampaignMarkup = run('campaignMarkup(studioState.data)');
 assert.match(linkedCampaignMarkup, /Likes: 24[\s\S]*observed/u, 'An exact fresh native snapshot is visible beside its published post link.');
+run(`studioState.data.metricoolPerformance = { reports: [{ network: 'instagram', observedAt: new Date().toISOString(), rows: [{ network: 'instagram', contentId: 'verified-post', url: 'https://www.instagram.com/reel/verified-post/', metrics: [{ id: 'IGRE07', label: 'Views', name: 'Views', aggregation: 'SUM', unit: 'count', value: 513 }] }] }] };`);
+linkedCampaignMarkup = run('campaignMarkup(studioState.data)');
+assert.match(linkedCampaignMarkup, /Metricool Views: 513[\s\S]*observed/u, 'A current exact Metricool video row is shown beside its verified post.');
+run(`studioState.data.metricoolPerformance.reports[0].rows[0].url = 'https://www.instagram.com/reel/not-the-saved-post/';`);
+assert.doesNotMatch(run('campaignMarkup(studioState.data)'), /Metricool Views: 513/u, 'A different Metricool content row cannot cross-link into a campaign.');
+run('studioState.data.metricoolPerformance = null;');
 run("studioState.data.paidCampaignOutcomes = { jobsByCampaign: { 'campaign-linked': 2 }, amountsByCampaign: { 'campaign-linked': [{ currency: 'USD', totalMinor: 12500 }] }, channelsByCampaign: { 'campaign-linked': [{ source: 'instagram', jobs: 1, amountsByCurrency: [{ currency: 'USD', totalMinor: 10000 }] }, { source: 'email', jobs: 1, amountsByCurrency: [{ currency: 'USD', totalMinor: 2500 }] }] } }; studioState.data.paidCampaignOutcomesLoaded = true;");
 assert.match(run('campaignMarkup(studioState.data)'), /2 attributed paid jobs · 90d[\s\S]*USD[\s\S]*125\.00[\s\S]*paid invoice value[\s\S]*Paid from Instagram: 1 job · USD\s+100\.00[\s\S]*Paid from Email: 1 job · USD\s+25\.00/u, "The campaign card joins paid jobs and invoice value to the tracked social/email source.");
 run("studioState.data.paidCampaignOutcomes = null;");

@@ -34,6 +34,7 @@ type CurrencyTotals = {
   received_minor: number | null;
   outstanding_minor: number | null;
   expenses_minor: number | null;
+  net_cash_minor: number | null;
 };
 
 export async function readChicagoShotsFinancialSources(options: {
@@ -104,7 +105,7 @@ export async function readChicagoShotsProjectFinances(options: {
     const totals = {
       currency, invoiced_minor: linkedInvoices ? 0 : null,
       received_minor: paymentGroups ? 0 : null, outstanding_minor: paymentGroups ? 0 : null,
-      expenses_minor: ledger ? 0 : null,
+      expenses_minor: ledger ? 0 : null, net_cash_minor: null,
     };
     currencies.set(currency, totals);
     return totals;
@@ -134,6 +135,10 @@ export async function readChicagoShotsProjectFinances(options: {
 
   return {
     today, invoices: preview(invoices), expenses: preview(expenses),
-    currency_totals: [...currencies.values()].sort((left, right) => left.currency.localeCompare(right.currency)),
+    currency_totals: [...currencies.values()].map(row => ({
+      ...row,
+      net_cash_minor: row.received_minor !== null && row.expenses_minor !== null
+        ? row.received_minor - row.expenses_minor : null,
+    })).sort((left, right) => left.currency.localeCompare(right.currency)),
   };
 }

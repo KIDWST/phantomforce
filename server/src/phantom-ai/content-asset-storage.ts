@@ -16,6 +16,8 @@ export type ContentAssetRecord = {
   id: string;
   owner_scope: string;
   campaign_id: string | null;
+  project_id: string | null;
+  client_contact_id: string | null;
   original_name: string;
   mime_type: string;
   size_bytes: number;
@@ -41,6 +43,11 @@ function cleanName(value = "") {
 
 function cleanCampaignId(value = "") {
   return String(value || "").trim().replace(/[^a-zA-Z0-9_.:-]+/g, "-").slice(0, 120) || null;
+}
+
+function cleanRecordId(value: unknown) {
+  const id = String(value ?? "").trim().toLowerCase();
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(id) ? id : null;
 }
 
 function sha256(buffer: Buffer) {
@@ -96,6 +103,8 @@ export interface ContentAssetStorageProvider {
     dataUrl: string;
     originalName?: string;
     campaignId?: string;
+    projectId?: string;
+    clientContactId?: string;
   }): Promise<{ ok: true; asset: ContentAssetRecord; deduplicated: boolean } | { ok: false; error: string }>;
   getAssetFile(
     id: string,
@@ -135,6 +144,8 @@ export class LocalDiskContentAssetProvider implements ContentAssetStorageProvide
             id: String(raw.id || randomUUID()),
             owner_scope: cleanOwnerScope(String(raw.owner_scope || "unknown")),
             campaign_id: cleanCampaignId(raw.campaign_id || ""),
+            project_id: cleanRecordId(raw.project_id),
+            client_contact_id: cleanRecordId(raw.client_contact_id),
             original_name: cleanName(raw.original_name),
             mime_type: normalizedMime(String(raw.mime_type || "application/octet-stream")),
             size_bytes: Number(raw.size_bytes) || 0,
@@ -205,7 +216,9 @@ export class LocalDiskContentAssetProvider implements ContentAssetStorageProvide
     try { return await readFile(modern); } catch { return readFile(path.join(this.legacyFilesDir, record.id)); }
   }
 
-  async putAsset({ ownerScope, dataUrl, originalName, campaignId }: { ownerScope: string; dataUrl: string; originalName?: string; campaignId?: string }) {
+  async putAsset({ ownerScope, dataUrl, originalName, campaignId, projectId, clientContactId }: {
+    ownerScope: string; dataUrl: string; originalName?: string; campaignId?: string; projectId?: string; clientContactId?: string;
+  }) {
     const parsed = parseDataUrl(dataUrl);
     if (!parsed) return { ok: false as const, error: "invalid_data_url" };
     if (parsed.buffer.length > MAX_UPLOAD_BYTES) return { ok: false as const, error: "file_too_large" };
@@ -227,6 +240,8 @@ export class LocalDiskContentAssetProvider implements ContentAssetStorageProvide
         id: randomUUID(),
         owner_scope: owner,
         campaign_id: cleanCampaignId(campaignId),
+        project_id: cleanRecordId(projectId),
+        client_contact_id: cleanRecordId(clientContactId),
         original_name: cleanName(originalName),
         mime_type: detectedMime,
         size_bytes: parsed.buffer.length,

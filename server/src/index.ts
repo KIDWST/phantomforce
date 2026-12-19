@@ -1213,7 +1213,19 @@ const workspaceWebsiteAnalytics = createWorkspaceWebsiteAnalytics();
 registerAnalyticsSourceRoutes(app, { additionalAdaptersFactory: actor => [...nativeYouTubeProjections.analyticsAdaptersFactory(actor), ...workspaceIntakeProjections.analyticsAdaptersFactory(actor), ...chicagoShotsWebsiteAnalytics.analyticsAdaptersFactory(actor), ...workspaceWebsiteAnalytics.analyticsAdaptersFactory(actor), ...nativeFacebookProjections.analyticsAdaptersFactory(actor), ...nativeInstagramProjections.analyticsAdaptersFactory(actor), createCustomRecordAnalyticsAdapter(actor, { authorize: createCustomRecordAuthority(actor) })] });
 registerNativeGmailRoutes(app, { runtime: nativeGmailService.runtime });
 registerMetricoolAnalyticsRoutes(app);
-registerMetricoolPublisherRoutes(app, { validateSavedCampaign: async campaignId => (await listChicagoShotsCampaigns()).some(campaign => campaign.id === campaignId && campaign.provenance === "saved_plan") });
+registerMetricoolPublisherRoutes(app, {
+  validateSavedCampaign: async campaignId => (await listChicagoShotsCampaigns()).some(campaign => campaign.id === campaignId && campaign.provenance === "saved_plan"),
+  resolveCampaignProject: async campaignId => {
+    const campaign = (await listChicagoShotsCampaigns()).find(row => row.id === campaignId && row.provenance === "saved_plan");
+    if (!campaign) return null;
+    const projectId = campaign.projectId || null;
+    if (!projectId) return { projectId: null, clientContactId: null };
+    const linkedProjects = (await listBusinessRecords(CHICAGOSHOTS_WORKSPACE_ID))
+      .filter(record => record.kind === "project" && record.id === projectId);
+    if (linkedProjects.length !== 1) return null;
+    return { projectId, clientContactId: linkedProjects[0].clientContactId || null };
+  },
+});
 registerNativeYouTubeRoutes(app, { runtime: () => nativeGmailService.youtubeRuntime() });
 registerQuickBookingRoutes(app);
 registerProjectBookingRoutes(app);
@@ -1311,11 +1323,19 @@ app.get("/api/business-workspaces/chicagoshots/projects/:projectId/campaigns", {
       listContentPublications(tenantId),
       listChicagoShotsInquiries(200),
     ]);
-    const savedCampaigns = allCampaigns.filter(campaign => campaign.provenance === "saved_plan" && campaign.projectId === projectId);
+    const campaignIdsWithProjectEvidence = new Set<string>([
+      ...assets.filter(asset => asset.project_id === projectId && asset.campaign_id).map(asset => asset.campaign_id!),
+      ...publications.filter(publication => publication.projectId === projectId && publication.campaignId).map(publication => publication.campaignId!),
+    ]);
+    const savedCampaigns = allCampaigns.filter(campaign => campaign.provenance === "saved_plan"
+      && (campaign.projectId === projectId || campaignIdsWithProjectEvidence.has(campaign.id)));
     const campaigns = savedCampaigns.map(campaign => {
-      const campaignPublications = publications.filter(publication => publication.campaignId === campaign.id);
+      const campaignPublications = publications.filter(publication => publication.campaignId === campaign.id
+        && (publication.projectId === projectId || publication.projectId === null && campaign.projectId === projectId));
+      const campaignAssets = assets.filter(asset => asset.campaign_id === campaign.id
+        && (asset.project_id === projectId || asset.project_id === null && campaign.projectId === projectId));
       return {
-        id: campaign.id, name: campaign.name, dateLabel: campaign.dateLabel, channels: campaign.channels,
+        id: campaign.id, projectId: campaign.projectId ?? null, name: campaign.name, dateLabel: campaign.dateLabel, channels: campaign.channels,
         deliverables: {
           total: campaign.deliverables.length,
           inProgress: campaign.deliverables.filter(row => row.status === "in_progress").length,
@@ -1323,7 +1343,7 @@ app.get("/api/business-workspaces/chicagoshots/projects/:projectId/campaigns", {
           finished: campaign.deliverables.filter(row => row.status === "approved" || row.status === "published").length,
         },
         evidence: {
-          mediaAssets: assets.filter(asset => asset.campaign_id === campaign.id).length,
+          mediaAssets: campaignAssets.length,
           recentAttributedInquiries: inquiries.filter(inquiry => inquiry.attribution?.campaignId === campaign.id).length,
           publicationRecords: campaignPublications.length,
           verifiedPublications: campaignPublications.filter(publication => publication.channelResults.some(result => result.status === "published")).length,
@@ -12913,12 +12933,39 @@ app.post("/api/content-publications", async (request, reply) => {
   if (!parsed.success) return reply.code(400).send({ ok: false, error: parsed.error.flatten() });
   const tenantId = customizationTenantForSession(session, parsed.data.tenant_id);
   const campaignId = parsed.data.campaign_id || "";
+  let projectId: string | null = null;
+  let clientContactId: string | null = null;
   if (campaignId) {
     if (tenantId !== CHICAGOSHOTS_WORKSPACE_ID) return reply.code(400).send({ ok: false, error: "Campaign links are only available in the ChicagoShots workspace." });
     const campaigns = await listChicagoShotsCampaigns();
-    if (!campaigns.some((campaign) => campaign.id === campaignId && campaign.provenance === "saved_plan")) {
+    const campaign = campaigns.find((row) => row.id === campaignId && row.provenance === "saved_plan");
+    if (!campaign) {
       return reply.code(400).send({ ok: false, error: "Choose a current saved ChicagoShots campaign." });
     }
+    projectId = campaign.projectId || null;
+    if (projectId) {
+      const linkedProject = (await listBusinessRecords(CHICAGOSHOTS_WORKSPACE_ID))
+        .find(record => record.kind === "project" && record.id === projectId);
+      if (!linkedProject) return reply.code(409).send({ ok: false, error: "The campaign's project link could not be verified. Refresh Studio before saving this post." });
+      clientContactId = linkedProject.clientContactId || null;
+    }
+  }
+  if (parsed.data.source_asset_id) {
+    const ownerScope = contentAssetOwnerScope(session, tenantId);
+    const sourceAsset = (await getContentAssetStorageProvider().listAssets(ownerScope))
+      .find(asset => asset.id === parsed.data.source_asset_id);
+    if (!sourceAsset) return reply.code(404).send({ ok: false, error: "Choose an active media asset in this workspace." });
+    if (sourceAsset.campaign_id && sourceAsset.campaign_id !== campaignId) {
+      return reply.code(409).send({ ok: false, error: "The media asset belongs to a different campaign. Choose that campaign or select another asset." });
+    }
+    if (projectId && sourceAsset.project_id && sourceAsset.project_id !== projectId) {
+      return reply.code(409).send({ ok: false, error: "The media asset is linked to a different project. Refresh the campaign link before publishing." });
+    }
+    if (clientContactId && sourceAsset.client_contact_id && sourceAsset.client_contact_id !== clientContactId) {
+      return reply.code(409).send({ ok: false, error: "The media asset is linked to a different client. Refresh the campaign link before publishing." });
+    }
+    projectId ||= sourceAsset.project_id;
+    clientContactId ||= sourceAsset.client_contact_id;
   }
   try {
     const result = await createContentPublication({
@@ -12930,6 +12977,8 @@ app.post("/api/content-publications", async (request, reply) => {
         channels: parsed.data.channels,
         caption: parsed.data.caption,
         campaignId,
+        projectId,
+        clientContactId,
         sourceAssetId: parsed.data.source_asset_id,
         thumbnailAssetId: parsed.data.thumbnail_asset_id,
         postType: parsed.data.post_type,
@@ -13169,13 +13218,23 @@ app.post("/phantom-ai/content/assets", { bodyLimit: 24 * 1024 * 1024 }, async (r
   const provider = getContentAssetStorageProvider();
   const ownerScope = contentAssetOwnerScope(session, parsed.data.tenant_id);
   const campaignId = parsed.data.campaign_id || undefined;
+  let projectId: string | undefined;
+  let clientContactId: string | undefined;
   if (campaignId) {
     if (ownerScope !== CHICAGOSHOTS_WORKSPACE_ID) {
       return reply.code(400).send({ ok: false, error: "Campaign routing is only available in the ChicagoShots workspace." });
     }
     const campaigns = await listChicagoShotsCampaigns();
-    if (!campaigns.some((campaign) => campaign.id === campaignId)) {
+    const campaign = campaigns.find((row) => row.id === campaignId);
+    if (!campaign) {
       return reply.code(400).send({ ok: false, error: "ChicagoShots campaign not found." });
+    }
+    projectId = campaign.projectId || undefined;
+    if (projectId) {
+      const linkedProject = (await listBusinessRecords(CHICAGOSHOTS_WORKSPACE_ID))
+        .find(record => record.kind === "project" && record.id === projectId);
+      if (!linkedProject) return reply.code(409).send({ ok: false, error: "The campaign's project link could not be verified. Refresh Studio before uploading." });
+      clientContactId = linkedProject.clientContactId || undefined;
     }
   }
   const result = await provider.putAsset({
@@ -13183,6 +13242,8 @@ app.post("/phantom-ai/content/assets", { bodyLimit: 24 * 1024 * 1024 }, async (r
     dataUrl: parsed.data.image,
     originalName: parsed.data.filename,
     campaignId,
+    projectId,
+    clientContactId,
   });
 
   if (!result.ok) {

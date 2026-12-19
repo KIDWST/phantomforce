@@ -1,6 +1,6 @@
 /* Native channel connections use their own versioned records. No provider data
    is copied into the legacy social-account catalog or browser persistence. */
-import { currentTenantId, session } from "./store.js?v=phantom-live-20261218-410";
+import { currentTenantId, session } from "./store.js?v=phantom-live-20261219-414";
 import { createYouTubeWorkspaceClient, createYouTubePopupFlow } from "./youtube-workspace-client.js?v=phantom-live-20261218-410";
 
 const esc = value => String(value ?? "").replace(/[&<>"']/g, char => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);

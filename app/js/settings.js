@@ -6,7 +6,7 @@ import { renderCustomizationStudio } from "./customization.js?v=phantom-live-202
 import { renderClientSetupConsole } from "./clientsetup.js?v=phantom-live-20261218-410";
 import { renderOrganizationPanel } from "./organization.js?v=phantom-live-20261218-410";
 import { canManageActiveOrg, createStripeBillingPortal, createStripeCheckout, fetchCustomerPlanPreview, fetchEntitlementsSummary, fetchStripeBillingSummary, switchCustomerPlan } from "./orgs.js?v=phantom-live-20261218-410";
-import { currentTenantId, ctx, isOwnerOperator, isLocalDevHost, loadPhantomLoop, savePhantomLoop, LOOP_PROVIDERS, modelDisplayLabel, session, workspaceStorageGetItem, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261218-410";
+import { currentTenantId, ctx, isOwnerOperator, isLocalDevHost, loadPhantomLoop, savePhantomLoop, LOOP_PROVIDERS, modelDisplayLabel, session, workspaceStorageGetItem, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261219-414";
 import {
   AI_BACKEND_TO_PUBLIC,
   captureAiRuntimeScope,

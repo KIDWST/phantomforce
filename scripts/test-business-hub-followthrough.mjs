@@ -48,16 +48,17 @@ function projectFinances(projectId, state = 'ready') {
    expenses:ledgerUnavailable?null:{count:2,items:[usdExpense,eurExpense]},
    currency_totals:[
      {currency:'USD',invoiced_minor:invoiceUnavailable?null:120000,received_minor:invoiceUnavailable||ledgerUnavailable?null:50000,
-      outstanding_minor:invoiceUnavailable||ledgerUnavailable?null:70000,expenses_minor:ledgerUnavailable?null:4250},
+      outstanding_minor:invoiceUnavailable||ledgerUnavailable?null:70000,expenses_minor:ledgerUnavailable?null:4250,
+      net_cash_minor:invoiceUnavailable||ledgerUnavailable?null:45750},
      ...ledgerUnavailable?[]:[{currency:'EUR',invoiced_minor:invoiceUnavailable?null:0,received_minor:invoiceUnavailable?null:0,
-      outstanding_minor:invoiceUnavailable?null:0,expenses_minor:2075}],
+      outstanding_minor:invoiceUnavailable?null:0,expenses_minor:2075,net_cash_minor:invoiceUnavailable?null:-2075}],
    ],
  };
 }
 
 const server=createServer(async(req,res)=>{try{const u=new URL(req.url,origin),json=(status,value)=>{if(!res.destroyed){res.writeHead(status,{'content-type':'application/json','cache-control':'private, no-store'});res.end(JSON.stringify(value));}};
- if(u.pathname==='/qa'){res.writeHead(200,{'content-type':'text/html'});res.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app/phantom.css"><link rel="stylesheet" href="/app/business-workspaces.css"><link rel="stylesheet" href="/app/workspace-pulse.css"><link rel="stylesheet" href="/app/incoming-project-requests.css"><style>body{display:block!important;background:#101722;height:auto!important;overflow:auto!important}main{max-width:1400px;margin:auto;padding:12px;box-sizing:border-box;min-width:0}</style><main id="mount"></main><script type="module">import{renderBusinessHub}from'/app/js/business-hub.js';window.qa={tenant:'${tenant}',token:'synthetic',role:${JSON.stringify(canManageRecords?'owner':'member')},section:${JSON.stringify(u.searchParams.get('section')||'templates')},routes:[],notices:[],openedInvoices:[],downloads:[],mount(){qa.controller=renderBusinessHub(document.querySelector('#mount'),{section:qa.section,
-navigate:r=>qa.routes.push(r),notify:(_t,m)=>qa.notices.push(m),onOpenProjectInvoice:(id,projectId)=>qa.openedInvoices.push({id,projectId})})}};
+ if(u.pathname==='/qa'){res.writeHead(200,{'content-type':'text/html'});res.end(`<!doctype html><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app/phantom.css"><link rel="stylesheet" href="/app/business-workspaces.css"><link rel="stylesheet" href="/app/workspace-pulse.css"><link rel="stylesheet" href="/app/incoming-project-requests.css"><style>body{display:block!important;background:#101722;height:auto!important;overflow:auto!important}main{max-width:1400px;margin:auto;padding:12px;box-sizing:border-box;min-width:0}</style><main id="mount"></main><script type="module">import{renderBusinessHub}from'/app/js/business-hub.js';window.qa={tenant:'${tenant}',token:'synthetic',role:${JSON.stringify(canManageRecords?'owner':'member')},section:${JSON.stringify(u.searchParams.get('section')||'templates')},routes:[],notices:[],openedInvoices:[],openedClients:[],downloads:[],mount(){qa.controller=renderBusinessHub(document.querySelector('#mount'),{section:qa.section,
+ navigate:r=>qa.routes.push(r),notify:(_t,m)=>qa.notices.push(m),onOpenProjectInvoice:(id,projectId)=>qa.openedInvoices.push({id,projectId}),onOpenProjectClient:(id,record)=>qa.openedClients.push({id,projectId:record.id})})}};
 const blobs=new Map(),createObjectURL=URL.createObjectURL,click=HTMLAnchorElement.prototype.click;
 URL.createObjectURL=blob=>{const url=createObjectURL.call(URL,blob);blobs.set(url,blob);return url;};
 HTMLAnchorElement.prototype.click=function(){const blob=blobs.get(this.href);if(!this.download||!blob)return click.call(this);blobs.delete(this.href);
@@ -135,7 +136,7 @@ mode='deny';await evaluate('document.querySelector("[data-incoming-refresh]").cl
 
  // The project detail renders a bounded, read-only view of verified finance evidence.
  mode = 'good';
- financedProject = await createBusinessRecord(tenant,{title:'Synthetic media project',kind:'project',status:'complete'},actor.userId,path.join(privateRoot,'records'));
+ financedProject = await createBusinessRecord(tenant,{title:'Synthetic media project',kind:'project',status:'complete',clientContactId:originalClientId},actor.userId,path.join(privateRoot,'records'),lookupContact);
  emptyProject = await createBusinessRecord(tenant,{title:'Empty fixture project',kind:'project',status:'complete'},actor.userId,path.join(privateRoot,'records'));
  const panel = "document.querySelector('[data-project-finance]')";
  const status = "document.querySelector('[data-project-finance-status]')";
@@ -149,17 +150,25 @@ mode='deny';await evaluate('document.querySelector("[data-incoming-refresh]").cl
    await visit('projects',width);
    await evaluate(selectProject(financedProject.id));
    await until(`!!${firstInvoice}&&!!${receiptButton}`);
+   await until(`!!document.querySelector('[data-open-project-client="${originalClientId}"]')`);
+   check(await evaluate(`document.querySelector('[data-open-project-client="${originalClientId}"]').textContent==='Open client history'`),
+     'A project with an authoritative CRM contact exposes a link to that client history at '+width);
    check(await evaluate(`${panel}.textContent.includes('CS-FIXTURE-121')&&
      ${panel}.textContent.includes('Synthetic location expense <img src=x onerror=alert(1)>')&&!${panel}.querySelector('img')`),
      'Selected project escapes saved expense text alongside its exact invoice at '+width);
    check(await evaluate(`${total('USD','invoiced_minor')}.textContent.includes('1,200.00')&&
       ${total('USD','received_minor')}.textContent.includes('500.00')&&${total('USD','outstanding_minor')}.textContent.includes('700.00')&&
-      ${total('USD','expenses_minor')}.textContent.includes('42.50')&&${total('EUR','expenses_minor')}.textContent.includes('20.75')`),
-     'Project amounts remain separated by currency at '+width);
+      ${total('USD','expenses_minor')}.textContent.includes('42.50')&&${total('USD','net_cash_minor')}.textContent.includes('457.50')&&
+      ${total('EUR','expenses_minor')}.textContent.includes('20.75')&&${total('EUR','net_cash_minor')}.textContent.includes('20.75')&&
+      /[-−]/u.test(${total('EUR','net_cash_minor')}.textContent)`),
+     'Project amounts and signed cash after expenses remain separated by currency at '+width);
    check(await evaluate(scrollCheck),'Project finance detail fits viewport at '+width);
    await shot('project-finances-'+width,'[data-project-finance]');
  }
  const openInvoice = `document.querySelector('[data-project-finance-open-invoice="${invoiceId}"]')`;
+ await evaluate(`document.querySelector('[data-open-project-client="${originalClientId}"]').click()`);
+ check(JSON.stringify(await evaluate('qa.openedClients'))===JSON.stringify([{id:originalClientId,projectId:financedProject.id}]),
+   'Project client navigation carries the exact linked CRM contact ID');
  await evaluate(`${openInvoice}.click()`);
  check(JSON.stringify(await evaluate('qa.openedInvoices'))===JSON.stringify([{id:invoiceId,projectId:financedProject.id}]),
    'Project invoice action resolves the exact saved invoice ID');
@@ -188,14 +197,15 @@ mode='deny';await evaluate('document.querySelector("[data-incoming-refresh]").cl
  await evaluate(refreshFinances);
  await until(`!!${firstInvoice} && !${receiptButton}`);
  check(await evaluate(`${total('USD','invoiced_minor')}.textContent.includes('1,200.00')&&
-   ${total('USD','received_minor')}.textContent.includes('Unavailable')&&${total('USD','expenses_minor')}.textContent.includes('Unavailable')`),
+   ${total('USD','received_minor')}.textContent.includes('Unavailable')&&${total('USD','expenses_minor')}.textContent.includes('Unavailable')&&
+   ${total('USD','net_cash_minor')}.textContent.includes('Unavailable')`),
    'A ledger outage preserves verified invoices and cannot substitute zeros for unavailable payment and expense evidence');
 
  financeMode = 'invoice-unavailable';
  await evaluate(refreshFinances);
  await until(`!${firstInvoice}&&!!${receiptButton}`);
  check(await evaluate(`${total('USD','expenses_minor')}.textContent.includes('42.50')&&
-   ${total('USD','invoiced_minor')}.textContent.includes('Unavailable')`),
+   ${total('USD','invoiced_minor')}.textContent.includes('Unavailable')&&${total('USD','net_cash_minor')}.textContent.includes('Unavailable')`),
    'An invoice outage preserves verified expenses and cannot substitute zero invoiced');
 
  financeMode = 'held';

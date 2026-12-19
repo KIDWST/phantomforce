@@ -1,6 +1,6 @@
-import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261218-410";
+import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261219-414";
 import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261218-410";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261218-410";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261219-414";
 import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261218-410";
 import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261218-410";
 import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261218-410";
@@ -11,7 +11,9 @@ import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261218-410";
 import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources, renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261218-410";
 import { createFacebookPagesClient } from "./facebook-pages-client.js?v=phantom-live-20261218-410";
 import { createInstagramClient } from "./instagram-client.js?v=phantom-live-20261218-410";
-import { chicagoShotsPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261218-410";
+import { metricoolVideoValue } from "./metricool-video-library.js?v=phantom-live-20261218-410";
+import { chicagoShotsMetricoolPostSnapshot, chicagoShotsPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261219-414";
+import { readChicagoShotsMetricoolPerformance } from "./chicagoshots-metricool-performance.js?v=phantom-live-20261219-414";
 import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from "./chicagoshots-campaign-link.js?v=phantom-live-20261218-410";
 
 const TENANT_ID = "client-chicagoshots";
@@ -51,7 +53,8 @@ function captureStudio() { if (!studioCurrent(studioLease)) throw new Error('The
 function beginStudioLease(root, opts = {}) {
   if (studioLease && (studioLease.root !== root || studioLease.identity !== studioIdentity())) disposeChicagoShotsStudio();
   studioRoot = root; studioOpts = opts;
-  if (!studioLease) { const current = session.get?.() || {}; studioLease = { epoch: ++studioEpoch, root, workspace: currentWs(), identity: studioIdentity(), token: session.token?.() || '', sessionId: current.sessionId || '', controllers: new Set(), sequence: 0 }; }
+  if (!studioLease) { const current = session.get?.() || {}; studioLease = { epoch: ++studioEpoch, root, workspace: currentWs(), identity: studioIdentity(), token: session.token?.() || '', sessionId: current.sessionId || '', controllers: new Set(), sequence: 0, focusCampaignId: typeof opts.focusCampaignId === "string" ? opts.focusCampaignId : "" }; }
+  else if (typeof opts.focusCampaignId === "string") studioLease.focusCampaignId = opts.focusCampaignId;
   return studioLease;
 }
 export function disposeChicagoShotsStudio(root) {
@@ -63,6 +66,7 @@ export function disposeChicagoShotsStudio(root) {
   previous?.billingActivity?.destroy();
   previous?.projectOutcomes?.destroy();
   previous?.socialSnapshotClients?.forEach(client => client.destroy());
+  previous?.metricoolAnalyticsClients?.forEach(client => client.destroy());
   for (const controller of previous?.controllers || []) controller.abort();
   for (const url of thumbUrls.values()) URL.revokeObjectURL(url);
   thumbUrls.clear(); inquiryCrmStates.clear(); studioState = { status: 'idle', data: null, error: '', upload: null, uploadCampaignId: '' };
@@ -835,7 +839,12 @@ function campaignMarkup(data) {
       if (target.publication?.status === 'PUBLISHED' && publicUrl) {
         tally.verified++;
         const saved = chicagoShotsPostSnapshot(target, data.nativePostSnapshots?.[target.network] || []);
-        tally.posts.push({ network: target.network, publicUrl, metrics: saved?.metrics || [] });
+        const metricoolPost = chicagoShotsMetricoolPostSnapshot(target, data.metricoolPerformance?.reports || [], Date.now());
+        const metrics = [
+          ...(saved?.metrics || []).map(metric => ({ ...metric, source: "native" })),
+          ...(metricoolPost?.metrics || []).map(metric => ({ ...metric, label: `Metricool ${metric.label}`, source: "metricool" })),
+        ];
+        tally.posts.push({ network: target.network, publicUrl, metrics });
       }
     }
     metricoolByCampaign.set(submission.campaignId, tally);
@@ -908,7 +917,7 @@ function campaignMarkup(data) {
           const linkedProject = projectsById.get(campaign.projectId);
           const projectLinkUpdating = studioState.campaignLinkUpdating === campaign.id;
           const progress = deliverables.length ? Math.round((reviewReady / deliverables.length) * 100) : 0;
-          return `<article class="cs-campaign-card">
+          return `<article class="cs-campaign-card" data-cs-campaign-card="${esc(campaign.id)}">
             <header><div><span>${campaign.provenance === 'saved_plan' ? 'Saved plan' : 'Starter template · work not verified'} · ${esc(campaign.dateLabel)}</span><h4>${esc(campaign.name)}</h4><i>${esc(campaign.serviceLine)}</i></div><strong>${progress}%</strong></header>
             <p>${esc(campaign.targetOutcome)}</p>
             ${campaign.provenance === 'saved_plan' ? `<section class="cs-campaign-project-link" aria-label="Campaign project link"><div><b>Project connection</b>${linkedProject ? `<button type="button" class="cs-link" data-cs-open-campaign-project="${esc(linkedProject.id)}">${esc(linkedProject.title)} →</button><small>${esc(linkedProject.clientContactId ? linkedProject.customer || "CRM client linked" : "No CRM client is linked to this project yet.")}</small>` : campaign.projectId ? `<small>Linked project is missing from the current project list.</small>` : `<small>No project linked. Campaign media, posts, and attributed inquiries are not yet connected to paid project records.</small>`}</div>
@@ -916,7 +925,7 @@ function campaignMarkup(data) {
             </section>` : ""}
             <div class="cs-campaign-progress" aria-label="${progress}% review-ready"><i style="--progress:${progress}%"></i></div>
             <div class="cs-campaign-counts"><span>${assetCount} assets</span><span>${inquiryCount} attributed inquiries</span><span>${reviewReady} review-ready</span><span>${inProgress} in progress</span><span>${deliverables.length} tasks</span>${campaign.provenance === 'saved_plan' ? `<span>${displayCount(social.verified_posts)} verified posts</span><span>${displayCount(social.scheduled_posts)} direct scheduled</span><span>${displayCount(social.manual_records)} manual records</span><span>${displayCount(social.attention_posts)} direct needs attention</span>${data.metricool ? `<span>${metricool.verified} Metricool verified live</span><span>${metricool.scheduled} Metricool scheduled</span><span>${metricool.attention} Metricool needs attention</span><span>${metricool.pending} Metricool in progress</span>` : ''}${websiteOutcome}${paidOutcome}${paidChannelOutcome}` : ''}</div>
-            ${campaign.provenance === 'saved_plan' && metricool.posts.length ? `<nav class="cs-campaign-social-links" aria-label="Verified Metricool posts">${metricool.posts.map((post) => `<div><a href="${esc(post.publicUrl)}" target="_blank" rel="noopener noreferrer">Open ${esc(post.network)} post ↗</a>${post.metrics.length ? `<small>${post.metrics.map(metric => `${esc(metric.label)}: ${displayCount(metric.value)} · observed ${esc(shortDate(metric.observedAt))}`).join(' · ')}</small>` : ''}</div>`).join('')}</nav>` : ''}
+            ${campaign.provenance === 'saved_plan' && metricool.posts.length ? `<nav class="cs-campaign-social-links" aria-label="Verified Metricool posts">${metricool.posts.map((post) => `<div><a href="${esc(post.publicUrl)}" target="_blank" rel="noopener noreferrer">Open ${esc(post.network)} post ↗</a>${post.metrics.length ? `<small>${post.metrics.map(metric => `${esc(metric.label)}: ${esc(metric.source === "metricool" ? metricoolVideoValue(metric) : displayCount(metric.value))} · observed ${esc(shortDate(metric.observedAt))}`).join(' · ')}</small>` : ''}</div>`).join('')}</nav>` : ''}
             <div class="cs-campaign-deliverables">
               ${deliverables.map((deliverable) => {
                 const action = campaignAction(deliverable);
@@ -999,16 +1008,19 @@ function socialMarkup() {
   const metricool = studioState.data?.metricool;
   const ready = metricool?.connectionState === 'ready' && Number.isSafeInteger(metricool.connectionVersion);
   const lastChecked = metricool?.readback?.observedAt;
+  const performanceNote = studioState.data?.metricoolPerformance?.note
+    || "Refresh post status to check exact published-post performance from Metricool.";
   return `
     <section class="cs-panel cs-metricool-panel">
       <header><h3>Publish with Metricool</h3><span class="cs-metricool-live ${ready ? 'is-ready' : ''}" title="${esc(ready ? `Connected to ${metricool.selectedBrand?.name || 'your selected brand'}` : 'Metricool post status is unavailable')}"><i></i>${ready ? 'CONNECTED' : 'CHECK CONNECTION'}</span></header>
       <p>Review and schedule posts for your Metricool brand. Verified live links are counted only after Metricool returns a public post URL.</p>
       <div class="cs-metricool-actions">
         <button class="cs-button cs-button-primary" type="button" data-cs-open-publishing>Open publishing</button>
-        <button class="cs-button" type="button" data-cs-refresh-metricool ${!ready || studioState.metricoolReadbackBusy ? 'disabled' : ''}>${studioState.metricoolReadbackBusy ? 'Checking…' : 'Refresh post status'}</button>
+        <button class="cs-button" type="button" data-cs-refresh-metricool ${!ready || studioState.metricoolReadbackBusy ? 'disabled' : ''}>${studioState.metricoolReadbackBusy ? 'Checking…' : 'Refresh post status & performance'}</button>
         <button class="cs-button" type="button" data-cs-open-social>Social accounts</button>
       </div>
       <small class="cs-metricool-checked">${lastChecked ? `Last checked ${esc(new Date(lastChecked).toLocaleString())}` : ready ? 'Post status has not been checked yet.' : 'Connect a Metricool brand to check publication status.'}</small>
+      <small class="cs-metricool-checked">${esc(performanceNote)}</small>
     </section>`;
 }
 
@@ -1027,7 +1039,17 @@ async function refreshMetricoolPostStatus() {
     studioState.data.metricool = { ...metricool, connectionState: result.connection?.state || metricool.connectionState,
       connectionVersion: result.connection?.version, selectedBrand: result.connection?.selectedBrand || metricool.selectedBrand,
       readback: result.readback || metricool.readback, submissions: result.submissions };
-    notify(`Metricool checked ${result.readback?.matchedTargets || 0} saved post${result.readback?.matchedTargets === 1 ? '' : 's'}.`);
+    const performance = await readChicagoShotsMetricoolPerformance({
+      submissions: result.submissions, getTenant: currentWs, getToken: () => session.token?.() || "",
+      getSessionId: () => session.get?.()?.sessionId || "", getIdentity: studioIdentity,
+      isActive: () => studioCurrent(lease),
+      registerClient: client => { lease.metricoolAnalyticsClients ||= []; lease.metricoolAnalyticsClients.push(client); },
+      unregisterClient: client => { lease.metricoolAnalyticsClients = lease.metricoolAnalyticsClients.filter(value => value !== client); },
+    });
+    if (!studioCurrent(lease)) return;
+    studioState.data.metricoolPerformance = performance;
+    const checked = result.readback?.matchedTargets || 0;
+    notify(`Metricool checked ${checked} saved post${checked === 1 ? '' : 's'}; matched ${performance?.matchedPosts || 0} to fresh content metrics.`);
   } catch (error) {
     if (studioCurrent(lease)) notify(error?.message || 'Metricool post status could not be checked.');
   } finally {
@@ -1434,7 +1456,20 @@ function rerender() {
   const websiteDetails = studioRoot.querySelector(WEBSITE_DAILY_DETAILS);
   const focusedWebsiteDaily = focused === websiteDetails?.querySelector("summary");
   if (websiteDetails) lease.websiteDailyOpen = websiteDetails.open;
+  const campaignFocusExists = lease.focusCampaignId && studioState.data?.campaigns?.some(campaign => campaign?.id === lease.focusCampaignId);
+  if (campaignFocusExists) studioState.toolsOpen = true;
+  else if (lease.focusCampaignId && studioState.status === "ready") lease.focusCampaignId = "";
   studioRoot.innerHTML = renderDashboard(studioState.data || {});
+  if (lease.focusCampaignId) {
+    const campaignCard = Array.from(studioRoot.querySelectorAll("[data-cs-campaign-card]"))
+      .find(card => card.dataset.csCampaignCard === lease.focusCampaignId);
+    if (campaignCard) {
+      lease.focusCampaignId = "";
+      campaignCard.scrollIntoView({ behavior: "smooth", block: "center" });
+      const heading = campaignCard.querySelector("h4");
+      if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
+    }
+  }
   const activitySlot = studioRoot.querySelector("[data-cs-website-activity-slot]");
   if (activitySlot) {
     paintWebsiteActivity(activitySlot, lease);

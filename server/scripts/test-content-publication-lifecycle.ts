@@ -57,6 +57,8 @@ try {
       channels: ["instagram", "linkedin"],
       caption: "A reviewed launch post",
       campaignId: "campaign-saved-plan-1",
+      projectId: "11111111-1111-4111-8111-111111111111",
+      clientContactId: "22222222-2222-4222-8222-222222222222",
       sourceAssetId: "asset-source",
       thumbnailAssetId: "asset-thumbnail",
       postType: "image",
@@ -70,6 +72,8 @@ try {
   assert.equal(created.publication.thumbnailAssetId, "asset-thumbnail");
   assert.equal(created.publication.timezone, "America/Chicago");
   assert.equal(created.publication.campaignId, "campaign-saved-plan-1", "campaign attribution survives durable publication storage");
+  assert.equal(created.publication.projectId, "11111111-1111-4111-8111-111111111111", "project attribution survives durable publication storage");
+  assert.equal(created.publication.clientContactId, "22222222-2222-4222-8222-222222222222", "client attribution survives durable publication storage");
 
   const duplicate = await createContentPublication({
     tenantId: "tenant-a",
@@ -82,6 +86,8 @@ try {
   assert.equal(duplicate.publication.id, created.publication.id);
   assert.deepEqual(duplicate.publication.channels, ["instagram", "linkedin"]);
   assert.equal(duplicate.publication.campaignId, "campaign-saved-plan-1", "idempotent reads preserve the original campaign link");
+  assert.equal(duplicate.publication.projectId, "11111111-1111-4111-8111-111111111111", "idempotent reads preserve the original project link");
+  assert.equal(duplicate.publication.clientContactId, "22222222-2222-4222-8222-222222222222", "idempotent reads preserve the original client link");
 
   await assert.rejects(
     recordPublicationChannelResult({

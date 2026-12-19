@@ -37,6 +37,8 @@ export type ContentPublication = {
   channelResults: PublicationChannelResult[];
   caption: string;
   campaignId: string | null;
+  projectId: string | null;
+  clientContactId: string | null;
   sourceAssetId: string | null;
   thumbnailAssetId: string | null;
   postType: string;
@@ -66,6 +68,10 @@ const locks = new Map<string, Promise<unknown>>();
 
 function clean(value: unknown, max = 300) {
   return typeof value === "string" ? value.replace(/\s+/gu, " ").trim().slice(0, max) : "";
+}
+function cleanRecordId(value: unknown) {
+  const id = clean(value, 36).toLowerCase();
+  return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/u.test(id) ? id : null;
 }
 function safeTenant(value: string) {
   return clean(value, 80).replace(/[^a-zA-Z0-9_.:-]+/gu, "-").replace(/^-+|-+$/gu, "") || "unknown";
@@ -135,6 +141,8 @@ function normalize(raw: Partial<ContentPublication>, tenantId: string): ContentP
       : channels.map((channel) => normalizeChannelResult({ channel }, now)),
     caption: typeof raw.caption === "string" ? raw.caption.replace(/\r\n?/gu, "\n").trim().slice(0, 8_000) : "",
     campaignId: clean(raw.campaignId, 180) || null,
+    projectId: cleanRecordId(raw.projectId),
+    clientContactId: cleanRecordId(raw.clientContactId),
     sourceAssetId: clean(raw.sourceAssetId, 140) || null,
     thumbnailAssetId: clean(raw.thumbnailAssetId, 140) || null,
     postType: clean(raw.postType, 80) || "auto",

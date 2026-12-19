@@ -19,7 +19,8 @@ export type PublisherResolvedDraft = z.infer<typeof publisherResolvedDraftSchema
 export type PublisherDraft = z.infer<typeof publisherDraftSchema>;
 export type PublisherTarget = z.infer<typeof publisherTargetSchema>;
 export type PublisherAsset = z.infer<typeof publisherAssetSchema>;
-export const publisherReviewSchema = z.object({ reviewId: opaque, digest, expiresAt: z.number().int().positive().safe(), sessionId: text(180), epoch: opaque, campaignId: campaignReference, draft: publisherResolvedDraftSchema }).strict();
+const businessRecordLink = z.string().uuid().nullable().default(null);
+export const publisherReviewSchema = z.object({ reviewId: opaque, digest, expiresAt: z.number().int().positive().safe(), sessionId: text(180), epoch: opaque, campaignId: campaignReference, projectId: businessRecordLink, clientContactId: businessRecordLink, draft: publisherResolvedDraftSchema }).strict();
 const plannerUrl = text(2048).refine(value => { try { const url = new URL(value); return url.protocol === "https:" && url.hostname === "app.metricool.com" && !url.username && !url.password && !url.port; } catch { return false; } });
 export const publisherReceiptSchema = z.object({ id: text(180), uuid: text(180), plannerUrl }).strict();
 export type PublisherReceipt = z.infer<typeof publisherReceiptSchema>;
@@ -27,8 +28,8 @@ const publicationStatus = z.enum(["PUBLISHED", "PUBLISHING", "PENDING", "AWAITIN
 export const publisherPublicationSnapshotSchema = z.object({ status: publicationStatus, publicUrl: z.string().url().max(2048).optional(), observedAt: z.string().datetime() }).strict();
 export type PublisherPublicationSnapshot = z.infer<typeof publisherPublicationSnapshotSchema>;
 const targetResult = z.object({ network: z.enum(PUBLISHER_NETWORKS), accountId: text(180), state: z.enum(["pending", "claimed", "scheduled", "attention"]), id: text(180).optional(), uuid: text(180).optional(), plannerUrl: plannerUrl.optional(), publication: publisherPublicationSnapshotSchema.optional() }).strict();
-export const publisherSubmissionSchema = z.object({ id: opaque, requestId: opaque, expectedVersion: z.number().int().nonnegative().safe(), reviewId: opaque, digest, sessionId: text(180), epoch: opaque, createdAt: z.string().datetime(), campaignId: campaignReference, draft: publisherResolvedDraftSchema, targets: z.array(targetResult).min(1).max(4) }).strict();
-export type PublisherReadbackSubmission = Pick<z.infer<typeof publisherSubmissionSchema>, "id" | "campaignId" | "draft" | "targets">;
+export const publisherSubmissionSchema = z.object({ id: opaque, requestId: opaque, expectedVersion: z.number().int().nonnegative().safe(), reviewId: opaque, digest, sessionId: text(180), epoch: opaque, createdAt: z.string().datetime(), campaignId: campaignReference, projectId: businessRecordLink, clientContactId: businessRecordLink, draft: publisherResolvedDraftSchema, targets: z.array(targetResult).min(1).max(4) }).strict();
+export type PublisherReadbackSubmission = Pick<z.infer<typeof publisherSubmissionSchema>, "id" | "campaignId" | "projectId" | "clientContactId" | "draft" | "targets">;
 export const publisherDigest = (draft: PublisherResolvedDraft) => createHash("sha256").update(JSON.stringify(publisherResolvedDraftSchema.parse(draft))).digest("hex");
 export class PublisherDataError extends Error { readonly code = "METRICOOL_PUBLISHER_INPUT"; readonly statusCode = 400; constructor(message = "Review the exact destination, original media and required network options before scheduling.") { super(message); } }
 const fail = (message?: string): never => { throw new PublisherDataError(message); };

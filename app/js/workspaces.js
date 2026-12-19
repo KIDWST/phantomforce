@@ -10,7 +10,7 @@ import {
   addMemory, toggleMemoryRemember, forgetMemory, forgetChatHistory, memoryStats, memoryRetention, chatHistoryStats, chatHistoryRetention,
   session, currentTenantId,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261218-410";
+} from "./store.js?v=phantom-live-20261219-414";
 import {
   isDatabaseSession, canManageActiveOrg, fetchServerApprovals, fetchOrgRuns, decideServerRun,
   activeOrgId,
@@ -52,7 +52,7 @@ import {
 } from "./finance-expense-link.js?v=phantom-live-20261218-410";
 import { planAccountingExport } from "./accounting-export.js?v=phantom-live-20261218-410";
 import { openAccountingExportDialog } from "./accounting-export-dialog.js?v=phantom-live-20261218-410";
-import { buildStoredZip } from "./zip-store.js?v=phantom-live-20261218-410";
+import { buildStoredZip } from "./zip-store.js?v=phantom-live-20261219-414";
 import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261218-410";
 import { mountInvoiceEmailDraft } from "./invoice-email-draft.js?v=phantom-live-20261218-410";
 import { canMatchInvoicePayment, invoicePaymentMatchView, invoicePaymentViews, openInvoiceReceivables, overdueInvoiceBalances, readInvoicePaymentReceiptPreview, RECEIVABLE_AGE_BANDS, renderInvoicePayments, renderInvoicePaymentControl, validateInvoicePaymentDraft, verifiedPaidInvoiceIds } from "./invoice-payments.js?v=phantom-live-20261218-410";
@@ -376,6 +376,16 @@ function syncRelationshipUiScope(ws) {
 function setRelationshipView(view) {
   relationshipsUi.view = ["leads", "clients", "followups"].includes(view) ? view : "leads";
   workspaceStorageSetItem(CRM_VIEW_STORAGE_KEY, relationshipsUi.view);
+}
+
+export function focusChicagoShotsClient(contactId) {
+  if (currentTenantId() !== "client-chicagoshots" || leadWorkspaceId() !== "client-chicagoshots" ||
+      typeof contactId !== "string" || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu.test(contactId)) return false;
+  syncRelationshipUiScope("client-chicagoshots");
+  setRelationshipView("clients");
+  operatorUi.clientId = contactId;
+  operatorUi.clientQuery = "";
+  return true;
 }
 
 function crmDateInput(value) {
@@ -2034,7 +2044,7 @@ function renderClients(el, rerender) {
   const scope = crmUiScope();
   const ws = leadWorkspaceId();
   const clients = store.state.leads.filter((lead) => lead.ws === ws && isActiveClient(lead)).slice().sort((a, b) => String(a.company || a.name).localeCompare(String(b.company || b.name)));
-  const selected = clients.find((lead) => lead.id === operatorUi.clientId) || clients[0] || null;
+  const selected = clients.find((lead) => lead.id === operatorUi.clientId) || (!operatorUi.clientId ? clients[0] : null) || null;
   if (selected && selected.id !== operatorUi.clientId) operatorUi.clientId = selected.id;
   const chicagoShots = ws === "client-chicagoshots";
   const showHistory = chicagoShots && scope.database && canEditRelationships() && currentTenantId() === ws;
@@ -2066,7 +2076,7 @@ function renderClients(el, rerender) {
           ${canEditRelationships() ? `<div class="record-actions"><button class="btn btn-primary" data-act="edit-client" data-id="${esc(selected.id)}">Edit client</button><button class="btn" data-act="client-followup" data-id="${esc(selected.id)}">Schedule follow-up</button><button class="btn btn-quiet" data-act="return-to-lead" data-id="${esc(selected.id)}">Return to pipeline</button></div>` : ""}
           <h3 class="ws-subhead">Recent evidence</h3>
           <div class="ops-timeline">${activity.map((item) => `<article><span>${esc(item.who)}</span><b>${esc(item.text)}</b><i>${fmtDateTime(item.at)}</i></article>`).join("") || empty("No activity mentions this client yet.")}</div>
-        ` : productStateHtml("empty", { title: "No client selected", detail: "Add a client to see their contact details." })}
+        ` : productStateHtml("empty", { title: operatorUi.clientId ? "Linked client unavailable" : "No client selected", detail: operatorUi.clientId ? "This linked CRM contact is not available in the active client list." : "Add a client to see their contact details." })}
       </section>
     </div>`;
   const find = (id) => visible(store.state.leads).find((lead) => lead.ws === ws && lead.id === id);

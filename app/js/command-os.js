@@ -9,7 +9,7 @@ import {
   session,
   workspaceStorageGetItem,
   currentTenantId,
-} from "./store.js?v=phantom-live-20261218-410";
+} from "./store.js?v=phantom-live-20261219-414";
 import { loadSocialAccounts } from "./contenthub.js?v=phantom-live-20261218-410";
 import { getOperatorInfrastructureStatus, hydrateOperatorReadiness } from "./settings.js?v=phantom-live-20261218-410";
 import { getWorkforceQueueSignal, subscribeWorkforceQueueSignal } from "./workforce-client.js?v=phantom-live-20261218-410";

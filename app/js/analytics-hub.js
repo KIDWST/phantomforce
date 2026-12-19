@@ -4,7 +4,7 @@
 import {
   store, session, currentTenantId, moneyView, fmtMoney,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261218-410";
+} from "./store.js?v=phantom-live-20261219-414";
 import { renderAnalytics as renderSocialAnalytics, productAnalyticsRows, kpi, K } from "./contenthub.js?v=phantom-live-20261218-410";
 import { mountManagedGrowthReport } from "./managedgrowth.js?v=phantom-live-20261218-410";
 import { renderCompetitorIntelligence } from "./competitor-intelligence.js?v=phantom-live-20261218-410";

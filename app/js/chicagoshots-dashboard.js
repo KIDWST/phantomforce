@@ -118,6 +118,11 @@ function chartMarkup(series, row) {
 
 function insightView(ability, result) {
   if (ability.allowed && ability.loading && !result) return { message: 'Checking the latest report…', action: '' };
+  if (!ability.supportsMetric) return {
+    message: ability.hasReport ? 'No saved ' + ability.metricLabel.toLowerCase() + ' measurements for this channel.'
+      : 'No saved channel report yet.',
+    action: '',
+  };
   if (!ability.hasData) return {
     message: result?.error || (ability.hasReport
       ? 'No saved ' + ability.metricLabel.toLowerCase() + ' measurements for this channel.'
@@ -239,6 +244,7 @@ export function mountChicagoShotsDashboard(root, options) {
   const summaryKey = (network, selected) => network + '/' + selected;
   const summaryAbility = (network, report, row, selected = metric) => ({
     allowed: canRefresh(),
+    supportsMetric: Boolean(channels[network]?.[selected]),
     hasReport: Boolean(report),
     hasData: row?.trends[selected]?.coverage > 0,
     metricLabel: row?.trends[selected]?.label || metrics[selected],
@@ -425,6 +431,7 @@ export function mountChicagoShotsDashboard(root, options) {
   function generate(network, { retry = false } = {}) {
     if (!current() || !flipped.has(network) || !canRefresh()) return;
     const report = reportFor(network), prior = summaryFor(network, report);
+    if (!summaryAbility(network, report, dashboardMetricoolGrowth(report)).supportsMetric) return;
     if (prior?.pending || queuedSummaries.has(network) || prior?.method === 'ai' || (prior && !retry)) return;
     queuedSummaries.set(network, { metric, retry, refreshSequence: reportRefreshSequence, requestedDuringRefresh: progress === network });
     repaintInsight(network);

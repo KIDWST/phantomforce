@@ -1,4 +1,4 @@
-import { FINANCE_CATEGORIES } from "./store.js?v=phantom-live-20261218-410";
+import { FINANCE_CATEGORIES } from "./store.js?v=phantom-live-20261219-414";
 import { validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261218-410";
 import { isProjectExpenseCategory } from "./finance-expense-link.js?v=phantom-live-20261218-410";
 

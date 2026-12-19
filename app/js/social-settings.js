@@ -1,6 +1,6 @@
 /* Provider-verified social accounts. Public references never imply authorization. */
 import { createGenericSocialOAuthClient, createGenericSocialPopupFlow, createGenericSocialAccountFlows, GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261218-410";
-import { currentTenantId, session as accessSession } from "./store.js?v=phantom-live-20261218-410";
+import { currentTenantId, session as accessSession } from "./store.js?v=phantom-live-20261219-414";
 import { loadSocialAccounts, saveSocialAccounts } from "./contenthub.js?v=phantom-live-20261218-410";
 import { socialConnectorsFromResponse } from "./social-connection-state.js?v=phantom-live-20261218-410";
 import { renderYouTubeWorkspaceSettings } from "./youtube-workspace-settings.js?v=phantom-live-20261218-410";

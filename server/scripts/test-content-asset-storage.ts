@@ -21,12 +21,16 @@ try {
     dataUrl: pngDataUrl,
     originalName: "hero.png",
     campaignId: "campaign-one",
+    projectId: "11111111-1111-4111-8111-111111111111",
+    clientContactId: "22222222-2222-4222-8222-222222222222",
   });
   assert.equal(first.ok, true);
   if (!first.ok) throw new Error(first.error);
   assert.equal(first.deduplicated, false);
   assert.equal(first.asset.mime_type, "image/png");
   assert.equal(first.asset.campaign_id, "campaign-one");
+  assert.equal(first.asset.project_id, "11111111-1111-4111-8111-111111111111");
+  assert.equal(first.asset.client_contact_id, "22222222-2222-4222-8222-222222222222");
   assert.match(first.asset.checksum_sha256, /^[a-f0-9]{64}$/);
 
   const spoofed = await provider.putAsset({

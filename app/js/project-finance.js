@@ -11,6 +11,7 @@ const totals = [
   ["received_minor", "Matched payments"],
   ["outstanding_minor", "Outstanding"],
   ["expenses_minor", "Linked expenses"],
+  ["net_cash_minor", "Cash after expenses"],
 ];
 const dateFormat = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", dateStyle: "medium" });
 const esc = value => String(value ?? "").replace(/[&<>"']/gu, char => (
@@ -64,11 +65,18 @@ function checkedFinances(payload, tenant, projectId) {
   const currencies = new Set();
   for (const row of payload.currency_totals) {
     if (!row || !currency(row.currency) || currencies.has(row.currency) ||
-        totals.some(([key]) => row[key] !== null &&
-          !(key === "invoiced_minor" ? Number.isSafeInteger(row[key]) : amount(row[key])))) throw unavailable();
+        totals.some(([key]) => {
+          if (key === "net_cash_minor" && row[key] === undefined) return false;
+          return row[key] !== null &&
+            !(key === "invoiced_minor" || key === "net_cash_minor" ? Number.isSafeInteger(row[key]) : amount(row[key]));
+        })) throw unavailable();
     currencies.add(row.currency);
   }
-  return { today: payload.today, invoices, expenses, currencyTotals: payload.currency_totals };
+  return { today: payload.today, invoices, expenses, currencyTotals: payload.currency_totals.map(row => ({
+    ...row,
+    // A newly deployed UI can safely read an older API during a rolling release.
+    net_cash_minor: row.net_cash_minor === undefined ? null : row.net_cash_minor,
+  })) };
 }
 
 function money(minor, code) {
@@ -148,7 +156,7 @@ export function renderProjectFinance(root, { tenant, projectId, headers, isActiv
       : esc(labelForState[state] || "")}</p>
     ${model ? `${model.currencyTotals.map(row => `<section class="project-finance-currency" data-project-finance-currency="${esc(row.currency)}" aria-label="${esc(row.currency)} project totals">
       <h4>${esc(row.currency)}</h4>
-      <dl>${totals.map(([key, label]) => `<div><dt>${label}</dt><dd data-project-finance-total="${key}">${esc(money(row[key], row.currency))}</dd></div>`).join("")}</dl>
+      <dl>${totals.map(([key, label]) => `<div${key === "net_cash_minor" ? ' title="Matched payments minus saved project expenses. Excludes unpaid invoices and unrecorded costs."' : ""}><dt>${label}</dt><dd data-project-finance-total="${key}">${esc(money(row[key], row.currency))}</dd></div>`).join("")}</dl>
     </section>`).join("")}
     ${listMarkup(model.invoices, "Invoices", "invoices", row => invoiceMarkup(row, typeof onOpenInvoice === "function"))}
     ${listMarkup(model.expenses, "Expenses", "expenses", expenseMarkup)}

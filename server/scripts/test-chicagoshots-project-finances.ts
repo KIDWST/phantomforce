@@ -116,8 +116,8 @@ try {
   const view = (await read(project.id))!;
   assert.equal(view.today, date);
   assert.deepEqual(view.currency_totals, [
-    { currency: "CAD", invoiced_minor: 11_501, received_minor: 1_000, outstanding_minor: 11_000, expenses_minor: 550 },
-    { currency: "USD", invoiced_minor: 27_002, received_minor: 11_000, outstanding_minor: 15_001, expenses_minor: 1_025 },
+    { currency: "CAD", invoiced_minor: 11_501, received_minor: 1_000, outstanding_minor: 11_000, expenses_minor: 550, net_cash_minor: 450 },
+    { currency: "USD", invoiced_minor: 27_002, received_minor: 11_000, outstanding_minor: 15_001, expenses_minor: 1_025, net_cash_minor: 9_975 },
   ]);
   assert.equal(view.invoices?.count, 8);
   assert.deepEqual(view.invoices?.items.find(row => row.id === sent.id), {
@@ -145,7 +145,7 @@ try {
   assert.deepEqual(await Promise.all([readFile(invoicePath, "utf8"), readFile(ledgerPath, "utf8")]), before);
   const tomorrow = (await read(project.id, nextDay))!;
   assert.deepEqual(tomorrow.currency_totals.find(row => row.currency === "USD"),
-    { currency: "USD", invoiced_minor: 27_602, received_minor: 11_300, outstanding_minor: 15_301, expenses_minor: 1_913 });
+    { currency: "USD", invoiced_minor: 27_602, received_minor: 11_300, outstanding_minor: 15_301, expenses_minor: 1_913, net_cash_minor: 9_387 });
 
   const corruptLedger = JSON.parse(before[1]);
   corruptLedger.transactions.find((row: { id: string }) => row.id === receiptExpense.transactionId).date = "invalid expense day";
@@ -155,7 +155,7 @@ try {
   assert.equal(noLedger.invoices?.count, 8);
   assert.ok(noLedger.invoices?.items.every(row => row.matchedMinor === null && row.balanceMinor === null));
   assert.deepEqual(noLedger.currency_totals.find(row => row.currency === "USD"),
-    { currency: "USD", invoiced_minor: 27_002, received_minor: null, outstanding_minor: null, expenses_minor: null });
+    { currency: "USD", invoiced_minor: 27_002, received_minor: null, outstanding_minor: null, expenses_minor: null, net_cash_minor: null });
   await writeFile(ledgerPath, before[1], "utf8");
 
   const corruptInvoices = JSON.parse(before[0]);
@@ -165,7 +165,7 @@ try {
   assert.equal(noInvoices.invoices, null);
   assert.equal(noInvoices.expenses?.count, 2);
   assert.deepEqual(noInvoices.currency_totals.find(row => row.currency === "USD"),
-    { currency: "USD", invoiced_minor: null, received_minor: null, outstanding_minor: null, expenses_minor: 1_025 });
+    { currency: "USD", invoiced_minor: null, received_minor: null, outstanding_minor: null, expenses_minor: 1_025, net_cash_minor: null });
   await writeFile(invoicePath, before[0], "utf8");
 
   for (let index = 0; index < 20; index++) await expense(1, "Fixture expense " + index);

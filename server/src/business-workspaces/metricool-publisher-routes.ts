@@ -25,6 +25,7 @@ export type MetricoolPublisherRouteOptions = {
   allowedOrigins?: string[];
   media?: PublisherMedia; mediaRoot?: string; loadCurrentStanding?: typeof loadCurrentGmailMailboxApprover;
   validateSavedCampaign?: (campaignId: string) => boolean | Promise<boolean>;
+  resolveCampaignProject?: (campaignId: string) => Promise<{ projectId: string | null; clientContactId: string | null } | null> | { projectId: string | null; clientContactId: string | null } | null;
 };
 const prefix = "/api/business-workspaces/metricool-publisher", empty = z.object({}).strict(), version = z.number().int().nonnegative().safe();
 const opaque = z.string().regex(/^[A-Za-z0-9_-]{43}$/u), code = z.string().min(1).max(8192).regex(/^[\x21-\x7e]+$/u);
@@ -137,7 +138,17 @@ export function registerMetricoolPublisherRoutes(app: FastifyInstance, options: 
   app.post(prefix + "/complete", { logLevel: "silent", bodyLimit: 16384, onSend: finalResponse }, route(true, ({ service, actor }, request) => service.complete(actor, z.object({ attemptId: opaque, state: opaque, code }).strict().parse(request.body))));
   for (const action of ["cancel", "disconnect", "accounts"] as const) app.post(prefix + "/" + action, { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(true, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version }).strict().parse(request.body); return service[action](actor, body.expectedVersion); }));
   app.post(prefix + "/select", { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(true, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version, brandId: z.string().min(1).max(180) }).strict().parse(request.body); return service.select(actor, body.expectedVersion, body.brandId); }));
-  app.post(prefix + "/review", { logLevel: "silent", bodyLimit: 131072, onSend: finalResponse }, route(true, async ({ service, actor }, request) => { const body = z.object({ expectedVersion: version, draft: publisherDraftSchema, campaign_id: z.string().max(180).refine(value => !value || /^[A-Za-z0-9_.:-]+$/u.test(value)).default("") }).strict().parse(request.body); if (body.campaign_id && (!options.validateSavedCampaign || !await options.validateSavedCampaign(body.campaign_id))) throw new PublisherDataError("Choose a current saved ChicagoShots campaign."); return service.review(actor, body.expectedVersion, body.draft, body.campaign_id); }));
+  app.post(prefix + "/review", { logLevel: "silent", bodyLimit: 131072, onSend: finalResponse }, route(true, async ({ service, actor }, request) => {
+    const body = z.object({ expectedVersion: version, draft: publisherDraftSchema, campaign_id: z.string().max(180).refine(value => !value || /^[A-Za-z0-9_.:-]+$/u.test(value)).default("") }).strict().parse(request.body);
+    if (body.campaign_id && (!options.validateSavedCampaign || !await options.validateSavedCampaign(body.campaign_id))) throw new PublisherDataError("Choose a current saved ChicagoShots campaign.");
+    let projectLink: { projectId: string | null; clientContactId: string | null } = { projectId: null, clientContactId: null };
+    if (body.campaign_id && options.resolveCampaignProject) {
+      const resolved = await options.resolveCampaignProject(body.campaign_id);
+      if (!resolved) throw new PublisherDataError("The saved campaign's project link could not be verified. Refresh Studio before reviewing this post.");
+      projectLink = resolved;
+    }
+    return service.review(actor, body.expectedVersion, body.draft, body.campaign_id, projectLink);
+  }));
   app.post(prefix + "/schedule", { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(true, ({ service, actor }, request) => service.schedule(actor, z.object({ expectedVersion: version, reviewId: opaque, digest: z.string().regex(/^[a-f0-9]{64}$/u), requestId: opaque }).strict().parse(request.body))));
   app.post(prefix + "/readback", { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(false, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version }).strict().parse(request.body); return service.refreshPublications(actor, body.expectedVersion); }, false, true));
   app.post(prefix + "/drafts/delete", { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(true, ({ service, actor }, request) => service.deleteDraft(actor, z.object({ draftId: z.string().min(1).max(180), expectedRevision: z.number().int().positive().safe() }).strict().parse(request.body))));

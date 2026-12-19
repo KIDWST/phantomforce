@@ -1,6 +1,6 @@
 /* Native account state, content, OAuth responses and drafts live only in this
  * captured workspace/login controller. No catalog row conveys read authority. */
-import { currentTenantId, session } from "./store.js?v=phantom-live-20261218-410";
+import { currentTenantId, session } from "./store.js?v=phantom-live-20261219-414";
 import { createInstagramClient, createInstagramPopupFlow, instagramAnalyticsCandidateId } from "./instagram-client.js?v=phantom-live-20261218-410";
 import { createAnalyticsSourceClient } from "./analytics-source-client.js?v=phantom-live-20261218-410";
 const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
