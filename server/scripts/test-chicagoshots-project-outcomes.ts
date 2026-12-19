@@ -432,7 +432,15 @@ try {
   const inconsistentClients = structuredClone(savedInvoices);
   inconsistentClients.invoices.find((row: { id: string }) => row.id === returnUsd.id).clientContactId = concurrentClient;
   await writeFile(invoicePath, JSON.stringify(inconsistentClients));
-  assert.equal((await read()).paidWork, null);
+  const conflictingClientOutcome = await read();
+  assert.equal(conflictingClientOutcome.projectsInvoiced, null,
+    "Invoice counts are unavailable when a project invoice points to a different client.");
+  assert.equal(conflictingClientOutcome.projectsCollected, null,
+    "Collected project counts are unavailable when a project invoice points to a different client.");
+  assert.equal(conflictingClientOutcome.projectsMissingIssueDate, null,
+    "Issue-date metrics are unavailable when client links conflict.");
+  assert.equal(conflictingClientOutcome.paidWork, null,
+    "Paid-work and campaign attribution are unavailable when project/client links conflict.");
   await writeFile(invoicePath, JSON.stringify(savedInvoices));
 
   const storedLedger = JSON.parse(await readFile(ledgerPath, "utf8"));

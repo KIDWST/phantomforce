@@ -201,6 +201,14 @@ async function readChicagoShotsProjectOutcomeEvidence(options: OutcomesOptions) 
     invoice.totalMinor > 0 && (invoice.status === "sent" || invoice.status === "paid") &&
     invoice.projectId && allProjectIds.has(invoice.projectId),
   );
+  const projectsById = new Map(allProjects.map(project => [project.id, project]));
+  const conflictingInvoiceClient = invoices.some(invoice => {
+    const project = invoice.projectId ? projectsById.get(invoice.projectId) : undefined;
+    return Boolean(project?.clientContactId && invoice.clientContactId
+      && project.clientContactId !== invoice.clientContactId);
+  });
+  if (conflictingInvoiceClient) return evidence;
+
   const transactions = ledgerSource.status === "fulfilled" ? ledgerSource.value.transactions : null;
   const payments = transactions && hasUniqueIds(transactions) &&
     hasUniqueIds(transactions.flatMap(row => row.invoiceMatch ? [row.invoiceMatch] : []))
