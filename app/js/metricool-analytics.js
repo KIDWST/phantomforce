@@ -1,7 +1,7 @@
 /* Native, read-only Metricool authorization and bounded reports. All private
  * state is scoped to this mount/login and stays in memory. */
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261218-408';
-import { mountMetricoolVideoLibrary, parseMetricoolVideos } from './metricool-video-library.js?v=phantom-live-20261218-408';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261218-410';
+import { mountMetricoolVideoLibrary, parseMetricoolVideos } from './metricool-video-library.js?v=phantom-live-20261218-410';
 const TENANT = 'client-chicagoshots', ENDPOINT = '/api/business-workspaces/metricool';
 export const METRICOOL_APP_ORIGIN = 'https://app.phantomforce.online';
 const NETWORKS = Object.freeze({ instagram: 'Instagram', facebook: 'Facebook', youtube: 'YouTube', tiktok: 'TikTok' });

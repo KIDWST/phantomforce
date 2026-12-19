@@ -1,4 +1,4 @@
-import { createProjectOwnerTransport,projectOwnerOpaque as opaque,projectOwnerDigest as digest,projectOwnerText as text,projectOwnerInteger as integer,projectOwnerStamp as stamp,projectOwnerEscape as esc,projectOwnerFreeze as freeze,projectOwnerNonce as nonce,projectOwnerContract as invalid } from './project-owner-client.js?v=phantom-live-20261218-408';
+import { createProjectOwnerTransport,projectOwnerOpaque as opaque,projectOwnerDigest as digest,projectOwnerText as text,projectOwnerInteger as integer,projectOwnerStamp as stamp,projectOwnerEscape as esc,projectOwnerFreeze as freeze,projectOwnerNonce as nonce,projectOwnerContract as invalid } from './project-owner-client.js?v=phantom-live-20261218-410';
 const mounted=new WeakMap(),BASE='/api/business-workspaces/project-calendar',CALLBACK='https://app.phantomforce.online/app/google-mailbox-callback.html';
 const validGoogleClientId = value => text(value, 300) && /^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/u.test(value);
 const validGoogleClientSecret = value => text(value, 4096) && /^[\x21-\x7e]{8,4096}$/u.test(value);
@@ -233,7 +233,7 @@ export function renderProjectCalendar(root,options){
     connection.querySelector('[data-pc-connect-tasks]')?.addEventListener('click', () => void connect(true));
     connection.querySelector('[data-pc-restart]')?.addEventListener('click', () =>
       void connect(Boolean(restart.includeTasks), restart.attemptId));
-    connection.querySelector('[data-pc-calendar-form]')?.addEventListener('submit',event=>{event.preventDefault();const form=event.currentTarget;if(!form.reportValidity()||!value.canManage||busy||needsRead)return;const selected=String(new FormData(form).get('calendarId')||'');if(value.calendars.some(c=>c.id===selected))void mutate(()=>client.select(selected,value.version),'Owned calendar selected. No reservation was created.');});
+    connection.querySelector('[data-pc-calendar-form]')?.addEventListener('submit',event=>{event.preventDefault();const form=event.currentTarget;if(!form.reportValidity()||!value.canManage||busy||needsRead)return;const selected=String(new FormData(form).get('calendarId')||'');if(value.calendars.some(c=>c.id===selected))void mutate(()=>client.select(selected,value.version),'Owned calendar selected. No reservation was created.',current=>current.state==='ready'&&current.settings.calendarId===selected&&current.calendars.some(c=>c.id===selected));});
     connection.querySelector('[data-pc-application]')?.addEventListener('submit', event => {
       event.preventDefault();
       const form = event.currentTarget;
@@ -289,7 +289,28 @@ export function renderProjectCalendar(root,options){
     }
   }
   async function refresh(offset=0){if(!active()||busy)return;busy=true;failure='';needsRead=true;report();paint();try{const next=await client.load(offset);if(!active())return;value=next;needsRead=false;if(!offsets.includes(next.counts.offset))offsets.push(next.counts.offset);observePending();if(!next.canManage){authorization=null;completion=null;pendingWrite=null;try{popup?.close();}catch{}popup=null;}}catch(e){if(active()){failure=e.message;needsRead=true;options.onReadError?.(e);}}finally{if(active()){busy=false;report();paint();}}}
-  async function mutate(work,message){if(!active()||busy||!value?.canManage||needsRead)return;busy=true;failure='';notice='';needsRead=true;report();paint();try{const next=await work();if(!active())return;value=next;needsRead=false;observePending();notice=message;}catch(e){if(active()){failure=e.message;needsRead=true;}}finally{if(active()){busy=false;report();paint();}}}
+  async function mutate(work,message,confirmed){
+    if(!active()||busy||!value?.canManage||needsRead)return;
+    busy=true;failure='';notice='';needsRead=true;report();paint();
+    try{
+      const next=await work();
+      if(!active())return;
+      value=next;needsRead=false;observePending();notice=message;
+    }catch(e){
+      if(active()){
+        failure=e.message;needsRead=true;
+        if(confirmed){
+          try{
+            const current=await client.load();
+            if(!active())return;
+            value=current;needsRead=false;observePending();
+            if(confirmed(current)){failure='';notice=message;}
+            else failure='The latest saved calendar choice did not match. Review the current selection before retrying.';
+          }catch{if(active()){failure=e.message;needsRead=true;}}
+        }
+      }
+    }finally{if(active()){busy=false;report();paint();}}
+  }
   async function reserve(retry=false){
     if(!active()||busy||!value?.canManage||needsRead||!options.submissionId)return;
     if(retry?(!pendingWrite||!pendingWrite.checked||pendingWrite.reservationId):value.state!=='ready'||value.pending||currentRows().some(r=>r.status!=='confirmed'))return;

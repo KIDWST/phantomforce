@@ -1,4 +1,4 @@
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261218-408";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261218-410";
 
 const REASON_MAX = 500;
 const dateLabel = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", dateStyle: "medium" });

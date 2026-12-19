@@ -1,5 +1,5 @@
-import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, metricoolRecoveryMessage, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261218-408';
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261218-408';
+import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, metricoolRecoveryMessage, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261218-410';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261218-410';
 
 const tenant = 'client-chicagoshots';
 const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -118,9 +118,13 @@ function chartMarkup(series, row) {
 
 function insightView(ability, result) {
   if (ability.allowed && ability.loading && !result) return { message: 'Checking the latest report…', action: '' };
-  if (!ability.hasData) return { message: ability.hasReport
-    ? 'No saved ' + ability.metricLabel.toLowerCase() + ' measurements for this channel.'
-    : 'No saved channel report yet.', action: '' };
+  if (!ability.hasData) return {
+    message: result?.error || (ability.hasReport
+      ? 'No saved ' + ability.metricLabel.toLowerCase() + ' measurements for this channel.'
+      : 'No saved channel report yet.'),
+    action: ability.allowed ? 'Refresh and summarize' : '',
+    busy: false,
+  };
   if (!ability.allowed) return { message: 'AI summaries are available to workspace owners and administrators in PhantomForce.', action: '' };
   if (result?.text && result.method === 'report') return {
     heading: 'Report analysis', message: result.text, action: 'Try AI again', busy: ability.loading,
@@ -219,7 +223,8 @@ export function mountChicagoShotsDashboard(root, options) {
   let disposed = false, loading = false, denied = false, metric = 'views', progress = '', feedback = '', failedRefresh = false;
   let social = null, recovery = null;
   const failures = new Map();
-  const flipped = new Set(), queuedSummaries = new Map(), summaries = new Map();
+  const flipped = new Set(), queuedSummaries = new Map(), summaries = new Map(), lastReportRefreshAttempt = new Map();
+  let reportRefreshSequence = 0;
   let reportLoad = null, summaryRunning = false;
   const current = () => !disposed && root.isConnected && isActive() && getTenant() === tenant &&
     getToken() === token && getSessionId() === sessionId && getIdentity() === identity;
@@ -249,6 +254,7 @@ export function mountChicagoShotsDashboard(root, options) {
       flipped.clear();
       queuedSummaries.clear();
       summaries.clear();
+      lastReportRefreshAttempt.clear();
       recovery = null;
     }
     if (!next?.canManage || next.connection.pending) recovery = null;
@@ -419,9 +425,8 @@ export function mountChicagoShotsDashboard(root, options) {
   function generate(network, { retry = false } = {}) {
     if (!current() || !flipped.has(network) || !canRefresh()) return;
     const report = reportFor(network), prior = summaryFor(network, report);
-    if (prior?.pending || prior?.method === 'ai' || (prior && !retry)) return;
-    if (!loading && !summaryAbility(network, report, dashboardMetricoolGrowth(report)).hasData) return;
-    queuedSummaries.set(network, { metric, retry });
+    if (prior?.pending || queuedSummaries.has(network) || prior?.method === 'ai' || (prior && !retry)) return;
+    queuedSummaries.set(network, { metric, retry, refreshSequence: reportRefreshSequence, requestedDuringRefresh: progress === network });
     repaintInsight(network);
     void runSummaries();
   }
@@ -434,10 +439,78 @@ export function mountChicagoShotsDashboard(root, options) {
         if (loading || !current()) break;
         queuedSummaries.delete(network);
         if (!flipped.has(network) || !canRefresh() || intent.metric !== metric) continue;
-        const report = reportFor(network);
-        const ability = summaryAbility(network, report, dashboardMetricoolGrowth(report));
-        const prior = summaryFor(network, report);
-        if (!ability.hasData || prior?.method === 'ai' || (prior && !intent.retry)) {
+        let report = reportFor(network);
+        let ability = summaryAbility(network, report, dashboardMetricoolGrowth(report));
+        let prior = summaryFor(network, report);
+        if (!ability.hasData) {
+          const refreshedAfterClick = (lastReportRefreshAttempt.get(network) ?? 0) > (intent.refreshSequence ?? reportRefreshSequence);
+          if (intent.refreshAttempted || intent.requestedDuringRefresh || refreshedAfterClick) {
+            const message = prior?.error || (report
+              ? 'Metricool has not provided usable ' + ability.metricLabel.toLowerCase() + ' for this channel.'
+              : 'Metricool did not return a report for this connected channel.');
+            summaries.set(summaryKey(network, intent.metric), { network, metric: intent.metric, key: reportKey(report), error: message });
+            repaintInsight(network);
+            continue;
+          }
+
+          const refreshIntent = { ...intent, refreshAttempted: true };
+          queuedSummaries.set(network, refreshIntent);
+          summaries.delete(summaryKey(network, intent.metric));
+          loading = true;
+          progress = network;
+          feedback = '';
+          failedRefresh = false;
+          failures.delete(network);
+          paint();
+          let refreshed = { error: '', failed: 0, blocked: null, notice: '' };
+          try {
+            refreshed = await refreshMetricoolReports(client, social, {
+              network,
+              isActive: current,
+              onUpdate(value) { setSocial(value); paint(); },
+              onProgress(target) { progress = target; lastReportRefreshAttempt.set(target, ++reportRefreshSequence); paint(); },
+              onNetworkFailure(target, message) { failures.set(target, message); },
+            });
+            if (!current()) break;
+            if (metricoolRecoveryMessage(refreshed.blocked)) recovery = refreshed.blocked;
+            else if (!refreshed.error && !refreshed.failed) recovery = null;
+            denied = [401, 403].includes(refreshed.blocked);
+            failedRefresh = Boolean(refreshed.error);
+            feedback = [refreshed.notice, refreshed.error].filter(Boolean).join(' ');
+          } catch (error) {
+            if (!current()) break;
+            if ([401, 403].includes(error?.status)) {
+              setSocial(null);
+              denied = true;
+            } else if (error?.name !== 'AbortError') {
+              refreshed.error = summaryError(error?.status ?? error?.code);
+            }
+            failedRefresh = Boolean(refreshed.error);
+            feedback = refreshed.error;
+          } finally {
+            loading = false;
+            progress = '';
+            paint();
+          }
+          if (!current()) break;
+          if (!flipped.has(network) || metric !== intent.metric || queuedSummaries.get(network) !== refreshIntent) {
+            queuedSummaries.delete(network);
+            continue;
+          }
+          report = reportFor(network);
+          ability = summaryAbility(network, report, dashboardMetricoolGrowth(report));
+          queuedSummaries.delete(network);
+          if (!ability.hasData) {
+            const message = refreshed.error || failures.get(network) || (report
+              ? 'Metricool has not provided usable ' + ability.metricLabel.toLowerCase() + ' for this channel.'
+              : 'Metricool did not return a report for this connected channel.');
+            summaries.set(summaryKey(network, intent.metric), { network, metric: intent.metric, key: reportKey(report), error: message });
+            repaintInsight(network);
+            continue;
+          }
+          prior = summaryFor(network, report);
+        }
+        if (prior?.method === 'ai' || (prior && !intent.retry)) {
           repaintInsight(network);
           continue;
         }
@@ -499,7 +572,7 @@ export function mountChicagoShotsDashboard(root, options) {
         isActive: current,
         shouldRefresh: refresh ? undefined : reportNeedsRefresh,
         onUpdate(value) { setSocial(value); paint(); },
-        onProgress(network) { progress = network; paint(); },
+        onProgress(network) { progress = network; lastReportRefreshAttempt.set(network, ++reportRefreshSequence); paint(); },
         onNetworkFailure(network, message) { failures.set(network, message); },
       });
       if (!current() || !result) return;

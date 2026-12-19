@@ -1,6 +1,6 @@
-import { createContentDraft, normalizeContentDraft, updateContentDraft, resolveContentDraft, draftQuotaPreview } from './content-draft-variants.js?v=phantom-live-20261218-408';
-import { createMetricoolPublisherClient, parseMetricoolPublisherStatus } from './metricool-publisher-client.js?v=phantom-live-20261218-408';
-import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS } from './chicagoshots-campaign-link.js?v=phantom-live-20261218-408';
+import { createContentDraft, normalizeContentDraft, updateContentDraft, resolveContentDraft, draftQuotaPreview } from './content-draft-variants.js?v=phantom-live-20261218-410';
+import { createMetricoolPublisherClient, parseMetricoolPublisherStatus } from './metricool-publisher-client.js?v=phantom-live-20261218-410';
+import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from './chicagoshots-campaign-link.js?v=phantom-live-20261218-410';
 
 const NETWORKS = ['instagram', 'facebook', 'youtube', 'tiktok'];
 const names = { instagram: 'Instagram', facebook: 'Facebook', youtube: 'YouTube', tiktok: 'TikTok' };
@@ -127,13 +127,19 @@ export function mountContentDraftWorkspace(container, options) {
     const rows = Array.isArray(options.campaignOptions) ? options.campaignOptions : [];
     const state = options.campaignOptionsState || 'idle';
     const selected = rows.find(row => row.id === draft.campaignId);
-    const trackedLink = selected?.attributionTag ? buildChicagoShotsCampaignLink(selected.attributionTag, trackingSource) : '';
+    const selectedTagTrackable = isTrackableChicagoShotsCampaignTag(selected?.attributionTag);
+    const trackedLink = selected && isUniqueChicagoShotsCampaignTag(rows, selected.id, selected.attributionTag)
+      ? buildChicagoShotsCampaignLink(selected.attributionTag, trackingSource) : '';
+    const trackingNote = selected && !trackedLink
+      ? selectedTagTrackable ? 'This tag is shared by multiple saved plans; tracked links are disabled until it is unique.'
+        : 'This plan needs a unique tag of 1–80 letters, numbers, underscores, or hyphens for website tracking.'
+      : '';
     const pending = draft.campaignId && !selected && state !== 'ready' ? `<option value="${esc(draft.campaignId)}" selected disabled>Checking selected saved plan…</option>` : '';
     const unavailable = draft.campaignId && state === 'ready' && !selected ? `<option value="${esc(draft.campaignId)}" selected disabled>Saved plan unavailable — choose another</option>` : '';
     const message = state === 'ready' ? (selected ? `Linked to ${selected.name}. This stays inside PhantomForce and is never added to your post text.` : 'Optional. Link this draft to a saved ChicagoShots plan.')
       : state === 'error' ? (options.campaignOptionsReason || 'Saved ChicagoShots plans could not be checked.')
       : 'Checking saved ChicagoShots plans…';
-    return `<section class="draft-campaign-link"><label>ChicagoShots campaign<select data-draft-campaign ${state === 'ready' ? '' : 'disabled'}><option value="">No campaign linked</option>${pending}${unavailable}${rows.map(row => `<option value="${esc(row.id)}" ${row.id === draft.campaignId ? 'selected' : ''}>${esc(row.name)}</option>`).join('')}</select></label><p class="draft-note">${esc(message)}</p>${trackedLink ? `<div class="draft-tracked-link"><label>Tracked website link · source<select data-draft-source>${CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS.map(channel => `<option value="${esc(channel)}" ${channel === trackingSource ? 'selected' : ''}>${esc(channel)}</option>`).join('')}</select></label><div class="draft-tracked-link-row"><input aria-label="Tracked ChicagoShots website link" data-draft-tracked-link type="url" readonly value="${esc(trackedLink)}"><button class="btn" type="button" data-draft-copy-tracked-link>Copy link</button></div><p class="draft-note">Copy this into a profile or website link placement when useful. It stays out of your caption unless you add it.</p></div>` : selected ? '<p class="draft-note">This plan has no valid website tracking tag yet.</p>' : ''}${state === 'error' ? '<button class="btn" type="button" data-draft-campaign-retry>Retry saved plans</button>' : ''}</section>`;
+    return `<section class="draft-campaign-link"><label>ChicagoShots campaign<select data-draft-campaign ${state === 'ready' ? '' : 'disabled'}><option value="">No campaign linked</option>${pending}${unavailable}${rows.map(row => `<option value="${esc(row.id)}" ${row.id === draft.campaignId ? 'selected' : ''}>${esc(row.name)}</option>`).join('')}</select></label><p class="draft-note">${esc(message)}</p>${trackedLink ? `<div class="draft-tracked-link"><label>Tracked website link · source<select data-draft-source>${CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS.map(channel => `<option value="${esc(channel)}" ${channel === trackingSource ? 'selected' : ''}>${esc(channel)}</option>`).join('')}</select></label><div class="draft-tracked-link-row"><input aria-label="Tracked ChicagoShots website link" data-draft-tracked-link type="url" readonly value="${esc(trackedLink)}"><button class="btn" type="button" data-draft-copy-tracked-link>Copy link</button></div><p class="draft-note">Copy this into a profile or website link placement when useful. It stays out of your caption unless you add it.</p></div>` : selected ? `<p class="draft-note">${esc(trackingNote || 'This plan has no valid website tracking tag yet.')}</p>` : ''}${state === 'error' ? '<button class="btn" type="button" data-draft-campaign-retry>Retry saved plans</button>' : ''}</section>`;
   }
   function render() {
     if (!active()) return;

@@ -1,18 +1,18 @@
-import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261218-408";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261218-408";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261218-408";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261218-408";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261218-408";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261218-408";
-import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261218-408";
-import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261218-408";
-import { mountChicagoShotsProjectOutcomes, checkedStudioPaidCampaignOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261218-408";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261218-408";
-import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources, renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261218-408";
-import { createFacebookPagesClient } from "./facebook-pages-client.js?v=phantom-live-20261218-408";
-import { createInstagramClient } from "./instagram-client.js?v=phantom-live-20261218-408";
-import { chicagoShotsPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261218-408";
-import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS } from "./chicagoshots-campaign-link.js?v=phantom-live-20261218-408";
+import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261218-410";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261218-410";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261218-410";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261218-410";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261218-410";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261218-410";
+import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261218-410";
+import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261218-410";
+import { mountChicagoShotsProjectOutcomes, checkedStudioPaidCampaignOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261218-410";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261218-410";
+import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources, renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261218-410";
+import { createFacebookPagesClient } from "./facebook-pages-client.js?v=phantom-live-20261218-410";
+import { createInstagramClient } from "./instagram-client.js?v=phantom-live-20261218-410";
+import { chicagoShotsPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261218-410";
+import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from "./chicagoshots-campaign-link.js?v=phantom-live-20261218-410";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -215,10 +215,16 @@ function notify(message, lease = studioLease) {
   if (studioCurrent(lease)) studioOpts.notify?.("ChicagoShots Studio", message);
 }
 
-async function copyCampaignLink(tag, name, channel) {
+async function copyCampaignLink(campaignId, name, channel) {
   const lease = captureStudio();
+  const savedCampaigns = (studioState.data?.campaigns || []).filter(row => row?.provenance === "saved_plan");
+  const campaign = savedCampaigns.find(row => row.id === campaignId);
+  if (!campaign || !isUniqueChicagoShotsCampaignTag(savedCampaigns, campaignId, campaign.attributionTag)) {
+    notify("Tracked link unavailable: the saved plan needs one unique, supported website tag.", lease);
+    return;
+  }
   const selectedChannel = CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS.includes(channel) ? channel : "Email";
-  const link = buildChicagoShotsCampaignLink(tag, selectedChannel);
+  const link = buildChicagoShotsCampaignLink(campaign.attributionTag, selectedChannel);
   try {
     await navigator.clipboard.writeText(link);
     notify(`${name} ${selectedChannel.toLowerCase()} tracking link copied.`, lease);
@@ -741,7 +747,8 @@ function campaignMarkup(data) {
     inquiry_starts: website?.inquiry_starts,
     inquiry_submissions: website?.inquiry_submissions,
   };
-  const savedCampaignIds = new Set(campaigns.filter(row => row?.provenance === 'saved_plan').map(row => row.id));
+  const savedCampaigns = campaigns.filter(row => row?.provenance === 'saved_plan');
+  const savedCampaignIds = new Set(savedCampaigns.map(row => row.id));
   const websiteAmbiguousCampaigns = new Set();
   const savedCampaignsByTag = new Map();
   for (const campaign of campaigns) {
@@ -821,8 +828,8 @@ function campaignMarkup(data) {
           const social = campaign.outcomes?.social_publications || {};
           const metricool = metricoolByCampaign.get(campaign.id) || { scheduled: 0, verified: 0, attention: 0, pending: 0, posts: [] };
           const websiteActivity = websiteByCampaign.get(campaign.id);
-          const websiteTagTrackable = typeof campaign.attributionTag === 'string'
-            && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u.test(campaign.attributionTag);
+          const websiteTagTrackable = isTrackableChicagoShotsCampaignTag(campaign.attributionTag);
+          const campaignLinkTrackable = isUniqueChicagoShotsCampaignTag(savedCampaigns, campaign.id, campaign.attributionTag);
           const websiteOutcome = campaign.provenance !== 'saved_plan' ? '' : !websiteTagTrackable
             ? '<span title="Website tracking accepts campaign tags of up to 80 letters, numbers, underscores, or hyphens.">Tracking tag unsupported by website analytics</span>'
             : websiteAmbiguousCampaigns.has(campaign.id)
@@ -874,7 +881,7 @@ function campaignMarkup(data) {
                 return `<div class="cs-campaign-task is-${statusClass(deliverable.status)}"><i></i><div><b>${esc(deliverable.name)}</b><span>${campaignStatusLabel(deliverable.status)}</span></div><button type="button" ${attrs} ${(action.disabled || updating) ? "disabled" : ""}>${updating ? "Saving…" : esc(action.label)}</button></div>`;
               }).join("")}
             </div>
-            <div class="cs-campaign-foot"><div>${campaign.channels.map((channel) => `<span>${esc(channel)}</span>`).join("")}</div><div class="cs-attribution-row">${campaign.provenance === 'saved_plan' ? `<button type="button" data-cs-publish-campaign="${esc(campaign.id)}">Create linked post</button><select data-cs-link-source aria-label="Tracking source for ${esc(campaign.name)}">${linkChannels.map(channel => `<option value="${esc(channel)}">${esc(channel)}</option>`).join("")}</select><code>${esc(campaign.attributionTag)}</code><button type="button" data-cs-copy-campaign="${esc(campaign.attributionTag)}" data-cs-campaign-name="${esc(campaign.name)}">Copy tracked link</button>` : '<span class="cs-campaign-untracked">Save campaign to create a tracked link</span>'}</div></div>
+            <div class="cs-campaign-foot"><div>${campaign.channels.map((channel) => `<span>${esc(channel)}</span>`).join("")}</div><div class="cs-attribution-row">${campaign.provenance === 'saved_plan' ? `<button type="button" data-cs-publish-campaign="${esc(campaign.id)}">Create linked post</button><select data-cs-link-source aria-label="Tracking source for ${esc(campaign.name)}">${linkChannels.map(channel => `<option value="${esc(channel)}">${esc(channel)}</option>`).join("")}</select>${campaignLinkTrackable ? `<code>${esc(campaign.attributionTag)}</code><button type="button" data-cs-copy-campaign="${esc(campaign.id)}" data-cs-campaign-name="${esc(campaign.name)}">Copy tracked link</button>` : `<span class="cs-campaign-untracked" title="${websiteTagTrackable ? 'This tag is shared by multiple saved plans.' : 'Use a unique tag of 1–80 letters, numbers, underscores, or hyphens.'}">${websiteTagTrackable ? 'Resolve duplicate tag' : 'Add a supported tag'}</span>`}` : '<span class="cs-campaign-untracked">Save campaign to create a tracked link</span>'}</div></div>
           </article>`;
         }).join("") || `<p class="cs-empty">Campaign engines are not available yet.</p>`}
       </div>

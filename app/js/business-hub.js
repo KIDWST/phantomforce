@@ -1,24 +1,24 @@
-import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261218-408";
-import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261218-408";
-import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261218-408";
-import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261218-408";
-import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261218-408";
-import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261218-408";
-import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261218-408";
-import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261218-408";
-import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261218-408";
-import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261218-408";
-import { renderProjectRequestDesk } from "./project-request-desk.js?v=phantom-live-20261218-408";
-import { renderWorkspaceCalendar } from "./workspace-calendar.js?v=phantom-live-20261218-408";
-import { renderWorkspaceFiles } from "./workspace-files.js?v=phantom-live-20261218-408";
-import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=phantom-live-20261218-408";
-import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-live-20261218-408";
-import { gearEditorMetadata, gearMatches, gearPageFor, readGearImport, renderGearEditorFields, renderGearInventory } from "./gear-inventory.js?v=phantom-live-20261218-408";
+import { store, ctx, session, currentWs, uid, pushActivity } from "./store.js?v=phantom-live-20261218-410";
+import { getBusinessProfile } from "./business-profiles.js?v=phantom-live-20261218-410";
+import { workPriority, compareWorkPriority } from "./business-priorities.js?v=phantom-live-20261218-410";
+import { renderWebsiteSourceSettings } from "./website-source-settings.js?v=phantom-live-20261218-410";
+import { renderWorkspaceIntakeSettings } from "./workspace-intake-settings.js?v=phantom-live-20261218-410";
+import { renderChannelReadiness } from "./channel-readiness.js?v=phantom-live-20261218-410";
+import { renderWorkspacePulse } from "./workspace-pulse.js?v=phantom-live-20261218-410";
+import { renderIntakeWorkflows } from "./intake-workflows.js?v=phantom-live-20261218-410";
+import { focusBusinessConnection } from "./business-connection-focus.js?v=phantom-live-20261218-410";
+import { renderCustomRecordsSummary } from "./custom-records-workspace.js?v=phantom-live-20261218-410";
+import { renderProjectRequestDesk } from "./project-request-desk.js?v=phantom-live-20261218-410";
+import { renderWorkspaceCalendar } from "./workspace-calendar.js?v=phantom-live-20261218-410";
+import { renderWorkspaceFiles } from "./workspace-files.js?v=phantom-live-20261218-410";
+import { renderIncomingProjectRequests } from "./incoming-project-requests.js?v=phantom-live-20261218-410";
+import { renderStudioDeliverables } from "./studio-source-library.js?v=phantom-live-20261218-410";
+import { gearEditorMetadata, gearMatches, gearPageFor, readGearImport, renderGearEditorFields, renderGearInventory } from "./gear-inventory.js?v=phantom-live-20261218-410";
 
-import { renderProjectFinance } from "./project-finance.js?v=phantom-live-20261218-408";
-import { activeOrgRole, canManageActiveOrg, createJobClient, isDatabaseSession } from "./orgs.js?v=phantom-live-20261218-408";
-import { mountProjectClientCreate } from "./project-client-create.js?v=phantom-live-20261218-408";
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261218-408";
+import { renderProjectFinance } from "./project-finance.js?v=phantom-live-20261218-410";
+import { activeOrgRole, canManageActiveOrg, createJobClient, isDatabaseSession } from "./orgs.js?v=phantom-live-20261218-410";
+import { mountProjectClientCreate } from "./project-client-create.js?v=phantom-live-20261218-410";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261218-410";
 
 const mounted = new WeakMap();
 const openedEventProjectDrafts = new WeakSet();
@@ -1476,7 +1476,7 @@ export function renderBusinessHub(root, options = {}) {
       const template = profile.templates.find(item => item.id === button.dataset.templateEmailOpen);
       if (!mount || !template) return;
       try {
-        const { mountTemplateEmail } = await import('./template-email.js?v=phantom-live-20261218-408');
+        const { mountTemplateEmail } = await import('./template-email.js?v=phantom-live-20261218-410');
         if (active() && state.canManage && mount.isConnected) mountTemplateEmail(mount, template, { isActive: () => active() && state.canManage, navigate, returnFocus: button });
       } catch { if (active() && mount.isConnected) mount.textContent = 'Could not open the email composer. Try again.'; }
     }));

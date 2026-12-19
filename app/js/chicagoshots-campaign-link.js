@@ -11,6 +11,16 @@ const SOURCES = Object.freeze({
 
 export const CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS = Object.freeze(Object.keys(SOURCES));
 
+export function isTrackableChicagoShotsCampaignTag(tag) {
+  return typeof tag === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u.test(tag);
+}
+
+export function isUniqueChicagoShotsCampaignTag(campaigns, campaignId, tag) {
+  if (!Array.isArray(campaigns) || typeof campaignId !== "string" || !isTrackableChicagoShotsCampaignTag(tag)) return false;
+  const matches = campaigns.filter(campaign => campaign?.attributionTag === tag);
+  return matches.length === 1 && matches[0]?.id === campaignId;
+}
+
 export function buildChicagoShotsCampaignLink(tag, channel = "Email") {
   if (typeof tag !== "string" || !tag.trim() || tag.length > 180 || /[\x00-\x1f\x7f]/u.test(tag)) {
     throw new TypeError("A valid saved campaign tag is required.");
