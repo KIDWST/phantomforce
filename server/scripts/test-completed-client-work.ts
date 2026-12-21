@@ -96,7 +96,17 @@ try {
   const emptyNotesRetry = await saveCompletedClientWork({ ...scope, input: { ...second, notes: " " }, lookup: contactWithoutCompany });
   assert.deepEqual(emptyNotesRetry, { record: created.record, created: false });
 
-  console.log("PASS completed work active-client scope, Chicago date, immutable retry receipts and native project/history linkage.");
+  const undatedInput = { ...input, completed_on: null, title: "Earlier client media work", request_id: randomUUID() };
+  const undated = await saveCompletedClientWork({ ...scope, input: undatedInput, lookup: contactWithoutCompany });
+  assert.equal(undated.created, true);
+  assert.equal(undated.record.completedOn, null);
+  assert.deepEqual(await saveCompletedClientWork({ ...scope, input: undatedInput, lookup: async () => null }),
+    { record: undated.record, created: false }, "An unknown date remains in the exact retry receipt.");
+  const undatedHistory = await readClientBusinessHistory({ tenantId, contactId, projectsRoot: root,
+    invoicesRoot: join(root, "invoices"), ledgerRoot: join(root, "ledger"), asOf });
+  assert.ok(undatedHistory.projects?.some(row => row.id === undated.record.id && row.completedOn === null));
+
+  console.log("PASS completed work active-client scope, known or unknown date, immutable retry receipts and native project/history linkage.");
 } finally {
   if (dirname(resolve(root)) === base) await rm(root, { recursive: true, force: true });
 }

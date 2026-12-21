@@ -628,6 +628,19 @@ try {
     completedRoute.tenantId===historyTenant&&completedRoute.kind==='project',
     'The completed-project link emits only the verified client and record context');
 
+  await click(completeAction);
+  await change(`${completeForm} [name="title"]`,'Gridiron Queens 10U media gig','input');
+  await change(`${completeForm} [name="notes"]`,'Two selected portfolio photos. Exact work completion date not confirmed.','input');
+  await evaluate(`(()=>{const input=document.querySelector(${JSON.stringify(`${completeForm} [name="completionDateUnknown"]`)});input.checked=true;input.dispatchEvent(new Event('change',{bubbles:true}))})()`);
+  check(await evaluate(`(()=>{const date=document.querySelector(${JSON.stringify(completeDate)});return date.disabled&&!date.required&&document.querySelector(${JSON.stringify(`${completeForm} [name="completionDateUnknown"]`)}).checked})()`),
+    'Marking the completion date unknown disables the date without changing a guessed date');
+  await click(completeSubmit);
+  await until(`!document.querySelector(${JSON.stringify(completeForm)})&&document.querySelector('[data-client-business-history]')?.textContent.includes('Gridiron Queens 10U media gig')`);
+  const undatedWrite=completedWrites()[2]?.body;
+  check(completedWrites().length===3&&undatedWrite.completed_on===null&&undatedWrite.title==='Gridiron Queens 10U media gig'&&
+    [...completionData.completedWork.values()].some(row=>row.record.title===undatedWrite.title&&row.record.completedOn===null),
+    'The client work record saves with a truthful unknown completion date and displays the saved history');
+
   const delayedTitle='Delayed Briar delivery';
   await click(completeAction);
   await fillCompleted(delayedTitle,completedDate,'Private next saved project.');
@@ -639,17 +652,17 @@ try {
   await release(completionKey);
   await evaluate('qa.oldCompletionForm.dispatchEvent(new SubmitEvent("submit",{bubbles:true,cancelable:true}))');
   await pause(75);
-  check(completedWrites().length===3&&completedWrites()[2].body.client_contact_id===historySecond&&
+  check(completedWrites().length===4&&completedWrites()[3].body.client_contact_id===historySecond&&
     await evaluate(`!document.querySelector(${JSON.stringify(completeForm)})&&
       !document.querySelector('[data-client-business-history]').textContent.includes(${JSON.stringify(delayedTitle)})`),
     'The late save and stale form cannot display or write Briar work after selecting Aurora');
   await selectHistoryClient(historySecond);
   await until(`document.querySelector('[data-client-business-history]')?.textContent.includes(${JSON.stringify(delayedTitle)})`);
-  check(completionData.completedWork.size===2,'Reopening Briar finds the second saved record without another create');
+  check(completionData.completedWork.size===3,'Reopening Briar finds all three saved work records without another create');
   await evaluate("qa.identity={...qa.identity,orgRole:'member',role:'client'};qa.switch('session')");
   await until('document.querySelector("[data-client-directory-search]")');
   check(await evaluate(`!document.querySelector(${JSON.stringify(completeAction)})&&!document.querySelector(${JSON.stringify(completeForm)})`)&&
-    completedWrites().length===3,'Read-only client view exposes no completed-work creation control');
+    completedWrites().length===4,'Read-only client view exposes no completed-work creation control');
 
   const startKey = 'client-history-start-390';
   const startDesktopKey = 'client-history-start-1440';

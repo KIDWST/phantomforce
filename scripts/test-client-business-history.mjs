@@ -70,6 +70,12 @@ assert.doesNotMatch(render(model, { canDownload: true }), /receipt-download/);
 assert.match(markup, /Matched payments are unavailable/);
 assert.match(markup, /data-client-history-retry/);
 assert.doesNotMatch(render(model, { invoiceHref: () => "https://outside.invalid/" }), /outside.invalid/);
+const undatedWorkDraft = render(model, { canSaveWork: true, workDraft: {
+  mode: "completed", title: "Gridiron Queens 10U media gig", completedOn: "2026-12-21", completionDateUnknown: true,
+} });
+assert.match(undatedWorkDraft, /name="completionDateUnknown" type="checkbox" value="yes" checked/);
+assert.match(undatedWorkDraft, /Completed on<input name="completedOn" type="date" value="2026-12-21"[^>]*disabled/);
+assert.match(undatedWorkDraft, /I don’t know the exact completion date/);
 
 const issuedModel = clientBusinessHistoryView({ ...envelope, invoices: [{ ...invoices[0], issuedOn: "2026-12-03" }] }, scope);
 assert.equal(issuedModel.invoices[0].issuedOn, "2026-12-03");

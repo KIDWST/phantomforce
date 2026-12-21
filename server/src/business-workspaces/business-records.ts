@@ -84,7 +84,7 @@ const CompletedWorkInput = z.object({
   tenant_id: z.string().min(1).max(80),
   client_contact_id: z.string().uuid(),
   title: BusinessRecordDetails.shape.title,
-  completed_on: z.string().date(),
+  completed_on: z.string().date().nullable(),
   notes: BusinessRecordDetails.shape.notes,
   request_id: z.string().regex(/^[A-Za-z0-9_:-]{8,180}$/u),
 }).strict();
@@ -497,7 +497,7 @@ export async function saveCompletedClientWork(options: {
 }) {
   const { tenantId, actor, root, lookup = savedProjectClient } = options;
   const validation = CompletedWorkInput.safeParse(options.input);
-  if (!validation.success) throw businessError("COMPLETED_WORK_INVALID", "Check the title, completion date, and saved client.", 400);
+  if (!validation.success) throw businessError("COMPLETED_WORK_INVALID", "Check the title, completion date selection, and saved client.", 400);
   const input = validation.data;
   if (tenantId !== CHICAGOSHOTS_TENANT_ID || input.tenant_id !== tenantId) {
     throw businessError("COMPLETED_WORK_SCOPE", "Select ChicagoShots to record completed client work.", 403);
@@ -522,7 +522,7 @@ export async function saveCompletedClientWork(options: {
       }
       return { record: initialBusinessRecord(fields(receipt.customer), receipt.projectId, tenantId, receipt.actorId, receipt.createdAt), created: false };
     }
-    if (input.completed_on > chicagoDate(options.asOf ?? new Date())) {
+    if (input.completed_on && input.completed_on > chicagoDate(options.asOf ?? new Date())) {
       throw businessError("COMPLETED_WORK_DATE_INVALID", "Choose today or an earlier completion date in Chicago.", 400);
     }
     const customer = await activeProjectCustomer(tenantId, input.client_contact_id, lookup);

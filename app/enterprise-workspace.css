@@ -815,6 +815,13 @@ form.invoice-match-control { display: grid; max-width: 440px; }
   border: 1px solid var(--history-line, var(--line)); border-radius: 6px;
   background: var(--pf-workspace-canvas, #141416); color: var(--pf-workspace-text, var(--ink)); font: inherit;
 }
+.client-completed-work .client-completed-work-unknown {
+  display: flex; align-items: center; gap: 7px; align-self: end; min-height: 40px;
+  color: var(--pf-workspace-muted, #a8a8b0);
+}
+.client-completed-work .client-completed-work-unknown input[type="checkbox"] {
+  width: 16px; min-width: 16px; min-height: 16px; margin: 0; accent-color: var(--history-accent, #ff5a64);
+}
 .client-completed-work input[type="date"] { color-scheme: dark; }
 .client-completed-work textarea { min-height: 62px; resize: vertical; }
 .client-completed-work :is(input, textarea):focus-visible {

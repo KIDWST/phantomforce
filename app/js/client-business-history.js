@@ -1,6 +1,6 @@
-import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261219-416";
-import { invoiceIssuanceToday, invoiceStatusLabel, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261219-416";
-import { invoicePaidByMatches } from "./invoice-payments.js?v=phantom-live-20261219-416";
+import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261221-417";
+import { invoiceIssuanceToday, invoiceStatusLabel, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261221-417";
+import { invoicePaidByMatches } from "./invoice-payments.js?v=phantom-live-20261221-417";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const CURRENCY = /^[A-Z]{3}$/u;
@@ -285,7 +285,7 @@ export function validClientProjectTargetDate(value) {
 function renderClientWorkForm({ draft, today = invoiceIssuanceToday(), clientLabel = "" } = {}) {
   if (!draft) return "";
   const starting = draft.mode === "start";
-  const { title = "", dueOn = "", completedOn = today, notes = "", error = "", busy = false, pending = false } = draft;
+  const { title = "", dueOn = "", completedOn = today, completionDateUnknown = false, notes = "", error = "", busy = false, pending = false } = draft;
   const locked = busy || pending;
   const name = starting ? "client-start-project" : "client-completed-work";
   const hooks = starting
@@ -301,7 +301,8 @@ function renderClientWorkForm({ draft, today = invoiceIssuanceToday(), clientLab
       <label>Project title<input name="title" type="text" maxlength="180" required value="${escape(title)}" ${locked ? "disabled" : ""} /></label>
       ${starting
         ? `<label>Target date (optional)<input name="dueOn" type="date" value="${escape(dueOn)}" ${locked ? "disabled" : ""} /></label>`
-        : `<label>Completed on<input name="completedOn" type="date" required value="${escape(completedOn)}" max="${escape(today)}" ${locked ? "disabled" : ""} /></label>`}
+        : `<label>Completed on<input name="completedOn" type="date"${completionDateUnknown ? "" : " required"} value="${escape(completedOn)}" max="${escape(today)}" ${completionDateUnknown || locked ? "disabled" : ""} /></label>
+          <label class="client-completed-work-unknown"><input name="completionDateUnknown" type="checkbox" value="yes"${completionDateUnknown ? " checked" : ""}${locked ? " disabled" : ""} /> I don’t know the exact completion date</label>`}
     </div>
     <label>${starting ? "Brief (optional)" : "Notes (optional)"}<textarea name="notes" rows="2" maxlength="6000" ${locked ? "disabled" : ""}>${escape(notes)}</textarea></label>
     ${error ? `<p class="client-completed-work-error" role="alert" ${hooks.error}>${escape(error)}</p>` : ""}
