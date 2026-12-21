@@ -104,6 +104,14 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **December 21, 2026 - Make owned-calendar selection resilient.** Selecting a
+  calendar now saves from the owner-only inventory already verified during Google
+  sign-in instead of making a redundant second Google list request. Calendar refresh,
+  event reads, and event writes still revalidate ownership with Google. The focused
+  project-calendar service, HTTP, event, client, and browser checks passed, along
+  with the server build and change-memory guard. Live serving source and Hermes
+  commit were verified at `82cbdf9`; the user's authenticated selected-calendar
+  readback remains unverified.
 - **December 21, 2026 - Add an internal owner-time estimate to ChicagoShots
   project finance (build424).** Project managers can save owner minutes, internal
   hourly rate, and currency on a project. Project finance reports the estimate
