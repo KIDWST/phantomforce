@@ -1,6 +1,6 @@
-import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261221-417";
-import { invoiceIssuanceToday, invoiceStatusLabel, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261221-417";
-import { invoicePaidByMatches } from "./invoice-payments.js?v=phantom-live-20261221-417";
+import { financeReceiptAttachmentView, financeReceiptLink } from "./financeledger.js?v=phantom-live-20261221-418";
+import { invoiceIssuanceToday, invoiceStatusLabel, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261221-418";
+import { invoicePaidByMatches } from "./invoice-payments.js?v=phantom-live-20261221-418";
 
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const CURRENCY = /^[A-Z]{3}$/u;

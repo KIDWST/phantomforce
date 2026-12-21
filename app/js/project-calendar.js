@@ -1,4 +1,4 @@
-import { createProjectOwnerTransport,projectOwnerOpaque as opaque,projectOwnerDigest as digest,projectOwnerText as text,projectOwnerInteger as integer,projectOwnerStamp as stamp,projectOwnerEscape as esc,projectOwnerFreeze as freeze,projectOwnerNonce as nonce,projectOwnerContract as invalid } from './project-owner-client.js?v=phantom-live-20261221-417';
+import { createProjectOwnerTransport,projectOwnerOpaque as opaque,projectOwnerDigest as digest,projectOwnerText as text,projectOwnerInteger as integer,projectOwnerStamp as stamp,projectOwnerEscape as esc,projectOwnerFreeze as freeze,projectOwnerNonce as nonce,projectOwnerContract as invalid } from './project-owner-client.js?v=phantom-live-20261221-418';
 const mounted=new WeakMap(),BASE='/api/business-workspaces/project-calendar',CALLBACK='https://app.phantomforce.online/app/google-mailbox-callback.html';
 const validGoogleClientId = value => text(value, 300) && /^[A-Za-z0-9_-]+\.apps\.googleusercontent\.com$/u.test(value);
 const validGoogleClientSecret = value => text(value, 4096) && /^[\x21-\x7e]{8,4096}$/u.test(value);
@@ -389,7 +389,28 @@ export function renderProjectCalendar(root,options){
         if (!active()) return;
         value = current;
         needsRead = false;
-        if (current.pending?.phase === 'exchanging' || current.pending?.attemptId !== fields.attemptId) completion = null;
+        if (current.pending?.phase === 'exchanging' || (current.pending && current.pending.attemptId !== fields.attemptId)) {
+          completion = null;
+        } else if (!current.pending && current.connection) {
+          // The server may have saved this exact OAuth completion before its response was lost.
+          // The completion endpoint is idempotent for the original attempt, so replay it once
+          // and clear the warning only when that durable result is returned successfully.
+          try {
+            const recovered = await client.complete(fields);
+            if (!active()) return;
+            value = recovered;
+            completion = null;
+            needsRead = false;
+            failure = '';
+            notice = recovered.settings.calendarId
+              ? 'Google sign-in checked.'
+              : 'Google sign-in checked. Select an owned calendar to pull events.';
+          } catch {
+            // Keep the exact completion available for an explicit retry if confirmation is still unavailable.
+          }
+        } else if (!current.pending) {
+          completion = null;
+        }
       } catch {
         // The panel Refresh button can check an unavailable connection again.
       }

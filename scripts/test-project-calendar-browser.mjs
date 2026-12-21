@@ -9,7 +9,7 @@ const root=fileURLToPath(new URL('../',import.meta.url)),artifacts=path.join(roo
 const interruptedAttempt='I'.repeat(43), interruptedState='L'.repeat(43);
 const replacementAttempt='N'.repeat(43), replacementState='F'.repeat(43);
 const chrome=[process.env.CHROME_PATH,'C:/Program Files/Google/Chrome/Application/chrome.exe','/usr/bin/chromium'].filter(Boolean).find(existsSync);assert.ok(chrome);
-let dto=calendarFixture(),failure='',outcome='confirmed',reconcileOutcome='confirmed',deny=null,finish=null,browser,cdp,origin,checks=0;const calls=[],blocked=[],pause=ms=>new Promise(r=>setTimeout(r,ms)),check=(v,n)=>{assert.ok(v,n);checks++;};
+let dto=calendarFixture(),failure='',ambiguousCompletion=false,outcome='confirmed',reconcileOutcome='confirmed',deny=null,finish=null,browser,cdp,origin,checks=0;const calls=[],blocked=[],pause=ms=>new Promise(r=>setTimeout(r,ms)),check=(v,n)=>{assert.ok(v,n);checks++;};
 const server=createServer(async(req,res)=>{
  const url=new URL(req.url,'http://localhost'),json=(code,value)=>{res.writeHead(code,{'content-type':'application/json','cache-control':'no-store'});res.end(JSON.stringify(value));};
  if(url.pathname==='/qa'){res.writeHead(200,{'content-type':'text/html'});res.end(`<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app/phantom.css"><link rel="stylesheet" href="/app/business-workspaces.css"><link rel="stylesheet" href="/app/project-calendar.css"><style>body{margin:0;background:#090f15}main{max-width:1100px;margin:auto;padding:14px;box-sizing:border-box}</style><main class="business-hub" id="mount"></main><script type="module">import{renderProjectCalendar,renderProjectCalendarConnection}from'/app/js/project-calendar.js';window.qa={identity:'owner',tenant:'${tenant}',session:'synthetic',opens:0,denials:0,events:[],statuses:[]};qa.win={addEventListener:(...args)=>window.addEventListener(...args),removeEventListener:(...args)=>window.removeEventListener(...args),open:()=>{qa.opens++;return qa.popup={location:{href:''},closed:false,close(){this.closed=true}}}};const render=new URL(location.href).searchParams.has('connection')?renderProjectCalendarConnection:renderProjectCalendar;qa.mount=()=>qa.controller=render(document.querySelector('#mount'),{submissionId:'${id}',getTenant:()=>qa.tenant,getToken:()=>'',getSessionId:()=>qa.session,getIdentity:()=>qa.identity,window:qa.win,now:()=>${now},onDenied:()=>qa.denials++,onStatusChanged:value=>qa.statuses.push(value),onReservationChanged:r=>qa.events.push(r)});qa.message=(origin,state,source=qa.popup)=>{const event=new Event('message');Object.defineProperties(event,{origin:{value:origin},source:{value:source},data:{value:{protocol:'phantomforce.gmail-oauth.v1',type:'authorization_response',state,code:'synthetic-code'}}});window.dispatchEvent(event)};qa.mount();</script>`);return;}
@@ -31,6 +31,7 @@ const server=createServer(async(req,res)=>{
   return json(200,authorization);
  }
  if(url.pathname.endsWith('/complete')){
+  const loseFirstResponse=ambiguousCompletion;ambiguousCompletion=false;
   if(body.attemptId===replacementAttempt){
    assert.deepEqual(body,{attemptId:replacementAttempt,state:replacementState,code:'synthetic-code'});
    dto=calendarFixture('ready');dto.version=9;
@@ -38,6 +39,7 @@ const server=createServer(async(req,res)=>{
    assert.deepEqual(body,{attemptId:'O'.repeat(43),state:'A'.repeat(43),code:'synthetic-code'});
    dto=calendarFixture('connected');dto.version=5;
   }
+  if(loseFirstResponse)return json(503,{ok:false,code:'PROJECT_CALENDAR_UNAVAILABLE',error:'DO_NOT_SHOW_PRIVATE'});
   return json(200,dto);
  }
  if(url.pathname.endsWith('/settings')){dto.settings.calendarId=body.calendarId;dto.state='ready';dto.version++;return json(200,dto);}
@@ -110,10 +112,15 @@ try{
  await evaluate(`qa.message('https://evil.invalid','${'A'.repeat(43)}');qa.message('https://app.phantomforce.online','wrong');qa.message('https://app.phantomforce.online','${'A'.repeat(43)}',{})`);
  await pause(30);
  check(calls.length===beforeComplete,'Wrong callback origin/state/source cannot complete OAuth.');
+ ambiguousCompletion=true;
  await evaluate(`qa.message('https://app.phantomforce.online','${'A'.repeat(43)}')`);
  await settled();
- check(calls.at(-1).path.endsWith('/complete')&&await evaluate('qa.popup.closed'),
-   'Exact synthetic popup source/state relays once and closes.');
+ const completionRecovery=calls.slice(beforeComplete);
+ check(completionRecovery.map(call=>call.path.split('/').at(-1)).join(',')==='complete,project-calendar,complete'&&
+   JSON.stringify(completionRecovery[0].body)===JSON.stringify(completionRecovery[2].body),
+   'Ambiguous OAuth completion reads saved state and replays only the exact original completion once.');
+ check(await evaluate("qa.popup.closed&&!document.querySelector('[data-pc-error]').textContent&&document.querySelector('[data-pc-calendar-form] select option[value=synthetic-owned-calendar]')"),
+   'Saved Google connection clears the stale failure and exposes the owned calendar after recovery.');
  await evaluate(`document.querySelector('[name=calendarId]').value='synthetic-owned-calendar';document.querySelector('[data-pc-calendar-form]').requestSubmit()`);await settled();check(dto.state==='ready'&&dto.reservations.length===0,'Selecting calendar does not create booking');
  dto={...calendarFixture('ready'),state:'attention',version:7,
    pending:{attemptId:interruptedAttempt,phase:'exchanging',expiresAt:now+600000,includeTasks:true}};

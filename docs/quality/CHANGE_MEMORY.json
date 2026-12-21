@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "lastUpdated": "2026-12-16",
+  "lastUpdated": "2026-12-21",
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
@@ -975,6 +975,11 @@
           "file": "app/js/project-calendar.js",
           "pattern": "/events/create[\\s\\S]*/events/update",
           "description": "Ordinary event writes go through the selected Google calendar, with retained request IDs and event revisions."
+        },
+        {
+          "file": "app/js/project-calendar.js",
+          "pattern": "else if \\(\\!current\\.pending && current\\.connection\\)[\\s\\S]*const recovered = await client\\.complete\\(fields\\)[\\s\\S]*failure = ''",
+          "description": "An ambiguous Google sign-in completion is confirmed by replaying only its exact idempotent attempt before clearing the warning."
         },
         {
           "file": "server/src/connectors/project-calendar-client.ts",

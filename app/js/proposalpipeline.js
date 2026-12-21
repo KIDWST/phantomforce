@@ -1,5 +1,5 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261221-417";
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261221-417";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261221-418";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261221-418";
 
 const authHeaders = (json = false) => {
   const token = session.token();
