@@ -1,4 +1,4 @@
-import { validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261221-418";
+import { validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261221-422";
 
 const uuid = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 const nonProjectCategories = new Set(["transfer", "owner draw", "refund", "sales income", "service income"]);

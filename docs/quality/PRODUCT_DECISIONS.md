@@ -1,8 +1,15 @@
 # PhantomForce Product Decisions
 
-Last updated: 2026-07-19
+Last updated: 2026-12-21
 
 ## Active Principles
+
+- December 21, 2026: PhantomForce is the owner's private business-management
+  workspace, with ChicagoShots as the primary focus. It must not offer public
+  SaaS signup, free plans, or self-service customer accounts. ChicagoShots
+  clients use its public inquiry and booking flows; internal access remains
+  owner controlled. Generic storefront and commerce features remain available
+  to the owner's separate businesses when explicitly chosen.
 
 - October27,2026: Use local REA evidence to inform automatic production
   tradeoffs. Compare captured slice revisions inside the existing feed;

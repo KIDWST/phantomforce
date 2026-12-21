@@ -4635,7 +4635,7 @@
       "id": "websites-default-public-site-starter",
       "status": "active",
       "title": "PhantomForce's explicit public-site starter stays within PhantomForce",
-      "ownerDecision": "Website Studio in PhantomForce is for editing phantomforce.online first. Preserve that explicit starter and avoid the old Termina store starter. December 7 whole-app scope correction: other businesses must not inherit or automatically create the PhantomForce site, products or activity merely by opening Websites. Keep authored sites and historical drafts; offer business-specific draft/reference actions and require an explicit starter choice.",
+      "ownerDecision": "Website Studio in PhantomForce is for editing phantomforce.online first. Preserve that explicit starter and avoid the old Termina store starter. December 7 whole-app scope correction: other businesses must not inherit or automatically create the PhantomForce site, products or activity merely by opening Websites. December 21, 2026: PhantomForce is the owner's private business-management workspace, not a SaaS product. The official PhantomForce site starter must not offer public account signup, free plans, SaaS pricing, or customer checkout. ChicagoShots clients use its public inquiry and booking flows; business-specific commerce tools stay available for the owner's other companies.",
       "requiredPatterns": [
         {
           "file": "app/js/sitestudio.js",
@@ -4688,6 +4688,21 @@
           "file": "app/js/workspaces.js",
           "pattern": "Your terminal, organized\\. Your prompts, on tap\\.",
           "description": "Old Termina hero copy must not return."
+        },
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "Start free, then upgrade when PhantomForce is ready to run more of the business with you",
+          "description": "Rejected public SaaS signup offer for the private owner workspace."
+        },
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "name: \\\"Free Plan\\\"",
+          "description": "The PhantomForce starter must not create a customer plan product."
+        },
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "Account access is created in app\\.phantomforce\\.online after signup",
+          "description": "The PhantomForce site must not tell prospects that a customer account is created after signup."
         }
       ]
     },

@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 globalThis.localStorage = { getItem: () => null, setItem: () => {}, removeItem: () => {} };
 globalThis.window = { addEventListener: () => {} };
 
-const { baseSiteDraft, extractStoreProducts, applyWebsitePrompt, SITE_TEMPLATES, applySiteTemplate } = await import("../app/js/workspaces.js?v=test-workspace-site-builder");
+const { baseSiteDraft, extractStoreProducts, applyWebsitePrompt, SITE_TEMPLATES, applySiteTemplate, renderWebsitePreview } = await import("../app/js/workspaces.js?v=test-workspace-site-builder");
 const { compareSiteVersion, websiteReadiness } = await import("../app/js/sitestudio.js?v=test-workspace-site-builder");
 
 assert.ok(SITE_TEMPLATES.phantomforce, "site studio must ship with a PhantomForce public-site starter.");
@@ -12,14 +12,23 @@ assert.equal(SITE_TEMPLATES.termina, undefined, "the default website/store start
 
 const starter = baseSiteDraft("PhantomForce");
 assert.equal(applySiteTemplate(starter, "phantomforce"), true, "PhantomForce starter should apply.");
-assert.equal(starter.title, "PhantomForce — public site", "starter should identify the public PhantomForce site.");
+assert.equal(starter.title, "PhantomForce — private workspace", "starter should identify the private PhantomForce workspace.");
 assert.equal(starter.design.brand, "PhantomForce", "starter should use the PhantomForce brand.");
+assert.equal(starter.design.theme, "red", "private PhantomForce starter should use the accepted black and red theme.");
+assert.equal(starter.design.cta, "Sign in to PhantomForce", "the private site should point to owner sign-in, not customer signup.");
+assert.equal(starter.design.storeEnabled, false, "the private PhantomForce site must not enable storefront checkout by default.");
+assert.equal(starter.store.enabled, false, "applying the private PhantomForce starter must leave checkout disabled.");
+assert.equal(starter.catalog.length, 0, "the private PhantomForce starter must not create plans or setup products.");
+assert.ok(!starter.sections.some((section) => /^(pricing|store|checkout)$/i.test(section)), "the private PhantomForce site must not advertise pricing or customer checkout.");
+assert.match(starter.copy.faq, /my private command center/i, "the site should describe the owner-run purpose.");
+assert.match(starter.copy.faq, /they do not need a PhantomForce account/i, "business clients should not be told to sign up for PhantomForce.");
+const privatePreview = renderWebsitePreview(starter, starter.catalog);
+assert.match(privatePreview, /Sign in to PhantomForce/, "the private preview should offer owner sign-in.");
+assert.doesNotMatch(privatePreview, /site-cart-button|site-preview-products/, "the private preview must not show a cart or customer storefront.");
 assert.equal(starter.design.existingUrl, "phantomforce.online", "starter should be anchored to phantomforce.online.");
 assert.equal(starter.design.sourceKind, "phantomforce_public_source", "starter must identify the real public-site source instead of a generated mock.");
 assert.deepEqual(starter.design.sourceFiles, ["/index.html", "/void.css", "/void.js"], "starter must point at the real public website source files.");
-assert.equal(starter.store.checkoutMode, "test", "public site starter must still use test checkout until payments are connected.");
-assert.ok(starter.sections.includes("Media Lab"), "public site starter should include real product sections.");
-assert.ok(starter.catalog.some((product) => product.name === "Free Plan" && product.price === 0), "free plan should be visible in the public-site catalog.");
+assert.ok(starter.sections.includes("ChicagoShots"), "the private site should explain the primary ChicagoShots workspace.");
 
 const parsed = extractStoreProducts("Make a store and add setup sprint for $1,500 and include monthly care for $300/mo.");
 assert.equal(parsed.length, 2, "valid one-time and monthly products should parse.");
@@ -42,49 +51,47 @@ assert.equal(site.sections.filter((section) => /^(store|products)$/i.test(sectio
 assert.equal(site.sections.filter((section) => /^checkout$/i.test(section)).length, 1, "checkout section should not duplicate.");
 assert.equal(site.design.storeEnabled, true, "store prompts should enable the storefront.");
 
-const phantomForce = baseSiteDraft("PhantomForce");
-const brief = "Build the official PhantomForce website and store at phantomforce.online for an AI business operating system. Use a premium black and neon green design. Include Home, Services, How it works, Pricing, Store, About, FAQ, Contact, Privacy, Refunds, and Checkout. Add Starter Setup Sprint for $750, Core Setup Sprint for $1,500, Pro Setup Sprint for $2,500, and Operator Support for $775 per month. Include a cart, checkout, booking call to action, proof, mobile layout, and AI-assisted human-approved language.";
-applyWebsitePrompt(phantomForce, brief);
+const chicagoShotsSite = baseSiteDraft("ChicagoShots");
+const brief = "Build the ChicagoShots photo and video services website at chicagoshots.com for teams and events. Use a premium black and red design. Include Home, Services, How it works, Pricing, Store, About, FAQ, Contact, Privacy, Refunds, and Checkout. Add Game day coverage for $750, Season highlight package for $1,500, and monthly social recap for $300 per month. Include a cart, checkout, booking call to action, proof, mobile layout, and AI-assisted human-approved language.";
+applyWebsitePrompt(chicagoShotsSite, brief);
 assert.deepEqual(
-  phantomForce.sections,
+  chicagoShotsSite.sections,
   ["Home", "Services", "How it works", "Pricing", "Store", "About", "FAQ", "Contact", "Privacy", "Refunds", "Checkout"],
   "natural-language section order must be preserved."
 );
 for (const expected of [
-  ["Free Plan", 0, "monthly"],
-  ["Starter Setup Sprint", 750, "one_time"],
-  ["Core Setup Sprint", 1500, "one_time"],
-  ["Pro Setup Sprint", 2500, "one_time"],
-  ["Operator Support", 775, "monthly"],
+  ["Game day coverage", 750, "one_time"],
+  ["Season highlight package", 1500, "one_time"],
+  ["monthly social recap", 300, "monthly"],
 ]) {
   assert.ok(
-    phantomForce.catalog.some((product) => product.name === expected[0] && product.price === expected[1] && product.cadence === expected[2]),
+    chicagoShotsSite.catalog.some((product) => product.name === expected[0] && product.price === expected[1] && product.cadence === expected[2]),
     `${expected[0]} should exist with the exact price and cadence.`
   );
 }
-assert.equal(phantomForce.design.cta, "Book a call", "booking intent should become the primary CTA.");
-assert.equal(phantomForce.design.existingUrl, "phantomforce.online", "official PhantomForce prompts should keep the real public domain.");
-assert.equal(phantomForce.store.checkoutMode, "test", "checkout must remain explicit test mode until payments are connected.");
-assert.equal(phantomForce.store.paymentsConnected, false, "the builder must never imply a payment connection.");
+assert.equal(chicagoShotsSite.design.cta, "Book a call", "booking intent should become the primary CTA.");
+assert.equal(chicagoShotsSite.design.theme, "red", "the requested black and red site theme should be retained.");
+assert.equal(chicagoShotsSite.store.checkoutMode, "test", "checkout must remain explicit test mode until payments are connected.");
+assert.equal(chicagoShotsSite.store.paymentsConnected, false, "the builder must never imply a payment connection.");
 
-phantomForce.history = [{
+chicagoShotsSite.history = [{
   at: new Date().toISOString(),
   label: "before headline",
   data: {
-    title: phantomForce.title,
-    kind: phantomForce.kind,
-    sections: [...phantomForce.sections],
-    design: { ...phantomForce.design, headline: "Old headline" },
-    catalog: structuredClone(phantomForce.catalog),
-    store: structuredClone(phantomForce.store),
+    title: chicagoShotsSite.title,
+    kind: chicagoShotsSite.kind,
+    sections: [...chicagoShotsSite.sections],
+    design: { ...chicagoShotsSite.design, headline: "Old headline" },
+    catalog: structuredClone(chicagoShotsSite.catalog),
+    store: structuredClone(chicagoShotsSite.store),
     copy: {},
-    domain: phantomForce.domain || "",
-    url: phantomForce.url || "",
+    domain: chicagoShotsSite.domain || "",
+    url: chicagoShotsSite.url || "",
   },
 }];
-const versionDiff = compareSiteVersion(phantomForce, 0);
+const versionDiff = compareSiteVersion(chicagoShotsSite, 0);
 assert.ok(versionDiff.some((change) => change.label === "Headline"), "version compare must expose changed headline content.");
-const ready = websiteReadiness(phantomForce, true);
+const ready = websiteReadiness(chicagoShotsSite, true);
 assert.equal(ready.total, 7, "readiness must evaluate the complete launch checklist.");
 assert.ok(ready.checks.some((check) => check.id === "history" && check.pass), "saved recovery points must count toward readiness.");
 

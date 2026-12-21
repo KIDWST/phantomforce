@@ -10,7 +10,7 @@ import {
   addMemory, toggleMemoryRemember, forgetMemory, forgetChatHistory, memoryStats, memoryRetention, chatHistoryStats, chatHistoryRetention,
   session, currentTenantId,
   workspaceStorageGetItem, workspaceStorageSetItem,
-} from "./store.js?v=phantom-live-20261221-418";
+} from "./store.js?v=phantom-live-20261221-422";
 import {
   isDatabaseSession, canManageActiveOrg, fetchServerApprovals, fetchOrgRuns, decideServerRun,
   activeOrgId,
@@ -19,20 +19,20 @@ import {
   previewChicagoShotsCrmImport, applyChicagoShotsCrmImport,
   captureOrgCrmScope, isOrgCrmScopeCurrent, assertOrgCrmScope,
   proposeWorkGraphAction, fetchWorkGraphActions,
-} from "./orgs.js?v=phantom-live-20261221-418";
+} from "./orgs.js?v=phantom-live-20261221-422";
 import {
   proposalServerAvailable, loadProposals, createChicagoShotsQuoteClient,
   createProposal as createServerProposal,
   updateProposal as updateServerProposal,
   deleteProposal as deleteServerProposal,
-} from "./proposalpipeline.js?v=phantom-live-20261221-418";
-import { mountChicagoShotsQuotes } from "./chicagoshots-quotes.js?v=phantom-live-20261221-418";
+} from "./proposalpipeline.js?v=phantom-live-20261221-422";
+import { mountChicagoShotsQuotes } from "./chicagoshots-quotes.js?v=phantom-live-20261221-422";
 import {
   approvalServerAvailable, loadWorkspaceApprovals,
   createWorkspaceApproval as createServerWorkspaceApproval,
   decideWorkspaceApproval as decideServerWorkspaceApproval,
   deleteWorkspaceApproval as deleteServerWorkspaceApproval,
-} from "./approvalpipeline.js?v=phantom-live-20261221-418";
+} from "./approvalpipeline.js?v=phantom-live-20261221-422";
 import {
   financeServerAvailable, loadFinanceLedger, loadInvoices,
   createFinanceTransaction as createServerFinanceTransaction,
@@ -44,30 +44,30 @@ import {
   financeReceiptAttachmentView, validateFinanceReceiptFile, encodeFinanceReceiptFile, readFinanceReceiptFile,
   readInvoiceOriginalFile, saveInvoiceOriginalOnServer, importCustomerInvoiceOnServer,
   financeContentKey, financeReceiptLink, createInvoiceOnServer, updateInvoiceDraftOnServer, recordInvoiceIssuedOnServer, voidInvoiceOnServer,
-} from "./financeledger.js?v=phantom-live-20261221-418";
-import { financeExpenseForm, validateFinanceExpense, expenseProjectChoices, expenseProjectView } from "./finance-expense.js?v=phantom-live-20261221-418";
+} from "./financeledger.js?v=phantom-live-20261221-422";
+import { financeExpenseForm, validateFinanceExpense, expenseProjectChoices, expenseProjectView } from "./finance-expense.js?v=phantom-live-20261221-422";
 import {
   canEditExpenseProject, canLinkExpenseProject, canSaveExpenseProjectLink, expenseProjectLinkMarkup, expenseProjectLinkOptions,
   projectLinkRevision,
-} from "./finance-expense-link.js?v=phantom-live-20261221-418";
-import { planAccountingExport } from "./accounting-export.js?v=phantom-live-20261221-418";
-import { openAccountingExportDialog } from "./accounting-export-dialog.js?v=phantom-live-20261221-418";
-import { buildStoredZip } from "./zip-store.js?v=phantom-live-20261221-418";
-import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261221-418";
-import { mountInvoiceEmailDraft } from "./invoice-email-draft.js?v=phantom-live-20261221-418";
-import { canMatchInvoicePayment, invoicePaymentMatchView, invoicePaymentViews, openInvoiceReceivables, overdueInvoiceBalances, readInvoicePaymentReceiptPreview, RECEIVABLE_AGE_BANDS, renderInvoicePayments, renderInvoicePaymentControl, validateInvoicePaymentDraft, verifiedPaidInvoiceIds } from "./invoice-payments.js?v=phantom-live-20261221-418";
-import { canRecordHistoricalInvoiceIssuance, canRecordInvoiceIssuance, invoiceStatusLabel, invoiceIssuanceToday, validInvoiceIssuedOn, renderInvoiceIssuance } from "./invoice-issuance.js?v=phantom-live-20261221-418";
-import { checkedDocumentInvoiceReview, mountInvoiceComposer } from "./invoice-composer.js?v=phantom-live-20261221-418";
-import { invoiceOriginalNumber, normalizeInvoiceOriginalNumber } from "./invoice-original-number.js?v=phantom-live-20261221-418";
-import { canVoidSavedInvoice, invoiceVoidAction, renderInvoiceVoidForm, validInvoiceVoidReason, validInvoiceVoidedOn, invoiceVoidHistory } from "./invoice-void.js?v=phantom-live-20261221-418";
-import { renderProjectInvoiceHandoff } from "./project-invoice-handoff.js?v=phantom-live-20261221-418";
-import { mountInvoiceProjectLink } from "./invoice-project-link.js?v=phantom-live-20261221-418";
-import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261221-418";
-import { clientBusinessHistoryView, renderClientBusinessHistory, validClientProjectTargetDate } from "./client-business-history.js?v=phantom-live-20261221-418";
-import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261221-418";
-import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261221-418";
-import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261221-418";
-import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261221-418";
+} from "./finance-expense-link.js?v=phantom-live-20261221-422";
+import { planAccountingExport } from "./accounting-export.js?v=phantom-live-20261221-422";
+import { openAccountingExportDialog } from "./accounting-export-dialog.js?v=phantom-live-20261221-422";
+import { buildStoredZip } from "./zip-store.js?v=phantom-live-20261221-422";
+import { openInvoicePrintable } from "./invoices.js?v=phantom-live-20261221-422";
+import { mountInvoiceEmailDraft } from "./invoice-email-draft.js?v=phantom-live-20261221-422";
+import { canMatchInvoicePayment, invoicePaymentMatchView, invoicePaymentViews, openInvoiceReceivables, overdueInvoiceBalances, readInvoicePaymentReceiptPreview, RECEIVABLE_AGE_BANDS, renderInvoicePayments, renderInvoicePaymentControl, validateInvoicePaymentDraft, verifiedPaidInvoiceIds } from "./invoice-payments.js?v=phantom-live-20261221-422";
+import { canRecordHistoricalInvoiceIssuance, canRecordInvoiceIssuance, invoiceStatusLabel, invoiceIssuanceToday, validInvoiceIssuedOn, renderInvoiceIssuance } from "./invoice-issuance.js?v=phantom-live-20261221-422";
+import { checkedDocumentInvoiceReview, mountInvoiceComposer } from "./invoice-composer.js?v=phantom-live-20261221-422";
+import { invoiceOriginalNumber, normalizeInvoiceOriginalNumber } from "./invoice-original-number.js?v=phantom-live-20261221-422";
+import { canVoidSavedInvoice, invoiceVoidAction, renderInvoiceVoidForm, validInvoiceVoidReason, validInvoiceVoidedOn, invoiceVoidHistory } from "./invoice-void.js?v=phantom-live-20261221-422";
+import { renderProjectInvoiceHandoff } from "./project-invoice-handoff.js?v=phantom-live-20261221-422";
+import { mountInvoiceProjectLink } from "./invoice-project-link.js?v=phantom-live-20261221-422";
+import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261221-422";
+import { clientBusinessHistoryView, renderClientBusinessHistory, validClientProjectTargetDate } from "./client-business-history.js?v=phantom-live-20261221-422";
+import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261221-422";
+import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261221-422";
+import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261221-422";
+import { cashFlowMarkup, financePrompt, projectFinanceOverview } from "./finance-overview.js?v=phantom-live-20261221-422";
 
 export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 const title = (s) => String(s || "").replace(/\b\w/g, (c) => c.toUpperCase());
@@ -2657,24 +2657,24 @@ export function cadenceSuffix(cadence) {
 
 /* ---------------- public site starters ----------------
    Real, ready-to-edit site presets the prompt flow can drop in whole. This
-   studio is for PhantomForce first: the default starter is the public
-   phantomforce.online site, with test checkout until payments are connected. */
+   studio is for PhantomForce first: the default starter matches the public
+   phantomforce.online private workspace page. */
 export const SITE_TEMPLATES = {
   phantomforce: {
     id: "phantomforce",
     label: "PhantomForce public site",
-    title: "PhantomForce — public site",
-    kind: "Store",
-    sections: ["Home", "Platform", "Media Lab", "Websites", "Analytics", "PhantomPlay", "Pricing", "Store", "FAQ", "Contact", "Privacy", "Refunds", "Checkout"],
+    title: "PhantomForce — private workspace",
+    kind: "Website",
+    sections: ["Home", "Platform", "ChicagoShots", "Calendar", "Analytics", "FAQ", "Contact", "Privacy"],
     design: {
       brand: "PhantomForce",
-      headline: "Run your business with a phantom workforce.",
-      subhead: "Leads, content, websites, media, analytics, approvals, and delivery in one private command center.",
-      offer: "Start free, then upgrade when PhantomForce is ready to run more of the business with you.",
-      cta: "Start free",
-      theme: "neon",
+      headline: "A private command center for my businesses.",
+      subhead: "Keep ChicagoShots clients, projects, calendar, receipts, and social performance connected.",
+      offer: "Owner operated tools for real work across the businesses I manage.",
+      cta: "Sign in to PhantomForce",
+      theme: "red",
       style: "product",
-      storeEnabled: true,
+      storeEnabled: false,
       existingUrl: "phantomforce.online",
       sourceKind: "phantomforce_public_source",
       sourceRoot: "/",
@@ -2682,70 +2682,31 @@ export const SITE_TEMPLATES = {
     },
     copy: {
       platform: [
-        "PhantomForce gives each business one operating layer: intake, memory, client work, approvals, automation, and delivery stay connected instead of scattered across tools.",
-        "Every action is approval-gated where it matters. Phantom can draft, organize, review, and prepare work without silently publishing, charging, or changing anything risky.",
+        "PhantomForce is the private operating layer for the businesses I manage. ChicagoShots is the main workspace for clients, projects, production, delivery, and money records.",
+        "Business records stay organized by company and connected to the actual client, job, invoice, payment, receipt, calendar event, and social result.",
       ].join("\n"),
-      "media lab": [
-        "Generate images, videos, and voice assets from the same workspace where the campaign will be edited and published.",
-        "Long-running media jobs move into Pending, finished assets land in Media Pool, and the editor keeps the customer creating instead of staring at a loading screen.",
+      chicagoshots: [
+        "Manage ChicagoShots clients, completed work, deliverables, invoices, payments, and receipts from one owner workspace.",
+        "Client inquiries lead into real projects, then stay linked to delivery and accounting records as the work is completed.",
       ].join("\n"),
-      websites: [
-        "Describe the site once, then keep refining the live draft from the same prompt-driven editor.",
-        "PhantomForce keeps store products, checkout proof, public copy, and publishing approvals together so the site can keep improving without a second CMS.",
+      calendar: [
+        "Open and edit the selected Google calendar from PhantomForce. Calendar changes sync through the connected Google account.",
+        "Show the last verified sync and connection health without filling the calendar with setup panels.",
       ].join("\n"),
       analytics: [
-        "Connect social and web channels once, then let PhantomForce summarize what is working, what changed, and where attention is leaking.",
-        "The analytics view is built to become a combined command center, not a pile of disconnected platform screenshots.",
-      ].join("\n"),
-      phantomplay: [
-        "PhantomPlay gives the team a real break without leaving the workspace. Built-in games save progress, work offline, and stay separate from business execution.",
-        "The public site can show PhantomPlay as part of the product story while the app controls what modules each customer sees.",
-      ].join("\n"),
-      pricing: [
-        "Free Plan — see what PhantomForce looks like before committing.",
-        "Launch Sprint — hands-on setup for a serious first workspace.",
-        "Operator Support — monthly help keeping the system sharp, connected, and improving.",
+        "Show real saved ChicagoShots project outcomes, website activity, and connected Metricool results together.",
+        "Missing or stale source data stays visible as unavailable instead of becoming a made up number.",
       ].join("\n"),
       faq: [
-        "Can I try it first?",
-        "Yes. The public site keeps the free plan visible so new customers can see the product before choosing a paid path.",
-        "Does PhantomForce replace my team?",
-        "No. It gives the business a smarter operating layer so people spend less time hunting, copying, waiting, and repeating.",
-        "Can it publish or charge without approval?",
-        "No. Risky actions stay approval-gated by design.",
-        "Is this the same site editor used for phantomforce.online?",
-        "Yes. Site Studio is anchored to the real phantomforce.online source files and uses the starter copy only as editable business context.",
+        "Who uses PhantomForce?",
+        "PhantomForce is my private command center for the businesses I manage.",
+        "Can a client sign up for PhantomForce?",
+        "No. ChicagoShots clients use the public inquiry and booking flows; they do not need a PhantomForce account.",
+        "How is access managed?",
+        "Owner access is private and controlled by the owner.",
       ].join("\n"),
     },
-    products: [
-      {
-        name: "Free Plan",
-        price: 0,
-        cadence: "monthly",
-        type: "digital",
-        desc: "Explore PhantomForce with a lightweight workspace before choosing a paid plan.",
-        delivery_url: "",
-        delivery_note: "Account access is created in app.phantomforce.online after signup.",
-      },
-      {
-        name: "Launch Sprint",
-        price: 750,
-        cadence: "one_time",
-        type: "digital",
-        desc: "Guided first setup for brand identity, workspace structure, modules, and launch-ready workflows.",
-        delivery_url: "",
-        delivery_note: "Delivery is scheduled after intake. PhantomForce support coordinates onboarding by email.",
-      },
-      {
-        name: "Operator Support",
-        price: 775,
-        cadence: "monthly",
-        type: "digital",
-        desc: "Monthly support to keep automations, content, analytics, websites, and delivery improving.",
-        delivery_url: "",
-        delivery_note: "Support access is confirmed after checkout and handled through the customer workspace.",
-      },
-    ],
+    products: [],
   },
 };
 
@@ -2765,7 +2726,7 @@ export function applySiteTemplate(site, templateId) {
     ...product,
   }));
   ensureSiteStore(site);
-  site.store.enabled = true;
+  site.store.enabled = Boolean(template.design.storeEnabled);
   site.templateId = template.id;
   site.updated = new Date().toISOString();
   return true;
@@ -6123,7 +6084,7 @@ function renderMoney(el, rerender, { expenseReview = false, projectExpenseDraft,
     let documentReview = null;
     if (mediaType === "application/pdf") {
       try {
-        const { analyzeFile } = await import("./docanalyzer.js?v=phantom-live-20261221-418");
+        const { analyzeFile } = await import("./docanalyzer.js?v=phantom-live-20261221-422");
         const analysis = await analyzeFile(file);
         const parsed = analysis.documentInvoiceReview;
         if (parsed) documentReview = checkedDocumentInvoiceReview({ ...parsed, notes: "" });
@@ -7559,7 +7520,7 @@ function renderMemory(el, rerender) {
       if (!brainPanel.open || brainPanel.dataset.mounted) return;
       brainPanel.dataset.mounted = "1";
       const mount = brainPanel.querySelector("[data-memory-brain-mount]");
-      import("./brain.js?v=phantom-live-20261221-418")
+      import("./brain.js?v=phantom-live-20261221-422")
         .then((mod) => { if (mount && mount.isConnected) mod.renderPhantomBrain(mount); })
         .catch(() => { if (mount) mount.innerHTML = `<p class="ws-note">The brain panel could not load. Check that the backend on the admin PC is running, then reopen this section.</p>`; });
     });
