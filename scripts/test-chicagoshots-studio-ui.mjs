@@ -104,8 +104,12 @@ const escapedCampaignMarkup = paidCampaignsMarkup([{ name: "<img src=x onerror=a
 assert.match(escapedCampaignMarkup, /&lt;img src=x onerror=alert\(1\)&gt;/u);
 assert.match(escapedCampaignMarkup, /Instagram · &lt;img&gt;/u);
 assert.doesNotMatch(escapedCampaignMarkup, /<img/u, "Campaign labels are escaped before rendering.");
-const escapedUnlinkedCampaignMarkup = unlinkedCampaignTagsMarkup([{ tag: "<img src=x>", requests: 1, matchingPlans: 0 }]);
+const escapedUnlinkedCampaignMarkup = unlinkedCampaignTagsMarkup([{ tag: "<img src=x>", requests: 1, matchingPlans: 0,
+  paidJobs: 1, amountsByCurrency: [{ currency: "USD", totalMinor: 500 }],
+  paidPosts: [{ source: "email", content: "newsletter-01", jobs: 1, amountsByCurrency: [{ currency: "USD", totalMinor: 500 }] }] }]);
 assert.match(escapedUnlinkedCampaignMarkup, /data-cs-use-campaign-tag="&lt;img src=x&gt;"/u);
+assert.match(escapedUnlinkedCampaignMarkup, /1 fully paid job/u);
+assert.match(escapedUnlinkedCampaignMarkup, /Email · newsletter-01: 1 job/u);
 assert.doesNotMatch(escapedUnlinkedCampaignMarkup, /<img/u, "Unlinked campaign tags are escaped before rendering.");
 const paidTo = "2026-12-18";
 const paidFrom = new Date(Date.parse(`${paidTo}T00:00:00Z`) - 89 * 86_400_000).toISOString().slice(0, 10);
@@ -121,11 +125,14 @@ const verifiedPaidReport = {
     { source: "email", content: null, jobs: 1, amountsByCurrency: [{ currency: "USD", totalMinor: 2500 }] },
     { source: "instagram", content: "gq-reel-01", jobs: 1, amountsByCurrency: [{ currency: "USD", totalMinor: 10000 }] },
   ] }],
-  unlinkedCampaignTags: [],
+  unlinkedCampaignTags: [{ tag: "unmatched-email-tag", requests: 1, matchingPlans: 0, paidJobs: 1,
+    amountsByCurrency: [{ currency: "USD", totalMinor: 2500 }],
+    paidPosts: [{ source: "email", content: "email-followup-01", jobs: 1, amountsByCurrency: [{ currency: "USD", totalMinor: 2500 }] }] }],
 };
 const checkedPaidOutcomes = checkedStudioPaidCampaignOutcomes(verifiedPaidReport, [
   { id: "saved-campaign", provenance: "saved_plan" },
 ]);
+assert.ok(checkedPaidOutcomes, "A valid paid job under an unmatched campaign tag remains a valid outcomes report.");
 assert.deepEqual({ jobsByCampaign: { ...checkedPaidOutcomes.jobsByCampaign }, amountsByCampaign: { ...checkedPaidOutcomes.amountsByCampaign }, channelsByCampaign: { ...checkedPaidOutcomes.channelsByCampaign }, postsByCampaign: { ...checkedPaidOutcomes.postsByCampaign } },
   { jobsByCampaign: { "saved-campaign": 2 }, amountsByCampaign: { "saved-campaign": [{ currency: "USD", totalMinor: 12500 }] }, channelsByCampaign: { "saved-campaign": verifiedPaidReport.paidCampaigns[0].paidChannels }, postsByCampaign: { "saved-campaign": verifiedPaidReport.paidCampaigns[0].paidPosts } }, "Only verified paid jobs, invoice values, tracked channels, and exact post labels matched to current saved campaign IDs enter Studio.");
 assert.equal(checkedStudioPaidCampaignOutcomes({ ...verifiedPaidReport, paidCampaigns: null }, [

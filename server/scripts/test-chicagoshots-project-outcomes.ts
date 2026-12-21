@@ -247,7 +247,8 @@ try {
     await paidRequest("https://chicagoshots.com/private-unknown-landing",
       { campaignTag: campaign.attributionTag, utmCampaign: "conflicting-campaign" });
     await paidRequest("https://www.chicagoshots.com/sports/basketball-coverage/", { utmCampaign: campaign.attributionTag, utmSource: "facebook" }, "CAD");
-    await paidRequest("https://www.chicagoshots.com/sports/basketball-coverage/", { utmCampaign: "cs-wedding-2026-09-26" });
+    await paidRequest("https://www.chicagoshots.com/sports/basketball-coverage/",
+      { utmCampaign: "cs-wedding-2026-09-26", utmSource: "email", utmContent: "cs-wedding-discovery-email" });
     await requests.submit({
       idempotencyKey: "sample-" + randomUUID(), formId: form.formId, formVersion: form.version, formDigest: form.digest,
       answers: { project_type: "Sports or athlete", project_brief: "PRIVATE_NEW_REQUEST_BRIEF", name: "PRIVATE_NEW_REQUEST_NAME",
@@ -277,9 +278,12 @@ try {
       { source: "no-linked-request", jobs: 1 },
     ]);
     assert.deepEqual(tagged.json().unlinkedCampaignTags, [
-      { tag: "cs-wedding-2026-09-26", requests: 1, matchingPlans: 0 },
-      { tag: "fvpd-winter-basketball", requests: 1, matchingPlans: 0 },
-    ], "Recent request tags without one exact saved campaign stay visible for the owner to connect.");
+      { tag: "cs-wedding-2026-09-26", requests: 1, matchingPlans: 0, paidJobs: 1,
+        amountsByCurrency: [{ currency: "USD", totalMinor: 500 }],
+        paidPosts: [{ source: "email", content: "cs-wedding-discovery-email", jobs: 1,
+          amountsByCurrency: [{ currency: "USD", totalMinor: 500 }] }] },
+      { tag: "fvpd-winter-basketball", requests: 1, matchingPlans: 0, paidJobs: 0, amountsByCurrency: null, paidPosts: [] },
+    ], "Unmatched request tags retain exact fully-paid job, invoice, source, and post-label evidence separately from saved campaigns.");
     assert.doesNotMatch(tagged.body, /PRIVATE_|fixture-actor|private@fixture|private-unknown-landing|https:\/\//u);
     assert.ok(!tagged.body.includes(linked.id) && !tagged.body.includes(linked.projectRequestSource!.submissionId));
 
@@ -321,7 +325,7 @@ try {
     conflicted.records.find((record: { id: string }) => record.id === linked.id).projectRequestSource.contentHash = "0".repeat(64);
     await writeFile(projectsPath, JSON.stringify(conflicted));
     const mismatch = (await scopedReport()).json();
-    assert.deepEqual(mismatch.paidWork, { jobs: 5, repeatClients: 0 });
+    assert.deepEqual(mismatch.paidWork, { jobs: 6, repeatClients: 0 });
     assert.equal(mismatch.paidRequestSources, null);
     assert.equal(mismatch.paidCampaigns, null);
     await Promise.all(files.map((file, i) => writeFile(file, before[i])));

@@ -25,7 +25,21 @@ type PaidInvoiceTotal = { currency: string; totalMinor: number };
 type PaidCampaignChannel = { source: string; jobs: number; amountsByCurrency: PaidInvoiceTotal[] | null };
 type PaidCampaignPost = { source: string; content: string | null; jobs: number; amountsByCurrency: PaidInvoiceTotal[] | null };
 type PaidCampaign = { campaignId: string; name: string; jobs: number; amountsByCurrency: PaidInvoiceTotal[] | null; paidChannels: PaidCampaignChannel[]; paidPosts: PaidCampaignPost[] | null };
-type UnlinkedCampaignTag = { tag: string; requests: number; matchingPlans: number };
+type UnlinkedCampaignTag = {
+  tag: string;
+  requests: number;
+  matchingPlans: number;
+  paidJobs: number;
+  amountsByCurrency: PaidInvoiceTotal[] | null;
+  paidPosts: PaidCampaignPost[] | null;
+};
+type PaidTagAccumulator = {
+  jobs: number;
+  amounts: Map<string, number>;
+  amountsAvailable: boolean;
+  posts: Map<string, { source: string; content: string | null; jobs: number; amounts: Map<string, number>; amountsAvailable: boolean }>;
+  postsAvailable: boolean;
+};
 type InvoicePayments = ReturnType<typeof invoicePayments>;
 const trackedCampaignSources = new Set(["email", "instagram", "tiktok", "youtube", "facebook", "linkedin", "podcast", "website"]);
 const createdAt = z.string().datetime({ offset: true });
@@ -299,6 +313,7 @@ async function preparePaidRequestSources(actor: ProjectBookingActor, projects: r
   const campaignChannels = new Map<string, Map<string, { jobs: number; amounts: Map<string, number>; amountsAvailable: boolean }>>();
   const campaignPosts = new Map<string, Map<string, { source: string; content: string | null; jobs: number; amounts: Map<string, number>; amountsAvailable: boolean }>>();
   const campaignPostsAvailable = new Set<string>();
+  const unlinkedPaidTags = new Map<string, PaidTagAccumulator>();
   const addCount = (source: string) => counts.set(source, (counts.get(source) ?? 0) + 1);
   const linked = projects.flatMap(project => {
     if (project.projectRequestSource) return [{ project, binding: project.projectRequestSource }];
@@ -348,9 +363,46 @@ async function preparePaidRequestSources(actor: ProjectBookingActor, projects: r
         const utmCampaign = row.attribution.utmCampaign.trim();
         if (campaignTag && utmCampaign && campaignTag !== utmCampaign) continue;
         const exactTag = campaignTag || utmCampaign;
-        if (!exactTag) continue;
+        if (!exactTag || !reportableCampaignToken(exactTag)) continue;
         const matches = campaignsByTag.get(exactTag);
-        if (matches?.length !== 1) continue;
+        if (matches?.length !== 1) {
+          const rawSource = row.attribution.utmSource.trim().toLowerCase();
+          const source = trackedCampaignSources.has(rawSource) ? rawSource : rawSource ? "other" : "unattributed";
+          const rawContent = row.attribution.utmContent?.trim() ?? "";
+          const content = /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u.test(rawContent) ? rawContent : null;
+          const tagTotals = unlinkedPaidTags.get(exactTag) ?? {
+            jobs: 0, amounts: new Map<string, number>(), amountsAvailable: true,
+            posts: new Map(), postsAvailable: true,
+          };
+          tagTotals.jobs += 1;
+          const postKey = JSON.stringify([source, content]);
+          const postRow = tagTotals.posts.get(postKey) ?? { source, content, jobs: 0, amounts: new Map<string, number>(), amountsAvailable: true };
+          postRow.jobs += 1;
+          tagTotals.posts.set(postKey, postRow);
+          if (tagTotals.posts.size > 100) tagTotals.postsAvailable = false;
+          const projectTotals = paidInvoiceTotalsByProject.get(project.id);
+          if (!projectTotals?.length) {
+            tagTotals.amountsAvailable = false;
+            postRow.amountsAvailable = false;
+          } else for (const total of projectTotals) {
+            if (!/^[A-Z]{3}$/u.test(total.currency) || !Number.isSafeInteger(total.totalMinor) || total.totalMinor <= 0) {
+              tagTotals.amountsAvailable = false;
+              postRow.amountsAvailable = false;
+              break;
+            }
+            const totalSum = (tagTotals.amounts.get(total.currency) ?? 0) + total.totalMinor;
+            const postSum = (postRow.amounts.get(total.currency) ?? 0) + total.totalMinor;
+            if (!Number.isSafeInteger(totalSum) || !Number.isSafeInteger(postSum)) {
+              tagTotals.amountsAvailable = false;
+              postRow.amountsAvailable = false;
+              break;
+            }
+            tagTotals.amounts.set(total.currency, totalSum);
+            postRow.amounts.set(total.currency, postSum);
+          }
+          unlinkedPaidTags.set(exactTag, tagTotals);
+          continue;
+        }
         const campaign = matches[0]!;
         const count = campaignCounts.get(campaign.id) ?? { campaignId: campaign.id, name: campaign.name, jobs: 0, amountsByCurrency: null, paidChannels: [], paidPosts: null };
         count.jobs += 1;
@@ -434,10 +486,32 @@ async function preparePaidRequestSources(actor: ProjectBookingActor, projects: r
         : null,
     })).sort((left, right) => left.name.localeCompare(right.name) || left.campaignId.localeCompare(right.campaignId))
     : linked.length ? null : [];
-  const unlinkedCampaignTags: UnlinkedCampaignTag[] | null = campaignEvidence
-    ? [...tagCounts].map(([tag, requests]) => ({ tag, requests, matchingPlans: campaignsByTag.get(tag)?.length ?? 0 }))
-      .filter(row => row.matchingPlans !== 1)
-      .sort((left, right) => right.requests - left.requests || left.tag.localeCompare(right.tag))
+  const unlinkedCampaignTags: UnlinkedCampaignTag[] | null = campaignEvidence && unlinkedPaidTags.size <= 100
+    ? [...new Set([...tagCounts.keys(), ...unlinkedPaidTags.keys()])].map(tag => {
+      const paid = unlinkedPaidTags.get(tag);
+      return {
+        tag,
+        requests: tagCounts.get(tag) ?? 0,
+        matchingPlans: campaignsByTag.get(tag)?.length ?? 0,
+        paidJobs: paid?.jobs ?? 0,
+        amountsByCurrency: paid?.amountsAvailable && paid.amounts.size
+          ? [...paid.amounts.entries()].map(([currency, totalMinor]) => ({ currency, totalMinor }))
+            .sort((left, right) => left.currency.localeCompare(right.currency))
+          : null,
+        paidPosts: !paid ? [] : paid.postsAvailable
+          ? [...paid.posts.values()].map(group => ({
+            source: group.source,
+            content: group.content,
+            jobs: group.jobs,
+            amountsByCurrency: group.amountsAvailable && group.amounts.size
+              ? [...group.amounts.entries()].map(([currency, totalMinor]) => ({ currency, totalMinor }))
+                .sort((left, right) => left.currency.localeCompare(right.currency))
+              : null,
+          })).sort((left, right) => left.source.localeCompare(right.source) || (left.content ?? "").localeCompare(right.content ?? ""))
+          : null,
+      };
+    }).filter(row => row.matchingPlans !== 1)
+      .sort((left, right) => right.paidJobs - left.paidJobs || right.requests - left.requests || left.tag.localeCompare(right.tag))
       .slice(0, 100)
     : null;
   return {

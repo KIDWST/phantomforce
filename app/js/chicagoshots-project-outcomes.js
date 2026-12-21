@@ -180,13 +180,31 @@ function checkedReport(raw, days) {
     for (const item of raw.unlinkedCampaignTags) {
       if (typeof item?.tag !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._/#~ -]{0,179}$/u.test(item.tag) ||
           (!/[._/#~-]/u.test(item.tag) && !/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u.test(item.tag)) ||
-          seenTags.has(item.tag) || !validCount(item.requests) || item.requests === 0 ||
-          !validCount(item.matchingPlans) || item.matchingPlans === 1) throw invalid();
+          seenTags.has(item.tag) || !validCount(item.requests) ||
+          !validCount(item.matchingPlans) || item.matchingPlans === 1 || !validCount(item.paidJobs) ||
+          item.paidJobs > (paidWork?.jobs ?? 0) || (item.paidJobs > 0 && !paidWork) ||
+          (item.requests === 0 && item.paidJobs === 0)) throw invalid();
       seenTags.add(item.tag);
       totalRequests += item.requests;
       if (totalRequests > 1000) throw invalid();
-      rows.push({ tag: item.tag, requests: item.requests, matchingPlans: item.matchingPlans });
+      let amountsByCurrency = null;
+      let paidPosts = [];
+      if (item.paidJobs > 0) {
+        const checkedPaid = checkedPaidCampaigns([{
+          campaignId: item.tag,
+          name: item.tag,
+          jobs: item.paidJobs,
+          amountsByCurrency: item.amountsByCurrency,
+          paidPosts: item.paidPosts,
+        }], item.paidJobs);
+        if (!checkedPaid) throw invalid();
+        amountsByCurrency = checkedPaid[0].amountsByCurrency;
+        paidPosts = checkedPaid[0].paidPosts;
+      } else if (item.amountsByCurrency !== null || !Array.isArray(item.paidPosts) || item.paidPosts.length !== 0) throw invalid();
+      rows.push({ tag: item.tag, requests: item.requests, matchingPlans: item.matchingPlans,
+        paidJobs: item.paidJobs, amountsByCurrency, paidPosts });
     }
+    if (rows.reduce((sum, row) => sum + row.paidJobs, 0) > (paidWork?.jobs ?? 0)) throw invalid();
     unlinkedCampaignTags = rows;
   } else if (raw.unlinkedCampaignTags !== null) throw invalid();
   return { from, to, counts, paidWork, paidRequestSources, paidCampaigns, unlinkedCampaignTags };
@@ -237,12 +255,16 @@ export function unlinkedCampaignTagsMarkup(rows) {
   if (rows === null) return '<section class="cs-project-outcomes-cohort" data-cs-unlinked-campaign-tags><p class="cs-job-finance-status">Recent request tags could not be checked against saved campaigns.</p></section>';
   if (!rows.length) return "";
   return `<section class="cs-project-outcomes-cohort" data-cs-unlinked-campaign-tags aria-labelledby="cs-unlinked-campaign-tags-title">
-    <h3 id="cs-unlinked-campaign-tags-title">Recent requests with a campaign tag to connect</h3>
-    <dl class="cs-project-outcomes-counts">${rows.map(({ tag, requests, matchingPlans }) => `<div data-cs-unlinked-campaign-tag>
-      <dt><code>${escapeHtml(tag)}</code> · ${formatCount.format(requests)} ${requests === 1 ? "request" : "requests"}</dt>
-      <dd>${matchingPlans === 0 ? `<button class="cs-button" type="button" data-cs-use-campaign-tag="${escapeHtml(tag)}">Create a campaign with this tag</button>` : `${formatCount.format(matchingPlans)} plans use this tag; review the duplicates.`}</dd>
+    <h3 id="cs-unlinked-campaign-tags-title">Campaign tags without one saved plan</h3>
+    <dl class="cs-project-outcomes-counts">${rows.map(({ tag, requests, matchingPlans, paidJobs, amountsByCurrency, paidPosts }) => `<div data-cs-unlinked-campaign-tag>
+      <dt><code>${escapeHtml(tag)}</code> · ${formatCount.format(requests)} ${requests === 1 ? "request" : "requests"} in this period</dt>
+      <dd>${matchingPlans === 0 ? `<button class="cs-button" type="button" data-cs-use-campaign-tag="${escapeHtml(tag)}">Create a campaign with this tag</button>` : `${formatCount.format(matchingPlans)} plans use this tag; review the duplicates.`}
+      ${paidJobs > 0 ? `<p class="cs-job-finance-status">${formatCount.format(paidJobs)} fully paid ${paidJobs === 1 ? "job" : "jobs"} · ${escapeHtml(paidInvoiceValue(amountsByCurrency))}</p>
+        ${Array.isArray(paidPosts) ? `<ul class="cs-paid-post-breakdown" aria-label="${escapeHtml(tag)} paid post labels">${paidPosts.map(({ source, content, jobs, amountsByCurrency: postAmounts }) =>
+          `<li>${paidCampaignSourceLabels.get(source) || "Other tracked source"} · ${content ? escapeHtml(content) : "Post label not captured"}: ${formatCount.format(jobs)} ${jobs === 1 ? "job" : "jobs"} · ${escapeHtml(paidInvoiceValue(postAmounts))}</li>`).join("")}</ul>`
+          : '<p class="cs-job-finance-status">Post-label breakdown unavailable.</p>'}` : ""}</dd>
     </div>`).join("")}</dl>
-    <p class="cs-job-finance-status">Only campaign tags and request counts are shown. Connect a tag to a saved plan to follow it through social posts and paid work.</p>
+    <p class="cs-job-finance-status">Paid jobs use the exact tracked tag on the original linked request and matched paid invoice evidence. This is tracked attribution, not proof of causation. Create one saved plan per tag to connect future social posts and avoid duplicate tags.</p>
   </section>`;
 }
 
