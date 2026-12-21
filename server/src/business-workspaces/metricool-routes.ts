@@ -10,7 +10,7 @@ import { createMetricoolStore, MetricoolStoreError, type MetricoolActor, type Me
 import { createMetricoolMcpClient, MetricoolMcpError } from "../connectors/metricool-mcp-client.js";
 import { createMetricoolAnalyticsService } from "../connectors/metricool-analytics-service.js";
 import { METRICOOL_NETWORKS, MetricoolDataError } from "../connectors/metricool-analytics-data.js";
-import { createMetricoolSummaryProvider, MetricoolSummaryError, STUDIO_SUMMARY_METRICS } from "../connectors/metricool-summary.js";
+import { createMetricoolSummaryProvider, metricoolSummaryEvidence, metricoolSummarySupportsContent, metricoolVideoSummaryEvidence, MetricoolSummaryError, STUDIO_SUMMARY_METRICS } from "../connectors/metricool-summary.js";
 
 export type MetricoolRouteOptions = {
   root?: string; encryption?: MetricoolStoreOptions["encryption"]; now?: () => number;
@@ -143,7 +143,23 @@ export function registerMetricoolAnalyticsRoutes(app: FastifyInstance, options: 
       await current.assertAuthority();
       fence.assertCurrent();
     };
-    const summary = await summarize(body.network, report, assertCurrent, body.metric);
+    let contentEvidence: ReturnType<typeof metricoolVideoSummaryEvidence> = [];
+    if (metricoolSummarySupportsContent(body.network, body.metric) && metricoolSummaryEvidence(body.network, report, body.metric).length) {
+      try {
+        await assertCurrent();
+        const content = await current.service.videos(current.actor, body.expectedVersion, body.network, 30);
+        if (content.connection.version !== body.expectedVersion || content.videoReport.brandId !== snapshot.connection.selectedBrand.id
+          || content.videoReport.network !== body.network) throw new MetricoolStoreError("METRICOOL_CONFLICT", 409);
+        await assertCurrent();
+        contentEvidence = metricoolVideoSummaryEvidence(body.network, content.videoReport, body.metric);
+      } catch (error) {
+        const optionalContentFailure = error instanceof MetricoolDataError
+          || error instanceof MetricoolStoreError && ["METRICOOL_VIDEO_UNAVAILABLE", "METRICOOL_NETWORK_NOT_CONNECTED"].includes(error.code)
+          || error instanceof MetricoolMcpError && ["METRICOOL_UNAVAILABLE", "METRICOOL_RATE_LIMITED", "METRICOOL_TOOL_UNAVAILABLE", "METRICOOL_RESPONSE", "METRICOOL_CAPACITY", "METRICOOL_TIMEOUT"].includes(error.code);
+        if (!optionalContentFailure) throw error;
+      }
+    }
+    const summary = await summarize(body.network, report, assertCurrent, body.metric, contentEvidence);
     return { connection: { version: body.expectedVersion }, summary: {
       network: body.network, observedAt: report.observedAt, source: "channel-report",
       ...(body.metric ? { metric: body.metric } : {}), ...summary,

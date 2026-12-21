@@ -9,6 +9,7 @@ import { registerMetricoolAnalyticsRoutes } from "../src/business-workspaces/met
 import { METRICOOL_MCP_CALLBACK_URI, createMetricoolMcpClient, MetricoolMcpError, type MetricoolMcpCode, type MetricoolReadTool } from "../src/connectors/metricool-mcp-client.js";
 import { parseMetricoolAnalytics } from "../../app/js/metricool-analytics.js";
 import { createMetricoolSummaryProvider, metricoolSummaryEvidence } from "../src/connectors/metricool-summary.js";
+import { metricoolVideoProfiles } from "../src/connectors/metricool-video-data.js";
 
 const day = 86_400_000;
 const start = Date.parse("2026-11-19T00:00:00Z");
@@ -85,7 +86,7 @@ assert.deepEqual(metricoolSummaryEvidence("facebook", {
 
 const root = await mkdtemp(join(tmpdir(), "phantomforce-metricool-http-")), at = Date.parse("2026-12-03T18:00:00Z");
 let role: "owner" | "member" = "owner", live = true, sessionId = "synthetic-metricool-session-one", legacy = false, entitlement = true, revokeAfterData = false;
-let calls = 0, challenge = "", savedArguments: Record<string, unknown> = {}, closes = 0, failYoutube = false;
+let calls = 0, challenge = "", savedArguments: Record<string, unknown> = {}, closes = 0, failYoutube = false, failContentAnalytics = false;
 let brandFailure: MetricoolMcpCode | null = null, exchangeFailure: MetricoolMcpCode | null = null;
 let issuedAccess = "fixture-access-private", inventoryAccess = "";
 const defaultBrand = { id: 42, label: "ChicagoShots", timezone: "America/Chicago", networksData: { instagramData: "synthetic-ig", facebookData: "synthetic-fb", youtubeData: "synthetic-yt" } };
@@ -95,7 +96,7 @@ const owner = (): AccessSession => ({ id: legacy ? "admin-jordan" : "db:" + sess
 const tools: MetricoolReadTool[] = [
   { name: "get_brands", semantic: "brands", inputSchema: { type: "object", properties: {}, required: [] } },
   { name: "get_available_metrics", semantic: "available_metrics", inputSchema: { type: "object", properties: { network: { type: "string" }, connector: { type: "string" } }, required: ["network"] } },
-  { name: "get_analytics_data", semantic: "analytics", inputSchema: { type: "object", properties: { brandId: { type: "string" }, from: { type: "string", format: "date-time" }, to: { type: "string", format: "date-time" }, metrics: { type: "array" } }, required: ["brandId", "from", "to", "metrics"] } },
+  { name: "get_analytics_data", semantic: "analytics", inputSchema: { type: "object", properties: { brandId: { type: "string" }, network: { type: "string" }, connector: { type: "string" }, from: { type: "string", format: "date-time" }, to: { type: "string", format: "date-time" }, metrics: { type: "array" } }, required: ["brandId", "network", "from", "to", "metrics"] } },
 ];
 const client = {
   async register(input: { redirectUri: string; beforeRequest?: () => Promise<void> }) { await input.beforeRequest?.(); calls++; assert.equal(input.redirectUri, METRICOOL_MCP_CALLBACK_URI); return { clientId: "synthetic-public-client", redirectUri: input.redirectUri, clientName: "Synthetic" }; },
@@ -120,14 +121,48 @@ const client = {
           if (brandFailure) throw new MetricoolMcpError(brandFailure);
           return { content: [], structuredContent: { data: brandInventory } };
         }
-        if (request.name === "get_available_metrics") { const network = String(request.arguments.network), prefix = ({ instagram: "IG", facebook: "FB", youtube: "YT" } as Record<string, string>)[network]; assert(prefix); return { content: [], structuredContent: [
-          { fieldId: prefix + "EV01", metricLabel: "Followers", metricName: "followers", network, dataAggregation: "LAST" },
-          { fieldId: prefix + "EV05", metricLabel: "Views", metricName: "views", network, dataAggregation: "SUM" },
-          ...(network === "instagram" ? [{ fieldId: "IGEV06", metricLabel: "Reach", metricName: "reach", network, dataAggregation: "AVG" }] : []),
-          ...(network === "facebook" ? [{ fieldId: "FBEV22", metricLabel: "Reel video views", metricName: "reelViews", network, dataAggregation: "SUM" }] : []),
-          { fieldId: prefix + "EV07", metricLabel: "Deprecated: Profile Views", metricName: "profileViews", network, dataAggregation: "SUM" },
-        ] }; }
+        if (request.name === "get_available_metrics") {
+          const network = String(request.arguments.network), connector = String(request.arguments.connector || "evolution");
+          const videoProfile = metricoolVideoProfiles(network as "instagram" | "facebook" | "youtube" | "tiktok").find(profile => profile.connector === connector);
+          if (videoProfile) {
+            let firstView = true;
+            return { content: [], structuredContent: videoProfile.specs.map(spec => {
+              const isViews = spec.kind === "metric" && spec.unit === "count" && firstView;
+              if (isViews) firstView = false;
+              return { fieldId: spec.id, metricLabel: isViews ? "Views" : spec.kind === "metric" ? "Other count" : spec.kind,
+                metricName: isViews ? "views" : spec.kind, network, connector, dataAggregation: spec.kind === "metric" ? "SUM" : "SINGLE" };
+            }) };
+          }
+          const prefix = ({ instagram: "IG", facebook: "FB", youtube: "YT" } as Record<string, string>)[network]; assert(prefix); return { content: [], structuredContent: [
+            { fieldId: prefix + "EV01", metricLabel: "Followers", metricName: "followers", network, dataAggregation: "LAST" },
+            { fieldId: prefix + "EV05", metricLabel: "Views", metricName: "views", network, dataAggregation: "SUM" },
+            ...(network === "instagram" ? [{ fieldId: "IGEV06", metricLabel: "Reach", metricName: "reach", network, dataAggregation: "AVG" }] : []),
+            ...(network === "facebook" ? [{ fieldId: "FBEV22", metricLabel: "Reel video views", metricName: "reelViews", network, dataAggregation: "SUM" }] : []),
+            { fieldId: prefix + "EV07", metricLabel: "Deprecated: Profile Views", metricName: "profileViews", network, dataAggregation: "SUM" },
+          ] };
+        }
         assert.equal(request.name, "get_analytics_data"); savedArguments = request.arguments;
+        const network = String(request.arguments.network), connector = String(request.arguments.connector || "evolution");
+        const videoProfile = metricoolVideoProfiles(network as "instagram" | "facebook" | "youtube" | "tiktok").find(profile => profile.connector === connector);
+        if (videoProfile) {
+          if (failContentAnalytics) throw new MetricoolMcpError("METRICOOL_UNAVAILABLE");
+          const selectedFields = videoProfile.specs.filter(spec => (request.arguments.metrics as string[]).includes(spec.id));
+          let firstView = true;
+          const values = selectedFields.map(spec => {
+            if (spec.kind === "date") return "20261202";
+            if (spec.kind === "datetime") return "2026-12-02T12:00:00Z";
+            if (spec.kind === "id") return "synthetic-video-1";
+            if (spec.kind === "title") return "Weekend game highlight";
+            if (spec.kind === "caption") return "Weekend game highlight reel";
+            if (spec.kind === "type") return "video";
+            if (spec.kind === "url") return network === "youtube" ? "https://www.youtube.com/watch?v=abcdefghijk" : "https://www.facebook.com/watch/?v=123456";
+            if (spec.kind === "thumbnail") return null;
+            const isViews = spec.unit === "count" && firstView;
+            if (isViews) firstView = false;
+            return isViews ? 37 : 4;
+          });
+          return { content: [{ type: "text", text: JSON.stringify({ rows: [values] }) }] };
+        }
         if (failYoutube && (request.arguments.metrics as string[])[0]!.startsWith("YT")) throw new MetricoolMcpError("METRICOOL_UNAVAILABLE");
         if (revokeAfterData) live = false;
         const metrics = request.arguments.metrics as string[];
@@ -142,6 +177,7 @@ const client = {
 let localAvailable = true, invalidLocalAnswer = false, revokeAfterSummary = false;
 let exactChartObservation: string | null = null;
 let expectedSummaryNetwork = "instagram";
+let expectedContentObservation: string | null = null, summaryObservationIndex = 0;
 let summaryInferences = 0, modelChecks = 0, guardStarts = 0;
 let guardState: "ready" | "missing" | "paused" = "ready";
 let waitForModel: Promise<void> | null = null, modelEntered: (() => void) | null = null;
@@ -170,17 +206,19 @@ const summaryFetcher: typeof fetch = async (url, init) => {
   assert(!/fixture-access-private|fixture-refresh-private|synthetic-ig|synthetic-metricool-owner|ChicagoShots/u.test(String(init?.body)));
   const proof = JSON.parse(payload.messages[1].content);
   assert.equal(proof.network, expectedSummaryNetwork);
-  if (exactChartObservation === null) {
+  if (expectedContentObservation) {
+    assert(proof.observations.includes(expectedContentObservation), "Verified per-upload results reach the summary model.");
+  } else if (exactChartObservation === null) {
     assert(proof.observations.includes("The latest reported views value was 2 on Dec 2. Metricool reported this measure on 1 of 14 days."));
   } else {
-    assert.deepEqual(proof.observations, [exactChartObservation], "Only the selected verified chart reaches the model.");
+    assert(proof.observations.includes(exactChartObservation), "The selected verified chart reaches the model.");
   }
   assert(!Object.hasOwn(proof, "evidence"), "The picker only receives the verified, compact observations");
   modelEntered?.();
   await waitForModel;
   if (revokeAfterSummary) live = false;
   return Response.json({ model: payload.model, done: true, done_reason: "stop", message: {
-    role: "assistant", content: JSON.stringify({ observation: invalidLocalAnswer ? 999 : 0, experiment: "repeats" }),
+    role: "assistant", content: JSON.stringify({ observation: invalidLocalAnswer ? 999 : summaryObservationIndex, experiment: "repeats" }),
   } });
 };
 const app = Fastify({ logger: false });
@@ -229,6 +267,9 @@ assert(!/fixture-access-private|fixture-refresh-private|codeVerifier|synthetic-o
 assert.equal(response.headers["cache-control"], "private, no-store");
 entitlement = false; const readOnly = await get(); assert.equal(readOnly.statusCode, 200); assert.equal(parseMetricoolAnalytics(readOnly.json()).canManage, false); assert(readOnly.json().report);
 assert.equal((await post("/refresh", { expectedVersion: body.connection.version, network: "instagram" })).statusCode, 403); entitlement = true;
+const videoCheck = await post("/videos", { expectedVersion: body.connection.version, network: "instagram", days: 30 });
+assert.equal(videoCheck.statusCode, 200, videoCheck.body);
+assert.equal(videoCheck.json().videoReport.rows[0].metrics.find((value: { label: string }) => value.label === "Views").value, 37);
 const summaryRequest = { expectedVersion: body.connection.version, network: "instagram", observedAt: body.report.observedAt };
 const metricoolCallsBeforeSummary = calls;
 assert.equal((await post("/summary", { ...summaryRequest, report: { rows: [[99]] } })).statusCode, 400);
@@ -292,6 +333,27 @@ revokeAfterSummary = false;
 assert.equal(calls, metricoolCallsBeforeSummary, "Report summaries only read saved Metricool data");
 assert.equal((await get()).json().connection.version, summaryRequest.expectedVersion, "Report summaries preserve the exact custody version");
 
+const contentViewsObservation = 'Metricool returned 37 views for an Instagram Reel published Dec 2. Title/caption: "Weekend game highlight reel". This is an individual result; it does not establish why the content performed.';
+expectedContentObservation = contentViewsObservation;
+summaryObservationIndex = 1;
+const contentViewsSummary = await post("/summary", { ...summaryRequest, metric: "views" });
+assert.equal(contentViewsSummary.statusCode, 200, contentViewsSummary.body);
+assert.equal(contentViewsSummary.json().summary.text,
+  contentViewsObservation + " Track a few more comparable uploads and review their individual results before repeating a format.");
+assert.equal(contentViewsSummary.json().summary.method, "ai");
+assert(calls > metricoolCallsBeforeSummary, "The views summary fetches verified individual content results on demand.");
+expectedContentObservation = null;
+summaryObservationIndex = 0;
+
+failContentAnalytics = true;
+exactChartObservation = "The latest reported views value was 2 on Dec 2. Metricool reported this measure on 1 of 14 days. A week-to-week comparison is unavailable.";
+const aggregateFallback = await post("/summary", { ...summaryRequest, metric: "views" });
+assert.equal(aggregateFallback.statusCode, 200, aggregateFallback.body);
+assert.equal(aggregateFallback.json().summary.method, "ai");
+assert(!aggregateFallback.json().summary.text.includes("Metricool returned 37 views"), "Unavailable content data falls back to channel evidence.");
+exactChartObservation = null;
+failContentAnalytics = false;
+
 const reachRequest = { ...summaryRequest, metric: "reach" };
 const reachObservation = "The latest reported reach value was 0 on Dec 2. Metricool reported this measure on 1 of 14 days. A week-to-week comparison is unavailable.";
 exactChartObservation = reachObservation;
@@ -311,6 +373,7 @@ assert.deepEqual(selectedFallback.json().summary, {
 });
 localAvailable = true;
 const aiBeforeRejections = { modelChecks, summaryInferences, guardStarts };
+const callsBeforeRejections = calls;
 assert.equal((await post("/summary", { ...reachRequest, metric: "IGEV06" })).statusCode, 400);
 const unsupportedReels = await post("/summary", { ...reachRequest, metric: "reels" });
 assert.equal(unsupportedReels.statusCode, 422);
@@ -320,7 +383,7 @@ assert.equal((await post("/summary", { ...reachRequest, expectedVersion: staleVe
 assert.equal((await post("/summary", { ...reachRequest, observedAt: "2026-12-03T17:00:00.000Z" })).statusCode, 409);
 assert.equal((await post("/summary", reachRequest, { authorization: "" })).statusCode, 401);
 assert.deepEqual({ modelChecks, summaryInferences, guardStarts }, aiBeforeRejections);
-assert.equal(calls, metricoolCallsBeforeSummary, "Selected summaries and rejects read only the saved report");
+assert.equal(calls, callsBeforeRejections, "Unsupported and rejected summaries do not call Metricool");
 
 const afterRefresh = calls; assert.equal((await post("/refresh", { expectedVersion: staleVersion, network: "instagram" })).statusCode, 409); assert.equal(calls, afterRefresh);
 response = await post("/refresh", { expectedVersion: body.connection.version, network: "facebook" }); assert.equal(response.statusCode, 200, response.body); body = response.json();
@@ -339,15 +402,20 @@ guardState = "ready";
 const beforeReelsSummary = calls;
 exactChartObservation = facebookReelObservation;
 expectedSummaryNetwork = "facebook";
+const contentReelsObservation = 'Metricool returned 37 views for a Facebook Reel published Dec 2. Title/caption: "Weekend game highlight reel". This is an individual result; it does not establish why the content performed.';
+expectedContentObservation = contentReelsObservation;
+summaryObservationIndex = 1;
 const reelsSummary = await post("/summary", {
   expectedVersion: body.connection.version, network: "facebook", observedAt: body.report.observedAt, metric: "reels",
 });
 assert.equal(reelsSummary.statusCode, 200, reelsSummary.body);
 assert.deepEqual(reelsSummary.json().summary, {
   network: "facebook", observedAt: body.report.observedAt, source: "channel-report", metric: "reels", method: "ai",
-  text: facebookReelObservation + " Track a few more comparable uploads and review their individual results before repeating a format.",
+  text: contentReelsObservation + " Track a few more comparable uploads and review their individual results before repeating a format.",
 });
-assert.equal(calls, beforeReelsSummary, "The Reel summary reads the current saved report without fetching a provider report.");
+assert(calls > beforeReelsSummary, "The Reel summary pulls current per-upload results from Metricool.");
+expectedContentObservation = null;
+summaryObservationIndex = 0;
 
 response = await post("/refresh", { expectedVersion: body.connection.version, network: "tiktok" }); assert.equal(response.statusCode, 400);
 body = (await get()).json(); assert.equal(body.reports.length, 2, "Unconnected network cannot overwrite saved siblings");
@@ -455,7 +523,7 @@ body = (await get()).json();
 assert.equal(body.connection.selectedBrand, null);
 assert.deepEqual(body.connection.brands, [{ id: "43", name: "ChicagoShots" }]);
 assert.deepEqual(body.reports, []);
-assert.equal(closes, 13, "Every connected request closes its MCP session, including unavailable networks, reconnect attempts, and inventory retry");
+assert.equal(closes, 17, "Every connected request closes its MCP session, including on-demand content analysis, unavailable networks, reconnect attempts, and inventory retry");
 await app.close();
 
 const summarizeMatchedViews = createMetricoolSummaryProvider(summaryFetcher);
