@@ -40,6 +40,11 @@ const BusinessRecordMetadata = z.object({
   gearCategory: z.enum(["pc", "film", "lighting", "audio", "rigging", "power-media", "props", "other", "uncategorized"]).optional(),
   gearQuantity: z.number().int().min(0).max(1_000_000).nullable().optional(),
   googleCalendarEvents: z.array(GoogleCalendarEventReference).max(50).optional(),
+  ownerLabor: z.object({
+    totalMinutes: z.number().int().min(1).max(525_600),
+    rateMinorPerHour: z.number().int().min(1).max(10_000_000),
+    currency: z.string().regex(/^[A-Z]{3}$/u),
+  }).strict().nullable().optional(),
 }).strict();
 
 const BusinessRecordDetails = z.object({
@@ -608,7 +613,9 @@ export async function updateBusinessRecord(
       throw businessError("BUSINESS_RECORD_CONFLICT", "This record changed. Refresh before saving.", 409);
     }
     const { expectedVersion: _version, ...changes } = patch;
-    const record = { ...previous, ...changes, metadata: { ...previous.metadata, ...changes.metadata },
+    const metadata = { ...previous.metadata, ...changes.metadata };
+    if (changes.metadata?.ownerLabor === null) delete metadata.ownerLabor;
+    const record = { ...previous, ...changes, metadata,
       version: previous.version + 1, updatedAt: new Date().toISOString(), updatedBy: actor };
     assertDeliveryScope(tenantId, record);
     if (record.projectId) {

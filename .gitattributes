@@ -2,3 +2,4 @@
 *.umap filter=lfs diff=lfs merge=lfs -text
 packages/phantom-games-unreal/SourceArt/KeyArt/*.png filter=lfs diff=lfs merge=lfs -text
 server/resources/bambu-printer-ca.pem text eol=lf
+app/js/main.js text eol=lf

@@ -1,5 +1,24 @@
 # PhantomForce Audit Log
 
+## 2026-12-21 - ChicagoShots owner-time estimate in project finance
+
+Added a private project finance field for the owner's hours and internal rate.
+The estimate is stored with the project and reported by currency separately
+from actual receipts and expenses. The combined measure is labeled contribution
+after owner labor, not profit; missing cash evidence remains unavailable. A
+clear action removes only the estimate metadata.
+
+Focused browser/store tests passed 73 checks across 390px and desktop, including
+save, refresh, clear, currency matching, unavailable inputs and access gates.
+Server finance tests and build passed. The release-critical commands were
+completed across two runs: two stale browser fixture dates and stale fixture
+store URLs stopped the orchestrator; those fixture-only failures were corrected,
+their gates passed on rerun, and the remaining 46 release gates passed. Optional
+quote-to-invoice database checks were skipped because the dedicated test database
+URL was not configured. All test provider calls were synthetic; no live calendar,
+Google account or social action was performed. Customer validation remains
+separate from this product work.
+
 ## 2026-12-03 - Chart-first social dashboard (owner presentation correction)
 
 Build280 replaces the raw report/settings-first Metricool view with per-network

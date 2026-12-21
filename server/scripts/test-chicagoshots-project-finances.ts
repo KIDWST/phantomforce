@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { createBusinessRecord, updateBusinessRecord } from "../src/business-workspaces/business-records.js";
+import { BusinessRecordPatch, createBusinessRecord, updateBusinessRecord } from "../src/business-workspaces/business-records.js";
 import { CHICAGOSHOTS_TENANT_ID as tenantId } from "../src/business-workspaces/business-scope.js";
 import { readChicagoShotsProjectFinances } from "../src/business-workspaces/chicagoshots-project-finances.js";
 import { addFinanceTransaction, recordFinanceExpense, setFinanceInvoiceMatch, voidFinanceTransaction } from "../src/finance/finance-ledger-store.js";
@@ -36,7 +36,17 @@ try {
   const shoot = await createBusinessRecord(tenantId, { kind: "shoot", title: "Shoot record" }, actor, projectsRoot);
   const empty = { count: 0, items: [] };
   assert.deepEqual(await read(project.id), { today: date, invoices: empty, expenses: empty,
+    project_version: project.version, owner_labor: null,
     client_link_conflicts: { invoices: false, expenses: false }, currency_totals: [] });
+  const ownerLabor = { totalMinutes: 150, rateMinorPerHour: 8_000, currency: "USD" };
+  const withOwnerLabor = await updateBusinessRecord(tenantId, project.id, {
+    expectedVersion: project.version, metadata: { ownerLabor },
+  }, actor, projectsRoot);
+  assert.deepEqual(withOwnerLabor.metadata.ownerLabor, ownerLabor);
+  assert.equal(BusinessRecordPatch.safeParse({ expectedVersion: withOwnerLabor.version,
+    metadata: { ownerLabor: { ...ownerLabor, currency: "usd" } } }).success, false);
+  assert.equal(BusinessRecordPatch.safeParse({ expectedVersion: withOwnerLabor.version,
+    metadata: { ownerLabor: { ...ownerLabor, totalMinutes: 525_601 } } }).success, false);
   assert.equal(await read(randomUUID()), null);
   assert.equal(await read(foreign.id), null);
   assert.equal(await read(shoot.id), null);
@@ -117,9 +127,13 @@ try {
   const view = (await read(project.id))!;
   assert.equal(view.today, date);
   assert.deepEqual(view.currency_totals, [
-    { currency: "CAD", invoiced_minor: 11_501, received_minor: 1_000, outstanding_minor: 11_000, expenses_minor: 550, net_cash_minor: 450 },
-    { currency: "USD", invoiced_minor: 27_002, received_minor: 11_000, outstanding_minor: 15_001, expenses_minor: 1_025, net_cash_minor: 9_975 },
+    { currency: "CAD", invoiced_minor: 11_501, received_minor: 1_000, outstanding_minor: 11_000, expenses_minor: 550, net_cash_minor: 450,
+      owner_labor_minor: null, contribution_after_owner_labor_minor: null },
+    { currency: "USD", invoiced_minor: 27_002, received_minor: 11_000, outstanding_minor: 15_001, expenses_minor: 1_025, net_cash_minor: 9_975,
+      owner_labor_minor: 20_000, contribution_after_owner_labor_minor: -10_025 },
   ]);
+  assert.equal(view.project_version, withOwnerLabor.version);
+  assert.deepEqual(view.owner_labor, { total_minutes: 150, rate_minor_per_hour: 8_000, currency: "USD" });
   assert.equal(view.invoices?.count, 8);
   assert.deepEqual(view.invoices?.items.find(row => row.id === sent.id), {
     id: sent.id, number: sent.number, status: "sent", issueDate: sent.issueDate, issuedOn: date, dueDate: sent.dueDate,
@@ -146,7 +160,8 @@ try {
   assert.deepEqual(await Promise.all([readFile(invoicePath, "utf8"), readFile(ledgerPath, "utf8")]), before);
   const tomorrow = (await read(project.id, nextDay))!;
   assert.deepEqual(tomorrow.currency_totals.find(row => row.currency === "USD"),
-    { currency: "USD", invoiced_minor: 27_602, received_minor: 11_300, outstanding_minor: 15_301, expenses_minor: 1_913, net_cash_minor: 9_387 });
+    { currency: "USD", invoiced_minor: 27_602, received_minor: 11_300, outstanding_minor: 15_301, expenses_minor: 1_913, net_cash_minor: 9_387,
+      owner_labor_minor: 20_000, contribution_after_owner_labor_minor: -10_613 });
 
   const corruptLedger = JSON.parse(before[1]);
   corruptLedger.transactions.find((row: { id: string }) => row.id === receiptExpense.transactionId).date = "invalid expense day";
@@ -156,7 +171,8 @@ try {
   assert.equal(noLedger.invoices?.count, 8);
   assert.ok(noLedger.invoices?.items.every(row => row.matchedMinor === null && row.balanceMinor === null));
   assert.deepEqual(noLedger.currency_totals.find(row => row.currency === "USD"),
-    { currency: "USD", invoiced_minor: 27_002, received_minor: null, outstanding_minor: null, expenses_minor: null, net_cash_minor: null });
+    { currency: "USD", invoiced_minor: 27_002, received_minor: null, outstanding_minor: null, expenses_minor: null, net_cash_minor: null,
+      owner_labor_minor: 20_000, contribution_after_owner_labor_minor: null });
   await writeFile(ledgerPath, before[1], "utf8");
 
   const corruptInvoices = JSON.parse(before[0]);
@@ -166,7 +182,8 @@ try {
   assert.equal(noInvoices.invoices, null);
   assert.equal(noInvoices.expenses?.count, 2);
   assert.deepEqual(noInvoices.currency_totals.find(row => row.currency === "USD"),
-    { currency: "USD", invoiced_minor: null, received_minor: null, outstanding_minor: null, expenses_minor: 1_025, net_cash_minor: null });
+    { currency: "USD", invoiced_minor: null, received_minor: null, outstanding_minor: null, expenses_minor: 1_025, net_cash_minor: null,
+      owner_labor_minor: 20_000, contribution_after_owner_labor_minor: null });
   await writeFile(invoicePath, before[0], "utf8");
 
   for (let index = 0; index < 20; index++) await expense(1, "Fixture expense " + index);
@@ -174,6 +191,12 @@ try {
   assert.equal(overPreview.expenses?.count, 22);
   assert.equal(overPreview.expenses?.items.length, 20);
   assert.equal(overPreview.currency_totals.find(row => row.currency === "USD")?.expenses_minor, 1_045);
+  assert.equal(overPreview.currency_totals.find(row => row.currency === "USD")?.contribution_after_owner_labor_minor, -10_045);
+  const clearedLabor = await updateBusinessRecord(tenantId, project.id, {
+    expectedVersion: withOwnerLabor.version, metadata: { ownerLabor: null },
+  }, actor, projectsRoot);
+  assert.equal(Object.hasOwn(clearedLabor.metadata, "ownerLabor"), false);
+  assert.equal((await read(project.id))?.owner_labor, null);
 
   const clientA = randomUUID(), clientB = randomUUID();
   const mismatchedProject = await createBusinessRecord(tenantId, {

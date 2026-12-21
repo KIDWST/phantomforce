@@ -35,6 +35,8 @@ type CurrencyTotals = {
   outstanding_minor: number | null;
   expenses_minor: number | null;
   net_cash_minor: number | null;
+  owner_labor_minor: number | null;
+  contribution_after_owner_labor_minor: number | null;
 };
 
 export async function readChicagoShotsFinancialSources(options: {
@@ -94,6 +96,7 @@ export async function readChicagoShotsProjectFinances(options: {
   }
 
   const project = matching[0];
+  const ownerLabor = project.metadata.ownerLabor;
   const { invoices: allInvoices, ledger } = await readChicagoShotsFinancialSources(options);
   const projectInvoices = allInvoices?.filter(invoice => invoice.projectId === projectId) ?? null;
   const conflictingInvoiceClient = Boolean(project.clientContactId && projectInvoices?.some(invoice =>
@@ -117,6 +120,9 @@ export async function readChicagoShotsProjectFinances(options: {
       currency, invoiced_minor: linkedInvoices ? 0 : null,
       received_minor: paymentGroups ? 0 : null, outstanding_minor: paymentGroups ? 0 : null,
       expenses_minor: expenses ? 0 : null, net_cash_minor: null,
+      owner_labor_minor: ownerLabor?.currency === currency
+        ? Math.round(ownerLabor.totalMinutes * ownerLabor.rateMinorPerHour / 60) : null,
+      contribution_after_owner_labor_minor: null,
     };
     currencies.set(currency, totals);
     return totals;
@@ -142,12 +148,21 @@ export async function readChicagoShotsProjectFinances(options: {
   }
 
   return {
-    today, invoices: preview(invoices), expenses: preview(expenses),
+    today, project_version: project.version,
+    owner_labor: ownerLabor ? {
+      total_minutes: ownerLabor.totalMinutes,
+      rate_minor_per_hour: ownerLabor.rateMinorPerHour,
+      currency: ownerLabor.currency,
+    } : null,
+    invoices: preview(invoices), expenses: preview(expenses),
     client_link_conflicts: { invoices: conflictingInvoiceClient, expenses: conflictingExpenseClient },
     currency_totals: [...currencies.values()].map(row => ({
       ...row,
       net_cash_minor: row.received_minor !== null && row.expenses_minor !== null
         ? row.received_minor - row.expenses_minor : null,
+      contribution_after_owner_labor_minor: ownerLabor?.currency === row.currency &&
+          row.received_minor !== null && row.expenses_minor !== null
+        ? row.received_minor - row.expenses_minor - row.owner_labor_minor! : null,
     })).sort((left, right) => left.currency.localeCompare(right.currency)),
   };
 }

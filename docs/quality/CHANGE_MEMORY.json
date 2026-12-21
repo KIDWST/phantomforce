@@ -4,6 +4,39 @@
   "purpose": "Release integrity ledger for PhantomForce decisions that must not disappear, regress, or be resurrected by stale worktrees.",
   "rules": [
     {
+      "id": "chicagoshots-owner-labor-project-estimate",
+      "status": "active",
+      "title": "ChicagoShots projects keep owner-time estimates separate from cash finances",
+      "ownerDecision": "Project economics should include the owner's recorded time at an internal hourly rate while clearly separating that estimate from actual cash expenses and preserving unknowns.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/project-finance.js",
+          "pattern": "data-project-owner-labor-form",
+          "description": "An authorized saved-project finance panel exposes the owner-time entry form."
+        },
+        {
+          "file": "app/js/project-finance.js",
+          "pattern": "ownerLaborBusy[\\s\\S]*onSaveOwnerLabor\\(value\\)[\\s\\S]*await refresh\\(true\\)",
+          "description": "Saving an estimate is confirmed and project finance is refreshed after the write."
+        },
+        {
+          "file": "app/js/business-hub.js",
+          "pattern": "onSaveOwnerLabor: async ownerLabor[\\s\\S]*selected\\.version",
+          "description": "Owner-time edits use the current selected project version and normal business-record permission path."
+        },
+        {
+          "file": "server/src/business-workspaces/business-records.ts",
+          "pattern": "ownerLabor: z\\.object[\\s\\S]*changes\\.metadata\\?\\.ownerLabor === null[\\s\\S]*delete metadata\\.ownerLabor",
+          "description": "The project record validates owner-time values and can clear only that nested estimate."
+        },
+        {
+          "file": "server/src/business-workspaces/chicagoshots-project-finances.ts",
+          "pattern": "owner_labor_minor[\\s\\S]*contribution_after_owner_labor_minor",
+          "description": "Project totals keep owner labor and after-labor contribution distinct and currency-scoped."
+        }
+      ]
+    },
+    {
       "id": "chicagoshots-project-outcomes",
       "status": "active",
       "title": "Studio shows verified outcomes for recently started ChicagoShots projects",

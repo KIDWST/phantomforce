@@ -34,7 +34,7 @@ const {chicagoDate} = await import('../server/src/finance/recorded-business-date
 
 function projectFinances(projectId, state = 'ready') {
  const envelope = {ok:true,tenant_id:tenant,project_id:projectId,today:'2026-12-12'};
- if(projectId !== financedProject?.id) return {...envelope,invoices:{count:0,items:[]},expenses:{count:0,items:[]},currency_totals:[]};
+ if(projectId !== financedProject?.id) return {...envelope,project_version:projectId===emptyProject?.id?emptyProject.version:null,owner_labor:null,invoices:{count:0,items:[]},expenses:{count:0,items:[]},currency_totals:[]};
  if(state === 'client-link-conflict') return {...envelope,invoices:null,expenses:null,currency_totals:[],client_link_conflicts:{invoices:true,expenses:true}};
  const ledgerUnavailable = state === 'ledger-unavailable';
  const invoiceUnavailable = state === 'invoice-unavailable';
@@ -44,15 +44,18 @@ function projectFinances(projectId, state = 'ready') {
  const usdExpense = {id:expenseId,date:'2026-12-10',description:'Synthetic location expense <img src=x onerror=alert(1)>',category:'Equipment',currency:'USD',amountMinor:4250,
    receipt:{id:receiptId,reference:'Original synthetic receipt',attachment:{fileName:receiptFileName,mediaType:'application/pdf',byteLength:receiptBytes.length,sha256:receiptDigest}}};
  const eurExpense = {id:'d1d76e45-f3a1-4fb3-954c-2687212710f1',date:'2026-12-03',description:'Synthetic travel cost',category:'Travel',currency:'EUR',amountMinor:2075};
- return {...envelope,
+ const ownerLabor = financedProject.metadata?.ownerLabor;
+ const ownerLaborMinor = ownerLabor?.currency === 'USD' ? Math.round(ownerLabor.totalMinutes * ownerLabor.rateMinorPerHour / 60) : null;
+ return {...envelope,project_version:financedProject.version,owner_labor:ownerLabor?{total_minutes:ownerLabor.totalMinutes,rate_minor_per_hour:ownerLabor.rateMinorPerHour,currency:ownerLabor.currency}:null,
    invoices:invoiceUnavailable?null:{count:1,items:[invoice]},
    expenses:ledgerUnavailable?null:{count:2,items:[usdExpense,eurExpense]},
    currency_totals:[
      {currency:'USD',invoiced_minor:invoiceUnavailable?null:120000,received_minor:invoiceUnavailable||ledgerUnavailable?null:50000,
       outstanding_minor:invoiceUnavailable||ledgerUnavailable?null:70000,expenses_minor:ledgerUnavailable?null:4250,
-      net_cash_minor:invoiceUnavailable||ledgerUnavailable?null:45750},
+      net_cash_minor:invoiceUnavailable||ledgerUnavailable?null:45750,owner_labor_minor:ownerLaborMinor,
+      contribution_after_owner_labor_minor:invoiceUnavailable||ledgerUnavailable||ownerLaborMinor===null?null:45750-ownerLaborMinor},
      ...ledgerUnavailable?[]:[{currency:'EUR',invoiced_minor:invoiceUnavailable?null:0,received_minor:invoiceUnavailable?null:0,
-      outstanding_minor:invoiceUnavailable?null:0,expenses_minor:2075,net_cash_minor:invoiceUnavailable?null:-2075}],
+      outstanding_minor:invoiceUnavailable?null:0,expenses_minor:2075,net_cash_minor:invoiceUnavailable?null:-2075,owner_labor_minor:null,contribution_after_owner_labor_minor:null}],
    ],
  };
 }
@@ -102,6 +105,7 @@ qa.mount();</script>`);return;}
      const record=await updateBusinessRecord(tenant,u.pathname.split('/').at(-1),payload,actor.userId,recordsRoot,lookupContact,{
        ledgerRoot:mode==='financial-outage'?unavailableLedgerRoot:correctionLedgerRoot,invoicesRoot:correctionInvoicesRoot,
      });
+     if(record.id===financedProject?.id)financedProject=record;
      return json(200,{ok:true,tenant_id:tenant,record});
    }catch(error){
      if(Number.isInteger(error?.statusCode))return json(error.statusCode,{ok:false,error:error.message,code:error.code});
@@ -141,6 +145,7 @@ mode='deny';await evaluate('document.querySelector("[data-incoming-refresh]").cl
  emptyProject = await createBusinessRecord(tenant,{title:'Empty fixture project',kind:'project',status:'complete'},actor.userId,path.join(privateRoot,'records'));
  const panel = "document.querySelector('[data-project-finance]')";
  const status = "document.querySelector('[data-project-finance-status]')";
+ const ownerLaborStatus = "document.querySelector('[data-project-owner-labor-status]')";
  const refreshFinances = "document.querySelector('[data-project-finance-refresh]').click()";
  const firstInvoice = `document.querySelector('[data-project-finance-invoice="${invoiceId}"]')`;
  const receiptButton = `document.querySelector('[data-project-finance-download="${expenseId}"]')`;
@@ -166,6 +171,21 @@ mode='deny';await evaluate('document.querySelector("[data-incoming-refresh]").cl
    check(await evaluate(scrollCheck),'Project finance detail fits viewport at '+width);
    await shot('project-finances-'+width,'[data-project-finance]');
  }
+ await evaluate(`const f=document.querySelector('[data-project-owner-labor-form]');f.elements.hours.value='2.50';f.elements.rate.value='80.00';f.elements.currency.value='usd';f.requestSubmit()`);
+ await until(`${ownerLaborStatus}?.textContent.includes('estimate saved and project totals refreshed')`);
+ check(await evaluate(`${total('USD','owner_labor_minor')}.textContent.includes('200.00')&&
+   ${total('USD','contribution_after_owner_labor_minor')}.textContent.includes('257.50')&&
+   ${total('EUR','contribution_after_owner_labor_minor')}.textContent.includes('Unavailable')`),
+   'Owner hours and internal rate save through the versioned project record and calculate only within the matching currency');
+ const laborWrite = requests.filter(entry=>entry.method==='PATCH'&&entry.path==='/api/business-workspaces/records/'+financedProject.id).at(-1);
+ check(laborWrite?.body?.expectedVersion===1&&financedProject.metadata.ownerLabor?.totalMinutes===150&&
+   financedProject.metadata.ownerLabor?.rateMinorPerHour===8000&&financedProject.metadata.ownerLabor?.currency==='USD',
+   'Owner-time save writes the exact checked values once against the current project version');
+ await evaluate(`document.querySelector('[data-project-owner-labor-clear]').click()`);
+ await until(`${ownerLaborStatus}?.textContent.includes('Owner-time estimate cleared.')`);
+ check(await evaluate(`${total('USD','owner_labor_minor')}.textContent==='Unavailable'&&
+   ${total('USD','contribution_after_owner_labor_minor')}.textContent==='Unavailable'`)&&!financedProject.metadata?.ownerLabor,
+   'Clearing owner time removes only that internal estimate and restores unavailable totals');
  const openInvoice = `document.querySelector('[data-project-finance-open-invoice="${invoiceId}"]')`;
  await evaluate(`document.querySelector('[data-open-project-client="${originalClientId}"]').click()`);
  check(JSON.stringify(await evaluate('qa.openedClients'))===JSON.stringify([{id:originalClientId,projectId:financedProject.id}]),

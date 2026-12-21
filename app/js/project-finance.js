@@ -1,5 +1,5 @@
-import { financeReceiptAttachmentView, readFinanceReceiptFile } from "./financeledger.js?v=phantom-live-20261221-423";
-import { invoicePaidByMatches } from "./invoice-payments.js?v=phantom-live-20261221-423";
+import { financeReceiptAttachmentView, readFinanceReceiptFile } from "./financeledger.js?v=phantom-live-20261221-424";
+import { invoicePaidByMatches } from "./invoice-payments.js?v=phantom-live-20261221-424";
 
 const currencyPattern = /^[A-Z]{3}$/u;
 const datePattern = /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/u;
@@ -12,6 +12,8 @@ const totals = [
   ["outstanding_minor", "Outstanding"],
   ["expenses_minor", "Linked expenses"],
   ["net_cash_minor", "Cash after expenses"],
+  ["owner_labor_minor", "Owner labor estimate"],
+  ["contribution_after_owner_labor_minor", "After expenses + owner labor"],
 ];
 const dateFormat = new Intl.DateTimeFormat(undefined, { timeZone: "UTC", dateStyle: "medium" });
 const esc = value => String(value ?? "").replace(/[&<>"']/gu, char => (
@@ -57,6 +59,14 @@ function checkedExpense(row, today) {
   return { ...row, receipt: { id, reference, attachment } };
 }
 
+function checkedOwnerLabor(value) {
+  if (value === null) return null;
+  if (!value || !Number.isSafeInteger(value.total_minutes) || value.total_minutes < 1 || value.total_minutes > 525_600 ||
+      !Number.isSafeInteger(value.rate_minor_per_hour) || value.rate_minor_per_hour < 1 || value.rate_minor_per_hour > 10_000_000 ||
+      !currency(value.currency)) throw unavailable();
+  return { totalMinutes: value.total_minutes, rateMinorPerHour: value.rate_minor_per_hour, currency: value.currency };
+}
+
 function checkedFinances(payload, tenant, projectId) {
   if (payload?.ok !== true || payload.tenant_id !== tenant || payload.project_id !== projectId ||
       !date(payload.today) || !Array.isArray(payload.currency_totals)) throw unavailable();
@@ -69,20 +79,27 @@ function checkedFinances(payload, tenant, projectId) {
   if (!clientLinkConflicts) throw unavailable();
   const invoices = checkedList(payload.invoices, checkedInvoice);
   const expenses = checkedList(payload.expenses, item => checkedExpense(item, payload.today));
+  const projectVersion = Number.isSafeInteger(payload.project_version) && payload.project_version > 0 ? payload.project_version : null;
+  const ownerLabor = checkedOwnerLabor(payload.owner_labor === undefined ? null : payload.owner_labor);
   const currencies = new Set();
   for (const row of payload.currency_totals) {
     if (!row || !currency(row.currency) || currencies.has(row.currency) ||
         totals.some(([key]) => {
-          if (key === "net_cash_minor" && row[key] === undefined) return false;
+          if (["net_cash_minor", "owner_labor_minor", "contribution_after_owner_labor_minor"].includes(key) && row[key] === undefined) return false;
+          if (["net_cash_minor", "contribution_after_owner_labor_minor"].includes(key)) {
+            return row[key] !== null && !Number.isSafeInteger(row[key]);
+          }
           return row[key] !== null &&
-            !(key === "invoiced_minor" || key === "net_cash_minor" ? Number.isSafeInteger(row[key]) : amount(row[key]));
+            !(key === "invoiced_minor" ? Number.isSafeInteger(row[key]) : amount(row[key]));
         })) throw unavailable();
     currencies.add(row.currency);
   }
-  return { today: payload.today, invoices, expenses, clientLinkConflicts, currencyTotals: payload.currency_totals.map(row => ({
+  return { today: payload.today, projectVersion, ownerLabor, invoices, expenses, clientLinkConflicts, currencyTotals: payload.currency_totals.map(row => ({
     ...row,
     // A newly deployed UI can safely read an older API during a rolling release.
     net_cash_minor: row.net_cash_minor === undefined ? null : row.net_cash_minor,
+    owner_labor_minor: row.owner_labor_minor === undefined ? null : row.owner_labor_minor,
+    contribution_after_owner_labor_minor: row.contribution_after_owner_labor_minor === undefined ? null : row.contribution_after_owner_labor_minor,
   })) };
 }
 
@@ -130,16 +147,34 @@ function listMarkup(source, label, singular, renderItem) {
   </details>`;
 }
 
+function ownerLaborMarkup(model, canEdit, busy, message) {
+  const labor = model.ownerLabor;
+  const hours = labor ? (labor.totalMinutes / 60).toFixed(2) : "";
+  const rate = labor ? (labor.rateMinorPerHour / 100).toFixed(2) : "";
+  return `<details class="project-owner-labor" data-project-owner-labor${labor ? "" : " open"}>
+    <summary>Owner time and rate <span>(internal estimate)</span></summary>
+    <p class="project-finance-item-meta">Keep your hours and internal rate separate from cash expenses. The combined figure is an estimate, not profit.</p>
+    ${canEdit && model.projectVersion !== null ? `<form data-project-owner-labor-form>
+      <label>Hours<input name="hours" type="number" min="0.01" max="8760" step="0.01" value="${esc(hours)}" required${busy ? " disabled" : ""}></label>
+      <label>Internal hourly rate<input name="rate" type="number" min="0.01" max="100000" step="0.01" value="${esc(rate)}" required${busy ? " disabled" : ""}></label>
+      <label>Currency<input name="currency" type="text" minlength="3" maxlength="3" pattern="[A-Za-z]{3}" value="${esc(labor?.currency || "USD")}" autocomplete="off" required${busy ? " disabled" : ""}></label>
+      <div class="project-owner-labor-actions"><button type="submit" class="business-button" data-project-owner-labor-save${busy ? " disabled" : ""}>${busy ? "Saving…" : labor ? "Update estimate" : "Save owner time"}</button>
+      ${labor ? `<button type="button" class="business-button" data-project-owner-labor-clear${busy ? " disabled" : ""}>Clear estimate</button>` : ""}</div>
+    </form>` : canEdit ? `<p class="project-finance-item-meta">Project version unavailable. Refresh project finances before editing.</p>` : ""}
+    <p class="project-owner-labor-status" data-project-owner-labor-status role="status">${esc(message || (labor ? `${(labor.totalMinutes / 60).toFixed(2)} hours at ${money(labor.rateMinorPerHour, labor.currency)} per hour.` : "No owner time recorded yet."))}</p>
+  </details>`;
+}
+
 const labelForState = {
   loading: "Loading saved project finances…",
   denied: "Current workspace access is required to view these finances.",
   error: "Saved project finances could not be verified. Try again.",
 };
 
-export function renderProjectFinance(root, { tenant, projectId, headers, isActive, onOpenInvoice, onOpenAccounting, onRecordExpense, onExport }) {
+export function renderProjectFinance(root, { tenant, projectId, headers, isActive, onOpenInvoice, onOpenAccounting, onRecordExpense, onExport, onSaveOwnerLabor }) {
   let state = "loading";
   let model = null, pendingRead = null, pendingDownload = null;
-  let disposed = false, closeExport = null;
+  let disposed = false, closeExport = null, ownerLaborBusy = false, ownerLaborMessage = "";
   const expanded = new Map();
   const current = () => !disposed && root.isConnected && isActive();
   const canRecordExpense = typeof onRecordExpense === "function" && uuidPattern.test(projectId);
@@ -157,16 +192,17 @@ export function renderProjectFinance(root, { tenant, projectId, headers, isActiv
     const clientLinkConflict = Boolean(model && (model.clientLinkConflicts.invoices || model.clientLinkConflicts.expenses));
     root.innerHTML = `<header class="project-finance-header">
       <h3 id="project-finance-title">Project finances</h3>
-      <button type="button" class="business-button" data-project-finance-refresh aria-disabled="${state === "loading"}">${state === "error" || state === "denied" ? "Try again" : "Refresh"}</button>
+      <button type="button" class="business-button" data-project-finance-refresh aria-disabled="${state === "loading" || ownerLaborBusy}"${state === "loading" || ownerLaborBusy ? " disabled" : ""}>${ownerLaborBusy ? "Saving…" : state === "error" || state === "denied" ? "Try again" : "Refresh"}</button>
     </header>
     <p class="project-finance-item-meta" data-project-finance-status role="${state === "error" || state === "denied" || clientLinkConflict ? "alert" : "status"}">${model
       ? clientLinkConflict
         ? "A saved invoice or expense points to a different client than this project. Review the client link in Accounting before relying on these totals."
         : "Saved records through " + dateMarkup(model.today) + " (Chicago)."
       : esc(labelForState[state] || "")}</p>
+    ${model && typeof onSaveOwnerLabor === "function" ? ownerLaborMarkup(model, true, ownerLaborBusy, ownerLaborMessage) : ""}
     ${model ? `${model.currencyTotals.map(row => `<section class="project-finance-currency" data-project-finance-currency="${esc(row.currency)}" aria-label="${esc(row.currency)} project totals">
       <h4>${esc(row.currency)}</h4>
-      <dl>${totals.map(([key, label]) => `<div${key === "net_cash_minor" ? ' title="Matched payments minus saved project expenses. Excludes unpaid invoices and unrecorded costs."' : ""}><dt>${label}</dt><dd data-project-finance-total="${key}">${esc(money(row[key], row.currency))}</dd></div>`).join("")}</dl>
+      <dl>${totals.map(([key, label]) => `<div${key === "net_cash_minor" ? ' title="Matched payments minus saved cash expenses. Excludes unpaid invoices and unrecorded costs."' : key === "contribution_after_owner_labor_minor" ? ' title="Matched payments minus saved project expenses and the saved internal estimate for owner time. Not profit; other unrecorded costs are excluded."' : ""}><dt>${label}</dt><dd data-project-finance-total="${key}">${esc(money(row[key], row.currency))}</dd></div>`).join("")}</dl>
     </section>`).join("")}
     ${listMarkup(model.invoices, "Invoices", "invoices", row => invoiceMarkup(row, typeof onOpenInvoice === "function"))}
     ${listMarkup(model.expenses, "Expenses", "expenses", expenseMarkup)}
@@ -188,8 +224,8 @@ export function renderProjectFinance(root, { tenant, projectId, headers, isActiv
     if (refreshFocused) root.querySelector("[data-project-finance-refresh]")?.focus({ preventScroll: true });
   }
 
-  async function refresh() {
-    if (!current() || pendingRead) return;
+  async function refresh(allowOwnerSave = false) {
+    if (!current() || pendingRead || ownerLaborBusy && !allowOwnerSave) return;
     pendingDownload?.abort();
     pendingDownload = null;
     const controller = new AbortController();
@@ -255,9 +291,57 @@ export function renderProjectFinance(root, { tenant, projectId, headers, isActiv
     }
   }
 
+  async function saveOwnerLabor(value) {
+    if (!current() || state !== "ready" || ownerLaborBusy || model?.projectVersion == null || typeof onSaveOwnerLabor !== "function") return;
+    ownerLaborBusy = true;
+    ownerLaborMessage = "Saving owner time…";
+    paint();
+    try {
+      const saved = await onSaveOwnerLabor(value);
+      if (!current()) return;
+      const stored = saved?.metadata?.ownerLabor;
+      const matches = value === null ? stored === undefined || stored === null : stored &&
+        stored.totalMinutes === value.totalMinutes && stored.rateMinorPerHour === value.rateMinorPerHour && stored.currency === value.currency;
+      if (!saved || !Number.isSafeInteger(saved.version) || saved.version !== model.projectVersion + 1 || !matches) throw new Error("The saved owner-time estimate could not be confirmed. Refresh the project before retrying.");
+      ownerLaborMessage = "Saved. Refreshing project totals…";
+      paint();
+      await refresh(true);
+      if (current() && state === "ready") ownerLaborMessage = value === null ? "Owner-time estimate cleared." : "Owner-time estimate saved and project totals refreshed.";
+    } catch (error) {
+      if (current()) ownerLaborMessage = error instanceof Error && error.message ? error.message : "Owner-time estimate could not be saved. Refresh the project and retry.";
+    } finally {
+      if (current()) { ownerLaborBusy = false; paint(); }
+    }
+  }
+
+  function submitOwnerLabor(form) {
+    if (!model || model.projectVersion === null || ownerLaborBusy) return;
+    if (!form.reportValidity()) return;
+    const data = new FormData(form);
+    const hours = Number(data.get("hours"));
+    const rate = Number(data.get("rate"));
+    const code = String(data.get("currency") || "").trim().toUpperCase();
+    const totalMinutes = Math.round(hours * 60);
+    const rateMinorPerHour = Math.round(rate * 100);
+    if (!Number.isFinite(hours) || hours <= 0 || hours > 8760 || !Number.isFinite(rate) || rate <= 0 || rate > 100000 ||
+        !Number.isSafeInteger(totalMinutes) || totalMinutes < 1 || totalMinutes > 525_600 ||
+        !Number.isSafeInteger(rateMinorPerHour) || rateMinorPerHour < 1 || rateMinorPerHour > 10_000_000 || !currency(code)) {
+      ownerLaborMessage = "Enter a valid number of hours, hourly rate, and three-letter currency.";
+      paint();
+      return;
+    }
+    void saveOwnerLabor({ totalMinutes, rateMinorPerHour, currency: code });
+  }
+
   function act(event) {
     if (!current()) return;
+    if (event.type === "submit") {
+      const form = event.target.closest("[data-project-owner-labor-form]");
+      if (form) { event.preventDefault(); submitOwnerLabor(form); }
+      return;
+    }
     if (event.target.closest("[data-project-finance-refresh]")) { void refresh(); return; }
+    if (event.target.closest("[data-project-owner-labor-clear]")) { void saveOwnerLabor(null); return; }
     const invoice = event.target.closest("[data-project-finance-open-invoice]");
     if (invoice && !event.metaKey && !event.ctrlKey && !event.altKey && !event.shiftKey) {
       event.preventDefault();
@@ -283,6 +367,7 @@ export function renderProjectFinance(root, { tenant, projectId, headers, isActiv
     if (accounting) onOpenAccounting?.(accounting.dataset.projectFinanceAccounting || undefined);
   }
 
+  root.addEventListener("submit", act);
   void refresh();
 
   return {
@@ -293,6 +378,7 @@ export function renderProjectFinance(root, { tenant, projectId, headers, isActiv
       closeExport?.({ restoreFocus: false });
       model = null;
       root.removeEventListener("click", act);
+      root.removeEventListener("submit", act);
       root.replaceChildren();
     },
   };

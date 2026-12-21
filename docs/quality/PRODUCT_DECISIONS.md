@@ -114,6 +114,14 @@ These resolvers are bounded to explicit supported shapes. They must decline
 ambiguous input instead of inventing state, stay inside temporary
 organization-scoped context, and never perform an external action.
 
+### D-0008 — Owner time stays separate from project cash
+
+ChicagoShots project finance can record the owner's minutes and an internal
+hourly rate as an estimate. Report that amount separately from actual expenses
+and payments, and label the combined figure as contribution after owner labor,
+not profit. Keep currencies separate and preserve unavailable cash evidence as
+unknown. Clearing the estimate must not alter accounting records.
+
 ## Decisions Needed Later
 
 - Exact subscription package names and module bundles.
