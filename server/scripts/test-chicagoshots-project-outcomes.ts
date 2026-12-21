@@ -220,13 +220,13 @@ try {
       loadCurrentSession: async () => sessionFor("owner", tenantId),
       authorize: async () => true, admitWrite: async () => {},
     });
-    async function paidRequest(landingUrl: string, campaignTags: { campaignTag?: string; utmCampaign?: string; utmSource?: string } = {}, paymentCurrency = "USD") {
+    async function paidRequest(landingUrl: string, campaignTags: { campaignTag?: string; utmCampaign?: string; utmSource?: string; utmContent?: string } = {}, paymentCurrency = "USD", paymentAmount = 500) {
       const submitted = await requests.submit({
         idempotencyKey: "sample-" + randomUUID(), formId: form.formId, formVersion: form.version, formDigest: form.digest,
         answers: { project_type: "Sports or athlete", project_brief: "PRIVATE_REQUEST_BRIEF", name: "PRIVATE_REQUEST_NAME",
           email: "private@fixture.test" }, startedAt: requestTime - 10000, website: "",
         attribution: { landingUrl, utmSource: campaignTags.utmSource ?? "PRIVATE_SOURCE", utmCampaign: campaignTags.utmCampaign ?? "PRIVATE_CAMPAIGN",
-          campaignTag: campaignTags.campaignTag ?? "" },
+          campaignTag: campaignTags.campaignTag ?? "", ...(campaignTags.utmContent ? { utmContent: campaignTags.utmContent } : {}) },
       });
       const source = (await handoff.get(requestActor, submitted.submission.id)).source;
       const { plan } = await handoff.create(requestActor, submitted.submission.id, {
@@ -237,11 +237,13 @@ try {
       await updateBusinessRecord(tenantId, plan.id, { expectedVersion: plan.version, status: "complete",
         completedOn: "2030-03-01" }, actor, projectsRoot, undefined, { asOf });
       await createDelivery(plan.id, "2030-03-03");
-      await pay((await issue(plan.id, 500, paymentCurrency)).id, 500, paymentCurrency, "2030-03-18");
+      await pay((await issue(plan.id, paymentAmount, paymentCurrency)).id, paymentAmount, paymentCurrency, "2030-03-18");
       return plan;
     }
     const linked = await paidRequest("https://www.chicagoshots.com/sports/basketball-coverage/index.html?details=PRIVATE_QUERY",
-      { campaignTag: campaign.attributionTag, utmCampaign: campaign.attributionTag, utmSource: "instagram" });
+      { campaignTag: campaign.attributionTag, utmCampaign: campaign.attributionTag, utmSource: "instagram", utmContent: "gq-reel-01" });
+    await paidRequest("https://www.chicagoshots.com/sports/basketball-coverage/",
+      { campaignTag: campaign.attributionTag, utmCampaign: campaign.attributionTag, utmSource: "instagram", utmContent: "gq-photo-carousel-02" }, "USD", 200);
     await paidRequest("https://chicagoshots.com/private-unknown-landing",
       { campaignTag: campaign.attributionTag, utmCampaign: "conflicting-campaign" });
     await paidRequest("https://www.chicagoshots.com/sports/basketball-coverage/", { utmCampaign: campaign.attributionTag, utmSource: "facebook" }, "CAD");
@@ -258,15 +260,20 @@ try {
     const tagged = await scopedReport();
     assert.equal(tagged.statusCode, 200);
     assert.equal(tagged.headers["cache-control"], "private, no-store");
-    assert.deepEqual(tagged.json().paidWork, { jobs: 5, repeatClients: 0 });
-    assert.deepEqual(tagged.json().paidCampaigns, [{ campaignId: campaign.id, name: campaign.name, jobs: 2,
-      amountsByCurrency: [{ currency: "CAD", totalMinor: 500 }, { currency: "USD", totalMinor: 500 }],
+    assert.deepEqual(tagged.json().paidWork, { jobs: 6, repeatClients: 0 });
+    assert.deepEqual(tagged.json().paidCampaigns, [{ campaignId: campaign.id, name: campaign.name, jobs: 3,
+      amountsByCurrency: [{ currency: "CAD", totalMinor: 500 }, { currency: "USD", totalMinor: 700 }],
       paidChannels: [
         { source: "facebook", jobs: 1, amountsByCurrency: [{ currency: "CAD", totalMinor: 500 }] },
-        { source: "instagram", jobs: 1, amountsByCurrency: [{ currency: "USD", totalMinor: 500 }] },
+        { source: "instagram", jobs: 2, amountsByCurrency: [{ currency: "USD", totalMinor: 700 }] },
+      ],
+      paidPosts: [
+        { source: "facebook", content: null, jobs: 1, amountsByCurrency: [{ currency: "CAD", totalMinor: 500 }] },
+        { source: "instagram", content: "gq-photo-carousel-02", jobs: 1, amountsByCurrency: [{ currency: "USD", totalMinor: 200 }] },
+        { source: "instagram", content: "gq-reel-01", jobs: 1, amountsByCurrency: [{ currency: "USD", totalMinor: 500 }] },
       ] }]);
     assert.deepEqual(tagged.json().paidRequestSources.toSorted((a: { source: string }, b: { source: string }) => a.source.localeCompare(b.source)), [
-      { source: "/sports/basketball-coverage", jobs: 3 }, { source: "landing-unavailable", jobs: 1 },
+      { source: "/sports/basketball-coverage", jobs: 4 }, { source: "landing-unavailable", jobs: 1 },
       { source: "no-linked-request", jobs: 1 },
     ]);
     assert.deepEqual(tagged.json().unlinkedCampaignTags, [
@@ -281,7 +288,7 @@ try {
     changedCampaignFile.campaigns[0].name = "PRIVATE_CHANGED_CAMPAIGN";
     beforeSourceSend = () => writeFile(campaignFile, JSON.stringify(changedCampaignFile));
     const changedCampaign = (await scopedReport()).json();
-    assert.deepEqual(changedCampaign.paidWork, { jobs: 5, repeatClients: 0 });
+    assert.deepEqual(changedCampaign.paidWork, { jobs: 6, repeatClients: 0 });
     assert.equal(changedCampaign.paidCampaigns, null, "A campaign journal change during response sending invalidates its attribution summary.");
     assert.equal(changedCampaign.unlinkedCampaignTags, null, "A campaign change during response sending invalidates the unlinked-tag summary.");
     await writeFile(campaignFile, savedCampaignFile);
@@ -291,7 +298,7 @@ try {
     changedPlan.records.find((record: { id: string }) => record.id === linked.id).title = "PRIVATE_CHANGED_PLAN";
     beforeSourceSend = () => writeFile(projectsPath, JSON.stringify(changedPlan));
     const lateChange = (await scopedReport()).json();
-    assert.deepEqual(lateChange.paidWork, { jobs: 5, repeatClients: 0 });
+    assert.deepEqual(lateChange.paidWork, { jobs: 6, repeatClients: 0 });
     assert.equal(lateChange.paidRequestSources, null);
     assert.equal(lateChange.paidCampaigns, null);
     assert.equal(lateChange.unlinkedCampaignTags, null);
@@ -299,7 +306,7 @@ try {
 
     bookingReady = false;
     const offline = (await scopedReport()).json();
-    assert.deepEqual(offline.paidWork, { jobs: 5, repeatClients: 0 });
+    assert.deepEqual(offline.paidWork, { jobs: 6, repeatClients: 0 });
     assert.equal(offline.paidRequestSources, null);
     assert.equal(offline.paidCampaigns, null);
     assert.equal(offline.unlinkedCampaignTags, null);

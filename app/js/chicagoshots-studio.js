@@ -1,20 +1,20 @@
-import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261221-418";
-import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261221-418";
-import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261221-418";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261221-418";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261221-418";
-import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261221-418";
-import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261221-418";
-import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261221-418";
-import { mountChicagoShotsProjectOutcomes, checkedStudioPaidCampaignOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261221-418";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261221-418";
-import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources, renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261221-418";
-import { createFacebookPagesClient } from "./facebook-pages-client.js?v=phantom-live-20261221-418";
-import { createInstagramClient } from "./instagram-client.js?v=phantom-live-20261221-418";
-import { metricoolVideoValue } from "./metricool-video-library.js?v=phantom-live-20261221-418";
-import { chicagoShotsMetricoolPostSnapshot, chicagoShotsPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261221-418";
-import { readChicagoShotsMetricoolPerformance } from "./chicagoshots-metricool-performance.js?v=phantom-live-20261221-418";
-import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from "./chicagoshots-campaign-link.js?v=phantom-live-20261221-418";
+import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261221-420";
+import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261221-420";
+import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261221-420";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261221-420";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261221-420";
+import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261221-420";
+import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261221-420";
+import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261221-420";
+import { mountChicagoShotsProjectOutcomes, checkedStudioPaidCampaignOutcomes } from "./chicagoshots-project-outcomes.js?v=phantom-live-20261221-420";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261221-420";
+import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources, renderChicagoShotsWebsiteActivity } from "./chicagoshots-website-activity.js?v=phantom-live-20261221-420";
+import { createFacebookPagesClient } from "./facebook-pages-client.js?v=phantom-live-20261221-420";
+import { createInstagramClient } from "./instagram-client.js?v=phantom-live-20261221-420";
+import { metricoolVideoValue } from "./metricool-video-library.js?v=phantom-live-20261221-420";
+import { chicagoShotsMetricoolPostSnapshot, chicagoShotsPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261221-420";
+import { readChicagoShotsMetricoolPerformance } from "./chicagoshots-metricool-performance.js?v=phantom-live-20261221-420";
+import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from "./chicagoshots-campaign-link.js?v=phantom-live-20261221-420";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -887,6 +887,16 @@ function campaignMarkup(data) {
             }).join(" + ") : "invoice value unavailable";
             return `<span title="Original website request carried this tracked source and exact campaign tag; the linked work was delivered and fully paid. Tracked attribution is not proof of causation.">Paid from ${label}: ${displayCount(jobs)} ${jobs === 1 ? "job" : "jobs"} · ${esc(value)}</span>`;
           }).join("") : "";
+          const paidPosts = data.paidCampaignOutcomes?.postsByCampaign?.[campaign.id];
+          const paidPostOutcome = data.paidCampaignOutcomesHidden ? "" : Array.isArray(paidPosts) ? paidPosts.map(({ source, content, jobs, amountsByCurrency }) => {
+            const sourceLabel = PAID_CAMPAIGN_SOURCE_LABELS[source] || "Other tracked source";
+            const value = Array.isArray(amountsByCurrency) ? amountsByCurrency.map(({ currency, totalMinor }) => {
+              try { return new Intl.NumberFormat(undefined, { style: "currency", currency, currencyDisplay: "code", minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(totalMinor / 100); }
+              catch { return `${currency} ${(totalMinor / 100).toFixed(2)}`; }
+            }).join(" + ") : "invoice value unavailable";
+            const postLabel = content ? esc(content) : "Post label not captured";
+            return `<span title="The original request carried this exact post label; the linked work was completed, delivered, and fully paid. Tracked attribution is not proof of causation.">Paid post · ${sourceLabel} · ${postLabel}: ${displayCount(jobs)} ${jobs === 1 ? "job" : "jobs"} · ${esc(value)}</span>`;
+          }).join("") : paidJobs > 0 ? '<span title="Exact post-label outcomes could not be verified.">Paid post labels unavailable</span>' : "";
           const paidOutcome = data.paidCampaignOutcomesHidden ? "" : data.paidCampaignOutcomes
             ? `<span title="Last 90 days. Exact saved campaign tag matched to completed, delivered work with all issued invoices paid. Invoice totals are tracked against the campaign; this does not prove the campaign caused the work.">${displayCount(paidJobs)} attributed paid jobs · 90d${paidValue ? ` · ${esc(paidValue)} paid invoice value` : ""}</span>`
             : data.paidCampaignOutcomesLoaded
@@ -904,7 +914,7 @@ function campaignMarkup(data) {
               <form data-cs-campaign-project-form="${esc(campaign.id)}"><input type="hidden" name="expected_project_id" value="${esc(campaign.projectId || "")}"><label><span>Project</span><select name="project_id" aria-label="Project linked to ${esc(campaign.name)}" ${projectRecords === null || projectLinkUpdating ? "disabled" : ""}><option value=""${campaign.projectId ? "" : " selected"}>No project link</option>${campaign.projectId && !linkedProject ? `<option value="${esc(campaign.projectId)}" selected>Current link unavailable</option>` : ""}${projects.map((project) => `<option value="${esc(project.id)}"${project.id === campaign.projectId ? " selected" : ""}>${esc(projectLabel(project))}</option>`).join("")}</select></label><button type="submit" class="cs-button" ${projectRecords === null || projectLinkUpdating ? "disabled" : ""}>${projectLinkUpdating ? "Saving…" : "Save link"}</button></form>
             </section>` : ""}
             <div class="cs-campaign-progress" aria-label="${progress}% review-ready"><i style="--progress:${progress}%"></i></div>
-            <div class="cs-campaign-counts"><span>${assetCount} assets</span><span>${inquiryCount} attributed inquiries</span><span>${reviewReady} review-ready</span><span>${inProgress} in progress</span><span>${deliverables.length} tasks</span>${campaign.provenance === 'saved_plan' ? `<span>${displayCount(social.verified_posts)} verified posts</span><span>${displayCount(social.scheduled_posts)} direct scheduled</span><span>${displayCount(social.manual_records)} manual records</span><span>${displayCount(social.attention_posts)} direct needs attention</span>${data.metricool ? `<span>${metricool.verified} Metricool verified live</span><span>${metricool.scheduled} Metricool scheduled</span><span>${metricool.attention} Metricool needs attention</span><span>${metricool.pending} Metricool in progress</span>` : ''}${websiteOutcome}${paidOutcome}${paidChannelOutcome}` : ''}</div>
+            <div class="cs-campaign-counts"><span>${assetCount} assets</span><span>${inquiryCount} attributed inquiries</span><span>${reviewReady} review-ready</span><span>${inProgress} in progress</span><span>${deliverables.length} tasks</span>${campaign.provenance === 'saved_plan' ? `<span>${displayCount(social.verified_posts)} verified posts</span><span>${displayCount(social.scheduled_posts)} direct scheduled</span><span>${displayCount(social.manual_records)} manual records</span><span>${displayCount(social.attention_posts)} direct needs attention</span>${data.metricool ? `<span>${metricool.verified} Metricool verified live</span><span>${metricool.scheduled} Metricool scheduled</span><span>${metricool.attention} Metricool needs attention</span><span>${metricool.pending} Metricool in progress</span>` : ''}${websiteOutcome}${paidOutcome}${paidChannelOutcome}${paidPostOutcome}` : ''}</div>
             ${campaign.provenance === 'saved_plan' && metricool.posts.length ? `<nav class="cs-campaign-social-links" aria-label="Verified Metricool posts">${metricool.posts.map((post) => `<div><a href="${esc(post.publicUrl)}" target="_blank" rel="noopener noreferrer">Open ${esc(post.network)} post ↗</a>${post.metrics.length ? `<small>${post.metrics.map(metric => `${esc(metric.label)}: ${esc(metric.source === "metricool" ? metricoolVideoValue(metric) : displayCount(metric.value))} · observed ${esc(shortDate(metric.observedAt))}`).join(' · ')}</small>` : ''}</div>`).join('')}</nav>` : ''}
             <div class="cs-campaign-deliverables">
               ${deliverables.map((deliverable) => {

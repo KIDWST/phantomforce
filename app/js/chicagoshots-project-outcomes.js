@@ -24,6 +24,18 @@ const requestSourceLabels = new Map([
   ["landing-unavailable", "Website landing unavailable"],
   ["no-linked-request", "No linked website request"],
 ]);
+const paidCampaignSourceLabels = new Map([
+  ["email", "Email"],
+  ["instagram", "Instagram"],
+  ["tiktok", "TikTok"],
+  ["youtube", "YouTube"],
+  ["facebook", "Facebook"],
+  ["linkedin", "LinkedIn"],
+  ["podcast", "Podcast"],
+  ["website", "Website"],
+  ["other", "Other tracked source"],
+  ["unattributed", "Unattributed"],
+]);
 const dateLabel = new Intl.DateTimeFormat(undefined, { dateStyle: "medium", timeZone: "UTC" });
 const formatCount = new Intl.NumberFormat();
 const dayMilliseconds = 86_400_000;
@@ -72,9 +84,9 @@ export function checkedPaidCampaigns(raw, jobs) {
       }
     }
     let paidChannels = null;
+    const allowedSources = new Set(["email", "instagram", "tiktok", "youtube", "facebook", "linkedin", "podcast", "website", "other", "unattributed"]);
     if (item.paidChannels !== undefined && item.paidChannels !== null) {
       if (!Array.isArray(item.paidChannels) || item.paidChannels.length < 1 || item.paidChannels.length > 10) return null;
-      const allowedSources = new Set(["email", "instagram", "tiktok", "youtube", "facebook", "linkedin", "podcast", "website", "other", "unattributed"]);
       const channelIds = new Set();
       let channelJobs = 0;
       paidChannels = [];
@@ -99,8 +111,37 @@ export function checkedPaidCampaigns(raw, jobs) {
       }
       if (channelJobs !== item.jobs) return null;
     }
+    let paidPosts = null;
+    if (item.paidPosts !== undefined && item.paidPosts !== null) {
+      if (!Array.isArray(item.paidPosts) || item.paidPosts.length < 1 || item.paidPosts.length > 100) return null;
+      const postIds = new Set();
+      let postJobs = 0;
+      paidPosts = [];
+      for (const post of item.paidPosts) {
+        if (!allowedSources.has(post?.source) ||
+            !(post.content === null || (typeof post.content === "string" && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u.test(post.content))) ||
+            postIds.has(JSON.stringify([post.source, post.content])) || !Number.isSafeInteger(post.jobs) ||
+            post.jobs <= 0 || post.jobs > item.jobs - postJobs) return null;
+        let postAmounts = null;
+        if (post.amountsByCurrency !== undefined && post.amountsByCurrency !== null) {
+          if (!Array.isArray(post.amountsByCurrency) || post.amountsByCurrency.length < 1 || post.amountsByCurrency.length > 10) return null;
+          const postCurrencies = new Set();
+          postAmounts = [];
+          for (const total of post.amountsByCurrency) {
+            if (typeof total?.currency !== "string" || !/^[A-Z]{3}$/u.test(total.currency) || postCurrencies.has(total.currency) ||
+                !Number.isSafeInteger(total.totalMinor) || total.totalMinor <= 0) return null;
+            postCurrencies.add(total.currency);
+            postAmounts.push({ currency: total.currency, totalMinor: total.totalMinor });
+          }
+        }
+        postIds.add(JSON.stringify([post.source, post.content]));
+        postJobs += post.jobs;
+        paidPosts.push({ source: post.source, content: post.content, jobs: post.jobs, amountsByCurrency: postAmounts });
+      }
+      if (postJobs !== item.jobs) return null;
+    }
     seen.add(item.campaignId);
-    rows.push({ campaignId: item.campaignId, name: item.name.trim(), jobs: item.jobs, amountsByCurrency, paidChannels });
+    rows.push({ campaignId: item.campaignId, name: item.name.trim(), jobs: item.jobs, amountsByCurrency, paidChannels, paidPosts });
     remaining -= item.jobs;
   }
   return rows;
@@ -165,16 +206,18 @@ export function checkedStudioPaidCampaignOutcomes(raw, campaigns) {
   const jobsByCampaign = Object.create(null);
   const amountsByCampaign = Object.create(null);
   const channelsByCampaign = Object.create(null);
+  const postsByCampaign = Object.create(null);
   let matchedJobs = 0;
   for (const row of report.paidCampaigns) {
     if (!savedIds.has(row.campaignId)) return null;
     jobsByCampaign[row.campaignId] = row.jobs;
     if (row.amountsByCurrency) amountsByCampaign[row.campaignId] = row.amountsByCurrency;
     if (row.paidChannels) channelsByCampaign[row.campaignId] = row.paidChannels;
+    if (row.paidPosts) postsByCampaign[row.campaignId] = row.paidPosts;
     matchedJobs += row.jobs;
   }
   if (matchedJobs > report.paidWork.jobs) return null;
-  return { jobsByCampaign, amountsByCampaign, channelsByCampaign };
+  return { jobsByCampaign, amountsByCampaign, channelsByCampaign, postsByCampaign };
 }
 
 function escapeHtml(value) {
@@ -237,10 +280,13 @@ export function paidCampaignsMarkup(rows) {
   return `<section class="cs-project-outcomes-cohort" data-cs-paid-campaigns aria-labelledby="cs-paid-campaigns-title">
     <h3 id="cs-paid-campaigns-title">Paid jobs with a tracked campaign</h3>
     ${rows === null ? '<p class="cs-job-finance-status">Saved campaign attribution is unavailable.</p>'
-      : rows.length ? `<dl class="cs-project-outcomes-counts">${rows.map(({ name, jobs, amountsByCurrency }) =>
-        `<div data-cs-paid-campaign><dt>${escapeHtml(name)}</dt><dd>${formatCount.format(jobs)} jobs · ${escapeHtml(paidInvoiceValue(amountsByCurrency))}</dd></div>`).join("")}</dl>`
+      : rows.length ? `<dl class="cs-project-outcomes-counts">${rows.map(({ name, jobs, amountsByCurrency, paidPosts }) =>
+        `<div data-cs-paid-campaign><dt>${escapeHtml(name)}</dt><dd>${formatCount.format(jobs)} ${jobs === 1 ? "job" : "jobs"} · ${escapeHtml(paidInvoiceValue(amountsByCurrency))}</dd>
+          ${!Array.isArray(paidPosts) ? '<p class="cs-job-finance-status">Post-label breakdown unavailable.</p>'
+            : `<ul class="cs-paid-post-breakdown" aria-label="${escapeHtml(name)} paid post labels">${paidPosts.map(({ source, content, jobs: postJobs, amountsByCurrency: postAmounts }) =>
+              `<li data-cs-paid-post-label>${paidCampaignSourceLabels.get(source) || "Other tracked source"} · ${content ? escapeHtml(content) : "Post label not captured"}: ${formatCount.format(postJobs)} ${postJobs === 1 ? "job" : "jobs"} · ${escapeHtml(paidInvoiceValue(postAmounts))}</li>`).join("")}</ul>`}</div>`).join("")}</dl>`
         : '<p class="cs-job-finance-status">No paid jobs matched a current saved campaign tag.</p>'}
-    <p class="cs-job-finance-status">Jobs require an exact campaign tag on the original linked request and all issued invoices paid. Values are those paid invoice totals, grouped by currency. This is tracked attribution, not proof of causation.</p>
+    <p class="cs-job-finance-status">Jobs require an exact campaign tag on the original linked request and all issued invoices paid. Post labels come from the request’s exact tracked link. Values are paid invoice totals, grouped by currency. This is tracked attribution, not proof of causation.</p>
   </section>`;
 }
 
