@@ -54,7 +54,7 @@ assert.match(markup, /All day · through/);
 assert.match(markup, /data-cs-schedule-task="due-today"/);
 assert.match(markup, /Cut review 2SF/);
 assert.match(markup, /data-cs-schedule-task="due-last"/);
-assert.match(markup, /Show 1 more/);
+assert.match(markup, /Show 3 more/);
 assert.match(markup, /Shoot &lt;notes&gt;/);
 assert.match(markup, /Studio &amp; field/);
 assert.doesNotMatch(markup, /calendar.google.com/);

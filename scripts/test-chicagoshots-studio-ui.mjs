@@ -219,10 +219,14 @@ assert.match(storage, /video\/quicktime[\s\S]*video\/webm/u);
 assert.match(storage, /campaign_id:\s*string \| null[\s\S]*schemaVersion:\s*3/u);
 assert.doesNotMatch(studio, /external_send\s*:\s*true/u);
 assert.match(css, /\.cs-campaign-engine[\s\S]*\.cs-campaign-builder[\s\S]*\.cs-metricool-panel[\s\S]*\.cs-client-work-panel[\s\S]*@media/u);
-assert.match(studio, /dashboardHeading\(\)[\s\S]*metricsMarkup\(data\)[\s\S]*operationsMarkup\(\)[\s\S]*data-cs-studio-analytics[\s\S]*data-cs-studio-tools/u);
+assert.match(studio, /dashboardHeading\(\)[\s\S]*class="cs-home-grid"[\s\S]*metricsMarkup\(data\)[\s\S]*data-cs-studio-analytics[\s\S]*operationsMarkup\(\)[\s\S]*data-cs-studio-more[\s\S]*data-cs-studio-tools/u);
 const studioDashboardMarkup = studio.slice(studio.indexOf("function renderDashboard"), studio.indexOf("function paintWebsiteActivity"));
-assert.match(studioDashboardMarkup, /runwayMarkup\(data\.production,[\s\S]*\$\{ready \? clientWorkMarkup\(data\) : ""\}[\s\S]*websiteInboxMarkup\(data\)/u,
-  "The ChicagoShots client and work summary appears on the visible dashboard, outside the collapsed tools panel.");
+assert.match(studioDashboardMarkup, /class="cs-studio cs-studio-home[\s\S]*data-cs-schedule-slot[\s\S]*metricsMarkup\(data\)[\s\S]*data-cs-studio-analytics[\s\S]*<details class="cs-studio-more"[\s\S]*data-cs-priorities-slot[\s\S]*data-cs-project-outcomes-slot[\s\S]*clientWorkMarkup\(data\)[\s\S]*websiteInboxMarkup\(data\)/u,
+  "The live calendar, workload, and analytics lead the one-screen overview; detailed work stays available in its overlay.");
+assert.match(css, /workspace-page\[data-workspace-page="chicagoshots"\][\s\S]*overflow:hidden !important[\s\S]*\.cs-studio\.cs-studio-home[\s\S]*grid-template-rows:auto minmax\(0,1fr\) auto auto/u,
+  "ChicagoShots Studio fills its viewport without adding a page scroll bar.");
+assert.match(css, /\.cs-studio-more\[open\][\s\S]*position:absolute[\s\S]*overflow:auto/u,
+  "Expanded Studio activity opens inside the dashboard overlay.");
 assert.doesNotMatch(studio, /NexProspex|data\.crm|response_drafts|queue-replies|Automatic response drafts/u,
   "ChicagoShots Studio does not surface another business's prospect pipeline or generated follow-ups.");
 const chicagoShotsStudioRoute = server.slice(server.indexOf('app.get("/phantom-ai/ops/chicagoshots/studio"'), server.indexOf('app.get("/phantom-ai/ops/chicagoshots/campaign-options"'));

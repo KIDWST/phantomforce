@@ -509,3 +509,185 @@
 @media (max-width:1100px) { .cs-grid{grid-template-columns:1fr}.cs-client-work-panel{grid-column:auto} }
 @media (max-width:720px) { .cs-campaign-engine{padding:22px}.cs-campaign-head{grid-template-columns:1fr}.cs-campaign-head>div:last-child{justify-items:start}.cs-campaign-builder{padding:17px}.cs-campaign-builder>header{gap:14px}.cs-campaign-form-grid{grid-template-columns:1fr}.cs-campaign-form-grid label.is-wide{grid-column:auto}.cs-campaign-builder>footer{align-items:stretch;flex-direction:column}.cs-campaign-builder>footer button{width:100%}.cs-campaign-card{padding:16px}.cs-campaign-project-link form{grid-template-columns:minmax(0,1fr)}.cs-campaign-task{grid-template-columns:8px minmax(0,1fr)}.cs-campaign-task button{grid-column:2;justify-self:start}.cs-attribution-row{align-items:flex-start!important;flex-direction:column}.cs-campaign-engine>footer{align-items:flex-start;flex-direction:column}.cs-campaign-engine>footer b{text-align:left}.cs-metrics{grid-template-columns:repeat(2,1fr)}.cs-panel{padding:20px}.cs-assets{grid-template-columns:1fr}.cs-client-work-stats{grid-template-columns:repeat(2,minmax(0,1fr))}.cs-client-work-actions{align-items:flex-start;flex-direction:column;gap:6px}.cs-client-work-list article{align-items:flex-start;flex-direction:column;gap:8px} }
 @media (max-width:720px) { .cs-upload-route{align-items:stretch;flex-direction:column}.cs-upload-route b{padding:0}.cs-local-library{align-items:stretch;flex-direction:column}.cs-local-library button{text-align:left} }
+
+/* ChicagoShots Studio is a one-screen operating dashboard. Detail panels open
+   as an overlay so they never add a page scrollbar to the daily overview. */
+body .phantom .app-main:has(.workspace-page[data-workspace-page="chicagoshots"]) {
+  box-sizing:border-box !important;
+  min-height:0 !important;
+  padding:0 !important;
+  overflow:hidden !important;
+}
+@media (min-width:768px) {
+  body .phantom .app-main:has(.workspace-page[data-workspace-page="chicagoshots"]) { height:100dvh !important; }
+}
+@media (max-width:767px) {
+  body .phantom .app-main:has(.workspace-page[data-workspace-page="chicagoshots"]) { height:calc(100dvh - var(--deck-h,52px)) !important; }
+}
+body .phantom .app-main:has(.workspace-page[data-workspace-page="chicagoshots"]) .console-workspace-wide {
+  display:flex !important;
+  flex:1 1 auto !important;
+  min-height:0 !important;
+  height:100% !important;
+  overflow:hidden !important;
+  padding:clamp(6px,1vw,14px) !important;
+}
+body .phantom .workspace-page[data-workspace-page="chicagoshots"] {
+  display:flex !important;
+  flex:1 1 auto !important;
+  min-height:0 !important;
+  height:100% !important;
+  max-height:100% !important;
+  margin:0 !important;
+  overflow:hidden !important;
+}
+body .phantom .workspace-page[data-workspace-page="chicagoshots"] .workspace-page-body {
+  box-sizing:border-box !important;
+  flex:1 1 auto !important;
+  min-height:0 !important;
+  height:100% !important;
+  padding:0 !important;
+  overflow:hidden !important;
+}
+.cs-studio.cs-studio-home {
+  position:relative;
+  box-sizing:border-box;
+  display:grid;
+  grid-template-rows:auto minmax(0,1fr) auto auto;
+  gap:clamp(7px,1vh,12px);
+  width:100%;
+  height:100%;
+  min-height:0;
+  max-width:none;
+  padding:clamp(8px,1vw,14px) clamp(10px,1.5vw,22px);
+  overflow:hidden;
+}
+.cs-studio-home.has-status { grid-template-rows:auto auto minmax(0,1fr) auto auto; }
+.cs-studio-home > .cs-dashboard-note { margin:0; padding:5px 9px; font-size:11px; }
+.cs-studio-home .cs-dashboard-heading { min-height:0; gap:8px; }
+.cs-studio-home .cs-dashboard-heading h1 { font-size:clamp(27px,3vw,42px); }
+.cs-studio-home .cs-dashboard-heading .cs-eyebrow { margin-bottom:4px; }
+.cs-studio-home .cs-dashboard-actions { gap:6px; }
+.cs-studio-home .cs-dashboard-actions .cs-button { min-height:36px; padding-inline:10px; font-size:12px; }
+.cs-home-grid {
+  display:grid;
+  grid-template-columns:minmax(260px,.82fr) minmax(0,1.18fr);
+  gap:clamp(8px,1vw,14px);
+  min-width:0;
+  min-height:0;
+}
+.cs-home-left { display:grid; grid-template-rows:minmax(0,1fr) auto; gap:8px; min-width:0; min-height:0; }
+.cs-home-calendar, .cs-home-analytics { min-width:0; min-height:0; overflow:hidden; }
+.cs-home-calendar > [data-cs-schedule-slot], .cs-home-calendar .cs-schedule { height:100%; min-height:0; }
+.cs-home-calendar .cs-schedule { grid-template-rows:auto minmax(0,1fr); gap:6px; }
+.cs-home-calendar .cs-schedule-heading h2 { font-size:16px; }
+.cs-home-calendar .cs-schedule-heading p { font-size:11px; }
+.cs-home-calendar .cs-schedule-actions .cs-button { min-height:32px; padding-inline:8px; font-size:11px; }
+.cs-home-calendar .cs-schedule-coverage { max-height:30px; padding-block:3px; overflow:hidden; }
+.cs-home-calendar .cs-schedule-days {
+  grid-template-columns:none;
+  grid-auto-columns:minmax(10rem,1fr);
+  grid-auto-flow:column;
+  gap:6px;
+  min-height:0;
+  overflow-x:auto;
+  overflow-y:hidden;
+  scrollbar-width:none;
+}
+.cs-home-calendar .cs-schedule-days::-webkit-scrollbar,
+.cs-home-analytics .cs-growth-grid::-webkit-scrollbar,
+.cs-home-analytics .cs-dashboard-performance::-webkit-scrollbar { display:none; }
+.cs-home-calendar .cs-schedule-day { padding:7px 8px; }
+.cs-home-calendar .cs-schedule-day h3 { font-size:12px; }
+.cs-home-calendar .cs-schedule-day li { padding:4px 0; }
+.cs-home-calendar .cs-schedule-day strong { font-size:12px; }
+.cs-home-calendar .cs-schedule-location { display:none; }
+.cs-home-metrics .cs-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); gap:6px; }
+.cs-home-metrics .cs-metrics > button { grid-template-columns:minmax(0,1fr) auto; grid-template-rows:auto auto; gap:2px 8px; min-height:0; padding:8px 10px; }
+.cs-home-metrics .cs-metrics span { grid-column:1/-1; font-size:11px; line-height:1.2; }
+.cs-home-metrics .cs-metrics strong { font-size:clamp(19px,2vw,25px); }
+.cs-home-metrics .cs-metrics small { align-self:end; font-size:10px; }
+.cs-home-analytics .cs-dashboard-performance {
+  grid-template-columns:minmax(0,1.08fr) minmax(0,.92fr);
+  align-items:stretch;
+  gap:8px;
+  height:100%;
+  min-height:0;
+  overflow:hidden;
+}
+.cs-home-analytics .cs-growth { min-height:0; overflow:hidden; gap:7px; }
+.cs-home-analytics .cs-growth-head h2 { font-size:18px; }
+.cs-home-analytics .cs-growth-head p { font-size:10px; }
+.cs-home-analytics .cs-growth-actions { gap:4px; }
+.cs-home-analytics .cs-growth-actions .cs-button { min-height:30px; padding-inline:8px; font-size:10px; }
+.cs-home-analytics .cs-growth-selector { gap:3px; }
+.cs-home-analytics .cs-growth-selector > button { min-height:30px; padding:3px 8px; font-size:10px; }
+.cs-home-analytics .cs-growth-grid {
+  grid-template-columns:none;
+  grid-auto-columns:minmax(11rem,1fr);
+  grid-auto-flow:column;
+  align-items:stretch;
+  min-height:0;
+  overflow-x:auto;
+  overflow-y:hidden;
+  scrollbar-width:none;
+}
+.cs-home-analytics .cs-growth-card { padding:9px; }
+.cs-home-analytics .cs-growth-card h3 { font-size:13px; }
+.cs-home-analytics .cs-growth-card > header small { font-size:9px; }
+.cs-home-analytics .cs-growth-flip { min-height:29px; padding:3px 6px; font-size:9px; }
+.cs-home-analytics .cs-site-panel { min-height:0; gap:8px; padding:10px; overflow:hidden; }
+.cs-home-analytics .cs-site-panel h2 { font-size:16px; }
+.cs-home-analytics .cs-site-panel header p, .cs-home-analytics .cs-site-note { font-size:10px; }
+.cs-home-analytics .cs-site-panel .cs-button { min-height:30px; padding-inline:8px; font-size:10px; }
+.cs-home-analytics .cs-site-metrics { gap:6px 8px; }
+.cs-home-analytics .cs-site-metrics dt { font-size:9px; line-height:1.2; }
+.cs-home-analytics .cs-site-metrics dd { font-size:15px; }
+.cs-home-analytics .cs-website-activity { gap:5px; padding-top:7px; }
+.cs-home-analytics .cs-website-activity-metrics button { min-height:26px; font-size:9px; }
+.cs-home-analytics .cs-website-activity-chart { height:30px; }
+.cs-site-details { min-width:0; color:var(--cs-muted); font-size:11px; }
+.cs-site-details > summary { width:fit-content; cursor:pointer; }
+.cs-site-details[open] { position:absolute; inset:8px; z-index:3; overflow:auto; padding:12px; border:1px solid var(--cs-line); border-radius:9px; background:var(--cs-ink); }
+.cs-home-shortcuts { gap:0; }
+.cs-home-shortcuts h2 { position:absolute; width:1px; height:1px; padding:0; margin:-1px; overflow:hidden; clip-path:inset(50%); white-space:nowrap; }
+.cs-home-shortcuts .cs-operations-grid { grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; }
+.cs-home-shortcuts .cs-operation { grid-template-columns:minmax(0,1fr) auto; min-height:42px; padding:6px 9px; }
+.cs-home-shortcuts .cs-operation strong { font-size:11px; }
+.cs-home-shortcuts .cs-operation small { display:none; }
+.cs-home-shortcuts .cs-operation-arrow { font-size:13px; }
+.cs-studio-more { min-width:0; border:1px solid var(--cs-line); border-radius:7px; background:var(--cs-panel); }
+.cs-studio-more > summary { min-height:34px; display:flex; align-items:center; padding:0 10px; color:var(--cs-muted); font-size:11px; font-weight:650; cursor:pointer; }
+.cs-studio-more > summary::marker { color:var(--cs-red); }
+.cs-studio-more[open] { position:absolute; inset:0; z-index:10; overflow:auto; padding:0 clamp(12px,2vw,24px) 18px; border:1px solid var(--cs-line); border-radius:12px; background:var(--cs-ink); box-shadow:0 18px 64px #000b; scrollbar-width:thin; }
+.cs-studio-more[open] > summary { position:sticky; top:0; z-index:1; min-height:48px; border-bottom:1px solid var(--cs-line); background:var(--cs-ink); font-size:14px; }
+.cs-studio-more-body { display:grid; gap:12px; padding-top:12px; }
+@media (max-width:900px) {
+  .cs-studio-home.cs-studio-home { grid-template-rows:auto minmax(0,1fr) auto auto; padding-inline:10px; }
+  .cs-home-grid { display:grid; grid-template-columns:minmax(0,1fr); grid-template-rows:minmax(105px,.8fr) auto minmax(0,1.2fr); gap:7px; }
+  .cs-home-left { display:contents; }
+  .cs-home-calendar { grid-row:1; }
+  .cs-home-metrics { grid-row:2; }
+  .cs-home-analytics { grid-row:3; }
+  .cs-home-calendar .cs-schedule-days { grid-auto-columns:minmax(76%,1fr); }
+  .cs-home-analytics .cs-dashboard-performance {
+    grid-template-columns:none;
+    grid-auto-columns:minmax(82%,1fr);
+    grid-auto-flow:column;
+    overflow-x:auto;
+    overflow-y:hidden;
+    scrollbar-width:none;
+  }
+  .cs-home-analytics .cs-growth-grid { grid-auto-columns:minmax(75%,1fr); }
+  .cs-home-shortcuts .cs-operation { min-height:36px; padding:5px 6px; }
+  .cs-home-shortcuts .cs-operation strong { font-size:10px; }
+  .cs-home-shortcuts .cs-operation-arrow { display:none; }
+}
+@media (max-height:760px) {
+  .cs-studio.cs-studio-home { gap:6px; padding-block:6px; }
+  .cs-studio-home .cs-dashboard-heading h1 { font-size:28px; }
+  .cs-home-calendar .cs-schedule-heading { gap:4px; }
+  .cs-home-calendar .cs-schedule-day { padding:5px 6px; }
+  .cs-home-metrics .cs-metrics > button { padding:6px 8px; }
+  .cs-home-shortcuts .cs-operation { min-height:34px; }
+}

@@ -9,8 +9,8 @@
  * to a local mock.
  */
 
-import { currentTenantId, ctx, session, isAdmin, isOwnerOperator } from "./store.js?v=phantom-live-20261221-422";
-import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261221-422";
+import { currentTenantId, ctx, session, isAdmin, isOwnerOperator } from "./store.js?v=phantom-live-20261221-423";
+import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261221-423";
 
 /* Owner/admin only — legacy local-admin sessions (isAdmin/isOwnerOperator)
    and real database org sessions (canManageActiveOrg) both count. */

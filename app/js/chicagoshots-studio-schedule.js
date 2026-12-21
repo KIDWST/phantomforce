@@ -1,10 +1,10 @@
-import { projectCalendarTimeChoices } from "./project-calendar.js?v=phantom-live-20261221-422";
-import { projectOwnerEscape as esc } from "./project-owner-client.js?v=phantom-live-20261221-422";
-import { workspaceCalendarTaskLabel } from "./workspace-calendar-tasks.js?v=phantom-live-20261221-422";
+import { projectCalendarTimeChoices } from "./project-calendar.js?v=phantom-live-20261221-423";
+import { projectOwnerEscape as esc } from "./project-owner-client.js?v=phantom-live-20261221-423";
+import { workspaceCalendarTaskLabel } from "./workspace-calendar-tasks.js?v=phantom-live-20261221-423";
 
 const CHICAGO = "America/Chicago";
 const DAYS = 5;
-const PREVIEW_LIMIT = 4;
+const PREVIEW_LIMIT = 2;
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const chicagoDate = new Intl.DateTimeFormat("en-CA", {
   timeZone: CHICAGO, year: "numeric", month: "2-digit", day: "2-digit",

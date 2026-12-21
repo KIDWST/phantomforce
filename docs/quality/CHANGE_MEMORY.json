@@ -739,12 +739,12 @@
       "id": "chicagoshots-studio-work-and-billing-priorities",
       "status": "active",
       "title": "Open ChicagoShots Studio to due work and verified billing priorities",
-      "ownerDecision": "ChicagoShots is the primary private operating workspace. Studio is its dashboard for current work, client invoices, and receipt-backed balances.",
+      "ownerDecision": "ChicagoShots is the primary private operating workspace. Studio opens to a one-screen calendar and analytics overview; saved work and verified billing priorities remain available in the More Studio overlay.",
       "requiredPatterns": [
         {
           "file": "app/js/chicagoshots-studio.js",
-          "pattern": "studio-priorities[\\s\\S]*pf:open-studio-priority-record[\\s\\S]*data-cs-priorities-slot[\\s\\S]*metricsMarkup\\(data\\)",
-          "description": "Studio queues saved priorities near the top and opens only verified records."
+          "pattern": "studio-priorities[\\s\\S]*pf:open-studio-priority-record[\\s\\S]*class=\"cs-studio-more\"[\\s\\S]*data-cs-priorities-slot",
+          "description": "Studio keeps saved priorities and verified record actions available in its compact More Studio overlay."
         },
         {
           "file": "app/js/chicagoshots-priorities.js",
