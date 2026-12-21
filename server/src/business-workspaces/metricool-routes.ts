@@ -10,7 +10,7 @@ import { createMetricoolStore, MetricoolStoreError, type MetricoolActor, type Me
 import { createMetricoolMcpClient, MetricoolMcpError } from "../connectors/metricool-mcp-client.js";
 import { createMetricoolAnalyticsService } from "../connectors/metricool-analytics-service.js";
 import { METRICOOL_NETWORKS, MetricoolDataError } from "../connectors/metricool-analytics-data.js";
-import { createMetricoolSummaryProvider, metricoolSummaryEvidence, metricoolSummarySupportsContent, metricoolVideoSummaryEvidence, MetricoolSummaryError, STUDIO_SUMMARY_METRICS } from "../connectors/metricool-summary.js";
+import { createMetricoolSummaryProvider, metricoolSummarySupportsContent, metricoolVideoSummaryEvidence, MetricoolSummaryError, STUDIO_SUMMARY_METRICS } from "../connectors/metricool-summary.js";
 
 export type MetricoolRouteOptions = {
   root?: string; encryption?: MetricoolStoreOptions["encryption"]; now?: () => number;
@@ -144,7 +144,7 @@ export function registerMetricoolAnalyticsRoutes(app: FastifyInstance, options: 
       fence.assertCurrent();
     };
     let contentEvidence: ReturnType<typeof metricoolVideoSummaryEvidence> = [];
-    if (metricoolSummarySupportsContent(body.network, body.metric) && metricoolSummaryEvidence(body.network, report, body.metric).length) {
+    if (metricoolSummarySupportsContent(body.network, body.metric)) {
       try {
         await assertCurrent();
         const content = await current.service.videos(current.actor, body.expectedVersion, body.network, 30);

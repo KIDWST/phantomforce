@@ -86,7 +86,7 @@ assert.deepEqual(metricoolSummaryEvidence("facebook", {
 
 const root = await mkdtemp(join(tmpdir(), "phantomforce-metricool-http-")), at = Date.parse("2026-12-03T18:00:00Z");
 let role: "owner" | "member" = "owner", live = true, sessionId = "synthetic-metricool-session-one", legacy = false, entitlement = true, revokeAfterData = false;
-let calls = 0, challenge = "", savedArguments: Record<string, unknown> = {}, closes = 0, failYoutube = false, failContentAnalytics = false;
+let calls = 0, challenge = "", savedArguments: Record<string, unknown> = {}, closes = 0, failYoutube = false, failContentAnalytics = false, noChannelData = false;
 let brandFailure: MetricoolMcpCode | null = null, exchangeFailure: MetricoolMcpCode | null = null;
 let issuedAccess = "fixture-access-private", inventoryAccess = "";
 const defaultBrand = { id: 42, label: "ChicagoShots", timezone: "America/Chicago", networksData: { instagramData: "synthetic-ig", facebookData: "synthetic-fb", youtubeData: "synthetic-yt" } };
@@ -166,6 +166,10 @@ const client = {
         if (failYoutube && (request.arguments.metrics as string[])[0]!.startsWith("YT")) throw new MetricoolMcpError("METRICOOL_UNAVAILABLE");
         if (revokeAfterData) live = false;
         const metrics = request.arguments.metrics as string[];
+        if (noChannelData) {
+          const rows = ["20261202", "20261201"].map(date => [...metrics.map(() => null), date]);
+          return { content: [{ type: "text", text: JSON.stringify({ rows }) }] };
+        }
         const hasFourthColumn = metrics.includes("IGEV06") || metrics.includes("FBEV22");
         const rows = hasFourthColumn ? [["0.0", "2.0", "0.0", "20261202"], [null, null, null, "20261201"]]
           : [["0.0", "2.0", "20261202"], [null, null, "20261201"]];
@@ -391,11 +395,13 @@ assert.deepEqual(body.reports.map((report: { network: string }) => report.networ
 assert.equal(body.report.network, "facebook"); assert.equal(parseMetricoolAnalytics(body).reports.length, 2);
 const aiBeforeNoData = { modelChecks, summaryInferences, guardStarts };
 guardState = "missing";
+failContentAnalytics = true;
 for (const metric of ["views", "reach"]) {
   const noData = await post("/summary", { expectedVersion: body.connection.version, network: "facebook", observedAt: body.report.observedAt, metric });
   assert.equal(noData.statusCode, 422);
   assert.equal(noData.json().code, "METRICOOL_SUMMARY_NO_DATA");
 }
+failContentAnalytics = false;
 assert.deepEqual({ modelChecks, summaryInferences, guardStarts }, aiBeforeNoData, "Absent or unsupported selected charts never touch local AI.");
 guardState = "ready";
 
@@ -416,6 +422,28 @@ assert.deepEqual(reelsSummary.json().summary, {
 assert(calls > beforeReelsSummary, "The Reel summary pulls current per-upload results from Metricool.");
 expectedContentObservation = null;
 summaryObservationIndex = 0;
+
+noChannelData = true;
+response = await post("/refresh", { expectedVersion: body.connection.version, network: "instagram" });
+assert.equal(response.statusCode, 200, response.body);
+body = response.json();
+assert.deepEqual(metricoolSummaryEvidence("instagram", body.report, "views"), [], "The selected graph has no numeric observations.");
+expectedSummaryNetwork = "instagram";
+expectedContentObservation = contentViewsObservation;
+const beforeContentOnlySummary = calls;
+const contentOnlySummary = await post("/summary", {
+  expectedVersion: body.connection.version, network: "instagram", observedAt: body.report.observedAt, metric: "views",
+});
+assert.equal(contentOnlySummary.statusCode, 200, contentOnlySummary.body);
+assert.equal(contentOnlySummary.json().summary.text,
+  contentViewsObservation + " Track a few more comparable uploads and review their individual results before repeating a format.");
+assert(calls > beforeContentOnlySummary, "An empty channel graph still checks verified individual content results on demand.");
+expectedContentObservation = null;
+summaryObservationIndex = 0;
+noChannelData = false;
+response = await post("/refresh", { expectedVersion: body.connection.version, network: "instagram" });
+assert.equal(response.statusCode, 200, response.body);
+body = response.json();
 
 response = await post("/refresh", { expectedVersion: body.connection.version, network: "tiktok" }); assert.equal(response.statusCode, 400);
 body = (await get()).json(); assert.equal(body.reports.length, 2, "Unconnected network cannot overwrite saved siblings");
@@ -523,7 +551,7 @@ body = (await get()).json();
 assert.equal(body.connection.selectedBrand, null);
 assert.deepEqual(body.connection.brands, [{ id: "43", name: "ChicagoShots" }]);
 assert.deepEqual(body.reports, []);
-assert.equal(closes, 17, "Every connected request closes its MCP session, including on-demand content analysis, unavailable networks, reconnect attempts, and inventory retry");
+assert.equal(closes, 21, "Every connected request closes its MCP session, including empty-graph content analysis, reconnect attempts, and inventory retry");
 await app.close();
 
 const summarizeMatchedViews = createMetricoolSummaryProvider(summaryFetcher);

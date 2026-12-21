@@ -1,5 +1,5 @@
-import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, metricoolRecoveryMessage, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261221-424';
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261221-424';
+import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, metricoolRecoveryMessage, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261221-425';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261221-425';
 
 const tenant = 'client-chicagoshots';
 const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -19,6 +19,10 @@ const metrics = { views: 'Views', reach: 'Reach', audience: 'Audience', reels: '
 const oneDay = 24 * 60 * 60 * 1000;
 const automaticRetryDelay = 15 * 60 * 1000;
 let lastAutomaticRefresh;
+function supportsContentSummary(network, selected) {
+  return selected === 'views' && ['instagram', 'facebook', 'youtube'].includes(network) ||
+    selected === 'reels' && network === 'facebook';
+}
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[char]));
 const dayText = value => day.format(new Date(value + 'T00:00:00Z'));
 const nonnegative = value => Number.isFinite(value) && value >= 0;
@@ -123,6 +127,15 @@ function insightView(ability, result) {
       : 'No saved channel report yet.',
     action: '',
   };
+  if (ability.queued) return { message: 'Waiting to analyze this chart…', action: '' };
+  if (result?.pending) return {
+    message: ability.hasData ? 'Preparing local AI and reading the report…' : 'Checking individual post results…',
+    action: '',
+  };
+  if (result?.text && result.method === 'report') return {
+    heading: 'Report analysis', message: result.text, action: 'Try AI again', busy: ability.loading,
+  };
+  if (result?.text) return { message: result.text, action: '' };
   if (!ability.hasData) return {
     message: result?.error || (ability.hasReport
       ? 'No saved ' + ability.metricLabel.toLowerCase() + ' measurements for this channel.'
@@ -131,12 +144,6 @@ function insightView(ability, result) {
     busy: false,
   };
   if (!ability.allowed) return { message: 'AI summaries are available to workspace owners and administrators in PhantomForce.', action: '' };
-  if (result?.text && result.method === 'report') return {
-    heading: 'Report analysis', message: result.text, action: 'Try AI again', busy: ability.loading,
-  };
-  if (result?.text) return { message: result.text, action: '' };
-  if (result?.pending) return { message: 'Preparing local AI and reading the report…', action: '' };
-  if (ability.queued) return { message: 'Waiting to analyze this chart…', action: '' };
   return {
     message: result?.error || 'The latest report is ready to analyze.',
     action: result?.error ? 'Try again' : 'Analyze latest report',
@@ -214,7 +221,7 @@ function growthStatus(connection, loading, denied) {
 function summaryError(status) {
   if (status === 'metricool_timeout') return 'AI timed out. Try the summary again.';
   if (status === 409) return 'The report changed. Check the latest reports before trying again.';
-  if (status === 422) return 'This report needs more measured data for a summary.';
+  if (status === 422) return 'No measured chart or post results are available to summarize.';
   if (status === 429) return 'AI is busy. Try again in a moment.';
   return 'AI summaries are unavailable right now. Try again in a moment.';
 }
@@ -245,6 +252,7 @@ export function mountChicagoShotsDashboard(root, options) {
   const summaryAbility = (network, report, row, selected = metric) => ({
     allowed: canRefresh(),
     supportsMetric: Boolean(channels[network]?.[selected]),
+    contentSupported: supportsContentSummary(network, selected),
     hasReport: Boolean(report),
     hasData: row?.trends[selected]?.coverage > 0,
     metricLabel: row?.trends[selected]?.label || metrics[selected],
@@ -452,68 +460,70 @@ export function mountChicagoShotsDashboard(root, options) {
         if (!ability.hasData) {
           const refreshedAfterClick = (lastReportRefreshAttempt.get(network) ?? 0) > (intent.refreshSequence ?? reportRefreshSequence);
           if (intent.refreshAttempted || intent.requestedDuringRefresh || refreshedAfterClick) {
-            const message = prior?.error || (report
-              ? 'Metricool has not provided usable ' + ability.metricLabel.toLowerCase() + ' for this channel.'
-              : 'Metricool did not return a report for this connected channel.');
-            summaries.set(summaryKey(network, intent.metric), { network, metric: intent.metric, key: reportKey(report), error: message });
-            repaintInsight(network);
-            continue;
-          }
-
-          const refreshIntent = { ...intent, refreshAttempted: true };
-          queuedSummaries.set(network, refreshIntent);
-          summaries.delete(summaryKey(network, intent.metric));
-          loading = true;
-          progress = network;
-          feedback = '';
-          failedRefresh = false;
-          failures.delete(network);
-          paint();
-          let refreshed = { error: '', failed: 0, blocked: null, notice: '' };
-          try {
-            refreshed = await refreshMetricoolReports(client, social, {
-              network,
-              isActive: current,
-              onUpdate(value) { setSocial(value); paint(); },
-              onProgress(target) { progress = target; lastReportRefreshAttempt.set(target, ++reportRefreshSequence); paint(); },
-              onNetworkFailure(target, message) { failures.set(target, message); },
-            });
-            if (!current()) break;
-            if (metricoolRecoveryMessage(refreshed.blocked)) recovery = refreshed.blocked;
-            else if (!refreshed.error && !refreshed.failed) recovery = null;
-            denied = [401, 403].includes(refreshed.blocked);
-            failedRefresh = Boolean(refreshed.error);
-            feedback = [refreshed.notice, refreshed.error].filter(Boolean).join(' ');
-          } catch (error) {
-            if (!current()) break;
-            if ([401, 403].includes(error?.status)) {
-              setSocial(null);
-              denied = true;
-            } else if (error?.name !== 'AbortError') {
-              refreshed.error = summaryError(error?.status ?? error?.code);
+            if (!(report && ability.contentSupported)) {
+              const message = prior?.error || (report
+                ? 'Metricool has not provided usable ' + ability.metricLabel.toLowerCase() + ' for this channel.'
+                : 'Metricool did not return a report for this connected channel.');
+              summaries.set(summaryKey(network, intent.metric), { network, metric: intent.metric, key: reportKey(report), error: message });
+              repaintInsight(network);
+              continue;
             }
-            failedRefresh = Boolean(refreshed.error);
-            feedback = refreshed.error;
-          } finally {
-            loading = false;
-            progress = '';
+          } else {
+            const refreshIntent = { ...intent, refreshAttempted: true };
+            queuedSummaries.set(network, refreshIntent);
+            summaries.delete(summaryKey(network, intent.metric));
+            loading = true;
+            progress = network;
+            feedback = '';
+            failedRefresh = false;
+            failures.delete(network);
             paint();
-          }
-          if (!current()) break;
-          if (!flipped.has(network) || metric !== intent.metric || queuedSummaries.get(network) !== refreshIntent) {
+            let refreshed = { error: '', failed: 0, blocked: null, notice: '' };
+            try {
+              refreshed = await refreshMetricoolReports(client, social, {
+                network,
+                isActive: current,
+                onUpdate(value) { setSocial(value); paint(); },
+                onProgress(target) { progress = target; lastReportRefreshAttempt.set(target, ++reportRefreshSequence); paint(); },
+                onNetworkFailure(target, message) { failures.set(target, message); },
+              });
+              if (!current()) break;
+              if (metricoolRecoveryMessage(refreshed.blocked)) recovery = refreshed.blocked;
+              else if (!refreshed.error && !refreshed.failed) recovery = null;
+              denied = [401, 403].includes(refreshed.blocked);
+              failedRefresh = Boolean(refreshed.error);
+              feedback = [refreshed.notice, refreshed.error].filter(Boolean).join(' ');
+            } catch (error) {
+              if (!current()) break;
+              if ([401, 403].includes(error?.status)) {
+                setSocial(null);
+                denied = true;
+              } else if (error?.name !== 'AbortError') {
+                refreshed.error = summaryError(error?.status ?? error?.code);
+              }
+              failedRefresh = Boolean(refreshed.error);
+              feedback = refreshed.error;
+            } finally {
+              loading = false;
+              progress = '';
+              paint();
+            }
+            if (!current()) break;
+            if (!flipped.has(network) || metric !== intent.metric || queuedSummaries.get(network) !== refreshIntent) {
+              queuedSummaries.delete(network);
+              continue;
+            }
+            report = reportFor(network);
+            ability = summaryAbility(network, report, dashboardMetricoolGrowth(report));
             queuedSummaries.delete(network);
-            continue;
-          }
-          report = reportFor(network);
-          ability = summaryAbility(network, report, dashboardMetricoolGrowth(report));
-          queuedSummaries.delete(network);
-          if (!ability.hasData) {
-            const message = refreshed.error || failures.get(network) || (report
-              ? 'Metricool has not provided usable ' + ability.metricLabel.toLowerCase() + ' for this channel.'
-              : 'Metricool did not return a report for this connected channel.');
-            summaries.set(summaryKey(network, intent.metric), { network, metric: intent.metric, key: reportKey(report), error: message });
-            repaintInsight(network);
-            continue;
+            if (!ability.hasData && !(report && ability.contentSupported)) {
+              const message = refreshed.error || failures.get(network) || (report
+                ? 'Metricool has not provided usable ' + ability.metricLabel.toLowerCase() + ' for this channel.'
+                : 'Metricool did not return a report for this connected channel.');
+              summaries.set(summaryKey(network, intent.metric), { network, metric: intent.metric, key: reportKey(report), error: message });
+              repaintInsight(network);
+              continue;
+            }
           }
           prior = summaryFor(network, report);
         }

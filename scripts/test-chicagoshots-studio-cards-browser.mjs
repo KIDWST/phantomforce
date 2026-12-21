@@ -39,6 +39,16 @@ const reelStamp = '2026-12-13T14:00:00.000Z';
 const canManage = !flags.has('readonly');
 const networks = reelsOnly ? ['facebook'] : sparse ? ['instagram', 'facebook', 'youtube'] : ['instagram', 'facebook'];
 function buildReport(network, observedAt = oldStamp) {
+  if (flags.has('content-only')) {
+    const id = { instagram: 'IGEV05', facebook: 'FBEV49' }[network];
+    return {
+      network, from: '2026-11-28', to: '2026-12-11', observedAt, partial: true,
+      columns: [{ id: 'date', label: 'Date' }, { id, label: 'Views' }],
+      rows: Array.from({ length: 14 }, (_, index) => [
+        new Date(Date.UTC(2026, 10, 28 + index)).toISOString().slice(0, 10), null,
+      ]),
+    };
+  }
   if (instagramMatchingDays && network === 'instagram') {
     const views = [25, 35, 148, 40, 19, 10, 4, 8, 11, 9, 12, 12, 7, null];
     return {
@@ -385,6 +395,18 @@ try {
   await evaluate('flip("facebook").click()');
   await check('summaryCalls().length === 3 && /No saved reach measurements for this channel/i.test(summary("facebook").textContent) && generate("facebook").hidden',
     'The selected metric has no measured Reach for Facebook and never borrows its available Views evidence.');
+
+  await visit(390, true, '?content-only');
+  await evaluate('flip().click()');
+  await until('qa.calls.some(row => row.url.endsWith("/refresh"))', 'An empty graph refreshes its channel before the content check.');
+  await until('qa.pending.length === 1 && summaryCalls()[0].body.metric === "views" && summaryCalls()[0].body.observedAt === "2026-12-12T19:00:00.000Z"',
+    'The same click requests an individual-content summary when the refreshed chart has no measured days.');
+  await check('summary().textContent.includes("Checking individual post results") && generate().hidden',
+    'The empty graph stays in a clear loading state while verified content results are checked.');
+  await evaluate('qa.pending[0].finish("The top post has verified views.")');
+  await until('summary().textContent.includes("The top post has verified views")',
+    'A content-only result appears on the card even though its channel graph is empty.');
+  await check('summaryCalls().length === 1 && generate().hidden', 'A content-only summary completes with one click.');
 
   for (const [width, reduced] of [[390, true], [560, true], [1440, false]]) {
     await visit(width, reduced, '?instagram-matching-days');
