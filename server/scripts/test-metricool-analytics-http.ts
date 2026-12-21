@@ -165,6 +165,7 @@ const summaryFetcher: typeof fetch = async (url, init) => {
   summaryInferences++;
   const payload = JSON.parse(String(init?.body));
   assert.equal(payload.model, "synthetic-local:latest");
+  assert.equal(payload.keep_alive, "5m", "Repeated Studio summaries keep the local model warm briefly.");
   assert(!Object.hasOwn(payload, "tools"));
   assert(!/fixture-access-private|fixture-refresh-private|synthetic-ig|synthetic-metricool-owner|ChicagoShots/u.test(String(init?.body)));
   const proof = JSON.parse(payload.messages[1].content);
