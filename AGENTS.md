@@ -108,10 +108,11 @@
   project finance (build424).** Project managers can save owner minutes, internal
   hourly rate, and currency on a project. Project finance reports the estimate
   separately from cash evidence and labels the combined measure contribution
-  after owner labor, not profit. Clear removes only that estimate. Release checks
-  passed across two runs after correcting stale fixture expiry dates and shared-
-  store build URLs. Optional quote-to-invoice database checks were skipped because
-  their dedicated test URL was not configured. No live provider calls were made.
+  after owner labor, not profit. Clear removes only that estimate. The full gate
+  exposed stale fixture expiry dates and shared-store build URLs; each affected
+  gate passed after correction, followed by all remaining release gates. Optional
+  quote-to-invoice database checks were skipped because their dedicated test URL
+  was not configured. No live provider calls were made.
 - **December 21, 2026 - Ground Studio AI cards in individual Metricool content.** Views and Facebook Reel summaries now request a bounded, current set of upload results, consider measured post views alongside the saved channel report, and keep titles/captions as quoted context without claiming they caused performance. If optional content details are unavailable, Studio still summarizes the saved channel report. Verified with the Metricool analytics HTTP flow, video report checks, server build, and change-memory guard.
 - **December 21, 2026 - Keep ChicagoShots Studio on one screen (build423).** Studio puts the next five days, verified social and website metrics, business workload, and client/project/invoice/receipt shortcuts on a viewport-locked overview. More Studio keeps detailed work, billing priorities, and production tools reachable in an overlay with its own scroll area. Saved sports-request counts remain available when website measurements are missing. Full Studio checks, browser viewport checks at desktop/tablet/phone sizes, build, and change-memory guard passed.
 - **December 21, 2026 - Keep ChicagoShots Studio AI responsive across summary cards.** The local report-summary model now stays warm for five minutes after use, avoiding repeated cold-load delays while still allowing it to unload shortly afterward. Verified against the local model and the Metricool summary route fixture.

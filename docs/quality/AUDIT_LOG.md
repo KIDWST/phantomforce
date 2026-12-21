@@ -11,9 +11,9 @@ clear action removes only the estimate metadata.
 Focused browser/store tests passed 73 checks across 390px and desktop, including
 save, refresh, clear, currency matching, unavailable inputs and access gates.
 Server finance tests and build passed. The release-critical commands were
-completed across two runs: two stale browser fixture dates and stale fixture
-store URLs stopped the orchestrator; those fixture-only failures were corrected,
-their gates passed on rerun, and the remaining 46 release gates passed. Optional
+completed in segments: stale browser fixture dates and stale fixture store URLs
+stopped the orchestrator; those fixture-only failures were corrected, their
+gates passed on rerun, and the remaining 46 release gates passed. Optional
 quote-to-invoice database checks were skipped because the dedicated test database
 URL was not configured. All test provider calls were synthetic; no live calendar,
 Google account or social action was performed. Customer validation remains
