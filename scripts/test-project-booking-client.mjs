@@ -25,7 +25,7 @@ export async function runProjectBookingClientChecks() {
   sportsRow.sportsCoverage = 'single-game';
   check(!Object.hasOwn(projectBookingSettingsView(sportsPage,tenant).submissions[0],'sportsCoverage'),'A non-Sports request cannot show a Sports booking path.');
   check(JSON.stringify(raw)===JSON.stringify(projectFixture()),'input not mutated');
-  const recordedSource={campaign:'winter-league-test',source:'email',medium:'outreach',landingPath:'/sports'};
+  const recordedSource={campaign:'winter-league-test',source:'email',medium:'outreach',content:'opening-reel-1',landingPath:'/sports'};
   raw.submissions[0].sourceEvidence=recordedSource;
   assert.deepEqual(projectBookingSettingsView(raw,tenant).submissions[0].sourceEvidence,recordedSource);
   check(Object.isFrozen(projectBookingSettingsView(raw,tenant).submissions[0].sourceEvidence),'The safe website source is copied and frozen.');
@@ -35,7 +35,7 @@ export async function runProjectBookingClientChecks() {
   raw.submissions[0].sourceEvidence={...recordedSource,landingPath:'/sports/basketball-coverage'};
   const basketballLanding=projectBookingSettingsView(raw,tenant).submissions[0].sourceEvidence.landingPath;
   check(PROJECT_BOOKING_LANDING_LABELS[basketballLanding]==='Basketball coverage','The canonical basketball landing has a source label in Requests.');
-  raw.submissions[0].sourceEvidence={campaign:'<script>',source:'email',medium:'',landingPath:'/sports?private=1'};
+  raw.submissions[0].sourceEvidence={campaign:'<script>',source:'email',medium:'',content:'<script>',landingPath:'/sports?private=1'};
   const projected=projectBookingSettingsView(raw,tenant).submissions[0].sourceEvidence;
   check(projected?.source==='email'&&!projected.campaign&&!projected.landingPath,'Unsafe optional labels and noncanonical URLs cannot enter the saved request view.');
   check(projectBookingDefinition({...raw.published,fields:[]}).fields.length===0,'owner can remove every question without forced contact/call fields');

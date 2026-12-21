@@ -83,7 +83,7 @@ export function validateProjectAnswers(form: ProjectFormDefinition, raw: unknown
   if (sportsCoverage !== undefined && !isSportsProject(form, result)) projectFail("PROJECT_BOOKING_INPUT", 400);
   return result;
 }
-export const ProjectAttributionSchema = z.object({ campaignTag: projectLine(180).default(""), utmSource: projectLine(120).default(""), utmMedium: projectLine(120).default(""), utmCampaign: projectLine(180).default(""), landingUrl: projectLine(800).default(""), referrerUrl: projectLine(800).default("") }).strict();
+export const ProjectAttributionSchema = z.object({ campaignTag: projectLine(180).default(""), utmSource: projectLine(120).default(""), utmMedium: projectLine(120).default(""), utmCampaign: projectLine(180).default(""), utmContent: projectLine(80).optional(), landingUrl: projectLine(800).default(""), referrerUrl: projectLine(800).default("") }).strict();
 export const ProjectSubmitSchema = z.object({ idempotencyKey: projectLine(180, 8), formId: z.literal(PROJECT_FORM_ID), formVersion: z.number().int().positive().safe(), formDigest: ProjectDigest, answers: z.unknown(), website: projectLine(300).default(""), startedAt: z.number().int().positive().safe(), attribution: ProjectAttributionSchema.optional(), sportsCoverage: ProjectSportsCoverageSchema.optional() }).strict();
 export const ProjectStageSchema = z.enum(["new", "reviewing", "qualified", "booked", "closed"]);
 export const ProjectDecisionSchema = z.object({ id: ProjectOpaque, requestId: ProjectOpaque, actorId: projectLine(180, 1), expectedVersion: z.number().int().positive().safe(), revision: z.number().int().positive().safe(), from: ProjectStageSchema, to: ProjectStageSchema, createdAt: z.string().datetime(), contentHash: ProjectDigest }).strict();
@@ -96,7 +96,11 @@ export type ProjectSubmission = z.infer<typeof ProjectSubmissionSchema>;
 export function emptyProjectDocument(): ProjectBookingDocument { return { schemaVersion: 1, tenantId: "client-chicagoshots", version: 0, published: projectPublished(defaultProjectDefinition(), 1, true), draft: null, submissions: [] }; }
 export function projectDefinition(p: ProjectPublishedForm) { return ProjectFormDefinitionSchema.parse({ title: p.title, intro: p.intro, submitLabel: p.submitLabel, successMessage: p.successMessage, fields: p.fields }); }
 export function projectContentHash(form: ProjectPublishedForm, answers: ProjectAnswers, attribution: z.infer<typeof ProjectAttributionSchema>, sportsCoverage?: ProjectSportsCoverage) {
-  const identity = [form.formId, form.version, form.digest, answers, attribution];
+  // Empty or absent post labels have the historical identity so old receipts
+  // still validate. A populated UTM content label is part of new receipt identity.
+  const { utmContent, ...legacyAttribution } = attribution;
+  const source = utmContent ? { ...legacyAttribution, utmContent } : legacyAttribution;
+  const identity = [form.formId, form.version, form.digest, answers, source];
   return sportsCoverage === undefined
     ? projectHash(["project-submission-v1", ...identity])
     : projectHash(["project-submission-v2", ...identity, sportsCoverage]);

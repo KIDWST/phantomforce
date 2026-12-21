@@ -1,5 +1,5 @@
 /* Internal review of saved requests. No public form or commercial authoring UI. */
-import { createProjectBookingClient, PROJECT_BOOKING_LANDING_LABELS, PROJECT_BOOKING_SPORTS_COVERAGE_LABELS } from './project-booking-settings.js?v=phantom-live-20261221-418';
+import { createProjectBookingClient, PROJECT_BOOKING_LANDING_LABELS, PROJECT_BOOKING_SPORTS_COVERAGE_LABELS } from './project-booking-settings.js?v=phantom-live-20261221-419';
 import { createQuickBookingClient } from './quick-booking.js?v=phantom-live-20261221-418';
 import { renderProjectIntelligence } from './project-intelligence.js?v=phantom-live-20261221-418';
 import { createProjectHandoffClient, isProjectHandoffClientId } from './project-handoff-client.js?v=phantom-live-20261221-418';
@@ -30,9 +30,9 @@ function detailSummary(detail) {
 }
 function sourceLine(evidence) {
   if (!evidence) return '';
-  const { campaign, source, medium, landingPath } = evidence;
+  const { campaign, source, medium, content, landingPath } = evidence;
   const channel = [source, medium].filter(Boolean).join(' / ');
-  const parts = [campaign ? 'Campaign ' + campaign : '', channel, PROJECT_BOOKING_LANDING_LABELS[landingPath]].filter(Boolean);
+  const parts = [campaign ? 'Campaign ' + campaign : '', channel, content ? 'Content ' + content : '', PROJECT_BOOKING_LANDING_LABELS[landingPath]].filter(Boolean);
   return parts.length ? '<small data-prd-source>Website source · ' + esc(parts.join(' · ')) + '</small>' : '';
 }
 function bookingPathLabel(sportsCoverage) {
@@ -73,7 +73,7 @@ export function projectRequestDeskSummary(value, { query = '', stage = 'all' } =
       if (stage !== 'all' && row.stage !== stage) return false;
       if (!needle) return true;
       const fields = ['name', 'email', 'projectType', 'location', 'brief', 'deliverables'].map(key => row.summary[key]);
-      return [...fields, row.sourceEvidence?.campaign, bookingPathLabel(row.sportsCoverage)].some(field => String(field || '').toLocaleLowerCase().includes(needle));
+      return [...fields, row.sourceEvidence?.campaign, row.sourceEvidence?.content, bookingPathLabel(row.sportsCoverage)].some(field => String(field || '').toLocaleLowerCase().includes(needle));
     }),
   };
 }

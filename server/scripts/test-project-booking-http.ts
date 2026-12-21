@@ -186,6 +186,9 @@ try {
     { key: "quote-direct", attribution: { utmCampaign: "direct_quote", utmSource: "instagram", utmMedium: "social",
       landingUrl: "https://chicagoshots.com/request/?utm_campaign=direct_quote&private=quote-raw-data#form-entry" },
       evidence: { campaign: "direct_quote", source: "instagram", medium: "social", landingPath: "/request" } },
+    { key: "social-post-content", attribution: { utmCampaign: "gridiron-queens", utmSource: "instagram", utmMedium: "organic-social", utmContent: "gq-media-reel-1",
+      landingUrl: "https://chicagoshots.com/request/?utm_content=private-query#contact" },
+      evidence: { campaign: "gridiron-queens", source: "instagram", medium: "organic-social", content: "gq-media-reel-1", landingPath: "/request" } },
     { key: "quote-index-alias", attribution: { landingUrl: "https://www.chicagoshots.com/request/index.html" },
       evidence: { campaign: "", source: "", medium: "", landingPath: "/request" } },
     ...[

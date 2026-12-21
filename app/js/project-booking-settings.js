@@ -71,7 +71,8 @@ function projectBookingSourceFields(raw) {
   if (!object(raw)) return {};
   const label = value => typeof value === 'string' && /^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u.test(value) ? value : '';
   const landingPath = typeof raw.landingPath === 'string' && Object.hasOwn(PROJECT_BOOKING_LANDING_LABELS, raw.landingPath) ? raw.landingPath : '';
-  const sourceEvidence = { campaign: label(raw.campaign), source: label(raw.source), medium: label(raw.medium), landingPath };
+  const content = label(raw.content);
+  const sourceEvidence = { campaign: label(raw.campaign), source: label(raw.source), medium: label(raw.medium), ...(content ? { content } : {}), landingPath };
   return Object.values(sourceEvidence).some(Boolean) ? { sourceEvidence } : {};
 }
 function projectBookingSportsCoverageFields(sportsCoverage, projectType) {

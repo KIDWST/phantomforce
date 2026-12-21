@@ -22,7 +22,7 @@ const prospect={...activeClient,id:'00000000-0000-4000-8000-000000000503',name:'
 const foreignContact={...activeClient,id:'00000000-0000-4000-8000-000000000504',ws:'foreign-fixture',
  name:'Wrong-workspace synthetic contact'};
 const firstClientId='00000000-0000-4000-8000-000000000505';
-const pilotSource={campaign:'winter-league-test',source:'email',medium:'outreach',landingPath:'/sports'};
+const pilotSource={campaign:'winter-league-test',source:'email',medium:'outreach',content:'gq-media-reel-1',landingPath:'/sports'};
 let dto,original,plans,analysis,stageReceipts,planReceipts,mode='ready',failStage=false,failPlan=false,denial=null,browser,cdp,origin,checks=0;
 let crmMode='ready', requestClients, interruptedClientSaves=[];
 let originalReplyEmail = null;
@@ -130,12 +130,16 @@ try{
   await evaluate("const q=document.querySelector('[data-prd-search]');q.value='winter-league-test';q.dispatchEvent(new Event('input',{bubbles:true}))");
   check(await evaluate("document.querySelectorAll('[data-prd-open]').length===1&&document.querySelector('[data-prd-list]').textContent.includes('Synthetic request 0')")&&
     calls.length===beforeCampaignSearch,'A saved campaign can be found within the loaded page without new requests or writes.');
+  await evaluate("const q=document.querySelector('[data-prd-search]');q.value='gq-media-reel-1';q.dispatchEvent(new Event('input',{bubbles:true}))");
+  check(await evaluate("document.querySelectorAll('[data-prd-open]').length===1&&document.querySelector('[data-prd-list]').textContent.includes('Synthetic request 0')")&&
+    calls.length===beforeCampaignSearch,'A post-level UTM content label can find its saved inquiry within the loaded page.');
+  await evaluate("document.querySelector('[data-prd-search]').value='';document.querySelector('[data-prd-search]').dispatchEvent(new Event('input',{bubbles:true}))");
   await evaluate("document.querySelector('[data-prd-search]').value='';document.querySelector('[data-prd-search]').dispatchEvent(new Event('input',{bubbles:true}));document.querySelector('[data-prd-filter]').value='all';document.querySelector('[data-prd-filter]').dispatchEvent(new Event('change',{bubbles:true}))");await open(dto.submissions[1].id);
   check(await evaluate("!document.querySelector('[data-prd-detail] [data-prd-source],[data-prd-detail] [data-prd-booking-path]')"),'An older untagged request keeps the brief without a source or booking path claim.');
   await open();
   check(await evaluate("document.querySelector('[data-prd-detail] [data-prd-booking-path]').textContent==='Booking path · League or tournament'&&document.querySelector('[data-prd-detail]').textContent.includes('Dates flexible / not supplied')"),'Private details show the exact captured path even while dates are missing.');
-  check(await evaluate(`(()=>{const row=document.querySelector('[data-prd-source]');return row&&['winter-league-test','email','outreach','Sports'].every(value=>row.textContent.includes(value))&&!document.querySelector('[data-prd-detail]').textContent.includes('NOT_FOR_DISPLAY')&&!document.querySelector('[data-prd-detail]').textContent.includes('not-for-display.example')})()`),
-    'The opened request shows the captured campaign, source, medium and readable landing page without private URL data.');
+  check(await evaluate(`(()=>{const row=document.querySelector('[data-prd-source]');return row&&['winter-league-test','email','outreach','Content gq-media-reel-1','Sports'].every(value=>row.textContent.includes(value))&&!document.querySelector('[data-prd-detail]').textContent.includes('NOT_FOR_DISPLAY')&&!document.querySelector('[data-prd-detail]').textContent.includes('not-for-display.example')})()`),
+    'The opened request shows the captured campaign, source, medium, post label and readable landing page without private URL data.');
   check(await evaluate("document.querySelector('.prd-original').textContent.includes('Full original brief')&&!document.querySelector('.prd-original img')&&!document.querySelector('.prd-original input')"),'Original snapshot is complete escaped read-only evidence');
   const reads=calls.length;await evaluate("document.querySelector('[data-ai-analyze]').click()");await until("document.querySelector('[data-ai-content]').textContent.includes('venue access')");
   check(calls.slice(reads).filter(call=>call.method==='POST').length===1&&await evaluate('qa.analyses>=2'),'Manual Analyze uses actual native source only on click and reports its saved result');

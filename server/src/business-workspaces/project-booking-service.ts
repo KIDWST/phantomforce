@@ -57,6 +57,7 @@ function sourceEvidenceFields(attribution: ProjectSubmission["attribution"]) {
     campaign: reportableCampaignToken(attribution.campaignTag) || reportableCampaignToken(attribution.utmCampaign),
     source: attribution.utmSource ? token(attribution.utmSource) : sourceReferrerLabel(attribution.referrerUrl),
     medium: token(attribution.utmMedium),
+    ...(token(attribution.utmContent || "") ? { content: token(attribution.utmContent || "") } : {}),
     landingPath: sourceLandingPath(attribution.landingUrl),
   };
   return Object.values(evidence).some(Boolean) ? { sourceEvidence: evidence } : {};
@@ -117,6 +118,7 @@ export function createProjectBookingService(options: { store: ProjectBookingStor
     if (!sourceAttributionPattern.test(result.utmSource)) result.utmSource = "";
     if (!sourceAttributionPattern.test(result.utmMedium)) result.utmMedium = "";
     if (!campaignAttributionToken(result.utmCampaign)) result.utmCampaign = "";
+    if (result.utmContent !== undefined && !sourceEvidenceToken.test(result.utmContent)) delete result.utmContent;
     const url = (value: string, landing: boolean) => { if (!value) return ""; try { const u = new URL(value); if (!["https:", "http:"].includes(u.protocol) || u.username || u.password || landing && !["chicagoshots.com", "www.chicagoshots.com"].includes(u.hostname)) return ""; return landing ? u.origin + u.pathname : u.origin; } catch { return ""; } };
     result.landingUrl = url(result.landingUrl, true); result.referrerUrl = url(result.referrerUrl, false); return result;
   }

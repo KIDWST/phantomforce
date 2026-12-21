@@ -29,7 +29,7 @@ import {
 } from "./store.js?v=phantom-live-20261221-418";
 import { socialConnectorsFromResponse, socialAccountConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261221-418";
 import { mountDeliverablesHandoff } from "./deliverables-handoff.js?v=phantom-live-20261221-418";
-import { mountContentDraftWorkspace, remapDraftMedia } from "./content-draft-composer.js?v=phantom-live-20261221-418";
+import { mountContentDraftWorkspace, remapDraftMedia } from "./content-draft-composer.js?v=phantom-live-20261221-419";
 import { createContentDraft, normalizeContentDraft } from "./content-draft-variants.js?v=phantom-live-20261221-418";
 import { CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS } from "./chicagoshots-campaign-link.js?v=phantom-live-20261221-418";
 
@@ -56,6 +56,7 @@ const CH_OPEN_ASSET_KEY = "pf.contenthub.openAsset.v1";
 const CH_OPEN_CAMPAIGN_KEY = "pf.contenthub.openCampaign.v1";
 const CH_OPEN_CAMPAIGN_SOURCE_KEY = "pf.contenthub.openCampaignSource.v1";
 const CH_CAMPAIGN_LINK_SOURCE_KEY = "pf.contenthub.campaignLinkSource.v1";
+const CH_CAMPAIGN_LINK_CONTENT_PREFIX = "pf.contenthub.campaignLinkContent.v1.";
 const CH_PUBLISH_STATE_KEY = "pf.contenthub.publish.state.v1";
 const CH_PUBLISH_DRAFTS_KEY = "pf.contenthub.publish.drafts.v1";
 const CH_COMPOSITION_KEY = "pf.contenthub.composition.v1";
@@ -1199,7 +1200,20 @@ export function renderContentHub(el, opts = {}) {
     ? requestedCampaignSource
     : CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS.includes(savedCampaignSource) ? savedCampaignSource : "Email";
   try { workspaceStorageSetItem(CH_CAMPAIGN_LINK_SOURCE_KEY, campaignLinkSource); } catch {}
-  opts = { ...opts, campaignSource: campaignLinkSource, onCampaignSourceChange(source) {
+  opts = { ...opts, campaignSource: campaignLinkSource,
+    getCampaignContent(draftId) {
+      if (!/^[A-Za-z0-9_-]{43}$/u.test(draftId || "")) return "";
+      try { return workspaceStorageGetItem(CH_CAMPAIGN_LINK_CONTENT_PREFIX + draftId, { migrateGlobal: false }) || ""; } catch { return ""; }
+    },
+    onCampaignContentChange(draftId, content) {
+      if (!/^[A-Za-z0-9_-]{43}$/u.test(draftId || "")) return;
+      const key = CH_CAMPAIGN_LINK_CONTENT_PREFIX + draftId;
+      try {
+        if (!content) workspaceStorageRemoveItem(key);
+        else if (/^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$/u.test(content)) workspaceStorageSetItem(key, content);
+      } catch {}
+    },
+    onCampaignSourceChange(source) {
     if (CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS.includes(source)) {
       try { workspaceStorageSetItem(CH_CAMPAIGN_LINK_SOURCE_KEY, source); } catch {}
     }
@@ -1392,7 +1406,7 @@ function renderDraftQueue(body, data, esc, root, opts) {
     publisherEnabled: currentTenantId() === 'client-chicagoshots' && ctx.session?.database === true && (['owner', 'admin'].includes(ctx.session.orgRole) || ctx.session.isSuperAdmin === true),
     metricoolFirst: usesMetricoolPublishing(),
     loadDrafts: loadCompositionDrafts, legacyDrafts: loadPublishDrafts, saveDraft: saveCompositionDraft, deleteDraft: deleteCompositionDraft, loadWorking: loadWorkingComposition, saveWorking: saveWorkingComposition, getAssets: compositionCatalog, canonicalizeDraft: canonicalizeCompositionDraft, prepareDraft: prepareCompositionDraft, loadAssets: loadCompositionAssets, openDraftId: chState.openDraftId || '',
-    showCampaignPicker: usesMetricoolPublishing() && currentTenantId() === 'client-chicagoshots', campaignOptions: campaignOptionsUi.campaigns, campaignOptionsState: campaignOptionsUi.state, campaignOptionsReason: campaignOptionsUi.reason, campaignSource: opts.campaignSource, onCampaignSourceChange: opts.onCampaignSourceChange,
+    showCampaignPicker: usesMetricoolPublishing() && currentTenantId() === 'client-chicagoshots', campaignOptions: campaignOptionsUi.campaigns, campaignOptionsState: campaignOptionsUi.state, campaignOptionsReason: campaignOptionsUi.reason, campaignSource: opts.campaignSource, onCampaignSourceChange: opts.onCampaignSourceChange, getCampaignContent: opts.getCampaignContent, onCampaignContentChange: opts.onCampaignContentChange,
     onRetryCampaignOptions() { Object.assign(campaignOptionsUi, { state: 'idle', lastAt: 0, reason: '' }); syncCampaignOptions(root, opts); renderContentHub(root, opts); },
     onNative(id) { const native = loadPublishDrafts().find(row => row.id === id); if (native) savePublishState({ ...native }); chState.tab = nativePublishTab(); renderContentHub(root, opts); },
     mergeRemoteDrafts(rows) { for (const saved of rows) { const local = loadCompositionDrafts().find(row => row.id === saved.draftId); if (!local || (local.serverDraftRevision || 0) < saved.revision) saveCompositionDraft({ ...saved.draft, id: saved.draftId, serverDraftRevision: saved.revision }); } },

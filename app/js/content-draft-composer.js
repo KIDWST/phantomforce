@@ -1,6 +1,6 @@
 import { createContentDraft, normalizeContentDraft, updateContentDraft, resolveContentDraft, draftQuotaPreview } from './content-draft-variants.js?v=phantom-live-20261221-418';
 import { createMetricoolPublisherClient, parseMetricoolPublisherStatus } from './metricool-publisher-client.js?v=phantom-live-20261221-418';
-import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from './chicagoshots-campaign-link.js?v=phantom-live-20261221-418';
+import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from './chicagoshots-campaign-link.js?v=phantom-live-20261221-419';
 
 const NETWORKS = ['instagram', 'facebook', 'youtube', 'tiktok'];
 const names = { instagram: 'Instagram', facebook: 'Facebook', youtube: 'YouTube', tiktok: 'TikTok' };
@@ -45,6 +45,12 @@ export function mountContentDraftWorkspace(container, options) {
   let draft = normalizeContentDraft((openDraftId && loadDrafts().find(row => row.id === openDraftId)) || loadWorking() || createContentDraft());
   if (options.canonicalizeDraft) draft = options.canonicalizeDraft(draft);
   if (draft.status && !['draft', 'blocked'].includes(draft.status)) draft = copyDraft(draft);
+  let trackingContent = '';
+  const restoreTrackingContent = () => {
+    const value = options.getCampaignContent?.(draft.id) || '';
+    trackingContent = isTrackableChicagoShotsCampaignTag(value) ? value : '';
+  };
+  restoreTrackingContent();
   const client = createMetricoolPublisherClient({ getTenant, getToken, getSessionId, getIdentity, isActive: active, fetcher, eventTarget: windowObject, windowObject, onInvalidate() {
     if (dead) return; dead = true; popup?.close?.(); popup = null; authorization = null; queuedCallback = null; review = null; metadata = null; draft = createContentDraft(); container.replaceChildren();
     const p = container.ownerDocument.createElement('p'); p.textContent = 'Workspace access changed. Reopen Drafts for your current account.'; container.append(p);
@@ -128,10 +134,12 @@ export function mountContentDraftWorkspace(container, options) {
     const state = options.campaignOptionsState || 'idle';
     const selected = rows.find(row => row.id === draft.campaignId);
     const selectedTagTrackable = isTrackableChicagoShotsCampaignTag(selected?.attributionTag);
-    const trackedLink = selected && isUniqueChicagoShotsCampaignTag(rows, selected.id, selected.attributionTag)
-      ? buildChicagoShotsCampaignLink(selected.attributionTag, trackingSource) : '';
+    const contentValid = !trackingContent || isTrackableChicagoShotsCampaignTag(trackingContent);
+    const trackedLink = selected && contentValid && isUniqueChicagoShotsCampaignTag(rows, selected.id, selected.attributionTag)
+      ? buildChicagoShotsCampaignLink(selected.attributionTag, trackingSource, trackingContent) : '';
     const trackingNote = selected && !trackedLink
-      ? selectedTagTrackable ? 'This tag is shared by multiple saved plans; tracked links are disabled until it is unique.'
+      ? !contentValid ? 'Use 1–80 letters, numbers, underscores, or hyphens for the post tracking label.'
+        : selectedTagTrackable ? 'This tag is shared by multiple saved plans; tracked links are disabled until it is unique.'
         : 'This plan needs a unique tag of 1–80 letters, numbers, underscores, or hyphens for website tracking.'
       : '';
     const pending = draft.campaignId && !selected && state !== 'ready' ? `<option value="${esc(draft.campaignId)}" selected disabled>Checking selected saved plan…</option>` : '';
@@ -139,7 +147,7 @@ export function mountContentDraftWorkspace(container, options) {
     const message = state === 'ready' ? (selected ? `Linked to ${selected.name}. This stays inside PhantomForce and is never added to your post text.` : 'Optional. Link this draft to a saved ChicagoShots plan.')
       : state === 'error' ? (options.campaignOptionsReason || 'Saved ChicagoShots plans could not be checked.')
       : 'Checking saved ChicagoShots plans…';
-    return `<section class="draft-campaign-link"><label>ChicagoShots campaign<select data-draft-campaign ${state === 'ready' ? '' : 'disabled'}><option value="">No campaign linked</option>${pending}${unavailable}${rows.map(row => `<option value="${esc(row.id)}" ${row.id === draft.campaignId ? 'selected' : ''}>${esc(row.name)}</option>`).join('')}</select></label><p class="draft-note">${esc(message)}</p>${trackedLink ? `<div class="draft-tracked-link"><label>Tracked website link · source<select data-draft-source>${CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS.map(channel => `<option value="${esc(channel)}" ${channel === trackingSource ? 'selected' : ''}>${esc(channel)}</option>`).join('')}</select></label><div class="draft-tracked-link-row"><input aria-label="Tracked ChicagoShots website link" data-draft-tracked-link type="url" readonly value="${esc(trackedLink)}"><button class="btn" type="button" data-draft-copy-tracked-link>Copy link</button></div><p class="draft-note">Copy this into a profile or website link placement when useful. It stays out of your caption unless you add it.</p></div>` : selected ? `<p class="draft-note">${esc(trackingNote || 'This plan has no valid website tracking tag yet.')}</p>` : ''}${state === 'error' ? '<button class="btn" type="button" data-draft-campaign-retry>Retry saved plans</button>' : ''}</section>`;
+    return `<section class="draft-campaign-link"><label>ChicagoShots campaign<select data-draft-campaign ${state === 'ready' ? '' : 'disabled'}><option value="">No campaign linked</option>${pending}${unavailable}${rows.map(row => `<option value="${esc(row.id)}" ${row.id === draft.campaignId ? 'selected' : ''}>${esc(row.name)}</option>`).join('')}</select></label><p class="draft-note">${esc(message)}</p>${selected ? `<div class="draft-tracked-link"><label>Post tracking label · UTM content<input data-draft-content maxlength="80" pattern="[A-Za-z0-9][A-Za-z0-9_-]{0,79}" value="${esc(trackingContent)}" placeholder="e.g. gq-media-reel-1"><small>Optional. Give this post a short label so its inquiries can be traced back here.</small></label>${trackedLink ? `<label>Tracked website link · source<select data-draft-source>${CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS.map(channel => `<option value="${esc(channel)}" ${channel === trackingSource ? 'selected' : ''}>${esc(channel)}</option>`).join('')}</select></label><div class="draft-tracked-link-row"><input aria-label="Tracked ChicagoShots website link" data-draft-tracked-link type="url" readonly value="${esc(trackedLink)}"><button class="btn" type="button" data-draft-copy-tracked-link>Copy link</button></div><p class="draft-note">Add this link to the post when you publish it. PhantomForce does not change your caption.</p>` : `<p class="draft-note">${esc(trackingNote || 'This plan has no valid website tracking tag yet.')}</p>`}</div>` : ''}${state === 'error' ? '<button class="btn" type="button" data-draft-campaign-retry>Retry saved plans</button>' : ''}</section>`;
   }
   function render() {
     if (!active()) return;
@@ -203,11 +211,18 @@ export function mountContentDraftWorkspace(container, options) {
       }, { refresh: remote });
     });
     each('[data-draft-native]', 'click', el => options.onNative?.(el.dataset.draftNative || ''));
-    on('[data-draft-new]', 'click', () => { if (busy) return; draft = createContentDraft(); tab = 'shared'; review = null; attempted = false; persistWorking(); render(); });
-    on('[data-draft-copy]', 'click', () => { if (busy) return; draft = copyDraft(draft); tab = 'shared'; review = null; attempted = false; message = 'New draft copy created. Choose a new time before scheduling.'; persistWorking(); render(); });
-    each('[data-draft-resume]', 'click', el => { const found = loadDrafts().find(row => row.id === el.dataset.draftResume); if (!found) return; draft = normalizeContentDraft(found); if (options.canonicalizeDraft) draft = options.canonicalizeDraft(draft); if (draft.status && !['draft', 'blocked'].includes(draft.status)) draft = copyDraft(draft); tab = 'shared'; review = null; attempted = false; persistWorking(); render(); });
+    on('[data-draft-new]', 'click', () => { if (busy) return; draft = createContentDraft(); restoreTrackingContent(); tab = 'shared'; review = null; attempted = false; persistWorking(); render(); });
+    on('[data-draft-copy]', 'click', () => { if (busy) return; draft = copyDraft(draft); restoreTrackingContent(); tab = 'shared'; review = null; attempted = false; message = 'New draft copy created. Choose a new time before scheduling.'; persistWorking(); render(); });
+    each('[data-draft-resume]', 'click', el => { const found = loadDrafts().find(row => row.id === el.dataset.draftResume); if (!found) return; draft = normalizeContentDraft(found); if (options.canonicalizeDraft) draft = options.canonicalizeDraft(draft); if (draft.status && !['draft', 'blocked'].includes(draft.status)) draft = copyDraft(draft); restoreTrackingContent(); tab = 'shared'; review = null; attempted = false; persistWorking(); render(); });
     each('[data-draft-network]', 'click', el => { const network = el.dataset.draftNetwork; if (tab === network && draft.networks[network].enabled) tab = 'shared'; change({ networks: { [network]: { enabled: !draft.networks[network].enabled, ...(draft.networks[network].format === 'auto' ? { format: metadata?.connection.capabilities?.formats?.[network]?.[0] || formats[network][0] } : {}) } } }); });
     on('[data-draft-campaign]', 'change', event => change({ campaignId: event.target.value || '' }));
+    on('[data-draft-content]', 'change', event => {
+      const value = event.target.value.trim();
+      if (value && !isTrackableChicagoShotsCampaignTag(value)) { error = 'Use 1–80 letters, numbers, underscores, or hyphens.'; render(); return; }
+      trackingContent = value;
+      options.onCampaignContentChange?.(draft.id, trackingContent);
+      error = ''; render();
+    });
     on('[data-draft-source]', 'change', event => { trackingSource = CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS.includes(event.target.value) ? event.target.value : 'Email'; options.onCampaignSourceChange?.(trackingSource); render(); });
     on('[data-draft-copy-tracked-link]', 'click', async () => {
       const link = container.querySelector('[data-draft-tracked-link]')?.value || '';

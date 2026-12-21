@@ -21,9 +21,12 @@ export function isUniqueChicagoShotsCampaignTag(campaigns, campaignId, tag) {
   return matches.length === 1 && matches[0]?.id === campaignId;
 }
 
-export function buildChicagoShotsCampaignLink(tag, channel = "Email") {
+export function buildChicagoShotsCampaignLink(tag, channel = "Email", content = "") {
   if (typeof tag !== "string" || !tag.trim() || tag.length > 180 || /[\x00-\x1f\x7f]/u.test(tag)) {
     throw new TypeError("A valid saved campaign tag is required.");
+  }
+  if (content !== "" && !isTrackableChicagoShotsCampaignTag(content)) {
+    throw new TypeError("Post tracking labels must use 1–80 letters, numbers, underscores, or hyphens.");
   }
   const tracking = SOURCES[channel] || SOURCES.Email;
   const url = new URL("https://chicagoshots.com/");
@@ -31,6 +34,7 @@ export function buildChicagoShotsCampaignLink(tag, channel = "Email") {
   url.searchParams.set("utm_source", tracking.source);
   url.searchParams.set("utm_medium", tracking.medium);
   url.searchParams.set("utm_campaign", tag);
+  if (content) url.searchParams.set("utm_content", content);
   url.hash = "contact";
   return url.href;
 }
