@@ -1,4 +1,4 @@
-import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261221-429";
+import { GENERIC_SOCIAL_CHANGED_EVENT } from "./social-oauth-client.js?v=phantom-live-20261221-430";
 /* PhantomForce — Creator Hub: ideas, drafts, publishing, and planning for
    turning Media Lab assets or local uploads into real post records.
 
@@ -10,28 +10,28 @@ import {
   freshEditState, applyFilterPreset, renderBaseFrame,
   addBokehSpot, removeBokehSpotNear, removeBokehSpotAt, nearestBokehSpot, moveBokehSpot, resizeBokehSpot,
   setBokehMask, freshTextStyle, TEXT_FONTS, TEXT_PRESETS, applyTextPreset,
-} from "./imagefilters.js?v=phantom-live-20261221-429";
-import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261221-429";
-import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261221-429";
-import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, listChicagoShotsCampaignOptions, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261221-429";
-import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261221-429";
-import { renderAudienceContentEvidence } from "./social-audience-insights.js?v=phantom-live-20261221-429";
-import { createPublishAttemptController } from "./social-publish-attempt.js?v=phantom-live-20261221-429";
+} from "./imagefilters.js?v=phantom-live-20261221-430";
+import { archiveSyncedAsset, getRembgStatus, requestRemoveBackground, probeAiEditBackend, requestAiEdit, loadImageForEditing, loadImage, exportCanvas, syncAssetUpload, listSyncedAssets, fetchSyncedAssetFile, restoreSyncedAsset } from "./mediabackend.js?v=phantom-live-20261221-430";
+import { addCustomDailyIdea, dailyIdeaState, refreshDailyIdeas, saveIdeaForLater } from "./content-ideas.js?v=phantom-live-20261221-430";
+import { approveAndSubmitContentPublication, fetchContentPublishingStatus, listContentPublications, listChicagoShotsCampaignOptions, persistContentPublication, reconcileContentPublication, cancelContentPublication } from "./contentpublication.js?v=phantom-live-20261221-430";
+import { parseAnalyticsReport } from "./social-analytics.js?v=phantom-live-20261221-430";
+import { renderAudienceContentEvidence } from "./social-audience-insights.js?v=phantom-live-20261221-430";
+import { createPublishAttemptController } from "./social-publish-attempt.js?v=phantom-live-20261221-430";
 import {
   freshComposition, compositionSnapshot, restoreComposition, addImageLayer, replaceImageLayerSource, addTextLayer, addColorLayer,
   duplicateLayer, removeSelectedLayers, moveLayerOrder, selectedLayers, selectLayer, selectAllLayers,
   loadCompositionImages, renderComposition, drawCompositionOverlay, drawDetectedSubjectOverlay, canvasPoint, hitTestLayer, hitTestResizeHandle,
   setCanvasPreset, zoomComposition, canvasPointToLayer, layerPointToCanvas,
   imageEditSnapshot, restoreImageEditSnapshot, pushEditorSnapshot,
-} from "./content-editor.js?v=phantom-live-20261221-429";
+} from "./content-editor.js?v=phantom-live-20261221-430";
 import {
   currentTenantId, currentWs, ctx, session, store, visible, workspaceStorageGetItem, workspaceStorageRemoveItem, workspaceStorageSetItem, wsName,
-} from "./store.js?v=phantom-live-20261221-429";
-import { socialConnectorsFromResponse, socialAccountConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261221-429";
-import { mountDeliverablesHandoff } from "./deliverables-handoff.js?v=phantom-live-20261221-429";
-import { mountContentDraftWorkspace, remapDraftMedia } from "./content-draft-composer.js?v=phantom-live-20261221-429";
-import { createContentDraft, normalizeContentDraft } from "./content-draft-variants.js?v=phantom-live-20261221-429";
-import { CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS } from "./chicagoshots-campaign-link.js?v=phantom-live-20261221-429";
+} from "./store.js?v=phantom-live-20261221-430";
+import { socialConnectorsFromResponse, socialAccountConnectorsFromResponse, socialPreflightFromResponse } from "./social-connection-state.js?v=phantom-live-20261221-430";
+import { mountDeliverablesHandoff } from "./deliverables-handoff.js?v=phantom-live-20261221-430";
+import { mountContentDraftWorkspace, remapDraftMedia } from "./content-draft-composer.js?v=phantom-live-20261221-430";
+import { createContentDraft, normalizeContentDraft } from "./content-draft-variants.js?v=phantom-live-20261221-430";
+import { CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS } from "./chicagoshots-campaign-link.js?v=phantom-live-20261221-430";
 
 const CH_KEY = "pf.contenthub.v2";
 const CH_LEGACY_SEED_QUARANTINE_KEY = "pf.contenthub.legacySeedQuarantine.v1";
