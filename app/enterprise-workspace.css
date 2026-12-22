@@ -361,7 +361,7 @@ html[data-command-os="2040"] body .phantom.command-os-enabled .dashboard-brief-m
 @media (prefers-reduced-motion: no-preference) {
   .cs-growth-face { transition: transform 380ms cubic-bezier(.2, .7, .2, 1); }
   .cs-growth-live[data-state="fresh"] .cs-growth-live-dot::after {
-    animation: cs-growth-status-pulse 2200ms ease-out 2;
+    animation: cs-growth-status-pulse 3000ms ease-out infinite;
   }
   .cs-growth-live[data-state="refreshing"] .cs-growth-live-dot::after {
     animation: cs-growth-status-pulse 1450ms ease-out 3;

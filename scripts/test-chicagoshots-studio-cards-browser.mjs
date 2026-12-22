@@ -27,7 +27,6 @@ const tenant = 'client-chicagoshots';
 const prefix = '/api/business-workspaces/metricool';
 const brand = { id: 'fixture-brand', name: 'ChicagoShots test brand' };
 const oldStamp = '2026-12-12T17:00:00.000Z';
-const newStamp = '2026-12-12T19:00:00.000Z';
 const flags = new URL(location.href).searchParams;
 const sparse = flags.has('sparse');
 const chartMetrics = flags.has('chart-metrics');
@@ -90,10 +89,11 @@ let reports = reelsOnly ? [buildReport('facebook', reelStamp)] : [
   buildReport('instagram', latestFixture ? reelStamp : oldStamp),
   buildReport('facebook', latestFixture ? reelStamp : sparse ? '2026-12-09T17:00:00.000Z' : oldStamp),
 ];
-const qa = window.qa = { calls: [], version: 12, tenant, holdInstagramRefresh: false, releaseRefresh: null, pending: [] };
+const qa = window.qa = { calls: [], version: 12, tenant, holdInstagramRefresh: false, releaseRefresh: null, pending: [],
+  now: Date.parse(latestFixture ? '2026-12-13T14:05:00.000Z' : '2026-12-12T17:05:00.000Z'), autoRefresh: null };
 qa.republishReport = network => {
   qa.version++;
-  reports = reports.map(report => report.network === network ? buildReport(network, newStamp) : report);
+  reports = reports.map(report => report.network === network ? buildReport(network, new Date(qa.now - 60_000).toISOString()) : report);
 };
 function snapshot() {
   return { ok: true, tenant_id: tenant, canManage, connection: {
@@ -106,9 +106,11 @@ function snapshot() {
 qa.controller = mountChicagoShotsDashboard(document.querySelector('#mount'), {
   getTenant: () => qa.tenant, getToken: () => 'fixture-token',
   getSessionId: () => 'fixture-session', getIdentity: () => 'fixture-owner',
-  isActive: () => true, now: () => Date.parse(latestFixture ? '2026-12-13T15:00:00.000Z' : '2026-12-12T20:00:00.000Z'),
+  isActive: () => true, now: () => qa.now,
   eventTarget: window,
   windowObject: { location: { origin: sparse ? location.origin : 'https://app.phantomforce.online' } },
+  timerHost: { setTimeout(callback, delay) { if (delay === 15 * 60 * 1000) qa.autoRefresh = callback; return 1; },
+    clearTimeout() { qa.autoRefresh = null; } },
   fetcher: async (url, options) => {
     const { method, headers, signal } = options;
     const body = options.body ? JSON.parse(options.body) : null;
@@ -138,7 +140,7 @@ qa.controller = mountChicagoShotsDashboard(document.querySelector('#mount'), {
         await new Promise(resolve => { qa.releaseRefresh = resolve; });
       }
       qa.version++;
-      reports = reports.map(report => report.network === body.network ? buildReport(body.network, newStamp) : report);
+      reports = reports.map(report => report.network === body.network ? buildReport(body.network, new Date(qa.now - 60_000).toISOString()) : report);
       return Response.json(snapshot());
     }
     if (url === prefix + '/summary') {
@@ -213,7 +215,7 @@ async function until(expression, label) {
     if (await evaluate(expression)) { checks++; return; }
     await pause(30);
   }
-  assert.fail(label);
+  assert.fail(label + (errors.length ? '\nBrowser errors: ' + errors.join(' | ') : ''));
 }
 
 async function check(expression, label) {
@@ -260,7 +262,7 @@ try {
   socket.addEventListener('message', event => {
     const message = JSON.parse(event.data);
     if (message.id) { callHandlers.get(message.id)?.(message); callHandlers.delete(message.id); }
-    if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.text);
+    if (message.method === 'Runtime.exceptionThrown') errors.push(message.params.exceptionDetails.exception?.description || message.params.exceptionDetails.text);
     if (message.method === 'Fetch.requestPaused') {
       const { requestId, request: { url } } = message.params;
       const allowed = url.startsWith(origin + '/') || url === 'about:blank' || url.startsWith('data:');
@@ -277,7 +279,7 @@ try {
   for (const [width, reduced] of [[320, false], [390, true], [1440, false]]) {
     await visit(width, reduced);
     await check('qa.calls.length === 1 && qa.calls[0].method === "GET" && summaryCalls().length === 0', 'Opening fresh Studio cards only reads saved reports.');
-    await check(`card().querySelector('.cs-growth-live[data-state=fresh]').textContent.includes('Recently synced') &&
+    await check(`card().querySelector('.cs-growth-live[data-state=fresh]').textContent.includes('LIVE') &&
       document.querySelectorAll('.cs-growth-live-dot').length === 2 &&
       document.documentElement.scrollWidth <= innerWidth`, 'Fresh graphs have truthful markers and fit the viewport.');
     await check("(getComputedStyle(card().querySelector('.cs-growth-live-dot'), '::after').animationName === 'none') === " + reduced, 'Freshness animation follows the motion preference.');
@@ -318,7 +320,7 @@ try {
   await until('qa.version === 15 && !document.querySelector("[data-cs-growth-refresh]").disabled', 'Both refreshes finished.');
   await check('!card().textContent.includes("Instagram views rose") && summaryCalls().length === 1', 'Updating an already open card retires its cached summary without requesting a new one.');
   await evaluate('flip().click(); flip().click()');
-  await until('qa.pending.length === 2 && summaryCalls()[1].body.observedAt === "2026-12-12T19:00:00.000Z"', 'A fresh report uses its new timestamp.');
+  await until('qa.pending.length === 2 && summaryCalls()[1].body.observedAt === "2026-12-12T17:04:00.000Z"', 'A fresh report uses its new timestamp.');
   await evaluate('qa.pending[1].finish("Wrong channel result", { network: "facebook" })');
   await until('generate() && !generate().hidden && generate().getAttribute("aria-disabled") === "false"', 'Mismatched summary rejected and can be retried.');
   await check('!document.getElementById("mount").textContent.includes("Wrong channel result")', 'A mismatched response cannot populate any card.');
@@ -357,7 +359,7 @@ try {
   await evaluate('qa.republishReport("instagram"); flip().click()');
   await until('qa.pending.length === 1 && summaryCalls().length === 2', 'The original click recovers when a 409 proves a different saved report.');
   await check(`summaryCalls()[1].body.expectedVersion === 13 &&
-    summaryCalls()[1].body.observedAt === '2026-12-12T19:00:00.000Z' &&
+    summaryCalls()[1].body.observedAt === '2026-12-12T17:04:00.000Z' &&
     summaryCalls()[1].body.network === 'instagram' && summaryCalls()[1].body.metric === 'views' &&
     qa.calls.filter(row=>row.method==='GET').length === 2 &&
     !qa.calls.some(row=>row.url.endsWith('/refresh')) && card().dataset.flipped === 'true'`,
@@ -400,7 +402,7 @@ try {
   await visit(390, true, '?content-only');
   await evaluate('flip().click()');
   await until('qa.calls.some(row => row.url.endsWith("/refresh"))', 'An empty graph refreshes its channel before the content check.');
-  await until('qa.pending.length === 1 && summaryCalls()[0].body.metric === "views" && summaryCalls()[0].body.observedAt === "2026-12-12T19:00:00.000Z"',
+  await until('qa.pending.length === 1 && summaryCalls()[0].body.metric === "views" && summaryCalls()[0].body.observedAt === "2026-12-12T17:04:00.000Z"',
     'The same click requests an individual-content summary when the refreshed chart has no measured days.');
   await check('summary().textContent.includes("Checking individual post results") && generate().hidden',
     'The empty graph stays in a clear loading state while verified content results are checked.');
@@ -520,7 +522,7 @@ try {
   await evaluate('flip().click()');
   await check('card().dataset.flipped === "true" && summaryCalls().length === 0', 'Opening during refresh queues a summary instead of using the old report.');
   await evaluate('qa.releaseRefresh()');
-  await until('qa.pending.length === 1 && summaryCalls()[0].body.observedAt === "2026-12-12T19:00:00.000Z" && summaryCalls()[0].body.expectedVersion === 15', 'The queued summary starts once the current report has finished refreshing.');
+  await until('qa.pending.length === 1 && summaryCalls()[0].body.observedAt === "2026-12-12T17:04:00.000Z" && summaryCalls()[0].body.expectedVersion === 15', 'The queued summary starts once the current report has finished refreshing.');
   await evaluate('qa.pending[0].finish("AI summary generated from the current report.")');
   await until('summary()?.textContent.includes("AI summary generated from the current report")', 'The queued result appears on the open card.');
   await check('summaryCalls().length === 1', 'The queued action generates only once.');
@@ -586,6 +588,17 @@ try {
     'The verified removed brand gives a settings handoff without its former charts.');
   await check('qa.calls.at(-1).method === "GET" && qa.calls.filter(row => row.url.endsWith("/refresh")).length === 1',
     'The removed brand cannot authorize a remaining provider report request.');
+  await visit(390, false, '?auto-live');
+  await check(`qa.calls.length === 1 && typeof qa.autoRefresh === "function" &&
+    card().querySelector(".cs-growth-live[title]").title.includes("every 15 minutes while visible")`,
+  'Fresh data identifies the live check cadence and schedules a visible-page refresh.');
+  await evaluate('qa.now += 16 * 60 * 1000; qa.autoRefresh()');
+  await until(`qa.calls.filter(row => row.url.endsWith("/refresh")).length === 2 &&
+    document.querySelectorAll(".cs-growth-live[data-state=fresh]").length === 2`,
+  'The visible dashboard refreshes stale social reports automatically.');
+  await check(`card().querySelector(".cs-growth-live[data-state=fresh]").textContent.trim() === "LIVE" &&
+    qa.calls.filter(row => row.url.endsWith("/refresh")).every(row => row.method === "POST")`,
+  'The live badge returns only after current Metricool refresh results.');
   assert.deepEqual(errors, [], 'No browser errors.');
   assert.deepEqual(external, [], 'Fixture browser only made loopback requests.');
   console.log(JSON.stringify({ ok: true, checks, viewports: [320, 390, 560, 1440], syntheticOnly: true, artifacts }));

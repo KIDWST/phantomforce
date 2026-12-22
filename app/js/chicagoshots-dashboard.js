@@ -1,5 +1,5 @@
-import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, metricoolRecoveryMessage, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261221-426';
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261221-426';
+import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, metricoolRecoveryMessage, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261221-427';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261221-427';
 
 const tenant = 'client-chicagoshots';
 const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -17,7 +17,8 @@ const channels = {
 };
 const metrics = { views: 'Views', reach: 'Reach', audience: 'Audience', reels: 'Reel views' };
 const oneDay = 24 * 60 * 60 * 1000;
-const automaticRetryDelay = 15 * 60 * 1000;
+const liveReportWindow = 15 * 60 * 1000;
+const automaticRetryDelay = liveReportWindow;
 let lastAutomaticRefresh;
 function supportsContentSummary(network, selected) {
   return selected === 'views' && ['instagram', 'facebook', 'youtube'].includes(network) ||
@@ -183,9 +184,12 @@ function card(network, report, row, metric, { failure, flipped, freshness, abili
   const backId = 'cs-growth-summary-' + network;
   const label = flipLabel(flipped);
   const insight = insightView(ability, result);
-  const freshnessLabel = freshness === 'refreshing' ? 'Syncing' : 'Recently synced';
+  const freshnessLabel = freshness === 'refreshing' ? 'Syncing' : 'LIVE';
+  const freshnessTitle = freshness === 'fresh'
+    ? 'Metricool sync checked ' + savedAt.format(new Date(report.observedAt)) + ' CT. Studio checks for updates every 15 minutes while visible.'
+    : 'Refreshing this Metricool report.';
   const freshnessMarkup = freshness ? '<small class="cs-growth-live" data-state="' + freshness +
-    '"><span class="cs-growth-live-dot" aria-hidden="true"></span>' + freshnessLabel + '</small>' : '';
+    '" title="' + escape(freshnessTitle) + '"><span class="cs-growth-live-dot" aria-hidden="true"></span>' + freshnessLabel + '</small>' : '';
   const evidence = escape(ability.metricLabel) + (report ? ' · ' + dayText(report.from) + '–' + dayText(report.to) : '');
   return '<article class="cs-growth-card" data-network="' + network + '" data-flipped="' + flipped + '"><header><div>' +
     '<h3>' + name + '</h3>' + (observed ? '<small>' + observed + '</small>' : '') +
@@ -231,13 +235,17 @@ export function mountChicagoShotsDashboard(root, options) {
     windowObject = root.ownerDocument.defaultView, now = Date.now } = options;
   const token = getToken(), sessionId = getSessionId(), identity = getIdentity();
   const eventTarget = options.eventTarget ?? windowObject;
+  const documentObject = root.ownerDocument;
+  const timerHost = options.timerHost ?? documentObject.defaultView ?? windowObject;
+  const setTimer = timerHost?.setTimeout?.bind(timerHost);
+  const clearTimer = timerHost?.clearTimeout?.bind(timerHost);
   const canContactProvider = windowObject?.location?.origin === METRICOOL_APP_ORIGIN;
   let disposed = false, loading = false, denied = false, metric = 'views', progress = '', feedback = '', failedRefresh = false;
   let social = null, recovery = null;
   const failures = new Map();
   const flipped = new Set(), queuedSummaries = new Map(), summaries = new Map(), lastReportRefreshAttempt = new Map();
   let reportRefreshSequence = 0;
-  let reportLoad = null, summaryRunning = false;
+  let reportLoad = null, summaryRunning = false, autoRefreshTimer = null;
   const current = () => !disposed && root.isConnected && isActive() && getTenant() === tenant &&
     getToken() === token && getSessionId() === sessionId && getIdentity() === identity;
   root.classList.add('cs-growth');
@@ -279,15 +287,43 @@ export function mountChicagoShotsDashboard(root, options) {
   }
   const reportNeedsRefresh = (network, snapshot) => {
     const report = snapshot.reports.find(item => item.network === network);
-    return !report || now() - Date.parse(report.observedAt) >= oneDay;
+    const age = report ? now() - Date.parse(report.observedAt) : Infinity;
+    return !Number.isFinite(age) || age < 0 || age >= liveReportWindow;
   };
   const invalidate = () => { dispose(); root.replaceChildren(); };
   const events = ['pf:business-switch-start', 'pf:session-change', 'pagehide'];
   for (const event of events) eventTarget?.addEventListener(event, invalidate);
 
+  function scheduleAutoRefresh() {
+    if (autoRefreshTimer !== null) clearTimer?.(autoRefreshTimer);
+    autoRefreshTimer = null;
+    if (!current() || !setTimer) return;
+    autoRefreshTimer = setTimer(() => {
+      autoRefreshTimer = null;
+      if (!current()) return;
+      if (documentObject.visibilityState === 'hidden') return;
+      void load({ hydrate: true }).finally(scheduleAutoRefresh);
+    }, automaticRetryDelay);
+  }
+
+  function onVisibilityChange() {
+    if (!current()) return;
+    if (documentObject.visibilityState === 'hidden') {
+      if (autoRefreshTimer !== null) clearTimer?.(autoRefreshTimer);
+      autoRefreshTimer = null;
+      return;
+    }
+    void load({ hydrate: true }).finally(scheduleAutoRefresh);
+  }
+  documentObject.addEventListener?.('visibilitychange', onVisibilityChange);
+  scheduleAutoRefresh();
+
   function dispose() {
     if (disposed) return;
     disposed = true;
+    if (autoRefreshTimer !== null) clearTimer?.(autoRefreshTimer);
+    autoRefreshTimer = null;
+    documentObject.removeEventListener?.('visibilitychange', onVisibilityChange);
     social = null;
     failures.clear();
     summaries.clear();
@@ -331,7 +367,7 @@ export function mountChicagoShotsDashboard(root, options) {
         const age = report ? now() - Date.parse(report.observedAt) : Infinity;
         const failure = failures.get(network);
         const freshness = progress === network && !failure ? 'refreshing'
-          : age >= 0 && age < oneDay && projection?.trends[metric]?.coverage && !failure && !failedRefresh && !reviewConnection ? 'fresh' : '';
+          : age >= 0 && age < liveReportWindow && projection?.trends[metric]?.coverage && !failure && !failedRefresh && !reviewConnection ? 'fresh' : '';
         return card(network, report, projection, metric, {
           failure, freshness, flipped: flipped.has(network),
           ability: summaryAbility(network, report, projection), result: summaryFor(network, report),

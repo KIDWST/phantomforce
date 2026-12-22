@@ -1145,6 +1145,29 @@
       ]
     },
     {
+      "id": "chicagoshots-studio-live-metricool-refresh",
+      "status": "active",
+      "title": "Studio labels Metricool data live only while it is freshly checked",
+      "ownerDecision": "December 21, 2026. ChicagoShots Studio should feel live without pretending old graph data is current. While Studio is visible, check Metricool reports every 15 minutes; show the pulsing LIVE state only for a successful report inside that freshness window, and stop automatic refresh while hidden.",
+      "requiredPatterns": [
+        {
+          "file": "app/js/chicagoshots-dashboard.js",
+          "pattern": "const liveReportWindow = 15 \\* 60 \\* 1000[\\s\\S]*function scheduleAutoRefresh[\\s\\S]*documentObject\\.visibilityState === 'hidden'[\\s\\S]*void load\\(\\{ hydrate: true \\}\\)",
+          "description": "Studio refreshes its saved Metricool reports on a visible-page cadence and clears scheduled work when hidden or disposed."
+        },
+        {
+          "file": "app/js/chicagoshots-dashboard.js",
+          "pattern": "const freshnessLabel = freshness === 'refreshing' \\? 'Syncing' : 'LIVE'[\\s\\S]*every 15 minutes while visible[\\s\\S]*age < liveReportWindow",
+          "description": "A graph displays LIVE only for a measured report within the same checked freshness window and explains the cadence on hover."
+        },
+        {
+          "file": "app/enterprise-workspace.css",
+          "pattern": "cs-growth-live\\[data-state=\\\"fresh\\\"\\] \\.cs-growth-live-dot::after[\\s\\S]*3000ms ease-out infinite",
+          "description": "The current status dot pulses gently when motion is allowed and follows the stylesheet's reduced-motion boundary."
+        }
+      ]
+    },
+    {
       "id": "studio-summary-one-click",
       "status": "active",
       "title": "Opening a Studio card starts its AI summary",

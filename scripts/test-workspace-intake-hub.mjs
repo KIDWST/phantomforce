@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from 'no
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { currentAppBuild } from './test-app-build.mjs';
 // Actual Business Hub + intake controller integration. Synthetic API, loopback,
 // fresh owned Chrome profile; no accounts, provider traffic or real submissions.
 const root = fileURLToPath(new URL('../', import.meta.url)), artifacts = path.join(root, 'tmp/workspace-intake-hub', new Date().toISOString().replace(/[:.]/g, '-'));
@@ -27,7 +28,7 @@ const workflowMetadata = tenant => {
 };
 const html = `<!doctype html><html><head><meta name="viewport" content="width=device-width,initial-scale=1"><link rel="stylesheet" href="/app/phantom.css"><link rel="stylesheet" href="/app/business-workspaces.css"><style>body{margin:0;background:#090f15}main{padding:14px;max-width:900px;margin:auto;box-sizing:border-box}.business-form-footer{flex-wrap:wrap}</style></head><body><main id="mount"></main><script type="module">
 import{renderBusinessHub}from'/app/js/business-hub.js';
-const core=await import('/app/js/store.js?v=phantom-live-20261221-426');
+const core=await import('/app/js/store.js?v=${currentAppBuild}');
 window.qa={tenant:'hot-flash-docs',token:'fixture-only-login',intakeSignals:[],routes:[],focusCurrent:true,core,switchTenant(id){this.tenant=id;this.core.ctx.session.orgId=id;this.core.session.set(this.core.ctx.session)},mount(section,extra={}){this.controller=renderBusinessHub(document.querySelector('#mount'),{section,onOpenIntake:()=>{this.routes.push('intake');this.mount('channels',{initialChannelFocus:'intake',isConnectionFocusCurrent:()=>this.focusCurrent})},...extra})}};
 const identity=core.databaseSessionFromLogin({session:{id:'fixture-session',label:'Synthetic workspace owner',orgId:qa.tenant,orgRole:'owner',memberships:['hot-flash-docs','gridiron-queens',${JSON.stringify(studioTenant)}].map(orgId=>({orgId,role:'owner'}))},token:qa.token});core.ctx.session=identity;core.session.set(identity);
 const original=window.fetch;window.fetch=(url,options)=>{if(String(url).includes('/intake'))qa.intakeSignals.push(options.signal);return original(url,options)};
