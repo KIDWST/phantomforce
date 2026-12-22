@@ -275,17 +275,19 @@ const videoCheck = await post("/videos", { expectedVersion: body.connection.vers
 assert.equal(videoCheck.statusCode, 200, videoCheck.body);
 assert.equal(videoCheck.json().videoReport.rows[0].metrics.find((value: { label: string }) => value.label === "Views").value, 37);
 const summaryRequest = { expectedVersion: body.connection.version, network: "instagram", observedAt: body.report.observedAt };
-const metricoolCallsBeforeSummary = calls;
+let metricoolCallsBeforeSummary = calls;
 assert.equal((await post("/summary", { ...summaryRequest, report: { rows: [[99]] } })).statusCode, 400);
 assert.equal((await post("/summary", summaryRequest, { authorization: "" })).statusCode, 401);
 assert.equal((await post("/summary", summaryRequest, { origin: "https://attacker.invalid" })).statusCode, 403);
 assert.equal((await post("/summary", { ...summaryRequest, expectedVersion: staleVersion })).statusCode, 409);
 assert.equal((await post("/summary", { ...summaryRequest, observedAt: "2026-12-03T17:00:00.000Z" })).statusCode, 409);
-const emptySummary = await post("/summary", { ...summaryRequest, network: "youtube" });
+const emptySummary = await post("/summary", { expectedVersion: body.connection.version, network: "youtube" });
 assert.equal(emptySummary.statusCode, 422);
 assert.equal(emptySummary.json().code, "METRICOOL_SUMMARY_NO_DATA");
 assert.equal(modelChecks, 0);
 assert.equal(summaryInferences, 0);
+assert.equal((await post("/summary", { ...summaryRequest, network: "youtube", metric: "views" })).statusCode, 409,
+  "A channel that has no saved report rejects a stale report timestamp before reading content.");
 
 const studioSummary = await post("/summary", summaryRequest);
 assert.equal(studioSummary.statusCode, 200, studioSummary.body);
@@ -296,12 +298,26 @@ assert.deepEqual(studioSummary.json().summary, {
   text: "The latest reported views value was 2 on Dec 2. Metricool reported this measure on 1 of 14 days. Track a few more comparable uploads and review their individual results before repeating a format.",
 });
 
+expectedSummaryNetwork = "youtube";
+expectedContentObservation = 'Metricool returned 37 views for a YouTube video published Dec 2. Title/caption: "Weekend game highlight". This is an individual result; it does not establish why the content performed.';
+const noReportContentSummary = await post("/summary", { expectedVersion: body.connection.version, network: "youtube", metric: "views" });
+assert.equal(noReportContentSummary.statusCode, 200, noReportContentSummary.body);
+assert.equal(noReportContentSummary.json().summary.network, "youtube");
+assert.equal(noReportContentSummary.json().summary.observedAt, "2026-12-03T18:00:00.000Z");
+assert.equal(noReportContentSummary.json().summary.source, "content-results");
+assert.equal(noReportContentSummary.json().summary.metric, "views");
+assert(noReportContentSummary.json().summary.text.startsWith(expectedContentObservation));
+assert.equal(noReportContentSummary.json().summary.method, "ai");
+expectedSummaryNetwork = "instagram";
+expectedContentObservation = null;
+metricoolCallsBeforeSummary = calls;
+
 localAvailable = false;
 const unavailableSummary = await post("/summary", summaryRequest);
 assert.equal(unavailableSummary.statusCode, 200);
 assert.equal(unavailableSummary.json().summary.method, "report");
 assert.equal(unavailableSummary.json().summary.text, "The latest reported views value was 2 on Dec 2. Metricool reported this measure on 1 of 14 days.");
-assert.equal(summaryInferences, 1);
+assert.equal(summaryInferences, 2, "Both aggregate and no-aggregate summaries use verified evidence with local AI available.");
 localAvailable = true;
 invalidLocalAnswer = true;
 assert.equal((await post("/summary", summaryRequest)).json().summary.method, "report");
@@ -551,7 +567,7 @@ body = (await get()).json();
 assert.equal(body.connection.selectedBrand, null);
 assert.deepEqual(body.connection.brands, [{ id: "43", name: "ChicagoShots" }]);
 assert.deepEqual(body.reports, []);
-assert.equal(closes, 21, "Every connected request closes its MCP session, including empty-graph content analysis, reconnect attempts, and inventory retry");
+assert.equal(closes, 22, "Every connected request closes its MCP session, including saved-report and no-report content analysis, reconnect attempts, and inventory retry");
 await app.close();
 
 const summarizeMatchedViews = createMetricoolSummaryProvider(summaryFetcher);

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createServer } from "node:http";
 import { existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
@@ -139,4 +139,8 @@ try {
   writeFileSync(path.join(runDir, "report.json"), JSON.stringify({ ok: true, productionMount: true, financeMount: true, authenticated: true, modelMappingReused: true, mobileWidth: 390, draftPreserved: true, accountSwitchGuard: true, tenantIsolation: true, externalRequestsBlocked: true, screenshots: ["bambu-production-desktop.png", "bambu-production-390.png", "bambu-costs-390.png"] }, null, 2));
   console.log(JSON.stringify({ ok: true, report: path.join(runDir, "report.json") }));
 } catch (error) { console.error(error.stack); process.exitCode = 1; }
-finally { if (releaseFeed) releaseFeed(); cdp?.close(); if (chrome?.exitCode === null) { chrome.kill(); await Promise.race([new Promise(resolve => chrome.once("exit", resolve)), sleep(1500)]); } server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }
+finally { if (releaseFeed) releaseFeed(); cdp?.close(); if (chrome?.exitCode === null) {
+  if (process.platform === "win32") spawnSync("taskkill.exe", ["/PID", String(chrome.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" });
+  else chrome.kill();
+  await Promise.race([new Promise(resolve => chrome.once("exit", resolve)), sleep(1500)]);
+} server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }

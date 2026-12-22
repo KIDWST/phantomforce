@@ -299,8 +299,8 @@ async function chooseObservation(
 
 export function createMetricoolSummaryProvider(fetcher: typeof fetch = fetch, startGuard = ensureLocalAiGuard) {
   let running = false;
-  return async (network: MetricoolNetwork, report: MetricoolReport, assertCurrent: CurrentReport, metric?: StudioSummaryMetric, contentEvidence: SummaryEvidence[] = []) => {
-    const evidence = [...metricoolSummaryEvidence(network, report, metric), ...contentEvidence];
+  return async (network: MetricoolNetwork, report: MetricoolReport | null, assertCurrent: CurrentReport, metric?: StudioSummaryMetric, contentEvidence: SummaryEvidence[] = []) => {
+    const evidence = [...(report ? metricoolSummaryEvidence(network, report, metric) : []), ...contentEvidence];
     if (!evidence.length) throw new MetricoolSummaryError("METRICOOL_SUMMARY_NO_DATA");
     if (running) throw new MetricoolSummaryError("METRICOOL_SUMMARY_BUSY");
     running = true;

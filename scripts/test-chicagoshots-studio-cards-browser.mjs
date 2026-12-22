@@ -37,7 +37,7 @@ const instagramMatchingDays = flags.has('instagram-matching-days');
 const latestFixture = facebookReels || instagramMatchingDays;
 const reelStamp = '2026-12-13T14:00:00.000Z';
 const canManage = !flags.has('readonly');
-const networks = reelsOnly ? ['facebook'] : sparse ? ['instagram', 'facebook', 'youtube'] : ['instagram', 'facebook'];
+const networks = reelsOnly ? ['facebook'] : sparse || flags.has('content-without-report') ? ['instagram', 'facebook', 'youtube'] : ['instagram', 'facebook'];
 function buildReport(network, observedAt = oldStamp) {
   if (flags.has('content-only')) {
     const id = { instagram: 'IGEV05', facebook: 'FBEV49' }[network];
@@ -147,7 +147,8 @@ qa.controller = mountChicagoShotsDashboard(document.querySelector('#mount'), {
       return new Promise(resolve => qa.pending.push({
         signal, finish(text, overrides = {}) {
           resolve(Response.json({ ok: true, tenant_id: tenant, canManage: true, connection: { version },
-            summary: { network, observedAt, text, source: 'channel-report', method: 'ai', ...(metric ? { metric } : {}), ...overrides } }));
+            summary: { network, observedAt: observedAt || '2026-12-13T19:00:00.000Z', text,
+              source: observedAt ? 'channel-report' : 'content-results', method: 'ai', ...(metric ? { metric } : {}), ...overrides } }));
         },
         refuse(status) { resolve(Response.json({ ok: false }, { status })); },
       }));
@@ -529,6 +530,16 @@ try {
     !card('facebook').querySelector('.cs-growth-live') && !card('youtube').querySelector('.cs-growth-live')`, 'Stale and missing reports have no activity badge.');
   await evaluate('flip("youtube").click()');
   await check('(!generate("youtube") || generate("youtube").hidden) && summary("youtube").textContent.includes("No saved channel report yet") && !summaryCalls().length', 'A missing report explains the data requirement.');
+  await visit(390, true, '?content-without-report');
+  await evaluate('flip("youtube").click()');
+  await until('qa.pending.length === 1 && summaryCalls()[0].body.metric === "views" && !Object.hasOwn(summaryCalls()[0].body, "observedAt")',
+    'A connected channel with no aggregate report requests a content-only analysis from the one-click action.');
+  await check('summary("youtube").textContent.includes("Checking individual post results") && generate("youtube").hidden',
+    'The card clearly says it is checking individual upload results.');
+  await evaluate('qa.pending[0].finish("A returned video has verified views.")');
+  await until('summary("youtube").textContent.includes("A returned video has verified views")',
+    'Verified post data fills the card even without a saved channel report.');
+  await check('summaryCalls().length === 1', 'A content-only summary finishes from one click.');
   await visit(390, true, '?readonly');
   await evaluate('flip().click()');
   await check('(!generate() || generate().hidden) && summary().textContent.includes("owners and administrators") && !summaryCalls().length', 'Read-only workspace members cannot initiate generation.');

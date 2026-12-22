@@ -17,7 +17,7 @@ import { registerOperationsInboxRoutes } from "../src/business-workspaces/operat
 import { listOperationsInboxCategories } from "../src/business-workspaces/operations-inbox.js";
 import { registerAnalyticsSourceRoutes } from "../src/business-workspaces/analytics-source-routes.js";
 import { createWorkspaceWebsiteAnalytics } from "../src/business-workspaces/website-source-projections.js";
-import { readWebsiteSourceAggregates } from "../src/business-workspaces/website-source-store.js";
+import { readWebsiteSourceAggregates, WebsiteSourceError } from "../src/business-workspaces/website-source-store.js";
 
 const root = process.argv[2]!, origins = JSON.parse(process.argv[3] || "[]") as string[];
 assert.ok(root && origins.length === 2);
@@ -33,11 +33,23 @@ const loadCurrentSession = async () => session();
 const authorize = (request: any, reply: any) => request.headers["x-fixture-user"] === userId ? session() : (reply.code(401).send({ ok: false, error: "Synthetic login required" }), undefined);
 const authority = createWebsiteSourceAuthority({ loadLogin: async id => id === sessionId ? { id, userId, expiresAt: new Date(Date.now() + 3600_000), revokedAt: null, memberships: tenants.map(orgId => ({ orgId, role: "owner" })) } : null });
 const app = Fastify({ logger: false }), requests: Array<Record<string, unknown>> = [];
+let activeSignalWrites = 0, signalWriteSequence = 0;
+const signalWriteWaiters = new Set<() => void>();
+const isPublicSignalWrite = (request: { method: string; url: string }) => request.method === "POST"
+  && request.url.split("?", 1)[0]!.startsWith("/api/public/workspace-websites/")
+  && request.url.split("?", 1)[0]!.endsWith("/events");
+app.addHook("onRequest", async request => {
+  if (isPublicSignalWrite(request)) { activeSignalWrites++; signalWriteSequence++; }
+});
 // Deliberately mirror the real global guards; public route config must override
 // credentials:true and anonymous POST must pass only the exact paywall exception.
 await app.register(cors, { origin: true, credentials: true });
 app.addHook("preHandler", makePaywallPreHandler(request => request.headers["x-fixture-user"] === userId ? session() : undefined));
 app.addHook("onResponse", async (request, reply) => {
+  if (isPublicSignalWrite(request)) {
+    activeSignalWrites--;
+    if (activeSignalWrites === 0) for (const resolve of signalWriteWaiters) { signalWriteWaiters.delete(resolve); resolve(); }
+  }
   if (!request.url.startsWith("/api/public/")) return;
   assert.ok(requests.length < 500);
   requests.push({ path: request.url.split("?")[0], method: request.method, status: reply.statusCode, origin: request.headers.origin || null,
@@ -61,6 +73,25 @@ const api = async (tenant: string, method: "GET" | "POST" | "PATCH" | "DELETE", 
   if (result.statusCode >= 400) throw Error("Synthetic protected API failed: " + result.statusCode + " " + result.json().code);
   return result.json();
 };
+const waitForSignalWrites = async () => {
+  while (activeSignalWrites > 0) await new Promise<void>(resolve => signalWriteWaiters.add(resolve));
+};
+const readSettledAggregates = async () => {
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const startingSequence = signalWriteSequence;
+    await waitForSignalWrites();
+    try {
+      return await Promise.all(tenants.map(async tenantId => ({ tenantId, ...(await readWebsiteSourceAggregates(tenantId, {
+        root: websiteRoot, intakeRoot, actorId: userId, authorize: async () => true as const, allowLoopbackOrigins: true,
+      })) })));
+    } catch (error) {
+      const inFlightSignalAppend = error instanceof WebsiteSourceError && error.code === "WEBSITE_SOURCE_RECOVERY_REQUIRED"
+        && (activeSignalWrites > 0 || signalWriteSequence !== startingSequence);
+      if (!inFlightSignalAppend) throw error;
+    }
+  }
+  throw Error("Synthetic public signal did not settle before its aggregate read");
+};
 const brands: Array<any> = [];
 await app.ready();
 for (const [index, tenantId] of tenants.entries()) {
@@ -78,7 +109,7 @@ try {
     try {
       assert.ok(line.length < 16000); const input = JSON.parse(line), brand = brands.find(row => row.tenantId === input.tenantId);
       let value: unknown;
-      if (input.command === "snapshot") value = { requests, aggregates: await Promise.all(tenants.map(async tenantId => ({ tenantId, ...(await readWebsiteSourceAggregates(tenantId, { root: websiteRoot, intakeRoot, actorId: userId, authorize: async () => true as const, allowLoopbackOrigins: true })) }))) };
+      if (input.command === "snapshot") value = { requests, aggregates: await readSettledAggregates() };
       else if (input.command === "pause" || input.command === "enable" || input.command === "rotate") {
         assert.ok(brand);
         const path = "/api/business-workspaces/websites/" + brand.id;
@@ -100,6 +131,8 @@ try {
       } else if (input.command === "close") { console.log(JSON.stringify({ id: input.id, ok: true })); break; }
       else throw Error("Unknown synthetic command");
       console.log(JSON.stringify({ id: input.id, ok: true, value }));
-    } catch { console.log(JSON.stringify({ id: (() => { try { return JSON.parse(line).id; } catch { return null; } })(), ok: false, error: "synthetic_fixture_failed" })); }
+    } catch {
+      console.log(JSON.stringify({ id: (() => { try { return JSON.parse(line).id; } catch { return null; } })(), ok: false, error: "synthetic_fixture_failed" }));
+    }
   }
 } finally { await app.close(); lines.close(); }

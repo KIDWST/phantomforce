@@ -1,5 +1,5 @@
-import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, metricoolRecoveryMessage, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261221-425';
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261221-425';
+import { createMetricoolAnalyticsClient, METRICOOL_APP_ORIGIN, metricoolRecoveryMessage, refreshMetricoolReports } from './metricool-analytics.js?v=phantom-live-20261221-426';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261221-426';
 
 const tenant = 'client-chicagoshots';
 const day = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', timeZone: 'UTC' });
@@ -421,18 +421,19 @@ export function mountChicagoShotsDashboard(root, options) {
     const openIntent = () => current() && canRefresh() && flipped.has(network) && metric === selected &&
       social.connection.selectedBrand.id === brandId;
     try {
-      return await client.summary(social.connection.version, network, report.observedAt, selected);
+      return await client.summary(social.connection.version, network, report?.observedAt, selected);
     } catch (error) {
       if (error?.status !== 409) throw error;
       if (!openIntent()) return;
       await load();
       if (!openIntent()) return;
       const latest = reportFor(network);
-      if (!summaryAbility(network, latest, dashboardMetricoolGrowth(latest), selected).hasData) return;
+      const latestAbility = summaryAbility(network, latest, dashboardMetricoolGrowth(latest), selected);
+      if (!latestAbility.hasData && !latestAbility.contentSupported) return;
       result.key = reportKey(latest);
       summaries.set(key, result);
       repaintInsight(network);
-      return client.summary(social.connection.version, network, latest.observedAt, selected);
+      return client.summary(social.connection.version, network, latest?.observedAt, selected);
     }
   }
 
@@ -460,7 +461,7 @@ export function mountChicagoShotsDashboard(root, options) {
         if (!ability.hasData) {
           const refreshedAfterClick = (lastReportRefreshAttempt.get(network) ?? 0) > (intent.refreshSequence ?? reportRefreshSequence);
           if (intent.refreshAttempted || intent.requestedDuringRefresh || refreshedAfterClick) {
-            if (!(report && ability.contentSupported)) {
+            if (!ability.contentSupported) {
               const message = prior?.error || (report
                 ? 'Metricool has not provided usable ' + ability.metricLabel.toLowerCase() + ' for this channel.'
                 : 'Metricool did not return a report for this connected channel.');
@@ -516,7 +517,7 @@ export function mountChicagoShotsDashboard(root, options) {
             report = reportFor(network);
             ability = summaryAbility(network, report, dashboardMetricoolGrowth(report));
             queuedSummaries.delete(network);
-            if (!ability.hasData && !(report && ability.contentSupported)) {
+            if (!ability.hasData && !ability.contentSupported) {
               const message = refreshed.error || failures.get(network) || (report
                 ? 'Metricool has not provided usable ' + ability.metricLabel.toLowerCase() + ' for this channel.'
                 : 'Metricool did not return a report for this connected channel.');

@@ -128,22 +128,23 @@ export function registerMetricoolAnalyticsRoutes(app: FastifyInstance, options: 
   app.post(prefix + "/refresh", { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(true, ({ service, actor }, request) => { const body = z.object({ expectedVersion: version, network: z.enum(METRICOOL_NETWORKS) }).strict().parse(request.body); return service.refresh(actor, body.expectedVersion, body.network); }));
   app.post(prefix + "/summary", { logLevel: "silent", bodyLimit: 4096, onSend: finalResponse }, route(true, async (current, request) => {
     const body = z.object({
-      expectedVersion: version, network: z.enum(METRICOOL_NETWORKS), observedAt: z.string().max(40).datetime(),
+      expectedVersion: version, network: z.enum(METRICOOL_NETWORKS), observedAt: z.string().max(40).datetime().optional(),
       metric: z.enum(STUDIO_SUMMARY_METRICS).optional(),
     }).strict().parse(request.body);
     const snapshot = await current.service.status(current.actor);
     if (snapshot.connection.version !== body.expectedVersion || snapshot.connection.pending) throw new MetricoolStoreError("METRICOOL_CONFLICT", 409);
     const report = snapshot.reports.find(value => value.network === body.network);
-    if (!snapshot.connection.selectedBrand || !report || snapshot.connection.networks && !snapshot.connection.networks.includes(body.network)) {
+    if (!snapshot.connection.selectedBrand || snapshot.connection.networks && !snapshot.connection.networks.includes(body.network)) {
       throw new MetricoolSummaryError("METRICOOL_SUMMARY_NO_DATA");
     }
-    if (report.observedAt !== body.observedAt) throw new MetricoolStoreError("METRICOOL_CONFLICT", 409);
+    if (report ? report.observedAt !== body.observedAt : body.observedAt !== undefined) throw new MetricoolStoreError("METRICOOL_CONFLICT", 409);
     const assertCurrent = async () => {
       const fence = await current.store.prepareViewFence(current.actor, body.expectedVersion);
       await current.assertAuthority();
       fence.assertCurrent();
     };
     let contentEvidence: ReturnType<typeof metricoolVideoSummaryEvidence> = [];
+    let contentObservedAt: string | undefined;
     if (metricoolSummarySupportsContent(body.network, body.metric)) {
       try {
         await assertCurrent();
@@ -151,6 +152,7 @@ export function registerMetricoolAnalyticsRoutes(app: FastifyInstance, options: 
         if (content.connection.version !== body.expectedVersion || content.videoReport.brandId !== snapshot.connection.selectedBrand.id
           || content.videoReport.network !== body.network) throw new MetricoolStoreError("METRICOOL_CONFLICT", 409);
         await assertCurrent();
+        contentObservedAt = content.videoReport.observedAt;
         contentEvidence = metricoolVideoSummaryEvidence(body.network, content.videoReport, body.metric);
       } catch (error) {
         const optionalContentFailure = error instanceof MetricoolDataError
@@ -159,9 +161,11 @@ export function registerMetricoolAnalyticsRoutes(app: FastifyInstance, options: 
         if (!optionalContentFailure) throw error;
       }
     }
-    const summary = await summarize(body.network, report, assertCurrent, body.metric, contentEvidence);
+    const summary = await summarize(body.network, report ?? null, assertCurrent, body.metric, contentEvidence);
+    const summaryObservedAt = report?.observedAt ?? contentObservedAt;
+    if (!summaryObservedAt) throw new MetricoolSummaryError("METRICOOL_SUMMARY_NO_DATA");
     return { connection: { version: body.expectedVersion }, summary: {
-      network: body.network, observedAt: report.observedAt, source: "channel-report",
+      network: body.network, observedAt: summaryObservedAt, source: report ? "channel-report" : "content-results",
       ...(body.metric ? { metric: body.metric } : {}), ...summary,
     } };
   }));

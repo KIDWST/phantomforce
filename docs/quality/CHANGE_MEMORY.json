@@ -219,7 +219,7 @@
       "id": "chicagoshots-studio-dated-social-metrics",
       "status": "active",
       "title": "ChicagoShots Studio shows measured social values and analyzes the selected series",
-      "ownerDecision": "Studio should show real report measurements and generate the selected chart's AI summary on click. Supported views and Facebook Reel cards may use verified individual content results when their channel graph has no measurements; no summary may be invented or borrow another metric.",
+      "ownerDecision": "Studio should show real report measurements and generate the selected chart's AI summary on click. Supported views and Facebook Reel cards may use verified individual content results when their channel graph has no measurements or no saved channel report; no summary may be invented or borrow another metric.",
       "requiredPatterns": [
         {
           "file": "app/js/chicagoshots-dashboard.js",
@@ -233,12 +233,12 @@
         },
         {
           "file": "app/js/chicagoshots-dashboard.js",
-          "pattern": "function supportsContentSummary[\\s\\S]*contentSupported: supportsContentSummary[\\s\\S]*if \\(intent\\.refreshAttempted[\\s\\S]*report && ability\\.contentSupported",
+          "pattern": "function supportsContentSummary[\\s\\S]*contentSupported: supportsContentSummary[\\s\\S]*if \\(intent\\.refreshAttempted[\\s\\S]*if \\(!ability\\.contentSupported\\)",
           "description": "A one-click views or Facebook Reel summary may proceed to individual content analysis when the refreshed channel chart has no measured days."
         },
         {
           "file": "server/src/business-workspaces/metricool-routes.ts",
-          "pattern": "if \\(metricoolSummarySupportsContent\\(body\\.network, body\\.metric\\)\\)[\\s\\S]*current\\.service\\.videos\\([\\s\\S]*const summary = await summarize\\(body\\.network, report, assertCurrent, body\\.metric, contentEvidence\\)",
+          "pattern": "if \\(metricoolSummarySupportsContent\\(body\\.network, body\\.metric\\)\\)[\\s\\S]*current\\.service\\.videos\\([\\s\\S]*contentObservedAt = content\\.videoReport\\.observedAt[\\s\\S]*summarize\\(body\\.network, report \\?\\? null, assertCurrent, body\\.metric, contentEvidence\\)",
           "description": "Supported content summaries request current verified individual results even when channel evidence is empty."
         }
       ]
@@ -1157,7 +1157,7 @@
         },
         {
           "file": "app/js/chicagoshots-dashboard.js",
-          "pattern": "async function requestSummary[\\s\\S]*client\\.summary\\(social\\.connection\\.version, network, report\\.observedAt, selected\\)[\\s\\S]*await load\\(\\)[\\s\\S]*const latest = reportFor\\(network\\);[\\s\\S]*client\\.summary\\(social\\.connection\\.version, network, latest\\.observedAt, selected\\)",
+          "pattern": "async function requestSummary[\\s\\S]*client\\.summary\\(social\\.connection\\.version, network, report\\?\\.observedAt, selected\\)[\\s\\S]*await load\\(\\)[\\s\\S]*const latest = reportFor\\(network\\);[\\s\\S]*client\\.summary\\(social\\.connection\\.version, network, latest\\?\\.observedAt, selected\\)",
           "description": "The original selection can recover once using a verified replacement report for the open card."
         },
         {

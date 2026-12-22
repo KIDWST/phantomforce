@@ -1,7 +1,7 @@
 /* Native, read-only Metricool authorization and bounded reports. All private
  * state is scoped to this mount/login and stays in memory. */
-import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261221-425';
-import { mountMetricoolVideoLibrary, parseMetricoolVideos } from './metricool-video-library.js?v=phantom-live-20261221-425';
+import { projectMetricoolChart } from './metricool-chart-data.js?v=phantom-live-20261221-426';
+import { mountMetricoolVideoLibrary, parseMetricoolVideos } from './metricool-video-library.js?v=phantom-live-20261221-426';
 const TENANT = 'client-chicagoshots', ENDPOINT = '/api/business-workspaces/metricool';
 export const METRICOOL_APP_ORIGIN = 'https://app.phantomforce.online';
 const NETWORKS = Object.freeze({ instagram: 'Instagram', facebook: 'Facebook', youtube: 'YouTube', tiktok: 'TikTok' });
@@ -75,9 +75,12 @@ function parseSummary(value, tenant, input) {
   envelope(value, tenant);
   const summary = value.summary;
   if (value.canManage !== true || integer(value.connection?.version) !== input.expectedVersion ||
-      summary?.network !== input.network || summary.source !== 'channel-report' ||
-      !['ai', 'report'].includes(summary.method) || stamp(summary.observedAt) !== input.observedAt ||
+      summary?.network !== input.network || !['channel-report', 'content-results'].includes(summary.source) ||
+      !['ai', 'report'].includes(summary.method) || !summary.observedAt ||
+      (input.observedAt === undefined ? summary.source !== 'content-results' :
+        summary.source !== 'channel-report' || stamp(summary.observedAt) !== input.observedAt) ||
       (input.metric !== undefined && summary.metric !== input.metric)) invalid();
+  stamp(summary.observedAt);
   return {
     method: summary.method, text: text(summary.text, 640).trim(),
     ...(input.metric === undefined ? {} : { metric: summary.metric }),
@@ -172,9 +175,10 @@ export function createMetricoolAnalyticsClient(options) {
     refresh: (expectedVersion, network) => { if (!Object.hasOwn(NETWORKS, network)) invalid(); return request('/refresh', { expectedVersion: version(expectedVersion), network }); },
     summary(expectedVersion, network, observedAt, metric) {
       if (!Object.hasOwn(NETWORKS, network) || (metric !== undefined && !SUMMARY_METRICS.has(metric)) ||
-          metric === 'reels' && network !== 'facebook') invalid();
+          metric === 'reels' && network !== 'facebook' || observedAt !== undefined && typeof observedAt !== 'string') invalid();
       return request('/summary', {
-        expectedVersion: version(expectedVersion), network, observedAt: stamp(observedAt),
+        expectedVersion: version(expectedVersion), network,
+        ...(observedAt === undefined ? {} : { observedAt: stamp(observedAt) }),
         ...(metric === undefined ? {} : { metric }),
       });
     },
