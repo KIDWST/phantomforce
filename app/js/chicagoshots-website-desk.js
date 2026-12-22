@@ -1,6 +1,6 @@
-import { ctx, currentTenantId, session } from './store.js?v=phantom-live-20261221-427';
-import { disposeSiteStudio, renderSiteStudio } from './sitestudio.js?v=phantom-live-20261221-427';
-import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources } from './chicagoshots-website-activity.js?v=phantom-live-20261221-427';
+import { ctx, currentTenantId, session } from './store.js?v=phantom-live-20261221-429';
+import { disposeSiteStudio, renderSiteStudio } from './sitestudio.js?v=phantom-live-20261221-429';
+import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources } from './chicagoshots-website-activity.js?v=phantom-live-20261221-429';
 
 const tenant = 'client-chicagoshots';
 const siteUrl = 'https://chicagoshots.com/';

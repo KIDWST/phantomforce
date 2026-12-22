@@ -2759,6 +2759,8 @@ async function auditBillingActivity(scope,width){
      'The simulated browser is on Dec 13 and Billing activity begins collapsed');
    assert.equal(activityCalls().length,0,'Collapsed Billing activity does not preload a private financial report');
 
+   if(!await evaluate("document.querySelector('.cs-studio-more')?.open"))await click('.cs-studio-more > summary');
+   await until("document.querySelector('.cs-studio-more')?.open",'Studio did not open its finance tools');
    await click('[data-cs-billing-activity] > summary');
    const issuedUsd=currency('USD','issued'),receivedUsd=currency('USD','received');
    const issuedEur=currency('EUR','issued'),receivedEur=currency('EUR','received');
@@ -2932,6 +2934,7 @@ async function auditBillingActivity(scope,width){
    const currencySelect=node('[data-finance-currency]');
    const refresh=()=>click('[data-cs-billing-refresh]');
    const openSpending=async()=>{
+     if(!await evaluate("document.querySelector('.cs-studio-more')?.open"))await click('.cs-studio-more > summary');
      if(!await evaluate(`${panel}.open`))await click('[data-cs-billing-activity] > summary');
      if(await evaluate(`${node('[data-cs-billing-period]')}.value!=='this-month'`))await selectPeriod('this-month');
      await click(spentTab);
@@ -3310,7 +3313,10 @@ try{
   await cdp.send('Emulation.setDeviceMetricsOverride',{width,height:width<500?844:1000,deviceScaleFactor:1,mobile:width<500});
   await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope});
   await until("location.hash==='#page/chicagoshots'&&document.querySelector('.cs-growth-card')?.innerText.includes('+20%')&&document.querySelector('.cs-site-panel')?.innerText.includes('123')&&document.querySelector('.cs-metrics')?.innerText.includes('Completed work')&&document.querySelector('.cs-metrics')?.innerText.includes('22')",'Studio Home did not load its scoped source summaries');
-  assert.ok(await evaluate("document.querySelector('.cs-site-sources')?.innerText.includes('Google')"));
+  await evaluate("document.querySelector('.cs-site-details').open=true");
+  const websiteSourceText = await evaluate("document.querySelector('.cs-site-sources')?.innerText||'missing source panel'");
+  assert.ok(websiteSourceText.includes('Google'), 'Studio source summary should show its verified Google traffic; actual: ' +
+    await evaluate("document.querySelector('.cs-site-panel')?.innerText.slice(0,900)||'missing website panel'"));
   const requestsTile='.cs-metrics [data-open-ws="business-bookings"]';
   const requestsTileNode=`document.querySelector(${JSON.stringify(requestsTile)})`;
   const requestsTileCount=`${requestsTileNode}?.querySelector('strong')?.textContent`;
@@ -3392,6 +3398,7 @@ try{
   await cdp.send('Page.navigate',{url:origin+'/app/index.html?auditScope='+scope+'#page/chicagoshots'});
   await until(`location.hash==='#page/chicagoshots'&&${requestsTileCount}==='1'&&document.querySelector('[data-cs-refresh]:not(:disabled)')`,
     'Reopening Studio reloads the scoped summary');
+  await evaluate("document.querySelector('.cs-site-details').open=true");
   const websitePanel="document.querySelector('.cs-site-panel')";
   const websiteActivity="document.querySelector('[data-cs-website-activity]')";
   const websiteDaily="document.querySelector('[data-cs-website-daily]')";
@@ -3416,6 +3423,8 @@ try{
   await until(`${websiteDaily}?.open`);
   assert.deepEqual(await evaluate("[...document.querySelectorAll('[data-cs-website-day]')].map(row=>row.dataset.csWebsiteDay)"),
     websiteActivityDays.map(row=>row.date),'Daily values cover exactly the fourteen complete UTC days through yesterday');
+  assert.ok(await evaluate("document.querySelector('.cs-site-details')?.open"),
+    'The expanded website performance section remains open during its metric controls');
   await chooseWebsiteMetric('inquiry_submit');
   await until(`${websiteMetric('inquiry_submit')}?.getAttribute('aria-pressed')==='true'`);
   assert.ok(await evaluate(`${websiteValue(websiteActivityThrough)}==='2'&&
@@ -3424,8 +3433,14 @@ try{
   await chooseWebsiteMetric('cta_click');
   await until(`${websiteMetric('cta_click')}?.getAttribute('aria-pressed')==='true'&&${websiteDelta}?.textContent.includes('50%')`,
     'Switching to Inquiry clicks did not recalculate the selected comparison');
-  assert.ok(await evaluate(`${websiteDaily}.open&&document.activeElement===${websiteMetric('cta_click')}`),
-    'Changing a metric retains the open date disclosure and keyboard focus');
+  assert.ok(await evaluate(`${websiteDaily}.open`),
+    'Changing a metric retains the open date disclosure');
+  await until(`document.activeElement===${websiteMetric('cta_click')}`,
+    'Changing a metric did not restore keyboard focus after the click completed');
+  const selectedMetricHasFocus = await evaluate(`document.activeElement===${websiteMetric('cta_click')}`);
+  assert.ok(selectedMetricHasFocus,
+    'Changing a metric retains keyboard focus on the selected control; active element: ' +
+      await evaluate('document.activeElement?.tagName+"."+(document.activeElement?.className||"")||"none"'));
   assert.equal(websiteReads().length,beforeWebsiteInteraction,'Switching activity metrics and dates uses only the already saved source');
   await evaluate(`${websiteActivity}.scrollIntoView({block:'start'})`);
   assert.equal((await auditState()).overflow,0,'The expanded website activity fits the viewport');
@@ -3703,6 +3718,8 @@ try{
   assert.ok(await evaluate("Boolean(document.querySelector('.cs-operations')?.compareDocumentPosition(document.querySelector('.cs-dashboard-performance')) & Node.DOCUMENT_POSITION_FOLLOWING)"),'Operations belongs above Social performance');
   results.push({scope,width,route:'chicagoshots',health:'passed',screenshot:await capture('growth-'+width),state:dash});
 
+  if(!await evaluate("document.querySelector('.cs-studio-more')?.open"))await click('.cs-studio-more > summary');
+  await until("document.querySelector('.cs-studio-more')?.open",'Studio did not open its additional work and finance tools');
   const report='[data-cs-job-finance-report]';
   const reportPanel="document.querySelector("+JSON.stringify(report)+")";
   const reportRow=id=>"document.querySelector("+JSON.stringify('[data-cs-job-finance-row="'+id+'"]')+")";

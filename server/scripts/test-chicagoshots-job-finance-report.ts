@@ -142,6 +142,7 @@ try {
   assert.deepEqual(details?.currency_totals.find(row => row.currency === "USD"), {
     currency: "USD", invoiced_minor: summary.invoiced_minor, received_minor: summary.received_minor,
     outstanding_minor: summary.outstanding_minor, expenses_minor: summary.expenses_minor, net_cash_minor: summary.net_cash_minor,
+    owner_labor_minor: null, contribution_after_owner_labor_minor: null,
   });
   assert.deepEqual(await Promise.all([projectsPath, invoicePath, ledgerPath].map(path => readFile(path, "utf8"))), before);
 
