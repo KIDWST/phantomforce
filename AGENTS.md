@@ -104,6 +104,16 @@
 - Isolated candidate build `phantom-live-20261124-254` adds a native Facebook Page text/image publisher, approved durable scheduled dispatch, destination-bound approvals, account-scoped performance observations, evidence-linked content comparisons, and removal/quarantine of generated Creator Hub seeds. Other networks still require operational adapters; provider account setup and live publishing acceptance remain separate. See `docs/quality/SOCIAL_OPERATIONS_20261124.md`. Do not describe fixture checks as actual social posting.
 
 ## Recent, merged & live (newest first)
+- **December 21, 2026 - Let ChicagoShots Studio summarize verified posts when a
+  channel report is missing (build 426).** One click can now use current,
+  brand-scoped individual Metricool results for supported Views and Facebook
+  Reel cards even when no saved channel aggregate exists. Stale versions,
+  mismatched brands, unsupported metrics, and empty evidence still fail closed.
+  The release gate passed 145/145 critical checks, the content-only Studio
+  browser path passed, and the live source doctor verified `bb4df281` on the
+  canonical app and Hermes services. Account-level Metricool data and a real
+  model response remain unverified. The run also fixed a website-source test
+  race and ensured the Bambu browser test cleans up its owned Chrome process.
 - **December 21, 2026 - Make owned-calendar selection resilient.** Selecting a
   calendar now saves from the owner-only inventory already verified during Google
   sign-in instead of making a redundant second Google list request. Calendar refresh,
