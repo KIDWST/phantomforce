@@ -1,6 +1,9 @@
 /* Shared native owner transport for project review and proposed pricing. */
 const BASES = new Set(['/api/business-workspaces/project-intelligence', '/api/business-workspaces/project-pricing', '/api/business-workspaces/project-calendar', '/api/business-workspaces/project-handoff', '/api/business-workspaces/chicagoshots-sources']);
 const CALENDAR_ERRORS = { PROJECT_CALENDAR_BUSY:'This interval conflicts with a saved reservation or a busy calendar event. Choose another interval.', PROJECT_CALENDAR_CONFLICT:'The calendar or original request changed. Refresh and review the current source.', PROJECT_CALENDAR_CONNECTION_REQUIRED:'Connect and select the original owned Google Calendar before checking this reservation.', PROJECT_CALENDAR_SETUP_REQUIRED:'Configure a Google Calendar application before connecting.', PROJECT_CALENDAR_INPUT:'Check the project calendar fields.', PROJECT_CALENDAR_CAPACITY:'Calendar capacity has been reached. Existing reservations were preserved.',
+  PROJECT_CALENDAR_UNAVAILABLE:'Google Calendar could not be checked. Refresh before retrying.',
+  PROJECT_CALENDAR_VIEW_CHANGED:'Calendar settings changed while you were working. Refresh to see the current selection.',
+  PROJECT_CALENDAR_AUTHORITY_UNAVAILABLE:'PhantomForce could not verify your account access. Refresh before retrying.',
   PROJECT_CALENDAR_TASKS_ACCOUNT_MISMATCH:'Choose the Google account already connected to this calendar.',
   PROJECT_CALENDAR_PROVIDER_AUTHORITY:'Google could not verify the requested access.',
   PROJECT_CALENDAR_EVENT_CONFLICT:'This event changed in Google Calendar while you were editing.',
@@ -53,7 +56,7 @@ export function createProjectOwnerTransport(base, options) {
       let raw;try{raw=JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));}catch{throw projectOwnerContract();}
       if(!response.ok||raw?.ok!==true){const calendarCode=base.endsWith('/project-calendar')&&Object.hasOwn(CALENDAR_ERRORS,raw?.code)?raw.code:null;throw Object.assign(new Error(calendarCode?CALENDAR_ERRORS[calendarCode]:({400:'Check the requested fields before continuing.',409:'The saved project or settings changed. Refresh and review the current source.',429:'Please wait before trying again.'})[response.status]||'The original result could not be confirmed. Refresh before retrying.'),{status:response.status,...(calendarCode?{code:calendarCode}:{})});}
       if(raw.tenant_id!==tenant||typeof raw.canManage!=='boolean')throw projectOwnerContract();return raw;
-    }catch(error){if(!active()){if([401,403].includes(error.status))throw error;onScope();throw projectOwnerContract();}if(error.status||error.code)throw error;throw new Error('The original result could not be confirmed. Refresh before retrying.');}
+    }catch(error){if(!active()){if([401,403].includes(error.status))throw error;onScope();throw projectOwnerContract();}if(error.status||error.code)throw error;throw new Error(base.endsWith('/project-calendar')?'PhantomForce could not confirm your Google Calendar status. Refresh to check whether the selection saved.':'The original result could not be confirmed. Refresh before retrying.');}
     finally{clearTimeout(timer);requests.delete(controller);}
   }
   return{active,destroy,request};

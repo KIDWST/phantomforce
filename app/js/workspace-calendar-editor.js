@@ -1,4 +1,4 @@
-import { projectCalendarTimeChoices } from './project-calendar.js?v=phantom-live-20261221-430';
+import { projectCalendarTimeChoices } from './project-calendar.js?v=phantom-live-20261223-437';
 
 const offsetDate = (date, days) => new Date(Date.parse(date) + days * 86400000).toISOString().slice(0, 10);
 

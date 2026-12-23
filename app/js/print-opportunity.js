@@ -1,5 +1,5 @@
-import { PRINT_DEFAULTS, PRINT_LIMITS, inspectPrintFile, printEconomics, validatePrintCosts } from "./print-opportunity-core.js?v=phantom-live-20261221-430";
-import { analyzePrintOpportunities, selectPrintFiles } from "./print-opportunity-intelligence.js?v=phantom-live-20261221-430";
+import { PRINT_DEFAULTS, PRINT_LIMITS, inspectPrintFile, printEconomics, validatePrintCosts } from "./print-opportunity-core.js?v=phantom-live-20261223-437";
+import { analyzePrintOpportunities, selectPrintFiles } from "./print-opportunity-intelligence.js?v=phantom-live-20261223-437";
 
 const esc = value => String(value ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]);
 const money = value => value == null ? "—" : value.toLocaleString(undefined, { style: "currency", currency: "USD" });
