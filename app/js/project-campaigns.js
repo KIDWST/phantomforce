@@ -1,6 +1,6 @@
-import { readChicagoShotsMetricoolPerformance } from "./chicagoshots-metricool-performance.js?v=phantom-live-20261223-437";
-import { chicagoShotsMetricoolPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261223-437";
-import { metricoolVideoValue } from "./metricool-video-library.js?v=phantom-live-20261223-437";
+import { readChicagoShotsMetricoolPerformance } from "./chicagoshots-metricool-performance.js?v=phantom-live-20261223-438";
+import { chicagoShotsMetricoolPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261223-438";
+import { metricoolVideoValue } from "./metricool-video-library.js?v=phantom-live-20261223-438";
 
 const uuidPattern = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/iu;
 const campaignIdPattern = /^[a-z0-9][a-z0-9-]{0,119}$/iu;

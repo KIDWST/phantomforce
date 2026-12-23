@@ -3,8 +3,8 @@
    clean printable invoice, and build the rich chat card PhantomBot shows back.
    Nothing here emails a client or charges a card; it only creates records. */
 
-import { createInvoiceOnServer } from "./financeledger.js?v=phantom-live-20261223-437";
-import { esc } from "./workspaces.js?v=phantom-live-20261223-437";
+import { createInvoiceOnServer } from "./financeledger.js?v=phantom-live-20261223-438";
+import { esc } from "./workspaces.js?v=phantom-live-20261223-438";
 
 export function fmtMoneyMinor(minor, currency = "USD") {
   const value = (Number(minor) || 0) / 100;
@@ -191,6 +191,7 @@ export function invoicePrintableHtml(inv, businessName = "PhantomForce", { clien
       <div><b>Bill To</b>${esc(inv.clientName)}${inv.clientCompany ? `<br>${esc(inv.clientCompany)}` : ""}${inv.clientEmail ? `<br>${esc(inv.clientEmail)}` : ""}${inv.clientAddress ? `<br>${esc(inv.clientAddress).replace(/\n/g, "<br>")}` : ""}</div>
       <div><b>${clientCopy || (voided && !inv.issuedOn) ? "Invoice date" : "Issued"}</b>${esc(showActualIssueDate ? inv.issuedOn : inv.issueDate)}</div>
       <div><b>Due</b>${esc(inv.dueDate)}</div>
+      ${inv.purchaseOrderNumber ? `<div><b>Purchase order</b>${esc(inv.purchaseOrderNumber)}</div>` : ""}
     </div>
     <table>
       <thead><tr><th>Description</th><th class="num">Qty</th><th class="num">Rate</th><th class="num">Amount</th></tr></thead>

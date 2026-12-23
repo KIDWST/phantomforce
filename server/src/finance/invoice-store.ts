@@ -43,6 +43,7 @@ export type Invoice = {
   status: InvoiceStatus;
   clientName: string;
   clientCompany?: string;
+  purchaseOrderNumber?: string;
   clientEmail: string;
   clientAddress: string;
   clientContactId?: string;
@@ -184,6 +185,8 @@ const InvoiceProjectClientLinkRepairInput = z.object({
 }).strict();
 
 const draftSingleLine = (limit: number) => z.string().transform(value => value.replace(/\s+/gu, " ").trim()).pipe(z.string().max(limit));
+const InvoicePurchaseOrderNumber = draftSingleLine(120)
+  .refine(value => !/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(value));
 const draftStoredMinor = z.number().int().min(-MAX_MINOR).max(MAX_MINOR);
 const hasAtMostTwoDecimals = (value: number) => Math.round(value * 100) / 100 === value;
 const InvoiceDraftEditInput = z.object({
@@ -192,6 +195,7 @@ const InvoiceDraftEditInput = z.object({
   invoice: z.object({
     clientName: draftSingleLine(160).refine(Boolean),
     clientCompany: draftSingleLine(180),
+    purchaseOrderNumber: InvoicePurchaseOrderNumber.optional(),
     clientEmail: draftSingleLine(160),
     clientAddress: z.string().trim().max(400).transform(value => cleanMultiline(value, 400)),
     issueDate: z.string().date(),
@@ -308,6 +312,7 @@ function normalizeLineItem(value: unknown): InvoiceLineItem {
 function normalizeInvoice(value: unknown, tenantId: string, actor: string, number: string, existing?: Invoice, fallbackUpdatedAt = new Date().toISOString()): Invoice {
   const source = isRecord(value) ? value : {};
   const clientCompany = cleanText(source.clientCompany ?? existing?.clientCompany, 180);
+  const purchaseOrderNumber = cleanText(source.purchaseOrderNumber ?? existing?.purchaseOrderNumber, 120);
   const links = InvoiceLinks.safeParse(source);
   const { clientContactId, projectId } = links.success ? links.data : {};
   const rawItems = Array.isArray(source.lineItems) ? source.lineItems
@@ -341,6 +346,7 @@ function normalizeInvoice(value: unknown, tenantId: string, actor: string, numbe
     status,
     clientName: cleanText(source.clientName ?? source.client ?? existing?.clientName, 160) || "Client",
     ...(clientCompany ? { clientCompany } : {}),
+    ...(purchaseOrderNumber ? { purchaseOrderNumber } : {}),
     clientEmail: cleanText(source.clientEmail ?? source.email ?? existing?.clientEmail, 160),
     clientAddress: cleanMultiline(source.clientAddress ?? source.address ?? existing?.clientAddress, 400),
     ...(clientContactId ? { clientContactId } : {}),
@@ -760,6 +766,13 @@ async function persistNewInvoice(options: CreateInvoiceOptions, imported?: {
 }, acceptedQuote?: AcceptedQuoteInvoice) {
   const { original, issuedOn, originalInvoiceNumber } = imported ?? {};
   const source = isRecord(options.invoice) ? structuredClone(options.invoice) : {};
+  if (source.purchaseOrderNumber !== undefined && source.purchaseOrderNumber !== null) {
+    const purchaseOrderNumber = InvoicePurchaseOrderNumber.safeParse(source.purchaseOrderNumber);
+    if (!purchaseOrderNumber.success) {
+      throw new InvoiceStoreError("INVOICE_INPUT_INVALID", 400, "Enter a purchase order number on one line, up to 120 characters.");
+    }
+    source.purchaseOrderNumber = purchaseOrderNumber.data;
+  }
   const links = InvoiceLinks.safeParse(source);
   if (!links.success) throw new InvoiceStoreError("INVOICE_LINK_INVALID", 400, "Choose a valid project and CRM contact.");
   const key = InvoiceCreationKey.safeParse(options.idempotencyKey);

@@ -1,4 +1,4 @@
-import { buildStoredZip } from "./zip-store.js?v=phantom-live-20261223-437";
+import { buildStoredZip } from "./zip-store.js?v=phantom-live-20261223-438";
 
 /* Actual-file handoff only. Metricool's existing mcp:read grant is never used
  * for upload/scheduling. No public media link or publishing job is created. */

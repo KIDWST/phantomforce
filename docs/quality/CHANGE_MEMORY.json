@@ -607,6 +607,11 @@
           "description": "The existing draft opens in the native invoice editor with current revision and explicit stale recovery."
         },
         {
+          "file": "app/js/docanalyzer.js",
+          "pattern": "INVOICE_PURCHASE_ORDER[\\s\\S]*purchaseOrderNumbers[\\s\\S]*purchaseOrderNumber",
+          "description": "Supported labeled purchase-order references from an invoice document can prefill the reviewed native invoice field."
+        },
+        {
           "file": "app/js/invoice-composer.js",
           "pattern": "buildInvoiceEdit[\\s\\S]*data-invoice-reload-draft[\\s\\S]*Retry original changes",
           "description": "The editor keeps typed changes through a stale or uncertain save and offers the appropriate recovery."
@@ -7436,6 +7441,44 @@
           "file": "app/js/chicagoshots-studio.js",
           "pattern": "owner-recorded or verified from PhantomForce email events[\\s\\S]*Verified email event[\\s\\S]*data-cs-campaign-contact-outcome-form[\\s\\S]*qualified",
           "description": "Studio distinguishes verified email events from owner-entered progress and keeps paid results tied to project and invoice evidence."
+        }
+      ]
+    },
+    {
+      "id": "chicagoshots-invoice-purchase-order-number",
+      "status": "active",
+      "title": "ChicagoShots invoices keep school purchase order numbers",
+      "ownerDecision": "ChicagoShots needs complete client billing records for school work. Keep a purchase order number with its invoice, show it on the client copy, and include it in finance records and exports.",
+      "requiredPatterns": [
+        {
+          "file": "server/src/finance/invoice-store.ts",
+          "pattern": "purchaseOrderNumber\\?: string[\\s\\S]*InvoicePurchaseOrderNumber[\\s\\S]*purchaseOrderNumber",
+          "description": "Invoice storage validates and preserves a bounded optional purchase order number across create, import, and draft edits."
+        },
+        {
+          "file": "app/js/invoice-composer.js",
+          "pattern": "Purchase order number[\\s\\S]*purchaseOrderNumber",
+          "description": "The native invoice editor lets the owner enter and edit the purchase order number."
+        },
+        {
+          "file": "app/js/workspaces.js",
+          "pattern": "row\\.purchaseOrderNumber!==undefined[\\s\\S]*purchaseOrderNumber",
+          "description": "Saved invoice reads verify the optional reference before using it in the workspace."
+        },
+        {
+          "file": "app/js/invoices.js",
+          "pattern": "Purchase order</b>[\\s\\S]*inv\\.purchaseOrderNumber",
+          "description": "The printable invoice shows the saved school reference on the client copy."
+        },
+        {
+          "file": "app/js/invoice-email-draft.js",
+          "pattern": "The purchase order number is \\$\\{invoice\\.purchaseOrderNumber",
+          "description": "The prepared invoice email includes the same saved reference."
+        },
+        {
+          "file": "app/js/accounting-export.js",
+          "pattern": "purchase_order_number[\\s\\S]*invoice\\.purchaseOrderNumber",
+          "description": "The accounting invoice CSV retains the reference as a separate column."
         }
       ]
     }

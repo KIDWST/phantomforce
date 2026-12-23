@@ -1,4 +1,4 @@
-import { ctx, currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261223-437";
+import { ctx, currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261223-438";
 
 const esc = (value) => String(value ?? "").replace(/[&<>"']/gu, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[character]);
 const panels = new WeakMap();

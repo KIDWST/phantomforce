@@ -341,7 +341,7 @@ const invoiceEmailTarget={
   ...receivableInvoice({id:jobDraftInvoiceId,number:jobDraftInvoiceNumber,dueDate:jobDraftDueDate,
     currency:'CAD',totalMinor:125037,status:'draft'},workflowTenant),
   clientName:'Synthetic same-name billing client',clientEmail:'Billing+league@example.invalid',
-  issueDate:jobDraftIssueDate,notes:'Synthetic internal billing memo',clientAddress:'120 Synthetic Avenue',
+  issueDate:jobDraftIssueDate,notes:'Synthetic internal billing memo',clientAddress:'120 Synthetic Avenue',purchaseOrderNumber:'DIST-2026-42',
 };
 const invoiceEmailSibling={
   ...invoiceEmailTarget,id:secondJobDraftInvoiceId,number:studioDrafts[1].number,
@@ -377,7 +377,7 @@ let reminderScenarioActive=false,staleReminderInvoice=false,holdReminderPayments
 let holdReminderInvoices=false,releaseReminderInvoices=null;
 const documentInvoice={
   name:'synthetic-media-invoice.txt', reference:'INV-DOC-7820', client:'Synthetic media client',
-  issueDate:'2026-10-21',dueDate:'2026-11-18',currency:'EUR',
+  issueDate:'2026-10-21',dueDate:'2026-11-18',currency:'EUR',purchaseOrderNumber:'DIST-2026-104',
   lineItems:[
     {description:'Photography coverage',quantity:1,unitPriceMinor:12550,amountMinor:12550},
     {description:'Image retouching',quantity:1,unitPriceMinor:2450,amountMinor:2450},
@@ -385,7 +385,8 @@ const documentInvoice={
 };
 const namedDocumentInvoiceText=[
   'Invoice No: '+documentInvoice.reference,'Bill to: '+documentInvoice.client,
-  'Invoice Date: '+documentInvoice.issueDate,'Due Date: '+documentInvoice.dueDate,'Currency: '+documentInvoice.currency,
+  'Invoice Date: '+documentInvoice.issueDate,'Due Date: '+documentInvoice.dueDate,
+  'Purchase Order: '+documentInvoice.purchaseOrderNumber,'Currency: '+documentInvoice.currency,
   ...documentInvoice.lineItems.map(row=>row.description+' EUR '+(row.unitPriceMinor/100).toFixed(2)),
   'Total EUR 150.00',
 ].join('\n');
@@ -1481,6 +1482,7 @@ const server=createServer((req,res)=>{
          assert.equal(invoice.issueDate,expectedDocumentInvoice.issueDate);
          assert.equal(invoice.dueDate,expectedDocumentInvoice.dueDate);
          assert.equal(invoice.currency,expectedDocumentInvoice.currency);
+         assert.equal(invoice.purchaseOrderNumber,expectedDocumentInvoice.purchaseOrderNumber);
          assert.ok(invoice.notes.includes(expectedDocumentInvoice.name));
          assert.ok(invoice.notes.includes(expectedDocumentInvoice.reference));
          assert.equal(invoice.clientContactId,undefined);
@@ -4291,6 +4293,7 @@ try{
     '?.value==='+JSON.stringify(documentInvoice.issueDate),'The native Accounting editor opens with the historical invoice date');
   assert.equal(await evaluate(field('dueDate')+'.value'),documentInvoice.dueDate);
   assert.equal(await evaluate(field('currency')+'.value'),documentInvoice.currency);
+  assert.equal(await evaluate(field('purchaseOrderNumber')+'.value'),documentInvoice.purchaseOrderNumber);
   assert.ok(await evaluate(field('notes')+'.value.includes('+JSON.stringify(documentInvoice.reference)+')&&'+
     field('notes')+'.value.includes('+JSON.stringify(documentInvoice.name)+')'));
   const itemRows='[data-invoice-document-review] [data-invoice-line]';
@@ -4611,6 +4614,7 @@ try{
   assert.ok(preview.subject.includes(invoiceEmailTarget.number)&&!preview.subject.includes(invoiceEmailSibling.number),
     'The subject identifies the selected invoice number only');
   assert.ok(preview.message.includes(invoiceEmailTarget.number),'The email identifies the exact saved invoice');
+  assert.ok(preview.message.includes(invoiceEmailTarget.purchaseOrderNumber),'The email carries the saved purchase order reference');
   assert.match(preview.message,/\bCAD\b[^\r\n]*1,250\.37|1,250\.37[^\r\n]*\bCAD\b/u,
     'The client email names the current total and exact invoice currency');
   for(const excluded of [invoiceEmailTarget.notes,invoiceEmailSibling.clientEmail,invoiceEmailSibling.number]){
@@ -4636,7 +4640,7 @@ try{
   const printView=await evaluate('(()=>{const doc=new DOMParser().parseFromString(window.__invoiceEmailEffects.printed[0],"text/html");'+
     'return {text:doc.body.textContent,hasStatus:Boolean(doc.querySelector(".status"))};})()');
   const printed=printView.text;
-  for(const value of ['ChicagoShots',invoiceEmailTarget.number,invoiceEmailTarget.clientEmail,'1,250.37']){
+  for(const value of ['ChicagoShots',invoiceEmailTarget.number,invoiceEmailTarget.clientEmail,invoiceEmailTarget.purchaseOrderNumber,'1,250.37']){
     assert.ok(printed.includes(value),'The exact saved invoice is used for the client copy');
   }
   assert.ok(!printed.includes(invoiceEmailTarget.notes)&&!printed.includes(invoiceEmailSibling.number),

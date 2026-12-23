@@ -1,8 +1,8 @@
-import { financeReceiptAttachmentView } from "./financeledger.js?v=phantom-live-20261223-437";
-import { invoiceIssuanceToday } from "./invoice-issuance.js?v=phantom-live-20261223-437";
-import { canMatchInvoicePayment, invoicePaymentMatchView } from "./invoice-payments.js?v=phantom-live-20261223-437";
-import { isProjectExpenseCategory } from "./finance-expense-link.js?v=phantom-live-20261223-437";
-import { invoiceOriginalNumber } from "./invoice-original-number.js?v=phantom-live-20261223-437";
+import { financeReceiptAttachmentView } from "./financeledger.js?v=phantom-live-20261223-438";
+import { invoiceIssuanceToday } from "./invoice-issuance.js?v=phantom-live-20261223-438";
+import { canMatchInvoicePayment, invoicePaymentMatchView } from "./invoice-payments.js?v=phantom-live-20261223-438";
+import { isProjectExpenseCategory } from "./finance-expense-link.js?v=phantom-live-20261223-438";
+import { invoiceOriginalNumber } from "./invoice-original-number.js?v=phantom-live-20261223-438";
 
 const tenantPattern = /^[a-z0-9][a-z0-9_.-]{0,79}$/iu;
 const currencyPattern = /^[A-Z]{3}$/u;
@@ -20,7 +20,7 @@ const transactionHeader = [
   "invoice_project_id", "invoice_client_contact_id",
 ];
 const invoiceHeader = [
-  "invoice_id", "invoice_number", "client_name", "client_company", "status", "issue_date", "issued_on", "due_date",
+  "invoice_id", "invoice_number", "client_name", "client_company", "purchase_order_number", "status", "issue_date", "issued_on", "due_date",
   "currency", "total_minor", "total", "workspace_id", "project_id", "client_contact_id",
   "original_file", "original_filename", "original_invoice_number",
 ];
@@ -187,6 +187,10 @@ export function planAccountingExport({ tenantId, from, through, ledger, invoices
   for (const invoice of exportInvoices) {
     if (!invoiceStatuses.has(invoice.status) || !isDate(invoice.issueDate) || !isDate(invoice.dueDate)
       || !isCurrency(invoice.currency) || !Number.isSafeInteger(invoice.totalMinor) || !isId(invoice.number)
+      || (invoice.purchaseOrderNumber !== undefined && (typeof invoice.purchaseOrderNumber !== "string"
+        || invoice.purchaseOrderNumber.length > 120 || !invoice.purchaseOrderNumber
+        || /[\p{Cc}\p{Cf}\u2028\u2029]/u.test(invoice.purchaseOrderNumber)
+        || invoice.purchaseOrderNumber !== invoice.purchaseOrderNumber.replace(/\s+/gu, " ").trim()))
       || (invoice.issuedOn != null && !isDate(invoice.issuedOn))
       || (invoice.projectId != null && !isId(invoice.projectId))
       || (invoice.clientContactId != null && !isId(invoice.clientContactId))) throw unavailable();
@@ -206,7 +210,8 @@ export function planAccountingExport({ tenantId, from, through, ledger, invoices
       originals.push({ invoiceId: invoice.id, attachment, name: originalFile });
     }
     return [
-      csvText(invoice.id), csvText(invoice.number), csvText(invoice.clientName), csvText(invoice.clientCompany), invoice.status,
+      csvText(invoice.id), csvText(invoice.number), csvText(invoice.clientName), csvText(invoice.clientCompany),
+      csvText(invoice.purchaseOrderNumber), invoice.status,
       invoice.issueDate, invoice.issuedOn ?? "", invoice.dueDate, invoice.currency, invoice.totalMinor, exactHundredths(invoice.totalMinor), tenantId,
       csvText(invoice.projectId), csvText(invoice.clientContactId), originalFile, originalName,
       csvText(tenantId === "client-chicagoshots" ? invoiceOriginalNumber(invoice) : ""),

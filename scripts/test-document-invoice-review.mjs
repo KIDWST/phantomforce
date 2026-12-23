@@ -6,6 +6,7 @@ const invoice = [
   "Bill to: Synthetic media client",
   "Invoice Date: 2026-10-21",
   "Due Date: 2026-11-18",
+  "Purchase Order: DIST-2026-42",
   "Currency: EUR",
   "Photography coverage EUR 125.50",
   "Image retouching EUR 24.50",
@@ -13,6 +14,7 @@ const invoice = [
 ].join("\n");
 const extracted = {
   clientName: "Synthetic media client", issueDate: "2026-10-21", dueDate: "2026-11-18", currency: "EUR",
+  purchaseOrderNumber: "DIST-2026-42",
   lineItems: [
     { description: "Photography coverage", quantity: 1, unitPrice: 125.5 },
     { description: "Image retouching", quantity: 1, unitPrice: 24.5 },

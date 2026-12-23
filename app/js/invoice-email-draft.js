@@ -1,4 +1,4 @@
-import { normalizeInvoiceOriginalNumber } from "./invoice-original-number.js?v=phantom-live-20261223-437";
+import { normalizeInvoiceOriginalNumber } from "./invoice-original-number.js?v=phantom-live-20261223-438";
 
 const amountLabel = new Intl.NumberFormat("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
 const dateLabel = new Intl.DateTimeFormat("en-US", { dateStyle: "medium", timeZone: "UTC" });
@@ -47,6 +47,7 @@ function invoiceEmailDraft(invoice, reminder) {
   ] : [
     `Here are the details for ChicagoShots invoice ${number}.`,
     `The invoice total is ${invoice.currency} ${amountLabel.format(invoice.totalMinor / 100)}.`,
+    ...(safeLine(invoice.purchaseOrderNumber, 120) ? [`The purchase order number is ${invoice.purchaseOrderNumber.trim()}.`] : []),
     ...(due ? [`The invoice due date is ${due}.`] : []),
   ];
   const message = [

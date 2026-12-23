@@ -7,7 +7,7 @@
    vision model is connected server-side, the image data URL is also sent for a
    richer description (see phantomai.js) — this module is the always-works base. */
 
-import { readPdfDocumentText } from "./pdf-document-text.js?v=phantom-live-20261223-437";
+import { readPdfDocumentText } from "./pdf-document-text.js?v=phantom-live-20261223-438";
 
 const TEXTUAL = /\.(txt|csv|tsv|md|markdown|json|log|html?|xml|yml|yaml|rtf|ics|vcf)$/i;
 const TEXT_MIME = /^(text\/|application\/(json|xml|csv|x-yaml|rtf|xhtml))/i;
@@ -159,6 +159,7 @@ export function parseDocument(text = "") {
 }
 
 const INVOICE_NUMBER = /^invoice\s*(?:number\b|no\.?(?=[\s:]|$)|#)/iu;
+const INVOICE_PURCHASE_ORDER = /^(?:purchase order(?: number)?|p\.?o\.?(?: number| no\.?)?|po(?: number| no\.?)?)\b/iu;
 const INVOICE_ISSUE_DATE = /^(?:issue(?:d)? date|invoice date|date issued|issued on)\b/iu;
 const INVOICE_DUE_DATE = /^(?:due date|payment due(?: date)?|due on)\b/iu;
 const INVOICE_RECIPIENT = /^(?:bill(?:ed)? to)\b/iu;
@@ -270,6 +271,7 @@ export function parseInvoiceReview(text = "", originalName = "") {
   const billTo = labeledInvoiceValues(lines, INVOICE_RECIPIENT);
   const issueDates = labeledInvoiceValues(lines, INVOICE_ISSUE_DATE);
   const dueDates = labeledInvoiceValues(lines, INVOICE_DUE_DATE);
+  const purchaseOrderNumbers = labeledInvoiceValues(lines, INVOICE_PURCHASE_ORDER);
   const totalValues = labeledInvoiceValues(lines, INVOICE_TOTAL);
   const heading = lines.slice(0, 12);
   const hasInvoiceEvidence = heading.some(line => INVOICE_HEADING.test(line)) ||
@@ -288,6 +290,8 @@ export function parseInvoiceReview(text = "", originalName = "") {
     value.length <= 160 && safeReviewText.test(value) && /\p{L}/u.test(value) &&
     ![INVOICE_NUMBER, INVOICE_ISSUE_DATE, INVOICE_DUE_DATE, INVOICE_CURRENCY, INVOICE_TOTAL].some(label => label.test(value)) &&
     !/^(?:\d{4}-\d{2}-\d{2}|https?:\/\/)|(?:\p{Sc}|\b[A-Z]{3})\s*\d[\d,.]*\s*$/u.test(value) ? value : null);
+  const purchaseOrderNumber = oneInvoiceValue(purchaseOrderNumbers, value =>
+    value.length <= 120 && safeReviewText.test(value) && value.trim() ? value.replace(/\s+/gu, " ").trim() : null);
   const taxRatePct = oneInvoiceValue(labeledInvoiceValues(lines, INVOICE_TAX), value => {
     const match = /^(\d{1,3}(?:\.\d{1,2})?)\s*%$/u.exec(value);
     return match && Number(match[1]) <= 100 ? Number(match[1]) : null;
@@ -299,6 +303,7 @@ export function parseInvoiceReview(text = "", originalName = "") {
     clientName: clientName || "", issueDate: oneInvoiceValue(issueDates, invoiceDate) || "",
     dueDate: oneInvoiceValue(dueDates, invoiceDate) || "",
     currency: allCurrency.size === 1 && currencyCodes.has(currency) ? currency : "",
+    ...(purchaseOrderNumber ? { purchaseOrderNumber } : {}),
     lineItems: rows.slice(0, MAX_INVOICE_REVIEW_ITEMS)
       .map(({ description, quantity, unitPrice }) => ({ description, quantity, unitPrice })),
     ...(rows.length > MAX_INVOICE_REVIEW_ITEMS ? { itemLimitReached: true } : {}),

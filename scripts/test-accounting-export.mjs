@@ -28,7 +28,7 @@ const link = invoiceId => ({
   matchedAt: "2026-12-31T15:59:00Z", matchedBy: "fixture-owner",
 });
 const invoiceRows = [
-  invoice("native-issued", { issuedOn: through, currency: "EUR", clientCompany: "=BAD()",
+  invoice("native-issued", { issuedOn: through, currency: "EUR", clientCompany: "=BAD()", purchaseOrderNumber: "PO-2026-104",
     originalInvoiceNumber: "=SOURCE01",
     originalAttachment: { ...attachment, fileName: "=Invoice.pdf", content_base64: "PRIVATE_INVOICE_BYTES" } }),
   invoice("outside-linked", { issuedOn: "2026-09-02", issueDate: "2026-09-01", status: "paid", projectId, clientContactId,
@@ -149,6 +149,7 @@ assert.equal(invoices[0].client_contact_id, clientContactId);
 assert.equal(invoices[3].currency, "EUR");
 assert.equal(invoices[3].client_name, "Chicago Café");
 assert.equal(invoices[3].client_company, "'=BAD()");
+assert.equal(invoices[3].purchase_order_number, "PO-2026-104");
 assert.ok(invoices.every(row => row.workspace_id === tenantId));
 assert.deepEqual(planAccountingExport({ ...input, ledger: { ...ledger, transactions: [...ledgerRows].reverse() },
   invoices: [...invoiceRows].reverse() }), plan);

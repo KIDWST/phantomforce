@@ -23,7 +23,10 @@ const isFailure = (status: number, code: string) => (error: unknown) =>
   error instanceof InvoiceStoreError && error.statusCode === status && error.code === code;
 
 try {
-  const first = await createInvoice({ ...invoices, invoice: { ...fields, source: "phantom_ai" } });
+  const first = await createInvoice({ ...invoices, invoice: { ...fields, purchaseOrderNumber: "PO-ORIGINAL", source: "phantom_ai" } });
+  assert.equal(first.result.invoice.purchaseOrderNumber, "PO-ORIGINAL");
+  await assert.rejects(createInvoice({ ...invoices, invoice: { ...fields, purchaseOrderNumber: "P".repeat(121) } }),
+    isFailure(400, "INVOICE_INPUT_INVALID"));
   const invoiceId = first.result.invoice.id;
   const projectId = randomUUID();
   const clientContactId = randomUUID();
@@ -41,7 +44,7 @@ try {
   const oldInvoiceBytes = await readFile(first.path);
   const edit = { ...invoices, ledgerRoot, invoiceId, input: {
     expected_updated_at: first.result.invoice.updatedAt, request_id: randomUUID(),
-    invoice: { ...fields, clientCompany: "", lineItems: [{ description: "Work updated", quantity: 1.25, unitPriceMinor: 16_003 }],
+    invoice: { ...fields, purchaseOrderNumber: " PO   42 ", clientCompany: "", lineItems: [{ description: "Work updated", quantity: 1.25, unitPriceMinor: 16_003 }],
       taxRatePct: 7.25, discountMinor: 105, notes: "Updated internal fixture notes" },
   } };
   const requestWith = (change: object) => ({ ...edit, input: { ...edit.input, invoice: { ...edit.input.invoice, ...change } } });
@@ -51,7 +54,8 @@ try {
   for (const tampered of [{ projectId: randomUUID() }, { status: "sent" }, { source: "manual" }, { totalMinor: 5 },
     { dueDate: "2026-02-30" }, { currency: "US" }, { discountMinor: 1_000_000_000 },
     { lineItems: [{ description: "Untrusted", quantity: 1.123, unitPriceMinor: 100 }] },
-    { lineItems: [{ description: "Untrusted", quantity: 1, unitPriceMinor: 100, amountMinor: 10 }] }]) {
+    { lineItems: [{ description: "Untrusted", quantity: 1, unitPriceMinor: 100, amountMinor: 10 }] },
+    { purchaseOrderNumber: "P".repeat(121) }, { purchaseOrderNumber: "PO\u0000-42" }]) {
     await assert.rejects(editFinanceInvoiceDraft(requestWith(tampered)), isFailure(400, "INVOICE_DRAFT_INPUT_INVALID"));
   }
   assert.deepEqual(await readFile(first.path), oldInvoiceBytes);
@@ -67,6 +71,7 @@ try {
   assert.equal(updated.projectId, projectId);
   assert.equal(updated.clientContactId, clientContactId);
   assert.equal(updated.clientCompany, undefined);
+  assert.equal(updated.purchaseOrderNumber, "PO 42");
   assert.equal(updated.status, "draft");
   assert.deepEqual(updated.lineItems, [{ description: "Work updated", quantity: 1.25, unitPriceMinor: 16_003, amountMinor: 20_004 }]);
   assert.equal(updated.taxMinor, 1450);

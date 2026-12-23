@@ -7,6 +7,7 @@ const projectId = "a3925ac1-4dae-4ca8-8eff-ad10f3fc6812";
 const draft = {
   clientContactId, projectId,
   clientName: "  Studio   client ", clientEmail: "billing@example.invalid", clientCompany: "Example LLC",
+  purchaseOrderNumber: "  PO   42\n ",
   clientAddress: "  123 Example Avenue\r\nChicago, IL 60601  ",
   issueDate: "2028-02-29", dueDate: "2028-03-14", currency: "usd",
   lineItems: [
@@ -20,9 +21,11 @@ const review = checkedDocumentInvoiceReview({
   clientName: 'Example Team', issueDate: '2026-11-10', dueDate: '2026-11-24', currency: 'CAD',
   lineItems: [{ description: 'Photo coverage', quantity: 1, unitPrice: 250 }],
   sourceTotalMinor: 26000, invoiceNumber: ' CS-143 ', notes: 'Original invoice number: CS-143\nSource document: example.txt', projectId,
+  purchaseOrderNumber: 'DIST-2026-42',
 });
 assert.equal(review.sourceTotalMinor, 26000);
 assert.equal(review.defaults.originalInvoiceNumber, "CS-143");
+assert.equal(review.defaults.purchaseOrderNumber, "DIST-2026-42");
 assert.equal(invoiceOriginalNumber({ source: "document_analysis", notes: review.defaults.notes }), "CS-143");
 assert.equal(invoiceOriginalNumber({ source: "document_analysis", notes: review.defaults.notes, originalInvoiceNumber: "OLD/045" }), "OLD/045");
 assert.equal(invoiceOriginalNumber({ source: "manual", notes: review.defaults.notes }), "");
@@ -44,7 +47,7 @@ assert.throws(() => buildInvoiceDraft({ ...incompleteReview.defaults, clientName
 assert.deepEqual(buildInvoiceDraft(draft), {
   invoice: {
     status: "draft", source: "manual", clientName: "Studio client", clientEmail: "billing@example.invalid",
-    clientCompany: "Example LLC", clientAddress: "123 Example Avenue\nChicago, IL 60601",
+    clientCompany: "Example LLC", clientAddress: "123 Example Avenue\nChicago, IL 60601", purchaseOrderNumber: "PO 42",
     issueDate: "2028-02-29", dueDate: "2028-03-14", currency: "USD",
     lineItems: [
       { description: "Production", quantity: 1.25, unitPriceMinor: 29999 },
@@ -81,6 +84,8 @@ for (const [invalid, message] of [
   [{ ...draft, clientName: "" }, /client name/i],
   [{ ...draft, clientEmail: "billing@" }, /client email/i],
   [{ ...draft, clientCompany: "a".repeat(181) }, /company/i],
+  [{ ...draft, purchaseOrderNumber: "P".repeat(121) }, /purchase order number/i],
+  [{ ...draft, purchaseOrderNumber: "PO\u0000-42" }, /purchase order number must be on one line/i],
   [{ ...draft, clientAddress: "a".repeat(401) }, /billing address/i],
   [{ ...draft, dueDate: "" }, /valid issue date and due date/i],
   [{ ...draft, issueDate: "2027-02-29" }, /valid issue date/i],
@@ -108,7 +113,7 @@ for (const [invalid, message] of [
 const editRules = { existingCurrency: "USD", matchedMinor: 41886 };
 const edit = buildInvoiceEdit(draft, editRules);
 assert.deepEqual(edit.invoice, {
-  clientName: "Studio client", clientEmail: "billing@example.invalid", clientCompany: "Example LLC",
+  clientName: "Studio client", clientEmail: "billing@example.invalid", clientCompany: "Example LLC", purchaseOrderNumber: "PO 42",
   clientAddress: "123 Example Avenue\nChicago, IL 60601", issueDate: "2028-02-29", dueDate: "2028-03-14", currency: "USD",
   lineItems: [
     { description: "Production", quantity: 1.25, unitPriceMinor: 29999 },

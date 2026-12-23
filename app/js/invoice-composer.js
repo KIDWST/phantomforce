@@ -1,5 +1,5 @@
-import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261223-437";
-import { normalizeInvoiceOriginalNumber } from "./invoice-original-number.js?v=phantom-live-20261223-437";
+import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261223-438";
+import { normalizeInvoiceOriginalNumber } from "./invoice-original-number.js?v=phantom-live-20261223-438";
 
 const MAX_ITEMS = 100;
 const MAX_MINOR = 100_000_000_000;
@@ -55,6 +55,7 @@ export function checkedDocumentInvoiceReview(value) {
     defaults: {
       clientName: bounded(value.clientName, 160),
       originalInvoiceNumber: normalizeInvoiceOriginalNumber(value.invoiceNumber),
+      purchaseOrderNumber: bounded(value.purchaseOrderNumber, 120),
       issueDate: dateOnly(value.issueDate) ? value.issueDate : '',
       dueDate: dateOnly(value.dueDate) ? value.dueDate : '',
       currency,
@@ -132,6 +133,10 @@ function buildInvoiceFields(draft, edit) {
   if (clientEmail && clientEmail !== original?.clientEmail &&
       !/^[^\s@]+@[^.\s@][^\s@]*\.[^\s@]+$/u.test(clientEmail)) throw new Error("Enter a valid client email.");
   const clientCompany = text(draft.clientCompany, 180, "Company");
+  const purchaseOrderNumber = text(draft.purchaseOrderNumber, 120, "Purchase order number");
+  if (/[\p{Cc}\p{Cf}\u2028\u2029]/u.test(purchaseOrderNumber)) {
+    throw new Error("Purchase order number must be on one line.");
+  }
   const clientAddress = String(draft.clientAddress ?? "").replace(/\r\n/gu, "\n").replace(/[ \t]+/gu, " ").trim();
   if (clientAddress.length > 400) throw new Error("Billing address must have at most 400 characters.");
   if (!dateOnly(draft.issueDate) || !dateOnly(draft.dueDate)) throw new Error("Enter a valid issue date and due date.");
@@ -147,6 +152,7 @@ function buildInvoiceFields(draft, edit) {
   const notes = String(draft.notes ?? "").trim();
   if (notes.length > 800) throw new Error("Notes must have at most 800 characters.");
   const invoice = { clientName, clientEmail, clientCompany, clientAddress,
+    ...(purchaseOrderNumber ? { purchaseOrderNumber } : {}),
     issueDate: draft.issueDate, dueDate: draft.dueDate, currency, lineItems, taxRatePct, discountMinor, notes };
   return { invoice, totals: { subtotalMinor, taxMinor, discountMinor, totalMinor } };
 }
@@ -250,6 +256,7 @@ export function mountInvoiceComposer(root, {
             <label><span>Project</span><select name="projectId"${boundProjectId ? " disabled" : ""}><option value="${escape(boundProjectId)}">${boundProjectId ? "Saved project" : "No project"}</option></select></label>`}
             <label><span>Client name</span><input name="clientName" maxlength="160" value="${escape(defaults.clientName)}" required></label>
             <label><span>Company</span><input name="clientCompany" maxlength="180" value="${escape(defaults.clientCompany)}"></label>
+            <label><span>Purchase order number</span><input name="purchaseOrderNumber" maxlength="120" value="${escape(defaults.purchaseOrderNumber)}" autocomplete="off"></label>
             <label><span>Client email</span><input ${edit ? 'type="text" inputmode="email"' : 'type="email"'} name="clientEmail" maxlength="160" value="${escape(defaults.clientEmail)}"></label>
             <label><span>Currency</span><input name="currency" value="${escape(documentReview ? defaults.currency : defaults.currency || "USD")}" maxlength="3" spellcheck="false" required${lockedCurrency ? ' readonly aria-describedby="invoice-composer-matched-note"' : ""}></label>
             ${originalImport ? `<label><span>Original invoice number (optional)</span><input name="originalInvoiceNumber" maxlength="90" value="${escape(defaults.originalInvoiceNumber)}"></label>` : ""}
@@ -313,7 +320,7 @@ export function mountInvoiceComposer(root, {
   const lineRows = () => [...lines.querySelectorAll("[data-invoice-line]")];
 
   function draft() {
-    const formFields = ["clientContactId", "projectId", ...clientFields, "clientAddress", "issueDate", "dueDate", "currency", "taxRatePct", "discount", "notes"];
+    const formFields = ["clientContactId", "projectId", ...clientFields, "purchaseOrderNumber", "clientAddress", "issueDate", "dueDate", "currency", "taxRatePct", "discount", "notes"];
     return {
       ...Object.fromEntries(formFields.filter(name => form.elements[name]).map(name => [name, form.elements[name].value])),
       lineItems: lineRows().map(row => Object.fromEntries(["description", "quantity", "unitPrice"].map(name => (
