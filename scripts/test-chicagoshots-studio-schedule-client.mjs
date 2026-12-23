@@ -5,8 +5,8 @@ import { calendarFixture, tenant } from "./test-project-calendar-client.mjs";
 const base = "/api/business-workspaces/project-calendar";
 const initial = Date.parse("2026-11-01T00:30:00Z");
 const expected = {
-  today: "2026-10-31", through: "2026-11-04",
-  from: "2026-10-31T05:00:00.000Z", to: "2026-11-05T06:00:00.000Z",
+  today: "2026-10-31", through: "2026-11-05",
+  from: "2026-10-31T05:00:00.000Z", to: "2026-11-06T06:00:00.000Z",
 };
 const flush = () => new Promise(resolve => setImmediate(resolve));
 const fail = (status, code) => Response.json({ ok: false, code }, { status });
@@ -68,7 +68,7 @@ try {
   assert.equal(client.getState().busy, true);
   const ready = await load;
   assert.deepEqual(ready.window, expected);
-  assert.equal(Date.parse(ready.window.to) - Date.parse(ready.window.from), 121 * 60 * 60 * 1000);
+  assert.equal(Date.parse(ready.window.to) - Date.parse(ready.window.from), 145 * 60 * 60 * 1000);
   assert.deepEqual(requests.map(({ route, method }) => [route, method]), [
     ["", "GET"], ["/events", "POST"], ["/due-tasks", "GET"],
   ]);

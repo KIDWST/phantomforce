@@ -1,5 +1,5 @@
 import { createProjectCalendarClient, projectCalendarTimeChoices } from "./project-calendar.js?v=phantom-live-20261221-430";
-import { studioScheduleWindow } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261221-430";
+import { studioScheduleWindow } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261222-431";
 
 const REFRESH_MS = 5 * 60 * 1000;
 const SCOPE_EVENTS = ["pf:business-switch-start", "pf:session-change", "pagehide"];
@@ -190,9 +190,9 @@ export function createStudioScheduleClient({
     try {
       const feed = await attempt.client.dueTasks(force);
       if (!canApply(attempt)) return;
-      // The native Tasks window includes an extra date. The Studio renderer uses its shorter window.
+      // The native Tasks feed includes today through the fifth future Chicago date, matching Studio.
       if (account === attempt.account && feed.today === attempt.window.today &&
-          feed.through === nextDate(attempt.window.through)) {
+          feed.through === attempt.window.through) {
         taskBinding = feed.state === "ready" ? account : null;
         publish({ tasks: lane(feed.state, feed.state === "ready" ? feed : null) });
       } else {

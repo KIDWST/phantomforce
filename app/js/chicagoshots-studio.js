@@ -1,8 +1,8 @@
 import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261221-430";
 import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261221-430";
 import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261221-430";
-import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261221-430";
-import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261221-430";
+import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261222-431";
+import { renderStudioSchedule } from "./chicagoshots-studio-schedule.js?v=phantom-live-20261222-431";
 import { chicagoShotsPrioritiesView, renderChicagoShotsPriorities } from "./chicagoshots-priorities.js?v=phantom-live-20261221-430";
 import { mountChicagoShotsJobFinanceReport } from "./chicagoshots-job-finance-report.js?v=phantom-live-20261221-430";
 import { mountChicagoShotsBillingActivity } from "./chicagoshots-billing-activity.js?v=phantom-live-20261221-430";

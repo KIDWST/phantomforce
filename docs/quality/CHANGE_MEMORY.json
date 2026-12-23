@@ -543,9 +543,19 @@
           "description": "The preview uses a bounded Chicago calendar window and links to the full Calendar."
         },
         {
+          "file": "app/js/chicagoshots-studio-schedule.js",
+          "pattern": "const LOOKAHEAD_DAYS = 5[\\s\\S]*through: shiftDay\\(today, LOOKAHEAD_DAYS\\)[\\s\\S]*to: midnight\\(shiftDay\\(today, LOOKAHEAD_DAYS \\+ 1\\)\\)",
+          "description": "The preview includes today through five future Chicago dates, with an exclusive API end after the final date."
+        },
+        {
           "file": "app/js/chicagoshots-studio-schedule-client.js",
           "pattern": "createProjectCalendarClient[\\s\\S]*studioScheduleWindow",
           "description": "Studio uses the existing tenant-bound Google read client and the Chicago date window."
+        },
+        {
+          "file": "app/js/chicagoshots-studio-schedule-client.js",
+          "pattern": "feed\\.through === attempt\\.window\\.through",
+          "description": "Google Tasks must cover the same inclusive final future date that Studio displays."
         }
       ],
       "forbiddenPatterns": [

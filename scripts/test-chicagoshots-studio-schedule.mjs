@@ -2,12 +2,12 @@ import assert from "node:assert/strict";
 import { renderStudioSchedule, studioScheduleWindow } from "../app/js/chicagoshots-studio-schedule.js";
 
 assert.deepEqual(studioScheduleWindow(Date.parse("2026-03-07T18:00:00Z")), {
-  today: "2026-03-07", through: "2026-03-11", from: "2026-03-07T06:00:00.000Z", to: "2026-03-12T05:00:00.000Z",
+  today: "2026-03-07", through: "2026-03-12", from: "2026-03-07T06:00:00.000Z", to: "2026-03-13T05:00:00.000Z",
 });
 assert.deepEqual(studioScheduleWindow(Date.parse("2026-11-01T03:00:00Z")), {
-  today: "2026-10-31", through: "2026-11-04", from: "2026-10-31T05:00:00.000Z", to: "2026-11-05T06:00:00.000Z",
+  today: "2026-10-31", through: "2026-11-05", from: "2026-10-31T05:00:00.000Z", to: "2026-11-06T06:00:00.000Z",
 });
-assert.equal(studioScheduleWindow(Date.parse("2026-12-31T22:00:00Z")).through, "2027-01-04");
+assert.equal(studioScheduleWindow(Date.parse("2026-12-31T22:00:00Z")).through, "2027-01-05");
 
 const now = Date.parse("2026-12-12T18:00:00Z");
 const window = studioScheduleWindow(now);
@@ -25,7 +25,8 @@ const eventsFeed = {
     { id: "ended-all-day", title: "Ended", start: "2026-12-11", end: "2026-12-12", allDay: true },
     timed("recurring-one", "2026-12-13T20:00:00Z", "2026-12-13T21:00:00Z", { title: "Recurring" }),
     timed("recurring-two", "2026-12-14T20:00:00Z", "2026-12-14T21:00:00Z", { title: "Recurring" }),
-    timed("exclusive-end", window.to, "2026-12-17T07:00:00Z"),
+    timed("fifth-day-event", "2026-12-17T15:00:00Z", "2026-12-17T16:00:00Z"),
+    timed("exclusive-end", window.to, "2026-12-18T20:00:00Z"),
   ],
 };
 const tasksFeed = {
@@ -33,7 +34,7 @@ const tasksFeed = {
   tasks: [
     { id: "due-today", title: "Cut review 2SF", dueDate: "2026-12-12", shortForm: 2, longForm: null },
     { id: "due-last", title: "Deliver selects", dueDate: window.through },
-    { id: "exclude-sixth", title: "Sixth day", dueDate: "2026-12-17" },
+    { id: "exclude-sixth", title: "Sixth day", dueDate: "2026-12-18" },
   ],
 };
 const events = { state: "ready", feed: eventsFeed };
@@ -43,8 +44,9 @@ const markup = render();
 assert.match(markup, /data-cs-schedule aria-label="Next 5 days"/);
 assert.match(markup, /data-cs-schedule-calendar>Open Calendar/);
 assert.match(markup, /data-cs-schedule-day="2026-12-12"/);
-assert.match(markup, /data-cs-schedule-day="2026-12-16"/);
+assert.match(markup, /data-cs-schedule-day="2026-12-17"/);
 assert.doesNotMatch(markup, /passed-event|ended-all-day|exclusive-end|exclude-sixth/);
+assert.match(markup, /data-cs-schedule-event="fifth-day-event"/);
 assert.match(markup, /data-cs-schedule-event="ongoing-event" data-cs-schedule-ongoing/);
 assert.match(markup, /In progress · until/);
 for (const id of ["business-overnight", "active-all-day", "recurring-one", "recurring-two"]) {

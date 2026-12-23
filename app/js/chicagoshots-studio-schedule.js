@@ -3,7 +3,8 @@ import { projectOwnerEscape as esc } from "./project-owner-client.js?v=phantom-l
 import { workspaceCalendarTaskLabel } from "./workspace-calendar-tasks.js?v=phantom-live-20261221-430";
 
 const CHICAGO = "America/Chicago";
-const DAYS = 5;
+const LOOKAHEAD_DAYS = 5;
+const DAYS = LOOKAHEAD_DAYS + 1;
 const PREVIEW_LIMIT = 2;
 const DATE = /^\d{4}-\d{2}-\d{2}$/u;
 const chicagoDate = new Intl.DateTimeFormat("en-CA", {
@@ -36,7 +37,12 @@ function midnight(day) {
 
 export function studioScheduleWindow(now = Date.now()) {
   const today = localDay(now);
-  return { today, through: shiftDay(today, DAYS - 1), from: midnight(today), to: midnight(shiftDay(today, DAYS)) };
+  return {
+    today,
+    through: shiftDay(today, LOOKAHEAD_DAYS),
+    from: midnight(today),
+    to: midnight(shiftDay(today, LOOKAHEAD_DAYS + 1)),
+  };
 }
 
 function eventSource(source, window) {
