@@ -230,8 +230,8 @@ assert.match(server, /campaigns\/:campaignId\/contacts\/:contactId\/outcome[\s\S
   "Outreach outcomes can be recorded only against verified ChicagoShots CRM contacts.");
 assert.match(campaignStore, /contactOutcomeHistory[\s\S]*expectedStatus[\s\S]*Starter templates cannot track CRM buyer outcomes/u,
   "Buyer outcome changes are audited, stale writes conflict, and starter templates stay out of real buyer tracking.");
-assert.match(studio, /Buyer progress[\s\S]*Owner-recorded outreach only[\s\S]*data-cs-campaign-contact-outcome-form[\s\S]*Save/u,
-  "Studio exposes compact owner-recorded progress only on saved athletics outreach plans.");
+assert.match(studio, /Buyer progress[\s\S]*owner-recorded or verified from PhantomForce email events[\s\S]*Verified email event[\s\S]*data-cs-campaign-contact-outcome-form[\s\S]*Save/u,
+  "Studio distinguishes provider-verified email outcomes from owner-entered progress on saved athletics outreach plans.");
 assert.doesNotMatch(campaignStore, /contactOutcomeHistory[^\n]*paid_project|quote_requested[^\n]*paid/u,
   "Paid work must stay connected to verified project and invoice evidence, not a manually selected outreach status.");
 assert.match(server, /campaign_id[\s\S]*campaignId[\s\S]*Choose a current saved ChicagoShots campaign/u);

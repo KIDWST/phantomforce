@@ -18,6 +18,7 @@ const files = {
   workGraph: read("server/src/workforce/work-graph.ts"),
   actionContracts: read("packages/contracts/src/actions.ts"),
   crmAutomation: read("server/src/crm/crm-growth-automation.ts"),
+  campaignStore: read("server/src/phantom-ai/chicagoshots-campaign-store.ts"),
   publicResearch: read("server/src/crm/public-prospect-research.ts"),
   organizationPulse: read("server/src/phantom-ai/organization-pulse.ts"),
   automationEngine: read("server/src/phantom-ai/automation-engine.ts"),
@@ -100,6 +101,8 @@ must(files.actionContracts, /EmailSendActionSchema[\s\S]*threadId: z\.string\(\)
 must(files.actionContracts, /EmailDraftActionSchema[\s\S]*crmContactId: z\.string\(\)\.max\(120\)\.optional/u, "Prepared CRM drafts must carry explicit contact identity without fabricating a provider thread.");
 must(files.server, /app\.post\("\/api\/email\/provider\/events"/u, "A signed provider event endpoint is required.");
 must(files.server, /recordWorkGraphEmailProviderEvent[\s\S]*synchronizeCrmOutreachOutcomesForOrganization[\s\S]*crm_sync/u, "Verified provider events must synchronize CRM outcomes immediately and report deferred database work truthfully.");
+must(files.server, /event\.tenantId === CHICAGOSHOTS_WORKSPACE_ID[\s\S]*result\.result\.action\.payload\.crmContactId[\s\S]*recordChicagoShotsCampaignEmailProviderOutcome[\s\S]*campaign_sync/u, "Verified provider events must update only a ChicagoShots campaign linked to the exact CRM contact from the sent action.");
+must(files.campaignStore, /recordChicagoShotsCampaignEmailProviderOutcome[\s\S]*statusByEvent = \{ delivered: "sent", bounced: "bounced", replied: "replied" \}[\s\S]*matches\.length > 1[\s\S]*owner_status_preserved/u, "Campaign events must map verified delivery outcomes, skip ambiguous plans, and preserve advanced owner statuses.");
 must(files.crmAutomation, /email:published-business/u, "Outreach prep must require a published business email tag.");
 must(files.crmAutomation, /consent:denied[\s\S]*do-not-contact[\s\S]*unsubscribed[\s\S]*email:guessed/u, "Outreach prep must exclude denied, opted-out, and guessed addresses.");
 must(files.crmAutomation, /type:\s*"email\.draft"[\s\S]*requiresApproval:\s*true/u, "PhantomBot CRM automation must create approval-bound drafts only.");

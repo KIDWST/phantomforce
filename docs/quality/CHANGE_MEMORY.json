@@ -7409,8 +7409,8 @@
     {
       "id": "chicagoshots-outreach-buyer-outcomes",
       "status": "active",
-      "title": "ChicagoShots outreach records owner-reported buyer outcomes separately from paid work",
-      "ownerDecision": "Keep a simple progress trail from a linked school buyer through replies and qualification; never treat an owner-entered status as verified revenue or a sent email.",
+      "title": "ChicagoShots outreach distinguishes provider-verified buyer outcomes from owner notes",
+      "ownerDecision": "Keep a simple progress trail from a linked school buyer through replies and qualification. A signed provider event may confirm sent, bounced, or replied only when exactly one saved athletics plan links the CRM contact; owner-entered statuses remain visibly owner-entered and paid work still requires project and invoice evidence.",
       "requiredPatterns": [
         {
           "file": "server/src/phantom-ai/chicagoshots-campaign-store.ts",
@@ -7423,9 +7423,19 @@
           "description": "Only ChicagoShots managers can record a same-tenant CRM outcome, without sending email."
         },
         {
+          "file": "server/src/index.ts",
+          "pattern": "event\\.tenantId === CHICAGOSHOTS_WORKSPACE_ID[\\s\\S]*result\\.result\\.action\\.payload\\.crmContactId[\\s\\S]*recordChicagoShotsCampaignEmailProviderOutcome[\\s\\S]*campaign_sync",
+          "description": "Signed provider events use the sent action's CRM contact identity and are scoped to ChicagoShots."
+        },
+        {
+          "file": "server/src/phantom-ai/chicagoshots-campaign-store.ts",
+          "pattern": "statusByEvent = \\{ delivered: \\\"sent\\\", bounced: \\\"bounced\\\", replied: \\\"replied\\\" \\}[\\s\\S]*matches\\.length > 1[\\s\\S]*owner_status_preserved",
+          "description": "Provider events map to sent, bounced, and replied only for a unique linked plan and do not overwrite advanced owner statuses."
+        },
+        {
           "file": "app/js/chicagoshots-studio.js",
-          "pattern": "Owner-recorded outreach only\\. Paid work is counted from linked project and invoice records\\.[\\s\\S]*data-cs-campaign-contact-outcome-form[\\s\\S]*qualified",
-          "description": "Studio labels manually recorded reply/qualification counts and keeps paid results tied to project and invoice evidence."
+          "pattern": "owner-recorded or verified from PhantomForce email events[\\s\\S]*Verified email event[\\s\\S]*data-cs-campaign-contact-outcome-form[\\s\\S]*qualified",
+          "description": "Studio distinguishes verified email events from owner-entered progress and keeps paid results tied to project and invoice evidence."
         }
       ]
     }

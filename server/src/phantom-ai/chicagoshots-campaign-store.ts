@@ -4,8 +4,9 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
 export type ChicagoShotsCampaignDeliverableStatus = "planned" | "in_progress" | "ready_for_review" | "approved" | "published";
-export const CHICAGOSHOT_OUTREACH_CONTACT_STATUSES = ["not_contacted", "draft_ready", "sent", "replied", "qualified", "quote_requested", "not_now", "not_a_fit"] as const;
+export const CHICAGOSHOT_OUTREACH_CONTACT_STATUSES = ["not_contacted", "draft_ready", "sent", "bounced", "replied", "qualified", "quote_requested", "not_now", "not_a_fit"] as const;
 export type ChicagoShotsOutreachContactStatus = typeof CHICAGOSHOT_OUTREACH_CONTACT_STATUSES[number];
+export type ChicagoShotsOutreachContactSource = "owner" | "verified_email_event";
 
 export type ChicagoShotsCampaign = {
   id: string;
@@ -18,8 +19,8 @@ export type ChicagoShotsCampaign = {
   projectLinkHistory?: Array<{ fromProjectId: string | null; toProjectId: string | null; actor: string; at: string }>;
   contactIds?: string[];
   contactLinkHistory?: Array<{ fromContactIds: string[]; toContactIds: string[]; actor: string; at: string }>;
-  contactOutcomes?: Array<{ contactId: string; status: ChicagoShotsOutreachContactStatus; actor: string; updatedAt: string }>;
-  contactOutcomeHistory?: Array<{ contactId: string; from: ChicagoShotsOutreachContactStatus | null; to: ChicagoShotsOutreachContactStatus; actor: string; at: string }>;
+  contactOutcomes?: Array<{ contactId: string; status: ChicagoShotsOutreachContactStatus; actor: string; updatedAt: string; source?: ChicagoShotsOutreachContactSource; evidenceEventId?: string }>;
+  contactOutcomeHistory?: Array<{ contactId: string; from: ChicagoShotsOutreachContactStatus | null; to: ChicagoShotsOutreachContactStatus; actor: string; at: string; source?: ChicagoShotsOutreachContactSource; evidenceEventId?: string }>;
   channels: string[];
   deliverables: Array<{
     id: string;
@@ -331,6 +332,7 @@ export async function updateChicagoShotsCampaignContactOutcome(input: {
       status: input.status,
       actor: String(input.actor || "unknown").slice(0, 180),
       updatedAt: now,
+      source: "owner" as const,
     }].slice(-20);
     campaign.contactOutcomeHistory = [...(campaign.contactOutcomeHistory ?? []), {
       contactId,
@@ -338,10 +340,95 @@ export async function updateChicagoShotsCampaignContactOutcome(input: {
       to: input.status,
       actor: String(input.actor || "unknown").slice(0, 180),
       at: now,
+      source: "owner" as const,
     }].slice(-500);
     campaign.updatedAt = now;
     await writeDocument(document, input.root);
     return { campaign, changed: true };
+  } finally {
+    release();
+  }
+}
+
+export async function recordChicagoShotsCampaignEmailProviderOutcome(input: {
+  contactId: string;
+  eventId: string;
+  eventType: "delivered" | "bounced" | "replied";
+  actor: string;
+  root?: string;
+}) {
+  const contactId = String(input.contactId || "").trim();
+  const eventId = String(input.eventId || "").trim();
+  if (!contactId || contactId.length > 180 || !eventId || eventId.length > 240) {
+    throw Object.assign(new Error("A saved ChicagoShots contact and verified email event are required."), { statusCode: 400 });
+  }
+  const statusByEvent = { delivered: "sent", bounced: "bounced", replied: "replied" } as const;
+  const nextStatus = statusByEvent[input.eventType];
+  if (!nextStatus) throw Object.assign(new Error("Choose a valid verified email event."), { statusCode: 400 });
+  const current = lock;
+  let release = () => {};
+  lock = new Promise<void>((resolveLock) => { release = resolveLock; });
+  await current.catch(() => undefined);
+  try {
+    const document = await readDocument(input.root);
+    const matches = document.campaigns.filter((campaign) =>
+      !seedCampaigns().some((starter) => starter.id === campaign.id)
+      && campaign.serviceLine === "Athletics buyer outreach"
+      && normalizedContactIds(campaign.contactIds).includes(contactId));
+    if (matches.length === 0) return { state: "not_linked" as const, changed: false };
+    if (matches.length > 1) return { state: "ambiguous" as const, changed: false };
+    const campaign = matches[0]!;
+    const outcomes = campaign.contactOutcomes ?? [];
+    if (!Array.isArray(outcomes) || outcomes.some((row) =>
+      !row || typeof row.contactId !== "string" || !OUTREACH_CONTACT_STATUSES.has(row.status)
+      || typeof row.actor !== "string" || typeof row.updatedAt !== "string"
+      || (row.source !== undefined && row.source !== "owner" && row.source !== "verified_email_event"))) {
+      throw Object.assign(new Error("Saved outreach status data needs owner review before it can be changed."), { statusCode: 503 });
+    }
+    const history = campaign.contactOutcomeHistory ?? [];
+    if (!Array.isArray(history) || history.some((row) =>
+      !row || typeof row.contactId !== "string" || !OUTREACH_CONTACT_STATUSES.has(row.to)
+      || (row.from !== null && !OUTREACH_CONTACT_STATUSES.has(row.from))
+      || typeof row.actor !== "string" || typeof row.at !== "string"
+      || (row.source !== undefined && row.source !== "owner" && row.source !== "verified_email_event")
+      || (row.evidenceEventId !== undefined && typeof row.evidenceEventId !== "string"))) {
+      throw Object.assign(new Error("Saved outreach history data needs owner review before it can be changed."), { statusCode: 503 });
+    }
+    if (history.some((row) => row.evidenceEventId === eventId)) return { state: "already_recorded" as const, changed: false, campaign };
+    const existing = outcomes.find((row) => row.contactId === contactId) ?? null;
+    const previous = existing?.status ?? null;
+    const preservedOwnerStatuses = new Set<ChicagoShotsOutreachContactStatus>(["replied", "qualified", "quote_requested", "not_now", "not_a_fit"]);
+    if (existing && existing.source !== "verified_email_event" && preservedOwnerStatuses.has(existing.status)) {
+      return { state: "owner_status_preserved" as const, changed: false, campaign };
+    }
+    if (existing?.source === "verified_email_event" && ["replied", "bounced"].includes(existing.status) && nextStatus === "sent") {
+      return { state: "newer_outcome_preserved" as const, changed: false, campaign };
+    }
+    if (existing?.status === nextStatus && existing.source === "verified_email_event") {
+      return { state: "already_recorded" as const, changed: false, campaign };
+    }
+    const now = new Date().toISOString();
+    const actor = String(input.actor || "provider:email").slice(0, 180);
+    campaign.contactOutcomes = [...outcomes.filter((row) => row.contactId !== contactId), {
+      contactId,
+      status: nextStatus,
+      actor,
+      updatedAt: now,
+      source: "verified_email_event" as const,
+      evidenceEventId: eventId,
+    }].slice(-20);
+    campaign.contactOutcomeHistory = [...history, {
+      contactId,
+      from: previous,
+      to: nextStatus,
+      actor,
+      at: now,
+      source: "verified_email_event" as const,
+      evidenceEventId: eventId,
+    }].slice(-500);
+    campaign.updatedAt = now;
+    await writeDocument(document, input.root);
+    return { state: "synchronized" as const, changed: true, campaign };
   } finally {
     release();
   }

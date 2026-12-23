@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { buildChicagoShotsReplyDrafts } from "../src/phantom-ai/chicagoshots-studio.js";
 import { createChicagoShotsInquiry, listChicagoShotsInquiries } from "../src/phantom-ai/chicagoshots-inquiry-store.js";
-import { createChicagoShotsCampaign, listChicagoShotsCampaigns, updateChicagoShotsCampaignContactOutcome, updateChicagoShotsCampaignContacts, updateChicagoShotsCampaignDeliverable } from "../src/phantom-ai/chicagoshots-campaign-store.js";
+import { createChicagoShotsCampaign, listChicagoShotsCampaigns, recordChicagoShotsCampaignEmailProviderOutcome, updateChicagoShotsCampaignContactOutcome, updateChicagoShotsCampaignContacts, updateChicagoShotsCampaignDeliverable } from "../src/phantom-ai/chicagoshots-campaign-store.js";
 
 const sampleFollowUps = Array.from({ length: 4 }, (_, index) => ({
   task_id: `synthetic-task-${index + 1}`,
@@ -134,6 +134,38 @@ try {
     }),
     /status changed/u,
   );
+  const providerDelivered = await recordChicagoShotsCampaignEmailProviderOutcome({
+    contactId: "crm-school-1", eventId: "evt-school-delivered-1", eventType: "delivered", actor: "provider:gmail", root: campaignFile,
+  });
+  assert.equal(providerDelivered.state, "synchronized");
+  assert.equal(providerDelivered.campaign?.contactOutcomes?.find(row => row.contactId === "crm-school-1")?.status, "sent");
+  assert.equal(providerDelivered.campaign?.contactOutcomes?.find(row => row.contactId === "crm-school-1")?.source, "verified_email_event");
+  const providerDeliveredReplay = await recordChicagoShotsCampaignEmailProviderOutcome({
+    contactId: "crm-school-1", eventId: "evt-school-delivered-1", eventType: "delivered", actor: "provider:gmail", root: campaignFile,
+  });
+  assert.equal(providerDeliveredReplay.state, "already_recorded", "A provider event replay must not duplicate a campaign outcome.");
+  const providerReply = await recordChicagoShotsCampaignEmailProviderOutcome({
+    contactId: "crm-school-1", eventId: "evt-school-reply-1", eventType: "replied", actor: "provider:gmail", root: campaignFile,
+  });
+  assert.equal(providerReply.state, "synchronized");
+  assert.equal(providerReply.campaign?.contactOutcomes?.find(row => row.contactId === "crm-school-1")?.status, "replied");
+  const lateDelivery = await recordChicagoShotsCampaignEmailProviderOutcome({
+    contactId: "crm-school-1", eventId: "evt-school-late-delivery", eventType: "delivered", actor: "provider:gmail", root: campaignFile,
+  });
+  assert.equal(lateDelivery.state, "newer_outcome_preserved", "A delivery event cannot downgrade a verified reply.");
+  const ownerQualified = await updateChicagoShotsCampaignContactOutcome({
+    campaignId: outreachCampaign.id, contactId: "crm-school-1", expectedStatus: "replied", status: "qualified", actor: "test-operator", root: campaignFile,
+  });
+  assert.equal(ownerQualified.campaign.contactOutcomes?.find(row => row.contactId === "crm-school-1")?.source, "owner");
+  const providerAfterQualification = await recordChicagoShotsCampaignEmailProviderOutcome({
+    contactId: "crm-school-1", eventId: "evt-school-after-qualification", eventType: "replied", actor: "provider:gmail", root: campaignFile,
+  });
+  assert.equal(providerAfterQualification.state, "owner_status_preserved", "Provider events cannot overwrite an owner qualification.");
+  const providerBounce = await recordChicagoShotsCampaignEmailProviderOutcome({
+    contactId: "crm-school-2", eventId: "evt-school-bounce-1", eventType: "bounced", actor: "provider:gmail", root: campaignFile,
+  });
+  assert.equal(providerBounce.state, "synchronized");
+  assert.equal(providerBounce.campaign?.contactOutcomes?.find(row => row.contactId === "crm-school-2")?.status, "bounced");
   await assert.rejects(
     () => updateChicagoShotsCampaignContactOutcome({
       campaignId: outreachCampaign.id, contactId: "crm-school-3", expectedStatus: null, status: "replied", actor: "test-operator", root: campaignFile,
@@ -224,6 +256,21 @@ try {
     /180 characters or less/u,
   );
   assert.equal((await listChicagoShotsCampaigns(campaignFile)).length, 7, "An exact-link campaign is persisted once beside existing engines.");
+  await updateChicagoShotsCampaignContacts({
+    campaignId: outreachCampaign.id, expectedContactIds: [], contactIds: ["crm-school-1"], actor: "test-operator", root: campaignFile,
+  });
+  const duplicateOutreachCampaign = await createChicagoShotsCampaign({
+    name: "Duplicate athletics outreach link", template: "outreach", targetOutcome: "Confirm ambiguous buyer links are skipped.",
+    actor: "test-operator", root: campaignFile,
+  });
+  await updateChicagoShotsCampaignContacts({
+    campaignId: duplicateOutreachCampaign.id, expectedContactIds: [], contactIds: ["crm-school-1"], actor: "test-operator", root: campaignFile,
+  });
+  const ambiguousProviderEvent = await recordChicagoShotsCampaignEmailProviderOutcome({
+    contactId: "crm-school-1", eventId: "evt-school-ambiguous", eventType: "replied", actor: "provider:gmail", root: campaignFile,
+  });
+  assert.equal(ambiguousProviderEvent.state, "ambiguous", "A contact linked to multiple outreach plans must not be attributed automatically.");
+  assert.equal(ambiguousProviderEvent.changed, false);
   await assert.rejects(
     () => updateChicagoShotsCampaignDeliverable({
       campaignId: "wedding-2026-09-26",

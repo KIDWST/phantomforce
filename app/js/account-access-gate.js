@@ -1,6 +1,6 @@
 /* Shared account access on the canonical app. Choosing Admin changes the
    sign-in destination, never the account's server-verified authority. */
-import { ctx, session, ownerLogin } from "./store.js?v=phantom-live-20261223-435";
+import { ctx, session, ownerLogin } from "./store.js?v=phantom-live-20261223-436";
 import {
   fetchAuthConfig, databaseLogin, databaseLogout,
   databaseForgotUsername, databaseForgotPassword, databaseResetPassword,

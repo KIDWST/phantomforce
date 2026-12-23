@@ -325,7 +325,7 @@ import { getChicagoShotsNexProspexCrm } from "./phantom-ai/chicagoshots-nexprosp
 import { buildChicagoShotsReplyDrafts } from "./phantom-ai/chicagoshots-studio.js";
 import { createChicagoShotsInquiry, getChicagoShotsInquiry, listChicagoShotsInquiries } from "./phantom-ai/chicagoshots-inquiry-store.js";
 import { CHICAGOSHOTS_WORKSPACE_ID, addChicagoShotsInquiryToCrm, findChicagoShotsInquiryContacts } from "./phantom-ai/chicagoshots-inquiry-crm.js";
-import { CHICAGOSHOT_OUTREACH_CONTACT_STATUSES, createChicagoShotsCampaign, listChicagoShotsCampaigns, updateChicagoShotsCampaignContactOutcome, updateChicagoShotsCampaignContacts, updateChicagoShotsCampaignDeliverable, updateChicagoShotsCampaignProject } from "./phantom-ai/chicagoshots-campaign-store.js";
+import { CHICAGOSHOT_OUTREACH_CONTACT_STATUSES, createChicagoShotsCampaign, listChicagoShotsCampaigns, recordChicagoShotsCampaignEmailProviderOutcome, updateChicagoShotsCampaignContactOutcome, updateChicagoShotsCampaignContacts, updateChicagoShotsCampaignDeliverable, updateChicagoShotsCampaignProject } from "./phantom-ai/chicagoshots-campaign-store.js";
 import { buildLiveSmokePreflightReport } from "./phantom-ai/live-smoke-preflight.js";
 import {
   getSecurityScannerStatus,
@@ -9860,6 +9860,7 @@ app.post("/api/email/provider/events", async (request, reply) => {
       state: "not-applied",
       updated: 0,
     };
+    let campaignSync: { state: string; changed: boolean } = { state: "not-applied", changed: false };
     if (result.result.applied) {
       try {
         crmSync = await synchronizeCrmOutreachOutcomesForOrganization({
@@ -9870,6 +9871,29 @@ app.post("/api/email/provider/events", async (request, reply) => {
         request.log.warn({ err: syncError, tenantId: event.tenantId, messageId: event.messageId }, "Provider event recorded; CRM outcome sync deferred.");
         crmSync = { state: "deferred", updated: 0 };
       }
+      if (event.tenantId === CHICAGOSHOTS_WORKSPACE_ID) {
+        const contactId = typeof result.result.action.payload.crmContactId === "string"
+          ? result.result.action.payload.crmContactId
+          : "";
+        if (!contactId) {
+          campaignSync = { state: "not_crm_linked", changed: false };
+        } else {
+          try {
+            const synced = await recordChicagoShotsCampaignEmailProviderOutcome({
+              contactId,
+              eventId: event.eventId,
+              eventType: event.eventType,
+              actor: `provider:${event.provider}`,
+            });
+            campaignSync = { state: synced.state, changed: synced.changed };
+          } catch (syncError) {
+            request.log.warn({ err: syncError, tenantId: event.tenantId, messageId: event.messageId }, "Provider event recorded; ChicagoShots campaign sync deferred.");
+            campaignSync = { state: "deferred", changed: false };
+          }
+        }
+      } else {
+        campaignSync = { state: "not_chicagoshots", changed: false };
+      }
     }
     return {
       ok: true,
@@ -9879,6 +9903,7 @@ app.post("/api/email/provider/events", async (request, reply) => {
       replayed: result.result.replayed,
       reason: "reason" in result.result ? result.result.reason : null,
       crm_sync: crmSync,
+      campaign_sync: campaignSync,
       raw_reply_returned: false,
     };
   } catch (error) {

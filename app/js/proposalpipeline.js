@@ -1,4 +1,4 @@
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261223-435";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261223-436";
 import { invoiceIssuanceToday, validInvoiceIssuedOn } from "./invoice-issuance.js?v=phantom-live-20261221-430";
 
 const authHeaders = (json = false) => {
