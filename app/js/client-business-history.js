@@ -133,7 +133,14 @@ export function clientBusinessHistoryView(payload, { tenantId, contactId } = {})
       ...(financeEnabled && invoicePaidByMatches(raw, matchedMinor) ? { paidByMatches: true } : {}),
     };
   }) ?? null;
-  const history = { projects, invoices };
+  let account = null;
+  if (payload.account !== null && payload.account !== undefined) {
+    const raw = payload.account;
+    if (!raw || !bounded(raw.name, 180) ||
+        !Number.isSafeInteger(raw.contactCount) || raw.contactCount < 1 || raw.contactCount > 5000) throw invalid();
+    account = { name: raw.name.trim(), contactCount: raw.contactCount };
+  }
+  const history = { projects, invoices, ...(account ? { account } : {}) };
   if (!financeEnabled) return history;
   if (payload.finance !== undefined) {
     try { history.finance = clientFinanceView(payload.finance); } catch { history.finance = null; }
@@ -337,6 +344,7 @@ export function renderClientBusinessHistory({
         ${showWorkActions ? '<button class="btn btn-primary" type="button" data-client-history-start-project>Start project</button><button class="btn" type="button" data-client-history-log-work>Log completed work</button>' : ""}
       </div>` : ""}
     </div>
+    ${ready && model.account ? `<p class="client-history-account" data-client-history-company="${escape(model.account.name)}"><strong>Company</strong> · ${escape(model.account.name)} · ${model.account.contactCount} linked ${model.account.contactCount === 1 ? "contact" : "contacts"}</p>` : ""}
     ${canSaveWork ? `${clientWorkFeedback(workReceipt, ready ? model.projects : null, projectHref)}
       ${renderClientWorkForm({ draft: workDraft, today, clientLabel })}` : ""}
     ${ready ? `${canDownload && model.invoices?.some(invoice => invoice.payments?.some(row => row.receipt?.attachment))

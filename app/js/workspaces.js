@@ -63,7 +63,7 @@ import { canVoidSavedInvoice, invoiceVoidAction, renderInvoiceVoidForm, validInv
 import { renderProjectInvoiceHandoff } from "./project-invoice-handoff.js?v=phantom-live-20261223-438";
 import { mountInvoiceProjectLink } from "./invoice-project-link.js?v=phantom-live-20261223-438";
 import { createScopedSelection, productStateHtml } from "./product-grammar.js?v=phantom-live-20261223-438";
-import { clientBusinessHistoryView, renderClientBusinessHistory, validClientProjectTargetDate } from "./client-business-history.js?v=phantom-live-20261223-438";
+import { clientBusinessHistoryView, renderClientBusinessHistory, validClientProjectTargetDate } from "./client-business-history.js?v=phantom-live-20261223-439";
 import { renderStudioContacts } from "./studio-source-library.js?v=phantom-live-20261223-438";
 import { mountProductionCorePanel } from "./production-core.js?v=phantom-live-20261223-438";
 import { getEmailConnectionSnapshot } from "./connection-center.js?v=phantom-live-20261223-438";

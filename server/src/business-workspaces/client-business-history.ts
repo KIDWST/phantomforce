@@ -159,12 +159,14 @@ function clientFinanceSummary(
 export async function readClientBusinessHistory(options: {
   tenantId: string;
   contactId: string;
+  relatedContactIds?: string[];
   asOf?: Date;
   projectsRoot?: string;
   invoicesRoot?: string;
   ledgerRoot?: string;
 }) {
   const { tenantId, contactId, asOf = new Date() } = options;
+  const contactIds = new Set([contactId, ...(options.relatedContactIds ?? [])].filter(value => nativeRecordId.safeParse(value).success));
   const today = chicagoDate(asOf);
   const chicagoShots = tenantId === CHICAGOSHOTS_TENANT_ID;
   const [projectSource, invoiceSource, ledgerSource] = await Promise.allSettled([
@@ -178,7 +180,7 @@ export async function readClientBusinessHistory(options: {
   const projectEvidence = chicagoShots && projectRecords !== null && projectDuplicates?.size === 0
     && projectRecords.every(row => row.kind !== "project" || verifiedProjectIdentity.safeParse(row).success);
   const linkedProjects = projectRecords
-    ? projectRecords.filter(row => row.kind === "project" && row.clientContactId === contactId && !projectDuplicates?.has(row.id))
+    ? projectRecords.filter(row => row.kind === "project" && row.clientContactId && contactIds.has(row.clientContactId) && !projectDuplicates?.has(row.id))
     : null;
   const projects = linkedProjects && linkedProjects.every(row => projectIdentity.safeParse(row).success)
     ? linkedProjects.map(row => {
@@ -197,14 +199,14 @@ export async function readClientBusinessHistory(options: {
   const attributedProject = (invoice: Invoice) => invoiceEvidence && !invoice.clientContactId
     && invoice.projectId && projectIds.has(invoice.projectId) ? invoice.projectId : undefined;
   const invoices = invoiceSource.status === "fulfilled"
-    ? invoiceSource.value.rows.filter(row => row.clientContactId === contactId || attributedProject(row))
+    ? invoiceSource.value.rows.filter(row => (row.clientContactId && contactIds.has(row.clientContactId)) || attributedProject(row))
     : null;
   const ledger = ledgerSource.status === "fulfilled" ? ledgerSource.value : null;
   const grouped = invoices && ledger?.payments ? invoicePayments(invoices, ledger.payments, asOf, today) : null;
   const costs = projectEvidence && ledger?.costs
     ? ledger.costs.filter(row => isRecordedProjectExpense(row, today) && projectIds.has(row.projectId))
     : null;
-  const verifiedCosts = costs?.every(row => !row.clientContactId || row.clientContactId === contactId) ? costs : null;
+  const verifiedCosts = costs?.every(row => !row.clientContactId || contactIds.has(row.clientContactId)) ? costs : null;
 
   return {
     projects,

@@ -149,6 +149,18 @@ const create = await api(`/orgs/${primary.orgId}/crm/contacts`, {
 });
 const contactId = create.json.contact?.id as string | undefined;
 check("contact create stores socials and org ws", create.status === 200 && contactId && create.json.contact.ws === primary.orgId && create.json.contact.socials?.instagram === "tak", JSON.stringify(create.json));
+const secondCompanyContact = await api(`/orgs/${primary.orgId}/crm/contacts`, {
+  method: "POST", token: primary.token,
+  body: { name: "Neon Billing Contact", organization: "  neon   studio  ", email: "billing@neon.example.test", type: "client", status: "won" },
+});
+const secondCompanyContactId = secondCompanyContact.json.contact?.id as string | undefined;
+check("contacts with the same normalized organization name remain distinct CRM contacts",
+  secondCompanyContact.status === 200 && secondCompanyContactId && secondCompanyContactId !== contactId,
+  JSON.stringify({ first: contactId, second: secondCompanyContactId }));
+const companyHistory = await api(`/orgs/${primary.orgId}/crm/contacts/${contactId}/business-history`, { token: primary.token });
+check("client history groups matching normalized organization names within the tenant",
+  companyHistory.status === 200 && companyHistory.json.account?.name === "Neon Studio" && companyHistory.json.account?.contactCount === 2,
+  JSON.stringify(companyHistory.json.account));
 
 const list = await api(`/orgs/${primary.orgId}/crm`, { token: primary.token });
 check(
@@ -230,10 +242,14 @@ async function verifyLinkedProject(recordsRoot: string) {
     && update.json.record?.clientContactId === contactId && update.json.record?.completedOn === completedOn, `HTTP ${update.status}`);
 
   const otherContact = await api(`/orgs/${secondary.orgId}/crm/contacts`, { ...secondaryScope, method: "POST", body: {
-    name: "Other tenant fixture", organization: "Other Studio",
+    name: "Other tenant fixture", organization: "Neon Studio",
   } });
   const otherContactId = otherContact.json.contact?.id;
   if (otherContact.status !== 200 || !otherContactId || otherContact.json.contact?.ws !== secondary.orgId) throw new Error("Could not provision the unrelated real contact fixture.");
+  const primaryHistoryAfterForeignContact = await api(`/orgs/${primary.orgId}/crm/contacts/${contactId}/business-history`, { token: primary.token });
+  check("matching organization names in another tenant do not enter this company history",
+    primaryHistoryAfterForeignContact.status === 200 && primaryHistoryAfterForeignContact.json.account?.contactCount === 2,
+    JSON.stringify(primaryHistoryAfterForeignContact.json.account));
   const beforeRejectedLink = await readFile(storedFile, "utf8");
   const crossTenantLink = await api(projectRoute, { ...primaryScope, method: "PATCH", body: { expectedVersion: record.version + 1, clientContactId: otherContactId } });
   const crossTenantRead = await api(endpoint, { token: secondary.token, businessId: primary.orgId });
@@ -294,8 +310,9 @@ for (const sourcedContactId of sourcedContactIds) {
   await api(`/orgs/${primary.orgId}/crm/contacts/${sourcedContactId}`, { method: "DELETE", token: primary.token });
 }
 
+await api(`/orgs/${primary.orgId}/crm/contacts/${secondCompanyContactId}`, { method: "DELETE", token: primary.token });
 const afterDelete = await api(`/orgs/${primary.orgId}/crm`, { token: primary.token });
-check("test contacts are removed after verification", afterDelete.status === 200 && !afterDelete.json.contacts?.some((c: any) => c.id === contactId || sourcedContactIds.includes(c.id)), JSON.stringify(afterDelete.json));
+check("test contacts are removed after verification", afterDelete.status === 200 && !afterDelete.json.contacts?.some((c: any) => c.id === contactId || c.id === secondCompanyContactId || sourcedContactIds.includes(c.id)), JSON.stringify(afterDelete.json));
 
 console.log(`\nCRM TEST SUMMARY: ${pass} pass, ${fail} fail`);
 if (fail) process.exit(1);

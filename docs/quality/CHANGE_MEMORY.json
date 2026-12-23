@@ -889,8 +889,13 @@
         },
         {
           "file": "server/src/business-workspaces/client-business-history.ts",
-          "pattern": "row\\.kind === \"project\" && row\\.clientContactId === contactId[\\s\\S]*row\\.clientContactId === contactId",
-          "description": "Project and invoice history use verified saved relation IDs."
+          "pattern": "row\\.kind === \"project\" && row\\.clientContactId && contactIds\\.has\\(row\\.clientContactId\\)[\\s\\S]*row\\.clientContactId && contactIds\\.has\\(row\\.clientContactId\\)",
+          "description": "Project and invoice history use verified saved contact IDs from the tenant-scoped company account."
+        },
+        {
+          "file": "server/src/index.ts",
+          "pattern": "normalizeClientCompanyName[\\s\\S]*where: \\{ orgId, organization: \\{ not: null \\} \\}[\\s\\S]*relatedContactIds",
+          "description": "Client history groups normalized organization names only within the same tenant and aggregates the matching saved contacts."
         }
       ],
       "forbiddenPatterns": []

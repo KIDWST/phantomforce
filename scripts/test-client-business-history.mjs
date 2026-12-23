@@ -26,6 +26,9 @@ const envelope = { ok: true, tenant_id: scope.tenantId, contactId: scope.contact
 const model = clientBusinessHistoryView(envelope, scope);
 assert.deepEqual(model.projects, projects);
 assert.deepEqual(model.invoices, invoices);
+const companyAccount = { name: "ChicagoShots", contactCount: 2 };
+const companyModel = clientBusinessHistoryView({ ...envelope, account: companyAccount }, scope);
+assert.deepEqual(companyModel.account, companyAccount);
 
 const expectedAmount = (value, currency) => new Intl.NumberFormat(undefined, {
   style: "currency", currency, currencyDisplay: "code", minimumFractionDigits: 2, maximumFractionDigits: 2,
@@ -47,6 +50,7 @@ assert.match(markup, /data-client-history-more-invoices>\s*<summary>Show 1 more 
 assert.match(markup, /Sent · recorded/);
 assert.match(markup, /Paid · recorded/);
 assert.match(markup, /Remaining balance/);
+assert.match(render(companyModel), /data-client-history-company="ChicagoShots"><strong>Company<\/strong> · ChicagoShots · 2 linked contacts/);
 assert.match(markup, /Unmatched amount/);
 assert.ok(markup.includes(`data-client-history-matched>${expectedAmount(45, "USD")}`));
 assert.ok(markup.includes(`data-client-history-balance>${expectedAmount(78.45, "USD")}`));
@@ -89,6 +93,7 @@ for (const status of ["draft", "paid"]) {
   assert.doesNotMatch(render(history), /Paid · matched/);
 }
 assert.throws(() => clientBusinessHistoryView({ ...envelope, invoices: [{ ...invoices[0], issuedOn: "2026-02-31" }] }, scope), /could not be verified/);
+assert.throws(() => clientBusinessHistoryView({ ...envelope, account: { ...companyAccount, contactCount: 5001 } }, scope), /could not be verified/);
 const emptyModel = clientBusinessHistoryView({ ...envelope, projects: [], invoices: [] }, scope);
 const empty = render(emptyModel);
 assert.match(empty, /No saved projects linked/);

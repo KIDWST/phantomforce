@@ -4153,6 +4153,10 @@ function crmDb(reply: FastifyReply) {
   return undefined;
 }
 
+function normalizeClientCompanyName(value: unknown) {
+  return typeof value === "string" ? value.trim().replace(/\s+/gu, " ").toLowerCase() : "";
+}
+
 function crmContactView(contact: Awaited<ReturnType<NonNullable<typeof prisma>["contact"]["findMany"]>>[number]) {
   return {
     id: contact.id,
@@ -4832,12 +4836,42 @@ app.get("/orgs/:orgId/crm/contacts/:contactId/business-history", {
   if (!db) return reply;
   let contact;
   try {
-    contact = await db.contact.findFirst({ where: { id: contactId, orgId }, select: { id: true } });
+    contact = await db.contact.findFirst({
+      where: { id: contactId, orgId },
+      select: { id: true, organization: true },
+    });
   } catch {
     return reply.code(503).send({ ok: false, error: "crm_contacts_unavailable" });
   }
   if (!contact) return reply.code(404).send({ ok: false, error: "contact_not_found" });
-  return { ok: true, tenant_id: orgId, contactId: contact.id, ...await readClientBusinessHistory({ tenantId: orgId, contactId: contact.id }) };
+  let account: { name: string; contactCount: number } | null = null;
+  let relatedContactIds = [contact.id];
+  const normalizedOrganization = normalizeClientCompanyName(contact.organization);
+  if (normalizedOrganization) {
+    try {
+      const contacts = await db.contact.findMany({
+        where: { orgId, organization: { not: null } },
+        select: { id: true, organization: true },
+        orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+      });
+      relatedContactIds = [...new Set([contact.id, ...contacts
+        .filter(row => normalizeClientCompanyName(row.organization) === normalizedOrganization)
+        .map(row => row.id)])];
+      account = {
+        name: contact.organization!.trim().replace(/\s+/gu, " "),
+        contactCount: relatedContactIds.length,
+      };
+    } catch {
+      return reply.code(503).send({ ok: false, error: "crm_contacts_unavailable" });
+    }
+  }
+  return {
+    ok: true,
+    tenant_id: orgId,
+    contactId: contact.id,
+    account,
+    ...await readClientBusinessHistory({ tenantId: orgId, contactId: contact.id, relatedContactIds }),
+  };
 });
 
 app.patch("/orgs/:orgId/crm/contacts/:contactId", async (request, reply) => {

@@ -20,7 +20,7 @@ const ledgerRoot = join(root, "ledger");
 const invoiceScope = { tenantId, actor, root: invoicesRoot };
 const ledgerScope = { tenantId, actor, root: ledgerRoot };
 const asOf = new Date("2030-04-05T04:50:00Z");
-const read = () => readClientBusinessHistory({ tenantId, contactId, projectsRoot, invoicesRoot, ledgerRoot, asOf });
+const read = (relatedContactIds?: string[]) => readClientBusinessHistory({ tenantId, contactId, relatedContactIds, projectsRoot, invoicesRoot, ledgerRoot, asOf });
 const delivery = (projectId: string, title: string, status: string, deliveredOn?: string, time = asOf, notes?: string) =>
   createBusinessRecord(tenantId, { kind: "delivery", title, status, deliveredOn, projectId, requestId: randomUUID(), due: "2030-04-04", notes },
     actor, projectsRoot, undefined, { asOf: time });
@@ -192,6 +192,12 @@ try {
   assert.deepEqual([paid?.matchedMinor, paid?.balanceMinor, paid?.payments], [0, 25_000, []]);
   assert.doesNotMatch(JSON.stringify(history), /PRIVATE_|LEGACY_NAME_ONLY|private-legacy@example/);
   assert.deepEqual(await Promise.all([projectsFile, invoiceFile, ledger.path].map(file => readFile(file, "utf8"))), before);
+
+  const companyHistory = await read([otherContactId]);
+  assert.ok(companyHistory.projects?.some(row => row.id === wrongClientProject.id), "Company history includes work linked to another contact in the same account.");
+  assert.ok(companyHistory.invoices?.some(row => row.id === otherClientInvoiceId), "Company history includes invoices billed to another contact in the same account.");
+  assert.ok(companyHistory.invoices?.every(row => row.id !== legacy.result.invoice.id), "Company rollup still excludes invoices without saved contact or project links.");
+  assert.ok(companyHistory.projects?.every(row => row.id !== wrongTenantProject.id), "Company rollup does not cross the tenant boundary.");
 
   const partialProjects = JSON.parse(before[0]);
   const forgedDelivery = (changes: Partial<BusinessRecord>) => ({

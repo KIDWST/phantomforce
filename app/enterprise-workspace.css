@@ -858,6 +858,8 @@ form.invoice-match-control { display: grid; max-width: 440px; }
   border-top: 1px solid var(--history-line); overflow-wrap: anywhere;
 }
 .client-history-meta { color: var(--history-muted); font-size: .78rem; line-height: 1.4; }
+.client-history-account { margin: .25rem 0 .9rem; color: var(--history-muted); font-size: .84rem; line-height: 1.45; }
+.client-history-account strong { color: var(--pf-workspace-text, var(--ink)); }
 .client-history-disclosure { width: 100%; min-width: 0; }
 .client-history-disclosure summary { padding: 4px 0; cursor: pointer; font-size: .81rem; }
 .client-history-disclosure[open] > summary { margin-bottom: 4px; }
