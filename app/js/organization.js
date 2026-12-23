@@ -9,7 +9,7 @@
  * to a local mock.
  */
 
-import { currentTenantId, ctx, session, isAdmin, isOwnerOperator } from "./store.js?v=phantom-live-20261221-430";
+import { currentTenantId, ctx, session, isAdmin, isOwnerOperator } from "./store.js?v=phantom-live-20261223-432";
 import { canManageActiveOrg } from "./orgs.js?v=phantom-live-20261221-430";
 
 /* Owner/admin only — legacy local-admin sessions (isAdmin/isOwnerOperator)

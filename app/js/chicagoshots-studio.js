@@ -1,4 +1,4 @@
-import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261221-430";
+import { currentWs, session, workspaceStorageSetItem } from "./store.js?v=phantom-live-20261223-432";
 import { invalidateOrgCrmCache } from "./workspaces.js?v=phantom-live-20261221-430";
 import { mountChicagoShotsDashboard } from "./chicagoshots-dashboard.js?v=phantom-live-20261221-430";
 import { createStudioScheduleClient } from "./chicagoshots-studio-schedule-client.js?v=phantom-live-20261222-431";
@@ -14,7 +14,7 @@ import { createInstagramClient } from "./instagram-client.js?v=phantom-live-2026
 import { metricoolVideoValue } from "./metricool-video-library.js?v=phantom-live-20261221-430";
 import { chicagoShotsMetricoolPostSnapshot, chicagoShotsPostSnapshot } from "./chicagoshots-social-attribution.js?v=phantom-live-20261221-430";
 import { readChicagoShotsMetricoolPerformance } from "./chicagoshots-metricool-performance.js?v=phantom-live-20261221-430";
-import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from "./chicagoshots-campaign-link.js?v=phantom-live-20261221-430";
+import { buildChicagoShotsCampaignLink, CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from "./chicagoshots-campaign-link.js?v=phantom-live-20261223-432";
 
 const TENANT_ID = "client-chicagoshots";
 const MAX_INLINE_FILE_BYTES = 12 * 1024 * 1024;
@@ -228,7 +228,8 @@ async function copyCampaignLink(campaignId, name, channel) {
     return;
   }
   const selectedChannel = CHICAGOSHOT_CAMPAIGN_LINK_CHANNELS.includes(channel) ? channel : "Email";
-  const link = buildChicagoShotsCampaignLink(campaign.attributionTag, selectedChannel);
+  const destination = campaign.serviceLine === "Sports + athletes" ? "sports" : "home";
+  const link = buildChicagoShotsCampaignLink(campaign.attributionTag, selectedChannel, "", destination);
   try {
     await navigator.clipboard.writeText(link);
     notify(`${name} ${selectedChannel.toLowerCase()} tracking link copied.`, lease);

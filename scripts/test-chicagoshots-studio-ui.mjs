@@ -93,8 +93,15 @@ assert.equal(instagramCampaignLink.searchParams.get("utm_medium"), "organic-soci
 assert.equal(instagramCampaignLink.hash, "#contact");
 const emailCampaignLink = new URL(buildChicagoShotsCampaignLink("fvpd-winter-basketball", "Email"));
 const postCampaignLink = new URL(buildChicagoShotsCampaignLink("fvpd-winter-basketball", "Instagram", "gq-media-reel-1"));
+const sportsCampaignLink = new URL(buildChicagoShotsCampaignLink("fvpd-winter-basketball", "Email", "", "sports"));
 assert.equal(postCampaignLink.searchParams.get("utm_content"), "gq-media-reel-1");
+assert.equal(sportsCampaignLink.pathname, "/sports/");
+assert.equal(sportsCampaignLink.searchParams.get("pf_campaign"), "fvpd-winter-basketball");
+assert.equal(sportsCampaignLink.searchParams.get("utm_source"), "email");
+assert.equal(sportsCampaignLink.searchParams.get("utm_campaign"), "fvpd-winter-basketball");
+assert.equal(sportsCampaignLink.hash, "", "Sports links show the portfolio before the inquiry route.");
 assert.throws(() => buildChicagoShotsCampaignLink("fvpd-winter-basketball", "Instagram", "private label"), TypeError);
+assert.throws(() => buildChicagoShotsCampaignLink("fvpd-winter-basketball", "Email", "", "../request"), TypeError);
 assert.equal(emailCampaignLink.searchParams.get("utm_source"), "email");
 assert.equal(emailCampaignLink.searchParams.get("utm_medium"), "outreach");
 assert.throws(() => buildChicagoShotsCampaignLink("bad\nvalue", "Email"), TypeError);
@@ -180,6 +187,8 @@ assert.equal(chicagoShotsMetricoolPostSnapshot({ ...youtubePost, publication: { 
 assert.match(css, /\.cs-metricool-live[\s\S]*#ee3348/u);
 assert.match(studio, /openTab\.v1", "publish"/u);
 assert.match(studio, /copyCampaignLink[\s\S]*buildChicagoShotsCampaignLink[\s\S]*data-cs-copy-campaign/u);
+assert.match(studio, /campaign\.serviceLine === "Sports \+ athletes" \? "sports" : "home"/u,
+  "Saved sports plans link to the sports portfolio while other plans keep the homepage destination.");
 assert.match(studio, /data-cs-link-source[\s\S]*Copy tracked link/u);
 assert.match(studio, /Save campaign to create a tracked link/u);
 assert.match(css, /\.cs-attribution-row select/u);

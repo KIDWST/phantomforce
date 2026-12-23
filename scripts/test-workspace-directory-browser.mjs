@@ -16,7 +16,7 @@ const chromePath = [process.env.CHROME_PATH, 'C:\\Program Files\\Google\\Chrome\
 assert.ok(chromePath, 'Chrome is required for workspace-directory browser QA');
 mkdirSync(runDir, { recursive: true });
 const primary = [
-  { id: 'phantomforce-internal', businessId: 'phantomforce', name: 'PhantomForce' },
+  { id: 'phantomforce', businessId: 'phantomforce', name: 'PhantomForce' },
   { id: 'client-chicagoshots', businessId: 'client-chicagoshots', name: 'ChicagoShots' },
 ];
 const retired = { id: 'occasionally-odd', businessId: 'occasionally-odd', name: 'Occasionally Odd' };
@@ -98,7 +98,7 @@ try {
   await waitFor(cdp, `document.querySelector('[data-business-select]')`, 'Fixture bootstrap did not render');
   await evaluate(cdp, `(async()=>{const c=await ${coreExpression};c.session.set(c.databaseSessionFromLogin({session:${JSON.stringify(serverSession())},token:'workspace-directory-fixture-token'}));return true})()`);
   await cdp.send('Page.navigate', { url: `${base}/app/index.html` });
-  await waitFor(cdp, `document.querySelector('[data-business-select]')?.value==='phantomforce-internal'`, 'Verified owner catalog did not load');
+  await waitFor(cdp, `document.querySelector('[data-business-select]')?.value===${JSON.stringify(primary[0].id)}`, 'Verified owner catalog did not load');
   for (const width of [1440, 390]) {
     await cdp.send('Emulation.setDeviceMetricsOverride', { width, height: width === 390 ? 844 : 1000, deviceScaleFactor: 1, mobile: width === 390 });
     await waitFor(cdp, `document.querySelector('[data-business-select]')?.options.length===3`, 'Everyday owner picker should contain only two active businesses plus account options');

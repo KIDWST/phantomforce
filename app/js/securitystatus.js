@@ -3,7 +3,7 @@
    with the same caching/honest-empty-state idiom as organizationpulse.js.
    Never fabricates a scan result: shows "not yet scanned" until a real
    scan has actually run and been persisted server-side. */
-import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261221-430";
+import { currentTenantId, friendlyBackendError, session } from "./store.js?v=phantom-live-20261223-432";
 import { createLatestOperation } from "./product-grammar.js?v=phantom-live-20261221-430";
 
 const STATUS_TTL_MS = 45_000;
