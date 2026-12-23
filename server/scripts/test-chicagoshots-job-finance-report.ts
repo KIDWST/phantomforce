@@ -27,15 +27,18 @@ const ledgerScope = { tenantId, actor, root: ledgerRoot };
 const roots = { projectsRoot, invoicesRoot, ledgerRoot };
 const read = (query: { currency?: string; page?: number; asOf?: Date } = {}) =>
   readChicagoShotsJobFinanceReport({ ...roots, asOf, ...query });
-const project = (title: string, customer = "") =>
-  createBusinessRecord(tenantId, { kind: "project", title, customer }, actor, projectsRoot);
+const project = (title: string, customer = "", ownerLabor?: { totalMinutes: number; rateMinorPerHour: number; currency: string }) =>
+  createBusinessRecord(tenantId, {
+    kind: "project", title, customer, ...(ownerLabor ? { metadata: { ownerLabor } } : {}),
+  }, actor, projectsRoot);
 
 try {
   assert.deepEqual(await read(), {
     today, sources: { invoices: true, ledger: true }, currencies: [], currency: null,
     page: 1, page_size: 20, total: 0, items: [],
   });
-  const atlas = await project("Atlas fixture", "Saved client");
+  const atlasLabor = { totalMinutes: 150, rateMinorPerHour: 8_000, currency: "USD" };
+  const atlas = await project("Atlas fixture", "Saved client", atlasLabor);
   const beta = await project("Beta fixture", "Saved client");
   const costOnly = await project("Costs only");
   const draftOnly = await project("Draft without evidence");
@@ -125,15 +128,19 @@ try {
   assert.equal(usd.page, 1);
   assert.deepEqual(usd.items, [
     { id: atlas.id, title: atlas.title, clientLabel: "Saved client",
-      invoiced_minor: 27_002, received_minor: 11_000, outstanding_minor: 15_001, expenses_minor: 1_025, net_cash_minor: 9_975 },
+      invoiced_minor: 27_002, received_minor: 11_000, outstanding_minor: 15_001, expenses_minor: 1_025,
+      owner_labor_minor: 20_000, net_cash_minor: 9_975, contribution_after_owner_labor_minor: -10_025 },
     { id: beta.id, title: beta.title, clientLabel: "Saved client",
-      invoiced_minor: 0, received_minor: 2_000, outstanding_minor: 0, expenses_minor: 68_000, net_cash_minor: -66_000 },
+      invoiced_minor: 0, received_minor: 2_000, outstanding_minor: 0, expenses_minor: 68_000,
+      owner_labor_minor: null, net_cash_minor: -66_000, contribution_after_owner_labor_minor: null },
     { id: costOnly.id, title: costOnly.title, clientLabel: null,
-      invoiced_minor: 0, received_minor: 0, outstanding_minor: 0, expenses_minor: 400, net_cash_minor: -400 },
+      invoiced_minor: 0, received_minor: 0, outstanding_minor: 0, expenses_minor: 400,
+      owner_labor_minor: null, net_cash_minor: -400, contribution_after_owner_labor_minor: null },
   ]);
   assert.deepEqual((await read({ currency: "CAD" })).items, [{
     id: atlas.id, title: atlas.title, clientLabel: "Saved client",
-    invoiced_minor: -499, received_minor: 0, outstanding_minor: 0, expenses_minor: 550, net_cash_minor: -550,
+    invoiced_minor: -499, received_minor: 0, outstanding_minor: 0, expenses_minor: 550,
+    owner_labor_minor: null, net_cash_minor: -550, contribution_after_owner_labor_minor: null,
   }]);
   assert.equal((await read({ currency: "GBP" })).currency, "USD");
   assert.doesNotMatch(JSON.stringify(usd), /PRIVATE_|private@example|Foreign job/);
@@ -142,13 +149,14 @@ try {
   assert.deepEqual(details?.currency_totals.find(row => row.currency === "USD"), {
     currency: "USD", invoiced_minor: summary.invoiced_minor, received_minor: summary.received_minor,
     outstanding_minor: summary.outstanding_minor, expenses_minor: summary.expenses_minor, net_cash_minor: summary.net_cash_minor,
-    owner_labor_minor: null, contribution_after_owner_labor_minor: null,
+    owner_labor_minor: 20_000, contribution_after_owner_labor_minor: -10_025,
   });
   assert.deepEqual(await Promise.all([projectsPath, invoicePath, ledgerPath].map(path => readFile(path, "utf8"))), before);
 
   const next = await read({ asOf: nextDay });
   assert.equal(next.items.find(row => row.id === later.id)?.invoiced_minor, 600);
   assert.equal(next.items.find(row => row.id === atlas.id)?.net_cash_minor, 9_387);
+  assert.equal(next.items.find(row => row.id === atlas.id)?.contribution_after_owner_labor_minor, -10_613);
 
   const invalidLedger = JSON.parse(before[2]);
   invalidLedger.transactions.find((row: { id: string }) => row.id === atlasCost.transactionId).date = "invalid expense day";
@@ -157,22 +165,29 @@ try {
   assert.deepEqual(noLedger.sources, { invoices: true, ledger: false });
   assert.deepEqual(noLedger.items, [{
     id: atlas.id, title: atlas.title, clientLabel: "Saved client",
-    invoiced_minor: 27_002, received_minor: null, outstanding_minor: null, expenses_minor: null, net_cash_minor: null,
+    invoiced_minor: 27_002, received_minor: null, outstanding_minor: null, expenses_minor: null,
+    owner_labor_minor: 20_000, net_cash_minor: null, contribution_after_owner_labor_minor: null,
   }]);
 
   const duplicateInvoices = JSON.parse(before[1]);
   duplicateInvoices.invoices.push(duplicateInvoices.invoices[0]);
   await writeFile(invoicePath, JSON.stringify(duplicateInvoices), "utf8");
-  assert.deepEqual(await read(), {
-    today, sources: { invoices: false, ledger: false }, currencies: [], currency: null,
-    page: 1, page_size: 20, total: 0, items: [],
+  const ownerLaborOnly = await read();
+  assert.deepEqual(ownerLaborOnly, {
+    today, sources: { invoices: false, ledger: false }, currencies: ["USD"], currency: "USD",
+    page: 1, page_size: 20, total: 1, items: [{
+      id: atlas.id, title: atlas.title, clientLabel: "Saved client",
+      invoiced_minor: null, received_minor: null, outstanding_minor: null, expenses_minor: null,
+      owner_labor_minor: 20_000, net_cash_minor: null, contribution_after_owner_labor_minor: null,
+    }],
   });
   await writeFile(ledgerPath, before[2], "utf8");
   const noInvoices = await read();
   assert.deepEqual(noInvoices.sources, { invoices: false, ledger: true });
   assert.deepEqual(noInvoices.items[0], {
     id: atlas.id, title: atlas.title, clientLabel: "Saved client",
-    invoiced_minor: null, received_minor: null, outstanding_minor: null, expenses_minor: 1_025, net_cash_minor: null,
+    invoiced_minor: null, received_minor: null, outstanding_minor: null, expenses_minor: 1_025,
+    owner_labor_minor: 20_000, net_cash_minor: null, contribution_after_owner_labor_minor: null,
   });
   await writeFile(invoicePath, before[1], "utf8");
 

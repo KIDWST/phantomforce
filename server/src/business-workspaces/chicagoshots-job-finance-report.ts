@@ -8,12 +8,14 @@ const pageSize = 20;
 const projectIdPattern = /^[A-Za-z0-9_-]{1,120}$/u;
 const byTitle = new Intl.Collator("en-US", { sensitivity: "base" });
 
+type OwnerLabor = { totalMinutes: number; rateMinorPerHour: number; currency: string };
 type Job = { id: string; title: string; clientLabel: string | null };
 type JobTotals = Job & {
   invoiced_minor: number | null;
   received_minor: number | null;
   outstanding_minor: number | null;
   expenses_minor: number | null;
+  owner_labor_minor: number | null;
 };
 
 export async function readChicagoShotsJobFinanceReport(options: {
@@ -32,6 +34,7 @@ export async function readChicagoShotsJobFinanceReport(options: {
   ]);
   const sources = { invoices: invoices !== null, ledger: ledger !== null };
   const projects = new Map<string, Job>();
+  const projectOwnerLabor = new Map<string, OwnerLabor | null>();
   const ids = new Set<string>();
   for (const row of records) {
     if (ids.has(row.id)) throw new Error("Saved project identity is ambiguous.");
@@ -43,6 +46,7 @@ export async function readChicagoShotsJobFinanceReport(options: {
     }
     const clientLabel = typeof row.customer === "string" ? row.customer.trim() || null : null;
     projects.set(row.id, { id: row.id, title: row.title, clientLabel });
+    projectOwnerLabor.set(row.id, row.metadata.ownerLabor ?? null);
   }
 
   const projectInvoices = invoices?.filter(row => row.projectId && projects.has(row.projectId) && row.status !== "void") ?? [];
@@ -57,10 +61,13 @@ export async function readChicagoShotsJobFinanceReport(options: {
     }
     const found = jobs.get(project.id);
     if (found) return found;
+    const ownerLabor = projectOwnerLabor.get(project.id);
     const totals = {
       ...project, invoiced_minor: sources.invoices ? 0 : null,
       received_minor: paymentGroups ? 0 : null, outstanding_minor: paymentGroups ? 0 : null,
       expenses_minor: sources.ledger ? 0 : null,
+      owner_labor_minor: ownerLabor?.currency === currency
+        ? Math.round(ownerLabor.totalMinutes * ownerLabor.rateMinorPerHour / 60) : null,
     };
     jobs.set(project.id, totals);
     return totals;
@@ -85,6 +92,11 @@ export async function readChicagoShotsJobFinanceReport(options: {
     if (totals.expenses_minor !== null) totals.expenses_minor -= row.amountMinor;
   }
 
+  for (const [projectId, project] of projects) {
+    const ownerLabor = projectOwnerLabor.get(projectId);
+    if (ownerLabor) totalsFor(ownerLabor.currency, project);
+  }
+
   const currencies = [...byCurrency.keys()].sort();
   const currency = options.currency && byCurrency.has(options.currency)
     ? options.currency : byCurrency.has("USD") ? "USD" : currencies[0] ?? null;
@@ -95,6 +107,10 @@ export async function readChicagoShotsJobFinanceReport(options: {
   const items = rows.slice((page - 1) * pageSize, page * pageSize).map(row => ({
     ...row, net_cash_minor: row.received_minor !== null && row.expenses_minor !== null
       ? row.received_minor - row.expenses_minor : null,
+    contribution_after_owner_labor_minor: row.owner_labor_minor !== null &&
+        row.received_minor !== null && row.expenses_minor !== null &&
+        Number.isSafeInteger(row.received_minor - row.expenses_minor - row.owner_labor_minor)
+      ? row.received_minor - row.expenses_minor - row.owner_labor_minor : null,
   }));
   return { today, sources, currencies, currency, page, page_size: pageSize, total, items };
 }

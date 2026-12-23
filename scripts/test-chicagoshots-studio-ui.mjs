@@ -5,6 +5,7 @@ import { CHICAGOSHOTS_WEBSITE_SOURCES, renderChicagoShotsTrafficSources } from "
 import { chicagoShotsMetricoolPostSnapshot, chicagoShotsPostSnapshot } from "../app/js/chicagoshots-social-attribution.js";
 import { checkedPaidCampaigns, checkedStudioPaidCampaignOutcomes, paidCampaignsMarkup, unlinkedCampaignTagsMarkup } from "../app/js/chicagoshots-project-outcomes.js";
 import { buildChicagoShotsCampaignLink, isTrackableChicagoShotsCampaignTag, isUniqueChicagoShotsCampaignTag } from "../app/js/chicagoshots-campaign-link.js";
+import { checkedReport as checkedJobFinanceReport, resultsMarkup as renderJobFinanceReport } from "../app/js/chicagoshots-job-finance-report.js";
 
 const main = readFileSync(new URL("../app/js/main.js", import.meta.url), "utf8");
 const studio = readFileSync(new URL("../app/js/chicagoshots-studio.js", import.meta.url), "utf8");
@@ -16,6 +17,48 @@ const css = readFileSync(new URL("../app/chicagoshots-studio.css", import.meta.u
 const server = readFileSync(new URL("../server/src/index.ts", import.meta.url), "utf8");
 const campaignStore = readFileSync(new URL("../server/src/phantom-ai/chicagoshots-campaign-store.ts", import.meta.url), "utf8");
 const storage = readFileSync(new URL("../server/src/phantom-ai/content-asset-storage.ts", import.meta.url), "utf8");
+
+const jobFinanceFixture = {
+  ok: true, tenant_id: "client-chicagoshots", today: "2030-04-04",
+  sources: { invoices: true, ledger: true }, currencies: ["USD"], currency: "USD",
+  page: 1, total: 1, page_size: 20,
+  items: [{ id: "job-estimate", title: "Recorded job", clientLabel: "Saved client",
+    invoiced_minor: 30_000, received_minor: 20_000, outstanding_minor: 10_000,
+    expenses_minor: 5_000, owner_labor_minor: 8_000, net_cash_minor: 15_000,
+    contribution_after_owner_labor_minor: 7_000 }],
+};
+const checkedJobFinance = checkedJobFinanceReport(jobFinanceFixture, "client-chicagoshots");
+assert.equal(checkedJobFinance.items[0].contribution_after_owner_labor_minor, 7_000,
+  "The report verifies cash contribution after recorded owner time");
+const jobFinanceMarkup = renderJobFinanceReport(checkedJobFinance);
+assert.match(jobFinanceMarkup, /Owner time estimate[\s\S]*After owner time/u);
+assert.match(jobFinanceMarkup, /After owner time is an estimate, not profit/u);
+assert.throws(() => checkedJobFinanceReport({
+  ...jobFinanceFixture,
+  items: [{ ...jobFinanceFixture.items[0], contribution_after_owner_labor_minor: 7_001 }],
+}, "client-chicagoshots"), /Saved job finances could not be verified/u,
+"The report rejects an after-owner-time total that does not match the saved records");
+const ownerTimeOnly = checkedJobFinanceReport({
+  ...jobFinanceFixture, sources: { invoices: false, ledger: false },
+  items: [{ ...jobFinanceFixture.items[0], invoiced_minor: null, received_minor: null,
+    outstanding_minor: null, expenses_minor: null, net_cash_minor: null, contribution_after_owner_labor_minor: null }],
+}, "client-chicagoshots");
+assert.equal(ownerTimeOnly.items[0].owner_labor_minor, 8_000,
+  "Owner-time evidence stays visible when invoice and ledger sources are unavailable");
+const noOwnerTime = checkedJobFinanceReport({
+  ...jobFinanceFixture,
+  items: [{ ...jobFinanceFixture.items[0], owner_labor_minor: null, contribution_after_owner_labor_minor: null }],
+}, "client-chicagoshots");
+assert.match(renderJobFinanceReport(noOwnerTime), /Not recorded/u,
+  "The report distinguishes unrecorded owner time from zero or unavailable evidence");
+const legacyJobFinanceRow = { ...jobFinanceFixture.items[0] };
+delete legacyJobFinanceRow.owner_labor_minor;
+delete legacyJobFinanceRow.contribution_after_owner_labor_minor;
+const legacyJobFinance = checkedJobFinanceReport({ ...jobFinanceFixture, items: [legacyJobFinanceRow] }, "client-chicagoshots");
+assert.equal(legacyJobFinance.ownerLaborAvailable, false,
+  "A rolling deployment identifies when the older API does not include owner-time estimates");
+assert.match(renderJobFinanceReport(legacyJobFinance), /Unavailable/u,
+  "An older API is not misrepresented as having no owner time recorded");
 
 assert.match(main, /chicagoshots:\s*\{\s*title: "ChicagoShots Studio"[\s\S]{0,160}render:\s*\(body\)\s*=>\s*\{\s*const focusCampaignId = pendingChicagoShotsCampaignFocus;\s*pendingChicagoShotsCampaignFocus = "";\s*return renderChicagoShotsStudio\(body,/u,
   "Studio consumes a selected campaign focus before rendering its linked project view.");

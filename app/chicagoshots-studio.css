@@ -377,7 +377,7 @@
 .cs-job-finance select { min-width:72px; }
 .cs-job-finance-status,.cs-job-finance-empty,.cs-job-finance-footer { margin:10px 0 0; color:var(--cs-muted); font-size:12px; line-height:1.4; }
 .cs-job-finance-status:focus { outline:none; }
-.cs-job-finance-columns,.cs-job-finance-row { display:grid; grid-template-columns:minmax(0,1.55fr) repeat(5,minmax(0,1fr)); gap:10px; align-items:center; }
+.cs-job-finance-columns,.cs-job-finance-row { display:grid; grid-template-columns:minmax(0,1.55fr) repeat(7,minmax(0,1fr)); gap:10px; align-items:center; }
 .cs-job-finance-columns { margin-top:10px; padding:10px 0; color:var(--cs-muted); font-size:12px; font-weight:650; }
 .cs-job-finance-list { margin:0; padding:0; list-style:none; }
 .cs-job-finance-row { padding:12px 0; border-top:1px solid var(--cs-line); min-width:0; font-size:13px; }
@@ -388,10 +388,17 @@
 .cs-job-finance-row dl > div { min-width:0; }
 .cs-job-finance-row dt { clip-path:inset(50%); position:absolute; width:1px; height:1px; overflow:hidden; white-space:nowrap; }
 .cs-job-finance-row dd { margin:0; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
-.cs-job-finance-row [data-cs-job-finance-metric="net_cash_minor"] { font-weight:700; }
+.cs-job-finance-row :is([data-cs-job-finance-metric="net_cash_minor"],[data-cs-job-finance-metric="contribution_after_owner_labor_minor"]) { font-weight:700; }
 .cs-job-finance-row [data-cs-job-finance-negative] { color:color-mix(in srgb,var(--cs-red) 78%,var(--cs-cream)); }
 .cs-job-finance-row [data-cs-job-finance-unavailable] { color:var(--cs-muted); }
 .cs-job-finance-footer { justify-content:space-between; border-top:1px solid var(--cs-line); padding-top:10px; }
+
+@container (max-width:1050px) and (min-width:721px) {
+  .cs-job-finance-columns { display:none; }
+  .cs-job-finance-row { grid-template-columns:minmax(0,1fr); gap:10px; }
+  .cs-job-finance-row dl { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:10px; }
+  .cs-job-finance-row dt { position:static; clip-path:none; width:auto; height:auto; white-space:normal; overflow:visible; margin-bottom:3px; color:var(--cs-muted); font-size:12px; }
+}
 
 .cs-project-outcomes-counts {
   display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%,128px),1fr)); gap:8px; margin:10px 0 0;

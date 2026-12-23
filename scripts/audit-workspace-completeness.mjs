@@ -102,16 +102,19 @@ const jobFinanceEurProjectName='Synthetic European tournament';
 const jobFinanceReportRows={
  USD:[
    {id:jobFinanceProjectId,title:'Synthetic tournament project',clientLabel:'Synthetic team',
-    invoiced_minor:9700,received_minor:5000,outstanding_minor:4700,expenses_minor:3500,net_cash_minor:1500},
+    invoiced_minor:9700,received_minor:5000,outstanding_minor:4700,expenses_minor:3500,
+    owner_labor_minor:2000,net_cash_minor:1500,contribution_after_owner_labor_minor:1300},
    ...Array.from({length:20},(_,index)=>({
      id:'00000000-0000-4000-8000-000000000'+String(index+200),
      title:'Synthetic additional report project '+String(index+1).padStart(2,'0'),clientLabel:null,
-     invoiced_minor:4700,received_minor:2100,outstanding_minor:2600,expenses_minor:900,net_cash_minor:1200,
+     invoiced_minor:4700,received_minor:2100,outstanding_minor:2600,expenses_minor:900,
+     owner_labor_minor:null,net_cash_minor:1200,contribution_after_owner_labor_minor:null,
    })),
  ],
  EUR:[
    {id:jobFinanceEurProjectId,title:jobFinanceEurProjectName,clientLabel:'Synthetic European team',
-    invoiced_minor:0,received_minor:0,outstanding_minor:0,expenses_minor:2375,net_cash_minor:-2375},
+    invoiced_minor:0,received_minor:0,outstanding_minor:0,expenses_minor:2375,
+    owner_labor_minor:5000,net_cash_minor:-2375,contribution_after_owner_labor_minor:-7375},
  ],
 };
 let jobFinanceLedgerMissing=false,jobFinanceReportStatus=0;
@@ -2126,7 +2129,7 @@ const server=createServer((req,res)=>{
    const currency=currencies.includes(entry.reportCurrency)?entry.reportCurrency:'USD';
    const page=entry.reportPage,page_size=20,rows=jobFinanceReportRows[currency];
    const items=rows.slice((page-1)*page_size,page*page_size).map(row=>jobFinanceLedgerMissing?
-     {...row,received_minor:null,outstanding_minor:null,expenses_minor:null,net_cash_minor:null}:row);
+     {...row,received_minor:null,outstanding_minor:null,expenses_minor:null,net_cash_minor:null,contribution_after_owner_labor_minor:null}:row);
    return ok({ok:true,tenant_id:tenant,today:'2026-12-12',sources:{invoices:true,ledger:!jobFinanceLedgerMissing},
      currencies,currency,page,page_size,total:rows.length,items});
  }
@@ -3736,7 +3739,9 @@ try{
     ${reportAmount(jobFinanceProjectId,'received_minor')}?.includes('50.00')&&
     ${reportAmount(jobFinanceProjectId,'outstanding_minor')}?.includes('47.00')&&
     ${reportAmount(jobFinanceProjectId,'expenses_minor')}?.includes('35.00')&&
-    ${reportAmount(jobFinanceProjectId,'net_cash_minor')}?.includes('15.00')`;
+    ${reportAmount(jobFinanceProjectId,'net_cash_minor')}?.includes('15.00')&&
+    ${reportAmount(jobFinanceProjectId,'owner_labor_minor')}?.includes('20.00')&&
+    ${reportAmount(jobFinanceProjectId,'contribution_after_owner_labor_minor')}?.includes('13.00')`;
   const lastUsdJob=jobFinanceReportRows.USD.at(-1).id;
   assert.ok(await evaluate(`Boolean(${reportPanel})&&!${reportPanel}.open`),'Job finances starts collapsed');
   assert.equal(calls.slice(beforeJobReport).filter(call=>call.path===jobFinanceReportPath).length,0,
@@ -3752,7 +3757,7 @@ try{
     jobFinanceLedgerMissing=true;
     await reportRefresh();
     await until(`${reportAmount(jobFinanceProjectId,'invoiced_minor')}?.includes('97.00')&&
-      ${JSON.stringify(['received_minor','outstanding_minor','expenses_minor','net_cash_minor'])}.every(key=>{
+      ${JSON.stringify(['received_minor','outstanding_minor','expenses_minor','net_cash_minor','contribution_after_owner_labor_minor'])}.every(key=>{
         const cell=${reportRow(jobFinanceProjectId)}?.querySelector('[data-cs-job-finance-metric="'+key+'"]');
         return cell && (/unavailable/i.test(cell.textContent)||/^\\s*[—–]\\s*$/u.test(cell.textContent));
       })`,'With the ledger unavailable, the issued amount should remain and ledger-dependent values should be unknown');
@@ -3765,7 +3770,9 @@ try{
   await reportCurrency('EUR');
   await until(`${reportPanel}.open&&document.querySelector('[data-cs-job-finance-currency]')?.value==='EUR'&&
     !${reportRow(jobFinanceProjectId)}&&${reportAmount(jobFinanceEurProjectId,'expenses_minor')}?.includes('23.75')&&
-    /[-−]/u.test(${reportAmount(jobFinanceEurProjectId,'net_cash_minor')})`,'Switching currencies did not show the EUR job and negative net cash separately');
+    /[-−]/u.test(${reportAmount(jobFinanceEurProjectId,'net_cash_minor')})&&
+    ${reportAmount(jobFinanceEurProjectId,'owner_labor_minor')}?.includes('50.00')&&
+    /[-−]/u.test(${reportAmount(jobFinanceEurProjectId,'contribution_after_owner_labor_minor')})`,'Switching currencies did not show the EUR job and separate owner-time estimate');
   await evaluate(reportPanel+".scrollIntoView({block:'center',behavior:'instant'})");
   await until("(()=>{const rect="+reportPanel+".getBoundingClientRect();return rect.top>=56&&rect.bottom<=innerHeight-55;})()",
     'The financial comparison must be in view before capture');
