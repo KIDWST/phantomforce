@@ -3,7 +3,7 @@
    when the server can create a real, signed authorization handoff. */
 
 import { renderSocialSettings } from "./social-settings.js?v=phantom-live-20261221-430";
-import { currentTenantId, session } from "./store.js?v=phantom-live-20261223-433";
+import { currentTenantId, session } from "./store.js?v=phantom-live-20261223-434";
 import { renderGmailMailboxSettings } from "./gmail-mailbox-settings.js?v=phantom-live-20261221-430";
 import { openGmailProviderSetup } from "./gmail-provider-setup.js?v=phantom-live-20261221-430";
 

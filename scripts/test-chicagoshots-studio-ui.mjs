@@ -219,6 +219,12 @@ assert.match(studio, /campaigns\/\$\{encodeURIComponent\(campaignId\)\}\/deliver
 assert.match(server, /api\/public\/chicagoshots\/inquiries[\s\S]*createWorkspaceApproval/u);
 assert.match(server, /post\("\/phantom-ai\/ops\/chicagoshots\/campaigns"[\s\S]*createChicagoShotsCampaign/u);
 assert.match(server, /get\("\/phantom-ai\/ops\/chicagoshots\/campaign-options"[\s\S]*provenance === "saved_plan"/u);
+assert.match(server, /get\("\/phantom-ai\/ops\/chicagoshots\/campaign-contact-options"[\s\S]*canManageWorkspaceModules[\s\S]*select: \{ id: true, name: true, organization: true, status: true, type: true, crmStage: true \}/u,
+  "Only ChicagoShots managers can read the minimal CRM contact labels used by outreach plans.");
+assert.match(server, /campaigns\/:campaignId\/contacts[\s\S]*orgId: CHICAGOSHOTS_WORKSPACE_ID, id: \{ in: contactIds \}[\s\S]*updateChicagoShotsCampaignContacts/u,
+  "Outreach contact links are checked against the ChicagoShots tenant before being stored.");
+assert.match(studio, /campaign-contact-options[\s\S]*updateCampaignContacts[\s\S]*data-cs-campaign-contact-form[\s\S]*Save contacts/u,
+  "Studio lets the owner link saved CRM contacts directly to athletics outreach.");
 assert.match(server, /campaign_id[\s\S]*campaignId[\s\S]*Choose a current saved ChicagoShots campaign/u);
 assert.match(server, /social_publications:[\s\S]*verified_posts:[\s\S]*scheduled_posts:[\s\S]*manual_records:[\s\S]*attention_posts/u);
 assert.match(server, /campaign_id[\s\S]*ChicagoShots campaign not found\.[\s\S]*campaignId/u);
@@ -239,7 +245,7 @@ assert.match(css, /workspace-page\[data-workspace-page="chicagoshots"\][\s\S]*ov
   "ChicagoShots Studio fills its viewport without adding a page scroll bar.");
 assert.match(css, /\.cs-studio-more\[open\][\s\S]*position:absolute[\s\S]*overflow:auto/u,
   "Expanded Studio activity opens inside the dashboard overlay.");
-assert.doesNotMatch(studio, /NexProspex|data\.crm|response_drafts|queue-replies|Automatic response drafts/u,
+assert.doesNotMatch(studio, /NexProspex|data\.crm\b|response_drafts|queue-replies|Automatic response drafts/u,
   "ChicagoShots Studio does not surface another business's prospect pipeline or generated follow-ups.");
 const chicagoShotsStudioRoute = server.slice(server.indexOf('app.get("/phantom-ai/ops/chicagoshots/studio"'), server.indexOf('app.get("/phantom-ai/ops/chicagoshots/campaign-options"'));
 assert.doesNotMatch(chicagoShotsStudioRoute, /getChicagoShotsNexProspexCrm|buildChicagoShotsReplyDrafts|response_drafts|crm_reply_drafts/u,

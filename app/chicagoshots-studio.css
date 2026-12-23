@@ -88,6 +88,9 @@
 .cs-campaign-project-link label { display:grid; min-width:0; gap:5px; color:#929d97; font-size:10px; }
 .cs-campaign-project-link select { box-sizing:border-box; width:100%; min-height:40px; padding:8px; border:1px solid rgba(255,255,255,.13); background:#090b0a; color:#f4efe6; font:inherit; }
 .cs-campaign-project-link :is(button,select):focus-visible { outline:2px solid #ff776d; outline-offset:2px; }
+.cs-campaign-contact-link select[multiple] { min-height:92px; padding:4px 8px; }
+.cs-campaign-contact-link select[multiple] option { padding:5px 4px; }
+.cs-campaign-contact-link label>small { color:#78827c; font-size:10px; line-height:1.4; }
 .cs-campaign-progress { height:4px; overflow:hidden; background:#202622; }
 .cs-campaign-progress i { display:block; width:var(--progress); height:100%; background:linear-gradient(90deg,#ff3d33,#ff776d); }
 .cs-campaign-counts { display:flex; flex-wrap:wrap; gap:11px; margin:8px 0 18px; color:#717c76; font:600 9px "Spline Sans Mono",monospace; text-transform:uppercase; }

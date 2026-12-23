@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { buildChicagoShotsReplyDrafts } from "../src/phantom-ai/chicagoshots-studio.js";
 import { createChicagoShotsInquiry, listChicagoShotsInquiries } from "../src/phantom-ai/chicagoshots-inquiry-store.js";
-import { createChicagoShotsCampaign, listChicagoShotsCampaigns, updateChicagoShotsCampaignDeliverable } from "../src/phantom-ai/chicagoshots-campaign-store.js";
+import { createChicagoShotsCampaign, listChicagoShotsCampaigns, updateChicagoShotsCampaignContacts, updateChicagoShotsCampaignDeliverable } from "../src/phantom-ai/chicagoshots-campaign-store.js";
 
 const sampleFollowUps = Array.from({ length: 4 }, (_, index) => ({
   task_id: `synthetic-task-${index + 1}`,
@@ -109,6 +109,43 @@ try {
     "Confirm recurring need and buying path",
     "Track qualified inquiries",
   ]);
+  const linkedBuyers = await updateChicagoShotsCampaignContacts({
+    campaignId: outreachCampaign.id,
+    expectedContactIds: [],
+    contactIds: ["crm-school-1", "crm-school-2"],
+    actor: "test-operator",
+    root: campaignFile,
+  });
+  assert.deepEqual(linkedBuyers.campaign.contactIds, ["crm-school-1", "crm-school-2"]);
+  assert.deepEqual(linkedBuyers.campaign.contactLinkHistory?.[0]?.toContactIds, ["crm-school-1", "crm-school-2"]);
+  await assert.rejects(
+    () => updateChicagoShotsCampaignContacts({
+      campaignId: outreachCampaign.id,
+      expectedContactIds: [],
+      contactIds: ["crm-school-3"],
+      actor: "test-operator",
+      root: campaignFile,
+    }),
+    /contacts changed/u,
+  );
+  const unlinkedBuyers = await updateChicagoShotsCampaignContacts({
+    campaignId: outreachCampaign.id,
+    expectedContactIds: ["crm-school-1", "crm-school-2"],
+    contactIds: [],
+    actor: "test-operator",
+    root: campaignFile,
+  });
+  assert.deepEqual(unlinkedBuyers.campaign.contactIds, []);
+  await assert.rejects(
+    () => updateChicagoShotsCampaignContacts({
+      campaignId: "wedding-2026-09-26",
+      expectedContactIds: [],
+      contactIds: [],
+      actor: "test-operator",
+      root: campaignFile,
+    }),
+    /Starter templates cannot be linked/u,
+  );
   const longNameCampaign = await createChicagoShotsCampaign({
     name: "A".repeat(120), template: "custom", targetOutcome: "Keep generated tracking links within the site limit.",
     actor: "test-operator", root: campaignFile,
@@ -226,6 +263,23 @@ try {
       memberships: { create: { orgId: tenantId, role: "owner" } },
     },
   });
+  const schoolContact = await prisma.contact.create({
+    data: {
+      orgId: tenantId,
+      name: "Riley Example",
+      email: "private-school-contact@example.test",
+      phone: "555-0100",
+      organization: "Example High School Athletics",
+      status: "new",
+      type: "prospect",
+      notes: "Private test note must not be returned.",
+      crmStage: "Prospect",
+    },
+  });
+  await prisma.org.upsert({ where: { id: "other-school-tenant" }, create: { id: "other-school-tenant", name: "Other School Tenant" }, update: {} });
+  const foreignSchoolContact = await prisma.contact.create({
+    data: { orgId: "other-school-tenant", name: "Foreign School Contact", organization: "Other District" },
+  });
   const authSession = await prisma.authSession.create({
     data: { userId: owner.id, activeOrgId: tenantId, expiresAt: new Date(Date.now() + 60_000) },
   });
@@ -297,6 +351,51 @@ try {
     assert.equal(campaignCreateBody.external_send, false);
     assert.equal(campaignCreateBody.external_publish, false);
     assert.equal(campaignCreateBody.approval_bypassed, false);
+
+    const contactOptionsResponse = await app.inject({
+      method: "GET",
+      url: "/phantom-ai/ops/chicagoshots/campaign-contact-options",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    assert.equal(contactOptionsResponse.statusCode, 200);
+    const contactOptionsBody = JSON.parse(contactOptionsResponse.payload) as { tenant_id: string; contacts: Array<Record<string, unknown>> };
+    assert.equal(contactOptionsBody.tenant_id, tenantId);
+    const schoolOption = contactOptionsBody.contacts.find((contact) => contact.id === schoolContact.id);
+    assert.equal(schoolOption?.name, "Riley Example");
+    assert.equal(schoolOption?.organization, "Example High School Athletics");
+    assert.equal(Object.hasOwn(schoolOption || {}, "email"), false, "Campaign contact options do not return CRM email addresses.");
+    assert.equal(Object.hasOwn(schoolOption || {}, "phone"), false, "Campaign contact options do not return CRM phone numbers.");
+    assert.equal(Object.hasOwn(schoolOption || {}, "notes"), false, "Campaign contact options do not return private CRM notes.");
+
+    const athleticsCampaignResponse = await app.inject({
+      method: "POST",
+      url: "/phantom-ai/ops/chicagoshots/campaigns",
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      payload: JSON.stringify({
+        name: "2027 school buyer outreach",
+        template: "outreach",
+        target_outcome: "Find school programs with a recurring need for sports media coverage.",
+        attribution_tag: "cs-school-buyer-outreach-2027",
+      }),
+    });
+    assert.equal(athleticsCampaignResponse.statusCode, 201);
+    const athleticsCampaign = JSON.parse(athleticsCampaignResponse.payload) as { campaign: { id: string; serviceLine: string; contactIds?: string[] } };
+    assert.equal(athleticsCampaign.campaign.serviceLine, "Athletics buyer outreach");
+    const saveContacts = (contactIds: string[], expectedContactIds: string[]) => app.inject({
+      method: "PATCH",
+      url: `/phantom-ai/ops/chicagoshots/campaigns/${encodeURIComponent(athleticsCampaign.campaign.id)}/contacts`,
+      headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+      payload: JSON.stringify({ contact_ids: contactIds, expected_contact_ids: expectedContactIds }),
+    });
+    const linkedContactResponse = await saveContacts([schoolContact.id], []);
+    assert.equal(linkedContactResponse.statusCode, 200);
+    const linkedContactBody = JSON.parse(linkedContactResponse.payload) as { campaign: { contactIds?: string[] }; changed: boolean };
+    assert.deepEqual(linkedContactBody.campaign.contactIds, [schoolContact.id]);
+    assert.equal(linkedContactBody.changed, true);
+    const crossTenantContact = await saveContacts([foreignSchoolContact.id], [schoolContact.id]);
+    assert.equal(crossTenantContact.statusCode, 400, "Contacts from another tenant cannot be linked to a ChicagoShots campaign.");
+    const staleContactWrite = await saveContacts([], []);
+    assert.equal(staleContactWrite.statusCode, 409, "A stale CRM contact form cannot silently overwrite a newer link.");
 
     const linkedPublicInquiry = await app.inject({
       method: "POST",

@@ -14,6 +14,8 @@ export type ChicagoShotsCampaign = {
   attributionTag: string;
   projectId?: string | null;
   projectLinkHistory?: Array<{ fromProjectId: string | null; toProjectId: string | null; actor: string; at: string }>;
+  contactIds?: string[];
+  contactLinkHistory?: Array<{ fromContactIds: string[]; toContactIds: string[]; actor: string; at: string }>;
   channels: string[];
   deliverables: Array<{
     id: string;
@@ -47,6 +49,11 @@ export const chicagoShotsCampaignSourcePath = storePath;
 
 function cleanText(value: unknown, max: number) {
   return String(value ?? "").replace(/\s+/gu, " ").trim().slice(0, max);
+}
+
+function normalizedContactIds(value: unknown) {
+  if (!Array.isArray(value)) return [];
+  return [...new Set(value.map((id) => String(id ?? "").trim()).filter(Boolean))].sort();
 }
 
 function slug(value: unknown) {
@@ -202,6 +209,8 @@ export async function createChicagoShotsCampaign(input: {
       attributionTag: requestedAttributionTag || `cs-${slug(name).slice(0, 68)}-${unique}`,
       projectId: input.projectId ?? null,
       projectLinkHistory: input.projectId ? [{ fromProjectId: null, toProjectId: input.projectId, actor: String(input.actor || "unknown").slice(0, 180), at: now }] : [],
+      contactIds: [],
+      contactLinkHistory: [],
       channels: channels.length ? channels : definition.channels,
       deliverables: definition.deliverables.map((deliverable, index) => ({
         id: `${slug(deliverable)}-${index + 1}`,
@@ -216,6 +225,56 @@ export async function createChicagoShotsCampaign(input: {
     document.campaigns = document.campaigns.slice(0, 100);
     await writeDocument(document, input.root);
     return campaign;
+  } finally {
+    release();
+  }
+}
+
+export async function updateChicagoShotsCampaignContacts(input: {
+  campaignId: string;
+  expectedContactIds: string[];
+  contactIds: string[];
+  actor: string;
+  root?: string;
+}) {
+  const contactIds = normalizedContactIds(input.contactIds);
+  if (input.contactIds.length > 20 || contactIds.some((id) => id.length > 180)) {
+    throw Object.assign(new Error("Choose up to 20 saved CRM contacts."), { statusCode: 400 });
+  }
+  if (contactIds.length !== input.contactIds.length) {
+    throw Object.assign(new Error("Choose each CRM contact once."), { statusCode: 400 });
+  }
+  const expectedContactIds = normalizedContactIds(input.expectedContactIds);
+  const current = lock;
+  let release = () => {};
+  lock = new Promise<void>((resolveLock) => { release = resolveLock; });
+  await current.catch(() => undefined);
+  try {
+    const document = await readDocument(input.root);
+    const campaign = document.campaigns.find((item) => item.id === input.campaignId);
+    if (!campaign) throw Object.assign(new Error("Campaign not found."), { statusCode: 404 });
+    if (seedCampaigns().some((starter) => starter.id === campaign.id)) {
+      throw Object.assign(new Error("Starter templates cannot be linked to CRM contacts. Create a saved campaign first."), { statusCode: 409 });
+    }
+    if (campaign.serviceLine !== "Athletics buyer outreach") {
+      throw Object.assign(new Error("CRM buyer contacts can only be attached to athletics outreach plans."), { statusCode: 409 });
+    }
+    const previous = normalizedContactIds(campaign.contactIds);
+    if (JSON.stringify(previous) !== JSON.stringify(expectedContactIds)) {
+      throw Object.assign(new Error("This campaign’s CRM contacts changed. Refresh Studio before saving again."), { statusCode: 409 });
+    }
+    if (JSON.stringify(previous) === JSON.stringify(contactIds)) return { campaign, changed: false };
+    const now = new Date().toISOString();
+    campaign.contactIds = contactIds;
+    campaign.contactLinkHistory = [...(campaign.contactLinkHistory ?? []), {
+      fromContactIds: previous,
+      toContactIds: contactIds,
+      actor: String(input.actor || "unknown").slice(0, 180),
+      at: now,
+    }].slice(-100);
+    campaign.updatedAt = now;
+    await writeDocument(document, input.root);
+    return { campaign, changed: true };
   } finally {
     release();
   }

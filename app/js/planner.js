@@ -1,7 +1,7 @@
 import {
   store, uid, visible, moneyView, todaysPlan, currentWs, wsName, pushActivity,
   workspaceStorageGetItem, workspaceStorageSetItem, session, ctx, currentTenantId,
-} from "./store.js?v=phantom-live-20261223-433";
+} from "./store.js?v=phantom-live-20261223-434";
 import { mountWorkforceQueue } from "./workforce-queue.js?v=phantom-live-20261221-430";
 import {
   brainContractAttentionItems, cachedBrainContract, cachedOrganizationPulse,
